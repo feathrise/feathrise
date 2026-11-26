@@ -61,7 +61,11 @@ pub(super) fn open_managed(
         source::project_key(documents.asset_root(), root, &relative)
     }).and_then(|key| {
         if document_format(&relative).is_some() {
-            documents.expand(key, &mut workspace)
+            documents.expand(key.clone(), &mut workspace)?;
+            if !source::is_project(&key) && super::animation_controller::is_path(&key) {
+                editor.selected_asset = Some(key);
+            }
+            Ok(())
         } else if !source::is_project(&key) && super::super::workspace::media_path(&key) {
             let (Some(media), Some(preview), Some(navigation)) = (media.as_deref_mut(), preview.as_deref(), navigation.as_deref()) else {
                 return Err("当前工作台没有安装媒体预览".into());
@@ -110,7 +114,13 @@ fn open(
     });
     let key = match result { Ok(key) => key, Err(error) => { editor.status = error; return; } };
     if document_format(&identity.relative_path).is_some() {
-        if let Err(error) = documents.expand(key, &mut workspace) { editor.status = error; }
+        match documents.expand(key.clone(), &mut workspace) {
+            Ok(()) if !source::is_project(&key) && super::animation_controller::is_path(&key) => {
+                editor.selected_asset = Some(key);
+            }
+            Ok(()) => {}
+            Err(error) => editor.status = error,
+        }
     } else {
         editor.status = "此文件不支持内置文本编辑，可使用外部IDE打开".into();
     }

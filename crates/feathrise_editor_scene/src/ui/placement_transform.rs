@@ -3,6 +3,7 @@
 //! 【功能设计】场景树根的变换、高度模式、复制和删除操作当前摆放；明确选中的源节点由 GLB 属性负责。
 
 mod actions; // 高度模式、复制、删除及运行时根定向同步。
+pub(crate) mod animation_controller;
 pub(crate) mod apply_transform; // 普通内置网格应用对象变换，完整候选就绪后发布。
 mod cuboid; // 内置立方体的米制尺寸、材质和盒碰撞，复用完整记录事务。
 mod light;

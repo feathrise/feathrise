@@ -226,6 +226,8 @@ pub(in crate::ui) fn placement_transform_panel() -> impl Scene {
                     @action_button("碰撞", PlacementTransformAction::ToggleCuboidCollision)
                 ]
             --
+                @super::animation_controller::panel()
+            --
                 ~{PlacementPropertiesSection::DisplayLod}
                 Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
                 Children [

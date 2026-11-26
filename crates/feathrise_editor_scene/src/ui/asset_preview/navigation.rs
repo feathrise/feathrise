@@ -26,6 +26,7 @@ pub(super) struct PreviewInputContext<'w, 's> {
     animation: Option<Res<'w, super::animation::AnimationEditorState>>,
     rigging: Option<Res<'w, super::rigging::RiggingState>>,
     external: Option<Res<'w, crate::game_authoring::ExternalAssetPreviewRequest>>,
+    controller: Option<Res<'w, super::documents::animation_controller::ControllerPreviewRequest>>,
     tool_hosts: Query<'w, 's, &'static crate::game_authoring::DomainToolPreviewHost>,
     weight_tools: Query<'w, 's, (&'static Node, &'static RelativeCursorPosition), With<super::weights::panel::BoneToolRail>>,
     editor: Res<'w, SceneEditorState>, // F12显隐、所选路径与新场景弹框。
@@ -119,7 +120,8 @@ pub(super) fn control_asset_preview(
             ..
         }
     ); // 隔离中的模型不可操控。
-    let central = context.central.as_ref().zip(context.workspace.as_ref()).is_some_and(|(media, workspace)| {
+    let controller = context.controller.as_ref().is_some_and(|preview| preview.host.is_some() && preview.model == state.selected_path);
+    let central = controller || context.central.as_ref().zip(context.workspace.as_ref()).is_some_and(|(media, workspace)| {
         media.active(workspace.active_tab) && media.expanded.as_ref().is_some_and(|entry| state.selected_path.as_deref() == Some(entry.path.as_str()))
     }); // 使用当前标签和完整来源身份，不依赖上一帧中央显隐缓存。
     let tool_page = context.external.as_ref().filter(|external| external.active)
@@ -131,7 +133,7 @@ pub(super) fn control_asset_preview(
         && (central || if state.external_preview.is_some() { preview_page_visible } else { context.sidebar.right == EditorRightSidebarTab::Assets }) // 作者预览按其宿主页判断，隐藏页不接收导航输入。
         && (central || state.selected_path == context.editor.selected_asset || state.external_preview.is_some()) // 中央来源固定，不要求覆盖右侧资产选择。
         && (ready_image || ready_model)
-        && (!central || context.central.as_ref().is_none_or(|media| !media.restore_view)) // 不把恢复中的输入再覆盖为旧快照。
+        && (!central || controller || context.central.as_ref().is_none_or(|media| !media.restore_view)) // 不把恢复中的输入再覆盖为旧快照。
         && !context.editor.close_requested
         && context.editor.pending_scene_transition.is_none()
         && context.settings.as_ref().is_none_or(|state| !state.open)

@@ -24,13 +24,13 @@ mod close_validation; // 普通关闭夹具通过真实文档保存队列处理�
 mod themes; // 三套正式主题的GPU绘制、设置模态与原生草稿保留。
 mod external; // 外部修改提示、真实菜单命中与单一原生输入刷新。
 mod reload; // 真实重载期间的输入冻结、失败恢复及保存/核对/其他会话的可编辑边界。
-struct Fixture {
-    root: PathBuf,
+pub(super) struct Fixture {
+    pub(super) root: PathBuf,
     parent: PathBuf,
     owner: String,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let parent = std::env::temp_dir().canonicalize().unwrap();
         let owner = format!(
             "rpg-markdown-{}-{}-{}",
@@ -50,7 +50,7 @@ impl Fixture {
     fn document(&self) -> Document {
         self.document_at("说明.md")
     }
-    fn document_at(&self, path: &str) -> Document {
+    pub(super) fn document_at(&self, path: &str) -> Document {
         let (disk, pages) = io::load(&self.root, path).unwrap();
         Document {
             path: path.into(),

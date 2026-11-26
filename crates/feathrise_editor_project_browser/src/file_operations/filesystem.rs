@@ -214,6 +214,28 @@ fn new_file_bytes(kind: NewFileKind, name: &str) -> Result<Vec<u8>, String> {
             bytes.push(b'\n');
             bytes
         }
+        NewFileKind::AnimationController => {
+            // 两个可直接打开的空状态；人形模板由图编辑器的原撤销事务应用。
+            r#"{
+  "schema_version": 1,
+  "parameters": [],
+  "layers": [
+    {
+      "kind": "movement",
+      "initial": "idle",
+      "states": [{"id":"idle","name":"待机","clip":null,"looping":true,"position":[24.0,48.0],"mask":"full_body"}],
+      "transitions": []
+    },
+    {
+      "kind": "action",
+      "initial": "none",
+      "states": [{"id":"none","name":"无动作","clip":null,"looping":true,"position":[24.0,48.0],"mask":"full_body"}],
+      "transitions": []
+    }
+  ]
+}
+"#.as_bytes().to_vec()
+        }
         NewFileKind::Glb => {
             // GLB 2允许只有JSON块；提供可独立打开的空默认场景，不制造无用途的BIN块。
             let json = br#"{"asset":{"version":"2.0","generator":"Feathrise"},"scene":0,"scenes":[{"nodes":[]}]}"#;

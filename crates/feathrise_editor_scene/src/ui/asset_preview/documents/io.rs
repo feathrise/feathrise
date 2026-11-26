@@ -208,7 +208,8 @@ pub(super) fn save(
 ) -> Result<DiskIdentity, String> {
     // 两个作者进程可能同时读到同一旧摘要。只在规则文件的整段校验/替换期间持有现成的工程作者锁。
     let cinematic=feathrise_cinematic::is_cinematic_path(&disk.path);
-    let _rules_lock = (disk.project_rules || cinematic).then(|| ContentAuthorLock::acquire(root)).transpose()
+    let controller = disk.path.to_str().is_some_and(super::animation_controller::is_path);
+    let _rules_lock = (disk.project_rules || cinematic || controller).then(|| ContentAuthorLock::acquire(root)).transpose()
         .map_err(|error| format!("无法取得工程保存锁，当前草稿保留：{error}"))?;
     let mut bytes = Vec::new();
     if disk.bom {
@@ -222,6 +223,15 @@ pub(super) fn save(
     }
     // 所有保存来源（四轨、原生源码及全部保存）在同一个后台发布边界执行运行时格式校验。
     if cinematic {feathrise_cinematic::Cinematic::from_slice(&bytes).map_err(|e|format!("剧情演出校验失败，草稿已保留：{e}"))?;}
+    if controller {
+        let source = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let validation = || -> Result<(), String> {
+            let definition: feathrise_scene::character_animation::ControllerDefinition =
+                serde_json::from_slice(source).map_err(|error| error.to_string())?;
+            definition.validate()
+        };
+        validation().map_err(|error| format!("动画控制器校验失败，草稿已保留：{error}"))?;
+    }
     // 检查在stage创建之前和每次原子替换重试之前执行；外部文件变更时拒绝覆盖。
     let verify = || -> Result<(), String> {
         let path = checked_path(root, relative)?;

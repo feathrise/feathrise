@@ -5,6 +5,7 @@ use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
 
 mod components;
+pub(crate) mod animation_controller;
 pub(crate) mod cinematic;
 mod rules;
 mod batch_save; // 本批/全部草稿共享唯一IO槽，逐文件校验并保留失败项。
@@ -59,6 +60,7 @@ pub(crate) use workspace::{install_snapshot_document_tabs, set_snapshot_document
 
 pub(super) fn install(app: &mut App) {
     project_files::install(app);
+    animation_controller::install(app);
     cinematic::install(app);
     rules::install(app);
     source_location::install(app);

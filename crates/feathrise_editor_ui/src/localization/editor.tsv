@@ -1253,6 +1253,11 @@ mesh.section.source	来源与高级	Source and Advanced
 mesh.section.stitch	拼接	Stitching
 mesh.lod.display	显示 LOD	Render LOD
 mesh.lod.collision	碰撞 LOD	Collision LOD
+placement.animation.title	动画控制器	Animation Controller
+placement.animation.use_selection	使用选中的文件	Use Selected File
+placement.animation.apply	应用绑定	Apply Binding
+placement.animation.open	打开状态图	Open State Graph
+placement.animation.help	填写工程资产根下的控制器路径并应用。清空后应用可解除绑定，保存场景后运行时采用。	Apply a controller path relative to the project asset root. Apply an empty path to detach it. Save the scene to use the new binding at runtime.
 mesh.lod.display_policy	显示简化：{mode}	Render Simplification: {mode}
 mesh.lod.collision_policy	碰撞简化：{mode}	Collision Simplification: {mode}
 mesh.lod.original	保持原始	Keep Original

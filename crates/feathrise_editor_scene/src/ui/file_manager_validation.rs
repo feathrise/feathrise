@@ -97,6 +97,9 @@ pub fn install(app: &mut App, work: PathBuf, project: PathBuf) -> Result<(), Str
     if let Ok(phase)=std::env::var("FEATHRISE_CINEMATIC_AUTHOR_VALIDATION") {
         return super::asset_preview::documents::cinematic::validation::install(app,work,phase);
     }
+    if let Ok(phase) = std::env::var("FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION") {
+        return super::asset_preview::documents::animation_controller::validation::install(app, work, phase);
+    }
     // 归属仍使用 canonical 身份核验；浏览行遵循展示路径，统一移除 Windows 扩展前缀再比较。
     let project = crate::ui::external_files::platform_path(&project);
     let now = Instant::now();

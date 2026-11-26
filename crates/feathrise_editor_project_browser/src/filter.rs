@@ -106,6 +106,7 @@ impl GlbMetadata {
             .enumerate()
             .map(|(index, name)| AnimationClipInfo {
                 index,
+                unique_name: (!name.trim().is_empty() && name_counts[name] == 1).then(|| name.to_owned()),
                 label: if name.trim().is_empty() {
                     format!("#{}", index + 1)
                 } else if name_counts[name] > 1 {

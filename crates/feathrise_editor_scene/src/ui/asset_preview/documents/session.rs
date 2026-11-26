@@ -515,7 +515,8 @@ pub(super) fn drive_tasks(
     if state.parser.is_none() && state.visible {
         if let Some(doc) = state.current().filter(|doc| {
             !state.editing() && doc.preview_revision != Some(doc.revision)
-                && !(state.in_center() && super::cinematic::is_path(&doc.path))
+                && !(state.in_center() && (super::cinematic::is_path(&doc.path)
+                    || super::animation_controller::owns_document(&doc.path, doc.mode)))
         }) {
             let path = doc.path.clone();
             let generation = doc.generation;
