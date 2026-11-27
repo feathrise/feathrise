@@ -1,52 +1,63 @@
-//! 归属核验后用原新建命令、窗口图按钮、正式保存和 GPU 回读验证作者流程。
+//! 独占工程内沿原按钮、独立弹框草稿和真实播放器验收；宿主独立回读同一个状态机文件。
 
-use super::{view::Action, *};
+use super::{view::{Action, Field}, *};
+use crate::{asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog}, components::{SceneEditorActionButton, SceneEditorAssetRow}, types::EditorAction};
 use crate::ui::{
-    file_manager::{FileAction, FileManagerButton, FileManagerCommand, FileNameInput, OpenManagedFile},
-    file_manager_validation::{click, evidence, fixture_focus, move_cursor, visible},
+    file_manager::{FileAction, FileManagerButton, FileManagerState, FileNameInput, FixedFileSelection, OpenManagedFile, PickedSceneGlb},
+    file_manager_validation::{click, evidence, fixed_blank_position, fixture_focus, move_cursor, right_click, visible},
+    project_browser::ProjectBrowserState,
+    sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton},
 };
-use bevy::{app::AppExit, text::{EditableText, TextEdit}, window::PrimaryWindow};
-use serde_json::{Value, json};
-use std::{path::PathBuf, time::{Duration, Instant}};
+use bevy::{animation::AnimatedBy, app::AppExit, math::{Affine2, DVec2}, mesh::skinning::SkinnedMesh, text::{EditableText, TextEdit, TextLayoutInfo}, time::Real, window::PrimaryWindow};
+use feathrise_scene::character_animation::{ControllerBinding, ControllerStatus, LayerStatus, Transition};
+use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, path_key};
+use serde_json::{Map, Value, json};
+use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
 const NAME: &str = "状态图验收.animation_controller.json";
+const TITLE: &str = "状态图验收";
+const MODEL: &str = "scene/controller-preview-rig.glb";
+const JOINT: &str = "LeftForeArm";
+
+#[derive(Clone, PartialEq)]
+struct DocumentProof { revision: u64, source: Arc<str>, dirty: bool, history: (usize, usize) }
 
 #[derive(Resource)]
 struct Run {
-    work: PathBuf,
-    phase: String,
-    stage: usize,
-    since: Instant,
-    pending_click: Option<(Entity, bool)>,
-    capture: Option<evidence::CaptureTask>,
-    shot: Option<Value>,
-    target: Option<String>,
+    work: PathBuf, phase: String, stage: usize, since: Instant,
+    pending_click: Option<(Entity, bool)>, right: Option<(DVec2, u8)>,
+    capture: Option<evidence::CaptureTask>, shot: Option<Value>, screenshots: Map<String, Value>, checks: Map<String, Value>,
+    source: Option<String>, target: Option<String>, edge: Option<String>, baseline: Option<DocumentProof>,
+    first_mix: Option<(f64, f32)>, blend_seconds: Option<f64>, first_pose: Option<(Entity, f32)>, pose_delta: Option<f32>,
 }
 
 pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String> {
-    if !matches!(phase.as_str(), "edit" | "reopen")
-        || std::fs::read(work.join(".animation-controller-fixture")).ok().as_deref() != Some(b"animation-controller-v1")
-    {
-        return Err("动画控制器验收归属或阶段无效".into());
-    }
+    if !matches!(phase.as_str(), "edit" | "reopen" | "preview" | "delete")
+        || std::fs::read(work.join(".animation-controller-fixture")).ok().as_deref() != Some(b"animation-controller-v2")
+    { return Err("动画控制器验收归属或阶段无效".into()); }
+    // 归属确认后仅隐藏本轮作者窗口；仍使用真实窗口目标、原输入系统和 GPU 截图，不争抢桌面。
+    hide_window(app.world_mut());
     app.insert_resource(Run {
-        work, phase, stage: 0, since: Instant::now(), pending_click: None,
-        capture: None, shot: None, target: None,
-    })
-    .add_systems(PreUpdate, hold.before(bevy::ui::UiSystems::Focus))
-    .add_systems(Update, fixture_focus.before(crate::SceneEditorSystemSet::Input))
-    .add_systems(Last, drive);
+        work, phase, stage: 0, since: Instant::now(), pending_click: None, right: None,
+        capture: None, shot: None, screenshots: Map::new(), checks: Map::new(),
+        source: None, target: None, edge: None, baseline: None,
+        first_mix: None, blend_seconds: None, first_pose: None, pose_delta: None,
+    }).add_systems(PreStartup, hide_window)
+        .add_systems(PreUpdate, hold.before(bevy::ui::UiSystems::Focus))
+        .add_systems(Update, fixture_focus.before(crate::SceneEditorSystemSet::Input))
+        .add_systems(Last, drive);
     Ok(())
+}
+
+fn hide_window(world: &mut World) {
+    for mut window in world.query_filtered::<&mut Window, With<PrimaryWindow>>().iter_mut(world) { window.visible = false; }
 }
 
 fn hold(world: &mut World) {
     let run = world.resource::<Run>();
-    let entity = run.pending_click.map(|(entity, _)| entity);
-    if let Some(at) = entity.and_then(|entity| world.get::<UiGlobalTransform>(entity).map(|t| t.translation.as_dvec2()))
-        && let Some(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next()
-    {
-        move_cursor(world, window, at);
-    }
+    let at = run.right.map(|(position, _)| position).or_else(|| run.pending_click
+        .and_then(|(entity, _)| world.get::<UiGlobalTransform>(entity).map(|t| t.translation.as_dvec2())));
+    if let Some(at) = at && let Some(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next() { move_cursor(world, window, at); }
 }
 
 fn action(world: &mut World, run: &mut Run, window: Entity, action: Action) -> bool {
@@ -54,121 +65,416 @@ fn action(world: &mut World, run: &mut Run, window: Entity, action: Action) -> b
     click(world, &mut run.pending_click, window, target)
 }
 
+fn global_action(world: &mut World, run: &mut Run, window: Entity, action: EditorAction) -> bool {
+    let target = visible(world, |candidate: &SceneEditorActionButton| candidate.0 == action);
+    click(world, &mut run.pending_click, window, target)
+}
+
+fn file_action(world: &mut World, run: &mut Run, window: Entity, action: FileAction) -> bool {
+    let target = visible(world, |button: &FileManagerButton| button.window.is_none() && button.action == action);
+    click(world, &mut run.pending_click, window, target)
+}
+
+fn field(world: &mut World, kind: Field, value: &str) -> bool {
+    let Some(entity) = visible(world, |candidate: &Field| *candidate == kind) else { return false; };
+    let Some(mut text) = world.get_mut::<EditableText>(entity) else { return false; };
+    if text.value() == value { return true; }
+    if text.pending_edits.is_empty() { text.pending_edits.extend([TextEdit::SelectAll, TextEdit::Insert(value.into())]); }
+    false
+}
+
 fn ready(world: &World) -> bool {
     let s = world.resource::<Studio>();
     let docs = world.resource::<DocumentState>();
-    s.job.is_none() && s.definition.is_some() && s.key == active(docs)
-        && docs.current().is_some_and(|doc| doc.path == NAME)
+    s.job.is_none() && s.definition.is_some() && s.key == active(docs) && docs.current().is_some_and(|doc| doc.path == NAME)
 }
 
-fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
-    let assets = run.work.join("project/assets");
-    let file_context = world.get_resource::<crate::ui::file_manager::FileManagerState>()
-        .is_some_and(|files| files.service_context() != 0);
-    let catalog = world.get_resource::<crate::asset_catalog::project_files::EditorProjectFileCatalog>();
-    let source_matches = catalog.and_then(|catalog| catalog.asset_root())
-        .map(crate::ui::external_files::platform_path)
-        .is_some_and(|root| root == crate::ui::external_files::platform_path(&assets));
-    // 文档创作可在空场景完成。等待真实文件服务绑定本轮资产根，随后发送一次新建意图。
-    if !world.resource::<crate::resources::SceneEditorState>().open || !file_context || !source_matches {
-        return Ok(false);
+fn proof(world: &World) -> Result<DocumentProof, String> {
+    let doc = world.resource::<DocumentState>().current().ok_or("验收控制器文档缺失")?;
+    Ok(DocumentProof { revision: doc.revision, source: doc.source.clone(), dirty: doc.dirty(), history: super::super::history::validation_lengths(&doc.history) })
+}
+
+fn unchanged(world: &World, run: &Run) -> Result<bool, String> {
+    let expected = run.baseline.as_ref().ok_or("验收文档基线缺失")?;
+    if proof(world)? != *expected { return Err("取消或实时预览修改了文档内容、修订、历史或脏状态".into()); }
+    Ok(true)
+}
+
+fn remember_ids(world: &World, run: &mut Run) -> bool {
+    let Some(def) = world.resource::<Studio>().definition.as_ref() else { return false; };
+    let mut states = def.layers.iter().flat_map(|layer| &layer.states);
+    run.source = states.clone().find(|state| state.name == "待机").map(|state| state.id.clone());
+    run.target = states.find(|state| state.name == "走路").map(|state| state.id.clone());
+    run.edge = def.layers.iter().flat_map(|layer| &layer.transitions)
+        .find(|edge| Some(&edge.from) == run.source.as_ref()).map(|edge| edge.id.clone());
+    run.source.is_some() && run.target.is_some()
+}
+
+fn authored_edge<'a>(world: &'a World, run: &Run) -> Option<&'a Transition> {
+    world.resource::<Studio>().definition.as_ref()?.layers.iter().flat_map(|layer| &layer.transitions)
+        .find(|edge| Some(&edge.id) == run.edge.as_ref())
+}
+
+fn state_count(world: &World) -> usize { world.resource::<Studio>().definition.as_ref().map_or(0, |d| d.layers.iter().map(|l| l.states.len()).sum()) }
+
+fn clip_receipt(world: &mut World) -> bool {
+    let Some((_, target)) = world.resource::<Studio>().clip_target.clone() else { return false; };
+    // 按原按钮打开选择器，再交回生产选片回执；不直接写草稿或控制器成功状态。
+    world.write_message(PickControllerClip { target, path: MODEL.into(), name: Some("FixtureMotion".into()) });
+    true
+}
+
+fn model_receipt(world: &mut World) -> bool {
+    let Some((_, window)) = world.resource::<Studio>().model_picker.as_ref() else { return false; };
+    let window = *window;
+    world.write_message(PickedSceneGlb { window, path: MODEL.into() });
+    true
+}
+
+fn draft_has_clip(world: &World) -> bool {
+    matches!(&world.resource::<Studio>().dialog, Some(Dialog::State { draft, .. }) if draft.clip.as_ref().is_some_and(|clip| clip.path == MODEL && clip.name == "FixtureMotion"))
+}
+
+fn screenshot(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
+    if name.ends_with("-dialog.png") {
+        for action in [Action::Cancel, Action::Confirm] {
+            let Some(entity) = visible(world, |candidate: &Action| *candidate == action) else { return Ok(false); };
+            if !verify_horizontal_label(world, entity)? { return Ok(false); }
+        }
+        if name == "controller-state-dialog.png" {
+            let Some(entity) = visible(world, |candidate: &Action| *candidate == Action::Clip) else { return Ok(false); };
+            if !verify_horizontal_label(world, entity)? { return Ok(false); }
+        }
     }
-    if run.phase == "edit" {
-        let done = match run.stage {
-            0 => {
-                // 与「新建 → 动画控制器」发送同一业务命令，名字和确认继续使用实际窗口。
-                world.write_message(FileManagerCommand {
-                    action: FileAction::NewController, path: Some(assets), sources: default(),
-                });
-                true
-            }
-            1 => {
-                let Some(entity) = visible(world, |_: &FileNameInput| true) else { return Ok(false); };
-                let Some(mut text) = world.get_mut::<EditableText>(entity) else { return Ok(false); };
-                if text.value() == NAME { true }
-                else {
-                    if text.pending_edits.is_empty() {
-                        text.pending_edits.extend([TextEdit::SelectAll, TextEdit::Insert(NAME.into())]);
-                    }
-                    false
+    if let Some(shot) = evidence::capture(world, &mut run.capture, &run.work.join(name))? { run.screenshots.insert(name.into(), shot); return Ok(true); }
+    Ok(false)
+}
+
+fn button_label(world: &World, entity: Entity) -> String {
+    let mut pending = vec![entity]; let mut text = String::new();
+    while let Some(entity) = pending.pop() {
+        if let Some(label) = world.get::<Text>(entity) { text.push_str(&label.0); }
+        if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
+    }
+    text
+}
+
+fn label_entity(world: &World, entity: Entity, expected: &str) -> Option<Entity> {
+    let mut pending = vec![entity];
+    while let Some(entity) = pending.pop() {
+        if world.get::<Text>(entity).is_some_and(|text| text.0 == expected) { return Some(entity); }
+        if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
+    }
+    None
+}
+
+fn verify_horizontal_label(world: &World, entity: Entity) -> Result<bool, String> {
+    let Some(container) = world.get::<ComputedNode>(entity) else { return Ok(false); };
+    let Some(transform) = world.get::<UiGlobalTransform>(entity) else { return Ok(false); };
+    let inverse = transform.try_inverse().ok_or("文字容器变换不可逆")?;
+    // ComputedNode 与字形均为物理像素；只放宽一像素的布局取整边缘。
+    let content = container.content_box();
+    let content = Rect { min: content.min - Vec2::ONE, max: content.max + Vec2::ONE };
+    let mut pending = vec![entity];
+    let mut checked = false;
+    while let Some(entity) = pending.pop() {
+        if let Some(label) = world.get::<Text>(entity) && !label.0.is_empty()
+            && let Some(node) = world.get::<ComputedNode>(entity)
+        {
+            let Some(layout) = world.get::<TextLayoutInfo>(entity) else { return Ok(false); };
+            let Some(transform) = world.get::<UiGlobalTransform>(entity) else { return Ok(false); };
+            if layout.glyphs.is_empty() { return Ok(false); }
+            let to_container = inverse * Affine2::from(*transform) * Affine2::from_translation(node.content_box().min);
+            for glyph in &layout.glyphs {
+                if glyph.line_index != 0 { return Err(format!("固定标签没有保持水平单行：{}", label.0)); }
+                // 使用与 UI 渲染器相同的字形矩形，防止 nowrap 后文字仍溢出按钮内容区。
+                let glyph = Rect::from_center_size(glyph.position, glyph.atlas_info.rect.size());
+                for corner in [glyph.min, Vec2::new(glyph.max.x, glyph.min.y), glyph.max, Vec2::new(glyph.min.x, glyph.max.y)] {
+                    let point = to_container.transform_point2(corner);
+                    if !content.contains(point) { return Err(format!("固定标签溢出内容区：{}，字形点 {:?}，内容 {:?}", label.0, point, content)); }
                 }
             }
-            2 => {
-                let target = visible(world, |button: &FileManagerButton| button.action == FileAction::Confirm);
-                click(world, &mut run.pending_click, window, target)
-            }
-            3 => {
-                // 新建回执落盘后仍以正式文件打开消息进入原会话。
-                let path = assets.join(NAME);
-                if !path.is_file() { return Ok(false); }
-                world.write_message(OpenManagedFile { path });
-                true
-            }
-            4 => ready(world) && action(world, run, window, Action::Template),
-            5 => ready(world) && world.resource::<Studio>().layer().is_some_and(|layer| layer.states.len() == 4)
-                && action(world, run, window, Action::NewState),
-            6 => ready(world) && action(world, run, window, Action::Fit),
-            7 => {
-                let Some(Selection::State(id)) = world.resource::<Studio>().selected.clone() else { return Ok(false); };
-                run.target = Some(id);
-                action(world, run, window, Action::Port("walk".into()))
-            }
-            8 => {
-                let Some(id) = run.target.clone() else { return Err("新增节点的身份缺失".into()); };
-                action(world, run, window, Action::State(id))
-            }
-            9 => ready(world) && has_connection(world) && action(world, run, window, Action::Save),
-            10 => world.resource::<DocumentState>().current().is_some_and(|doc| !doc.dirty()),
-            _ => return capture(world, run),
-        };
-        return Ok(done);
+            checked = true;
+        }
+        if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
     }
+    Ok(checked)
+}
+
+fn verify_toolbars(world: &mut World) -> Result<bool, String> {
+    for (container, title) in [
+        (visible(world, |_: &view::StateList| true), "状态"),
+        (visible(world, |_: &view::TransitionList| true), "规则"),
+    ] {
+        let Some(label) = container.and_then(|entity| label_entity(world, entity, title)) else { return Ok(false); };
+        if !verify_horizontal_label(world, label)? { return Ok(false); }
+    }
+    let mut first: Option<Vec2> = None;
+    for (action, label) in [(Action::NewState,"新建"),(Action::EditState,"编辑"),(Action::DeleteState,"删除"),
+        (Action::NewRule,"新建"),(Action::EditRule,"编辑"),(Action::DeleteRule,"删除")]
+    {
+        let Some(entity) = visible(world, |candidate: &Action| *candidate == action) else { return Ok(false); };
+        if button_label(world, entity) != label { return Err("状态和规则工具条没有统一使用纯文字新建、编辑、删除".into()); }
+        if !verify_horizontal_label(world, entity)? { return Ok(false); }
+        let Some(node) = world.get::<ComputedNode>(entity) else { return Ok(false); };
+        if let Some(size) = first {
+            if (node.size() - size).abs().max_element() > 1. { return Err("状态和规则工具条按钮尺寸不一致".into()); }
+        } else { first = Some(node.size()); }
+    }
+    Ok(true)
+}
+
+fn edit_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
+    let source = run.source.clone().unwrap_or_default();
+    let target = run.target.clone().unwrap_or_default();
     Ok(match run.stage {
-        0 => { world.write_message(OpenManagedFile { path: assets.join(NAME) }); true }
-        1 => ready(world) && has_connection(world) && action(world, run, window, Action::Fit),
+        0 => {
+            if world.resource::<crate::resources::SceneEditorState>().pending_scene_transition.is_some() { return Ok(false); }
+            let target = visible(world, |tab: &SceneEditorSidebarTabButton| tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets));
+            click(world, &mut run.pending_click, window, target)
+        }
+        1 => {
+            let Some(at) = fixed_blank_position(world) else { return Ok(false); };
+            right_click(world, &mut run.right, window, at) && world.resource::<FileManagerState>().context_menu_open()
+        }
+        2 => file_action(world, run, window, FileAction::NewMenu),
+        3 => file_action(world, run, window, FileAction::NewController),
+        4 => {
+            let Some(entity) = visible(world, |_: &FileNameInput| true) else { return Ok(false); };
+            let Some(mut input) = world.get_mut::<EditableText>(entity) else { return Ok(false); };
+            if input.value() == TITLE { true } else { if input.pending_edits.is_empty() { input.pending_edits.extend([TextEdit::SelectAll,TextEdit::Insert(TITLE.into())]); } false }
+        }
+        5 => file_action(world, run, window, FileAction::Confirm),
+        6 => {
+            if !ready(world) || !assets.join(NAME).is_file() { return Ok(false); }
+            let def = world.resource::<Studio>().definition.as_ref().unwrap();
+            if !def.layers.is_empty() || !def.parameters.is_empty() { return Err("新建状态机含有预置状态、参数或播放层".into()); }
+            run.checks.insert("empty_new".into(), json!(true)); run.baseline = Some(proof(world)?); true
+        }
+        7 => action(world, run, window, Action::NewState),
+        8 => field(world, Field::Name, "取消的新状态"),
+        9 => return screenshot(world, run, "controller-state-dialog.png"),
+        10 => action(world, run, window, Action::Cancel),
+        11 => { if !ready(world) { return Ok(false); } unchanged(world, run)?; run.checks.insert("cancel_state".into(),json!(true)); action(world, run, window, Action::NewState) }
+        12 => field(world, Field::Name, "待机"),
+        13 => action(world, run, window, Action::ToggleInitial),
+        14 => action(world, run, window, Action::Clip),
+        15 => clip_receipt(world),
+        16 => draft_has_clip(world) && action(world, run, window, Action::Confirm),
+        17 => {
+            if !ready(world) || state_count(world) != 1 { return Ok(false); }
+            if proof(world)?.history.0 != run.baseline.as_ref().unwrap().history.0 + 1 { return Err("一次状态确认没有形成一笔历史".into()); }
+            run.checks.insert("atomic_confirmation".into(),json!(true));
+            action(world, run, window, Action::NewState)
+        }
+        18 => field(world, Field::Name, "走路"),
+        19 => action(world, run, window, Action::Clip),
+        20 => clip_receipt(world),
+        21 => draft_has_clip(world) && action(world, run, window, Action::Confirm),
+        22 => ready(world) && state_count(world) == 2 && remember_ids(world, run) && global_action(world, run, window, EditorAction::Undo),
+        23 => ready(world) && state_count(world) == 1 && global_action(world, run, window, EditorAction::Redo),
+        24 => { if !ready(world) || state_count(world) != 2 { return Ok(false); } run.checks.insert("global_history".into(),json!(true)); action(world, run, window, Action::PickModel) }
+        25 => model_receipt(world),
+        26 => {
+            if !ready(world) || world.resource::<Studio>().definition.as_ref().unwrap().preview_model.as_deref() != Some(MODEL) { return Ok(false); }
+            action(world, run, window, Action::State(LayerKind::Base, source.clone()))
+        }
+        27 => { run.baseline = Some(proof(world)?); action(world, run, window, Action::NewRule) }
+        28 => action(world, run, window, Action::AddCondition),
+        29 => action(world, run, window, Action::Cancel),
+        30 => { if !ready(world) { return Ok(false); } unchanged(world, run)?; run.checks.insert("cancel_rule".into(),json!(true)); action(world, run, window, Action::NewRule) }
+        31 => action(world, run, window, Action::AddCondition),
+        32 => {
+            if matches!(&world.resource::<Studio>().dialog, Some(Dialog::Rule(draft)) if draft.choosing_condition == Some(0)) { true }
+            else { action(world, run, window, Action::ChooseCondition(0)) }
+        }
+        33 => action(world, run, window, Action::ConditionState(0, LayerKind::Base, source.clone())),
+        34 => action(world, run, window, Action::Blend(true)),
+        35 => field(world, Field::Seconds, "0.8"),
+        36 => return screenshot(world, run, "controller-rule-dialog.png"),
+        37 => action(world, run, window, Action::Confirm),
+        38 => {
+            if !ready(world) || !remember_ids(world, run) { return Ok(false); }
+            let Some(edge) = authored_edge(world, run) else { return Ok(false); };
+            if !edge.to.is_empty() { return Err("新规则确认前被强制绑定目标".into()); }
+            run.checks.insert("rule_before_target".into(),json!(true));
+            let edge = run.edge.clone().unwrap();
+            action(world, run, window, Action::Target(LayerKind::Base, edge))
+        }
+        39 => action(world, run, window, Action::NewTarget),
+        40 => field(world, Field::Name, "取消的目标"),
+        41 => action(world, run, window, Action::Cancel),
+        42 => {
+            if !matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if Some(&draft.edge) == run.edge.as_ref()) || state_count(world) != 2 { return Err("取消目标新建后丢失关联上下文或泄漏草稿".into()); }
+            run.checks.insert("cancel_target_context".into(),json!(true)); action(world, run, window, Action::TargetChoice(target.clone()))
+        }
+        43 => action(world, run, window, Action::Confirm),
+        44 => {
+            if !ready(world) || !authored_edge(world, run).is_some_and(|edge| Some(&edge.to) == run.target.as_ref()) { return Ok(false); }
+            if !verify_toolbars(world)? { return Ok(false); }
+            run.checks.insert("uniform_toolbars".into(),json!(true)); global_action(world, run, window, EditorAction::Save)
+        }
+        45 => { if !ready(world) || proof(world)?.dirty { return Ok(false); } run.checks.insert("global_save".into(),json!(true)); true }
         _ => return capture(world, run),
     })
 }
 
-fn has_connection(world: &World) -> bool {
-    world.resource::<Studio>().layer().is_some_and(|layer| layer.transitions.iter()
-        .any(|edge| edge.from == "walk" && edge.to.starts_with("state_")))
+fn preview_layer(world: &World) -> Option<(Entity, &LayerStatus)> {
+    let studio = world.resource::<Studio>();
+    let rig = world.resource::<super::preview::ControllerPreviewRequest>().rig?;
+    let player = world.get::<ControllerBinding>(rig)?.player;
+    let status = world.get::<ControllerStatus>(rig)?;
+    if !world.resource::<Assets<ControllerAsset>>().get(&studio.asset).is_some_and(|asset| status.uses_definition(asset)) { return None; }
+    Some((player, status.layers.iter().find(|layer| layer.kind == LayerKind::Base)?))
+}
+
+fn preview_pose(world: &mut World, player: Entity) -> Option<(Entity, f32)> {
+    let (joint,y) = world.query::<(Entity,&AnimatedBy,&Name,&Transform)>().iter(world)
+        .find_map(|(joint,owner,name,transform)| (owner.0 == player && name.as_str() == JOINT).then_some((joint,transform.translation.y)))?;
+    world.query::<(&SkinnedMesh,&InheritedVisibility)>().iter(world)
+        .any(|(skin,visibility)| visibility.get() && skin.joints.contains(&joint)).then_some((joint,y))
+}
+
+fn waiting_for_target(world: &World, run: &Run) -> bool {
+    let Some((_, layer)) = preview_layer(world) else { return false; };
+    let Some(rig) = world.resource::<super::preview::ControllerPreviewRequest>().rig else { return false; };
+    Some(&layer.state) == run.source.as_ref() && world.get::<ControllerStatus>(rig).is_some_and(|status| {
+        status.requested_state.as_ref() == run.target.as_ref() && status.request_blocker.is_some()
+    })
+}
+
+fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
+    let source = run.source.clone().unwrap_or_default();
+    let target = run.target.clone().unwrap_or_default();
+    Ok(match run.stage {
+        0 => { world.write_message(OpenManagedFile {path:assets.join(NAME)}); true }
+        1 => {
+            if !ready(world) || !remember_ids(world,run) { return Ok(false); }
+            run.baseline = Some(proof(world)?);
+            let source = run.source.clone().unwrap();
+            action(world,run,window,Action::State(LayerKind::Base,source))
+        }
+        2 => preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == run.source.as_ref())
+            && action(world,run,window,Action::State(LayerKind::Base,target.clone())),
+        3 => {
+            if !waiting_for_target(world, run) { return Ok(false); }
+            if world.resource::<Studio>().rule_target.as_ref() != run.target.as_ref() { return Err("等待条件时丢失点击目标".into()); }
+            run.checks.insert("condition_wait".into(),json!(true)); action(world,run,window,Action::PreviewInputs)
+        }
+        4 => action(world,run,window,Action::InputActivity(LayerKind::Base,source.clone())),
+        5 => action(world,run,window,Action::Confirm),
+        6 => waiting_for_target(world, run)
+            && action(world,run,window,Action::PreviewInputs),
+        7 => action(world,run,window,Action::InputActivity(LayerKind::Base,source.clone())),
+        8 => action(world,run,window,Action::Confirm),
+        9 => {
+            let Some((player,layer)) = preview_layer(world) else { return Ok(false); };
+            if Some(&layer.state) != run.target.as_ref() { return Ok(false); }
+            if layer.blend_progress < 1. {
+                if layer.transition.as_ref() != run.edge.as_ref() { return Err("实时点击未采用作者创建的规则".into()); }
+                let two_weights = world.get::<AnimationPlayer>(player).is_some_and(|player| player.playing_animations()
+                    .filter(|(_,clip)| (0.02..0.98).contains(&clip.weight())).count() == 2);
+                if two_weights && run.blend_seconds.is_none() {
+                    let now = world.resource::<Time<Real>>().elapsed_secs_f64();
+                    let (at,progress) = *run.first_mix.get_or_insert((now,layer.blend_progress));
+                    if layer.blend_progress - progress >= 0.15 { run.blend_seconds = Some((now-at)/f64::from(layer.blend_progress-progress)); }
+                }
+                return Ok(false);
+            }
+            if run.blend_seconds.is_none() { return Err("没有观察到两段动画的真实中间混合权重".into()); }
+            let Some((joint,y)) = preview_pose(world,player) else { return Ok(false); };
+            if let Some((first_joint,first_y)) = run.first_pose && first_joint == joint {
+                let delta = (y-first_y).abs(); if delta <= 0.02 { return Ok(false); }
+                run.pose_delta = Some(delta); run.checks.insert("condition_resume".into(),json!(true)); true
+            } else { run.first_pose = Some((joint,y)); false }
+        }
+        10 => action(world,run,window,Action::State(LayerKind::Base,source.clone())),
+        11 => {
+            if !preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == run.source.as_ref() && layer.blend_progress == 1. && layer.transition.is_none()) { return Ok(false); }
+            run.checks.insert("direct".into(),json!(true)); unchanged(world,run)?;
+            run.checks.insert("document_unchanged".into(),json!(true)); true
+        }
+        _ => return capture(world,run),
+    })
+}
+
+fn delete_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
+    let path = assets.join(NAME);
+    Ok(match run.stage {
+        0 => { let tab = visible(world, |tab:&SceneEditorSidebarTabButton| tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)); click(world,&mut run.pending_click,window,tab) }
+        1 => { world.resource_mut::<EditorProjectFileCatalog>().request_folder("assets")?; world.write_message(OpenManagedFile {path}); true }
+        2 => {
+            if !ready(world) || proof(world)?.dirty || !world.resource::<ProjectBrowserState>().assets_visible() { return Ok(false); }
+            let catalog = world.resource::<EditorAssetCatalog>();
+            let Some(index) = catalog.entries.iter().position(|entry| entry.asset_path == NAME) else { return Ok(false); };
+            let row = visible(world, |row:&SceneEditorAssetRow| row.entry_index == Some(index));
+            let Some(at) = row.and_then(|row| world.get::<UiGlobalTransform>(row)).map(|t| t.translation.as_dvec2()) else { return Ok(false); };
+            if !right_click(world,&mut run.right,window,at) { return Ok(false); }
+            let selection = &world.resource::<FixedFileSelection>().selected;
+            if selection.len() != 1 || selection.first().is_none_or(|selected| path_key(selected) != path_key(&path)) { return Err("文件回收没有选中本轮状态机".into()); }
+            true
+        }
+        3 => file_action(world,run,window,FileAction::Delete),
+        4 => file_action(world,run,window,FileAction::Confirm),
+        5 => {
+            let files = world.resource::<FileManagerState>();
+            let Some(receipt) = files.receipts().rfind(|r| r.kind == FileOperationKind::Delete) else { return Ok(false); };
+            if let Some(error) = &receipt.error { return Err(error.clone()); }
+            if path.exists() || !receipt.change_for(&path).is_some_and(|(change,_)| !change.source_retained) { return Err("回收回执与磁盘状态不符".into()); }
+            !world.resource::<DocumentState>().tabs().any(|tab| tab.path == NAME)
+        }
+        _ => return capture(world,run),
+    })
+}
+
+fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
+    let assets = run.work.join("project/assets");
+    let context = world.get_resource::<FileManagerState>().is_some_and(|files| files.service_context() != 0);
+    let matches = world.get_resource::<EditorProjectFileCatalog>().and_then(|c| c.asset_root())
+        .map(crate::ui::external_files::platform_path).is_some_and(|root| root == crate::ui::external_files::platform_path(&assets));
+    if !world.resource::<crate::resources::SceneEditorState>().open || !context || !matches { return Ok(false); }
+    let edge = run.edge.clone().unwrap_or_default();
+    match run.phase.as_str() {
+        "edit" => edit_step(world,run,window,&assets),
+        "preview" => preview_step(world,run,window,&assets),
+        "delete" => delete_step(world,run,window,&assets),
+        _ => Ok(match run.stage {
+            0 => { world.write_message(OpenManagedFile {path:assets.join(NAME)}); true }
+            1 => {
+                if !ready(world) || !remember_ids(world,run) { return Ok(false); }
+                let source = run.source.clone().unwrap();
+                action(world,run,window,Action::State(LayerKind::Base,source))
+            }
+            2 => action(world,run,window,Action::Edge(LayerKind::Base,edge)),
+            3 => verify_toolbars(world)?,
+            _ => return capture(world,run),
+        }),
+    }
 }
 
 fn capture(world: &mut World, run: &mut Run) -> Result<bool, String> {
-    let path = run.work.join(format!("controller-{}.png", run.phase));
-    run.shot = evidence::capture(world, &mut run.capture, &path)?;
+    run.shot = evidence::capture(world,&mut run.capture,&run.work.join(format!("controller-{}.png",run.phase)))?;
     Ok(false)
 }
 
 fn drive(world: &mut World) {
-    world.resource_scope(|world, mut run: Mut<Run>| {
+    world.resource_scope(|world,mut run:Mut<Run>| {
         if run.stage == usize::MAX { return; }
-        let Some(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next()
-        else { return; };
+        let Some(window) = world.query_filtered::<Entity,With<PrimaryWindow>>().iter(world).next() else { return; };
         let error = if run.since.elapsed() > Duration::from_secs(35) {
-            Some(format!(
-                "状态图验收步骤 {} 等待超时；图 {:?}；文件窗口 {:?}；当前文件 {:?}；按钮 {:?}；工程资产根 {:?}；视口存在 {}",
-                run.stage, world.resource::<Studio>().notice,
-                world.get_resource::<crate::ui::file_manager::FileManagerState>().map(|files| files.notice.as_str()),
-                world.resource::<DocumentState>().current().map(|doc| (&doc.path, &doc.status)),
-                run.pending_click.map(|(entity, pressed)| (entity, pressed, world.get::<feathrise_editor_ui::UiInteraction>(entity))),
-                world.get_resource::<crate::asset_catalog::project_files::EditorProjectFileCatalog>()
-                    .and_then(|catalog| catalog.asset_root()),
-                world.contains_resource::<crate::resources::SceneEditorViewportState>(),
-            ))
-        } else {
-            match step(world, &mut run, window) {
-                Ok(true) => { run.stage += 1; run.since = Instant::now(); None }
-                Ok(false) => None,
-                Err(error) => Some(error),
-            }
-        };
+            Some(format!("状态机 {} 阶段步骤 {} 超时；控制器 {:?}；文档 {:?}；按钮 {:?}",run.phase,run.stage,
+                world.resource::<Studio>().notice,world.resource::<DocumentState>().current().map(|doc| (&doc.path,&doc.status)),run.pending_click))
+        } else { match step(world,&mut run,window) { Ok(true) => {run.stage+=1;run.since=Instant::now();None} Ok(false) => None,Err(error) => Some(error) } };
         if error.is_none() && run.shot.is_none() { return; }
-        let report = run.work.join(format!("controller-{}.json", run.phase));
-        let saved = evidence::report(&report, &json!({"passed":error.is_none(),"error":error,
-            "stage":run.stage,"screenshot":run.shot,"native_os_input_verified":false}));
-        run.stage = usize::MAX;
-        world.write_message(if error.is_none() && saved.is_ok() { AppExit::Success } else { AppExit::error() });
+        let native = world.get::<Window>(window).map(|w| json!({"pid":std::process::id(),"title":w.title,"visible":w.visible}));
+        let mut report = json!({"passed":error.is_none(),"error":error,"stage":run.stage,"window":native,
+            "screenshot":run.shot,"screenshots":run.screenshots,"checks":run.checks,
+            "blend":run.blend_seconds.map(|s|json!({"edge":run.edge,"observed_seconds":s})),
+            "pose":run.pose_delta.map(|d|json!({"joint":JOINT,"translation_y_delta":d})),
+            "native_os_input_verified":false,"asset_picker_input":"原选择按钮与生产选片回执；未覆盖系统文件对话框"});
+        for key in ["direct","condition_wait","condition_resume","document_unchanged"] { report[key] = run.checks.get(key).cloned().unwrap_or(json!(false)); }
+        let saved = evidence::report(&run.work.join(format!("controller-{}.json",run.phase)),&report);
+        run.stage=usize::MAX;
+        world.write_message(if error.is_none() && saved.is_ok() {AppExit::Success} else {AppExit::error()});
     });
 }

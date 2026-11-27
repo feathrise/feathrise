@@ -1,66 +1,59 @@
-//! 动画图、属性与模型画布在原文档标签显示；骨骼画面继续使用现有资产相机。
+//! 状态和规则只在主界面选择；新建、编辑使用草稿弹框，预览沿用真实资产相机。
 
 mod input;
-pub(super) use input::{gestures, input, picks};
+pub(super) use input::{input, picks, preview_controls};
 
-use super::{Selection, Studio, active};
+use super::{Dialog, Selection, Studio, active, state_conditions};
+use crate::components::SceneEditorRoot;
 use crate::ui::asset_preview::documents::{DocumentState, components::DocumentCenterHost};
-use bevy::{prelude::*, text::EditableText, ui::{FocusPolicy, RelativeCursorPosition, UiTransform}};
+use crate::ui::management_dialogs::scene as modal;
+use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, text::{EditableText, LineBreak}, ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_ui::{InteractionButton, UiInteraction, colors as c, localization::EditorLocale};
-use feathrise_scene::character_animation::{ConditionTest, ControllerStatus, LayerKind, Mask, Value};
-use std::collections::{HashMap, HashSet};
+use feathrise_scene::character_animation::{Condition, ConditionTest, ControllerAsset, ControllerStatus, LayerKind, Transition, Value};
+use std::collections::HashSet;
 
 #[derive(Component)]
 pub(super) struct Panel;
 #[derive(Component)]
-pub(super) struct Canvas;
+pub(super) struct StateList;
 #[derive(Component)]
-pub(super) struct Inspector;
+pub(super) struct TransitionList;
 #[derive(Component)]
-pub(super) struct Details;
+pub(super) struct ListScroll;
 #[derive(Component)]
-pub(super) struct SceneBody;
+pub(super) struct PreviewControls;
 #[derive(Component)]
 pub(super) struct Notice;
 #[derive(Component)]
+pub(super) struct CurrentStatus;
+#[derive(Component)]
+pub(super) struct RuleRow;
+#[derive(Component)]
+pub(super) struct StateStatus(pub LayerKind, pub String);
+#[derive(Component)]
 pub(crate) struct ControllerPreviewHost;
-
-#[derive(Component, Clone)]
-pub(super) struct GraphNode(pub String);
-
 #[derive(Component)]
-pub(super) struct EdgeLine(String);
-
+pub(super) struct DialogOverlay;
 #[derive(Component)]
-pub(super) struct WireLine;
-
+pub(super) struct DialogBody;
 #[derive(Component)]
-pub(super) struct SpeedSlider;
+pub(super) struct DialogNotice;
 #[derive(Component)]
-pub(super) struct PreviewValue(String);
+pub(super) struct DialogSlots { header: Entity, body: Entity, footer: Entity }
 
 #[derive(Component, Clone, PartialEq, Eq)]
 pub(super) enum Action {
-    Layer(LayerKind), Template, NewState, DeleteState, Initial, StateSettings, ToggleLoop,
-    ToggleMask, Clip, ClearClip, PickModel, Save, Reload, Undo, Redo, Source, Fit,
-    State(String), Port(String), Edge(String),
-    EdgeSettings, EdgeExit, DeleteEdge, Priority(bool),
-    AddCondition, RemoveCondition(usize), ConditionParameter(usize), ConditionTest(usize),
-    AddParameter, Parameter(String), ParameterKind, ParameterSettings, DeleteParameter,
-    Playback, Step, TestBool(String), TestFloat(String), TestTrigger(String), UpperBody,
+    NewState, EditState, DeleteState, NewRule, EditRule, DeleteRule,
+    State(LayerKind, String), Edge(LayerKind, String), Target(LayerKind, String),
+    TargetChoice(String), NewTarget, Confirm, Cancel, ToggleLoop, ToggleInitial,
+    Clip, ClearClip, PickModel, Playback, PreviewInputs, CancelRequest, Step,
+    AddCondition, RemoveCondition(usize), ChooseCondition(usize),
+    ConditionState(usize, LayerKind, String), ConditionTest(usize), Blend(bool), AfterEnd,
+    InputActivity(LayerKind, String), InputBool(String), InputFloat(String), InputTrigger(String),
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub(super) enum Field { Name, Seconds, Threshold(usize), InitialValue, TestValue(String), UpperBody }
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Gesture {
-    Moving { id: String, initial: Vec2, at: Vec2 },
-    Panning,
-    Wire { from: String, at: Vec2 },
-}
-
-pub(super) const CARD: Vec2 = Vec2::new(138.0, 42.0);
+pub(super) enum Field { Name, Seconds, Threshold(usize), TestValue(String) }
 
 #[derive(Clone, Copy)]
 struct Words(bool);
@@ -75,484 +68,474 @@ fn font(handle: &Handle<Font>, size: f32) -> TextFont {
 }
 
 fn row() -> Node {
-    Node {
-        width: percent(100.0), min_width: px(0.), column_gap: px(4.), row_gap: px(3.),
-        align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, flex_shrink: 0., ..default()
-    }
+    Node { width: percent(100), min_width: px(0), column_gap: px(6), row_gap: px(5),
+        align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, flex_shrink: 0., ..default() }
+}
+
+fn column() -> Node {
+    Node { width: percent(100), min_width: px(0), min_height: px(0),
+        flex_direction: FlexDirection::Column, row_gap: px(7), ..default() }
 }
 
 fn caption(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, value: impl Into<String>, color: Color) {
-    parent.spawn((Text::new(value), font(h, 11.), TextColor(color), Pickable::IGNORE));
+    parent.spawn((Text::new(value), font(h, 12.), TextColor(color),
+        // 短标签按真实文字宽度参与布局，不能把“新建”等按钮压成单字竖排。
+        TextLayout::no_wrap(), Pickable::IGNORE, Node { flex_shrink: 0., ..default() }));
 }
 
-fn button(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, value: impl Into<String>, action: Action) {
-    parent.spawn((
-        InteractionButton, action, FocusPolicy::Block,
-        Node {
-            min_height: px(23.), align_items: AlignItems::Center,
-            padding: UiRect::horizontal(px(5.)), border: UiRect::all(px(1.)),
-            border_radius: BorderRadius::all(px(3.)), ..default()
-        },
-        BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK),
-    )).with_children(|p| caption(p, h, value, c::TEXT_PRIMARY));
+fn paragraph(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, value: impl Into<String>, color: Color) {
+    parent.spawn((Text::new(value), font(h, 12.), TextColor(color),
+        TextLayout::linebreak(LineBreak::AnyCharacter), Pickable::IGNORE,
+        Node { width: percent(100), min_width: px(0), flex_shrink: 1., ..default() }));
 }
 
-fn field(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, kind: Field, value: &str) {
-    let mut input = EditableText { allow_newlines: false, ..default() };
-    crate::ui::text_input::replace_single_line_value(&mut input, value, None);
-    parent.spawn((
-        kind, crate::ui::text_input::EditorTextInput, bevy::input_focus::tab_navigation::TabIndex(0),
-        FocusPolicy::Block, input, bevy::text::TextCursorStyle::default(), TextLayout::no_wrap(),
-        font(h, 11.), TextColor(c::TEXT_VALUE), BackgroundColor(c::INPUT_BG), BorderColor::all(c::COPPER_BORDER_WEAK),
-        Node {
-            min_width: px(60.), flex_grow: 1., flex_basis: px(60.), height: px(22.),
-            border: UiRect::all(px(1.)), padding: UiRect::horizontal(px(3.)),
-            overflow: Overflow::clip(), ..default()
-        },
-    ));
+fn button(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: impl Into<String>, action: Action) {
+    action_button(parent, h, label, action, true, None);
 }
 
-pub(super) fn mount(
-    mut commands: Commands,
-    hosts: Query<Entity, Added<DocumentCenterHost>>,
-    server: Res<AssetServer>,
-) {
+fn action_button(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: impl Into<String>,
+    action: Action, enabled: bool, width: Option<f32>)
+{
+    let mut entity = parent.spawn((InteractionButton, action, FocusPolicy::Block,
+        Node { width: width.map_or(Val::Auto, px), min_width: px(0), max_width: percent(100),
+            min_height: px(26), align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+            padding: UiRect::axes(px(8), px(4)), border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(3)), flex_shrink: 1., ..default() },
+        BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK)));
+    if !enabled { entity.insert(bevy::ui::InteractionDisabled); }
+    entity.with_children(|p| caption(p, h, label, c::TEXT_PRIMARY));
+}
+
+fn management_actions(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words,
+    title: &str, actions: [Action; 3], create: bool, selected: bool)
+{
+    parent.spawn(row()).with_children(|p| {
+        caption(p, h, title, c::TEXT_PRIMARY);
+        p.spawn(Node { flex_grow: 1., ..default() });
+        p.spawn(Node { min_width: px(0), column_gap: px(4), row_gap: px(4), flex_wrap: FlexWrap::Wrap, ..default() })
+            .with_children(|p| {
+                // 同类列表共用文字、顺序、禁用规则和尺寸，删除不藏在详情里。
+                for (label, action, enabled) in [
+                    (w.label("新建", "New"), actions[0].clone(), create),
+                    (w.label("编辑", "Edit"), actions[1].clone(), selected),
+                    (w.label("删除", "Delete"), actions[2].clone(), selected),
+                ] { action_button(p, h, label, action, enabled, Some(if w.0 { 58. } else { 44. })); }
+            });
+    });
+}
+
+fn field(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: &str, kind: Field, value: &str) {
+    parent.spawn(column()).with_children(|p| {
+        caption(p, h, label, c::TEXT_MUTED);
+        let mut input = EditableText { allow_newlines: false, ..default() };
+        crate::ui::text_input::replace_single_line_value(&mut input, value, None);
+        p.spawn((kind, crate::ui::text_input::EditorTextInput, bevy::input_focus::tab_navigation::TabIndex(0),
+            FocusPolicy::Block, input, bevy::text::TextCursorStyle::default(), TextLayout::no_wrap(),
+            font(h, 12.), TextColor(c::TEXT_VALUE), BackgroundColor(c::INPUT_BG), BorderColor::all(c::COPPER_BORDER_WEAK),
+            Node { width: percent(100), min_width: px(0), height: px(28), padding: UiRect::axes(px(6), px(3)),
+                border: UiRect::all(px(1)), overflow: Overflow::clip(), ..default() }));
+    });
+}
+
+fn toggle(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, label: &str, value: bool, action: Action) {
+    parent.spawn(row()).with_children(|p| {
+        caption(p, h, label, c::TEXT_MUTED);
+        button(p, h, if value { w.label("是", "Yes") } else { w.label("否", "No") }, action);
+    });
+}
+
+pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentCenterHost>>,
+    roots: Query<Entity, With<SceneEditorRoot>>, overlays: Query<(), With<DialogOverlay>>, server: Res<AssetServer>)
+{
     let h = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
     for host in &hosts {
         commands.entity(host).with_children(|parent| {
-            parent.spawn((
-                Panel,
-                Node {
-                    display: Display::None, width: percent(100.), height: percent(100.),
-                    min_width: px(0.), min_height: px(0.), flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(px(5.)), row_gap: px(4.), overflow: Overflow::clip(), ..default()
-                },
-                BackgroundColor(c::PANEL_BG_STRONG),
-            )).with_children(|p| {
-                p.spawn((SceneBody, row()));
-                p.spawn(Node {
-                    width: percent(100.), flex_grow: 1., min_height: px(0.), column_gap: px(5.), ..default()
-                }).with_children(|body| {
-                    body.spawn((
-                        Canvas, RelativeCursorPosition::default(), UiInteraction::default(),
-                        Node {
-                            flex_grow: 1., flex_basis: px(0.), min_width: px(0.),
-                            position_type: PositionType::Relative,
-                            overflow: Overflow::clip(), ..default()
-                        },
-                        FocusPolicy::Block, BackgroundColor(c::INPUT_BG),
-                    ));
-                    body.spawn((Inspector, RelativeCursorPosition::default(), ScrollPosition::default(), Node {
-                        width: percent(35.), max_width: px(355.), min_width: px(130.),
-                        flex_direction: FlexDirection::Column, row_gap: px(4.),
-                        overflow: Overflow::scroll_y(), ..default()
-                    })).with_children(|side| {
-                        side.spawn((ControllerPreviewHost, Node {
-                            width: percent(100.), flex_direction: FlexDirection::Column, ..default()
-                        }));
-                        side.spawn((Details, Node {
-                            width: percent(100.), flex_direction: FlexDirection::Column,
-                            row_gap: px(4.), ..default()
-                        }));
-                    });
+            parent.spawn((Panel, Node { display: Display::None, height: percent(100), padding: UiRect::all(px(6)),
+                overflow: Overflow::clip(), ..column() }, BackgroundColor(c::PANEL_BG_STRONG))).with_children(|p| {
+                p.spawn(Node { flex_grow: 1., flex_basis: px(0), min_height: px(105), width: percent(100), column_gap: px(8), ..default() }).with_children(|p| {
+                    p.spawn((StateList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                        Node { width: percent(27), max_width: px(250), min_width: px(155), padding: UiRect::all(px(6)),
+                            overflow: Overflow::scroll_y(), ..column() }, BackgroundColor(c::PANEL_BG_SECTION)));
+                    p.spawn((TransitionList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                        Node { flex_grow: 1., flex_basis: px(0), padding: UiRect::all(px(6)), overflow: Overflow::scroll_y(), ..column() }));
                 });
-                p.spawn((Notice, Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED)));
+                p.spawn((PreviewControls, row()));
+                p.spawn((CurrentStatus, Text::default(), font(&h, 12.), TextColor(c::TEXT_PRIMARY),
+                    TextLayout::linebreak(LineBreak::AnyCharacter), Pickable::IGNORE));
+                // 真实模型宿主保持稳定，重绘列表和弹框不能拆掉相机及动画时钟。
+                p.spawn((ControllerPreviewHost, Node { flex_grow: 1., flex_basis: px(0), min_height: px(100), ..column() }));
+                p.spawn((Notice, Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED), Pickable::IGNORE));
             });
         });
     }
+    if overlays.is_empty() && let Ok(root) = roots.single() {
+        // 模态挂到编辑器根，遮罩阻断全局命令及侧栏点透；隐藏后立即释放命中层。
+        let overlay = commands.spawn((DialogOverlay, ChildOf(root), GlobalZIndex(890), Visibility::Hidden,
+            UiInteraction::default(), FocusPolicy::Pass, Node { display: Display::None, position_type: PositionType::Absolute,
+                left: px(0), top: px(0), width: percent(100), height: percent(100), padding: UiRect::all(px(8)),
+                align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
+            BackgroundColor(c::DIALOG_BACKDROP))).id();
+        let frame = commands.spawn((ChildOf(overlay), TabGroup::modal(),
+            Node { max_height: percent(94), ..modal::panel_node() }, BackgroundColor(c::DIALOG_BG), BorderColor::all(c::DIALOG_BORDER))).id();
+        let header = commands.spawn((ChildOf(frame), Node { flex_shrink: 0., ..column() })).id();
+        let body = commands.spawn((ChildOf(frame), DialogBody, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+            // 正文按窗口剩余空间收缩滚动，标题和操作固定，不使用确认框190px正文上限。
+            Node { flex_shrink: 1., max_height: percent(100), padding: UiRect::right(px(4)), overflow: Overflow::scroll_y(), ..column() })).id();
+        commands.spawn((ChildOf(frame), DialogNotice, Text::default(), font(&h, 11.), TextColor(c::TEXT_VALUE),
+            TextLayout::linebreak(LineBreak::AnyCharacter), Pickable::IGNORE));
+        let footer = commands.spawn((ChildOf(frame), modal::footer_node())).id();
+        commands.entity(overlay).insert(DialogSlots { header, body, footer });
+    }
 }
 
-pub(super) fn present(
-    mut commands: Commands,
-    studio: Res<Studio>,
-    docs: Res<DocumentState>,
-    editor: Res<crate::resources::SceneEditorState>,
-    locale: Option<Res<EditorLocale>>,
-    server: Res<AssetServer>,
-    mut panels: Query<(Entity, &mut Node), With<Panel>>,
-    toolbar: Query<(Entity, Option<&Children>), With<SceneBody>>,
-    canvases: Query<(Entity, Option<&Children>), With<Canvas>>,
-    details: Query<(Entity, Option<&Children>), With<Details>>,
-    mut painted: Local<Option<(Entity, u64, bool)>>,
-) {
+fn clear(commands: &mut Commands, entity: Entity, children: &Query<&Children>) {
+    if let Ok(old) = children.get(entity) { for child in old.iter() { commands.entity(child).despawn(); } }
+}
+
+pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<DocumentState>,
+    editor: Res<crate::resources::SceneEditorState>, locale: Option<Res<EditorLocale>>, server: Res<AssetServer>,
+    mut panels: Query<(Entity, &mut Node), (With<Panel>, Without<DialogOverlay>)>,
+    states: Query<Entity, With<StateList>>, transitions: Query<Entity, With<TransitionList>>,
+    controls: Query<Entity, With<PreviewControls>>, children: Query<&Children>,
+    mut dialogs: Query<(Entity, &DialogSlots, &mut Node, &mut Visibility, &mut FocusPolicy, &mut UiInteraction), (With<DialogOverlay>, Without<Panel>)>,
+    mut painted: Local<Option<(Entity, u64, bool)>>, mut modal_painted: Local<Option<(Entity, String, bool, bool)>>)
+{
     let Ok((panel, mut node)) = panels.single_mut() else { return; };
     let visible = editor.open && active(&docs).is_some();
     let display = if visible { Display::Flex } else { Display::None };
     if node.display != display { node.display = display; }
-    if !visible { return; }
     let english = matches!(locale.as_deref(), Some(EditorLocale::English));
-    let key = (panel, studio.visual_revision, english);
-    if *painted == Some(key) { return; }
-    let (Ok((top, top_old)), Ok((graph, graph_old)), Ok((props, props_old))) =
-        (toolbar.single(), canvases.single(), details.single()) else { return; };
-    *painted = Some(key);
-    for children in [top_old, graph_old, props_old].into_iter().flatten() {
-        for child in children.iter() { commands.entity(child).despawn(); }
-    }
-    let h = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
     let w = Words(english);
-    commands.entity(top).with_children(|p| {
-        for (zh, en, action) in [
-            ("保存", "Save", Action::Save), ("撤销", "Undo", Action::Undo), ("重做", "Redo", Action::Redo),
-            ("重新载入", "Reload", Action::Reload), ("源码", "Source", Action::Source),
-        ] { button(p, &h, w.label(zh, en), action); }
-        if studio.definition.is_some() {
-            for (zh, en, action) in [
-                ("人形模板", "Humanoid template", Action::Template),
-                ("移动层", "Movement", Action::Layer(LayerKind::Movement)),
-                ("动作层", "Action", Action::Layer(LayerKind::Action)),
-                ("添加状态", "Add state", Action::NewState),
-                ("适应窗口", "Fit graph", Action::Fit),
-            ] { button(p, &h, w.label(zh, en), action); }
-        }
-    });
-    let Some(definition) = &studio.definition else { return; };
-    if let Some(layer) = studio.layer() {
-        commands.entity(graph).with_children(|p| {
-            p.spawn((
-                WireLine, Pickable::IGNORE,
-                Node { display: Display::None, position_type: PositionType::Absolute, ..default() },
-                UiTransform::default(), BackgroundColor(c::TEXT_VALUE),
-            ));
-            for edge in &layer.transitions {
-                p.spawn((
-                    EdgeLine(edge.id.clone()), Pickable::IGNORE,
-                    Node { position_type: PositionType::Absolute, height: px(2.), ..default() },
-                    UiTransform::default(),
-                    BackgroundColor(c::COPPER_BORDER),
-                ));
-            }
-            for state in &layer.states {
-                let label = if state.id == layer.initial { format!("◇ {}", state.name) } else { state.name.clone() };
-                p.spawn((
-                    GraphNode(state.id.clone()), Action::State(state.id.clone()), InteractionButton,
-                    RelativeCursorPosition::default(), FocusPolicy::Block,
-                    Node {
-                        position_type: PositionType::Absolute, min_width: px(0.), align_items: AlignItems::Center,
-                        justify_content: JustifyContent::SpaceBetween, padding: UiRect::all(px(5.)),
-                        border: UiRect::all(px(1.)), border_radius: BorderRadius::all(px(4.)),
-                        overflow: Overflow::clip(), ..default()
-                    },
-                    BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK),
-                )).with_children(|p| {
-                    p.spawn((Text::new(label), font(&h, 11.), TextLayout::no_wrap(), TextColor(c::TEXT_PRIMARY), Pickable::IGNORE,
-                        Node { min_width: px(0.), overflow: Overflow::clip(), ..default() }));
-                    button(p, &h, "●", Action::Port(state.id.clone()));
-                });
-            }
-            for edge in &layer.transitions {
-                p.spawn((
-                    Action::Edge(edge.id.clone()), InteractionButton, FocusPolicy::Block,
-                    Node {
-                        position_type: PositionType::Absolute, width: px(24.), height: px(20.),
-                        align_items: AlignItems::Center, justify_content: JustifyContent::Center,
-                        border_radius: BorderRadius::all(px(3.)), ..default()
-                    },
-                    BackgroundColor(c::SLOT_BG),
-                    UiTransform::default(),
-                )).with_children(|p| caption(p, &h, "›", c::TEXT_PRIMARY));
-            }
-        });
-    }
-    commands.entity(props).with_children(|p| {
-        match studio.selected.as_ref() {
-            Some(Selection::State(id)) => {
-                if let Some(state) = studio.layer().and_then(|l| l.states.iter().find(|state| &state.id == id)) {
-                    p.spawn(row()).with_children(|r| {
-                        caption(r, &h, w.label("状态", "State"), c::TEXT_MUTED);
-                        field(r, &h, Field::Name, &state.name);
-                        button(r, &h, w.label("应用", "Apply"), Action::StateSettings);
-                    });
-                    if let Some(clip) = &state.clip {
-                        caption(p, &h, format!("{} · {}", clip.path, clip.name), c::TEXT_VALUE);
-                    } else {
-                        caption(p, &h, w.label("尚未绑定动作片段", "No clip assigned"), c::TEXT_MUTED);
-                    }
-                    p.spawn(row()).with_children(|r| {
-                        button(r, &h, w.label("选择片段", "Choose clip"), Action::Clip);
-                        if state.clip.is_some() { button(r, &h, w.label("清除片段", "Clear clip"), Action::ClearClip); }
-                        button(r, &h, if state.looping { w.label("循环 ✓", "Loop ✓") } else {
-                            w.label("循环", "Loop") }, Action::ToggleLoop);
-                        if studio.layer == LayerKind::Action {
-                            let mask = if matches!(state.mask, Mask::UpperBody) {
-                                w.label("上半身", "Upper body")
-                            } else { w.label("全身", "Full body") };
-                            button(r, &h, mask, Action::ToggleMask);
-                        }
-                        button(r, &h, w.label("设为默认", "Set default"), Action::Initial);
-                        button(r, &h, w.label("删除状态", "Delete state"), Action::DeleteState);
-                    });
-                }
-            }
-            Some(Selection::Edge(id)) => {
-                if let Some(layer) = studio.layer()
-                    && let Some(edge) = layer.transitions.iter().find(|edge| &edge.id == id)
-                {
-                    let state_name = |id: &str| layer.states.iter().find(|state| state.id == id)
-                        .map(|state| state.name.clone()).unwrap_or_else(|| id.to_owned());
-                    caption(p, &h, format!("{} → {}", state_name(&edge.from), state_name(&edge.to)), c::TEXT_PRIMARY);
-                    p.spawn(row()).with_children(|r| {
-                        caption(r, &h, w.label("混合秒数", "Blend (s)"), c::TEXT_MUTED);
-                        field(r, &h, Field::Seconds, &edge.blend_seconds.to_string());
-                        button(r, &h, w.label("应用", "Apply"), Action::EdgeSettings);
-                    });
-                    p.spawn(row()).with_children(|r| {
-                        button(r, &h, if edge.exit_on_finish { w.label("播完再切 ✓", "Wait for end ✓") } else {
-                            w.label("播完再切", "Wait for end") }, Action::EdgeExit);
-                        button(r, &h, w.label("提高优先级", "Move up"), Action::Priority(true));
-                        button(r, &h, w.label("降低优先级", "Move down"), Action::Priority(false));
-                        button(r, &h, w.label("删除过渡", "Delete transition"), Action::DeleteEdge);
-                    });
-                    for (i, condition) in edge.conditions.iter().enumerate() {
-                        p.spawn(row()).with_children(|r| {
-                            let name = definition.parameters.iter().find(|p| p.id == condition.parameter)
-                                .map_or(condition.parameter.as_str(), |p| p.name.as_str());
-                            button(r, &h, name, Action::ConditionParameter(i));
-                            let test = match condition.test {
-                                ConditionTest::Bool(true) => "= true",
-                                ConditionTest::Bool(false) => "= false",
-                                ConditionTest::Greater(_) => ">",
-                                ConditionTest::Less(_) => "<",
-                                ConditionTest::Triggered => w.label("已触发", "Triggered"),
-                            };
-                            button(r, &h, test, Action::ConditionTest(i));
-                            if let ConditionTest::Greater(n) | ConditionTest::Less(n) = condition.test {
-                                field(r, &h, Field::Threshold(i), &n.to_string());
-                            }
-                            button(r, &h, "×", Action::RemoveCondition(i));
-                        });
-                    }
-                    button(p, &h, w.label("添加条件", "Add condition"), Action::AddCondition);
-                }
-            }
-            Some(Selection::Parameter(id)) => {
-                if let Some(parameter) = definition.parameters.iter().find(|p| &p.id == id) {
-                    p.spawn(row()).with_children(|r| {
-                        field(r, &h, Field::Name, &parameter.name);
-                        button(r, &h, value_kind(w, &parameter.default), Action::ParameterKind);
-                        if !matches!(parameter.default, Value::Trigger) {
-                            let value = match parameter.default {
-                                Value::Bool(value) => value.to_string(),
-                                Value::Float(value) => value.to_string(),
-                                Value::Trigger => String::new(),
-                            };
-                            field(r, &h, Field::InitialValue, &value);
-                        }
-                        button(r, &h, w.label("应用", "Apply"), Action::ParameterSettings);
-                        button(r, &h, w.label("删除参数", "Delete parameter"), Action::DeleteParameter);
-                    });
-                }
-            }
-            None => caption(p, &h, w.label("拖动状态移动位置，从 ● 拉至目标状态创建过渡。", "Drag a state to move it. Drag ● to another state to connect."),
-                c::TEXT_MUTED),
-        }
-        p.spawn(row()).with_children(|r| {
-            caption(r, &h, w.label("参数", "Parameters"), c::TEXT_PRIMARY);
-            button(r, &h, "+", Action::AddParameter);
-            for parameter in &definition.parameters {
-                button(r, &h, &parameter.name, Action::Parameter(parameter.id.clone()));
-            }
-        });
-        p.spawn(row()).with_children(|r| {
-            caption(r, &h, w.label("模型预览", "Model preview"), c::TEXT_PRIMARY);
-            button(r, &h, w.label("选模型", "Choose model"), Action::PickModel);
-            button(r, &h, w.label("播放 / 暂停", "Play / pause"), Action::Playback);
-            button(r, &h, w.label("单步", "Step"), Action::Step);
-        });
-        p.spawn(row()).with_children(|r| {
-            caption(r, &h, w.label("上半身根骨骼", "Upper-body root"), c::TEXT_MUTED);
-            field(r, &h, Field::UpperBody, definition.upper_body_root.as_deref().unwrap_or_default());
-            button(r, &h, w.label("应用", "Apply"), Action::UpperBody);
-        });
-        for parameter in &definition.parameters {
-            p.spawn(row()).with_children(|r| {
-                caption(r, &h, &parameter.name, c::TEXT_MUTED);
-                match parameter.default {
-                    Value::Bool(_) => button(r, &h, w.label("切换", "Toggle"), Action::TestBool(parameter.id.clone())),
-                    Value::Float(value) => {
-                        if parameter.id == "speed" {
-                            // 滑条覆盖常用预览速度，精确值仍可在数值框输入。
-                            r.spawn((SpeedSlider, InteractionButton, RelativeCursorPosition::default(),
-                                FocusPolicy::Block, BackgroundColor(c::INPUT_ACTIVE_BG),
-                                BorderColor::all(c::COPPER_BORDER),
-                                Node { width: px(80.), height: px(13.), border: UiRect::all(px(1.)),
-                                    border_radius: BorderRadius::all(px(3.)), ..default() }));
-                        }
-                        field(r, &h, Field::TestValue(parameter.id.clone()), &value.to_string());
-                        button(r, &h, w.label("设值", "Set"), Action::TestFloat(parameter.id.clone()));
-                    }
-                    Value::Trigger => button(r, &h, w.label("触发", "Trigger"), Action::TestTrigger(parameter.id.clone())),
-                }
-                if !matches!(parameter.default, Value::Trigger) {
-                    r.spawn((PreviewValue(parameter.id.clone()), Text::default(), font(&h, 11.), TextColor(c::TEXT_VALUE), Pickable::IGNORE));
+    let h = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
+    let key = (panel, studio.visual_revision, english);
+    let redraw = *painted != Some(key);
+    if visible && redraw {
+        *painted = Some(key);
+        if let (Ok(state_list), Ok(rules), Ok(preview_controls)) = (states.single(), transitions.single(), controls.single()) {
+            for host in [state_list, rules, preview_controls] { clear(&mut commands, host, &children); }
+            commands.entity(state_list).with_children(|p| {
+                management_actions(p, &h, w, w.label("状态", "States"), [Action::NewState, Action::EditState, Action::DeleteState],
+                    studio.definition.is_some(), studio.source_state().is_some());
+                if let Some(definition) = &studio.definition {
+                    if definition.layers.iter().all(|layer| layer.states.is_empty()) { caption(p, &h, w.label("尚未创建状态", "No states yet"), c::TEXT_MUTED); }
+                    for layer in &definition.layers { for state in &layer.states {
+                        p.spawn((RuleRow, Action::State(layer.kind, state.id.clone()), InteractionButton, FocusPolicy::Block,
+                            Node { width: percent(100), min_width: px(0), min_height: px(34), padding: UiRect::all(px(6)),
+                                border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)),
+                                justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, column_gap: px(5), ..default() },
+                            BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|p| {
+                                paragraph(p, &h, &state.name, c::TEXT_PRIMARY);
+                                p.spawn((StateStatus(layer.kind, state.id.clone()), Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED), Pickable::IGNORE,
+                                    TextLayout::no_wrap(), Node { flex_shrink: 0., ..default() }));
+                            });
+                    } }
                 }
             });
+            commands.entity(rules).with_children(|p| {
+                management_actions(p, &h, w, w.label("规则", "Rules"), [Action::NewRule, Action::EditRule, Action::DeleteRule],
+                    studio.source_state().is_some(), matches!(studio.selected, Some(Selection::Edge(_))));
+                let Some(definition) = studio.definition.as_deref() else { return; };
+                let Some(layer) = studio.layer() else { return; };
+                let Some(source) = studio.source_state() else { return; };
+                let mut outgoing = layer.transitions.iter().filter(|edge| edge.from == source.id).peekable();
+                if outgoing.peek().is_none() { paragraph(p, &h, w.label("尚未创建规则；没有对应规则的请求可直接切换。", "No rules. Unconfigured requests switch directly."), c::TEXT_MUTED); }
+                for edge in outgoing {
+                    p.spawn(Node { width: percent(100), min_width: px(0), min_height: px(64), column_gap: px(5),
+                        align_items: AlignItems::Center, padding: UiRect::all(px(7)), border: UiRect::all(px(1)),
+                        border_radius: BorderRadius::all(px(3)), ..default() }).with_children(|r| {
+                        r.spawn(Node { width: percent(20), min_width: px(0), ..default() }).with_children(|p| paragraph(p, &h, &source.name, c::TEXT_PRIMARY));
+                        caption(r, &h, "→", c::TEXT_MUTED);
+                        r.spawn((RuleRow, Action::Edge(layer.kind, edge.id.clone()), InteractionButton, FocusPolicy::Block,
+                            Node { flex_grow: 1., flex_basis: px(0), min_width: px(0), padding: UiRect::all(px(6)),
+                                border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)), ..column() },
+                            BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|p| {
+                                paragraph(p, &h, rule_summary(w, edge, definition), c::TEXT_PRIMARY);
+                            });
+                        caption(r, &h, "→", c::TEXT_MUTED);
+                        r.spawn(Node { width: percent(24), min_width: px(0), ..column() }).with_children(|p| {
+                            if let Some(target) = layer.states.iter().find(|state| state.id == edge.to) { paragraph(p, &h, &target.name, c::TEXT_PRIMARY); }
+                            button(p, &h, if edge.to.is_empty() { w.label("选择目标", "Choose target") } else { w.label("更换目标", "Change target") }, Action::Target(layer.kind, edge.id.clone()));
+                        });
+                    });
+                }
+            });
+            commands.entity(preview_controls).with_children(|p| {
+                caption(p, &h, w.label("实时预览", "Live preview"), c::TEXT_PRIMARY);
+                button(p, &h, w.label("选择模型", "Choose model"), Action::PickModel);
+                action_button(p, &h, if studio.playing { w.label("暂停", "Pause") } else { w.label("播放", "Play") }, Action::Playback,
+                    studio.definition.as_ref().is_some_and(|definition| definition.preview_model.is_some()), None);
+                if !studio.playing { button(p, &h, w.label("单步", "Step"), Action::Step); }
+                if studio.definition.as_ref().is_some_and(|definition| !definition.parameters.is_empty() || state_conditions(definition).next().is_some()) {
+                    button(p, &h, w.label("预览输入", "Preview inputs"), Action::PreviewInputs);
+                }
+                if studio.rule_target.is_some() { button(p, &h, w.label("取消请求", "Cancel request"), Action::CancelRequest); }
+            });
         }
-    });
-}
-
-fn value_kind(w: Words, value: &Value) -> &'static str {
-    match value {
-        Value::Bool(_) => w.label("布尔", "Boolean"),
-        Value::Float(_) => w.label("数值", "Number"),
-        Value::Trigger => w.label("触发器", "Trigger"),
+    }
+    if let Ok((overlay, slots, mut node, mut visibility, mut focus, mut interaction)) = dialogs.single_mut() {
+        let shown = visible && studio.dialog.is_some() && studio.clip_target.is_none() && studio.model_picker.is_none();
+        let display = if shown { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+        visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
+        focus.set_if_neq(if shown { FocusPolicy::Block } else { FocusPolicy::Pass });
+        if !shown { interaction.set_if_neq(UiInteraction::None); }
+        if studio.dialog.is_none() { *modal_painted = None; }
+        if shown && (redraw || modal_painted.is_none()) && let Some(dialog) = &studio.dialog {
+            let key = (overlay, dialog_signature(dialog), english, studio.job.is_some());
+            if modal_painted.as_ref() != Some(&key) {
+                if modal_painted.as_ref().is_none_or(|old| old.0 != overlay || old.1.split(':').next() != key.1.split(':').next()) {
+                    commands.entity(slots.body).insert(ScrollPosition::default());
+                }
+                *modal_painted = Some(key);
+                for host in [slots.header, slots.body, slots.footer] { clear(&mut commands, host, &children); }
+                commands.entity(slots.header).with_children(|p| caption(p, &h, dialog_title(w, dialog), c::TEXT_PRIMARY));
+                commands.entity(slots.body).with_children(|p| render_dialog(p, &h, w, dialog, &studio));
+                commands.entity(slots.footer).with_children(|p| {
+                    action_button(p, &h, w.label("取消", "Cancel"), Action::Cancel, studio.job.is_none(), None);
+                    action_button(p, &h, w.label("确定", "OK"), Action::Confirm, studio.job.is_none(), None);
+                });
+            }
+        }
     }
 }
 
-fn screen(studio: &Studio, id: &str, position: [f32; 2]) -> Vec2 {
-    let position = match &studio.gesture {
-        Some(Gesture::Moving { id: dragged, at, .. }) if id == dragged => *at,
-        _ => Vec2::from_array(position),
-    };
-    studio.origin + position * studio.zoom
-}
-
-fn set_geometry(node: &mut Node, top_left: Vec2, size: Vec2) {
-    let (left, top, width, height) = (px(top_left.x), px(top_left.y), px(size.x), px(size.y));
-    if node.left != left || node.top != top || node.width != width || node.height != height {
-        (node.left, node.top, node.width, node.height) = (left, top, width, height);
+// 文本框自身保留正在输入的文本；播放器回执不重建模态草稿节点。
+fn dialog_signature(dialog: &Dialog) -> String {
+    match dialog {
+        Dialog::State { draft, .. } => format!("state:{}:{:?}:{}:{}:{:?}", draft.id, draft.kind, draft.looping, draft.initial, draft.clip),
+        Dialog::Rule(draft) => {
+            let conditions: Vec<_> = draft.conditions.iter().map(|condition| match condition {
+                Condition::State { layer, state, active } => format!("{layer:?}:{state}:{active}"),
+                Condition::Parameter { parameter, test: ConditionTest::Bool(value) } => format!("{parameter}:{value}"),
+                Condition::Parameter { parameter, test } => format!("{parameter}:{:?}", std::mem::discriminant(test)),
+            }).collect();
+            format!("rule:{}:{}:{}:{:?}:{conditions:?}", draft.id, draft.blend, draft.exit_on_finish, draft.choosing_condition)
+        }
+        Dialog::Target(draft) => format!("target:{}:{}", draft.edge, draft.to),
+        Dialog::Inputs(draft) => {
+            let mut activities: Vec<_> = draft.activities.iter().map(|(key, value)| format!("{key:?}:{value}")).collect();
+            let mut values: Vec<_> = draft.values.iter().map(|(id, value)| match value {
+                Value::Bool(value) => format!("{id}:{value}"), _ => format!("{id}:{:?}", std::mem::discriminant(value)),
+            }).collect();
+            activities.sort_unstable(); values.sort_unstable(); format!("inputs:{activities:?}:{values:?}:{:?}", draft.trigger)
+        }
     }
 }
 
-#[derive(PartialEq)]
-pub(super) struct PaintKey {
-    canvas: Entity,
-    revision: u64,
-    layer: LayerKind,
-    origin: Vec2,
-    zoom: f32,
-    gesture: Option<Gesture>,
-    active_state: Option<String>,
-    active_edge: Option<String>,
-}
-
-fn place_line(node: &mut Node, transform: &mut UiTransform, a: Vec2, b: Vec2) {
-    let delta = b - a;
-    let length = delta.length();
-    set_geometry(node, (a + b) * 0.5 - Vec2::new(length * 0.5, 1.), Vec2::new(length, 2.));
-    *transform = UiTransform::from_rotation(Rot2::radians(delta.y.atan2(delta.x)));
-}
-
-pub(super) fn feedback(
-    studio: Res<Studio>,
-    docs: Res<DocumentState>,
-    preview: Res<super::preview::ControllerPreviewRequest>,
-    statuses: Query<(&ControllerStatus, &feathrise_scene::character_animation::ControllerInputs)>,
-    mut nodes: Query<(&Action, &mut Node, &mut BackgroundColor, Option<&mut UiTransform>), (Without<EdgeLine>, Without<WireLine>)>,
-    mut edges: Query<(&EdgeLine, &mut Node, &mut UiTransform, &mut BackgroundColor), Without<WireLine>>,
-    mut wire: Query<(&mut Node, &mut UiTransform), With<WireLine>>,
-    canvas: Query<Entity, With<Canvas>>,
-    mut notice: Query<&mut Text, With<Notice>>,
-    mut values: Query<(&PreviewValue, &mut Text), Without<Notice>>,
-    mut painted: Local<Option<PaintKey>>,
-) {
-    if !docs.in_center() || docs.current().is_none_or(|doc| !super::owns_document(&doc.path, doc.mode)) {
-        *painted = None;
-        return;
+fn dialog_title(w: Words, dialog: &Dialog) -> &'static str {
+    match dialog {
+        Dialog::State { draft, .. } if draft.existing => w.label("编辑状态", "Edit state"),
+        Dialog::State { .. } => w.label("新建状态", "New state"),
+        Dialog::Rule(draft) if draft.existing => w.label("编辑规则", "Edit rule"),
+        Dialog::Rule(_) => w.label("新建规则", "New rule"),
+        Dialog::Target(_) => w.label("选择目标", "Choose target"),
+        Dialog::Inputs(_) => w.label("预览输入", "Preview inputs"),
     }
-    let live = preview.rig.and_then(|root| statuses.get(root).ok());
-    let status = live.map(|(status, _)| status);
-    let current = status.and_then(|status| status.layers.iter().find(|l| l.kind == studio.layer));
-    let Ok(canvas) = canvas.single() else { return; };
-    let key = PaintKey {
-        canvas,
-        revision: studio.visual_revision,
-        layer: studio.layer,
-        origin: studio.origin,
-        zoom: studio.zoom,
-        gesture: studio.gesture.clone(),
-        active_state: current.map(|l| l.state.clone()),
-        active_edge: current.and_then(|l| l.transition.clone()),
-    };
-    if painted.as_ref() != Some(&key) && let Some(layer) = studio.layer() {
-        *painted = Some(key);
-        let size = CARD * studio.zoom;
-        // 稳定帧不遍历整张图；图结构或镜头变化时复用一次邻接查找。
-        let states: HashMap<_, _> = layer.states.iter().map(|s| (s.id.as_str(), s)).collect();
-        let transitions: HashMap<_, _> = layer.transitions.iter().map(|e| (e.id.as_str(), e)).collect();
-        let directions: HashSet<_> = layer.transitions.iter().map(|e| (e.from.as_str(), e.to.as_str())).collect();
-        let state = |id: &str| states.get(id).copied();
-        let ends = |id: &str| {
-            let edge = transitions.get(id)?;
-            let from = state(&edge.from)?;
-            let to = state(&edge.to)?;
-            let from_top = screen(&studio, &from.id, from.position);
-            let to_top = screen(&studio, &to.id, to.position);
-            let rightward = from_top.x < to_top.x;
-            let a = from_top + Vec2::new(if rightward { size.x } else { 0. }, size.y * 0.5);
-            let b = to_top + Vec2::new(if rightward { 0. } else { size.x }, size.y * 0.5);
-            let offset = if directions.contains(&(edge.to.as_str(), edge.from.as_str())) {
-                // 两个相反方向的过渡都有独立命中点。
-                7. * if edge.from < edge.to { 1. } else { -1. }
-            } else { 0. };
-            Some((a + Vec2::Y * offset, b + Vec2::Y * offset))
-        };
-        for (action, mut node, mut color, transform) in &mut nodes {
-            match action {
-                Action::State(id) => if let Some(state) = state(id) {
-                    set_geometry(&mut node, screen(&studio, id, state.position), size);
-                    color.set_if_neq(BackgroundColor(if current.is_some_and(|l| &l.state == id) { c::TAB_ACTIVE_BG }
-                        else if studio.selected.as_ref().is_some_and(|s| matches!(s, Selection::State(v) if v == id)) { c::INPUT_ACTIVE_BG }
-                        else { c::SLOT_BG }));
-                },
-                Action::Edge(id) => if let Some((a, b)) = ends(id) {
-                    set_geometry(&mut node, (a + b) * 0.5 - Vec2::new(12., 10.), Vec2::new(24., 20.));
-                    if let Some(mut transform) = transform {
-                        let d = b - a;
-                        transform.set_if_neq(UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x))));
+}
+
+fn state_name(definition: &feathrise_scene::character_animation::ControllerDefinition, kind: LayerKind, id: &str) -> String {
+    definition.layers.iter().find(|layer| layer.kind == kind).and_then(|layer| layer.states.iter().find(|state| state.id == id))
+        .map_or_else(|| id.to_owned(), |state| state.name.clone())
+}
+
+fn condition_label(w: Words, condition: &Condition, definition: &feathrise_scene::character_animation::ControllerDefinition) -> String {
+    match condition {
+        Condition::State { layer, state, active } => format!("{}＝{}", state_name(definition, *layer, state), if *active { w.label("是", "Yes") } else { w.label("否", "No") }),
+        Condition::Parameter { parameter, test } => {
+            let name = definition.parameters.iter().find(|value| value.id == *parameter).map_or(parameter.as_str(), |value| value.name.as_str());
+            match test {
+                ConditionTest::Bool(value) => format!("{name}＝{}", if *value { w.label("是", "Yes") } else { w.label("否", "No") }),
+                ConditionTest::Greater(value) => format!("{name} > {value}"), ConditionTest::Less(value) => format!("{name} < {value}"),
+                ConditionTest::Triggered => format!("{name} {}", w.label("已触发", "triggered")),
+            }
+        }
+    }
+}
+
+fn rule_summary(w: Words, edge: &Transition, definition: &feathrise_scene::character_animation::ControllerDefinition) -> String {
+    let conditions = if edge.conditions.is_empty() { w.label("无条件", "No conditions").into() }
+        else { edge.conditions.iter().map(|value| condition_label(w, value, definition)).collect::<Vec<_>>().join(w.label("，", ", ")) };
+    let method = if edge.blend_seconds == 0. { w.label("直接切换", "Instant").into() }
+        else { format!("{} {} {}", w.label("混合", "Blend"), edge.blend_seconds, w.label("秒", "s")) };
+    format!("{conditions}\n{method}{}", if edge.exit_on_finish { w.label(" · 播完后", " · after end") } else { "" })
+}
+
+fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, dialog: &Dialog, studio: &Studio) {
+    let Some(definition) = studio.definition.as_deref() else { return; };
+    match dialog {
+        Dialog::State { draft, .. } => {
+            field(parent, h, w.label("名称", "Name"), Field::Name, &draft.name);
+            caption(parent, h, w.label("动画片段", "Animation"), c::TEXT_MUTED);
+            paragraph(parent, h, draft.clip.as_ref().map(|clip| format!("{} · {}", clip.path, clip.name))
+                .unwrap_or_else(|| w.label("未选择", "Not selected").into()), c::TEXT_PRIMARY);
+            parent.spawn(row()).with_children(|p| {
+                button(p, h, w.label("选择动画", "Choose animation"), Action::Clip);
+                if draft.clip.is_some() { button(p, h, w.label("移除", "Clear"), Action::ClearClip); }
+            });
+            toggle(parent, h, w, w.label("循环播放", "Loop"), draft.looping, Action::ToggleLoop);
+            toggle(parent, h, w, w.label("作为入口状态", "Initial state"), draft.initial, Action::ToggleInitial);
+        }
+        Dialog::Rule(draft) => {
+            paragraph(parent, h, format!("{}：{}", w.label("源状态", "Source"), state_name(definition, draft.kind, &draft.from)), c::TEXT_MUTED);
+            parent.spawn(row()).with_children(|p| {
+                caption(p, h, w.label("条件 · 全部满足", "Conditions · all required"), c::TEXT_PRIMARY);
+                button(p, h, w.label("添加条件", "Add condition"), Action::AddCondition);
+            });
+            if draft.conditions.is_empty() { caption(parent, h, w.label("无条件，收到请求即可切换。", "No conditions; switch when requested."), c::TEXT_MUTED); }
+            for (index, condition) in draft.conditions.iter().enumerate() {
+                parent.spawn(row()).with_children(|p| {
+                    match condition {
+                        Condition::State { layer, state, active } => {
+                            button(p, h, if state.is_empty() { w.label("选择状态", "Choose state").into() } else { state_name(definition, *layer, state) }, Action::ChooseCondition(index));
+                            button(p, h, if *active { w.label("是", "Yes") } else { w.label("否", "No") }, Action::ConditionTest(index));
+                        }
+                        Condition::Parameter { test, .. } => {
+                            button(p, h, condition_label(w, condition, definition), Action::ConditionTest(index));
+                            if let ConditionTest::Greater(value) | ConditionTest::Less(value) = test {
+                                field(p, h, w.label("阈值", "Threshold"), Field::Threshold(index), &value.to_string());
+                            }
+                        }
                     }
-                    color.set_if_neq(BackgroundColor(if current.is_some_and(|l| l.transition.as_ref() == Some(id))
-                        || studio.selected.as_ref().is_some_and(|s| matches!(s, Selection::Edge(v) if v == id))
-                        { c::TAB_ACTIVE_BG } else { c::SLOT_BG }));
-                },
-                _ => {}
+                    button(p, h, w.label("删除", "Delete"), Action::RemoveCondition(index));
+                });
+                if draft.choosing_condition == Some(index) {
+                    parent.spawn(column()).with_children(|p| {
+                        for layer in &definition.layers { for state in &layer.states {
+                            button(p, h, &state.name, Action::ConditionState(index, layer.kind, state.id.clone()));
+                        } }
+                    });
+                }
+            }
+            caption(parent, h, w.label("切换方式", "Transition"), c::TEXT_MUTED);
+            parent.spawn(row()).with_children(|p| {
+                button(p, h, if draft.blend { w.label("直接切换", "Instant") } else { w.label("直接切换 · 当前", "Instant · selected") }, Action::Blend(false));
+                button(p, h, if draft.blend { w.label("混合 · 当前", "Blend · selected") } else { w.label("混合", "Blend") }, Action::Blend(true));
+            });
+            if draft.blend { field(parent, h, w.label("时长（秒）", "Duration (s)"), Field::Seconds, &draft.seconds); }
+            toggle(parent, h, w, w.label("等待当前动画播完", "Wait for current animation to end"), draft.exit_on_finish, Action::AfterEnd);
+        }
+        Dialog::Target(draft) => {
+            parent.spawn(row()).with_children(|p| {
+                caption(p, h, w.label("目标状态", "Target"), c::TEXT_PRIMARY);
+                button(p, h, w.label("新建", "New"), Action::NewTarget);
+            });
+            if let Some(layer) = definition.layers.iter().find(|layer| layer.kind == draft.kind) {
+                for state in &layer.states {
+                    let label = if state.id == draft.to { format!("{} · {}", state.name, w.label("已选择", "selected")) } else { state.name.clone() };
+                    button(parent, h, label, Action::TargetChoice(state.id.clone()));
+                }
             }
         }
-        for (edge, mut node, mut transform, mut color) in &mut edges {
-            let Some((a, b)) = ends(&edge.0) else { continue; };
-            place_line(&mut node, &mut transform, a, b);
-            color.set_if_neq(BackgroundColor(if current.is_some_and(|l| l.transition.as_ref() == Some(&edge.0))
-                { c::TEXT_VALUE } else { c::COPPER_BORDER }));
-        }
-        if let Ok((mut node, mut transform)) = wire.single_mut() {
-            if let Some(Gesture::Wire { from, at }) = &studio.gesture && let Some(state) = state(from) {
-                node.display = Display::Flex;
-                let start = screen(&studio, from, state.position) + Vec2::new(size.x, 0.5 * size.y);
-                place_line(&mut node, &mut transform, start, *at);
-            } else {
-                node.display = Display::None;
+        Dialog::Inputs(draft) => {
+            let activities: HashSet<_> = state_conditions(definition).collect();
+            for layer in &definition.layers { for state in layer.states.iter().filter(|state| activities.contains(&(layer.kind, state.id.as_str()))) {
+                parent.spawn(row()).with_children(|p| {
+                    caption(p, h, &state.name, c::TEXT_MUTED);
+                    let value = match draft.activities.get(&(layer.kind, state.id.clone())) { Some(true) => w.label("是", "Yes"), Some(false) => w.label("否", "No"), None => w.label("未提供", "Unset") };
+                    button(p, h, value, Action::InputActivity(layer.kind, state.id.clone()));
+                });
+            } }
+            for parameter in &definition.parameters {
+                parent.spawn(row()).with_children(|p| {
+                    caption(p, h, &parameter.name, c::TEXT_MUTED);
+                    match draft.values.get(&parameter.id).unwrap_or(&parameter.default) {
+                        Value::Bool(value) => button(p, h, if *value { w.label("是", "Yes") } else { w.label("否", "No") }, Action::InputBool(parameter.id.clone())),
+                        Value::Float(value) => {
+                            field(p, h, w.label("数值", "Value"), Field::TestValue(parameter.id.clone()), &value.to_string());
+                            button(p, h, w.label("设值", "Set"), Action::InputFloat(parameter.id.clone()));
+                        }
+                        Value::Trigger => button(p, h, if draft.trigger.as_deref() == Some(parameter.id.as_str()) { w.label("已选择触发", "Trigger selected") } else { w.label("触发", "Trigger") }, Action::InputTrigger(parameter.id.clone())),
+                    }
+                });
             }
         }
     }
-    if let Ok(mut text) = notice.single_mut() {
-        let message = if !studio.notice.is_empty() { studio.notice.clone() }
-        else if studio.job.is_some() { "正在准备控制器…".into() }
-        else if let Some(error) = status.and_then(|status| status.error.as_ref()) { error.clone() }
-        else if let Some(message) = &preview.notice { message.clone() }
-        else if let Some(Selection::Edge(id)) = studio.selected.as_ref()
-            && let Some(edge) = studio.layer().and_then(|layer| layer.transitions.iter().find(|edge| &edge.id == id))
-            && let Some(definition) = studio.definition.as_ref() {
-            let finished = current.is_some_and(|layer| layer.state == edge.from && layer.finished);
-            live.and_then(|(_, inputs)| inputs.condition_failure(definition, edge, finished))
-                .unwrap_or_else(|| if live.is_some() { "过渡条件满足".into() }
-                    else { "选择预览模型后可检查过渡条件".into() })
-        } else if let Some(layer) = current {
-            let display = studio.layer().and_then(|l| l.states.iter().find(|s| s.id == layer.state))
-                .map_or(layer.state.as_str(), |s| s.name.as_str());
-            format!("当前状态 {display} {}", layer.last_reason.as_deref().unwrap_or_default())
-        } else { docs.current().map(|doc| doc.status.clone()).unwrap_or_default() };
-        text.set_if_neq(Text::new(message));
-    }
-    if studio.is_changed() || !values.is_empty() && studio.definition.is_some() {
-        for (value, mut text) in &mut values {
-            let actual = studio.values.get(&value.0).copied().or_else(|| studio.definition.as_ref()?
-                .parameters.iter().find(|p| p.id == value.0).map(|p| p.default));
-            let label = match actual {
-                Some(Value::Bool(value)) => value.to_string(),
-                Some(Value::Float(value)) => format!("{value:.2}"),
-                _ => String::new(),
+}
+
+#[derive(Default)]
+pub(super) struct FeedbackKey {
+    revision: u64, english: bool, state: Option<String>, edge: Option<String>, requested: Option<String>,
+    blocker: Option<String>, playing: bool, percent: u8, adopted: bool, layer: Option<LayerKind>,
+}
+
+pub(super) fn feedback(studio: Res<Studio>, docs: Res<DocumentState>, locale: Option<Res<EditorLocale>>,
+    preview: Res<super::preview::ControllerPreviewRequest>, assets: Res<Assets<ControllerAsset>>,
+    statuses: Query<&ControllerStatus>, mut rows: Query<(&Action, &mut BackgroundColor, &mut BorderColor), With<RuleRow>>,
+    mut notice: Query<&mut Text, (With<Notice>, Without<CurrentStatus>, Without<DialogNotice>, Without<StateStatus>)>,
+    mut current_status: Query<&mut Text, (With<CurrentStatus>, Without<Notice>, Without<DialogNotice>, Without<StateStatus>)>,
+    mut dialog_notice: Query<&mut Text, (With<DialogNotice>, Without<Notice>, Without<CurrentStatus>, Without<StateStatus>)>,
+    mut badges: Query<(&StateStatus, &mut Text), (Without<Notice>, Without<CurrentStatus>, Without<DialogNotice>)>,
+    mut painted: Local<Option<FeedbackKey>>)
+{
+    if active(&docs).is_none() { *painted = None; return; }
+    let status = preview.rig.and_then(|root| statuses.get(root).ok());
+    let current = status.and_then(|status| preview.adopted_layer(&studio, status, &assets));
+    let adopted = current.is_some();
+    let english = matches!(locale.as_deref(), Some(EditorLocale::English));
+    let w = Words(english);
+    let state = current.map(|layer| layer.state.as_str());
+    let edge = current.and_then(|layer| layer.transition.as_deref());
+    let requested = studio.rule_target.as_deref();
+    let blocker = status.filter(|status| studio.playing && adopted && status.requested_state.as_deref() == requested)
+        .and_then(|status| status.request_blocker.as_deref());
+    let percent = current.map_or(100, |layer| (layer.blend_progress.clamp(0., 1.) * 100.).floor() as u8);
+    let changed = painted.as_ref().is_none_or(|key| key.revision != studio.visual_revision || key.english != english
+        || key.state.as_deref() != state || key.edge.as_deref() != edge || key.requested.as_deref() != requested
+        || key.blocker.as_deref() != blocker || key.playing != studio.playing || key.percent != percent || key.adopted != adopted
+        || key.layer != Some(studio.preview_layer));
+    if changed {
+        *painted = Some(FeedbackKey { revision: studio.visual_revision, english, state: state.map(str::to_owned),
+            edge: edge.map(str::to_owned), requested: requested.map(str::to_owned), blocker: blocker.map(str::to_owned), playing: studio.playing, percent, adopted, layer: Some(studio.preview_layer) });
+        for (action, mut background, mut border) in &mut rows {
+            let (selected, live) = match action {
+                Action::State(kind, id) => (studio.layer == *kind && studio.source.as_deref() == Some(id),
+                    adopted && *kind == studio.preview_layer && state == Some(id.as_str())),
+                Action::Edge(kind, id) => (studio.layer == *kind && matches!(studio.selected.as_ref(), Some(Selection::Edge(selected)) if selected == id),
+                    *kind == studio.preview_layer && percent < 100 && edge == Some(id.as_str())),
+                _ => continue,
             };
-            text.set_if_neq(Text::new(label));
+            background.set_if_neq(BackgroundColor(if selected { c::TAB_ACTIVE_BG } else { c::SLOT_BG }));
+            border.set_if_neq(BorderColor::all(if live { c::COPPER_BORDER } else { c::COPPER_BORDER_WEAK }));
+        }
+        if let Some(definition) = studio.definition.as_deref() {
+            for (badge, mut text) in &mut badges {
+                let layer = current.filter(|layer| layer.kind == badge.0);
+                let mut words = Vec::new();
+                if definition.layers.iter().any(|layer| layer.kind == badge.0 && layer.initial == badge.1) { words.push(w.label("入口", "Entry")); }
+                if layer.is_some_and(|layer| layer.state == badge.1) {
+                    let has_clip = definition.layers.iter().find(|layer| layer.kind == badge.0)
+                        .and_then(|layer| layer.states.iter().find(|state| state.id == badge.1)).is_some_and(|state| state.clip.is_some());
+                    words.push(if !has_clip { w.label("未绑定动画", "No animation") } else if percent < 100 { w.label("切换中", "Blending") }
+                        else if studio.playing { w.label("播放中", "Playing") } else { w.label("已暂停", "Paused") });
+                } else if studio.preview_layer == badge.0 && requested == Some(badge.1.as_str()) { words.push(w.label("等待中", "Waiting")); }
+                text.set_if_neq(Text::new(words.join(" · ")));
+            }
+            let mut label = if definition.preview_model.is_none() { w.label("选择模型后，点击状态即可实时预览。", "Choose a model, then click a state to preview.").into() }
+                else if !adopted { w.label("正在准备本次状态机预览。", "Preparing the current state machine.").into() }
+                else if let Some(id) = state.filter(|id| !id.is_empty()) {
+                    let name = state_name(definition, studio.preview_layer, id);
+                    if percent < 100 {
+                        let source = edge.and_then(|id| definition.layers.iter().find(|layer| layer.kind == studio.preview_layer)
+                            .and_then(|layer| layer.transitions.iter().find(|edge| edge.id == id)))
+                            .map(|edge| state_name(definition, studio.preview_layer, &edge.from)).unwrap_or_default();
+                        format!("{}：{source} → {name} · {} {percent}%", w.label("当前", "Current"), w.label("混合", "Blend"))
+                    } else { format!("{}：{name}{}", w.label("当前", "Current"), if studio.playing { "" } else { w.label(" · 已暂停", " · paused") }) }
+                } else { w.label("点击状态开始预览。", "Click a state to begin preview.").into() };
+            if let Some(target) = requested.filter(|target| state != Some(*target) || percent < 100) {
+                let name = state_name(definition, studio.preview_layer, target);
+                label.push_str(&format!("\n{}：{name}", w.label("请求", "Requested")));
+                if !studio.playing { label.push_str(w.label(" · 已暂停，请播放或单步继续", " · paused; play or step to continue")); }
+                else if let Some(blocker) = blocker { label.push_str(&format!("\n{blocker}")); }
+            }
+            if let Ok(mut text) = current_status.single_mut() { text.set_if_neq(Text::new(label)); }
         }
     }
+    let message = if !studio.notice.is_empty() { studio.notice.as_str() }
+        else if studio.job.is_some() { w.label("正在准备控制器…", "Preparing controller…") }
+        else if let Some(error) = status.and_then(|status| status.error.as_deref()) { error }
+        else if let Some(message) = preview.notice.as_deref() { message }
+        else { docs.current().map_or("", |doc| doc.status.as_str()) };
+    if let Ok(mut text) = notice.single_mut() { if text.0 != message { text.0 = message.to_owned(); } }
+    let dialog_message = if studio.dialog.is_some() { studio.notice.as_str() } else { "" };
+    if let Ok(mut text) = dialog_notice.single_mut() { if text.0 != dialog_message { text.0 = dialog_message.to_owned(); } }
 }

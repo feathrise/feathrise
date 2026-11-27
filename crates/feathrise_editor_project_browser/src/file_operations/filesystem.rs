@@ -215,24 +215,11 @@ fn new_file_bytes(kind: NewFileKind, name: &str) -> Result<Vec<u8>, String> {
             bytes
         }
         NewFileKind::AnimationController => {
-            // 两个可直接打开的空状态；人形模板由图编辑器的原撤销事务应用。
+            // 新建资产不注入状态、参数或角色分层，入口也留待作者显式指定。
             r#"{
   "schema_version": 1,
   "parameters": [],
-  "layers": [
-    {
-      "kind": "movement",
-      "initial": "idle",
-      "states": [{"id":"idle","name":"待机","clip":null,"looping":true,"position":[24.0,48.0],"mask":"full_body"}],
-      "transitions": []
-    },
-    {
-      "kind": "action",
-      "initial": "none",
-      "states": [{"id":"none","name":"无动作","clip":null,"looping":true,"position":[24.0,48.0],"mask":"full_body"}],
-      "transitions": []
-    }
-  ]
+  "layers": []
 }
 "#.as_bytes().to_vec()
         }

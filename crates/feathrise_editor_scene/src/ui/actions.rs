@@ -27,6 +27,7 @@ use super::brush_controls::{
 use super::surface_preset_editor::SurfacePresetEditorState;
 use super::action_availability::{EditorActionAvailability, EditorActionInputs};
 use super::asset_preview::weights::RequestWeightCommand;
+use super::asset_preview::documents::RequestDocumentCommand;
 use super::vegetation_preset_editor::VegetationPresetEditorState; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
 use super::water_preset_editor::WaterPresetEditorState; // 水体波浪表单同样拥有当前字符输入。
 mod buttons; // 静态BSN按钮的一帧结构化动作分派。
@@ -329,6 +330,7 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     mode: Option<ResMut<'w, crate::viewport::modes::ViewportModeState>>,
     availability: EditorActionInputs<'w>,
     weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
+    document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
     viewport: Option<Res<'w, SceneEditorViewportState>>,
     shapes: Option<ResMut<'w, crate::authoring::basic_shapes::BasicShapeState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -376,6 +378,15 @@ pub(crate) fn handle_editor_shortcuts(
     let (radius_min, radius_max) = brush_radius_bounds(&editor);
     for action in EditorShortcutAction::ALL {
         if !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
+        if let Some(command) = EditorActionAvailability::shortcut_action(action) {
+            let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
+            if availability.uses_document_context(command) {
+                if availability.reason(command).is_none() {
+                    input.availability.send_document_command(command, input.document_commands.as_deref_mut());
+                }
+                continue; // 中央状态机优先于旁边停留的工具页；忙碌或空历史也不回落到场景。
+            }
+        }
         // 右侧原生工具拥有自己的保存/历史，中央仍为场景时也不能同时撤销场景。
         if matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
             && input.sidebar.as_ref().zip(input.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {

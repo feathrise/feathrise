@@ -163,7 +163,7 @@ impl FileAction {
             (Self::NewMarkdown, false) => "Markdown (.md)", (Self::NewMarkdown, true) => "Markdown (.md)",
             (Self::NewGlb, false) => "GLB 场景 (.glb)", (Self::NewGlb, true) => "GLB scene (.glb)",
             (Self::NewCinematic, false) => "剧情演出", (Self::NewCinematic, true) => "Cinematic",
-            (Self::NewController, false) => "动画控制器", (Self::NewController, true) => "Animation controller",
+            (Self::NewController, false) => "动画状态机", (Self::NewController, true) => "Animation state machine",
             (Self::Rename, false) => "重命名", (Self::Rename, true) => "Rename",
             (Self::Back, _) => "←", (Self::Forward, _) => "→", (Self::Up, _) => "↑",
             (Self::Refresh, false) => "刷新", (Self::Refresh, true) => "Refresh",

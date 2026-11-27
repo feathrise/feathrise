@@ -62,6 +62,7 @@ pub(super) fn actions(
         && !keyboard.pressed(KeyCode::ShiftLeft)
         && !keyboard.pressed(KeyCode::ShiftRight)
         && state.active.is_some()
+        && state.current().is_none_or(|doc| !super::animation_controller::owns_document(&doc.path, doc.mode))
         && document_visible;
     let mut actions: Vec<_> = buttons
         .iter()

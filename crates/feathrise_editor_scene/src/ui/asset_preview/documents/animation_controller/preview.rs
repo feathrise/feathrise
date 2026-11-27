@@ -5,7 +5,8 @@ use crate::ui::asset_preview::types::{AssetPreviewContent, AssetPreviewPhase, As
 use crate::ui::asset_preview::documents::DocumentState;
 use bevy::prelude::*;
 use feathrise_scene::character_animation::{
-    ControllerAsset, ControllerBinding, ControllerInputs, Value, resolve_controller_player,
+    ControllerAsset, ControllerBinding, ControllerInputs, ControllerStatus,
+    LayerKind, LayerStatus, Value, resolve_controller_player,
 };
 
 #[derive(Resource, Default)]
@@ -15,9 +16,22 @@ pub(crate) struct ControllerPreviewRequest {
     pub(super) rig: Option<Entity>,
     player: Option<Entity>,
     generation: Option<u64>,
-    inputs: Option<(u64, bool)>,
+    inputs: Option<(u64, u64, bool)>,
+    applied_activities: Vec<(LayerKind, String)>,
     asset: Handle<ControllerAsset>,
     pub(super) notice: Option<String>,
+}
+
+impl ControllerPreviewRequest {
+    pub(super) fn adopted_layer<'a>(&self, studio: &Studio, status: &'a ControllerStatus,
+        assets: &Assets<ControllerAsset>) -> Option<&'a LayerStatus>
+    {
+        // 发出新绑定后仍可能保留旧图；只有已采用相同定义的回执能说明本次规则。
+        if self.asset != studio.asset || !assets.get(&studio.asset).is_some_and(|asset| status.uses_definition(asset)) {
+            return None;
+        }
+        status.layers.iter().find(|layer| layer.kind == studio.preview_layer)
+    }
 }
 
 pub(super) fn apply(
@@ -91,28 +105,49 @@ pub(super) fn apply(
     let Some(player) = request.player else {
         return;
     };
+    // 点击可以发生在属性提交之后。等当前修订载入，再用新配置处理这次预览。
+    if studio.job.is_some() { return; }
     if request.notice.is_some() { request.notice = None; }
     if request.asset != studio.asset {
         commands.entity(root).try_insert(ControllerBinding::new(studio.asset.clone(), player));
         request.asset = studio.asset.clone();
+        request.inputs = None;
     }
-    let desired = (studio.parameters_revision, studio.playing);
+    let desired = (studio.parameters_revision, studio.playback_revision, studio.playing);
     if request.inputs == Some(desired) && studio.trigger.is_none() && !studio.step && inputs.contains(root) {
         return;
     }
     if let Ok(mut live) = inputs.get_mut(root) {
-        set_inputs(&mut studio, &mut live);
+        set_inputs(&mut studio, &mut live, &mut request.applied_activities);
     } else {
         let mut input = ControllerInputs::default();
-        set_inputs(&mut studio, &mut input);
+        set_inputs(&mut studio, &mut input, &mut request.applied_activities);
         commands.entity(root).try_insert(input);
     }
     request.inputs = Some(desired);
 }
 
-fn set_inputs(studio: &mut Studio, live: &mut ControllerInputs) {
+fn set_inputs(studio: &mut Studio, live: &mut ControllerInputs, applied_activities: &mut Vec<(LayerKind, String)>) {
     live.set_preview_clock(true);
     live.set_paused(!studio.playing);
+    // 点状态只提交播放目标，同一个播放器继续使用控制器已准备的动画图和当前混合权重。
+    // 通用轨与旧移动轨都走实际请求和条件；旧动作轨仍支持原有单片段预览入口。
+    live.set_preview_state((studio.preview_layer == LayerKind::Action).then(|| {
+        studio.rule_target.as_deref().map(|state| (studio.preview_layer, state, studio.playback_revision))
+    }).flatten());
+    if let Some(target) = studio.rule_target.as_deref().filter(|_| studio.preview_layer != LayerKind::Action) {
+        live.set_next(target);
+    } else {
+        live.clear_next();
+    }
+    // 活动输入属于当前测试会话，包括显式撤回信号或退出时从 SDK 移除旧值。
+    for (layer, state) in applied_activities.drain(..) {
+        live.clear_state_active(layer, &state);
+    }
+    for ((layer, state), active) in &studio.activities {
+        live.set_state_active(*layer, state, *active);
+        applied_activities.push((*layer, state.clone()));
+    }
     if let Some(definition) = studio.definition.as_ref() {
         for parameter in &definition.parameters {
             match studio.values.get(&parameter.id).unwrap_or(&parameter.default) {

@@ -321,8 +321,8 @@ pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
         return Err("剧情演出验收阶段、归属或输出路径不匹配".into());
     }
     if let Some(phase) = std::env::var_os(animation_controller::SCENARIO) {
-        if matches!(phase.to_str(), Some("edit" | "reopen"))
-            && fs::read(work.join(animation_controller::MARKER)).ok().as_deref() == Some(b"animation-controller-v1")
+        if matches!(phase.to_str(), Some("edit" | "reopen" | "preview" | "delete"))
+            && fs::read(work.join(animation_controller::MARKER)).ok().as_deref() == Some(b"animation-controller-v2")
             && !work.join(format!("controller-{}.json", phase.to_string_lossy())).exists() { return Ok(Some(work)); }
         return Err("动画控制器验收阶段、归属或输出路径不匹配".into());
     }

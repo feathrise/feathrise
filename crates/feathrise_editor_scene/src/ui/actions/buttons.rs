@@ -22,6 +22,7 @@ use crate::types::{
 }; // 按钮只发布结构化编辑器动作。
 use crate::ui::action_availability::{EditorActionAvailability, EditorActionInputs};
 use crate::ui::asset_preview::weights::RequestWeightCommand;
+use crate::ui::asset_preview::documents::RequestDocumentCommand;
 use crate::ui::water_actions::handle_water_action; // 水域按钮由独立领域分派器优先消费。
 use crate::viewport::set_editor_view; // 快捷方向与投影解耦，共用视口角度采用入口。
 
@@ -37,6 +38,7 @@ pub(crate) struct EditorButtonInputGuard<'w> {
     documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
     availability: EditorActionInputs<'w>,
     weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
+    document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
     sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -113,6 +115,12 @@ pub(crate) fn handle_editor_action_buttons(
                 .snapshot(&editor, input_guard.viewport.as_deref());
             if availability.reason(button.0).is_some() {
                 continue;
+            }
+            if availability.uses_document_context(button.0) {
+                input_guard.availability.send_document_command(
+                    button.0, input_guard.document_commands.as_deref_mut(),
+                );
+                continue; // 当前状态机使用原文档保存和历史，不向隐藏场景登记事务。
             }
             if availability.uses_weight_context(button.0) {
                 input_guard.availability.send_weight_command(

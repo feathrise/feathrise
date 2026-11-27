@@ -162,6 +162,14 @@ pub(super) fn sync_tooltip(
     let first_show = popup.display != Display::Flex;
     let availability = context.availability();
     let mut copy = tooltip_copy(target.0, context.mesh_edit.as_ref().is_some_and(|state| state.active()));
+    if let TooltipAction::Editor(action) = target.0 && availability.uses_document_context(action) {
+        match action {
+            EditorAction::Undo => copy.description = "撤销当前状态机文档的上一次确认修改。",
+            EditorAction::Redo => copy.description = "恢复当前状态机文档刚撤销的修改。",
+            EditorAction::Save => copy.description = "保存当前状态机文档；实时预览不会写入文件。",
+            _ => {}
+        }
+    }
     if let TooltipAction::Editor(action) = target.0
         && availability.uses_weight_context(action)
     {

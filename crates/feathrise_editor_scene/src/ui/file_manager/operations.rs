@@ -1,7 +1,7 @@
 //! 文件命令只冻结明确目标；后台回执独立于窗口，删除确认与未保存作者保护在提交前完成。
 
 use super::{file_identity::{FileWriteReservations, ProtectedAuthors}, messages::*, resources::*, types::*};
-use crate::asset_catalog::project_files::EditorProjectFileCatalog;
+use crate::{asset_catalog::project_files::EditorProjectFileCatalog, ui::external_files::platform_path};
 use bevy::{prelude::*, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_project_browser_model::file_operations::*;
 use std::path::PathBuf;
@@ -138,11 +138,28 @@ pub(super) fn control(
                 submit(&mut state, service.as_deref(), &authors, &mut reservations, operation);
             }
             FileAction::Delete | FileAction::Rename | FileAction::NewFolder | FileAction::NewText | FileAction::NewMarkdown | FileAction::NewGlb | FileAction::NewCinematic | FileAction::NewController => {
-                // 从工程根新建演出默认落入主资产根；其余位置保留作者明确选择的目录。
-                let directory = if matches!(request.action, FileAction::NewCinematic | FileAction::NewController)
-                    && state.project.as_deref().is_some_and(|root| crate::ui::external_files::platform_path(root) == crate::ui::external_files::platform_path(&directory)) {
-                    state.asset_root.clone().unwrap_or(directory)
-                } else { directory };
+                let directory = match request.action {
+                    FileAction::NewController => {
+                        let Some(assets) = &state.asset_root else {
+                            state.notice = "请先打开含资产目录的工程".into();
+                            continue;
+                        };
+                        let path = platform_path(&directory);
+                        // 状态机需要相对资产根解析片段。资产子目录继续使用选定位置，工程源码目录使用主资产根。
+                        if path.starts_with(platform_path(assets)) { directory }
+                        else if state.project.as_deref().is_some_and(|root| path.starts_with(platform_path(root))) { assets.clone() }
+                        else {
+                            state.notice = "请在当前工程内新建动画状态机".into();
+                            continue;
+                        }
+                    }
+                    FileAction::NewCinematic if state.project.as_deref()
+                        .is_some_and(|root| platform_path(root) == platform_path(&directory)) =>
+                    {
+                        state.asset_root.clone().unwrap_or(directory)
+                    }
+                    _ => directory,
+                };
                 if !request.action.creates_entry() && sources.is_empty() { state.notice = "请先选择文件或文件夹".into(); continue; }
                 if !request.action.creates_entry() && let Some(reason) = authors.blocker(&sources) {
                     state.notice = reason; continue;
@@ -159,8 +176,14 @@ pub(super) fn control(
                     && inputs.single().is_ok_and(|input| input.is_composing() || !input.pending_edits.is_empty() || input.pending_paste.is_some()) {
                     state.notice = "请先完成输入法候选或等待粘贴完成，再确认文件名".into(); continue;
                 }
-                if let Some(prompt) = &state.prompt {
-                    if !creation_extension_matches(prompt.action, &prompt.value) {
+                if let Some(prompt) = &mut state.prompt {
+                    if prompt.action == FileAction::NewController {
+                        let Some(name) = animation_controller_filename(&prompt.value) else {
+                            state.notice = if english { "Enter a name for the animation state machine" } else { "请输入动画状态机名称" }.into();
+                            continue;
+                        };
+                        prompt.value = name;
+                    } else if !creation_extension_matches(prompt.action, &prompt.value) {
                         state.notice = if english { format!("Keep the .{} extension for this file type", prompt.action.extension().unwrap()) }
                             else { format!("此类型文件名必须保留 .{} 扩展名", prompt.action.extension().unwrap()) };
                         continue;
@@ -285,9 +308,18 @@ fn new_entry_name(action: FileAction, english: bool) -> &'static str {
         (FileAction::NewMarkdown, false) => "新建文档.md", (FileAction::NewMarkdown, true) => "New document.md",
         (FileAction::NewGlb, false) => "新建场景.glb", (FileAction::NewGlb, true) => "New scene.glb",
         (FileAction::NewCinematic, false) => "新建剧情演出.cinematic.json", (FileAction::NewCinematic, true) => "New cinematic.cinematic.json",
-        (FileAction::NewController, false) => "新建动画控制器.animation_controller.json", (FileAction::NewController, true) => "New animation controller.animation_controller.json",
+        (FileAction::NewController, false) => "新建动画状态机", (FileAction::NewController, true) => "New animation state machine",
         _ => "",
     }
+}
+
+fn animation_controller_filename(title: &str) -> Option<String> {
+    let title = title.trim();
+    let suffix = ".animation_controller.json";
+    if title.is_empty() || title.eq_ignore_ascii_case(suffix) { return None; }
+    // 名称输入由创建类型补齐复合后缀，已有完整文件名保持原样。
+    Some(if creation_extension_matches(FileAction::NewController, title) { title.to_owned() }
+        else { format!("{title}{suffix}") })
 }
 
 pub(super) fn creation_extension_matches(action: FileAction, value: &str) -> bool {

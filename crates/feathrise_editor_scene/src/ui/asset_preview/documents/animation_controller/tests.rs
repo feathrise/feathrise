@@ -1,12 +1,16 @@
-//! 无窗口夹具通过正式按钮和文件事务核对图编辑、历史与保存重开。
+//! 正式弹框输入、原文档历史与真实文件事务的无窗口回归；运行画面由实窗验收补证。
 
 use super::*;
 use crate::{
     resources::SceneEditorState,
-    ui::asset_preview::documents::{json, session, tests::Fixture},
+    types::EditorAction,
+    ui::asset_preview::documents::{json, session, tests::Fixture, DocumentCommands, RequestDocumentCommand},
 };
-use bevy::{asset::AssetApp, input_focus::InputFocus};
+use bevy::{asset::AssetApp, ecs::system::RunSystemOnce, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_scene::character_animation::Transition;
+
+const PATH: &str = "角色.animation_controller.json";
 
 fn wait(app: &mut App, ready: impl Fn(&World) -> bool) {
     for _ in 0..1000 {
@@ -14,13 +18,7 @@ fn wait(app: &mut App, ready: impl Fn(&World) -> bool) {
         if ready(app.world()) { return; }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    panic!("动画控制器的真实后台操作尚未结清");
-}
-
-fn click(app: &mut App, action: view::Action) {
-    let button = app.world_mut().spawn((action, EditorButtonClick::triggered())).id();
-    app.update();
-    app.world_mut().despawn(button);
+    panic!("状态机的正式后台操作尚未结清");
 }
 
 fn settled(world: &World) -> bool {
@@ -29,62 +27,316 @@ fn settled(world: &World) -> bool {
         && studio.key == active(world.resource::<DocumentState>())
 }
 
-#[test]
-fn controller_graph_input_history_and_saved_reopen() {
-    const PATH: &str = "角色.animation_controller.json";
-    let fixture = Fixture::new();
-    std::fs::write(fixture.root.join(PATH), serde_json::to_vec(&ControllerDefinition::humanoid_template()).unwrap()).unwrap();
-    let mut editor = SceneEditorState::default();
-    editor.open = true;
+fn app(fixture: &Fixture, definition: &ControllerDefinition) -> App {
+    std::fs::write(fixture.root.join(PATH), serde_json::to_vec_pretty(definition).unwrap()).unwrap();
     let mut document = fixture.document_at(PATH);
     document.mode = ViewMode::Preview;
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<ControllerAsset>()
         .init_resource::<Studio>()
+        .init_resource::<ControllerPreviewRequest>()
         .init_resource::<InputFocus>()
-        .insert_resource(editor)
+        .init_resource::<crate::ui::text_input::EditorTextInputGuard>()
+        .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
+        .insert_resource(SceneEditorState { open: true, ..default() })
         .insert_resource(feathrise_editor_documents::content_operations())
         .insert_resource(DocumentState {
             root: fixture.root.clone(), active: Some(PATH.into()), central_active: true, visible: true,
-            documents: vec![document], ..default()
+            load_ticket: document.generation, documents: vec![document], ..default()
         })
-        .add_systems(Update, (view::input, session::drive_tasks, json::drive, sync).chain());
+        .configure_sets(Update, (SceneEditorSystemSet::Input, SceneEditorSystemSet::Tasks).chain())
+        .add_systems(Update, view::input.in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, (session::drive_tasks, json::drive, sync).chain().in_set(SceneEditorSystemSet::Tasks));
+    super::super::commands::install(&mut app);
     wait(&mut app, settled);
+    app
+}
 
-    click(&mut app, view::Action::NewState);
-    wait(&mut app, settled);
-    let Some(Selection::State(new)) = app.world().resource::<Studio>().selected.clone() else { panic!("新状态未选中"); };
-    let studio = app.world().resource::<Studio>();
-    let layer = studio.layer().unwrap();
-    let new_top = layer.states.iter().find(|state| state.id == new).unwrap().position[1];
-    assert!(layer.states.iter().filter(|state| state.id != new)
-        .all(|state| state.position[1] + view::CARD.y < new_top));
-    click(&mut app, view::Action::Port("walk".into()));
-    click(&mut app, view::Action::State(new.clone()));
-    wait(&mut app, settled);
-    let connected = |world: &World| {
-        world.resource::<Studio>().layer().unwrap().transitions.iter()
-            .any(|edge| edge.from == "walk" && edge.to == new)
+fn click(app: &mut App, action: view::Action) {
+    let button = app.world_mut().spawn((action, EditorButtonClick::triggered())).id();
+    app.update();
+    app.world_mut().despawn(button);
+}
+
+/// 夹具提供已完成的官方文本值，仍由生产确认按钮读取并提交，不能直接写草稿或成功状态。
+fn fields(app: &mut App, values: &[(view::Field, &str)], action: view::Action) {
+    let entities: Vec<_> = values.iter().map(|(field, value)| {
+        let mut text = EditableText { allow_newlines: false, ..default() };
+        text.editor.set_text(value);
+        app.world_mut().spawn((field.clone(), text)).id()
+    }).collect();
+    click(app, action);
+    for entity in entities { app.world_mut().despawn(entity); }
+}
+
+fn source(app: &App) -> String {
+    app.world().resource::<DocumentState>().current().unwrap().source_text().to_owned()
+}
+
+fn revision(app: &App) -> u64 { app.world().resource::<DocumentState>().current().unwrap().revision }
+
+fn create_state(app: &mut App, name: &str) -> String {
+    click(app, view::Action::NewState);
+    let id = match app.world().resource::<Studio>().dialog.as_ref().unwrap() {
+        Dialog::State { draft, .. } => draft.id.clone(), _ => panic!("状态新建没有打开原弹框"),
     };
-    assert!(connected(app.world()));
-    click(&mut app, view::Action::Undo);
-    wait(&mut app, settled);
-    assert!(!connected(app.world()));
-    click(&mut app, view::Action::Redo);
-    wait(&mut app, settled);
-    assert!(connected(app.world()));
+    fields(app, &[(view::Field::Name, name)], view::Action::Confirm);
+    wait(app, settled);
+    assert!(app.world().resource::<Studio>().dialog.is_none());
+    id
+}
 
-    click(&mut app, view::Action::Save);
+fn edge<'a>(app: &'a App, id: &str) -> &'a Transition {
+    app.world().resource::<Studio>().definition.as_ref().unwrap().layers.iter()
+        .flat_map(|layer| &layer.transitions).find(|edge| edge.id == id).unwrap()
+}
+
+fn global(app: &mut App, action: EditorAction) {
+    let request = app.world_mut().run_system_once(move |commands: DocumentCommands| {
+        commands.request(action)
+    }).unwrap().expect("全局文档命令未通过正式资格检查");
+    app.world_mut().resource_mut::<Messages<RequestDocumentCommand>>().write(request);
+    app.update();
+    wait(app, settled);
+    let editor = app.world().resource::<SceneEditorState>();
+    assert!(!editor.save_requested && !editor.undo_requested && !editor.redo_requested,
+        "状态机命令不能写入隐藏场景的事务请求");
+}
+
+fn rule_settings(app: &mut App, idle: &str, walk: &str, seconds: &str, confirm: bool) {
+    click(app, view::Action::EditRule);
+    click(app, view::Action::AddCondition);
+    click(app, view::Action::ConditionState(0, LayerKind::Base, idle.into()));
+    click(app, view::Action::ConditionTest(0)); // 初建条件默认否，待机项显式改为是。
+    click(app, view::Action::AddCondition);
+    click(app, view::Action::ConditionState(1, LayerKind::Base, walk.into()));
+    click(app, view::Action::Blend(true));
+    fields(app, &[(view::Field::Seconds, seconds)], if confirm { view::Action::Confirm } else { view::Action::Cancel });
+    if confirm { wait(app, settled); }
+}
+
+#[test]
+fn empty_controller_dialogs_global_history_and_saved_reopen() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    let original = source(&app);
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers.is_empty());
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().parameters.is_empty());
+    click(&mut app, view::Action::NewState);
+    fields(&mut app, &[(view::Field::Name, "取消的状态")], view::Action::Cancel);
+    assert_eq!(source(&app), original);
+    assert!(!app.world().resource::<DocumentState>().current().unwrap().history.can_undo());
+
+    let before = revision(&app);
+    let idle = create_state(&mut app, "待机");
+    assert_eq!(revision(&app), before + 1);
+    assert_eq!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers[0].kind, LayerKind::Base);
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers[0].initial.is_empty());
+    let walk = create_state(&mut app, "走路");
+    click(&mut app, view::Action::State(LayerKind::Base, idle.clone()));
+    click(&mut app, view::Action::NewRule);
+    let rule = match app.world().resource::<Studio>().dialog.as_ref().unwrap() {
+        Dialog::Rule(draft) => { assert_eq!(draft.from, idle); draft.id.clone() },
+        _ => panic!("规则新建没有先打开原弹框"),
+    };
+    let before_rule = source(&app);
+    click(&mut app, view::Action::Confirm);
+    wait(&mut app, settled);
+    assert!(edge(&app, &rule).to.is_empty(), "规则确认前后都不能私自选择目标");
+    let unlinked = source(&app);
+    global(&mut app, EditorAction::Undo);
+    assert_eq!(source(&app), before_rule);
+    global(&mut app, EditorAction::Redo);
+    assert_eq!(source(&app), unlinked);
+    global(&mut app, EditorAction::Save);
     wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
-    let bytes = std::fs::read(fixture.root.join(PATH)).unwrap();
-    let saved: ControllerDefinition = serde_json::from_slice(&bytes).unwrap();
-    assert!(saved.layers[0].states.iter().any(|state| state.id == new));
+    let partial: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
+    assert!(partial.layers[0].transitions[0].to.is_empty());
 
-    let old = app.world().resource::<DocumentState>().current().unwrap().generation;
+    click(&mut app, view::Action::Target(LayerKind::Base, rule.clone()));
+    click(&mut app, view::Action::NewTarget);
+    fields(&mut app, &[(view::Field::Name, "取消的目标")], view::Action::Cancel);
+    assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(),
+        Some(Dialog::Target(draft)) if draft.edge == rule && draft.to.is_empty()));
+    assert_eq!(source(&app), unlinked);
+    click(&mut app, view::Action::TargetChoice(walk.clone()));
+    assert_eq!(source(&app), unlinked, "目标候选不是已确认文档修改");
+    click(&mut app, view::Action::Confirm);
+    wait(&mut app, settled);
+    assert_eq!(edge(&app, &rule).to, walk);
+    click(&mut app, view::Action::Edge(LayerKind::Base, rule.clone()));
+    let linked = source(&app);
+    let before_edit = revision(&app);
+    rule_settings(&mut app, &idle, &walk, "0.35", false);
+    assert_eq!(source(&app), linked);
+    assert_eq!(revision(&app), before_edit);
+    rule_settings(&mut app, &idle, &walk, "0.35", true);
+    assert_eq!(revision(&app), before_edit + 1, "弹框确认仅形成一笔原文档修改");
+    let edited = source(&app);
+    assert_eq!(edge(&app, &rule).blend_seconds, 0.35);
+    assert_eq!(edge(&app, &rule).conditions, [
+        Condition::State { layer: LayerKind::Base, state: idle.clone(), active: true },
+        Condition::State { layer: LayerKind::Base, state: walk.clone(), active: false },
+    ]);
+    global(&mut app, EditorAction::Undo);
+    assert_eq!(source(&app), linked);
+    global(&mut app, EditorAction::Redo);
+    assert_eq!(source(&app), edited);
+    global(&mut app, EditorAction::Save);
+    wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
+    let saved: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
+    assert_eq!(saved.layers[0].transitions[0], *edge(&app, &rule));
+
+    let generation = app.world().resource::<DocumentState>().current().unwrap().generation;
     app.world_mut().resource_mut::<DocumentState>().request_load(PATH.into());
-    wait(&mut app, |world| {
-        settled(world) && world.resource::<DocumentState>().current().is_some_and(|doc| doc.generation != old)
-    });
-    assert!(connected(app.world()));
+    wait(&mut app, |world| settled(world) && world.resource::<DocumentState>().current().unwrap().generation != generation);
+    assert_eq!(app.world().resource::<Studio>().definition.as_deref(), Some(&saved));
+    click(&mut app, view::Action::State(LayerKind::Base, walk));
+    click(&mut app, view::Action::DeleteState);
+    wait(&mut app, settled);
+    click(&mut app, view::Action::State(LayerKind::Base, idle));
+    click(&mut app, view::Action::DeleteState);
+    wait(&mut app, settled);
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers.is_empty(),
+        "最后一个状态删除后必须真正回到空白");
+}
+
+#[test]
+fn state_click_requests_live_preview_and_preview_inputs_do_not_edit_document() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::humanoid_template());
+    let original = source(&app);
+    let original_revision = revision(&app);
+    click(&mut app, view::Action::State(LayerKind::Movement, "idle".into()));
+    assert_eq!(app.world().resource::<Studio>().rule_target.as_deref(), Some("idle"));
+    click(&mut app, view::Action::State(LayerKind::Movement, "walk".into()));
+    let playback = app.world().resource::<Studio>().playback_revision;
+    assert_eq!(app.world().resource::<Studio>().rule_target.as_deref(), Some("walk"));
+    click(&mut app, view::Action::State(LayerKind::Movement, "walk".into()));
+    assert_eq!(app.world().resource::<Studio>().playback_revision, playback,
+        "重复点击同一目标不能重新计时");
+    click(&mut app, view::Action::Edge(LayerKind::Movement, "walk-idle".into()));
+    click(&mut app, view::Action::EditRule);
+    click(&mut app, view::Action::Cancel);
+    assert_eq!(app.world().resource::<Studio>().rule_target.as_deref(), Some("walk"));
+    click(&mut app, view::Action::PreviewInputs);
+    fields(&mut app, &[(view::Field::TestValue("speed".into()), "2.5")],
+        view::Action::InputActivity(LayerKind::Movement, "jump".into()));
+    fields(&mut app, &[(view::Field::TestValue("speed".into()), "2.5")], view::Action::InputFloat("speed".into()));
+    click(&mut app, view::Action::Cancel);
+    assert!(app.world().resource::<Studio>().activities.is_empty());
+    assert!(app.world().resource::<Studio>().values.is_empty());
+    click(&mut app, view::Action::PreviewInputs);
+    fields(&mut app, &[(view::Field::TestValue("speed".into()), "2.5")],
+        view::Action::InputActivity(LayerKind::Movement, "jump".into()));
+    fields(&mut app, &[(view::Field::TestValue("speed".into()), "2.5")],
+        view::Action::InputActivity(LayerKind::Movement, "jump".into()));
+    fields(&mut app, &[(view::Field::TestValue("speed".into()), "2.5")], view::Action::InputFloat("speed".into()));
+    fields(&mut app, &[(view::Field::TestValue("speed".into()), "2.5")], view::Action::Confirm);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.activities.get(&(LayerKind::Movement, "jump".into())), Some(&false));
+    assert_eq!(studio.values.get("speed"), Some(&Value::Float(2.5)));
+    assert_eq!(studio.rule_target.as_deref(), Some("walk"));
+    assert_eq!(studio.playback_revision, playback);
+    assert_eq!(source(&app), original);
+    assert_eq!(revision(&app), original_revision);
+    assert!(!app.world().resource::<DocumentState>().current().unwrap().dirty());
+}
+
+#[test]
+fn controller_busy_preparation_and_stale_dialog_cannot_submit_edits() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    let original = source(&app);
+    let key = active(app.world().resource::<DocumentState>()).unwrap();
+    // 只冻结准备资格，不向文档投递任何成功结果；业务提交仍必须走后面的原确认入口。
+    let result = AsyncComputeTaskPool::get().spawn(std::future::pending());
+    app.world_mut().resource_mut::<Studio>().job = Some(Job { key, editing: false, result });
+    click(&mut app, view::Action::NewState);
+    assert!(app.world().resource::<Studio>().dialog.is_none());
+    assert_eq!(source(&app), original);
+    app.world_mut().resource_mut::<Studio>().job.take();
+    click(&mut app, view::Action::NewState);
+    let newer = format!("{original}\n");
+    app.world_mut().resource_mut::<DocumentState>().current_mut().unwrap().edit(&newer);
+    fields(&mut app, &[(view::Field::Name, "失效草稿")], view::Action::Confirm);
+    wait(&mut app, settled);
+    assert_eq!(source(&app), newer);
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers.is_empty());
+}
+
+#[test]
+fn legacy_layers_can_confirm_a_rule_before_selecting_its_target() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::humanoid_template());
+    for (kind, from, to) in [(LayerKind::Movement, "idle", "walk"), (LayerKind::Action, "none", "attack")] {
+        click(&mut app, view::Action::State(kind, from.into()));
+        click(&mut app, view::Action::NewRule);
+        let id = match app.world().resource::<Studio>().dialog.as_ref().unwrap() {
+            Dialog::Rule(draft) => draft.id.clone(), _ => panic!("新建规则未进入弹框"),
+        };
+        click(&mut app, view::Action::Confirm);
+        wait(&mut app, settled);
+        assert!(app.world().resource::<Studio>().dialog.is_none());
+        assert!(edge(&app, &id).to.is_empty());
+        click(&mut app, view::Action::Target(kind, id.clone()));
+        click(&mut app, view::Action::TargetChoice(to.into()));
+        click(&mut app, view::Action::Confirm);
+        wait(&mut app, settled);
+        assert_eq!(edge(&app, &id).to, to);
+    }
+    click(&mut app, view::Action::State(LayerKind::Action, "none".into()));
+    click(&mut app, view::Action::EditState);
+    fields(&mut app, &[(view::Field::Name, "无动作")], view::Action::ToggleInitial);
+    fields(&mut app, &[(view::Field::Name, "无动作")], view::Action::Confirm);
+    wait(&mut app, settled);
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers.iter()
+        .find(|layer| layer.kind == LayerKind::Action).unwrap().initial.is_empty());
+    let states: Vec<_> = app.world().resource::<Studio>().definition.as_ref().unwrap().layers.iter()
+        .flat_map(|layer| layer.states.iter().map(move |state| (layer.kind, state.id.clone()))).collect();
+    for (kind, id) in states {
+        click(&mut app, view::Action::State(kind, id));
+        click(&mut app, view::Action::DeleteState);
+        wait(&mut app, settled);
+    }
+    assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers.is_empty());
+}
+
+#[test]
+fn discarded_edit_completion_cannot_reopen_an_old_target_dialog() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    let idle = create_state(&mut app, "待机");
+    let walk = create_state(&mut app, "走路");
+    click(&mut app, view::Action::State(LayerKind::Base, idle));
+    click(&mut app, view::Action::NewRule);
+    let rule = match app.world().resource::<Studio>().dialog.as_ref().unwrap() {
+        Dialog::Rule(draft) => draft.id.clone(), _ => unreachable!(),
+    };
+    click(&mut app, view::Action::Confirm);
+    wait(&mut app, settled);
+    click(&mut app, view::Action::Target(LayerKind::Base, rule.clone()));
+    click(&mut app, view::Action::NewTarget);
+    let mut text = EditableText { allow_newlines: false, ..default() };
+    text.editor.set_text("不会采用的目标");
+    let input = app.world_mut().spawn((view::Field::Name, text)).id();
+    let confirm = app.world_mut().spawn((view::Action::Confirm, EditorButtonClick::triggered())).id();
+    // 正式确认入口启动真实后台修改；在Tasks阶段采用之前让原文档产生另一修订。
+    app.world_mut().run_system_once(view::input).unwrap();
+    app.world_mut().despawn(input);
+    app.world_mut().despawn(confirm);
+    assert!(app.world().resource::<Studio>().job.is_some());
+    assert!(app.world().resource::<Studio>().dialog_after_commit.is_some());
+    let newer = format!("{}\n", source(&app));
+    app.world_mut().resource_mut::<DocumentState>().current_mut().unwrap().edit(&newer);
+    wait(&mut app, settled);
+    assert_eq!(source(&app), newer);
+    assert!(app.world().resource::<Studio>().dialog_after_commit.is_none());
+    assert!(app.world().resource::<Studio>().selection_after_commit.is_none());
+    click(&mut app, view::Action::State(LayerKind::Base, walk));
+    click(&mut app, view::Action::DeleteState);
+    wait(&mut app, settled);
+    assert!(app.world().resource::<Studio>().dialog.is_none(), "下一笔删除不能接回旧任务的目标弹框");
+    assert!(edge(&app, &rule).to.is_empty());
 }

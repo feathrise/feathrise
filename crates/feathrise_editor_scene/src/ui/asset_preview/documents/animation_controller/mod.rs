@@ -1,7 +1,8 @@
-//! 角色状态图沿用文件会话的修订、撤销、保存和关闭事务。
+//! 角色状态与过渡规则沿用文件会话的修订、撤销、保存和关闭事务。
 
 mod edit;
 mod preview;
+mod types;
 mod view;
 #[cfg(test)]
 mod tests;
@@ -14,8 +15,11 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use feathrise_scene::character_animation::{ControllerAsset, ControllerDefinition, LayerKind, Value};
+use feathrise_scene::character_animation::{
+    Condition, ControllerAsset, ControllerDefinition, LayerKind, State as AnimationState, Value,
+};
 use std::{collections::HashMap, sync::Arc};
+use types::{Dialog, PreviewInputs, RuleDraft, StateDraft, TargetDraft};
 
 pub(crate) use preview::ControllerPreviewRequest;
 pub(crate) use view::ControllerPreviewHost;
@@ -44,7 +48,15 @@ struct Identity {
 enum Selection {
     State(String),
     Edge(String),
-    Parameter(String),
+}
+
+fn state_conditions(definition: &ControllerDefinition) -> impl Iterator<Item = (LayerKind, &str)> {
+    definition.layers.iter().flat_map(|layer| &layer.transitions)
+        .flat_map(|rule| &rule.conditions)
+        .filter_map(|condition| match condition {
+            Condition::State { layer, state, .. } => Some((*layer, state.as_str())),
+            Condition::Parameter { .. } => None,
+        })
 }
 
 struct Prepared {
@@ -60,7 +72,7 @@ struct Job {
 }
 
 #[derive(Resource)]
-struct Studio {
+pub(crate) struct Studio {
     key: Option<Identity>,
     visual_revision: u64,
     definition: Option<Arc<ControllerDefinition>>,
@@ -68,18 +80,24 @@ struct Studio {
     job: Option<Job>,
     selected: Option<Selection>,
     layer: LayerKind,
-    origin: Vec2,
-    zoom: f32,
-    gesture: Option<view::Gesture>,
-    connection: Option<String>,
+    source: Option<String>,
+    dialog: Option<Dialog>,
+    dialog_key: Option<Identity>,
+    dialog_after_commit: Option<Option<Dialog>>,
+    selection_after_commit: Option<(LayerKind, Selection)>,
     clip_target: Option<(String, crate::ui::file_manager::ProjectMotionTarget)>,
+    clip_picker_seen: bool,
     model_picker: Option<(Identity, u64)>,
     notice: String,
     values: HashMap<String, Value>,
+    activities: HashMap<(LayerKind, String), bool>,
     parameters_revision: u64,
     trigger: Option<String>,
     step: bool,
     playing: bool,
+    rule_target: Option<String>,
+    preview_layer: LayerKind,
+    playback_revision: u64,
 }
 
 impl Default for Studio {
@@ -91,19 +109,25 @@ impl Default for Studio {
             asset: default(),
             job: None,
             selected: None,
-            layer: LayerKind::Movement,
-            origin: Vec2::splat(24.0),
-            zoom: 1.0,
-            gesture: None,
-            connection: None,
+            layer: LayerKind::Base,
+            source: None,
+            dialog: None,
+            dialog_key: None,
+            dialog_after_commit: None,
+            selection_after_commit: None,
             clip_target: None,
+            clip_picker_seen: false,
             model_picker: None,
             notice: String::new(),
             values: default(),
+            activities: default(),
             parameters_revision: 0,
             trigger: None,
             step: false,
-            playing: false,
+            playing: true,
+            rule_target: None,
+            preview_layer: LayerKind::Base,
+            playback_revision: 0,
         }
     }
 }
@@ -111,14 +135,32 @@ impl Default for Studio {
 impl Studio {
     fn redraw(&mut self) { self.visual_revision = self.visual_revision.wrapping_add(1); }
 
-    fn set_preview_value(&mut self, id: &str, value: Value) {
-        if self.values.get(id) != Some(&value) {
-            self.values.insert(id.to_owned(), value);
-            self.parameters_revision = self.parameters_revision.wrapping_add(1);
+    pub(crate) fn command_busy(&self) -> bool { self.job.is_some() }
+
+    pub(crate) fn modal_open(&self) -> bool {
+        self.dialog.is_some() || self.clip_target.is_some() || self.model_picker.is_some()
+    }
+
+    fn set_playing(&mut self, playing: bool) {
+        if self.playing != playing {
+            self.playing = playing;
+            self.redraw();
+        }
+    }
+
+    fn set_rule_target(&mut self, target: Option<&str>) {
+        if self.rule_target.as_deref() != target {
+            self.rule_target = target.map(str::to_owned);
+            self.playback_revision = self.playback_revision.wrapping_add(1);
+            self.redraw();
         }
     }
 
     fn select(&mut self, selected: Selection) {
+        // 查看规则不改变播放请求；源状态只负责作者列表的上下文。
+        if let Selection::State(id) = &selected {
+            self.source = Some(id.clone());
+        }
         if self.selected.as_ref() != Some(&selected) {
             self.selected = Some(selected);
             self.redraw();
@@ -127,6 +169,35 @@ impl Studio {
 
     fn layer(&self) -> Option<&feathrise_scene::character_animation::Layer> {
         self.definition.as_ref()?.layers.iter().find(|layer| layer.kind == self.layer)
+    }
+
+    fn source_state(&self) -> Option<&AnimationState> {
+        let layer = self.layer()?;
+        self.source.as_deref().and_then(|id| layer.states.iter().find(|state| state.id == id))
+            .or_else(|| layer.states.iter().find(|state| state.id == layer.initial))
+    }
+
+    fn reconcile_selection(&mut self) {
+        let source = self.source_state().map(|state| state.id.clone());
+        let valid = match self.selected.as_ref() {
+            Some(Selection::State(id)) => source.as_ref() == Some(id),
+            Some(Selection::Edge(id)) => self.layer().is_some_and(|layer| {
+                layer.transitions.iter().any(|edge| edge.id == *id && source.as_ref() == Some(&edge.from))
+            }),
+            None => false,
+        };
+        // 删除或撤销当前项后回到仍存在的源状态，缺失时采用该层默认状态。
+        if !valid {
+            self.selected = source.clone().map(Selection::State);
+        }
+        self.source = source;
+        if self.rule_target.as_ref().is_some_and(|id| {
+            !self.definition.as_ref().is_some_and(|definition| definition.layers.iter().any(|layer| {
+                layer.kind == self.preview_layer && layer.states.iter().any(|state| state.id == *id)
+            }))
+        }) {
+            self.set_rule_target(None);
+        }
     }
 }
 
@@ -213,6 +284,9 @@ fn sync(
         && let Some(reply) = check_ready(&mut job.result)
     {
         let job = studio.job.take().unwrap();
+        // 续接只属于这一笔 single-flight 任务；即使修订已失效也必须随结果一起消费。
+        let next_dialog = studio.dialog_after_commit.take();
+        let next_selection = studio.selection_after_commit.take();
         if let Some(document) = documents.documents.iter_mut().find(|doc| {
             doc.path == job.key.path && doc.generation == job.key.generation && doc.revision == job.key.revision
         }) {
@@ -228,9 +302,32 @@ fn sync(
                             .any(|parameter| &parameter.id == id
                                 && std::mem::discriminant(&parameter.default) == std::mem::discriminant(value)));
                         studio.parameters_revision = studio.parameters_revision.wrapping_add(1);
+                        studio.activities.retain(|(layer, id), _| state_conditions(&prepared.definition)
+                            .any(|(kind, state)| kind == *layer && state == id.as_str()));
                         studio.definition = Some(prepared.definition);
                         studio.asset = assets.add(prepared.asset);
-                        if studio.layer().is_none() { studio.layer = LayerKind::Movement; }
+                        if job.editing {
+                            if let Some((kind, selected)) = next_selection {
+                                studio.layer = kind;
+                                studio.select(selected);
+                            }
+                            if let Some(next) = next_dialog {
+                                studio.dialog = next;
+                                studio.dialog_key = studio.dialog.as_ref().and(studio.key.clone());
+                            }
+                        } else if studio.dialog_key.as_ref().is_some_and(|key| Some(key) != studio.key.as_ref()) {
+                            // 外部修订替换文件后不把旧草稿提交到新定义，重新打开可取得新身份。
+                            studio.dialog = None;
+                            studio.dialog_key = None;
+                            studio.clip_target = None;
+                        }
+                        if studio.layer().is_none() {
+                            studio.layer = studio.definition.as_ref().and_then(|definition| definition.layers.first())
+                                .map_or(LayerKind::Base, |layer| layer.kind);
+                            studio.source = None;
+                            studio.selected = None;
+                        }
+                        studio.reconcile_selection();
                         studio.notice.clear();
                     }
                 }
@@ -254,15 +351,23 @@ fn sync(
         studio.definition = None;
         studio.asset = default();
         studio.selected = None;
-        studio.connection = None;
-        studio.gesture = None;
+        studio.layer = LayerKind::Base;
+        studio.source = None;
+        studio.dialog = None;
+        studio.dialog_key = None;
+        studio.dialog_after_commit = None;
+        studio.selection_after_commit = None;
+        studio.clip_target = None;
+        studio.clip_picker_seen = false;
+        studio.model_picker = None;
         studio.values.clear();
+        studio.activities.clear();
         studio.parameters_revision = studio.parameters_revision.wrapping_add(1);
         studio.trigger = None;
         studio.step = false;
-        studio.playing = false;
-        studio.origin = Vec2::splat(24.0);
-        studio.zoom = 1.0;
+        studio.playing = true;
+        studio.rule_target = None;
+        studio.preview_layer = LayerKind::Base;
         studio.redraw();
     }
     if current.is_some() && current != studio.key && studio.job.is_none() {
@@ -284,7 +389,7 @@ pub(super) fn install(app: &mut App) {
         .add_message::<OpenAnimationController>()
         .add_message::<PickControllerClip>()
         .add_systems(Update, open.before(super::session::sync_selection).in_set(SceneEditorSystemSet::Tasks))
-        .add_systems(Update, (view::gestures, view::input, view::picks).chain()
+        .add_systems(Update, (view::preview_controls, view::input, view::picks).chain()
             .before(super::interaction::actions).in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, sync.after(super::session::drive_tasks).in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, (view::mount, view::present, preview::apply, view::feedback).chain()

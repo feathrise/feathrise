@@ -5,6 +5,7 @@ use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
 
 mod components;
+mod commands;
 pub(crate) mod animation_controller;
 pub(crate) mod cinematic;
 mod rules;
@@ -42,6 +43,7 @@ mod workspace; // 在中央与侧栏之间原位挂载同一棵文档UI。
 pub(crate) mod validation; // 仅显式有限验收访问固定文本会话，不另建保存管线。
 
 pub(crate) use resources::{DocumentState, DocumentMinimapState};
+pub(in crate::ui) use commands::{DocumentCommandStatus, DocumentCommands, RequestDocumentCommand};
 pub(crate) use project_files::OpenProjectDocument;
 pub(crate) use rules::RulesEditorDialogOverlay;
 pub(crate) use rules::{ProjectRulesSection, open_sidebar_project_rules_section, select_loaded_sidebar_project_rules_section, set_sidebar_project_rules_error, set_sidebar_project_rules_visible};
@@ -59,6 +61,7 @@ pub(crate) use scene::center_host;
 pub(crate) use workspace::{install_snapshot_document_tabs, set_snapshot_document_tabs_active};
 
 pub(super) fn install(app: &mut App) {
+    commands::install(app);
     project_files::install(app);
     animation_controller::install(app);
     cinematic::install(app);

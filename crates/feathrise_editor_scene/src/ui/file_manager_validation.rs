@@ -755,7 +755,7 @@ fn select(world: &mut World, run: &mut Run, window: Entity, id: u64, path: &Path
     false
 }
 
-fn fixed_blank_position(world: &mut World) -> Option<DVec2> {
+pub(crate) fn fixed_blank_position(world: &mut World) -> Option<DVec2> {
     let view = world.get_resource::<super::project_browser::ProjectBrowserState>()?.view;
     let entity = visible(world, |page: &super::project_browser::ProjectBrowserContent| page.0 == view)?;
     let node = world.get::<ComputedNode>(entity)?;

@@ -16,12 +16,15 @@ pub(crate) fn track_floating_panel_pointer(
     panels: WorkbenchFloatingPanels,
     host_panels: Query<(), With<WorkbenchFloatingPanel>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    file_input: (Option<Res<super::file_manager::FileManagerState>>, Option<Res<ButtonInput<KeyCode>>>),
+    file_input: (Option<Res<super::file_manager::FileManagerState>>, Option<Res<ButtonInput<KeyCode>>>, Option<Res<super::asset_preview::documents::animation_controller::Studio>>),
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
 ) {
     guard.floating_panel_hovered = panels.hovered().is_some_and(|entity| host_panels.contains(entity));
     if guard.floating_panel_hovered && mouse.get_just_pressed().next().is_some() {
         guard.advance(true, false, false); // 只为从面板开始的手势延续到松键和静默帧。
+    }
+    if file_input.2.as_ref().is_some_and(|studio| studio.modal_open()) {
+        guard.advance(true, false, false); // PreUpdate 的场景目录键盘入口也不能穿透状态机弹框。
     }
     // 场景目录的Delete早于Update总鼠标门；文件键盘焦点必须在PreUpdate先隔离同一键盘边沿。
     if file_input.0.as_ref().zip(file_input.1.as_ref()).is_some_and(|(manager, keys)|
@@ -60,6 +63,7 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
         Option<Res<crate::viewport::spatial_brush::SpatialBrushState>>,
         Option<Res<feathrise_editor_core::EditorHostOverlay>>,
         Query<&Node, With<super::asset_preview::documents::RulesEditorDialogOverlay>>,
+        Option<Res<super::asset_preview::documents::animation_controller::Studio>>,
     ),
 ) {
     let any_button_pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
@@ -84,6 +88,7 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
             || spatial.0.as_ref().is_some_and(|state| state.owns_mouse()) // 空间笔刷定位与手柄拖动等到三键静默后归还。
             || spatial.1.as_ref().is_some_and(|overlay| overlay.active) // 宿主工程菜单与关闭点击复用同一静默释放门。
             || spatial.2.iter().any(|node| node.display != Display::None) // 嵌入式编辑器也阻断规则表单浮层背后的视口和滚轮。
+            || spatial.3.as_ref().is_some_and(|studio| studio.modal_open()) // 状态机弹框及关闭释放帧复用同一鼠标所有权门。
             || editor.as_ref().is_some_and(|editor| editor.scene_switch_confirmation.is_some())
             || scene_drag.1.as_ref().is_some_and(|drag| drag.owns_mouse())
             || scene_drag.0.as_ref().is_some_and(|drag| drag.blocks_other_mouse()) // 切换场景模态及取消 release 同时阻止并列工作区输入，不只隔离场景笔刷。

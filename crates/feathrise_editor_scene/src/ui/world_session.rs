@@ -6,6 +6,7 @@ use crate::components::{SceneEditorActionButton, SceneEditorEmptyWorkspace};
 use crate::resources::{SceneEditorState, SceneEditorWorldSession};
 use crate::types::EditorAction;
 use crate::ui::asset_preview::weights::WeightCommands;
+use crate::ui::asset_preview::documents::DocumentCommands;
 use crate::ui::vegetation_preset_editor::{
     PresetEditorAction, PresetEditorButton, PresetWorkspaceTab, VegetationPresetEditorState,
 };
@@ -15,6 +16,7 @@ pub(crate) fn sync_editor_world_controls(
     editor: Res<SceneEditorState>,
     workspace: Res<VegetationPresetEditorState>,
     weights: WeightCommands,
+    documents: DocumentCommands,
     mut previous_ready: Local<Option<(bool, bool, PresetWorkspaceTab, bool)>>,
     mut actions: Query<
         (&SceneEditorActionButton, &mut Node),
@@ -47,18 +49,18 @@ pub(crate) fn sync_editor_world_controls(
             Display::None
         };
     }
-    let weight_commands = weights.status().is_some();
+    let author_commands = weights.status().is_some() || documents.status().is_some();
     let signature = (
         ready,
         editor.scene_transition_in_progress,
         workspace.active_tab,
-        weight_commands,
+        author_commands,
     );
     if *previous_ready == Some(signature) {
         return; // 中央上下文稳定时不扫描顶栏按钮。
     }
     *previous_ready = Some(signature);
-    let display = if weight_commands || (ready && workspace.active_tab == PresetWorkspaceTab::Scene) {
+    let display = if author_commands || (ready && workspace.active_tab == PresetWorkspaceTab::Scene) {
         Display::Flex
     } else {
         Display::None

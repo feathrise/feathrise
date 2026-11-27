@@ -1,139 +1,15 @@
-//! 图面只在命中后捕获拖动。拖动过程只更新显示位置，松手确认一笔历史。
+//! 点击状态直接请求共享播放器；弹框字段仅回写草稿，确定才生成一笔原文档修订。
 
 use super::{super::*, *};
 use crate::ui::file_manager::{
     FileManagerState, OpenAnimationPicker, PickedSceneGlb, ProjectMotionTarget,
 };
-use bevy::{
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
-    input_focus::InputFocus,
-};
+use bevy::{input::mouse::AccumulatedMouseScroll, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_scene::character_animation::{ClipRef, ConditionTest, ControllerStatus, Mask};
 
 fn new_id(prefix: &str) -> String {
-    format!("{prefix}_{}", bevy::asset::uuid::Uuid::new_v4().simple())
-}
-
-fn submit(studio: &mut Studio, docs: &DocumentState, edit: edit::Edit) {
-    if let Err(error) = start(studio, docs, Some(edit)) {
-        studio.notice = error;
-    }
-}
-
-fn link(studio: &mut Studio, docs: &DocumentState, from: String, to: String) {
-    if from == to { return; }
-    let id = new_id("transition");
-    let layer = studio.layer;
-    submit(studio, docs, edit::Edit::Connect(layer, id.clone(), from, to));
-    studio.select(Selection::Edge(id));
-}
-
-fn logical_position(canvas: &ComputedNode, cursor: Vec2) -> Vec2 {
-    (cursor + Vec2::splat(0.5)) * canvas.size() * canvas.inverse_scale_factor()
-}
-
-pub(in super::super) fn gestures(
-    mut studio: ResMut<Studio>,
-    documents: Res<DocumentState>,
-    editor: Res<crate::resources::SceneEditorState>,
-    manager: Option<Res<FileManagerState>>,
-    settings: Option<Res<crate::resources::SceneEditorSettingsState>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    graph: Query<(&ComputedNode, &RelativeCursorPosition), With<Canvas>>,
-    nodes: Query<(&GraphNode, &RelativeCursorPosition, &UiInteraction)>,
-    ports: Query<(&Action, &UiInteraction)>,
-    sliders: Query<(&RelativeCursorPosition, &UiInteraction), With<SpeedSlider>>,
-    mut inspectors: Query<(&RelativeCursorPosition, &mut ScrollPosition), With<Inspector>>,
-) {
-    if !editor.open || editor.close_requested || editor.new_scene_dialog_open
-        || active(&documents).is_none()
-        || settings.is_some_and(|settings| settings.open)
-        || manager.as_ref().is_some_and(|manager| manager.owns_mouse())
-        || keys.just_pressed(KeyCode::Escape)
-    {
-        studio.gesture = None;
-        studio.connection = None;
-        return;
-    }
-    let Ok((canvas, cursor)) = graph.single() else { return; };
-    let over = cursor.cursor_over();
-    let point = cursor.normalized.map(|position| logical_position(canvas, position));
-    if !over && scroll.delta.y != 0.
-        && let Ok((cursor, mut position)) = inspectors.single_mut()
-        && cursor.cursor_over()
-    {
-        position.0.y = (position.0.y - scroll.delta.y * 28.).max(0.);
-    }
-    if mouse.pressed(MouseButton::Left)
-        && let Ok((position, UiInteraction::Pressed)) = sliders.single()
-        && let Some(cursor) = position.normalized
-    {
-        let speed = (cursor.x + 0.5).clamp(0., 1.) * 8.;
-        studio.set_preview_value("speed", Value::Float(speed));
-        return;
-    }
-    if over && studio.gesture.is_none() && scroll.delta.y != 0.0 {
-        let next = (studio.zoom * (scroll.delta.y * 0.12).exp()).clamp(0.45, 2.2);
-        if let Some(point) = point {
-            studio.origin = point - (point - studio.origin) * (next / studio.zoom);
-        }
-        studio.zoom = next;
-    }
-    if over && mouse.just_pressed(MouseButton::Middle) {
-        studio.gesture = Some(Gesture::Panning);
-    }
-    if over && mouse.just_pressed(MouseButton::Left) {
-        if let Some(&Action::Port(ref from)) = ports.iter()
-            .find(|(action, input)| matches!(action, Action::Port(_)) && **input == UiInteraction::Pressed)
-            .map(|(action, _)| action)
-        {
-            studio.gesture = Some(Gesture::Wire { from: from.clone(), at: point.unwrap_or_default() });
-        } else if let Some((node, _, _)) = nodes.iter().find(|(_, pos, i)| pos.cursor_over() && **i == UiInteraction::Pressed)
-            && let Some(state) = studio.layer().and_then(|l| l.states.iter().find(|state| state.id == node.0))
-        {
-            let at = Vec2::from_array(state.position);
-            studio.gesture = Some(Gesture::Moving { id: state.id.clone(), initial: at, at });
-        }
-    }
-    let Some(gesture) = studio.gesture.take() else { return; };
-    let movement = if mouse.just_pressed(MouseButton::Left) || mouse.just_pressed(MouseButton::Middle) {
-        Vec2::ZERO // 按下帧的累计移动发生在手势捕获之前。
-    } else { motion.delta * canvas.inverse_scale_factor() };
-    studio.gesture = match gesture {
-        Gesture::Panning if mouse.pressed(MouseButton::Middle) => {
-            studio.origin += movement;
-            Some(Gesture::Panning)
-        }
-        Gesture::Moving { id, initial, at } if mouse.pressed(MouseButton::Left) => {
-            let at = at + movement / studio.zoom;
-            Some(Gesture::Moving { id, initial, at })
-        }
-        Gesture::Moving { id, initial, at } => {
-            if mouse.just_released(MouseButton::Left) && at.distance_squared(initial) > 1. {
-                let layer = studio.layer;
-                submit(&mut studio, &documents, edit::Edit::Position(layer, id, at.to_array()));
-            }
-            None
-        }
-        Gesture::Wire { from, at } if mouse.pressed(MouseButton::Left) => {
-            Some(Gesture::Wire { from, at: point.unwrap_or(at + movement) })
-        }
-        Gesture::Wire { from, .. } if mouse.just_released(MouseButton::Left) && over => {
-            let target = nodes.iter().find(|(node, pos, _)| node.0 != from && pos.cursor_over())
-                .map(|(node, _, _)| node.0.clone());
-            if let Some(target) = target {
-                studio.connection = None;
-                link(&mut studio, &documents, from, target);
-            } else {
-                studio.connection = Some(from);
-            }
-            None
-        }
-        _ => None,
-    };
+    format!("{prefix}-{}", bevy::asset::uuid::Uuid::new_v4().simple())
 }
 
 fn field(fields: &Query<(&Field, &EditableText)>, key: &Field) -> Result<String, String> {
@@ -145,234 +21,372 @@ fn field(fields: &Query<(&Field, &EditableText)>, key: &Field) -> Result<String,
 }
 
 fn number(fields: &Query<(&Field, &EditableText)>, key: &Field) -> Result<f32, String> {
-    let value: f32 = field(fields, key)?.parse().map_err(|_| "请输入有效数字")?;
+    let value = field(fields, key)?.parse::<f32>().map_err(|_| "请输入有效数字")?;
     value.is_finite().then_some(value).ok_or_else(|| "请输入有限数字".into())
+}
+
+fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Result<(), String> {
+    match studio.dialog.as_mut() {
+        Some(Dialog::State { draft, .. }) => draft.name = field(fields, &Field::Name)?,
+        Some(Dialog::Rule(draft)) => {
+            if draft.blend { draft.seconds = field(fields, &Field::Seconds)?; }
+            for (index, condition) in draft.conditions.iter_mut().enumerate() {
+                if let Condition::Parameter { test: ConditionTest::Greater(value) | ConditionTest::Less(value), .. } = condition {
+                    *value = number(fields, &Field::Threshold(index))?;
+                }
+            }
+        }
+        Some(Dialog::Inputs(draft)) => {
+            if let Some(definition) = &studio.definition {
+                for parameter in &definition.parameters {
+                    if matches!(parameter.default, Value::Float(_)) {
+                        draft.values.insert(parameter.id.clone(), Value::Float(number(fields, &Field::TestValue(parameter.id.clone()))?));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn show(studio: &mut Studio, key: &Identity, dialog: Dialog, focus: &mut InputFocus) {
+    studio.dialog = Some(dialog);
+    studio.dialog_key = Some(key.clone());
+    studio.notice.clear();
+    focus.clear();
+    studio.redraw();
+}
+
+fn state_draft(kind: LayerKind) -> StateDraft {
+    StateDraft { kind, id: new_id("state"), existing: false, name: String::new(),
+        clip: None, looping: true, initial: false, mask: Mask::FullBody }
+}
+
+fn confirm_edit(studio: &mut Studio, docs: &DocumentState, edit: edit::Edit,
+    next: Option<Dialog>, selected: Option<(LayerKind, Selection)>) -> Result<(), String>
+{
+    start(studio, docs, Some(edit))?;
+    studio.dialog_after_commit = Some(next);
+    studio.selection_after_commit = selected;
+    studio.redraw();
+    Ok(())
+}
+
+pub(in super::super) fn preview_controls(
+    mut studio: ResMut<Studio>,
+    documents: Res<DocumentState>,
+    editor: Res<crate::resources::SceneEditorState>,
+    manager: Option<Res<FileManagerState>>,
+    settings: Option<Res<crate::resources::SceneEditorSettingsState>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    scroll: Res<AccumulatedMouseScroll>,
+    fields: Query<(&Field, &EditableText)>,
+    mut focus: ResMut<InputFocus>,
+    mut lists: Query<(&RelativeCursorPosition, &mut ScrollPosition, Option<&DialogBody>), With<ListScroll>>,
+) {
+    if !editor.open || editor.close_requested || editor.new_scene_dialog_open || active(&documents).is_none()
+        || settings.is_some_and(|settings| settings.open)
+        || manager.as_ref().is_some_and(|manager| manager.owns_mouse())
+    { return; }
+    if keys.just_pressed(KeyCode::Escape) && studio.dialog.is_some() && studio.job.is_none()
+        && !fields.iter().any(|(_, text)| text.is_composing())
+    {
+        studio.dialog = match studio.dialog.take() {
+            Some(Dialog::State { back: Some(target), .. }) => Some(Dialog::Target(target)),
+            _ => None,
+        };
+        if studio.dialog.is_none() { studio.dialog_key = None; }
+        focus.clear();
+        studio.notice.clear();
+        studio.redraw();
+        return;
+    }
+    if scroll.delta.y != 0.
+        && let Some((_, mut position, _)) = lists.iter_mut().find(|(cursor, _, dialog)| {
+            cursor.cursor_over() && (studio.dialog.is_none() || dialog.is_some())
+        })
+    {
+        position.0.y = (position.0.y - scroll.delta.y * 28.).max(0.);
+    }
 }
 
 pub(in super::super) fn input(
     mut studio: ResMut<Studio>,
-    mut documents: ResMut<DocumentState>,
+    documents: Res<DocumentState>,
     editor: Res<crate::resources::SceneEditorState>,
     mut focus: ResMut<InputFocus>,
     actions: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
     fields: Query<(&Field, &EditableText)>,
-    graph: Query<&ComputedNode, With<Canvas>>,
     mut manager: Option<ResMut<FileManagerState>>,
     mut open: Option<ResMut<Messages<OpenAnimationPicker>>>,
+    request: Res<ControllerPreviewRequest>,
+    assets: Res<Assets<ControllerAsset>>,
+    statuses: Query<&ControllerStatus>,
 ) {
     let Some(key) = active(&documents) else { return; };
-    if !editor.open || editor.close_requested { return; }
-    let Some(action) = actions.iter().filter(|(_, click)| click.is_clicked()).map(|(a, _)| a)
-        .find(|a| matches!(a, Action::Port(_))).or_else(|| {
-            actions.iter().find(|(_, click)| click.is_clicked()).map(|(a, _)| a)
-        }) else { return; };
-    let outcome = (|| -> Result<Option<edit::Edit>, String> {
-        use edit::{ConditionEdit as CE, Edit as E};
-        let kind = studio.layer;
-        let selected = studio.selected.clone();
-        let state = || {
-            let Some(Selection::State(id)) = selected.as_ref() else { return Err("请先选择一个状态"); };
-            studio.layer().and_then(|l| l.states.iter().find(|state| &state.id == id)).ok_or("状态已不存在")
-        };
-        let edge = || {
-            let Some(Selection::Edge(id)) = selected.as_ref() else { return Err("请先选择一条过渡"); };
-            studio.layer().and_then(|l| l.transitions.iter().find(|edge| &edge.id == id)).ok_or("过渡已不存在")
-        };
-        let parameter = || {
-            let Some(Selection::Parameter(id)) = selected.as_ref() else { return Err("请先选择一个参数"); };
-            studio.definition.as_ref().and_then(|d| d.parameters.iter().find(|p| &p.id == id)).ok_or("参数已不存在")
-        };
-        let edit = match action {
-            Action::State(id) => {
-                if let Some(from) = studio.connection.take().filter(|from| from != id) {
-                    link(&mut studio, &documents, from, id.clone());
-                } else { studio.select(Selection::State(id.clone())); }
-                return Ok(None);
-            }
-            Action::Port(from) => {
-                if studio.layer().is_some_and(|layer| layer.states.iter().any(|s| &s.id == from)) {
-                    studio.connection = Some(from.clone());
+    if !editor.open || editor.close_requested || editor.new_scene_dialog_open
+        || manager.as_ref().is_some_and(|manager| manager.owns_mouse()) || studio.clip_target.is_some()
+    { return; }
+    let Some((action, _)) = actions.iter().find(|(_, click)| click.is_clicked()) else { return; };
+    let in_dialog = matches!(action, Action::Confirm | Action::Cancel | Action::ToggleLoop | Action::ToggleInitial
+        | Action::Clip | Action::ClearClip | Action::TargetChoice(_) | Action::NewTarget
+        | Action::AddCondition | Action::RemoveCondition(_) | Action::ChooseCondition(_)
+        | Action::ConditionState(..) | Action::ConditionTest(_) | Action::Blend(_) | Action::AfterEnd
+        | Action::InputActivity(..) | Action::InputBool(_) | Action::InputFloat(_) | Action::InputTrigger(_));
+    if studio.dialog.is_some() != in_dialog { return; }
+    if studio.job.is_some() && !matches!(action, Action::State(..) | Action::Edge(..) | Action::Playback | Action::CancelRequest) {
+        studio.notice = "请等待当前状态机操作完成".into();
+        return;
+    }
+    let outcome = (|| -> Result<(), String> {
+        use edit::Edit as E;
+        if in_dialog && !matches!(action, Action::Cancel) { capture(&mut studio, &fields)?; }
+        match action {
+            Action::State(kind, id) => {
+                if !studio.definition.as_ref().is_some_and(|def| def.layers.iter().any(|layer| {
+                    layer.kind == *kind && layer.states.iter().any(|state| state.id == *id)
+                })) { return Err("状态已不存在".into()); }
+                studio.layer = *kind;
+                studio.select(Selection::State(id.clone()));
+                if studio.preview_layer != *kind {
+                    studio.preview_layer = *kind;
+                    studio.playback_revision = studio.playback_revision.wrapping_add(1);
                 }
-                return Ok(None);
-            }
-            Action::Edge(id) => { studio.select(Selection::Edge(id.clone())); return Ok(None); }
-            Action::Parameter(id) => { studio.select(Selection::Parameter(id.clone())); return Ok(None); }
-            Action::Layer(layer) => {
-                if !studio.definition.as_ref().is_some_and(|doc| doc.layers.iter().any(|l| l.kind == *layer)) {
-                    return Err("控制器尚未配置这个播放层".into());
-                }
-                studio.layer = *layer;
-                studio.selected = None;
-                studio.connection = None;
+                // 只发请求，不把选择伪装成已播放；重复点击同一目标不会重启正在进行的混合。
+                studio.set_rule_target(Some(id));
+                studio.set_playing(true);
+                studio.notice.clear();
                 studio.redraw();
-                return Ok(None);
             }
-            Action::Fit => {
-                let view = graph.single().map_err(|_| "状态图尚未布局")?;
-                let view = view.size() * view.inverse_scale_factor();
-                let layer = studio.layer().ok_or("没有可显示的状态")?;
-                let (min, max) = layer.states.iter().map(|state| Vec2::from_array(state.position))
-                    .fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(min, max), p| (min.min(p), max.max(p)));
-                if min.is_finite() && max.is_finite() {
-                    let size = max - min + CARD;
-                    studio.zoom = ((view - Vec2::splat(24.)).max(Vec2::ONE) / size).min_element().clamp(0.45, 1.);
-                    studio.origin = (view - size * studio.zoom) * 0.5 - min * studio.zoom;
-                }
-                return Ok(None);
+            Action::Edge(kind, id) => {
+                let from = studio.definition.as_ref().and_then(|def| def.layers.iter().find(|layer| layer.kind == *kind))
+                    .and_then(|layer| layer.transitions.iter().find(|edge| edge.id == *id)).ok_or("规则已不存在")?.from.clone();
+                studio.layer = *kind;
+                studio.source = Some(from);
+                studio.select(Selection::Edge(id.clone()));
             }
-            Action::Save => {
-                if studio.job.as_ref().is_some_and(|job| job.editing) {
-                    return Err("请等待当前编辑完成再保存".into());
-                }
-                documents.request_save();
+            Action::NewState => {
+                let kind = studio.definition.as_ref().and_then(|def| def.layers.iter()
+                    .find(|layer| layer.kind == studio.layer).or_else(|| def.layers.first()))
+                    .map_or(LayerKind::Base, |layer| layer.kind);
+                show(&mut studio, &key, Dialog::State { draft: state_draft(kind), back: None }, &mut focus);
+            }
+            Action::EditState => {
+                let state = studio.source_state().ok_or("请先选择状态")?;
+                let draft = StateDraft { kind: studio.layer, id: state.id.clone(), existing: true,
+                    name: state.name.clone(), clip: state.clip.clone(), looping: state.looping,
+                    initial: studio.layer().is_some_and(|layer| layer.initial == state.id), mask: state.mask };
+                show(&mut studio, &key, Dialog::State { draft, back: None }, &mut focus);
+            }
+            Action::DeleteState => {
+                let id = studio.source_state().ok_or("请先选择状态")?.id.clone();
+                let kind = studio.layer;
+                start(&mut studio, &documents, Some(E::RemoveState(kind, id)))?;
+            }
+            Action::NewRule | Action::EditRule => {
+                let from = studio.source_state().ok_or("请先选择源状态")?.id.clone();
+                let draft = if matches!(action, Action::EditRule) {
+                    let Some(Selection::Edge(id)) = studio.selected.as_ref() else { return Err("请先选择规则".into()); };
+                    let edge = studio.layer().and_then(|layer| layer.transitions.iter().find(|edge| &edge.id == id)).ok_or("规则已不存在")?;
+                    RuleDraft { kind: studio.layer, id: edge.id.clone(), existing: true, from: edge.from.clone(),
+                        conditions: edge.conditions.clone(), blend: edge.blend_seconds > 0., seconds: edge.blend_seconds.to_string(),
+                        exit_on_finish: edge.exit_on_finish, choosing_condition: None }
+                } else {
+                    RuleDraft { kind: studio.layer, id: new_id("rule"), existing: false, from,
+                        conditions: Vec::new(), blend: false, seconds: "0.15".into(), exit_on_finish: false, choosing_condition: None }
+                };
+                show(&mut studio, &key, Dialog::Rule(draft), &mut focus);
+            }
+            Action::DeleteRule => {
+                let Some(Selection::Edge(id)) = studio.selected.as_ref() else { return Err("请先选择规则".into()); };
+                let edit = E::RemoveEdge(studio.layer, id.clone());
+                start(&mut studio, &documents, Some(edit))?;
+            }
+            Action::Target(kind, id) => {
+                let edge = studio.definition.as_ref().and_then(|def| def.layers.iter().find(|layer| layer.kind == *kind))
+                    .and_then(|layer| layer.transitions.iter().find(|edge| edge.id == *id)).ok_or("规则已不存在")?;
+                let draft = TargetDraft { kind: *kind, edge: id.clone(), to: edge.to.clone() };
+                let from = edge.from.clone();
+                studio.layer = *kind;
+                studio.source = Some(from);
+                studio.select(Selection::Edge(id.clone()));
+                show(&mut studio, &key, Dialog::Target(draft), &mut focus);
+            }
+            Action::TargetChoice(id) => {
+                let Some(Dialog::Target(draft)) = studio.dialog.as_mut() else { return Err("目标选择已关闭".into()); };
+                draft.to = id.clone();
+                studio.redraw();
+            }
+            Action::NewTarget => {
+                let Some(Dialog::Target(back)) = studio.dialog.clone() else { return Err("请先选择要关联的规则".into()); };
+                show(&mut studio, &key, Dialog::State { draft: state_draft(back.kind), back: Some(back) }, &mut focus);
+            }
+            Action::Cancel => {
+                let next = match studio.dialog.take() {
+                    Some(Dialog::State { back: Some(target), .. }) => Some(Dialog::Target(target)),
+                    _ => None,
+                };
+                studio.dialog = next;
+                if studio.dialog.is_none() { studio.dialog_key = None; }
                 studio.notice.clear();
-                return Ok(None);
+                focus.clear();
+                studio.redraw();
             }
-            Action::Reload => {
-                documents.reload_document(&key.path, false);
-                studio.notice.clear();
-                return Ok(None);
-            }
-            Action::Undo | Action::Redo => {
-                if studio.job.is_some() { return Err("请等待当前编辑完成".into()); }
-                if let Some(doc) = documents.current_mut() {
-                    doc.travel(matches!(action, Action::Redo));
+            Action::Confirm => {
+                if studio.dialog_key.as_ref() != Some(&key) { return Err("文档已变更，请重新打开弹框".into()); }
+                match studio.dialog.clone().ok_or("弹框已关闭")? {
+                    Dialog::State { draft, back } => {
+                        if draft.name.trim().is_empty() { return Err("请输入状态名称".into()); }
+                        let next = back.map(|mut target| { target.to = draft.id.clone(); Dialog::Target(target) });
+                        let selected = next.is_none().then(|| (draft.kind, Selection::State(draft.id.clone())));
+                        confirm_edit(&mut studio, &documents, E::State(draft), next, selected)?;
+                    }
+                    Dialog::Rule(draft) => {
+                        let selected = Some((draft.kind, Selection::Edge(draft.id.clone())));
+                        confirm_edit(&mut studio, &documents, E::Rule(draft), None, selected)?;
+                    }
+                    Dialog::Target(draft) => confirm_edit(&mut studio, &documents,
+                        E::Retarget(draft.kind, draft.edge, draft.to), None, None)?,
+                    Dialog::Inputs(mut draft) => {
+                        // 输入只影响预览；不改文档、历史，也不取消尚在等待的请求。
+                        if studio.values != draft.values || studio.activities != draft.activities {
+                            studio.values = draft.values;
+                            studio.activities = draft.activities;
+                            studio.parameters_revision = studio.parameters_revision.wrapping_add(1);
+                        }
+                        studio.trigger = draft.trigger.take();
+                        studio.dialog = None;
+                        studio.dialog_key = None;
+                        studio.notice.clear();
+                        studio.redraw();
+                    }
                 }
-                return Ok(None);
+                focus.clear();
             }
-            Action::Source => {
-                if studio.job.as_ref().is_some_and(|job| job.editing) {
-                    return Err("请等待当前编辑完成".into());
+            Action::ToggleLoop => {
+                if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() { draft.looping = !draft.looping; }
+                studio.redraw();
+            }
+            Action::ToggleInitial => {
+                if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
+                studio.redraw();
+            }
+            Action::ClearClip => {
+                if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() { draft.clip = None; }
+                studio.redraw();
+            }
+            Action::Clip => {
+                let Some(Dialog::State { draft, .. }) = studio.dialog.as_ref() else { return Err("请先打开状态编辑".into()); };
+                let id = draft.id.clone();
+                let manager = manager.as_deref().ok_or("工程文件窗口未初始化")?;
+                let target = ProjectMotionTarget { path: key.path.clone(), generation: key.generation,
+                    tab: key.revision, asset_root: documents.root.clone() };
+                open.as_deref_mut().ok_or("动画选择器未初始化")?.write(OpenAnimationPicker {
+                    context: manager.service_context(), directory: documents.root.clone(), target: target.clone() });
+                studio.clip_target = Some((id, target));
+                studio.clip_picker_seen = false;
+                studio.redraw();
+            }
+            Action::AddCondition => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() {
+                    draft.conditions.push(Condition::State { layer: draft.kind, state: String::new(), active: false });
+                    draft.choosing_condition = Some(draft.conditions.len() - 1);
                 }
-                if let Some(doc) = documents.current_mut() { doc.mode = ViewMode::Edit; }
-                return Ok(None);
+                studio.redraw();
+            }
+            Action::RemoveCondition(index) => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() {
+                    if *index < draft.conditions.len() { draft.conditions.remove(*index); }
+                    draft.choosing_condition = None;
+                }
+                studio.redraw();
+            }
+            Action::ChooseCondition(index) => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() {
+                    draft.choosing_condition = (draft.choosing_condition != Some(*index)).then_some(*index);
+                }
+                studio.redraw();
+            }
+            Action::ConditionState(index, layer, id) => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() {
+                    let condition = draft.conditions.get_mut(*index).ok_or("条件已不存在")?;
+                    let active = match condition { Condition::State { active, .. } => *active, _ => false };
+                    *condition = Condition::State { layer: *layer, state: id.clone(), active };
+                    draft.choosing_condition = None;
+                }
+                studio.redraw();
+            }
+            Action::ConditionTest(index) => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() {
+                    match draft.conditions.get_mut(*index).ok_or("条件已不存在")? {
+                        Condition::State { active, .. } => *active = !*active,
+                        Condition::Parameter { test, .. } => *test = match *test {
+                            ConditionTest::Bool(value) => ConditionTest::Bool(!value),
+                            ConditionTest::Greater(value) => ConditionTest::Less(value),
+                            ConditionTest::Less(value) => ConditionTest::Greater(value),
+                            ConditionTest::Triggered => ConditionTest::Triggered,
+                        },
+                    }
+                }
+                studio.redraw();
+            }
+            Action::Blend(blend) => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() {
+                    draft.blend = *blend;
+                    if *blend && draft.seconds.parse::<f32>().is_ok_and(|value| value == 0.) { draft.seconds = "0.15".into(); }
+                }
+                studio.redraw();
+            }
+            Action::AfterEnd => {
+                if let Some(Dialog::Rule(draft)) = studio.dialog.as_mut() { draft.exit_on_finish = !draft.exit_on_finish; }
+                studio.redraw();
+            }
+            Action::PreviewInputs => {
+                let draft = PreviewInputs { values: studio.values.clone(), activities: studio.activities.clone(), trigger: None };
+                show(&mut studio, &key, Dialog::Inputs(draft), &mut focus);
+            }
+            Action::InputActivity(kind, id) => {
+                if let Some(Dialog::Inputs(draft)) = studio.dialog.as_mut() {
+                    use std::collections::hash_map::Entry;
+                    match draft.activities.entry((*kind, id.clone())) {
+                        Entry::Vacant(value) => { value.insert(true); }
+                        Entry::Occupied(mut value) if *value.get() => { value.insert(false); }
+                        Entry::Occupied(value) => { value.remove(); }
+                    }
+                }
+                studio.redraw();
+            }
+            Action::InputBool(id) => {
+                let value = studio.values.get(id).copied().or_else(|| studio.definition.as_ref()?
+                    .parameters.iter().find(|parameter| parameter.id == *id).map(|parameter| parameter.default));
+                if let Some(Dialog::Inputs(draft)) = studio.dialog.as_mut() {
+                    let current = draft.values.get(id).copied().or(value);
+                    draft.values.insert(id.clone(), Value::Bool(!matches!(current, Some(Value::Bool(true)))));
+                }
+                studio.redraw();
+            }
+            Action::InputFloat(_) => { studio.redraw(); }
+            Action::InputTrigger(id) => {
+                if let Some(Dialog::Inputs(draft)) = studio.dialog.as_mut() { draft.trigger = Some(id.clone()); }
+                studio.redraw();
             }
             Action::PickModel => {
                 let manager = manager.as_deref_mut().ok_or("工程文件窗口未初始化")?;
-                if let Some(id) = manager.open_glb_picker(documents.root.clone()) {
-                    studio.model_picker = Some((key.clone(), id));
-                }
-                return Ok(None);
+                if let Some(id) = manager.open_glb_picker(documents.root.clone()) { studio.model_picker = Some((key.clone(), id)); }
             }
-            Action::Clip => {
-                let id = state()?.id.clone();
-                let manager = manager.as_deref().ok_or("工程文件窗口未初始化")?;
-                let target = ProjectMotionTarget { path: key.path.clone(), generation: key.generation,
-                    tab: studio.visual_revision, asset_root: documents.root.clone() };
-                if let Some(open) = open.as_deref_mut() {
-                    open.write(OpenAnimationPicker { context: manager.service_context(), directory: documents.root.clone(), target: target.clone() });
-                    studio.clip_target = Some((id, target));
-                }
-                return Ok(None);
+            Action::Playback => { let playing = !studio.playing; studio.set_playing(playing); }
+            Action::Step => { studio.set_playing(false); studio.step = true; }
+            Action::CancelRequest => {
+                let current = request.rig.and_then(|root| statuses.get(root).ok())
+                    .and_then(|status| request.adopted_layer(&studio, status, &assets)).map(|layer| layer.state.clone());
+                studio.set_rule_target(current.as_deref());
+                studio.notice.clear();
             }
-            Action::Template => E::Template,
-            Action::NewState => {
-                let id = new_id("state");
-                let layer = studio.layer().ok_or("没有可编辑的状态层")?;
-                // 按实际节点坐标另起一行，模板或手动挪动过的旧节点都给新卡片留出间距。
-                let (left, bottom) = layer.states.iter().fold(
-                    (f32::INFINITY, f32::NEG_INFINITY),
-                    |(left, bottom), state| (left.min(state.position[0]), bottom.max(state.position[1] + CARD.y)),
-                );
-                let position = Vec2::new(left, bottom + 24.);
-                start(&mut studio, &documents, Some(E::AddState(kind, id.clone(), position.to_array())))?;
-                studio.select(Selection::State(id));
-                if let Ok(canvas) = graph.single() {
-                    let size = canvas.size() * canvas.inverse_scale_factor();
-                    if size.is_finite() && size.min_element() > 0. {
-                        let margin = Vec2::splat(12.);
-                        let zoom = studio.zoom;
-                        let screen = studio.origin + position * zoom;
-                        let visible = screen.clamp(margin, (size - CARD * zoom - margin).max(margin));
-                        studio.origin += visible - screen; // 新行出界时只平移到刚好能看见。
-                    }
-                }
-                return Ok(None);
-            }
-            Action::DeleteState => E::RemoveState(kind, state()?.id.clone()),
-            Action::Initial => E::Initial(kind, state()?.id.clone()),
-            Action::StateSettings => {
-                let state = state()?;
-                E::State(kind, state.id.clone(), field(&fields, &Field::Name)?.into(), state.looping, state.mask)
-            }
-            Action::ToggleLoop => {
-                let state = state()?;
-                E::State(kind, state.id.clone(), state.name.clone(), !state.looping, state.mask)
-            }
-            Action::ToggleMask => {
-                let state = state()?;
-                let mask = match state.mask { Mask::FullBody => Mask::UpperBody, Mask::UpperBody => Mask::FullBody };
-                E::State(kind, state.id.clone(), state.name.clone(), state.looping, mask)
-            }
-            Action::ClearClip => E::Clip(kind, state()?.id.clone(), None),
-            Action::EdgeSettings => {
-                let edge = edge()?;
-                let mut thresholds = Vec::new();
-                for (i, condition) in edge.conditions.iter().enumerate() {
-                    if matches!(condition.test, ConditionTest::Greater(_) | ConditionTest::Less(_)) {
-                        thresholds.push((i, number(&fields, &Field::Threshold(i))?));
-                    }
-                }
-                E::Edge(kind, edge.id.clone(), number(&fields, &Field::Seconds)?, edge.exit_on_finish, thresholds)
-            }
-            Action::EdgeExit => {
-                let edge = edge()?;
-                E::Edge(kind, edge.id.clone(), edge.blend_seconds, !edge.exit_on_finish, Vec::new())
-            }
-            Action::DeleteEdge => E::RemoveEdge(kind, edge()?.id.clone()),
-            Action::Priority(earlier) => E::Priority(kind, edge()?.id.clone(), *earlier),
-            Action::AddCondition => E::Condition(kind, edge()?.id.clone(), CE::Add),
-            Action::RemoveCondition(i) => E::Condition(kind, edge()?.id.clone(), CE::Remove(*i)),
-            Action::ConditionParameter(i) => E::Condition(kind, edge()?.id.clone(), CE::NextParameter(*i)),
-            Action::ConditionTest(i) => E::Condition(kind, edge()?.id.clone(), CE::NextTest(*i)),
-            Action::AddParameter => {
-                let id = new_id("parameter");
-                studio.select(Selection::Parameter(id.clone()));
-                E::AddParameter(id)
-            }
-            Action::ParameterKind => {
-                let p = parameter()?;
-                let value = match p.default {
-                    Value::Bool(_) => Value::Float(0.),
-                    Value::Float(_) => Value::Trigger,
-                    Value::Trigger => Value::Bool(false),
-                };
-                E::Parameter(p.id.clone(), p.name.clone(), value)
-            }
-            Action::ParameterSettings => {
-                let p = parameter()?;
-                let value = match p.default {
-                    Value::Float(_) => Value::Float(number(&fields, &Field::InitialValue)?),
-                    Value::Bool(_) => Value::Bool(field(&fields, &Field::InitialValue)?.parse().map_err(|_| "请输入 true 或 false")?),
-                    Value::Trigger => Value::Trigger,
-                };
-                E::Parameter(p.id.clone(), field(&fields, &Field::Name)?.into(), value)
-            }
-            Action::DeleteParameter => E::RemoveParameter(parameter()?.id.clone()),
-            Action::UpperBody => E::UpperBody(field(&fields, &Field::UpperBody)?.into()),
-            Action::Playback => { studio.playing = !studio.playing; return Ok(None); }
-            Action::Step => { studio.playing = false; studio.step = true; return Ok(None); }
-            Action::TestBool(id) => {
-                let value = studio.values.get(id).or_else(|| studio.definition.as_ref()?.parameters.iter()
-                    .find(|p| &p.id == id).map(|p| &p.default));
-                let next = !matches!(value, Some(Value::Bool(true)));
-                studio.set_preview_value(id, Value::Bool(next));
-                return Ok(None);
-            }
-            Action::TestFloat(id) => {
-                studio.set_preview_value(id, Value::Float(number(&fields, &Field::TestValue(id.clone()))?));
-                return Ok(None);
-            }
-            Action::TestTrigger(id) => { studio.trigger = Some(id.clone()); return Ok(None); }
-        };
-        focus.clear();
-        Ok(Some(edit))
+        }
+        Ok(())
     })();
-    match outcome {
-        Ok(Some(edit)) => submit(&mut studio, &documents, edit),
-        Err(error) => studio.notice = error,
-        Ok(None) => {}
-    }
+    if let Err(error) = outcome { studio.notice = error; }
 }
 
 pub(in super::super) fn picks(
@@ -383,30 +397,39 @@ pub(in super::super) fn picks(
     mut models: Option<ResMut<Messages<PickedSceneGlb>>>,
     mut cursor: Local<bevy::ecs::message::MessageCursor<PickedSceneGlb>>,
 ) {
-    let active = active(&documents);
+    let current = active(&documents);
     let Some(mut manager) = manager else { return; };
-    let valid_clip = studio.clip_target.as_ref().filter(|(_, target)| {
-        active.as_ref().is_some_and(|key| key.path == target.path && key.generation == target.generation)
-            && studio.visual_revision == target.tab
+    let valid_clip = studio.clip_target.clone().filter(|(id, target)| {
+        current.as_ref().is_some_and(|key| key.path == target.path && key.generation == target.generation && key.revision == target.tab)
+            && matches!(studio.dialog.as_ref(), Some(Dialog::State { draft, .. }) if draft.id == *id)
     });
     manager.close_stale_animation_picker(|target| !is_path(&target.path)
-        || valid_clip.is_some_and(|(_, current)| target == current));
+        || valid_clip.as_ref().is_some_and(|(_, current)| target == current));
     if let Some(clip) = clips.read().last()
-        && let Some((id, target)) = valid_clip.filter(|(_, target)| *target == clip.target)
+        && let Some((_, target)) = valid_clip.as_ref().filter(|(_, target)| *target == clip.target)
     {
         manager.finish_animation_picker(target);
-        let id = id.clone();
-        let layer = studio.layer;
         studio.clip_target = None;
+        studio.clip_picker_seen = false;
         if let Some(name) = &clip.name {
-            submit(&mut studio, &documents, edit::Edit::Clip(layer, id,
-                Some(feathrise_scene::character_animation::ClipRef { path: clip.path.clone(), name: name.clone() })));
-        } else {
-            studio.notice = "所选片段无名称或名称重复，请在 GLB 动画编辑器命名后重选".into();
+            if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() {
+                draft.clip = Some(ClipRef { path: clip.path.clone(), name: name.clone() });
+            }
+            studio.notice.clear();
+        } else { studio.notice = "所选动画没有唯一名称，请在 GLB 动画编辑器中命名后重选".into(); }
+        studio.redraw();
+    }
+    if studio.clip_target.is_some() {
+        if manager.windows.iter().any(|window| window.is_animation_picker()) { studio.clip_picker_seen = true; }
+        else if studio.clip_picker_seen || valid_clip.is_none() {
+            // 关闭或取消文件选择后恢复原状态草稿，不把选择器残留当作永久模态。
+            studio.clip_target = None;
+            studio.clip_picker_seen = false;
+            studio.redraw();
         }
     }
-    if let Some((key, window)) = studio.model_picker.as_ref() {
-        let (window, stale) = (*window, active.as_ref() != Some(key));
+    if let Some((key, window)) = studio.model_picker.clone() {
+        let stale = current.as_ref() != Some(&key);
         if stale || !manager.glb_picker_open(window) {
             manager.close_glb_picker(window);
             studio.model_picker = None;
@@ -415,9 +438,9 @@ pub(in super::super) fn picks(
         {
             manager.close_glb_picker(window);
             studio.model_picker = None;
-            submit(&mut studio, &documents, edit::Edit::PreviewModel(message.path.clone()));
+            if let Err(error) = start(&mut studio, &documents, Some(edit::Edit::PreviewModel(message.path.clone()))) {
+                studio.notice = error;
+            }
         }
-    } else if let Some(messages) = models.as_deref_mut() {
-        cursor.read(messages).for_each(drop);
-    }
+    } else if let Some(messages) = models.as_deref_mut() { cursor.read(messages).for_each(drop); }
 }
