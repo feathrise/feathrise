@@ -307,8 +307,9 @@ pub(super) fn sync_asset_preview_selection(
                 delta < (canvas.size().y + viewport.size().y) * 0.5 && canvas.size().y > 0.0
             }); // 滚出真正宿主裁剪区后关闭额外View。
     let render_active = editor.open
-        && (controller.is_some() || central || layout.as_ref().is_none_or(|layout| layout.inspector_shown())) // 中央页不依赖右栏显隐，侧栏仍遵守原可见门。
-        && (controller.is_some() || central || if preview_active { preview_page_visible } else { sidebar.right == EditorRightSidebarTab::Assets }) // 隐藏页不继续执行额外渲染。
+        && (controller.is_none() && central || layout.as_ref().is_none_or(|layout| layout.inspector_shown())) // 状态机预览位于属性栏，收起右栏时与其余侧栏预览一起停止绘制。
+        && (if controller.is_some() { sidebar.tab_active(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene)) }
+            else { central || if preview_active { preview_page_visible } else { sidebar.right == EditorRightSidebarTab::Assets } }) // 隐藏页不继续执行额外渲染。
         && model_ready
         && (!central || media.as_ref().is_none_or(|media| !media.restore_view)) // 原primitive与观察状态尚未恢复时不绘制中途Scene0。
         && canvas_visible; // 右栏作者预览与普通资产共用唯一视图，隐藏时停止渲染。

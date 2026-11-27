@@ -1,8 +1,11 @@
 //! 独占工程内沿原按钮、独立弹框草稿和真实播放器验收；宿主独立回读同一个状态机文件。
 
+mod player;
+
 use super::{view::{Action, Field}, *};
 use crate::{asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog}, components::{SceneEditorActionButton, SceneEditorAssetRow}, types::EditorAction};
 use crate::ui::{
+    asset_preview::types::AssetPreviewCanvas,
     file_manager::{FileAction, FileManagerButton, FileManagerState, FileNameInput, FixedFileSelection, OpenManagedFile, PickedSceneGlb},
     file_manager_validation::{click, evidence, fixed_blank_position, fixture_focus, move_cursor, right_click, visible},
     project_browser::ProjectBrowserState,
@@ -18,9 +21,16 @@ const NAME: &str = "状态图验收.animation_controller.json";
 const TITLE: &str = "状态图验收";
 const MODEL: &str = "scene/controller-preview-rig.glb";
 const JOINT: &str = "LeftForeArm";
+const ATTACK: &str = "普通攻击";
+const WRAP_PROBE: &str = "检查动画状态机弹框目标候选在当前窗口宽度不足时自动换到下一行";
 
 #[derive(Clone, PartialEq)]
 struct DocumentProof { revision: u64, source: Arc<str>, dirty: bool, history: (usize, usize) }
+
+#[derive(PartialEq, Debug)]
+struct PreviewLayout {
+    status: (Entity, Rect), cancel: (Entity, Rect), canvas: (Entity, Rect),
+}
 
 #[derive(Resource)]
 struct Run {
@@ -28,11 +38,13 @@ struct Run {
     pending_click: Option<(Entity, bool)>, right: Option<(DVec2, u8)>,
     capture: Option<evidence::CaptureTask>, shot: Option<Value>, screenshots: Map<String, Value>, checks: Map<String, Value>,
     source: Option<String>, target: Option<String>, edge: Option<String>, baseline: Option<DocumentProof>,
+    preview_layout: Option<PreviewLayout>,
+    player: player::Proof,
     first_mix: Option<(f64, f32)>, blend_seconds: Option<f64>, first_pose: Option<(Entity, f32)>, pose_delta: Option<f32>,
 }
 
 pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String> {
-    if !matches!(phase.as_str(), "edit" | "reopen" | "preview" | "delete")
+    if !matches!(phase.as_str(), "edit" | "reopen" | "preview" | "delete" | "player")
         || std::fs::read(work.join(".animation-controller-fixture")).ok().as_deref() != Some(b"animation-controller-v2")
     { return Err("动画控制器验收归属或阶段无效".into()); }
     // 归属确认后仅隐藏本轮作者窗口；仍使用真实窗口目标、原输入系统和 GPU 截图，不争抢桌面。
@@ -41,6 +53,8 @@ pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(),
         work, phase, stage: 0, since: Instant::now(), pending_click: None, right: None,
         capture: None, shot: None, screenshots: Map::new(), checks: Map::new(),
         source: None, target: None, edge: None, baseline: None,
+        preview_layout: None,
+        player: player::Proof::default(),
         first_mix: None, blend_seconds: None, first_pose: None, pose_delta: None,
     }).add_systems(PreStartup, hide_window)
         .add_systems(PreUpdate, hold.before(bevy::ui::UiSystems::Focus))
@@ -84,9 +98,13 @@ fn field(world: &mut World, kind: Field, value: &str) -> bool {
 }
 
 fn ready(world: &World) -> bool {
+    ready_document(world, NAME)
+}
+
+fn ready_document(world: &World, name: &str) -> bool {
     let s = world.resource::<Studio>();
     let docs = world.resource::<DocumentState>();
-    s.job.is_none() && s.definition.is_some() && s.key == active(docs) && docs.current().is_some_and(|doc| doc.path == NAME)
+    s.job.is_none() && s.definition.is_some() && s.key == active(docs) && docs.current().is_some_and(|doc| doc.path == name)
 }
 
 fn proof(world: &World) -> Result<DocumentProof, String> {
@@ -117,6 +135,11 @@ fn authored_edge<'a>(world: &'a World, run: &Run) -> Option<&'a Transition> {
 
 fn state_count(world: &World) -> usize { world.resource::<Studio>().definition.as_ref().map_or(0, |d| d.layers.iter().map(|l| l.states.len()).sum()) }
 
+fn state_id(world: &World, name: &str) -> Option<String> {
+    world.resource::<Studio>().definition.as_ref()?.layers.iter().flat_map(|layer| &layer.states)
+        .find(|state| state.name == name).map(|state| state.id.clone())
+}
+
 fn clip_receipt(world: &mut World) -> bool {
     let Some((_, target)) = world.resource::<Studio>().clip_target.clone() else { return false; };
     // 按原按钮打开选择器，再交回生产选片回执；不直接写草稿或控制器成功状态。
@@ -132,11 +155,31 @@ fn model_receipt(world: &mut World) -> bool {
 }
 
 fn draft_has_clip(world: &World) -> bool {
-    matches!(&world.resource::<Studio>().dialog, Some(Dialog::State { draft, .. }) if draft.clip.as_ref().is_some_and(|clip| clip.path == MODEL && clip.name == "FixtureMotion"))
+    matches!(&world.resource::<Studio>().dialog, Some(Dialog::State(draft)) if draft.clip.as_ref().is_some_and(|clip| clip.path == MODEL && clip.name == "FixtureMotion"))
+}
+
+fn verify_target_choices(world: &mut World, expected: [&str; 3]) -> Result<bool, String> {
+    let Some(body) = visible(world, |_: &view::DialogBody| true) else { return Ok(false); };
+    let Some(children) = world.get::<Children>(body) else { return Ok(false); };
+    let Some(choices) = children.iter().find_map(|entity| world.get::<Children>(entity)) else { return Ok(false); };
+    let ids = choices.iter().map(|entity| match world.get::<Action>(entity) {
+        Some(Action::TargetChoice(id)) => Some(id.as_str()), _ => None,
+    });
+    if !ids.eq(expected.map(Some)) { return Err("目标框没有只列同层可切换的已有状态".into()); }
+    let [Some(first), Some(second), Some(last), Some(body)] = [choices[0], choices[1], choices[2], body]
+        .map(|entity| ui_bounds(world, entity)) else { return Ok(false); };
+    if (first.center().y - second.center().y).abs() > 1. || first.max.x > second.min.x + 1.
+        || last.min.y < first.max.y || ![first, second, last].iter().all(|bounds| contains_bounds(body, *bounds))
+    {
+        return Err(format!("目标候选未同排或未在正文内换行：{first:?} {second:?} {last:?}"));
+    }
+    Ok(true)
 }
 
 fn screenshot(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
     if name.ends_with("-dialog.png") {
+        if !verify_dialog_layout(world)? { return Ok(false); }
+        run.checks.insert(format!("{}_layout", name.trim_end_matches(".png")), json!(true));
         for action in [Action::Cancel, Action::Confirm] {
             let Some(entity) = visible(world, |candidate: &Action| *candidate == action) else { return Ok(false); };
             if !verify_horizontal_label(world, entity)? { return Ok(false); }
@@ -224,9 +267,118 @@ fn verify_toolbars(world: &mut World) -> Result<bool, String> {
     Ok(true)
 }
 
+fn ui_bounds(world: &World, entity: Entity) -> Option<Rect> {
+    let node = world.get::<ComputedNode>(entity)?;
+    let transform = Affine2::from(*world.get::<UiGlobalTransform>(entity)?);
+    if node.size().min_element() <= 0. { return None; }
+    let rect = node.border_box();
+    let mut bounds = Rect { min: Vec2::splat(f32::INFINITY), max: Vec2::splat(f32::NEG_INFINITY) };
+    for point in [rect.min, Vec2::new(rect.max.x, rect.min.y), rect.max, Vec2::new(rect.min.x, rect.max.y)] {
+        let point = transform.transform_point2(point);
+        bounds.min = bounds.min.min(point); bounds.max = bounds.max.max(point);
+    }
+    Some(bounds)
+}
+
+fn contains_bounds(outer: Rect, inner: Rect) -> bool {
+    // 统一比较真实渲染坐标，允许一物理像素取整；不复制逻辑像素宽度或列比例。
+    (inner.min + Vec2::ONE).cmpge(outer.min).all() && (inner.max - Vec2::ONE).cmple(outer.max).all()
+}
+
+fn verify_dialog_layout(world: &mut World) -> Result<bool, String> {
+    let Some(frame) = visible(world, |_: &view::DialogFrame| true) else { return Ok(false); };
+    let Some(body) = visible(world, |_: &view::DialogBody| true) else { return Ok(false); };
+    let Some(cancel) = visible(world, |action: &Action| *action == Action::Cancel) else { return Ok(false); };
+    let Some(confirm) = visible(world, |action: &Action| *action == Action::Confirm) else { return Ok(false); };
+    let Some(footer) = world.get::<ChildOf>(cancel).map(ChildOf::parent) else { return Ok(false); };
+    if world.get::<ChildOf>(confirm).map(ChildOf::parent) != Some(footer) { return Err("弹框确认与取消没有共用操作栏".into()); }
+    let [Some(frame), Some(body), Some(footer), Some(cancel), Some(confirm)] = [frame, body, footer, cancel, confirm]
+        .map(|entity| ui_bounds(world, entity))
+    else { return Ok(false); };
+    if !contains_bounds(frame, body) || !contains_bounds(frame, footer)
+        || !contains_bounds(footer, cancel) || !contains_bounds(footer, confirm)
+    { return Err("弹框正文或操作按钮越过容器边界".into()); }
+    if body.max.y > footer.min.y + 1. { return Err("弹框正文与底部操作栏重叠".into()); }
+    if cancel.max.x > confirm.min.x + 1. || (cancel.min.y-confirm.min.y).abs() > 1.
+        || (cancel.max.y-confirm.max.y).abs() > 1.
+    { return Err("弹框确认与取消没有保持同排、分离排列".into()); }
+    Ok(true)
+}
+
+fn verify_author_layout(world: &mut World) -> Result<bool, String> {
+    let Some(workspace) = visible(world, |_: &view::AuthorWorkspace| true) else { return Ok(false); };
+    let Some(states) = visible(world, |_: &view::StateList| true) else { return Ok(false); };
+    let Some(rules) = visible(world, |_: &view::TransitionList| true) else { return Ok(false); };
+    let [Some(workspace), Some(states), Some(rules)] = [workspace, states, rules]
+        .map(|entity| ui_bounds(world, entity))
+    else { return Ok(false); };
+    if !contains_bounds(workspace, states) || !contains_bounds(workspace, rules) { return Err("状态或规则面板越过作者区边界".into()); }
+    if states.max.x > rules.min.x + 1. || (states.min.y-rules.min.y).abs() > 1.
+        || (states.max.y-rules.max.y).abs() > 1.
+    { return Err("状态与规则面板没有保持顶底对齐、并排分离".into()); }
+    let Some(preview) = visible(world, |_: &view::PreviewSection| true) else { return Ok(false); };
+    let Some(host) = visible(world, |_: &view::ControllerPreviewHost| true) else { return Ok(false); };
+    let Some(preview) = ui_bounds(world, preview) else { return Ok(false); };
+    let Some(host) = ui_bounds(world, host) else { return Ok(false); };
+    if !contains_bounds(preview, host) { return Err("真实模型预览越过属性栏预览区域".into()); }
+    let overlap = workspace.intersect(preview).size();
+    if overlap.min_element() > 1. { return Err("属性栏预览覆盖了中央作者区".into()); }
+    verify_relation_layout(world)
+}
+
+fn route_columns(world: &World, entity: Entity) -> Result<Option<[Rect; 3]>, String> {
+    let Some(children) = world.get::<Children>(entity) else { return Ok(None); };
+    if children.len() != 5 { return Err("关系列没有保持源状态、规则、目标状态和两个箭头的独立单元".into()); }
+    // 表头的箭头占位没有正文高度，只比较三个有内容的列，不能把合法空白当成未布局。
+    let [Some(source), Some(rule), Some(target)] = [children[0], children[2], children[4]]
+        .map(|entity| ui_bounds(world, entity))
+    else { return Ok(None); };
+    Ok(Some([source, rule, target]))
+}
+
+fn verify_relation_layout(world: &mut World) -> Result<bool, String> {
+    let Some(labels) = visible(world, |_: &view::RouteLabels| true) else { return Ok(false); };
+    let Some(header) = ui_bounds(world, labels) else { return Ok(false); };
+    let Some(columns) = route_columns(world, labels)? else { return Ok(false); };
+    for title in ["源状态", "规则", "目标状态"] {
+        let Some(label) = label_entity(world, labels, title) else { return Ok(false); };
+        if !verify_horizontal_label(world, label)? { return Ok(false); }
+    }
+    let rows = world.query::<(Entity, &view::RelationRow, &InheritedVisibility)>().iter(world)
+        .filter(|(_, _, visibility)| visibility.get()).map(|(entity, row, _)| (entity, row.0, row.1.clone())).collect::<Vec<_>>();
+    if rows.is_empty() { return Ok(false); }
+    for (row, layer, edge) in rows {
+        let Some(bounds) = ui_bounds(world, row) else { return Ok(false); };
+        let Some(cells) = route_columns(world, row)? else { return Ok(false); };
+        if header.max.y > bounds.min.y + 1. { return Err("关系列标题与关系卡片重叠".into()); }
+        for index in 0..3 {
+            if (columns[index].min.x-cells[index].min.x).abs() > 1.
+                || (columns[index].max.x-cells[index].max.x).abs() > 1.
+            { return Err("源状态、规则、目标状态没有与列标题对齐".into()); }
+        }
+        if cells.iter().any(|cell| !contains_bounds(bounds, *cell))
+            || cells.windows(2).any(|pair| pair[0].max.x > pair[1].min.x + 1.)
+        { return Err("关系卡片内部单元溢出或相互重叠".into()); }
+        // 整条关系必须可辨识，不能只有中间规则有边框，留下两侧悬空文字。
+        let node = world.get::<ComputedNode>(row).ok_or("关系卡片没有布局")?;
+        let border = world.get::<BorderColor>(row).ok_or("关系卡片没有可见边框")?;
+        if node.border.min_inset.min_element() <= 0. || node.border.max_inset.min_element() <= 0.
+            || [border.top, border.right, border.bottom, border.left].iter().any(|color| color.alpha() <= 0.)
+            || world.get::<BackgroundColor>(row).is_none_or(|color| color.0.alpha() <= 0.)
+        { return Err("关系卡片的完整边框或背景不可见".into()); }
+        let Some(target) = visible(world, |action: &Action| *action == Action::Target(layer, edge.clone())) else { return Ok(false); };
+        let Some(target_bounds) = ui_bounds(world, target) else { return Ok(false); };
+        if !contains_bounds(cells[2], target_bounds) || target_bounds.width() >= cells[2].width() - 1.
+        { return Err("目标操作没有保持列内紧凑文字链接".into()); }
+        if !verify_horizontal_label(world, target)? { return Ok(false); }
+    }
+    Ok(true)
+}
+
 fn edit_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
     let source = run.source.clone().unwrap_or_default();
     let target = run.target.clone().unwrap_or_default();
+    let attack = state_id(world, ATTACK).unwrap_or_default();
     Ok(match run.stage {
         0 => {
             if world.resource::<crate::resources::SceneEditorState>().pending_scene_transition.is_some() { return Ok(false); }
@@ -273,48 +425,76 @@ fn edit_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::pat
         21 => draft_has_clip(world) && action(world, run, window, Action::Confirm),
         22 => ready(world) && state_count(world) == 2 && remember_ids(world, run) && global_action(world, run, window, EditorAction::Undo),
         23 => ready(world) && state_count(world) == 1 && global_action(world, run, window, EditorAction::Redo),
-        24 => { if !ready(world) || state_count(world) != 2 { return Ok(false); } run.checks.insert("global_history".into(),json!(true)); action(world, run, window, Action::PickModel) }
-        25 => model_receipt(world),
-        26 => {
+        24 => { if !ready(world) || state_count(world) != 2 { return Ok(false); } run.checks.insert("global_history".into(),json!(true)); action(world, run, window, Action::NewState) }
+        25 => field(world, Field::Name, ATTACK),
+        26 => action(world, run, window, Action::Confirm),
+        27 => ready(world) && state_count(world) == 3 && action(world, run, window, Action::NewState),
+        28 => field(world, Field::Name, WRAP_PROBE),
+        29 => action(world, run, window, Action::Confirm),
+        30 => ready(world) && state_count(world) == 4 && action(world, run, window, Action::PickModel),
+        31 => model_receipt(world),
+        32 => {
             if !ready(world) || world.resource::<Studio>().definition.as_ref().unwrap().preview_model.as_deref() != Some(MODEL) { return Ok(false); }
             action(world, run, window, Action::State(LayerKind::Base, source.clone()))
         }
-        27 => { run.baseline = Some(proof(world)?); action(world, run, window, Action::NewRule) }
-        28 => action(world, run, window, Action::AddCondition),
-        29 => action(world, run, window, Action::Cancel),
-        30 => { if !ready(world) { return Ok(false); } unchanged(world, run)?; run.checks.insert("cancel_rule".into(),json!(true)); action(world, run, window, Action::NewRule) }
-        31 => action(world, run, window, Action::AddCondition),
-        32 => {
+        33 => { run.baseline = Some(proof(world)?); action(world, run, window, Action::NewRule) }
+        34 => action(world, run, window, Action::AddCondition),
+        35 => action(world, run, window, Action::Cancel),
+        36 => { if !ready(world) { return Ok(false); } unchanged(world, run)?; run.checks.insert("cancel_rule".into(),json!(true)); action(world, run, window, Action::NewRule) }
+        37 => action(world, run, window, Action::AddCondition),
+        38 => {
             if matches!(&world.resource::<Studio>().dialog, Some(Dialog::Rule(draft)) if draft.choosing_condition == Some(0)) { true }
             else { action(world, run, window, Action::ChooseCondition(0)) }
         }
-        33 => action(world, run, window, Action::ConditionState(0, LayerKind::Base, source.clone())),
-        34 => action(world, run, window, Action::Blend(true)),
-        35 => field(world, Field::Seconds, "0.8"),
-        36 => return screenshot(world, run, "controller-rule-dialog.png"),
-        37 => action(world, run, window, Action::Confirm),
-        38 => {
-            if !ready(world) || !remember_ids(world, run) { return Ok(false); }
-            let Some(edge) = authored_edge(world, run) else { return Ok(false); };
-            if !edge.to.is_empty() { return Err("新规则确认前被强制绑定目标".into()); }
-            run.checks.insert("rule_before_target".into(),json!(true));
-            let edge = run.edge.clone().unwrap();
-            action(world, run, window, Action::Target(LayerKind::Base, edge))
-        }
-        39 => action(world, run, window, Action::NewTarget),
-        40 => field(world, Field::Name, "取消的目标"),
-        41 => action(world, run, window, Action::Cancel),
-        42 => {
-            if !matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if Some(&draft.edge) == run.edge.as_ref()) || state_count(world) != 2 { return Err("取消目标新建后丢失关联上下文或泄漏草稿".into()); }
-            run.checks.insert("cancel_target_context".into(),json!(true)); action(world, run, window, Action::TargetChoice(target.clone()))
-        }
+        39 => action(world, run, window, Action::ConditionState(0, LayerKind::Base, source.clone())),
+        40 => action(world, run, window, Action::Blend(true)),
+        41 => field(world, Field::Seconds, "0.8"),
+        42 => return screenshot(world, run, "controller-rule-dialog.png"),
         43 => action(world, run, window, Action::Confirm),
         44 => {
-            if !ready(world) || !authored_edge(world, run).is_some_and(|edge| Some(&edge.to) == run.target.as_ref()) { return Ok(false); }
+            if !ready(world) || !remember_ids(world, run) { return Ok(false); }
+            let Some(edge) = authored_edge(world, run) else { return Ok(false); };
+            if !edge.targets.is_empty() { return Err("新规则确认前被强制绑定目标".into()); }
+            run.checks.insert("rule_before_target".into(),json!(true));
+            let edge = run.edge.clone().unwrap();
+            run.baseline = Some(proof(world)?);
+            action(world, run, window, Action::Target(LayerKind::Base, edge))
+        }
+        45 => action(world, run, window, Action::TargetChoice(target.clone())),
+        46 => action(world, run, window, Action::TargetChoice(attack.clone())),
+        47 => action(world, run, window, Action::Confirm),
+        48 => {
+            if !ready(world) || !authored_edge(world, run).is_some_and(|edge| edge.targets == [target.clone(), attack.clone()]) { return Ok(false); }
+            if !run.checks.contains_key("multi_target_commit") {
+                if proof(world)?.history.0 != run.baseline.as_ref().unwrap().history.0 + 1 {
+                    return Err("一次多目标确认没有形成一笔历史".into());
+                }
+                run.checks.insert("multi_target_commit".into(), json!(true));
+                run.baseline = Some(proof(world)?);
+            }
+            action(world, run, window, Action::Target(LayerKind::Base, run.edge.clone().unwrap()))
+        }
+        49 => {
+            let Some(wrap) = state_id(world, WRAP_PROBE) else { return Ok(false); };
+            if !matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if draft.targets == [target.clone(), attack.clone()])
+                || !verify_target_choices(world, [&target, &attack, &wrap])? { return Ok(false); }
+            run.checks.insert("existing_targets_only".into(),json!(true));
+            run.checks.insert("wrapped_target_choices".into(), json!(true));
+            return screenshot(world, run, "controller-target-dialog.png");
+        }
+        50 => action(world, run, window, Action::TargetChoice(target.clone())),
+        51 => {
+            matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if draft.targets == [attack])
+                && action(world, run, window, Action::Cancel)
+        }
+        52 => {
+            if !ready(world) || world.resource::<Studio>().dialog.is_some() { return Ok(false); }
+            unchanged(world, run)?;
+            run.checks.insert("cancel_retarget".into(),json!(true));
             if !verify_toolbars(world)? { return Ok(false); }
             run.checks.insert("uniform_toolbars".into(),json!(true)); global_action(world, run, window, EditorAction::Save)
         }
-        45 => { if !ready(world) || proof(world)?.dirty { return Ok(false); } run.checks.insert("global_save".into(),json!(true)); true }
+        53 => { if !ready(world) || proof(world)?.dirty { return Ok(false); } run.checks.insert("global_save".into(),json!(true)); true }
         _ => return capture(world, run),
     })
 }
@@ -343,13 +523,42 @@ fn waiting_for_target(world: &World, run: &Run) -> bool {
     })
 }
 
+fn preview_layout(world: &mut World) -> Option<PreviewLayout> {
+    let status = visible(world, |_: &view::CurrentStatus| true)?;
+    let cancel = visible(world, |action: &Action| *action == Action::CancelRequest)?;
+    let canvas = visible(world, |_: &AssetPreviewCanvas| true)?;
+    Some(PreviewLayout {
+        status: (status, ui_bounds(world, status)?),
+        cancel: (cancel, ui_bounds(world, cancel)?),
+        canvas: (canvas, ui_bounds(world, canvas)?),
+    })
+}
+
 fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
     let source = run.source.clone().unwrap_or_default();
     let target = run.target.clone().unwrap_or_default();
+    if let Some(expected) = &run.preview_layout {
+        // 从第一次点击前开始逐帧检查真实画布，连短到无法截图的跳动也要检出。
+        let actual = preview_layout(world);
+        if actual.as_ref() != Some(expected) {
+            return Err(format!("点播时预览布局发生变化：{expected:?} → {actual:?}"));
+        }
+        let label = world.get::<Text>(expected.status.0).ok_or("预览状态文字丢失")?;
+        if label.0.contains("请求：") || (run.stage >= 10 && label.0.contains("等待：")) {
+            return Err(format!("点播时出现多余的请求提示：{}", label.0));
+        }
+        if run.stage >= 10 && world.get::<bevy::ui::InteractionDisabled>(expected.cancel.0).is_none() {
+            return Err("直接切换短暂启用了取消请求".into());
+        }
+    }
     Ok(match run.stage {
         0 => { world.write_message(OpenManagedFile {path:assets.join(NAME)}); true }
         1 => {
             if !ready(world) || !remember_ids(world,run) { return Ok(false); }
+            if !preview_layer(world).is_some_and(|(_, layer)| Some(&layer.state) == run.source.as_ref()) { return Ok(false); }
+            let Some(layout) = preview_layout(world) else { return Ok(false); };
+            if world.get::<bevy::ui::InteractionDisabled>(layout.cancel.0).is_none() { return Err("无请求时取消按钮仍可点击".into()); }
+            run.preview_layout.get_or_insert(layout);
             run.baseline = Some(proof(world)?);
             let source = run.source.clone().unwrap();
             action(world,run,window,Action::State(LayerKind::Base,source))
@@ -359,6 +568,11 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
         3 => {
             if !waiting_for_target(world, run) { return Ok(false); }
             if world.resource::<Studio>().rule_target.as_ref() != run.target.as_ref() { return Err("等待条件时丢失点击目标".into()); }
+            let layout = run.preview_layout.as_ref().unwrap();
+            let label = world.get::<Text>(layout.status.0).unwrap();
+            if !label.0.contains("等待：走路") || !label.0.contains("尚未提供") { return Ok(false); }
+            if world.get::<bevy::ui::InteractionDisabled>(layout.cancel.0).is_some() { return Err("等待切换时取消按钮不可用".into()); }
+            if !run.screenshots.contains_key("controller-waiting.png") && !screenshot(world, run, "controller-waiting.png")? { return Ok(false); }
             run.checks.insert("condition_wait".into(),json!(true)); action(world,run,window,Action::PreviewInputs)
         }
         4 => action(world,run,window,Action::InputActivity(LayerKind::Base,source.clone())),
@@ -392,6 +606,7 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
         11 => {
             if !preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == run.source.as_ref() && layer.blend_progress == 1. && layer.transition.is_none()) { return Ok(false); }
             run.checks.insert("direct".into(),json!(true)); unchanged(world,run)?;
+            run.checks.insert("stable_preview_layout".into(),json!(true));
             run.checks.insert("document_unchanged".into(),json!(true)); true
         }
         _ => return capture(world,run),
@@ -438,6 +653,7 @@ fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String
         "edit" => edit_step(world,run,window,&assets),
         "preview" => preview_step(world,run,window,&assets),
         "delete" => delete_step(world,run,window,&assets),
+        "player" => player::step(world, run, window, &assets),
         _ => Ok(match run.stage {
             0 => { world.write_message(OpenManagedFile {path:assets.join(NAME)}); true }
             1 => {
@@ -453,6 +669,10 @@ fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String
 }
 
 fn capture(world: &mut World, run: &mut Run) -> Result<bool, String> {
+    if run.phase != "delete" {
+        if !verify_author_layout(world)? { return Ok(false); }
+        run.checks.insert("author_layout".into(), json!(true));
+    }
     run.shot = evidence::capture(world,&mut run.capture,&run.work.join(format!("controller-{}.png",run.phase)))?;
     Ok(false)
 }

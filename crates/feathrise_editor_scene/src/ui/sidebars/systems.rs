@@ -128,6 +128,7 @@ pub(crate) fn sync_editor_sidebar_presentation(
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     tool_labels: Option<Res<crate::game_authoring::DomainToolLabels>>,
+    documents: Option<Res<crate::ui::asset_preview::documents::DocumentState>>,
     mut controls: Query<
         (
             &UiInteraction,
@@ -161,6 +162,8 @@ pub(crate) fn sync_editor_sidebar_presentation(
     )>, // 页面与帮助正文都写Node，ParamSet避免静态marker误组合时产生别名。
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
+    let controller_properties = documents.as_deref()
+        .is_some_and(crate::ui::asset_preview::documents::animation_controller::owns_active_document);
     for mut node in &mut layouts.p2() {
         let active = matches!(state.left, EditorLeftSidebarTab::Domain(_));
         let display = if active { Display::Flex } else { Display::None };
@@ -168,7 +171,10 @@ pub(crate) fn sync_editor_sidebar_presentation(
         if node.flex_grow != 1.0 { node.flex_grow = 1.0; }
     }
     for (page, mut node) in &mut layouts.p0() {
-        let display = if state.page_visible(page.0) {
+        // 状态机的实际预览独占同一个属性正文，不把原文件信息或场景表单挤到预览上方。
+        let replaced = controller_properties && matches!(page.0, EditorSidebarTab::Right(
+            EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets | EditorRightSidebarTab::SceneEntry));
+        let display = if !replaced && state.page_visible(page.0) {
             Display::Flex // 活动页恢复原有ScrollPosition并参与布局。
         } else {
             Display::None // 非活动页完全退出布局但实体与滚动值保留。

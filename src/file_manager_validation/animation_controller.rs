@@ -5,9 +5,11 @@ use feathrise_scene::character_animation::{Condition, ControllerDefinition, Laye
 
 pub(super) const SCENARIO: &str = "FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION";
 pub(super) const MARKER: &str = ".animation-controller-fixture";
+pub(super) const PHASES: [&str; 5] = ["edit", "reopen", "preview", "delete", "player"];
 const PREVIEW_MODEL: &str = "scene/controller-preview-rig.glb";
 const PREVIEW_BLEND: f32 = 0.8;
 const DOCUMENT: &str = "状态图验收.animation_controller.json";
+const PLAYER_DOCUMENT: &str = "玩家组合点播.animation_controller.json";
 
 fn verify_image(work: &Path, name: &str, receipt: &Value) -> Result<(), String> {
     let image = fs::read(work.join(name)).map_err(|error| error.to_string())?;
@@ -15,6 +17,24 @@ fn verify_image(work: &Path, name: &str, receipt: &Value) -> Result<(), String> 
         return Err(format!("控制器截图回执或字节不符：{name}"));
     }
     Ok(())
+}
+
+fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
+    let document = fs::read(source.join(DOCUMENT)).map_err(|error| error.to_string())?;
+    let definition: ControllerDefinition = serde_json::from_slice(&document).map_err(|error| error.to_string())?;
+    definition.validate()?;
+    let model = definition.preview_model.as_deref().ok_or("玩家夹具未指定模型")?;
+    let mut references = std::collections::HashSet::from([model]);
+    references.extend(definition.layers.iter().flat_map(|layer| &layer.states)
+        .filter_map(|state| state.clip.as_ref().map(|clip| clip.path.as_str())));
+    for path in references {
+        let bytes = fs::read(source.join(path)).map_err(|error| error.to_string())?;
+        let destination = assets.join(path);
+        if let Some(parent) = destination.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
+        write_new(&destination, &bytes)?;
+    }
+    write_new(&assets.join(PLAYER_DOCUMENT), &document)?;
+    Ok(sha256(&document))
 }
 
 pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
@@ -41,6 +61,8 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
     write_new(&root.join("assets").join(PREVIEW_MODEL), include_bytes!(
         "../../crates/feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"
     ))?;
+    let player_digest = std::env::var_os("FEATHRISE_ANIMATION_CONTROLLER_PLAYER_ASSETS")
+        .map(|source| copy_player_fixture(Path::new(&source), &root.join("assets"))).transpose()?;
     proof["project"] = json!({"path":root,"name":project.name,"document":DOCUMENT});
     let mut child = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     for (key, _) in std::env::vars_os() {
@@ -53,8 +75,9 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut child, work)?;
     let mut saved_digest = None;
-    for phase in ["edit", "reopen", "preview", "delete"] {
+    for phase in PHASES {
         if phase == "delete" && !cfg!(windows) { continue; } // 可恢复回收只在接入系统回收站的平台验收。
+        if phase == "player" && player_digest.is_none() { continue; }
         child.env(SCENARIO, phase);
         let result = build_process::run(&child, &BuildControl::default(), Some(Duration::from_secs(170)), tail)?;
         write_new(&work.join(format!("controller-{phase}.log")), format!("{}\n{}", result.stdout, result.stderr).as_bytes())?;
@@ -70,15 +93,28 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             return Err("验收进程、工程标题或后台窗口归属不符".into());
         }
         verify_image(work, &format!("controller-{phase}.png"), &window["screenshot"])?;
+        if phase == "player" {
+            for check in ["complementary_player_overlay", "player_overlay_removed_without_restart", "stable_preview_layout"] {
+                if window["checks"][check] != true { return Err(format!("实际玩家组合点播缺少验收证据：{check}")); }
+            }
+            verify_image(work, "controller-player-layered.png", &window["screenshots"]["controller-player-layered.png"])?;
+            let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
+            if player_digest.as_deref() != Some(sha256(&bytes).as_str()) { return Err("组合点播改变玩家夹具".into()); }
+            continue;
+        }
         if phase == "edit" {
-            for check in ["empty_new", "cancel_state", "atomic_confirmation", "global_history", "cancel_rule", "rule_before_target", "cancel_target_context", "uniform_toolbars", "global_save"] {
+            for check in ["empty_new", "cancel_state", "atomic_confirmation", "global_history", "cancel_rule", "rule_before_target", "existing_targets_only", "wrapped_target_choices", "multi_target_commit", "cancel_retarget", "uniform_toolbars", "global_save"] {
                 if window["checks"][check] != true { return Err(format!("作者交互没有完成验收：{check}")); }
             }
-            for name in ["controller-state-dialog.png", "controller-rule-dialog.png"] {
+            for name in ["controller-state-dialog.png", "controller-rule-dialog.png", "controller-target-dialog.png"] {
                 verify_image(work, name, &window["screenshots"][name])?;
             }
         }
         if phase == "preview" {
+            if window["checks"]["stable_preview_layout"] != true {
+                return Err("实时预览切换时的画布布局未通过逐帧验收".into());
+            }
+            verify_image(work, "controller-waiting.png", &window["screenshots"]["controller-waiting.png"])?;
             for field in ["direct", "condition_wait", "condition_resume", "document_unchanged"] {
                 if window[field] != true {
                     return Err(format!("实时预览缺少完整行为证据：{field}"));
@@ -105,7 +141,8 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             .ok_or("新建通用状态机不能包含固定移动层或动作层")?;
         let source = layer.states.iter().find(|state| state.name == "待机").ok_or("落盘缺少窗口创建的待机状态")?;
         let destination = layer.states.iter().find(|state| state.name == "走路").ok_or("落盘缺少窗口创建的走路状态")?;
-        if layer.states.len() != 2 || layer.initial != source.id || !definition.parameters.is_empty()
+        let attack = layer.states.iter().find(|state| state.name == "普通攻击").ok_or("落盘缺少第二个规则目标")?;
+        if layer.states.len() != 4 || layer.initial != source.id || !definition.parameters.is_empty()
             || definition.preview_model.as_deref() != Some(PREVIEW_MODEL) {
             return Err("取消的新建草稿泄漏，或预览模型没有由原界面保存".into());
         }
@@ -114,7 +151,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
                 return Err(format!("状态 {} 没有保存本轮选择的真实动画", state.name));
             }
         }
-        let edge = layer.transitions.iter().find(|edge| edge.from == source.id && edge.to == destination.id)
+        let edge = layer.transitions.iter().find(|edge| edge.from == source.id && edge.targets == [destination.id.clone(), attack.id.clone()])
             .ok_or("落盘缺少窗口连接的过渡")?;
         if !matches!(edge.conditions.as_slice(),
             [Condition::State { layer: LayerKind::Base, state, active: false }] if state == &source.id)
@@ -127,7 +164,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             return Err("只读重开改变了控制器文件字节".into());
         }
         saved_digest = Some(digest);
-        proof["authored"] = json!({"source_id":source.id,"target_id":destination.id,"rule_id":edge.id});
+        proof["authored"] = json!({"source_id":source.id,"target_ids":edge.targets,"rule_id":edge.id});
     }
     proof["asset_sha256"] = json!(saved_digest);
     Ok(())

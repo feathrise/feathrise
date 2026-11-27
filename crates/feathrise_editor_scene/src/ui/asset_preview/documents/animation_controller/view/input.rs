@@ -27,7 +27,7 @@ fn number(fields: &Query<(&Field, &EditableText)>, key: &Field) -> Result<f32, S
 
 fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Result<(), String> {
     match studio.dialog.as_mut() {
-        Some(Dialog::State { draft, .. }) => draft.name = field(fields, &Field::Name)?,
+        Some(Dialog::State(draft)) => draft.name = field(fields, &Field::Name)?,
         Some(Dialog::Rule(draft)) => {
             if draft.blend { draft.seconds = field(fields, &Field::Seconds)?; }
             for (index, condition) in draft.conditions.iter_mut().enumerate() {
@@ -58,16 +58,24 @@ fn show(studio: &mut Studio, key: &Identity, dialog: Dialog, focus: &mut InputFo
     studio.redraw();
 }
 
+fn cancel_dialog(studio: &mut Studio, focus: &mut InputFocus) {
+    studio.dialog = None;
+    studio.dialog_key = None;
+    studio.notice.clear();
+    focus.clear();
+    studio.redraw();
+}
+
 fn state_draft(kind: LayerKind) -> StateDraft {
     StateDraft { kind, id: new_id("state"), existing: false, name: String::new(),
         clip: None, looping: true, initial: false, mask: Mask::FullBody }
 }
 
 fn confirm_edit(studio: &mut Studio, docs: &DocumentState, edit: edit::Edit,
-    next: Option<Dialog>, selected: Option<(LayerKind, Selection)>) -> Result<(), String>
+    selected: Option<(LayerKind, Selection)>) -> Result<(), String>
 {
     start(studio, docs, Some(edit))?;
-    studio.dialog_after_commit = Some(next);
+    studio.close_dialog_after_commit = true;
     studio.selection_after_commit = selected;
     studio.redraw();
     Ok(())
@@ -92,14 +100,7 @@ pub(in super::super) fn preview_controls(
     if keys.just_pressed(KeyCode::Escape) && studio.dialog.is_some() && studio.job.is_none()
         && !fields.iter().any(|(_, text)| text.is_composing())
     {
-        studio.dialog = match studio.dialog.take() {
-            Some(Dialog::State { back: Some(target), .. }) => Some(Dialog::Target(target)),
-            _ => None,
-        };
-        if studio.dialog.is_none() { studio.dialog_key = None; }
-        focus.clear();
-        studio.notice.clear();
-        studio.redraw();
+        cancel_dialog(&mut studio, &mut focus);
         return;
     }
     if scroll.delta.y != 0.
@@ -115,6 +116,7 @@ pub(in super::super) fn input(
     mut studio: ResMut<Studio>,
     documents: Res<DocumentState>,
     editor: Res<crate::resources::SceneEditorState>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
     actions: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
     fields: Query<(&Field, &EditableText)>,
@@ -130,7 +132,7 @@ pub(in super::super) fn input(
     { return; }
     let Some((action, _)) = actions.iter().find(|(_, click)| click.is_clicked()) else { return; };
     let in_dialog = matches!(action, Action::Confirm | Action::Cancel | Action::ToggleLoop | Action::ToggleInitial
-        | Action::Clip | Action::ClearClip | Action::TargetChoice(_) | Action::NewTarget
+        | Action::Clip | Action::ClearClip | Action::TargetChoice(_)
         | Action::AddCondition | Action::RemoveCondition(_) | Action::ChooseCondition(_)
         | Action::ConditionState(..) | Action::ConditionTest(_) | Action::Blend(_) | Action::AfterEnd
         | Action::InputActivity(..) | Action::InputBool(_) | Action::InputFloat(_) | Action::InputTrigger(_));
@@ -144,20 +146,40 @@ pub(in super::super) fn input(
         if in_dialog && !matches!(action, Action::Cancel) { capture(&mut studio, &fields)?; }
         match action {
             Action::State(kind, id) => {
-                if !studio.definition.as_ref().is_some_and(|def| def.layers.iter().any(|layer| {
-                    layer.kind == *kind && layer.states.iter().any(|state| state.id == *id)
-                })) { return Err("状态已不存在".into()); }
-                studio.layer = *kind;
-                studio.select(Selection::State(id.clone()));
-                if studio.preview_layer != *kind {
-                    studio.preview_layer = *kind;
+                let definition = studio.definition.as_deref().ok_or("状态已不存在")?;
+                let state = definition.layers.iter().find(|layer| layer.kind == *kind)
+                    .and_then(|layer| layer.states.iter().find(|state| state.id == *id)).ok_or("状态已不存在")?;
+                let current = request.rig.and_then(|root| statuses.get(root).ok())
+                    .and_then(|status| request.adopted_layer(&studio, status, &assets))
+                    .filter(|layer| !layer.state.is_empty()).map(|layer| layer.state.as_str());
+                let base = studio.rule_target.as_deref().or(current).or_else(|| {
+                    definition.layers.iter().find(|layer| layer.kind == studio.preview_layer)
+                        .map(|layer| layer.initial.as_str()).filter(|id| !id.is_empty())
+                });
+                if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) && base.is_some() {
+                    // 组合点播只改动画采样，当前规则来源、待处理请求与底层时钟继续保留。
+                    if studio.preview_layer == *kind && base == Some(id.as_str()) { return Ok(()); }
+                    if state.clip.is_none() { return Err("请先为要叠加的状态绑定动画".into()); }
+                    if let Some(index) = studio.preview_overlays.iter().position(|(layer, state)| layer == kind && state == id) {
+                        studio.preview_overlays.remove(index);
+                    } else {
+                        studio.preview_overlays.push((*kind, id.clone()));
+                    }
                     studio.playback_revision = studio.playback_revision.wrapping_add(1);
+                } else {
+                    if !studio.preview_overlays.is_empty() || studio.preview_layer != *kind {
+                        studio.preview_overlays.clear();
+                        studio.preview_layer = *kind;
+                        studio.playback_revision = studio.playback_revision.wrapping_add(1);
+                    }
+                    studio.layer = *kind;
+                    studio.select(Selection::State(id.clone()));
+                    // 只发请求，不把选择伪装成已播放；重复点击同一目标不会重启正在进行的混合。
+                    studio.set_rule_target(Some(id));
+                    studio.redraw();
                 }
-                // 只发请求，不把选择伪装成已播放；重复点击同一目标不会重启正在进行的混合。
-                studio.set_rule_target(Some(id));
                 studio.set_playing(true);
                 studio.notice.clear();
-                studio.redraw();
             }
             Action::Edge(kind, id) => {
                 let from = studio.definition.as_ref().and_then(|def| def.layers.iter().find(|layer| layer.kind == *kind))
@@ -170,14 +192,14 @@ pub(in super::super) fn input(
                 let kind = studio.definition.as_ref().and_then(|def| def.layers.iter()
                     .find(|layer| layer.kind == studio.layer).or_else(|| def.layers.first()))
                     .map_or(LayerKind::Base, |layer| layer.kind);
-                show(&mut studio, &key, Dialog::State { draft: state_draft(kind), back: None }, &mut focus);
+                show(&mut studio, &key, Dialog::State(state_draft(kind)), &mut focus);
             }
             Action::EditState => {
                 let state = studio.source_state().ok_or("请先选择状态")?;
                 let draft = StateDraft { kind: studio.layer, id: state.id.clone(), existing: true,
                     name: state.name.clone(), clip: state.clip.clone(), looping: state.looping,
                     initial: studio.layer().is_some_and(|layer| layer.initial == state.id), mask: state.mask };
-                show(&mut studio, &key, Dialog::State { draft, back: None }, &mut focus);
+                show(&mut studio, &key, Dialog::State(draft), &mut focus);
             }
             Action::DeleteState => {
                 let id = studio.source_state().ok_or("请先选择状态")?.id.clone();
@@ -206,7 +228,7 @@ pub(in super::super) fn input(
             Action::Target(kind, id) => {
                 let edge = studio.definition.as_ref().and_then(|def| def.layers.iter().find(|layer| layer.kind == *kind))
                     .and_then(|layer| layer.transitions.iter().find(|edge| edge.id == *id)).ok_or("规则已不存在")?;
-                let draft = TargetDraft { kind: *kind, edge: id.clone(), to: edge.to.clone() };
+                let draft = TargetDraft { kind: *kind, edge: id.clone(), targets: edge.targets.clone() };
                 let from = edge.from.clone();
                 studio.layer = *kind;
                 studio.source = Some(from);
@@ -215,39 +237,28 @@ pub(in super::super) fn input(
             }
             Action::TargetChoice(id) => {
                 let Some(Dialog::Target(draft)) = studio.dialog.as_mut() else { return Err("目标选择已关闭".into()); };
-                draft.to = id.clone();
+                if let Some(index) = draft.targets.iter().position(|target| target == id) {
+                    draft.targets.remove(index);
+                } else {
+                    draft.targets.push(id.clone());
+                }
                 studio.redraw();
             }
-            Action::NewTarget => {
-                let Some(Dialog::Target(back)) = studio.dialog.clone() else { return Err("请先选择要关联的规则".into()); };
-                show(&mut studio, &key, Dialog::State { draft: state_draft(back.kind), back: Some(back) }, &mut focus);
-            }
-            Action::Cancel => {
-                let next = match studio.dialog.take() {
-                    Some(Dialog::State { back: Some(target), .. }) => Some(Dialog::Target(target)),
-                    _ => None,
-                };
-                studio.dialog = next;
-                if studio.dialog.is_none() { studio.dialog_key = None; }
-                studio.notice.clear();
-                focus.clear();
-                studio.redraw();
-            }
+            Action::Cancel => cancel_dialog(&mut studio, &mut focus),
             Action::Confirm => {
                 if studio.dialog_key.as_ref() != Some(&key) { return Err("文档已变更，请重新打开弹框".into()); }
                 match studio.dialog.clone().ok_or("弹框已关闭")? {
-                    Dialog::State { draft, back } => {
+                    Dialog::State(draft) => {
                         if draft.name.trim().is_empty() { return Err("请输入状态名称".into()); }
-                        let next = back.map(|mut target| { target.to = draft.id.clone(); Dialog::Target(target) });
-                        let selected = next.is_none().then(|| (draft.kind, Selection::State(draft.id.clone())));
-                        confirm_edit(&mut studio, &documents, E::State(draft), next, selected)?;
+                        let selected = Some((draft.kind, Selection::State(draft.id.clone())));
+                        confirm_edit(&mut studio, &documents, E::State(draft), selected)?;
                     }
                     Dialog::Rule(draft) => {
                         let selected = Some((draft.kind, Selection::Edge(draft.id.clone())));
-                        confirm_edit(&mut studio, &documents, E::Rule(draft), None, selected)?;
+                        confirm_edit(&mut studio, &documents, E::Rule(draft), selected)?;
                     }
                     Dialog::Target(draft) => confirm_edit(&mut studio, &documents,
-                        E::Retarget(draft.kind, draft.edge, draft.to), None, None)?,
+                        E::Retarget(draft.kind, draft.edge, draft.targets), None)?,
                     Dialog::Inputs(mut draft) => {
                         // 输入只影响预览；不改文档、历史，也不取消尚在等待的请求。
                         if studio.values != draft.values || studio.activities != draft.activities {
@@ -265,19 +276,19 @@ pub(in super::super) fn input(
                 focus.clear();
             }
             Action::ToggleLoop => {
-                if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() { draft.looping = !draft.looping; }
+                if let Some(Dialog::State(draft)) = studio.dialog.as_mut() { draft.looping = !draft.looping; }
                 studio.redraw();
             }
             Action::ToggleInitial => {
-                if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
+                if let Some(Dialog::State(draft)) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
                 studio.redraw();
             }
             Action::ClearClip => {
-                if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() { draft.clip = None; }
+                if let Some(Dialog::State(draft)) = studio.dialog.as_mut() { draft.clip = None; }
                 studio.redraw();
             }
             Action::Clip => {
-                let Some(Dialog::State { draft, .. }) = studio.dialog.as_ref() else { return Err("请先打开状态编辑".into()); };
+                let Some(Dialog::State(draft)) = studio.dialog.as_ref() else { return Err("请先打开状态编辑".into()); };
                 let id = draft.id.clone();
                 let manager = manager.as_deref().ok_or("工程文件窗口未初始化")?;
                 let target = ProjectMotionTarget { path: key.path.clone(), generation: key.generation,
@@ -401,7 +412,7 @@ pub(in super::super) fn picks(
     let Some(mut manager) = manager else { return; };
     let valid_clip = studio.clip_target.clone().filter(|(id, target)| {
         current.as_ref().is_some_and(|key| key.path == target.path && key.generation == target.generation && key.revision == target.tab)
-            && matches!(studio.dialog.as_ref(), Some(Dialog::State { draft, .. }) if draft.id == *id)
+            && matches!(studio.dialog.as_ref(), Some(Dialog::State(draft)) if draft.id == *id)
     });
     manager.close_stale_animation_picker(|target| !is_path(&target.path)
         || valid_clip.as_ref().is_some_and(|(_, current)| target == current));
@@ -412,7 +423,7 @@ pub(in super::super) fn picks(
         studio.clip_target = None;
         studio.clip_picker_seen = false;
         if let Some(name) = &clip.name {
-            if let Some(Dialog::State { draft, .. }) = studio.dialog.as_mut() {
+            if let Some(Dialog::State(draft)) = studio.dialog.as_mut() {
                 draft.clip = Some(ClipRef { path: clip.path.clone(), name: name.clone() });
             }
             studio.notice.clear();

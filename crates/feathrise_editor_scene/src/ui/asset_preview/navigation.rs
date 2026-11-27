@@ -129,8 +129,9 @@ pub(super) fn control_asset_preview(
     let preview_page_visible = tool_page.map_or(context.sidebar.right == EditorRightSidebarTab::Scene,
         |host| context.sidebar.tool_page_visible(crate::ui::sidebars::EditorLeftSidebarTab::Domain(host.0)));
     let enabled = context.editor.open
-        && (central || context.layout.as_ref().is_none_or(|layout| layout.inspector_shown()))
-        && (central || if state.external_preview.is_some() { preview_page_visible } else { context.sidebar.right == EditorRightSidebarTab::Assets }) // 作者预览按其宿主页判断，隐藏页不接收导航输入。
+        && (!controller && central || context.layout.as_ref().is_none_or(|layout| layout.inspector_shown()))
+        && (if controller { context.sidebar.tab_active(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene)) }
+            else { central || if state.external_preview.is_some() { preview_page_visible } else { context.sidebar.right == EditorRightSidebarTab::Assets } }) // 状态机来源独立，但导航仍服从其右侧属性宿主的显隐。
         && (central || state.selected_path == context.editor.selected_asset || state.external_preview.is_some()) // 中央来源固定，不要求覆盖右侧资产选择。
         && (ready_image || ready_model)
         && (!central || controller || context.central.as_ref().is_none_or(|media| !media.restore_view)) // 不把恢复中的输入再覆盖为旧快照。

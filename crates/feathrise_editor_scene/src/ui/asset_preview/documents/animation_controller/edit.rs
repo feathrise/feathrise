@@ -10,8 +10,12 @@ pub(super) enum Edit {
     Rule(RuleDraft),
     RemoveState(LayerKind, String),
     RemoveEdge(LayerKind, String),
-    Retarget(LayerKind, String, String),
+    Retarget(LayerKind, String, Vec<String>),
     PreviewModel(String),
+}
+
+fn loses_all_links(edge: &Transition, id: &str) -> bool {
+    edge.from == id || matches!(edge.targets.as_slice(), [target] if target == id)
 }
 
 impl Edit {
@@ -51,20 +55,25 @@ impl Edit {
                     edge.blend_seconds = seconds;
                     edge.exit_on_finish = draft.exit_on_finish;
                 } else {
-                    layer.transitions.push(Transition { id: draft.id, from: draft.from, to: String::new(),
+                    layer.transitions.push(Transition { id: draft.id, from: draft.from, targets: Vec::new(),
                         conditions: draft.conditions, blend_seconds: seconds, exit_on_finish: draft.exit_on_finish });
                 }
             }
             Self::RemoveState(kind, id) => {
                 // 保留其他规则的条件含义，不能悄悄删除条件而放开本来受限的切换。
                 if doc.layers.iter().any(|layer| layer.transitions.iter().any(|edge| {
-                    (layer.kind != kind || edge.from != id && edge.to != id)
+                    (layer.kind != kind || !loses_all_links(edge, &id))
                         && edge.conditions.iter().any(|condition| matches!(condition,
                             Condition::State { layer, state, .. } if *layer == kind && *state == id))
                 })) { return Err("其他规则的条件仍引用此状态，请先调整相关条件".into()); }
                 let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("状态已不存在")?;
                 layer.states.retain(|state| state.id != id);
-                layer.transitions.retain(|edge| edge.from != id && edge.to != id);
+                // 一条规则的其余目标仍可达，删除其中一个目标只去掉相应连接。
+                layer.transitions.retain_mut(|edge| {
+                    if loses_all_links(edge, &id) { return false; }
+                    edge.targets.retain(|target| *target != id);
+                    true
+                });
                 if layer.initial == id { layer.initial.clear(); }
                 if layer.states.is_empty() { doc.layers.retain(|layer| layer.kind != kind); }
             }
@@ -72,12 +81,10 @@ impl Edit {
                 let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("规则已不存在")?;
                 layer.transitions.retain(|edge| edge.id != id);
             }
-            Self::Retarget(kind, id, to) => {
+            Self::Retarget(kind, id, targets) => {
                 let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("规则已不存在")?;
-                if !layer.states.iter().any(|state| state.id == to) { return Err("请选择目标状态".into()); }
                 let edge = layer.transitions.iter_mut().find(|edge| edge.id == id).ok_or("规则已不存在")?;
-                if edge.from == to { return Err("目标与源状态相同，不会发生切换".into()); }
-                edge.to = to;
+                edge.targets = targets;
             }
             Self::PreviewModel(path) => doc.preview_model = Some(path),
         }

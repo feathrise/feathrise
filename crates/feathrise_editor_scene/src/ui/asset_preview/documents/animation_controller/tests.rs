@@ -36,6 +36,7 @@ fn app(fixture: &Fixture, definition: &ControllerDefinition) -> App {
         .init_asset::<ControllerAsset>()
         .init_resource::<Studio>()
         .init_resource::<ControllerPreviewRequest>()
+        .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<InputFocus>()
         .init_resource::<crate::ui::text_input::EditorTextInputGuard>()
         .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
@@ -79,7 +80,7 @@ fn revision(app: &App) -> u64 { app.world().resource::<DocumentState>().current(
 fn create_state(app: &mut App, name: &str) -> String {
     click(app, view::Action::NewState);
     let id = match app.world().resource::<Studio>().dialog.as_ref().unwrap() {
-        Dialog::State { draft, .. } => draft.id.clone(), _ => panic!("状态新建没有打开原弹框"),
+        Dialog::State(draft) => draft.id.clone(), _ => panic!("状态新建没有打开原弹框"),
     };
     fields(app, &[(view::Field::Name, name)], view::Action::Confirm);
     wait(app, settled);
@@ -134,6 +135,7 @@ fn empty_controller_dialogs_global_history_and_saved_reopen() {
     assert_eq!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers[0].kind, LayerKind::Base);
     assert!(app.world().resource::<Studio>().definition.as_ref().unwrap().layers[0].initial.is_empty());
     let walk = create_state(&mut app, "走路");
+    let attack = create_state(&mut app, "普通攻击");
     click(&mut app, view::Action::State(LayerKind::Base, idle.clone()));
     click(&mut app, view::Action::NewRule);
     let rule = match app.world().resource::<Studio>().dialog.as_ref().unwrap() {
@@ -143,7 +145,7 @@ fn empty_controller_dialogs_global_history_and_saved_reopen() {
     let before_rule = source(&app);
     click(&mut app, view::Action::Confirm);
     wait(&mut app, settled);
-    assert!(edge(&app, &rule).to.is_empty(), "规则确认前后都不能私自选择目标");
+    assert!(edge(&app, &rule).targets.is_empty(), "规则确认前后都不能私自选择目标");
     let unlinked = source(&app);
     global(&mut app, EditorAction::Undo);
     assert_eq!(source(&app), before_rule);
@@ -152,19 +154,30 @@ fn empty_controller_dialogs_global_history_and_saved_reopen() {
     global(&mut app, EditorAction::Save);
     wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
     let partial: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
-    assert!(partial.layers[0].transitions[0].to.is_empty());
+    assert!(partial.layers[0].transitions[0].targets.is_empty());
 
     click(&mut app, view::Action::Target(LayerKind::Base, rule.clone()));
-    click(&mut app, view::Action::NewTarget);
-    fields(&mut app, &[(view::Field::Name, "取消的目标")], view::Action::Cancel);
-    assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(),
-        Some(Dialog::Target(draft)) if draft.edge == rule && draft.to.is_empty()));
-    assert_eq!(source(&app), unlinked);
     click(&mut app, view::Action::TargetChoice(walk.clone()));
+    click(&mut app, view::Action::TargetChoice(attack.clone()));
+    assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(),
+        Some(Dialog::Target(draft)) if draft.edge == rule && draft.targets == [walk.clone(), attack.clone()]));
+    click(&mut app, view::Action::Cancel);
+    assert!(app.world().resource::<Studio>().dialog.is_none());
+    assert_eq!(source(&app), unlinked);
+    assert!(edge(&app, &rule).targets.is_empty());
+    click(&mut app, view::Action::Target(LayerKind::Base, rule.clone()));
+    click(&mut app, view::Action::TargetChoice(walk.clone()));
+    click(&mut app, view::Action::TargetChoice(attack.clone()));
     assert_eq!(source(&app), unlinked, "目标候选不是已确认文档修改");
+    let before_link = revision(&app);
     click(&mut app, view::Action::Confirm);
     wait(&mut app, settled);
-    assert_eq!(edge(&app, &rule).to, walk);
+    assert_eq!(revision(&app), before_link + 1);
+    assert_eq!(edge(&app, &rule).targets, [walk.clone(), attack.clone()]);
+    global(&mut app, EditorAction::Undo);
+    assert!(edge(&app, &rule).targets.is_empty());
+    global(&mut app, EditorAction::Redo);
+    assert_eq!(edge(&app, &rule).targets, [walk.clone(), attack.clone()]);
     click(&mut app, view::Action::Edge(LayerKind::Base, rule.clone()));
     let linked = source(&app);
     let before_edit = revision(&app);
@@ -192,6 +205,10 @@ fn empty_controller_dialogs_global_history_and_saved_reopen() {
     app.world_mut().resource_mut::<DocumentState>().request_load(PATH.into());
     wait(&mut app, |world| settled(world) && world.resource::<DocumentState>().current().unwrap().generation != generation);
     assert_eq!(app.world().resource::<Studio>().definition.as_deref(), Some(&saved));
+    click(&mut app, view::Action::State(LayerKind::Base, attack));
+    click(&mut app, view::Action::DeleteState);
+    wait(&mut app, settled);
+    assert_eq!(edge(&app, &rule).targets, [walk.clone()]);
     click(&mut app, view::Action::State(LayerKind::Base, walk));
     click(&mut app, view::Action::DeleteState);
     wait(&mut app, settled);
@@ -279,12 +296,12 @@ fn legacy_layers_can_confirm_a_rule_before_selecting_its_target() {
         click(&mut app, view::Action::Confirm);
         wait(&mut app, settled);
         assert!(app.world().resource::<Studio>().dialog.is_none());
-        assert!(edge(&app, &id).to.is_empty());
+        assert!(edge(&app, &id).targets.is_empty());
         click(&mut app, view::Action::Target(kind, id.clone()));
         click(&mut app, view::Action::TargetChoice(to.into()));
         click(&mut app, view::Action::Confirm);
         wait(&mut app, settled);
-        assert_eq!(edge(&app, &id).to, to);
+        assert_eq!(edge(&app, &id).targets, [to]);
     }
     click(&mut app, view::Action::State(LayerKind::Action, "none".into()));
     click(&mut app, view::Action::EditState);
@@ -304,7 +321,7 @@ fn legacy_layers_can_confirm_a_rule_before_selecting_its_target() {
 }
 
 #[test]
-fn discarded_edit_completion_cannot_reopen_an_old_target_dialog() {
+fn stale_retarget_completion_leaves_the_newer_document_intact() {
     let fixture = Fixture::new();
     let mut app = app(&fixture, &ControllerDefinition::empty());
     let idle = create_state(&mut app, "待机");
@@ -317,26 +334,18 @@ fn discarded_edit_completion_cannot_reopen_an_old_target_dialog() {
     click(&mut app, view::Action::Confirm);
     wait(&mut app, settled);
     click(&mut app, view::Action::Target(LayerKind::Base, rule.clone()));
-    click(&mut app, view::Action::NewTarget);
-    let mut text = EditableText { allow_newlines: false, ..default() };
-    text.editor.set_text("不会采用的目标");
-    let input = app.world_mut().spawn((view::Field::Name, text)).id();
+    click(&mut app, view::Action::TargetChoice(walk.clone()));
     let confirm = app.world_mut().spawn((view::Action::Confirm, EditorButtonClick::triggered())).id();
-    // 正式确认入口启动真实后台修改；在Tasks阶段采用之前让原文档产生另一修订。
+    // 通过目标确认启动真实后台修改，在采用前推进文档修订以模拟过期回执。
     app.world_mut().run_system_once(view::input).unwrap();
-    app.world_mut().despawn(input);
     app.world_mut().despawn(confirm);
     assert!(app.world().resource::<Studio>().job.is_some());
-    assert!(app.world().resource::<Studio>().dialog_after_commit.is_some());
+    assert!(app.world().resource::<Studio>().close_dialog_after_commit);
     let newer = format!("{}\n", source(&app));
     app.world_mut().resource_mut::<DocumentState>().current_mut().unwrap().edit(&newer);
     wait(&mut app, settled);
     assert_eq!(source(&app), newer);
-    assert!(app.world().resource::<Studio>().dialog_after_commit.is_none());
-    assert!(app.world().resource::<Studio>().selection_after_commit.is_none());
-    click(&mut app, view::Action::State(LayerKind::Base, walk));
-    click(&mut app, view::Action::DeleteState);
-    wait(&mut app, settled);
-    assert!(app.world().resource::<Studio>().dialog.is_none(), "下一笔删除不能接回旧任务的目标弹框");
-    assert!(edge(&app, &rule).to.is_empty());
+    assert!(!app.world().resource::<Studio>().close_dialog_after_commit);
+    assert!(app.world().resource::<Studio>().dialog.is_none());
+    assert!(edge(&app, &rule).targets.is_empty());
 }

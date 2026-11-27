@@ -32,7 +32,7 @@ pub(super) struct RuleDraft {
 pub(super) struct TargetDraft {
     pub kind: LayerKind,
     pub edge: String,
-    pub to: String,
+    pub targets: Vec<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -44,7 +44,7 @@ pub(super) struct PreviewInputs {
 
 #[derive(Clone)]
 pub(super) enum Dialog {
-    State { draft: StateDraft, back: Option<TargetDraft> },
+    State(StateDraft),
     Rule(RuleDraft),
     Target(TargetDraft),
     Inputs(PreviewInputs),

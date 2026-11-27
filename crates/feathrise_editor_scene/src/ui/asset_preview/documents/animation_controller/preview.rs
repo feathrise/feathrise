@@ -140,6 +140,7 @@ fn set_inputs(studio: &mut Studio, live: &mut ControllerInputs, applied_activiti
     } else {
         live.clear_next();
     }
+    live.set_preview_overlays(&studio.preview_overlays);
     // 活动输入属于当前测试会话，包括显式撤回信号或退出时从 SDK 移除旧值。
     for (layer, state) in applied_activities.drain(..) {
         live.clear_state_active(layer, &state);

@@ -83,7 +83,7 @@ pub(crate) struct Studio {
     source: Option<String>,
     dialog: Option<Dialog>,
     dialog_key: Option<Identity>,
-    dialog_after_commit: Option<Option<Dialog>>,
+    close_dialog_after_commit: bool,
     selection_after_commit: Option<(LayerKind, Selection)>,
     clip_target: Option<(String, crate::ui::file_manager::ProjectMotionTarget)>,
     clip_picker_seen: bool,
@@ -96,6 +96,7 @@ pub(crate) struct Studio {
     step: bool,
     playing: bool,
     rule_target: Option<String>,
+    preview_overlays: Vec<(LayerKind, String)>,
     preview_layer: LayerKind,
     playback_revision: u64,
 }
@@ -113,7 +114,7 @@ impl Default for Studio {
             source: None,
             dialog: None,
             dialog_key: None,
-            dialog_after_commit: None,
+            close_dialog_after_commit: false,
             selection_after_commit: None,
             clip_target: None,
             clip_picker_seen: false,
@@ -126,6 +127,7 @@ impl Default for Studio {
             step: false,
             playing: true,
             rule_target: None,
+            preview_overlays: Vec::new(),
             preview_layer: LayerKind::Base,
             playback_revision: 0,
         }
@@ -198,6 +200,11 @@ impl Studio {
         }) {
             self.set_rule_target(None);
         }
+        let definition = self.definition.as_deref();
+        self.preview_overlays.retain(|(kind, id)| definition.is_some_and(|definition| {
+            definition.layers.iter().any(|layer| layer.kind == *kind
+                && layer.states.iter().any(|state| state.id == *id && state.clip.is_some()))
+        }));
     }
 }
 
@@ -208,6 +215,11 @@ pub(crate) fn is_path(path: &str) -> bool {
 
 pub(super) fn owns_document(path: &str, mode: ViewMode) -> bool {
     is_path(path) && mode == ViewMode::Preview
+}
+
+/// 右侧属性正文按文档身份切换；尚未选择模型时也必须保留预览入口。
+pub(crate) fn owns_active_document(documents: &DocumentState) -> bool {
+    documents.in_center() && documents.current().is_some_and(|doc| owns_document(&doc.path, doc.mode))
 }
 
 fn active(documents: &DocumentState) -> Option<Identity> {
@@ -266,7 +278,7 @@ fn start(studio: &mut Studio, documents: &DocumentState, edit: Option<edit::Edit
         } else {
             None
         };
-        let asset = ControllerAsset::new(definition.clone())?;
+        let asset = ControllerAsset::new_for_preview(definition.clone())?;
         Ok(Prepared { definition: Arc::new(definition), asset, text })
     });
     studio.job = Some(Job { key, editing, result });
@@ -284,8 +296,8 @@ fn sync(
         && let Some(reply) = check_ready(&mut job.result)
     {
         let job = studio.job.take().unwrap();
-        // 续接只属于这一笔 single-flight 任务；即使修订已失效也必须随结果一起消费。
-        let next_dialog = studio.dialog_after_commit.take();
+        // 关闭弹框和更新选择只属于本次确认；过期结果也要消费对应标记。
+        let close_dialog = std::mem::take(&mut studio.close_dialog_after_commit);
         let next_selection = studio.selection_after_commit.take();
         if let Some(document) = documents.documents.iter_mut().find(|doc| {
             doc.path == job.key.path && doc.generation == job.key.generation && doc.revision == job.key.revision
@@ -311,9 +323,9 @@ fn sync(
                                 studio.layer = kind;
                                 studio.select(selected);
                             }
-                            if let Some(next) = next_dialog {
-                                studio.dialog = next;
-                                studio.dialog_key = studio.dialog.as_ref().and(studio.key.clone());
+                            if close_dialog {
+                                studio.dialog = None;
+                                studio.dialog_key = None;
                             }
                         } else if studio.dialog_key.as_ref().is_some_and(|key| Some(key) != studio.key.as_ref()) {
                             // 外部修订替换文件后不把旧草稿提交到新定义，重新打开可取得新身份。
@@ -355,7 +367,7 @@ fn sync(
         studio.source = None;
         studio.dialog = None;
         studio.dialog_key = None;
-        studio.dialog_after_commit = None;
+        studio.close_dialog_after_commit = false;
         studio.selection_after_commit = None;
         studio.clip_target = None;
         studio.clip_picker_seen = false;
@@ -367,6 +379,7 @@ fn sync(
         studio.step = false;
         studio.playing = true;
         studio.rule_target = None;
+        studio.preview_overlays.clear();
         studio.preview_layer = LayerKind::Base;
         studio.redraw();
     }
@@ -392,6 +405,6 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, (view::preview_controls, view::input, view::picks).chain()
             .before(super::interaction::actions).in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, sync.after(super::session::drive_tasks).in_set(SceneEditorSystemSet::Tasks))
-        .add_systems(Update, (view::mount, view::present, preview::apply, view::feedback).chain()
+        .add_systems(Update, (view::mount, view::present, view::present_preview_toolbar, preview::apply, view::feedback).chain()
             .after(super::presentation::sync).in_set(SceneEditorSystemSet::Presentation));
 }
