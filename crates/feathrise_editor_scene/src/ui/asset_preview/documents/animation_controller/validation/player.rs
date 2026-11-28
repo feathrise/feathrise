@@ -225,6 +225,35 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
             run.checks.insert("stable_preview_layout".into(), json!(true));
             true
         }
+        17 => action(world, run, window, Action::State(LayerKind::Base, walk.clone())),
+        18 => action(world, run, window, Action::TransitionFilter(TransitionFilter::All)),
+        19 => {
+            if listed_rule_ids(world, false) != ["idle-walk", "run-walk", "walk-run"] { return Ok(false); }
+            run.checks.insert("transition_filter_all".into(), json!(true));
+            action(world, run, window, Action::TransitionFilter(TransitionFilter::Source))
+        }
+        20 => {
+            if listed_rule_ids(world, false) != ["walk-run"] { return Ok(false); }
+            run.checks.insert("transition_filter_source".into(), json!(true));
+            action(world, run, window, Action::TransitionFilter(TransitionFilter::Target))
+        }
+        21 => {
+            if listed_rule_ids(world, false) != ["idle-walk", "run-walk"] { return Ok(false); }
+            action(world, run, window, Action::Edge(LayerKind::Base, "idle-walk".into()))
+        }
+        22 => {
+            if listed_rule_ids(world, false) != ["idle-walk", "run-walk"]
+                || world.resource::<Studio>().filter_state.as_ref() != Some(&(LayerKind::Base, walk.clone())) { return Ok(false); }
+            run.checks.insert("transition_filter_target_stable".into(), json!(true));
+            screenshot(world, run, "controller-transition-filter-target.png")?
+        }
+        23 => action(world, run, window, Action::State(LayerKind::Base, attack.clone())),
+        24 => {
+            if !listed_rule_ids(world, false).is_empty() { return Ok(false); }
+            run.checks.insert("transition_filter_empty".into(), json!(true));
+            unchanged(world, run)?;
+            action(world, run, window, Action::TransitionFilter(TransitionFilter::All))
+        }
         _ => return capture(world, run),
     })
 }

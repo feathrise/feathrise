@@ -54,7 +54,6 @@ fn author(world: &mut World, run: &mut Run, window: Entity, index: usize, stage:
             field(world, Field::MemberBones(stage - 11), &spine)
         }
         13 if index == 3 => select(world, run, window, Action::MemberInvert(0)),
-        14 if index == 0 => select(world, run, window, Action::ToggleInitial),
         15 => {
             unchanged(world, run)?;
             if !verify_form(world)? { return Ok(false); }
@@ -96,27 +95,37 @@ fn verify_form(world: &mut World) -> Result<bool, String> {
     Ok(true)
 }
 fn verify_members(world: &mut World, run: &Run, player: Entity, graph_id: AssetId<AnimationGraph>, index: usize, playing: &[Sample]) -> Result<(), String> {
-    let walk = playing.iter().find(|sample| Some(sample.clip) == run.player.walk).ok_or("组内缺少实际行走取样")?;
-    let attack = playing.iter().find(|sample| Some(sample.clip) != run.player.walk).ok_or("组内缺少实际攻击取样")?;
-    if playing.len() != 2 { return Err(format!("组内多出其他目标取样：{}", playing.len())); }
-    let expected = if index == 1 { [0.63, 0.37] } else if index == 2 { [1., 0.37] } else { [1., 1.] };
-    if [walk.weight, attack.weight].iter().zip(expected).any(|(actual, expected)| (*actual - expected).abs() > 0.001) { return Err("实际成员权重不符".into()); }
     let (arm, _) = bone(world, player, "RightForeArm").ok_or("模型缺少前臂")?;
     let (leg, _) = bone(world, player, "LeftUpLeg").ok_or("模型缺少大腿")?;
     let graph = world.resource::<Assets<AnimationGraph>>().get(graph_id).unwrap();
-    let allows = |sample: &Sample, bone| graph.mask_groups.get(&bone).copied().unwrap_or_default() & sample.mask == 0;
-    let actual = [allows(walk, arm), allows(walk, leg), allows(attack, arm), allows(attack, leg)];
-    let expected = match index { 0 | 3 => [false, true, true, false], 1 => [true; 4], _ => [true, true, true, false] };
-    if actual != expected { return Err(format!("组成员实际骨骼范围不符：{actual:?}")); }
-    if index == 2 && !matches!(graph[graph.root].node_type, AnimationNodeType::Add) { return Err("加法方案未采用 Bevy Add 节点".into()); }
-    let rig = world.resource::<ControllerPreviewRequest>().rig.ok_or("没有预览实例")?;
-    if !world.get::<ControllerStatus>(rig).is_some_and(|status| status.overlays.is_empty()) { return Err("组播放混入临时多目标输入".into()); }
+    let expected = match index {
+        1 => [[0.63, 0.37]; 2], 2 => [[1., 0.37], [1., 0.]], _ => [[0., 1.], [1., 0.]],
+    };
+    for (bone, expected) in [arm, leg].into_iter().zip(expected) {
+        let mut actual = [0.; 2];
+        for sample in playing {
+            if graph.mask_groups.get(&bone).copied().unwrap_or_default() & sample.mask == 0 {
+                actual[usize::from(Some(sample.clip) != run.player.walk)] += sample.weight;
+            }
+        }
+        if actual.iter().zip(expected).any(|(actual, expected)| (*actual - expected).abs() > 0.001) {
+            return Err(format!("规则 {index} 的实际部位权重不符：{actual:?}，期望 {expected:?}"));
+        }
+    }
+    if index == 2 && !matches!(graph[graph.root].node_type, AnimationNodeType::Add) { return Err("加法规则未采用 Bevy Add".into()); }
     Ok(())
 }
 fn group_screenshot(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
-    // 两个进程保留各自的原始截图，重开验收不能覆盖创作阶段证据。
     let prefix = if run.phase == "composition-reopen" { "reopen-" } else { "" };
     screenshot(world, run, &format!("controller-group-{prefix}{name}.png"))
+}
+fn status(world: &World) -> Option<&ControllerStatus> {
+    let request = world.resource::<ControllerPreviewRequest>();
+    let status = world.get::<ControllerStatus>(request.rig?)?;
+    request.adopted_status(world.resource::<Studio>(), status, world.resource::<Assets<ControllerAsset>>())
+}
+fn seconds(world: &World, id: &str) -> Option<f32> {
+    status(world)?.members.iter().find(|member| member.kind == LayerKind::Base && member.state == id).map(|member| member.seconds)
 }
 pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
     let Some(stage) = run.stage.checked_sub(1) else { world.write_message(OpenManagedFile { path: assets.join(DOCUMENT) }); return Ok(true); };
@@ -127,71 +136,145 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
     if stage < author_steps { return author(world, run, window, stage / AUTHOR_STEPS, stage % AUTHOR_STEPS, &walk, &attack); }
     let stage = stage - author_steps;
     if stage == 0 {
-        for index in 0..NAMES.len() { if authored(world, index).is_none_or(|group| group.members.len() != 2) { return Err("组成员没有保存或重开后丢失".into()); } }
+        for index in 0..NAMES.len() {
+            let rule = authored(world, index).ok_or("混合规则没有保存或重开后丢失")?;
+            if rule.members.len() != 2 { return Err("混合规则成员数量不符".into()); }
+            let id = rule.id.clone();
+            if visible(world, |action: &Action| matches!(action, Action::State(_, state) | Action::LayerPlayback(_, state) if *state == id)).is_some() {
+                return Err("混合规则出现在状态或播放目标列表".into());
+            }
+        }
         run.checks.insert("authored_modes".into(), json!(true));
-        return Ok(run.phase != "composition" || global_action(world, run, window, EditorAction::Save));
+        run.checks.insert("rules_are_not_targets".into(), json!(true));
+        return Ok(action(world, run, window, Action::RuleKind(RuleKind::Mixing)));
     }
-    if proof(world)?.dirty { return Ok(false); }
-    if stage == 1 {
-        run.baseline = Some(proof(world)?); run.author_toolbars = author_toolbars(world);
-        run.checks.insert("saved".into(), json!(true));
-        return Ok(select(world, run, window, Action::LayerPlayback(LayerKind::Base, walk.clone())));
-    }
-    let Some((player, layer)) = preview_layer(world) else { return Ok(false); };
-    let current = layer.state.clone(); let complete = layer.blend_progress >= 1.;
-    let graph_id = world.get::<AnimationGraphHandle>(player).ok_or("没有实际动画图")?.0.id();
-    let playing = world.resource::<Assets<AnimationGraph>>().get(graph_id).and_then(|graph| samples(world, player, graph)).ok_or("没有实际取样回执")?;
-    let now = world.resource::<Time<Real>>().elapsed_secs_f64();
-    if run.player.walk.is_none() {
-        if current != walk || !complete { return Ok(false); }
-        let [sample] = playing.as_slice() else { return Ok(false); };
-        run.player.walk = Some(sample.clip); run.player.graph = Some(graph_id);
-    }
-    let case_step = stage - 2;
-    if case_step < NAMES.len() * 4 {
-        let index = case_step / 4; let group = authored(world, index).unwrap().id.clone();
-        return match case_step % 4 {
-            0 => Ok(select(world, run, window, Action::LayerPlayback(LayerKind::Base, group))),
+    let modes: &[usize] = if run.phase == "composition" { &[0, 1, 2, 3] } else { &[3] };
+    let case = stage - 1;
+    if case < modes.len() * 10 {
+        let index = modes[case / 10];
+        let id = authored(world, index).unwrap().id.clone();
+        return Ok(match case % 10 {
+            0 => select(world, run, window, Action::Mix(id.clone())),
             1 => {
-                if current != group || !complete { return Ok(false); }
+                if world.resource::<Studio>().definition.as_ref().unwrap().groups[0].id == id { true }
+                else { select(world, run, window, Action::MoveMix(true)); false }
+            }
+            2 => {
+                if world.resource::<Studio>().playing && preview_layer(world).is_some_and(|(_, layer)| layer.state == walk) { true }
+                else { select(world, run, window, Action::LayerPlayback(LayerKind::Base, walk.clone())) }
+            }
+            3 => {
+                let Some((player, layer)) = preview_layer(world) else { return Ok(false); };
+                if layer.state != walk || layer.blend_progress < 1. { return Ok(false); }
+                let graph_id = world.get::<AnimationGraphHandle>(player).unwrap().0.id();
+                let playing = samples(world, player, world.resource::<Assets<AnimationGraph>>().get(graph_id).unwrap()).unwrap_or_default();
+                let [sample] = playing.as_slice() else { return Ok(false); };
+                run.player.walk = Some(sample.clip);
+                run.player.clock = (world.resource::<Time<Real>>().elapsed_secs_f64(), sample.time);
+                run.author_toolbars = author_toolbars(world);
+                run.baseline = Some(proof(world)?);
+                true
+            }
+            4 => { modifier(world, window, true); true }
+            5 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
+            6 => { modifier(world, window, false); true }
+            7 => {
+                if !status(world).is_some_and(|status| status.overlays.iter().any(|member| member.state == attack)) { return Ok(false); }
+                let Some((player, _)) = preview_layer(world) else { return Ok(false); };
+                let graph_id = world.get::<AnimationGraphHandle>(player).unwrap().0.id();
+                let playing = samples(world, player, world.resource::<Assets<AnimationGraph>>().get(graph_id).unwrap()).unwrap_or_default();
                 verify_members(world, run, player, graph_id, index, &playing)?;
-                // 等待真实行内反馈采用新目标，再截图，不能保存切换前一帧的绿色播放图标。
-                if !playback_icon_is(world, &group, "■", view::STOP_ICON_COLOR)
-                    || !playback_icon_is(world, &walk, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+                if !status(world).is_some_and(|status| status.active_mixing_rules == [id.clone()])
+                    || !active_rules_text(world).is_some_and(|text| text.contains(NAMES[index])) { return Ok(false); }
+                run.checks.insert("active_mixing_feedback".into(), json!(true));
+                let walk_sample = playing.iter().find(|sample| Some(sample.clip) == run.player.walk).ok_or("混合规则丢失行走")?;
+                if !clock_advanced(run.player.clock, world.resource::<Time<Real>>().elapsed_secs_f64(), walk_sample) { return Err("Ctrl 加入播放重置了行走时间".into()); }
+                if !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR) || !playback_icon_is(world, &attack, "■", view::STOP_ICON_COLOR) { return Ok(false); }
+                if author_toolbars(world) != run.author_toolbars || !verify_toolbars(world)? { return Err("滚动移动了固定操作栏".into()); }
+                unchanged(world, run)?;
                 run.checks.insert(["split", "weighted", "additive", "custom"][index].into(), json!(true));
-                if author_toolbars(world) != run.author_toolbars || !verify_toolbars(world)? { return Err("滚动改变了固定操作栏".into()); }
+                run.checks.insert("ctrl_add_preserves_time".into(), json!(true));
                 run.checks.insert("fixed_toolbars_while_scrolling".into(), json!(true));
-                group_screenshot(world, run, &index.to_string())
+                group_screenshot(world, run, &index.to_string())?
             }
-            2 => Ok(select(world, run, window, Action::LayerPlayback(LayerKind::Base, walk.clone()))),
+            8 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
             _ => {
-                if current != walk || !complete { return Ok(false); }
-                if playing.len() != 1 || Some(playing[0].clip) != run.player.walk { return Err("组切到状态后仍残留其他成员".into()); }
-                run.checks.insert("exclusive_target_switch".into(), json!(true)); Ok(true)
+                if !status(world).is_some_and(|status| status.overlays.is_empty()) || seconds(world, &attack).is_some() { return Ok(false); }
+                if !status(world).is_some_and(|status| status.active_mixing_rules.is_empty())
+                    || !active_rules_text(world).is_some_and(|text| text.contains("混合规则：无")) { return Ok(false); }
+                run.checks.insert("inactive_mixing_feedback".into(), json!(true));
+                if !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR) || !playback_icon_is(world, &attack, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+                unchanged(world, run)?;
+                run.checks.insert("member_stop".into(), json!(true)); true
             }
-        };
+        });
     }
-    let group = authored(world, 0).unwrap().id.clone();
-    Ok(match case_step - NAMES.len() * 4 {
-        0 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, group.clone())),
-        1 => {
-            if current != group || playing.len() != 2 { return Ok(false); }
-            if run.player.clock.0 == 0. { run.player.clock.0 = now; }
-            if now - run.player.clock.0 < 0.3 { return Ok(false); }
-            run.player.held_action = playing[0].time;
-            select(world, run, window, Action::LayerPlayback(LayerKind::Base, group.clone()))
+    Ok(match case - modes.len() * 10 {
+        0 => { modifier(world, window, true); true }
+        1 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
+        2 => { modifier(world, window, false); true }
+        3 => {
+            let Some(elapsed) = seconds(world, &attack) else { return Ok(false); };
+            run.player.held_action = elapsed;
+            select(world, run, window, Action::LayerPlayback(LayerKind::Base, walk.clone()))
         }
-        2 => {
-            if world.resource::<Studio>().playing || !playing.is_empty()
-                || !playback_icon_is(world, &group, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
-            run.checks.insert("group_stop".into(), json!(true)); group_screenshot(world, run, "stopped")?
-        }
-        3 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, group.clone())),
         4 => {
-            if current != group || playing.len() != 2 { return Ok(false); }
-            if playing.iter().any(|sample| sample.time >= run.player.held_action) { return Err("组重播没有从头开始".into()); }
-            run.checks.insert("group_restart".into(), json!(true)); unchanged(world, run)?; true
+            if !preview_layer(world).is_some_and(|(_, layer)| layer.state == attack) || seconds(world, &walk).is_some() { return Ok(false); }
+            if seconds(world, &attack).is_none_or(|elapsed| elapsed < run.player.held_action) { return Err("停止主体重播了保留的攻击".into()); }
+            run.checks.insert("primary_stop_preserves_member".into(), json!(true));
+            select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone()))
         }
+        5 => {
+            if world.resource::<Studio>().playing || status(world).is_none_or(|status| !status.members.is_empty()) { return Ok(false); }
+            if !playback_icon_is(world, &attack, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+            group_screenshot(world, run, "stopped")?
+        }
+        6 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, walk.clone())),
+        7 => {
+            if seconds(world, &walk).is_none() { return Ok(false); }
+            if seconds(world, &walk).unwrap() > 0.3 { return Err("停止后重播未从头开始".into()); }
+            run.checks.insert("state_restart".into(), json!(true));
+            if proof(world)?.dirty { global_action(world, run, window, EditorAction::Save) } else { true }
+        }
+        8 => {
+            if proof(world)?.dirty { return Ok(false); }
+            run.checks.insert("saved".into(), json!(true));
+            run.checks.insert("rule_priority".into(), json!(true));
+            run.baseline = Some(proof(world)?); true
+        }
+        9 => action(world, run, window, Action::MixFilter(MixFilter::All)),
+        10 => {
+            if listed_rule_ids(world, true).len() != NAMES.len() { return Ok(false); }
+            action(world, run, window, Action::MixFilter(MixFilter::Contains))
+        }
+        11 => {
+            if listed_rule_ids(world, true).len() != NAMES.len() { return Ok(false); }
+            let idle = state_id(world, "待机").ok_or("夹具缺少待机")?;
+            action(world, run, window, Action::State(LayerKind::Base, idle))
+        }
+        12 => {
+            if !listed_rule_ids(world, true).is_empty() { return Ok(false); }
+            run.checks.insert("mix_filter_contains_empty".into(), json!(true));
+            action(world, run, window, Action::MixFilter(MixFilter::All))
+        }
+        13 => {
+            if listed_rule_ids(world, true).len() != NAMES.len() { return Ok(false); }
+            run.checks.insert("mix_filter_all".into(), json!(true));
+            action(world, run, window, Action::State(LayerKind::Base, attack.clone()))
+        }
+        14 => action(world, run, window, Action::MixFilter(MixFilter::Contains)),
+        15 => {
+            if listed_rule_ids(world, true).len() != NAMES.len() { return Ok(false); }
+            let id = authored(world, 0).ok_or("混合规则缺失")?.id.clone();
+            select(world, run, window, Action::Mix(id))
+        }
+        16 => {
+            if world.resource::<Studio>().filter_state.as_ref() != Some(&(LayerKind::Base, attack.clone())) { return Ok(false); }
+            unchanged(world, run)?;
+            run.checks.insert("mix_filter_contains_stable".into(), json!(true));
+            group_screenshot(world, run, "filter-contains")?
+        }
+        17 => action(world, run, window, Action::MixFilter(MixFilter::All)),
         _ => return capture(world, run),
     })
 }

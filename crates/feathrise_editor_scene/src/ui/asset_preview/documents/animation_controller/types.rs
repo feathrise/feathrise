@@ -66,9 +66,17 @@ pub(super) struct GroupDraft {
     pub id: String,
     pub existing: bool,
     pub name: String,
-    pub initial: bool,
     pub upper_body_root: String,
     pub members: Vec<GroupMemberDraft>,
-    /// 添加到组时保留本次多选，切换目标组也不会丢失待加入的状态。
+    /// 多选只作为配置成员；规则自身不拥有播放入口或播放时间。
     pub additions: Vec<feathrise_scene::character_animation::GroupMember>,
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RuleKind { #[default] Transition, Mixing }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TransitionFilter { #[default] All, Source, Target }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum MixFilter { #[default] All, Contains }

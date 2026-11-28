@@ -60,6 +60,88 @@ fn click(app: &mut App, action: view::Action) {
     app.world_mut().despawn(button);
 }
 
+#[test]
+fn rule_filters_keep_the_selected_state_and_do_not_change_playback_or_document() {
+    use feathrise_scene::character_animation::{Layer, StateGroup, GroupMember, GroupMask, GroupBlend};
+    use view::Action as A;
+    let fixture = Fixture::new();
+    let state = |id: &str| AnimationState { id: id.into(), name: id.into(), clip: None, looping: true,
+        position: [0.; 2], mask: feathrise_scene::character_animation::Mask::FullBody };
+    let rule = |id: &str, from: &str, targets: &[&str]| Transition { id: id.into(), from: from.into(),
+        targets: targets.iter().map(|id| (*id).into()).collect(), conditions: Vec::new(), blend_seconds: 0., exit_on_finish: false };
+    let mut definition = ControllerDefinition::empty();
+    definition.layers = vec![
+        Layer { kind: LayerKind::Base, initial: "walk".into(), states: vec![state("walk"), state("run"), state("idle")],
+            transitions: vec![rule("out", "walk", &["run"]), rule("in", "run", &["walk", "idle"])] },
+        Layer { kind: LayerKind::Action, initial: "walk".into(), states: vec![state("walk"), state("run")],
+            transitions: vec![rule("action-out", "walk", &["run"])] },
+    ];
+    definition.groups = [LayerKind::Base, LayerKind::Action].into_iter().enumerate().map(|(index, kind)| StateGroup {
+        id: format!("mix-{index}"), name: format!("混合{index}"), layer: kind,
+        members: ["walk", "run"].into_iter().map(|id| GroupMember { layer: kind, state: id.into(),
+            mask: GroupMask::FullBody, weight: 1., blend: GroupBlend::Blend, looping: true }).collect(),
+    }).collect();
+    let mut app = app(&fixture, &definition);
+    let original = source(&app);
+    let original_revision = revision(&app);
+    let transitions = |app: &App| {
+        let studio = app.world().resource::<Studio>();
+        studio.definition.as_ref().unwrap().layers.iter().flat_map(|layer| layer.transitions.iter()
+            .filter(|edge| studio.transition_visible(layer.kind, edge)).map(|edge| edge.id.clone())).collect::<Vec<_>>()
+    };
+    let mixes = |app: &App| {
+        let studio = app.world().resource::<Studio>();
+        studio.definition.as_ref().unwrap().groups.iter().filter(|rule| studio.mix_visible(rule)).map(|rule| rule.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(transitions(&app), ["out", "in", "action-out"]);
+    assert_eq!(mixes(&app), ["mix-0", "mix-1"]);
+    click(&mut app, A::State(LayerKind::Base, "walk".into()));
+    click(&mut app, A::TransitionFilter(TransitionFilter::Source));
+    assert_eq!(transitions(&app), ["out"]);
+    click(&mut app, A::TransitionFilter(TransitionFilter::Target));
+    assert_eq!(transitions(&app), ["in"]);
+    click(&mut app, A::Edge(LayerKind::Base, "in".into()));
+    assert_eq!(transitions(&app), ["in"], "查看入边不能改变筛选的当前状态");
+    click(&mut app, A::EditRule);
+    assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(), Some(Dialog::Rule(draft)) if draft.from == "run"));
+    click(&mut app, A::Cancel);
+    click(&mut app, A::EditState);
+    assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(), Some(Dialog::State(draft)) if draft.id == "walk"));
+    click(&mut app, A::Cancel);
+    click(&mut app, A::NewRule);
+    assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(), Some(Dialog::Rule(draft)) if draft.from == "walk"));
+    click(&mut app, A::Cancel);
+    click(&mut app, A::RuleKind(RuleKind::Mixing));
+    click(&mut app, A::MixFilter(MixFilter::Contains));
+    assert_eq!(mixes(&app), ["mix-0"]);
+    click(&mut app, A::State(LayerKind::Action, "walk".into()));
+    assert_eq!(mixes(&app), ["mix-1"], "相同状态 ID 必须按层区分");
+    assert!(transitions(&app).is_empty());
+    click(&mut app, A::State(LayerKind::Base, "idle".into()));
+    assert!(mixes(&app).is_empty());
+    assert_eq!(transitions(&app), ["in"], "旧多目标规则仍应按任一目标匹配");
+    click(&mut app, A::MixFilter(MixFilter::All));
+    click(&mut app, A::TransitionFilter(TransitionFilter::All));
+    assert_eq!(transitions(&app), ["out", "in", "action-out"]);
+    assert_eq!(mixes(&app), ["mix-0", "mix-1"]);
+    assert_eq!(source(&app), original);
+    assert_eq!(revision(&app), original_revision);
+    let studio = app.world().resource::<Studio>();
+    assert!(!studio.playing && studio.rule_target.is_none() && studio.overlays.is_empty());
+    assert_eq!(studio.playback_revision, 0);
+}
+
+#[test]
+fn preview_rule_feedback_initializes_the_actual_text_nodes() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    let current = app.world_mut().spawn((view::CurrentStatus, Text::default())).id();
+    let rules = app.world_mut().spawn((view::ActiveRules, Text::default())).id();
+    app.world_mut().run_system_once(view::feedback).unwrap();
+    assert!(!app.world().get::<Text>(current).unwrap().0.is_empty());
+    assert_eq!(app.world().get::<Text>(rules).unwrap().0, "混合规则：无\n切换规则：无");
+}
+
 /// 夹具提供已完成的官方文本值，仍由生产确认按钮读取并提交，不能直接写草稿或成功状态。
 fn fields(app: &mut App, values: &[(view::Field, &str)], action: view::Action) {
     let mut entities: Vec<_> = values.iter().map(|(field, value)| {
@@ -126,6 +208,8 @@ fn multi_selection_creates_independent_group_members_and_uses_original_history()
     assert_eq!(doc.state(LayerKind::Base, &walk).unwrap().mask, Mask::FullBody);
     assert_eq!(doc.state(LayerKind::Base, &attack).unwrap().mask, Mask::FullBody);
     let group_id = group.id.clone();
+    assert_eq!(app.world().resource::<Studio>().selected, Some(Selection::Mix(group_id.clone())));
+    assert!(doc.layers.iter().all(|layer| layer.initial != group_id));
     let authored = source(&app);
     global(&mut app, EditorAction::Undo);
     assert_eq!(source(&app), original);
@@ -135,11 +219,11 @@ fn multi_selection_creates_independent_group_members_and_uses_original_history()
     wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
     let saved: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
     assert_eq!(saved.groups, doc.groups);
-    click(&mut app, A::State(LayerKind::Base, group_id.clone()));
-    click(&mut app, A::EditState);
+    click(&mut app, A::Mix(group_id.clone()));
+    click(&mut app, A::EditRule);
     fields(&mut app, &[(F::Name, "取消改名")], A::Cancel);
     assert_eq!(source(&app), authored);
-    click(&mut app, A::DeleteState);
+    click(&mut app, A::DeleteRule);
     wait(&mut app, settled);
     let doc = app.world().resource::<Studio>().definition.as_ref().unwrap();
     assert!(doc.groups.is_empty());
@@ -162,6 +246,60 @@ fn generic_state_stores_partial_overlay_weight_without_action_layer() {
     assert_eq!(definition.upper_body_root.as_deref(), Some("Spine"));
     assert_eq!(definition.layers[0].states[0].mask,
         feathrise_scene::character_animation::Mask::UpperBodyBlend { action_percent: 37 });
+}
+
+#[test]
+fn ctrl_play_adds_independent_states_and_plain_play_replaces_the_set() {
+    use view::Action as A;
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::humanoid_template());
+    let original = source(&app);
+    click(&mut app, A::LayerPlayback(LayerKind::Movement, "walk".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    click(&mut app, A::LayerPlayback(LayerKind::Action, "attack".into()));
+    click(&mut app, A::LayerPlayback(LayerKind::Movement, "run".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.preview_layer, LayerKind::Movement);
+    assert_eq!(studio.rule_target.as_deref(), Some("walk"));
+    assert_eq!(studio.overlays, [(LayerKind::Action, "attack".into()), (LayerKind::Movement, "run".into())]);
+    click(&mut app, A::State(LayerKind::Movement, "idle".into()));
+    assert_eq!(app.world().resource::<Studio>().overlays.len(), 2);
+    click(&mut app, A::LayerPlayback(LayerKind::Movement, "jump".into()));
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.rule_target.as_deref(), Some("jump"));
+    assert!(studio.overlays.is_empty());
+    assert_eq!(source(&app), original);
+}
+
+#[test]
+fn mixing_rule_priority_uses_saved_list_order_and_original_undo() {
+    use view::{Action as A, Field as F};
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    let walk = create_state(&mut app, "行走");
+    let attack = create_state(&mut app, "攻击");
+    for name in ["普通", "优先"] {
+        click(&mut app, A::State(LayerKind::Base, walk.clone()));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+        click(&mut app, A::State(LayerKind::Base, attack.clone()));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+        click(&mut app, A::AddToGroup);
+        fields(&mut app, &[(F::Name, name)], A::Confirm);
+        wait(&mut app, settled);
+    }
+    let names = |app: &App| app.world().resource::<Studio>().definition.as_ref().unwrap().groups.iter().map(|rule| rule.name.clone()).collect::<Vec<_>>();
+    click(&mut app, A::MoveMix(true));
+    wait(&mut app, settled);
+    assert_eq!(names(&app), ["优先", "普通"]);
+    global(&mut app, EditorAction::Undo);
+    assert_eq!(names(&app), ["普通", "优先"]);
+    global(&mut app, EditorAction::Redo);
+    assert_eq!(names(&app), ["优先", "普通"]);
+    global(&mut app, EditorAction::Save);
+    wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
+    let saved: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
+    assert_eq!(saved.groups[0].name, "优先");
 }
 
 fn source(app: &App) -> String {

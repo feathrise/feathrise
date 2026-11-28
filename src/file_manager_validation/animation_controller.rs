@@ -130,24 +130,30 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         verify_image(work, &format!("controller-{phase}.png"), &window["screenshot"])?;
         if phase == "player" {
             for check in ["selection_preserves_playback", "stopped_selection", "playback_toggle", "playback_clock", "playback_colors",
-                "exclusive_live_switch", "single_target_stop", "global_playback_toggle", "stable_preview_layout"] {
+                "exclusive_live_switch", "single_target_stop", "global_playback_toggle", "stable_preview_layout",
+                "transition_filter_all", "transition_filter_source", "transition_filter_target_stable", "transition_filter_empty"] {
                 if window["checks"][check] != true { return Err(format!("实际玩家点播缺少验收证据：{check}")); }
             }
             verify_image(work, "controller-player-stopped.png", &window["screenshots"]["controller-player-stopped.png"])?;
             verify_image(work, "controller-player-exclusive.png", &window["screenshots"]["controller-player-exclusive.png"])?;
+            verify_image(work, "controller-transition-filter-target.png", &window["screenshots"]["controller-transition-filter-target.png"])?;
             let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
             if player_digest.as_deref() != Some(sha256(&bytes).as_str()) { return Err("组合点播改变玩家夹具".into()); }
             continue;
         }
         if matches!(phase, "composition" | "composition-reopen") {
-            for check in ["authored_modes", "saved", "split", "weighted", "additive", "custom",
-                "exclusive_target_switch", "fixed_toolbars_while_scrolling", "group_stop", "group_restart"] {
-                if window["checks"][check] != true { return Err(format!("状态组缺少验收证据：{check}")); }
+            for check in ["authored_modes", "saved", "custom", "rules_are_not_targets", "rule_priority",
+                "ctrl_add_preserves_time", "member_stop", "primary_stop_preserves_member", "fixed_toolbars_while_scrolling", "state_restart",
+                "active_mixing_feedback", "inactive_mixing_feedback", "mix_filter_all", "mix_filter_contains_empty", "mix_filter_contains_stable"] {
+                if window["checks"][check] != true { return Err(format!("混合规则缺少验收证据：{check}")); }
             }
             let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
             verify_composition(&bytes)?;
             let prefix = if phase == "composition-reopen" { "reopen-" } else { "" };
-            for index in 0..4 {
+            let file = format!("controller-group-{prefix}filter-contains.png");
+            verify_image(work, &file, &window["screenshots"][&file])?;
+            let modes: &[usize] = if phase == "composition" { &[0, 1, 2, 3] } else { &[3] };
+            for index in modes {
                 let file = format!("controller-group-{prefix}{index}.png");
                 verify_image(work, &file, &window["screenshots"][&file])?;
             }
@@ -155,6 +161,9 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             verify_image(work, &file, &window["screenshots"][&file])?;
             let digest = sha256(&bytes);
             if phase == "composition" {
+                for check in ["split", "weighted", "additive"] {
+                    if window["checks"][check] != true { return Err(format!("混合方案缺少验收证据：{check}")); }
+                }
                 verify_image(work, "controller-group-dialog.png", &window["screenshots"]["controller-group-dialog.png"])?;
                 verify_image(work, "controller-group-custom-dialog.png", &window["screenshots"]["controller-group-custom-dialog.png"])?;
                 if player_digest.as_deref() == Some(digest.as_str()) { return Err("全局保存没有写入状态组".into()); }
@@ -171,10 +180,14 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             }
         }
         if phase == "preview" {
+            for check in ["active_transition_feedback", "completed_transition_feedback", "stopped_transition_feedback", "inactive_transition_feedback"] {
+                if window["checks"][check] != true { return Err(format!("实时切换规则提示缺少验收证据：{check}")); }
+            }
             if window["checks"]["stable_preview_layout"] != true {
                 return Err("实时预览切换时的画布布局未通过逐帧验收".into());
             }
             verify_image(work, "controller-waiting.png", &window["screenshots"]["controller-waiting.png"])?;
+            verify_image(work, "controller-transition-completed.png", &window["screenshots"]["controller-transition-completed.png"])?;
             for field in ["direct", "condition_wait", "condition_resume", "document_unchanged"] {
                 if window[field] != true {
                     return Err(format!("实时预览缺少完整行为证据：{field}"));

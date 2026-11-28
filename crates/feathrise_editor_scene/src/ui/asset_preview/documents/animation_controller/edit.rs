@@ -9,6 +9,7 @@ pub(super) enum Edit {
     State(StateDraft),
     Group(GroupDraft),
     RemoveGroup(LayerKind, String),
+    MoveGroup(String, bool),
     Rule(RuleDraft),
     RemoveState(LayerKind, String),
     RemoveEdge(LayerKind, String),
@@ -24,21 +25,25 @@ impl Edit {
     pub(super) fn apply(self, doc: &mut ControllerDefinition) -> Result<(), String> {
         match self {
             Self::Group(draft) => {
-                if draft.name.trim().is_empty() { return Err("请输入状态组名称".into()); }
+                if draft.name.trim().is_empty() { return Err("请输入混合规则名称".into()); }
                 let group = StateGroup { id: draft.id.clone(), name: draft.name.trim().into(), layer: draft.kind,
                     members: draft.members.into_iter().map(|member| member.member).collect() };
                 if draft.existing {
                     *doc.groups.iter_mut().find(|group| group.layer == draft.kind && group.id == draft.id)
-                        .ok_or("状态组已不存在")? = group;
+                        .ok_or("混合规则已不存在")? = group;
                 } else { doc.groups.push(group); }
                 doc.upper_body_root = (!draft.upper_body_root.trim().is_empty()).then(|| draft.upper_body_root.trim().to_owned());
-                let layer = doc.layers.iter_mut().find(|layer| layer.kind == draft.kind).ok_or("状态组的播放轨不存在")?;
-                if draft.initial { layer.initial = draft.id; }
-                else if layer.initial == draft.id { layer.initial.clear(); }
+                // 混合规则不再是入口。读取旧文档时清除它自己的旧入口引用。
+                for layer in &mut doc.layers { if layer.initial == draft.id { layer.initial.clear(); } }
+            }
+            Self::MoveGroup(id, up) => {
+                let index = doc.groups.iter().position(|rule| rule.id == id).ok_or("混合规则已不存在")?;
+                let target = if up { index.saturating_sub(1) } else { (index + 1).min(doc.groups.len() - 1) };
+                doc.groups.swap(index, target);
             }
             Self::RemoveGroup(kind, id) => {
                 doc.groups.retain(|group| group.layer != kind || group.id != id);
-                let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("状态组已不存在")?;
+                let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("状态层已不存在")?;
                 layer.transitions.retain_mut(|edge| {
                     if loses_all_links(edge, &id) { return false; }
                     edge.targets.retain(|target| *target != id);
@@ -88,7 +93,7 @@ impl Edit {
             }
             Self::RemoveState(kind, id) => {
                 if doc.groups.iter().any(|group| group.members.iter().any(|member| member.layer == kind && member.state == id)) {
-                    return Err("状态组仍引用此状态，请先在组内移除该成员".into());
+                    return Err("混合规则仍引用此状态，请先移除规则中的成员".into());
                 }
                 // 保留其他规则的条件含义，不能悄悄删除条件而放开本来受限的切换。
                 if doc.layers.iter().any(|layer| layer.transitions.iter().any(|edge| {

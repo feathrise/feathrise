@@ -1,4 +1,4 @@
-//! 状态组草稿：每个成员分别设置范围、混合方式、权重和循环，确认后一次提交。
+//! 混合规则只配置成员的范围、权重和方式，不创建播放目标；列表顺序即覆盖优先级。
 
 use super::*;
 use super::super::GroupDraft;
@@ -6,17 +6,16 @@ use feathrise_scene::character_animation::ControllerDefinition;
 
 pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, draft: &GroupDraft, definition: &ControllerDefinition) {
     if !draft.additions.is_empty() {
-        caption(p, h, w.label("加入新组或已有组", "New or existing group"), c::TEXT_MUTED);
+        caption(p, h, w.label("新建或加入已有规则", "New or existing rule"), c::TEXT_MUTED);
         p.spawn(row()).with_children(|p| {
-            choice_button(p, h, w.label("新建状态组", "New group"), Action::GroupDestination(String::new()), !draft.existing);
+            choice_button(p, h, w.label("新建混合规则", "New mixing rule"), Action::GroupDestination(String::new()), !draft.existing);
             for group in &definition.groups {
                 choice_button(p, h, &group.name, Action::GroupDestination(group.id.clone()), draft.existing && draft.id == group.id);
             }
         });
     }
-    field(p, h, w.label("组名称", "Group name"), Field::Name, &draft.name);
-    toggle(p, h, w, w.label("作为入口目标", "Initial target"), draft.initial, Action::ToggleInitial);
-    paragraph(p, h, w.label("播放组时同时播放以下成员；切换目标或停止时整组退出。", "Play starts all members; switching or stopping exits the whole group."), c::TEXT_MUTED);
+    field(p, h, w.label("规则名称", "Rule name"), Field::Name, &draft.name);
+    paragraph(p, h, w.label("以下状态都在播放时自动匹配；部位冲突时列表靠上的规则优先。", "Matches when all members are playing; higher rules take priority per region."), c::TEXT_MUTED);
     for (index, draft) in draft.members.iter().enumerate() {
         let member = &draft.member;
         p.spawn((GroupMemberCard, Node { flex_shrink: 0., padding: UiRect::all(px(10)), ..column() }, BackgroundColor(c::SLOT_BG))).with_children(|p| {
@@ -54,4 +53,28 @@ pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, d
         });
     }
     field(p, h, w.label("上半身根骨骼（留空自动识别）", "Upper root bone (empty for auto)"), Field::UpperBodyRoot, &draft.upper_body_root);
+}
+
+pub(super) fn list(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, definition: &ControllerDefinition, studio: &Studio) {
+    paragraph(p, h, w.label("成员都在播放即匹配；靠上优先，只接管所配部位。", "All members playing matches a rule; top rules take priority in their regions."), c::TEXT_MUTED);
+    let mut rules = definition.groups.iter().enumerate().filter(|(_, rule)| studio.mix_visible(rule)).peekable();
+    if rules.peek().is_none() { empty_list(p, h, if studio.mix_filter == MixFilter::All {
+        w.label("多选状态后新建混合规则。", "Select states to create a mixing rule.")
+    } else { w.label("没有包含当前状态的混合规则。", "No mixing rules contain the current state.") }); }
+    // 先编号再筛选，保留规则在完整优先列表中的位置。
+    for (index, rule) in rules {
+        p.spawn((RuleRow, Action::Mix(rule.id.clone()), InteractionButton, FocusPolicy::Block,
+            Node { min_height: px(60), flex_shrink: 0., padding: UiRect::all(px(10)), ..column() },
+            BackgroundColor(c::SLOT_BG), BorderColor::all(Color::NONE))).with_children(|p| {
+                heading(p, h, &format!("{}. {}", index + 1, rule.name));
+                for member in &rule.members {
+                    let region = match member.mask {
+                        GroupMask::FullBody => w.label("全身", "Full body"), GroupMask::UpperBody => w.label("上半身", "Upper body"),
+                        GroupMask::LowerBody => w.label("下半身", "Lower body"), GroupMask::Custom { .. } => w.label("自定义骨骼", "Custom bones"),
+                    };
+                    paragraph(p, h, format!("{} · {region} · {}% · {}", state_name(definition, member.layer, &member.state), member.weight * 100.,
+                        if member.blend == GroupBlend::Add { w.label("加法", "Add") } else { w.label("权重", "Blend") }), c::TEXT_MUTED);
+                }
+            });
+    }
 }

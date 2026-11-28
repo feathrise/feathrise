@@ -4,7 +4,7 @@ mod input;
 mod groups;
 pub(super) use input::{input, picks, preview_controls};
 
-use super::{Dialog, Selection, Studio, active, state_conditions};
+use super::{Dialog, Selection, Studio, RuleKind, TransitionFilter, MixFilter, active, state_conditions};
 use crate::components::SceneEditorRoot;
 use crate::ui::asset_preview::documents::{DocumentState, components::DocumentCenterHost};
 use crate::ui::sidebars::{EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState};
@@ -42,6 +42,8 @@ pub(super) struct Notice;
 #[derive(Component)]
 pub(super) struct CurrentStatus;
 #[derive(Component)]
+pub(super) struct ActiveRules;
+#[derive(Component)]
 pub(super) struct RuleRow;
 #[derive(Component)]
 pub(super) struct StateStatus {
@@ -67,6 +69,8 @@ pub(super) struct DialogSlots { header: Entity, body: Entity, footer: Entity }
 #[derive(Component, Clone, PartialEq, Eq)]
 pub(super) enum Action {
     NewState, EditState, DeleteState, NewRule, EditRule, DeleteRule,
+    RuleKind(RuleKind), Mix(String), MoveMix(bool),
+    TransitionFilter(TransitionFilter), MixFilter(MixFilter),
     AddToGroup, GroupDestination(String), MemberMask(usize, GroupMask), MemberBlend(usize, GroupBlend),
     MemberLoop(usize), MemberDescendants(usize), MemberInvert(usize), RemoveMember(usize),
     State(LayerKind, String), LayerPlayback(LayerKind, String), Edge(LayerKind, String), Target(LayerKind, String),
@@ -307,6 +311,14 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
                     p.spawn((CurrentStatus, Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED),
                         TextLayout::no_wrap(), Pickable::IGNORE,
                         Node { width: percent(100), height: px(56), flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
+                    // 生效规则独立滚动并预留固定高度；长规则名不截断，也不挤动实时模型画布。
+                    p.spawn((ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                        Node { height: px(72), flex_shrink: 0., overflow: Overflow::scroll_y(), ..column() }))
+                        .with_children(|p| {
+                            p.spawn((ActiveRules, Text::default(), font(&h, 11.), TextColor(c::TEXT_PRIMARY), Pickable::IGNORE,
+                                TextLayout::linebreak(LineBreak::AnyCharacter),
+                                Node { width: percent(100), min_width: px(0), min_height: px(32), flex_shrink: 0., ..default() }));
+                        });
                     // 真实模型宿主保持稳定，重绘列表和弹框不能拆掉相机及动画时钟。
                     p.spawn((ControllerPreviewHost, Node { flex_grow: 1., flex_basis: px(0), min_height: px(70), ..column() }));
                 });
@@ -403,13 +415,51 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
             clear(&mut commands, host, &children);
             commands.entity(host).with_children(|p| match toolbar {
                 AuthorToolbar::States => {
-                    management_actions(p, &h, w, w.label("目标", "Targets"),
-                        [Action::NewState, Action::EditState, Action::DeleteState], studio.definition.is_some(), studio.source_target().is_some());
-                    action_button(p, &h, w.label("添加到状态组", "Add to state group"), Action::AddToGroup,
+                    management_actions(p, &h, w, w.label("状态", "States"),
+                        [Action::NewState, Action::EditState, Action::DeleteState], studio.definition.is_some(), studio.author_state().is_some());
+                    action_button(p, &h, w.label("新建混合规则", "Create mixing rule"), Action::AddToGroup,
                         !studio.selected_states.is_empty(), None);
                 }
-                AuthorToolbar::Rules => management_actions(p, &h, w, w.label("规则", "Rules"),
-                    [Action::NewRule, Action::EditRule, Action::DeleteRule], studio.source_target().is_some(), matches!(studio.selected, Some(Selection::Edge(_)))),
+                AuthorToolbar::Rules => {
+                    p.spawn(row()).with_children(|p| {
+                        choice_button(p, &h, w.label("切换规则", "Transitions"), Action::RuleKind(RuleKind::Transition), studio.rule_kind == RuleKind::Transition);
+                        choice_button(p, &h, w.label("混合规则", "Mixing rules"), Action::RuleKind(RuleKind::Mixing), studio.rule_kind == RuleKind::Mixing);
+                    });
+                    let mixing = studio.rule_kind == RuleKind::Mixing;
+                    // 筛选与管理操作同在固定栏，正文滚动时始终可切换。
+                    p.spawn(row()).with_children(|p| {
+                        if mixing {
+                            for (label, filter) in [(w.label("全部", "All"), MixFilter::All), (w.label("包含当前", "Contains current"), MixFilter::Contains)] {
+                                choice_button(p, &h, label, Action::MixFilter(filter), studio.mix_filter == filter);
+                            }
+                        } else {
+                            for (label, filter) in [(w.label("全部", "All"), TransitionFilter::All),
+                                (w.label("源状态＝当前", "Source = current"), TransitionFilter::Source),
+                                (w.label("目标状态＝当前", "Target = current"), TransitionFilter::Target)] {
+                                choice_button(p, &h, label, Action::TransitionFilter(filter), studio.transition_filter == filter);
+                            }
+                        }
+                    });
+                    if let Some((kind, id)) = &studio.filter_state && let Some(definition) = studio.definition.as_deref() {
+                        caption(p, &h, format!("{}：{}", w.label("当前", "Current"), state_name(definition, *kind, id)), c::TEXT_MUTED);
+                    }
+                    let selected = studio.definition.as_ref().is_some_and(|doc| if mixing {
+                        doc.groups.iter().any(|rule| studio.mix_visible(rule) && matches!(&studio.selected, Some(Selection::Mix(id)) if *id == rule.id))
+                    } else {
+                        doc.layers.iter().filter(|layer| layer.kind == studio.layer).flat_map(|layer| &layer.transitions)
+                            .any(|rule| studio.transition_visible(studio.layer, rule) && matches!(&studio.selected, Some(Selection::Edge(id)) if *id == rule.id))
+                    });
+                    management_actions(p, &h, w, w.label("规则", "Rules"),
+                        [Action::NewRule, Action::EditRule, Action::DeleteRule], if mixing { !studio.selected_states.is_empty() } else { studio.author_state().is_some() }, selected);
+                    if mixing {
+                        let index = studio.definition.as_ref().and_then(|doc| doc.groups.iter().position(|rule| studio.mix_visible(rule) && matches!(&studio.selected, Some(Selection::Mix(id)) if *id == rule.id)));
+                        p.spawn(row()).with_children(|p| {
+                            action_button(p, &h, w.label("上移", "Move up"), Action::MoveMix(true), index.is_some_and(|index| index > 0), None);
+                            action_button(p, &h, w.label("下移", "Move down"), Action::MoveMix(false), index.is_some_and(|index| studio.definition.as_ref().is_some_and(|doc| index + 1 < doc.groups.len())), None);
+                            caption(p, &h, w.label("靠上优先", "Top first"), c::TEXT_MUTED);
+                        });
+                    }
+                }
             });
         }
         if let (Ok(state_list), Ok(rules)) = (states.single(), transitions.single()) {
@@ -418,7 +468,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                 if let Some(definition) = &studio.definition {
                     if definition.layers.iter().all(|layer| layer.states.is_empty()) { empty_list(p, &h, w.label("尚未创建状态", "No states yet")); }
                     if definition.layers.iter().flat_map(|layer| &layer.states).nth(1).is_some() {
-                        paragraph(p, &h, w.label("Ctrl／Shift 多选状态后加入组；点击图标播放目标", "Ctrl / Shift selects states for a group; use the icon to play a target"), c::TEXT_MUTED);
+                        paragraph(p, &h, w.label("Ctrl／Shift 多选配置规则；Ctrl 点播放可同时播放", "Ctrl / Shift selects for rules; Ctrl + Play adds playback"), c::TEXT_MUTED);
                     }
                     let grouped = definition.layers.iter().any(|layer| layer.kind == LayerKind::Action);
                     for kind in [LayerKind::Base, LayerKind::Movement, LayerKind::Action] {
@@ -426,7 +476,8 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                         if grouped {
                             heading(p, &h, if kind == LayerKind::Action { w.label("动作层", "Action layer") } else { w.label("基础层", "Base layer") });
                         }
-                        for (id, name) in definition.targets(kind) {
+                        for state in &layer.states {
+                            let (id, name) = (state.id.as_str(), state.name.as_str());
                             p.spawn((RuleRow, Action::State(kind, id.to_owned()), InteractionButton, FocusPolicy::Block,
                                 Node { width: percent(100), min_width: px(0), min_height: px(39), flex_shrink: 0., padding: UiRect::axes(px(10), px(8)),
                                     border_radius: BorderRadius::all(px(3)),
@@ -435,9 +486,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                                     p.spawn(Node { flex_grow: 1., flex_basis: px(0), width: Val::Auto, row_gap: px(2), ..column() })
                                         .with_children(|p| {
                                             paragraph(p, &h, name, c::TEXT_PRIMARY);
-                                            if let Some(group) = definition.group(kind, id) {
-                                                paragraph(p, &h, format!("{} · {}", w.label("状态组", "Group"), group.members.len()), PLAY_ICON_COLOR);
-                                            } else if let Some(state) = definition.state(kind, id) && (state.mask != Mask::FullBody || kind == LayerKind::Action) {
+                                            if state.mask != Mask::FullBody || kind == LayerKind::Action {
                                                 paragraph(p, &h, if state.clip.is_some() { mask_label(w, state.mask) }
                                                     else { w.label("无动作片段", "No action clip") }, c::TEXT_MUTED);
                                             }
@@ -455,10 +504,12 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
             });
             commands.entity(rules).with_children(|p| {
                 let Some(definition) = studio.definition.as_deref() else { return; };
-                let Some(layer) = studio.layer() else { empty_list(p, &h, w.label("选择一个状态后，查看或新建它的规则。", "Select a state to view or create its rules.")); return; };
-                let Some((source, source_name)) = studio.source_target() else { empty_list(p, &h, w.label("选择一个目标后，查看或新建它的规则。", "Select a target to view or create its rules.")); return; };
-                let mut outgoing = layer.transitions.iter().filter(|edge| edge.from == source).peekable();
-                if outgoing.peek().is_none() { empty_list(p, &h, w.label("尚未创建规则\n未配置的切换请求可以直接切换。", "No rules yet.\nUnconfigured requests switch directly.")); }
+                if studio.rule_kind == RuleKind::Mixing { groups::list(p, &h, w, definition, &studio); return; }
+                let mut rules = definition.layers.iter().flat_map(|layer| layer.transitions.iter().map(move |edge| (layer.kind, edge)))
+                    .filter(|(kind, edge)| studio.transition_visible(*kind, edge)).peekable();
+                if rules.peek().is_none() { empty_list(p, &h, if studio.transition_filter == TransitionFilter::All {
+                    w.label("尚未创建规则\n未配置的切换请求可以直接切换。", "No rules yet.\nUnconfigured requests switch directly.")
+                } else { w.label("没有符合筛选条件的切换规则。", "No transitions match this filter.") }); }
                 else {
                     p.spawn((RouteLabels, route_grid())).with_children(|r| {
                         caption(r, &h, w.label("源状态", "Source"), c::TEXT_MUTED);
@@ -468,12 +519,12 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                         caption(r, &h, w.label("目标状态", "Target"), c::TEXT_MUTED);
                     });
                 }
-                for edge in outgoing {
-                    p.spawn((RelationRow(layer.kind, edge.id.clone()), Node { min_height: px(80), ..route_grid() },
+                for (kind, edge) in rules {
+                    p.spawn((RelationRow(kind, edge.id.clone()), Node { min_height: px(80), ..route_grid() },
                         BackgroundColor(c::PANEL_BG_STRONG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|r| {
-                        r.spawn(Node { min_width: px(0), ..default() }).with_children(|p| paragraph(p, &h, source_name, c::TEXT_PRIMARY));
+                        r.spawn(Node { min_width: px(0), ..default() }).with_children(|p| paragraph(p, &h, state_name(definition, kind, &edge.from), c::TEXT_PRIMARY));
                         caption(r, &h, "→", c::TEXT_MUTED);
-                        r.spawn((RuleRow, Action::Edge(layer.kind, edge.id.clone()), InteractionButton, FocusPolicy::Block,
+                        r.spawn((RuleRow, Action::Edge(kind, edge.id.clone()), InteractionButton, FocusPolicy::Block,
                             Node { min_width: px(0), padding: UiRect::all(px(10)), row_gap: px(5),
                                 border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)), ..column() },
                             BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|p| {
@@ -486,11 +537,11 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                         caption(r, &h, "→", c::TEXT_MUTED);
                         r.spawn(Node { align_items: AlignItems::Start, row_gap: px(3), ..column() }).with_children(|p| {
                             for id in &edge.targets {
-                                if let Some(name) = definition.target_name(layer.kind, id) {
+                                if let Some(name) = definition.target_name(kind, id) {
                                     paragraph(p, &h, name, c::TEXT_PRIMARY);
                                 }
                             }
-                            link_button(p, &h, if edge.targets.is_empty() { w.label("选择目标", "Choose targets") } else { w.label("更换目标", "Change targets") }, Action::Target(layer.kind, edge.id.clone()));
+                            link_button(p, &h, if edge.targets.is_empty() { w.label("选择目标", "Choose targets") } else { w.label("更换目标", "Change targets") }, Action::Target(kind, edge.id.clone()));
                         });
                     });
                 }
@@ -527,7 +578,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
 // 文本框自身保留正在输入的文本；播放器回执不重建模态草稿节点。
 fn dialog_signature(dialog: &Dialog) -> String {
     match dialog {
-        Dialog::Group(draft) => format!("group:{}:{}:{:?}", draft.id, draft.initial,
+        Dialog::Group(draft) => format!("group:{}:{:?}", draft.id,
             draft.members.iter().map(|member| (&member.member.state, &member.member.mask, member.member.blend, member.member.looping)).collect::<Vec<_>>()),
         Dialog::State(draft) => format!("state:{}:{:?}:{}:{}:{:?}:{:?}", draft.id, draft.kind, draft.looping, draft.initial, draft.clip, draft.mask),
         Dialog::Rule(draft) => {
@@ -551,8 +602,8 @@ fn dialog_signature(dialog: &Dialog) -> String {
 
 fn dialog_title(w: Words, dialog: &Dialog) -> &'static str {
     match dialog {
-        Dialog::Group(draft) if draft.existing => w.label("编辑状态组", "Edit state group"),
-        Dialog::Group(_) => w.label("创建状态组", "Create state group"),
+        Dialog::Group(draft) if draft.existing => w.label("编辑混合规则", "Edit mixing rule"),
+        Dialog::Group(_) => w.label("创建混合规则", "Create mixing rule"),
         Dialog::State(draft) if draft.existing => w.label("编辑状态", "Edit state"),
         Dialog::State(_) => w.label("新建状态", "New state"),
         Dialog::Rule(draft) if draft.existing => w.label("编辑规则", "Edit rule"),
@@ -682,14 +733,15 @@ fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, 
         Dialog::Target(draft) => {
             let Some(layer) = definition.layers.iter().find(|layer| layer.kind == draft.kind) else { return; };
             let Some(edge) = layer.transitions.iter().find(|edge| edge.id == draft.edge) else { return; };
-            if definition.targets(draft.kind).count() <= 1 {
+            if definition.layers.iter().filter(|layer| layer.kind == draft.kind).flat_map(|layer| &layer.states).count() <= 1 {
                 paragraph(parent, h, w.label("没有其他状态可选。", "No other states are available."), c::TEXT_MUTED);
                 return;
             }
-            paragraph(parent, h, w.label("选择一个状态或状态组作为目标。", "Choose one state or state group."), c::TEXT_MUTED);
+            paragraph(parent, h, w.label("选择一个状态作为目标。", "Choose one state as the target."), c::TEXT_MUTED);
             parent.spawn(row()).with_children(|p| {
                 // 按钮按单行文字度量，候选之间换行，避免中文被布局压成逐字竖排。
-                for (id, name) in definition.targets(draft.kind).filter(|(id, _)| *id != edge.from) {
+                for state in definition.layers.iter().filter(|layer| layer.kind == draft.kind).flat_map(|layer| &layer.states).filter(|state| state.id != edge.from) {
+                    let (id, name) = (state.id.as_str(), state.name.as_str());
                     let mut style = feathrise_editor_ui::dialog_button_style(draft.targets.iter().any(|target| target == id));
                     style.node.min_width = px(0);
                     style.node.justify_content = JustifyContent::Start;
@@ -730,6 +782,8 @@ fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, 
 pub(super) struct FeedbackKey {
     revision: u64, playback_revision: u64, english: bool, tracks: [Option<PlaybackTrack>; 2],
     waiting_target: Option<String>, waiting_reason: Option<String>, playing: bool, adopted: bool, layer: Option<LayerKind>,
+    overlays: Vec<(LayerKind, String)>,
+    mixing_rules: Vec<String>,
 }
 
 struct PlaybackTrack {
@@ -775,7 +829,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
     mut rows: Query<(&Action, &RuleRow, &mut BackgroundColor, &mut BorderColor), Without<RelationRow>>,
     mut relations: Query<(&RelationRow, &mut BackgroundColor, &mut BorderColor), Without<RuleRow>>,
     mut notice: Query<&mut Text, (With<Notice>, Without<CurrentStatus>, Without<DialogNotice>, Without<StateStatus>)>,
-    mut current_status: Query<&mut Text, (With<CurrentStatus>, Without<Notice>, Without<DialogNotice>, Without<StateStatus>)>,
+    mut current_status: Query<(&mut Text, Has<ActiveRules>), (Or<(With<CurrentStatus>, With<ActiveRules>)>, Without<Notice>, Without<DialogNotice>, Without<StateStatus>)>,
     mut dialog_notice: Query<(&mut Text, &mut Node), (With<DialogNotice>, Without<Notice>, Without<CurrentStatus>, Without<StateStatus>)>,
     mut badges: Query<(&mut StateStatus, &mut Text), (Without<Notice>, Without<CurrentStatus>, Without<DialogNotice>)>,
     mut painted: Local<Option<FeedbackKey>>)
@@ -790,6 +844,8 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
         }
     });
     let tracks = [find_track(false), find_track(true)];
+    let overlays = adopted_status.map_or(&[][..], |status| status.overlays.as_slice());
+    let mixing_rules = adopted_status.map_or(&[][..], |status| status.active_mixing_rules.as_slice());
     let live_track = |kind| tracks.into_iter().flatten().find(|layer| layer.kind == kind);
     let current = live_track(studio.preview_layer);
     let english = matches!(locale.as_deref(), Some(EditorLocale::English));
@@ -828,14 +884,18 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
             _ => true,
         })
         || key.waiting_target.as_deref() != waiting_target || key.waiting_reason.as_deref() != waiting_reason
+        || key.overlays.len() != overlays.len() || key.overlays.iter().zip(overlays).any(|((kind, state), now)| *kind != now.kind || *state != now.state)
+        || key.mixing_rules != mixing_rules
         || key.playing != studio.playing || key.adopted != adopted
         || key.layer != Some(studio.preview_layer));
     if changed {
         *painted = Some(FeedbackKey { revision: studio.visual_revision, playback_revision: studio.playback_revision, english,
             tracks: tracks.map(|layer| layer.map(PlaybackTrack::from_status)),
+            overlays: overlays.iter().map(|item| (item.kind, item.state.clone())).collect(),
+            mixing_rules: mixing_rules.to_vec(),
             waiting_target: waiting_target.map(str::to_owned), waiting_reason: waiting_reason.map(str::to_owned),
             playing: studio.playing, adopted, layer: Some(studio.preview_layer) });
-        // 旧格式仍按所属轨查回执；作者会话只允许一个目标取样。
+        // 主体与 Ctrl 加入的状态都读取播放器回执，不把作者选择冒充正在播放。
         let blending_edge = |kind, id: &str| live_track(kind).is_some_and(|layer| {
             blend_percent(layer) < 100 && layer.transition.as_deref() == Some(id)
         });
@@ -847,6 +907,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                     } else { studio.layer == *kind && studio.source.as_deref() == Some(id) }, Color::NONE)
                 }
                 Action::Edge(kind, id) => (false, if blending_edge(*kind, id) { c::COPPER_BORDER } else { c::COPPER_BORDER_WEAK }),
+                Action::Mix(id) => (matches!(&studio.selected, Some(Selection::Mix(selected)) if selected == id), Color::NONE),
                 _ => continue,
             };
             background.set_if_neq(BackgroundColor(if selected { c::TAB_ACTIVE_BG } else { c::SLOT_BG }));
@@ -869,7 +930,8 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                 } else if studio.preview_layer == badge.kind && waiting_target == Some(badge.state.as_str()) { words.push(w.label("等待中", "Waiting")); }
                 text.set_if_neq(Text::new(words.join(" · ")));
                 // 播放中的行显示红色停止，其余行显示绿色播放。
-                let playback = if studio.playing && live.is_some() && !studio.layer_stopped(badge.kind) { RowPlayback::Stop }
+                let overlay = overlays.iter().any(|item| item.kind == badge.kind && item.state == badge.state);
+                let playback = if studio.playing && (overlay || (live.is_some() && !studio.layer_stopped(badge.kind))) { RowPlayback::Stop }
                     else { RowPlayback::Play };
                 if badge.playback.1 != playback
                     && let Some(&label) = children.get(badge.playback.0).ok().and_then(|labels| labels.first())
@@ -885,16 +947,36 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                 else if state.is_some_and(|id| !id.is_empty()) {
                     playback_label(w, definition, current, w.label("当前", "Current"), &studio)
                 } else { w.label("点击状态的播放按钮开始预览。", "Use a state's Play button to begin preview.").into() };
+            if studio.playing && !overlays.is_empty() {
+                label.push_str(&format!("\n{}：{}", w.label("同时播放", "Also playing"), overlays.iter()
+                    .map(|item| state_name(definition, item.kind, &item.state)).collect::<Vec<_>>().join("、")));
+            }
             if let Some((target, reason)) = waiting {
                 let name = state_name(definition, studio.preview_layer, target);
                 label.push_str(&format!("\n{}：{name}\n{reason}", w.label("等待", "Waiting")));
             }
-            if let Ok(mut text) = current_status.single_mut() { text.set_if_neq(Text::new(label)); }
+            let none = w.label("无", "None");
+            let mixing = if studio.playing { mixing_rules.iter().filter_map(|id| definition.groups.iter().find(|rule| rule.id == *id))
+                .map(|rule| rule.name.as_str()).collect::<Vec<_>>() } else { Vec::new() };
+            // 播放器已保留最近一次规则；交接完成后继续显示，避免短过渡只闪一下。
+            let transitions = tracks.into_iter().flatten().filter(|layer| studio.playing && !studio.layer_stopped(layer.kind))
+                .filter_map(|layer| {
+                    let edge = definition.layers.iter().find(|track| track.kind == layer.kind)?.transitions.iter()
+                        .find(|edge| Some(edge.id.as_str()) == layer.transition.as_deref())?;
+                    let progress = blend_percent(layer);
+                    let phase = if progress == 100 { w.label("已完成", "Completed").to_owned() } else { format!("{progress}%") };
+                    Some(format!("{} → {} · {phase}", state_name(definition, layer.kind, &edge.from),
+                        state_name(definition, layer.kind, &layer.state)))
+                }).collect::<Vec<_>>();
+            let rules = format!("{}：{}\n{}：{}", w.label("混合规则", "Mixing rules"), if mixing.is_empty() { none.to_owned() } else { mixing.join("、") },
+                w.label("切换规则", "Transition rules"), if transitions.is_empty() { none.to_owned() } else { transitions.join("、") });
+            for (mut text, active_rules) in &mut current_status { text.set_if_neq(Text::new(if active_rules { rules.clone() } else { label.clone() })); }
         }
     }
     let message = if !studio.notice.is_empty() { studio.notice.as_str() }
         else if studio.job.is_some() { w.label("正在准备控制器…", "Preparing controller…") }
         else if let Some(error) = status.and_then(|status| status.error.as_deref()) { error }
+        else if let Some(error) = status.and_then(|status| status.member_window_error.as_deref()) { error }
         else if let Some(message) = preview.notice.as_deref() { message }
         else { docs.current().map_or("", |doc| doc.status.as_str()) };
     if let Ok(mut text) = notice.single_mut() { if text.0 != message { text.0 = message.to_owned(); } }

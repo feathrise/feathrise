@@ -100,8 +100,18 @@ fn group_draft(studio: &Studio, id: Option<&str>, additions: Vec<GroupMember>) -
     }
     Ok(GroupDraft { kind, id: group.map_or_else(|| new_id("group"), |group| group.id.clone()), existing: group.is_some(),
         name: group.map_or_else(String::new, |group| group.name.clone()),
-        initial: group.is_some_and(|group| doc.layers.iter().any(|layer| layer.kind == kind && layer.initial == group.id)),
         upper_body_root: doc.upper_body_root.clone().unwrap_or_default(), members: members.into_iter().map(member_draft).collect(), additions })
+}
+
+fn new_mix(studio: &Studio) -> Result<GroupDraft, String> {
+    let doc = studio.definition.as_ref().ok_or("文档尚未载入")?;
+    let members = studio.selected_states.iter().filter_map(|(kind, id)| doc.state(*kind, id).map(|state| GroupMember {
+        layer: *kind, state: id.clone(), mask: match state.mask.with_weight(100) {
+            Mask::UpperBody => GroupMask::UpperBody, Mask::LowerBody => GroupMask::LowerBody, _ => GroupMask::FullBody },
+        weight: f32::from(state.mask.weight()) / 100., blend: GroupBlend::Blend, looping: state.looping,
+    })).collect::<Vec<_>>();
+    if members.is_empty() { return Err("请先在状态列表多选需要混合的状态".into()); }
+    group_draft(studio, None, members)
 }
 
 fn confirm_edit(studio: &mut Studio, docs: &DocumentState, edit: edit::Edit,
@@ -173,7 +183,7 @@ pub(in super::super) fn input(
         | Action::MemberLoop(_) | Action::MemberDescendants(_) | Action::MemberInvert(_) | Action::RemoveMember(_));
     if studio.dialog.is_some() != in_dialog { return; }
     if studio.job.is_some() && !matches!(action, Action::State(..) | Action::Edge(..) | Action::Playback
-        | Action::LayerPlayback(..) | Action::CancelRequest) {
+        | Action::LayerPlayback(..) | Action::CancelRequest | Action::RuleKind(_) | Action::TransitionFilter(_) | Action::MixFilter(_)) {
         studio.notice = "请等待当前状态机操作完成".into();
         return;
     }
@@ -183,7 +193,7 @@ pub(in super::super) fn input(
         match action {
             Action::State(kind, id) | Action::LayerPlayback(kind, id) => {
                 let definition = studio.definition.clone().ok_or("状态已不存在")?;
-                definition.target_name(*kind, id).ok_or("目标已不存在")?;
+                definition.state(*kind, id).ok_or("状态已不存在")?;
                 if matches!(action, Action::State(..)) {
                     // 多选只属于作者选择；即使当前正在播放，也不能改变任何播放请求。
                     let multi = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
@@ -206,6 +216,7 @@ pub(in super::super) fn input(
                         }
                         studio.layer = *kind;
                         studio.source = Some(id.clone());
+                        studio.filter_state = Some((*kind, id.clone()));
                         studio.selected = Some(Selection::State(id.clone()));
                         studio.redraw();
                         return Ok(());
@@ -218,19 +229,43 @@ pub(in super::super) fn input(
                 let adopted = request.rig.and_then(|root| statuses.get(root).ok())
                     .and_then(|status| request.adopted_status(&studio, status, &assets));
                 let current = adopted.and_then(|status| status.layers.iter().find(|layer| layer.kind == *kind && layer.state == *id));
-                // 状态与组都只有一个当前目标；停止移除整个目标的取样。
-                if current.is_some() && studio.preview_started && studio.playing && !studio.layer_stopped(*kind) {
-                    for kind in [LayerKind::Base, LayerKind::Action] { studio.set_layer_stopped(kind, true); }
-                    studio.set_playing(false);
+                let overlay = adopted.is_some_and(|status| status.overlays.iter().any(|item| item.kind == *kind && item.state == *id));
+                if studio.preview_started && studio.playing && (overlay || (current.is_some() && !studio.layer_stopped(*kind))) {
+                    if overlay {
+                        studio.overlays.retain(|item| item != &(*kind, id.clone()));
+                    } else {
+                        // 停止主体时把仍在播放的成员提升为主体；清掉原层的淡化，保留成员自己的时间。
+                        studio.restart_revision = studio.restart_revision.wrapping_add(1);
+                        for layer in [LayerKind::Base, LayerKind::Action] { studio.set_layer_stopped(layer, true); }
+                        if !studio.overlays.is_empty() {
+                            let (kind, id) = studio.overlays.remove(0);
+                            studio.preview_layer = kind;
+                            studio.set_rule_target(Some(&id));
+                            studio.set_layer_stopped(kind, false);
+                        } else { studio.set_playing(false); }
+                    }
+                    studio.playback_revision = studio.playback_revision.wrapping_add(1);
+                    studio.redraw();
                     return Ok(());
                 }
+                let add = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+                if add && studio.preview_started && studio.playing {
+                    let item = (*kind, id.clone());
+                    if !studio.overlays.contains(&item) { studio.overlays.push(item); }
+                    studio.playback_revision = studio.playback_revision.wrapping_add(1);
+                    studio.layer = *kind;
+                    studio.select(Selection::State(id.clone()));
+                    studio.redraw();
+                    return Ok(());
+                }
+                studio.overlays.clear();
                 if studio.preview_layer != *kind {
                     studio.preview_layer = *kind;
                     studio.playback_revision = studio.playback_revision.wrapping_add(1);
                 }
                 studio.layer = *kind;
                 studio.select(Selection::State(id.clone()));
-                // 同轨从真实当前目标走规则；跨旧轨点播时停止原轨，禁止独立目标同时播放。
+                // 普通点播只播放该状态，切换仍遵守真实当前状态的切换规则。
                 studio.set_layer_stopped(if *kind == LayerKind::Action { LayerKind::Base } else { LayerKind::Action }, true);
                 studio.set_layer_stopped(*kind, false);
                 studio.set_rule_target(Some(id));
@@ -246,43 +281,44 @@ pub(in super::super) fn input(
                 studio.source = Some(from);
                 studio.select(Selection::Edge(id.clone()));
             }
+            Action::RuleKind(kind) => { studio.rule_kind = *kind; studio.redraw(); }
+            Action::TransitionFilter(filter) => { studio.transition_filter = *filter; studio.redraw(); }
+            Action::MixFilter(filter) => { studio.mix_filter = *filter; studio.redraw(); }
+            Action::Mix(id) => {
+                studio.rule_kind = RuleKind::Mixing;
+                studio.select(Selection::Mix(id.clone()));
+            }
+            Action::MoveMix(up) => {
+                let Some(Selection::Mix(id)) = &studio.selected else { return Err("请先选择混合规则".into()); };
+                let edit = E::MoveGroup(id.clone(), *up);
+                start(&mut studio, &documents, Some(edit))?;
+            }
             Action::NewState => {
                 let kind = studio.definition.as_ref().and_then(|def| def.layers.iter()
-                    .find(|layer| layer.kind == studio.layer).or_else(|| def.layers.first()))
+                    .find(|layer| layer.kind == studio.filter_state.as_ref().map_or(studio.layer, |(kind, _)| *kind)).or_else(|| def.layers.first()))
                     .map_or(LayerKind::Base, |layer| layer.kind);
                 let root = studio.definition.as_ref().and_then(|doc| doc.upper_body_root.clone()).unwrap_or_default();
                 show(&mut studio, &key, Dialog::State(state_draft(kind, root)), &mut focus);
             }
             Action::EditState => {
-                if let Some((id, _)) = studio.source_target() && studio.definition.as_ref().is_some_and(|doc| doc.group(studio.layer, id).is_some()) {
-                    let draft = group_draft(&studio, Some(id), Vec::new())?;
-                    show(&mut studio, &key, Dialog::Group(draft), &mut focus);
-                    return Ok(());
-                }
-                let state = studio.source_state().ok_or("请先选择状态")?;
+                // 查看任意来源的规则后，状态管理仍作用于左侧当前状态，不能误编辑规则的来源。
+                let (kind, state) = studio.author_state().ok_or("请先选择状态")?;
                 let action_weight = state.mask.weight();
-                let draft = StateDraft { kind: studio.layer, id: state.id.clone(), existing: true,
+                let draft = StateDraft { kind, id: state.id.clone(), existing: true,
                     name: state.name.clone(), clip: state.clip.clone(), looping: state.looping,
-                    initial: studio.layer().is_some_and(|layer| layer.initial == state.id), mask: state.mask,
+                    initial: studio.definition.as_ref().is_some_and(|doc| doc.layers.iter().any(|layer| layer.kind == kind && layer.initial == state.id)), mask: state.mask,
                     action_weight: action_weight.to_string(),
                     upper_body_root: studio.definition.as_ref().and_then(|doc| doc.upper_body_root.clone()).unwrap_or_default() };
                 show(&mut studio, &key, Dialog::State(draft), &mut focus);
             }
             Action::DeleteState => {
-                let id = studio.source_target().ok_or("请先选择目标")?.0.to_owned();
-                let kind = studio.layer;
-                let edit = if studio.definition.as_ref().is_some_and(|doc| doc.group(kind, &id).is_some()) { E::RemoveGroup(kind, id) } else { E::RemoveState(kind, id) };
-                start(&mut studio, &documents, Some(edit))?;
+                let (kind, state) = studio.author_state().ok_or("请先选择状态")?;
+                let id = state.id.clone();
+                start(&mut studio, &documents, Some(E::RemoveState(kind, id)))?;
             }
             Action::AddToGroup => {
-                let doc = studio.definition.as_ref().ok_or("文档尚未载入")?;
-                let members = studio.selected_states.iter().filter_map(|(kind, id)| doc.state(*kind, id).map(|state| GroupMember {
-                    layer: *kind, state: id.clone(), mask: match state.mask.with_weight(100) {
-                        Mask::UpperBody => GroupMask::UpperBody, Mask::LowerBody => GroupMask::LowerBody, _ => GroupMask::FullBody },
-                    weight: f32::from(state.mask.weight()) / 100., blend: GroupBlend::Blend, looping: state.looping,
-                })).collect::<Vec<_>>();
-                if members.is_empty() { return Err("请先多选需要加入组的状态".into()); }
-                let draft = group_draft(&studio, None, members)?;
+                let draft = new_mix(&studio)?;
+                studio.rule_kind = RuleKind::Mixing;
                 show(&mut studio, &key, Dialog::Group(draft), &mut focus);
             }
             Action::GroupDestination(id) => {
@@ -292,7 +328,14 @@ pub(in super::super) fn input(
                 studio.redraw();
             }
             Action::NewRule | Action::EditRule => {
-                let from = studio.source_target().ok_or("请先选择源目标")?.0.to_owned();
+                if studio.rule_kind == RuleKind::Mixing {
+                    let draft = if matches!(action, Action::EditRule) {
+                        let Some(Selection::Mix(id)) = &studio.selected else { return Err("请先选择混合规则".into()); };
+                        group_draft(&studio, Some(id), Vec::new())?
+                    } else { new_mix(&studio)? };
+                    show(&mut studio, &key, Dialog::Group(draft), &mut focus);
+                    return Ok(());
+                }
                 let draft = if matches!(action, Action::EditRule) {
                     let Some(Selection::Edge(id)) = studio.selected.as_ref() else { return Err("请先选择规则".into()); };
                     let edge = studio.layer().and_then(|layer| layer.transitions.iter().find(|edge| &edge.id == id)).ok_or("规则已不存在")?;
@@ -300,12 +343,20 @@ pub(in super::super) fn input(
                         conditions: edge.conditions.clone(), blend: edge.blend_seconds > 0., seconds: edge.blend_seconds.to_string(),
                         exit_on_finish: edge.exit_on_finish, choosing_condition: None }
                 } else {
-                    RuleDraft { kind: studio.layer, id: new_id("rule"), existing: false, from,
+                    let (kind, state) = studio.author_state().ok_or("请先选择源状态")?;
+                    RuleDraft { kind, id: new_id("rule"), existing: false, from: state.id.clone(),
                         conditions: Vec::new(), blend: false, seconds: "0.15".into(), exit_on_finish: false, choosing_condition: None }
                 };
                 show(&mut studio, &key, Dialog::Rule(draft), &mut focus);
             }
             Action::DeleteRule => {
+                if studio.rule_kind == RuleKind::Mixing {
+                    let Some(Selection::Mix(id)) = &studio.selected else { return Err("请先选择混合规则".into()); };
+                    let rule = studio.definition.as_ref().and_then(|doc| doc.groups.iter().find(|rule| rule.id == *id)).ok_or("混合规则已不存在")?;
+                    let edit = E::RemoveGroup(rule.layer, rule.id.clone());
+                    start(&mut studio, &documents, Some(edit))?;
+                    return Ok(());
+                }
                 let Some(Selection::Edge(id)) = studio.selected.as_ref() else { return Err("请先选择规则".into()); };
                 let edit = E::RemoveEdge(studio.layer, id.clone());
                 start(&mut studio, &documents, Some(edit))?;
@@ -336,7 +387,7 @@ pub(in super::super) fn input(
                                 *bones = member.bones.split([';', '；', '\n']).map(str::trim).filter(|bone| !bone.is_empty()).map(str::to_owned).collect();
                             }
                         }
-                        let selected = Some((draft.kind, Selection::State(draft.id.clone())));
+                        let selected = Some((draft.kind, Selection::Mix(draft.id.clone())));
                         confirm_edit(&mut studio, &documents, E::Group(draft), selected)?;
                     }
                     Dialog::State(mut draft) => {
@@ -381,7 +432,6 @@ pub(in super::super) fn input(
             }
             Action::ToggleInitial => {
                 if let Some(Dialog::State(draft)) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
-                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
                 studio.redraw();
             }
             Action::MemberMask(index, mask) => {
@@ -516,7 +566,7 @@ pub(in super::super) fn input(
                     // 全局按钮也只启动上次目标；首次使用才采用一个显式入口。
                     if studio.preview_target().is_none() {
                         let (kind, id) = studio.definition.as_ref().and_then(|definition| definition.layers.iter()
-                            .find(|layer| !layer.initial.is_empty()).map(|layer| (layer.kind, layer.initial.clone())))
+                            .find(|layer| layer.states.iter().any(|state| state.id == layer.initial)).map(|layer| (layer.kind, layer.initial.clone())))
                             .ok_or("请先点击一个目标的播放按钮")?;
                         studio.preview_layer = kind;
                         studio.set_rule_target(Some(&id));

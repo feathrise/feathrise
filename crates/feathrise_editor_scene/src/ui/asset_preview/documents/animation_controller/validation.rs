@@ -137,6 +137,18 @@ fn authored_edge<'a>(world: &'a World, run: &Run) -> Option<&'a Transition> {
 
 fn state_count(world: &World) -> usize { world.resource::<Studio>().definition.as_ref().map_or(0, |d| d.layers.iter().map(|l| l.states.len()).sum()) }
 
+fn listed_rule_ids(world: &mut World, mixing: bool) -> Vec<String> {
+    let mut ids: Vec<_> = world.query_filtered::<&Action, With<view::RuleRow>>().iter(world).filter_map(|action| match action {
+        Action::Mix(id) if mixing => Some(id.clone()), Action::Edge(_, id) if !mixing => Some(id.clone()), _ => None,
+    }).collect();
+    ids.sort_unstable(); ids
+}
+
+fn active_rules_text(world: &mut World) -> Option<String> {
+    let entity = visible(world, |_: &view::ActiveRules| true)?;
+    world.get::<Text>(entity).map(|text| text.0.clone())
+}
+
 fn state_id(world: &World, name: &str) -> Option<String> {
     world.resource::<Studio>().definition.as_ref()?.layers.iter().flat_map(|layer| &layer.states)
         .find(|state| state.name == name).map(|state| state.id.clone())
@@ -249,7 +261,7 @@ fn verify_horizontal_label(world: &World, entity: Entity) -> Result<bool, String
 fn verify_toolbars(world: &mut World) -> Result<bool, String> {
     let Some(toolbars) = author_toolbars(world) else { return Ok(false); };
     for ((container, bounds), title, list) in [
-        (toolbars[0], "目标", visible(world, |_: &view::StateList| true)),
+        (toolbars[0], "状态", visible(world, |_: &view::StateList| true)),
         (toolbars[1], "规则", visible(world, |_: &view::TransitionList| true)),
     ] {
         let Some(list) = list.and_then(|entity| ui_bounds(world, entity)) else { return Ok(false); };
@@ -338,8 +350,9 @@ fn verify_author_layout(world: &mut World) -> Result<bool, String> {
     let overlap = workspace.intersect(preview).size();
     if overlap.min_element() > 1. { return Err("属性栏预览覆盖了中央作者区".into()); }
     let studio = world.resource::<Studio>();
-    if studio.layer().zip(studio.source_state()).is_some_and(|(layer, source)|
-        layer.transitions.iter().any(|edge| edge.from == source.id))
+    // 空筛选没有关系列；其余可见切换行仍核对共用网格布局。
+    if studio.rule_kind == RuleKind::Transition && studio.definition.as_ref().is_some_and(|doc| doc.layers.iter()
+        .any(|layer| layer.transitions.iter().any(|edge| studio.transition_visible(layer.kind, edge))))
     {
         return verify_relation_layout(world);
     }
@@ -608,12 +621,16 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
             if Some(&layer.state) != run.target.as_ref() { return Ok(false); }
             if layer.blend_progress < 1. {
                 if layer.transition.as_ref() != run.edge.as_ref() { return Err("实时点击未采用作者创建的规则".into()); }
+                let progress = layer.blend_progress;
                 let two_weights = world.get::<AnimationPlayer>(player).is_some_and(|player| player.playing_animations()
                     .filter(|(_,clip)| (0.02..0.98).contains(&clip.weight())).count() == 2);
                 if two_weights && run.blend_seconds.is_none() {
                     let now = world.resource::<Time<Real>>().elapsed_secs_f64();
-                    let (at,progress) = *run.first_mix.get_or_insert((now,layer.blend_progress));
-                    if layer.blend_progress - progress >= 0.15 { run.blend_seconds = Some((now-at)/f64::from(layer.blend_progress-progress)); }
+                    let (at,first_progress) = *run.first_mix.get_or_insert((now,progress));
+                    if progress - first_progress >= 0.15 { run.blend_seconds = Some((now-at)/f64::from(progress-first_progress)); }
+                }
+                if active_rules_text(world).is_some_and(|text| text.contains("切换规则：待机 → 走路")) {
+                    run.checks.insert("active_transition_feedback".into(), json!(true));
                 }
                 return Ok(false);
             }
@@ -624,12 +641,31 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
                 run.pose_delta = Some(delta); run.checks.insert("condition_resume".into(),json!(true)); true
             } else { run.first_pose = Some((joint,y)); false }
         }
-        // 无片段状态仍走普通直接切换；带片段的其他行则按用户要求同时播放。
-        10 => state_id(world, WRAP_PROBE).is_some_and(|id| action(world,run,window,Action::LayerPlayback(LayerKind::Base,id))),
+        10 => {
+            // 等过交接完成后的多帧，证明规则提示可持续查看，而非仅在混合瞬间出现。
+            if run.since.elapsed() < Duration::from_secs(2) { return Ok(false); }
+            if !active_rules_text(world).is_some_and(|text| text.contains("切换规则：待机 → 走路 · 已完成")) {
+                return Err("切换完成后没有保留最近一次规则".into());
+            }
+            if !screenshot(world, run, "controller-transition-completed.png")? { return Ok(false); }
+            run.checks.insert("completed_transition_feedback".into(), json!(true)); true
+        }
         11 => {
+            action(world,run,window,Action::LayerPlayback(LayerKind::Base,target.clone()))
+        }
+        12 => {
+            if world.resource::<Studio>().playing { return Ok(false); }
+            if !active_rules_text(world).is_some_and(|text| text.contains("切换规则：无")) { return Ok(false); }
+            run.checks.insert("stopped_transition_feedback".into(), json!(true)); true
+        }
+        // 无片段状态仍走普通直接切换；带片段的其他行则按用户要求同时播放。
+        13 => state_id(world, WRAP_PROBE).is_some_and(|id| action(world,run,window,Action::LayerPlayback(LayerKind::Base,id))),
+        14 => {
             let direct = state_id(world, WRAP_PROBE);
             if !preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == direct.as_ref() && layer.blend_progress == 1. && layer.transition.is_none()) { return Ok(false); }
             run.checks.insert("direct".into(),json!(true)); unchanged(world,run)?;
+            if !active_rules_text(world).is_some_and(|text| text.contains("切换规则：无")) { return Ok(false); }
+            run.checks.insert("inactive_transition_feedback".into(), json!(true));
             run.checks.insert("stable_preview_layout".into(),json!(true));
             run.checks.insert("document_unchanged".into(),json!(true)); true
         }

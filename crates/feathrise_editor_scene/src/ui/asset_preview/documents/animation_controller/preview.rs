@@ -137,8 +137,8 @@ fn set_inputs(studio: &mut Studio, live: &mut ControllerInputs, applied_activiti
     for kind in [LayerKind::Base, LayerKind::Action] {
         live.set_preview_layer_stopped(kind, studio.layer_stopped(kind));
     }
-    // 只有状态或状态组一个目标；组的成员由资产图展开，不再发送临时多目标组合。
-    live.set_overlays(&[]);
+    live.reset_preview_layers(studio.restart_revision);
+    live.set_overlays(if studio.playing { &studio.overlays } else { &[] });
     if let Some(target) = studio.rule_target.as_deref() {
         live.set_next(target);
     } else {

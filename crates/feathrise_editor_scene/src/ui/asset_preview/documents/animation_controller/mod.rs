@@ -19,7 +19,7 @@ use feathrise_scene::character_animation::{
     Condition, ControllerAsset, ControllerDefinition, LayerKind, State as AnimationState, Value,
 };
 use std::{collections::HashMap, sync::Arc};
-use types::{Dialog, GroupDraft, GroupMemberDraft, PreviewInputs, RuleDraft, StateDraft, TargetDraft};
+use types::{Dialog, GroupDraft, GroupMemberDraft, PreviewInputs, RuleDraft, RuleKind, StateDraft, TargetDraft, TransitionFilter, MixFilter};
 
 pub(crate) use preview::ControllerPreviewRequest;
 pub(crate) use view::ControllerPreviewHost;
@@ -48,6 +48,7 @@ struct Identity {
 enum Selection {
     State(String),
     Edge(String),
+    Mix(String),
 }
 
 fn state_conditions(definition: &ControllerDefinition) -> impl Iterator<Item = (LayerKind, &str)> {
@@ -102,6 +103,13 @@ pub(crate) struct Studio {
     rule_target: Option<String>,
     action_target: Option<String>,
     preview_layer: LayerKind,
+    overlays: Vec<(LayerKind, String)>,
+    restart_revision: u64,
+    rule_kind: RuleKind,
+    transition_filter: TransitionFilter,
+    mix_filter: MixFilter,
+    /// 最后选中的作者状态也是筛选参照；查看入边规则不能把它偷偷改成规则的源状态。
+    filter_state: Option<(LayerKind, String)>,
     playback_revision: u64,
 }
 
@@ -138,6 +146,12 @@ impl Default for Studio {
             rule_target: None,
             action_target: None,
             preview_layer: LayerKind::Base,
+            overlays: Vec::new(),
+            restart_revision: 0,
+            rule_kind: RuleKind::Transition,
+            transition_filter: TransitionFilter::All,
+            mix_filter: MixFilter::All,
+            filter_state: None,
             playback_revision: 0,
         }
     }
@@ -178,7 +192,7 @@ impl Studio {
     }
 
     fn set_rule_target(&mut self, target: Option<&str>) {
-        // 目标请求复用原 SDK 规则；作者预览另外停止非目标轨，保证只播放一个目标。
+        // 普通点播沿用切换规则；Ctrl 加入的状态单独记录，不改变主体的请求和时间。
         let current = if self.preview_layer == LayerKind::Action { &mut self.action_target } else { &mut self.rule_target };
         if current.as_deref() != target {
             *current = target.map(str::to_owned);
@@ -192,6 +206,9 @@ impl Studio {
         // 查看规则不改变播放请求；源状态只负责作者列表的上下文。
         if let Selection::State(id) = &selected {
             self.source = Some(id.clone());
+            let current = Some((self.layer, id.clone()));
+            changed |= self.filter_state != current;
+            self.filter_state = current;
             let states = self.definition.as_ref().and_then(|doc| doc.state(self.layer, id))
                 .map(|_| vec![(self.layer, id.clone())]).unwrap_or_default();
             changed |= self.selected_states != states;
@@ -208,15 +225,30 @@ impl Studio {
         self.definition.as_ref()?.layers.iter().find(|layer| layer.kind == self.layer)
     }
 
-    fn source_state(&self) -> Option<&AnimationState> {
-        self.definition.as_ref()?.state(self.layer, self.source_target()?.0)
+    fn author_state(&self) -> Option<(LayerKind, &AnimationState)> {
+        let (kind, id) = self.filter_state.as_ref()?;
+        self.definition.as_ref()?.state(*kind, id).map(|state| (*kind, state))
     }
 
     fn source_target(&self) -> Option<(&str, &str)> {
         let definition = self.definition.as_ref()?;
-        let id = self.source.as_deref().filter(|id| definition.target_name(self.layer, id).is_some())
-            .or_else(|| self.layer().map(|layer| layer.initial.as_str()))?;
-        definition.target_name(self.layer, id).map(|name| (id, name))
+        let id = self.source.as_deref().filter(|id| definition.state(self.layer, id).is_some())
+            .or_else(|| self.layer().and_then(|layer| layer.states.iter().find(|state| state.id == layer.initial).or_else(|| layer.states.first())).map(|state| state.id.as_str()))?;
+        definition.state(self.layer, id).map(|state| (id, state.name.as_str()))
+    }
+
+    fn transition_visible(&self, kind: LayerKind, edge: &feathrise_scene::character_animation::Transition) -> bool {
+        if self.transition_filter == TransitionFilter::All { return true; }
+        self.filter_state.as_ref().is_some_and(|(current_kind, id)| *current_kind == kind && match self.transition_filter {
+            TransitionFilter::Source => edge.from == *id,
+            TransitionFilter::Target => edge.targets.contains(id),
+            TransitionFilter::All => true,
+        })
+    }
+
+    fn mix_visible(&self, rule: &feathrise_scene::character_animation::StateGroup) -> bool {
+        self.mix_filter == MixFilter::All || self.filter_state.as_ref().is_some_and(|(kind, id)|
+            rule.members.iter().any(|member| member.layer == *kind && member.state == *id))
     }
 
     fn reconcile_selection(&mut self) {
@@ -226,6 +258,7 @@ impl Studio {
             Some(Selection::Edge(id)) => self.layer().is_some_and(|layer| {
                 layer.transitions.iter().any(|edge| edge.id == *id && source.as_ref() == Some(&edge.from))
             }),
+            Some(Selection::Mix(id)) => self.definition.as_ref().is_some_and(|doc| doc.groups.iter().any(|rule| rule.id == *id)),
             None => false,
         };
         // 删除或撤销当前项后回到仍存在的源状态，缺失时采用该层默认状态。
@@ -234,7 +267,11 @@ impl Studio {
         }
         self.source = source;
         let definition = self.definition.as_deref();
+        if self.filter_state.as_ref().is_none_or(|(kind, id)| !definition.is_some_and(|doc| doc.state(*kind, id).is_some())) {
+            self.filter_state = self.source.as_ref().map(|id| (self.layer, id.clone()));
+        }
         self.selected_states.retain(|(kind, id)| definition.is_some_and(|doc| doc.state(*kind, id).is_some()));
+        self.overlays.retain(|(kind, id)| definition.is_some_and(|doc| doc.state(*kind, id).is_some()));
         for (action, target) in [(false, &mut self.rule_target), (true, &mut self.action_target)] {
             if target.as_ref().is_some_and(|id| !definition.is_some_and(|definition| definition.layers.iter().any(|layer| {
                 (layer.kind == LayerKind::Action) == action && definition.target_name(layer.kind, id).is_some()
@@ -423,6 +460,12 @@ fn sync(
         studio.rule_target = None;
         studio.action_target = None;
         studio.preview_layer = LayerKind::Base;
+        studio.overlays.clear();
+        studio.restart_revision = 0;
+        studio.rule_kind = RuleKind::Transition;
+        studio.transition_filter = TransitionFilter::All;
+        studio.mix_filter = MixFilter::All;
+        studio.filter_state = None;
         studio.redraw();
     }
     if current.is_some() && current != studio.key && studio.job.is_none() {
