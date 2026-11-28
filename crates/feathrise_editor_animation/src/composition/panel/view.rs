@@ -4,6 +4,8 @@ use super::*;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Feedback;
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ClipboardInfo;
 
 fn label(value: &'static str) -> impl Scene {
     bsn! { Text(value) @label_scene(value) Pickable::IGNORE TextColor(colors::TEXT_PRIMARY)
@@ -46,6 +48,8 @@ pub(crate) fn scene() -> impl Scene {
             ~{wrap()} Children [@button(Button::Previous, "上一页")-- @button(Button::Next, "下一页")--
                 @button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
                 @button(Button::Export, "所选另存为…")-- @button(Button::Slots, "替换材质槽")]--
+            ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
+                TextColor(colors::TEXT_PRIMARY) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
             @material::scene()--
             Output Node { display: Display::None, width: percent(100), flex_wrap: FlexWrap::Wrap, column_gap: px(3) }
             Children [OutputName EditorTextInput ~{EditableText { allow_newlines: false, ..EditableText::new("") }}
@@ -125,6 +129,7 @@ pub(super) fn sync(
     if panel.root != host.asset_root {
         panel.root.clone_from(&host.asset_root);
         panel.copied = None;
+        panel.copied_info = None;
         panel.drag = None;
         panel.pending_drop = None;
         panel.slot_drag = None;
@@ -178,7 +183,7 @@ pub(super) fn sync(
         }
         node.display = display(show);
         color.0 = if active {
-            colors::PANEL_BG_STRONG
+            if matches!(*button, Button::Row(_)) { colors::SELECT_BG } else { colors::PANEL_BG_STRONG }
         } else {
             colors::SLOT_BG
         };
@@ -187,7 +192,14 @@ pub(super) fn sync(
         let i = panel.page * ROWS + slot.0;
         let value = current
             .and_then(|d| d.content_at(panel.kind, i))
-            .map_or_else(String::new, |(_, name)| format!("{} · {name}", i + 1));
+            .map_or_else(String::new, |(_, name)| {
+                let marker = if selected(&panel.spans, panel.kind, i) { "✓ " } else { "  " };
+                // 剪贴板冻结文档后仍可换选；只给同一份来源快照的已复制行加独立标识。
+                let copied = panel.copied.as_ref().is_some_and(|copied|
+                    current.is_some_and(|doc| Arc::ptr_eq(doc, &copied.document))
+                        && selected(&copied.spans, panel.kind, i));
+                format!("{marker}{} · {name}{}", i + 1, if copied { " ●" } else { "" })
+            });
         text.set_if_neq(Text::new(value));
     }
 }
@@ -197,12 +209,27 @@ pub(super) fn feedback(
     panel: Res<State>,
     state: Res<AnimationEditorState>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    mut lines: Query<(&mut Text, &mut Node), With<Feedback>>,
+    mut lines: Query<(&mut Text, &mut Node), (With<Feedback>, Without<ClipboardInfo>)>,
+    mut clipboard: Query<(&mut Text, &mut Node), (With<ClipboardInfo>, Without<Feedback>)>,
 ) {
     if !panel.is_changed() && !state.is_changed() && !locale.as_ref().is_some_and(|l| l.is_changed()) {
         return;
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
+    for (mut text, mut node) in &mut clipboard {
+        let info = panel.copied_info.as_ref().filter(|_| panel.open);
+        node.display = if info.is_some() { Display::Flex } else { Display::None };
+        if let Some(info) = info {
+            let mut names = info.names.join("、");
+            if info.count > info.names.len() { names.push_str(" …"); }
+            let version = locale.text(if info.draft { "animation.content.draft" } else { "animation.content.disk" });
+            let message = locale.format("animation.content.copied", &[
+                ("names", names), ("count", info.count.to_string()),
+                ("source", info.source.clone()), ("version", version.to_owned()),
+            ]);
+            if text.as_str() != message { **text = message; }
+        }
+    }
     for (mut text, mut node) in &mut lines {
         let visible = panel.open && panel.show_feedback && !state.status.is_empty();
         let display = if visible {

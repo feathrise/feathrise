@@ -192,6 +192,7 @@ label.show-wireframe	显示三角线	Show Wireframe
 label.show-collision	显示碰撞	Show Collision
 label.scene-display-preview	场景显示预览	Scene Display Preview
 label.shaded-wireframe-editable-mesh-collision-physics-geometry	着色/三角线：可塑形网格；碰撞：实际物理线条	Shaded/Wireframe: editable mesh. Collision: physics geometry.
+label.shaded-wireframe-current-glb-no-collision	着色/三角线：当前 GLB 网格；此 GLB 预览未加载碰撞体	Shading/Wireframe: current GLB mesh. No collision bodies are loaded in this GLB preview.
 label.select-a-blender-mesh-in-the-scene	请选择场景树中的Blender网格	Select a Blender mesh in the scene tree
 label.scene-portals-waiting-for-scene-data	当前场景传送点 · 等待作者数据	Scene Portals · Waiting for scene data
 label.selected-source-point-name	所选源点名称	Selected Source Point Name
@@ -550,6 +551,15 @@ animation.content.textures	纹理	Textures
 animation.content.images	图像	Images
 animation.content.cameras	相机	Cameras
 animation.content.copy	复制动作	Copy Clips
+animation.content.copied	已复制所选动画（●）：{names}（共 {count} 个，来源 {source} · {version}）	Copied clips (●): {names} ({count} total, source {source} · {version})
+animation.content.draft	当前草稿	Current draft
+animation.content.disk	磁盘版本	Disk version
+animation.content.playing	已选择「{name}」，开始播放	Selected “{name}” and started playback
+animation.content.no_duration	该动画没有可播放时长	This animation has no playable duration
+animation.content.copy_notice	已复制所选动画，打开目标 GLB 后粘贴	Clips copied. Open the target GLB to paste them.
+animation.content.pose_pending	请先插入或还原临时姿势	Insert or restore the temporary pose first
+animation.content.source_changed	动作源已更新，请先处理当前草稿	The animation source changed. Resolve the current draft first.
+animation.content.source_invalid	动画来源已改变，请重新选择	The animation source changed. Select the clip again.
 animation.content.paste	粘贴动作	Paste Clips
 animation.content.adapt	按预览适配粘贴	Paste Retargeted
 animation.content.export	所选另存为…	Save Selection As…

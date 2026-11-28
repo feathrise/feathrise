@@ -8,8 +8,8 @@ use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 
 const MAIN_ACTIONS: [FileAction; 7] = [FileAction::NewWindow, FileAction::Cut, FileAction::Copy,
     FileAction::Paste, FileAction::Rename, FileAction::Delete, FileAction::NewMenu];
-const EXTRA_ACTIONS: [ExtraAction; 4] = [ExtraAction::CopyAbsolute, ExtraAction::CopyRelative,
-    ExtraAction::Favorite, ExtraAction::References];
+const EXTRA_ACTIONS: [ExtraAction; 5] = [ExtraAction::CopyAbsolute, ExtraAction::CopyRelative,
+    ExtraAction::Favorite, ExtraAction::References, ExtraAction::Blender];
 const NEW_ACTIONS: [FileAction; 7] = [FileAction::NewFolder, FileAction::NewController, FileAction::NewText, FileAction::NewMarkdown, FileAction::NewGlb, FileAction::NewCinematic, FileAction::NewUiLayout];
 
 pub(super) fn open(state: &mut FileManagerState, target: FileManagerContextRequest) {
@@ -49,7 +49,7 @@ pub(super) fn enabled(action: FileContextAction, state: &FileManagerState) -> bo
         FileContextAction::File(FileAction::Copy | FileAction::Cut | FileAction::Delete) => !target.sources.is_empty(),
         FileContextAction::File(FileAction::Rename) => target.sources.len() == 1,
         FileContextAction::File(FileAction::Paste) => !state.clipboard.is_empty() && !target.directory.as_os_str().is_empty(),
-        FileContextAction::Extra(ExtraAction::References) => target.sources.len() == 1 && target.is_directory == Some(false),
+        FileContextAction::Extra(ExtraAction::References | ExtraAction::Blender) => target.sources.len() == 1 && target.is_directory == Some(false),
         FileContextAction::Extra(_) => target.sources.len() <= 1 && !target.directory.as_os_str().is_empty(),
         _ => !target.directory.as_os_str().is_empty(),
     }
@@ -57,6 +57,9 @@ pub(super) fn enabled(action: FileContextAction, state: &FileManagerState) -> bo
 
 fn visible(action: FileContextAction, target: &FileManagerContextRequest, available: &ExternalEditors) -> bool {
     match action {
+        FileContextAction::Extra(ExtraAction::Blender) => target.is_directory == Some(false)
+            && target.sources.len() == 1
+            && target.sources.first().and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("glb")),
         FileContextAction::Extra(ExtraAction::External(action)) => available.visible(action, target.is_directory == Some(false)),
         _ => true,
     }
@@ -251,6 +254,7 @@ fn label_text(action: FileContextAction, english: bool, directory: bool) -> &'st
             (ExtraAction::CopyRelative, false) => "复制相对路径", (ExtraAction::CopyRelative, true) => "Copy relative path",
             (ExtraAction::Favorite, false) => "收藏／取消收藏", (ExtraAction::Favorite, true) => "Toggle favorite",
             (ExtraAction::References, false) => "查看引用", (ExtraAction::References, true) => "Find references",
+            (ExtraAction::Blender, false) => "用 Blender 打开", (ExtraAction::Blender, true) => "Open in Blender",
             (ExtraAction::External(action), _) => match (action, english, directory) {
                 (ExternalFileAction::VsCode(_), false, _) => "用 VS Code 打开", (ExternalFileAction::VsCode(_), true, _) => "Open in VS Code",
                 (ExternalFileAction::VsCodeProject(_), false, true) => "用 VS Code 打开工程", (ExternalFileAction::VsCodeProject(_), false, false) => "用 VS Code 打开工程并定位文件",
@@ -272,6 +276,24 @@ fn label_text(action: FileContextAction, english: bool, directory: bool) -> &'st
 mod tests {
     use super::*;
     use bevy::ecs::world::CommandQueue;
+
+    #[test]
+    fn blender_entry_targets_one_glb_file() {
+        let action = FileContextAction::Extra(ExtraAction::Blender);
+        let mut target = FileManagerContextRequest {
+            position: Vec2::ZERO, directory: "fixture".into(), sources: vec!["fixture/模型.GLB".into()].into(),
+            open_directory: "fixture".into(), is_directory: Some(false),
+        };
+        let available = ExternalEditors::default();
+        assert!(visible(action, &target, &available));
+        target.sources = vec!["fixture/模型.blend".into()].into();
+        assert!(!visible(action, &target, &available));
+        target.sources = vec!["fixture/a.glb".into(), "fixture/b.glb".into()].into();
+        assert!(!visible(action, &target, &available));
+        target.sources = vec!["fixture/folder.glb".into()].into();
+        target.is_directory = Some(true);
+        assert!(!visible(action, &target, &available));
+    }
 
     #[test]
     fn file_context_primary_and_submenu_share_entry_style() {

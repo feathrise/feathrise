@@ -5,6 +5,10 @@ use bevy::prelude::*;
 #[derive(Component, Clone, Copy, Default)]
 pub(in crate::ui) struct ViewportToolbar;
 
+/// 按内容源只控制整行显隐，按钮布局和动作始终由同一工作台构造。
+#[derive(Component, Clone, Copy)]
+pub(crate) struct ViewportToolbarShell(pub crate::viewport::components::ViewportHost);
+
 #[derive(Component, Clone, Copy, Default)]
 pub(in crate::ui) struct ViewportViewControls;
 

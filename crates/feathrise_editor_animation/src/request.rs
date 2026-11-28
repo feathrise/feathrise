@@ -367,6 +367,7 @@ mod tests {
                 path: request.host_path.clone(),
                 return_tab: PresetWorkspaceTab::Scene,
                 view: default(),
+                image: default(), snapping: default(), framed: false,
                 target: AssetPreviewModelTarget::Scene0,
                 audio_position: 0.0,
                 restore_cursor: 0,

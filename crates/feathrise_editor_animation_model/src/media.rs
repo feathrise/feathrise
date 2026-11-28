@@ -212,9 +212,29 @@ pub struct ExpandedAssetPreview {
     pub path: String,
     pub return_tab: feathrise_editor_core::PresetWorkspaceTab,
     pub view: super::view_math::AssetPreviewView,
+    pub image: ImagePreviewView,
+    pub snapping: EditorSnapSettings,
+    pub framed: bool,
     pub target: AssetPreviewModelTarget,
     pub audio_position: f64, // 后台标签只记试听秒数，音频输出和解码数据仍由唯一会话持有。
     pub restore_cursor: usize, // 重新加载模型后按固定预算找回原primitive，不同步遍历整个目录。
+}
+
+impl ExpandedAssetPreview {
+    pub fn remember(&mut self, navigation: &AssetPreviewNavigation) {
+        self.view = navigation.view;
+        self.image = navigation.image;
+        self.snapping = navigation.snapping;
+        self.framed = navigation.framed;
+    }
+
+    pub fn restore(&self, navigation: &mut AssetPreviewNavigation) {
+        navigation.view = self.view;
+        navigation.image = self.image;
+        navigation.snapping = self.snapping;
+        navigation.framed = self.framed;
+        navigation.drag = None;
+    }
 }
 
 /// primitive编号使用GLTF正式索引，不以候选Vec下标冒充资产标签。
@@ -308,6 +328,14 @@ pub struct AssetPreviewPrimitiveLoad {
     pub bounds: AssetPreviewPrimitiveBoundsScan, // 不在一帧遍历任意大顶点数组。
 }
 
+/// Scene0 节点实体及其直接图元范围，跟随所在模型代回收。
+#[derive(Debug)]
+pub struct AssetPreviewSceneNode {
+    pub entity: Entity,
+    /// 当前节点直接拥有的图元范围，位于节点局部坐标系。
+    pub local_bounds: Option<AssetPreviewModelBounds>,
+}
+
 /// GLB/GLTF文件会话把目录、目标和互斥预览实体绑定到同一代身份。
 #[derive(Debug)]
 pub struct AssetPreviewModelSession {
@@ -321,6 +349,7 @@ pub struct AssetPreviewModelSession {
     pub scene_ready: bool, // WorldInstanceReady到达后才允许扫描或切回Scene0。
     pub scene_bounds: Option<AssetPreviewModelBounds>, // 切回Scene0复用，不重复扫描稳定层级。
     pub scene_mesh_count: usize,                       // 恢复Scene0时回显原完整网格数。
+    pub scene_nodes: HashMap<usize, AssetPreviewSceneNode>, // 随现有有界扫描登记，热更新不得沿用旧实体。
     pub local_bounds: HashMap<AssetId<Mesh>, Aabb>, // Scene0扫描顺带缓存primitive局部Aabb。
 }
 
@@ -338,6 +367,7 @@ impl AssetPreviewModelSession {
             scene_ready: false,      // 必须等待实际World实例通知。
             scene_bounds: None,      // 第一次WorldReady后有界计算。
             scene_mesh_count: 0,     // 尚未完成Scene0扫描。
+            scene_nodes: HashMap::new(),
             local_bounds: HashMap::new(), // 热更或换文件不沿用旧几何范围。
         }
     }
@@ -624,10 +654,24 @@ pub struct AssetPreviewCenterHost;
 use feathrise_editor_core::EditorSnapSettings;
 use super::view_math::AssetPreviewView;
 
+/// 图片只有二维平移和倍率，不再与三维相机共用含义不同的字段。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImagePreviewView {
+    pub zoom: f32,
+    pub pan: Vec2,
+}
+
+impl Default for ImagePreviewView {
+    fn default() -> Self { Self { zoom: 1.0, pan: Vec2::ZERO } }
+}
+
 /// 与加载状态分离，鼠标移动不能触发资产重新加载或模型包围盒扫描。
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)] // 稳定输入帧不触发资源Changed。
 pub struct AssetPreviewNavigation {
-    pub view: AssetPreviewView, // 保留缩放、模型观察方向和两种平移量。
+    pub view: AssetPreviewView, // 场景和模型实例使用同型公共三维观察快照。
+    pub image: ImagePreviewView,
+    pub snapping: EditorSnapSettings,
+    pub framed: bool, // 内容首次就绪才按真实范围取景；恢复标签不会覆盖已有视角。
     pub drag: Option<AssetPreviewDrag>, // 捕获后允许移出画布继续拖动，直到原按键松开。
     pub mouse_captured: bool,   // 极短按下/松开同帧也必须发布一次鼠标所有权。
     pub wheel_captured: bool,   // 仅真实可交互画布悬停时阻止外层资产页滚动。
@@ -635,18 +679,18 @@ pub struct AssetPreviewNavigation {
 
 impl AssetPreviewNavigation {
     pub fn snapping(&self) -> EditorSnapSettings {
-        self.view.snapping
+        self.snapping
     }
 
     pub fn grid_visible(&self) -> bool {
-        self.view.snapping.show_grid
+        self.snapping.show_grid
     }
 
     /// 同一个 GLB 选择其他子网格时恢复取景，文件标签的辅助线与吸附偏好仍有效。
     pub fn reset_for_model_target(&mut self) {
-        let snapping = self.view.snapping;
+        let snapping = self.snapping;
         *self = Self::default();
-        self.view.snapping = snapping;
+        self.snapping = snapping;
     }
 
     /// 共用编辑器鼠标门，使拖动越过画布也不会触发场景相机或笔刷。

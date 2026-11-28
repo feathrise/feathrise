@@ -1,6 +1,6 @@
 //! 原预览宿主向独立动画插件发布工程身份和输入门，原场景资源继续拥有生命周期。
 
-use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, preview_shading};
+use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
 use crate::{
     SceneEditorSystemSet,
     resources::*,
@@ -42,7 +42,7 @@ mod ui_tests;
 mod workflow_validation_tests;
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct AnimationInputHost;
+pub(crate) struct AnimationInputHost;
 
 #[derive(SystemParam)]
 struct HostInputs<'w, 's> {
@@ -57,7 +57,7 @@ struct HostInputs<'w, 's> {
     deletion: Option<Res<'w, SceneDeletionTask>>,
     external: Option<Res<'w, crate::authoring::TerrainExternalChangeState>>,
     scene_drag: Option<Res<'w, SceneBrowserDragState>>,
-    shading: preview_shading::Pointer<'w, 's>,
+    shading: crate::viewport::shading::Pointer<'w, 's>,
 }
 
 fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {

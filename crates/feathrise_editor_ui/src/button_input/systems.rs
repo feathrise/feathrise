@@ -8,6 +8,7 @@ use bevy::{ecs::system::SystemParam, prelude::*, ui::ComputedStackIndex, window:
 #[derive(SystemParam)]
 pub struct EditorButtonInput<'w, 's> {
     capture: ResMut<'w, ButtonCapture>,
+    timeline_dock: Option<Res<'w, crate::animation_timeline::TimelineDockPointer>>,
     mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     keyboard: Option<Res<'w, ButtonInput<KeyCode>>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
@@ -73,6 +74,11 @@ pub fn update_editor_button_clicks(mut input: EditorButtonInput) {
         && let Ok((_, _, mut click, ..)) = input.buttons.get_mut(entity)
     {
         click.clicked = false;
+    }
+    if input.timeline_dock.as_ref().is_some_and(|pointer| pointer.owned_this_frame) {
+        // 分隔条从按下到取消或释放整帧独占鼠标，不能把终点误当成普通按钮的按下。
+        input.capture.held = None;
+        return;
     }
     let focused = input.windows.iter().all(|window| window.focused);
     let canceled = input

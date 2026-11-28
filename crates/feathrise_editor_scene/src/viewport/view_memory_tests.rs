@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::types::SceneEditorViewSnapshot;
+use crate::viewport::{components::{ViewportCanvas, ViewportHost, ViewportSurface}, instances::setup_editor_viewport};
 use feathrise_scene_content::{ActiveDynamicScene, SceneContentHandles, SceneId};
 use feathrise_scene_core::state::ScenePhase;
 use std::collections::BTreeMap;
@@ -63,7 +64,7 @@ fn fixture(recreate_camera: bool) -> (App, SceneId, SceneId) {
                 scene_id: Some(a.clone()),
             })
             .add_systems(Update, (setup_editor_viewport, frame_selected_scene).chain());
-        app.world_mut().spawn(SceneEditorViewport);
+        app.world_mut().spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene)));
     } else {
         let (yaw, pitch) = orbit_angles_from_view(EditorView::Perspective);
         app.insert_resource(SceneEditorViewportState {

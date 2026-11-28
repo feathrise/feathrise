@@ -120,6 +120,15 @@ fn drop_onto_file(
     if state.active.as_ref() == Some(&path) {
         return;
     }
+    // 尚未插帧的源姿势不属于冻结文档；不能拖出与作者正在看到的姿势不一致的动作。
+    if state.current().is_some_and(|session| session.pose.is_some())
+        || state.sessions.get(&source.origin).is_some_and(|session| session.pose.is_some())
+    {
+        panel.show_feedback = true;
+        state.status = "请先插入或还原临时姿势".into();
+        state.changed();
+        return;
+    }
     panel.pending_drop = Some((path, source));
     *click = EditorButtonClick::triggered();
     state.status = "正在打开目标 GLB 以导入所选动作".into();

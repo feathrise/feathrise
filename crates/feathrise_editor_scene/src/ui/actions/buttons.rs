@@ -68,6 +68,7 @@ pub(crate) fn handle_editor_action_buttons(
             &SceneEditorActionButton,
             Has<bevy::ui::InteractionDisabled>,
             Option<&crate::ui::scene_sidebar::SceneSidebarActionBinding>,
+            Option<&crate::viewport::components::ViewportHost>,
         ),
         Changed<EditorButtonClick>,
     >,
@@ -87,7 +88,8 @@ pub(crate) fn handle_editor_action_buttons(
     if !editor.open || numeric_scrub_mouse.blocked() && !input_guard.mesh_edit.as_ref().is_some_and(|state| state.moving()) {
         return; // 关闭和拖动帧仍推进Changed tick，隐藏控件的按下不能在重新打开后延迟执行。
     }
-    for (interaction, button, disabled, binding) in &buttons {
+    for (interaction, button, disabled, binding, viewport_host) in &buttons {
+        if viewport_host.is_some() { continue; } // 视口组件拥有同一份方向/投影/取景分派，通用按钮不得重复执行。
         if !interaction.is_clicked()
             || (disabled && !EditorActionAvailability::supports(button.0))
         {

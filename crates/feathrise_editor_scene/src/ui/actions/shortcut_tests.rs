@@ -55,6 +55,7 @@ fn app() -> App {
     .init_resource::<EditorSettings>()
     .init_resource::<crate::authoring::basic_shapes::BasicShapeState>()
     .add_systems(Update, handle_editor_shortcuts);
+    app.world_mut().spawn((Window::default(), PrimaryWindow)); // 公共视口入口只接受前台窗口。
     app
 }
 
@@ -276,6 +277,136 @@ fn custom_focus_binding_replaces_default_and_home_requires_no_extra_modifiers() 
             .viewport_framing_requested,
         Some(EditorViewportFraming::Scene)
     );
+}
+
+/// 只安装视口分派实际读取的模型身份和画布，不伪造取景结果。
+fn model_preview(app: &mut App, central: bool) -> (Entity, Entity) {
+    use crate::ui::{asset_preview::{AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState},
+        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}};
+    use crate::viewport::components::{ViewportCanvas, ViewportHost};
+    use feathrise_editor_animation_model::media::{
+        AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewModelSession, AssetPreviewModelTarget,
+        AssetPreviewPhase, AssetPreviewPrimitiveChoice, AssetPreviewPrimitiveId, ExpandedAssetPreview,
+    };
+    let path = "shortcut-model.glb";
+    let id = AssetPreviewPrimitiveId { mesh: 0, primitive: 0 };
+    let mut model = AssetPreviewModelSession::new(1, Handle::default());
+    model.target = AssetPreviewModelTarget::Primitive(id);
+    model.selected_primitive = Some(AssetPreviewPrimitiveChoice { id, material: None, requires_skinning: false });
+    let mut navigation = AssetPreviewNavigation::default();
+    navigation.view.center = Vec3::splat(100.0);
+    let mut workspace = AssetPreviewWorkspace::default();
+    if central {
+        workspace.expanded = Some(ExpandedAssetPreview {
+            id: 1, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
+            view: navigation.view, image: navigation.image, snapping: navigation.snapping,
+            framed: true, target: model.target, audio_position: 0.0, restore_cursor: 0,
+        });
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    }
+    let mut sidebar = SceneEditorSidebarState::default();
+    sidebar.right = EditorRightSidebarTab::Assets;
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    app.insert_resource(workspace)
+        .insert_resource(sidebar)
+        .insert_resource(DocumentState::default())
+        .insert_resource(navigation)
+        .insert_resource(AssetPreviewState {
+            render_visible: true,
+            selected_path: Some(path.into()),
+            content: AssetPreviewContent::Model { handle: Handle::default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready },
+            model_bounds: Some(AssetPreviewModelBounds { minimum: Vec3::new(1.0, 2.0, 3.0), maximum: Vec3::new(3.0, 4.0, 5.0) }),
+            model: Some(model), ..default()
+        });
+    let canvas = |host, hovered| (
+        ViewportCanvas(host), ComputedNode { size: Vec2::new(600.0, 400.0), ..default() },
+        bevy::ui::RelativeCursorPosition { cursor_over: hovered, normalized: Some(Vec2::ZERO) },
+        if hovered { UiInteraction::Hovered } else { UiInteraction::None },
+    );
+    let scene = app.world_mut().spawn(canvas(ViewportHost::Scene, false)).id();
+    let asset = app.world_mut().spawn(canvas(ViewportHost::Asset, true)).id();
+    (scene, asset)
+}
+
+fn hover_canvas(app: &mut App, scene: Entity, asset: Entity, over_asset: bool) {
+    for (entity, hovered) in [(scene, !over_asset), (asset, over_asset)] {
+        app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(entity).unwrap().cursor_over = hovered;
+        *app.world_mut().get_mut::<UiInteraction>(entity).unwrap() = if hovered { UiInteraction::Hovered } else { UiInteraction::None };
+    }
+}
+
+#[test]
+fn central_glb_focus_shortcuts_use_current_binding_and_selection() {
+    use crate::ui::asset_preview::{AssetPreviewNavigation, AssetPreviewState};
+    let mut app = app();
+    let (_, asset) = model_preview(&mut app, true);
+    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(asset).unwrap().cursor_over = false;
+    *app.world_mut().get_mut::<UiInteraction>(asset).unwrap() = UiInteraction::None; // 从场景树选完模型后，当前中央页仍拥有快捷键。
+    app.world_mut().resource_mut::<EditorSettings>().editor_keybindings.assign(
+        EditorShortcutAction::FocusSelected,
+        Some(EditorKeyBinding { control: true, ..EditorKeyBinding::plain(KeyCode::KeyG) }),
+    ).unwrap();
+    press(&mut app, &[KeyCode::KeyF]);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.center, Vec3::splat(100.0));
+    press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyG]);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.center, Vec3::new(2.0, 3.0, 4.0));
+    assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
+
+    // 没有正式选择时聚焦不产生动作，全图仍可使用配置后的快捷键。
+    app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().selected_primitive = None;
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().view.center = Vec3::splat(80.0);
+    press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyG]);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.center, Vec3::splat(80.0));
+    app.world_mut().resource_mut::<EditorSettings>().editor_keybindings.assign(
+        EditorShortcutAction::FrameScene,
+        Some(EditorKeyBinding { control: true, ..EditorKeyBinding::plain(KeyCode::KeyH) }),
+    ).unwrap();
+    press(&mut app, &[KeyCode::Home]);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.center, Vec3::splat(80.0));
+    press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyH]);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.center, Vec3::new(2.0, 3.0, 4.0));
+}
+
+#[test]
+fn scene_and_sidebar_model_focus_only_the_hovered_viewport() {
+    use crate::ui::asset_preview::{AssetPreviewNavigation, AssetPreviewState};
+    let mut app = app();
+    let (scene, asset) = model_preview(&mut app, false);
+    press(&mut app, &[KeyCode::Home]);
+    let framed = app.world().resource::<AssetPreviewNavigation>().view;
+    assert_eq!(framed.center, Vec3::new(2.0, 3.0, 4.0));
+    assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
+
+    hover_canvas(&mut app, scene, asset, false);
+    press(&mut app, &[KeyCode::Home]);
+    assert_eq!(app.world().resource::<SceneEditorState>().viewport_framing_requested, Some(EditorViewportFraming::Scene));
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, framed);
+
+    app.world_mut().resource_mut::<SceneEditorState>().viewport_framing_requested = None;
+    hover_canvas(&mut app, scene, asset, true);
+    app.world_mut().resource_mut::<AssetPreviewState>().render_visible = false;
+    press(&mut app, &[KeyCode::Home]);
+    assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none(), "悬停的资产不可用时不得转发给背后的场景");
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, framed);
+}
+
+#[test]
+fn glb_focus_shortcut_respects_text_and_external_capture() {
+    use crate::{resources::SceneEditorLayoutState, ui::asset_preview::AssetPreviewNavigation};
+    for case in 0..4 {
+        let mut app = app();
+        model_preview(&mut app, true);
+        match case {
+            0 => { let field = app.world_mut().spawn(bevy::text::EditableText::default()).id();
+                app.world_mut().resource_mut::<InputFocus>().set(field, bevy::input_focus::FocusCause::Navigated); }
+            1 => app.world_mut().resource_mut::<super::super::text_input::EditorTextInputGuard>().block_shortcuts = true,
+            2 => { let mut layout = SceneEditorLayoutState::default(); layout.owns_mouse_this_frame = true; app.insert_resource(layout); }
+            _ => app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right),
+        }
+        press(&mut app, &[KeyCode::Home]);
+        assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.center, Vec3::splat(100.0), "输入所有权场景 {case}");
+        assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
+    }
 }
 
 #[test]

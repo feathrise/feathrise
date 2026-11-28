@@ -323,11 +323,6 @@ impl Plugin for SceneEditorPlugin {
                         .in_set(SceneEditorSystemSet::Presentation),
                 ),
             )
-            .add_systems(Update, orientation_axis_input
-                .in_set(SceneEditorSystemSet::Input)
-                .after(authoring::mesh_edit::MeshEditInput)
-                .before(handle_placement_move)
-                .before(control_editor_viewport)) // 先让元素状态机复核文档，再阻断观察控件释放帧的普通世界输入。
             .add_systems(
                 Startup,
                 (
@@ -447,7 +442,6 @@ impl Plugin for SceneEditorPlugin {
                             ui::placement_transform::animation_controller::edit,
                             handle_apply_transform, // 在数值输入和场景树切换收口后冻结唯一完整记录。
                             handle_placement_water_actions, // 使用本帧最终场景树选择修改完整摆放记录。
-                            control_editor_viewport,
                             handoff_gpu_blade_view,
                         )
                             .chain(),
@@ -475,8 +469,6 @@ impl Plugin for SceneEditorPlugin {
             .add_systems(
                 Update,
                 (
-                    setup_editor_viewport,
-                    setup_editor_orientation_axis,
                     setup_selected_water_badge, // 中央视口左上角只创建一次当前水域对象身份徽标。
                     setup_selected_portal_badge, // 传送工具复用第一信息位显示当前源点名称和坐标。
                     (setup_selected_placement_badge, ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, viewport::multi_select::setup_multi_selection_ui).chain(), // 固定槽初始化不扩大外层系统元组。
@@ -504,7 +496,6 @@ impl Plugin for SceneEditorPlugin {
                     select_editor_viewport_content
                         .run_if(scene_editor_numeric_scrub_mouse_available)
                         .run_if(scene_browser_general_input_available), // 相机发布真实射线后，查看工具只在左键边沿解析对象或植被整层。
-                    sync_editor_orientation_axis, // 方向轴读取同帧最终相机姿态，不创建第二个三维渲染View。
                     sync_scene_editor_custom_cursor.in_set(game_authoring::EditorCursorPresentation), // 应用落点采用后才隐藏系统鼠标，且保持CursorGrabMode::None。
                 )
                     .chain()
@@ -739,6 +730,7 @@ impl Plugin for SceneEditorPlugin {
                 (
                     sync_editor_action_button_styles,   // 静态工具按钮沿用统一按压反馈。
                     viewport::snapping::sync_buttons,
+                    viewport::snapping::sync_reference_grid,
                     sync_terrain_shading_button_styles, // 场景页地形模式独立高亮，不影响其他作者按钮。
                     sync_terrain_grid_button_style, // 显示网格使用同一铜金交互态并允许与任一着色模式同时选中。
                     sync_brush_slider_interaction_styles, // 紧凑数值拖动区只在交互变化时强化暗墨铜边。
@@ -849,7 +841,9 @@ impl Plugin for SceneEditorPlugin {
         authoring::buildings::install(app); // 建筑placement使用有界索引、后台规则校验与专用Gizmo落点。
         authoring::courtyards::install(app); // 院落选集在公共目录热采用后以整组历史和后台碰撞校验落地。
         ui::viewport_toolbar::install(app); // 地图与 GLB 的同一工具栏展开规则。
-        ui::asset_preview::install(app); // 右侧所选图片与Scene0使用独立、按需启停的预览视图。
+        ui::asset_preview::install(app); // 内容加载与编辑适配，不再安装独立的 GLB 预览器。
+        viewport::instances::install(app);
+        viewport::install_orientation_axis(app);
         ui::file_manager::install(app); // 多文件窗口属于同一作者桌面，关闭浏览窗不终止文件任务。
         ui::asset_thumbnails::install(app); // 固定行池切换网格，一个相机按可见项串行生成静态快照。
         ui::external_files::install(app); // 路径检查与外部进程启动不占编辑器帧关键路径。

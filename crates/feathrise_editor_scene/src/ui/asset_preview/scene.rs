@@ -1,11 +1,10 @@
 //! 资产预览固定UI结构。
 
-use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::prelude::*; // BSN Scene、Node和ImageNode。
 use bevy::text::FontSourceTemplate; // 使用项目中文字体。
-use bevy::ui::{FocusPolicy, RelativeCursorPosition}; // 画布接收完整鼠标命中，图像子节点允许事件到达父画布。
+use bevy::ui::FocusPolicy; // 图像子节点允许事件到达公共画布。
 use crate::ui::theme as colors; // 沿用F12水墨铜木配色。
 
 use super::types::*; // 预览与导航表现只按明确marker原位更新。
@@ -165,10 +164,9 @@ fn subasset_page_button(label: &str, action: AssetPreviewAction) -> impl Scene {
     }
 }
 
-/// 标题、导航与真实子资产共用同一组实体。中央 GLB 借给左树，其余模式归还原位。
+/// 资源身份和操作始终留在右侧属性，中央标签只迁移公共视口。
 fn preview_chrome() -> impl Scene {
     bsn! {
-        super::gltf_tree::PreviewChrome
         Node {
             width: percent(100),
             min_width: px(0),
@@ -182,8 +180,7 @@ fn preview_chrome() -> impl Scene {
                     padding: UiRect::right(px(22)) } // 给绝对定位?保留横向命中区，不增加正文行。
                 Children [
 
-                        AssetPreviewTitleText super::gltf_tree::PreviewRoot InteractionButton
-                        ~{Pickable::IGNORE} BackgroundColor(Color::NONE)
+                        AssetPreviewTitleText ~{FocusPolicy::Pass}
                         Text("资产预览") @feathrise_editor_ui::localization::label_scene("资产预览")
                         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
                         TextColor(colors::TEXT_ACCENT)
@@ -367,125 +364,106 @@ pub(crate) fn asset_preview_panel(
     let pose_toolbar = (animation_scenes.pose_toolbar)();
     let animation_panel = (animation_scenes.inline_panel)();
     let timeline_dock = (animation_scenes.timeline_dock)();
+    let canvas_content = bsn! {
+        AssetPreviewCanvas
+        Children [
+            AssetPreviewImage
+            ~{FocusPolicy::Pass} // 图片本身不阻挡父画布捕获。
+            UiTransform::default() // 缩放与平移只改变视觉矩阵，不撑大布局或滚动范围。
+            ImageNode::default()
+            Node {
+                display: Display::None,
+                max_width: percent(100), // Auto图像模式在双轴约束内保持源宽高比。
+                max_height: percent(100),
+                flex_shrink: 1.0,
+            }
+        --
+            @super::documents::panel(scenes)-- // 同一画布按内容互斥，文本文档不创建额外三维View。
+            @super::audio::scene::panel()-- // 同一音频播放器原位迁移到中央，图片/模型/正文互斥。
+            @super::documents::sidebar_launch(scenes)-- // 放大后侧栏仍可打开另一个文档。
+
+            AssetPreviewModelViewport
+            ~{crate::viewport::components::ViewportSurface(crate::viewport::components::ViewportHost::Asset)}
+            Visibility::Hidden // 加载期参与布局并预分配正确RTT尺寸，但绝不显示旧画面。
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                width: percent(100),
+                height: percent(100),
+            }
+        --
+            AssetPreviewPlaceholder
+            crate::ui::status_bar::PanelStatusText("资源预览") feathrise_editor_ui::feedback::GlobalPanelStatus
+            ~{FocusPolicy::Pass} // 占位说明不成为额外鼠标所有者。
+            Text("")
+            TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+            TextFont {
+                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                font_size: px(ui_metrics::FONT_HINT),
+            }
+            TextColor(colors::TEXT_HINT)
+            Node { display: Display::None }
+        --
+            @pose_toolbar-- // 编辑动画时常驻画布左侧，随中央 GLB 画布一起迁移。
+            @super::rigging::scene::dots()--
+            @super::weights::panel::viewport_tools()
+        ]
+    };
+    let hint = bsn! {
+        AssetPreviewNavigationHint // 图片与模型分别显示准确的手势说明。
+        Text("") // 未加载或失败时保持隐藏。
+        TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+        TextFont {
+            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 使用统一中文字体。
+            font_size: px(ui_metrics::FONT_HINT), // 次要操作说明不抢占预览画布。
+        }
+        TextColor(colors::TEXT_HINT) // 沿用F12提示色。
+        Node { display: Display::None } // 兼容原手势同步；说明由标题旁?展示。
+    };
+    let phase = bsn! {
+        AssetPreviewPhaseText crate::ui::status_bar::PanelStatusText("预览阶段") feathrise_editor_ui::feedback::GlobalPanelStatus
+        Text("") ~{FocusPolicy::Pass}
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+        TextColor(colors::TEXT_MUTED) Node { display: Display::None }
+    };
+    let status = bsn! {
+        AssetPreviewStatusText
+        crate::ui::status_bar::PanelStatusText("资源预览") feathrise_editor_ui::feedback::GlobalPanelStatus
+        Text("")
+        TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+        TextFont {
+            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+            font_size: px(ui_metrics::FONT_HINT),
+        }
+        TextColor(colors::TEXT_MUTED)
+        Node { display: Display::None }
+    };
+    let workspace = crate::viewport::scene::workspace(
+        crate::viewport::components::ViewportHost::Asset,
+        canvas_content,
+        vec![animation_panel, timeline_dock, Box::new(hint), Box::new(phase), Box::new(status)],
+    );
     bsn! {
-        AssetPreviewPanel
+        super::components::AssetPreviewSidebarFrame
         Node {
-            display: Display::None, // 尚未选择文件时不占用资产页高度。
+            display: Display::None, // 未选择文件时，标题与侧栏装饰一起退出布局。
             width: percent(100),
             min_width: px(0),
-            min_height: px(220), // 图片保持原最小高度；模型子列表会按真实行自然增加整体高度。
-            flex_grow: 1.0, // 高窗口把列表下方空白真正交给预览，而非保留无用途背景。
+            min_height: px(220),
+            flex_grow: 1.0,
             flex_shrink: 0.0,
             flex_direction: FlexDirection::Column,
             row_gap: px(3),
             padding: UiRect::all(px(4)),
-            border: UiRect::top(px(1)), // 预览与所选资源以弱分隔线分层，不再外套一整圈铜框。
+            border: UiRect::top(px(1)),
         }
         BackgroundColor(colors::PANEL_BG_SECTION)
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            super::gltf_tree::InlineChromeHost
-                Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
-                Children [@preview_chrome()]
-            --
-            @super::view_toolbar::scene()--
-                AssetPreviewCanvas
-                RelativeCursorPosition::default() // 尊重祖先裁剪，读取当前画布内真实光标位置。
-                UiInteraction::default() // 额外验证前方模态遮挡，不能仅按矩形抢输入。
-                ~{FocusPolicy::Block} // 画布接管导航，不把点击传给底下节点。
-                Node {
-                    position_type: PositionType::Relative,
-                    width: percent(100),
-                    flex_grow: 1.0,
-                    min_height: px(170),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    overflow: Overflow::clip(),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(2)),
-                }
-                BackgroundColor(colors::MODEL_PREVIEW_BG)
-                BorderColor::all(colors::COPPER_BORDER_WEAK)
-                Children [
-
-                        AssetPreviewImage
-                        ~{FocusPolicy::Pass} // 图片本身不阻挡父画布捕获。
-                        UiTransform::default() // 缩放与平移只改变视觉矩阵，不撑大布局或滚动范围。
-                        ImageNode::default()
-                        Node {
-                            display: Display::None,
-                            max_width: percent(100), // Auto图像模式在双轴约束内保持源宽高比。
-                            max_height: percent(100),
-                            flex_shrink: 1.0,
-                        }
-                    --
-                    @super::documents::panel(scenes)-- // 同一画布按内容互斥，文本文档不创建额外三维View。
-                    @super::audio::scene::panel()-- // 同一音频播放器原位迁移到中央，图片/模型/正文互斥。
-                    @super::documents::sidebar_launch(scenes)-- // 放大后侧栏仍可打开另一个文档。
-
-                        AssetPreviewModelViewport
-                        Visibility::Hidden // 加载期参与布局并预分配正确RTT尺寸，但绝不显示旧画面。
-                        Node {
-                            display: Display::None,
-                            position_type: PositionType::Absolute,
-                            left: px(0),
-                            top: px(0),
-                            width: percent(100),
-                            height: percent(100),
-                        }
-                    --
-
-                        AssetPreviewPlaceholder
-                        crate::ui::status_bar::PanelStatusText("资源预览") feathrise_editor_ui::feedback::GlobalPanelStatus
-                        ~{FocusPolicy::Pass} // 占位说明不成为额外鼠标所有者。
-                        Text("")
-                        TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-                        TextFont {
-                            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                            font_size: px(ui_metrics::FONT_HINT),
-                        }
-                        TextColor(colors::TEXT_HINT)
-                        Node { display: Display::None }
-                    --
-                    @pose_toolbar-- // 编辑动画时常驻画布左侧，随中央 GLB 画布一起迁移。
-                    @super::rigging::scene::dots()--
-                    @super::weights::panel::viewport_tools()
-                ]
-            --
-
-                @animation_panel
-            --
-                @timeline_dock
-            --
-
-                AssetPreviewNavigationHint // 图片与模型分别显示准确的手势说明。
-                Text("") // 未加载或失败时保持隐藏。
-                TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-                TextFont {
-                    font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 使用统一中文字体。
-                    font_size: px(ui_metrics::FONT_HINT), // 次要操作说明不抢占预览画布。
-                }
-                TextColor(colors::TEXT_HINT) // 沿用F12提示色。
-                Node { display: Display::None } // 兼容原手势同步；说明由标题旁?展示。
-            --
-
-                AssetPreviewPhaseText crate::ui::status_bar::PanelStatusText("预览阶段") feathrise_editor_ui::feedback::GlobalPanelStatus
-                Text("") ~{FocusPolicy::Pass}
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
-                TextColor(colors::TEXT_MUTED) Node { display: Display::None }
-            --
-
-                AssetPreviewStatusText
-                crate::ui::status_bar::PanelStatusText("资源预览") feathrise_editor_ui::feedback::GlobalPanelStatus
-                Text("")
-                TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-                TextFont {
-                    font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                    font_size: px(ui_metrics::FONT_HINT),
-                }
-                TextColor(colors::TEXT_MUTED)
-                Node { display: Display::None }
-
+            @preview_chrome()--
+            AssetPreviewPanel @workspace
         ]
     }
 }

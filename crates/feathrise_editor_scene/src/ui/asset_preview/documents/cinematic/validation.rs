@@ -14,10 +14,13 @@ use crate::ui::{
 };
 use bevy::{
     app::AppExit,
-    input::{ButtonState, keyboard::Key},
+    input::{ButtonState, keyboard::Key, mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     text::{EditableText, TextEdit},
+    ui::{RelativeCursorPosition, widget::ViewportNode},
     window::PrimaryWindow,
 };
+use crate::viewport::{components::{ViewportCanvas, ViewportHost}, navigation::ViewportNavigationState};
+use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_core::PresetWorkspaceTab;
 use serde_json::{Value, json};
 use std::{
@@ -48,6 +51,11 @@ struct Run {
     canceled_rule: Option<String>,
     film_id: String,
     base: Option<Transform>,
+    viewport_step: u8,
+    viewport_before: Option<(f32, f32)>,
+    viewport_verified: bool,
+    preview_step: u8,
+    preview_lock_verified: bool,
 }
 pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String> {
     if !matches!(phase.as_str(), "edit" | "reopen")
@@ -78,6 +86,11 @@ pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(),
         canceled_rule: None,
         film_id: String::new(),
         base: None,
+        viewport_step: 0,
+        viewport_before: None,
+        viewport_verified: false,
+        preview_step: 0,
+        preview_lock_verified: false,
     })
     .add_systems(PreUpdate, hold.before(bevy::ui::UiSystems::Focus))
     .add_systems(
@@ -425,7 +438,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             });
             click(world, &mut r.click, w, b)
         }
-        5 => stable(world),
+        5 => stable(world) && probe_shared_viewport(world, r, w),
         6 => {
             let e = world
                 .resource::<crate::resources::SceneEditorViewportState>()
@@ -489,6 +502,9 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
         26 => set(world, Field::At, "2"),
         27 => action(world, r, w, Action::Go),
         28 => {
+            if film_camera(world).is_none() {
+                return Ok(false);
+            }
             let s = world.resource::<Studio>();
             let t = &s.timeline.as_ref().unwrap().film;
             let Some(sample) = t.sample(2.).camera else {
@@ -505,11 +521,19 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             {
                 return Ok(false);
             }
+            if !matches!(world.get::<Projection>(cam), Some(Projection::Perspective(p))
+                if (p.fov - sample.fov_y_degrees.to_radians()).abs() < 0.001)
+            {
+                return Ok(false);
+            }
             if !world
                 .query_filtered::<&Text, With<Subtitle>>()
                 .iter(world)
                 .any(|t| t.as_str().contains("守卫接过剑"))
             {
+                return Ok(false);
+            }
+            if !probe_preview_lock(world, r, w)? {
                 return Ok(false);
             }
             let Some(shot) =
@@ -528,6 +552,9 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             action(world, r, w, Action::Stop)
         }
         31 => {
+            if film_camera(world).is_none() {
+                return Ok(false);
+            }
             let cam = world
                 .resource::<crate::resources::SceneEditorViewportState>()
                 .camera;
@@ -677,6 +704,7 @@ fn finish(world: &mut World, r: &mut Run, error: Option<String>) {
     let data = json!({"phase":r.phase,"passed":error.is_none(),"stage":r.stage,"error":error,"screenshot":r.shot,"saved_rule_from_form":r.bound_rule,"canceled_rule_from_form":r.canceled_rule,
         "export_screenshot":r.export_shot,"export_input_checked":r.phase == "reopen" && r.stage == 23 && error.is_none(),
         "policy_screenshot":r.policy_shot,"policy_input_checked":r.phase == "edit" && r.policy_shot.is_some() && error.is_none(),
+        "shared_viewport_verified":r.viewport_verified,"preview_camera_navigation_locked":r.preview_lock_verified,
         "input":"原新建菜单、文件提示框、四轨可视按钮、原生 EditableText 编辑队列和 Bevy 鼠标事件","os_input_verified":false});
     let ok = evidence::report(&r.work.join(format!("cinematic-{}.json", r.phase)), &data).is_ok();
     r.stage = usize::MAX;
@@ -685,6 +713,96 @@ fn finish(world: &mut World, r: &mut Run, error: Option<String>) {
     } else {
         AppExit::error()
     });
+}
+
+/// 演出画面必须绑定公共场景相机，不能仅验证资源中存在机位数据。
+fn film_camera(world: &mut World) -> Option<Entity> {
+    let camera = world.get_resource::<crate::resources::SceneEditorViewportState>()?.camera;
+    if !world.get::<Camera>(camera).is_some_and(|c| c.is_active)
+        || !world.get::<crate::viewport::components::ViewportCamera>(camera)
+            .is_some_and(|c| c.0 == ViewportHost::Scene) {
+        return None;
+    }
+    world.query_filtered::<(Entity, &ViewportCanvas, &ComputedNode, &ViewportNode, &InheritedVisibility), With<FilmImage>>()
+        .iter(world).find_map(|(entity, canvas, node, target, visible)|
+            (canvas.0 == ViewportHost::Scene && !node.is_empty() && visible.get()
+                && target.camera == Some(camera)).then_some(entity))
+}
+
+fn point_film(world: &mut World, r: &mut Run, w: Entity) -> bool {
+    let Some(film) = film_camera(world) else { return false; };
+    let Some(point) = world.get::<UiGlobalTransform>(film).map(|t| t.translation.as_dvec2()) else { return false; };
+    r.pointer = Some(point);
+    move_cursor(world, w, point);
+    world.get::<RelativeCursorPosition>(film).is_some_and(RelativeCursorPosition::cursor_over)
+        && world.get::<UiInteraction>(film).is_some_and(|i| *i != UiInteraction::None)
+}
+
+fn film_view(world: &World) -> (f32, f32) {
+    let state = world.resource::<crate::resources::SceneEditorViewportState>();
+    (state.extent, state.yaw)
+}
+
+/// 在真实画布上发送滚轮和拖动，确认镜头文档使用公共导航状态。
+fn probe_shared_viewport(world: &mut World, r: &mut Run, w: Entity) -> bool {
+    match r.viewport_step {
+        0 => { if point_film(world, r, w) { r.viewport_step = 1; } }
+        1 => {
+            r.viewport_before = Some(film_view(world));
+            crate::standalone::validation_fixture::window_event(world, MouseWheel {
+                window: w, unit: MouseScrollUnit::Line, x: 0., y: 2., phase: TouchPhase::Moved,
+            });
+            r.viewport_step = 2;
+        }
+        2 if film_view(world).0 < r.viewport_before.unwrap().0 => {
+            r.viewport_before = Some(film_view(world));
+            crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
+                window: w, button: MouseButton::Right, state: ButtonState::Pressed,
+            });
+            r.viewport_step = 3;
+        }
+        3 if world.resource::<ViewportNavigationState>().drag == Some((ViewportHost::Scene, MouseButton::Right)) => {
+            world.write_message(MouseMotion { delta: Vec2::new(36., -16.) });
+            r.viewport_step = 4;
+        }
+        4 if film_view(world).1 != r.viewport_before.unwrap().1 => {
+            crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
+                window: w, button: MouseButton::Right, state: ButtonState::Released,
+            });
+            r.viewport_step = 5;
+        }
+        5 if world.resource::<ViewportNavigationState>().drag.is_none() && film_camera(world).is_some() => {
+            r.pointer = None;
+            r.viewport_verified = true;
+            return true;
+        }
+        _ => {}
+    }
+    false
+}
+
+/// 试播时仍向同一画布发送滚轮，确认样本镜头不会被观察导航改写。
+fn probe_preview_lock(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
+    match r.preview_step {
+        0 => { if point_film(world, r, w) { r.preview_step = 1; } }
+        1 => {
+            r.viewport_before = Some(film_view(world));
+            crate::standalone::validation_fixture::window_event(world, MouseWheel {
+                window: w, unit: MouseScrollUnit::Line, x: 0., y: 2., phase: TouchPhase::Moved,
+            });
+            r.preview_step = 2;
+        }
+        2 => {
+            if film_view(world) != r.viewport_before.unwrap() {
+                return Err("试播期间滚轮改变了场景观察状态".into());
+            }
+            r.pointer = None;
+            r.preview_lock_verified = true;
+            return Ok(true);
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 fn movie_control(world: &mut World, name: &str) -> Option<Entity> {

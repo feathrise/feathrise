@@ -1,24 +1,13 @@
 //! 资产选择、异步加载和离屏视图生命周期。
 
-use crate::ui::theme as colors;
 use bevy::asset::{DependencyLoadState, LoadState, RecursiveDependencyLoadState}; // Scene0完整依赖失败诊断。
-use bevy::camera::visibility::RenderLayers; // 模型、灯光与相机共享专用层。
-use bevy::camera::{Projection, RenderTarget}; // 预览透视投影和独立RTT目标。
 use bevy::gltf::{Gltf, GltfAssetLabel}; // GLB/GLTF同时加载Scene0和真实子资产根元数据。
 use bevy::prelude::*; // ECS、UI、相机、灯光与资产类型。
-use bevy::render::render_resource::{
-    Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-}; // RTT创建与二维纹理格式复验。
-use bevy::ui::FocusPolicy; // 图像输出让父画布统一接收鼠标导航。
-use bevy::ui::widget::ViewportNode; // 模型按侧栏或中央所在画布的真实尺寸维护RTT。
 use bevy::world_serialization::WorldAsset; // Scene0按需生成。
-use feathrise_scene_core::view::DeferredRasterAuxiliaryCamera; // 共享Deferred材质仍可在离屏PBR预览中显示。
-use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER; // 全局唯一预览层。 // 离屏清屏色与UI画布一致。
 
 use super::resources::AssetPreviewNavigation; // 换资产时清除前一个预览的缩放与视角。
 use super::compatible_texture::{CompatiblePreviewTexture, retry_capacity, sample_compatible};
 use super::types::*; // 预览状态、阶段和全部专用marker。
-use super::view_math::MODEL_PREVIEW_FOV_RADIANS; // 初始相机与交互导航共用同一投影。
 use crate::components::SceneEditorOwnedEntity; // 资源审计可识别预览相机、灯光和Scene0根。
 use crate::resources::SceneEditorState; // 当前F12显隐与所选资产路径。
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}; // 非资产页停止额外3D渲染。
@@ -53,89 +42,6 @@ fn gltf_source_load_failure(asset_server: &AssetServer, handle: &Handle<Gltf>) -
     }
 }
 
-/// BSN模型画布首次出现时建立唯一离屏纹理、Camera3d和专用方向光。
-pub(super) fn setup_asset_preview_viewport(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    viewports: Query<Entity, Added<AssetPreviewModelViewport>>,
-    mut state: ResMut<AssetPreviewState>,
-) {
-    let Ok(viewport) = viewports.single() else {
-        return; // 尚未生成或意外重复时都不建立第二套预览视图。
-    };
-    if state.camera.is_some() {
-        return; // 固定画布只初始化一次。
-    }
-    let size = Extent3d {
-        width: 1, // ViewportNode在画布真正参与布局后按物理尺寸调整。
-        height: 1,
-        depth_or_array_layers: 1,
-    };
-    let mut render_image = Image {
-        texture_descriptor: TextureDescriptor {
-            label: Some("scene_editor_asset_preview_target"),
-            size,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Bgra8UnormSrgb,
-            mip_level_count: 1,
-            sample_count: 1,
-            usage: TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_DST
-                | TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        },
-        ..default()
-    };
-    render_image.resize(size);
-    let render_target = images.add(render_image);
-    let camera = commands
-        .spawn((
-            Name::new("资产独立预览相机"),
-            AssetPreviewCamera,
-            SceneEditorOwnedEntity,
-            DeferredRasterAuxiliaryCamera,
-            Camera3d::default(),
-            Camera {
-                order: -4,
-                is_active: false, // 只有可见的侧栏或中央显示完整模型时才付出额外View成本。
-                clear_color: ClearColorConfig::Custom(colors::MODEL_PREVIEW_BG),
-                ..default()
-            },
-            RenderTarget::from(render_target.clone()),
-            Projection::Perspective(PerspectiveProjection {
-                fov: MODEL_PREVIEW_FOV_RADIANS,
-                near: 0.01,
-                far: 10_000.0,
-                ..default()
-            }),
-            Transform::from_xyz(2.0, 1.2, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
-            RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
-        ))
-        .id();
-    let light = commands
-        .spawn((
-            Name::new("资产预览主光"),
-            AssetPreviewLight,
-            SceneEditorOwnedEntity,
-            DirectionalLight {
-                illuminance: 13_000.0,
-                shadow_maps_enabled: false, // 小预览以稳定可读为先，不建立额外阴影图View。
-                ..default()
-            },
-            Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, -0.75, -0.85, 0.0)),
-            Visibility::Hidden,
-            RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
-        ))
-        .id();
-    commands.entity(viewport).insert((
-        ViewportNode::new(camera), // 画布缩放时只由Bevy正式节点调整RTT，不做每帧重建。
-        FocusPolicy::Pass,         // 鼠标到达父预览画布，由画布独占缩放和平移。
-    ));
-    state.camera = Some(camera);
-    state.light = Some(light);
-    state._render_target = Some(render_target); // 相机、UI和资源共同明确持有RTT。
-}
-
 /// 所选路径变化或F12关闭时，只切换当前一个强句柄并精确回收旧Scene0根。
 pub(super) fn sync_asset_preview_selection(
     mut commands: Commands,
@@ -148,7 +54,6 @@ pub(super) fn sync_asset_preview_selection(
     ),
     mut state: ResMut<AssetPreviewState>,
     mut navigation: ResMut<AssetPreviewNavigation>, // 导航不随UI重排清零，只随当前文件身份重置。
-    mut cameras: Query<&mut Camera, With<AssetPreviewCamera>>,
     mut lights: Query<&mut Visibility, With<AssetPreviewLight>>,
     external: Res<crate::game_authoring::ExternalAssetPreviewRequest>,
     tool_hosts: Query<&crate::game_authoring::DomainToolPreviewHost>,
@@ -316,11 +221,6 @@ pub(super) fn sync_asset_preview_selection(
     if state.render_visible != render_active {
         state.render_visible = render_active;
     } // 展示动作读取同一可见门。
-    for mut camera in &mut cameras {
-        if camera.is_active != render_active {
-            camera.is_active = render_active;
-        }
-    }
     for mut visibility in &mut lights {
         let wanted = if render_active {
             Visibility::Inherited

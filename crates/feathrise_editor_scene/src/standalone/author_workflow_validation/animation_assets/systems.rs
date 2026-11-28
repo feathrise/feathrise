@@ -20,7 +20,13 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 #[cfg(feature = "validation")]
-use {crate::ui::file_manager_validation::pointer_click, bevy::window::PrimaryWindow};
+use {
+    crate::ui::{
+        file_manager_validation::pointer_click,
+        sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton},
+    },
+    bevy::window::PrimaryWindow,
+};
 use serde_json::{Value, json};
 #[cfg(feature = "validation")]
 mod composition;
@@ -28,6 +34,8 @@ mod composition;
 mod material_slots;
 #[cfg(feature = "validation")]
 mod curve;
+#[cfg(feature = "validation")]
+mod timeline_tree;
 use std::{path::PathBuf, time::{Duration, Instant}};
 
 #[derive(Resource)]
@@ -130,8 +138,45 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 }
                 Phase::ReadOnlyScreenshot => {
                     if !bridge::input_ready(world) || !mode_captured(world)? { return Ok(()); }
-                    reveal_asset(world, ANIMATION)?;
-                    state.phase = Phase::PickClip;
+                    if cfg!(feature="validation") && std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
+                        reveal_asset(world, TIMELINE_ANIMATION)?;
+                        state.phase = Phase::TimelineTree;
+                    } else {
+                        reveal_asset(world, ANIMATION)?;
+                        state.phase = Phase::PickClip;
+                    }
+                }
+                #[cfg(feature = "validation")]
+                Phase::TimelineTree => {
+                    if timeline_tree::advance(world, &mut state, &paths)? {
+                        reveal_asset(world, ANIMATION)?;
+                        state.phase = Phase::ReopenAnimation;
+                    }
+                }
+                Phase::ReopenAnimation => {
+                    if expanded_model_ready(world, ANIMATION)
+                        && world.resource::<AnimationEditorState>().source() == Some(source.as_path())
+                        && bridge::input_ready(world)
+                    {
+                        #[cfg(feature = "validation")]
+                        { state.phase = Phase::RestoreFileBrowser; }
+                        #[cfg(not(feature = "validation"))]
+                        { state.phase = Phase::PickClip; }
+                    }
+                }
+                #[cfg(feature = "validation")]
+                Phase::RestoreFileBrowser => {
+                    if state.click.is_none() && world.resource::<SceneEditorSidebarState>().assets_browser_visible() {
+                        state.phase = Phase::PickClip;
+                    } else {
+                        // 打开 GLB 会切到场景树；经原窗口页签返回文件列表，并等待点击完整释放。
+                        click_window_button(world, &mut state, "RestoreFileBrowser", |world| {
+                            world.query::<(Entity, &SceneEditorSidebarTabButton)>().iter(world).find_map(|(entity, tab)| {
+                                (tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
+                                    && crate::standalone::validation_fixture::ui_visible(world, entity)).then_some(entity)
+                            })
+                        })?;
+                    }
                 }
                 Phase::PickClip => {
                     if !bridge::input_ready(world) || !world.resource::<SceneEditorSidebarState>().assets_browser_visible() { return Ok(()); }
@@ -480,6 +525,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                             "edit_gate":{"opened_read_only":true,"selected_read_only":true,"read_only_insert_rejected":true,"entered_edit_mode":true,"inserted_key":true,"insert_time":state.insert_time},
                             "pose_toolbar":{"hidden_in_preview":true,"rotate_selected":true,"move_selected":true,"history_unchanged":true,"hidden_after_exit":true}},
                         "created_clip":state.created_clip_proof, "curve_tangent":state.curve_edit,
+                        "timeline_tree":state.timeline_tree_proof,
                         "asset_hot_reload":(!super::super::animation_edit_only()).then(|| json!({"input":"atomic writes to this owned project's GLB/PNG files; original watcher and loaders; no Assets mutation","model_path":MODEL,"texture_path":TEXTURE,"before":state.model_before,"mesh_reloaded":state.model_mesh,"material_reloaded":state.model_material,"texture_reloaded":state.model_texture,"model_sha256":state.model_sha256,"texture_sha256":state.texture_sha256,"modified_events":state.events})),
                         "scene_preview_restored":true,"not_verified":["physical timeline/pose dragging","Blender save callback","other formats and large assets","runtime consumption of probe unless a saved placement references it"]
                     }));state.phase=Phase::Complete;
@@ -532,6 +578,46 @@ fn click_property_button(world: &mut World, state: &mut Fixture, name: &str, but
         return Ok(false);
     }
     click_window_button(world,state,name,|_|Some(button))
+}
+
+/// 标签可能被横向裁剪，先用原窗口滚轮移入视区，再执行拖放或关闭。
+#[cfg(feature = "validation")]
+fn reveal_workspace_tab(world: &mut World, state: &mut Fixture, window: Entity, target: Entity, pending: &mut Option<f32>) -> Result<bool, String> {
+    use bevy::{input::{mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase}, ui::RelativeCursorPosition};
+    if crate::standalone::validation_fixture::ui_visible(world, target) { *pending = None; return Ok(true); }
+    let Some(target_x) = world.get::<UiGlobalTransform>(target).map(|transform| transform.translation.x) else { return Ok(false); };
+    let mut ancestor = target;
+    for _ in 0..24 {
+        let Some(parent) = world.get::<ChildOf>(ancestor) else { return Ok(false); };
+        ancestor = parent.parent();
+        if world.get::<crate::components::SceneEditorPresetTabScroll>(ancestor).is_none() { continue; }
+        let Some((center, scale, scroll, maximum, hovered)) = (|| {
+            let transform = world.get::<UiGlobalTransform>(ancestor)?;
+            let node = world.get::<ComputedNode>(ancestor)?;
+            let scroll = world.get::<ScrollPosition>(ancestor)?.x;
+            let hovered = world.get::<RelativeCursorPosition>(ancestor)?.cursor_over();
+            (!node.is_empty()).then_some((transform.translation, node.inverse_scale_factor(), scroll,
+                ((node.content_size().x - node.size().x) * node.inverse_scale_factor()).max(0.0), hovered))
+        })() else { return Ok(false); };
+        if let Some(before) = *pending {
+            if (scroll - before).abs() >= 0.01 { *pending = None; }
+            return Ok(false); // 等原滚轮生效并更新布局，避免用旧坐标重复滚动。
+        }
+        let delta = (target_x - center.x) * scale;
+        if ((scroll + delta).clamp(0.0, maximum) - scroll).abs() < 0.01 {
+            return Err("目标标签不可见且无法通过标签栏滚动到达".into());
+        }
+        crate::ui::file_manager_validation::move_cursor(world, window, center.as_dvec2());
+        if hovered {
+            trace(state, json!({"kind":"reveal_workspace_tab", "scroll":scroll, "maximum":maximum, "delta":delta}));
+            crate::standalone::validation_fixture::window_event(world, MouseWheel {
+                window, unit: MouseScrollUnit::Pixel, x: 0.0, y: -delta, phase: TouchPhase::Moved,
+            });
+            *pending = Some(scroll);
+        }
+        return Ok(false);
+    }
+    Ok(false)
 }
 
 #[cfg(not(feature = "validation"))]

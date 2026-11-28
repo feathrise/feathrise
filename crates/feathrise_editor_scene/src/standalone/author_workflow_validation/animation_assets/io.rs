@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,6 +22,9 @@ const LIMIT: u64 = 2 * 1024 * 1024;
 pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     check_owner(paths)?;
     let animation = read_asset(paths, ANIMATION)?;
+    if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
+        write_timeline_fixture(paths, &animation)?;
+    }
     let model = read_asset(paths, MODEL)?;
     let texture = read_asset(paths, TEXTURE)?;
     let unanimated_model_sha256 = if super::super::animation_edit_only() {
@@ -38,6 +41,51 @@ pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
         model: Arc::new(model),
         texture: Arc::new(texture),
     }))
+}
+
+/// 从本轮中性动画创建独立的多节点动作，保留原文件供后续保存验收。
+fn write_timeline_fixture(paths: &Paths, source: &[u8]) -> Result<(), String> {
+    check_owner(paths)?;
+    let glb = gltf::binary::Glb::from_slice(source).map_err(|error| error.to_string())?;
+    let mut json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
+    if json["asset"]["generator"] != "Feathrise owned native validation"
+        || json["animations"][0]["channels"].as_array().is_none_or(|channels| channels.len() != 1)
+    {
+        return Err("时间轴夹具来源不是本轮中性单通道动画".into());
+    }
+    for index in 0..10 {
+        let node = json["nodes"].as_array().ok_or("中性动画缺少节点")?.len();
+        json["nodes"].as_array_mut().unwrap().push(json!({"name":format!("验收节点{index}")}));
+        json["scenes"][0]["nodes"].as_array_mut().ok_or("中性动画缺少场景节点")?.push(json!(node));
+        json["animations"][0]["channels"].as_array_mut().unwrap().push(json!({
+            "sampler":0,"target":{"node":node,"path":"translation"}
+        }));
+    }
+    let binary = glb.bin.as_ref().ok_or("中性动画缺少二进制块")?;
+    let mut document = serde_json::to_vec(&json).map_err(|error| error.to_string())?;
+    while document.len() % 4 != 0 { document.push(b' '); }
+    let total = 28 + document.len() + binary.len();
+    let mut bytes = Vec::with_capacity(total);
+    bytes.extend_from_slice(b"glTF");
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&(total as u32).to_le_bytes());
+    bytes.extend_from_slice(&(document.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0x4e4f534a_u32.to_le_bytes());
+    bytes.extend_from_slice(&document);
+    bytes.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0x004e4942_u32.to_le_bytes());
+    bytes.extend_from_slice(binary);
+    let directory = paths.assets.join("scene");
+    if ordinary(&directory)?.is_dir() && directory.canonicalize().map_err(|error| error.to_string())? == directory {
+        check_owner(paths)?;
+        let mut output = fs::OpenOptions::new().write(true).create_new(true)
+            .open(paths.assets.join(TIMELINE_ANIMATION)).map_err(|error| error.to_string())?;
+        output.write_all(&bytes).map_err(|error| error.to_string())?;
+        output.sync_all().map_err(|error| error.to_string())?;
+        Ok(())
+    } else {
+        Err("时间轴夹具目录不属于本轮普通资产目录".into())
+    }
 }
 
 pub(super) fn saved(paths: &Paths, identity: KeyIdentity) -> Result<IoResult, String> {

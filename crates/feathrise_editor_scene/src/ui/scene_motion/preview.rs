@@ -131,7 +131,15 @@ pub(super) fn apply(
     let Some((scene, motion)) = scene.and_then(|scene| Some((scene, &session.draft.as_ref()?.motion)))
         .filter(|(_, motion)| workbench.clip_id.as_deref() == motion.active_clip_id())
     else {
-        workbench.close();
+        // 其他工作页只隐藏场景，暂停采样并归还临时变换；回到同一场景与片段时继续原工作台。
+        // 关窗、场景切换、草稿替换或活动片段变化则必须清理旧身份，不能恢复过期状态。
+        let resumable = editor.open && !editor.close_requested && !editor.scene_transition_in_progress
+            && editor.pending_scene_transition.is_none()
+            && workbench.scene.as_ref().zip(session.draft.as_ref()).is_some_and(|(scene, draft)| {
+                editor.selected_scene_id.as_ref() == Some(scene) && draft.scene_id == *scene
+                    && workbench.clip_id.as_deref() == draft.motion.active_clip_id()
+            });
+        if !resumable { workbench.close(); }
         for (_, pose) in workbench.previews.drain() { pose.restore(&mut roots); }
         workbench.pose = None;
         return;
@@ -165,4 +173,124 @@ pub(super) fn apply(
     for (_, pose) in workbench.previews.drain() { pose.restore(&mut roots); }
     let state = &mut *workbench;
     std::mem::swap(&mut state.previews, &mut state.current_previews);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{Channel, SelectedKey};
+    use std::{path::Path, time::Duration};
+    use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_core::PresetWorkspaceTab;
+    use crate::{
+        authoring::{scene_motion::SceneMotionDocument, test_heightfield_draft},
+        ui::{gltf_browser::EditorGltfBrowserState, vegetation_preset_editor::VegetationPresetEditorState},
+        viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
+    };
+
+    fn fixture() -> (App, Entity, SceneId, String) {
+        const PATH: &str = "scenes/TEST/scene.glb";
+        let mut draft = test_heightfield_draft(vec![0; 121].into());
+        let mut record = crate::viewport::placement_move::interaction_tests::record();
+        record.water_surfaces.clear();
+        draft.placements.placements.push(record.clone());
+        let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, PATH, None).unwrap();
+        draft.motion = SceneMotionDocument::from_glb(Path::new(PATH), bytes, &draft.placements).unwrap();
+        draft.motion.create("动作").unwrap();
+        let scene = draft.scene_id.clone();
+        let clip = draft.motion.active_clip_id().unwrap().to_owned();
+        let mut browser = EditorGltfBrowserState::default();
+        browser.select_indexed_test_placement(&record.id, 0, 0);
+        let mut workbench = Workbench::default();
+        workbench.open(&scene, Some(&clip));
+        workbench.target(Some(Target::new(&scene, &record)));
+        workbench.seconds = 1.0;
+        workbench.elapsed = 1.0;
+        workbench.draft.position = Some([7.0, 8.0, 9.0]);
+        workbench.selected_key = Some(SelectedKey { channel: Channel::Position, time: 0.5 });
+        workbench.keying_tracks.0 = [false, false, true];
+
+        let mut app = App::new();
+        app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
+            .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() })
+            .insert_resource(browser)
+            .insert_resource(workbench)
+            .init_resource::<VegetationPresetEditorState>()
+            .init_resource::<crate::authoring::mesh_edit::MeshEditState>()
+            .init_resource::<PlacementSelectionSet>()
+            .init_resource::<PlacementMoveState>()
+            .init_resource::<PlacementInstanceIndex>()
+            .init_resource::<crate::workbench::WorkbenchHostPageState>()
+            .init_resource::<Time<Real>>();
+        let root = app.world_mut().spawn((
+            ScenePlacementInstance::new(&scene, &record), Transform::IDENTITY, InheritedVisibility::VISIBLE,
+        )).id();
+        app.world_mut().resource_mut::<EditorAuthoringSession>().placement_previews.insert(record.id, root);
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_millis(100));
+        app.world_mut().run_system_once(apply).unwrap();
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
+        (app, root, scene, clip)
+    }
+
+    #[test]
+    fn switching_work_pages_restores_roots_and_resumes_the_scene_workbench() {
+        let (mut app, root, scene, clip) = fixture();
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        app.world_mut().run_system_once(apply).unwrap();
+        let workbench = app.world().resource::<Workbench>();
+        assert_eq!(workbench.scene.as_ref(), Some(&scene));
+        assert_eq!(workbench.clip_id.as_deref(), Some(clip.as_str()));
+        assert!(workbench.target.as_ref().is_some_and(|target| target.matches(&scene, "move-test")));
+        assert_eq!(workbench.seconds, 1.0);
+        assert_eq!(workbench.elapsed, 1.0);
+        assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
+        assert!(workbench.selected_key == Some(SelectedKey { channel: Channel::Position, time: 0.5 }));
+        assert_eq!(workbench.keying_tracks.0, [false, false, true]);
+        assert!(workbench.previews.is_empty() && workbench.pose.is_none());
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.world_mut().run_system_once(apply).unwrap();
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
+        assert_eq!(app.world().resource::<Workbench>().draft.position, Some([7.0, 8.0, 9.0]));
+
+        // 工作页隐藏期间真实时钟仍前进，但场景片段只在重新可见后继续播放。
+        app.world_mut().resource_mut::<Workbench>().playing = true;
+        app.world_mut().resource_mut::<crate::workbench::WorkbenchHostPageState>().active = true;
+        app.world_mut().run_system_once(apply).unwrap();
+        assert_eq!(app.world().resource::<Workbench>().elapsed, 1.0);
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+        app.world_mut().resource_mut::<crate::workbench::WorkbenchHostPageState>().active = false;
+        app.world_mut().run_system_once(apply).unwrap();
+        let workbench = app.world().resource::<Workbench>();
+        assert!(workbench.playing && (workbench.seconds - 1.1).abs() < 0.0001);
+        assert!(workbench.selected_key == Some(SelectedKey { channel: Channel::Position, time: 0.5 }));
+    }
+
+    #[test]
+    fn invalid_scene_or_clip_identity_closes_hidden_workbench_and_restores_roots() {
+        for case in 0..9 {
+            let (mut app, root, _, _) = fixture();
+            app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+            let other = SceneId("OTHER".into());
+            match case {
+                0 => app.world_mut().resource_mut::<SceneEditorState>().open = false,
+                1 => app.world_mut().resource_mut::<SceneEditorState>().close_requested = true,
+                2 => app.world_mut().resource_mut::<SceneEditorState>().scene_transition_in_progress = true,
+                3 => app.world_mut().resource_mut::<SceneEditorState>().pending_scene_transition = Some(other),
+                4 => app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(other),
+                5 => app.world_mut().resource_mut::<EditorAuthoringSession>().draft = None,
+                6 => app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().scene_id = other,
+                7 => { app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().motion.create("其他动作").unwrap(); }
+                _ => app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().motion = SceneMotionDocument::default(),
+            }
+            app.world_mut().run_system_once(apply).unwrap();
+            let workbench = app.world().resource::<Workbench>();
+            assert!(workbench.scene.is_none() && workbench.clip_id.is_none() && workbench.target.is_none(), "失效情况 {case}");
+            assert_eq!(workbench.seconds, 0.0, "失效情况 {case}");
+            assert!(workbench.selected_key.is_none() && workbench.draft.position.is_none());
+            assert!(workbench.previews.is_empty() && workbench.pose.is_none());
+            assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO, "失效情况 {case}");
+        }
+    }
 }

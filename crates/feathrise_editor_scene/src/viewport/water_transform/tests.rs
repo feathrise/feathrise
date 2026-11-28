@@ -6,7 +6,7 @@ use crate::{
     ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
     viewport::{modes::SelectionFilter, placement_move::interaction_tests::{camera, step}},
 };
-use bevy::{ecs::system::RunSystemOnce, input::mouse::{MouseMotion, MouseWheel}};
+use bevy::{ecs::system::RunSystemOnce, input::mouse::{MouseMotion, MouseWheel}, window::PrimaryWindow};
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorSnapSettings;
 use feathrise_editor_core::EditorSnapMode;
@@ -35,10 +35,14 @@ fn app(snap: EditorSnapSettings) -> (App, Entity, Vec3) {
     app.init_resource::<WaterMoveState>()
         .init_resource::<TerrainObjectsEditorState>()
         .init_resource::<WaterNetworkEditState>()
+        .init_resource::<crate::viewport::navigation::ViewportNavigationState>()
         .insert_resource(selected)
         .insert_resource(EditorSettings { editor_snapping: snap, ..default() })
         .add_message::<MouseMotion>()
         .add_message::<MouseWheel>();
+    // 让静水夹具与场景导航使用同一个画布、相机和主窗口身份。
+    crate::authoring::test_support::attach_scene_viewport_navigation(&mut app, node);
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
     confirm_selection(&mut app);
     // 真实顺序包含旧资产输入，验证静水正式选择不会串改残留placement，鼠标门也确实隔离相机。
     app.edit_schedule(Update, |schedule| {

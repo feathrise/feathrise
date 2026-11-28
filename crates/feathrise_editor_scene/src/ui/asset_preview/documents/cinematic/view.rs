@@ -6,7 +6,7 @@ use bevy::{
     text::{EditableText, LineHeight},
     ui::{FocusPolicy, RelativeCursorPosition},
 };
-use feathrise_editor_ui::{InteractionButton, animation_timeline as axis, colors as c};
+use feathrise_editor_ui::{InteractionButton, UiInteraction, animation_timeline as axis, colors as c};
 #[derive(Component)]
 pub(super) struct Panel;
 #[derive(Component)]
@@ -232,8 +232,12 @@ pub(super) fn mount(
                         middle
                             .spawn((
                                 FilmImage,
+                                // 镜头文档与场景共用同一观察状态及鼠标控制器。
+                                crate::viewport::components::ViewportCanvas(crate::viewport::components::ViewportHost::Scene),
                                 bevy::ui::widget::ViewportNode { camera: None },
                                 RelativeCursorPosition::default(),
+                                UiInteraction::default(),
+                                FocusPolicy::Block,
                                 Node {
                                     flex_grow: 1.,
                                     flex_basis: px(0),

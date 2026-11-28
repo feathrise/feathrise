@@ -20,6 +20,7 @@ pub(crate) const ENABLE: &str = "FEATHRISE_ANIMATION_WORKSPACES_VALIDATION";
 const OUTPUT: &str = "FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR";
 const GAME_SDK: &str = "FEATHRISE_ANIMATION_WORKSPACES_SDK";
 const GAME_DIR: &str = "FEATHRISE_ANIMATION_WORKSPACES_GAME_DIR";
+pub(super) const SHARED_TIMELINE: &str = "FEATHRISE_SHARED_TIMELINE_VALIDATION";
 const OWNER: &str = ".animation-workspaces-owner.json";
 const SCENE: &str = "M1-SAMPLE";
 const HERO: &str = "roles/nested/hero.glb";
@@ -73,14 +74,19 @@ pub(super) fn run(
     steps: &mut Vec<Value>,
 ) -> Result<(), String> {
     let label = "独立工程 A";
+    let shared_timeline_only = std::env::var(SHARED_TIMELINE).as_deref() == Ok("1");
     let root =
         project_template::create_with_control(&work.join(label), label, repository, control)?;
     fixture::prepare(&root, label)?;
     let project = project::open(&root)?;
     let assets = &project.context.asset_roots[0];
     crate::project_browser_validation::fixture::prepare(assets)?;
-    seed_elevator(assets)?;
+    seed_elevator(assets, shared_timeline_only)?;
     write_json(&work.join(OWNER), &owner(&project))?;
+    // 预览设置只属于会话；保留独占动作文件原字节供作者及重开进程结束后逐字节核对。
+    let preview_source = if shared_timeline_only {
+        Some(fs::read(assets.join("motions.glb")).map_err(|error| error.to_string())?)
+    } else { None };
 
     if wall_line::enabled() {
         return wall_line::run(assets, &project, work, target, control, steps);
@@ -108,34 +114,26 @@ pub(super) fn run(
         steps.push(json!({"stage":"saved_scene_animation_trigger","passed":true,"path":glb,"clip_id":id,"regions":disk}));
         return Ok(());
     }
-    let pose = editor_stage(
-        &project,
-        work,
-        target,
-        control,
-        "pose-author",
-        "pose-group",
-        steps,
-    )?;
-    let current = editor_stage(
-        &project,
-        work,
-        target,
-        control,
-        "pose-reopen",
-        "pose-group",
-        steps,
-    )?;
-    if pose["asset"] != HERO
-        || pose["bones"] != 2
-        || pose["history_cursor"] != 2
-        || current["reopened"] != true
-        || ["asset", "bones", "time", "hips_translation", "arm_rotation"]
-            .into_iter()
-            .any(|field| pose[field] != current[field])
-    {
-        return Err("同帧姿势保存前后缺少两根骨骼及单次历史证据".into());
-    }
+    // 时间轴专项复用原场景作者及重开夹具，不为界面回归重新构建独立游戏。
+    let pose = if shared_timeline_only { None } else {
+        let pose = editor_stage(
+            &project, work, target, control, "pose-author", "pose-group", steps,
+        )?;
+        let current = editor_stage(
+            &project, work, target, control, "pose-reopen", "pose-group", steps,
+        )?;
+        if pose["asset"] != HERO
+            || pose["bones"] != 2
+            || pose["history_cursor"] != 2
+            || current["reopened"] != true
+            || ["asset", "bones", "time", "hips_translation", "arm_rotation"]
+                .into_iter()
+                .any(|field| pose[field] != current[field])
+        {
+            return Err("同帧姿势保存前后缺少两根骨骼及单次历史证据".into());
+        }
+        Some(pose)
+    };
     let motion = editor_stage(
         &project,
         work,
@@ -145,6 +143,8 @@ pub(super) fn run(
         "scene-motion",
         steps,
     )?;
+    let source_after_author = preview_source.as_ref().map(|bytes|
+        verify_preview_source(&assets.join("motions.glb"), bytes)).transpose()?;
     let current = editor_stage(
         &project,
         work,
@@ -154,6 +154,12 @@ pub(super) fn run(
         "scene-motion",
         steps,
     )?;
+    if let Some(bytes) = &preview_source {
+        let after_reopen = verify_preview_source(&assets.join("motions.glb"), bytes)?;
+        steps.push(json!({"stage":"preview_source_unchanged","passed":true,"path":"motions.glb",
+            "bytes":bytes.len(),"sha256_before":super::digest(bytes),"sha256_after_author":source_after_author,
+            "sha256_after_reopen":after_reopen,"byte_equal":true}));
+    }
     let glb = assets.join("scenes").join(SCENE).join("scene.glb");
     let channels = feathrise_editor_scene::standalone::scene_motion_validation::inspect_saved_glb(&glb, ELEVATOR)?;
     let primary_clip = channels["primary_clip_id"].as_str().filter(|id| !id.is_empty());
@@ -161,6 +167,14 @@ pub(super) fn run(
     if motion["placement_id"] != ELEVATOR
         || current["placement_id"] != ELEVATOR
         || current["reopened"] != true
+        || (shared_timeline_only && (motion["shared_timeline"]["passed"] != true
+            || motion["shared_timeline"]["scene_view_retained"] != true
+            || motion["shared_timeline"]["group_state_retained"] != true
+            || motion["shared_timeline"]["shared_scene_tree"]["passed"] != true
+            || motion["shared_timeline"]["capture_released_before_tab_switch"] != true
+            || ["asset_without_active_scene", "shared_canvas_camera", "scene_controls", "asset_controls",
+                "asset_sidebar_and_center_retained", "scene_unaffected_by_asset_controls", "shared_workspace_layout"]
+                .into_iter().any(|key| motion["shared_timeline"]["shared_viewport"][key] != true)))
         || channels["position_keys"] != 3 || channels["rotation_keys"] != 3
         || primary_clip.is_none()
         || secondary_clip.is_none()
@@ -172,12 +186,20 @@ pub(super) fn run(
         return Err("主场景 GLB 的轨道或片段 ID 缺少一致的保存和重开证据".into());
     }
     steps.push(json!({"stage":"main_scene_glb_animation","passed":true,"path":glb,"channels":channels}));
-    let game = play(&project, work, target, control, &pose, &motion)?;
-    steps.push(json!({"stage":"independent_game","passed":true,"report":game}));
+    if let Some(pose) = pose {
+        let game = play(&project, work, target, control, &pose, &motion)?;
+        steps.push(json!({"stage":"independent_game","passed":true,"report":game}));
+    }
     Ok(())
 }
 
-fn seed_elevator(assets: &Path) -> Result<(), String> {
+fn verify_preview_source(path: &Path, expected: &[u8]) -> Result<String, String> {
+    let actual = fs::read(path).map_err(|error| error.to_string())?;
+    if actual.as_slice() != expected { return Err("单 GLB 预览改变了动作夹具的源文件字节".into()); }
+    Ok(super::digest(&actual))
+}
+
+fn seed_elevator(assets: &Path, shared_timeline_only: bool) -> Result<(), String> {
     let path = assets
         .join("scenes")
         .join(SCENE)
@@ -191,6 +213,10 @@ fn seed_elevator(assets: &Path) -> Result<(), String> {
     }
     // 中性模型留给镜头辨识，被测电梯和骑乘角色使用无其他摆放的原点。
     records[0]["translation"][0] = json!(8.0);
+    if shared_timeline_only {
+        // 保留模型引用供镜头辨识；普通摆放才能成为无关键帧的第二个动画目标。
+        records[0]["building_preset_id"] = Value::Null;
+    }
     records.push(json!({
         "id":ELEVATOR, "asset_path":"",
         "asset_target":{"kind":"cuboid","size_mm":[3000,500,3000],"color_srgb":[100,146,187],
@@ -222,6 +248,9 @@ fn editor_stage(
     }
     if evidence == "scene-motion" && wall_line::enabled() {
         command.env("FEATHRISE_WALL_LINE_VALIDATION", "1");
+    }
+    if evidence == "scene-motion" && std::env::var(SHARED_TIMELINE).as_deref() == Ok("1") {
+        command.env(SHARED_TIMELINE, "1");
     }
     let child = build_process::run(&command, control, Some(Duration::from_secs(170)), tail)?;
     fs::write(

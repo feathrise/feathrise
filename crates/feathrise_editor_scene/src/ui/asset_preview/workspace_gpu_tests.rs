@@ -78,6 +78,11 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     .init_resource::<SceneEditorLayoutState>()
     .init_resource::<EditorAssetCatalog>()
     .init_resource::<SceneEditorSidebarState>()
+    // 唯一预览面板同时安装源场景动画与演出绑定，夹具需提供正式宿主的空会话和侧栏。
+    .init_resource::<crate::authoring::EditorAuthoringSession>()
+    .init_resource::<crate::ui::scene_context_menu::SceneContextMenuState>()
+    .init_resource::<crate::ui::gameplay_sidebar::GameplaySidebarState>()
+    .init_resource::<bevy::input_focus::InputFocus>()
     .insert_resource(SceneEditorState {
         open: true,
         selected_asset: Some("预览图片.png".into()),
@@ -88,13 +93,28 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         (
             crate::SceneEditorSystemSet::Input,
             crate::SceneEditorSystemSet::Tasks,
+            crate::SceneEditorSystemSet::Cursor,
             crate::SceneEditorSystemSet::Presentation,
         )
             .chain(),
     );
     // 与正式编辑器一致装载共享控件依赖，动作编辑的数值输入也随唯一预览面板常驻。
-    app.add_plugins((feathrise_editor_ui::EditorUiPlugin, feathrise_editor_documents::DocumentsEditorPlugin));
+    app.add_plugins((
+        feathrise_editor_ui::EditorUiPlugin,
+        feathrise_editor_documents::DocumentsEditorPlugin,
+        feathrise_editor_glb::GlbEditorPlugin,
+        feathrise_editor_project_browser::ProjectBrowserPlugin,
+    ));
     super::install(&mut app); // 使用完整生产预览系统，包括模型异步加载、专层隔离、取景和唯一挂载。
+    crate::viewport::instances::install(&mut app); // 真实公共相机工厂、控制器和视图同步。
+    app.add_systems(Update, crate::viewport::sync_editor_camera_activity.in_set(crate::SceneEditorSystemSet::Cursor));
+    app.add_systems(PostUpdate, (
+        crate::viewport::bind_editor_viewport_camera.after(bevy::ui::UiSystems::Layout)
+            .before(bevy::ui::widget::update_viewport_render_target_size),
+        crate::viewport::sync_editor_viewport_render_size.after(bevy::ui::widget::update_viewport_render_target_size)
+            .before(bevy::asset::AssetEventSystems)
+            .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+    ));
     app.world_mut()
         .resource_mut::<SceneEditorSidebarState>()
         .right = EditorRightSidebarTab::Assets;
@@ -156,7 +176,9 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         let mut query = world.query_filtered::<Entity, With<AssetPreviewPanel>>();
         query.single(world).unwrap()
     };
-    app.world_mut().entity_mut(panel).insert(ChildOf(sidebar));
+    let sidebar_frame = app.world().get::<ChildOf>(panel).unwrap().parent();
+    assert!(app.world().get::<AssetPreviewSidebarFrame>(sidebar_frame).is_some());
+    app.world_mut().entity_mut(sidebar_frame).insert(ChildOf(sidebar));
     app.world_mut()
         .run_system_once::<_, (), _>((|| workspace::sidebar_launch(&feathrise_editor_documents::scenes())).spawn())
         .unwrap();
@@ -189,12 +211,12 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     };
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view
+        .image
         .zoom = 1.25;
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view
-        .image_pan = Vec2::new(0.05, 0.02);
+        .image
+        .pan = Vec2::new(0.05, 0.02);
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     frames(&mut app, 6);
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), central);
@@ -203,15 +225,15 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         matches!(&state.content, AssetPreviewContent::Image { handle, .. } if handle.id() == image)
     );
     assert_eq!(
-        app.world().resource::<AssetPreviewNavigation>().view.zoom,
+        app.world().resource::<AssetPreviewNavigation>().image.zoom,
         1.25
     );
     snapshot(&mut app, target.clone(), "asset-browser-central-image.png");
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     frames(&mut app, 4);
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar_frame);
     assert_eq!(
-        app.world().resource::<AssetPreviewNavigation>().view.zoom,
+        app.world().resource::<AssetPreviewNavigation>().image.zoom,
         1.25
     );
     // 实际整数KTX2必须经过相同UI绑定和截图回读，不只在CPU层检查元数据。
@@ -232,7 +254,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     snapshot(&mut app, target.clone(), "asset-browser-integer-image.png");
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     frames(&mut app, 4);
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar_frame);
     app.world_mut()
         .resource_mut::<SceneEditorState>()
         .selected_asset = Some("预览模型.gltf".into());
@@ -320,7 +342,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
         .view
-        .zoom = 1.7;
+        .extent = 1.7;
     app.world_mut()
         .resource_mut::<VegetationPresetEditorState>()
         .active_tab = PresetWorkspaceTab::Scene;
@@ -339,7 +361,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         2.0
     );
     assert_eq!(
-        app.world().resource::<AssetPreviewNavigation>().view.zoom,
+        app.world().resource::<AssetPreviewNavigation>().view.extent,
         1.7
     );
     assert_eq!(
@@ -365,7 +387,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     );
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     frames(&mut app, 5);
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar_frame);
     assert_eq!(
         app.world().resource::<AssetPreviewState>().camera,
         Some(model_camera)

@@ -78,6 +78,12 @@ pub(super) struct CurveEditor {
     axis: usize,
     drag: Option<Drag>,
 }
+
+impl CurveEditor {
+    pub(super) fn open_for(&self, state: &AnimationEditorState) -> bool {
+        self.open_source == Some(state.source_revision) && state.editable() && selection(state).is_some()
+    }
+}
 #[derive(Component, Clone, Default)]
 struct Displayed(Option<(Target, Plot)>);
 

@@ -8,6 +8,9 @@ use bevy::prelude::*;
 #[derive(Resource)]
 pub(crate) struct ShadingState {
     pub(crate) mode: ShadingMode,
+    // 场景预览属性只影响当前视口，两个选项可以独立组合且不修改源资产。
+    pub(crate) flat: bool,
+    pub(crate) triangles: bool,
     pub(super) menu_open: bool,
     pub(super) xray: bool,
     pub(super) cavity: bool,
@@ -19,6 +22,8 @@ impl Default for ShadingState {
     fn default() -> Self {
         Self {
             mode: ShadingMode::Rendered,
+            flat: false,
+            triangles: false,
             menu_open: false,
             // Blender式线框默认观察完整拓扑，包括地面以下和背面的边；可手动关闭穿透。
             xray: true,
@@ -79,7 +84,9 @@ impl ShadingState {
                 self.normals as u8 as f32,
                 self.background as u8 as f32,
             ),
-            wire: Vec4::new(self.xray as u8 as f32, self.studio as u8 as f32, 0., 0.),
+            // 保留 z 的模型纯线框合同；w 的低两位分别承载平直和三角线叠加。
+            wire: Vec4::new(self.xray as u8 as f32, self.studio as u8 as f32, 0.,
+                (u8::from(self.flat) | (u8::from(self.triangles) << 1)) as f32),
         }
     }
 }

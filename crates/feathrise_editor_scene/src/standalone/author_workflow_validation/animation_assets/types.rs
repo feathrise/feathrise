@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
 pub(super) const ANIMATION: &str = "scene/animation.glb";
+pub(super) const TIMELINE_ANIMATION: &str = "scene/timeline-validation.glb";
 pub(super) const MODEL: &str = "scene/probe.glb";
 pub(super) const TEXTURE: &str = "scene/albedo.png";
 pub(super) const COLOR: [f32; 4] = [0.35, 0.8, 0.6, 1.0];
@@ -24,6 +25,10 @@ pub(super) enum Phase {
     OpenAnimation,
     CaptureReadOnly,
     ReadOnlyScreenshot,
+    TimelineTree,
+    ReopenAnimation,
+    #[cfg(feature = "validation")]
+    RestoreFileBrowser,
     PickClip,
     SelectClip,
     PauseSelectedClip,

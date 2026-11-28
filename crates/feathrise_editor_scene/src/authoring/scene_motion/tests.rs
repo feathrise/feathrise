@@ -183,12 +183,11 @@ fn scene_clip_overview_indexes_only_keyed_tracks_across_history_and_reopen() {
     let bytes = write_scene_placements_glb(&placements, PATH, None).unwrap();
     let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
     let keyed = |motion: &SceneMotionDocument| {
-        (0..motion.keyed_track_count())
-            .map(|index| motion.keyed_track_at(index).unwrap().placement_id.clone())
+        motion.tracks().map(|track| track.placement_id.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(motion.keyed_track_count(), 0);
-    assert!(motion.keyed_track_at(0).is_none());
+    assert_eq!(motion.tracks().count(), 0);
+    assert!(motion.tracks().next().is_none());
     motion.create("总览").unwrap();
     let first = motion.active_clip_id().unwrap().to_owned();
 
@@ -201,7 +200,7 @@ fn scene_clip_overview_indexes_only_keyed_tracks_across_history_and_reopen() {
     motion.replace("overview-a", Some(track("overview-a")));
     motion.replace("overview-m", Some(SceneMotionTrack { position: Vec::new(), ..track("overview-m") }));
     assert_eq!(keyed(&motion), ["overview-a", "overview-z"]);
-    assert!(motion.keyed_track_at(2).is_none());
+    assert!(motion.tracks().nth(2).is_none());
 
     motion.duplicate(&first).unwrap();
     let copy = motion.active_clip_id().unwrap().to_owned();
@@ -210,7 +209,7 @@ fn scene_clip_overview_indexes_only_keyed_tracks_across_history_and_reopen() {
     assert!(motion.get_for(&first, "overview-a").is_some());
     assert!(std::ptr::eq(
         motion.get_for(&first, "overview-z").unwrap(),
-        motion.keyed_track_at(0).unwrap(),
+        motion.tracks().next().unwrap(),
     ), "片段历史共享未改的轨道");
     let removed = motion.remove(&copy).unwrap();
     motion.apply_clip_history(&removed, true).unwrap();

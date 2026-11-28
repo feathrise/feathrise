@@ -1,6 +1,7 @@
 //! 两份动作从原内容行合入蒙皮角色，通过原窗口按钮撤销、保存、另存并播放磁盘目标。
 
 use super::*;
+use feathrise_editor_animation_model::request::GlbContentDropTarget;
 
 const SOURCES: [&str; 2] = ["scene/motion-a.glb", "scene/motion-b.glb"];
 const TARGET: &str = "scene/actor.glb";
@@ -12,6 +13,8 @@ enum Step {
     Source,
     Open,
     Pick,
+    CheckPickedPlayback,
+    PickedImage,
     Copy,
     Drag,
     OpenTarget,
@@ -40,6 +43,7 @@ struct Probe {
     read: Option<Task<Result<Value, String>>>,
     first_pose: Option<(f32, Vec3)>,
     drag: Option<(Entity, bevy::math::DVec2, bevy::math::DVec2, u8)>,
+    scroll_before: Option<f32>,
 }
 
 pub(super) fn start(world: &mut World) -> Result<(), String> {
@@ -92,30 +96,64 @@ fn step(
         Step::Open if click(world, fixture, "open")? => probe.step = Step::Pick,
         Step::Pick if click(world, fixture, "first")? => {
             probe.step = if probe.index == 0 {
-                Step::Copy
+                Step::CheckPickedPlayback
             } else {
                 Step::Drag
             };
         }
+        Step::CheckPickedPlayback => {
+            let Some(row) = bridge::composition_button(world, "first") else { return Ok(false); };
+            let highlighted = world.get::<BackgroundColor>(row)
+                .is_some_and(|color| color.0 == feathrise_editor_ui::colors::SELECT_BG);
+            let author = world.resource::<AnimationEditorState>();
+            let session = author.current().filter(|session| author.active.as_ref() == Some(&paths.assets.join(SOURCES[0]))
+                && session.clip == 0 && session.position > 0.0 && author.playing);
+            let pose_time = session.and_then(|session| world.resource::<PreviewRuntime>().published_pose.as_ref()
+                .filter(|pose| pose.matches_session(session)).map(|pose| pose.time));
+            // 检查原行的选中色与实际发布的播放帧，不能仅凭按钮内部输入宣称预览成功。
+            if highlighted && status.contains("开始播放") && let Some(time) = pose_time {
+                fixture.created_clip_proof.as_mut().ok_or("原片段证明缺失")?["composition_pick"] = json!({
+                    "source": SOURCES[0], "highlighted": true, "playing": true, "published_time": time,
+                });
+                capture_mode(world, "glb-content-picked.png")?;
+                probe.step = Step::PickedImage;
+            }
+        }
+        Step::PickedImage if mode_captured(world)? => probe.step = Step::Copy,
         Step::Drag => {
-            use feathrise_editor_animation_model::request::GlbContentDropTarget;
-            let Some(source) = bridge::composition_button(world, "first") else {
-                return Ok(false);
-            };
-            let Some(point) = world
-                .query::<(&GlbContentDropTarget, &UiGlobalTransform, &ComputedNode)>()
-                .iter(world)
-                .find_map(|(tab, transform, layout)| {
-                    (tab.0 == TARGET && !layout.is_empty())
-                        .then_some(transform.translation.as_dvec2())
-                })
-            else {
-                return Ok(false);
-            };
             let window = world
                 .query_filtered::<Entity, With<PrimaryWindow>>()
                 .single(world)
                 .map_err(|e| e.to_string())?;
+            if probe.drag.is_some() {
+                // 已按下时继续发送缓存的指针轨迹，界面换绑不能让松键丢失。
+                if crate::ui::file_manager_validation::drag(world, &mut probe.drag, window, None, Default::default()) {
+                    probe.step = Step::Wait;
+                    trace(fixture, json!({"kind":"glb_composition", "step":"Drag", "status":status}));
+                }
+                return Ok(false);
+            }
+            let Some(source) = bridge::composition_button(world, "first") else {
+                return Ok(false);
+            };
+            if !crate::standalone::validation_fixture::ui_visible(world, source) {
+                crate::standalone::validation_fixture::reveal_property_control(world, source)?;
+                return Ok(false);
+            }
+            let Some((target, point)) = world
+                .query::<(Entity, &GlbContentDropTarget, &UiGlobalTransform, &ComputedNode)>()
+                .iter(world)
+                .find_map(|(entity, tab, transform, layout)| {
+                    (tab.0 == TARGET && !layout.is_empty())
+                        .then_some((entity, transform.translation.as_dvec2()))
+                })
+            else {
+                return Ok(false);
+            };
+            if !reveal_workspace_tab(world, fixture, window, target, &mut probe.scroll_before)? {
+                return Ok(false);
+            }
+            trace(fixture, json!({"kind":"glb_composition_drag", "target_visible":true, "source_visible":true, "destination":[point.x,point.y]}));
             if crate::ui::file_manager_validation::drag(
                 world,
                 &mut probe.drag,

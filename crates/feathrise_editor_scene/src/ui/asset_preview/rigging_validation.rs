@@ -2,11 +2,13 @@
 
 use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
-    components::{SceneEditorAssetRow, SceneEditorOrientationAxisEndpoint},
+    components::{SceneEditorActionButton, SceneEditorAssetRow, SceneEditorOrientationAxisEndpoint},
     resources::SceneEditorState,
+    types::EditorAction,
     ui::{
         asset_preview::{
             OpenAssetPreview,
+            AssetPreviewNavigation,
             AssetPreviewState,
             AssetPreviewWorkspace,
             DocumentState,
@@ -16,12 +18,11 @@ use crate::{
                 workflow_validation::{animation_probe, timeline_ruler},
             },
             components::AssetPreviewWorkspaceAction,
-            gltf_tree::{self, EditorSceneTreePanel},
+            gltf_tree,
             gltf_tree_validation,
             rigging::{RigAction, RigLandmarkDot, RiggingState},
             sidebar::validation_details_text,
             types::{AssetPreviewCanvas, AssetPreviewModelViewport},
-            view_toolbar,
         },
         file_manager::{
             FileAction, FileManagerButton, FileManagerState, FileRow,
@@ -33,10 +34,11 @@ use crate::{
         },
         vegetation_preset_editor::VegetationPresetEditorState,
     },
-    viewport::orientation_axis::PreviewOrientationAxis,
+    viewport::{components::{ViewportCamera, ViewportHost}, snapping::{SnapAction, SnapButton}},
 };
 use bevy::{
     app::AppExit,
+    camera::{primitives::Aabb, visibility::{RenderLayers, VisibleEntities}},
     ecs::query::QueryFilter,
     input::{ButtonState, mouse::MouseButtonInput},
     math::DVec2,
@@ -73,9 +75,13 @@ enum Phase {
     Open,
     Selected,
     NavigateScene,
+    GltfSkyView,
+    HidePictureGrid,
     GltfTreeImage,
+    RestorePictureGrid,
     ToggleGrid,
     RestoreGrid,
+    VerifyGridCycle,
     SelectWire,
     RestoreShading,
     OpenShadingMenu,
@@ -91,6 +97,7 @@ enum Phase {
     ReferenceSelected,
     Attributes,
     RestoreRigging,
+    SideAxis,
     FrontAxis,
     FrontView,
     AimMarker,
@@ -124,6 +131,10 @@ enum Phase {
     DragDivider,
     ReleaseDivider,
     VerifyDivider,
+    FastAwayDivider,
+    FastBatchDivider,
+    FastVerifyDivider,
+    FastSettledDivider,
     ExpandedTimelineImage,
     MotionImage,
     SeekPlayingRuler,
@@ -157,6 +168,9 @@ struct DividerWitness {
     at_release: Option<Vec2>,
     enlarged: Option<Vec2>,
     after: Option<Vec2>,
+    fast_before: Option<Vec2>,
+    fast_after: Option<Vec2>,
+    fast_height: Option<f32>,
 }
 
 #[derive(Resource)]
@@ -180,7 +194,11 @@ struct Run {
     reopened_motion_picker: bool,
     property_switch_verified: bool,
     gltf_tree_verified: bool,
-    capture: Option<Mutex<mpsc::Receiver<Result<bool, String>>>>,
+    grid_initial: Option<bool>,
+    capture: Option<Mutex<mpsc::Receiver<Result<(bool, String), String>>>>,
+    capture_note: Option<String>,
+    capture_last_saved: Option<Instant>,
+    waiting_snapshot: bool,
     sample: Option<(f32, Vec<(String, Quat)>)>,
     tabs: Option<TabWitness>,
     second_motion: bool,
@@ -277,6 +295,9 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         phase: Phase::Open,
         click: None,
         capture: None,
+        capture_note: None,
+        capture_last_saved: None,
+        waiting_snapshot: false,
         drag: None,
         dragged_marker: false,
         mirrored_marker: false,
@@ -286,6 +307,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         reopened_motion_picker: false,
         property_switch_verified: false,
         gltf_tree_verified: false,
+        grid_initial: None,
         sample: None,
         tabs: None,
         second_motion: false,
@@ -329,12 +351,13 @@ fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
         let short_phase = matches!(
             run.phase,
-            Phase::NavigateScene | Phase::GltfTreeImage | Phase::ToggleGrid | Phase::RestoreGrid
+            Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
+                | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
                 | Phase::SelectWire | Phase::RestoreShading | Phase::OpenShadingMenu | Phase::CloseShadingMenu
                 | Phase::ReturnToMapTree | Phase::MapTreeRestored
                 | Phase::Launch | Phase::Inspect | Phase::SwitchBackend | Phase::InspectBlender
                 | Phase::RejectReference | Phase::ChooseReference | Phase::ReferenceSelected
-                | Phase::Attributes | Phase::RestoreRigging | Phase::FrontAxis | Phase::FrontView
+                | Phase::Attributes | Phase::RestoreRigging | Phase::SideAxis | Phase::FrontAxis | Phase::FrontView
                 | Phase::PressMarker | Phase::DragMarker | Phase::ReleaseMarker | Phase::VerifyMarker
                 | Phase::ToggleMirror | Phase::IndependentMarkers
                 | Phase::MarkersImage
@@ -344,7 +367,9 @@ fn drive(world: &mut World) {
                 | Phase::PlayingInspectOtherFile | Phase::PlayingRestoreModel | Phase::PlayingModelRestored
                 | Phase::OpenSecondPicker | Phase::SwitchMotion
                 | Phase::AimDivider | Phase::PressDivider | Phase::DragDivider
-                | Phase::ReleaseDivider | Phase::VerifyDivider | Phase::ExpandedTimelineImage | Phase::MotionImage
+                | Phase::ReleaseDivider | Phase::VerifyDivider
+                | Phase::FastAwayDivider | Phase::FastBatchDivider | Phase::FastVerifyDivider | Phase::FastSettledDivider
+                | Phase::ExpandedTimelineImage | Phase::MotionImage
                 | Phase::SeekPlayingRuler | Phase::VerifyPlayingRuler | Phase::StandaloneProject
                 | Phase::StandaloneSelect | Phase::StandaloneOpen | Phase::StandaloneTimeline
         );
@@ -443,19 +468,45 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::NavigateScene if click_matching(world, run, window, |tab: &SceneEditorSidebarTabButton| {
             tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
-        }) => Phase::GltfTreeImage,
+        }) => Phase::GltfSkyView,
+        // 公共默认视角俯看地面；通过真实公共前视按钮把地平线转入画面，继续检查大气的实际像素。
+        Phase::GltfSkyView if click_asset_matching(world, run, window, |button: &SceneEditorActionButton| {
+            button.0 == EditorAction::ViewFront
+        }) => Phase::HidePictureGrid,
+        Phase::HidePictureGrid => {
+            let Some((preference, attached)) = grid_state(world) else { return Ok(None) };
+            if run.grid_initial.is_none() {
+                if preference != attached { return Ok(None); }
+                run.grid_initial = Some(preference);
+            }
+            if preference {
+                click_asset_matching(world, run, window, |button: &SnapButton| button.0 == SnapAction::Grid);
+                return Ok(None);
+            }
+            if attached { return Ok(None); }
+            Phase::GltfTreeImage
+        }
         Phase::GltfTreeImage => {
             let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None) };
             let Some(camera) = world.resource::<AssetPreviewState>().validation_camera() else { return Ok(None) };
+            let preview = world.resource::<AssetPreviewState>();
+            let yaw = world.resource::<RiggingState>().front_yaw(world.resource::<DocumentState>().asset_root(), preview);
+            let expected = Quat::from_rotation_y(yaw) * Vec3::Z;
+            if !matches!(world.get::<Projection>(camera), Some(Projection::Perspective(_)))
+                || !world.get::<Transform>(camera).is_some_and(|transform| (transform.rotation * Vec3::Z).dot(expected) > 0.9999)
+            {
+                return Ok(None); // 等公共相机实际应用按钮，不以验收代码直接设置视角。
+            }
             if !gltf_tree::validation_header(world).is_some_and(|(_, docked)| docked)
                 || world.get::<AtmosphereSettings>(camera).is_none()
+                || grid_state(world) != Some((false, false))
             {
                 return Ok(None);
             }
             if path != SOURCE || !rows.iter().any(|row| row.starts_with("场景 0") || row.starts_with("Scene 0"))
                 || !rows.iter().any(|row| row.starts_with("网格 0") || row.starts_with("Mesh 0"))
-                || world.query_filtered::<&Node, With<EditorSceneTreePanel>>()
-                    .iter(world).any(|node| node.display != Display::None)
+                || !world.query_filtered::<&Node, With<crate::ui::gltf_browser::SceneTreePanel>>()
+                    .iter(world).any(|node| node.display == Display::Flex)
             {
                 return Err("左侧场景树未切换为当前 GLB 的场景和网格".into());
             }
@@ -468,22 +519,37 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             }
             Phase::ToggleGrid
         }
-        Phase::ToggleGrid if click_matching(world, run, window, |action: &view_toolbar::Action| {
-            *action == view_toolbar::Action::Grid
-        }) => Phase::RestoreGrid,
-        Phase::RestoreGrid => {
-            let Some(camera) = world.resource::<AssetPreviewState>().validation_camera() else { return Ok(None) };
-            if world.get::<GridView>(camera).is_none()
-                || !click_matching(world, run, window, |action: &view_toolbar::Action| *action == view_toolbar::Action::Grid)
+        Phase::RestorePictureGrid => {
+            let Some(initial) = run.grid_initial else { return Ok(None) };
+            let Some((preference, attached)) = grid_state(world) else { return Ok(None) };
+            if preference != initial {
+                click_asset_matching(world, run, window, |button: &SnapButton| button.0 == SnapAction::Grid);
+                return Ok(None);
+            }
+            if attached != initial { return Ok(None); }
+            Phase::SelectWire
+        }
+        Phase::ToggleGrid => {
+            if grid_state(world) != Some((false, false))
+                || !click_asset_matching(world, run, window, |button: &SnapButton| button.0 == SnapAction::Grid)
             {
                 return Ok(None);
             }
-            Phase::SelectWire
+            Phase::RestoreGrid
         }
+        Phase::RestoreGrid => {
+            if grid_state(world) != Some((true, true))
+                || !click_asset_matching(world, run, window, |button: &SnapButton| button.0 == SnapAction::Grid)
+            {
+                return Ok(None);
+            }
+            Phase::VerifyGridCycle
+        }
+        Phase::VerifyGridCycle if grid_state(world) == Some((false, false)) => Phase::RestorePictureGrid,
         Phase::SelectWire => {
-            let Some(camera) = world.resource::<AssetPreviewState>().validation_camera() else { return Ok(None) };
+            let Some(initial) = run.grid_initial else { return Ok(None) };
             let button = crate::viewport::shading::validation_asset_mode_button(world, 0);
-            if world.get::<GridView>(camera).is_some() || !click_entity(world, run, window, button) {
+            if grid_state(world) != Some((initial, initial)) || !click_entity(world, run, window, button) {
                 return Ok(None);
             }
             Phase::RestoreShading
@@ -522,7 +588,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         Phase::MapTreeRestored => {
             if gltf_tree_validation(world).is_some()
                 || !gltf_tree::validation_header(world).is_some_and(|(_, docked)| !docked)
-                || !world.query_filtered::<&Node, With<EditorSceneTreePanel>>()
+                || !world.query_filtered::<&Node, With<crate::ui::gltf_browser::SceneTreePanel>>()
                 .iter(world).any(|node| node.display == Display::Flex)
             {
                 return Ok(None);
@@ -655,9 +721,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             {
                 return Ok(None);
             }
-            Phase::FrontAxis
+            Phase::SideAxis
         }
-        Phase::FrontAxis => {
+        Phase::SideAxis => {
             if world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Rigging {
                 return Ok(None);
             }
@@ -665,8 +731,26 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !status.open || status.reference != Some(IDLE) || status.landmarks != 17 {
                 return Err("从属性返回绑骨页后丢失了当前参考或关节点".into());
             }
-            if !click_filtered::<SceneEditorOrientationAxisEndpoint, With<PreviewOrientationAxis>>(
-                world, run, window, |axis| axis.world_axis == Vec3::Z && axis.positive,
+            // 已是前视时正 Z 端点中心被投影切换按钮覆盖；先真实切到侧面，再从外圈点正 Z。
+            if !click_asset_matching(
+                world, run, window, |axis: &SceneEditorOrientationAxisEndpoint| axis.world_axis == Vec3::X && axis.positive,
+            ) {
+                return Ok(None);
+            }
+            Phase::FrontAxis
+        }
+        Phase::FrontAxis => {
+            let preview = world.resource::<AssetPreviewState>();
+            let Some(camera) = preview.validation_camera() else { return Ok(None) };
+            let yaw = world.resource::<RiggingState>().front_yaw(world.resource::<DocumentState>().asset_root(), preview);
+            let expected = Quat::from_rotation_y(yaw) * Vec3::X;
+            if !matches!(world.get::<Projection>(camera), Some(Projection::Orthographic(_)))
+                || !world.get::<Transform>(camera).is_some_and(|transform| (transform.rotation * Vec3::Z).dot(expected) > 0.9999)
+            {
+                return Ok(None); // 等侧视真实生效，确保下一次命中的是可见的正 Z 端点。
+            }
+            if !click_asset_matching(
+                world, run, window, |axis: &SceneEditorOrientationAxisEndpoint| axis.world_axis == Vec3::Z && axis.positive,
             ) {
                 return Ok(None);
             }
@@ -676,16 +760,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         Phase::FrontView => {
             let preview = world.resource::<AssetPreviewState>();
             let Some(camera) = preview.validation_camera() else { return Ok(None); };
-            if !matches!(world.get::<Projection>(camera), Some(Projection::Orthographic(_))) {
-                return Ok(None);
-            }
             let yaw = world.resource::<RiggingState>().front_yaw(
                 world.resource::<DocumentState>().asset_root(), preview,
             );
             let transform = world.get::<Transform>(camera).ok_or("资产预览相机没有位姿")?;
             let expected = Quat::from_rotation_y(yaw) * Vec3::Z;
-            if (transform.rotation * Vec3::Z).dot(expected) < 0.9999 {
-                return Err("点击模型方向球正 Z 后，正交相机没有对准人物正面".into());
+            if !matches!(world.get::<Projection>(camera), Some(Projection::Orthographic(_)))
+                || (transform.rotation * Vec3::Z).dot(expected) < 0.9999
+            {
+                capture_waiting(world, run, "front-view-wait.png");
+                return Ok(None); // 点击回执与相机同步可能相差一帧；超时仍会报告未对准。
             }
             run.front_view = true;
             Phase::AimMarker
@@ -818,6 +902,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let button = run.click.map(|(entity, _)| entity)
                 .or_else(|| animation_picker_button(world, &run.assets, IDLE, AnimationPickerStep::OpenFile));
             if !click_entity(world, run, window, button) {
+                capture_waiting(world, run, "picker-wait.png");
                 return Ok(None);
             }
             Phase::Preview
@@ -928,6 +1013,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 at_release: None,
                 enlarged: None,
                 after: None,
+                fast_before: None,
+                fast_after: None,
+                fast_height: None,
             });
             if witness.entity != dock.splitter || dock.dragging {
                 return Err("开始拖动前，时间轴分隔条的身份或鼠标捕获异常".into());
@@ -978,8 +1066,63 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 Phase::ExpandedTimelineImage
             } else {
                 witness.after = Some(sizes);
-                Phase::MotionImage
+                Phase::FastAwayDivider
             }
+        }
+        Phase::FastAwayDivider => {
+            let Some(dock) = timeline_dock_probe(world) else { return Ok(None) };
+            let witness = run.divider.as_mut().ok_or("缺少分隔条拖动记录")?;
+            if witness.entity != dock.splitter || dock.dragging {
+                return Err("快速拖动前分隔条身份或鼠标捕获异常".into());
+            }
+            let scale = f64::from(world.get::<Window>(window).unwrap().scale_factor());
+            witness.destination = dock.splitter_center.as_dvec2() - DVec2::Y * 40.0 * scale;
+            move_cursor(world, window, witness.destination);
+            Phase::FastBatchDivider
+        }
+        Phase::FastBatchDivider => {
+            let Some(dock) = timeline_dock_probe(world) else { return Ok(None) };
+            let witness = run.divider.as_mut().ok_or("缺少分隔条拖动记录")?;
+            if witness.entity != dock.splitter { return Err("快速拖动前分隔条换代".into()); }
+            let target = world.get::<Window>(window).unwrap();
+            let scale = f64::from(target.scale_factor());
+            let away = target.physical_cursor_position().is_some_and(|cursor| cursor.distance(witness.destination.as_vec2()) < 2.0);
+            if !away || world.get::<UiInteraction>(dock.splitter) != Some(&UiInteraction::None) {
+                move_cursor(world, window, witness.destination);
+                return Ok(None);
+            }
+            if world.get::<feathrise_editor_ui::animation_timeline::DockSplitter>(dock.splitter).is_none() {
+                return Err("GLB 时间轴未使用共享分隔条".into());
+            }
+            witness.fast_before = Some(Vec2::new(dock.canvas_height, dock.timeline_height));
+            let start = dock.splitter_center.as_dvec2();
+            drag_window_in_one_batch(world, window, start, start - DVec2::Y * 30.0 * scale);
+            Phase::FastVerifyDivider
+        }
+        Phase::FastVerifyDivider => {
+            let Some(dock) = timeline_dock_probe(world).filter(|dock| !dock.dragging) else { return Ok(None) };
+            let witness = run.divider.as_mut().ok_or("缺少快速拖动记录")?;
+            let sizes = Vec2::new(dock.canvas_height, dock.timeline_height);
+            let delta = sizes - witness.fast_before.ok_or("缺少快速拖动前布局")?;
+            if delta.x > -12.0 || delta.y < 12.0 { return Ok(None); }
+            let scale = world.get::<Window>(window).unwrap().scale_factor();
+            if witness.entity != dock.splitter || (delta.x + delta.y).abs() > 4.0 * scale {
+                return Err("GLB 快速拖动没有同步调整画布与时间轴".into());
+            }
+            verify_divider_order(dock.splitter_center.y, dock.canvas_bottom, dock.timeline_top)?;
+            witness.fast_after = Some(sizes);
+            witness.fast_height = Some(world.resource::<feathrise_editor_core::animation_timeline::DockLayout>().preferred_height);
+            Phase::FastSettledDivider
+        }
+        Phase::FastSettledDivider => {
+            let Some(dock) = timeline_dock_probe(world) else { return Ok(None) };
+            let witness = run.divider.as_ref().ok_or("缺少快速拖动记录")?;
+            let sizes = Vec2::new(dock.canvas_height, dock.timeline_height);
+            let layout = world.resource::<feathrise_editor_core::animation_timeline::DockLayout>();
+            if dock.dragging || (layout.preferred_height - witness.fast_height.ok_or("缺少快速拖动高度")?).abs() > 1e-4
+                || !sizes.abs_diff_eq(witness.fast_after.ok_or("缺少快速拖动后布局")?, 2.0)
+            { return Err("GLB 快速拖动松开后未保留高度或仍有捕获".into()); }
+            Phase::MotionImage
         }
         Phase::ExpandedTimelineImage => {
             let filename = if run.reopen { "walk-timeline-expanded.png" } else { "idle-timeline-expanded.png" };
@@ -1095,6 +1238,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 "before": dock.before.to_array(),
                 "dragged_up": dock.enlarged.ok_or("缺少向上拖动证据")?.to_array(),
                 "dragged_down": dock.after.ok_or("缺少向下拖动证据")?.to_array(),
+                "fast_drag": { "prehover": false,
+                    "before": dock.fast_before.ok_or("缺少快速拖动前尺寸")?.to_array(),
+                    "after": dock.fast_after.ok_or("缺少快速拖动后尺寸")?.to_array(),
+                    "released": true, "retained_next_frame": true },
             });
             motion["gltf_tree_and_map_restore_verified"] = json!(run.gltf_tree_verified);
             motion["preview_grid_and_shading_controls_verified"] = json!(!run.reopen);
@@ -1110,7 +1257,25 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
     eprintln!("人形绑骨验收 {:?} -> {next:?}（{} ms）", run.phase, run.phase_started.elapsed().as_millis());
     run.phase = next;
     run.phase_started = Instant::now();
+    run.waiting_snapshot = false;
     Ok(None)
+}
+
+/// 等待超出常规数帧时留存真实窗口，供阶段超时报错定位。
+fn capture_waiting(world: &mut World, run: &mut Run, name: &str) {
+    if !run.waiting_snapshot && run.phase_started.elapsed() > Duration::from_secs(5) {
+        run.waiting_snapshot = true;
+        world.spawn(Screenshot::primary_window()).observe(
+            bevy::render::view::screenshot::save_to_disk(run.root.join(name)),
+        );
+    }
+}
+
+/// 取同一资产相机的配置和实际网格附件，避免只验按钮偏好而漏掉渲染同步。
+fn grid_state(world: &World) -> Option<(bool, bool)> {
+    let preference = world.get_resource::<AssetPreviewNavigation>()?.snapping.show_grid;
+    let camera = world.get_resource::<AssetPreviewState>()?.validation_camera()?;
+    Some((preference, world.get::<GridView>(camera).is_some()))
 }
 
 fn diagnostics(world: &mut World, run: &Run) -> Value {
@@ -1149,9 +1314,103 @@ fn diagnostics(world: &mut World, run: &Run) -> Value {
         "splitter_y": dock.splitter_center.y, "canvas_bottom": dock.canvas_bottom,
         "timeline_top": dock.timeline_top,
     }));
+    // 列出截图阶段的每一项真实等待条件，避免超时时把树、相机和渲染误判成同一个故障。
+    let tree_rows = gltf_tree_validation(world);
+    let tree_header = gltf_tree::validation_header(world);
+    let camera = world.get_resource::<AssetPreviewState>().and_then(AssetPreviewState::validation_camera);
+    let camera_state = camera.map(|entity| json!({
+        "entity": format!("{entity:?}"),
+        "host": world.get::<ViewportCamera>(entity).map(|host| format!("{:?}", host.0)),
+        "active": world.get::<Camera>(entity).map(|camera| camera.is_active),
+        "projection": world.get::<Projection>(entity).map(|projection| format!("{projection:?}")),
+        "atmosphere": world.get::<AtmosphereSettings>(entity).is_some(),
+        "shading": world.get::<ShadingView>(entity).map(|view| view.options.to_array()),
+        "transform": world.get::<Transform>(entity).map(|value| format!("{value:?}")),
+        "global_transform": world.get::<GlobalTransform>(entity).map(|value| value.to_matrix().to_cols_array()),
+        "layers": world.get::<RenderLayers>(entity).map(|value| format!("{value:?}")),
+    }));
+    let root = world.get_resource::<AssetPreviewState>().and_then(AssetPreviewState::current_model_root);
+    let root_state = root.map(|entity| json!({
+        "entity": format!("{entity:?}"),
+        "visibility": world.get::<Visibility>(entity).map(|value| format!("{value:?}")),
+        "inherited": world.get::<InheritedVisibility>(entity).map(|value| value.get()),
+        "layers": world.get::<RenderLayers>(entity).map(|value| format!("{value:?}")),
+    }));
+    let mesh_entities: Vec<_> = world.query_filtered::<Entity, With<Mesh3d>>().iter(world)
+        .filter(|&entity| std::iter::successors(Some(entity), |entity| world.get::<ChildOf>(*entity).map(ChildOf::parent))
+            .any(|entity| Some(entity) == root)).collect();
+    let meshes: Vec<_> = mesh_entities.into_iter().map(|entity| {
+        let material = world.get::<MeshMaterial3d<StandardMaterial>>(entity)
+            .and_then(|handle| world.get_resource::<Assets<StandardMaterial>>().and_then(|assets| assets.get(&handle.0)));
+        json!({
+            "entity": format!("{entity:?}"), "name": world.get::<Name>(entity).map(Name::as_str),
+            "visibility": world.get::<Visibility>(entity).map(|value| format!("{value:?}")),
+            "inherited": world.get::<InheritedVisibility>(entity).map(|value| value.get()),
+            "visible": world.get::<ViewVisibility>(entity).map(|value| value.get()),
+            "camera_visible": camera.and_then(|camera| world.get::<VisibleEntities>(camera))
+                .map(|visible| visible.entities.values().any(|entries| entries.contains(&entity))),
+            "layers": world.get::<RenderLayers>(entity).map(|value| format!("{value:?}")),
+            "global_transform": world.get::<GlobalTransform>(entity).map(|value| value.to_matrix().to_cols_array()),
+            "aabb": world.get::<Aabb>(entity).map(|value| format!("{value:?}")),
+            "material": material.map(|material| json!({
+                "base_color": format!("{:?}", material.base_color),
+                "alpha_mode": format!("{:?}", material.alpha_mode),
+                "double_sided": material.double_sided, "cull_mode": format!("{:?}", material.cull_mode),
+            })),
+        })
+    }).collect();
+    let bounds = world.get_resource::<AssetPreviewState>().and_then(|preview| preview.model_bounds)
+        .map(|bounds| json!({"min": bounds.minimum.to_array(), "max": bounds.maximum.to_array()}));
+    let view = world.get_resource::<AssetPreviewNavigation>().map(|navigation| format!("{:?}", navigation.view));
+    let region = motion_region(world).map(|region| format!("{region:?}"));
+    let picker = animation_picker_diagnostics(world, &run.assets);
     json!({"preview": preview, "rigging": rigging, "buttons": buttons, "click": format!("{:?}", run.click),
         "window": window, "file_properties": properties, "motion": motion, "timeline": dock,
+        "tree_rows": tree_rows, "tree_header": tree_header.map(|(entity, docked)| json!({
+            "entity": format!("{entity:?}"), "docked": docked,
+        })), "camera": camera_state, "capture_region": region,
+        "model_root": root_state, "meshes": meshes, "model_bounds": bounds, "view": view,
+        "animation_picker": picker,
+        "grid_initial": run.grid_initial, "grid_state": grid_state(world),
+        "capture_pending": run.capture.is_some(), "capture_note": run.capture_note,
         "expected_tabs": format!("{:?}", run.tabs)})
+}
+
+/// 文件选择器依次依赖开窗、目录快照、真实文件行和片段展开按钮；仅记录夹具资产。
+pub(super) fn animation_picker_diagnostics(world: &mut World, assets: &Path) -> Value {
+    let asset_root = crate::ui::external_files::platform_path(assets);
+    let picker_ids: Vec<_> = world.get_resource::<FileManagerState>().into_iter()
+        .flat_map(|files| files.windows.iter().filter(|window| window.is_animation_picker()).map(|window| window.id))
+        .collect();
+    let file_windows = world.get_resource::<FileManagerState>().map(|files| json!({
+        "focused": files.focused, "notice": files.notice, "owns_mouse": files.owns_mouse(),
+        "windows": files.windows.iter().filter(|window| window.is_animation_picker()).map(|window| json!({
+            "id": window.id, "minimized": window.minimized, "loading": window.loading,
+            "path": window.path.strip_prefix(&asset_root).ok().map(|path| path.to_string_lossy()),
+            "requested": window.requested_path.strip_prefix(&asset_root).ok().map(|path| path.to_string_lossy()),
+            "error": window.error,
+            "first": window.first, "revision": window.revision,
+            "entries": window.entries.iter().filter(|entry| entry.path.starts_with(&asset_root))
+                .map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    }));
+    let rows: Vec<_> = world.query::<(Entity, &FileRow)>().iter(world)
+        .filter(|(_, row)| picker_ids.contains(&row.window) && row.path.as_ref().is_some_and(|path| path.starts_with(&asset_root)))
+        .map(|(entity, _)| entity).collect();
+    let file_rows: Vec<_> = world.query::<(Entity, &FileRow, &Node, &ComputedNode)>().iter(world)
+        .filter(|(entity, _, _, _)| rows.contains(entity))
+        .map(|(entity, row, node, computed)| json!({
+            "entity": format!("{entity:?}"), "window": row.window,
+            "path": row.path.as_ref().and_then(|path| path.strip_prefix(&asset_root).ok()).map(|path| path.to_string_lossy()),
+            "display": format!("{:?}", node.display), "size": computed.size().to_array(),
+        })).collect();
+    let file_expanders: Vec<_> = world.query::<(&ClipExpander, &Node, &ComputedNode)>().iter(world)
+        .filter(|(expander, _, _)| rows.contains(&expander.row))
+        .map(|(expander, node, computed)| json!({
+            "row": format!("{:?}", expander.row), "display": format!("{:?}", node.display),
+            "size": computed.size().to_array(),
+        })).collect();
+    json!({"windows": file_windows, "rows": file_rows, "expanders": file_expanders})
 }
 
 fn active_model_tab(world: &World, path: &str) -> Option<TabWitness> {
@@ -1283,6 +1542,20 @@ fn click_matching<T: Component>(world: &mut World, run: &mut Run, window: Entity
     click_filtered::<T, ()>(world, run, window, matches)
 }
 
+fn click_asset_matching<T: Component>(world: &mut World, run: &mut Run, window: Entity, matches: impl Fn(&T) -> bool) -> bool {
+    // 共享工具栏和方向球都有两个实例，验收必须命中资产宿主而非隐藏的场景实例。
+    let entity = run.click.map(|(entity, _)| entity).or_else(|| world
+        .query::<(Entity, &T, &ViewportHost, &Node, &ComputedNode, Option<&InteractionDisabled>, Option<&Visibility>)>()
+        .iter(world)
+        .find(|(_, marker, host, node, computed, disabled, visibility)| {
+            **host == ViewportHost::Asset && matches(marker) && node.display != Display::None
+                && *visibility != Some(&Visibility::Hidden)
+                && computed.size().min_element() > 1.0 && disabled.is_none()
+        })
+        .map(|(entity, ..)| entity));
+    click_entity(world, run, window, entity)
+}
+
 fn click_filtered<T: Component, F: QueryFilter>(
     world: &mut World,
     run: &mut Run,
@@ -1295,6 +1568,13 @@ fn click_filtered<T: Component, F: QueryFilter>(
     };
     let Some(entity) = entity else { return false };
     click_entity(world, run, window, Some(entity))
+}
+
+/// 共享视口验收通过原按钮切换侧栏与中央，不能直接修改工作区状态。
+pub(crate) fn viewport_expand_button(world: &mut World) -> Option<Entity> {
+    visible_button::<AssetPreviewWorkspaceAction, ()>(world, |action| {
+        *action == AssetPreviewWorkspaceAction::ToggleExpand
+    })
 }
 
 fn visible_button<T: Component, F: QueryFilter>(
@@ -1334,7 +1614,13 @@ pub(super) fn click_window_entity(
         return false;
     };
     let physical = transform.affine().translation.as_dvec2();
-    move_cursor(world, window, physical);
+    if world.get::<Window>(window).and_then(Window::physical_cursor_position)
+        .is_none_or(|current| current.distance_squared(physical.as_vec2()) > 0.25)
+    {
+        // 命中状态属于上一帧；移动到新布局中心后先等 UI picking 更新，不能立刻按旧悬停。
+        move_cursor(world, window, physical);
+        return false;
+    }
     match *click {
         None => *click = Some((entity, false)),
         Some((_, false)) if world.get::<UiInteraction>(entity) == Some(&UiInteraction::Hovered) => {
@@ -1363,6 +1649,14 @@ pub(super) fn click_window_entity(
         _ => {}
     }
     false
+}
+
+/// 同帧窗口事件按起点、按下、终点、释放的顺序到达，供两个时间轴宿主共用验收。
+pub(crate) fn drag_window_in_one_batch(world: &mut World, window: Entity, start: DVec2, end: DVec2) {
+    move_cursor(world, window, start);
+    window_event(world, MouseButtonInput { window, button: MouseButton::Left, state: ButtonState::Pressed });
+    move_cursor(world, window, end);
+    window_event(world, MouseButtonInput { window, button: MouseButton::Left, state: ButtonState::Released });
 }
 
 pub(super) fn move_cursor(world: &mut World, window: Entity, physical: DVec2) {
@@ -1420,7 +1714,10 @@ fn capture(world: &mut World, run: &mut Run, filename: &str, region: Option<URec
         {
             Ok(result) => {
                 run.capture = None;
-                result
+                result.map(|(complete, note)| {
+                    run.capture_note = Some(note);
+                    complete
+                })
             }
             Err(mpsc::TryRecvError::Empty) => Ok(false),
             Err(mpsc::TryRecvError::Disconnected) => Err("实际 GPU 截图没有回执".into()),
@@ -1429,6 +1726,10 @@ fn capture(world: &mut World, run: &mut Run, filename: &str, region: Option<URec
     let (sender, receiver) = mpsc::sync_channel(1);
     let path = run.root.join(filename);
     let verify_sky = filename == "gltf-tree.png";
+    // 最多每两秒保留一次失败画面，便于区分GPU空画布与像素阈值问题。
+    let diagnostic_path = (verify_sky && run.capture_last_saved.is_none_or(|time| time.elapsed() >= Duration::from_secs(2)))
+        .then(|| run.root.join("gltf-tree-last.png"));
+    if diagnostic_path.is_some() { run.capture_last_saved = Some(Instant::now()); }
     let perspective = world.get_resource::<AssetPreviewState>()
         .and_then(AssetPreviewState::validation_camera)
         .and_then(|camera| world.get::<Projection>(camera))
@@ -1437,7 +1738,7 @@ fn capture(world: &mut World, run: &mut Run, filename: &str, region: Option<URec
     world
         .spawn(Screenshot::primary_window())
         .observe(move |event: On<ScreenshotCaptured>| {
-            let (image, path, sender) = (event.image.clone(), path.clone(), sender.clone());
+            let (image, path, sender, diagnostic_path) = (event.image.clone(), path.clone(), sender.clone(), diagnostic_path.clone());
             IoTaskPool::get()
                 .spawn(async move {
                     let result = image
@@ -1460,29 +1761,35 @@ fn capture(world: &mut World, run: &mut Run, filename: &str, region: Option<URec
                                             b.saturating_sub(r) > 12
                                         }).count();
                                     if blue < 32 {
-                                        return Ok(false);
+                                        if let Some(path) = &diagnostic_path { let _ = image.save(path); }
+                                        return Ok((false, format!("大气蓝色像素不足：{blue}/32，样本宽度 {sky_width}")));
                                     }
                                 }
-                                // 透视夹具的地平线在画布中心上方。只在下半区比较模型与背景，
-                                // 避免大气先就绪时把地平线误判成已渲染的角色。
+                                // 排除地平线并以同一行两侧为背景；网格已由真实按钮关闭，
+                                // 不能把天空、地面色差或参考格线当作人物通过验收。
                                 let model_top = if perspective {
-                                    region.min.y + (max.y - region.min.y) / 2
+                                    (region.min.y + (max.y - region.min.y) / 2 + 8).min(max.y)
                                 } else {
                                     region.min.y
                                 };
-                                let background = pixels.get_pixel(region.min.x, model_top).0;
                                 let foreground = (model_top..max.y)
-                                    .flat_map(|y| (region.min.x..max.x).map(move |x| (x, y)))
-                                    .filter(|&(x, y)| pixels.get_pixel(x, y).0.iter().zip(background)
-                                        .any(|(value, clear)| value.abs_diff(clear) > 16))
+                                    .flat_map(|y| {
+                                        let left = pixels.get_pixel(region.min.x, y).0;
+                                        let right = pixels.get_pixel(max.x - 1, y).0;
+                                        let pixels = &pixels;
+                                        (region.min.x..max.x).filter(move |&x| pixels.get_pixel(x, y).0.iter()
+                                            .zip(left).zip(right)
+                                            .any(|((&value, left), right)| value.abs_diff(left) > 16 && value.abs_diff(right) > 16))
+                                    })
                                     .take(128)
                                     .count();
                                 if foreground < 128 {
                                     // 渲染准备落后于 CPU 姿态时重取新帧，空画布不得通过验收。
-                                    return Ok(false);
+                                    if let Some(path) = &diagnostic_path { let _ = image.save(path); }
+                                    return Ok((false, format!("模型前景像素不足：{foreground}/128")));
                                 }
                             }
-                            image.save(path).map(|()| true).map_err(|error| error.to_string())
+                            image.save(path).map(|()| (true, "截图和像素检查通过".into())).map_err(|error| error.to_string())
                         });
                     let _ = sender.send(result);
                 })

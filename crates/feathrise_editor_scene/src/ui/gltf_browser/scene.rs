@@ -22,7 +22,12 @@ use crate::ui::scene_sidebar::{
 #[derive(Component, Clone, Default)]
 pub(crate) struct SceneTreeRootRow;
 #[derive(Component, Clone, Default)]
+pub(crate) struct SceneTreePanel;
+#[derive(Component, Clone, Default)]
 pub(crate) struct SceneTreeContents;
+/// 登记场景专属内容不属于未登记的 GLB 来源。
+#[derive(Component, Clone, Default)]
+pub(crate) struct SceneOnlyTreeContent;
 
 /// 类型图标不独占输入，由树行或其展开控件接收点击。
 pub(super) fn gltf_row_icon() -> impl Scene {
@@ -34,13 +39,13 @@ pub(super) fn gltf_row_icon() -> impl Scene {
 pub(crate) fn scene_tree_root_row() -> impl Scene {
     let row = SceneEditorGltfBrowserRow { slot: 0, entry_index: None, entries_revision: 0, main_glb: None };
     bsn! { SceneTreeRootRow ~{Name::new("主场景根")} InteractionButton SceneObjectRow::default() bevy::ui::RelativeCursorPosition::default()
-        ~{row}
+        ~{row} crate::ui::asset_preview::gltf_tree::Slot::default()
         Node { display: Display::None, width: percent(100), min_width: px(0), height: px(25), flex_shrink: 0.0,
             padding: UiRect { left: tree_root_row_left(), right: px(5), ..UiRect::ZERO }, align_items: AlignItems::Center, column_gap: px(TREE_BRANCH_GAP),
             border: UiRect::all(px(TREE_ROOT_BORDER)), border_radius: BorderRadius::all(px(3)), overflow: Overflow::clip_x() }
         BackgroundColor(colors::PANEL_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            @tree_object_branch_button() PlacementTreeExpander::default() bevy::ui::InteractionDisabled Visibility::Hidden Pickable::IGNORE--
+            @tree_object_branch_button() PlacementTreeExpander::default() crate::ui::asset_preview::gltf_tree::Branch::default() bevy::ui::InteractionDisabled Visibility::Hidden Pickable::IGNORE--
             GltfRowCaption Pickable::IGNORE
             Node { align_items: AlignItems::Center, column_gap: px(TREE_CAPTION_GAP), flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }
             Children [
@@ -65,8 +70,11 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
             overflow: Overflow::clip(), // 超长路径和极低窗口不越出右栏。
         }
         Children [
-            @crate::ui::scene_layers::panel()-- // 独立作者内容与摆放共用同一场景树。
-            @crate::ui::subscenes::panel()-- // 子场景引用属于正式场景树，加载期间也保留可选来源行。
+            SceneOnlyTreeContent Node { width: percent(100), flex_direction: FlexDirection::Column }
+            Children [
+                @crate::ui::scene_layers::panel()-- // 独立作者内容与摆放共用同一场景树。
+                @crate::ui::subscenes::panel()
+            ]--
 
                 SceneEditorGltfBrowserList SceneObjectListScroll
                 bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()

@@ -3,14 +3,29 @@
 mod components;
 mod scene;
 mod wrapping;
+mod presentation;
+mod input;
+
+use bevy::prelude::*;
 
 pub(super) use components::{ViewportBrushParameters, ViewportToolbarScroll};
 #[cfg(feature = "validation")]
 pub(super) use components::ViewportToolbarExpandButton;
-pub(super) use scene::{
-    control_group, control_surface, control_text, toolbar_layout, viewport_toolbar,
-};
-pub(crate) use wrapping::install;
+#[cfg(test)]
+pub(super) use scene::viewport_toolbar;
+pub(crate) use scene::viewport_toolbar_for;
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use components::ViewportToolbarShell;
+pub(crate) fn install(app: &mut bevy::prelude::App) {
+    wrapping::install(app);
+    app.add_systems(Update, input::handle.in_set(crate::SceneEditorSystemSet::Input)
+        .after(feathrise_editor_ui::update_editor_button_clicks)
+        .after(crate::ui::asset_preview::AssetPreviewInputSet)
+        .after(crate::authoring::mesh_edit::MeshEditInput)
+        .before(crate::viewport::placement_move::handle_placement_move)
+        .before(crate::viewport::control_editor_viewport));
+    app.add_systems(bevy::prelude::Update, presentation::sync.in_set(crate::SceneEditorSystemSet::Presentation));
+}
 
 #[cfg(test)]
 mod tests;

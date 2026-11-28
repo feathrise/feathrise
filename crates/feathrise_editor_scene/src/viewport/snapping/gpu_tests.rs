@@ -6,7 +6,7 @@ use crate::{
     ui::{
         gltf_browser::EditorGltfBrowserState, vegetation_preset_editor::VegetationPresetEditorState,
     },
-    viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
+    viewport::{components::{ViewportCamera, ViewportHost}, multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -351,6 +351,15 @@ fn changed_pixels(on: &[u8], off: &[u8]) -> usize {
     }).count()
 }
 
+// 网格使用公共观察状态确定工作平面；夹具切换测试相机时须同步这份状态。
+fn set_grid_view(app: &mut App, direction: crate::types::EditorView, orthographic: bool) {
+    let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+    editor.view = direction;
+    editor.orthographic = orthographic;
+    let mut view = app.world_mut().resource_mut::<SceneEditorViewportState>();
+    (view.yaw, view.pitch) = feathrise_editor_core::viewport::orbit_angles_from_view(direction);
+}
+
 /// 局部投影验收不取全图最大值，避免远处任意一条格线替指定相位通过。
 fn projected_delta(app: &App, camera: Entity, point: Vec3, on: &[u8], off: &[u8]) -> u8 {
     let world = app.world();
@@ -429,9 +438,9 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
         editor.open = true;
-        editor.view = crate::types::EditorView::Top;
         editor.cursor_world = None;
     }
+    set_grid_view(app, crate::types::EditorView::Top, true);
     {
         let mut settings = app.world_mut().resource_mut::<EditorSettings>();
         settings.editor_snapping.mode = feathrise_editor_core::EditorSnapMode::WorldGrid;
@@ -516,7 +525,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     let (front_width, front_delta) = wire_line_profile(app, camera, Vec3::new(1.0, 1.35, 0.0), &front, &off);
     assert!((1..=2).contains(&front_width) && (4..=45).contains(&front_delta),
         "关闭场景背景后，正视的空白区必须保留普通细格：宽{front_width}px，亮差{front_delta}");
-    app.world_mut().resource_mut::<SceneEditorState>().view = crate::types::EditorView::Side;
+    set_grid_view(app, crate::types::EditorView::Side, true);
     *app.world_mut().get_mut::<Transform>(camera).unwrap() =
         Transform::from_xyz(18.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
     for _ in 0..4 { app.update(); }
@@ -524,7 +533,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     assert_wire_axis(app, camera, &side, Vec3::new(0.0, 0.0, 2.35), 1, "水平Z绿");
     assert_wire_axis(app, camera, &side, Vec3::new(0.0, 2.35, 0.0), 2, "竖直Y蓝");
 
-    app.world_mut().resource_mut::<SceneEditorState>().view = crate::types::EditorView::Top;
+    set_grid_view(app, crate::types::EditorView::Top, true);
     *app.world_mut().get_mut::<Transform>(camera).unwrap() =
         Transform::from_xyz(0.0, 180.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z);
     *app.world_mut().get_mut::<Projection>(camera).unwrap() = Projection::Orthographic(OrthographicProjection {
@@ -533,7 +542,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
     }); // extent仍为20：基础格间距不变，旧65×65窗口会在画面中留下明显边界。
     for (orthographic, name) in [(true, "orthographic"), (false, "perspective")] {
         if !orthographic {
-            app.world_mut().resource_mut::<SceneEditorState>().view = crate::types::EditorView::Perspective;
+            set_grid_view(app, crate::types::EditorView::Perspective, false);
             *app.world_mut().get_mut::<Transform>(camera).unwrap() =
                 Transform::from_xyz(0.0, 10.0, 10.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y);
             *app.world_mut().get_mut::<Projection>(camera).unwrap() =
@@ -551,7 +560,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
 
     // 20000米高空时，先转世界再相减的near/mid会丢失小方向差；用CPU公开投影核验实际主格相位。
     // near=.05使旧f32差分约为.048828，斜离中心NDC≈.64处会漂移约5px，不能被±1px容差掩盖。
-    app.world_mut().resource_mut::<SceneEditorState>().view = crate::types::EditorView::Top;
+    set_grid_view(app, crate::types::EditorView::Top, false);
     let previous_extent = app.world().resource::<SceneEditorViewportState>().extent;
     app.world_mut().resource_mut::<SceneEditorViewportState>().extent = 20_000.0;
     *app.world_mut().get_mut::<Transform>(camera).unwrap() =
@@ -587,7 +596,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
 
     // 平移不重置世界相位，非整数观察中心也不能把网格跟随镜头滑动。
     let center = Vec3::new(173.3, 0.0, -239.7);
-    app.world_mut().resource_mut::<SceneEditorState>().view = crate::types::EditorView::Top;
+    set_grid_view(app, crate::types::EditorView::Top, true);
     app.world_mut().resource_mut::<SceneEditorViewportState>().center = center;
     *app.world_mut().get_mut::<Transform>(camera).unwrap() =
         Transform::from_translation(center + Vec3::Y * 18.0).looking_at(center, Vec3::NEG_Z);
@@ -619,6 +628,7 @@ fn verify_wire_reference(app: &mut App, target: Handle<Image>, camera: Entity, r
         settings.editor_snapping.show_grid = false;
     }
     app.world_mut().resource_mut::<SceneEditorViewportState>().center = origin;
+    app.world_mut().resource_mut::<SceneEditorState>().orthographic = false;
     *app.world_mut().get_mut::<Transform>(camera).unwrap() =
         Transform::from_translation(origin + Vec3::Y * 18.0).looking_at(origin, Vec3::NEG_Z);
     *app.world_mut().get_mut::<Projection>(camera).unwrap() = Projection::Perspective(PerspectiveProjection::default());
@@ -703,7 +713,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
             |error, _, _| panic!("无限参考网格GPU验证失败：{error:?}"),
         ))
         .add_systems(Startup, configure_grid)
-        .add_systems(Update, draw_grid);
+        .add_systems(Update, (draw_grid, sync_reference_grid));
     crate::viewport::shading::install_grid_gpu_validation(&mut app);
     let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let map = draft.scene_id.clone();
@@ -725,6 +735,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
         .world_mut()
         .spawn((
             crate::components::SceneEditorCamera,
+            ViewportCamera(ViewportHost::Scene),
             Camera3d::default(),
             RenderTarget::from(target.clone()),
             Transform::from_xyz(13.0, 11.0, 16.0).looking_at(Vec3::new(5.0, 0.0, 5.0), Vec3::Y),
@@ -827,6 +838,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
         ("sand-back", false, true, false, true, false),
         ("sand-top", false, true, false, false, true),
     ] {
+        set_grid_view(&mut app, if orthographic { crate::types::EditorView::Top } else { crate::types::EditorView::Perspective }, orthographic);
         {
             let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
             let mut ground_material = materials.get_mut(&material).unwrap();
@@ -926,6 +938,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
     }
 
     // 【纹理与阴影验收】复用同一驻留地面、真实PBR与相机；只新增测试资产，不读取/写回场景或偏好。
+    set_grid_view(&mut app, crate::types::EditorView::Perspective, false);
     let texture = app
         .world_mut()
         .resource_mut::<Assets<Image>>()

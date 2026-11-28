@@ -8,7 +8,7 @@ mod entries; // 可见场景树按固定操作/输出预算分帧构建并在完
 mod helpers; // Scene0遍历、稳定引用校验和可见行组合保持为无系统参数的纯逻辑。
 mod retirement; // 旧活动树、签名、Scene草稿与资产缓存按固定预算分帧析构。
 mod scene; // 右栏上半区的BSN静态外壳。
-pub(crate) use scene::{SceneTreeContents, SceneTreeRootRow, scene_tree_root_row};
+pub(crate) use scene::{SceneOnlyTreeContent, SceneTreeContents, SceneTreePanel, SceneTreeRootRow, scene_tree_root_row};
 mod scene_build; // Scene0根发现、DFS与路径物化均按固定预算分帧并原子采用。
 mod signature; // 全部摆放结构签名按每帧记录预算渐进生成。
 mod systems; // 固定行池、连续滚动、展开点击与样式同步系统。
@@ -39,7 +39,7 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
 pub(crate) use cache::refresh_gltf_browser_cache; // Tasks阶段只处理展开需求和固定加载预算。
 pub(crate) use helpers::{mesh_index_from_primitive_label, stable_mesh_reference}; // 视口点击复用Scene0稳定网格身份规则。
 pub(crate) use systems::{
-    handle_gltf_browser_input, spawn_gltf_browser_rows, sync_gltf_browser_rows,
+    handle_gltf_browser_input, spawn_gltf_browser_rows, sync_gltf_browser_rows, GltfRowCaption,
 }; // lib.rs按Input与Presentation阶段显式注册。
 
 /// 每帧最多逐条检查的WorldAsset事件；超出时保守失效全部当前需求并O(1)清空其余reader。

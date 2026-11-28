@@ -148,6 +148,7 @@ pub fn select_channel(world: &mut World, identity: KeyIdentity) -> Result<Entity
                 slot: 0,
                 binding,
                 index: Some(identity.channel),
+                group: None,
             },
             EditorButtonClick::triggered(),
         ))

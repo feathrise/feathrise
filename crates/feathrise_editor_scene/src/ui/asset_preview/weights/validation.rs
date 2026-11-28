@@ -6,9 +6,9 @@ use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, OpenAssetPreview,
     animation::rig_animation_probe,
     rigging::{RigAction, RiggingState},
-    rigging_validation::{AnimationPickerStep, animation_picker_button},
+    rigging_validation::{AnimationPickerStep, animation_picker_button, animation_picker_diagnostics,
+        click_window_entity as click_fixture_window},
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase},
-    view_toolbar::Action as ViewAction,
 };
 use super::{
     panel::{Action, Field}, resources::WeightEditor,
@@ -27,7 +27,7 @@ use crate::{
         vegetation_preset_editor::VegetationPresetEditorState,
         viewport_toolbar::{ViewportToolbarExpandButton, ViewportToolbarScroll},
     },
-    viewport::placement_move::MoveCamera,
+    viewport::{components::ViewportHost, placement_move::MoveCamera, snapping::{SnapAction, SnapButton}},
     workbench::WorkbenchHeaderItem,
 };
 use bevy::{
@@ -39,7 +39,7 @@ use bevy::{
     ui::{InteractionDisabled, UiGlobalTransform},
     window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
-use feathrise_editor_ui::{EditorButtonClick, NumericInputDisabled, NumericInputValue, UiInteraction};
+use feathrise_editor_ui::{EditorButtonClick, NumericInputDisabled, NumericInputValue};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -48,6 +48,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+mod tree;
 
 const MODEL: &str = "人形_已绑骨.glb";
 const UNBOUND: &str = "人形.glb";
@@ -136,6 +138,7 @@ struct Run {
     phase: Phase,
     started: Instant,
     phase_started: Instant,
+    picker_snapshot: bool,
     click: Option<Entity>,
     window_click: Option<(Entity, bool)>,
     cursor: Vec2,
@@ -158,6 +161,9 @@ pub(in crate::ui::asset_preview) fn install(
     root: PathBuf,
     assets: PathBuf,
 ) -> Result<(), String> {
+    if std::env::var_os("FEATHRISE_RIG_VALIDATION_GLTF_TREE").is_some() {
+        return tree::install(app, root, assets);
+    }
     if std::env::var_os("FEATHRISE_RIG_VALIDATION_PROBLEM_FRAME").is_some() {
         return super::problem_validation::install(app, root, assets);
     }
@@ -195,6 +201,7 @@ pub(in crate::ui::asset_preview) fn install(
         phase: Phase::Locate,
         started: Instant::now(),
         phase_started: Instant::now(),
+        picker_snapshot: false,
         click: None,
         window_click: None,
         cursor: Vec2::ZERO,
@@ -288,8 +295,12 @@ fn visible_fields(world: &mut World) -> Vec<(Field, Entity, Vec2, Vec2)> {
 }
 
 fn toolbar(world: &mut World) -> Option<Entity> {
-    world.query_filtered::<(Entity, &ComputedNode), With<ViewportToolbarScroll>>()
-        .iter(world).find(|(_, node)| !node.is_empty()).map(|(entity, _)| entity)
+    let button = world.query::<(Entity, &SceneEditorActionButton, &ViewportHost)>()
+        .iter(world)
+        .find(|(_, action, host)| **host == ViewportHost::Asset && action.0 == EditorAction::ViewPerspective)?.0;
+    std::iter::successors(Some(button), |entity| world.get::<ChildOf>(*entity).map(ChildOf::parent))
+        .find(|&entity| world.get::<ViewportToolbarScroll>(entity).is_some()
+            && world.get::<ComputedNode>(entity).is_some_and(|node| !node.is_empty()))
 }
 
 fn ui_rect(world: &World, entity: Entity) -> Option<Rect> {
@@ -304,12 +315,11 @@ fn toolbar_contains(bar: Rect, control: Rect) -> bool {
 fn toolbar_left_visible(world: &mut World, row: Entity) -> Option<bool> {
     let bar = ui_rect(world, row)?;
     let scroll = world.get::<ScrollPosition>(row)?.x;
-    let views = world.query::<(Entity, &ViewAction)>()
+    let views = world.query::<(Entity, &SceneEditorActionButton, &ViewportHost)>()
         .iter(world)
-        .filter(|(_, action)| matches!(action, ViewAction::Direction(
-            EditorView::Perspective | EditorView::Top | EditorView::Front
-        )))
-        .map(|(entity, action)| (entity, *action))
+        .filter(|(_, action, host)| **host == ViewportHost::Asset && matches!(action.0,
+            EditorAction::ViewPerspective | EditorAction::ViewTop | EditorAction::ViewFront))
+        .map(|(entity, action, _)| (entity, action.0))
         .collect::<Vec<_>>();
     if views.len() != 3 {
         return None;
@@ -317,7 +327,7 @@ fn toolbar_left_visible(world: &mut World, row: Entity) -> Option<bool> {
     Some(scroll.abs() < 0.1 && views.into_iter().all(|(entity, action)| {
         ui_rect(world, entity).is_some_and(|button| {
             toolbar_contains(bar, button) && button.width() > 1.0
-                && (action != ViewAction::Direction(EditorView::Perspective)
+                && (action != EditorAction::ViewPerspective
                     || (button.min.x - bar.min.x).abs() <= 1.0)
         })
     }))
@@ -327,8 +337,16 @@ fn all_view_controls_fit(world: &mut World, row: Entity) -> Option<bool> {
     let bar = ui_rect(world, row)?;
     let computed = world.get::<ComputedNode>(row)?;
     let taller = computed.size().y * computed.inverse_scale_factor() > 32.5;
-    let mut controls = world.query_filtered::<Entity, With<ViewAction>>();
-    Some(taller && controls.iter(world).all(|entity| {
+    let views = world.query::<(Entity, &SceneEditorActionButton, &ViewportHost)>()
+        .iter(world).filter(|(_, action, host)| **host == ViewportHost::Asset && matches!(action.0,
+            EditorAction::ViewPerspective | EditorAction::ViewTop | EditorAction::ViewFront
+                | EditorAction::ViewSide | EditorAction::ToggleOrthographic | EditorAction::FocusSelected | EditorAction::FrameScene))
+        .map(|(entity, ..)| entity).collect::<Vec<_>>();
+    let snaps = world.query::<(Entity, &SnapButton, &ViewportHost)>()
+        .iter(world).filter(|(_, _, host)| **host == ViewportHost::Asset)
+        .map(|(entity, ..)| entity).collect::<Vec<_>>();
+    if views.len() != 7 || snaps.len() != 4 { return None; }
+    Some(taller && views.into_iter().chain(snaps).all(|entity| {
         ui_rect(world, entity).is_some_and(|button| {
             toolbar_contains(bar, button)
                 && button.min.y >= bar.min.y - 1.0
@@ -364,10 +382,10 @@ fn shown_fields(world: &mut World, expected: &[Field]) -> Option<Vec2> {
     })
     .find(|&entity| world.get::<ViewportToolbarScroll>(entity).is_some())?;
     let bar = ui_rect(world, toolbar)?;
-    let snap_end = world.query::<(&ViewAction, &ComputedNode, &UiGlobalTransform)>()
+    let snap_end = world.query::<(&SnapButton, &ViewportHost, &ComputedNode, &UiGlobalTransform)>()
         .iter(world)
-        .find(|(action, node, _)| **action == ViewAction::SnapStep && !node.is_empty())
-        .map(|(_, node, transform)| transform.affine().translation + Vec2::X * node.size().x * 0.5)?;
+        .find(|(button, host, node, _)| button.0 == SnapAction::Step && **host == ViewportHost::Asset && !node.is_empty())
+        .map(|(_, _, node, transform)| transform.affine().translation + Vec2::X * node.size().x * 0.5)?;
     if first.y < snap_end.y - 1.0 || (first.y - snap_end.y).abs() <= 1.0 && first.x <= snap_end.x {
         return None;
     }
@@ -412,7 +430,7 @@ fn click_animation_picker(
 ) -> bool {
     let entity = run.window_click.map(|(entity, _)| entity)
         .or_else(|| animation_picker_button(world, &run.assets, path, step));
-    entity.and_then(|entity| click_window_entity(world, run, window, entity)).is_some()
+    click_fixture_window(world, &mut run.window_click, window, entity)
 }
 
 fn open_animation_picker(world: &mut World, run: &mut Run, window: Entity) -> bool {
@@ -421,7 +439,7 @@ fn open_animation_picker(world: &mut World, run: &mut Run, window: Entity) -> bo
         .iter(world)
         .find(|(_, action, node, disabled)| **action == RigAction::ChooseProjectMotion && !node.is_empty() && !disabled)
         .map(|(entity, ..)| entity));
-    entity.and_then(|entity| click_window_entity(world, run, window, entity)).is_some()
+    click_fixture_window(world, &mut run.window_click, window, entity)
 }
 
 fn sidebar(world: &mut World, run: &mut Run, tab: EditorRightSidebarTab) -> bool {
@@ -475,32 +493,25 @@ fn choose_reference(world: &mut World, run: &mut Run, window: Entity) -> Option<
                 .0
         }
     };
-    click_window_entity(world, run, window, entity)
+    click_fixture_window(world, &mut run.window_click, window, Some(entity)).then_some(())
 }
 
-fn click_window_entity(world: &mut World, run: &mut Run, window: Entity, entity: Entity) -> Option<()> {
-    let down = run.window_click == Some((entity, true));
-    let cursor = world.get::<UiGlobalTransform>(entity)?.affine().translation;
-    move_physical_cursor(world, window, cursor.as_dvec2())?;
-    match (down, world.get::<UiInteraction>(entity)?) {
-        (false, UiInteraction::Hovered) => {
-            press(world, window, ButtonState::Pressed);
-            run.window_click = Some((entity, true));
-        }
-        (true, UiInteraction::Pressed) => {
-            press(world, window, ButtonState::Released);
-            run.window_click = None;
-            return Some(());
-        }
-        _ => run.window_click = Some((entity, down)),
-    }
-    None
+fn click_view(world: &mut World, run: &mut Run, window: Entity, action: EditorAction) -> Option<()> {
+    let button = run.window_click.map(|(entity, _)| entity).or_else(|| world
+        .query::<(Entity, &SceneEditorActionButton, &ViewportHost, &ComputedNode, Has<InteractionDisabled>)>()
+        .iter(world).find(|(_, value, host, node, disabled)| {
+            value.0 == action && **host == ViewportHost::Asset && !node.is_empty() && !disabled
+        }).map(|(entity, ..)| entity))?;
+    click_fixture_window(world, &mut run.window_click, window, Some(button)).then_some(())
 }
 
-fn click_view(world: &mut World, run: &mut Run, window: Entity, action: ViewAction) -> Option<()> {
-    let button = world.query::<(Entity, &ViewAction)>()
-        .iter(world).find(|(_, value)| **value == action)?.0;
-    click_window_entity(world, run, window, button)
+fn click_snap(world: &mut World, run: &mut Run, window: Entity, action: SnapAction) -> Option<()> {
+    let button = run.window_click.map(|(entity, _)| entity).or_else(|| world
+        .query::<(Entity, &SnapButton, &ViewportHost, &ComputedNode, Has<InteractionDisabled>)>()
+        .iter(world).find(|(_, value, host, node, disabled)| {
+            value.0 == action && **host == ViewportHost::Asset && !node.is_empty() && !disabled
+        }).map(|(entity, ..)| entity))?;
+    click_fixture_window(world, &mut run.window_click, window, Some(button)).then_some(())
 }
 
 pub(super) fn press(world: &mut World, window: Entity, state: ButtonState) {
@@ -657,10 +668,11 @@ fn drive(world: &mut World) {
             }
             Err(error) => {
                 eprintln!("{error}");
+                let picker = animation_picker_diagnostics(world, &run.assets);
                 let _ = fs::write(
                     run.root.join("weights-failure.json"),
                     serde_json::to_vec_pretty(
-                        &json!({"phase":format!("{:?}",run.phase),"error":error}),
+                        &json!({"phase":format!("{:?}",run.phase),"error":error,"animation_picker":picker}),
                     )
                     .unwrap(),
                 );
@@ -827,7 +839,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 if run.root.join("weights-toolbar-single.png").is_file()
                     && let Some(button) = wrap_button(world, row)
                 {
-                    click_window_entity(world, run, window, button);
+                    click_fixture_window(world, &mut run.window_click, window, Some(button));
                 }
                 return Ok(None);
             }
@@ -856,7 +868,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let Some(row) = toolbar(world) else { return Ok(None) };
             if world.get::<Node>(row).unwrap().flex_wrap == FlexWrap::Wrap {
                 if let Some(button) = wrap_button(world, row) {
-                    click_window_entity(world, run, window, button);
+                    click_fixture_window(world, &mut run.window_click, window, Some(button));
                 }
                 return Ok(None);
             }
@@ -1184,33 +1196,27 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         Phase::TopView => {
             // 仍在画笔模式时用真实窗口点击左端顶视。
             if world.resource::<AssetPreviewNavigation>().view.direction(0.0) != EditorView::Top {
-                click_view(world, run, window, ViewAction::Direction(EditorView::Top));
+                click_view(world, run, window, EditorAction::ViewTop);
                 return Ok(None);
             }
             Phase::SkeletonView
         }
         Phase::SkeletonView => {
-            let view = world.resource::<AssetPreviewNavigation>().view;
+            let navigation = *world.resource::<AssetPreviewNavigation>();
+            let view = navigation.view;
             let front_yaw = world.resource::<RiggingState>().front_yaw(
                 world.resource::<DocumentState>().asset_root(),
                 world.resource::<AssetPreviewState>(),
             );
             // 复现容易看成整条线的正交前视，使用真实工具条切换方向、投影和网格。
-            let action = if view.direction(front_yaw) != EditorView::Front {
-                Some(ViewAction::Direction(EditorView::Front))
+            if view.direction(front_yaw) != EditorView::Front {
+                click_view(world, run, window, EditorAction::ViewFront);
+                return Ok(None);
             } else if !view.orthographic {
-                Some(ViewAction::Orthographic)
-            } else if !view.snapping.show_grid {
-                Some(ViewAction::Grid)
-            } else {
-                None
-            };
-            if let Some(action) = action {
-                if matches!(action, ViewAction::Direction(_)) {
-                    click_view(world, run, window, action);
-                } else {
-                    click(world, run, |role: &ViewAction| *role == action);
-                }
+                click_view(world, run, window, EditorAction::ToggleOrthographic);
+                return Ok(None);
+            } else if !navigation.snapping.show_grid {
+                click_snap(world, run, window, SnapAction::Grid);
                 return Ok(None);
             }
             Phase::SkeletonImage
@@ -1244,7 +1250,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::IdlePicker
         }
         Phase::IdlePicker if open_animation_picker(world, run, window) => Phase::IdleSelect,
-        Phase::IdleSelect if click_animation_picker(world, run, window, IDLE, AnimationPickerStep::OpenFile) => {
+        Phase::IdleSelect => {
+            if !click_animation_picker(world, run, window, IDLE, AnimationPickerStep::OpenFile) {
+                if !run.picker_snapshot && run.phase_started.elapsed() > Duration::from_secs(5) {
+                    run.picker_snapshot = true;
+                    world.spawn(Screenshot::primary_window()).observe(save_to_disk(run.root.join("weights-picker-wait.png")));
+                }
+                return Ok(None);
+            }
             Phase::IdlePlay
         }
         Phase::IdlePlay if click_animation_picker(world, run, window, IDLE, AnimationPickerStep::SelectClip(0)) => {

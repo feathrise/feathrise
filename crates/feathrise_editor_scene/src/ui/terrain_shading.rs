@@ -1,6 +1,7 @@
-//! 右侧场景预览的网格、着色和碰撞开关，不修改作者源或场景保存配置。
+//! 场景与单个 GLB 共用的预览控件、输入和反馈；内容适配只选择显示状态，不写作者源。
 
 use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::localization::LocalizedText;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_editor_ui::metrics as ui_metrics;
@@ -11,15 +12,42 @@ use feathrise_scene::{TerrainGridPreview, TerrainShadingPreview}; // 场景渲�
 use feathrise_scene_core::state::ScenePhase; // 菜单和加载页不得继承上一个场景的平直着色。
 use crate::ui::theme as colors; // 复用编辑器铜边与选中态配色。
 
-use crate::components::{TerrainGridButton, TerrainShadingButton, TerrainCollisionButton}; // 三角线、着色与实际碰撞显示使用独立输入身份。
+use crate::components::{ScenePreviewHint, TerrainGridButton, TerrainShadingButton, TerrainCollisionButton}; // 三角线、着色与实际碰撞显示使用独立输入身份。
 use crate::scene_identity::active_gameplay_scene_id; // 玩法场景身份与F12场景目录保持一致。
 use crate::resources::{SceneEditorState, TerrainShadingSession}; // 切换场景恢复场景选择，关闭仍保留玩法模式。
 
 use super::scene::FONT_PATH; // 保持工具栏中文字体一致。
 use super::sidebars::{SceneConfigPage, SceneEditorSidebarState, ScenePreviewSource};
 use super::terrain_objects::PanelWorkspaceGate;
+use crate::viewport::shading::AssetPreviewShadingState;
+use super::{asset_preview::{AssetPreviewState, AssetPreviewWorkspace, types::{AssetPreviewContent, AssetPreviewPhase}},
+    vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}};
 
-/// 构造只控制当前地形预览的互斥模式按钮。
+/// 配置页始终绑定当前中央内容；GLB 正在换载时不能把点击回落到背后的工程场景。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PreviewHost<'w> {
+    media: Option<Res<'w, AssetPreviewWorkspace>>,
+    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    asset: Option<Res<'w, AssetPreviewState>>,
+}
+
+impl PreviewHost<'_> {
+    fn glb(&self) -> Option<&str> {
+        super::asset_preview::gltf_tree::central_glb(self.media.as_deref()?, self.workspace.as_ref()?.active_tab)
+    }
+
+    fn glb_ready(&self) -> bool {
+        self.glb().is_some_and(|path| self.asset.as_ref().is_some_and(|asset|
+            asset.selected_path.as_deref() == Some(path) && asset.external_preview.is_none()
+                && asset.render_visible && matches!(asset.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })))
+    }
+
+    fn scene_active(&self) -> bool {
+        self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Scene)
+    }
+}
+
+/// 当前内容共用同一对互斥模式按钮。
 fn shading_button(label: &str, flat: bool) -> impl Scene {
     bsn! {
         InteractionButton
@@ -91,20 +119,37 @@ fn handle_collision_button(
     session: Res<TerrainShadingSession>,
     sidebar: Res<SceneEditorSidebarState>,
     gate: PanelWorkspaceGate,
+    host: PreviewHost,
     buttons: Query<&EditorButtonClick, (With<TerrainCollisionButton>, Changed<EditorButtonClick>)>,
     mut settings: ResMut<feathrise_editor_core::EditorSettings>,
 ) {
-    if !gate.creation_buttons_allowed() || !preview_controls_open(&editor, &sidebar, &session) { return; }
+    // 独立 GLB 没有装配物理世界，不能借用场景的全局 Avian 开关充当文件碰撞。
+    if host.glb().is_some() || !gate.creation_buttons_allowed() || !preview_controls_open(&editor, &sidebar, &session, &host) { return; }
     if buttons.iter().any(|interaction| interaction.is_clicked()) {
         settings.scene.show_physics_debug = !settings.scene.show_physics_debug;
     }
 }
 
 fn sync_collision_preview(
+    mut commands: Commands,
+    host: PreviewHost,
     settings: Res<feathrise_editor_core::EditorSettings>,
     store: Option<ResMut<bevy::gizmos::config::GizmoConfigStore>>,
     mut buttons: Query<(&UiInteraction, &mut BackgroundColor), With<TerrainCollisionButton>>,
+    controls: Query<(Entity, Has<TerrainCollisionButton>, Has<bevy::ui::InteractionDisabled>),
+        Or<(With<TerrainShadingButton>, With<TerrainGridButton>, With<TerrainCollisionButton>)>>,
+    mut hints: Query<&mut LocalizedText, With<ScenePreviewHint>>,
 ) {
+    let glb = host.glb().is_some();
+    for (entity, collision, disabled) in &controls {
+        let unavailable = glb && (collision || !host.glb_ready());
+        if unavailable && !disabled { commands.entity(entity).insert(bevy::ui::InteractionDisabled); }
+        if !unavailable && disabled { commands.entity(entity).remove::<bevy::ui::InteractionDisabled>(); }
+    }
+    // 文案随宿主切换，语言系统负责翻译，避免逐帧覆盖译文。
+    let hint = if glb { "label.shaded-wireframe-current-glb-no-collision" }
+        else { "label.shaded-wireframe-editable-mesh-collision-physics-geometry" };
+    for mut text in &mut hints { text.set_if_neq(LocalizedText::new(hint)); }
     if let Some(mut store) = store {
         if store.get_config::<avian3d::debug_render::PhysicsGizmos>()
             .is_some_and(|(config, _)| config.enabled != settings.scene.show_physics_debug) {
@@ -112,7 +157,7 @@ fn sync_collision_preview(
         }
     }
     for (interaction, mut background) in &mut buttons {
-        let color = if settings.scene.show_physics_debug { colors::SELECT_BG } else { match interaction {
+        let color = if glb { colors::SLOT_BG } else if settings.scene.show_physics_debug { colors::SELECT_BG } else { match interaction {
             UiInteraction::Pressed => colors::BUTTON_DEV_SMALL_PRESSED,
             UiInteraction::Hovered => colors::BUTTON_DEV_SMALL_HOVERED,
             UiInteraction::None => colors::BUTTON_DEV_SMALL_NORMAL,
@@ -121,7 +166,7 @@ fn sync_collision_preview(
     }
 }
 
-/// 场景预览属性复用原有着色、三角线和碰撞设置，在短窗口中可独立滚动。
+/// 两种内容只挂载这一份属性控件，在短窗口中可独立滚动。
 pub(crate) fn terrain_shading_controls() -> impl Scene {
     bsn! {
         crate::components::SceneEditorRightPanelScroll
@@ -166,7 +211,7 @@ pub(crate) fn terrain_shading_controls() -> impl Scene {
                 ]
             --
 
-                Text("着色/三角线：可塑形网格；碰撞：实际物理线条") @feathrise_editor_ui::localization::label_scene("着色/三角线：可塑形网格；碰撞：实际物理线条") // 明确场景着色范围与全局物理辅助显示的区别。
+                ScenePreviewHint Text("着色/三角线：可塑形网格；碰撞：实际物理线条") @feathrise_editor_ui::localization::label_scene("着色/三角线：可塑形网格；碰撞：实际物理线条") // 内容能力由同一控件反馈，不把无碰撞数据解释成没有绘制。
                 TextFont {
                     font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 与属性标题使用同一字体。
                     font_size: px(ui_metrics::FONT_HINT), // 提示弱于模式按钮。
@@ -183,12 +228,14 @@ pub(crate) fn terrain_shading_controls() -> impl Scene {
 }
 
 /// 隐藏预览与场景切换期间不接受迟到点击，属性导航从同一页签状态读取。
-fn preview_controls_open(editor: &SceneEditorState, sidebar: &SceneEditorSidebarState, session: &TerrainShadingSession) -> bool {
+fn preview_controls_open(editor: &SceneEditorState, sidebar: &SceneEditorSidebarState, session: &TerrainShadingSession, host: &PreviewHost) -> bool {
     editor.open && !editor.close_requested && !editor.new_scene_dialog_open
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && editor.scene_switch_confirmation.is_none()
         && sidebar.scene_config_page() == Some(SceneConfigPage::Preview)
-        && session.scene_id.is_some() && session.scene_id == editor.selected_scene_id
+        && if host.glb().is_some() { host.glb_ready() } else {
+            host.scene_active() && session.scene_id.is_some() && session.scene_id == editor.selected_scene_id
+        }
 }
 
 /// 场景预览属性可见时接受着色按钮，选择不进入保存链。
@@ -196,14 +243,20 @@ pub(crate) fn handle_terrain_shading_buttons(
     editor: Res<SceneEditorState>, // 避免没有活动场景时设置无法预览的模式。
     buttons: Query<(&EditorButtonClick, &TerrainShadingButton), Changed<EditorButtonClick>>, // 两个静态按钮保持独立输入身份。
     gate: PanelWorkspaceGate, // 数值拖动或模态独占输入时不可切换。
+    host: PreviewHost,
+    mut asset: Option<ResMut<AssetPreviewShadingState>>,
     sidebar: Res<SceneEditorSidebarState>,                 // 属性隐藏时不能消费旧按钮交互。
     mut session: ResMut<TerrainShadingSession>,          // 本进程按场景保留调试选择，不写作者文件。
     mut preview: ResMut<TerrainShadingPreview>,          // 只在模式真实改变时写材质同步资源。
 ) {
-    if !gate.creation_buttons_allowed() || !preview_controls_open(&editor, &sidebar, &session) {
-        return; // 只有当前场景的可见预览可以切换玩法和编辑器共用的模式。
+    if !gate.creation_buttons_allowed() || !preview_controls_open(&editor, &sidebar, &session, &host) {
+        return; // 隐藏、换载或模态期间不接受旧控件的点击。
     }
     for (interaction, button) in &buttons {
+        if host.glb().is_some() {
+            if interaction.is_clicked() && let Some(asset) = asset.as_deref_mut() { asset.0.flat = button.0; }
+            continue;
+        }
         if interaction.is_clicked() && preview.flat != button.0 {
             let scene_id = session.scene_id.as_ref().unwrap().clone(); // 只为一次明确点击冻结当前场景身份。
             if button.0 {
@@ -221,11 +274,13 @@ pub(crate) fn handle_terrain_grid_button(
     editor: Res<SceneEditorState>, // 避免没有活动场景时保留无法显示的网格状态。
     buttons: Query<&EditorButtonClick, (With<TerrainGridButton>, Changed<EditorButtonClick>)>, // 固定一个独立切换按钮。
     gate: PanelWorkspaceGate, // 数值拖动或模态独占输入时不可切换。
+    host: PreviewHost,
+    mut asset: Option<ResMut<AssetPreviewShadingState>>,
     sidebar: Res<SceneEditorSidebarState>,                 // 属性卡片隐藏时不能消费旧按钮交互。
     mut session: ResMut<TerrainShadingSession>, // 本进程按场景记录开启集合，不写持久化数据。
     mut preview: ResMut<TerrainGridPreview>,    // 正式场景与作者预览共享唯一显示状态。
 ) {
-    if !gate.creation_buttons_allowed() || !preview_controls_open(&editor, &sidebar, &session) {
+    if !gate.creation_buttons_allowed() || !preview_controls_open(&editor, &sidebar, &session, &host) {
         return; // 隐藏控件与无活动场景时拒绝迟到输入。
     } // 完成网格按钮输入门。
     for interaction in &buttons {
@@ -234,6 +289,10 @@ pub(crate) fn handle_terrain_grid_button(
             // 悬停与释放只影响样式。
             continue; // 等待明确按下边界。
         } // 完成按下判定。
+        if host.glb().is_some() {
+            if let Some(asset) = asset.as_deref_mut() { asset.0.triangles = !asset.0.triangles; }
+            continue;
+        }
         let scene_id = session.scene_id.as_ref().unwrap().clone(); // 冻结本次点击对应的当前场景身份。
         let visible = !preview.visible; // 独立按钮按下翻转网格，不读取着色状态。
         if visible {
@@ -285,11 +344,14 @@ pub(crate) fn sync_terrain_shading_session(
 
 /// 两个按钮随模式原位高亮，不改变同一工具栏的视图/笔刷状态。
 pub(crate) fn sync_terrain_shading_button_styles(
+    host: PreviewHost,
+    asset: Option<Res<AssetPreviewShadingState>>,
     preview: Res<TerrainShadingPreview>, // 显示真实地表材质所用模式。
     mut buttons: Query<(&UiInteraction, &TerrainShadingButton, &mut BackgroundColor)>, // 固定两个按钮，成本不随场景规模增长。
 ) {
+    let flat = if host.glb().is_some() { asset.is_some_and(|asset| asset.0.flat) } else { preview.flat };
     for (interaction, button, mut background) in &mut buttons {
-        let color = if preview.flat == button.0 {
+        let color = if flat == button.0 {
             colors::SELECT_BG // 当前模式用既有编辑器选中态。
         } else {
             match interaction {
@@ -306,12 +368,15 @@ pub(crate) fn sync_terrain_shading_button_styles(
 
 /// 独立网格按钮按开关原位高亮，可与任一着色按钮同时显示铜金选中态。
 pub(crate) fn sync_terrain_grid_button_style(
+    host: PreviewHost,
+    asset: Option<Res<AssetPreviewShadingState>>,
     preview: Res<TerrainGridPreview>, // 读取正式场景当前实际网格开关。
     mut buttons: Query<(&UiInteraction, &mut BackgroundColor), With<TerrainGridButton>>, // 固定一个按钮，成本恒定。
 ) {
+    let visible = if host.glb().is_some() { asset.is_some_and(|asset| asset.0.triangles) } else { preview.visible };
     for (interaction, mut background) in &mut buttons {
         // Presentation只遍历静态单按钮。
-        let color = if preview.visible {
+        let color = if visible {
             // 开启网格时保持铜金选中态，不受悬停覆盖。
             colors::SELECT_BG // 复用平滑/平直选中颜色。
         } else {
@@ -338,6 +403,72 @@ mod tests {
 
     fn show_preview(app: &mut App) {
         app.world_mut().resource_mut::<SceneEditorSidebarState>().reveal_scene_config(SceneConfigPage::Preview);
+    }
+
+    #[test]
+    fn glb_preview_routes_shared_controls_without_scene_or_physics_writes_and_rejects_stale_loads() {
+        use feathrise_editor_animation_model::media::ExpandedAssetPreview;
+        let map = SceneId::parse("MAP-preview").unwrap();
+        let mut app = App::new();
+        app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(map.clone()), ..default() })
+            .insert_resource(TerrainShadingSession { scene_id: Some(map), ..default() })
+            .init_resource::<SceneEditorSidebarState>()
+            .init_resource::<AssetPreviewShadingState>()
+            .init_resource::<TerrainShadingPreview>()
+            .init_resource::<TerrainGridPreview>()
+            .init_resource::<feathrise_editor_core::EditorSettings>()
+            .insert_resource({ let mut workspace = VegetationPresetEditorState::default();
+                workspace.active_tab = PresetWorkspaceTab::AssetPreview; workspace })
+            .insert_resource(AssetPreviewWorkspace {
+                expanded: Some(ExpandedAssetPreview { id: 1, path: "model.glb".into(),
+                    return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
+                    framed: true, target: default(), audio_position: 0.0, restore_cursor: 0 }), ..default()
+            })
+            .insert_resource(AssetPreviewState { selected_path: Some("model.glb".into()), render_visible: true,
+                content: AssetPreviewContent::Model { handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready }, ..default() })
+            .add_systems(Update, (handle_terrain_shading_buttons, handle_terrain_grid_button,
+                handle_collision_button, sync_collision_preview, sync_terrain_shading_button_styles,
+                sync_terrain_grid_button_style).chain());
+        show_preview(&mut app);
+        let flat = app.world_mut().spawn((TerrainShadingButton(true), EditorButtonClick::triggered(), UiInteraction::None, BackgroundColor::default())).id();
+        let triangles = app.world_mut().spawn((TerrainGridButton, EditorButtonClick::triggered(), UiInteraction::None, BackgroundColor::default())).id();
+        let collision = app.world_mut().spawn((TerrainCollisionButton, EditorButtonClick::triggered(), UiInteraction::None, BackgroundColor::default())).id();
+        let hint = app.world_mut().spawn((ScenePreviewHint, LocalizedText::new("label.shaded-wireframe-editable-mesh-collision-physics-geometry"))).id();
+        app.update();
+        assert!(app.world().resource::<AssetPreviewShadingState>().0.flat);
+        assert!(app.world().resource::<AssetPreviewShadingState>().0.triangles);
+        assert_eq!(app.world().get::<BackgroundColor>(flat).unwrap().0, colors::SELECT_BG);
+        assert_eq!(app.world().get::<BackgroundColor>(triangles).unwrap().0, colors::SELECT_BG);
+        assert!(app.world().get::<bevy::ui::InteractionDisabled>(collision).is_some());
+        assert_eq!(app.world().get::<LocalizedText>(hint).unwrap().render(feathrise_editor_ui::localization::EditorLocale::Chinese), "着色/三角线：当前 GLB 网格；此 GLB 预览未加载碰撞体");
+        assert_eq!(app.world().get::<LocalizedText>(hint).unwrap().render(feathrise_editor_ui::localization::EditorLocale::English), "Shading/Wireframe: current GLB mesh. No collision bodies are loaded in this GLB preview.");
+
+        // 新标签还显示旧模型时，不得把“平滑/关线”写给任何一侧。
+        app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded.as_mut().unwrap().path = "other.glb".into();
+        app.world_mut().entity_mut(flat).insert((TerrainShadingButton(false), EditorButtonClick::triggered()));
+        app.world_mut().entity_mut(triangles).insert(EditorButtonClick::triggered());
+        app.world_mut().entity_mut(collision).insert(EditorButtonClick::triggered());
+        app.update();
+        assert!(app.world().resource::<AssetPreviewShadingState>().0.flat);
+        assert!(app.world().resource::<AssetPreviewShadingState>().0.triangles);
+        assert!(app.world().get::<bevy::ui::InteractionDisabled>(flat).is_some());
+        assert!(!app.world().resource::<TerrainShadingPreview>().flat);
+        assert!(!app.world().resource::<TerrainGridPreview>().visible);
+        assert!(!app.world().resource::<feathrise_editor_core::EditorSettings>().scene.show_physics_debug);
+
+        // 回到场景后仍使用原实体，恢复其碰撞能力并只修改场景显示。
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+        app.world_mut().entity_mut(flat).insert((TerrainShadingButton(true), EditorButtonClick::triggered()));
+        app.world_mut().entity_mut(triangles).insert(EditorButtonClick::triggered());
+        app.world_mut().entity_mut(collision).insert(EditorButtonClick::triggered());
+        app.update();
+        assert!(app.world().resource::<TerrainShadingPreview>().flat);
+        assert!(app.world().resource::<TerrainGridPreview>().visible);
+        assert!(app.world().resource::<feathrise_editor_core::EditorSettings>().scene.show_physics_debug);
+        assert!(app.world().get::<bevy::ui::InteractionDisabled>(collision).is_none());
+        assert_eq!(app.world().get::<LocalizedText>(hint).unwrap().render(feathrise_editor_ui::localization::EditorLocale::English), "Shaded/Wireframe: editable mesh. Collision: physics geometry.");
+        assert!(app.world().resource::<AssetPreviewShadingState>().0.flat);
+        assert!(app.world().resource::<AssetPreviewShadingState>().0.triangles);
     }
 
     #[test]

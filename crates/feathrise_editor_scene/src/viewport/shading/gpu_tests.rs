@@ -6,14 +6,14 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
 };
 use bevy::{
-    ecs::system::RunSystemOnce,
     input::{ButtonState, mouse::MouseButtonInput},
+    picking::PickingSystems,
     prelude::*,
     render::{
         gpu_readback::{Readback, ReadbackComplete},
         render_resource::{TextureFormat, TextureUsages},
     },
-    window::{ExitCondition, PrimaryWindow},
+    window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent},
     winit::WinitPlugin,
 };
 use components::*;
@@ -23,18 +23,20 @@ use types::*;
 struct Pointer {
     window: Entity,
     camera: Entity,
+    target: Handle<Image>,
 }
-fn official_pointer(world: &mut World) {
-    let pointer = world.resource::<Pointer>();
-    let (window, camera) = (pointer.window, pointer.camera);
-    let target = world
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    *world.get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    world.run_system_once(bevy::ui::ui_focus_system).unwrap();
-    *world.get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
+// 离屏图像和测试窗口等大；仅在 UI 拾取时映射到窗口，渲染仍写回原图像。
+fn pointer_target_window(pointer: Res<Pointer>, mut cameras: Query<&mut bevy::camera::RenderTarget>) {
+    *cameras.get_mut(pointer.camera).unwrap() =
+        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(pointer.window));
+}
+fn pointer_target_image(pointer: Res<Pointer>, mut cameras: Query<&mut bevy::camera::RenderTarget>) {
+    *cameras.get_mut(pointer.camera).unwrap() = pointer.target.clone().into();
+}
+fn window_event<E: Message + Clone + Into<WindowEvent>>(world: &mut World, event: E) {
+    let window_event: WindowEvent = event.clone().into();
+    world.write_message(window_event);
+    world.write_message(event);
 }
 fn click(app: &mut App, entity: Entity, offset: Vec2) {
     let center = app
@@ -44,11 +46,14 @@ fn click(app: &mut App, entity: Entity, offset: Vec2) {
         .translation
         + offset;
     let window = app.world().resource::<Pointer>().window;
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(center.as_dvec2()));
-    app.world_mut().write_message(MouseButtonInput {
+    let position = {
+        let mut window = app.world_mut().get_mut::<Window>(window).unwrap();
+        window.set_physical_cursor_position(Some(center.as_dvec2()));
+        center / window.scale_factor()
+    };
+    window_event(app.world_mut(), CursorMoved { window, position, delta: None });
+    app.update();
+    window_event(app.world_mut(), MouseButtonInput {
         button: MouseButton::Left,
         state: ButtonState::Pressed,
         window,
@@ -58,7 +63,7 @@ fn click(app: &mut App, entity: Entity, offset: Vec2) {
         app.world().get::<UiInteraction>(entity),
         Some(&UiInteraction::Pressed)
     );
-    app.world_mut().write_message(MouseButtonInput {
+    window_event(app.world_mut(), MouseButtonInput {
         button: MouseButton::Left,
         state: ButtonState::Released,
         window,
@@ -154,6 +159,7 @@ pub(super) fn dark_gray(pixel: &[u8]) -> bool {
     minimum >= 30 && maximum <= 120 && maximum - minimum <= 12
 }
 
+
 #[test]
 #[ignore = "需要真实GPU；验证着色与可点击方向球，输出离屏图像且不启动原生窗口"]
 fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_pixels() {
@@ -199,9 +205,14 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
     ))
     .add_systems(
         PreUpdate,
-        official_pointer
-            .after(bevy::ui::UiSystems::Focus)
-            .before(feathrise_editor_ui::update_editor_button_clicks),
+        (
+            pointer_target_window
+                .before(bevy::ui::UiSystems::Focus)
+                .before(PickingSystems::Backend),
+            pointer_target_image
+                .after(bevy::ui::UiSystems::Focus)
+                .after(PickingSystems::Backend),
+        ),
     )
     .add_systems(
         Update,
@@ -248,6 +259,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
     app.insert_resource(Pointer {
         window,
         camera: ui_camera,
+        target: ui_target.clone(),
     });
     let yaw: f32 = 0.5;
     let pitch: f32 = 0.4;
@@ -300,6 +312,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
     });
     app.world_mut().spawn((
         SceneEditorViewport,
+        crate::viewport::components::ViewportCanvas(crate::viewport::components::ViewportHost::Scene),
         Node {
             width: percent(100),
             height: percent(100),

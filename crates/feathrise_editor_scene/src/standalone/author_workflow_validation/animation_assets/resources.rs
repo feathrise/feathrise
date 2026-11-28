@@ -27,6 +27,7 @@ pub(super) struct Fixture {
     pub disk_key: Option<Value>,
     pub unanimated_model_sha256: Option<String>,
     pub created_clip_proof: Option<Value>,
+    pub timeline_tree_proof: Option<Value>,
     pub model_bytes: Option<Arc<Vec<u8>>>,
     pub texture_bytes: Option<Arc<Vec<u8>>>,
     pub model_before: Option<ModelProbe>,

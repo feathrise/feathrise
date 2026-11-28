@@ -47,7 +47,7 @@ fn gpu_asset_audio_real_load_controls_multitabs_and_single_panel() {
             .get::<ChildOf>(original_panel)
             .unwrap()
             .parent(),
-        test.sidebar
+        test.sidebar_frame
     );
     assert_eq!(
         test.app.world().get::<Node>(panel).unwrap().display,
@@ -220,7 +220,7 @@ fn gpu_asset_audio_real_load_controls_multitabs_and_single_panel() {
             .get::<ChildOf>(original_panel)
             .unwrap()
             .parent(),
-        test.sidebar
+        test.sidebar_frame
     );
     assert!(!test.app.world().resource::<AudioPreviewState>().playing);
     if let Some(output) = test.app.world().resource::<AudioPreviewState>().output {
@@ -303,7 +303,7 @@ struct Fixture {
     window: Entity,
     camera: Entity,
     target: Handle<Image>,
-    sidebar: Entity,
+    sidebar_frame: Entity,
     center: Entity,
 }
 
@@ -522,7 +522,9 @@ impl Fixture {
             .run_system_once::<_, (), _>((|| super::super::scene::asset_preview_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes())).spawn())
             .unwrap();
         let panel = preview_panel(&mut app);
-        app.world_mut().entity_mut(panel).insert(ChildOf(sidebar));
+        let sidebar_frame = app.world().get::<ChildOf>(panel).unwrap().parent();
+        assert!(app.world().get::<AssetPreviewSidebarFrame>(sidebar_frame).is_some());
+        app.world_mut().entity_mut(sidebar_frame).insert(ChildOf(sidebar));
         app.world_mut()
             .run_system_once::<_, (), _>((|| workspace::sidebar_launch(&feathrise_editor_documents::scenes())).spawn())
             .unwrap();
@@ -553,7 +555,7 @@ impl Fixture {
             window,
             camera,
             target,
-            sidebar,
+            sidebar_frame,
             center,
         }
     }

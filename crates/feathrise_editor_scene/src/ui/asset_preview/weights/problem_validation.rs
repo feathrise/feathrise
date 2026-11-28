@@ -11,7 +11,6 @@ use super::{
         rigging_validation::{AnimationPickerStep, animation_picker_button},
         types::{AssetPreviewCamera, AssetPreviewCanvas},
         view_math::AssetPreviewView,
-        view_toolbar::Action as ViewAction,
     },
     panel::Action,
     preview::{self, WeightPreview},
@@ -23,12 +22,12 @@ use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
     components::SceneEditorActionButton,
     resources::SceneEditorState,
-    types::{EditorAction, EditorView},
+    types::EditorAction,
     ui::sidebars::{
         EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState,
         SceneEditorSidebarTabButton,
     },
-    viewport::placement_move::MoveCamera,
+    viewport::{components::ViewportHost, placement_move::MoveCamera},
 };
 use bevy::{
     app::AppExit,
@@ -255,6 +254,16 @@ fn click_header(world: &mut World, run: &mut Run, window: Entity, action: Editor
     entity.is_some_and(|entity| click_entity(world, run, window, entity))
 }
 
+fn click_view(world: &mut World, run: &mut Run, window: Entity, action: EditorAction) -> bool {
+    let entity = run.click.map(|(entity, _)| entity).or_else(|| world
+        .query::<(Entity, &SceneEditorActionButton, &ViewportHost, &ComputedNode, &Node, Has<InteractionDisabled>)>()
+        .iter(world).find(|(_, button, host, computed, node, disabled)| {
+            button.0 == action && **host == ViewportHost::Asset && !computed.is_empty()
+                && node.display != Display::None && !disabled
+        }).map(|(entity, ..)| entity));
+    entity.is_some_and(|entity| click_entity(world, run, window, entity))
+}
+
 fn click_sidebar(
     world: &mut World,
     run: &mut Run,
@@ -435,10 +444,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Step::Enter if click(world, run, window, Action::Open) => Step::Edit,
         Step::Edit if click(world, run, window, Action::Edit) => Step::Front,
-        Step::Front if click(world, run, window, ViewAction::Direction(EditorView::Front)) => {
+        Step::Front if click_view(world, run, window, EditorAction::ViewFront) => {
             Step::Ortho
         }
-        Step::Ortho if click(world, run, window, ViewAction::Orthographic) => Step::Properties,
+        Step::Ortho if click_view(world, run, window, EditorAction::ToggleOrthographic) => Step::Properties,
         Step::Properties if click_sidebar(world, run, window, EditorRightSidebarTab::Scene) => {
             Step::Picker
         }
@@ -572,7 +581,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             }
             Step::Side
         }
-        Step::Side if click(world, run, window, ViewAction::Direction(EditorView::Side)) => {
+        Step::Side if click_view(world, run, window, EditorAction::ViewSide) => {
             Step::Remove
         }
         Step::Remove if click(world, run, window, Action::Remove) => Step::CheckEdit,

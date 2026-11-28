@@ -5,7 +5,7 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewWorkspace, AssetPreviewState},
 };
 use super::{components::*, context::AnimationContext, data::{Channel, Keyframe}, preview::PreviewRuntime, resources::*, types::PoseProperty};
-use bevy::{input::mouse::MouseWheel, prelude::*};
+use bevy::prelude::*;
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
 };
@@ -15,7 +15,6 @@ pub(super) fn input(
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
     documents: Res<AnimationHost>,
-    mut wheels: MessageReader<MouseWheel>,
     mut commits: MessageReader<NumericInputCommitted>,
     runtime: Option<Res<PreviewRuntime>>,
     mut state: ResMut<AnimationEditorState>,
@@ -27,13 +26,6 @@ pub(super) fn input(
     state.sync_animation_scope(host.tab, host.open && !host.closing && !host.switching_scene, host.weights_own_viewport);
     state.mouse_owned = false;
     state.wheel_owned = false;
-    let _wheel = wheels.read().any(|event| {
-        context
-            .windows
-            .single()
-            .ok()
-            .is_some_and(|(id, _)| id == event.window)
-    });
     let available = context.available(&preview, &media)
         && state.visible
         && !state.weight_rest_active()
@@ -184,7 +176,18 @@ pub(super) fn input(
         if !click.is_clicked() || button.binding != state.revision {
             continue;
         }
-        if let Some(index) = button.index
+        if let Some(node) = button.group
+            && let Some(session) = state.current_mut()
+        {
+            // 组行与场景对象行同样更新姿势目标，再按共同树状态折叠。
+            session.selected_node = Some(node);
+            session.channel = session.metadata.channels_by_node.get(session.clip)
+                .and_then(|channels| channels.get(&node)).and_then(|channels| channels.first()).copied();
+            session.key = None;
+            session.toggle_group(node);
+            state.changed();
+            state.mouse_owned = true;
+        } else if let Some(index) = button.index
             && let Some(session) = state.current_mut()
         {
             session.selected_node = Some(session.document.clips[session.clip].channels[index].node);
@@ -331,21 +334,10 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             }
         }
         FitTimeline => {
-            if let Some(s) = state.current_mut() {
-                s.window_start = 0.0;
-                s.window_span = duration.max(1.0 / 30.0);
-            }
-            state.changed();
+            super::timeline::navigate(state, |view, duration, fps| view.fit(duration, fps));
         }
         ZoomIn | ZoomOut => {
             super::timeline::zoom(state, if action == ZoomIn { 1.0 } else { -1.0 }, 0.5);
-        }
-        ToggleBoneFilter => {
-            if let Some(s) = state.current_mut() {
-                s.bone_filter = !s.bone_filter;
-                s.page = 0;
-            }
-            state.changed();
         }
         PreviousBone | NextBone => {
             if let Some(s) = state.current_mut() {
@@ -539,17 +531,11 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         }
         PreviousChannelPage | NextChannelPage => {
             if let Some(s) = state.current_mut() {
-                let count = if s.bone_filter {
-                    s.selected_node
-                        .and_then(|n| s.metadata.channels_by_node[s.clip].get(&n))
-                        .map_or(0, Vec::len)
-                } else {
-                    s.document.clips[s.clip].channels.len()
-                };
+                let count = s.tree_len();
                 s.page = if action == PreviousChannelPage {
-                    s.page.saturating_sub(1)
+                    s.page.saturating_sub(s.page_size)
                 } else {
-                    (s.page + 1).min(count.saturating_sub(1) / CHANNEL_SLOTS)
+                    s.page.saturating_add(s.page_size).min(count.saturating_sub(s.page_size))
                 };
             }
             state.changed();

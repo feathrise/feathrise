@@ -66,16 +66,136 @@ fn press(app: &mut App, action: AssetPreviewWorkspaceAction) {
 }
 
 #[test]
+fn scene_and_asset_share_workspace_while_asset_chrome_stays_in_sidebar() {
+    use crate::viewport::components::{ViewportCanvas, ViewportHost, ViewportWorkspace};
+    use crate::ui::viewport_toolbar::ViewportToolbarShell;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, bevy::text::TextPlugin))
+        .init_asset::<Image>()
+        .init_resource::<SceneEditorState>()
+        .init_resource::<SceneEditorSidebarState>()
+        .init_resource::<SceneEditorNumericScrubMouseGuard>()
+        .init_resource::<VegetationPresetEditorState>()
+        .init_resource::<AssetPreviewWorkspace>()
+        .init_resource::<AssetPreviewFocus>()
+        .init_resource::<AssetPreviewNavigation>()
+        .init_resource::<AssetPreviewState>()
+        .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
+        .add_systems(Update, (actions, sync_activity, super::super::mounting::mount_asset_preview_panel).chain());
+    app.world_mut().resource_mut::<SceneEditorState>().open = true;
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/test.glb".into());
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_path = Some("models/test.glb".into());
+
+    app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes())).unwrap();
+    let sidebar = app.world_mut().spawn(Node::default()).id();
+    let frame = app.world_mut().spawn_scene(super::super::scene::asset_preview_panel(
+        &feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes(),
+    )).unwrap().id();
+    app.world_mut().entity_mut(frame).insert(ChildOf(sidebar));
+    let (scene, asset, center, title) = {
+        let world = app.world_mut();
+        let mut roots = world.query::<(Entity, &ViewportWorkspace)>();
+        let scene = roots.iter(world).find(|(_, root)| root.0 == ViewportHost::Scene).unwrap().0;
+        let asset = roots.iter(world).find(|(_, root)| root.0 == ViewportHost::Asset).unwrap().0;
+        let center = world.query_filtered::<Entity, With<AssetPreviewCenterHost>>().single(world).unwrap();
+        let title = world.query_filtered::<Entity, With<AssetPreviewTitleText>>().single(world).unwrap();
+        (scene, asset, center, title)
+    };
+    app.world_mut().resource_mut::<AssetPreviewState>().content = AssetPreviewContent::Model {
+        root: asset, handle: Handle::default(), phase: AssetPreviewPhase::Ready,
+    };
+    for (root, host) in [(scene, ViewportHost::Scene), (asset, ViewportHost::Asset)] {
+        let node = app.world().get::<Node>(root).unwrap();
+        assert_eq!(node.padding, UiRect::all(px(0)));
+        assert_eq!(node.row_gap, px(0));
+        assert_eq!(app.world().get::<BackgroundColor>(root).unwrap().0, crate::ui::theme::MODEL_PREVIEW_BG);
+        let children: Vec<_> = app.world().get::<Children>(root).unwrap().iter().collect();
+        assert_eq!(app.world().get::<ViewportToolbarShell>(children[0]).unwrap().0, host);
+        assert_eq!(app.world().get::<ViewportCanvas>(children[1]).unwrap().0, host);
+    }
+    assert_eq!(app.world().get::<ChildOf>(asset).unwrap().parent(), frame);
+    let title_parent = app.world().get::<ChildOf>(title).unwrap().parent();
+    let chrome = app.world().get::<ChildOf>(title_parent).unwrap().parent();
+    assert_eq!(app.world().get::<ChildOf>(chrome).unwrap().parent(), frame);
+    app.update(); // 先让真实挂载系统记录侧栏原宿主。
+    app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
+    let scene_canvas = app.world().get::<Children>(scene).unwrap()[1];
+    let asset_canvas = app.world().get::<Children>(asset).unwrap()[1];
+    assert_eq!(app.world().get::<Node>(asset_canvas).unwrap().min_height, px(170));
+    assert_eq!(app.world().get::<Node>(asset).unwrap().flex_shrink, 0.0);
+    press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
+    app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
+    assert_eq!(app.world().get::<ChildOf>(asset).unwrap().parent(), center);
+    assert_eq!(app.world().get::<ChildOf>(chrome).unwrap().parent(), frame);
+    let scene_node = app.world().get::<Node>(scene).unwrap();
+    let asset_node = app.world().get::<Node>(asset).unwrap();
+    assert_eq!((asset_node.flex_grow, asset_node.flex_shrink, asset_node.flex_basis, asset_node.min_height),
+        (scene_node.flex_grow, scene_node.flex_shrink, scene_node.flex_basis, scene_node.min_height));
+    let scene_canvas_node = app.world().get::<Node>(scene_canvas).unwrap();
+    let asset_canvas_node = app.world().get::<Node>(asset_canvas).unwrap();
+    assert_eq!((asset_canvas_node.flex_grow, asset_canvas_node.min_height),
+        (scene_canvas_node.flex_grow, scene_canvas_node.min_height));
+    press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
+    app.world_mut().run_system_once(super::super::presentation::sync_asset_preview_presentation).unwrap();
+    assert_eq!(app.world().get::<ChildOf>(asset).unwrap().parent(), frame);
+    assert_eq!(app.world().get::<ChildOf>(frame).unwrap().parent(), sidebar);
+    assert_eq!(app.world().get::<Node>(asset_canvas).unwrap().min_height, px(170));
+    assert_eq!(app.world().get::<Node>(asset).unwrap().flex_shrink, 0.0);
+}
+
+#[test]
+fn central_model_controls_follow_the_sidebar_file_without_hiding_the_viewport() {
+    let (mut app, panel, sidebar, center) = fixture();
+    let path = "models/central.glb";
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    {
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        state.selected_path = Some(path.into());
+        state.content = AssetPreviewContent::Model {
+            root: panel, handle: Handle::default(), phase: AssetPreviewPhase::Ready,
+        };
+    }
+    let frame = app.world_mut().spawn((AssetPreviewSidebarFrame, Node::default(), ChildOf(sidebar))).id();
+    app.world_mut().entity_mut(panel).insert(ChildOf(frame));
+    let launch = app.world_mut().spawn((AssetPreviewSidebarLaunch, Node::default())).id();
+    app.add_systems(Update, (super::super::presentation::sync_asset_preview_presentation, sync_presentation).chain());
+    press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
+    app.world_mut().resource_mut::<AssetPreviewWorkspace>().restore_view = false;
+    app.update();
+    let view = app.world().resource::<AssetPreviewNavigation>().view;
+    assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+
+    // 检查另一个文件的属性不应改变中央模型，也不能暴露旧模型的操作。
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/other.glb".into());
+    app.update();
+    assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::None);
+    assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Node>(panel).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, view);
+    assert_eq!(app.world().resource::<AssetPreviewState>().selected_path.as_deref(), Some(path));
+
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    app.update();
+    assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None);
+}
+
+#[test]
 fn asset_center_expand_restore_keeps_panel_view_and_file_selection() {
     let (mut app, panel, sidebar, center) = fixture();
-    let view = super::super::view_math::AssetPreviewView {
+    let view = super::super::types::ImagePreviewView {
         zoom: 2.5,
-        image_pan: Vec2::new(0.2, -0.3),
+        pan: Vec2::new(0.2, -0.3),
         ..default()
     };
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view = view;
+        .image = view;
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
     assert_eq!(
@@ -84,14 +204,14 @@ fn asset_center_expand_restore_keeps_panel_view_and_file_selection() {
             .active_tab,
         PresetWorkspaceTab::AssetPreview
     );
-    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, view);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().image, view);
     assert_eq!(
         app.world()
             .resource::<AssetPreviewWorkspace>()
             .expanded
             .as_ref()
             .unwrap()
-            .view,
+            .image,
         view
     );
     app.world_mut()
@@ -124,7 +244,7 @@ fn asset_center_expand_restore_keeps_panel_view_and_file_selection() {
             .as_deref(),
         Some("textures/preview.png")
     );
-    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, view);
+    assert_eq!(app.world().resource::<AssetPreviewNavigation>().image, view);
     {
         let mut state = app.world_mut().resource_mut::<SceneEditorSidebarState>();
         assert_eq!(
@@ -218,13 +338,13 @@ fn asset_center_inactive_tab_close_does_not_steal_author_page_or_selection() {
     app.world_mut()
         .resource_mut::<AssetPreviewWorkspace>()
         .restore_view = false;
-    let view = super::super::view_math::AssetPreviewView {
+    let view = super::super::types::ImagePreviewView {
         zoom: 3.0,
         ..default()
     };
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view = view;
+        .image = view;
     app.world_mut()
         .resource_mut::<VegetationPresetEditorState>()
         .active_tab = PresetWorkspaceTab::Scene;
@@ -235,7 +355,7 @@ fn asset_center_inactive_tab_close_does_not_steal_author_page_or_selection() {
             .expanded
             .as_ref()
             .unwrap()
-            .view,
+            .image,
         view
     );
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
@@ -303,16 +423,7 @@ fn asset_center_modal_and_document_selection_cannot_replace_media_tab() {
             .path,
         "gltf/tree.glb"
     );
-    assert_eq!(
-        app.world()
-            .resource::<AssetPreviewWorkspace>()
-            .expanded
-            .as_ref()
-            .unwrap()
-            .view
-            .zoom,
-        1.0
-    );
+    assert!(!app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().framed);
 }
 
 #[test]
@@ -323,13 +434,13 @@ fn asset_center_reopening_same_sidebar_file_uses_latest_view() {
         .resource_mut::<VegetationPresetEditorState>()
         .active_tab = PresetWorkspaceTab::Scene;
     app.update();
-    let view = super::super::view_math::AssetPreviewView {
+    let view = super::super::types::ImagePreviewView {
         zoom: 4.0,
         ..default()
     };
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view = view;
+        .image = view;
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     assert_eq!(
         app.world()
@@ -337,7 +448,7 @@ fn asset_center_reopening_same_sidebar_file_uses_latest_view() {
             .expanded
             .as_ref()
             .unwrap()
-            .view,
+            .image,
         view
     );
 }
@@ -354,7 +465,8 @@ fn asset_center_primitive_restore_obeys_budget_and_missing_target_fallback() {
         let mut media = app.world_mut().resource_mut::<AssetPreviewWorkspace>();
         let entry = media.expanded.as_mut().unwrap();
         entry.target = AssetPreviewModelTarget::Primitive(missing);
-        entry.view.zoom = 5.0;
+        entry.view.extent = 5.0;
+        entry.framed = true;
         media.restore_view = true;
     }
     let mut model = AssetPreviewModelSession::new(1, Handle::default());
@@ -416,10 +528,7 @@ fn asset_center_primitive_restore_obeys_budget_and_missing_target_fallback() {
     );
     app.world_mut().run_system_once(restore_navigation).unwrap();
     assert!(!app.world().resource::<AssetPreviewWorkspace>().restore_view);
-    assert_eq!(
-        app.world().resource::<AssetPreviewNavigation>().view.zoom,
-        1.0
-    );
+    assert!(!app.world().resource::<AssetPreviewNavigation>().framed); // 失效目标由公共视口重新取景。
 }
 
 #[test] // 源文件失败仍保留精确诊断，只把唯一文字回显移到底栏，不保留空白卡。
@@ -548,8 +657,8 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
     };
     {
         let mut navigation = app.world_mut().resource_mut::<AssetPreviewNavigation>();
-        navigation.view.zoom = 2.5;
-        navigation.view.snapping = first_snap;
+        navigation.image.zoom = 2.5;
+        navigation.snapping = first_snap;
     }
     app.world_mut()
         .resource_mut::<SceneEditorState>()
@@ -562,14 +671,14 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         .as_ref()
         .unwrap()
         .id;
-    let new_tab_snap = super::super::view_math::AssetPreviewView::default().snapping;
+    let new_tab_snap = AssetPreviewNavigation::default().snapping;
     assert_eq!(
-        app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().view.snapping,
+        app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().snapping,
         new_tab_snap
     ); // 新标签不能继承上一文件的吸附和参考网格。
     assert_eq!(
         app.world().resource::<AssetPreviewWorkspace>().parked[0]
-            .view
+            .image
             .zoom,
         2.5
     );
@@ -581,11 +690,10 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         .restore_view = false;
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view
+        .image
         .zoom = 4.0;
     app.world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view
         .snapping = new_tab_snap;
     app.world_mut()
         .resource_mut::<VegetationPresetEditorState>()
@@ -596,15 +704,15 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         let media = app.world().resource::<AssetPreviewWorkspace>();
         assert_eq!(media.tabs().count(), 2);
         assert_eq!(media.expanded.as_ref().unwrap().id, first);
-        assert_eq!(media.expanded.as_ref().unwrap().view.zoom, 2.5);
-        assert_eq!(media.expanded.as_ref().unwrap().view.snapping, first_snap);
+        assert_eq!(media.expanded.as_ref().unwrap().image.zoom, 2.5);
+        assert_eq!(media.expanded.as_ref().unwrap().snapping, first_snap);
         assert_eq!(
             media.expanded.as_ref().unwrap().return_tab,
             PresetWorkspaceTab::Document,
             "从文档页激活旧媒体标签应返回本次来源，不能沿用首次打开时的来源"
         );
-        assert_eq!(media.parked[0].view.zoom, 4.0);
-        assert_eq!(media.parked[0].view.snapping, new_tab_snap);
+        assert_eq!(media.parked[0].image.zoom, 4.0);
+        assert_eq!(media.parked[0].snapping, new_tab_snap);
     }
     app.world_mut()
         .resource_mut::<AssetPreviewState>()
@@ -612,7 +720,7 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
     app.world_mut().run_system_once(restore_navigation).unwrap();
     assert_eq!(app.world().resource::<AssetPreviewNavigation>().snapping(), first_snap);
     assert_eq!(
-        app.world().resource::<AssetPreviewNavigation>().view.zoom,
+        app.world().resource::<AssetPreviewNavigation>().image.zoom,
         2.5
     );
     press(&mut app, AssetPreviewWorkspaceAction::CloseTab(second));
@@ -633,7 +741,7 @@ fn asset_multiple_media_tabs_keep_views_and_close_only_the_requested_file() {
         first
     );
     assert_eq!(
-        app.world().resource::<AssetPreviewNavigation>().view.zoom,
+        app.world().resource::<AssetPreviewNavigation>().image.zoom,
         2.5
     );
     app.world_mut()

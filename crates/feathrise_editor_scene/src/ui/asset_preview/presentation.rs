@@ -6,6 +6,7 @@ use bevy::prelude::*; // Node、Text、ImageNode与资源查询。
 use crate::ui::theme as colors; // 缩放按钮保持现有F12铜边悬停反馈。
 
 use super::resources::AssetPreviewNavigation; // 倍率回显独立于资产异步加载文案。
+use super::components::AssetPreviewSidebarFrame;
 use super::compatible_texture::{CompatiblePreviewTexture, sample_compatible};
 use super::types::*; // 预览内容和UI专用marker。
 
@@ -55,6 +56,7 @@ pub(super) fn sync_asset_preview_presentation(
     mut nodes: Query<
         (
             &mut Node,
+            Option<&AssetPreviewSidebarFrame>,
             Option<&AssetPreviewPanel>,
             Option<&AssetPreviewImage>,
             Option<&AssetPreviewModelViewport>,
@@ -63,6 +65,7 @@ pub(super) fn sync_asset_preview_presentation(
             Option<&AssetPreviewMetadataText>,
         ),
         Or<(
+            With<AssetPreviewSidebarFrame>,
             With<AssetPreviewPanel>,
             With<AssetPreviewImage>,
             With<AssetPreviewModelViewport>,
@@ -96,7 +99,7 @@ pub(super) fn sync_asset_preview_presentation(
     let expanded = documents.as_ref().is_some_and(|documents| documents.panel_in_center());
     let central = media.as_ref().is_some_and(|media| media.central_active);
     let document_failed = documents.as_ref().is_some_and(|documents| documents.load_failed());
-    let same_selection = central || editor.as_ref().is_none_or(|editor| editor.selected_asset == state.selected_path);
+    let same_selection = editor.as_ref().is_none_or(|editor| editor.selected_asset == state.selected_path);
     let failed = matches!(state.content,
         AssetPreviewContent::Image { phase: AssetPreviewPhase::Failed, .. }
         | AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }
@@ -143,27 +146,41 @@ pub(super) fn sync_asset_preview_presentation(
     let has_canvas = matches!(state.content, AssetPreviewContent::Image { .. } | AssetPreviewContent::Model { .. }
         | AssetPreviewContent::Document | AssetPreviewContent::Audio { .. }) && (!failed || audio);
     let compact = !has_canvas || audio || document_failed;
+    // 侧栏会临时改变预算，回中央时使用创建场景工作区的同一份布局定义。
+    let workspace_layout = crate::viewport::scene::workspace_node();
+    let canvas_layout = crate::viewport::scene::canvas_node();
 
-    for (mut node, panel, image, model, placeholder, canvas, metadata_text) in &mut nodes {
+    for (mut node, sidebar_frame, panel, image, model, placeholder, canvas, metadata_text) in &mut nodes {
+        if sidebar_frame.is_some() {
+            // 侧栏保留标题和资源操作；公共视口借给中央后不再撑开侧栏。
+            // 中央固定预览与右栏选择可以是不同文件；旧模型操作不能混入新文件属性。
+            let display = if selected && (!central || same_selection) { Display::Flex } else { Display::None };
+            let grow = if central || compact { 0.0 } else { 1.0 };
+            let minimum = px(if central || compact { 0.0 } else { 220.0 });
+            if node.display != display { node.display = display; }
+            if node.flex_grow != grow { node.flex_grow = grow; }
+            if node.min_height != minimum { node.min_height = minimum; }
+            continue;
+        }
         if canvas.is_some() {
             let display = if has_canvas { Display::Flex } else { Display::None };
             if node.display != display { node.display = display; }
             // 文档多两行工具栏并需要可编辑正文高度；图片/模型沿用原画布预算。
-            let minimum = px(if central {
-                0.0 // 中央画布只占正文剩余高度，缩小窗口不能被侧栏最小高度撑开。
+            let minimum = if central {
+                canvas_layout.min_height
             } else if audio || !has_canvas {
-                0.0 // 音频由真实控件决定高度；失败或不可预览文件不留下空白画布。
+                px(0) // 音频由真实控件决定高度；失败或不可预览文件不留下空白画布。
             } else if document_failed {
-                96.0 // 读取失败仍保留重新载入等原操作，只压缩无正文的空白。
+                px(96) // 读取失败仍保留重新载入等原操作，只压缩无正文的空白。
             } else if document && expanded {
-                100.0 // 正文已在中央，侧栏仅保留打开所选文档的入口。
+                px(100) // 正文已在中央，侧栏仅保留打开所选文档的入口。
             } else if document {
-                360.0
+                px(360)
             } else {
-                170.0
-            });
+                px(170)
+            };
             if node.min_height != minimum { node.min_height = minimum; }
-            let grow = if compact && !central { 0.0 } else { 1.0 };
+            let grow = if compact && !central { 0.0 } else { canvas_layout.flex_grow };
             if node.flex_grow != grow { node.flex_grow = grow; } // 侧栏音频只占控件实际高度，中央保持完整宿主。
             continue;
         }
@@ -193,13 +210,12 @@ pub(super) fn sync_asset_preview_presentation(
             continue;
         };
         if panel.is_some() {
-            let grow = if compact && !central { 0.0 } else { 1.0 };
+            let grow = if compact && !central { 0.0 } else { workspace_layout.flex_grow };
             if node.flex_grow != grow { node.flex_grow = grow; }
-            let minimum = px(if central || compact { 0.0 } else { 220.0 });
-            if node.min_height != minimum { node.min_height = minimum; }
-            let shrink = if central { 1.0 } else { 0.0 };
+            if node.min_height != workspace_layout.min_height { node.min_height = workspace_layout.min_height; }
+            let shrink = if central { workspace_layout.flex_shrink } else { 0.0 };
             if node.flex_shrink != shrink { node.flex_shrink = shrink; }
-            let basis = if central { px(0) } else { Val::Auto };
+            let basis = if central { workspace_layout.flex_basis } else { Val::Auto };
             if node.flex_basis != basis { node.flex_basis = basis; }
         }
         if node.display != display {
@@ -272,6 +288,7 @@ pub(super) fn sync_asset_preview_controls(
     state: Res<AssetPreviewState>,           // 内容类型与加载资格。
     navigation: Res<AssetPreviewNavigation>, // 当前相对完整取景倍率。
     media: Option<Res<super::AssetPreviewWorkspace>>,
+    viewports: Query<(&crate::viewport::components::ViewportCanvas, Ref<ComputedNode>)>,
     mut previous_restoring: Local<Option<bool>>,
     mut nodes: Query<(&mut Node, Has<AssetPreviewNavigationHint>), Or<(With<AssetPreviewControls>, With<AssetPreviewNavigationHint>)>>, // 手势文本保留原身份，显示入口改为标题?。
     mut texts: Query<
@@ -301,7 +318,10 @@ pub(super) fn sync_asset_preview_controls(
         })); // 聚焦时强化已有铜边。
     } // 按钮事件即使处于加载切换期也不会积压。
     let restoring = media.as_ref().is_some_and(|media| media.central_active && media.restore_view);
-    if !state.is_changed() && !navigation.is_changed() && *previous_restoring == Some(restoring) {
+    let canvas = viewports.iter().find_map(|(canvas, node)|
+        (canvas.0 == crate::viewport::components::ViewportHost::Asset).then_some(node));
+    if !state.is_changed() && !navigation.is_changed() && *previous_restoring == Some(restoring)
+        && canvas.as_ref().is_none_or(|node| !node.is_changed()) {
         return; // 稳定预览不反复构建文字或写布局。
     } // 导航只触发当前固定工具条，不扫描资产目录。
     *previous_restoring = Some(restoring);
@@ -327,7 +347,18 @@ pub(super) fn sync_asset_preview_controls(
             node.display = wanted; // 工具条仍按真实Ready门显示，手势说明不再占正文。
         } // 鼠标持续移动不会改变行高。
     } // 工具条和提示统一显隐。
-    let zoom = format!("{:.0}%", navigation.view.zoom * 100.0); // 百分比表示相对适应画布倍率。
+    let zoom = match &state.content {
+        AssetPreviewContent::Image { .. } => navigation.image.zoom,
+        AssetPreviewContent::Model { .. } => state.model_bounds.map_or(1.0, |bounds| {
+            let view = navigation.view;
+            let size = canvas.as_ref().map_or(UVec2::ONE, |node| node.size().max(Vec2::ONE).as_uvec2());
+            // 以当前朝向和画布下的完整取景为100%，窗口尺寸变化时重新计算。
+            feathrise_editor_core::viewport::framing_extent((bounds.maximum - bounds.minimum).abs() * 0.5,
+                view.yaw, view.pitch, size, view.orthographic) / view.extent.max(f32::MIN_POSITIVE)
+        }),
+        _ => 1.0,
+    };
+    let zoom = format!("{:.0}%", zoom * 100.0);
     for (mut text, zoom_text) in &mut texts {
         let wanted = if zoom_text { zoom.as_str() } else { hint }; // 用marker区分文字职责。
         if text.as_str() != wanted {

@@ -6,17 +6,20 @@ use bevy::prelude::*;
 use bevy::text::FontSourceTemplate;
 use bevy::ui::RelativeCursorPosition;
 
-use super::components::{ViewportToolbar, ViewportToolbarExpandButton, ViewportToolbarScroll, ViewportViewControls};
-use crate::components::SceneEditorActionButton;
+use super::components::{ViewportToolbar, ViewportToolbarExpandButton, ViewportToolbarScroll, ViewportViewControls, ViewportToolbarShell};
+use crate::components::{SceneEditorActionButton, SceneEditorCustomActionStyle};
 use crate::types::EditorAction;
 use crate::ui::{brush_controls::brush_controls_panel, scene::FONT_PATH, theme as colors};
+use crate::viewport::components::ViewportHost;
 
 /// 自然文字宽度的视图切换项；继续由原动作分派和选中样式读取EditorView。
-fn view_button(label: &str, action: EditorAction) -> impl Scene {
+fn view_button(label: &str, action: EditorAction, host: ViewportHost) -> impl Scene {
     let tooltip = crate::ui::tooltips::TooltipAction::Editor(action);
     bsn! {
         @control_surface()
         SceneEditorActionButton(action)
+        SceneEditorCustomActionStyle
+        ~{host}
         crate::ui::tooltips::EditorTooltipTarget(tooltip)
         Children [
             @control_text(label, ui_metrics::FONT_CONTROL) @feathrise_editor_ui::localization::label_scene(label)
@@ -112,26 +115,38 @@ pub(in crate::ui) fn control_group() -> impl Scene {
     } // 保留自然宽度，只由整条工具栏横滚。
 }
 
+#[cfg(test)]
 pub(in crate::ui) fn viewport_toolbar() -> impl Scene {
-    let controls = bsn! {
-        ViewportToolbar
+    viewport_toolbar_for(ViewportHost::Scene)
+}
+
+/// 两个宿主使用相同按钮、动作和表现系统，只注入各自的编辑参数。
+pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
+    let view_controls = bsn! {
+        ViewportViewControls
+        @control_group()
         Children [
-                ViewportViewControls
-                @control_group()
-                Children [
-                    @view_button("自由", EditorAction::ViewPerspective)--
-                    @view_button("顶视", EditorAction::ViewTop)--
-                    @view_button("前视", EditorAction::ViewFront)--
-                    @view_button("侧视", EditorAction::ViewSide)--
-                    // 正交只切换投影，排列在观察方向后面。
-                    @view_button("正交", EditorAction::ToggleOrthographic)--
-                    @view_button("聚焦所选", EditorAction::FocusSelected)--
-                    @view_button("查看全图", EditorAction::FrameScene)
-                ]
-            --
-            @crate::viewport::snapping::toolbar()--
-            @brush_controls_panel()
+            @view_button("自由", EditorAction::ViewPerspective, host)--
+            @view_button("顶视", EditorAction::ViewTop, host)--
+            @view_button("前视", EditorAction::ViewFront, host)--
+            @view_button("侧视", EditorAction::ViewSide, host)--
+            @view_button("正交", EditorAction::ToggleOrthographic, host)--
+            @view_button("聚焦所选", EditorAction::FocusSelected, host)--
+            @view_button("查看全图", EditorAction::FrameScene, host)
         ]
     };
-    toolbar_layout(Display::Flex, controls)
+    let parameters: Box<dyn Scene> = match host {
+        ViewportHost::Scene => Box::new(brush_controls_panel()),
+        ViewportHost::Asset => Box::new(crate::ui::asset_preview::weights::parameter_toolbar()),
+    };
+    let children: Vec<Box<dyn Scene>> = vec![
+        Box::new(view_controls), Box::new(crate::viewport::snapping::toolbar(host)), parameters,
+    ];
+    let controls = bsn! {
+        ViewportToolbar
+        Children [{children}]
+    };
+    let shell = ViewportToolbarShell(host);
+    let layout = toolbar_layout(if host == ViewportHost::Scene { Display::Flex } else { Display::None }, controls);
+    bsn! { ~{shell} @layout }
 }

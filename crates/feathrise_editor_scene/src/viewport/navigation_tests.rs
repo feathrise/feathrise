@@ -2,7 +2,11 @@
 
 use super::*;
 use crate::types::SceneEditorViewSnapshot;
-use bevy::input::mouse::MouseScrollUnit;
+use bevy::{camera::Hdr, input::mouse::{MouseScrollUnit, MouseMotion, MouseWheel}, ui::ComputedNode, window::PrimaryWindow};
+use crate::{authoring::WaterNetworkEditState, resources::SceneEditorNumericScrubMouseGuard};
+use crate::viewport::{components::{ViewportCamera, ViewportCanvas, ViewportHost}, navigation::{control_editor_viewport, ViewportNavigationState}, instances::sync_viewport_cameras};
+use super::super::camera_math::{MAX_EXTENT_METERS, PERSPECTIVE_FOV_RADIANS, perspective_transform};
+use feathrise_editor_ui::UiInteraction;
 
 fn viewport_state() -> SceneEditorViewportState {
     SceneEditorViewportState {
@@ -33,16 +37,21 @@ fn fixture(view: EditorView) -> App {
         .init_resource::<WaterNetworkEditState>()
         .init_resource::<EditorAuthoringSession>()
         .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<ViewportNavigationState>()
         .add_message::<MouseMotion>()
         .add_message::<MouseWheel>()
         .add_systems(Update, control_editor_viewport);
     app.world_mut().spawn((
         SceneEditorViewport,
+        ViewportCanvas(ViewportHost::Scene),
+        ComputedNode { size: Vec2::new(600.0, 400.0), ..default() },
+        UiInteraction::Hovered,
         RelativeCursorPosition {
             cursor_over: true,
             normalized: Some(Vec2::ZERO),
         },
     ));
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
     app
 }
 
@@ -58,11 +67,23 @@ fn snapshot(app: &App) -> SceneEditorViewSnapshot {
     }
 }
 
+fn wheel(app: &mut App, lines: f32) {
+    let window = app.world_mut().query_filtered::<Entity, With<PrimaryWindow>>().single(app.world()).unwrap();
+    app.world_mut().write_message(MouseWheel {
+        unit: MouseScrollUnit::Line, x: 0.0, y: lines, window,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    });
+}
+
 fn drag(app: &mut App, button: MouseButton, delta: Vec2) {
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .press(button);
+    app.update(); // 按下帧只冻结归属，下一帧的鼠标位移才属于本笔拖动。
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
     app.world_mut().write_message(MouseMotion { delta });
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(button);
     app.update();
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
@@ -138,13 +159,7 @@ fn orthographic_navigation_keeps_projection_from_all_direction_shortcuts() {
             (after_orbit.yaw, after_orbit.pitch)
         );
         assert!(after_pan.center.distance(after_orbit.center) > 1.0);
-        app.world_mut().write_message(MouseWheel {
-            unit: MouseScrollUnit::Line,
-            x: 0.0,
-            y: 1.0,
-            window: Entity::PLACEHOLDER,
-            phase: bevy::input::touch::TouchPhase::Moved,
-        });
+        wheel(&mut app, 1.0);
         app.update();
         let after_zoom = snapshot(&app);
         assert!(after_zoom.orthographic);
@@ -164,12 +179,13 @@ fn actual_camera_projection_follows_only_the_independent_switch() {
         .init_resource::<PlacementTransformInputState>()
         .add_systems(
             Update,
-            sync_editor_viewport_camera.after(control_editor_viewport),
+            (sync_viewport_cameras, sync_editor_viewport_camera).chain().after(control_editor_viewport),
         );
     let camera = app
         .world_mut()
         .spawn((
             SceneEditorCamera,
+            ViewportCamera(ViewportHost::Scene),
             Camera::default(),
             Projection::default(),
             Transform::default(),
@@ -252,6 +268,32 @@ fn top_view_can_start_vertical_orbit_in_either_direction() {
 }
 
 #[test]
+fn stable_common_camera_keeps_change_ticks_and_recovers_content_overrides() {
+    #[derive(Resource, Default)]
+    struct Changes(usize);
+    fn observe(cameras: Query<(Ref<Transform>, Ref<Projection>), With<ViewportCamera>>, mut changes: ResMut<Changes>) {
+        changes.0 = cameras.iter().filter(|(pose, projection)| pose.is_changed() || projection.is_changed()).count();
+    }
+    let mut app = fixture(EditorView::Perspective);
+    let camera = app.world_mut().spawn((ViewportCamera(ViewportHost::Scene), Transform::default(), Projection::default())).id();
+    app.world_mut().resource_mut::<SceneEditorViewportState>().camera = camera;
+    app.init_resource::<Changes>()
+        .add_systems(Update, (sync_viewport_cameras, observe).chain().after(control_editor_viewport));
+    app.update();
+    let expected = *app.world().get::<Transform>(camera).unwrap();
+    app.update();
+    assert_eq!(app.world().resource::<Changes>().0, 0);
+    // 镜头文档可临时覆盖相机；归还时同一同步器必须恢复观察状态，不能被静帧优化漏掉。
+    *app.world_mut().get_mut::<Transform>(camera).unwrap() = Transform::from_xyz(1.0, 2.0, 3.0);
+    *app.world_mut().get_mut::<Projection>(camera).unwrap() = Projection::Orthographic(OrthographicProjection::default_3d());
+    app.update();
+    assert_eq!(*app.world().get::<Transform>(camera).unwrap(), expected);
+    assert!(matches!(app.world().get::<Projection>(camera), Some(Projection::Perspective(_))));
+    app.update();
+    assert_eq!(app.world().resource::<Changes>().0, 0);
+}
+
+#[test]
 fn middle_drag_pans_all_views_and_keeps_the_selected_projection() {
     for view in [
         EditorView::Perspective,
@@ -291,13 +333,7 @@ fn wheel_zooms_all_views_without_changing_projection_or_focus() {
     ] {
         let mut app = fixture(view);
         let before = snapshot(&app);
-        app.world_mut().write_message(MouseWheel {
-            unit: MouseScrollUnit::Line,
-            x: 0.0,
-            y: 1.0,
-            window: Entity::PLACEHOLDER,
-            phase: bevy::input::touch::TouchPhase::Moved,
-        });
+        wheel(&mut app, 1.0);
         app.update();
         let after = snapshot(&app);
         assert!(after.extent < before.extent);
@@ -305,6 +341,94 @@ fn wheel_zooms_all_views_without_changing_projection_or_focus() {
             (after.view, after.center, after.yaw, after.pitch),
             (before.view, before.center, before.yaw, before.pitch)
         );
+    }
+}
+
+#[test]
+fn wheel_follows_drag_owner_across_visible_scene_and_asset_canvases() {
+    use crate::ui::{
+        asset_preview::{AssetPreviewNavigation, types::{AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewPhase}},
+        numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
+        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
+    };
+    use feathrise_editor_ui::ActiveNumericInputScrub;
+
+    for guarded in [false, true] {
+        for from_asset in [false, true] {
+            for button in [MouseButton::Right, MouseButton::Middle] {
+                let mut app = fixture(EditorView::Perspective);
+                let scene = app.world_mut().query_filtered::<Entity, With<SceneEditorViewport>>().single(app.world()).unwrap();
+                let asset = app.world_mut().spawn((
+                    ViewportCanvas(ViewportHost::Asset),
+                    ComputedNode { size: Vec2::splat(300.0), ..default() },
+                    UiInteraction::Hovered,
+                    RelativeCursorPosition { cursor_over: from_asset, normalized: Some(Vec2::ZERO) },
+                )).id();
+                app.world_mut().get_mut::<RelativeCursorPosition>(scene).unwrap().cursor_over = !from_asset;
+                let path = "test.glb".to_owned();
+                app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.clone());
+                app.init_resource::<SceneEditorSidebarState>()
+                    .insert_resource(AssetPreviewNavigation::default())
+                    .insert_resource(AssetPreviewState {
+                        render_visible: true,
+                        selected_path: Some(path),
+                        content: AssetPreviewContent::Model {
+                            handle: Handle::default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready,
+                        },
+                        model_bounds: Some(AssetPreviewModelBounds { minimum: Vec3::NEG_ONE, maximum: Vec3::ONE }),
+                        ..default()
+                    });
+                app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
+                if guarded {
+                    // 与正式调度相同；无守卫分支同时验证控制器自身的宿主独占。
+                    app.init_resource::<ActiveNumericInputScrub>().add_systems(
+                        Update, update_scene_editor_numeric_scrub_mouse_guard.after(control_editor_viewport),
+                    );
+                }
+
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(button);
+                app.update();
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+                assert_eq!(app.world().resource::<ViewportNavigationState>().drag.map(|drag| drag.0),
+                    Some(if from_asset { ViewportHost::Asset } else { ViewportHost::Scene }));
+                app.world_mut().get_mut::<RelativeCursorPosition>(scene).unwrap().cursor_over = from_asset;
+                app.world_mut().get_mut::<RelativeCursorPosition>(asset).unwrap().cursor_over = !from_asset;
+
+                for releasing in [false, true] {
+                    let before_scene = snapshot(&app).extent;
+                    let before_asset = app.world().resource::<AssetPreviewNavigation>().view.extent;
+                    if releasing {
+                        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(button);
+                    }
+                    wheel(&mut app, 1.0);
+                    app.update();
+                    let after_scene = snapshot(&app).extent;
+                    let preview = app.world().resource::<AssetPreviewNavigation>();
+                    if from_asset {
+                        assert!(preview.view.extent < before_asset);
+                        assert_eq!(after_scene, before_scene);
+                        assert!(preview.owns_wheel());
+                    } else {
+                        assert!(after_scene < before_scene);
+                        assert_eq!(preview.view.extent, before_asset);
+                        assert!(!preview.wheel_captured);
+                    }
+                }
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+                app.update(); // 同步释放帧后的鼠标所有权与通用守卫。
+                wheel(&mut app, 1.0);
+                let before_scene = snapshot(&app).extent;
+                let before_asset = app.world().resource::<AssetPreviewNavigation>().view.extent;
+                app.update();
+                if from_asset {
+                    assert!(snapshot(&app).extent < before_scene);
+                    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view.extent, before_asset);
+                } else {
+                    assert_eq!(snapshot(&app).extent, before_scene);
+                    assert!(app.world().resource::<AssetPreviewNavigation>().view.extent < before_asset);
+                }
+            }
+        }
     }
 }
 
@@ -326,18 +450,12 @@ fn wheel_after_large_scene_framing_zooms_continuously_and_remains_bounded() {
         assert!(framed_extent > MAX_EXTENT_METERS);
         viewport.extent = framed_extent;
     }
-    for wheel in [1.0, -1.0, -100.0] {
+    for lines in [1.0, -1.0, -100.0] {
         let before = snapshot(&app);
-        app.world_mut().write_message(MouseWheel {
-            unit: MouseScrollUnit::Line,
-            x: 0.0,
-            y: wheel,
-            window: Entity::PLACEHOLDER,
-            phase: bevy::input::touch::TouchPhase::Moved,
-        });
+        wheel(&mut app, lines);
         app.update();
         let after = snapshot(&app);
-        if wheel == 1.0 {
+        if lines == 1.0 {
             assert!((after.extent / before.extent - (-0.11_f32).exp()).abs() < 0.0001); // 首次滚轮缩放不能跳回旧20千米上限。
             assert!(after.extent > MAX_EXTENT_METERS);
         } else {

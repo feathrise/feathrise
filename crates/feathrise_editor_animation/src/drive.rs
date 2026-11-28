@@ -257,18 +257,21 @@ pub(super) fn drive(
                             }
                             if !material { session.pose = None; }
                             clips_changed = previous.clips.len() != session.document.clips.len();
+                            channels_changed = !clips_changed && !material
+                                && session.document.clips.get(target.0).zip(previous.clips.get(target.0))
+                                    .is_some_and(|(next, old)| next.channels.len() != old.channels.len());
+                            // 旧树的折叠索引随旧文档在后台释放，不在采用帧清空大容器。
+                            let previous_tree = (clips_changed || channels_changed)
+                                .then(|| session.reset_channel_tree());
                             if clips_changed || renamed_clip && session.clip != target.0 {
                                 // 删除后选列表中相邻的片段，撤销删除直接选中还原的身份。
                                 session.select_clip(target.0);
                             } else if !renamed_clip && !material {
                                 let channels = &session.document.clips[target.0].channels;
-                                channels_changed = channels.len() != previous.clips[target.0].channels.len();
+                                let clip_changed = session.clip != target.0;
                                 session.clip = target.0;
                                 // 撤销最后一组新增轨道后，原锚定通道可能已随组删除。
                                 session.channel = channels.len().checked_sub(1).map(|last| target.1.min(last));
-                                session.page = if session.bone_filter { 0 } else {
-                                    session.channel.unwrap_or(0) / super::components::CHANNEL_SLOTS
-                                };
                                 if !keep_keys {
                                     session.key = session.channel.filter(|&channel| channel == target.1).and(key);
                                     session.selected = selection.unwrap_or_default();
@@ -278,17 +281,22 @@ pub(super) fn drive(
                                 }
                                 session.selected_node = session.channel.map(|channel| channels[channel].node)
                                     .or(session.selected_node);
+                                if (clip_changed || channels_changed) && let Some(node) = session.selected_node {
+                                    session.locate_node(node);
+                                }
                             }
                             Retired::Document {
                                 document: previous,
                                 metadata: previous_metadata,
                                 history: retired_history,
+                                tree: previous_tree,
                             }
                         } else {
                             Retired::Document {
                                 document,
                                 metadata,
                                 history: Vec::new(),
+                                tree: None,
                             }
                         };
                         debug_assert!(state.retired.is_none());
@@ -339,6 +347,7 @@ pub(super) fn drive(
                             document: previous,
                             metadata: None,
                             history: Vec::new(),
+                            tree: None,
                         });
                         if is_current {
                             state.status = if saved_materials { "材质槽和文档草稿已保存到原 GLB" }

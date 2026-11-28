@@ -124,6 +124,34 @@ fn same_frame_quick_click_is_not_lost_or_repeated() {
 }
 
 #[test]
+fn timeline_dock_ownership_cancels_capture_and_allows_later_click() {
+    use crate::animation_timeline::TimelineDockPointer;
+
+    let mut test = fixture();
+    test.app.init_resource::<TimelineDockPointer>();
+    test.frame(UiInteraction::Pressed, true, false);
+    assert!(test.app.world().resource::<resources::ButtonCapture>().held.is_some());
+
+    test.app.world_mut().resource_mut::<TimelineDockPointer>().owned_this_frame = true;
+    test.frame(UiInteraction::Pressed, false, false);
+    assert!(test.app.world().resource::<resources::ButtonCapture>().held.is_none());
+    test.frame(UiInteraction::Hovered, false, true);
+    assert!(!test.clicked(test.button), "分隔条持有时松键不能触发旧按钮");
+    test.frame(UiInteraction::Pressed, true, true);
+    assert!(!test.clicked(test.button), "分隔条持有时同帧快点也不能触发按钮");
+
+    test.app.world_mut().resource_mut::<TimelineDockPointer>().owned_this_frame = false;
+    test.frame(UiInteraction::Hovered, false, false); // 静默帧后恢复普通按钮协议。
+    test.frame(UiInteraction::Pressed, true, false);
+    test.frame(UiInteraction::Hovered, false, true);
+    assert!(test.clicked(test.button), "归还鼠标后应正常点击");
+
+    test.app.world_mut().resource_mut::<TimelineDockPointer>().owned_this_frame = true;
+    test.frame(UiInteraction::Hovered, false, false);
+    assert!(!test.clicked(test.button), "新捕获不能延长上一帧的按钮点击脉冲");
+}
+
+#[test]
 fn same_frame_release_then_press_waits_for_the_new_release() {
     let mut test = fixture();
     test.frame(UiInteraction::Pressed, true, false);

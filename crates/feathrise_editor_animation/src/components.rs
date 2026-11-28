@@ -2,7 +2,9 @@
 
 use bevy::prelude::*;
 
-pub(super) use feathrise_editor_animation_model::constants::{CHANNEL_SLOTS, KEY_SLOTS, RULER_TICK_WIDTH};
+pub(super) use feathrise_editor_animation_model::constants::{KEY_SLOTS, RULER_TICK_WIDTH};
+#[cfg(test)]
+pub(super) use feathrise_editor_animation_model::constants::CHANNEL_SLOTS;
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct AnimationPanel;
@@ -50,7 +52,6 @@ pub enum AnimationAction {
     FitTimeline,
     ZoomIn,
     ZoomOut,
-    ToggleBoneFilter,
     PreviousBone,
     NextBone,
     MovePose,
@@ -85,7 +86,20 @@ pub struct AnimationChannelButton {
     pub slot: usize,
     pub binding: u64,
     pub index: Option<usize>,
+    pub group: Option<usize>,
 }
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AnimationChannels;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AnimationChannelContent;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AnimationChannelRows;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AnimationChannelFooter;
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct AnimationKeyButton {

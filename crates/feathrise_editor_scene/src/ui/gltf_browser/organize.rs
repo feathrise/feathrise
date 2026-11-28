@@ -94,33 +94,54 @@ pub(super) fn sync_root_row(
     locale: Option<Res<EditorLocale>>,
     server: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
+    asset: crate::ui::asset_preview::gltf_tree::TreeView,
     mut rows: Query<(
         Entity, &Children, &UiInteraction, &mut EditorButtonClick, &mut SceneEditorGltfBrowserRow,
-        &mut SceneObjectRow, &mut Node, &mut BackgroundColor, &mut BorderColor,
-    ), (With<SceneTreeRootRow>, Without<SceneTreeContents>)>,
-    mut contents: Query<&mut Node, (With<SceneTreeContents>, Without<SceneTreeRootRow>)>,
+        Option<&mut crate::ui::asset_preview::gltf_tree::Slot>, &mut SceneObjectRow, &mut Node, &mut BackgroundColor, &mut BorderColor,
+    ), (With<SceneTreeRootRow>, Without<SceneTreeContents>, Without<super::SceneOnlyTreeContent>)>,
+    mut contents: Query<&mut Node, (With<SceneTreeContents>, Without<SceneTreeRootRow>, Without<super::SceneOnlyTreeContent>)>,
+    mut scene_only: Query<&mut Node, (With<super::SceneOnlyTreeContent>, Without<SceneTreeRootRow>, Without<SceneTreeContents>)>,
     captions: Query<&Children, With<GltfRowCaption>>,
     mut labels: Query<&mut Text>,
     mut icons: Query<&mut ImageNode, With<SceneEditorGltfBrowserRowGlyph>>,
 ) {
+    let asset_path = asset.path();
     let draft = session.draft.as_ref().filter(|draft| {
+        asset_path.is_none() &&
         editor.open && !editor.scene_transition_in_progress
             && editor.selected_scene_id.as_ref() == Some(&draft.scene_id)
     });
     let main = draft.filter(|draft| draft.placement_glb_hash.is_some());
-    let kind = main.map(|_| MainSceneGlbRow::File);
+    let kind = (main.is_some() || asset_path.is_some()).then_some(MainSceneGlbRow::File);
     let locale = locale.as_deref().copied().unwrap_or_default();
-    for (entity, children, interaction, mut click, mut row, mut object, mut node, mut background, mut border) in &mut rows {
-        let display = if draft.is_some() { Display::Flex } else { Display::None };
+    for (entity, children, interaction, mut click, mut row, mut asset_slot, mut object, mut node, mut background, mut border) in &mut rows {
+        let display = if draft.is_some() || asset_path.is_some() { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
+        let asset_binding = asset_path.map(|_| (asset.revision(), usize::MAX, usize::MAX, locale));
         if row.main_glb != kind || row.entries_revision != browser.published_entries_revision
             || object.0.as_ref().map(|target| &target.scene_id) != draft.map(|draft| &draft.scene_id)
+            || asset_slot.as_ref().is_some_and(|slot| slot.bound != asset_binding)
         {
             row.main_glb = kind.clone();
             row.entries_revision = browser.published_entries_revision;
+            if let Some(slot) = asset_slot.as_deref_mut() { slot.bound = asset_binding; }
             click.invalidate(); // 固定行换场景或文件格式时丢弃上一行的按压。
         }
-        if let Some(draft) = draft {
+        if let Some(path) = asset_path {
+            object.0 = None; // 未登记文件不得携带任何已登记场景的右键操作身份。
+            let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+            if let Some(caption) = children.iter().find_map(|child| captions.get(child).ok()) {
+                for child in caption.iter() {
+                    if let Ok(mut text) = labels.get_mut(child)
+                        && text.strip_prefix("主场景 · ") != Some(name)
+                    { text.0 = format!("主场景 · {name}"); }
+                    if let Some(server) = server.as_ref().filter(|_| images.is_some())
+                        && let Ok(mut image) = icons.get_mut(child)
+                        && image.image.path().is_none_or(|path| path.path() != std::path::Path::new(asset_icons::GLB))
+                    { image.image = server.load(asset_icons::GLB); image.color = asset_icons::tint(asset_icons::GLB, crate::ui::theme::TEXT_ACCENT); }
+                }
+            }
+        } else if let Some(draft) = draft {
             // 老格式没有可选的主 GLB，沿用场景名称承接根级归类。
             let (key, name, label, icon) = if main.is_some() {
                 (SceneObjectKey::MainSceneGlb, "scene.glb", locale.text("label.main-scene-glb"), asset_icons::GLB)
@@ -153,17 +174,22 @@ pub(super) fn sync_root_row(
         } else if object.0.is_some() {
             object.0 = None;
         }
-        let highlighted = drag.highlights(entity);
-        let selected = main.is_some_and(|draft| browser.is_main_glb_selected(&draft.scene_id));
+        let highlighted = asset_path.is_none() && drag.highlights(entity);
+        let selected = if asset_path.is_some() { asset.root_selected(&editor) }
+            else { main.is_some_and(|draft| browser.is_main_glb_selected(&draft.scene_id)) };
         let interaction = if drag.owns_mouse() { UiInteraction::None } else { *interaction };
         let (fill, outline) = crate::ui::scene_sidebar::tree_row_colors(selected, highlighted, interaction);
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(outline);
     }
-    let collapsed = main.is_some_and(|draft| browser.collapsed_main_glb.as_ref() == Some(&draft.scene_id));
+    let collapsed = if asset_path.is_some() { asset.collapsed() }
+        else { main.is_some_and(|draft| browser.collapsed_main_glb.as_ref() == Some(&draft.scene_id)) };
     let display = if collapsed { Display::None } else { Display::Flex };
     for mut node in &mut contents {
         if node.display != display { node.display = display; }
+    }
+    for mut node in &mut scene_only {
+        node.display = if asset_path.is_some() { Display::None } else { Display::Flex };
     }
 }
 

@@ -1,17 +1,10 @@
 //! 场景编辑器离屏视口实现。
 
 use bevy::camera::visibility::RenderLayers; // 离屏相机额外接收专用笔刷Gizmo层。
-use bevy::camera::{CameraOutputMode, Hdr, Projection, RenderTarget, RenderTargetInfo}; // 两种投影共享稳定HDR颜色路径和同一个RTT目标。
-use bevy::input::mouse::{MouseMotion, MouseWheel}; // CAD式轨道、平移和缩放。
+use bevy::camera::Projection;
 use bevy::shape::InfinitePlane3d; // 把视口光标射线投到地形基准平面。
 use bevy::prelude::*; // ECS、图像、相机与数学类型。
-use bevy::render::render_resource::{
-    Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-}; // 创建固定预算离屏纹理。
-use bevy::ui::widget::ViewportNode; // 保留原生视口显示和指针映射。
-use bevy::ui::{ComputedNode, FocusPolicy, RelativeCursorPosition}; // 中央视口阻止点击穿透并只在悬停时接管导航。
-use feathrise_atmosphere::WeatherPreviewCamera; // F12明确加入正式天气视图，不让普通辅助相机意外继承云雨雾。
-use feathrise_scene_core::view::DeferredRasterAuxiliaryCamera; // 共享Deferred材质在离屏视口保持可见。
+use bevy::ui::RelativeCursorPosition;
 use feathrise_scene_core::constants::render_layers::{
     AIR_WALL_GAMEPLAY_LAYER, AIR_WALL_OUTLINE_GAMEPLAY_LAYER, CELESTIAL_AUTHORING_LAYER,
     PORTAL_EFFECT_LAYER, WEATHER_EFFECT_LAYER,
@@ -21,20 +14,15 @@ use feathrise_scene_content::{SceneContentRegistry, SceneManifestAsset}; // 根�
 use feathrise_scene::DynamicClipmapAuthoringView; // 新场景 Clipmap 随当前离屏作者视图的轨道焦点移动。
 
 use super::brush_cursor::{SCENE_EDITOR_BRUSH_RENDER_LAYER, uses_brush};
-use super::camera_math::{
-    MAX_EXTENT_METERS, MIN_EXTENT_METERS, PERSPECTIVE_FOV_RADIANS, focus_plane_height,
-    navigation_axes, orbit_angles_from_view, orthographic_projection,
-    orthographic_transform, perspective_transform,
-}; // 视口系统只编排ECS；三维包围、裁剪和姿态由纯数学模块统一保证。
+use super::camera_math::orbit_angles_from_view;
 use super::view_memory::remember_editor_viewport;
 use crate::authoring::{
-    EditorAuthoringSession, SparseTerrainAuthoringState, WaterNetworkEditState,
+    EditorAuthoringSession, SparseTerrainAuthoringState,
     brush_overlaps_world_bounds,
 };
-use crate::components::{SceneEditorCamera, SceneEditorOwnedEntity, SceneEditorViewport};
+use crate::components::{SceneEditorCamera, SceneEditorViewport};
 use crate::resources::{
-    SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewMemory, SceneEditorViewportState,
-    SceneEditorWorldSession,
+    SceneEditorState, SceneEditorViewMemory, SceneEditorViewportState,
 }; // 视口导航服从统一数值拖动鼠标所有权，空世界不创建场景相机。
 use crate::types::EditorView;
 use crate::ui::asset_preview::AssetPreviewState; // 普通摆放查询身份冻结当前Scene0或primitive选择。
@@ -57,48 +45,23 @@ pub(crate) fn editor_camera_pose(
     orthographic: bool,
     viewport: &SceneEditorViewportState,
 ) -> (Projection, Transform) {
-    if orthographic {
-        (
-            Projection::Orthographic(orthographic_projection(
-                focus_plane_height(viewport.extent),
-                viewport.yaw,
-                viewport.pitch,
-                viewport.scene_half_extents,
-            )),
-            orthographic_transform(
-                viewport.center,
-                viewport.scene_center,
-                viewport.scene_half_extents,
-                viewport.yaw,
-                viewport.pitch,
-            ),
-        )
-    } else {
-        (
-            Projection::Perspective(PerspectiveProjection {
-                fov: PERSPECTIVE_FOV_RADIANS,
-                near: 0.2,
-                far: (viewport.extent * 12.0).max(10_000.0),
-                ..default()
-            }),
-            perspective_transform(
-                viewport.center,
-                viewport.extent,
-                viewport.yaw,
-                viewport.pitch,
-            ),
-        )
-    }
+    let mut transform = Transform::default();
+    let mut projection = Projection::Perspective(default());
+    let aspect = viewport.render_size.x.max(1) as f32 / viewport.render_size.y.max(1) as f32;
+    viewport.view(orthographic).apply(aspect, &mut transform, &mut projection);
+    (projection, transform)
 }
 
 /// 根据右键纵向拖动连续绕过顶视和底视；角度取模只防止长时间拖动累积精度损失。
+#[cfg(test)]
 fn orbit_pitch_after_drag(current: f32, motion_y: f32) -> f32 {
-    (current + motion_y * 0.006 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-        - std::f32::consts::PI // 姿态使用独立俯仰旋转，不再依赖世界Y作为唯一上方向，因此无需极点夹角限制。
+    let mut view = feathrise_editor_core::viewport::ViewportView { pitch: current, ..default() };
+    view.orbit(Vec2::new(0.0, motion_y));
+    view.pitch
 }
 
 /// 构造独立作者相机的公共集合；应用可追加自己的模型层，不能连带开启F1调试轮廓。
-fn editor_viewport_render_layers(application: Option<&EditorApplicationViewLayers>) -> RenderLayers {
+pub(super) fn editor_viewport_render_layers(application: Option<&EditorApplicationViewLayers>) -> RenderLayers {
     let layers = RenderLayers::from_layers(&[
         0,                             // 地形、植被、水面和普通场景内容。
         SCENE_EDITOR_BRUSH_RENDER_LAYER, // 笔刷与边界作者辅助图形。
@@ -109,182 +72,6 @@ fn editor_viewport_render_layers(application: Option<&EditorApplicationViewLayer
     let layers = if let Some(application) = application { layers.union(&application.camera) } else { layers };
     layers.without(AIR_WALL_GAMEPLAY_LAYER)
     .without(AIR_WALL_OUTLINE_GAMEPLAY_LAYER) // F12只使用自己的作者轮廓，两种F1显示均不串入。
-}
-
-/// 正式场景就绪后才创建独立RTT；驻留交接保留原相机与纹理，未装配驻留的入口仍按原流程回收。
-pub(crate) fn setup_editor_viewport(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    viewports: Query<(Entity, Option<&ViewportNode>), With<SceneEditorViewport>>,
-    viewport: Option<Res<SceneEditorViewportState>>,
-    world: SceneEditorWorldSession,
-    editor: Res<SceneEditorState>,
-    mut view_memory: ResMut<SceneEditorViewMemory>,
-    residency: Option<Res<feathrise_scene_core::residency::SceneResidencyActivity>>,
-    standalone: Option<Res<crate::standalone::StandaloneEditorMode>>,
-    application_layers: Option<Res<EditorApplicationViewLayers>>,
-    mut camera_layers: Query<&mut RenderLayers, With<SceneEditorCamera>>,
-) {
-    if !world.ready() {
-        if residency
-            .as_ref()
-            .is_some_and(|state| state.enabled && state.active.is_some())
-        {
-            return; // 驻留场景保留 RTT 和相机，实际画布绑定在布局后更新。
-        }
-        if let Some(viewport) = viewport {
-            remember_editor_viewport(&mut view_memory, &editor, &viewport); // 加载页先回收旧RTT，必须在回收前冻结源场景视角与投影。
-            commands.entity(viewport.camera).despawn();
-            for (viewport_entity, _) in &viewports {
-                commands.entity(viewport_entity).remove::<ViewportNode>();
-            }
-            images.remove(viewport._image.id());
-            commands.remove_resource::<SceneEditorViewportState>();
-        }
-        return;
-    }
-    if let Some(viewport) = viewport {
-        // 已有RTT也读取当前显式输入，适配撤销后不会保留上一次应用的可见层。
-        if let Ok(mut layers) = camera_layers.get_mut(viewport.camera) {
-            let next = editor_viewport_render_layers(application_layers.as_deref());
-            if *layers != next {
-                *layers = next;
-            }
-        }
-        for (entity, node) in &viewports {
-            if node.is_none() {
-                commands.entity(entity).insert((ViewportNode { camera: None }, FocusPolicy::Block));
-            }
-        }
-        return; // BSN节点比世界更早存在，不能再依赖 Added；稳定帧也不得重复创建 RTT。
-    }
-    let Ok((viewport_entity, _)) = viewports.single() else {
-        return;
-    };
-    let size = Extent3d {
-        width: 1,  // 首帧只创建最小占位纹理，PostLayout按中央节点真实物理宽度调整。
-        height: 1, // 首帧只创建最小占位纹理，PostLayout按中央节点真实物理高度调整。
-        depth_or_array_layers: 1,
-    };
-    let image = Image {
-        data: None, // 纯 RTT 在 GPU 上绘制，切回标签无需重传 CPU 占位像素。
-        texture_descriptor: TextureDescriptor {
-            label: Some("scene_editor_viewport_target"),
-            size,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Bgra8UnormSrgb,
-            mip_level_count: 1,
-            sample_count: 1,
-            usage: TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_DST
-                | TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        },
-        ..default()
-    };
-    let image_handle = images.add(image);
-    let center = Vec3::ZERO;
-    let extent = 1_200.0;
-    let (yaw, pitch) = orbit_angles_from_view(EditorView::Perspective);
-    let clear_color = ClearColorConfig::Custom(Color::srgb(0.16, 0.18, 0.17));
-    let camera = commands
-        .spawn((
-            Name::new("场景编辑器独立离屏相机"),
-            SceneEditorCamera,
-            DynamicClipmapAuthoringView {
-                focus_xz: Vec2::new(center.x, center.z),
-                focus_y: center.y,
-            },
-            SceneEditorOwnedEntity,
-            DeferredRasterAuxiliaryCamera,
-            WeatherPreviewCamera, // 天气系统只在F12打开时选择该离屏视口作为唯一视觉锚点。
-            editor_viewport_render_layers(application_layers.as_deref()), // 应用按自己的真实模型层显式参与作者视图。
-            Camera3d::default(),
-            Hdr, // 四视图固定HDR，动态大气显隐只改变天空资格，不再引发HDR/LDR目标格式与色调映射换代。
-            Camera {
-                order: -3,
-                is_active: false,
-                clear_color,
-                // 正式画面与输出管线冷启动都使用作者视口底色，避免整张纹理先盖上玩法天空色。
-                output_mode: CameraOutputMode::Write { blend_state: None, clear_color },
-                ..default()
-            },
-            RenderTarget::from(image_handle.clone()),
-            Projection::Perspective(PerspectiveProjection {
-                fov: PERSPECTIVE_FOV_RADIANS,
-                near: 0.2,
-                far: 80_000.0,
-                ..default()
-            }),
-            perspective_transform(center, extent, yaw, pitch),
-        ))
-        .id();
-    if standalone.is_some() {
-        // 独立作者 World 没有游戏玩家，由自己的视图显式申请附近碰撞/流送；不会获得压草或水纹输入。
-        // 一体游戏继续由真实玩家持有唯一锚点，不能把作者相机同时加进 single 查询。
-        commands.entity(camera).insert(feathrise_scene::SceneRuntimeObserver);
-    }
-    commands.entity(viewport_entity).insert((
-        ViewportNode { camera: None }, // 布局完成且当前相机可用后绑定。
-        FocusPolicy::Block,        // BSN不强行表达有缺陷的枚举模板，原生补齐交互组件。
-    ));
-    commands.insert_resource(SceneEditorViewportState {
-        _image: image_handle,
-        camera,
-        center,
-        scene_center: center, // 尚未选择场景时使用与默认轨道中心相同的安全深度锚点。
-        scene_half_extents: Vec3::splat(extent * 0.5), // 首份清单采用前使用有界三轴默认包围盒。
-        extent,
-        yaw,
-        pitch,
-        framed_scene_id: None,
-        render_size: UVec2::ONE, // 布局完成前使用合法最小值，下一帧同步为中央节点真实物理尺寸。
-    });
-}
-
-/// 首次展示和暖恢复都按本帧真实布局连接相机。空布局不让 Bevy 把驻留 RTT 改成 1×1。
-pub(crate) fn bind_editor_viewport_camera(
-    viewport: Option<Res<SceneEditorViewportState>>,
-    cameras: Query<&Camera, With<SceneEditorCamera>>,
-    mut nodes: Query<(&ComputedNode, &mut ViewportNode), Or<(With<SceneEditorViewport>, With<crate::ui::asset_preview::documents::cinematic::FilmImage>)>>,
-) {
-    let active = viewport.as_ref().map(|viewport| viewport.camera)
-        .filter(|entity| cameras.get(*entity).is_ok_and(|camera| camera.is_active));
-    for (computed, mut node) in &mut nodes {
-        let next = active.filter(|_| !computed.is_empty());
-        if node.camera != next {
-            node.camera = next;
-        }
-    }
-}
-
-/// Bevy先算相机再跑UI布局。原生ViewportNode完成RTT调整后，在RenderApp提取前补齐当前相机的同帧尺寸。
-pub(crate) fn sync_editor_viewport_render_size(
-    viewport: Option<ResMut<SceneEditorViewportState>>,
-    viewport_nodes: Query<&ViewportNode, Or<(With<SceneEditorViewport>, With<crate::ui::asset_preview::documents::cinematic::FilmImage>)>>,
-    mut cameras: Query<(&RenderTarget, &mut Camera, &mut Projection), With<SceneEditorCamera>>,
-    images: Res<Assets<Image>>,
-) {
-    let Some(mut viewport) = viewport else { return; };
-    if !viewport_nodes.iter().any(|node| node.camera == Some(viewport.camera)) { return; }
-    let Ok((RenderTarget::Image(target), mut camera, mut projection)) = cameras.get_mut(viewport.camera) else { return; };
-    let Some(image) = images.get(&target.handle) else { return; };
-    let render_size = image.size();
-    if viewport.render_size != render_size {
-        viewport.render_size = render_size;
-    }
-    if camera.physical_target_size() == Some(render_size) { return; }
-    if let Some(rect) = &mut camera.viewport {
-        rect.clamp_to_size(render_size);
-    }
-    camera.computed.target_info = Some(RenderTargetInfo { physical_size: render_size, scale_factor: target.scale_factor });
-    if let Some(size) = camera.logical_viewport_size().filter(|size| size.min_element() > 0.0) {
-        projection.update(size.x, size.y);
-        camera.computed.clip_from_view = camera.sub_camera_view.as_ref().map_or_else(
-            || projection.get_clip_from_view(),
-            |sub_view| projection.get_clip_from_view_for_sub(sub_view),
-        );
-    }
 }
 
 /// 新场景首次按真实范围取景；曾访问场景恢复会话视角，深度仍采用最新清单。
@@ -344,74 +131,6 @@ pub(crate) fn frame_selected_scene(
     viewport.framed_scene_id = Some(scene_id);
 }
 
-/// 仅在鼠标位于中央视口时执行中键平移、右键轨道旋转和滚轮缩放。
-pub(crate) fn control_editor_viewport(
-    mut motions: MessageReader<MouseMotion>,
-    mut wheels: MessageReader<MouseWheel>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut editor: ResMut<SceneEditorState>,
-    numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 拖动和弦及最终release帧都独占导航鼠标。
-    spatial: Option<Res<super::spatial_brush::SpatialBrushState>>,
-    water_edit: Res<WaterNetworkEditState>, // 左键拖点期间冻结滚轮、轨道和中键平移，避免光标世界点跳变。
-    viewport: Option<ResMut<SceneEditorViewportState>>,
-    viewport_nodes: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
-    domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
-    terrain_objects: Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
-    controls: Option<Res<super::modes::ViewportModeState>>,
-) {
-    let motion = motions
-        .read()
-        .fold(Vec2::ZERO, |sum, event| sum + event.delta);
-    let wheel = wheels.read().map(|event| event.y).sum::<f32>();
-    let Some(mut viewport) = viewport else {
-        return;
-    };
-    let hovered = viewport_nodes
-        .single()
-        .is_ok_and(|cursor| cursor.cursor_over());
-    if !editor.open
-        || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
-        || editor.scene_transition_in_progress
-        || editor.pending_scene_transition.is_some()
-        || !hovered
-        || controls.as_ref().is_some_and(|controls| controls.pointer_over_controls)
-        || numeric_scrub_mouse.blocked()
-        || spatial.as_ref().is_some_and(|s| s.owns_mouse())
-        || water_edit.dragging()
-        || domain.as_ref().is_some_and(|state| state.owns_mouse())
-        || terrain_objects.as_ref().is_some_and(|state| state.transforming)
-    {
-        return;
-    } // 弹框覆盖或数字框拖出侧栏进入视口时不得旋转、平移或缩放相机。
-    if wheel != 0.0 {
-        let max_extent =
-            MAX_EXTENT_METERS
-                .max(viewport.extent)
-                .max(super::camera_math::framing_extent(
-                    viewport.scene_half_extents,
-                    viewport.yaw,
-                    viewport.pitch,
-                    viewport.render_size,
-                    editor.orthographic,
-                )); // 只在滚轮边沿做固定八角计算，显式全图取景后的第一次缩放仍连续。
-        viewport.extent =
-            (viewport.extent * (-wheel * 0.11).exp()).clamp(MIN_EXTENT_METERS, max_extent);
-    }
-    if mouse.pressed(MouseButton::Right) && motion != Vec2::ZERO {
-        if editor.view != EditorView::Perspective {
-            editor.view = EditorView::Perspective; // 实际拖动后标记自由方向；保留当前角度、焦点、缩放和投影。
-        }
-        viewport.yaw = (viewport.yaw - motion.x * 0.006).rem_euclid(std::f32::consts::TAU);
-        viewport.pitch = orbit_pitch_after_drag(viewport.pitch, motion.y); // 四个入口共享同一旋转手感，顶视也可向两个方向越过正上方。
-    }
-    if mouse.pressed(MouseButton::Middle) && motion != Vec2::ZERO {
-        let meters_per_pixel = focus_plane_height(viewport.extent) / viewport.render_size.y as f32;
-        let (right, up) = navigation_axes(viewport.yaw, viewport.pitch);
-        viewport.center += (-right * motion.x + up * motion.y) * meters_per_pixel;
-    }
-}
-
 /// 应用相机显隐、投影、姿态，并分别发布严格场景命中与允许跨边缘的笔刷命中。
 pub(crate) fn sync_editor_viewport_camera(
     mut editor: ResMut<SceneEditorState>,
@@ -442,8 +161,7 @@ pub(crate) fn sync_editor_viewport_camera(
     mut camera_query: Query<
         (
             &Camera,
-            &mut Projection,
-            &mut Transform,
+            &Transform,
             &mut DynamicClipmapAuthoringView,
         ),
         With<SceneEditorCamera>,
@@ -465,7 +183,7 @@ pub(crate) fn sync_editor_viewport_camera(
         editor.brush_cursor_triangle = None; // 洞穴分层命中身份必须与光标位置同步清除。
         return;
     };
-    let Ok((camera, mut projection, mut transform, mut clipmap_view)) =
+    let Ok((camera, transform, mut clipmap_view)) =
         camera_query.get_mut(viewport.camera)
     else {
         editor.cursor_world = None; // 相机实体失效时清除全部作者落点。
@@ -476,9 +194,6 @@ pub(crate) fn sync_editor_viewport_camera(
     };
     clipmap_view.focus_xz = Vec2::new(viewport.center.x, viewport.center.z); // 透视机位远离地面时仍把最细环放在编辑焦点。
     clipmap_view.focus_y = viewport.center.y;
-    let (next_projection, next_transform) = editor_camera_pose(editor.orthographic, &viewport);
-    *projection = next_projection;
-    *transform = next_transform;
     if editor.tool == crate::types::EditorTool::Water && editor.water_level_from_cursor_requested.is_none() {
         editor.cursor_world = None; editor.cursor_triangle = None;
         editor.brush_cursor_world = None; editor.brush_cursor_triangle = None;

@@ -12,7 +12,7 @@ use crate::{
 use bevy::{camera::visibility::RenderLayers, gizmos::config::GizmoConfigStore, prelude::*};
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorSnapMode;
-use std::f32::consts::{FRAC_PI_2, PI};
+use super::super::{components::{ViewportCamera, ViewportHost}, context::Views};
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct EditorGridGizmos;
@@ -39,32 +39,56 @@ fn outlined_line(core: &mut Gizmos<EditorGridGizmos>, outline: &mut Gizmos<Edito
     core.line(start, end, color);
 }
 
-struct GridFrame {
-    stride: f32,
-    axes: [usize; 2],
-}
-impl GridFrame {
-    fn new(step: f32, view: EditorView) -> Option<Self> {
-        if !step.is_finite() || step <= 0.0 {
-            return None;
-        }
-        let axes = match view {
-            EditorView::Front => [0, 1],
-            EditorView::Side => [2, 1],
-            _ => [0, 2],
+/// 两个实例统一根据实际投影与朝向生成世界原点参考网格。
+fn reference_grid(view: feathrise_editor_core::viewport::ViewportView, step: f32) -> Option<super::components::GridView> {
+    if !step.is_finite() || step <= 0.0 { return None; }
+    let rotation = view.rotation();
+    let normal = rotation * Vec3::Z;
+    if normal.y.abs() < 0.0001 && (view.orthographic || view.direction(0.0) != EditorView::Perspective) {
+        // 精确轴视统一正负方向的世界平面；任意人物正面仍保持其实际朝向。
+        let (normal, horizontal) = if normal.x.abs() > 0.999_999 {
+            (Vec3::X, Vec3::Z)
+        } else if normal.z.abs() > 0.999_999 {
+            (Vec3::Z, Vec3::X)
+        } else {
+            (normal, rotation * Vec3::X)
         };
-        Some(Self { stride: step, axes })
+        Some(super::components::GridView {
+            origin_stride: Vec3::ZERO.extend(step),
+            plane: normal.extend(0.0),
+            axis_u: horizontal.extend(0.0),
+            axis_v: Vec4::Y,
+        }.world_anchored())
+    } else {
+        Some(super::components::GridView::horizontal_world(step))
     }
+}
 
-    fn view(&self) -> super::components::GridView {
-        let fixed = (0..3).find(|axis| !self.axes.contains(axis)).unwrap();
-        let basis = [Vec3::X, Vec3::Y, Vec3::Z];
-        super::components::GridView {
-            origin_stride: Vec3::ZERO.extend(self.stride),
-            plane: basis[fixed].extend(0.0),
-            axis_u: basis[self.axes[0]].extend(0.0),
-            axis_v: basis[self.axes[1]].extend(0.0),
-        }.world_anchored()
+/// 网格是公共相机附件；关闭、切标签或来源失效均撤下旧实例。
+pub(crate) fn sync_reference_grid(
+    views: Views,
+    session: Option<Res<EditorAuthoringSession>>,
+    mut commands: Commands,
+    cameras: Query<(Entity, &ViewportCamera, Option<&super::components::GridView>)>,
+) {
+    for (entity, host, installed) in &cameras {
+        let valid = match host.0 {
+            ViewportHost::Scene => views.editor.open && views.scene_active() && !views.editor.scene_transition_in_progress
+                && views.scene_viewport().zip(session.as_ref().and_then(|session| session.draft.as_ref()))
+                    .is_some_and(|(viewport, draft)| viewport.framed_scene_id.as_ref() == Some(&draft.scene_id)
+                        && views.editor.selected_scene_id.as_ref() == Some(&draft.scene_id)
+                        && viewport.center.is_finite() && viewport.extent.is_finite()),
+            ViewportHost::Asset => views.preview.as_ref().is_some_and(|preview| preview.render_visible
+                && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
+                    phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
+                })),
+        };
+        let snap = views.snapping(host.0);
+        let grid = if valid && snap.show_grid { views.view(host.0).and_then(|view| reference_grid(view, snap.translation_meters)) } else { None };
+        if installed.copied() != grid {
+            if let Some(grid) = grid { commands.entity(entity).insert(grid); }
+            else { commands.entity(entity).remove::<super::components::GridView>(); }
+        }
     }
 }
 
@@ -87,13 +111,9 @@ pub(crate) fn draw_grid(
     keyboard: Res<ButtonInput<KeyCode>>,
     controls: Res<crate::ui::building_presets::BuildingPlacementControls>,
     terrain_transform: Option<Res<super::super::terrain_transform::TransformState>>,
-    (mut commands, cameras): (
-        Commands,
-        Query<(Entity, Option<&super::components::GridView>), With<crate::components::SceneEditorCamera>>,
-    ),
 ) {
-    // 所有退出门也必须撤下上一帧组件；否则关闭网格/切换场景后渲染世界仍会保留旧平面。
-    let desired = (|| {
+    // 来源资格由公共网格系统处理，此处仅绘制场景落点十字。
+    let _ = (|| {
         if !editor.open
             || editor.scene_transition_in_progress
             || workspace.active_tab != PresetWorkspaceTab::Scene
@@ -114,15 +134,6 @@ pub(crate) fn draw_grid(
         if !snap.show_grid {
             return None;
         }
-        // 参考网格只采用配置间距与观察平面，选择、落点、冻结吸附相位及观察目标均不能移动它。
-        // GPU继续按像素足迹抽稀；透明合成不读地形深度，因此无需抬高平面来避免重叠。
-        // 六轴方向球使用标准正负角和自由视图枚举。正交对轴时采用垂直于观察方向的世界平面。
-        let view = match (editor.view, editor.orthographic, viewport.yaw.abs(), viewport.pitch) {
-            (EditorView::Perspective, true, 0.0 | PI, 0.0) => EditorView::Front,
-            (EditorView::Perspective, true, FRAC_PI_2, 0.0) => EditorView::Side,
-            (view, ..) => view,
-        };
-        let frame = GridFrame::new(snap.translation_meters, view)?;
         let (selected, selected_building) = if editor.tool != crate::types::EditorTool::Inspect
             && !transform.relocation_armed()
         {
@@ -172,30 +183,25 @@ pub(crate) fn draw_grid(
             outlined_line(&mut gizmos, &mut outline, point - Vec3::X * radius, point + Vec3::X * radius, color);
             outlined_line(&mut gizmos, &mut outline, point - Vec3::Z * radius, point + Vec3::Z * radius, color);
         }
-        Some(frame.view())
+        Some(())
     })();
-    for (entity, installed) in &cameras {
-        if installed == desired.as_ref() {
-            continue;
-        }
-        if let Some(desired) = desired {
-            commands.entity(entity).insert(desired);
-        } else {
-            commands.entity(entity).remove::<super::components::GridView>();
-        }
-    } // 只处理作者相机的常数参数；没有逐线、逐像素CPU编码或整图扫描。
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn grid(direction: EditorView, step: f32) -> Option<super::super::components::GridView> {
+        let mut view = feathrise_editor_core::viewport::ViewportView::default();
+        view.set_direction(direction, 0.0);
+        reference_grid(view, step)
+    }
     #[test]
     fn grid_keeps_world_origin_and_uses_the_configured_display_step() {
-        let grid = GridFrame::new(0.5, EditorView::Top).unwrap().view();
-        assert_eq!(grid.origin_stride, Vec4::new(0.0, 0.0, 0.0, 0.5));
-        assert_eq!(grid.plane, Vec3::Y.extend(0.0));
+        let top_grid = grid(EditorView::Top, 0.5).unwrap();
+        assert_eq!(top_grid.origin_stride, Vec4::new(0.0, 0.0, 0.0, 0.5));
+        assert_eq!(top_grid.plane, Vec3::Y.extend(0.0));
         for step in [0.1, 1.0, 100.0] {
-            let grid = GridFrame::new(step, EditorView::Top).unwrap().view();
+            let grid = grid(EditorView::Top, step).unwrap();
             assert_eq!(grid.origin_stride.truncate(), Vec3::ZERO);
             assert_eq!(grid.origin_stride.w, step);
             assert_eq!(grid.plane.w, 0.0);
@@ -203,20 +209,12 @@ mod tests {
     }
     #[test]
     fn grid_supports_front_side_and_rejects_invalid_inputs() {
-        assert_eq!(
-            GridFrame::new(1.0, EditorView::Front)
-                .unwrap()
-                .axes,
-            [0, 1]
-        );
-        assert_eq!(
-            GridFrame::new(1.0, EditorView::Side)
-                .unwrap()
-                .axes,
-            [2, 1]
-        );
+        let front = grid(EditorView::Front, 1.0).unwrap();
+        let side = grid(EditorView::Side, 1.0).unwrap();
+        assert!(front.plane.truncate().abs().distance(Vec3::Z) < 0.0001);
+        assert!(side.plane.truncate().abs().distance(Vec3::X) < 0.0001);
         for step in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
-            assert!(GridFrame::new(step, EditorView::Top).is_none());
+            assert!(grid(EditorView::Top, step).is_none());
         }
     }
 
@@ -260,7 +258,7 @@ mod tests {
             let cursor = camera.project(grabbed + Vec3::X * 1.6).unwrap();
             step(&mut app, node, cursor);
             let (_, focus, snap) = app.world().resource::<PlacementMoveState>().grid_reference(control).unwrap();
-            let grid = GridFrame::new(4.0, EditorView::Top).unwrap().view();
+            let grid = grid(EditorView::Top, 4.0).unwrap();
             assert_eq!(snap.step(), if native { 2.0 } else { 1.0 });
             assert_eq!(snap.mode, if native { EditorSnapMode::WorldGrid } else { EditorSnapMode::Relative });
             let snap_origin = if snap.mode == EditorSnapMode::Relative { Vec3::from_array(snap.origin()) } else { Vec3::ZERO };

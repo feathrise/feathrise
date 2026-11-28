@@ -1,7 +1,7 @@
 //! 静水手柄的保存、取消、来源隔离与完整源TRS回归。
 
 use super::*;
-use bevy::{input::{mouse::MouseScrollUnit, touch::TouchPhase}, window::PrimaryWindow};
+use bevy::input::{mouse::MouseScrollUnit, touch::TouchPhase};
 use feathrise_scene_content::{TerrainId, TerrainObjectTransform};
 
 #[test]
@@ -33,7 +33,7 @@ fn water_move_save_finishes_the_latest_accepted_revision_before_snapshot() {
 fn water_move_cancels_owned_height_on_escape_focus_modal_mode_camera_selection_or_close() {
     for invalidation in 0..8 {
         let (mut app, node, origin) = app(EditorSnapSettings::default());
-        let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+        let window = app.world_mut().query_filtered::<Entity, With<PrimaryWindow>>().single(app.world()).unwrap();
         begin(&mut app, node, origin);
         let cursor = pointer(&app, origin, 1.8);
         step(&mut app, node, cursor);
@@ -85,10 +85,11 @@ fn water_move_external_revision_keeps_other_dirty_changes_and_foreign_same_field
 #[test]
 fn water_move_blocks_navigation_and_keeps_the_mouse_through_all_chord_release_edges() {
     let (mut app, node, origin) = app(EditorSnapSettings::default());
+    let window = app.world_mut().query_filtered::<Entity, With<PrimaryWindow>>().single(app.world()).unwrap();
     begin(&mut app, node, origin);
     let extent = app.world().resource::<SceneEditorViewportState>().extent;
     app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: 3.0,
-        window: Entity::PLACEHOLDER, phase: TouchPhase::Moved });
+        window, phase: TouchPhase::Moved });
     let cursor = pointer(&app, origin, 1.0);
     step(&mut app, node, cursor);
     assert_eq!(app.world().resource::<SceneEditorViewportState>().extent, extent);
@@ -106,6 +107,10 @@ fn water_move_blocks_navigation_and_keeps_the_mouse_through_all_chord_release_ed
     step(&mut app, node, cursor);
     assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
     assert!(!app.world().resource::<PlacementMoveState>().owns_mouse());
+    app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: 3.0,
+        window, phase: TouchPhase::Moved });
+    step(&mut app, node, cursor);
+    assert!(app.world().resource::<SceneEditorViewportState>().extent < extent, "手柄归还鼠标后，同一画布的滚轮必须恢复缩放");
 }
 
 fn active_source(app: &mut App, pose: TerrainObjectTransform, id: &str) -> Vec3 {

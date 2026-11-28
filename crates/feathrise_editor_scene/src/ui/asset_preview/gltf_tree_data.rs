@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
+    collections::HashSet,
     fs::File,
     io::Read,
     path::Path,
@@ -28,6 +29,84 @@ pub(super) struct Row {
     pub index: usize,
     pub name: String,
     pub depth: usize,
+}
+
+/// 展开状态只更新受影响的区间，虚拟行按可见序号定位，不在交互帧遍历整个 GLB。
+pub(super) struct Tree {
+    rows: Vec<Row>,
+    ends: Vec<usize>,
+    collapsed: HashSet<usize>,
+    size: usize,
+    cover: Vec<usize>,
+    visible: Vec<usize>,
+}
+
+impl Tree {
+    pub(super) fn new(rows: Vec<Row>, cancel: &AtomicBool) -> Result<Self, String> {
+        let mut ends = vec![rows.len(); rows.len()];
+        let mut ancestors: Vec<usize> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            active(cancel)?;
+            while ancestors.last().is_some_and(|&parent| rows[parent].depth >= row.depth) {
+                ends[ancestors.pop().unwrap()] = index;
+            }
+            ancestors.push(index);
+        }
+        let size = rows.len().max(1).next_power_of_two();
+        let mut visible = vec![0; size * 2];
+        visible[size..size + rows.len()].fill(1);
+        for index in (1..size).rev() {
+            visible[index] = visible[index * 2] + visible[index * 2 + 1];
+        }
+        active(cancel)?;
+        Ok(Self { rows, ends, collapsed: HashSet::new(), size, cover: vec![0; size * 2], visible })
+    }
+
+    pub(super) fn is_empty(&self) -> bool { self.rows.is_empty() }
+    pub(super) fn get(&self, index: usize) -> Option<&Row> { self.rows.get(index) }
+    pub(super) fn visible_len(&self) -> usize { self.visible[1] }
+    pub(super) fn has_children(&self, index: usize) -> bool {
+        self.ends.get(index).is_some_and(|&end| end > index + 1)
+    }
+    pub(super) fn is_collapsed(&self, index: usize) -> bool { self.collapsed.contains(&index) }
+
+    pub(super) fn visible_at(&self, mut offset: usize) -> Option<usize> {
+        if offset >= self.visible_len() { return None; }
+        let mut node = 1;
+        while node < self.size {
+            let left = node * 2;
+            if offset < self.visible[left] {
+                node = left;
+            } else {
+                offset -= self.visible[left];
+                node = left + 1;
+            }
+        }
+        Some(node - self.size)
+    }
+
+    pub(super) fn toggle(&mut self, index: usize) -> bool {
+        if !self.has_children(index) { return false; }
+        let hide = if self.collapsed.remove(&index) { false } else { self.collapsed.insert(index); true };
+        self.set_hidden(1, 0, self.size, index + 1, self.ends[index], hide);
+        true
+    }
+
+    fn set_hidden(&mut self, node: usize, start: usize, end: usize, from: usize, to: usize, hide: bool) {
+        if to <= start || end <= from { return; }
+        if from <= start && end <= to {
+            if hide { self.cover[node] += 1; } else { self.cover[node] -= 1; }
+        } else {
+            let mid = (start + end) / 2;
+            self.set_hidden(node * 2, start, mid, from, to, hide);
+            self.set_hidden(node * 2 + 1, mid, end, from, to, hide);
+        }
+        self.visible[node] = if self.cover[node] > 0 { 0 } else if end - start == 1 {
+            usize::from(start < self.rows.len())
+        } else {
+            self.visible[node * 2] + self.visible[node * 2 + 1]
+        };
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -328,6 +407,28 @@ pub(super) fn decode(bytes: &[u8], cancel: &AtomicBool) -> Result<Vec<Row>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_folds_preserve_child_state_and_visible_order() {
+        let cancel = AtomicBool::new(false);
+        let rows = decode(br#"{
+            "scenes":[{"nodes":[0,3]}],
+            "nodes":[{"children":[1]},{"children":[2]},{},{}]
+        }"#, &cancel).unwrap();
+        let mut tree = Tree::new(rows, &cancel).unwrap();
+        let visible = |tree: &Tree| (0..tree.visible_len()).map(|index| tree.visible_at(index).unwrap()).collect::<Vec<_>>();
+        assert_eq!(visible(&tree), [0, 1, 2, 3, 4]);
+        assert!(tree.toggle(2));
+        assert_eq!(visible(&tree), [0, 1, 2, 4]);
+        assert!(tree.toggle(1));
+        assert_eq!(visible(&tree), [0, 1, 4]);
+        assert!(tree.toggle(1));
+        assert_eq!(visible(&tree), [0, 1, 2, 4]);
+        assert!(tree.toggle(2));
+        assert_eq!(visible(&tree), [0, 1, 2, 3, 4]);
+        assert!(!tree.toggle(3));
+        assert_eq!(tree.visible_at(5), None);
+    }
 
     #[test]
     fn shows_real_scene_nodes_meshes_and_unattached_skin() {

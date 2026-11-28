@@ -275,8 +275,9 @@ fn original_file_primitive_and_native_document_entities_remain_unique() {
             .count(),
         1
     );
+    // 资产浏览器仍只有两个文件动作；模型的七个视图动作来自公共工具栏。
     let mut actions: Vec<_> = world
-        .query::<&SceneEditorActionButton>()
+        .query_filtered::<&SceneEditorActionButton, Without<crate::viewport::components::ViewportHost>>()
         .iter(world)
         .map(|button| button.0)
         .collect();
@@ -288,6 +289,8 @@ fn original_file_primitive_and_native_document_entities_remain_unique() {
     ] {
         assert!(actions.contains(&expected));
     }
+    assert_eq!(world.query::<(&SceneEditorActionButton, &crate::viewport::components::ViewportHost)>()
+        .iter(world).filter(|(_, host)| **host == crate::viewport::components::ViewportHost::Asset).count(), 7);
     assert!(
         world
             .query_filtered::<Entity, With<AssetPreviewCamera>>()

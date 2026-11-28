@@ -39,7 +39,7 @@ impl RowBinding {
 
     fn sync(
         binding: &mut Option<Self>, session: &EditorAuthoringSession, row: &SceneEditorGltfBrowserRow,
-        target: Option<BranchTarget>, click: Option<Mut<'_, EditorButtonClick>>,
+        target: Option<BranchTarget>, click: Option<&mut EditorButtonClick>,
     ) {
         let unchanged = match (&*binding, target) {
             (Some(binding), Some(target)) => binding.matches(session, row, target),
@@ -51,7 +51,7 @@ impl RowBinding {
             document: session.placement_deletions.identity(),
             revision: session.revision, entries_revision: row.entries_revision, target,
         }); // 同场景重开或虚拟行换绑后，旧按压不得落在新对象。
-        if let Some(mut click) = click { click.invalidate(); }
+        if let Some(click) = click { click.invalidate(); }
     }
 }
 
@@ -133,9 +133,10 @@ pub(crate) fn sync(
     session: Res<EditorAuthoringSession>,
     objects: Res<SceneObjectState>,
     server: Res<AssetServer>,
+    asset: crate::ui::asset_preview::gltf_tree::TreeView,
     mut images: Local<Option<[Handle<Image>; 6]>>,
     mut arrow_images: Local<Option<[Handle<Image>; 2]>>,
-    rows: Query<&SceneEditorGltfBrowserRow>,
+    rows: Query<(&SceneEditorGltfBrowserRow, Option<&crate::ui::asset_preview::gltf_tree::Slot>, Has<super::SceneTreeRootRow>)>,
     mut buttons: Query<(
         Entity, &ChildOf, &Children, &mut PlacementTreeToggle, &mut Node,
         Option<&mut EditorButtonClick>, &UiInteraction, Has<InteractionDisabled>,
@@ -144,6 +145,7 @@ pub(crate) fn sync(
     mut expanders: Query<(
         Entity, &ChildOf, &Children, &mut PlacementTreeExpander, Option<&mut EditorButtonClick>,
         &UiInteraction, Has<InteractionDisabled>, &mut BackgroundColor, &mut Visibility,
+        Option<&mut crate::ui::asset_preview::gltf_tree::Branch>,
     ), Without<PlacementTreeToggle>>,
     mut icons: Query<&mut ImageNode>,
 ) {
@@ -152,15 +154,15 @@ pub(crate) fn sync(
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && editor.scene_switch_confirmation.is_none() && !session.saving && objects.accepts_commands()
         && session.draft.as_ref().is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
-    for (entity, parent, children, mut toggle, mut node, click, interaction, disabled, mut fill, mut border) in &mut buttons {
-        let Ok(row) = rows.get(parent.parent()) else { continue; };
+    for (entity, parent, children, mut toggle, mut node, mut click, interaction, disabled, mut fill, mut border) in &mut buttons {
+        let Ok((row, _, _)) = rows.get(parent.parent()) else { continue; };
         let kind = row.entry_index.and_then(|index| browser.entries.get(index)).map(|entry| &entry.kind);
-        let show = matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. }));
+        let show = asset.path().is_none() && matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. }));
         let display = if show { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         let record = kind.and_then(|kind| representative(&browser, &session, kind));
-        let index = if ready && record.is_some() { published_index(&browser, &session, row) } else { None };
-        RowBinding::sync(&mut toggle.binding, &session, row, index.map(BranchTarget::Entry), click);
+        let index = if show && ready && record.is_some() { published_index(&browser, &session, row) } else { None };
+        RowBinding::sync(&mut toggle.binding, &session, row, index.map(BranchTarget::Entry), click.as_deref_mut());
         let metadata = record.map(|record| effective_metadata(Some(&objects), &session, record));
         let available = index.is_some() && (toggle.kind != TreeRowToggle::Participation
             || placement_participation::available() && metadata.is_some_and(|metadata| !metadata.locked));
@@ -184,10 +186,10 @@ pub(crate) fn sync(
 
     let main_glb = main_glb_draft(&editor, &session);
     let arrow_images = arrow_images.get_or_insert_with(|| load_tree_branch_images(&server));
-    for (entity, parent, children, mut expander, click, interaction, disabled, mut fill, mut visibility) in &mut expanders {
-        let Ok(row) = rows.get(parent.parent()) else { continue; };
+    for (entity, parent, children, mut expander, mut click, interaction, disabled, mut fill, mut visibility, mut asset_branch) in &mut expanders {
+        let Ok((row, slot, root)) = rows.get(parent.parent()) else { continue; };
         let entry = row.entry_index.and_then(|index| browser.entries.get(index));
-        let (collapsed, target) = match (row.main_glb.as_ref(), entry.map(|entry| &entry.kind)) {
+        let (scene_collapsed, target) = match (row.main_glb.as_ref(), entry.map(|entry| &entry.kind)) {
             (Some(MainSceneGlbRow::File), _) => (
                 main_glb.map(|draft| browser.collapsed_main_glb.as_ref() == Some(&draft.scene_id)),
                 main_glb.map(|_| BranchTarget::MainGlb),
@@ -201,9 +203,20 @@ pub(crate) fn sync(
             }
             _ => (None, None),
         };
-        let target = target.filter(|_| ready);
-        RowBinding::sync(&mut expander.0, &session, row, target, click);
-        let available = target.is_some();
+        let asset_target = asset.path().and_then(|_| {
+            let raw = slot.and_then(|slot| slot.bound)
+                .filter(|(revision, _, _, _)| *revision == asset.revision()).map(|(_, raw, _, _)| raw);
+            asset.branch(raw, root)
+        });
+        let target = target.filter(|_| ready && asset.path().is_none());
+        RowBinding::sync(&mut expander.0, &session, row, target, click.as_deref_mut());
+        let binding = asset_target.map(|(_, binding)| binding);
+        if let Some(branch) = asset_branch.as_deref_mut() && branch.bound != binding {
+            branch.bound = binding;
+            if let Some(click) = click.as_deref_mut() { click.invalidate(); }
+        }
+        let collapsed = if asset.path().is_some() { asset_target.map(|(collapsed, _)| collapsed) } else { scene_collapsed };
+        let available = target.is_some() || binding.is_some();
         if available == disabled {
             let mut entity = commands.entity(entity);
             if available {

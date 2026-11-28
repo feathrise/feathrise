@@ -101,6 +101,7 @@ pub(in crate::ui) fn app(ready: bool) -> App {
         )
             .chain(),
     );
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     app
 }
 

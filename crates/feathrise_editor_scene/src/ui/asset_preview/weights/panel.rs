@@ -43,7 +43,7 @@ const SELECTED: ButtonColors = ButtonColors::new(
 );
 
 #[derive(Component, Clone, Default)]
-pub(in crate::ui::asset_preview) struct BoneToolRail;
+pub(crate) struct BoneToolRail;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {

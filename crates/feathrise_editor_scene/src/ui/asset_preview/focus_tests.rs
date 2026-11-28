@@ -15,6 +15,7 @@ use crate::{
     components::SceneEditorAssetRow,
     resources::{EditorAssetCatalog, SceneEditorNumericScrubMouseGuard, SceneEditorState},
     types::EditorAssetEntry,
+    viewport::components::{ViewportCamera, ViewportCanvas, ViewportHost},
 }; // 真正文件点击入口。
 use bevy::{
     app::TaskPoolPlugin,
@@ -83,6 +84,7 @@ fn fixture(model: Option<&str>) -> (App, Entity, Entity, Entity, Entity, PresetW
                 publish_fixture_preview,
                 sync_asset_preview_selection,
                 mount_asset_preview_panel,
+                crate::viewport::sync_editor_camera_activity,
             )
                 .chain(),
         ); // 与正式阶段相同的点击→加载→挂载顺序。
@@ -101,10 +103,17 @@ fn fixture(model: Option<&str>) -> (App, Entity, Entity, Entity, Entity, PresetW
         .world_mut()
         .spawn((AssetPreviewPanel, Node::default(), ChildOf(original)))
         .id(); // 全程复用此面板。
+    app.world_mut().spawn((
+        AssetPreviewCanvas,
+        ViewportCanvas(ViewportHost::Asset),
+        ComputedNode { size: Vec2::splat(200.0), ..default() },
+        UiGlobalTransform::default(),
+    )); // 无窗口夹具也提供真实公共画布身份及尺寸。
     let camera = app
         .world_mut()
-        .spawn((AssetPreviewCamera, Camera::default()))
+        .spawn((AssetPreviewCamera, ViewportCamera(ViewportHost::Asset), Camera::default()))
         .id(); // 相机显隐可观测，但不安装渲染器。
+    app.world_mut().resource_mut::<AssetPreviewState>().camera = Some(camera); // 公共生命周期只启停当前实例。
     app.update(); // 先记录资产面板原父级。
     app.world_mut()
         .resource_mut::<VegetationPresetEditorState>()
@@ -212,14 +221,6 @@ fn external_browser_click_restores_sidebar_even_for_the_same_glb() {
 fn external_scene_preview_uses_its_own_clip_and_stops_when_sidebar_is_hidden() {
     let (mut app, _, host, panel, camera, _) = fixture(Some("fixture.glb"));
     use crate::ui::sidebars::{EditorSidebarTab, SceneEditorSidebarPage};
-    app.world_mut().spawn((
-        AssetPreviewCanvas,
-        ComputedNode {
-            size: Vec2::splat(200.0),
-            ..default()
-        },
-        UiGlobalTransform::default(),
-    ));
     let page = app
         .world_mut()
         .spawn((

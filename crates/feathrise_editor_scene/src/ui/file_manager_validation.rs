@@ -2,6 +2,7 @@
 
 pub(crate) mod evidence;
 mod assets;
+mod blender;
 mod project_rules;
 pub(crate) use project_rules::reveal_rules_control;
 
@@ -30,7 +31,7 @@ use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     OpenSource, FixedSelection, FixedBlankContext, FixedBlankEscape, FixedBlankCopy, FixedBlankVerify,
-    FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady,
+    FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderWait,
     OpenSecond, SecondReady, TargetUp, TargetEnter, TargetReady,
     CopySelect, CopyCommand, CopyTarget, CopyPaste, CopyWait,
     CutSelect, CutCommand, CutTarget, CutPaste, CutReview, CutWait,
@@ -71,6 +72,7 @@ struct Run {
     blocked_seen: bool,
     capture: Option<evidence::CaptureTask>,
     new_files: Option<evidence::DiskTask>,
+    blender: Option<blender::Task>,
     steps: Map<String, Value>,
     screenshots: Map<String, Value>,
 }
@@ -111,7 +113,7 @@ pub fn install(app: &mut App, work: PathBuf, project: PathBuf) -> Result<(), Str
         source_window: None, target_window: None, started: now, stage_started: now, stage: Stage::OpenSource,
         click: None, right: None, menu_step: 0, pointer: None, drag: None, typed: 0, receipt: 0,
         cancel_sources: FileSources::default(), rect_before: None, restored: None,
-        blocked_seen: false, capture: None, new_files: None, steps: Map::new(), screenshots: Map::new(),
+        blocked_seen: false, capture: None, new_files: None, blender: None, steps: Map::new(), screenshots: Map::new(),
     }).add_systems(PreUpdate, hold_pointer.before(bevy::ui::UiSystems::Focus))
         .add_systems(Update, fixture_focus.before(crate::SceneEditorSystemSet::Input))
         .add_systems(Last, drive);
@@ -145,7 +147,11 @@ fn drive(world: &mut World) {
         if run.stage == Stage::Complete { return; }
         run.blocked_seen |= world.get_resource::<SceneEditorNumericScrubMouseGuard>().is_some_and(|guard| guard.blocked());
         let outcome = if run.started.elapsed() > Duration::from_secs(240)
-            || run.stage_started.elapsed() > Duration::from_secs(if run.stage == Stage::Assets { 120 } else { 25 }) {
+            || run.stage_started.elapsed() > Duration::from_secs(match run.stage {
+                Stage::Assets => 120,
+                Stage::BlenderWait => 40,
+                _ => 25,
+            }) {
             Err(format!("文件桌面等待 {:?} 超时", run.stage))
         } else { advance(world, &mut run) };
         let error = match outcome {
@@ -268,7 +274,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if visible(world, |_: &FileWindowStrip| true).is_some() { return Err("单个可见文件窗仍显示窗口按钮".into()); }
             let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join("files-status-single.png"))? else { return Ok(None); };
             run.screenshots.insert("files-status-single.png".into(), proof);
-            Stage::OpenSecond
+            if blender::enabled() { Stage::BlenderMenu } else { Stage::OpenSecond }
+        }
+        Stage::BlenderMenu => {
+            if !blender::open(world, run, window, source)? { return Ok(None); }
+            Stage::BlenderWait
+        }
+        Stage::BlenderWait => {
+            let Some(proof) = blender::poll(world, run)? else { return Ok(None); };
+            run.steps.insert("blender_file_import".into(), proof);
+            Stage::Complete
         }
         Stage::OpenSecond => {
             if !context_command(world, run, window, Some(source), FileAction::NewWindow)? { return Ok(None); }
@@ -1004,6 +1019,9 @@ pub(crate) fn mouse(world: &mut World, window: Entity, state: ButtonState) {
 }
 
 pub(crate) fn move_cursor(world: &mut World, window: Entity, physical: DVec2) {
+    // 窗口后端只能把光标放到物理像素。先取整再同时发布窗口值和事件，
+    // 避免半像素合成 Press 随后的系统回报被误认为用户移动（高 DPI 分隔条复验）。
+    let physical = physical.round();
     let mut target = world.get_mut::<Window>(window).unwrap();
     target.set_physical_cursor_position(Some(physical));
     let position = physical.as_vec2() / target.scale_factor();

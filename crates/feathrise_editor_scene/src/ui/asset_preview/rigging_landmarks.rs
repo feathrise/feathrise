@@ -11,7 +11,11 @@ use super::{
     resources::RiggingState,
     types::*,
 };
-use crate::{ui::theme as colors, viewport::placement_move::MoveCamera};
+use crate::{
+    components::SceneEditorOrientationAxisRoot,
+    ui::theme as colors,
+    viewport::{components::ViewportHost, placement_move::MoveCamera, shading},
+};
 
 fn plane_point(camera: MoveCamera, cursor: Vec2, anchor: Vec3, normal: Dir3) -> Option<Vec3> {
     let ray = camera.ray(cursor)?;
@@ -55,8 +59,8 @@ pub(super) fn input(
         With<AssetPreviewCanvas>,
     >,
     camera: Query<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>,
-    axes: Query<(&Node, &RelativeCursorPosition), With<super::super::orientation::PreviewAxisRoot>>,
-    shading: super::super::preview_shading::Pointer,
+    axes: Query<(&Node, &RelativeCursorPosition, &ViewportHost), With<SceneEditorOrientationAxisRoot>>,
+    shading: shading::Pointer,
 ) {
     if state.mouse_owned {
         state.mouse_owned = false;
@@ -121,7 +125,8 @@ pub(super) fn input(
     }
 
     if !enabled
-        || axes.single().is_ok_and(|(node, cursor)| node.display != Display::None && cursor.cursor_over())
+        || axes.iter().any(|(node, cursor, host)| *host == ViewportHost::Asset
+            && node.display != Display::None && cursor.cursor_over())
         || shading.cursor_over()
         || context
             .mouse_guard
@@ -194,22 +199,21 @@ pub(super) fn input(
     }
     state.mouse_owned = true;
     if mouse.pressed(MouseButton::Left) {
-        let snap = context.central().then(|| {
-            let (_, rotation, _) = transform.to_scale_rotation_translation();
-            let (horizontal, vertical) = if center.direction.y.abs() > 0.999_999 {
-                (Vec3::X, Vec3::Z) // 顶视和水平世界网格使用同一组轴。
-            } else {
-                (rotation * Vec3::X, rotation * Vec3::Y)
-            };
-            let control = keys.as_ref().is_some_and(|keys| {
-                keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-            });
-            let snap = navigation.snapping().translation_snap(
-                control,
-                [before.dot(horizontal), before.dot(vertical), 0.0],
-            );
-            snap.active().then_some((snap, horizontal, vertical))
-        }).flatten();
+        // 中央和侧栏是同一模型画布，拖动都读取当前画布工具栏的吸附设置。
+        let (_, rotation, _) = transform.to_scale_rotation_translation();
+        let (horizontal, vertical) = if center.direction.y.abs() > 0.999_999 {
+            (Vec3::X, Vec3::Z) // 顶视和水平世界网格使用同一组轴。
+        } else {
+            (rotation * Vec3::X, rotation * Vec3::Y)
+        };
+        let control = keys.as_ref().is_some_and(|keys| {
+            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+        });
+        let snap = navigation.snapping().translation_snap(
+            control,
+            [before.dot(horizontal), before.dot(vertical), 0.0],
+        );
+        let snap = snap.active().then_some((snap, horizontal, vertical));
         state.drag = Some(LandmarkDrag {
             index,
             before,

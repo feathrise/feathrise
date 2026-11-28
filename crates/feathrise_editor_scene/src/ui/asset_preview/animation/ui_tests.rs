@@ -183,13 +183,12 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
     );
     let entity_count = app.world().entities().len();
     let mut reached = std::collections::HashSet::new();
-    for channel_page in 0..2 {
+    for channel_page in 0..3 {
         for key_page in 0..2 {
             {
                 let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
                 let session = state.current_mut().unwrap();
-                session.page = channel_page;
-                session.bone_filter = false;
+                session.page = channel_page * 8;
                 session.window_start = key_page as f32 * 0.6;
                 session.window_span = 0.6;
                 state.changed();
@@ -406,7 +405,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             .unwrap();
         let root = if formal_parent {
             app.world_mut()
-                .query_filtered::<Entity, With<super::super::types::AssetPreviewPanel>>()
+                .query_filtered::<Entity, With<super::super::components::AssetPreviewSidebarFrame>>()
                 .single(app.world())
                 .unwrap()
         } else {
@@ -424,7 +423,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             node.top = px(12);
             node.width = px((width - 24) as f32);
             if formal_parent {
-                // 使用正式AssetPreviewPanel父布局，保留标题、26px导航及至少170px画布。
+                // 使用正式侧栏预览父布局，保留标题、导航及画布。
                 node.height = px((height - 24) as f32);
                 node.min_height = px(0);
                 node.flex_shrink = 1.0;

@@ -1,6 +1,8 @@
 //! 编辑器跨功能契约；标签、输入和预览意图只有一个类型与状态来源。
 
 pub mod constants; // 作者预览通道由编辑器拥有，运行时无须携带这些工具参数。
+pub mod animation_timeline; // 场景和资产共享时间轴视区、通道树与分隔尺寸。
+pub mod viewport; // 场景与 GLB 使用同一套三维视口状态和相机数学。
 
 mod status;
 pub use status::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget};

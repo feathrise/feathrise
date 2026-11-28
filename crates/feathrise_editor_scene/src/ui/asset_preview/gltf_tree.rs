@@ -1,28 +1,23 @@
-//! 中央 GLB 标签的左栏结构。调权时定位图元、蒙皮与关节，编辑动画时切换操作骨骼。
+//! GLB 场景树的数据适配。行池、布局及树交互由公共场景树承载。
 
-use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, types::AssetPreviewControls};
+use super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState};
 use crate::{
     SceneEditorSystemSet,
-    components::SceneEditorSceneContext,
     resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
-        continuous_list,
-        scene::FONT_PATH,
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
         theme as colors,
         vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
 use bevy::{
+    ecs::system::SystemParam,
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
-    text::FontSourceTemplate,
-    ui::RelativeCursorPosition,
 };
-use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction, localization::EditorLocale, metrics};
+use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use feathrise_editor_animation_model::types::SkeletonMapping;
 use std::{
-    borrow::Cow,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -33,40 +28,15 @@ use std::{
 #[path = "gltf_tree_data.rs"]
 pub(super) mod data;
 
-const MAX_ROW_SLOTS: usize = 256;
-
+/// 公共行池上的 GLB 数据身份，换绑时废弃上一行的点击。
 #[derive(Component, Clone, Default)]
-pub(crate) struct GltfSceneTreePanel;
-
-#[derive(Component, Clone, Default)]
-pub(crate) struct EditorSceneTreePanel;
-
-#[derive(Component, Clone, Default)]
-pub(crate) struct GltfSceneTreeScroll;
-
-#[derive(Component, Clone, Default)]
-pub(super) struct PreviewChrome;
-
-#[derive(Component, Clone, Default)]
-pub(super) struct PreviewRoot;
-
-#[derive(Component, Clone, Default)]
-pub(super) struct InlineChromeHost;
-
-#[derive(Component, Clone, Default)]
-struct TreeChromeHost;
-
-#[derive(Component, Clone, Default)]
-struct Header;
-
-#[derive(Component, Clone, Default)]
-struct List;
-
-#[derive(Component)]
-pub(super) struct Slot {
-    index: usize,
-    bound: Option<(u64, usize, EditorLocale)>,
+pub(crate) struct Slot {
+    pub(crate) bound: Option<(u64, usize, usize, EditorLocale)>,
 }
+
+/// 公共箭头上的 GLB 数据身份；根行使用 `usize::MAX`。
+#[derive(Component, Clone, Default)]
+pub(crate) struct Branch { pub(crate) bound: Option<(u64, usize)> }
 
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
@@ -81,7 +51,7 @@ impl Source {
     }
 }
 
-type Rows = Result<Vec<data::Row>, String>;
+type Rows = Result<data::Tree, String>;
 
 struct Work {
     source: Option<Source>,
@@ -90,46 +60,79 @@ struct Work {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct TreeState {
+pub(crate) struct TreeState {
     last_central_glb: Option<u64>,
     selected: Option<Source>,
     complete: Option<(Source, Rows)>,
     work: Option<Work>,
     revision: u64,
+    scroll_revision: u64,
+    selected_row: Option<usize>,
+    root_collapsed: bool,
 }
 
 impl TreeState {
     fn result(&self) -> Option<&Rows> {
         let (source, rows) = self.complete.as_ref()?;
-        (Some(source) == self.selected.as_ref()).then_some(rows)
+        (Some(&*source) == self.selected.as_ref()).then_some(rows)
+    }
+
+    fn result_mut(&mut self) -> Option<&mut Rows> {
+        let (source, rows) = self.complete.as_mut()?;
+        (Some(&*source) == self.selected.as_ref()).then_some(rows)
+    }
+
+    /// 只接受当前标签、资产根和模型代对应的正式树选择，避免热更新后聚焦旧节点。
+    pub(crate) fn focus_target(&self, root: &Path, path: &str, generation: u64, tab: u64) -> Option<FocusTarget> {
+        if self.last_central_glb != Some(tab)
+            || self.selected.as_ref().map(Source::key) != Some((root, path, generation))
+        {
+            return None;
+        }
+        let tree = self.result()?.as_ref().ok()?;
+        let index = self.selected_row?;
+        let row = tree.get(index)?;
+        match row.kind {
+            data::Kind::Scene if row.index == 0 => Some(FocusTarget::Scene),
+            data::Kind::Node | data::Kind::Joint => Some(FocusTarget::Node(row.index)),
+            data::Kind::Mesh(_) | data::Kind::Skin(_) => {
+                // 图元和蒙皮直接跟在所属节点后，蒙皮之前可能还有一行网格。
+                let previous = tree.get(index.checked_sub(1)?)?;
+                let parent = if matches!(previous.kind, data::Kind::Mesh(_)) {
+                    tree.get(index.checked_sub(2)?)?
+                } else { previous };
+                (parent.depth + 1 == row.depth && matches!(parent.kind, data::Kind::Node | data::Kind::Joint))
+                    .then_some(FocusTarget::Node(parent.index))
+            }
+            _ => None,
+        }
+    }
+
+    /// 重定向预览中场景树使用目标节点索引，动作姿态使用已发布映射中的源节点索引。
+    pub(crate) fn mapped_focus_node(&self, mapping: &SkeletonMapping) -> Option<usize> {
+        let row = self.result()?.as_ref().ok()?.get(self.selected_row?)?;
+        matches!(row.kind, data::Kind::Node | data::Kind::Joint)
+            .then(|| mapping.names.get(&row.name).copied()).flatten()
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusTarget { Scene, Node(usize) }
+
 pub(super) fn install(app: &mut App) {
     app.init_resource::<TreeState>()
-        .add_systems(
-            Update,
-            select_root_properties
-                .after(super::opening::open)
-                .in_set(SceneEditorSystemSet::Input),
-        )
-        .add_systems(
-            Update,
-            weight_row_input.in_set(SceneEditorSystemSet::Input),
-        )
-        .add_systems(Update, animation_row_input.after(super::opening::open).in_set(SceneEditorSystemSet::Input))
+        // 权重选骨须先于权重输入和打开资产；动画选骨则在打开资产后核对新目标。
+        .add_systems(Update, weight_row_input
+            .before(super::opening::open).in_set(SceneEditorSystemSet::Input))
+        // 公共树先恢复资产属性，动画同帧才能从配置页选中对应骨骼。
+        .add_systems(Update, animation_row_input.after(super::opening::open)
+            .after(crate::ui::gltf_browser::handle_gltf_browser_input)
+            .in_set(SceneEditorSystemSet::Input))
         .add_systems(
             Update,
             update
                 .after(super::loading::poll_asset_preview_loading)
                 .in_set(SceneEditorSystemSet::Tasks),
-        )
-        .add_systems(
-            Update,
-            (mount_chrome, present)
-                .chain()
-                .after(super::mounting::mount_asset_preview_panel)
-                .in_set(SceneEditorSystemSet::Presentation),
         );
 }
 
@@ -146,39 +149,6 @@ pub(crate) fn owns_properties(
     central_glb(media, tab).is_some_and(|path| selected_asset == Some(path))
 }
 
-fn select_root_properties(
-    mut editor: ResMut<SceneEditorState>,
-    mut sidebar: ResMut<SceneEditorSidebarState>,
-    media: Res<AssetPreviewWorkspace>,
-    workspace: Res<VegetationPresetEditorState>,
-    tree: Res<TreeState>,
-    layout: Option<Res<SceneEditorLayoutState>>,
-    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
-    hosted: Option<Res<crate::workbench::WorkbenchModel>>,
-    root: Query<&EditorButtonClick, (With<PreviewRoot>, Changed<EditorButtonClick>)>,
-) {
-    if !editor.open
-        || editor.close_requested
-        || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
-        || editor.pending_scene_transition.is_some()
-        || !sidebar.scene_tree_visible()
-        || layout.is_some_and(|layout| !layout.content_shown())
-        || guard.is_some_and(|guard| guard.blocked())
-        || hosted.is_some_and(|host| !host.visible || host.modal || host.busy)
-        || tree.last_central_glb != media.expanded.as_ref().map(|entry| entry.id)
-        || !root.single().is_ok_and(EditorButtonClick::is_clicked)
-    {
-        return;
-    }
-    let Some(path) = central_glb(&media, workspace.active_tab) else { return };
-    // 文件根只切右侧属性来源。当前画布目标、相机和动作播放不参与这次选择。
-    if editor.selected_asset.as_deref() != Some(path) {
-        editor.selected_asset = Some(path.to_owned());
-    }
-    sidebar.reveal_asset_properties();
-}
-
 fn weight_pick(row: &data::Row) -> Option<super::weights::TreePick> {
     use super::weights::TreePick;
     match row.kind {
@@ -189,16 +159,34 @@ fn weight_pick(row: &data::Row) -> Option<super::weights::TreePick> {
     }
 }
 
+fn current_source(
+    state: &TreeState, documents: &DocumentState, media: &AssetPreviewWorkspace,
+    preview: &AssetPreviewState, workspace: &VegetationPresetEditorState,
+) -> bool {
+    let Some(path) = central_glb(media, workspace.active_tab) else { return false; };
+    let Some(model) = preview.model.as_ref() else { return false; };
+    state.last_central_glb == media.expanded.as_ref().map(|entry| entry.id)
+        && preview.selected_path.as_deref() == Some(path)
+        && state.selected.as_ref().map(Source::key) == Some((documents.asset_root(), path, model.generation))
+}
+
 pub(super) fn weight_row_input(
     state: Res<TreeState>,
     sidebar: Res<SceneEditorSidebarState>,
+    documents: Res<DocumentState>,
+    media: Res<AssetPreviewWorkspace>,
+    preview: Res<AssetPreviewState>,
+    workspace: Res<VegetationPresetEditorState>,
+    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     clicks: Query<(&Slot, &EditorButtonClick), Changed<EditorButtonClick>>,
     mut picks: MessageWriter<super::weights::TreePick>,
 ) {
-    if sidebar.right != EditorRightSidebarTab::Weights || !sidebar.scene_tree_visible() { return; }
+    if sidebar.right != EditorRightSidebarTab::Weights || !sidebar.scene_tree_visible()
+        || guard.as_ref().is_some_and(|guard| guard.blocked())
+        || !current_source(&state, &documents, &media, &preview, &workspace) { return; }
     let Some(Ok(rows)) = state.result() else { return };
     for (slot, click) in &clicks {
-        if click.is_clicked() && let Some((revision, index, _)) = slot.bound
+        if click.is_clicked() && let Some((revision, index, _, _)) = slot.bound
             && revision == state.revision && let Some(pick) = rows.get(index).and_then(weight_pick)
         {
             picks.write(pick);
@@ -214,7 +202,8 @@ enum AnimationBoneRows<'a> {
 
 impl AnimationBoneRows<'_> {
     fn node(&self, row: &data::Row) -> Option<usize> {
-        if !matches!(row.kind, data::Kind::Joint) {
+        // 纯动作 GLB 没有 skin，动画骨骼在场景树中仍是普通 Node。
+        if !matches!(row.kind, data::Kind::Node | data::Kind::Joint) {
             return None;
         }
         match self {
@@ -270,19 +259,12 @@ fn animation_row_input(
         return;
     }
     let Some(animation) = animation.as_mut().filter(|animation| !animation.busy()) else { return; };
-    let Some(path) = central_glb(&media, workspace.active_tab) else { return; };
-    let Some(model) = preview.model.as_ref() else { return; };
     // 行绑定在 Tasks 阶段更新，Input 也要先验证标签和模型代次，避免松手时用上一份骨架。
-    if state.last_central_glb != media.expanded.as_ref().map(|entry| entry.id)
-        || preview.selected_path.as_deref() != Some(path)
-        || state.selected.as_ref().map(Source::key) != Some((documents.asset_root(), path, model.generation))
-    {
-        return;
-    }
+    if !current_source(&state, &documents, &media, &preview, &workspace) { return; }
     let Some(target) = animation_rows(&state, animation, binding.as_deref()) else { return; };
     let Some(Ok(rows)) = state.result() else { return; };
     for (slot, click) in &clicks {
-        if click.is_clicked() && let Some((revision, index, _)) = slot.bound
+        if click.is_clicked() && let Some((revision, index, _, _)) = slot.bound
             && revision == state.revision && let Some(node) = rows.get(index).and_then(|row| target.node(row))
             && let Some(session) = animation.current_mut()
         {
@@ -334,6 +316,9 @@ fn update(
             generation,
         });
         state.revision = state.revision.wrapping_add(1);
+        state.scroll_revision = state.scroll_revision.wrapping_add(1);
+        state.selected_row = None;
+        state.root_collapsed = false;
     }
 
     let mut stale = None;
@@ -348,6 +333,8 @@ fn update(
         if !work.cancel.load(Ordering::Acquire) && work.source == state.selected {
             state.complete = work.source.zip(result);
             state.revision = state.revision.wrapping_add(1);
+            state.scroll_revision = state.scroll_revision.wrapping_add(1);
+            state.selected_row = None;
         } else {
             stale = result;
         }
@@ -377,7 +364,8 @@ fn update(
         // 文件读完后让出 IO worker。完整 JSON 解析和深度优先展开使用计算池。
         Some(
             AsyncComputeTaskPool::get()
-                .spawn(async move { data::decode(&bytes, &worker_cancel) })
+                .spawn(async move { data::decode(&bytes, &worker_cancel)
+                    .and_then(|rows| data::Tree::new(rows, &worker_cancel)) })
                 .await,
         )
     });
@@ -386,76 +374,6 @@ fn update(
         cancel,
         task,
     });
-}
-
-fn mount_chrome(
-    mut commands: Commands,
-    editor: Res<SceneEditorState>,
-    media: Res<AssetPreviewWorkspace>,
-    workspace: Res<VegetationPresetEditorState>,
-    chrome: Query<(Entity, &ChildOf), With<PreviewChrome>>,
-    mut inline: Query<(Entity, &mut Node), With<InlineChromeHost>>,
-    tree: Query<Entity, With<TreeChromeHost>>,
-    mut root: Query<(&mut Pickable, &UiInteraction, &mut BackgroundColor), With<PreviewRoot>>,
-    mut controls: Query<&mut Node, (With<AssetPreviewControls>, Without<InlineChromeHost>)>,
-) {
-    let (Ok((chrome, parent)), Ok((home, mut inline))) = (chrome.single(), inline.single_mut())
-    else { return };
-    let to_tree = (editor.open && central_glb(&media, workspace.active_tab).is_some())
-        .then(|| tree.single().ok()).flatten();
-    let target = to_tree.unwrap_or(home);
-    if parent.parent() != target {
-        commands.entity(chrome).insert(ChildOf(target));
-    }
-    // 空宿主也退出布局，中央高度交给视图工具条和画布。
-    let display = if to_tree.is_some() { Display::None } else { Display::Flex };
-    if inline.display != display {
-        inline.display = display;
-    }
-    if let Ok((mut pickable, interaction, mut background)) = root.single_mut() {
-        // 同一标题在小预览仍是普通文案。只有它位于 GLB 左树时才提供文件根点击。
-        pickable.set_if_neq(if to_tree.is_some() { Pickable::default() } else { Pickable::IGNORE });
-        let color = match (to_tree.is_some(), interaction) {
-            (false, _) => Color::NONE,
-            (true, UiInteraction::Pressed) => colors::SELECT_BG_PRESSED,
-            (true, UiInteraction::Hovered) => colors::SELECT_BG_HOVER,
-            (true, UiInteraction::None) => colors::BUTTON_DEV_SMALL_NORMAL,
-        };
-        background.set_if_neq(BackgroundColor(color));
-    }
-    let wrap = if to_tree.is_some() { FlexWrap::Wrap } else { FlexWrap::NoWrap };
-    for mut control in &mut controls {
-        if control.flex_wrap != wrap {
-            control.flex_wrap = wrap;
-            control.height = if to_tree.is_some() { Val::Auto } else { px(26) };
-            control.row_gap = if to_tree.is_some() { px(3) } else { px(0) };
-        }
-    }
-}
-
-pub(crate) fn panel() -> impl Scene {
-    bsn! {
-        GltfSceneTreePanel SceneEditorSceneContext
-        Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
-            flex_grow: 1.0, flex_direction: FlexDirection::Column, overflow: Overflow::clip() }
-        Children [
-            GltfSceneTreeScroll RelativeCursorPosition::default() ScrollPosition::default()
-            Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
-                flex_basis: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), overflow: Overflow::scroll_y() }
-            Children [
-                TreeChromeHost Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
-                    flex_direction: FlexDirection::Column }
-            --
-                Header Text("") TextLayout { linebreak: LineBreak::AnyCharacter }
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_HINT) }
-                TextColor(colors::TEXT_MUTED)
-                Node { display: Display::None, min_width: px(0), padding: UiRect::all(px(4)), flex_shrink: 0.0 }
-            --
-                List Node { width: percent(100), min_width: px(0), height: px(0),
-                    position_type: PositionType::Relative, flex_shrink: 0.0 }
-            ]
-        ]
-    }
 }
 
 fn localized(locale: EditorLocale, chinese: &'static str, english: &'static str) -> &'static str {
@@ -527,241 +445,181 @@ fn label(row: &data::Row, locale: EditorLocale) -> (String, Color) {
     )
 }
 
-fn bind_slot(
-    slot: &mut Slot,
-    node: &mut Node,
-    text: &mut Text,
-    color: &mut TextColor,
-    entries: &[data::Row],
-    start: usize,
-    capacity: usize,
-    revision: u64,
-    locale: EditorLocale,
-) {
-    let index = start + slot.index;
-    let entry = (slot.index < capacity)
-        .then(|| entries.get(index))
-        .flatten();
-    let Some(row) = entry else {
-        if slot.bound.take().is_some() {
-            node.display = Display::None;
-        }
-        return;
-    };
-    let binding = (revision, index, locale);
-    if slot.bound == Some(binding) {
-        return;
+fn icon(row: &data::Row, collapsed: bool) -> &'static str {
+    use data::Kind::*;
+    match row.kind {
+        Scene => "icons/editor/tree_scene.png",
+        LooseNodes | LooseAssets => if collapsed { "icons/editor/tree_folder.png" } else { "icons/editor/tree_root.png" },
+        Node | Mesh(_) => "icons/editor/tree_mesh.png",
+        Joint | Skin(_) => "icons/editor/tree_file.png",
     }
-    slot.bound = Some(binding);
-    let (title, row_color) = label(row, locale);
-    text.0 = title;
-    color.0 = row_color;
-    node.display = Display::Flex;
-    node.top = px(index as f32 * metrics::ROW_HEIGHT);
-    // 深骨链仍有连续缩进，同时给窄栏留出节点名空间。
-    let indent = row.depth.min(8) * 9 + row.depth.saturating_sub(8).min(22) * 3;
-    node.padding = UiRect {
-        left: px(4.0 + indent as f32),
-        top: px(4),
-        ..default()
-    };
 }
 
-fn present(
-    state: Res<TreeState>,
-    sidebar: Res<SceneEditorSidebarState>,
-    weights: Option<Res<super::weights::WeightEditor>>,
-    animation: Option<Res<super::animation::AnimationEditorState>>,
-    binding: Option<Res<super::animation::WeightBinding>>,
-    locale: Option<Res<EditorLocale>>,
-    assets: Option<Res<AssetServer>>,
-    mut commands: Commands,
-    mut reset: Local<Option<(Entity, u64)>>,
-    mut headers: Query<(&mut Text, &mut Node), (With<Header>, Without<Slot>)>,
-    mut views: Query<
-        (&ComputedNode, &UiGlobalTransform, &mut ScrollPosition),
-        With<GltfSceneTreeScroll>,
-    >,
-    mut lists: Query<
-        (
-            Entity,
-            &mut Node,
-            &ComputedNode,
-            &UiGlobalTransform,
-            Option<&Children>,
-        ),
-        (With<List>, Without<Slot>, Without<Header>),
-    >,
-    mut slots: Query<(&mut Slot, &mut Node, &mut Text, &mut TextColor,
-        &mut Pickable, &mut EditorButtonClick, &mut BackgroundColor), Without<List>>,
-) {
-    if !sidebar.scene_tree_visible() {
-        return;
+/// 公共场景树读取当前 GLB 的有界可见窗口，不复制节点数组。
+#[derive(SystemParam)]
+pub(crate) struct TreeView<'w> {
+    state: Option<Res<'w, TreeState>>,
+    media: Option<Res<'w, AssetPreviewWorkspace>>,
+    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    sidebar: Option<Res<'w, SceneEditorSidebarState>>,
+    weights: Option<Res<'w, super::weights::WeightEditor>>,
+    animation: Option<Res<'w, super::animation::AnimationEditorState>>,
+    binding: Option<Res<'w, super::animation::WeightBinding>>,
+}
+
+pub(crate) struct VisibleRow {
+    pub(crate) raw: usize,
+    pub(crate) depth: usize,
+    pub(crate) selected: bool,
+    pub(crate) icon: &'static str,
+}
+
+impl TreeView<'_> {
+    pub(crate) fn path(&self) -> Option<&str> {
+        central_glb(self.media.as_deref()?, self.workspace.as_ref()?.active_tab)
     }
-    let locale = locale.as_deref().copied().unwrap_or_default();
-    let entries = state
-        .result()
-        .and_then(|result| result.as_ref().ok())
-        .map_or(&[][..], Vec::as_slice);
-    let heading = match state.result() {
-        Some(Err(error)) => Cow::Owned(format!(
-            "{} · {error}",
-            localized(locale, "无法读取 GLB 结构", "GLB tree unavailable")
-        )),
-        Some(Ok(rows)) if rows.is_empty() => Cow::Borrowed(localized(
-            locale,
-            "GLB 没有场景或节点",
-            "GLB has no scenes or nodes",
-        )),
-        Some(Ok(_)) => Cow::Borrowed(""), // 文件名称已经由迁入的原预览标题显示。
-        None => Cow::Borrowed(localized(
-            locale,
-            "正在读取 GLB 结构…",
-            "Reading GLB structure…",
-        )),
-    };
-    for (mut header, mut node) in &mut headers {
-        if header.as_str() != heading.as_ref() {
-            header.0.clear();
-            header.0.push_str(&heading);
-        }
-        let display = if heading.is_empty() { Display::None } else { Display::Flex };
-        if node.display != display {
-            node.display = display;
+    pub(crate) fn state(&self) -> Option<&TreeState> { self.state.as_deref() }
+    pub(crate) fn revision(&self) -> u64 { self.state().map_or(0, |state| state.revision) }
+    pub(crate) fn scroll_revision(&self) -> u64 { self.state().map_or(0, |state| state.scroll_revision) }
+    pub(crate) fn collapsed(&self) -> bool { self.state().is_some_and(|state| state.root_collapsed) }
+    pub(crate) fn root_selected(&self, editor: &SceneEditorState) -> bool {
+        self.path().is_some_and(|path| editor.selected_asset.as_deref() == Some(path))
+            && self.state().is_some_and(|state| state.selected_row.is_none())
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.state().and_then(TreeState::result).and_then(|result| result.as_ref().ok())
+            .map_or(0, data::Tree::visible_len)
+    }
+    pub(crate) fn status(&self, locale: EditorLocale) -> Option<String> {
+        match self.state().and_then(TreeState::result) {
+            Some(Err(error)) => Some(format!("{} · {error}", localized(locale, "无法读取 GLB 结构", "GLB tree unavailable"))),
+            Some(Ok(rows)) if rows.is_empty() => Some(localized(locale, "GLB 没有场景或节点", "GLB has no scenes or nodes").into()),
+            Some(Ok(_)) => None,
+            None => Some(localized(locale, "正在读取 GLB 结构…", "Reading GLB structure…").into()),
         }
     }
-    let (
-        Ok((viewport, viewport_transform, mut scroll)),
-        Ok((list, mut node, computed, transform, children)),
-    ) = (views.single_mut(), lists.single_mut())
-    else {
-        return;
-    };
-    let new_height = px(continuous_list::content_height(
-        entries.len(),
-        1,
-        metrics::ROW_HEIGHT,
-        0.0,
-    ));
-    if node.height != new_height {
-        node.height = new_height;
+    pub(crate) fn row(&self, visible: usize) -> Option<VisibleRow> {
+        let state = self.state()?;
+        let tree = state.result()?.as_ref().ok()?;
+        let raw = tree.visible_at(visible)?;
+        let row = tree.get(raw)?;
+        let weights_active = self.sidebar.as_ref().is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights);
+        let selected = weights_active && weight_pick(row).is_some_and(|pick|
+            self.weights.as_ref().and_then(|weights| weights.selected_tree(state.last_central_glb))
+                .is_some_and(|selection| selection.contains(&pick)));
+        let animation = self.animation.as_ref().filter(|_| self.sidebar.as_ref()
+            .is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Assets));
+        let animation_rows = animation.and_then(|animation| animation_rows(state, animation, self.binding.as_deref()));
+        let active = animation.and_then(|animation| animation.current()).and_then(|session| session.selected_node);
+        let selected = selected || animation_rows.as_ref().and_then(|rows| rows.node(row)).is_some_and(|node| Some(node) == active)
+            || (!weights_active && animation_rows.is_none() && state.selected_row == Some(raw));
+        Some(VisibleRow { raw, depth: row.depth, selected, icon: icon(row, tree.is_collapsed(raw)) })
     }
-    let revision = (list, state.revision);
-    let start = if *reset != Some(revision) {
-        scroll.0 = Vec2::ZERO;
-        *reset = Some(revision);
-        0
-    } else {
-        continuous_list::first_visible(
-            computed,
-            transform,
-            viewport,
-            viewport_transform,
-            &scroll,
-            1,
-            metrics::ROW_HEIGHT,
-            entries.len(),
-        )
-    };
-    let height = viewport.size().y * viewport.inverse_scale_factor();
-    let capacity = continuous_list::pool_capacity(height, 1, metrics::ROW_HEIGHT)
-        .min(MAX_ROW_SLOTS)
-        .min(entries.len());
-    let selected = weights.as_ref().and_then(|weights| weights.selected_tree(state.last_central_glb));
-    let editable = sidebar.right == EditorRightSidebarTab::Weights;
-    let (animation_rows, active_bone) = if sidebar.right == EditorRightSidebarTab::Assets {
-        (
-            animation.as_ref().and_then(|animation| animation_rows(&state, animation, binding.as_deref())),
-            animation.as_ref().and_then(|animation| animation.current()).and_then(|session| session.selected_node),
-        )
-    } else {
-        (None, None)
-    };
-    for (mut slot, mut node, mut text, mut color, mut pickable, mut click, mut background) in &mut slots {
-        let prior = slot.bound;
-        bind_slot(
-            &mut slot,
-            &mut node,
-            &mut text,
-            &mut color,
-            entries,
-            start,
-            capacity,
-            state.revision,
-            locale,
-        );
-        if prior != slot.bound { click.invalidate(); } // 滚动换绑的行不能接受上一关节的松手。
-        let row = slot.bound.and_then(|(_, index, _)| entries.get(index));
-        let pick = row.and_then(weight_pick).filter(|_| editable);
-        let bone = row.and_then(|row| animation_rows.as_ref()?.node(row));
-        *pickable = if pick.is_some() || bone.is_some() { Pickable::default() } else { Pickable::IGNORE };
-        background.0 = if pick.is_some_and(|pick| selected.is_some_and(|selected| selected.contains(&pick)))
-            || bone.is_some_and(|bone| Some(bone) == active_bone)
+    pub(crate) fn label(&self, raw: usize, locale: EditorLocale) -> Option<(String, Color)> {
+        let row = self.state()?.result()?.as_ref().ok()?.get(raw)?;
+        Some(label(row, locale))
+    }
+    pub(crate) fn branch(&self, raw: Option<usize>, root: bool) -> Option<(bool, (u64, usize))> {
+        let state = self.state()?;
+        if root { return Some((state.root_collapsed, (state.revision, usize::MAX))); }
+        let raw = raw?;
+        let tree = state.result()?.as_ref().ok()?;
+        tree.has_children(raw).then_some((tree.is_collapsed(raw), (state.revision, raw)))
+    }
+}
+
+/// 公共树的点击仅在当前资产与模型代次一致时转交给 GLB 业务。
+#[derive(SystemParam)]
+pub(crate) struct TreeInput<'w> {
+    state: Option<ResMut<'w, TreeState>>,
+    media: Option<Res<'w, AssetPreviewWorkspace>>,
+    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    preview: Option<Res<'w, AssetPreviewState>>,
+    documents: Option<Res<'w, DocumentState>>,
+    hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>,
+}
+
+impl TreeInput<'_> {
+    pub(crate) fn active(&self) -> bool {
+        self.media.as_deref().zip(self.workspace.as_ref()).is_some_and(|(media, workspace)|
+            central_glb(media, workspace.active_tab).is_some())
+    }
+    pub(crate) fn allowed(&self, editor: &SceneEditorState) -> bool {
+        editor.open && !editor.close_requested && !editor.new_scene_dialog_open
+            && editor.scene_switch_confirmation.is_none() && editor.pending_scene_transition.is_none()
+            && self.hosted.as_ref().is_none_or(|host| host.visible && !host.modal && !host.busy)
+    }
+    fn current(&self) -> bool {
+        let Some((state, media, workspace, preview, documents)) = self.state.as_deref()
+            .zip(self.media.as_deref()).zip(self.workspace.as_deref())
+            .zip(self.preview.as_deref()).zip(self.documents.as_deref())
+            .map(|((((state, media), workspace), preview), documents)| (state, media, workspace, preview, documents)) else { return false; };
+        current_source(state, documents, media, preview, workspace)
+    }
+    pub(crate) fn select_root(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState) {
+        let Some(path) = self.media.as_deref().zip(self.workspace.as_ref())
+            .and_then(|(media, workspace)| central_glb(media, workspace.active_tab)) else { return; };
+        let Some(state) = self.state.as_mut() else { return; };
+        if state.last_central_glb != self.media.as_ref().and_then(|media| media.expanded.as_ref().map(|entry| entry.id)) { return; }
+        if !slot.bound.is_some_and(|(revision, raw, _, _)| revision == state.revision && raw == usize::MAX) { return; }
+        if editor.selected_asset.as_deref() != Some(path) { editor.selected_asset = Some(path.to_owned()); }
+        state.selected_row = None;
+        sidebar.reveal_asset_properties();
+    }
+    pub(crate) fn select(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState) {
+        if !self.current() { return; }
+        let Some(state) = self.state.as_mut() else { return; };
+        if let Some((revision, index, _, _)) = slot.bound && revision == state.revision
+            && state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.get(index)).is_some()
         {
-            colors::SELECT_BG
-        } else { Color::NONE };
+            state.selected_row = Some(index);
+            // 调权的树行同时选择骨骼、网格或蒙皮；其他页面应回到该 GLB 的资产属性。
+            if sidebar.right != EditorRightSidebarTab::Weights && let Some(source) = state.selected.as_ref() {
+                if editor.selected_asset.as_deref() != Some(source.path.as_str()) { editor.selected_asset = Some(source.path.clone()); }
+                sidebar.reveal_asset_properties();
+            }
+        }
     }
-    let count = children.map_or(0, |children| children.len());
-    if count >= capacity {
-        return;
-    }
-    let Some(assets) = assets else { return };
-    let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
-    for index in count..capacity {
-        let mut slot = Slot { index, bound: None };
-        let mut node = Node {
-            display: Display::None,
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            min_width: px(0),
-            height: px(metrics::ROW_HEIGHT),
-            align_items: AlignItems::Center,
-            overflow: Overflow::clip_x(),
-            ..default()
-        };
-        let mut text = Text::new("");
-        let mut color = TextColor(colors::TEXT_VALUE);
-        bind_slot(
-            &mut slot,
-            &mut node,
-            &mut text,
-            &mut color,
-            entries,
-            start,
-            capacity,
-            state.revision,
-            locale,
-        );
-        commands.spawn((
-            slot,
-            node,
-            text,
-            color,
-            TextLayout::no_wrap(),
-            Pickable::IGNORE,
-            InteractionButton,
-            BackgroundColor(Color::NONE),
-            ChildOf(list),
-            TextFont {
-                font: font.clone().into(),
-                font_size: metrics::FONT_BODY.into(),
-                ..default()
-            },
-        ));
+    pub(crate) fn toggle(&mut self, branch: &Branch) {
+        if !self.current() { return; }
+        let Some(state) = self.state.as_mut() else { return; };
+        let Some((revision, index)) = branch.bound else { return; };
+        if revision != state.revision { return; }
+        if index == usize::MAX { state.root_collapsed = !state.root_collapsed; }
+        else if !state.result_mut().and_then(|result| result.as_mut().ok()).is_some_and(|tree| tree.toggle(index)) { return; }
+        state.revision = state.revision.wrapping_add(1);
     }
 }
 
 #[cfg(feature = "validation")]
 pub(crate) fn validation_header(world: &mut World) -> Option<(Entity, bool)> {
-    let (header, parent) = world.query_filtered::<(Entity, &ChildOf), With<PreviewChrome>>()
+    let root = world.query_filtered::<Entity, With<crate::ui::gltf_browser::SceneTreeRootRow>>()
         .single(world).ok()?;
-    Some((header, world.get::<TreeChromeHost>(parent.parent()).is_some()))
+    let active = central_glb(world.get_resource::<AssetPreviewWorkspace>()?,
+        world.get_resource::<VegetationPresetEditorState>()?.active_tab).is_some();
+    Some((root, active))
 }
 
 #[cfg(feature = "validation")]
 pub(crate) fn validation_root(world: &mut World) -> Option<Entity> {
     validation_header(world)?.1.then_some(())?;
-    world.query_filtered::<Entity, With<PreviewRoot>>().single(world).ok()
+    world.query_filtered::<Entity, With<crate::ui::gltf_browser::SceneTreeRootRow>>().single(world).ok()
+}
+
+/// 返回当前绑定到指定节点的真实树按钮，验收仍需通过普通鼠标输入选中它。
+#[cfg(feature = "validation")]
+pub(crate) fn validation_node_row(world: &mut World, node: usize) -> Option<Entity> {
+    let (revision, raw) = {
+        let state = world.get_resource::<TreeState>()?;
+        let tree = state.result()?.as_ref().ok()?;
+        let raw = (0..tree.visible_len()).filter_map(|offset| tree.visible_at(offset))
+            .find(|&index| tree.get(index).is_some_and(|row|
+                matches!(row.kind, data::Kind::Node | data::Kind::Joint) && row.index == node))?;
+        (state.revision, raw)
+    };
+    world.query::<(Entity, &Slot, &Node)>().iter(world).find_map(|(entity, slot, layout)|
+        (layout.display == Display::Flex && slot.bound.is_some_and(|(bound, row, _, _)|
+            bound == revision && row == raw)).then_some(entity))
 }
 
 #[cfg(feature = "validation")]
@@ -777,21 +635,21 @@ pub(crate) fn validation_rows(world: &mut World) -> Option<(String, Vec<String>)
     let path = state.selected.as_ref()?.path.clone();
     let revision = state.revision;
     let root = world
-        .query_filtered::<(&Node, &ComputedNode), With<GltfSceneTreePanel>>()
+        .query_filtered::<(&Node, &ComputedNode), With<crate::ui::gltf_browser::SceneTreePanel>>()
         .single(world)
         .ok()?;
     if root.0.display != Display::Flex || root.1.size().y <= 0.0 {
         return None;
     }
     let (view, view_transform) = world
-        .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<GltfSceneTreeScroll>>()
+        .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<crate::ui::gltf_browser::SceneEditorGltfBrowserList>>()
         .single(world)
         .ok()?;
     let viewport_top = view_transform.translation.y - view.size().y * 0.5;
     let viewport_height = view.size().y;
     let inverse = view.inverse_scale_factor();
     let (list, list_transform) = world
-        .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<List>>()
+        .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<crate::ui::gltf_browser::SceneEditorGltfBrowserListContent>>()
         .single(world)
         .ok()?;
     // 结构行在工具组下方。用实际列表位置核对裁剪，不能把工具组的高度算成可见结构行。
@@ -799,18 +657,169 @@ pub(crate) fn validation_rows(world: &mut World) -> Option<(String, Vec<String>)
     let top = (viewport_top - list_top) * inverse;
     let bottom = top + viewport_height * inverse;
     let mut rows: Vec<_> = world
-        .query::<(&Slot, &Text, &Node)>()
+        .query::<(&Slot, &Node, &Children)>()
         .iter(world)
-        .filter_map(|(slot, text, node)| {
-            let (binding, index, _) = slot.bound?;
-            let row_top = index as f32 * metrics::ROW_HEIGHT;
-            (binding == revision
+        .filter_map(|(slot, node, children)| {
+            let (binding, _, visible, _) = slot.bound?;
+            let row_top = visible as f32 * crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH;
+            if !(binding == revision
                 && node.display == Display::Flex
                 && row_top < bottom
-                && row_top + metrics::ROW_HEIGHT > top)
-                .then(|| (index, text.0.clone()))
+                && row_top + crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH > top) { return None; }
+            let caption = children.iter().find(|&child| world.get::<crate::ui::gltf_browser::GltfRowCaption>(child).is_some())?;
+            let text = world.get::<Children>(caption)?.iter()
+                .find_map(|child| world.get::<Text>(child))?;
+            Some((visible, text.0.clone()))
         })
         .collect();
     rows.sort_unstable_by_key(|(index, _)| *index);
     (!rows.is_empty()).then(|| (path, rows.into_iter().map(|(_, label)| label).collect()))
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn focus_target_rejects_stale_generation_and_maps_mesh_rows_to_their_node() {
+        let source = Source { root: PathBuf::from("project"), path: "model.glb".into(), generation: 3 };
+        let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
+        let rows = data::Tree::new(vec![
+            row(data::Kind::Scene, 0, 0), row(data::Kind::Node, 7, 1),
+            row(data::Kind::Mesh(2), 4, 2), row(data::Kind::Skin(1), 0, 2),
+        ], &AtomicBool::new(false)).unwrap();
+        let mut state = TreeState {
+            last_central_glb: Some(4), selected: Some(source.clone()), complete: Some((source, Ok(rows))),
+            selected_row: Some(1), ..default()
+        };
+        let focus = |state: &TreeState, generation, tab| state.focus_target(Path::new("project"), "model.glb", generation, tab);
+        assert_eq!(focus(&state, 3, 4), Some(FocusTarget::Node(7)));
+        assert_eq!(focus(&state, 2, 4), None);
+        assert_eq!(focus(&state, 3, 5), None);
+        state.selected_row = Some(2);
+        assert_eq!(focus(&state, 3, 4), Some(FocusTarget::Node(7)));
+        state.selected_row = Some(3);
+        assert_eq!(focus(&state, 3, 4), Some(FocusTarget::Node(7)));
+        state.selected_row = Some(0);
+        assert_eq!(focus(&state, 3, 4), Some(FocusTarget::Scene));
+    }
+
+    #[test]
+    fn animation_only_nodes_can_be_selected_from_the_scene_tree() {
+        let row = data::Row { kind: data::Kind::Node, index: 6, name: "RightArm".into(), depth: 2 };
+        assert_eq!(AnimationBoneRows::Direct.node(&row), Some(6));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::{
+        authoring::EditorAuthoringSession,
+        resources::EditorViewportSelectionState,
+        ui::gltf_browser::{EditorGltfBrowserState, SceneTreeRootRow, handle_gltf_browser_input, scene_tree_root_row},
+        viewport::{LayerCandidateState, SelectedPlacementViewportState},
+    };
+    use bevy::{asset::{AssetApp, AssetPlugin}, scene::ScenePlugin, text::TextPlugin};
+    use feathrise_editor_animation_model::{
+        data::tests::test_document,
+        media::{AssetPreviewModelSession, ExpandedAssetPreview},
+        resources::{AnimationEditorState, Session},
+    };
+
+    #[derive(Resource, Default)]
+    struct Picks(Vec<super::super::weights::TreePick>);
+
+    fn collect_picks(mut reader: MessageReader<super::super::weights::TreePick>, mut picks: ResMut<Picks>) {
+        picks.0.extend(reader.read().copied());
+    }
+
+    #[test]
+    fn glb_tree_selection_restores_matching_properties_and_preserves_weight_and_animation_picks() {
+        let path = "models/A.glb";
+        let documents = DocumentState::default();
+        let root = documents.asset_root().to_owned();
+        let source = Source { root: root.clone(), path: path.into(), generation: 7 };
+        let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
+        let rows = data::Tree::new(vec![
+            row(data::Kind::Scene, 0, 0), row(data::Kind::Node, 0, 1),
+            row(data::Kind::Mesh(1), 0, 2), row(data::Kind::Skin(1), 0, 2),
+            row(data::Kind::Joint, 1, 2),
+        ], &AtomicBool::new(false)).unwrap();
+        let tree = TreeState { last_central_glb: Some(4), selected: Some(source.clone()),
+            complete: Some((source, Ok(rows))), revision: 5, ..default() };
+        let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
+            id: 4, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
+            view: default(), image: default(), snapping: default(), framed: true, target: default(),
+            audio_position: 0.0, restore_cursor: 0,
+        }), ..default() };
+        let preview = AssetPreviewState { selected_path: Some(path.into()),
+            model: Some(AssetPreviewModelSession::new(7, Handle::default())), ..default() };
+        let mut animation = AnimationEditorState::default();
+        animation.active = Some(root.join(path));
+        animation.visible = true;
+        animation.sessions.insert(root.join(path), Session::new(test_document()));
+        assert!(animation.select_current_clip() && animation.enter_animation_edit());
+        animation.current_mut().unwrap().select_node(0);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin, TextPlugin))
+            .init_asset::<bevy::world_serialization::WorldAsset>()
+            .init_asset::<Image>()
+            .init_resource::<SceneEditorState>()
+            .init_resource::<SceneEditorSidebarState>()
+            .init_resource::<SceneEditorNumericScrubMouseGuard>()
+            .init_resource::<VegetationPresetEditorState>()
+            .init_resource::<EditorAuthoringSession>()
+            .init_resource::<EditorGltfBrowserState>()
+            .init_resource::<SelectedPlacementViewportState>()
+            .init_resource::<EditorViewportSelectionState>()
+            .init_resource::<LayerCandidateState>()
+            .init_resource::<Picks>()
+            .add_message::<super::super::weights::TreePick>()
+            .insert_resource(documents).insert_resource(tree).insert_resource(media)
+            .insert_resource(preview).insert_resource(animation)
+            .configure_sets(Update, (SceneEditorSystemSet::Input, SceneEditorSystemSet::Tasks).chain())
+            .add_systems(Update, handle_gltf_browser_input.in_set(SceneEditorSystemSet::Input))
+            .add_systems(Update, collect_picks.after(weight_row_input).in_set(SceneEditorSystemSet::Input));
+        install(&mut app); // 使用正式安装顺序，验证配置页选骨与公共树分派同帧衔接。
+        app.world_mut().resource_mut::<SceneEditorState>().open = true;
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::SceneTree;
+        // 用正式公共树的真实行组件，去掉仅用于文件根的标记，模拟行池换绑。
+        let row = app.world_mut().spawn_scene(scene_tree_root_row()).unwrap().id();
+        app.world_mut().entity_mut(row).remove::<SceneTreeRootRow>();
+        let click = |app: &mut App, revision, raw| {
+            app.world_mut().entity_mut(row).insert((
+                Slot { bound: Some((revision, raw, raw, EditorLocale::default())) },
+                EditorButtonClick::triggered(),
+            ));
+            app.update();
+        };
+
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/B.glb".into());
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().reveal_asset_properties();
+        click(&mut app, 5, 1);
+        assert_eq!(app.world().resource::<SceneEditorState>().selected_asset.as_deref(), Some(path));
+        assert_eq!(app.world().resource::<TreeState>().selected_row, Some(1));
+
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::SceneConfig;
+        click(&mut app, 5, 4);
+        assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Assets);
+        assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().selected_node, Some(1));
+
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Weights;
+        for (raw, pick) in [(2, super::super::weights::TreePick::Mesh(0)),
+            (3, super::super::weights::TreePick::Skin(0)), (4, super::super::weights::TreePick::Joint(1))] {
+            click(&mut app, 5, raw);
+            assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Weights);
+            assert_eq!(app.world().resource::<Picks>().0.last(), Some(&pick));
+        }
+
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/B.glb".into());
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::SceneConfig;
+        click(&mut app, 4, 1); // 换绑前的迟到行不得带回过期属性。
+        assert_eq!(app.world().resource::<SceneEditorState>().selected_asset.as_deref(), Some("models/B.glb"));
+        assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::SceneConfig);
+    }
 }

@@ -155,6 +155,25 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     if child.exit_code != 0 || proof["window"]["passed"] != true {
         return Err(format!("文件桌面窗口退出码 {}：{}", child.exit_code, proof["window"]["error"]));
     }
+    if std::env::var("FEATHRISE_FILE_MANAGER_BLENDER_PROBE").as_deref() == Ok("1") {
+        let evidence = proof["window"]["steps"]["blender_file_import"].clone();
+        let fixture = source.join("move-me.glb");
+        let expected = fs::canonicalize(&fixture).map_err(|error| error.to_string())?;
+        let log = fs::read_to_string(work.join("blender-import.log")).map_err(|error| error.to_string())?;
+        if evidence["imported"] != true || evidence["child_closed"] != true || evidence["log_written"] != true
+            || evidence["child_pid"].as_u64().is_none()
+            || evidence["target"].as_str().and_then(|path| fs::canonicalize(path).ok()).as_ref() != Some(&expected)
+            || !log.lines().filter_map(|line| line.split_once("已导入 GLB：").map(|(_, path)| path.trim()))
+                .any(|path| fs::canonicalize(path).ok().as_ref() == Some(&expected))
+        { return Err("Blender 右键导入日志、夹具路径或子进程回收证据不符".into()); }
+        if fs::read(&fixture).map_err(|error| error.to_string())? != model || source.join("move-me.blend").exists() {
+            return Err("打开 Blender 改变了源 GLB 或创建了同名 Blend".into());
+        }
+        verify_screenshot(work, &proof["window"]["screenshots"]["files-blender-menu.png"], "files-blender-menu.png")?;
+        proof["blender_import"] = evidence;
+        proof["source_unchanged"] = json!(true);
+        return Ok(());
+    }
     if proof["window"]["context_menu_verified"] != true || proof["window"]["new_file_types_verified"] != true
         || proof["window"]["menu_width_verified"] != true
         || proof["window"]["steps"]["fixed_sidebar_toolbar_removed"] != true
@@ -260,18 +279,21 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     }
     let captures = proof["window"]["screenshots"].as_object().ok_or("文件窗口截图回执不是对象")?;
     for (name, capture) in captures {
-        if Path::new(name).components().count() != 1 || !name.ends_with(".png") { return Err("文件窗口截图名称越出本轮工作目录".into()); }
-        let bytes = fs::read(work.join(name)).map_err(|error| error.to_string())?;
-        let header = bytes.get(..24).ok_or("文件窗口截图缺少 PNG 文件头")?;
-        if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR"
-            || capture["width"] != u32::from_be_bytes(header[16..20].try_into().unwrap())
-            || capture["height"] != u32::from_be_bytes(header[20..24].try_into().unwrap())
-            || capture["sha256"] != sha256(&bytes)
-        {
-            return Err(format!("文件窗口截图 {name} 与 GPU 回执不符"));
-        }
+        verify_screenshot(work, capture, name)?;
     }
     proof["context_menu_verified"] = json!(true);
+    Ok(())
+}
+
+fn verify_screenshot(work: &Path, capture: &Value, name: &str) -> Result<(), String> {
+    if Path::new(name).components().count() != 1 || !name.ends_with(".png") { return Err("文件窗口截图名称越出本轮工作目录".into()); }
+    let bytes = fs::read(work.join(name)).map_err(|error| error.to_string())?;
+    let header = bytes.get(..24).ok_or("文件窗口截图缺少 PNG 文件头")?;
+    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR"
+        || capture["width"] != u32::from_be_bytes(header[16..20].try_into().unwrap())
+        || capture["height"] != u32::from_be_bytes(header[20..24].try_into().unwrap())
+        || capture["sha256"] != sha256(&bytes)
+    { return Err(format!("文件窗口截图 {name} 与 GPU 回执不符")); }
     Ok(())
 }
 

@@ -2,10 +2,11 @@
 
 mod triggers;
 mod walls;
+mod timeline;
 pub use triggers::{prepare_unbound_clip, read_saved_trigger_regions};
 
 use bevy::{
-    app::AppExit, input_focus::InputFocus, math::DVec2, prelude::*,
+    app::AppExit, input::{ButtonState, mouse::MouseButtonInput}, input_focus::InputFocus, math::DVec2, prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::{IoTaskPool, Task, futures::check_ready}, text::{EditableText, TextEdit},
     ui::{InteractionDisabled, RelativeCursorPosition, UiGlobalTransform}, window::PrimaryWindow,
@@ -13,7 +14,7 @@ use bevy::{
 use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_editor_animation_model::data::AnimationDocument;
 use feathrise_editor_ui::{EditorUiSystemSet, NumericInputCommitOutcome, NumericInputCommitSource,
-    NumericInputCommitted, NumericInputDisabled, NumericInputDisplayText, NumericInputValue, NumericValue};
+    NumericInputCommitted, NumericInputDisabled, NumericInputDisplayText, NumericInputValue, NumericValue, UiInteraction};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 use crate::{
@@ -24,11 +25,11 @@ use crate::{
         scene_format_validation::{action_button, tree_branch_arrow, tree_icon_offset, tree_row_glyph, visible_placement_row}},
     types::{EditorAction, EditorView},
     ui::{
-        file_manager_validation::pointer_click,
+        file_manager_validation::{click as click_hovered, move_cursor, pointer_click},
         gltf_browser::{EditorGltfBrowserState, MainSceneGlbRow,
             SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
         placement_transform::PlacementTransformField,
-        scene_context_menu::{SceneMenuAction, visible_action_for_validation, visible_rename_controls_for_validation},
+        scene_context_menu::{SceneContextMenuState, SceneMenuAction, visible_action_for_validation, visible_rename_controls_for_validation},
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarTabButton,
             SceneEditorSidebarState},
         vegetation_preset_editor::VegetationPresetEditorState,
@@ -42,7 +43,7 @@ use super::{Channel, Workbench};
 const SCENE: &str = "M1-SAMPLE";
 const PLATFORM: &str = "validation-elevator";
 const PLATFORM_NAME: &str = "验收电梯";
-const OVERVIEW_SCREENSHOT: &str = "scene-motion-overview.png";
+const TREE_SCREENSHOT: &str = "scene-motion-channel-tree.png";
 const REFERENCED_MODEL: &str = "sample-model";
 const CLIP_NAME: &str = "电梯往返验收";
 const SECOND_CLIP_NAME: &str = "门闩复位验收";
@@ -59,14 +60,17 @@ enum Step {
     Enter, Tree, MainGlbExpanded, NewAnimationMenu, OpenCreation, NewAnimation, SelectAnimationForRename, RenameMenu, RenameAnimation,
     EnterName, ConfirmName, VerifyRename, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
     FirstAnimationClick, SecondAnimationClick, SceneTimeline, CaptureOverview, AwaitOverviewCapture,
-    PickOverviewPlacement, OverviewPlacementSelected,
+    PickOverviewPlacement, OverviewPlacementSelected, ExpandTimelineGroup, TimelineGroupExpanded,
     Select, FoldSelected, UnfoldSelected, Properties, Length, Loop, PingPong, AutoPlay,
     KeyOrigin, SeekLow, KeyLow, SeekPeak, MoveTool, BeginMove, Move, ReleaseMove, PositionTrack, KeyPosition,
     RotateTool, BeginTurn, Turn, ReleaseTurn, EditRotationProperty, RestoreRotationProperty,
     RotationTrack, KeyRotation, Undo, Redo, ScaleTrack, ScaleOrigin, KeyScaleOrigin, SeekScalePeak,
     ScaleTool, BeginScale, DragScale, ReleaseScale, KeyScale,
-    First, Play, Playback, Review, Verify, Triggers, Walls, Save, ReleaseSave, Receipt, Capture, Finish, FailureImage,
+    First, Play, Playback, Review, Verify, SharedTimeline, Triggers, Walls, Save, ReleaseSave, Receipt, Capture, Finish, FailureImage,
 }
+
+#[derive(Debug, Clone, Copy)]
+enum MenuClick { Pressed(Entity), Released(Entity) }
 
 #[derive(Resource)]
 struct Run {
@@ -75,11 +79,16 @@ struct Run {
     started: Instant,
     step: Step,
     click: Option<(DVec2, u8)>,
+    ui_click: Option<(Entity, bool)>,
+    menu_click: Option<MenuClick>,
+    menu_observed: Option<String>,
     drag_end: Vec2,
     save_before: u64,
     clip_to_rename: &'static str,
     scene_glb_tree: Option<Value>,
     property_pose_verified: bool,
+    timeline: timeline::Check,
+    timeline_proof: Option<Value>,
     triggers: triggers::Check,
     walls: walls::Check,
     wall_baseline: Option<Value>,
@@ -95,11 +104,17 @@ struct Pointer {
 #[derive(Resource)]
 struct ImageWrite(Task<Result<(), String>>);
 
+fn shared_timeline_enabled() -> bool {
+    std::env::var("FEATHRISE_SHARED_TIMELINE_VALIDATION").as_deref() == Ok("1")
+}
+
 pub fn install(app: &mut App, directory: PathBuf, reopen: bool) {
     app.insert_resource(Run {
-        directory, reopen, started: Instant::now(), step: Step::Enter, click: None,
+        directory, reopen, started: Instant::now(), step: Step::Enter, click: None, ui_click: None,
+        menu_click: None, menu_observed: None,
         drag_end: Vec2::ZERO, save_before: 0, clip_to_rename: CLIP_NAME,
-        scene_glb_tree: None, property_pose_verified: false, triggers: default(), walls: default(), wall_baseline: None,
+        scene_glb_tree: None, property_pose_verified: false, timeline: default(), timeline_proof: None,
+        triggers: default(), walls: default(), wall_baseline: None,
         report: Value::Null,
     }).init_resource::<Pointer>()
         .add_systems(Update, inject_pointer.after(EditorUiSystemSet::NumericInput).before(SceneEditorSystemSet::Input))
@@ -133,11 +148,20 @@ fn drive(world: &mut World) {
             Ok(false) => return,
             Ok(true) => run.report.clone(),
             Err(error) => {
-                let failed = json!({"passed":false,"reopened":run.reopen,"placement_id":PLATFORM,
-                    "phase":format!("{:?}",run.step),"trigger_step":format!("{:?}",run.triggers),"wall_step":format!("{:?}",run.walls),"error":error,"observed":probe(world,PLATFORM)});
-                if (triggers::enabled() || walls::enabled()) && !matches!(run.step, Step::FailureImage) {
+                let mut failed = json!({"passed":false,"reopened":run.reopen,"placement_id":PLATFORM,
+                    "phase":format!("{:?}",run.step),"timeline_step":format!("{:?}",run.timeline),
+                    "ui_click":format!("{:?}",run.ui_click), "menu_click":format!("{:?}",run.menu_click),
+                    "menu_observed":run.menu_observed,
+                    "document_clip":world.resource::<EditorAuthoringSession>().draft.as_ref().and_then(|draft| draft.motion.active_clip_id()),
+                    "workbench_clip":world.resource::<Workbench>().clip_id.as_deref(),
+                    "trigger_step":format!("{:?}",run.triggers),"wall_step":format!("{:?}",run.walls),"error":error,"observed":probe(world,PLATFORM)});
+                let screenshot = if shared_timeline_enabled() {
+                    Some("scene-timeline-failure.png")
+                } else if triggers::enabled() || walls::enabled() { Some("trigger-failure.png") } else { None };
+                if let Some(screenshot) = screenshot.filter(|_| !matches!(run.step, Step::FailureImage)) {
+                    failed["failure_screenshot"] = json!(screenshot);
                     run.report=failed; run.step=Step::FailureImage;
-                    request_screenshot(world,run.directory.join("trigger-failure.png"));
+                    request_screenshot(world,run.directory.join(screenshot));
                     return;
                 }
                 failed
@@ -155,6 +179,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     use SceneMotionButton as Action;
     match run.step {
         Enter => {
+            if shared_timeline_enabled() && !run.reopen && !timeline::preflight(world, run)? { return Ok(false); }
             if preview_ready_for(world, SCENE) {
                 run.save_before = world.resource::<EditorAuthoringSession>().successful_save_sequence;
                 run.step = if walls::enabled() { Walls } else if triggers::enabled() { Triggers } else { Tree };
@@ -162,7 +187,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         Tree => {
             let tab = sidebar(world, EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree));
-            if (world.resource::<SceneEditorSidebarState>().scene_tree_visible() && run.click.is_none())
+            if (world.resource::<SceneEditorSidebarState>().scene_tree_visible() && !click_pending(run))
                 || click(world, run, tab)? { run.step = MainGlbExpanded; }
         }
         MainGlbExpanded => {
@@ -173,27 +198,34 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         NewAnimationMenu => {
             let row = main_glb_row(world, MainSceneGlbRow::File);
-            if click_with_button(world, run, row, MouseButton::Right)? { run.step = OpenCreation; }
+            if click_with_button(world, run, row, SceneMenuAction::NewGlbContent)? { run.step = OpenCreation; }
         }
         OpenCreation => {
             let item = visible_action_for_validation(world, SceneMenuAction::NewGlbContent);
             if click(world, run, item)? { run.step = NewAnimation; }
+            else if item.is_none() && !world.resource::<SceneContextMenuState>().owns_mouse() {
+                return Err(format!("新建动作菜单在选择前关闭：{:?}", run.menu_observed));
+            }
         }
         NewAnimation => {
             let item = visible_action_for_validation(world, SceneMenuAction::NewSceneAnimation);
             if click(world, run, item)? { run.step = SelectAnimationForRename; }
         }
         SelectAnimationForRename => {
-            if run.click.is_none() && (!timeline_without_placement(world)? || button(world, Action::Close).is_none()) {
-                return Ok(false);
+            if !click_pending(run) {
+                let active = world.resource::<EditorAuthoringSession>().draft.as_ref()
+                    .and_then(|draft| draft.motion.active_clip_id());
+                if active.is_none() || world.resource::<Workbench>().clip_id.as_deref() != active
+                    || !timeline_without_placement(world)? || button(world, Action::Close).is_none()
+                { return Ok(false); }
             }
             let row = active_animation_row(world);
             if click(world, run, row)? { run.step = RenameMenu; }
         }
         RenameMenu => {
             let row = active_animation_row(world);
-            if !row.is_some_and(|row| tree_animation_selected(world, row)) { return Ok(false); }
-            if click_with_button(world, run, row, MouseButton::Right)? {
+            if run.menu_click.is_none() && !row.is_some_and(|row| tree_animation_selected(world, row)) { return Ok(false); }
+            if click_with_button(world, run, row, SceneMenuAction::Rename)? {
                 if let Some(proof) = &mut run.scene_glb_tree {
                     proof["context_create_opened_without_placement"] = json!(true);
                     proof["selected_animation_before_rename"] = json!(true);
@@ -204,6 +236,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         RenameAnimation => {
             let item = visible_action_for_validation(world, SceneMenuAction::Rename);
             if click(world, run, item)? { run.step = EnterName; }
+            else if item.is_none() && !world.resource::<SceneContextMenuState>().owns_mouse() {
+                return Err(format!("重命名菜单在选择前关闭：{:?}", run.menu_observed));
+            }
         }
         EnterName => {
             let Some((input, _)) = visible_rename_controls_for_validation(world) else { return Ok(false); };
@@ -215,7 +250,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         ConfirmName => {
             let controls = visible_rename_controls_for_validation(world);
-            if run.click.is_none() && !controls.and_then(|(input, _)| world.get::<EditableText>(input))
+            if !click_pending(run) && !controls.and_then(|(input, _)| world.get::<EditableText>(input))
                 .is_some_and(|text| text.value().to_string() == run.clip_to_rename)
             {
                 return Ok(false);
@@ -251,7 +286,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         SelectPrimaryClip => {
-            if run.click.is_none() {
+            if !click_pending(run) {
                 // 没有对象轨道的片段仍应响应真实播放按钮和计时器。
                 if world.resource::<Workbench>().frame_time() <= 0.0 { return Ok(false); }
                 if let Some(proof) = &mut run.scene_glb_tree {
@@ -262,7 +297,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             if click(world, run, row)? { run.step = SwitchPrimaryClip; }
         }
         SwitchPrimaryClip => {
-            if run.click.is_none() {
+            if !click_pending(run) {
                 let row = named_animation_row(world, CLIP_NAME);
                 if !row.is_some_and(|row| tree_animation_selected(world, row)) { return Ok(false); }
                 if active_clip_name(world) != Some(SECOND_CLIP_NAME) {
@@ -288,7 +323,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         FirstAnimationClick | SecondAnimationClick => {
             let first = matches!(run.step, FirstAnimationClick);
             let row = named_animation_row(world, CLIP_NAME);
-            if run.click.is_none() {
+            if !click_pending(run) {
                 if world.resource::<Workbench>().scene.is_some()
                     || world.resource::<EditorGltfBrowserState>().selected_placement_id.is_some()
                 {
@@ -308,26 +343,29 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         SceneTimeline => {
             if !timeline_without_placement(world)? { return Ok(false); }
-            let Some((row, markers)) = super::overview::visible_row_for_validation(world, PLATFORM) else {
+            let Some((row, expanded)) = super::tree::row_for_validation(world, PLATFORM, None) else {
                 return Ok(false);
             };
-            let label = world.get::<Children>(row)
-                .and_then(|children| children.iter().find_map(|child| world.get::<Text>(child)));
-            if label.is_none_or(|label| label.as_str() != PLATFORM_NAME) || markers != 3 {
-                return Ok(false); // 位置、旋转、缩放的同一时刻应合并为一个标记。
+            if !expanded || !contains_text(world, row, PLATFORM_NAME)
+                || key_counts(world) != (3, 3) || scale_key_count(world) != 2
+                || [(Channel::Position, 3), (Channel::Rotation, 3), (Channel::Scale, 2)].into_iter()
+                    .any(|(channel, expected)| super::tree::row_for_validation(world, PLATFORM, Some(channel))
+                        .is_none_or(|(row, _)| visible_key_markers(world, row) != expected))
+            {
+                return Ok(false);
             }
             if button(world, Action::TogglePlay).is_some() && commit(world, SceneMotionField::Frame, PEAK_FRAME) {
                 if let Some(proof) = &mut run.scene_glb_tree {
                     proof["double_click_opened_without_placement"] = json!(true);
-                    proof["overview_object_name"] = json!(PLATFORM_NAME);
-                    proof["overview_key_markers"] = json!(markers);
+                    proof["timeline_group_name"] = json!(PLATFORM_NAME);
+                    proof["timeline_track_keys"] = json!([3, 3, 2]);
                 }
                 run.step = CaptureOverview;
             }
         }
         CaptureOverview => {
             if !timeline_without_placement(world)? || !at_frame(world, PEAK_FRAME)
-                || super::overview::visible_row_for_validation(world, PLATFORM).is_none_or(|(_, markers)| markers != 3)
+                || super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| !expanded)
             { return Ok(false); }
             // 播放头和共享数值控件分阶段更新，等到控件的可见数字也追上第 105 帧。
             let Some(frame) = field(world, SceneMotionField::Frame) else { return Ok(false); };
@@ -338,21 +376,21 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                         && world.get::<Text>(child).is_some_and(|text| text.as_str() == "105")
                 }))
             { return Ok(false); }
-            // 截图提交到渲染后先等到写盘，再点名称进入对象明细。
-            request_screenshot(world, run.directory.join(OVERVIEW_SCREENSHOT));
+            // 截图写盘后再点击对象组，避免把捕获中的折叠动作混入截图。
+            request_screenshot(world, run.directory.join(TREE_SCREENSHOT));
             run.step = AwaitOverviewCapture;
         }
         AwaitOverviewCapture => {
             let Some(result) = screenshot_result(world) else { return Ok(false); };
             result?;
             if let Some(proof) = &mut run.scene_glb_tree {
-                proof["overview_screenshot"] = json!(OVERVIEW_SCREENSHOT);
+                proof["timeline_tree_screenshot"] = json!(TREE_SCREENSHOT);
             }
             run.step = PickOverviewPlacement;
         }
         PickOverviewPlacement => {
-            if run.click.is_none() && !at_frame(world, PEAK_FRAME) { return Ok(false); }
-            let row = super::overview::visible_row_for_validation(world, PLATFORM).map(|(entity, _)| entity);
+            if !click_pending(run) && !at_frame(world, PEAK_FRAME) { return Ok(false); }
+            let row = super::tree::row_for_validation(world, PLATFORM, None).map(|(entity, _)| entity);
             if click(world, run, row)? { run.step = OverviewPlacementSelected; }
         }
         OverviewPlacementSelected => {
@@ -360,16 +398,27 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             if !current_scene_timeline(world) || !at_frame(world, PEAK_FRAME)
                 || world.resource::<Workbench>().clip_id.as_deref() != clip_id(world, CLIP_NAME)
             {
-                return Err("从时间轴对象总览进入轨道明细应保留当前片段和第 105 帧".into());
+                return Err("从时间轴对象组选择对象应保留当前片段和第 105 帧".into());
             }
-            if ![Action::SelectPosition, Action::SelectRotation, Action::SelectScale].into_iter()
-                .all(|action| button(world, action).is_some())
-                || super::overview::visible_row_for_validation(world, PLATFORM).is_some()
+            if super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| expanded) { return Ok(false); }
+            run.step = ExpandTimelineGroup;
+        }
+        ExpandTimelineGroup => {
+            let row = super::tree::row_for_validation(world, PLATFORM, None).map(|(entity, _)| entity);
+            if click(world, run, row)? { run.step = TimelineGroupExpanded; }
+        }
+        TimelineGroupExpanded => {
+            if super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| !expanded)
+                || [Channel::Position, Channel::Rotation, Channel::Scale].into_iter()
+                    .any(|channel| super::tree::row_for_validation(world, PLATFORM, Some(channel)).is_none())
             { return Ok(false); }
+            if !platform_selected(world) || !current_scene_timeline(world) || !at_frame(world, PEAK_FRAME) {
+                return Err("折叠和展开对象组应保留场景选择、片段及播放头".into());
+            }
             if let Some(proof) = &mut run.scene_glb_tree {
-                proof["selected_from_timeline_overview"] = json!(true);
-                proof["overview_opened_transform_tracks"] = json!(true);
-                proof["overview_selection_frame"] = json!(PEAK_FRAME);
+                proof["selected_from_timeline_group"] = json!(true);
+                proof["group_collapsed_and_expanded"] = json!(true);
+                proof["group_selection_frame"] = json!(PEAK_FRAME);
             }
             run.step = FoldSelected;
         }
@@ -379,12 +428,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             if click(world, run, row)? { run.step = Properties; }
         }
         FoldSelected => {
-            if run.click.is_none() && !platform_selected(world) { return Ok(false); }
+            if !click_pending(run) && !platform_selected(world) { return Ok(false); }
             let arrow = main_glb_arrow(world);
             if click(world, run, arrow)? { run.step = UnfoldSelected; }
         }
         UnfoldSelected => {
-            if run.click.is_none() {
+            if !click_pending(run) {
                 let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
                 if visible_placement_row(world, &scene, PLATFORM).is_some()
                     || visible_placement_row(world, &scene, REFERENCED_MODEL).is_some()
@@ -412,7 +461,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 proof["selection_retained_after_fold"] = json!(true);
             }
             let tab = sidebar(world, EditorSidebarTab::Right(EditorRightSidebarTab::Scene));
-            if (world.resource::<SceneEditorSidebarState>().right == EditorRightSidebarTab::Scene && run.click.is_none())
+            if (world.resource::<SceneEditorSidebarState>().right == EditorRightSidebarTab::Scene && !click_pending(run))
                 || click(world, run, tab)?
             {
                 let mut editor = world.resource_mut::<SceneEditorState>();
@@ -430,7 +479,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Loop => if clip_settings(world).0 == 4.0 && click_button(world, run, Action::CyclePlayback)? { run.step = PingPong; },
         PingPong => if click_button(world, run, Action::CyclePlayback)? { run.step = AutoPlay; },
         AutoPlay => {
-            if run.click.is_none() {
+            if !click_pending(run) {
                 let (_, playback, auto_play) = clip_settings(world);
                 if playback != "ping_pong" { return Ok(false); }
                 if auto_play { return Err("新建的场景动画应默认手动播放".into()); }
@@ -523,7 +572,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Undo | Redo => {
             let (count, action, next) = if matches!(run.step, Undo) { ((3,3), EditorAction::Undo, Redo) }
                 else { ((3,2), EditorAction::Redo, ScaleTrack) };
-            if key_counts(world) != count && run.click.is_none() { return Ok(false); }
+            if key_counts(world) != count && !click_pending(run) { return Ok(false); }
             let entity = action_button(world, action);
             if click(world, run, entity)? { run.step = next; }
         }
@@ -560,14 +609,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             && click_button(world, run, Action::InsertKey)? { run.step = First; },
         First => if scale_key_count(world) == 2 && click_button(world, run, Action::First)? { run.step = Play; },
         Play => {
-            if (run.click.is_some() || at_frame(world, 0.0))
+            if (click_pending(run) || at_frame(world, 0.0))
                 && click_button(world, run, Action::TogglePlay)?
             {
                 run.step = Playback;
             }
         }
         Playback => {
-            if run.click.is_none() && preview_transform(world).is_none_or(|pose| pose.translation().y < 0.40) {
+            if !click_pending(run) && preview_transform(world).is_none_or(|pose| pose.translation().y < 0.40) {
                 return Ok(false);
             }
             if click_button(world, run, Action::TogglePlay)? { run.step = Review; }
@@ -576,8 +625,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Verify => {
             if !at_frame(world, PEAK_FRAME) || !at_peak(world, true) || !at_scale_peak(world) { return Ok(false); }
             if run.reopen { run.report = verify_report(world, run)?; run.step = Capture; }
-            else { run.step = Save; }
+            else { run.step = if shared_timeline_enabled() { SharedTimeline } else { Save }; }
         }
+        SharedTimeline => if let Some(proof) = timeline::advance(world, run)? {
+            run.timeline_proof = Some(proof);
+            run.step = Save;
+        },
         Walls => if walls::advance(world, run)? {
             if run.reopen { run.report = walls::report(world,run)?; return Ok(true); }
             run.step = Save;
@@ -715,7 +768,8 @@ fn verify_report(world: &World, run: &Run) -> Result<Value, String> {
         "primary_clip_id":primary_id,"secondary_clip_id":secondary_id,
         "preview_translation":pose.translation(),"preview_rotation":pose.rotation().to_array(),
         "save_sequence":session.successful_save_sequence,"screenshot":"scene-motion.png",
-        "scene_glb_tree":run.scene_glb_tree,"property_pose_verified":run.property_pose_verified}))
+        "scene_glb_tree":run.scene_glb_tree,"property_pose_verified":run.property_pose_verified,
+        "shared_timeline":run.timeline_proof}))
 }
 
 fn main_glb_row(world: &mut World, kind: MainSceneGlbRow) -> Option<Entity> {
@@ -778,6 +832,28 @@ fn tree_caption_child<T: Component>(world: &World, row: Entity) -> Option<Entity
 fn tree_label(world: &World, row: Entity) -> Option<&str> {
     world.get::<Text>(tree_caption_child::<SceneEditorGltfBrowserRowText>(world, row)?)
         .map(|text| text.as_str())
+}
+
+fn contains_text(world: &World, entity: Entity, expected: &str) -> bool {
+    if world.get::<Text>(entity).is_some_and(|text| text.as_str().contains(expected)) { return true; }
+    world.get::<Children>(entity).is_some_and(|children| {
+        children.iter().any(|child| contains_text(world, child, expected))
+    })
+}
+
+fn visible_key_markers(world: &mut World, caption: Entity) -> usize {
+    let Some(row) = world.get::<ChildOf>(caption).map(ChildOf::parent) else { return 0; };
+    world.query_filtered::<(Entity, &Node), With<super::controls::Marker>>()
+        .iter(world).filter(|(entity, node)| {
+            if node.display == Display::None { return false; }
+            let mut parent = *entity;
+            for _ in 0..12 {
+                if parent == row { return true; }
+                let Some(next) = world.get::<ChildOf>(parent) else { return false; };
+                parent = next.parent();
+            }
+            false
+        }).count()
 }
 
 fn tree_animation_selected(world: &World, row: Entity) -> bool {
@@ -934,13 +1010,58 @@ fn click_button(world: &mut World, run: &mut Run, action: SceneMotionButton) -> 
 }
 
 fn click(world: &mut World, run: &mut Run, entity: Option<Entity>) -> Result<bool, String> {
-    click_with_button(world, run, entity, MouseButton::Left)
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
+    // 树行和菜单可能在布局后重建；确认真实悬停与按下后才发送释放。
+    Ok(click_hovered(world, &mut run.ui_click, window, entity))
 }
 
-fn click_with_button(world: &mut World, run: &mut Run, entity: Option<Entity>, button: MouseButton) -> Result<bool, String> {
-    let position = run.click.map(|(position, _)| position)
-        .or_else(|| Some(world.get::<UiGlobalTransform>(entity?)?.translation.as_dvec2()));
-    let Some(position) = position else { return Ok(false); };
+fn click_pending(run: &Run) -> bool {
+    run.click.is_some() || run.ui_click.is_some() || run.menu_click.is_some()
+}
+
+fn click_with_button(world: &mut World, run: &mut Run, entity: Option<Entity>, action: SceneMenuAction) -> Result<bool, String> {
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
-    Ok(pointer_click(world, &mut run.click, window, position, button))
+    let mouse = world.resource::<ButtonInput<MouseButton>>();
+    let window_state = world.get::<Window>(window).ok_or("缺少窗口")?;
+    run.menu_observed = Some(format!("row={entity:?}, interaction={:?}, focused={}, physical_cursor={:?}, right_pressed={}, guard_blocked={}, menu_owns_mouse={}",
+        entity.and_then(|row| world.get::<UiInteraction>(row)), window_state.focused, window_state.physical_cursor_position(),
+        mouse.pressed(MouseButton::Right), world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked(),
+        world.resource::<SceneContextMenuState>().owns_mouse()));
+    match run.menu_click {
+        Some(MenuClick::Pressed(row)) => {
+            // 先完成原右键释放，即使树行刚好重建也不能留下按住状态。
+            crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
+                window, button: MouseButton::Right, state: ButtonState::Released,
+            });
+            run.menu_click = Some(MenuClick::Released(row));
+        }
+        Some(MenuClick::Released(row)) => {
+            if entity != Some(row) { return Err(format!("右键目标行在等待菜单时变化：{:?}", run.menu_observed)); }
+            if visible_action_for_validation(world, action).is_some() {
+                run.menu_click = None;
+                return Ok(true);
+            }
+            if !world.resource::<SceneContextMenuState>().owns_mouse() {
+                return Err(format!("右键未打开预期菜单 {action:?}：{:?}", run.menu_observed));
+            }
+        }
+        None => {
+            let Some(row) = entity else { return Ok(false); };
+            let Some(position) = world.get::<UiGlobalTransform>(row).map(|transform| transform.translation.as_dvec2()) else { return Ok(false); };
+            move_cursor(world, window, position);
+            // 悬停和鼠标门都由正式 UI 更新得到；只发送输入，不伪造菜单成功状态。
+            let mouse = world.resource::<ButtonInput<MouseButton>>();
+            if world.get::<UiInteraction>(row) == Some(&UiInteraction::Hovered)
+                && !world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked()
+                && !mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])
+                && [MouseButton::Left, MouseButton::Middle].into_iter().all(|button| !mouse.just_released(button))
+            {
+                crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
+                    window, button: MouseButton::Right, state: ButtonState::Pressed,
+                });
+                run.menu_click = Some(MenuClick::Pressed(row));
+            }
+        }
+    }
+    Ok(false)
 }

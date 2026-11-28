@@ -1,17 +1,17 @@
-//! 连续动作表与姿势工具栏：时间视区和骨骼过滤复用固定控件池，不截断关键帧数据。
+//! 连续动作表与姿势工具栏：通道树复用固定控件池，不截断关键帧数据。
 
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, docking::{
     BindModelButton, BindModelHome, BindModelStatus, InlinePropertyHost, PropertySection,
 }};
-use feathrise_editor_core::FONT_PATH;
+use feathrise_editor_core::{FONT_PATH, SceneEditorPresetWorkspaceScroll};
 use feathrise_editor_ui::{animation_timeline as timeline, colors};
 use bevy::{
     asset::HandleTemplate,
     prelude::*,
     text::FontSourceTemplate,
-    ui::FocusPolicy,
+    ui::{FocusPolicy, RelativeCursorPosition},
 };
 use feathrise_editor_ui::{
     NumericInputScrubConfig, NumericInputSpec, NumericScrubFieldOptions, NumericScrubFieldStyle,
@@ -106,18 +106,10 @@ fn keys(row: usize, start: usize) -> Box<dyn Scene> {
     })
 }
 
-fn channel(slot: usize) -> Box<dyn Scene> {
-    Box::new(bsn! { ~{AnimationRow(slot)}
-        Node { display: Display::None, width: percent(100), min_width: px(0), height: px(24),
-            flex_shrink: 0.0, border: UiRect::bottom(px(1)) }
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
+pub(super) fn channel(slot: usize) -> Box<dyn Scene> {
+    Box::new(bsn! { ~{AnimationRow(slot)} @timeline::channel_row_shell()
         Children [
-            InteractionButton ~{AnimationChannelButton { slot, ..default() }}
-            Node { width: px(152), min_width: px(92), max_width: percent(42), height: percent(100),
-                flex_shrink: 0.0, align_items: AlignItems::Center,
-                padding: UiRect::horizontal(px(5)), overflow: Overflow::clip_x(),
-                border: UiRect::right(px(1)) }
-            BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+            InteractionButton ~{AnimationChannelButton { slot, ..default() }} @timeline::caption_cell()
             Children [@label("", AnimationLabel::Channel(slot))]
         --
             ~{AnimationTrack { binding: 0, row: Some(slot) }} @timeline::lane(false)
@@ -156,8 +148,8 @@ fn property_home(section: PropertySection) -> impl Scene {
 }
 
 pub fn panel() -> impl Scene {
-    bsn! { AnimationPanel
-        Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
+    bsn! { AnimationPanel ~{timeline::TimelineViewRoot}
+        Node { display: Display::None, width: percent(100), height: percent(100), min_width: px(0), min_height: px(0), flex_shrink: 1.0,
             flex_direction: FlexDirection::Column, row_gap: px(3), padding: UiRect::all(px(4)),
             border: UiRect::top(px(1)) }
         BackgroundColor(colors::PANEL_BG_SECTION) BorderColor::all(colors::COPPER_BORDER_WEAK)
@@ -187,7 +179,7 @@ pub fn panel() -> impl Scene {
                     @button("重做", AnimationAction::Redo)-- @button("重载动作", AnimationAction::Reload)]
             --
                 AnimationWriteControls
-                @feathrise_editor_ui::context_help::help_button("动画编辑", "点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。时间轴滚轮缩放，中键或Shift滚轮平移；空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。", FONT_PATH)
+                @feathrise_editor_ui::context_help::help_button("动画编辑", "点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。通道树滚轮纵向滚动，Ctrl+滚轮缩放，中键或Shift滚轮平移，适配可恢复完整时长；点击节点折叠通道。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。", FONT_PATH)
             ]
         --
             Node { width: percent(100), min_width: px(0), align_items: AlignItems::Center,
@@ -208,7 +200,6 @@ pub fn panel() -> impl Scene {
                         AnimationWriteControls @button("还原姿势", AnimationAction::ResetPose)]
                 ]
             --
-                @button("所选骨骼", AnimationAction::ToggleBoneFilter)--
                 AnimationWriteControls @button("自动插帧", AnimationAction::ToggleAutoKey)--
                 AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)
             ]
@@ -219,23 +210,29 @@ pub fn panel() -> impl Scene {
                 Children [@bind_button()-- @button("仅骨架", AnimationAction::UnbindModel)-- @bind_status()]
             ]
         --
-            Node { width: percent(100), min_width: px(0), height: px(24), flex_shrink: 0.0 }
+            @timeline::ruler_shell()
             Children [
-                Node { width: px(152), min_width: px(92), max_width: percent(42), height: percent(100),
-                    flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::left(px(5)) }
+                @timeline::caption_cell()
                 Children [@label("通道 / 关键帧", AnimationLabel::Pages)]
             --
                 AnimationTrack::default() @timeline::lane(true)
                 Children [@tick(0)-- @tick(2)-- @tick(4)-- @tick(6)-- @tick(8)-- @playhead()]
             ]
         --
-            Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column,
-                min_height: px(24), flex_shrink: 0.0 }
-            Children [@channel(0)-- @channel(1)-- @channel(2)-- @channel(3)-- @channel(4)--
-                @channel(5)-- @channel(6)-- @channel(7)]
+            AnimationChannels @timeline::channels()
+            Children [AnimationChannelContent @timeline::channel_content()
+                Children [AnimationChannelRows @timeline::channel_rows()
+                    Children [@channel(0)-- @channel(1)-- @channel(2)-- @channel(3)-- @channel(4)--
+                        @channel(5)-- @channel(6)-- @channel(7)]
+                ]
+            ]
         --
+            AnimationChannelFooter SceneEditorPresetWorkspaceScroll ScrollPosition::default() RelativeCursorPosition::default()
+            Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(26),
+                flex_shrink: 1.0, overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
+            Children [
             Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3),
-                align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap }
+                align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0 }
             Children [@button("前通道", AnimationAction::PreviousChannelPage)--
                 @button("后通道", AnimationAction::NextChannelPage)--
                 @button("适配", AnimationAction::FitTimeline)-- @button("＋", AnimationAction::ZoomIn)-- @button("－", AnimationAction::ZoomOut)--
@@ -251,7 +248,7 @@ pub fn panel() -> impl Scene {
             AnimationWriteControls @label("", AnimationLabel::Hint)
         --
             AnimationWriteControls
-            Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3), flex_wrap: FlexWrap::Wrap }
+            Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3), flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0 }
             Children [@numeric_slot(AnimationNumericField::Frame)-- @numeric_slot(AnimationNumericField::Value(0))--
                 @numeric_slot(AnimationNumericField::Value(1))-- @numeric_slot(AnimationNumericField::Value(2))]
         --
@@ -259,6 +256,7 @@ pub fn panel() -> impl Scene {
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
             TextColor(colors::TEXT_MUTED) TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
             Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
+            ]
         ]
     }
 }

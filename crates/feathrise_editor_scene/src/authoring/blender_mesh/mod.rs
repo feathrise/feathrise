@@ -4,11 +4,14 @@ mod files;
 mod systems;
 
 pub(crate) use systems::{BlenderMainSceneAction, BlenderMeshAction, BlenderMeshSession, supports};
+#[cfg(feature = "validation")]
+pub(crate) use systems::stop_validation_file;
 
 use bevy::prelude::*;
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<systems::BlenderMeshSession>()
+        .init_resource::<systems::BlenderFileSessions>()
         .add_message::<BlenderMeshAction>()
         .add_message::<BlenderMainSceneAction>()
         .add_systems(
@@ -16,5 +19,7 @@ pub(crate) fn install(app: &mut App) {
             systems::update
                 .in_set(crate::SceneEditorSystemSet::Tasks)
                 .after(super::poll_draft_save),
-        );
+        )
+        // 文件窗口不依赖活动场景；场景驻留切换时仍接收冻结的文件请求并回收进程。
+        .add_systems(Update, systems::open_files.after(crate::ui::file_manager::FileManagerInput));
 }

@@ -1,6 +1,9 @@
 //! 回读正式作者相机的冷输出，验证上采样管线未就绪时仍使用作者底色。
 
 use super::*;
+use bevy::camera::{CameraOutputMode, RenderTarget};
+use crate::viewport::{components::{ViewportCanvas, ViewportHost, ViewportSurface}, instances::setup_editor_viewport};
+use bevy::render::render_resource::{Extent3d, TextureFormat, TextureUsages};
 use bevy::{
     core_pipeline::{
         Core3d, Core3dSystems,
@@ -128,7 +131,18 @@ fn gpu_cold_scene_output_keeps_the_editor_background() {
     app.finish();
     app.cleanup();
 
-    app.world_mut().spawn(SceneEditorViewport);
+    // 真实公共画布的可见尺寸来自 UI 布局；没有布局的空节点会按正式生命周期停用相机。
+    let ui_target = app.world_mut().resource_mut::<Assets<Image>>().add(
+        Image::new_target_texture(SIZE.x, SIZE.y, TextureFormat::Bgra8UnormSrgb, None),
+    );
+    let ui_camera = app.world_mut().spawn((Camera2d, RenderTarget::from(ui_target))).id();
+    let canvas = app.world_mut().spawn((
+        SceneEditorViewport,
+        ViewportCanvas(ViewportHost::Scene),
+        ViewportSurface(ViewportHost::Scene),
+        Node { width: px(SIZE.x as f32), height: px(SIZE.y as f32), ..default() },
+        UiTargetCamera(ui_camera),
+    )).id();
     app.world_mut()
         .run_system_once(setup_editor_viewport)
         .unwrap();
@@ -144,9 +158,12 @@ fn gpu_cold_scene_output_keeps_the_editor_background() {
         });
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC; // 仅读回原 RTT，保留输出附件与颜色格式。
     }
+    for _ in 0..4 { app.update(); }
+    assert!(!app.world().get::<ComputedNode>(canvas).unwrap().is_empty(), "公共画布须完成真实 UI 布局");
     app.world_mut()
         .run_system_once(crate::viewport::sync_editor_camera_activity)
         .unwrap();
+    assert!(app.world().get::<Camera>(camera).unwrap().is_active, "可见画布应启用作者相机");
     let editor = cold_frame(&mut app, &target);
 
     // 以旧默认输出模式重复同一路径，确认能在同一纹理上实际测到蓝色。

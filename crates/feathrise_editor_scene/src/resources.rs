@@ -836,6 +836,27 @@ pub struct SceneEditorViewportState {
     pub render_size: UVec2,
 }
 
+impl SceneEditorViewportState {
+    /// 作者工具保留原数据入口，所有观察逻辑只消费同一公共快照。
+    pub(crate) fn view(&self, orthographic: bool) -> feathrise_editor_core::viewport::ViewportView {
+        feathrise_editor_core::viewport::ViewportView {
+            center: self.center, extent: self.extent, yaw: self.yaw, pitch: self.pitch,
+            orthographic, scene_center: self.scene_center, scene_half_extents: self.scene_half_extents,
+            profile: feathrise_editor_core::viewport::ViewportProfile::Scene,
+            render_size: self.render_size,
+        }
+    }
+
+    pub(crate) fn set_view(&mut self, view: feathrise_editor_core::viewport::ViewportView) {
+        self.center = view.center;
+        self.extent = view.extent;
+        self.yaw = view.yaw;
+        self.pitch = view.pitch;
+        self.scene_center = view.scene_center;
+        self.scene_half_extents = view.scene_half_extents;
+    }
+}
+
 /// 中央视口内容选择的纯会话状态；植被只保存正式输出身份，不保存任一株实例实体。
 #[derive(Resource, Debug, Default)]
 pub(crate) struct EditorViewportSelectionState {

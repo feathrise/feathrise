@@ -62,6 +62,8 @@ pub(crate) struct SceneMotionDocument {
     has_saved_animation: bool,
     available: bool,
     pub(crate) dirty: bool,
+    // 只追踪有键对象的增删；改帧值不会触发通道树的全量重建。
+    track_structure_revision: u64,
 }
 
 impl SceneMotionDocument {
@@ -169,6 +171,7 @@ impl SceneMotionDocument {
             has_saved_animation,
             available: true,
             dirty: false,
+            track_structure_revision: 0,
         })
     }
 
@@ -282,11 +285,9 @@ impl SceneMotionDocument {
     pub(crate) fn get_for(&self, id: &str, placement: &str) -> Option<&SceneMotionTrack> {
         self.clips.get(self.index(id)?)?.track(placement)
     }
-    pub(crate) fn keyed_track_count(&self) -> usize {
-        self.active().map_or(0, |clip| clip.tracks.len())
-    }
-    pub(crate) fn keyed_track_at(&self, index: usize) -> Option<&SceneMotionTrack> {
-        self.active()?.tracks.get(index).map(Arc::as_ref)
+    /// 后台构建通道树只借用不可变快照，不在输入帧复制全部轨道。
+    pub(crate) fn track_snapshot(&self) -> Option<(u64, Arc<Vec<Arc<SceneMotionTrack>>>)> {
+        Some((self.track_structure_revision, self.active()?.tracks.clone()))
     }
     pub(crate) fn tracks(&self) -> impl Iterator<Item = &SceneMotionTrack> {
         self.active()
@@ -317,6 +318,7 @@ impl SceneMotionDocument {
     fn replace_at(&mut self, index: usize, placement: &str, track: Option<SceneMotionTrack>) {
         let clip = &mut self.clips[index];
         let slot = clip.find_track(placement);
+        let existed = slot.is_ok();
         if let Some(mut track) = track.filter(|track| !track.is_empty()) {
             // 摆放参数仍是编辑和历史的正式查找身份，写入时让轨道本身持有该身份。
             if track.placement_id != placement {
@@ -330,6 +332,9 @@ impl SceneMotionDocument {
             }
         } else if let Ok(index) = slot {
             Arc::make_mut(&mut clip.tracks).remove(index);
+        }
+        if existed != clip.find_track(placement).is_ok() {
+            self.track_structure_revision = self.track_structure_revision.wrapping_add(1);
         }
         clip.keys_changed = true;
         self.dirty = true;

@@ -6,7 +6,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::input_focus::InputFocus;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorShortcutAction;
-use bevy::ui::InteractionDisabled; // 不支持样条水的地形仍保留按钮并明确禁用。
+use bevy::ui::{InteractionDisabled, RelativeCursorPosition}; // 不支持样条水的地形仍保留按钮并明确禁用。
 use bevy::window::{PrimaryWindow, Window}; // 关闭弹框时同步中文IME状态。
 use feathrise_scene_content::{SceneSkyMode, SceneVegetationKind, VegetationPresetDescriptor}; // 天空按钮读取草稿模式；植被选择读取开发者目录项并只保存稳定预设身份。
 use feathrise_scene::DynamicMeshProfileRequests; // 动态场景Mesh画布选择时按需请求既有正式四级原型。
@@ -19,6 +19,8 @@ use crate::resources::{
     SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
 }; // 快捷键在删除模态或数值拖动和弦期间停用。
 use crate::types::{EditorAction, EditorTool, EditorView, NewSceneInputField};
+use crate::viewport::{components::{ViewportCanvas, ViewportHost}, context::Views,
+    navigation::{NavigationGate, ViewportNavigationState}};
 use crate::workbench::WorkbenchHeaderItem;
 
 use super::brush_controls::{
@@ -26,9 +28,11 @@ use super::brush_controls::{
 }; // 键盘快捷键和中央滑杆必须共享完全相同的正式范围。
 use super::surface_preset_editor::SurfacePresetEditorState;
 use super::action_availability::{EditorActionAvailability, EditorActionInputs};
+use super::asset_preview::AnimationEditorState;
 use super::asset_preview::weights::RequestWeightCommand;
 use super::asset_preview::documents::RequestDocumentCommand;
-use super::vegetation_preset_editor::VegetationPresetEditorState; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
+use super::scene_motion::Workbench as SceneMotionWorkbench;
+use super::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
 use super::water_preset_editor::WaterPresetEditorState; // 水体波浪表单同样拥有当前字符输入。
 mod buttons; // 静态BSN按钮的一帧结构化动作分派。
 #[cfg(test)]
@@ -336,13 +340,43 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
 }
 
-/// 编辑状态下提供可配置的场景与权重快捷键；文本和其他中央文档拥有各自的输入。
+/// 场景与资产可以同屏；优先命中鼠标所在画布，未悬停时使用当前中央页。
+#[derive(SystemParam)]
+pub(crate) struct ShortcutViewportInput<'w, 's> {
+    canvases: Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode,
+        &'static RelativeCursorPosition, &'static UiInteraction)>,
+    scene_timeline: Option<Res<'w, SceneMotionWorkbench>>,
+    animation: Option<Res<'w, AnimationEditorState>>,
+    navigation: Option<Res<'w, ViewportNavigationState>>,
+}
+
+impl ShortcutViewportInput<'_, '_> {
+    fn target(&self, tab: PresetWorkspaceTab) -> Option<ViewportHost> {
+        let hovered = |host| self.canvases.iter().any(|(canvas, node, cursor, interaction)|
+            canvas.0 == host && !node.is_empty() && node.size().is_finite()
+                && cursor.cursor_over() && *interaction != UiInteraction::None);
+        if hovered(ViewportHost::Asset) { return Some(ViewportHost::Asset); }
+        if hovered(ViewportHost::Scene) { return Some(ViewportHost::Scene); }
+        match tab {
+            PresetWorkspaceTab::Scene => Some(ViewportHost::Scene),
+            PresetWorkspaceTab::AssetPreview => Some(ViewportHost::Asset),
+            _ => None,
+        }
+    }
+
+    fn blocked(&self) -> bool {
+        self.scene_timeline.as_ref().is_some_and(|timeline| timeline.owns_wheel())
+            || self.animation.as_ref().is_some_and(|timeline| timeline.owns_wheel())
+            || self.navigation.as_ref().is_some_and(|navigation| navigation.owns_mouse())
+    }
+}
+
+/// 场景、GLB 和权重共用可配置快捷键；文本和其他中央文档拥有各自的输入。
 pub(crate) fn handle_editor_shortcuts(
     scene_characters: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, // 场景角色自由文字独占快捷键。
     keyboard: Res<ButtonInput<KeyCode>>,
     active_numeric_input: Res<ActiveNumericInput>, // 延迟取消的一帧内仍必须阻止负号等按键泄漏给笔刷。
     numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 拖动和弦release帧仍不得保存、撤销或改笔刷。
-    mut editor: ResMut<SceneEditorState>,
     deletion: Res<SceneDeletionTask>, // 删除二次确认属于模态步骤，不能同时保存、撤销或改笔刷。
     water_edit: Res<WaterNetworkEditState>, // 控制点拖动途中不得并发保存、撤销或改通用参数。
     preset_editor: Res<VegetationPresetEditorState>, // 全局预设字段输入期间屏蔽方括号、负号和Ctrl快捷键泄漏。
@@ -350,102 +384,125 @@ pub(crate) fn handle_editor_shortcuts(
     water_preset_editor: Res<WaterPresetEditorState>, // 水体名称、波浪与法线数值输入期间屏蔽编辑器快捷键。
     building_preset_editor: Res<super::building_presets::BuildingPresetEditorState>, // 建筑名称与空间数值输入不能泄漏到底层场景工具。
     documents: Option<Res<super::asset_preview::DocumentState>>, // 文档预览/编辑页的Ctrl+S只能保存当前文档，不能保存隐藏场景。
-    mut input: EditorShortcutInputContext,
+    mut dispatch: ParamSet<((ResMut<SceneEditorState>, EditorShortcutInputContext), (Views, NavigationGate))>,
+    viewport_input: ShortcutViewportInput,
 ) {
-    if !editor.open
-        || editor.close_requested
-        || editor.scene_transition_in_progress
-        || editor.pending_scene_transition.is_some()
-        || editor.scene_switch_confirmation.is_some()
-        || input.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| input.fields.contains(entity))
-        || input.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| input.native_text.contains(entity))
-        || input.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
-        || scene_characters.as_ref().is_some_and(|state|state.text_input_active)
-        || editor.new_scene_dialog_open
-        || active_numeric_input.entity.is_some()
-        || numeric_scrub_mouse.blocked()
-        || editor.water_level_input_target.is_some()
-        || deletion.busy()
-        || water_edit.dragging()
-        || preset_editor.text_input_active()
-        || surface_preset_editor.text_input_active()
-        || water_preset_editor.text_input_active()
-        || building_preset_editor.text_input_active()
-    // 三类独立预设的Ctrl+S不能保存隐藏场景。
+    let mut viewport_request = None;
     {
-        return;
-    } // 文本输入、确认、切换场景等待和回收任务期间都不登记迟到的保存或编辑快捷键。
-    let (radius_min, radius_max) = brush_radius_bounds(&editor);
-    for action in EditorShortcutAction::ALL {
-        if !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
-        if let Some(command) = EditorActionAvailability::shortcut_action(action) {
-            let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
-            if availability.uses_document_context(command) {
-                if availability.reason(command).is_none() {
-                    input.availability.send_document_command(command, input.document_commands.as_deref_mut());
+        let (mut editor, mut input) = dispatch.p0();
+        if !editor.open
+            || editor.close_requested
+            || editor.scene_transition_in_progress
+            || editor.pending_scene_transition.is_some()
+            || editor.scene_switch_confirmation.is_some()
+            || input.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| input.fields.contains(entity))
+            || input.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| input.native_text.contains(entity))
+            || input.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
+            || scene_characters.as_ref().is_some_and(|state|state.text_input_active)
+            || editor.new_scene_dialog_open
+            || active_numeric_input.entity.is_some()
+            || numeric_scrub_mouse.blocked()
+            || editor.water_level_input_target.is_some()
+            || deletion.busy()
+            || water_edit.dragging()
+            || preset_editor.text_input_active()
+            || surface_preset_editor.text_input_active()
+            || water_preset_editor.text_input_active()
+            || building_preset_editor.text_input_active()
+        // 三类独立预设的Ctrl+S不能保存隐藏场景。
+        {
+            return;
+        } // 文本输入、确认、切换场景等待和回收任务期间都不登记迟到的保存或编辑快捷键。
+        let (radius_min, radius_max) = brush_radius_bounds(&editor);
+        for action in EditorShortcutAction::ALL {
+            if !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
+            if let Some(command) = EditorActionAvailability::shortcut_action(action) {
+                let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
+                if availability.uses_document_context(command) {
+                    if availability.reason(command).is_none() {
+                        input.availability.send_document_command(command, input.document_commands.as_deref_mut());
+                    }
+                    continue; // 中央文档拥有保存与历史，不能回落到旁边的工具或场景。
                 }
-                continue; // 中央状态机优先于旁边停留的工具页；忙碌或空历史也不回落到场景。
             }
-        }
-        // 右侧原生工具拥有自己的保存/历史，中央仍为场景时也不能同时撤销场景。
-        if matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
-            && input.sidebar.as_ref().zip(input.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {
-                matches!(sidebar.left, super::sidebars::EditorLeftSidebarTab::Domain(id)
-                    if labels.0.contains_key(id) && sidebar.tool_page_visible(sidebar.left))
-            }) { continue; }
-        if input.mesh_edit.as_ref().is_some_and(|state| state.active())
-            && !matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
-        { continue; } // 元素快捷键由网格编辑域消费；已确认几何仍可沿原事务保存或撤销，完整对象工具不得串线。
-        if action != EditorShortcutAction::AddObjectMenu
-            && documents.as_ref().is_some_and(|state| state.owns_shortcuts()) {
-            continue; // 文档仍优先消费自己的快捷键。
-        }
-        if let Some(command) = EditorActionAvailability::shortcut_action(action) {
-            let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
-            if availability.reason(command).is_some() {
-                continue; // 与鼠标入口和悬停说明共用实时资格。
+            if matches!(action, EditorShortcutAction::FocusSelected | EditorShortcutAction::FrameScene) {
+                if viewport_input.blocked()
+                    || input.mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle]))
+                    || documents.as_ref().is_some_and(|state| state.owns_shortcuts())
+                { continue; }
+                let Some(host) = viewport_input.target(preset_editor.active_tab) else { continue; };
+                if host == ViewportHost::Scene {
+                    let Some(command) = EditorActionAvailability::shortcut_action(action) else { continue; };
+                    if input.availability.snapshot(&editor, input.viewport.as_deref()).reason(command).is_some() { continue; }
+                }
+                viewport_request = Some((host, action == EditorShortcutAction::FocusSelected));
+                continue; // 公共视口统一执行；不可用的资产不会退回修改场景。
             }
-            if availability.uses_weight_context(command) {
-                input.availability.send_weight_command(
-                    command,
-                    input.weight_commands.as_deref_mut(),
-                );
-                continue;
+            // 右侧原生工具拥有自己的保存/历史，中央仍为场景时也不能同时撤销场景。
+            if matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
+                && input.sidebar.as_ref().zip(input.tool_labels.as_ref()).is_some_and(|(sidebar, labels)| {
+                    matches!(sidebar.left, super::sidebars::EditorLeftSidebarTab::Domain(id)
+                        if labels.0.contains_key(id) && sidebar.tool_page_visible(sidebar.left))
+                }) { continue; }
+            if input.mesh_edit.as_ref().is_some_and(|state| state.active())
+                && !matches!(action, EditorShortcutAction::Save | EditorShortcutAction::Undo | EditorShortcutAction::Redo)
+            { continue; } // 元素快捷键由网格编辑域消费；已确认几何仍可沿原事务保存或撤销，完整对象工具不得串线。
+            if action != EditorShortcutAction::AddObjectMenu
+                && documents.as_ref().is_some_and(|state| state.owns_shortcuts()) {
+                continue; // 文档仍优先消费自己的快捷键。
             }
-        }
-        if action != EditorShortcutAction::AddObjectMenu
-            && preset_editor.active_tab != super::vegetation_preset_editor::PresetWorkspaceTab::Scene {
-            continue; // 添加网格是跨中央标签的工具入口，其他场景快捷键只在场景页使用。
-        }
-        if matches!(action, EditorShortcutAction::FocusSelected | EditorShortcutAction::FrameScene | EditorShortcutAction::MoveSelected | EditorShortcutAction::RotateSelected | EditorShortcutAction::ScaleSelected | EditorShortcutAction::ToggleSnapping | EditorShortcutAction::AddObjectMenu)
-            && input.mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])) {
-            continue; // 拖动时取景会跳变落点；笔刷快捷调节仍沿用原有行为。
-        }
-        match action {
-            EditorShortcutAction::AddObjectMenu => {
-                if let Some(shapes) = input.shapes.as_deref_mut() { shapes.request_menu = true; }
+            if let Some(command) = EditorActionAvailability::shortcut_action(action) {
+                let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
+                if availability.reason(command).is_some() {
+                    continue; // 与鼠标入口和悬停说明共用实时资格。
+                }
+                if availability.uses_weight_context(command) {
+                    input.availability.send_weight_command(
+                        command,
+                        input.weight_commands.as_deref_mut(),
+                    );
+                    continue;
+                }
             }
-            EditorShortcutAction::FocusSelected => editor.viewport_framing_requested = Some(crate::types::EditorViewportFraming::Selected),
-            EditorShortcutAction::FrameScene => editor.viewport_framing_requested = Some(crate::types::EditorViewportFraming::Scene),
-            EditorShortcutAction::MoveSelected => crate::viewport::placement_move::toggle_placement_move(&mut editor, input.mode.as_deref_mut()),
-            EditorShortcutAction::RotateSelected => crate::viewport::placement_move::toggle_placement_mode(&mut editor, input.mode.as_deref_mut(), crate::viewport::modes::ViewportMode::Rotate),
-            EditorShortcutAction::ScaleSelected => crate::viewport::placement_move::toggle_placement_mode(&mut editor, input.mode.as_deref_mut(), crate::viewport::modes::ViewportMode::Scale),
-            EditorShortcutAction::ToggleSnapping => {
-                input.settings.editor_snapping.enabled = !input.settings.editor_snapping.enabled;
-                editor.status = if input.settings.editor_snapping.enabled { "吸附常开；按住Ctrl临时关闭" } else { "吸附已关闭；按住Ctrl临时启用" }.into();
+            if action != EditorShortcutAction::AddObjectMenu
+                && preset_editor.active_tab != PresetWorkspaceTab::Scene {
+                continue; // 添加网格是跨中央标签的工具入口，其他场景快捷键只在场景页使用。
             }
-            EditorShortcutAction::Save => editor.save_requested = true,
-            EditorShortcutAction::Undo => editor.undo_requested = true,
-            EditorShortcutAction::Redo => editor.redo_requested = true,
-            EditorShortcutAction::DecreaseRadius => editor.brush_radius =
-                (editor.brush_radius / 1.25).clamp(radius_min, radius_max),
-            EditorShortcutAction::IncreaseRadius => editor.brush_radius =
-                (editor.brush_radius * 1.25).clamp(radius_min, radius_max),
-            EditorShortcutAction::DecreaseStrength => editor.brush_strength =
-                (editor.brush_strength - 0.05).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX),
-            EditorShortcutAction::IncreaseStrength => editor.brush_strength =
-                (editor.brush_strength + 0.05).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX),
-        } // 快捷键和原按钮登记同一种一帧请求，导航不进入作者事务。
+            if matches!(action, EditorShortcutAction::MoveSelected | EditorShortcutAction::RotateSelected | EditorShortcutAction::ScaleSelected | EditorShortcutAction::ToggleSnapping | EditorShortcutAction::AddObjectMenu)
+                && input.mouse.as_ref().is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])) {
+                continue; // 拖动时不切换工具；笔刷快捷调节仍沿用原有行为。
+            }
+            match action {
+                EditorShortcutAction::AddObjectMenu => {
+                    if let Some(shapes) = input.shapes.as_deref_mut() { shapes.request_menu = true; }
+                }
+                EditorShortcutAction::FocusSelected | EditorShortcutAction::FrameScene => unreachable!(),
+                EditorShortcutAction::MoveSelected => crate::viewport::placement_move::toggle_placement_move(&mut editor, input.mode.as_deref_mut()),
+                EditorShortcutAction::RotateSelected => crate::viewport::placement_move::toggle_placement_mode(&mut editor, input.mode.as_deref_mut(), crate::viewport::modes::ViewportMode::Rotate),
+                EditorShortcutAction::ScaleSelected => crate::viewport::placement_move::toggle_placement_mode(&mut editor, input.mode.as_deref_mut(), crate::viewport::modes::ViewportMode::Scale),
+                EditorShortcutAction::ToggleSnapping => {
+                    input.settings.editor_snapping.enabled = !input.settings.editor_snapping.enabled;
+                    editor.status = if input.settings.editor_snapping.enabled { "吸附常开；按住Ctrl临时关闭" } else { "吸附已关闭；按住Ctrl临时启用" }.into();
+                }
+                EditorShortcutAction::Save => editor.save_requested = true,
+                EditorShortcutAction::Undo => editor.undo_requested = true,
+                EditorShortcutAction::Redo => editor.redo_requested = true,
+                EditorShortcutAction::DecreaseRadius => editor.brush_radius =
+                    (editor.brush_radius / 1.25).clamp(radius_min, radius_max),
+                EditorShortcutAction::IncreaseRadius => editor.brush_radius =
+                    (editor.brush_radius * 1.25).clamp(radius_min, radius_max),
+                EditorShortcutAction::DecreaseStrength => editor.brush_strength =
+                    (editor.brush_strength - 0.05).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX),
+                EditorShortcutAction::IncreaseStrength => editor.brush_strength =
+                    (editor.brush_strength + 0.05).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX),
+            } // 快捷键和原按钮登记同一种一帧请求，导航不进入作者事务。
+        }
+    }
+    if let Some((host, selected)) = viewport_request {
+        let (mut views, gate) = dispatch.p1();
+        if !gate.blocked() && !views.rigging_owns_mouse() && views.available(host) {
+            views.focus(host, selected);
+        }
     }
 }
 

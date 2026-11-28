@@ -24,9 +24,9 @@ use crate::{
 use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
 use std::sync::Arc;
 
-/// 网格移动自己持有公共鼠标门，必须只复核外部所有者，避免既抢占浮层又把自身预览锁死。
+/// 公共外部所有者不包含三维预览本身，允许它持续接收已经捕获的拖动。
 #[derive(SystemParam)]
-pub(crate) struct MeshEditExternalOwners<'w> {
+pub(crate) struct SharedExternalOwners<'w> {
     menus: (
         Option<Res<'w, crate::ui::asset_context_menu::AssetContextMenuState>>,
         Option<Res<'w, crate::ui::scene_context_menu::SceneContextMenuState>>,
@@ -34,7 +34,6 @@ pub(crate) struct MeshEditExternalOwners<'w> {
         Option<Res<'w, crate::ui::asset_preview::AssetTabMenuState>>,
     ),
     previews: (
-        Option<Res<'w, crate::ui::asset_preview::AssetPreviewNavigation>>,
         Option<Res<'w, crate::ui::asset_preview::AudioPreviewState>>,
         Option<Res<'w, crate::ui::asset_preview::DocumentMinimapState>>,
         Option<Res<'w, crate::ui::water_preset_editor::WaterPresetLivePreviewNavigation>>,
@@ -53,7 +52,7 @@ pub(crate) struct MeshEditExternalOwners<'w> {
     ),
 }
 
-impl MeshEditExternalOwners<'_> {
+impl SharedExternalOwners<'_> {
     pub(crate) fn owns_mouse(&self) -> bool {
         self.menus
             .0
@@ -78,7 +77,7 @@ impl MeshEditExternalOwners<'_> {
                 .previews
                 .0
                 .as_ref()
-                .is_some_and(|state| state.dragging())
+                .is_some_and(|state| state.owns_mouse())
             || self
                 .previews
                 .1
@@ -88,15 +87,10 @@ impl MeshEditExternalOwners<'_> {
                 .previews
                 .2
                 .as_ref()
-                .is_some_and(|state| state.owns_mouse())
-            || self
-                .previews
-                .3
-                .as_ref()
                 .is_some_and(|state| state.dragging())
             || self
                 .previews
-                .4
+                .3
                 .as_ref()
                 .is_some_and(|state| state.owns_mouse()) // 场景页和右侧动画可同时可见；时间轴及释放帧也必须封锁建模快捷键。
             || self
@@ -140,6 +134,19 @@ impl MeshEditExternalOwners<'_> {
                 .8
                 .as_ref()
                 .is_some_and(|state| state.owns_mouse())
+    }
+}
+
+/// 元素编辑还要让位于资产预览本身；该额外资源不能放进预览自己的控制器。
+#[derive(SystemParam)]
+pub(crate) struct MeshEditExternalOwners<'w> {
+    shared: SharedExternalOwners<'w>,
+    preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewNavigation>>,
+}
+
+impl MeshEditExternalOwners<'_> {
+    pub(crate) fn owns_mouse(&self) -> bool {
+        self.shared.owns_mouse() || self.preview.as_ref().is_some_and(|preview| preview.dragging())
     }
 }
 

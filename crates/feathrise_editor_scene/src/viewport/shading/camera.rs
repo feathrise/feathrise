@@ -1,11 +1,15 @@
 //! 原作者控件只发布固定相机参数；附件租约与GPU实现由两种3D方式共同使用。
-use super::resources::ShadingState;
+use super::resources::{AssetPreviewShadingState, ShadingState};
 use crate::components::SceneEditorCamera;
-use bevy::prelude::*;
+use crate::{ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}}, viewport::components::{ViewportCamera, ViewportHost}};
+use bevy::{camera::{Hdr, Projection}, light::{Atmosphere, atmosphere::ScatteringMedium}, pbr::AtmosphereSettings, prelude::*};
+use feathrise_atmosphere::{WorldCelestialLight, WorldCelestialLightKind};
+use feathrise_scene::author_view::ShadingView;
+use crate::ui::asset_preview::types::AssetPreviewLight;
 
 pub(super) fn sync(
     world: &mut World,
-    mut cameras: Local<Option<QueryState<Entity, With<SceneEditorCamera>>>>,
+    mut cameras: Local<Option<QueryState<(Entity, Option<&ViewportCamera>), Or<(With<ViewportCamera>, With<SceneEditorCamera>)>>>>,
 ) {
     let mut desired = world.resource::<ShadingState>().view();
     if let Some(request) = world.get_resource::<feathrise_scene::MeshLodInspection>()
@@ -18,11 +22,59 @@ pub(super) fn sync(
             desired.options.x = 3.0; // 从普通线框进入对照时，关闭三角线即可用同一实体渲染条件测量。
         }
     }
+    let asset = world.get_resource::<AssetPreviewState>().is_some_and(|preview| preview.render_visible
+        && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }));
+    let asset_view = asset.then(|| world.get_resource::<AssetPreviewShadingState>().map(|state| state.0.view())).flatten();
     let entities: Vec<_> = cameras
-        .get_or_insert_with(|| world.query_filtered::<Entity, With<SceneEditorCamera>>())
+        .get_or_insert_with(|| world.query_filtered::<(Entity, Option<&ViewportCamera>), Or<(With<ViewportCamera>, With<SceneEditorCamera>)>>())
         .iter(world)
+        .map(|(entity, host)| (entity, host.map_or(ViewportHost::Scene, |host| host.0)))
         .collect();
-    for camera in entities {
-        feathrise_scene::author_view::apply_shading(world, camera, Some(desired));
+    for (camera, host) in entities {
+        let view = if host == ViewportHost::Scene { Some(desired) } else { asset_view };
+        feathrise_scene::author_view::apply_shading(world, camera, view);
+    }
+}
+
+/// 资产没有场景天气数据，内容适配只为公共相机提供默认灯光和大气。
+#[derive(Component)]
+pub(super) struct SourceSky { introduced_hdr: bool }
+
+pub(super) fn sync_source_environment(
+    mut commands: Commands,
+    preview: Option<Res<AssetPreviewState>>,
+    cameras: Query<(Entity, &ViewportCamera, &Camera, &Projection, Option<&ShadingView>, Option<&SourceSky>,
+        Has<AtmosphereSettings>, Has<Hdr>)>,
+    atmospheres: Query<(), With<Atmosphere>>,
+    mut media_assets: Option<ResMut<Assets<ScatteringMedium>>>,
+    world_lights: Query<(&WorldCelestialLight, &DirectionalLight, &Transform), Without<AssetPreviewLight>>,
+    mut source_light: Query<(&mut DirectionalLight, &mut Transform), (With<AssetPreviewLight>, Without<ViewportCamera>)>,
+) {
+    let ready = preview.as_ref().is_some_and(|preview| preview.render_visible
+        && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }));
+    for (entity, host, camera, projection, shading, sky, has_settings, has_hdr) in &cameras {
+        if host.0 != ViewportHost::Asset { continue; }
+        let perspective = camera.is_active && ready && matches!(projection, Projection::Perspective(_));
+        let wants_sky = perspective && shading.is_none_or(|view| view.options.x >= 0.5 && view.options.w > 0.5);
+        if wants_sky && !has_settings {
+            if atmospheres.is_empty() {
+                let Some(assets) = &mut media_assets else { continue; };
+                commands.spawn((Name::new("WorldDynamicAtmosphere"), Atmosphere::earth(assets.add(ScatteringMedium::earth(256, 256)))));
+            }
+            commands.entity(entity).insert((AtmosphereSettings::default(), SourceSky { introduced_hdr: !has_hdr }));
+        } else if !wants_sky && let Some(sky) = sky {
+            let mut camera = commands.entity(entity);
+            camera.remove::<(AtmosphereSettings, SourceSky)>();
+            if sky.introduced_hdr { camera.remove::<Hdr>(); }
+        }
+        if let Ok((mut light, mut transform)) = source_light.single_mut() {
+            let sun = perspective.then(|| world_lights.iter().find(|(celestial, _, _)|
+                celestial.kind() == WorldCelestialLightKind::Sun)).flatten();
+            let (color, illuminance, rotation) = sun.map_or(
+                (Color::WHITE, 13_000.0, Quat::from_euler(EulerRot::YXZ, -0.75, -0.85, 0.0)),
+                |(_, light, transform)| (light.color, light.illuminance, transform.rotation));
+            if light.color != color || light.illuminance != illuminance { light.color = color; light.illuminance = illuminance; }
+            if transform.rotation != rotation { transform.rotation = rotation; }
+        }
     }
 }

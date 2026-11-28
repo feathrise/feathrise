@@ -5,8 +5,6 @@ use super::{
     super::{
         AssetPreviewNavigation,
         animation::{AnimationEditorState, AnimationPreviewRuntime, WeightBinding},
-        orientation::PreviewAxisRoot,
-        preview_shading,
         types::{AssetPreviewCamera, AssetPreviewCanvas},
     },
     panel::BoneToolRail,
@@ -16,7 +14,8 @@ use super::{
     systems::{Gate, Target, queue},
 };
 use crate::{
-    viewport::placement_move::MoveCamera,
+    components::SceneEditorOrientationAxisRoot,
+    viewport::{components::ViewportHost, placement_move::MoveCamera, shading},
     resources::SceneEditorState,
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
 };
@@ -47,8 +46,9 @@ pub(super) fn input(
     >,
     cameras: Query<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>,
     overlays: (
-        Query<(&Node, &RelativeCursorPosition), Or<(With<PreviewAxisRoot>, With<BoneToolRail>)>>,
-        preview_shading::Pointer,
+        Query<(&Node, &RelativeCursorPosition, &ViewportHost), With<SceneEditorOrientationAxisRoot>>,
+        Query<(&Node, &RelativeCursorPosition), With<BoneToolRail>>,
+        shading::Pointer,
     ),
     bones: Res<BoneTargets>,
 ) {
@@ -150,8 +150,10 @@ pub(super) fn input(
         || overlays
             .0
             .iter()
-            .any(|(node, cursor)| node.display != Display::None && cursor.cursor_over())
-        || overlays.1.cursor_over()
+            .any(|(node, cursor, host)| *host == ViewportHost::Asset
+                && node.display != Display::None && cursor.cursor_over())
+        || overlays.1.iter().any(|(node, cursor)| node.display != Display::None && cursor.cursor_over())
+        || overlays.2.cursor_over()
     {
         return;
     }

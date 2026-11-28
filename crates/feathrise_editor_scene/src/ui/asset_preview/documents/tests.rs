@@ -1162,6 +1162,7 @@ fn gpu_document_sidebar(
     .init_resource::<crate::resources::EditorTextInputGuard>()
     .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
     .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+    .init_resource::<crate::ui::gameplay_sidebar::GameplaySidebarState>() // 演出绑定系统与正式编辑器共享的侧栏状态。
     .init_resource::<crate::resources::SceneEditorLayoutState>()
     .init_resource::<super::super::AssetPreviewFocus>()
     .init_resource::<EditorAssetCatalog>()

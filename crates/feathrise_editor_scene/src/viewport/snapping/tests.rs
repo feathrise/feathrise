@@ -157,6 +157,7 @@ fn mesh_snap_stays_on_the_selected_cave_floor_and_rejects_missing_support() {
 fn toolbar_switches_preferences_without_dirtying_author_data_and_respects_modals() {
     let (mut app, _, _) = crate::viewport::placement_move::interaction_tests::app();
     app.init_resource::<EditorSettings>();
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     let before_revision = app
         .world()
         .resource::<crate::authoring::EditorAuthoringSession>()
@@ -169,7 +170,7 @@ fn toolbar_switches_preferences_without_dirtying_author_data_and_respects_modals
     ] {
         let button = app
             .world_mut()
-            .spawn((SnapButton(action), feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))
+            .spawn((SnapButton(action), crate::viewport::components::ViewportHost::Scene, feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))
             .id();
         app.world_mut()
             .resource_mut::<SceneEditorState>()
@@ -197,7 +198,7 @@ fn toolbar_switches_preferences_without_dirtying_author_data_and_respects_modals
         .resource_mut::<SceneEditorSettingsState>()
         .open = true;
     app.world_mut()
-        .spawn((SnapButton(SnapAction::Enabled), feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed));
+        .spawn((SnapButton(SnapAction::Enabled), crate::viewport::components::ViewportHost::Scene, feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed));
     app.world_mut()
         .run_system_once(super::handle_buttons)
         .unwrap();

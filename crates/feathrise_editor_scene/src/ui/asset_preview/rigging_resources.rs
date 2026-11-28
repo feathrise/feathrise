@@ -114,7 +114,7 @@ impl RiggingState {
         session.draft.as_ref()
     }
 
-    pub(in crate::ui::asset_preview) fn front_yaw(
+    pub(crate) fn front_yaw(
         &self,
         root: &std::path::Path,
         preview: &super::super::types::AssetPreviewState,
@@ -124,7 +124,7 @@ impl RiggingState {
             .map_or(0.0, RigFrame::yaw)
     }
 
-    pub(in crate::ui::asset_preview) fn selected_landmark(
+    pub(crate) fn selected_landmark(
         &self,
         root: &std::path::Path,
         preview: &super::super::types::AssetPreviewState,

@@ -154,6 +154,20 @@ pub(super) struct MainSceneProcess {
 }
 
 impl MainSceneProcess {
+    pub fn start_file(source: &Path, stamp: feathrise_editor_project_browser_model::file_operations::FileEntryStamp, saved_executable: Option<&Path>) -> Result<Self, String> {
+        let executable = blender_executable(saved_executable)?;
+        let source = checked_file(source, stamp)?;
+        let directory = create_session_directory()?;
+        // 从磁盘 GLB 导入，不读取可能已经过时的同名 Blend，也不在打开时覆盖任何资产。
+        match launch_bridge(&executable, &directory, &source, &["asset_file"]) {
+            Ok(child) => Ok(Self { child, directory }),
+            Err(error) => {
+                cleanup_directory(&directory);
+                Err(error)
+            }
+        }
+    }
+
     pub fn start(
         root: &Path,
         scene_id: &str,
@@ -186,9 +200,45 @@ impl MainSceneProcess {
         &self.directory
     }
 
+    pub fn failure(&self) -> String {
+        let log = log_tail(&self.directory);
+        if log.is_empty() { "Blender 异常退出".into() } else { log }
+    }
+
     pub fn cleanup(self) {
         cleanup_directory(&self.directory);
     }
+
+    pub fn cleanup_file(self) {
+        cleanup_file_directory(&self.directory);
+    }
+
+    #[cfg(feature = "validation")]
+    pub(super) fn stop_validation_file(mut self) -> Result<u32, String> {
+        // 只终止该会话持有的子进程；验收夹具与用户已有 Blender 无关。
+        let id = self.child.id();
+        self.child.kill().map_err(|error| format!("无法结束验收 Blender 子进程 {id}：{error}"))?;
+        self.child.wait().map_err(|error| format!("无法回收验收 Blender 子进程 {id}：{error}"))?;
+        self.cleanup_file();
+        Ok(id)
+    }
+}
+
+fn checked_file(source: &Path, stamp: feathrise_editor_project_browser_model::file_operations::FileEntryStamp) -> Result<PathBuf, String> {
+    let source = source.canonicalize().map_err(|error| format!("无法打开 GLB（{error}）"))?;
+    let file = open_glb(&source, GLB_FORMAT_MAX_BYTES)?;
+    if !stamp.matches(&file.metadata().map_err(|error| error.to_string())?) {
+        return Err("文件已改变，请刷新后重新选择 GLB".into());
+    }
+    Ok(source)
+}
+
+fn cleanup_file_directory(directory: &Path) {
+    // 文件导入会话不拥有任何 Blend 或 GLB；作者可以主动另存到会话目录。
+    for name in ["bridge.py", EXPORTER_FILENAME, "stdout.log", "stderr.log"] {
+        let _ = fs::remove_file(directory.join(name));
+    }
+    let _ = fs::remove_dir(directory);
 }
 
 fn blender_executable(saved_executable: Option<&Path>) -> Result<PathBuf, String> {
@@ -214,7 +264,7 @@ fn launch_bridge(executable: &Path, directory: &Path, input: &Path, extra: &[&st
     // 正常 Blender 启动读取用户偏好，脚本只替换本进程里的场景。
     command.args(["--disable-autoexec", "--python-exit-code", "1", "--python"])
         .arg(script).arg("--").arg(directory).arg(input).arg(exporter).args(extra)
-        .current_dir(directory)
+        .current_dir(if extra == ["asset_file"] { input.parent().unwrap_or(directory) } else { directory })
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())
@@ -314,4 +364,32 @@ fn cleanup_directory(directory: &Path) {
     }
     // Blender 中主动另存的其他文件不属于自动清理范围。
     let _ = fs::remove_dir(directory);
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
+
+    #[test]
+    fn file_launch_checks_frozen_identity_and_preserves_author_saves() {
+        let directory = create_session_directory().unwrap();
+        let glb = directory.join("model.glb");
+        let blend = directory.join("model.blend");
+        let bridge = directory.join("bridge.py");
+        fs::write(&glb, [0u8; 32]).unwrap();
+        fs::write(&blend, b"author blend").unwrap();
+        fs::write(&bridge, b"owned bridge").unwrap();
+        let stamp = FileEntryStamp::from_metadata(Some(&fs::metadata(&glb).unwrap()));
+        assert_eq!(checked_file(&glb, stamp).unwrap(), glb.canonicalize().unwrap());
+        fs::write(&glb, [0u8; 64]).unwrap();
+        assert!(checked_file(&glb, stamp).unwrap_err().contains("文件已改变"));
+        cleanup_file_directory(&directory);
+        assert_eq!(fs::read(&blend).unwrap(), b"author blend");
+        assert_eq!(fs::metadata(&glb).unwrap().len(), 64);
+        assert!(!bridge.exists());
+        fs::remove_file(glb).unwrap();
+        fs::remove_file(blend).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
 }

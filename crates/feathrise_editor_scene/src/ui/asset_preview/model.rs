@@ -1,14 +1,13 @@
-//! GLB/GLTF预览的专层隔离、固定预算扫描与自适应相机取景。
+//! GLB/GLTF预览的专层隔离与固定预算范围扫描。
 
-use bevy::camera::{Projection, primitives::Aabb, visibility::RenderLayers}; // 联合模型范围并隔离主画面。
-use bevy::prelude::*; // ECS层级、相机变换与测试数学类型。
-use bevy::ui::ComputedNode; // 读取窄右栏的真实画布宽高比。
+use bevy::camera::{primitives::Aabb, visibility::RenderLayers}; // 联合模型范围并隔离主画面。
+use bevy::prelude::*; // ECS层级与测试数学类型。
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady}; // Scene0全部实体生成后的唯一成功门。
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER; // 全局唯一预览层。
+use feathrise_editor_animation_model::types::EmbeddedNodeIndex;
 
 use super::resources::AssetPreviewNavigation; // 首次完整取景也使用当前独立导航状态。
 use super::types::*; // 扫描、模型阶段和专用marker。
-use super::view_math::apply_model_preview_frame; // 自动取景与鼠标导航只维护一套相机数学。
 
 const MODEL_DESCENDANTS_PER_FRAME: usize = 128; // 大Scene0隔离与Aabb联合保持固定主线程预算。
 
@@ -35,19 +34,6 @@ pub(super) fn reclaim_external_preview_roots(world: &mut World) {
     let roots: Vec<_> = world.query_filtered::<Entity, With<AssetPreviewRetiredRoot>>()
         .iter(world).take(4).collect();
     for root in roots { world.despawn(root); }
-}
-
-/// 尚未完成布局时使用方形安全值；布局稳定后会按Changed<ComputedNode>再次取景。
-pub(super) fn canvas_aspect_ratio(canvas: Option<&ComputedNode>) -> f32 {
-    // 导航共用同一布局安全值。
-    let Some(size) = canvas.map(ComputedNode::size) else {
-        return 1.0;
-    };
-    if size.x <= 0.0 || size.y <= 0.0 || !size.is_finite() {
-        1.0
-    } else {
-        size.x / size.y
-    }
 }
 
 /// 将一个局部Aabb八角经过完整世界仿射后加入联合范围。
@@ -106,6 +92,7 @@ pub(super) fn observe_asset_preview_world_ready(
         model.scene_ready = true; // 首次成功门只发布当前根可扫描身份。
         model.scene_bounds = None; // 防御旧缓存意外残留。
         model.scene_mesh_count = 0; // 完整计数等待新扫描。
+        model.scene_nodes.clear(); // 索引只指向这次 WorldReady 的真实实体。
         model.local_bounds.clear(); // 局部primitive范围与本Scene代绑定。
     }
     let preview_scene = was_ready || target == AssetPreviewModelTarget::Scene0; // 热更总是回到Scene0；首次单体保持单体目标。
@@ -156,15 +143,10 @@ pub(super) fn reveal_asset_preview(
 pub(super) fn advance_asset_preview_bounds(
     mut commands: Commands,
     mut state: ResMut<AssetPreviewState>,
-    navigation: Res<AssetPreviewNavigation>, // 初次扫描与热更完成后保留当前倍率和观察方向。
     children: Query<&Children>,
-    mesh_bounds: Query<(&GlobalTransform, &Aabb, &Mesh3d)>, // 联合世界范围时顺带缓存每个primitive的局部范围。
+    nodes: Query<&EmbeddedNodeIndex>,
+    mesh_bounds: Query<(&GlobalTransform, &Aabb, &Mesh3d, Option<&ChildOf>, Option<&Transform>)>, // 联合世界范围时顺带缓存每个primitive的局部范围。
     mut embedded_cameras: Query<&mut Camera, Without<AssetPreviewCamera>>,
-    mut preview_cameras: Query<
-        (&mut Transform, &mut Projection),
-        (With<AssetPreviewCamera>, Without<AssetPreviewModelRoot>),
-    >,
-    canvases: Query<&ComputedNode, With<AssetPreviewCanvas>>,
 ) {
     if state.bounds_scan.is_none() {
         return; // 稳定预览帧不扫描层级或Aabb。
@@ -189,11 +171,25 @@ pub(super) fn advance_asset_preview_bounds(
         if let Ok(mut camera) = embedded_cameras.get_mut(entity) {
             camera.is_active = false; // 项目导出默认排除相机；防御性关闭外部GLB残留相机。
         }
-        if let Ok((transform, aabb, mesh)) = mesh_bounds.get(entity) {
+        if let Ok(index) = nodes.get(entity) && let Some(model) = state.model.as_mut() {
+            model.scene_nodes.insert(index.0, AssetPreviewSceneNode { entity, local_bounds: None });
+        }
+        if let Ok((transform, aabb, mesh, parent, local)) = mesh_bounds.get(entity) {
             include_transformed_aabb(&mut scan.minimum, &mut scan.maximum, transform, aabb);
             scan.mesh_count = scan.mesh_count.saturating_add(1);
             if let Some(model) = state.model.as_mut() {
                 model.local_bounds.entry(mesh.id()).or_insert(*aabb); // 单体通常直接复用GLTF加载器的局部Aabb。
+                if let Some((index, local)) = parent.and_then(|parent| nodes.get(parent.parent()).ok()).zip(local)
+                    && let Some(node) = model.scene_nodes.get_mut(&index.0)
+                {
+                    // GLTF 图元是节点的直接子实体。扫描时合并其局部范围，之后按该节点的当前姿态取景。
+                    let (mut min, mut max) = node.local_bounds.map_or(
+                        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                        |bounds| (bounds.minimum, bounds.maximum),
+                    );
+                    include_transformed_aabb(&mut min, &mut max, &GlobalTransform::from(*local), aabb);
+                    node.local_bounds = Some(AssetPreviewModelBounds { minimum: min, maximum: max });
+                }
             }
         }
         if let Ok(entity_children) = children.get(entity) {
@@ -225,20 +221,8 @@ pub(super) fn advance_asset_preview_bounds(
         minimum: scan.minimum,
         maximum: scan.maximum,
     };
-    let Ok((mut transform, mut projection)) = preview_cameras.single_mut() else {
-        state.status = "模型已加载，但独立预览相机尚未建立".to_owned();
-        state.bounds_scan = Some(scan); // 相机下一帧出现后继续从完成态重试，不重扫任何节点。
-        return;
-    };
-    let frame = apply_model_preview_frame(
-        bounds.minimum,
-        bounds.maximum,
-        canvas_aspect_ratio(canvases.single().ok()),
-        navigation.view, // resize和鼠标手势不再被自动取景覆盖。
-        &mut transform,
-        &mut projection,
-    );
-    state.model_bounds = Some(bounds);
+    let size = (bounds.maximum - bounds.minimum).abs();
+    state.model_bounds = Some(bounds); // 完整范围交给公共视口取景，扫描不再绑定相机实例。
     if let Some(model) = state.model.as_mut() {
         model.scene_bounds = Some(bounds); // 同代切回Scene0只恢复相机，不重新遍历层级。
         model.scene_mesh_count = scan.mesh_count; // 状态栏恢复真实完整网格数。
@@ -248,7 +232,7 @@ pub(super) fn advance_asset_preview_bounds(
     }
     state.status = format!(
         "Scene0完整预览 · {}个网格 · 尺寸 {:.2} × {:.2} × {:.2} m", // 不把多Scene文件误称全部场景。
-        scan.mesh_count, frame.size.x, frame.size.y, frame.size.z
+        scan.mesh_count, size.x, size.y, size.z
     );
 }
 
@@ -291,5 +275,38 @@ mod tests {
         include_transformed_aabb(&mut minimum, &mut maximum, &transform, &aabb);
         assert_eq!(minimum, Vec3::new(3.0, 4.0, 5.0));
         assert_eq!(maximum, Vec3::new(7.0, 10.0, 13.0));
+    }
+
+    #[test]
+    fn scan_publishes_real_bounds_without_a_private_preview_camera() {
+        let mut app = App::new();
+        let root = app.world_mut().spawn(AssetPreviewModelRoot).id();
+        let node = app.world_mut().spawn((ChildOf(root), EmbeddedNodeIndex(7))).id();
+        app.world_mut().spawn((
+            ChildOf(node),
+            Mesh3d(Handle::default()),
+            GlobalTransform::from(Transform::from_xyz(5.0, 7.0, 9.0)),
+            Transform::from_xyz(1.0, 2.0, 3.0),
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+        ));
+        app.insert_resource(AssetPreviewState {
+            content: AssetPreviewContent::Model { handle: Handle::default(), root, phase: AssetPreviewPhase::Scanning },
+            model: Some(AssetPreviewModelSession::new(1, Handle::default())),
+            bounds_scan: Some(AssetPreviewBoundsScan::new(root)),
+            ..default()
+        }).add_systems(Update, advance_asset_preview_bounds);
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let bounds = state.model_bounds.expect("真实范围不应等待私有相机");
+        assert_eq!(bounds.minimum, Vec3::new(4.0, 6.0, 8.0));
+        assert_eq!(bounds.maximum, Vec3::new(6.0, 8.0, 10.0));
+        assert!(matches!(state.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::RevealPending, .. }));
+        assert_eq!(state.model.as_ref().unwrap().scene_mesh_count, 1);
+        let indexed = state.model.as_ref().unwrap().scene_nodes.get(&7).unwrap();
+        assert_eq!(indexed.entity, node);
+        let local = indexed.local_bounds.unwrap();
+        assert_eq!(local.minimum, Vec3::new(0.0, 1.0, 2.0));
+        assert_eq!(local.maximum, Vec3::new(2.0, 3.0, 4.0));
+        assert!(AssetPreviewModelSession::new(2, Handle::default()).scene_nodes.is_empty());
     }
 }

@@ -21,6 +21,13 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .add_systems(Update, (reset_capture, ui::input, camera::sync).chain());
     let editor = app.world_mut().spawn(SceneEditorCamera).id();
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
+    app.insert_resource(crate::resources::SceneEditorViewportState {
+        _image: Handle::default(), camera: editor, center: Vec3::ZERO,
+        scene_center: Vec3::ZERO, scene_half_extents: Vec3::ONE,
+        extent: 10.0, yaw: 0.0, pitch: 0.0, framed_scene_id: None,
+        render_size: UVec2::new(640, 480),
+    });
     let game = app
         .world_mut()
         .spawn((
@@ -104,6 +111,46 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
 
 fn reset_capture(mut editor: ResMut<SceneEditorState>) {
     editor.suppress_world_pick_this_frame = false;
+}
+
+#[test]
+fn shared_camera_shading_restores_asset_attachments_without_touching_scene() {
+    use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+    use crate::{ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}},
+        viewport::components::{ViewportCamera, ViewportHost}};
+    let mut app = App::new();
+    app.init_resource::<ShadingState>()
+        .init_resource::<AssetPreviewShadingState>()
+        .add_systems(Update, camera::sync);
+    let scene = app.world_mut().spawn((ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
+    let asset = app.world_mut().spawn((
+        ViewportCamera(ViewportHost::Asset), Camera3d::default(), Msaa::Sample4, DepthPrepass,
+        AmbientLight { brightness: 17.0, ..default() },
+    )).id();
+    let root = app.world_mut().spawn_empty().id();
+    app.insert_resource(AssetPreviewState {
+        camera: Some(asset), render_visible: true,
+        content: AssetPreviewContent::Model { handle: Handle::default(), root, phase: AssetPreviewPhase::Ready },
+        ..default()
+    });
+    app.update();
+    let scene_view = *app.world().get::<ShadingView>(scene).unwrap();
+    assert!(app.world().get::<ShadingView>(asset).is_some());
+    app.world_mut().resource_mut::<AssetPreviewShadingState>().0.apply(ShadingAction::Mode(ShadingMode::Solid));
+    app.update();
+    assert_eq!(app.world().get::<Msaa>(asset), Some(&Msaa::Off));
+    assert!(app.world().get::<NormalPrepass>(asset).is_some());
+    app.world_mut().resource_mut::<AssetPreviewShadingState>().0.apply(ShadingAction::Mode(ShadingMode::MaterialPreview));
+    app.update();
+    assert_eq!(app.world().get::<AmbientLight>(asset).unwrap().brightness, 800.0);
+    app.world_mut().resource_mut::<AssetPreviewState>().render_visible = false;
+    app.update();
+    assert!(app.world().get::<ShadingView>(asset).is_none());
+    assert_eq!(app.world().get::<Msaa>(asset), Some(&Msaa::Sample4));
+    assert!(app.world().get::<DepthPrepass>(asset).is_some());
+    assert!(app.world().get::<NormalPrepass>(asset).is_none());
+    assert_eq!(app.world().get::<AmbientLight>(asset).unwrap().brightness, 17.0);
+    assert!(app.world().get::<ShadingView>(scene) == Some(&scene_view));
 }
 
 #[test]

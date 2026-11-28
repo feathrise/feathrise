@@ -8,8 +8,9 @@ use super::{
 };
 use crate::{
     components::SceneEditorViewport,
-    resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    resources::SceneEditorNumericScrubMouseGuard,
     ui::theme as colors,
+    viewport::{components::{ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate},
 };
 use bevy::{
     ecs::system::SystemParam,
@@ -21,12 +22,13 @@ use feathrise_editor_ui::EditorButtonClick;
 pub(super) fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    viewports: Query<Entity, Added<SceneEditorViewport>>,
+    viewports: Query<(Entity, &ViewportCanvas), Added<ViewportCanvas>>,
 ) {
     let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH);
-    for viewport in &viewports {
+    for (viewport, canvas) in &viewports {
+        let host = if canvas.0 == ViewportHost::Scene { ShadingHost::Map } else { ShadingHost::Asset };
         commands.entity(viewport).with_children(|parent| {
-            spawn_toolbar(parent, &font, ShadingHost::Map);
+            spawn_toolbar(parent, &font, host);
         });
     }
 }
@@ -37,11 +39,13 @@ pub(crate) fn spawn_toolbar(
     font: &Handle<Font>,
     host: ShadingHost,
 ) {
+    let owner = if host == ShadingHost::Map { ViewportHost::Scene } else { ViewportHost::Asset };
     parent
         .spawn((
             ViewShadingRoot,
             ShadingToolbarRoot,
             host,
+            owner,
             Name::new("视口着色"),
             UiInteraction::default(),
             RelativeCursorPosition::default(),
@@ -180,6 +184,7 @@ pub(crate) fn spawn_toolbar(
                 ShadingMenu,
                 host,
                 ViewShadingRoot,
+                owner,
                 UiInteraction::default(),
                 RelativeCursorPosition::default(),
                 FocusPolicy::Block,
@@ -260,49 +265,72 @@ impl ShadingClicks<'_, '_> {
     }
 }
 
+/// 三维视口、蒙皮和动画工具共用着色浮层命中判断。
+#[derive(SystemParam)]
+pub(crate) struct Pointer<'w, 's> {
+    roots: Query<'w, 's, (&'static ViewportHost, &'static Node, &'static RelativeCursorPosition), With<ViewShadingRoot>>,
+}
+impl Pointer<'_, '_> {
+    pub(crate) fn cursor_over(&self) -> bool { self.cursor_over_host(ViewportHost::Asset) }
+    pub(crate) fn cursor_over_host(&self, host: ViewportHost) -> bool {
+        self.roots.iter().any(|(owner, node, cursor)| *owner == host && node.display != Display::None && cursor.cursor_over())
+    }
+}
+
+/// 预览来源就绪后四球在中央和侧栏均可使用，节点结构不随宿主变化。
+pub(super) fn sync_toolbar_visibility(
+    views: Views,
+    mut roots: Query<(&ViewportHost, &mut Node), With<ShadingToolbarRoot>>,
+) {
+    for (host, mut node) in &mut roots {
+        let visible = *host == ViewportHost::Scene || views.preview.as_ref().is_some_and(|preview| {
+            preview.render_visible && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
+                phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
+            })
+        });
+        let display = if visible { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+}
+
 pub(super) fn close_menu_escape(
     mut state: ResMut<ShadingState>,
+    mut asset: Option<ResMut<AssetPreviewShadingState>>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
-    editor: Res<SceneEditorState>,
-    input: super::super::view_controls_input::ViewControlsInput,
+    views: Views,
 ) {
-    if !input.available(&editor) {
-        state.close_menu();
-        return;
+    if !views.available(ViewportHost::Scene) { state.close_menu(); }
+    if let Some(asset) = asset.as_mut() {
+        if !views.available(ViewportHost::Asset) { asset.0.close_menu(); }
+        if asset.0.menu_open() && let Some(keys) = keyboard.as_deref_mut() && asset.0.dismiss(keys) { return; }
     }
-    if state.menu_open() && let Some(keys) = keyboard.as_deref_mut()
-    {
-        state.dismiss(keys);
-    }
+    if state.menu_open() && let Some(keys) = keyboard.as_deref_mut() { state.dismiss(keys); }
 }
 
 pub(super) fn input(
     mut state: ResMut<ShadingState>,
-    mut editor: ResMut<SceneEditorState>,
-    input: super::super::view_controls_input::ViewControlsInput,
-    guard: Res<SceneEditorNumericScrubMouseGuard>,
+    mut asset: Option<ResMut<AssetPreviewShadingState>>,
+    mut views: Views,
+    gate: NavigationGate,
+    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     clicks: ShadingClicks,
-    mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
 ) {
-    if !input.available(&editor)
-        || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
-        || editor.scene_transition_in_progress
-        || editor.pending_scene_transition.is_some()
-        || guard.blocked()
+    if gate.blocked() || guard.as_ref().is_some_and(|guard| guard.blocked()) || views.rigging_owns_mouse()
         || mesh.as_ref().is_some_and(|mesh| mesh.moving())
     {
-        state.close_menu();
         return;
     }
-    if state.menu_open() && keyboard.as_deref_mut().is_some_and(|keys| state.dismiss(keys))
-    {
-        return; // Esc只关闭当前显示菜单，不得同时清除元素选择。
-    }
-    if let Some(action) = clicks.action(ShadingHost::Map) {
-        state.apply(action);
-        editor.suppress_world_pick_this_frame = true;
+    for (host, shading_host) in [(ViewportHost::Scene, ShadingHost::Map), (ViewportHost::Asset, ShadingHost::Asset)] {
+        if !views.available(host) { continue; }
+        let Some(action) = clicks.action(shading_host) else { continue; };
+        match host {
+            ViewportHost::Scene => state.apply(action),
+            ViewportHost::Asset => if let Some(asset) = asset.as_mut() { asset.0.apply(action); } else { continue; },
+        }
+        views.editor.suppress_world_pick_this_frame = true;
+        if host == ViewportHost::Asset && let Some(navigation) = views.navigation.as_mut() { navigation.mouse_captured = true; }
+        return;
     }
 }
 

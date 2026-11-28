@@ -4,6 +4,7 @@ mod controls;
 mod input;
 mod overview;
 mod preview;
+mod tree;
 #[cfg(feature = "validation")]
 pub mod validation;
 
@@ -33,7 +34,8 @@ pub(super) fn selected_clip_name<'a>(browser: &EditorGltfBrowserState, draft: &'
 pub enum SceneMotionButton {
     Open, CopyId, Close, Add, First, PreviousFrame, TogglePlay, NextFrame, Last, CyclePlayback, Seek,
     SelectPosition, SelectRotation, SelectScale, InsertKey, DeleteKey, ResetPose, ToggleAutoPlay,
-    ShowObjects, ChooseObject, PreviousObjects, NextObjects,
+    ChooseObject,
+    Fit, ZoomIn, ZoomOut,
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,10 +49,6 @@ pub(super) struct OpenSceneAnimation(pub(super) super::scene_context_menu::Scene
 enum Channel { Position, Rotation, Scale }
 
 impl Channel {
-    fn label(self) -> &'static str {
-        match self { Self::Position => "位置", Self::Rotation => "旋转", Self::Scale => "缩放" }
-    }
-
     fn select_button(self) -> SceneMotionButton {
         match self {
             Self::Position => SceneMotionButton::SelectPosition,
@@ -140,12 +138,11 @@ pub(crate) struct Workbench {
     keying_tracks: KeyingTracks,
     selected_key: Option<SelectedKey>,
     ruler_capture: Option<Entity>,
-    show_objects: bool,
-    object_page: usize,
+    wheel_owned: bool,
 }
 
 impl Workbench {
-    fn shows_objects(&self, selected: bool) -> bool { self.show_objects || !selected }
+    pub(crate) fn owns_wheel(&self) -> bool { self.wheel_owned }
 
     pub(crate) fn owns(&self, scene: &SceneId, id: &str) -> bool {
         self.target.as_ref().is_some_and(|target| target.matches(scene, id))
@@ -211,7 +208,6 @@ impl Workbench {
     fn target(&mut self, target: Option<Target>) {
         if self.target == target { return; }
         self.target = target;
-        self.show_objects = false;
         self.sampled = None;
         self.draft = PoseDraft::default();
         self.selected_key = None;
@@ -234,8 +230,6 @@ impl Workbench {
         self.elapsed = 0.0;
         self.playing = false;
         self.ruler_capture = None;
-        self.show_objects = false;
-        self.object_page = 0;
         self.keying_tracks = KeyingTracks::default();
         // 关窗后由预览归还实际渲染根，以免覆盖新一代摆放。
     }
@@ -251,6 +245,19 @@ struct Context<'w> {
     host: Option<Res<'w, EditorHostOverlay>>,
     host_page: Option<Res<'w, crate::workbench::WorkbenchHostPageState>>,
     media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
+}
+
+/// IME 标志只覆盖组合输入，普通文本焦点也应独占快捷键。
+#[derive(SystemParam)]
+struct TextFocus<'w, 's> {
+    focus: Option<Res<'w, bevy::input_focus::InputFocus>>,
+    fields: Query<'w, 's, (), Or<(With<feathrise_editor_core::EditorTextInput>, With<bevy::text::EditableText>)>>,
+}
+
+impl TextFocus<'_, '_> {
+    fn active(&self) -> bool {
+        self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
+    }
 }
 
 impl Context<'_> {
@@ -290,9 +297,26 @@ impl Context<'_> {
 }
 
 pub(crate) fn install(app: &mut App) {
+    if !app.is_plugin_added::<feathrise_editor_ui::animation_timeline::TimelineDockInputPlugin>() {
+        app.add_plugins(feathrise_editor_ui::animation_timeline::TimelineDockInputPlugin);
+    }
     app.init_resource::<Workbench>()
+        .init_resource::<tree::SceneTimeline>()
+        .init_resource::<feathrise_editor_core::animation_timeline::DockLayout>()
         .init_resource::<bevy::clipboard::Clipboard>()
-        .add_systems(Update, overview::select
+        .add_systems(PostUpdate, tree::publish_dock_target.after(bevy::ui::UiSystems::PostLayout))
+        .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare
+            .after(super::asset_preview::animation::AnimationInputHost))
+        .add_systems(Update, tree::prepare_view_input
+            .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
+            .in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, tree::apply_view_input
+            .after(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
+            .before(super::systems::scroll_editor_side_panels)
+            .before(input::input)
+            .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply)
+            .in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, tree::select
             .after(super::scene_layers::read_tree_selection)
             .after(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .before(super::scene_context_menu::SceneMenuDispatch)

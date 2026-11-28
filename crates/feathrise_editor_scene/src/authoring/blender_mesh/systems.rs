@@ -18,8 +18,9 @@ use bevy::{
     world_serialization::WorldAsset,
 };
 use feathrise_editor_core::EditorSettings;
+use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord};
-use std::{path::PathBuf, time::{Duration, Instant}};
+use std::{collections::VecDeque, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 #[derive(Clone, Message)]
 pub(crate) struct BlenderMeshAction {
@@ -30,6 +31,87 @@ pub(crate) struct BlenderMeshAction {
 #[derive(Message)]
 pub(crate) struct BlenderMainSceneAction {
     pub scene_id: SceneId,
+}
+
+#[derive(Default, Resource)]
+pub(super) struct BlenderFileSessions {
+    pending: VecDeque<(PathBuf, FileEntryStamp, Option<PathBuf>)>,
+    running: Vec<MainSceneProcess>,
+    task: Option<Task<FileSessionsReply>>,
+    next_poll: Option<Instant>,
+}
+
+struct FileSessionsReply {
+    running: Vec<MainSceneProcess>,
+    status: Option<String>,
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn stop_validation_file(world: &mut World, directory: &Path) -> Option<Task<Result<u32, String>>> {
+    let mut state = world.get_resource_mut::<BlenderFileSessions>()?;
+    // 生产轮询暂时持有会话时等待归还；只能取出目录完全匹配的真实 Child。
+    if state.task.is_some() { return None; }
+    let index = state.running.iter().position(|process| process.directory() == directory)?;
+    let process = state.running.swap_remove(index);
+    Some(IoTaskPool::get().spawn(async move { process.stop_validation_file() }))
+}
+
+pub(super) fn open_files(
+    mut requests: MessageReader<crate::ui::file_manager::ExtraRequest>,
+    mut state: ResMut<BlenderFileSessions>,
+    mut editor: ResMut<SceneEditorState>,
+    mut manager: Option<ResMut<crate::ui::file_manager::FileManagerState>>,
+    settings: Res<EditorSettings>,
+    project: Option<Res<WorkbenchModel>>,
+) {
+    if let Some(reply) = state.task.as_mut().and_then(check_ready) {
+        state.task = None;
+        state.running = reply.running;
+        if let Some(status) = reply.status {
+            editor.status = status;
+            if let Some(manager) = manager.as_deref_mut() { manager.notice.clone_from(&editor.status); }
+        }
+    }
+    for request in requests.read().filter(|request| request.action == crate::ui::file_manager::ExtraAction::Blender) {
+        let target = &request.target;
+        if !editor.open || editor.close_requested
+            || project.as_ref().is_some_and(|project| !project.visible || project.modal || project.busy) { continue; }
+        if target.is_directory != Some(false) || target.sources.len() != 1 { continue; }
+        let Some((path, stamp)) = target.sources.iter_with_stamp().next().filter(|(path, _)| path.is_absolute()
+            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))) else { continue; };
+        // 保留右键时冻结的路径；准备脚本、文件核验和 Blender 启动均交给 IO 任务。
+        state.pending.push_back((path.to_path_buf(), stamp, settings.blender_executable.clone()));
+        editor.status = format!("正在用 Blender 打开 {}", path.display());
+        if let Some(manager) = manager.as_deref_mut() { manager.notice.clone_from(&editor.status); }
+    }
+    let poll_due = !state.running.is_empty() && state.next_poll.is_none_or(|next| Instant::now() >= next);
+    if state.task.is_none() && (!state.pending.is_empty() || poll_due) {
+        let request = state.pending.pop_front();
+        let mut running = std::mem::take(&mut state.running);
+        state.next_poll = Some(Instant::now() + Duration::from_millis(500));
+        state.task = Some(IoTaskPool::get().spawn(async move {
+            let mut status = None;
+            if let Some((path, stamp, executable)) = request {
+                match MainSceneProcess::start_file(Path::new(&path), stamp, executable.as_deref()) {
+                    Ok(process) => {
+                        status = Some(format!("已启动 Blender 导入 {}；保存 Blend 时自动导出同名 GLB", path.display()));
+                        running.push(process);
+                    }
+                    Err(error) => status = Some(format!("用 Blender 打开失败：{error}")),
+                }
+            }
+            let mut live = Vec::with_capacity(running.len());
+            for mut process in running {
+                match process.poll_exit() {
+                    None => live.push(process),
+                    Some(Ok(exit)) if exit.success() => process.cleanup_file(),
+                    Some(exit) => status = Some(format!("Blender 导入会话结束异常：{}（{exit:?}；日志位于 {}）",
+                        process.failure(), process.directory().display())),
+                }
+            }
+            FileSessionsReply { running: live, status }
+        }));
+    }
 }
 
 pub(crate) fn supports(draft: &EditorSceneDraft, record: &ScenePlacementRecord) -> bool {

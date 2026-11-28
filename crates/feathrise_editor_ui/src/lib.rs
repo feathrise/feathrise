@@ -44,6 +44,9 @@ impl Plugin for EditorUiPlugin {
         localization::install(app);
         numeric_scrub_settings::install(app);
         data_table::install(app);
+        if !app.is_plugin_added::<animation_timeline::TimelineDockInputPlugin>() {
+            app.add_plugins(animation_timeline::TimelineDockInputPlugin);
+        }
     }
 }
 

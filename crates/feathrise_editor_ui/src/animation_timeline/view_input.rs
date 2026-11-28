@@ -1,0 +1,154 @@
+//! 场景与 GLB 共用的时间轴视区输入；宿主只提供当前片段、权限和视区快照。
+
+use bevy::{input::mouse::{MouseScrollUnit, MouseWheel}, prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
+use feathrise_editor_core::{EditorKeyBinding, SceneEditorNumericScrubMouseGuard,
+    animation_timeline::{Viewport, viewport_capacity}};
+use super::{TimelineDockPointer, TimelineLane, TimelineViewRoot};
+
+#[cfg(test)]
+mod tests;
+
+/// 宿主先发布当前视区，再由唯一输入系统处理，最后各自采用结果。
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub enum TimelineViewInputSet { Prepare, Input, Apply }
+
+#[derive(Component, Clone)]
+pub struct TimelineViewInput {
+    pub identity: u64,
+    pub available: bool,
+    pub can_start: bool,
+    pub allow_shortcuts: bool,
+    pub duration: f32,
+    pub fps: u32,
+    pub rows: usize,
+    pub viewport: Viewport,
+    pub changed: bool,
+    pub wheel_owned: bool,
+    pub mouse_owned: bool,
+    pub panning: bool,
+    pub pan_finished: bool,
+    last_identity: u64,
+    remainder: f32,
+}
+
+impl Default for TimelineViewInput {
+    fn default() -> Self {
+        Self { identity: 0, available: false, can_start: false, allow_shortcuts: false,
+            duration: 0.0, fps: 30, rows: 0, viewport: Viewport::new(0.0, 30),
+            changed: false, wheel_owned: false, mouse_owned: false, panning: false,
+            pan_finished: false, last_identity: 0, remainder: 0.0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Capture { target: Entity, identity: u64, lane: Entity, origin: f32, start: f32 }
+
+fn root(entity: Entity, parents: &Query<&ChildOf>, roots: &Query<(), With<TimelineViewRoot>>) -> Option<Entity> {
+    parents.iter_ancestors(entity).find(|ancestor| roots.contains(*ancestor))
+}
+
+/// 平移捕获绑定片段身份与真实轨道实体；切片段、失焦或 Esc 时整帧保留鼠标所有权。
+pub(super) fn input(
+    mut targets: Query<(Entity, &mut TimelineViewInput, &ComputedNode, &RelativeCursorPosition, &InheritedVisibility)>,
+    lanes: Query<(Entity, &ComputedNode, &RelativeCursorPosition, &InheritedVisibility), With<TimelineLane>>,
+    parents: Query<&ChildOf>, roots: Query<(), With<TimelineViewRoot>>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>, mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
+    mut wheels: MessageReader<MouseWheel>, mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
+    mut ownership: ResMut<TimelineDockPointer>,
+    mut capture: Local<Option<Capture>>,
+) {
+    let window = windows.single().ok().filter(|(_, window)| window.focused);
+    let wheel: f32 = wheels.read().filter(|event| window.is_some_and(|(id, _)| id == event.window) && event.y.is_finite())
+        .map(|event| match event.unit { MouseScrollUnit::Line => event.y, MouseScrollUnit::Pixel => event.y / 27.0 }).sum();
+    let wheel = if wheel.is_finite() { wheel } else { 0.0 };
+    let cancel = keys.as_ref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
+    let ctrl = keys.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+    let shift = keys.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+
+    for (entity, mut target, node, cursor, visible) in &mut targets {
+        target.changed = false;
+        target.wheel_owned = false;
+        target.mouse_owned = false;
+        target.panning = false;
+        target.pan_finished = false;
+        if target.last_identity != target.identity {
+            target.last_identity = target.identity;
+            target.remainder = 0.0;
+        }
+        if let Some(active) = *capture {
+            if active.target != entity { continue; }
+            target.mouse_owned = true;
+            ownership.owned_this_frame = true;
+            guard.advance(true, false, false);
+            let lane = lanes.get(active.lane).ok().filter(|(_, node, _, visible)| !node.is_empty() && visible.get());
+            if cancel || window.is_none() || !target.available || !target.can_start
+                || !visible.get() || node.is_empty() || target.identity != active.identity || lane.is_none() {
+                *capture = None;
+                target.pan_finished = true;
+                continue;
+            }
+            if let Some(x) = lane.and_then(|(_, _, cursor, _)| cursor.normalized).map(|at| at.x) {
+                let mut view = target.viewport;
+                view.start = active.start;
+                view.pan(target.duration, target.fps, active.origin - x);
+                target.changed = view != target.viewport;
+                target.viewport = view;
+            }
+            target.panning = mouse.as_ref().is_some_and(|mouse| mouse.pressed(MouseButton::Middle));
+            if !target.panning { *capture = None; target.pan_finished = true; }
+            continue;
+        }
+        if window.is_none() || !target.available || !visible.get() || node.is_empty() { continue; }
+        let Some(owner) = root(entity, &parents, &roots) else { continue; };
+        let matching = |lane: Entity| root(lane, &parents, &roots) == Some(owner);
+        let hovered = lanes.iter().find(|(lane, node, cursor, visible)| matching(*lane)
+            && visible.get() && !node.is_empty() && cursor.cursor_over());
+        let over_list = cursor.cursor_over();
+        if !over_list && hovered.is_none() { continue; }
+        target.wheel_owned = true;
+        if !target.can_start || guard.blocked() { continue; }
+        let before = target.viewport;
+        let mut view = before;
+        if wheel != 0.0 {
+            if ctrl && !shift {
+                let anchor = hovered.and_then(|(_, _, cursor, _)| cursor.normalized)
+                    .map_or(0.5, |at| (at.x + 0.5).clamp(0.0, 1.0));
+                view.zoom(target.duration, target.fps, wheel, anchor);
+            } else if shift && !ctrl {
+                view.pan(target.duration, target.fps, -wheel * 0.1);
+            } else if over_list && !ctrl && !shift {
+                view.page_size = viewport_capacity(node.size().y * node.inverse_scale_factor());
+                view.scroll(wheel, target.rows, &mut target.remainder);
+            }
+        }
+        if target.allow_shortcuts && keys.as_ref().is_some_and(|keys| (EditorKeyBinding {
+            key: KeyCode::Home, control: false, shift: false, alt: false,
+        }).just_pressed(keys)) {
+            view.fit(target.duration, target.fps);
+            if let Some(keys) = keys.as_mut() { keys.clear_just_pressed(KeyCode::Home); }
+        }
+        target.changed = view != before;
+        target.viewport = view;
+        if mouse.as_ref().is_some_and(|mouse| mouse.just_pressed(MouseButton::Middle)) && !cancel
+            && [MouseButton::Left, MouseButton::Right].into_iter().all(|button|
+                mouse.as_ref().is_none_or(|mouse| !mouse.pressed(button) && !mouse.just_released(button)))
+        {
+            let lane = hovered.or_else(|| lanes.iter().find(|(lane, node, _, visible)| matching(*lane)
+                && visible.get() && !node.is_empty()));
+            if let Some((lane, _, cursor, _)) = lane && let Some(at) = cursor.normalized {
+                *capture = Some(Capture { target: entity, identity: target.identity, lane, origin: at.x, start: view.start });
+                target.mouse_owned = true;
+                target.panning = true;
+                ownership.owned_this_frame = true;
+                guard.advance(true, false, false);
+            }
+        }
+    }
+    // 被卸载的容器也必须释放旧捕获，避免后续宿主永久无法取得鼠标。
+    if capture.is_some_and(|active| targets.get(active.target).is_err()) {
+        *capture = None;
+        ownership.owned_this_frame = true;
+        guard.advance(true, false, false);
+    }
+}

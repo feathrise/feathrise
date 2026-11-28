@@ -69,6 +69,7 @@ fn fixture(read_only: bool, history: bool) -> (App, Entity) {
             update_scene_editor_numeric_scrub_mouse_guard,
             handle_editor_shortcuts,
         ).chain());
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     super::tests::install_controls(&mut app);
     app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(scene_id);
     let binding = {
@@ -155,6 +156,20 @@ fn timeline_home_fits_animation_without_framing_the_scene_until_pointer_leaves()
 
     leave_timeline(&mut app, track);
     press(&mut app, &[KeyCode::Home]);
+    assert_eq!(app.world().resource::<SceneEditorState>().viewport_framing_requested, Some(EditorViewportFraming::Scene));
+}
+
+#[test]
+fn remapped_frame_shortcut_stays_in_timeline_until_pointer_leaves() {
+    let (mut app, track) = fixture(false, false);
+    app.world_mut().resource_mut::<EditorSettings>().editor_keybindings.assign(
+        feathrise_editor_core::EditorShortcutAction::FrameScene,
+        Some(feathrise_editor_core::EditorKeyBinding::plain(KeyCode::KeyG)),
+    ).unwrap();
+    press(&mut app, &[KeyCode::KeyG]);
+    assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
+    leave_timeline(&mut app, track);
+    press(&mut app, &[KeyCode::KeyG]);
     assert_eq!(app.world().resource::<SceneEditorState>().viewport_framing_requested, Some(EditorViewportFraming::Scene));
 }
 

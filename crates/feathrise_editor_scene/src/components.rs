@@ -94,13 +94,17 @@ pub struct SceneEditorViewport;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct TerrainShadingButton(pub(crate) bool);
 
-/// 右侧场景页独立的真实三角网格显示按钮；可与两种着色模式同时启用。
+/// 公共预览的真实三角网格显示按钮；可与两种着色模式同时启用。
 #[derive(Component, Clone, Copy, Default)] // 固定静态按钮只需零大小交互身份。
-pub(crate) struct TerrainGridButton; // 点击仅修改本进程TerrainGridPreview，不进入场景保存或撤销。
+pub(crate) struct TerrainGridButton; // 只修改当前内容的临时显示状态，不进入场景保存或撤销。
 
 /// 场景显示栏复用全局物理线条开关，不改变实际碰撞或场景作者数据。
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct TerrainCollisionButton;
+
+/// 公共预览反馈当前内容支持的着色范围和碰撞能力。
+#[derive(Component, Clone, Default)]
+pub(crate) struct ScenePreviewHint;
 
 /// 中央视口左上角当前静水体身份徽标；绝对定位且完全穿透鼠标。
 #[derive(Component, Clone, Copy, Default)]

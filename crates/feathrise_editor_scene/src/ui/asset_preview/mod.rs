@@ -1,9 +1,9 @@
-//! F12右侧资产浏览器的按需二维纹理与GLB/GLTF离屏预览。
+//! F12 资产内容适配：二维纹理、GLB/GLTF 与公共场景视口对接。
 //!
 //! 【功能设计】资产选择只建立预览，不创建场景摆放或预设引用；文本文档只有显式保存才写盘。图片直接交给UI；
 //! Scene0在独立渲染层中加载，并按固定后代预算计算完整包围盒后自动取景；
 //! GLB/GLTF子列表按固定元数据预算枚举，单primitive使用原材质并以固定顶点预算兜底取景。
-//! 滚轮缩放、图片平移、模型轨道与中键平移只改临时视图；共用鼠标门防止拖出后误改场景。
+//! 图片导航保留独立二维适配；模型的相机和输入由公共视口实例管理。
 
 use bevy::camera::visibility::VisibilitySystems; // Scene0取景必须等待Bevy补齐Mesh Aabb。
 use bevy::clipboard::Clipboard; // 子资产完整引用复制复用项目唯一系统剪贴板。
@@ -30,11 +30,7 @@ mod opening; // 列表和缩略图双击都按路径打开/激活多文件标签
 pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，共用整篇草稿和显式受检保存。
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
 mod model; // 模型专层隔离、固定预算包围盒扫描和自适应取景。
-mod navigation; // 画布内开始的鼠标手势及图片/模型增量视图应用。
-mod orientation; // 地图方向球的资产预览宿主与独立相机输入。
-mod preview_environment; // 中央 GLB 独立天空和网格的相机附件。
-mod preview_shading; // 与场景共用着色控件，独立维护模型相机状态。
-mod view_toolbar; // 中央模型沿用场景视图按钮与网格吸附入口。
+mod navigation; // 二维图片的鼠标手势与视图应用。
 mod presentation; // 仅按预览状态变更原位更新固定UI节点。
 pub(crate) mod resources; // 独立导航状态不触发资产重新加载或扫描。
 mod scene; // 固定标题、画布、占位与状态文本。
@@ -42,7 +38,7 @@ mod sidebar; // 目录与所选资源留在侧栏，唯一预览面板仍可原�
 mod subasset_presentation; // 五槽子资产行池、分页、引用及选中态同步。
 mod subassets; // 根元数据有界枚举、热更新失效和单primitive加载。
 pub(crate) mod types; // 预览状态、阶段和专用marker。
-mod view_math; // 两种预览的缩放、轨道、平移和安全裁剪数学。
+mod view_math; // 二维图片数学与公共三维取景的缩略图适配。
 mod workspace; // 图片/模型中央页只迁移唯一画布，切标签保留轻量观察状态。
 mod tab_menu; // 文件标签右键批量关闭，草稿和作者预设仍由原会话维护。
 #[cfg(test)]
@@ -80,6 +76,10 @@ pub(crate) use workspace::{center_host as asset_preview_center_host, sidebar_lau
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectAnimationPickSet;
 
+/// 来源切换先完成，公共视口随后才能读取本帧正确的标签与模型身份。
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AssetPreviewInputSet;
+
 /// 独立工作台只装配原目录属性和复制路径，不在宿主创建第二个3D/音频运行时。
 pub(crate) fn install_workbench_asset_sidebar(app: &mut App) {
     app.init_resource::<Clipboard>();
@@ -101,9 +101,6 @@ pub(crate) fn install(app: &mut App) {
     weights::install(app);
     documents::install(app);
     gltf_tree::install(app);
-    preview_environment::install(app);
-    preview_shading::install(app);
-    view_toolbar::install(app);
     tab_menu::install(app);
     sidebar::install(app);
     sidebar::install_details(app);
@@ -114,8 +111,6 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<AssetPreviewNavigation>() // 固定一份当前资产的临时导航状态。
         .init_resource::<AssetPreviewWorkspace>()
         .init_resource::<Clipboard>() // 右键菜单未安装的测试/最小应用也具备同一剪贴板资源契约。
-        .add_systems(Update, orientation::setup.in_set(SceneEditorSystemSet::Tasks))
-        .add_systems(Update, orientation::sync.in_set(SceneEditorSystemSet::Presentation))
         .add_systems(Update, opening::open
             .after(crate::asset_catalog::handle_asset_row_clicks)
             .in_set(SceneEditorSystemSet::Input))
@@ -124,7 +119,7 @@ pub(crate) fn install(app: &mut App) {
             (
                 workspace::actions, // 先完成中央来源切换，再判定子资产和画布输入。
                 interaction::handle_asset_preview_actions, // 子列表按钮先切目标并冻结本次引用身份。
-                navigation::control_asset_preview,         // 随后只处理画布手势和三个导航按钮。
+                navigation::control_asset_preview,         // 仅处理二维图片手势；三维来源由公共视口处理。
             )
                 .chain() // 同帧primitive选择不能被旧模型导航继续应用。
                 .after(AssetTabMenuInputSet) // 文件菜单先消费关闭点击，预览不能抢同一次手势。
@@ -132,12 +127,12 @@ pub(crate) fn install(app: &mut App) {
                 .before(
                     super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
                 ) // 同帧把捕获发布到场景、按钮与世界笔刷共用的鼠标门。
+                .in_set(AssetPreviewInputSet)
                 .in_set(SceneEditorSystemSet::Input), // 必须先于外层滚动和场景相机导航。
         ) // 原始事件每帧消费，不使用run_if积压输入。
         .add_systems(
             Update,
             (
-                loading::setup_asset_preview_viewport,
                 workspace::sync_activity, // 离开中央标签前冻结轻量观察状态，唯一视图随后可借给作者工作台。
                 workspace::restore_navigation, // 先恢复同身份的完整目标，随后由唯一加载系统计算本帧渲染资格。
                 loading::sync_asset_preview_selection,
@@ -145,7 +140,7 @@ pub(crate) fn install(app: &mut App) {
                 subassets::advance_model_catalog,           // 根就绪后每帧最多推进64项元数据。
                 loading::poll_asset_preview_loading,
                 subassets::advance_primitive_preview, // 原材质与完整边界就绪后原子生成一个实体。
-                navigation::sync_asset_preview_view, // resize保留倍率/视角，仅更新固定相机与UI矩阵。
+                navigation::sync_asset_preview_view, // 只更新二维图片矩阵，模型相机由公共视口同步。
             )
                 .chain()
                 .after(crate::asset_catalog::poll_asset_scan) // 成功定位先发布浏览意图，加载来源与面板位置在同帧收敛。

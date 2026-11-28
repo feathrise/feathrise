@@ -305,11 +305,24 @@ pub fn ground_click_ready(world: &bevy::prelude::World) -> bool {
 pub fn install_viewport_navigation(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;
     app.init_resource::<super::WaterNetworkEditState>()
+        .init_resource::<crate::viewport::navigation::ViewportNavigationState>()
         .add_systems(
             Update,
             crate::viewport::control_editor_viewport
                 .after(crate::game_authoring::scene_interaction::SceneInteractionAdoption),
         );
+}
+
+/// 给已有的场景测试节点装配正式画布和相机身份；测试自行提供唯一主窗口及输入事件。
+pub fn attach_scene_viewport_navigation(app: &mut bevy::prelude::App, node: bevy::prelude::Entity) {
+    use bevy::prelude::*;
+    use crate::viewport::components::{ViewportCamera, ViewportCanvas, ViewportHost};
+    let size = app.world().resource::<crate::resources::SceneEditorViewportState>().render_size.as_vec2();
+    let camera = app.world_mut().spawn((crate::components::SceneEditorCamera, ViewportCamera(ViewportHost::Scene),
+        Camera::default(), Projection::default(), Transform::default())).id();
+    app.world_mut().resource_mut::<crate::resources::SceneEditorViewportState>().camera = camera;
+    app.world_mut().entity_mut(node).insert((ViewportCanvas(ViewportHost::Scene),
+        ComputedNode { size, ..default() }, feathrise_editor_ui::UiInteraction::Hovered));
 }
 
 pub fn set_editor_view(

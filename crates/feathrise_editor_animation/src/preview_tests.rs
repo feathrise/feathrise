@@ -286,7 +286,8 @@ enum GpuPreview {
 }
 
 fn gpu_preview(mode: GpuPreview) {
-    use feathrise_editor_animation_model::{host::AnimationHost, view_math::{AssetPreviewView, apply_model_preview_frame}};
+    use feathrise_editor_animation_model::host::AnimationHost;
+    use feathrise_editor_core::viewport::ViewportView;
     use super::super::resources::Session;
     use bevy::{
         asset::AssetPlugin,
@@ -318,14 +319,12 @@ fn gpu_preview(mode: GpuPreview) {
     let maximum = first_pose.bounds.maximum.max(middle_pose.bounds.maximum);
     let mut camera_transform = Transform::default();
     let mut projection = Projection::Perspective(PerspectiveProjection::default());
-    apply_model_preview_frame(
-        minimum,
-        maximum,
-        1.0,
-        AssetPreviewView::default(),
-        &mut camera_transform,
-        &mut projection,
-    );
+    let mut view = ViewportView::default();
+    let center = (minimum + maximum) * 0.5;
+    let half = (maximum - minimum).abs() * 0.5;
+    view.set_bounds(center, half);
+    view.frame(center, half, UVec2::splat(512));
+    view.apply(1.0, &mut camera_transform, &mut projection);
 
     let mut app = App::new();
     app.add_plugins(

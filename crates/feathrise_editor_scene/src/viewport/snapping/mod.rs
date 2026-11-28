@@ -10,7 +10,7 @@ mod ui;
 
 pub(crate) use cursor::update_mesh_cursor;
 pub use grid::{EditorGridGizmos, EditorGridOutlineGizmos};
-pub(crate) use grid::{configure_grid, draw_grid};
+pub(crate) use grid::{configure_grid, draw_grid, sync_reference_grid};
 pub(crate) use resources::MeshSnapCursor;
 pub(crate) use ui::{handle_buttons, sync_buttons, toolbar};
 
@@ -35,7 +35,7 @@ mod cursor_tests;
 #[cfg(test)]
 mod gpu_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "validation"))]
 pub(crate) use components::{SnapAction, SnapButton};
 
 #[cfg(test)]

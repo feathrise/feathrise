@@ -15,14 +15,22 @@ pub(crate) fn sync_editor_camera_activity(
     scenes: Option<Res<feathrise_scene::ResidentScenes>>,
     activity: Option<Res<feathrise_scene_core::residency::SceneResidencyActivity>>,
     host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,
-    mut cameras: Query<(Entity, &mut Camera), With<SceneEditorCamera>>,
+    asset: Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
+    canvases: Query<(&super::components::ViewportCanvas, &ComputedNode)>,
+    mut cameras: Query<(Entity, Option<&super::components::ViewportCamera>, &mut Camera), Or<(With<SceneEditorCamera>, With<super::components::ViewportCamera>)>>,
 ) {
     // 唯一活动写入点，独立于位姿和射线；驻留交接或开始页隐藏时旧相机不能继续抢占 LOD。
     let enabled = editor.open && !host_page.as_ref().is_some_and(|page| page.active)
         && crate::scene_residency::document_active(session, scenes, activity);
     let selected = viewport.as_ref().map(|viewport| viewport.camera);
-    for (entity, mut camera) in &mut cameras {
-        let next = enabled && selected == Some(entity);
+    for (entity, instance, mut camera) in &mut cameras {
+        let host = instance.map_or(super::components::ViewportHost::Scene, |instance| instance.0);
+        let visible = canvases.is_empty() || canvases.iter().any(|(canvas, node)| canvas.0 == host && !node.is_empty());
+        let next = visible && match host {
+            super::components::ViewportHost::Scene => enabled && selected == Some(entity),
+            super::components::ViewportHost::Asset => editor.open && !host_page.as_ref().is_some_and(|page| page.active)
+                && asset.as_ref().is_some_and(|asset| asset.render_visible && asset.camera == Some(entity)),
+        };
         if camera.is_active != next {
             camera.is_active = next;
             if next {

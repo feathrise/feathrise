@@ -94,6 +94,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let animation_workspaces = std::env::var(animation_workspaces::ENABLE).as_deref() == Ok("1");
     let motion_triggers = animation_workspaces && std::env::var("FEATHRISE_MOTION_TRIGGER_VALIDATION").as_deref() == Ok("1");
     let wall_line = animation_workspaces && std::env::var("FEATHRISE_WALL_LINE_VALIDATION").as_deref() == Ok("1");
+    let shared_timeline = animation_workspaces && !wall_line && !motion_triggers
+        && std::env::var(animation_workspaces::SHARED_TIMELINE).as_deref() == Ok("1");
     let export_lifecycle = std::env::var_os("FEATHRISE_NATIVE_EXPORT").as_deref() == Some(std::ffi::OsStr::new("1"));
     let blender_mesh = std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1");
     let mut steps = Vec::new();
@@ -344,6 +346,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
     let scope = if wall_line { "wall_line_authoring_and_reopen" }
         else if motion_triggers { "scene_motion_trigger_authoring_and_reopen" }
+        else if shared_timeline { "shared_timeline_scene_authoring_save_and_reopen" }
         else if animation_workspaces { "animation_workspaces_edit_reopen_and_gameplay" }
         else if animation_edit { "native_editor_animation_edit_mode" }
         else if scene_tree_glb { "scene_tree_choose_existing_glb_save_and_reopen" }
@@ -351,10 +354,16 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if blender_mesh { "blender_mesh_roundtrip_saved_play_and_reopened_editor" }
         else if export_lifecycle { "saved_project_lifecycle_with_same_project_export" }
         else { "dual_world_modes_neutral_scene_and_ordinary_authoring" };
+    let mut not_verified = vec!["same-window project-manager UI flow", "physical keyboard and system folder dialog",
+        "game-private RPG author extensions", "every original professional author tool"];
+    if shared_timeline {
+        not_verified.extend(["role animation authoring and reopen", "independent game runtime"]);
+    }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
         "resident_mode_comparison_included":!animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
         "excluded_scope":if wall_line || motion_triggers { "independent game, packaged export, physical input" }
+            else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
             else if animation_edit { "saved play, independent game, project reopening and export" }
@@ -366,7 +375,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         "steps":steps,"error":result.as_ref().err(),
         "protected_unchanged":unchanged,"protected_before":before,"protected_after":after,
         "cleanup_confirmed":!control.cleanup_failed(),
-        "not_verified":["same-window project-manager UI flow", "physical keyboard and system folder dialog", "game-private RPG author extensions", "every original professional author tool"]
+        "not_verified":not_verified
     })).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if !unchanged {
         return Err("原资产/设置/Cargo保护文件发生变化，请检查报告".into());
@@ -377,6 +386,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     }
     let label = if wall_line { "沿线围墙铺设、撤销和保存重开验收完成" }
         else if motion_triggers { "动画触发区域绘制、保存与重开验收完成" }
+        else if shared_timeline { "共用时间轴场景编辑、保存与重开验收完成" }
         else if animation_workspaces { "双动画工作区保存、重开与游戏验收完成" }
         else if animation_edit { "动画编辑模式窗口验收完成" }
         else if scene_tree_glb { "场景树添加已有 GLB、保存与重开验收完成" }
@@ -464,7 +474,7 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
     let mut command = author_window_command(&root, target, &output, true)?;
     command.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
         .env(ANIMATION_EDIT_VALIDATION, "1");
-    for option in ["FEATHRISE_CURVE_VALIDATION", "FEATHRISE_GLB_COMPOSITION_VALIDATION", "FEATHRISE_MATERIAL_SLOT_VALIDATION"] {
+    for option in ["FEATHRISE_CURVE_VALIDATION", "FEATHRISE_GLB_COMPOSITION_VALIDATION", "FEATHRISE_MATERIAL_SLOT_VALIDATION", "FEATHRISE_TIMELINE_TREE_VALIDATION"] {
         if std::env::var(option).as_deref() == Ok("1") {
             command.env(option, "1");
         }
@@ -504,6 +514,19 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
     let mut screenshots = ["animation-read-only.png", "animation-edit-mode.png"].into_iter()
         .map(|filename| read_author_screenshot(&output.join(filename)))
         .collect::<Result<Vec<_>, _>>()?;
+    if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
+        let tree = &workflow["animation_assets"]["timeline_tree"];
+        if tree["collapsed_and_expanded"] != true || tree["node_groups"] != 11
+            || tree["divider_released_and_layout_preserved"] != true
+            || tree["visible_rows_after"].as_u64().unwrap_or(0) <= tree["visible_rows_before"].as_u64().unwrap_or(0)
+            || tree["scroll_after"].as_u64().unwrap_or(0) <= tree["scroll_before"].as_u64().unwrap_or(0)
+            || tree["span_zoomed"].as_f64().is_none_or(|span| span >= tree["span_before"].as_f64().unwrap_or(0.0))
+            || tree["fit_start"] != 0.0 || tree["fit_span"] != tree["clip_duration"]
+        {
+            return Err(format!("时间轴通道树缺少滚动、缩放或适配回执：{tree}"));
+        }
+        screenshots.push(read_author_screenshot(&output.join("animation-timeline-tree.png"))?);
+    }
     if std::env::var("FEATHRISE_CURVE_VALIDATION").as_deref() == Ok("1") {
         let curve = &workflow["animation_assets"]["curve_tangent"];
         if curve["key"].is_null() || curve["key"] != animation["disk_key"] {
@@ -512,6 +535,10 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
         screenshots.push(read_author_screenshot(&output.join("curve-tangents.png"))?);
     }
     if std::env::var_os("FEATHRISE_GLB_COMPOSITION_VALIDATION").is_some_and(|value| value == "1") {
+        let pick = &created["composition_pick"];
+        if pick["highlighted"] != true || pick["playing"] != true || pick["published_time"].as_f64().is_none() {
+            return Err("GLB 内容行缺少选中高亮和实际发布的播放帧".into());
+        }
         let composition = &created["composition"];
         if composition["published_clip_times"].as_array().is_none_or(|times| times.len() != 2 || times[0] == times[1]) {
             return Err("导入的角色动作缺少两个不同已发布姿态的时间回执".into());
@@ -524,6 +551,7 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
                 return Err(format!("跨 GLB 磁盘内容与编辑器回执不符：{file}"));
             }
         }
+        screenshots.push(read_author_screenshot(&output.join("glb-content-picked.png"))?);
         screenshots.push(read_author_screenshot(&output.join("glb-content-composition.png"))?);
     }
     if std::env::var("FEATHRISE_MATERIAL_SLOT_VALIDATION").as_deref() == Ok("1") {

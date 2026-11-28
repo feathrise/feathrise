@@ -1,6 +1,10 @@
 //! 无窗口/GPU的真实ECS导航回归，覆盖输入隔离、缩放、reset与窗口尺寸变化。
 
 use feathrise_editor_ui::UiInteraction;
+use bevy::camera::Projection;
+use bevy::ecs::system::RunSystemOnce;
+use feathrise_editor_core::viewport::ViewportView as AssetPreviewView;
+use crate::viewport::{components::{ViewportCamera, ViewportCanvas, ViewportHost}, navigation::ViewportNavigationState};
 use super::*; // 使用真实预览输入和视图系统。
 use crate::authoring::WaterNetworkEditState; // 场景相机原有输入门所需的最小状态。
 use crate::components::{SceneEditorRightPanelScroll, SceneEditorViewport}; // 构造可观测外层滚动和场景视口。
@@ -31,6 +35,7 @@ fn fixture(image: bool) -> Fixture {
         .init_resource::<TerrainExternalChangeState>() // 外部冲突默认关闭。
         .init_resource::<WaterNetworkEditState>() // 场景相机水网拖动门。
         .init_resource::<AssetPreviewNavigation>() // 初始100%完整取景。
+        .init_resource::<ViewportNavigationState>() // 场景和资产使用同一个真实控制器。
         .init_resource::<ButtonInput<MouseButton>>() // 测试手动推进按键边沿。
         .add_message::<MouseMotion>() // 原始鼠标移动。
         .add_message::<MouseWheel>() // 按窗口过滤的原始滚轮。
@@ -38,10 +43,11 @@ fn fixture(image: bool) -> Fixture {
             Update,
             (
                 control_asset_preview,                         // 先发布预览手势及滚轮所有权。
+                crate::viewport::control_editor_viewport,      // 三维宿主共用的真实控制器。
                 update_scene_editor_numeric_scrub_mouse_guard,   // 同帧阻止其他作者鼠标。
                 crate::ui::systems::scroll_editor_side_panels, // 真实外层滚动消费者。
-                crate::viewport::control_editor_viewport,      // 真实场景相机消费者。
                 sync_asset_preview_view,                       // 采用图片或模型视图变换。
+                crate::viewport::instances::sync_viewport_cameras,
                 super::super::presentation::sync_asset_preview_controls, // 初始化真实工具条查询。
             )
                 .chain(),
@@ -60,6 +66,7 @@ fn fixture(image: bool) -> Fixture {
         .world_mut()
         .spawn((
             AssetPreviewCanvas, // 唯一预览画布。
+            ViewportCanvas(ViewportHost::Asset),
             ComputedNode {
                 size: Vec2::splat(300.0),
                 inverse_scale_factor: 1.0,
@@ -87,6 +94,7 @@ fn fixture(image: bool) -> Fixture {
         .world_mut()
         .spawn((
             AssetPreviewCamera,
+            ViewportCamera(ViewportHost::Asset),
             Transform::default(),
             Projection::default(),
         ))
@@ -110,7 +118,9 @@ fn fixture(image: bool) -> Fixture {
         .id(); // 右栏保持原始100位置。
     let scene_view = app
         .world_mut()
-        .spawn((SceneEditorViewport, RelativeCursorPosition::default()))
+        .spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene),
+            ComputedNode { size: Vec2::splat(600.0), ..default() },
+            RelativeCursorPosition::default(), UiInteraction::Hovered))
         .id(); // 场景初始未悬停。
     app.insert_resource(SceneEditorViewportState {
         _image: Handle::default(),      // 测试无需实际离屏纹理。
@@ -133,6 +143,7 @@ fn fixture(image: bool) -> Fixture {
         .resource_mut::<SceneEditorSidebarState>()
         .right = EditorRightSidebarTab::Assets; // 只开放资产页。
     app.insert_resource(AssetPreviewState {
+        render_visible: true,
         selected_path: Some(path), // 与作者选择严格匹配。
         content: if image {
             AssetPreviewContent::Image {
@@ -153,6 +164,7 @@ fn fixture(image: bool) -> Fixture {
         camera: Some(camera),      // 只声明专用预览相机。
         ..default()                // 与加载无关的状态保持安全默认。
     }); // 输入系统严格读取当前Ready状态。
+    app.world_mut().resource_mut::<AssetPreviewNavigation>().framed = true;
     app.update(); // 首帧完成系统初始化和默认相机应用。
     Fixture {
         app,
@@ -193,7 +205,7 @@ fn wheel_zooms_preview_without_scrolling_sidebar_or_scene() {
         test.app
             .world()
             .resource::<AssetPreviewNavigation>()
-            .view
+            .image
             .zoom
             > 1.0
     ); // 图片已放大。
@@ -237,14 +249,92 @@ fn pixel_wheel_matches_line_wheel() {
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom,
+            .extent,
         pixel
             .app
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom
+            .extent
     ); // 两者手感一致。
+}
+
+#[test]
+fn scene_and_model_use_the_same_navigation_controller() {
+    let mut scene = fixture(false);
+    let mut model = fixture(false);
+    scene.app.world_mut().get_mut::<RelativeCursorPosition>(scene.canvas).unwrap().cursor_over = false;
+    scene.app.world_mut().get_mut::<RelativeCursorPosition>(scene.scene_view).unwrap().cursor_over = true;
+    let model_view = model.app.world().resource::<AssetPreviewNavigation>().view;
+    {
+        let mut view = scene.app.world_mut().resource_mut::<SceneEditorViewportState>();
+        view.extent = model_view.extent;
+        view.yaw = model_view.yaw;
+        view.pitch = model_view.pitch;
+    }
+    wheel(&mut scene, MouseScrollUnit::Line, 1.0);
+    wheel(&mut model, MouseScrollUnit::Line, 1.0);
+    assert_eq!(scene.app.world().resource::<SceneEditorViewportState>().extent,
+        model.app.world().resource::<AssetPreviewNavigation>().view.extent);
+    for test in [&mut scene, &mut model] {
+        test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+        step(&mut test.app);
+        test.app.world_mut().write_message(MouseMotion { delta: Vec2::new(30.0, 12.0) });
+        step(&mut test.app);
+    }
+    let scene_view = scene.app.world().resource::<SceneEditorViewportState>();
+    let model_view = model.app.world().resource::<AssetPreviewNavigation>().view;
+    assert_eq!((scene_view.yaw, scene_view.pitch), (model_view.yaw, model_view.pitch));
+}
+
+#[test]
+fn image_adapter_does_not_clear_model_input_ownership() {
+    let mut test = fixture(false);
+    {
+        let mut navigation = test.app.world_mut().resource_mut::<AssetPreviewNavigation>();
+        navigation.drag = Some(AssetPreviewDrag::ModelOrbit);
+        navigation.mouse_captured = true;
+        navigation.wheel_captured = true;
+    }
+    test.app.world_mut().run_system_once(control_asset_preview).unwrap();
+    let navigation = test.app.world().resource::<AssetPreviewNavigation>();
+    assert_eq!(navigation.drag, Some(AssetPreviewDrag::ModelOrbit));
+    assert!(navigation.mouse_captured && navigation.wheel_captured);
+}
+
+#[test]
+fn stable_model_hover_does_not_publish_changed_navigation() {
+    #[derive(Resource, Default)]
+    struct Changes(usize);
+    fn record(navigation: Res<AssetPreviewNavigation>, mut changes: ResMut<Changes>) {
+        if navigation.is_changed() { changes.0 += 1; }
+    }
+    let mut test = fixture(false);
+    test.app.init_resource::<Changes>().add_systems(Update,
+        record.after(crate::viewport::instances::sync_viewport_cameras));
+    step(&mut test.app);
+    let before = test.app.world().resource::<Changes>().0;
+    step(&mut test.app);
+    assert_eq!(test.app.world().resource::<Changes>().0, before);
+    wheel(&mut test, MouseScrollUnit::Line, 1.0);
+    let after = test.app.world().resource::<Changes>().0;
+    assert!(after > before);
+    step(&mut test.app);
+    assert_eq!(test.app.world().resource::<Changes>().0, after);
+}
+
+#[test]
+fn image_reset_restores_zoom_and_pan() {
+    let mut test = fixture(true);
+    {
+        let mut navigation = test.app.world_mut().resource_mut::<AssetPreviewNavigation>();
+        navigation.image.zoom = 2.0;
+        navigation.image.pan = Vec2::splat(0.1);
+    }
+    test.app.world_mut().spawn((AssetPreviewAction::Reset, AssetPreviewNavigationButton,
+        feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed));
+    step(&mut test.app);
+    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().image, default());
 }
 
 #[test] // 中央画布不依赖右栏，但仍遵守完整文件身份和全局模态输入门。
@@ -258,7 +348,7 @@ fn asset_center_navigation_works_with_hidden_sidebar_and_pinned_source() {
         expanded: Some(super::super::types::ExpandedAssetPreview {
             id: 1,
             path, return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene,
-            view: default(), target: default(), restore_cursor: 0, audio_position: 0.0,
+            view: default(), image: default(), snapping: default(), framed: true, target: default(), restore_cursor: 0, audio_position: 0.0,
         }), ..default()
     });
     test.app.init_resource::<crate::resources::SceneEditorLayoutState>();
@@ -266,18 +356,18 @@ fn asset_center_navigation_works_with_hidden_sidebar_and_pinned_source() {
     test.app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene;
     test.app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("another.json".into());
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
-    let view = test.app.world().resource::<AssetPreviewNavigation>().view;
+    let view = test.app.world().resource::<AssetPreviewNavigation>().image;
     assert!(view.zoom > 1.0);
     assert!(test.app.world().resource::<AssetPreviewNavigation>().owns_wheel());
     assert_eq!(test.app.world().get::<ScrollPosition>(test.panel).unwrap().y, 100.0);
     test.app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = true;
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
-    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view, view);
+    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().image, view);
     test.app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = false;
     test.app.world_mut().resource_mut::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>().active_tab =
         crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene;
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
-    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view, view); // 后台中央标签不接收旧矩形上的滚轮。
+    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().image, view); // 后台中央标签不接收旧矩形上的滚轮。
 }
 
 #[test] // 中央模型右键旋转时拖出画布仍保持捕获，不能移动场景相机。
@@ -291,7 +381,7 @@ fn asset_center_model_drag_keeps_scene_camera_unchanged() {
         expanded: Some(super::super::types::ExpandedAssetPreview {
             id: 1,
             path, return_tab: crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene,
-            view: default(), target: default(), restore_cursor: 0, audio_position: 0.0,
+            view: default(), image: default(), snapping: default(), framed: true, target: default(), restore_cursor: 0, audio_position: 0.0,
         }), ..default()
     });
     test.app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene;
@@ -380,12 +470,16 @@ fn model_drag_outside_canvas_keeps_scene_camera_unchanged_until_release() {
 
 #[test] // 先在其他区域按住右键再移入预览不应抢到控制权。
 fn dragging_from_outside_and_chords_do_not_start_preview_navigation() {
-    let mut mouse = ButtonInput::<MouseButton>::default(); // 没有既有鼠标所有者。
-    mouse.press(MouseButton::Right); // 外部按下。
-    mouse.clear(); // 到达画布前按下边沿已经过去。
-    assert_eq!(begin_preview_drag(false, &mouse), None); // 电平不是新的画布手势。
-    mouse.press(MouseButton::Middle); // 右键尚未松开又按中键。
-    assert_eq!(begin_preview_drag(false, &mouse), None); // 和弦不能抢成模型平移。
+    let mut test = fixture(false);
+    test.app.world_mut().get_mut::<RelativeCursorPosition>(test.canvas).unwrap().cursor_over = false;
+    test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+    step(&mut test.app);
+    test.app.world_mut().get_mut::<RelativeCursorPosition>(test.canvas).unwrap().cursor_over = true;
+    step(&mut test.app);
+    assert!(!test.app.world().resource::<AssetPreviewNavigation>().dragging());
+    test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+    step(&mut test.app);
+    assert!(!test.app.world().resource::<AssetPreviewNavigation>().dragging());
 }
 
 #[test] // 图片的视觉矩阵在高DPI下使用正确逻辑像素且不改Node布局。
@@ -394,7 +488,7 @@ fn image_pan_and_zoom_respect_dpi_without_changing_layout_size() {
     test.app
         .world_mut()
         .resource_mut::<AssetPreviewNavigation>()
-        .view
+        .image
         .zoom = 2.0; // 放大后允许查看边缘。
     test.app
         .world_mut()
@@ -427,10 +521,11 @@ fn image_pan_and_zoom_respect_dpi_without_changing_layout_size() {
 fn resize_preserves_view_and_reset_restores_complete_framing() {
     let mut test = fixture(false); // 使用真实相机应用系统。
     let view = AssetPreviewView {
-        zoom: 2.0,
+        extent: 2.0,
         yaw: 2.2,
         pitch: -0.4,
-        model_pan: Vec3::new(0.2, 0.3, 0.1),
+        center: Vec3::new(0.2, 0.3, 0.1),
+        scene_half_extents: Vec3::ONE,
         ..default()
     }; // 用户已有自定义视角。
     test.app
@@ -452,8 +547,8 @@ fn resize_preserves_view_and_reset_restores_complete_framing() {
     step(&mut test.app); // Changed布局触发一次适配。
     assert_eq!(
         test.app.world().resource::<AssetPreviewNavigation>().view,
-        view
-    ); // 导航参数未被覆盖。
+        AssetPreviewView { render_size: UVec2::new(300, 900), ..view }
+    ); // 导航姿态保留，画布尺寸更新以计算正确的缩放范围。
     assert!(
         test.app
             .world()
@@ -468,19 +563,24 @@ fn resize_preserves_view_and_reset_restores_complete_framing() {
         feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed,         // 本帧真实按下边沿。
     ));
     step(&mut test.app); // 同一帧恢复相机。
-    assert_eq!(
-        test.app.world().resource::<AssetPreviewNavigation>().view,
-        AssetPreviewView::default()
-    ); // 倍率、旋转和平移全部复位。
+    let mut expected = AssetPreviewView::default();
+    expected.set_bounds(Vec3::ZERO, Vec3::ONE);
+    expected.frame(Vec3::ZERO, Vec3::ONE, UVec2::new(300, 900));
+    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view, expected);
+
 }
 
 #[test]
 fn equipment_navigation_only_consumes_wheel_on_visible_scene_sidebar() {
     let mut test = fixture(false);
+    let identity = crate::game_authoring::ExternalPreviewIdentity { domain: "test.author", tab: 1, revision: 1, ticket: 0 };
+    test.app.insert_resource(crate::game_authoring::ExternalAssetPreviewRequest {
+        active: true, identity: Some(identity), ..default()
+    });
     test.app
         .world_mut()
         .resource_mut::<AssetPreviewState>()
-        .external_preview = Some(crate::game_authoring::ExternalPreviewIdentity {domain:"test.author",tab:1,revision:1,ticket:0});
+        .external_preview = Some(identity);
     test.app
         .world_mut()
         .resource_mut::<SceneEditorSidebarState>()
@@ -491,7 +591,7 @@ fn equipment_navigation_only_consumes_wheel_on_visible_scene_sidebar() {
         .world()
         .resource::<AssetPreviewNavigation>()
         .view
-        .zoom;
+        .extent;
     assert_ne!(zoom, 1.0);
     test.app
         .world_mut()
@@ -503,7 +603,7 @@ fn equipment_navigation_only_consumes_wheel_on_visible_scene_sidebar() {
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom,
+            .extent,
         zoom
     );
     test.app
@@ -521,7 +621,7 @@ fn equipment_navigation_only_consumes_wheel_on_visible_scene_sidebar() {
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom,
+            .extent,
         zoom
     );
     assert!(
@@ -559,7 +659,7 @@ fn focus_loss_and_hidden_or_loading_content_disable_input() {
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom,
+            .extent,
         1.0
     ); // 未发生幽灵缩放。
     test.app
@@ -582,7 +682,7 @@ fn focus_loss_and_hidden_or_loading_content_disable_input() {
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom,
+            .extent,
         1.0
     ); // 未修改倍率。
     test.app
@@ -603,7 +703,7 @@ fn focus_loss_and_hidden_or_loading_content_disable_input() {
             .world()
             .resource::<AssetPreviewNavigation>()
             .view
-            .zoom,
+            .extent,
         1.0
     ); // 原视角等待完整模型恢复。
 }
@@ -636,9 +736,10 @@ fn native_tool_preview_navigation_follows_its_right_tool_page() {
     use crate::ui::sidebars::EditorLeftSidebarTab;
     let mut test = fixture(false);
     let host = test.app.world_mut().spawn(DomainToolPreviewHost("test.native")).id();
-    test.app.insert_resource(ExternalAssetPreviewRequest { active:true, host:Some(host), ..default() });
+    let identity = ExternalPreviewIdentity { domain:"test.native", tab:1, revision:1, ticket:0 };
+    test.app.insert_resource(ExternalAssetPreviewRequest { active:true, host:Some(host), identity: Some(identity), ..default() });
     test.app.world_mut().resource_mut::<AssetPreviewState>().external_preview =
-        Some(ExternalPreviewIdentity { domain:"test.native", tab:1, revision:1, ticket:0 });
+        Some(identity);
     test.app.world_mut().resource_mut::<SceneEditorState>().selected_asset = None;
     {
         let mut sidebar = test.app.world_mut().resource_mut::<SceneEditorSidebarState>();
@@ -646,13 +747,13 @@ fn native_tool_preview_navigation_follows_its_right_tool_page() {
         sidebar.right = EditorRightSidebarTab::Tools;
     }
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
-    let zoom = test.app.world().resource::<AssetPreviewNavigation>().view.zoom;
-    assert!(zoom > 1.0, "右侧工具页显示时，唯一预览应接收导航");
+    let zoom = test.app.world().resource::<AssetPreviewNavigation>().view.extent;
+    assert!(zoom < 1.0, "右侧工具页显示时，唯一预览应接收导航");
     assert_eq!(test.app.world().get::<ScrollPosition>(test.panel).unwrap().y, 100.0);
     // 切属性或另一插件后，即使旧画布仍报告悬停，也必须立即归还滚轮。
     test.app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene;
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
-    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view.zoom, zoom);
+    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view.extent, zoom);
     assert_eq!(test.app.world().get::<ScrollPosition>(test.panel).unwrap().y, 73.0);
     {
         let mut sidebar = test.app.world_mut().resource_mut::<SceneEditorSidebarState>();
@@ -660,6 +761,6 @@ fn native_tool_preview_navigation_follows_its_right_tool_page() {
         sidebar.right = EditorRightSidebarTab::Tools;
     }
     wheel(&mut test, MouseScrollUnit::Line, 1.0);
-    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view.zoom, zoom);
+    assert_eq!(test.app.world().resource::<AssetPreviewNavigation>().view.extent, zoom);
     assert_eq!(test.app.world().resource::<SceneEditorViewportState>().extent, 100.0);
 }

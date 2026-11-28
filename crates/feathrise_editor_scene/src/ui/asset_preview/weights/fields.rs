@@ -29,7 +29,7 @@ pub(super) struct ParameterToolbar;
 #[derive(Component, Clone, Copy)]
 pub(super) struct Slot(pub Field);
 
-pub(in crate::ui::asset_preview) fn parameter_toolbar() -> impl Scene {
+pub(crate) fn parameter_toolbar() -> impl Scene {
     bsn! {
         ParameterToolbar
         Node {

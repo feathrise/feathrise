@@ -103,6 +103,7 @@ fn page(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool) 
             handle_brush_numeric_inputs,
             sync_brush_sliders,
             crate::ui::actions::sync_editor_action_button_styles,
+            super::presentation::sync,
             crate::viewport::snapping::sync_buttons,
         )
             .chain()
@@ -218,6 +219,8 @@ fn narrow_map_toolbar_wraps_all_visible_controls_and_returns_to_one_row() {
     use feathrise_editor_ui::EditorButtonClick;
 
     let mut app = page(450.0, 1.0, 1.0, EditorTool::Raise, false);
+    // 公共工具栏输入系统复用场景导航门，夹具也需提供同一个鼠标占用状态。
+    app.init_resource::<SceneEditorNumericScrubMouseGuard>();
     super::install(&mut app);
     for _ in 0..3 {
         tick(&mut app);
@@ -538,6 +541,12 @@ fn current_view_highlight_keeps_original_action_bindings() {
         (EditorView::Side, EditorAction::ViewSide),
     ] {
         app.world_mut().resource_mut::<SceneEditorState>().view = view;
+        let (yaw, pitch) = feathrise_editor_core::viewport::orbit_angles_from_view(view);
+        {
+            let mut viewport = app.world_mut().resource_mut::<crate::resources::SceneEditorViewportState>();
+            viewport.yaw = yaw;
+            viewport.pitch = pitch;
+        }
         tick(&mut app);
         let world = app.world_mut();
         let mut selected = 0;
@@ -1071,10 +1080,9 @@ fn hidden_parameter_area_restores_raw_and_keeps_capture_until_release() {
         tick(&mut app);
     }
     assert_eq!(app.world().resource::<SceneEditorState>().brush_radius, 32.0);
-    assert_eq!(
-        app.world().resource::<ActiveNumericInputScrub>().entity,
-        Some(radius)
-    ); // 业务已取消，但按住周期仍隔离鼠标，不能提前点透到场景。
+    let scrub = app.world().resource::<ActiveNumericInputScrub>();
+    assert!(scrub.entity.is_none()); // 隐藏字段立即取消数值编辑事务。
+    assert!(scrub.owns_mouse()); // 业务已取消，但按住周期仍隔离鼠标，不能提前点透到场景。
     assert!(app.world().get::<NumericInputDisabled>(radius).is_some());
     let world = app.world_mut();
     assert_eq!(
@@ -1088,6 +1096,7 @@ fn hidden_parameter_area_restores_raw_and_keeps_capture_until_release() {
     point_at(&mut app, radius, 0.5 + delta * 2.0);
     tick(&mut app);
     assert_eq!(app.world().resource::<SceneEditorState>().brush_radius, 32.0); // 隐藏后的迟到位移不能覆盖恢复值。
+    assert!(app.world().resource::<ActiveNumericInputScrub>().owns_mouse());
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);
@@ -1098,6 +1107,9 @@ fn hidden_parameter_area_restores_raw_and_keeps_capture_until_release() {
             .entity
             .is_none()
     );
+    assert!(app.world().resource::<ActiveNumericInputScrub>().owns_mouse()); // 松键帧仍由原控件消费。
+    tick(&mut app);
+    assert!(!app.world().resource::<ActiveNumericInputScrub>().owns_mouse());
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .press(MouseButton::Left);
@@ -1110,4 +1122,29 @@ fn hidden_parameter_area_restores_raw_and_keeps_capture_until_release() {
     );
     assert_eq!(app.world().resource::<SceneEditorState>().brush_radius, 32.0);
     assert_eq!(roots(&mut app), controls);
+}
+
+#[test]
+fn constructed_model_without_file_path_uses_the_same_toolbar() {
+    use crate::{game_authoring::ExternalPreviewIdentity,
+        ui::asset_preview::{AssetPreviewState, types::{AssetPreviewContent, AssetPreviewPhase}},
+        viewport::components::ViewportHost};
+    let mut app = page(360.0, 1.0, 1.0, EditorTool::Inspect, false);
+    let shell = app.world_mut().spawn((ViewportToolbarShell(ViewportHost::Asset), Node {
+        display: Display::None, ..default()
+    })).id();
+    app.insert_resource(AssetPreviewState {
+        external_preview: Some(ExternalPreviewIdentity { domain: "test", tab: 1, revision: 1, ticket: 0 }),
+        content: AssetPreviewContent::Model {
+            handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Loading,
+        },
+        ..default()
+    });
+    tick(&mut app);
+    assert_eq!(app.world().get::<Node>(shell).unwrap().display, Display::Flex);
+    app.world_mut().resource_mut::<AssetPreviewState>().content = AssetPreviewContent::Image {
+        handle: default(), phase: AssetPreviewPhase::Ready,
+    };
+    tick(&mut app);
+    assert_eq!(app.world().get::<Node>(shell).unwrap().display, Display::None);
 }

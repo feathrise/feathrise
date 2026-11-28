@@ -184,9 +184,6 @@ pub struct PoseGesture {
 #[derive(Clone)]
 pub enum TimelineGestureKind {
     Scrub,
-    Pan {
-        start: f32,
-    },
     Move {
         selection: KeySelection,
         delta: f32,
@@ -233,7 +230,9 @@ pub struct AnimationView {
     pub selected_channel: Option<usize>,
     pub selected_key: Option<usize>,
     pub channel_count: usize,
+    pub tree_count: usize,
     pub page: usize,
+    pub page_size: usize,
     pub rows: Vec<AnimationChannelView>,
     pub key_time: Option<f32>,
     pub key_values: Vec<f32>,
@@ -241,7 +240,6 @@ pub struct AnimationView {
     pub start: f32,
     pub span: f32,
     pub bone_name: String,
-    pub selected_bone_only: bool,
     pub auto_key: bool,
     pub pose_tool: PoseTool,
     pub pose_dirty: bool,
@@ -254,7 +252,8 @@ pub struct AnimationView {
 }
 
 pub struct AnimationChannelView {
-    pub index: usize,
+    pub index: Option<usize>,
+    pub group: Option<(usize, bool)>,
     pub name: String,
     pub path: String,
     pub keys: Vec<AnimationKeyView>,

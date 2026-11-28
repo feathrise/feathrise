@@ -6,9 +6,9 @@ mod resources;
 pub(crate) mod types;
 mod ui;
 pub(crate) use components::ViewShadingRoot;
-pub(crate) use components::{ShadingHost, ShadingToolbarRoot};
+pub(crate) use components::ShadingHost;
 pub(crate) use resources::AssetPreviewShadingState;
-pub(crate) use ui::{ShadingClicks, spawn_toolbar};
+pub(crate) use ui::Pointer;
 
 /// 单测与显式窗口验收转发原可见四球按钮的点击协议，不直接改ShadingState。
 #[cfg(any(test, feature = "validation"))]
@@ -94,8 +94,12 @@ pub(crate) fn install_snapshot_controls(app: &mut App) {
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<resources::ShadingState>()
+        .init_resource::<AssetPreviewShadingState>()
         .add_plugins(render::ShadingRenderPlugin)
-        .add_systems(Update, ui::setup.in_set(crate::SceneEditorSystemSet::Tasks))
+        .add_systems(Update, ui::setup)
+        .add_systems(Update, camera::sync_source_environment
+            .after(feathrise_atmosphere::WorldTimeSystemSet::ApplyLighting)
+            .after(crate::SceneEditorSystemSet::Presentation))
         .add_systems(
             Update,
             ui::close_menu_escape
@@ -113,7 +117,7 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (ui::style, ui::place_overlays, crate::ui::placement_transform::sync_lod_preview_request, camera::sync)
+            (ui::sync_toolbar_visibility, ui::style, ui::place_overlays, crate::ui::placement_transform::sync_lod_preview_request, camera::sync)
                 .chain()
                 .in_set(crate::SceneEditorSystemSet::Presentation),
         );

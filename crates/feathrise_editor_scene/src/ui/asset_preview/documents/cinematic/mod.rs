@@ -43,7 +43,7 @@ struct Job {
     editing: bool,
 }
 #[derive(Resource, Default)]
-struct Studio {
+pub(crate) struct Studio {
     key: Option<Identity>,
     timeline: Option<Arc<Timeline>>,
     job: Option<Job>,
@@ -114,6 +114,11 @@ fn active(doc: &DocumentState) -> Option<Identity> {
         generation: d.generation,
         revision: d.revision,
     })
+}
+
+/// 演出文档的观察画面借用场景视口；试播时镜头姿态由演出数据接管。
+pub(crate) fn viewport_navigation_active(studio: &Studio, documents: &DocumentState) -> bool {
+    !studio.previewing && active(documents).is_some()
 }
 fn start(s: &mut Studio, documents: &DocumentState, edit: Option<Edit>) -> Result<(), String> {
     let d = documents.current().ok_or("等待演出加载")?;

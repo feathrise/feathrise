@@ -323,6 +323,110 @@ def restore_mode(active, mode):
             bpy.ops.object.mode_set(mode=mode)
 
 
+def open_asset_file(source, plugin_path):
+    # 导入前冻结源版本；首次保存仍由 Blender 询问 Blend 路径。
+    source = source.resolve()
+    expected = initial_digest(source)
+    original, _ = read_glb_json(source)
+    plugin, export, saved_path = load_exporter(plugin_path)
+    set_target = plugin.get("set_glb_export_path_override")
+    clear_target = plugin.get("clear_glb_export_path_override")
+    if not callable(set_target) or not callable(clear_target):
+        raise RuntimeError("项目 Blender 插件缺少受检导出入口。")
+
+    # 文件入口也可能直接打开场景主 GLB，复用主场景的根标记和动画元数据保护。
+    scenes = original.get("scenes", ())
+    scene_index = original.get("scene", 0)
+    roots = scenes[scene_index].get("nodes", ()) if 0 <= scene_index < len(scenes) else ()
+    nodes = original.get("nodes", ())
+    markers = [(nodes[index].get("extras") or {}).get("feathrise_scene_id") for index in roots
+               if "feathrise_scene_id" in (nodes[index].get("extras") or {})]
+    scene_id = markers[0] if markers else None
+    original_root = main_scene_extras(original, scene_id) if markers else None
+    version = original_root["feathrise_scene_version"] if original_root is not None else None
+    draft = original_root.get("feathrise_scene_animation_draft") if original_root is not None else None
+    animations = original.get("animations", ())
+    metadata, signatures = {}, {}
+    if original_root is not None:
+        for index, clip in enumerate(animations):
+            extra = {key: value for key, value in (clip.get("extras") or {}).items() if key.startswith("feathrise_")}
+            if extra:
+                metadata[index] = extra
+            signature = clip_signature(original, clip)
+            if signature is not None:
+                signatures.setdefault(signature, []).append(index)
+    span = import_model(source, builtin_seed=False, require_mesh=False)
+    if span is not None:
+        frame_model(span)
+    marker = f"feathrise_session_{uuid.uuid4().hex}"
+    tagged = tag_scene_animations(len(animations), metadata, marker) if original_root is not None else set()
+    if initial_digest(source) != expected:
+        raise RuntimeError("导入期间 GLB 已被其他程序修改，请重新打开。")
+
+    @bpy.app.handlers.persistent
+    def saved(*args):
+        blend = saved_path(args)
+        if blend is None or blend.suffix.casefold() != ".blend":
+            return
+        nonlocal expected
+        target = blend.with_suffix(".glb")
+        same_source = target.resolve() == source
+        candidate = source.with_name(f".{source.stem}.{uuid.uuid4().hex}.glb") if same_source else None
+        active = bpy.context.view_layer.objects.active
+        mode = active.mode if active else "OBJECT"
+        try:
+            if same_source:
+                if initial_digest(source) != expected:
+                    raise RuntimeError("源 GLB 已被其他程序修改，未覆盖原文件。")
+                # 插件捕获内部错误，所以校验新暂存文件，再核对源摘要后才原子替换。
+                try:
+                    set_target(candidate)
+                    export(*args)
+                finally:
+                    clear_target()
+                check_export(candidate, None)
+                if original_root is not None:
+                    document, old_header_size = read_glb_json(candidate)
+                    root = main_scene_extras(document, scene_id)
+                    if root["feathrise_scene_version"] != version:
+                        raise RuntimeError("导出的主场景格式版本不同。")
+                    clips_changed = restore_scene_animations(signatures, document, metadata, marker, tagged)
+                    draft_changed = restore_scene_animation_draft(draft, root, document.get("animations", ()))
+                    if clips_changed or draft_changed:
+                        write_glb_json(candidate, document, old_header_size)
+                next_digest = initial_digest(candidate)
+                if initial_digest(source) != expected:
+                    raise RuntimeError("导出期间源 GLB 已被其他程序修改，未覆盖原文件。")
+                os.replace(candidate, source)
+                expected = next_digest
+            else:
+                # 另存仍按插件约定写入 Blend 同目录；旧文件未更新即视为导出失败。
+                previous = file_identity(target)
+                export(*args)
+                check_export(target, previous)
+            print(f"[Feathrise 建模] 已更新 GLB：{target}", flush=True)
+        except Exception as error:
+            print(f"[Feathrise 建模] GLB 导出失败：{error}", file=sys.stderr, flush=True)
+            if not bpy.app.background:
+                message = str(error)
+                manager = bpy.context.window_manager
+                window = bpy.context.window or next(iter(manager.windows), None)
+                if window is not None:
+                    # save_post 可能没有当前窗口，回到实际窗口上下文才能显示错误。
+                    with bpy.context.temp_override(window=window):
+                        manager.popup_menu(
+                            lambda menu, _context: menu.layout.label(text=message),
+                            title="GLB 导出失败", icon="ERROR",
+                        )
+        finally:
+            if candidate is not None:
+                candidate.unlink(missing_ok=True)
+            restore_mode(active, mode)
+
+    bpy.app.handlers.save_post.append(saved)
+    print(f"[Feathrise 建模] 已导入 GLB：{source}", flush=True)
+
+
 def start_session(directory, source, plugin_path):
     blend_path = directory / "model.blend"
     glb_path = directory / "model.glb"
@@ -389,6 +493,8 @@ if __name__ == "__main__":
         raise RuntimeError("Blender 未能准备空白建模场景。")
     if len(arguments) == 6 and arguments[3] == "main_scene":
         open_main_scene(directory, source, plugin_path, arguments[4], arguments[5])
+    elif len(arguments) == 4 and arguments[3] == "asset_file":
+        open_asset_file(source, plugin_path)
     else:
         window = bpy.context.window or next(iter(bpy.context.window_manager.windows), None)
         with bpy.context.temp_override(window=window):

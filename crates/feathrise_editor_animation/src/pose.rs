@@ -178,7 +178,6 @@ pub(super) fn input(
         {
             if let Some(s) = state.current_mut() {
                 s.select_node(node);
-                s.bone_filter = true;
             }
             state.changed();
         }

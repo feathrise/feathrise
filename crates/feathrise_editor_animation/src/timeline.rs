@@ -4,20 +4,141 @@ use feathrise_editor_ui::{UiInteraction, animation_timeline};
 use feathrise_editor_animation_model::{host::AnimationHost, media::{AssetPreviewWorkspace, AssetPreviewState}};
 use super::{components::*, context::AnimationContext, editing::Command, resources::*, types::*};
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
     prelude::*,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::EditorKeyBinding;
+use feathrise_editor_core::{EditorKeyBinding, animation_timeline::{ROW_HEIGHT, Viewport, viewport_capacity}};
 
-pub(super) fn zoom(state: &mut AnimationEditorState, lines: f32, anchor: f32) {
-    let fps = state.fps as f32;
-    if let Some(s) = state.current_mut() {
-        let fixed = s.window_start + s.window_span * anchor;
-        s.window_span = (s.window_span * (-lines * 0.2).exp()).clamp(2.0 / fps, 100_000.0);
-        s.window_start = (fixed - s.window_span * anchor).max(0.0);
+fn viewport(session: &Session) -> Viewport {
+    Viewport { start: session.window_start, span: session.window_span,
+        page: session.page, page_size: session.page_size }
+}
+
+fn apply_viewport(session: &mut Session, view: Viewport) {
+    session.window_start = view.start;
+    session.window_span = view.span;
+    session.page = view.page;
+    session.page_size = view.page_size;
+}
+
+/// 宿主只映射会话字段，滚动、缩放和平移算法与场景时间轴共用。
+pub(super) fn navigate(state: &mut AnimationEditorState, change: impl FnOnce(&mut Viewport, f32, u32)) {
+    let fps = state.fps;
+    if let Some(session) = state.current_mut() {
+        let duration = session.metadata.durations.get(session.clip).copied().unwrap_or(0.0);
+        let mut view = viewport(session);
+        change(&mut view, duration, fps);
+        apply_viewport(session, view);
     }
     state.changed();
+}
+
+pub(super) fn zoom(state: &mut AnimationEditorState, lines: f32, anchor: f32) {
+    navigate(state, |view, duration, fps| view.zoom(duration, fps, lines, anchor));
+}
+
+/// GLB 来源和片段稳定时，滚动与平移不会因视区重绘改变捕获身份。
+#[derive(Resource, Default)]
+pub(super) struct InputBinding {
+    identity: Option<(std::path::PathBuf, usize, u64)>,
+    generation: u64,
+}
+
+fn input_identity(state: &AnimationEditorState) -> Option<(std::path::PathBuf, usize, u64)> {
+    Some((state.source()?.to_owned(), state.current()?.clip, state.source_revision()))
+}
+
+pub(super) fn prepare_view_input(
+    context: AnimationContext, preview: Res<AssetPreviewState>, media: Res<AssetPreviewWorkspace>,
+    documents: Res<AnimationHost>, state: Res<AnimationEditorState>, mut binding: ResMut<InputBinding>,
+    mut targets: Query<&mut animation_timeline::TimelineViewInput, With<AnimationChannels>>,
+) {
+    let Ok(mut target) = targets.single_mut() else { return; };
+    let available = state.visible() && !state.weight_rest_active() && context.available(&preview, &media)
+        && context.source_matches(&state, &preview, &media, documents.asset_root());
+    let identity = available.then(|| input_identity(&state)).flatten();
+    if binding.identity != identity {
+        binding.identity = identity;
+        binding.generation = binding.generation.wrapping_add(1);
+    }
+    target.identity = binding.generation;
+    target.available = binding.identity.is_some();
+    target.can_start = !state.busy() && state.gesture.is_none() && state.drag.is_none()
+        && !state.pose_mouse_owned && !context.host.scene_dragging
+        && context.numeric.as_ref().is_none_or(|value| value.entity.is_none())
+        && context.numeric_text.as_ref().is_none_or(|value| value.entity.is_none())
+        && context.text.as_ref().is_none_or(|value| !value.block_shortcuts);
+    target.allow_shortcuts = !context.text_input_focused();
+    if let Some(session) = state.current() {
+        target.duration = session.metadata.durations.get(session.clip).copied().unwrap_or(0.0);
+        target.fps = state.fps;
+        target.rows = session.tree_len();
+        target.viewport = viewport(session);
+    }
+}
+
+/// 只接收仍属于当前 GLB/片段的公共输入结果，关键帧事务继续由作者会话处理。
+pub(super) fn apply_view_input(
+    binding: Res<InputBinding>, mut state: ResMut<AnimationEditorState>,
+    targets: Query<&animation_timeline::TimelineViewInput, With<AnimationChannels>>,
+) {
+    let Ok(target) = targets.single() else { return; };
+    if !target.available || target.identity != binding.generation || binding.identity != input_identity(&state) { return; }
+    state.wheel_owned |= target.wheel_owned;
+    state.mouse_owned |= target.mouse_owned;
+    if target.changed && !state.busy() {
+        if let Some(session) = state.current_mut() { apply_viewport(session, target.viewport); }
+        if !target.panning && !target.mouse_owned { state.changed(); }
+    }
+    if target.pan_finished { state.changed(); }
+}
+
+/// 空白占位高度提供真实滚动范围，行池只随可见高度增减，不随整份动画增长。
+pub(super) fn sync_channels(
+    mut commands: Commands,
+    mut state: ResMut<AnimationEditorState>,
+    curve: Option<Res<super::curve_editor::CurveEditor>>,
+    mut viewport: Query<(&ComputedNode, &mut ScrollPosition), With<AnimationChannels>>,
+    mut layout: Query<(&mut Node, Has<AnimationChannelContent>, Has<AnimationChannelFooter>), Or<(With<AnimationChannelContent>, With<AnimationChannelRows>, With<AnimationChannelFooter>)>>,
+    row_host: Query<Entity, With<AnimationChannelRows>>,
+    rows: Query<(Entity, &AnimationRow)>,
+) {
+    let footer_height = if curve.as_ref().is_some_and(|curve| curve.open_for(&state)) { 160.0 } else { 52.0 };
+    let Ok((computed, mut scroll)) = viewport.single_mut() else { return; };
+    if computed.size().y <= 0.0 { return; }
+    let Some(session) = state.current_mut() else { return; };
+    let height = computed.size().y * computed.inverse_scale_factor();
+    let visible = viewport_capacity(height);
+    let count = session.tree_len();
+    let page = session.page.min(count.saturating_sub(visible));
+    let changed = page != session.page || visible != session.page_size;
+    session.page = page;
+    session.page_size = visible;
+    if let Ok(host) = row_host.single() {
+        let required = visible.min(count.max(1));
+        let allocated = rows.iter().map(|(_, row)| row.0 + 1).max().unwrap_or(0);
+        for (entity, row) in &rows {
+            if row.0 >= required { commands.entity(entity).despawn(); }
+        }
+        for slot in allocated..required {
+            commands.spawn_scene(super::scene::channel(slot)).insert(ChildOf(host));
+        }
+    }
+    let top = page as f32 * ROW_HEIGHT;
+    // 保留不足一行的余量，末页不会被 Bevy 的滚动边界挤回半行。
+    let padding = (height - visible as f32 * ROW_HEIGHT).max(0.0);
+    scroll.y = top;
+    for (mut node, content, footer) in &mut layout {
+        if content {
+            let height = px(count as f32 * ROW_HEIGHT + padding);
+            if node.height != height { node.height = height; }
+        } else if footer {
+            if node.height != px(footer_height) { node.height = px(footer_height); }
+        } else if node.top != px(top) {
+            node.top = px(top);
+        }
+    }
+    if changed { state.changed(); }
 }
 
 pub(super) fn input(
@@ -27,8 +148,8 @@ pub(super) fn input(
     documents: Res<AnimationHost>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
-    mut wheels: MessageReader<MouseWheel>,
     mut state: ResMut<AnimationEditorState>,
+    channels: Query<(&ComputedNode, &RelativeCursorPosition), With<AnimationChannels>>,
     tracks: Query<(
         Entity,
         &AnimationTrack,
@@ -37,24 +158,6 @@ pub(super) fn input(
         &UiInteraction,
     )>,
 ) {
-    let wheel: f32 = wheels
-        .read()
-        .filter(|e| {
-            context
-                .windows
-                .single()
-                .ok()
-                .is_some_and(|(id, _)| id == e.window)
-        })
-        .map(|e| {
-            if e.unit == MouseScrollUnit::Pixel {
-                e.y / 27.0
-            } else {
-                e.y
-            }
-        })
-        .filter(|y| y.is_finite())
-        .sum();
     let available = state.visible()
         && !state.weight_rest_active()
         && context.available(&preview, &media)
@@ -62,7 +165,6 @@ pub(super) fn input(
     let pressed = |key| keyboard.as_ref().is_some_and(|keys| keys.pressed(key));
     let just = |key| keyboard.as_ref().is_some_and(|keys| keys.just_pressed(key));
     let ctrl = pressed(KeyCode::ControlLeft) || pressed(KeyCode::ControlRight);
-    let shift = pressed(KeyCode::ShiftLeft) || pressed(KeyCode::ShiftRight);
     if !available || just(KeyCode::Escape) {
         state.mouse_owned |= state.gesture.take().is_some();
         return;
@@ -93,12 +195,6 @@ pub(super) fn input(
                     let fps = state.fps as f32;
                     state.seek((time * fps).round() / fps);
                 }
-                TimelineGestureKind::Pan { start } => {
-                    if let Some(s) = state.current_mut() {
-                        s.window_start =
-                            (*start - (at.x - gesture.cursor.x) * s.window_span).max(0.0);
-                    }
-                }
                 TimelineGestureKind::Move { delta: value, .. } => {
                     // 四像素以内视为点击抖动，避免长动作缩小时轻点就移动一帧。
                     *value = if ((at.x - gesture.cursor.x) * node.size().x).abs() < 4.0 {
@@ -115,7 +211,7 @@ pub(super) fn input(
                         + (at.y - gesture.cursor.y) * node.size().y
                             / (24.0 / node.inverse_scale_factor()))
                     .round() as isize)
-                        .clamp(0, CHANNEL_SLOTS as isize - 1)
+                        .clamp(0, s.page_size.saturating_sub(1) as isize)
                         as usize;
                 }
             }
@@ -141,11 +237,9 @@ pub(super) fn input(
                 if let Some(s) = state.current_mut() {
                     for (row, channel) in s.visible_channels().into_iter().enumerate() {
                         if row >= gesture.row.min(end_row) && row <= gesture.row.max(end_row) {
-                            additive.0.push((
-                                channel,
-                                gesture.time.min(end_time),
-                                gesture.time.max(end_time),
-                            ));
+                            if let Some(channel) = channel {
+                                additive.0.push((channel, gesture.time.min(end_time), gesture.time.max(end_time)));
+                            }
                         }
                     }
                     s.selected = additive;
@@ -167,17 +261,15 @@ pub(super) fn input(
     {
         return;
     }
+    let channel_view = channels.iter().find(|(node, cursor)| node.size().min_element() > 0.0 && cursor.cursor_over());
     let hovered = tracks.iter().find(|(_, track, node, cursor, interaction)| {
         track.binding == state.revision
             && node.size().min_element() > 0.0
             && cursor.cursor_over()
             && **interaction != UiInteraction::None
     });
-    // 快捷键只在时间轴悬停时处理，不抢资产列表、搜索框或场景撤销。
-    let Some((entity, track, node, cursor, _)) = hovered else {
-        return;
-    };
-    state.wheel_owned = true;
+    // 名称列也属于时间轴；快捷键仍不抢其他面板或文字焦点。
+    if hovered.is_none() && channel_view.is_none() { return; }
     // 只消费已声明的完整和弦，Alt/Super及多余修饰键仍归原焦点所有；鼠标点击仍可自然切焦。
     let shortcut = (!context.text_input_focused()).then(|| keyboard.as_ref()).flatten().and_then(|keys| {
         [
@@ -187,7 +279,6 @@ pub(super) fn input(
             (KeyCode::KeyZ, true, true, AnimationAction::Redo),
             (KeyCode::Delete, false, false, AnimationAction::DeleteKey),
             (KeyCode::Space, false, false, AnimationAction::TogglePlayback),
-            (KeyCode::Home, false, false, AnimationAction::FitTimeline),
         ].into_iter().find_map(|(key, control, shift, action)| {
             EditorKeyBinding { key, control, shift, alt: false }.just_pressed(keys).then_some((key, action))
         })
@@ -207,27 +298,12 @@ pub(super) fn input(
     if busy {
         return;
     } // 后台工作中只保留悬停的输入归属，不定位、滚动或启动第二个作者事务。
+    let Some((entity, track, node, cursor, _)) = hovered else { return; };
     let Some(at) = cursor.normalized else {
         return;
     };
-    if wheel != 0.0 {
-        if shift {
-            if let Some(s) = state.current_mut() {
-                s.window_start = (s.window_start - wheel * s.window_span * 0.1).max(0.0);
-            }
-            state.changed();
-        } else {
-            zoom(&mut state, wheel, (at.x + 0.5).clamp(0.0, 1.0));
-        }
-        return;
-    }
-    let button = if mouse.just_pressed(MouseButton::Middle) {
-        MouseButton::Middle
-    } else if mouse.just_pressed(MouseButton::Left) {
-        MouseButton::Left
-    } else {
-        return;
-    };
+    if !mouse.just_pressed(MouseButton::Left) { return; }
+    let button = MouseButton::Left;
     if [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
         .into_iter()
         .any(|other| other != button && (mouse.pressed(other) || mouse.just_released(other)))
@@ -241,17 +317,14 @@ pub(super) fn input(
     }
     let time = animation_timeline::cursor_time(s.window_start, s.window_span, at.x).max(0.0);
     let mut kind = TimelineGestureKind::Scrub;
-    if button == MouseButton::Middle {
-        kind = TimelineGestureKind::Pan {
-            start: s.window_start,
-        };
-    } else if let Some(row) = track.row.filter(|_| editable) {
-        let Some(channel) = s.visible_channels().get(row).copied() else {
-            return;
-        };
-        let keys = &s.document.clips[s.clip].channels[channel].keys;
-        let hit = animation_timeline::nearest_key(keys, time, 8.0 / node.size().x * s.window_span, |key| key.time);
-        if let Some(index) = hit {
+    if let Some(row) = track.row.filter(|_| editable) {
+        let hit = s.visible_channels().get(row).copied().flatten().and_then(|channel| {
+            let keys = &s.document.clips[s.clip].channels[channel].keys;
+            animation_timeline::nearest_key(keys, time, 8.0 / node.size().x * s.window_span, |key| key.time)
+                .map(|index| (channel, index))
+        });
+        if let Some((channel, index)) = hit {
+            let keys = &s.document.clips[s.clip].channels[channel].keys;
             let key_time = keys[index].time;
             let s = state.current_mut().unwrap();
             if ctrl {
@@ -260,6 +333,8 @@ pub(super) fn input(
                 s.selected = KeySelection::single(channel, key_time);
             }
             s.channel = Some(channel);
+            // 通道树同时显示多个骨骼，选中关键帧时姿势工具也要指向同一骨骼。
+            s.selected_node = Some(s.document.clips[s.clip].channels[channel].node);
             s.key = Some(index);
             if s.pose.is_none() {
                 s.position = key_time;
@@ -300,16 +375,30 @@ pub(super) fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
     fn fixture(row: Option<usize>) -> (App, Entity) {
         let (mut app, _, _) = super::super::editor_tests::app_context();
         app.init_resource::<ButtonInput<KeyCode>>()
-            .add_systems(Update, input);
+            .init_resource::<InputBinding>()
+            .add_plugins(animation_timeline::TimelineDockInputPlugin)
+            .add_systems(Update, prepare_view_input.in_set(animation_timeline::TimelineViewInputSet::Prepare))
+            .add_systems(Update, apply_view_input.in_set(animation_timeline::TimelineViewInputSet::Apply))
+            .add_systems(Update, input.after(animation_timeline::TimelineViewInputSet::Apply))
+            ;
+        app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
+        let dock = app.world_mut().spawn(animation_timeline::TimelineViewRoot).id();
+        app.world_mut().spawn((
+            AnimationChannels, animation_timeline::TimelineViewInput::default(), ChildOf(dock), InheritedVisibility::VISIBLE,
+            ComputedNode { size: Vec2::new(400.0, 48.0), inverse_scale_factor: 1.0, ..default() },
+            RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) },
+        ));
         let revision = app.world().resource::<AnimationEditorState>().revision;
         app.world_mut()
             .resource_mut::<AnimationEditorState>()
             .current_mut()
             .unwrap()
             .window_span = 2.0;
+        app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().page = 1;
         let entity = app
             .world_mut()
             .spawn((
@@ -317,6 +406,7 @@ mod tests {
                     row,
                     binding: revision,
                 },
+                animation_timeline::TimelineLane, ChildOf(dock), InheritedVisibility::VISIBLE,
                 ComputedNode {
                     size: Vec2::new(400., 24.),
                     inverse_scale_factor: 1.,
@@ -341,6 +431,190 @@ mod tests {
     fn refresh_track_binding(app: &mut App, track: Entity) {
         let revision = app.world().resource::<AnimationEditorState>().revision;
         app.world_mut().get_mut::<AnimationTrack>(track).unwrap().binding = revision;
+    }
+
+    fn window(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>();
+        query.single(world).unwrap()
+    }
+
+    fn over_channels(app: &mut App) {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<&mut RelativeCursorPosition, With<AnimationChannels>>();
+        query.single_mut(world).unwrap().cursor_over = true;
+    }
+
+    #[test]
+    fn repeated_zoom_is_bounded_by_clip_and_fit_recovers_from_nonfinite_view() {
+        let (mut app, _) = fixture(Some(0));
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        for _ in 0..200 {
+            zoom(&mut state, -1.0, 0.5);
+        }
+        let session = state.current().unwrap();
+        assert_eq!((session.window_start, session.window_span), (0.0, 2.0));
+        for _ in 0..200 { zoom(&mut state, 1.0, 0.5); }
+        assert!((state.current().unwrap().window_span - 2.0 / 30.0).abs() < 1e-6);
+        super::super::control::action(&mut state, AnimationAction::FitTimeline);
+        assert_eq!((state.current().unwrap().window_start, state.current().unwrap().window_span), (0.0, 2.0));
+        let session = state.current_mut().unwrap();
+        session.window_start = f32::INFINITY;
+        session.window_span = f32::NAN;
+        zoom(&mut state, f32::NAN, 0.5);
+        assert_eq!((state.current().unwrap().window_start, state.current().unwrap().window_span), (0.0, 2.0));
+        zoom(&mut state, f32::MAX, 0.5);
+        assert!(state.current().unwrap().window_start.is_finite());
+        assert!(state.current().unwrap().window_span.is_finite());
+    }
+
+    #[test]
+    fn wheel_moves_channel_rows_without_zoom_and_ctrl_wheel_still_zooms() {
+        let (mut app, track) = fixture(Some(0));
+        let window = window(&mut app);
+        over_channels(&mut app);
+        let wheel = |app: &mut App, y| {
+            app.world_mut().resource_mut::<Messages<MouseWheel>>().write(MouseWheel {
+                unit: MouseScrollUnit::Line, x: 0.0, y, window,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+            app.update();
+        };
+        wheel(&mut app, -1.0);
+        let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+        assert!(session.page > 1);
+        assert_eq!((session.window_start, session.window_span), (0.0, 2.0));
+        refresh_track_binding(&mut app, track);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+        wheel(&mut app, 1.0);
+        assert!(app.world().resource::<AnimationEditorState>().current().unwrap().window_span < 2.0);
+    }
+
+    #[test]
+    fn horizontal_pan_can_reach_beyond_the_clip_and_fit_returns_to_it() {
+        let (mut app, track) = fixture(None);
+        let window = window(&mut app);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+        app.world_mut().resource_mut::<Messages<MouseWheel>>().write(MouseWheel {
+            unit: MouseScrollUnit::Line, x: 0.0, y: -50.0, window,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        });
+        app.update();
+        assert!((app.world().resource::<AnimationEditorState>().current().unwrap().window_start - 10.0).abs() < 1e-5);
+        refresh_track_binding(&mut app, track);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+        cursor(&mut app, track, 0.0, 0.0);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        assert!((state.position() - 11.0).abs() < 1e-5);
+        super::super::control::action(&mut state, AnimationAction::FitTimeline);
+        assert_eq!((state.current().unwrap().window_start, state.current().unwrap().window_span), (0.0, 2.0));
+    }
+
+    #[test]
+    fn middle_pan_keeps_capturing_multiple_frames_until_release() {
+        let (mut app, track) = fixture(None);
+        app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().window_start = 1.0;
+        cursor(&mut app, track, 0.0, 0.0);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        let revision = app.world().resource::<AnimationEditorState>().revision;
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+        for (x, expected) in [(-0.1, 1.2), (-0.25, 1.5), (-0.4, 1.8)] {
+            cursor(&mut app, track, x, 0.0);
+            app.update();
+            let state = app.world().resource::<AnimationEditorState>();
+            assert!(state.gesture.is_none()); // 中键由公共控制器持有，不创建关键帧手势。
+            assert_eq!(state.revision, revision);
+            assert!((state.current().unwrap().window_start - expected).abs() < 1e-5);
+        }
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Middle);
+        app.update();
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(state.gesture.is_none() && state.pending.is_none());
+        assert!(!state.current().unwrap().dirty());
+    }
+
+    #[test]
+    fn channel_name_column_accepts_zoom_and_horizontal_pan() {
+        let (mut app, track) = fixture(Some(0));
+        app.world_mut().get_mut::<RelativeCursorPosition>(track).unwrap().cursor_over = false;
+        over_channels(&mut app);
+        let window = window(&mut app);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+        app.world_mut().resource_mut::<Messages<MouseWheel>>().write(MouseWheel {
+            unit: MouseScrollUnit::Line, x: 0.0, y: 1.0, window,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        });
+        app.update();
+        let before = viewport(app.world().resource::<AnimationEditorState>().current().unwrap());
+        assert!(before.span < 2.0 && before.start > 0.0);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+        app.world_mut().resource_mut::<Messages<MouseWheel>>().write(MouseWheel {
+            unit: MouseScrollUnit::Line, x: 0.0, y: -1.0, window,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        });
+        app.update();
+        let after = viewport(app.world().resource::<AnimationEditorState>().current().unwrap());
+        assert!(after.start > before.start);
+        assert_eq!(after.span, before.span);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Home);
+        app.update();
+        let view = viewport(app.world().resource::<AnimationEditorState>().current().unwrap());
+        assert_eq!((view.start, view.span), (0.0, 2.0));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Home);
+        refresh_track_binding(&mut app, track);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        assert!(app.world().resource::<AnimationEditorState>().owns_mouse());
+        cursor(&mut app, track, -0.75, 0.0);
+        app.update();
+        assert!(app.world().resource::<AnimationEditorState>().current().unwrap().window_start > 0.0);
+    }
+
+    #[test]
+    fn paging_uses_the_actual_channel_viewport_height() {
+        let (mut app, _) = fixture(None);
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = state.current_mut().unwrap();
+        session.page = 0;
+        session.page_size = 2;
+        assert!(session.tree_len() > 2);
+        super::super::control::action(&mut state, AnimationAction::NextChannelPage);
+        assert_eq!(state.current().unwrap().page, 2);
+        super::super::control::action(&mut state, AnimationAction::PreviousChannelPage);
+        assert_eq!(state.current().unwrap().page, 0);
+    }
+
+    #[test]
+    fn selecting_another_bones_key_updates_the_pose_target() {
+        let (mut app, track) = fixture(Some(2));
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let session = state.current_mut().unwrap();
+            assert_eq!(session.visible_channels()[2], Some(1));
+            session.selected_node = Some(0);
+        }
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let state = app.world().resource::<AnimationEditorState>();
+        let session = state.current().unwrap();
+        assert_eq!((session.selected_node, session.channel, session.key), (Some(1), Some(1), Some(0)));
+        assert!(matches!(state.gesture.as_ref().map(|g| &g.kind), Some(TimelineGestureKind::Move { .. })));
+        assert!(app.world().get::<AnimationTrack>(track).is_some());
+    }
+
+    #[test]
+    fn group_row_blank_space_starts_a_box_selection() {
+        let (mut app, _) = fixture(Some(0));
+        app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().page = 0;
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(matches!(state.gesture.as_ref().map(|g| &g.kind), Some(TimelineGestureKind::Box { .. })));
     }
 
     #[test]

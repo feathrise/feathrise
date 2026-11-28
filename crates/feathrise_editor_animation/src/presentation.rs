@@ -1,6 +1,6 @@
 //! 固定动作表只投影有界快照；更新身份时取消旧点击和数字缓冲，防止跨动作误写。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{UiInteraction, animation_timeline};
 use feathrise_editor_animation_model::media::AssetPreviewSubAssetPanel;
 use super::{
     components::*,
@@ -41,12 +41,6 @@ fn button_label(
         AnimationAction::FitTimeline => "适配".into(),
         AnimationAction::ZoomIn => "＋".into(),
         AnimationAction::ZoomOut => "－".into(),
-        AnimationAction::ToggleBoneFilter => if view.selected_bone_only {
-            "所选骨骼"
-        } else {
-            "全部通道"
-        }
-        .into(),
         AnimationAction::PreviousBone => "上骨骼".into(),
         AnimationAction::NextBone => "下骨骼".into(),
         AnimationAction::MovePose => "移动 G".into(),
@@ -128,7 +122,7 @@ fn enabled(
         AnimationAction::NextClip => direct_source && view.clip_index + 1 < view.clip_count,
         AnimationAction::BindSelectedModel => direct_source,
         AnimationAction::PreviousChannelPage => view.page > 0,
-        AnimationAction::NextChannelPage => (view.page + 1) * CHANNEL_SLOTS < view.channel_count,
+        AnimationAction::NextChannelPage => view.page.saturating_add(view.page_size) < view.tree_count,
         AnimationAction::CycleInterpolation => {
             author && view.selected_channel.is_some() && !view.pose_dirty
         }
@@ -270,14 +264,15 @@ pub(super) fn sync(
 ) {
     let view = state.view();
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let mut capacities = [KEY_SLOTS; CHANNEL_SLOTS];
+    let mut capacities = vec![KEY_SLOTS; view.rows.len()];
     let mut ruler_width = 0.0;
     for (track, node) in &tracks {
         if let Some(row) = track.row
             && node.size().x > 0.0
         {
-            capacities[row] =
+            if let Some(capacity) = capacities.get_mut(row) { *capacity =
                 ((node.size().x * node.inverse_scale_factor() / 14.0) as usize).clamp(1, KEY_SLOTS);
+            }
         } else if track.row.is_none() {
             ruler_width = node.size().x * node.inverse_scale_factor();
         }
@@ -350,7 +345,7 @@ pub(super) fn sync(
             && view.visible
             && node.display != Display::None
         {
-            // 中央 GLB 的子资产在左树，其他动画预览仍沿用原紧凑布局。
+            // 中央 GLB 的子资产在右侧属性，其他动画预览仍沿用原紧凑布局。
             node.display = Display::None;
         }
     }
@@ -358,10 +353,10 @@ pub(super) fn sync(
         let channel = view.rows.get(marker.row);
         // 窄栏以真实像素宽度进一步聚合图形，命中仍由完整曲线二分决定，避免菱形挤成一条白线。
         let stride = channel.map_or(1, |row| {
-            row.keys.len().div_ceil(capacities[marker.row]).max(1)
+            row.keys.len().div_ceil(capacities.get(marker.row).copied().unwrap_or(KEY_SLOTS)).max(1)
         });
         let key = channel.and_then(|row| row.keys.get(marker.slot * stride));
-        let channel_index = channel.map(|row| row.index);
+        let channel_index = channel.and_then(|row| row.index);
         let index = key.map(|key| key.index);
         if marker.binding != view.binding
             || marker.channel != channel_index
@@ -438,13 +433,15 @@ pub(super) fn sync(
     }
     for (entity, mut marker, interaction, mut color, disabled, click) in &mut channels {
         let row = view.rows.get(marker.slot);
-        let index = row.map(|row| row.index);
-        if marker.binding != view.binding || marker.index != index {
+        let index = row.and_then(|row| row.index);
+        let group = row.and_then(|row| row.group.map(|(node, _)| node));
+        if marker.binding != view.binding || marker.index != index || marker.group != group {
             if let Some(mut click) = click {
                 click.invalidate();
             }
             marker.binding = view.binding;
             marker.index = index;
+            marker.group = group;
         }
         let enabled = ready && row.is_some();
         set_disabled(&mut commands, entity, enabled, disabled);
@@ -535,14 +532,11 @@ pub(super) fn sync(
                 .rows
                 .get(slot)
                 .map(|row| {
-                    let path = match row.path.as_str() {
-                        "translation" => "位置",
-                        "rotation" => "旋转",
-                        "scale" => "缩放",
-                        "weights" => "形态键",
-                        _ => &row.path,
-                    };
-                    format!("{} · {path}", row.name)
+                    if let Some((_, expanded)) = row.group {
+                        animation_timeline::group_caption(&row.name, expanded)
+                    } else {
+                        animation_timeline::channel_caption(&row.path)
+                    }
                 })
                 .unwrap_or_default(),
             AnimationLabel::Tick(index) => format!(
@@ -621,6 +615,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn channel_page_button_respects_the_actual_viewport_size() {
+        let state = AnimationEditorState::default();
+        let mut view = AnimationView { visible: true, clip_count: 1, tree_count: 6, page_size: 2, ..default() };
+        assert!(enabled(AnimationAction::NextChannelPage, &state, &view, true));
+        view.page = 4;
+        assert!(!enabled(AnimationAction::NextChannelPage, &state, &view, true));
+        assert!(enabled(AnimationAction::PreviousChannelPage, &state, &view, true));
+    }
+
+    #[test]
     fn preview_actions_stay_read_only_until_explicit_edit_and_weights_hide_animation_writes() {
         use crate::{data::tests::test_document, resources::Session};
         use feathrise_editor_animation_model::host::AnimationHost;
@@ -689,6 +693,7 @@ mod tests {
     #[test]
     fn key_marker_width_only_changes_when_timeline_density_changes() {
         let (mut app, _, _) = crate::editor_tests::app_context();
+        app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().page = 1;
         app.init_resource::<ActiveNumericInput>()
             .init_resource::<ActiveNumericInputScrub>()
             .add_message::<NumericInputSetValue>()

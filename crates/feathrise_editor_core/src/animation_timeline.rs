@@ -1,0 +1,309 @@
+//! 动画时间轴的通用视区、通道树与分隔条状态；宿主只适配作者数据，公共 UI 维护分隔条输入。
+
+use std::collections::{HashMap, HashSet};
+use bevy::prelude::Resource;
+
+pub const ROW_HEIGHT: f32 = 24.0;
+pub const DEFAULT_DOCK_HEIGHT: f32 = 280.0;
+pub const SPLITTER_HEIGHT: f32 = 6.0;
+const MIN_DOCK_HEIGHT: f32 = 96.0;
+
+/// 视区单位为秒；平移允许超过片段末尾，作者仍可在该处插入新键。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub start: f32,
+    pub span: f32,
+    pub page: usize,
+    pub page_size: usize,
+}
+
+impl Viewport {
+    pub fn new(duration: f32, fps: u32) -> Self {
+        let mut viewport = Self { start: 0.0, span: 0.0, page: 0, page_size: 1 };
+        viewport.fit(duration, fps);
+        viewport
+    }
+
+    fn bounds(duration: f32, fps: u32) -> (f32, f32) {
+        let minimum = 2.0 / fps.max(1) as f32;
+        let duration = if duration.is_finite() && duration > 0.0 { duration } else { minimum };
+        (minimum, duration.max(minimum))
+    }
+
+    pub fn sanitize(&mut self, duration: f32, fps: u32) {
+        let (minimum, maximum) = Self::bounds(duration, fps);
+        self.span = if self.span.is_finite() { self.span.clamp(minimum, maximum) } else { maximum };
+        self.start = if self.start.is_finite() { self.start.max(0.0) } else { 0.0 };
+    }
+
+    pub fn zoom(&mut self, duration: f32, fps: u32, lines: f32, anchor: f32) {
+        self.sanitize(duration, fps);
+        if !lines.is_finite() || !anchor.is_finite() { return; }
+        let (minimum, maximum) = Self::bounds(duration, fps);
+        let previous = self.span;
+        self.span = (self.span * (-lines * 0.2).clamp(-20.0, 20.0).exp()).clamp(minimum, maximum);
+        let start = self.start + (previous - self.span) * anchor.clamp(0.0, 1.0);
+        if start.is_finite() { self.start = start.max(0.0); }
+    }
+
+    pub fn pan(&mut self, duration: f32, fps: u32, delta_fraction: f32) {
+        self.sanitize(duration, fps);
+        let start = self.start + delta_fraction * self.span;
+        if start.is_finite() { self.start = start.max(0.0); }
+    }
+
+    pub fn fit(&mut self, duration: f32, fps: u32) {
+        self.start = 0.0;
+        self.span = Self::bounds(duration, fps).1;
+    }
+
+    pub fn clamp_page(&mut self, row_count: usize) {
+        self.page = self.page.min(row_count.saturating_sub(self.page_size.max(1)));
+    }
+
+    /// 鼠标滚轮正值向上，触摸板的不足一行位移保留到下一次事件。
+    pub fn scroll(&mut self, wheel: f32, row_count: usize, remainder: &mut f32) {
+        self.clamp_page(row_count);
+        if !wheel.is_finite() { return; }
+        let lines = f64::from(*remainder) + f64::from(wheel) * 3.0;
+        *remainder = lines.fract() as f32;
+        let maximum = row_count.saturating_sub(self.page_size.max(1)).min(isize::MAX as usize) as isize;
+        self.page = (self.page.min(isize::MAX as usize) as isize)
+            .saturating_sub(lines as isize).clamp(0, maximum) as usize;
+    }
+}
+
+pub fn visible_rows(height: f32, capacity: usize) -> usize {
+    if capacity == 0 { return 0; }
+    if !height.is_finite() { return 1; }
+    ((height / ROW_HEIGHT).floor() as usize).clamp(1, capacity)
+}
+
+/// 只计算完整可见行，保证滚动到末尾时最后一行不被视口裁切。
+pub fn viewport_capacity(height: f32) -> usize {
+    if !height.is_finite() || height <= 0.0 { return 1; }
+    ((height / ROW_HEIGHT).floor() as usize).max(1)
+}
+
+#[derive(Clone, Debug)]
+struct Group { node: usize, ordinal: usize, channels: Vec<usize> }
+
+/// 每个节点仅构建一次分组索引；显示时只投影视口中的行。
+#[derive(Clone, Debug, Default)]
+pub struct ChannelTree {
+    groups: Vec<Group>,
+    ends: Vec<usize>,
+    by_node: HashMap<usize, usize>,
+}
+
+impl ChannelTree {
+    pub fn new(channels: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        let mut tree = Self::default();
+        for (node, channel) in channels {
+            let group = *tree.by_node.entry(node).or_insert_with(|| {
+                let index = tree.groups.len();
+                tree.groups.push(Group { node, ordinal: index, channels: Vec::new() });
+                index
+            });
+            tree.groups[group].channels.push(channel);
+        }
+        let mut end = 0;
+        tree.ends = tree.groups.iter().map(|group| {
+            end += 1 + group.channels.len();
+            end
+        }).collect();
+        tree
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelTreeRow {
+    Group { node: usize, expanded: bool },
+    Channel(usize),
+}
+
+/// 折叠按片段和节点保存，稀疏 Fenwick 树使跳页不必扫描所有隐藏行。
+#[derive(Default)]
+pub struct TreeState {
+    collapsed: HashSet<(usize, usize)>,
+    hidden: HashMap<(usize, usize), usize>,
+}
+
+impl TreeState {
+    fn prefix(&self, clip: usize, tree: &ChannelTree, groups: usize) -> usize {
+        let mut at = groups;
+        let mut hidden = 0;
+        while at > 0 {
+            hidden += self.hidden.get(&(clip, at)).copied().unwrap_or(0);
+            at &= at - 1;
+        }
+        tree.ends.get(groups.wrapping_sub(1)).copied().unwrap_or(0).saturating_sub(hidden)
+    }
+
+    pub fn len(&self, clip: usize, tree: &ChannelTree) -> usize {
+        self.prefix(clip, tree, tree.groups.len())
+    }
+
+    pub fn rows(&self, clip: usize, tree: &ChannelTree, page: usize, page_size: usize) -> Vec<ChannelTreeRow> {
+        let length = self.len(clip, tree);
+        (page..length.min(page.saturating_add(page_size))).map(|row| {
+            let group = tree.groups.partition_point(|group| self.prefix(clip, tree, group.ordinal + 1) <= row);
+            let entry = &tree.groups[group];
+            let offset = row - self.prefix(clip, tree, group);
+            if offset == 0 {
+                ChannelTreeRow::Group { node: entry.node, expanded: !self.collapsed.contains(&(clip, entry.node)) }
+            } else {
+                ChannelTreeRow::Channel(entry.channels[offset - 1])
+            }
+        }).collect()
+    }
+
+    pub fn toggle(&mut self, clip: usize, tree: &ChannelTree, node: usize) -> bool {
+        let Some(&group) = tree.by_node.get(&node) else { return false; };
+        let count = tree.groups[group].channels.len();
+        let collapsing = self.collapsed.insert((clip, node));
+        if !collapsing { self.collapsed.remove(&(clip, node)); }
+        let mut at = group + 1;
+        while at <= tree.groups.len() {
+            let entry = self.hidden.entry((clip, at)).or_default();
+            if collapsing { *entry += count; } else { *entry -= count; }
+            at += at & at.wrapping_neg();
+        }
+        true
+    }
+
+    pub fn locate(&mut self, clip: usize, tree: &ChannelTree, node: usize) -> Option<usize> {
+        let group = *tree.by_node.get(&node)?;
+        if self.collapsed.contains(&(clip, node)) { self.toggle(clip, tree, node); }
+        Some(self.prefix(clip, tree, group))
+    }
+
+    /// 树索引换代时清空偏移，避免旧通道数污染新文档。
+    pub fn reset(&mut self) {
+        self.collapsed.clear();
+        self.hidden.clear();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DockDrag { owner: u64, origin_y: f32, origin_height: f32, origin_preferred: f32, scale: f32 }
+
+/// 两种动画工作台共享高度偏好，拖动捕获仍按当前宿主身份隔离。
+#[derive(Resource)]
+pub struct DockLayout {
+    pub preferred_height: f32,
+    drag: Option<DockDrag>,
+}
+
+impl Default for DockLayout {
+    fn default() -> Self { Self { preferred_height: DEFAULT_DOCK_HEIGHT, drag: None } }
+}
+
+impl DockLayout {
+    fn bounds(available: f32) -> (f32, f32) {
+        let available = (available - 12.0).max(0.0);
+        let maximum = (available - (available * 0.42).min(200.0)).max(SPLITTER_HEIGHT);
+        (MIN_DOCK_HEIGHT.min(maximum), maximum)
+    }
+
+    pub fn height(&self, available: f32) -> f32 {
+        if !available.is_finite() || available <= 0.0 { return self.preferred_height; }
+        let (minimum, maximum) = Self::bounds(available);
+        self.preferred_height.clamp(minimum, maximum)
+    }
+
+    pub fn begin(&mut self, owner: u64, y: f32, height: f32, scale: f32) {
+        if !y.is_finite() || !height.is_finite() || !scale.is_finite() || scale <= 0.0 { return; }
+        self.drag = Some(DockDrag { owner, origin_y: y, origin_height: height,
+            origin_preferred: self.preferred_height, scale });
+    }
+
+    pub fn update(&mut self, owner: u64, y: f32, scale: f32, available: f32, pressed: bool) -> bool {
+        let Some(drag) = self.drag.filter(|drag| drag.owner == owner) else { return false; };
+        if !y.is_finite() || !available.is_finite() || scale != drag.scale {
+            self.drag = None;
+            return false;
+        }
+        let delta = (drag.origin_y - y) * drag.scale;
+        // 拖回原位或点击时保留原偏好，即使小窗口暂时压缩了显示高度。
+        self.preferred_height = if delta == 0.0 { drag.origin_preferred } else {
+            let (minimum, maximum) = Self::bounds(available);
+            (drag.origin_height + delta).clamp(minimum, maximum)
+        };
+        if !pressed { self.drag = None; }
+        true
+    }
+
+    pub fn owner(&self) -> Option<u64> { self.drag.map(|drag| drag.owner) }
+    pub fn dragging(&self) -> bool { self.drag.is_some() }
+    pub fn cancel(&mut self) { self.drag = None; }
+    pub fn cancel_owner(&mut self, owner: u64) {
+        if self.owner() == Some(owner) { self.cancel(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_zoom_fit_and_scroll_restore_the_view() {
+        let mut view = Viewport::new(2.0, 30);
+        for _ in 0..200 { view.zoom(2.0, 30, -1.0, 0.5); }
+        assert_eq!((view.start, view.span), (0.0, 2.0));
+        for _ in 0..200 { view.zoom(2.0, 30, 1.0, 0.5); }
+        assert!((view.span - 2.0 / 30.0).abs() < 1e-6);
+        view.fit(2.0, 30);
+        assert_eq!((view.start, view.span), (0.0, 2.0));
+        view.page_size = 3;
+        view.scroll(-1.0, 12, &mut 0.0);
+        assert_eq!(view.page, 3);
+        // 非整行高度按完整行分页，确保最后一行能完整滚入视口。
+        assert_eq!(viewport_capacity(50.0), 2);
+        assert_eq!(viewport_capacity(480.0), 20);
+    }
+
+    #[test]
+    fn folded_groups_preserve_other_clips_and_locate_reopens() {
+        let tree = ChannelTree::new([(1, 0), (1, 1), (2, 2), (2, 3)]);
+        let mut state = TreeState::default();
+        assert_eq!(state.len(0, &tree), 6);
+        assert!(state.toggle(0, &tree, 1));
+        assert_eq!(state.len(0, &tree), 4);
+        assert_eq!(state.len(1, &tree), 6);
+        assert_eq!(state.locate(0, &tree, 1), Some(0));
+        assert_eq!(state.rows(0, &tree, 3, 2), vec![
+            ChannelTreeRow::Group { node: 2, expanded: true }, ChannelTreeRow::Channel(2),
+        ]);
+    }
+
+    #[test]
+    fn dock_drag_is_owned_and_keeps_preference_when_returned() {
+        let mut dock = DockLayout::default();
+        dock.begin(2, 500.0, 200.0, 1.0);
+        assert!(!dock.update(3, 400.0, 1.0, 800.0, true));
+        assert_eq!(dock.owner(), Some(2));
+        assert!(dock.update(2, 400.0, 1.0, 800.0, true));
+        assert_eq!(dock.preferred_height, 300.0);
+        assert!(dock.update(2, 500.0, 1.0, 800.0, false));
+        assert_eq!(dock.preferred_height, 280.0);
+        assert_eq!(dock.owner(), None);
+    }
+
+    #[test]
+    fn short_windows_preserve_both_panes_and_preferred_height() {
+        let mut dock = DockLayout::default();
+        let preferred = dock.preferred_height;
+        let short = dock.height(150.0);
+        assert!(short > SPLITTER_HEIGHT && short < 150.0 && short < preferred);
+        let compressed = dock.height(300.0);
+        dock.begin(1, 240.0, compressed, 0.5);
+        assert!(dock.update(1, 280.0, 0.5, 300.0, true));
+        assert_eq!(dock.preferred_height, compressed - 20.0);
+        assert!(dock.update(1, 240.0, 0.5, 300.0, false));
+        assert_eq!(dock.preferred_height, preferred);
+        assert_eq!(dock.height(720.0), preferred);
+        dock.preferred_height = 2_000.0;
+        assert!(720.0 - dock.height(720.0) >= 200.0);
+    }
+}

@@ -6,7 +6,7 @@ use crate::{
     ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
     viewport::placement_move::interaction_tests::{camera, step},
 };
-use bevy::input::{mouse::{MouseMotion, MouseScrollUnit, MouseWheel}, touch::TouchPhase};
+use bevy::{input::{mouse::{MouseMotion, MouseScrollUnit, MouseWheel}, touch::TouchPhase}, window::PrimaryWindow};
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorSnapSettings;
 use feathrise_editor_core::EditorSnapMode;
@@ -82,9 +82,13 @@ fn app(snapping: EditorSnapSettings) -> (App, Entity, Vec3) {
         .init_resource::<TransformState>()
         .init_resource::<TerrainObjectTransformPreview>()
         .init_resource::<WaterNetworkEditState>()
+        .init_resource::<crate::viewport::navigation::ViewportNavigationState>()
         .insert_resource(EditorSettings { editor_snapping: snapping, ..default() })
         .add_message::<MouseMotion>()
         .add_message::<MouseWheel>();
+    // 真实画布和唯一主窗口让鼠标所有权断言覆盖公共导航入口。
+    crate::authoring::test_support::attach_scene_viewport_navigation(&mut app, node);
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
     app.world_mut().resource_mut::<LayerCandidateState>().selected =
         Some(LayerTarget::TerrainObject(id.as_str().to_owned()));
     // 与生产顺序一致：手柄先取得本帧所有权，公共门归类后，相机最后消费并丢弃导航事件。
@@ -278,9 +282,10 @@ fn terrain_handle_return_to_origin_restores_pose_and_preserves_undo_redo() {
 #[test]
 fn terrain_drag_freezes_wheel_and_retains_ownership_until_the_chord_is_quiet() {
     let (mut app, node, origin) = app(EditorSnapSettings::default());
+    let window = app.world_mut().query_filtered::<Entity, With<PrimaryWindow>>().single(app.world()).unwrap();
     begin(&mut app, node, origin, false);
     let extent = app.world().resource::<SceneEditorViewportState>().extent;
-    app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: 3.0, window: Entity::PLACEHOLDER, phase: TouchPhase::Moved });
+    app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: 3.0, window, phase: TouchPhase::Moved });
     let cursor = pointer(&app, origin, 1.0);
     step(&mut app, node, cursor);
     assert_eq!(app.world().resource::<SceneEditorViewportState>().extent, extent);
@@ -301,6 +306,9 @@ fn terrain_drag_freezes_wheel_and_retains_ownership_until_the_chord_is_quiet() {
     step(&mut app, node, cursor);
     assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
     assert_eq!(app.world().resource::<EditorAuthoringSession>().revision, 7);
+    app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: 3.0, window, phase: TouchPhase::Moved });
+    step(&mut app, node, cursor);
+    assert!(app.world().resource::<SceneEditorViewportState>().extent < extent, "手柄归还鼠标后，同一画布的滚轮必须恢复缩放");
 }
 
 #[test]

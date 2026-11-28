@@ -1,6 +1,6 @@
 //! 无GPU运行正式网格发布系统，验证退出门、固定世界锚点与真实手势吸附隔离。
 use super::{
-    EditorGridGizmos, EditorGridOutlineGizmos, MeshSnapCursor, components::GridView, draw_grid,
+    EditorGridGizmos, EditorGridOutlineGizmos, MeshSnapCursor, components::GridView, grid::sync_reference_grid,
 };
 use crate::{
     authoring::{EditorAuthoringSession, placement_batch::PlacementBatchState},
@@ -12,7 +12,7 @@ use crate::{
         placement_transform::PlacementTransformInputState,
         vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
-    viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
+    viewport::{components::{ViewportCamera, ViewportHost}, multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
 use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce, gizmos::GizmoPlugin, prelude::*};
 use feathrise_editor_core::EditorSettings;
@@ -47,7 +47,7 @@ fn fixture() -> (App, Entity, Entity) {
         ..default()
     })
     .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
-    let author = app.world_mut().spawn((SceneEditorCamera, Camera3d::default())).id();
+    let author = app.world_mut().spawn((SceneEditorCamera, ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
     let game = app.world_mut().spawn(Camera3d::default()).id();
     app.insert_resource(SceneEditorViewportState {
         _image: Handle::default(),
@@ -65,7 +65,15 @@ fn fixture() -> (App, Entity, Entity) {
 }
 
 fn publish(app: &mut App) {
-    app.world_mut().run_system_once(draw_grid).unwrap();
+    app.world_mut().run_system_once(sync_reference_grid).unwrap();
+}
+
+fn set_view(app: &mut App, direction: EditorView) {
+    app.world_mut().resource_mut::<SceneEditorState>().view = direction;
+    let (yaw, pitch) = feathrise_editor_core::viewport::orbit_angles_from_view(direction);
+    let mut view = app.world_mut().resource_mut::<SceneEditorViewportState>();
+    view.yaw = yaw;
+    view.pitch = pitch;
 }
 
 fn grid(app: &App, camera: Entity) -> GridView {
@@ -152,7 +160,7 @@ fn actual_grid_uniform_uses_each_work_plane_and_preserves_base_step_during_zoom(
         (EditorView::Front, Vec3::Z, Vec3::X, Vec3::Y, 0.0),
         (EditorView::Side, Vec3::X, Vec3::Z, Vec3::Y, 0.0),
     ] {
-        app.world_mut().resource_mut::<SceneEditorState>().view = view;
+        set_view(&mut app, view);
         publish(&mut app);
         let actual = grid(&app, author);
         assert_eq!(actual.origin_stride, Vec4::new(0.0, 0.0, 0.0, 0.5));
@@ -219,7 +227,7 @@ fn actual_grid_stays_at_world_origin_while_real_drag_keeps_its_own_frozen_snap()
 
         // 先执行真实手柄输入再安装无GPU绘制资源，避免夹具增加与输入无关的渲染系统。
         grid_resources(&mut app);
-        let author = app.world_mut().spawn((SceneEditorCamera, Camera3d::default())).id();
+        let author = app.world_mut().spawn((SceneEditorCamera, ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
         app.world_mut().resource_mut::<SceneEditorViewportState>().camera = author;
         publish(&mut app);
         let original = grid(&app, author);
@@ -242,7 +250,7 @@ fn actual_grid_stays_at_world_origin_while_real_drag_keeps_its_own_frozen_snap()
             (EditorView::Front, Vec3::Z),
             (EditorView::Side, Vec3::X),
         ] {
-            app.world_mut().resource_mut::<SceneEditorState>().view = view;
+            set_view(&mut app, view);
             publish(&mut app);
             let actual = grid(&app, author);
             assert_eq!(actual.origin_stride, Vec4::new(0.0, 0.0, 0.0, 4.0));
@@ -282,11 +290,11 @@ fn actual_vertical_asset_drag_does_not_lift_the_horizontal_reference_grid_or_wri
 
     // 先跑实际手柄，再发布各观察平面的正式组件；发布网格不能修改候选、作者文档或撤销历史。
     grid_resources(&mut app);
-    let author = app.world_mut().spawn((SceneEditorCamera, Camera3d::default())).id();
+    let author = app.world_mut().spawn((SceneEditorCamera, ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
     let before = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements.placements[0].clone();
     let revision = app.world().resource::<EditorAuthoringSession>().revision;
     for view in [EditorView::Top, EditorView::Perspective, EditorView::Front, EditorView::Side] {
-        app.world_mut().resource_mut::<SceneEditorState>().view = view;
+        set_view(&mut app, view);
         app.world_mut().resource_mut::<SceneEditorViewportState>().center = actual;
         app.world_mut().resource_mut::<MeshSnapCursor>().preview = Some(actual + Vec3::Y * 10.0);
         publish(&mut app);

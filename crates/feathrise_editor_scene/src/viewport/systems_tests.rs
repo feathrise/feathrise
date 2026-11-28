@@ -1,5 +1,14 @@
 // 编辑器视口导航与射线命中的纯算法回归测试。
 use super::*;
+use super::super::camera_math::{MIN_EXTENT_METERS, MAX_EXTENT_METERS};
+use crate::{
+    ui::asset_preview::{AssetPreviewState, types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewModelViewport}},
+    viewport::{
+        components::{ViewportCamera, ViewportCanvas, ViewportHost, ViewportSurface},
+        instances::{bind_editor_viewport_camera, setup_editor_viewport, sync_editor_viewport_render_size},
+    },
+};
+use bevy::{camera::{CameraOutputMode, Projection, RenderTarget}, render::render_resource::Extent3d, ui::widget::ViewportNode};
 
 #[test]
 fn newly_created_editor_viewport_keeps_its_clear_color_for_final_output() {
@@ -14,7 +23,7 @@ fn newly_created_editor_viewport_keeps_its_clear_color_for_final_output() {
         })
         .insert_resource(ClearColor(Color::srgb(0.5, 0.7, 1.0)))
         .add_systems(Update, setup_editor_viewport);
-    app.world_mut().spawn(SceneEditorViewport);
+    app.world_mut().spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene)));
     app.update();
 
     let world = app.world();
@@ -30,10 +39,58 @@ fn newly_created_editor_viewport_keeps_its_clear_color_for_final_output() {
 }
 
 #[test]
+fn shared_factory_creates_asset_without_scene_and_keeps_it_when_scene_closes() {
+    use feathrise_scene_content::{ActiveDynamicScene, SceneId};
+    use feathrise_scene_core::state::ScenePhase;
+
+    let mut app = App::new();
+    app.init_resource::<bevy::picking::pointer::PointerMap>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<SceneEditorState>()
+        .init_resource::<AssetPreviewState>()
+        .add_systems(Update, setup_editor_viewport);
+    let scene_surface = app.world_mut().spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene))).id();
+    let asset_canvas = app.world_mut().spawn((AssetPreviewCanvas, ViewportCanvas(ViewportHost::Asset))).id();
+    let asset_surface = app.world_mut().spawn((AssetPreviewModelViewport, ViewportSurface(ViewportHost::Asset), ChildOf(asset_canvas))).id();
+    app.update();
+
+    // 没有场景会话时资产实例仍经同一工厂创建自己的相机与目标纹理。
+    let asset = app.world().resource::<AssetPreviewState>();
+    let asset_camera = asset.camera.unwrap();
+    let asset_image = asset._render_target.clone().unwrap();
+    assert!(!app.world().contains_resource::<SceneEditorViewportState>());
+    assert_eq!(app.world().get::<ViewportCamera>(asset_camera).unwrap().0, ViewportHost::Asset);
+    assert!(app.world().get::<AssetPreviewCamera>(asset_camera).is_some());
+    assert_eq!(app.world().get::<ViewportNode>(asset_surface).unwrap().camera, Some(asset_camera));
+    assert_eq!(app.world().get::<bevy::ui::FocusPolicy>(asset_surface), Some(&bevy::ui::FocusPolicy::Pass));
+    assert!(app.world().get::<ViewportNode>(scene_surface).is_none());
+
+    app.insert_resource(State::new(ScenePhase::Active));
+    app.insert_resource(ActiveDynamicScene { scene_id: Some(SceneId::parse("SCENE-shared-camera").unwrap()) });
+    app.update();
+    let scene_camera = app.world().resource::<SceneEditorViewportState>().camera;
+    assert_ne!(scene_camera, asset_camera);
+    assert_eq!(app.world().get::<ViewportCamera>(scene_camera).unwrap().0, ViewportHost::Scene);
+    assert!(app.world().get::<SceneEditorCamera>(scene_camera).is_some());
+    assert_eq!(app.world().get::<ViewportNode>(scene_surface).unwrap().camera, Some(scene_camera));
+    assert_eq!(app.world().get::<bevy::ui::FocusPolicy>(scene_surface), Some(&bevy::ui::FocusPolicy::Block));
+    assert_eq!(app.world().resource::<AssetPreviewState>().camera, Some(asset_camera));
+
+    app.insert_resource(State::new(ScenePhase::Loading));
+    app.update();
+    assert!(!app.world().contains_resource::<SceneEditorViewportState>());
+    assert!(app.world().get::<Camera>(scene_camera).is_none());
+    assert_eq!(app.world().resource::<AssetPreviewState>().camera, Some(asset_camera));
+    assert!(app.world().get::<Camera>(asset_camera).is_some());
+    assert!(app.world().resource::<Assets<Image>>().get(&asset_image).is_some());
+}
+
+#[test]
 fn resident_viewports_keep_hidden_targets_and_match_first_visible_frame() {
     let mut app = App::new();
     app.init_resource::<bevy::picking::pointer::PointerMap>()
         .init_resource::<Assets<Image>>()
+        .init_resource::<SceneEditorState>()
         .add_systems(PostUpdate, (
             bind_editor_viewport_camera,
             bevy::ui::widget::update_viewport_render_target_size,
@@ -41,14 +98,14 @@ fn resident_viewports_keep_hidden_targets_and_match_first_visible_frame() {
         ).chain());
     let world = app.world_mut();
     let start = UVec2::new(640, 360);
-    let node = world.spawn((SceneEditorViewport, ViewportNode { camera: None },
+    let node = world.spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene), ViewportNode { camera: None },
         ComputedNode { size: start.as_vec2(), ..default() })).id();
     let pointer = *world.get::<bevy::picking::pointer::PointerId>(node).unwrap();
     let mut spawn = |size: UVec2| {
         let mut image = Image { data: None, ..default() };
         image.resize(Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
         let handle = world.resource_mut::<Assets<Image>>().add(image);
-        let camera = world.spawn((SceneEditorCamera, Camera::default(), RenderTarget::from(handle.clone()),
+        let camera = world.spawn((SceneEditorCamera, ViewportCamera(ViewportHost::Scene), Camera::default(), RenderTarget::from(handle.clone()),
             Projection::Perspective(PerspectiveProjection::default()))).id();
         SceneEditorViewportState { _image: handle, camera, center: Vec3::ZERO,
             scene_center: Vec3::ZERO, scene_half_extents: Vec3::ONE, extent: 10.0,

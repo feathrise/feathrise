@@ -75,6 +75,13 @@ pub(super) struct Copied {
     origin: PathBuf,
 }
 
+struct CopyInfo {
+    names: Vec<String>,
+    count: usize,
+    source: String,
+    draft: bool,
+}
+
 #[derive(Resource, Default)]
 pub(super) struct State {
     open: bool,
@@ -90,6 +97,7 @@ pub(super) struct State {
     confirming: bool,
     show_feedback: bool,
     copied: Option<Copied>,
+    copied_info: Option<CopyInfo>,
     drag: Option<Copied>,
     pending_drop: Option<(PathBuf, Copied)>,
     slots_open: bool,
@@ -206,6 +214,64 @@ impl State {
             origin: self.path.clone()?,
         })
     }
+}
+
+fn copy_info(copied: &Copied, draft: bool) -> CopyInfo {
+    let mut spans = copied.spans.to_vec();
+    spans.sort_unstable_by_key(|span| span.first);
+    let mut next = 0;
+    let mut count = 0;
+    let mut names = Vec::new();
+    // 重叠区间只计一次；名称只读取前六项，整组动画仍由原快照处理。
+    for span in spans {
+        let first = span.first.max(next);
+        if first > span.last { continue; }
+        count += span.last - first + 1;
+        for row in (first..=span.last).take(6usize.saturating_sub(names.len())) {
+            if let Some((_, name)) = copied.document.content_at(ContentKind::Animation, row) {
+                names.push(format!("{} · {name}", row + 1));
+            }
+        }
+        next = span.last.saturating_add(1);
+    }
+    let source = copied.origin.strip_prefix(&copied.root).unwrap_or(&copied.origin)
+        .to_string_lossy().replace('\\', "/");
+    CopyInfo { names, count, source, draft }
+}
+
+fn preview_content(
+    state: &mut AnimationEditorState,
+    path: &Path,
+    document: &Arc<AnimationDocument>,
+    row: usize,
+) -> Result<(), &'static str> {
+    let session = state.sessions.get(path).ok_or("动画来源已改变，请重新选择")?;
+    if state.active.as_deref() != Some(path) || !Arc::ptr_eq(&session.document, document)
+        || session.document.clips.get(row).is_none()
+    {
+        return Err("动画来源已改变，请重新选择");
+    }
+    if session.pose.is_some() || state.current().is_some_and(|current| current.pose.is_some()) {
+        return Err("请先插入或还原临时姿势");
+    }
+    if session.source_changed {
+        return Err("动作源已更新，请先处理当前草稿");
+    }
+    let duration = session.metadata.durations.get(row).copied().unwrap_or(0.0);
+    let name = session.document.clips[row].name.clone();
+    // 行号对应当前草稿中的片段位置，不是可能因删除而变化的磁盘动画序号。
+    state.stop_rig_preview();
+    state.sessions.get_mut(path).expect("已核对当前动画会话").select_clip(row);
+    state.weight_rest = None;
+    state.playing = duration > 0.0;
+    // 在同一来源的编辑态切片段仍保留保存权限；只读预览不会隐式进入编辑态。
+    state.select_current_clip();
+    state.status = if state.playing {
+        format!("已选择「{name}」，开始播放")
+    } else {
+        "该动画没有可播放时长".into()
+    };
+    Ok(())
 }
 
 fn queue_paste(
@@ -337,6 +403,12 @@ fn input(
             let row = panel.page * ROWS + i;
             if row < doc.content_count(panel.kind) {
                 panel.select(row, ctrl, shift);
+                if panel.kind == ContentKind::Animation && !ctrl && !shift {
+                    panel.show_feedback = true;
+                    if let Err(error) = preview_content(&mut state, &path, &doc, row) {
+                        state.status = error.into();
+                    }
+                }
                 if panel.slots_open && panel.kind == ContentKind::Node {
                     panel.slot_node = (doc.material_slot_count(row) > 0).then_some(row);
                     panel.slot_page = 0;
@@ -351,8 +423,13 @@ fn input(
             panel.page =
                 (panel.page + 1).min(doc.content_count(panel.kind).saturating_sub(1) / ROWS)
         }
+        Button::Copy if state.current().is_some_and(|session| session.pose.is_some())
+            || state.sessions.get(&path).is_some_and(|session| session.pose.is_some()) => {
+                state.status = "请先插入或还原临时姿势".into();
+            }
         Button::Copy => match panel.freeze() {
             Some(copied) => {
+                panel.copied_info = Some(copy_info(&copied, state.sessions.get(&path).is_some_and(|session| session.dirty())));
                 panel.copied = Some(copied);
                 state.status = "已复制所选动画，打开目标 GLB 后粘贴".into();
             }
@@ -439,4 +516,71 @@ fn input(
         }
     }
     state.changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data::tests::test_document, resources::Session, types::PoseProperty};
+
+    #[test]
+    fn copy_summary_uses_frozen_selection_and_deduplicates_overlapping_ranges() {
+        let root = PathBuf::from("assets");
+        let path = root.join("动作/来源.glb");
+        let mut document = test_document();
+        for i in 2..8 {
+            let mut clip = document.clips[0].clone();
+            clip.name = format!("动作 {i}");
+            clip.source_index = i;
+            document.clips.push(clip);
+        }
+        let mut panel = State {
+            shown: Some(Arc::new(document)),
+            path: Some(path),
+            root,
+            ..default()
+        };
+        panel.select(0, false, false);
+        panel.select(5, true, true); // Ctrl+Shift 包含已选的第 1 行。
+        panel.select(7, true, false);
+        let frozen = panel.freeze().expect("动画选区可复制");
+        panel.kind = ContentKind::Node;
+        panel.select(0, true, false);
+        assert!(panel.freeze().is_none(), "跨类别选区不能当成整组动画复制");
+        let info = copy_info(&frozen, true);
+        assert_eq!(info.count, 7);
+        assert_eq!(info.names.len(), 6);
+        assert_eq!(info.names[0], "1 · 挥剑");
+        assert_eq!(info.names[1], "2 · 待机");
+        assert_eq!(info.source, "动作/来源.glb");
+        assert!(info.draft);
+    }
+
+    #[test]
+    fn content_preview_uses_current_row_and_preserves_editing_and_pose() {
+        let path = PathBuf::from("assets/来源.glb");
+        let mut document = test_document();
+        document.clips[1].source_index = 17; // 会话稳定 ID 不等于当前显示行号。
+        let session = Session::new(document);
+        let document = session.document.clone();
+        let mut state = AnimationEditorState { active: Some(path.clone()), visible: true, ..default() };
+        state.sessions.insert(path.clone(), session);
+        assert!(state.select_current_clip());
+        assert!(state.enter_animation_edit());
+        preview_content(&mut state, &path, &document, 1).expect("播放第二个显示行");
+        assert_eq!(state.active_clip(), 1);
+        assert!(state.playing);
+        assert!(state.editable());
+        assert!(state.can_edit_selected());
+        state.playing = false;
+        state.current_mut().unwrap().set_pose(0, Transform::from_xyz(1.0, 0.0, 0.0), PoseProperty::Translation);
+        assert!(preview_content(&mut state, &path, &document, 0).unwrap_err().contains("临时姿势"));
+        assert_eq!(state.active_clip(), 1);
+        assert!(state.current().unwrap().pose.is_some());
+        assert!(!state.playing);
+        state.current_mut().unwrap().pose = None;
+        state.current_mut().unwrap().source_changed = true;
+        assert!(preview_content(&mut state, &path, &document, 0).unwrap_err().contains("已更新"));
+        assert_eq!(state.active_clip(), 1);
+    }
 }

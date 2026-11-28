@@ -72,6 +72,7 @@ impl Plugin for AnimationEditorPlugin {
                     scene::setup_numeric_inputs,
                     docking::sync,
                     timeline_dock::sync,
+                    timeline::sync_channels,
                     presentation::sync,
                     clip_management::sync,
                 )
@@ -86,16 +87,30 @@ impl Plugin for AnimationEditorPlugin {
 }
 
 fn install_controls(app: &mut App) {
+    if !app.is_plugin_added::<feathrise_editor_ui::animation_timeline::TimelineDockInputPlugin>() {
+        app.add_plugins(feathrise_editor_ui::animation_timeline::TimelineDockInputPlugin);
+    }
     app.init_resource::<AnimationHost>()
         .init_resource::<timeline_dock::Layout>()
+        .init_resource::<timeline::InputBinding>()
         .init_resource::<clip_management::ClipManagement>()
+        .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare
+            .before(AnimationSystems::Input))
+        .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Input
+            .after(control::input).after(clip_management::input))
+        .add_systems(Update, timeline::prepare_view_input
+            .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
+            .in_set(SceneEditorSystemSet::Input))
         .add_systems(
             Update,
-            (timeline_dock::input, control::input, clip_management::input, timeline::input)
+            (control::input, clip_management::input,
+                timeline::apply_view_input.in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply),
+                timeline::input)
                 .chain()
                 .in_set(AnimationSystems::Input)
                 .in_set(SceneEditorSystemSet::Input),
-        );
+        )
+        .add_systems(PostUpdate, timeline_dock::publish_target.after(bevy::ui::UiSystems::PostLayout));
 }
 
 /// 兼容测试与实际窗口采用同一组原位挂载布局。

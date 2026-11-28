@@ -21,19 +21,17 @@ pub(super) struct TimelineInput<'w, 's> {
     keyboard: Option<ResMut<'w, ButtonInput<KeyCode>>>,
     text: Option<Res<'w, EditorTextInputGuard>>,
     numeric: Option<Res<'w, ActiveNumericInput>>,
+    focus: TextFocus<'w, 's>,
     viewport: Query<'w, 's, &'static RelativeCursorPosition, With<SceneEditorViewport>>,
     timeline: Query<'w, 's, (&'static RelativeCursorPosition, &'static InheritedVisibility), With<controls::TimelineHitArea>>,
     lanes: Query<'w, 's, (Entity, &'static controls::Lane, &'static RelativeCursorPosition, &'static ComputedNode, &'static InheritedVisibility)>,
 }
 
 impl TimelineInput<'_, '_> {
-    fn additive_track_selection(&self) -> bool {
-        self.keyboard.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]))
-    }
-
     fn shortcut(&mut self) -> Option<SceneMotionButton> {
         if self.text.as_ref().is_some_and(|text| text.block_shortcuts)
             || self.numeric.as_ref().is_some_and(|input| input.entity.is_some())
+            || self.focus.active()
         { return None; }
         // 标题也属于时间轴。点选轨道后可以在原处按 I，无需把指针移进格线。
         let over_timeline = self.timeline.iter().any(|(cursor, visible)| visible.get() && cursor.cursor_over());
@@ -49,7 +47,7 @@ impl TimelineInput<'_, '_> {
         Some(action)
     }
 
-    fn scrub(&self, workbench: &mut Workbench, duration: f32, track: Option<&SceneMotionTrack>) {
+    fn scrub(&self, workbench: &mut Workbench, duration: f32, track: Option<&SceneMotionTrack>, view: &tree::SceneTimeline) {
         if !self.mouse.pressed(MouseButton::Left) && !self.mouse.just_released(MouseButton::Left) {
             workbench.ruler_capture = None;
         }
@@ -59,10 +57,13 @@ impl TimelineInput<'_, '_> {
                 |(_, _, cursor, node, visible)| visible.get() && node.size().x > 1.0 && cursor.cursor_over())).flatten())
         else { return; };
         let Some(at) = cursor.normalized else { return; };
-        let time = animation_timeline::cursor_time(0.0, duration, at.x);
-        let hit = lane.0.zip(track).and_then(|(channel, track)| {
+        let time = animation_timeline::cursor_time(view.viewport.start, view.viewport.span, at.x);
+        let channel = lane.0.and_then(|slot| view.row(slot)).and_then(|(node, channel, _)| {
+            (view.placement(node) == workbench.target.as_ref().map(|target| target.placement_id.as_str())).then_some(channel).flatten()
+        });
+        let hit = channel.zip(track).and_then(|(channel, track)| {
             let keys = channel.keys(track);
-            let index = animation_timeline::nearest_key(keys, time, 8.0 / node.size().x * duration, |key| key.time)?;
+            let index = animation_timeline::nearest_key(keys, time, 8.0 / node.size().x * view.viewport.span, |key| key.time)?;
             Some(SelectedKey { channel, time: keys[index].time })
         });
         if lane.0.is_none() {
@@ -92,21 +93,23 @@ pub(super) fn input(
     mut tree_opens: MessageReader<OpenSceneAnimation>,
     menu: Res<SceneContextMenuState>,
     fields: Query<(&SceneMotionField, &controls::FieldTarget), Without<NumericInputDisabled>>,
-    clicks: Query<(&SceneMotionButton, &EditorButtonClick), (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
-    numeric_mouse: Res<SceneEditorNumericScrubMouseGuard>,
+    clicks: Query<(&SceneMotionButton, &EditorButtonClick), (Changed<EditorButtonClick>, Without<InteractionDisabled>, Without<tree::Row>)>,
+    mut numeric_mouse: ResMut<SceneEditorNumericScrubMouseGuard>,
     bounds: Res<SelectedPlacementViewportState>,
     mut timeline: TimelineInput,
+    mut view: ResMut<tree::SceneTimeline>,
     mut clipboard: ResMut<Clipboard>,
 ) {
     if !context.can_edit(&editor, &session) {
         edits.clear();
         tree_opens.clear();
-        workbench.ruler_capture = None;
+        if workbench.ruler_capture.take().is_some() { numeric_mouse.advance(true, false, false); }
         return;
     }
     let Some(scene) = context.scene(&editor, &session) else {
         edits.clear();
         tree_opens.clear();
+        if workbench.ruler_capture.take().is_some() { numeric_mouse.advance(true, false, false); }
         return;
     };
     let draft = session.draft.as_ref().expect("已核对当前场景");
@@ -238,12 +241,21 @@ pub(super) fn input(
     let Some(clip_id) = motion.active_clip_id().filter(|id| workbench.clip_id.as_deref() == Some(*id)) else { return; };
     let target = selected.map(|record| Target::new(scene, record));
     workbench.target(target.clone());
+    if let Some((id, channel, additive)) = view.pending_channel.as_ref()
+        && target.as_ref().is_some_and(|target| target.placement_id == *id)
+    {
+        workbench.select_track(*channel, *additive);
+        view.pending_channel = None;
+    }
     let current = target.as_ref().and_then(|target| motion.get(&target.placement_id));
-    let overview = workbench.shows_objects(selected.is_some());
     let timing_before = motion.timing();
     let mut timing = timing_before;
     let action = click.or_else(|| can_click.then(|| timeline.shortcut()).flatten());
-    if can_click { timeline.scrub(&mut workbench, timing.duration_seconds, current.filter(|_| !overview)); }
+    let captured = workbench.ruler_capture.is_some();
+    if can_click || captured {
+        timeline.scrub(&mut workbench, timing.duration_seconds, current, &view);
+        if captured || workbench.ruler_capture.is_some() { numeric_mouse.advance(true, false, false); }
+    }
     if action.is_none() { return; }
 
     let mut replacement = None;
@@ -251,16 +263,9 @@ pub(super) fn input(
         let seconds = workbench.seconds;
         let duration = timing.duration_seconds;
         match action {
-            ShowObjects => {
-                workbench.show_objects = true;
-                workbench.selected_key = None;
-            }
-            PreviousObjects if overview => workbench.object_page = super::overview::page(
-                workbench.object_page, motion.keyed_track_count(),
-            ).saturating_sub(1),
-            NextObjects if overview => workbench.object_page = super::overview::page(
-                workbench.object_page.saturating_add(1), motion.keyed_track_count(),
-            ),
+            Fit => view.viewport.fit(duration, FPS as u32),
+            ZoomIn => view.viewport.zoom(duration, FPS as u32, 1.0, 0.5),
+            ZoomOut => view.viewport.zoom(duration, FPS as u32, -1.0, 0.5),
             First => workbench.seek(0.0, duration, None),
             PreviousFrame => workbench.seek(snap_time(seconds - 1.0 / FPS), duration, None),
             NextFrame => workbench.seek(snap_time(seconds + 1.0 / FPS), duration, None),
@@ -281,10 +286,7 @@ pub(super) fn input(
                 workbench.seek(seconds, duration, None);
             }
             ToggleAutoPlay => timing.auto_play = !timing.auto_play,
-            SelectPosition if !overview => workbench.select_track(Channel::Position, timeline.additive_track_selection()),
-            SelectRotation if !overview => workbench.select_track(Channel::Rotation, timeline.additive_track_selection()),
-            SelectScale if !overview => workbench.select_track(Channel::Scale, timeline.additive_track_selection()),
-            InsertKey if !overview && !workbench.playing && workbench.has_keying_tracks() => {
+            InsertKey if !workbench.playing && workbench.has_keying_tracks() => {
                 let Some((target, record)) = target.as_ref().zip(selected) else { return; };
                 let Some(pose) = workbench.pose_for(record, scene) else { return; };
                 let mut track = if let Some(current) = current { current.clone() } else {
@@ -305,7 +307,7 @@ pub(super) fn input(
                 }
                 replacement = Some(track);
             }
-            DeleteKey if !overview && !workbench.playing => {
+            DeleteKey if !workbench.playing => {
                 if let Some((key, mut track)) = workbench.selected_key.take().zip(current.cloned()) {
                     let keys = key.channel.keys_mut(&mut track);
                     if let Ok(index) = keys.binary_search_by(|entry| entry.time.total_cmp(&key.time)) {
@@ -314,7 +316,7 @@ pub(super) fn input(
                     }
                 }
             }
-            ResetPose if !overview => workbench.draft = PoseDraft::default(),
+            ResetPose => workbench.draft = PoseDraft::default(),
             _ => {}
         }
     }

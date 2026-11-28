@@ -246,7 +246,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> 
         }
         UndoEdge { before, after } | RedoEdge { before, after } => {
             let undo = matches!(run.triggers, UndoEdge {..});
-            if !undo && run.click.is_none() && region(world)? != before { return Err("撤销拖边未还原刚平移后的区域".into()); }
+            if !undo && !click_pending(run) && region(world)? != before { return Err("撤销拖边未还原刚平移后的区域".into()); }
             let button = action_button(world, if undo { EditorAction::Undo } else { EditorAction::Redo });
             if click(world, run, button)? {
                 run.triggers = if undo { RedoEdge { before, after } } else { CheckRedo(after) };

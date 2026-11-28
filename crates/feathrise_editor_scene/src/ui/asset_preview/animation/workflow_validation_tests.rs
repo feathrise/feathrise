@@ -21,6 +21,7 @@ fn next_key_waits_for_the_original_channel_button_release_gate_before_a_fresh_pu
                 slot: 0,
                 binding,
                 index: Some(0),
+                group: None,
             },
             EditorButtonClick::triggered(),
         ))

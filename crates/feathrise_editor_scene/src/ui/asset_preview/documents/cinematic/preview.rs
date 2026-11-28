@@ -1,15 +1,8 @@
 //! 取样不运行 Yarn 或任务。镜头借用中央离屏相机，物件按当前场景的稳定摆放索引查找；离开试播归还姿态。
-use super::{
-    view::{FilmImage, Subtitle},
-    *,
-};
+use super::{view::Subtitle, *};
 use crate::{
     authoring::EditorAuthoringSession, resources::SceneEditorViewportState,
     ui::placement_water::PlacementInstanceIndex,
-};
-use bevy::{
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
-    ui::RelativeCursorPosition,
 };
 use feathrise_cinematic::{CameraPose, Pose};
 use feathrise_scene::ScenePlacementInstance;
@@ -30,55 +23,11 @@ pub(super) fn install(app: &mut App) {
         .init_resource::<Preview>()
         .add_systems(
             Update,
-            orbit
-                .after(super::controls::input)
-                .before(crate::viewport::sync_editor_viewport_camera)
-                .in_set(crate::SceneEditorSystemSet::Input),
-        )
-        .add_systems(
-            Update,
             apply
                 .after(super::sync)
                 .after(crate::viewport::sync_editor_viewport_camera)
                 .in_set(crate::SceneEditorSystemSet::Presentation),
         );
-}
-fn orbit(
-    s: Res<Studio>,
-    docs: Res<DocumentState>,
-    vp: Option<ResMut<SceneEditorViewportState>>,
-    image: Query<&RelativeCursorPosition, With<FilmImage>>,
-    motion: Res<AccumulatedMouseMotion>,
-    wheel: Res<AccumulatedMouseScroll>,
-    buttons: Res<ButtonInput<MouseButton>>,
-) {
-    if s.previewing
-        || active(&docs).is_none()
-        || !image
-            .single()
-            .is_ok_and(RelativeCursorPosition::cursor_over)
-    {
-        return;
-    }
-    let Some(mut v) = vp else { return };
-    if buttons.pressed(MouseButton::Right) && motion.delta != Vec2::ZERO {
-        v.yaw -= motion.delta.x * 0.006;
-        v.pitch = (v.pitch + motion.delta.y * 0.006).clamp(-1.55, 1.55);
-    }
-    if buttons.pressed(MouseButton::Middle) && motion.delta != Vec2::ZERO {
-        let right = Vec3::new(v.yaw.cos(), 0., -v.yaw.sin());
-        let up = Vec3::new(
-            -v.yaw.sin() * v.pitch.sin(),
-            v.pitch.cos(),
-            -v.yaw.cos() * v.pitch.sin(),
-        );
-        let shift = (-right * motion.delta.x + up * motion.delta.y) * v.extent
-            / v.render_size.y.max(1) as f32;
-        v.center += shift;
-    }
-    if wheel.delta.y != 0. {
-        v.extent = (v.extent * (-wheel.delta.y * 0.1).exp()).max(0.1);
-    }
 }
 struct TargetPose {
     target: String,

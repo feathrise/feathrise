@@ -1,6 +1,5 @@
 //! 使用Bevy Scene Notation声明场景编辑器静态外壳、顶栏、视口和底栏。
 
-use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_weights_model::WeightPanelScenes;
 use feathrise_editor_animation_model::assembly::AnimationScenes;
@@ -8,7 +7,6 @@ use feathrise_editor_ui::metrics as ui_metrics;
 use crate::ui::theme as colors;
 use bevy::prelude::*; // BSN Scene、UI组件和布局值。
 use bevy::text::FontSourceTemplate; // BSN通过AssetServer路径取得项目中文字体。
-use bevy::ui::RelativeCursorPosition; // 中央视口提供归一化光标坐标。 // 全屏编辑器复用项目水墨、铜边和米白文字色。
 
 use crate::components::*; // BSN节点使用稳定业务marker而非名称匹配。
 use crate::constants::EDITOR_SPLITTER_WIDTH;
@@ -23,7 +21,6 @@ use super::terrain_conflict_dialog::terrain_conflict_dialog; // 外部GLB与脏�
 use super::vegetation_preset_editor::{
     PresetWorkspaceScenePage, vegetation_workspace_editor_page, vegetation_workspace_tab_bar,
 }; // 中央永久场景页与多个植被预设编辑标签共享一块大工作区。
-use super::viewport_toolbar::viewport_toolbar; // 视图和笔刷参数同排定高，原场景视口仍使用剩余正文空间。
 
 pub(crate) use feathrise_editor_core::FONT_PATH; // 原生作者控件复用同一中文字体。
 
@@ -223,6 +220,13 @@ fn pane_splitter(pane: EditorPane) -> impl Scene {
 
 /// 中央浏览器式工作区；场景视口为永久标签，预设编辑页按需出现。
 pub(super) fn viewport_panel(scenes: &feathrise_editor_documents_model::DocumentScenes) -> impl Scene + use<> {
+    let host = crate::viewport::components::ViewportHost::Scene;
+    let surface = bsn! {
+        SceneEditorViewport EditorViewportPointerCapture::default()
+        ~{crate::viewport::components::ViewportSurface(host)}
+        Children [@selection_region()]
+    }; // 业务选择叠层只属于场景，画布布局与资产使用同一个工作区。
+    let workspace = crate::viewport::scene::workspace(host, surface, vec![Box::new(super::scene_motion::workbench())]);
     bsn! {
         Node {
             height: percent(100),
@@ -254,33 +258,7 @@ pub(super) fn viewport_panel(scenes: &feathrise_editor_documents_model::Document
                 ]
             --
 
-                PresetWorkspaceScenePage
-                Node {
-                    width: percent(100),
-                    flex_grow: 1.0,
-                    min_height: px(0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(0),
-                }
-                Children [
-                    @viewport_toolbar()--
-
-                        SceneEditorViewport
-                        EditorViewportPointerCapture::default()
-                        RelativeCursorPosition::default()
-                        UiInteraction::default()
-                        Node {
-                            width: percent(100),
-                            flex_grow: 1.0,
-                            min_height: px(0), // 视口只占标签和视图工具栏之后的剩余空间。
-                            overflow: Overflow::clip(),
-                        }
-                        BackgroundColor(colors::MODEL_PREVIEW_BG)
-                        BorderColor::all(colors::COPPER_BORDER)
-                        Children [@selection_region()]-- // 纯视觉选框不改变正式视口相机与 RTT。
-                    @super::scene_motion::workbench()
-
-                ]
+                PresetWorkspaceScenePage @workspace
             --
             @vegetation_workspace_editor_page()--
             @super::asset_preview::document_center_host(scenes)-- // 放大文档与场景/预设正文互斥，共用已有原生输入子树。

@@ -38,7 +38,7 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
     active: Res<ActiveNumericInputScrub>, // 共享 UI 控件本帧完成拖动起止判定后的最终身份。
     mouse: Res<ButtonInput<MouseButton>>, // 和弦与release边沿必须覆盖左、右、中三枚作者鼠标键。
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>, // 唯一场景编辑器级鼠标所有权状态。
-    preview: (Option<Res<AssetPreviewNavigation>>, Option<Res<super::asset_preview::AudioPreviewState>>, Option<Res<super::asset_preview::AnimationEditorState>>, Option<Res<super::asset_preview::rigging::RiggingState>>, Option<Res<super::asset_preview::weights::WeightEditor>>), // 预览、时间轴、关节点与蒙皮笔画共用释放门。
+    preview: (Option<Res<AssetPreviewNavigation>>, Option<Res<super::asset_preview::AudioPreviewState>>, Option<Res<super::asset_preview::AnimationEditorState>>, Option<Res<super::asset_preview::rigging::RiggingState>>, Option<Res<super::asset_preview::weights::WeightEditor>>, Option<Res<crate::viewport::navigation::ViewportNavigationState>>), // 所有三维实例、图片、时间轴和内容工具共用释放门。
     minimap: Option<Res<super::asset_preview::DocumentMinimapState>>,
     water_preview: Option<Res<WaterPresetLivePreviewNavigation>>, // 独立测试可不安装水体预览插件。
     asset_menu: (Option<Res<AssetContextMenuState>>, Option<Res<super::scene_context_menu::SceneContextMenuState>>, Option<Res<super::scene_sidebar::SceneDirectoryMenuState>>, Option<Res<super::project_browser::ProjectBrowserPopup>>), // 目录、场景和资产菜单共用关闭点击及松键帧隔离。
@@ -65,6 +65,7 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
         Query<&Node, With<super::asset_preview::documents::RulesEditorDialogOverlay>>,
         Option<Res<feathrise_editor_ui::data_table::ResizeCapture>>,
         Option<Res<super::asset_preview::documents::animation_controller::Studio>>,
+        Option<Res<feathrise_editor_ui::animation_timeline::TimelineDockPointer>>,
     ),
 ) {
     let any_button_pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
@@ -91,10 +92,12 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
             || spatial.2.iter().any(|node| node.display != Display::None) // 嵌入式编辑器也阻断规则表单浮层背后的视口和滚轮。
             || spatial.3.as_ref().is_some_and(|resize| resize.owns_mouse()) // 表头宽度拖出侧栏后仍持有鼠标，松键不落到场景。
             || spatial.4.as_ref().is_some_and(|studio| studio.modal_open()) // 状态机弹框及关闭释放帧复用同一鼠标所有权门。
+            || spatial.5.as_ref().is_some_and(|pointer| pointer.owned_this_frame) // 时间轴拖动取消时即使没有松键边沿，本帧也不能归还鼠标。
             || editor.as_ref().is_some_and(|editor| editor.scene_switch_confirmation.is_some())
             || scene_drag.1.as_ref().is_some_and(|drag| drag.owns_mouse())
             || scene_drag.0.as_ref().is_some_and(|drag| drag.blocks_other_mouse()) // 切换场景模态及取消 release 同时阻止并列工作区输入，不只隔离场景笔刷。
             || preview.0.as_ref().is_some_and(|preview| preview.dragging())
+            || preview.5.as_ref().is_some_and(|navigation| navigation.owns_mouse())
             || preview.1.as_ref().is_some_and(|audio| audio.owns_mouse())
             || preview.2.as_ref().is_some_and(|animation| animation.owns_mouse())
             || preview.3.as_ref().is_some_and(|rigging| rigging.owns_mouse())
@@ -139,6 +142,64 @@ mod tests {
     use crate::components::SceneEditorAssetRow; // 固定资产行提供Changed<Interaction>回归入口。
     use crate::resources::{EditorAssetCatalog, SceneEditorState}; // 验证阻塞帧不修改目录与编辑会话。
     use crate::types::EditorAssetEntry; // 最小资产记录允许点击系统产生可观察副作用。
+
+    #[test]
+    fn timeline_dock_cancel_without_release_keeps_mouse_until_quiet_frame() {
+        let mut app = App::new();
+        app.init_resource::<ActiveNumericInputScrub>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<SceneEditorNumericScrubMouseGuard>()
+            .init_resource::<feathrise_editor_ui::animation_timeline::TimelineDockPointer>()
+            .add_systems(Update, update_scene_editor_numeric_scrub_mouse_guard);
+        app.world_mut().resource_mut::<SceneEditorNumericScrubMouseGuard>().advance(true, true, false);
+        app.world_mut().resource_mut::<feathrise_editor_ui::animation_timeline::TimelineDockPointer>().owned_this_frame = true;
+        app.update(); // 捕获取消但窗口没有上报松键时，总门仍须保护这一帧。
+        assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+        app.world_mut().resource_mut::<feathrise_editor_ui::animation_timeline::TimelineDockPointer>().owned_this_frame = false;
+        app.update();
+        assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+    }
+
+    #[test]
+    fn scene_timeline_pan_cancel_without_release_is_owned_until_next_idle_frame() {
+        use bevy::{ui::RelativeCursorPosition, window::PrimaryWindow};
+        use feathrise_editor_ui::animation_timeline::{TimelineDockInputPlugin, TimelineDockPointer,
+            TimelineLane, TimelineViewInput, TimelineViewInputSet, TimelineViewRoot};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TimelineDockInputPlugin))
+            .init_resource::<ActiveNumericInputScrub>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, update_scene_editor_numeric_scrub_mouse_guard.after(TimelineViewInputSet::Input));
+        app.world_mut().spawn((Window { focused: true, ..default() }, PrimaryWindow));
+        let root = app.world_mut().spawn(TimelineViewRoot).id();
+        let mut view = TimelineViewInput::default();
+        view.identity = 1;
+        view.available = true;
+        view.can_start = true;
+        view.duration = 2.0;
+        let target = app.world_mut().spawn((view, ChildOf(root), InheritedVisibility::VISIBLE,
+            ComputedNode { size: Vec2::new(500.0, 48.0), inverse_scale_factor: 1.0, ..default() },
+            RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) })).id();
+        app.world_mut().spawn((TimelineLane, ChildOf(root), InheritedVisibility::VISIBLE,
+            ComputedNode { size: Vec2::new(350.0, 24.0), inverse_scale_factor: 1.0, ..default() },
+            RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) }));
+
+        // 通过公共系统启动场景视区平移，不安装 GLB 动画状态资源。
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        assert!(app.world().resource::<TimelineDockPointer>().owned_this_frame);
+        assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();
+        app.world_mut().get_mut::<TimelineViewInput>(target).unwrap().available = false;
+        app.update(); // 片段失效且窗口未报告松键，正常总门运行后仍必须阻止同帧穿透。
+        assert!(app.world().resource::<TimelineDockPointer>().owned_this_frame);
+        assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+        app.update(); // 下一静默帧才归还。
+        assert!(!app.world().resource::<TimelineDockPointer>().owned_this_frame);
+        assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+    }
 
     #[test]
     fn host_overlay_uses_the_existing_mouse_release_boundary() {

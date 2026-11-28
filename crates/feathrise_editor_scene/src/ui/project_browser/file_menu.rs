@@ -63,6 +63,7 @@ pub(super) fn dispatch(
         "请选择一个有效文件或文件夹后再操作".into()
     } else {
         match request.action {
+            ExtraAction::Blender => return, // Blender 由建模服务接收同一冻结的文件目标。
             ExtraAction::CopyAbsolute | ExtraAction::CopyRelative => {
                 let value = if request.action == ExtraAction::CopyAbsolute {
                     platform_path(path).into_os_string().into_string().map_err(|_| "路径包含无法复制的字符")

@@ -201,7 +201,7 @@ pub(super) struct FileContextMenu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExtraAction {
-    CopyAbsolute, CopyRelative, Favorite, References,
+    CopyAbsolute, CopyRelative, Favorite, References, Blender,
     External(crate::ui::external_files::ExternalFileAction),
 }
 

@@ -300,7 +300,7 @@ pub(super) fn expand(
                 && state.external_preview.is_none()
                 && state.selected_path.as_deref() == Some(previous.path.as_str())
             {
-                previous.view = navigation.view;
+                previous.remember(navigation);
                 previous.target = state.model.as_ref().map_or(default(), |model| model.target);
                 previous.restore_cursor = 0;
             }
@@ -313,6 +313,9 @@ pub(super) fn expand(
                 path: path.to_owned(),
                 return_tab,
                 view: if current { navigation.view } else { default() },
+                image: if current { navigation.image } else { default() },
+                snapping: if current { navigation.snapping } else { default() },
+                framed: current && navigation.framed,
                 target: if current {
                     state.model.as_ref().map_or(default(), |model| model.target)
                 } else {
@@ -324,14 +327,14 @@ pub(super) fn expand(
         }));
         if current && !media.central_active {
             let entry = media.expanded.as_mut().unwrap();
-            entry.view = navigation.view;
+            entry.remember(navigation);
             entry.target = state.model.as_ref().map_or(default(), |model| model.target);
             entry.restore_cursor = 0; // 从侧栏打开已有标签，采用作者刚在侧栏调整的观察状态。
         }
     } else {
         let entry = media.expanded.as_mut().unwrap();
         if current && (!media.central_active || !media.restore_view) {
-            entry.view = navigation.view;
+            entry.remember(navigation);
             entry.target = state.model.as_ref().map_or(default(), |model| model.target);
             entry.restore_cursor = 0; // 从侧栏再次放大同一文件采用作者刚调整的视角。
         }
@@ -367,7 +370,7 @@ pub(super) fn sync_activity(
         && let Some(entry) = media.expanded.as_mut()
         && state.selected_path.as_deref() == Some(entry.path.as_str())
     {
-        entry.view = navigation.view;
+        entry.remember(&navigation);
         entry.target = state.model.as_ref().map_or(default(), |model| model.target);
         entry.restore_cursor = 0;
     }
@@ -431,15 +434,15 @@ pub(super) fn restore_navigation(
                 ) {
                     state.status = error;
                     entry.target = AssetPreviewModelTarget::Scene0;
-                    entry.view.reset_camera();
+                    entry.framed = false;
                 }
             } else if end == model.catalog.choices.len() {
                 entry.target = AssetPreviewModelTarget::Scene0;
-                entry.view.reset_camera(); // 源文件删掉旧目标后重新取景，保留当前标签的参考网格偏好。
+                entry.framed = false; // 源文件删掉旧目标后重新取景，保留当前标签的参考网格偏好。
             }
         } else if model.catalog.phase == AssetPreviewCatalogPhase::Failed {
             entry.target = AssetPreviewModelTarget::Scene0;
-            entry.view.reset_camera();
+            entry.framed = false;
         }
         return;
     }
@@ -453,7 +456,7 @@ pub(super) fn restore_navigation(
             ..
         }
     ) {
-        navigation.view = entry.view;
+        entry.restore(&mut navigation);
         media.restore_view = false;
     }
 }
@@ -463,7 +466,6 @@ pub(super) fn sync_presentation(
     media: Res<AssetPreviewWorkspace>,
     state: Res<AssetPreviewState>,
     editor: Res<SceneEditorState>,
-    sidebars: (Option<Res<SceneEditorSidebarState>>, Option<Res<SceneEditorLayoutState>>),
     server: Res<AssetServer>,
     locale: Option<Res<EditorLocale>>,
     drafts: (
@@ -498,13 +500,10 @@ pub(super) fn sync_presentation(
     >,
     mut painted: Local<Option<Vec<(u64, String, bool, bool)>>>,
 ) {
-    let (sidebar, layout) = sidebars;
     let locale_changed = locale.as_ref().is_some_and(|locale| locale.is_changed());
     if !media.is_changed()
         && !state.is_changed()
         && !editor.is_changed()
-        && !sidebar.as_ref().is_some_and(|state| state.is_changed())
-        && !layout.as_ref().is_some_and(|state| state.is_changed())
         && !locale_changed
         && added.is_empty()
         && !drafts.0.as_ref().is_some_and(|state| state.is_changed())
@@ -513,12 +512,11 @@ pub(super) fn sync_presentation(
     } // 稳定帧不复制路径或遍历入口。
     let file_media =
         state.selected_path.as_deref().is_some_and(media_path) && state.external_preview.is_none();
-    let actions_in_tree = media.central_active
-        && sidebar.as_ref().is_some_and(|state| state.scene_tree_visible())
-        && layout.as_ref().is_none_or(|layout| layout.content_shown())
+    let actions_in_sidebar = media.central_active
         && media.expanded.as_ref().is_some_and(|entry| {
             super::gltf_tree::is_glb(&entry.path)
                 && editor.selected_asset.as_deref() == Some(entry.path.as_str())
+                && state.selected_path.as_deref() == Some(entry.path.as_str())
         });
     for (mut node, launch, _, document) in &mut nodes {
         let shown = if document.is_some() {
@@ -528,7 +526,7 @@ pub(super) fn sync_presentation(
                     .as_deref()
                     .is_some_and(|path| crate::asset_catalog::document_format(path).is_some())
         } else if launch.is_some() {
-            media.expanded.is_some() && !actions_in_tree // 当前 GLB 的返回入口在左树，其他文件仍能显式打开。
+            media.expanded.is_some() && !actions_in_sidebar // 当前 GLB 的返回入口已在右侧预览标题中。
         } else {
             file_media
         };

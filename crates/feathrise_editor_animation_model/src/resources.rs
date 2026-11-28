@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub use feathrise_editor_core::animation_timeline::{ChannelTree, ChannelTreeRow};
+use feathrise_editor_core::animation_timeline::TreeState;
 
 #[derive(Resource, Default)]
 pub struct PoseInputState {
@@ -253,8 +255,11 @@ pub struct Session {
     pub last_used: u64,
     pub window_start: f32,
     pub window_span: f32,
+    /// 当前视口实际可显示的通道行数，供翻页与按钮状态共用。
+    pub page_size: usize,
     pub selected_node: Option<usize>,
-    pub bone_filter: bool,
+    /// 角色和场景共用同一份树投影，按片段保留折叠状态。
+    tree: TreeState,
     pub selected: KeySelection,
     pub pose: Option<PoseDraft>,
     pub model_path: Option<String>,
@@ -272,25 +277,35 @@ impl Session {
         }
     }
 
-    pub fn visible_channels(&self) -> Vec<usize> {
-        let Some(clip) = self.document.clips.get(self.clip) else { return Vec::new(); };
-        if self.bone_filter {
-            self.selected_node
-                .and_then(|node| self.metadata.channels_by_node.get(self.clip)?.get(&node))
-                .map(|indices| {
-                    indices
-                        .iter()
-                        .copied()
-                        .skip(self.page * CHANNEL_SLOTS)
-                        .take(CHANNEL_SLOTS)
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            (self.page * CHANNEL_SLOTS..clip.channels.len())
-                .take(CHANNEL_SLOTS)
-                .collect()
-        }
+    pub fn tree_len(&self) -> usize {
+        self.metadata.channel_trees.get(self.clip)
+            .map_or(0, |tree| self.tree.len(self.clip, tree))
+    }
+
+    /// 仅投影可见槽；分组计数预先构建，折叠和定位不扫描整份动画。
+    pub fn visible_tree_rows(&self) -> Vec<ChannelTreeRow> {
+        let Some(tree) = self.metadata.channel_trees.get(self.clip) else { return Vec::new(); };
+        self.tree.rows(self.clip, tree, self.page, self.page_size)
+    }
+
+    pub fn visible_channels(&self) -> Vec<Option<usize>> {
+        self.visible_tree_rows().into_iter().map(|row| match row {
+            ChannelTreeRow::Channel(index) => Some(index),
+            ChannelTreeRow::Group { .. } => None,
+        }).collect()
+    }
+
+    pub fn toggle_group(&mut self, node: usize) {
+        let Some(tree) = self.metadata.channel_trees.get(self.clip) else { return; };
+        self.tree.toggle(self.clip, tree, node);
+        self.page = self.page.min(self.tree_len().saturating_sub(1));
+    }
+
+    /// 后台发布了新的通道索引后，不能沿用旧树的折叠偏移。
+    pub fn reset_channel_tree(&mut self) -> TreeState {
+        let previous = std::mem::take(&mut self.tree);
+        self.page = self.page.min(self.tree_len().saturating_sub(1));
+        previous
     }
     pub fn select_node(&mut self, node: usize) {
         if node >= self.document.nodes.len() {
@@ -309,7 +324,15 @@ impl Session {
                     .or_else(|| v.first().copied())
             });
         self.key = None;
-        self.page = 0;
+        self.locate_node(node);
+    }
+
+    pub fn locate_node(&mut self, node: usize) {
+        if let Some(tree) = self.metadata.channel_trees.get(self.clip)
+            && let Some(row) = self.tree.locate(self.clip, tree, node)
+        {
+            self.page = row;
+        }
     }
 
     pub fn set_pose(&mut self, node: usize, transform: Transform, property: PoseProperty) -> bool {
@@ -377,8 +400,9 @@ impl Session {
             last_used: 0,
             window_start: 0.0,
             window_span,
+            page_size: CHANNEL_SLOTS,
             selected_node,
-            bone_filter: true,
+            tree: TreeState::default(),
             selected: KeySelection::default(),
             pose: None,
             model_path: None,
@@ -394,7 +418,9 @@ pub struct Metadata {
     pub durations: Vec<f32>,
     pub bones: Vec<Vec<usize>>,
     pub channels_by_node: Vec<HashMap<usize, Vec<usize>>>,
+    pub channel_trees: Vec<ChannelTree>,
 }
+
 impl Metadata {
     pub fn new(document: &AnimationDocument) -> Self {
         Self {
@@ -419,6 +445,9 @@ impl Metadata {
                     map
                 })
                 .collect(),
+            channel_trees: document.clips.iter().map(|clip| {
+                ChannelTree::new(clip.channels.iter().enumerate().map(|(index, channel)| (channel.node, index)))
+            }).collect(),
             durations: document.clips.iter().map(Clip::duration).collect(),
         }
     }
@@ -473,6 +502,7 @@ pub enum Retired {
         document: Arc<AnimationDocument>,
         metadata: Option<Metadata>,
         history: Vec<Edit>,
+        tree: Option<TreeState>,
     },
     Result(TaskResult),
     #[cfg(any(test, feature = "runtime_test_support"))]
@@ -489,10 +519,12 @@ impl Retired {
                 document,
                 metadata,
                 history,
+                tree,
             } => {
                 drop(document);
                 drop(metadata);
                 drop(history);
+                drop(tree);
             }
             Self::Result(result) => drop(result),
             #[cfg(any(test, feature = "runtime_test_support"))]
@@ -799,7 +831,7 @@ impl AnimationEditorState {
             );
         }
     }
-    /// 固定8行、每行64个显示槽；二分定位时间窗口，密集曲线按桶显示，缩放后所有键均可访问。
+    /// 行数跟随视口、每行64个显示槽；二分定位时间窗口，密集曲线按桶显示。
     pub fn view(&self) -> AnimationView {
         let mut view = AnimationView {
             visible: self.visible,
@@ -836,12 +868,12 @@ impl AnimationEditorState {
         view.clip_index = session.clip;
         view.clip_count = session.document.clips.len();
         view.page = session.page;
+        view.page_size = session.page_size;
         view.position = session.position;
         view.selected_channel = session.channel;
         view.selected_key = session.key;
         view.start = session.window_start;
         view.span = session.window_span;
-        view.selected_bone_only = session.bone_filter;
         view.bone_name = session
             .selected_node
             .and_then(|i| session.document.nodes.get(i))
@@ -865,18 +897,23 @@ impl AnimationEditorState {
         view.clip_name = clip.name.clone();
         view.clip_source_index = clip.source_index;
         view.duration = session.metadata.durations[session.clip];
-        let indices = session.visible_channels();
-        view.channel_count = if session.bone_filter {
-            session
-                .selected_node
-                .and_then(|node| session.metadata.channels_by_node[session.clip].get(&node))
-                .map_or(0, Vec::len)
-        } else {
-            clip.channels.len()
-        };
-        view.rows = indices
+        let rows = session.visible_tree_rows();
+        view.channel_count = clip.channels.len();
+        view.tree_count = session.tree_len();
+        view.rows = rows
             .into_iter()
-            .map(|index| {
+            .map(|row| {
+                let index = match row {
+                    ChannelTreeRow::Group { node, expanded } => return AnimationChannelView {
+                        index: None,
+                        group: Some((node, expanded)),
+                        name: session.document.nodes.get(node).map_or_else(String::new, |n| n.name.clone()),
+                        path: String::new(),
+                        selected: session.selected_node == Some(node),
+                        keys: Vec::new(),
+                    },
+                    ChannelTreeRow::Channel(index) => index,
+                };
                 let channel = &clip.channels[index];
                 let first = channel.keys.partition_point(|k| k.time < view.start);
                 let last = channel
@@ -885,7 +922,8 @@ impl AnimationEditorState {
                 let count = last - first;
                 let stride = count.div_ceil(KEY_SLOTS).max(1);
                 AnimationChannelView {
-                    index,
+                    index: Some(index),
+                    group: None,
                     name: channel.node_name.clone(),
                     path: channel.path.clone(),
                     selected: session.channel == Some(index),

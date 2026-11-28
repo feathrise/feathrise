@@ -10,18 +10,14 @@ use bevy::prelude::*; // UI节点、文本、颜色、相机姿态与ECS查询�
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use feathrise_editor_ui::EditorButtonClick;
 
-use crate::components::{
-    SceneEditorCamera, SceneEditorOrientationAxisEndpoint, SceneEditorOrientationAxisLine,
-    SceneEditorOrientationAxisRoot, SceneEditorViewport,
-}; // 使用结构化marker同步固定节点，不依赖中文Name查询。
-use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState};
-use crate::types::EditorView;
+use crate::components::{SceneEditorCamera, SceneEditorOrientationAxisEndpoint, SceneEditorOrientationAxisLine, SceneEditorOrientationAxisRoot};
+use crate::resources::SceneEditorNumericScrubMouseGuard;
+#[cfg(test)]
+use crate::resources::{SceneEditorState, SceneEditorViewportState};
+use super::{components::{ViewportCanvas, ViewportHost}, context::Views, navigation::NavigationGate};
 
 #[derive(Component)]
 pub(crate) struct OrientationProjectionToggle;
-
-#[derive(Component, Clone, Copy)]
-pub(crate) struct PreviewOrientationAxis; // 同款控件的节点由资产预览相机单独驱动。
 
 pub(crate) const ORIENTATION_FONT_PATH: &str = "fonts/open_source/noto_sans/cjk/NotoSansCJKsc-VF.otf"; // 与F12其余文字共享同一字体资产。
 const WIDGET_SIZE: f32 = 82.0; // 紧凑尺寸不遮挡场景，同时容纳正负六个端点。
@@ -64,15 +60,15 @@ fn axis_color(world_axis: Vec3) -> Color {
 pub(crate) fn setup_editor_orientation_axis(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    viewports: Query<Entity, Added<SceneEditorViewport>>,
+    viewports: Query<(Entity, &ViewportCanvas), Added<ViewportCanvas>>,
 ) {
-    let Ok(viewport_entity) = viewports.single() else {
-        return; // BSN中央节点尚未出现或结构异常时不生成游离控件。
-    };
     let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, ORIENTATION_FONT_PATH); // 三个字母共享一个强类型句柄。
-    commands.entity(viewport_entity).with_children(|viewport| {
-        spawn_orientation_axis(viewport, &font, (Name::new("场景编辑器XYZ方向轴"), SceneEditorOrientationAxisRoot), (), orientation_axis_layout(42.0), ["X", "Y", "Z"]);
-    });
+    for (entity, canvas) in &viewports {
+        let host = canvas.0;
+        commands.entity(entity).with_children(|viewport| {
+            spawn_orientation_axis(viewport, &font, (Name::new("视口方向轴"), SceneEditorOrientationAxisRoot, host), host, orientation_axis_layout(42.0));
+        });
+    }
 }
 
 pub(crate) fn orientation_axis_layout(top: f32) -> Node {
@@ -86,14 +82,13 @@ pub(crate) fn orientation_axis_layout(top: f32) -> Node {
     }
 }
 
-/// 方向球的布局和正式按钮共用。调用者提供宿主标记、位置及端点文字。
+/// 方向球的布局、轴名和正式按钮共用；宿主只提供身份和位置。
 pub(crate) fn spawn_orientation_axis(
     viewport: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     root: impl Bundle,
     axis_marker: impl Bundle + Copy,
     layout: Node,
-    labels: [&'static str; 3],
 ) {
     viewport
         .spawn((
@@ -126,7 +121,7 @@ pub(crate) fn spawn_orientation_axis(
                 ZIndex(40), // 中心点击切投影；正对镜头的轴仍保留周围可点击圆环。
                 FocusPolicy::Block,
             ));
-            for (world_axis, label) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(labels) {
+            for (world_axis, label) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(["X", "Y", "Z"]) {
                 let color = axis_color(world_axis);
                 widget.spawn((
                     Name::new(format!("{label}方向轴线")),
@@ -231,10 +226,9 @@ pub(crate) fn axis_angles(axis: Vec3, positive: bool) -> (f32, f32) {
 
 /// UI只更新观察状态，不改作者记录、对象选择或几何事务。
 pub(crate) fn orientation_axis_input(
-    mut editor: ResMut<SceneEditorState>,
-    guard: Res<SceneEditorNumericScrubMouseGuard>,
-    input: super::view_controls_input::ViewControlsInput,
-    viewport: Option<ResMut<SceneEditorViewportState>>,
+    mut views: Views,
+    guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
+    gate: NavigationGate,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     endpoints: Query<
         (
@@ -242,44 +236,40 @@ pub(crate) fn orientation_axis_input(
             &SceneEditorOrientationAxisEndpoint,
             &EditorButtonClick,
             &Visibility,
+            Option<&ViewportHost>,
         ),
-        (Changed<EditorButtonClick>, Without<PreviewOrientationAxis>),
+        Changed<EditorButtonClick>,
     >,
     toggles: Query<
-        (Entity, &EditorButtonClick),
+        (Entity, &EditorButtonClick, Option<&ViewportHost>),
         (
             With<OrientationProjectionToggle>,
-            Without<PreviewOrientationAxis>,
             Changed<EditorButtonClick>,
         ),
     >,
     nodes: Query<(&Node, Option<&ChildOf>)>,
 ) {
-    if !input.available(&editor)
-        || guard.blocked()
-        || editor.new_scene_dialog_open
-        || editor.scene_switch_confirmation.is_some()
-        || editor.scene_transition_in_progress
-        || editor.pending_scene_transition.is_some()
+    if gate.blocked() || guard.as_ref().is_some_and(|guard| guard.blocked())
+        || views.rigging_owns_mouse()
         || mesh.as_ref().is_some_and(|mesh| mesh.moving())
     {
         return;
     }
-    let Some(mut viewport) = viewport else {
-        return;
-    };
-    for (entity, endpoint, click, visibility) in &endpoints {
+    for (entity, endpoint, click, visibility, host) in &endpoints {
+        let host = host.copied().unwrap_or(ViewportHost::Scene);
         if !click.is_clicked()
             || *visibility == Visibility::Hidden
             || !super::modes::controls_visible(entity, &nodes)
+            || !views.available(host)
         {
             continue;
         }
-        let rotation = Quat::from_rotation_y(viewport.yaw) * Quat::from_rotation_x(-viewport.pitch);
-        let desired = endpoint.world_axis * if endpoint.positive { 1.0 } else { -1.0 };
-        let aligned = (rotation * Vec3::Z).dot(desired) > 0.9999;
+        let Some(mut view) = views.view(host) else { continue; };
+        let base = views.front_yaw(host);
+        let desired = Quat::from_rotation_y(base) * endpoint.world_axis * if endpoint.positive { 1.0 } else { -1.0 };
+        let aligned = (view.rotation() * Vec3::Z).dot(desired) > 0.9999;
         // 对轴后负端点会与正端点重叠；再次点当前正轴端点翻到背面，不要求寻找被遮住的小圆。
-        (viewport.yaw, viewport.pitch) = axis_angles(
+        let (yaw, pitch) = axis_angles(
             endpoint.world_axis,
             if aligned {
                 !endpoint.positive
@@ -287,41 +277,61 @@ pub(crate) fn orientation_axis_input(
                 endpoint.positive
             },
         );
-        editor.view = EditorView::Perspective; // 自由姿态字段是六个方向的权威，避免旧四视图枚举覆盖负轴。
-        editor.orthographic = true;
-        editor.suppress_world_pick_this_frame = true; // 完成点击的释放帧也不得落入场景选择。
+        view.yaw = base + yaw;
+        view.pitch = pitch;
+        view.orthographic = true;
+        views.set_view(host, view);
+        views.editor.suppress_world_pick_this_frame = true;
+        if host == ViewportHost::Asset && let Some(navigation) = views.navigation.as_mut() { navigation.mouse_captured = true; }
         return;
     }
-    if toggles
-        .iter()
-        .any(|(entity, click)| click.is_clicked() && super::modes::controls_visible(entity, &nodes))
-    {
-        editor.orthographic = !editor.orthographic;
-        editor.suppress_world_pick_this_frame = true;
+    for (entity, click, host) in &toggles {
+        let host = host.copied().unwrap_or(ViewportHost::Scene);
+        if !click.is_clicked() || !super::modes::controls_visible(entity, &nodes) || !views.available(host) { continue; }
+        if let Some(mut view) = views.view(host) {
+            view.orthographic = !view.orthographic;
+            views.set_view(host, view);
+            views.editor.suppress_world_pick_this_frame = true;
+            if host == ViewportHost::Asset && let Some(navigation) = views.navigation.as_mut() { navigation.mouse_captured = true; }
+        }
+        return;
     }
 }
 
 /// 相机旋转变化后原地更新三条线和六个端点；稳定姿态不触发UI布局改写。
 pub(crate) fn sync_editor_orientation_axis(
-    editor: Res<SceneEditorState>,
-    cameras: Query<&Transform, With<SceneEditorCamera>>,
-    mut cached_rotation: Local<Option<Quat>>,
-    mut lines: OrientationLines<Without<PreviewOrientationAxis>>,
-    mut endpoints: OrientationEndpoints<Without<PreviewOrientationAxis>>,
+    views: Views,
+    cameras: Query<(Entity, &Transform, Has<SceneEditorCamera>)>,
+    mut roots: Query<(Entity, &ViewportHost, &mut Node), (With<SceneEditorOrientationAxisRoot>, Without<SceneEditorOrientationAxisLine>, Without<SceneEditorOrientationAxisEndpoint>)>,
+    mut cached_rotation: Local<[Option<(Option<Entity>, Quat)>; 2]>,
+    mut lines: OrientationLines<Without<SceneEditorOrientationAxisRoot>>,
+    mut endpoints: OrientationEndpoints<Without<SceneEditorOrientationAxisRoot>>,
 ) {
-    if !editor.open || lines.is_empty() || endpoints.is_empty() {
-        return; // 关闭时父节点已经隐藏；延迟生成期间不能提前缓存相机姿态。
+    if !views.editor.open || lines.is_empty() || endpoints.is_empty() { return; }
+    for host in [ViewportHost::Scene, ViewportHost::Asset] {
+        let visible = host == ViewportHost::Scene || views.preview.as_ref().is_some_and(|preview| {
+            preview.render_visible && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
+                phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
+            })
+        });
+        let mut root_entity = None;
+        for (entity, owner, mut root) in &mut roots {
+            if *owner != host { continue; }
+            root_entity = Some(entity);
+            let display = if visible { Display::Flex } else { Display::None };
+            if root.display != display { root.display = display; }
+        }
+        if !visible { continue; }
+        let camera = views.camera(host).and_then(|entity| cameras.get(entity).ok())
+            .or_else(|| (host == ViewportHost::Scene).then(|| cameras.iter().find(|(_, _, scene)| *scene)).flatten());
+        let Some((_, camera, _)) = camera else { continue; };
+        let rotation = Quat::from_rotation_y(-views.front_yaw(host)) * camera.rotation;
+        let index = if host == ViewportHost::Scene { 0 } else { 1 };
+        if cached_rotation[index] != Some((root_entity, rotation)) {
+            sync_orientation_nodes(rotation, host, &mut lines, &mut endpoints);
+            cached_rotation[index] = Some((root_entity, rotation));
+        }
     }
-    let Ok(camera_transform) = cameras.single() else {
-        return; // 离屏相机尚未由命令缓冲采用时等待下一帧。
-    };
-    let rotation = camera_transform.rotation;
-    if cached_rotation.as_ref() == Some(&rotation) {
-        return; // 相机未旋转时端点和线段布局完全不变，平移/缩放无需重复更新。
-    }
-
-    sync_orientation_nodes(rotation, &mut lines, &mut endpoints);
-    *cached_rotation = Some(rotation); // 只在完整节点组成功同步后登记缓存。
 }
 
 // 两组都写 Node 和 Visibility，用互斥标记约束共享查询的借用范围。
@@ -330,6 +340,7 @@ pub(crate) type OrientationLines<'w, 's, F> = Query<
     's,
     (
         &'static SceneEditorOrientationAxisLine,
+        Option<&'static ViewportHost>,
         &'static mut Node,
         &'static mut UiTransform,
         &'static mut Visibility,
@@ -341,6 +352,7 @@ pub(crate) type OrientationEndpoints<'w, 's, F> = Query<
     's,
     (
         &'static SceneEditorOrientationAxisEndpoint,
+        Option<&'static ViewportHost>,
         &'static mut Node,
         &'static mut Visibility,
         &'static mut ZIndex,
@@ -350,10 +362,12 @@ pub(crate) type OrientationEndpoints<'w, 's, F> = Query<
 
 pub(crate) fn sync_orientation_nodes<F: QueryFilter>(
     rotation: Quat,
+    host: ViewportHost,
     lines: &mut OrientationLines<F>,
     endpoints: &mut OrientationEndpoints<F>,
 ) {
-    for (axis, mut node, mut ui_transform, mut visibility) in lines {
+    for (axis, owner, mut node, mut ui_transform, mut visibility) in lines {
+        if owner.copied().unwrap_or(ViewportHost::Scene) != host { continue; }
         let projected = project_world_axis(rotation, axis.world_axis);
         let length = projected.offset.length();
         if length <= 0.25 {
@@ -380,7 +394,8 @@ pub(crate) fn sync_orientation_nodes<F: QueryFilter>(
         }
     }
 
-    for (endpoint, mut node, mut visibility, mut z_index) in endpoints {
+    for (endpoint, owner, mut node, mut visibility, mut z_index) in endpoints {
+        if owner.copied().unwrap_or(ViewportHost::Scene) != host { continue; }
         let projected = project_world_axis(rotation, endpoint.world_axis);
         let offset = if endpoint.positive {
             projected.offset
@@ -417,6 +432,16 @@ pub(crate) fn sync_orientation_nodes<F: QueryFilter>(
             z_index.0 = desired_z; // 靠近观察者的圆覆盖远端圆，保持透视旋转时的空间读向。
         }
     }
+}
+
+/// 资产未登记为场景时仍安装同一套方向球。
+pub(crate) fn install(app: &mut App) {
+    app.add_systems(Update, setup_editor_orientation_axis)
+        .add_systems(Update, orientation_axis_input.in_set(crate::SceneEditorSystemSet::Input)
+            .after(crate::authoring::mesh_edit::MeshEditInput)
+            .before(super::placement_move::handle_placement_move)
+            .before(super::control_editor_viewport))
+        .add_systems(Update, sync_editor_orientation_axis.in_set(crate::SceneEditorSystemSet::Cursor));
 }
 
 #[cfg(test)]

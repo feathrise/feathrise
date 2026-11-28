@@ -2,6 +2,29 @@
 use super::*;
 
 #[test]
+fn scene_and_asset_orientation_axes_use_the_same_xyz_labels() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), bevy::text::TextPlugin))
+        .add_systems(Update, setup_editor_orientation_axis);
+    for host in [ViewportHost::Scene, ViewportHost::Asset] {
+        app.world_mut().spawn((ViewportCanvas(host), Node::default()));
+    }
+    app.update(); // 通过正式生成系统核对两组实际端点，不从常量推断实体内容。
+    let world = app.world_mut();
+    let mut endpoints = world.query::<(&SceneEditorOrientationAxisEndpoint, &ViewportHost, &Children)>();
+    let mut count = [0, 0];
+    for (endpoint, host, children) in endpoints.iter(world) {
+        if !endpoint.positive { continue; }
+        let expected = if endpoint.world_axis == Vec3::X { "X" }
+            else if endpoint.world_axis == Vec3::Y { "Y" } else { "Z" };
+        let label = world.get::<Text>(children[0]).unwrap();
+        assert_eq!(label.as_str(), expected);
+        count[if *host == ViewportHost::Scene { 0 } else { 1 }] += 1;
+    }
+    assert_eq!(count, [3, 3]);
+}
+
+#[test]
 fn identity_camera_projects_x_right_y_up_and_z_into_the_screen_center() {
     let x = project_world_axis(Quat::IDENTITY, Vec3::X);
     let y = project_world_axis(Quat::IDENTITY, Vec3::Y);
@@ -96,6 +119,7 @@ fn six_axis_clicks_preserve_focus_and_center_toggles_projection_without_changing
         )
             .chain(),
     );
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     let center = app.world().resource::<SceneEditorViewportState>().center;
     for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
         for positive in [true, false] {

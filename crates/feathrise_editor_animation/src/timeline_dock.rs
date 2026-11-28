@@ -3,24 +3,19 @@
 use bevy::{
     prelude::*,
     text::FontSourceTemplate,
-    ui::{FocusPolicy, RelativeCursorPosition},
 };
-use feathrise_editor_ui::{InteractionButton, UiInteraction, metrics};
+use feathrise_editor_ui::{UiInteraction, animation_timeline as timeline, metrics};
 
 use feathrise_editor_animation_model::{
-    host::SceneEditorNumericScrubMouseGuard,
     media::{AssetPreviewCenterHost, AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace},
 };
-use feathrise_editor_core::{FONT_PATH, SceneEditorPresetWorkspaceScroll};
+use feathrise_editor_core::FONT_PATH;
 use feathrise_editor_ui::colors;
 use super::{context::AnimationContext, docking, resources::AnimationEditorState};
+pub(super) use feathrise_editor_core::animation_timeline::DockLayout as Layout;
 
 #[cfg(feature = "validation")]
 use feathrise_editor_animation_model::media::AssetPreviewCanvas;
-
-const DEFAULT_HEIGHT: f32 = 280.0;
-const MIN_HEIGHT: f32 = 96.0;
-const SPLITTER_HEIGHT: f32 = 6.0;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Dock;
@@ -34,65 +29,13 @@ pub(super) struct Splitter;
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Waiting;
 
-#[derive(Clone, Copy)]
-struct Drag {
-    tab: u64,
-    origin_y: f32,
-    origin_height: f32,
-    origin_preferred_height: f32,
-    scale: f32,
-}
-
-impl Drag {
-    fn height_at(self, y: f32, available: f32) -> f32 {
-        let delta = (self.origin_y - y) * self.scale;
-        if delta == 0.0 {
-            // 点击或拖回原位时保留原偏好，即使当前窗口暂时压缩了显示高度。
-            return self.origin_preferred_height;
-        }
-        let (minimum, maximum) = height_bounds(available);
-        (self.origin_height + delta).clamp(minimum, maximum)
-    }
-}
-
-#[derive(Resource)]
-pub(super) struct Layout {
-    preferred_height: f32,
-    drag: Option<Drag>,
-}
-
-impl Default for Layout {
-    fn default() -> Self {
-        Self {
-            preferred_height: DEFAULT_HEIGHT,
-            drag: None,
-        }
-    }
-}
-
 pub fn scene() -> impl Scene {
     bsn! {
-        Dock
-        Node {
-            display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
-            height: px(DEFAULT_HEIGHT), flex_shrink: 0.0, flex_direction: FlexDirection::Column,
-        }
-        BackgroundColor(colors::PANEL_BG_SECTION)
+        Dock @timeline::dock()
         Children [
-            Splitter InteractionButton
-            Node { width: percent(100), height: px(SPLITTER_HEIGHT), flex_shrink: 0.0,
-                align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-            BackgroundColor(colors::PANEL_BG_STRONG)
-            Children [
-                ~{FocusPolicy::Pass}
-                Node { width: px(36), height: px(2), border_radius: BorderRadius::all(px(1)) }
-                BackgroundColor(colors::COPPER_BORDER)
-            ]
+            Splitter @timeline::dock_splitter()
         --
-            Body SceneEditorPresetWorkspaceScroll ScrollPosition::default() RelativeCursorPosition::default()
-            ~{FocusPolicy::Block}
-            Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0),
-                flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() }
+            Body @timeline::dock_body()
             Children [
                 Waiting
                 Text("")
@@ -105,89 +48,37 @@ pub fn scene() -> impl Scene {
     }
 }
 
-fn height_bounds(available: f32) -> (f32, f32) {
-    let available = (available - 12.0).max(0.0); // 扣除资产正文外边与行间距。
-    // 小窗口按比例给画布保留空间；高窗口至少给工具条和模型保留约两百像素。
-    let maximum = (available - (available * 0.42).min(200.0)).max(SPLITTER_HEIGHT);
-    (MIN_HEIGHT.min(maximum), maximum)
-}
-
-pub(super) fn input(
-    mut contexts: ParamSet<(AnimationContext, ResMut<SceneEditorNumericScrubMouseGuard>)>,
+/// 只适配已呈现的 GLB 身份；捕获和位移统一由公共分隔条控制器处理。
+pub(super) fn publish_target(
+    context: AnimationContext,
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
     animation: Res<AnimationEditorState>,
     navigation: Option<Res<AssetPreviewNavigation>>,
-    mouse: Res<ButtonInput<MouseButton>>,
     center: Query<&ComputedNode, With<AssetPreviewCenterHost>>,
-    dock: Query<&ComputedNode, With<Dock>>,
-    splitter: Query<&UiInteraction, With<Splitter>>,
-    mut layout: ResMut<Layout>,
+    mut splitter: Query<&mut timeline::DockTarget, With<Splitter>>,
 ) {
+    let Ok(mut target) = splitter.single_mut() else { return; };
+    *target = timeline::DockTarget::default();
     let sample = (|| {
-        let context = contexts.p0();
         if !context.available(&preview, &media)
             || !media.active(context.host.tab)
             || !(animation.visible() || animation.in_place_rig_preview() || animation.editing_animation())
         {
             return None;
         }
-        let tab = media.expanded.as_ref()?.id;
-        let (_, window) = context.windows.single().ok()?;
-        let y = window.physical_cursor_position()?.y;
-        let dock = dock.single().ok()?;
-        let scale = dock.inverse_scale_factor();
-        let available = center.single().ok()?.size().y * scale;
-        if !y.is_finite() || !scale.is_finite() || scale <= 0.0
-            || !available.is_finite() || dock.size().y <= 0.0
-        {
-            return None;
-        }
+        let owner = media.expanded.as_ref()?.id.wrapping_mul(2); // 偶数归 GLB，奇数归场景。
+        let center = center.single().ok()?;
+        let available = center.size().y * center.inverse_scale_factor();
         let can_start = !context.guard.blocked()
             && context.numeric.as_ref().is_none_or(|numeric| numeric.entity.is_none())
             && !context.host.layout_dragging
             && !context.host.scene_dragging
             && !animation.owns_mouse()
             && navigation.as_ref().is_none_or(|preview| !preview.dragging());
-        Some((tab, y, dock.size().y * scale, scale, available, can_start))
+        Some(timeline::DockTarget { owner: Some(owner), available, can_start, ..default() })
     })();
-
-    if let Some(drag) = layout.drag {
-        // 按下、跨区拖动和释放帧都交给同一个编辑器鼠标门。
-        contexts.p1().advance(true, false, false);
-        let Some((_, y, _, _, available, _)) = sample.filter(|sample| {
-            sample.0 == drag.tab && sample.3 == drag.scale
-        }) else {
-            layout.drag = None;
-            return; // 换标签、失焦或DPI改变都放弃旧手势。
-        };
-        let height = drag.height_at(y, available);
-        if height != layout.preferred_height {
-            layout.preferred_height = height;
-        }
-        if !mouse.pressed(MouseButton::Left) {
-            layout.drag = None;
-        }
-        return;
-    }
-    if !mouse.just_pressed(MouseButton::Left)
-        || [MouseButton::Right, MouseButton::Middle]
-            .into_iter()
-            .any(|other| mouse.pressed(other) || mouse.just_released(other))
-        || !splitter.single().is_ok_and(|interaction| *interaction != UiInteraction::None)
-    {
-        return;
-    }
-    if let Some((tab, origin_y, origin_height, scale, _, true)) = sample {
-        layout.drag = Some(Drag {
-            tab,
-            origin_y,
-            origin_height,
-            origin_preferred_height: layout.preferred_height,
-            scale,
-        });
-        contexts.p1().advance(true, false, false);
-    }
+    if let Some(sample) = sample { *target = sample; }
 }
 
 pub(super) fn sync(
@@ -203,11 +94,7 @@ pub(super) fn sync(
     let visible = context.timeline_visible(&animation);
     let waiting = visible && !animation.visible() && !animation.editing_animation();
     let available = center.single().ok().map(|node| node.size().y * node.inverse_scale_factor());
-    let height = available.filter(|height| height.is_finite() && *height > 0.0)
-        .map_or(layout.preferred_height, |available| {
-            let (minimum, maximum) = height_bounds(available);
-            layout.preferred_height.clamp(minimum, maximum)
-        });
+    let height = available.map_or(layout.preferred_height, |available| layout.height(available));
     for (mut node, dock) in &mut nodes {
         // 中央画布继续由资产预览表现系统分配剩余高度，分隔器只写下方宿主尺寸。
         let shown = if dock { visible } else { waiting };
@@ -232,7 +119,7 @@ pub(super) fn sync(
         }
     }
     if let Ok((interaction, mut color)) = splitter.single_mut() {
-        color.set_if_neq(BackgroundColor(if layout.drag.is_some() {
+        color.set_if_neq(BackgroundColor(if layout.owner().is_some_and(|owner| owner % 2 == 0) {
             colors::SELECT_BG_PRESSED
         } else if *interaction != UiInteraction::None {
             colors::SELECT_BG_HOVER
@@ -279,32 +166,6 @@ pub fn timeline_dock_probe(world: &mut World) -> Option<AnimationTimelineDockPro
         timeline_height,
         canvas_bottom,
         timeline_top,
-        dragging: world.resource::<Layout>().drag.is_some(),
+        dragging: world.resource::<Layout>().dragging(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn short_windows_preserve_both_panes_and_do_not_replace_preferred_height() {
-        let preferred = Layout::default().preferred_height;
-        let (min, max) = height_bounds(150.0);
-        assert!(min > SPLITTER_HEIGHT && max < 150.0);
-        assert!(preferred.clamp(min, max) < preferred);
-        let (_, compressed) = height_bounds(300.0);
-        let drag = Drag {
-            tab: 1,
-            origin_y: 240.0,
-            origin_height: compressed,
-            origin_preferred_height: preferred,
-            scale: 0.5,
-        };
-        assert_eq!(drag.height_at(280.0, 300.0), compressed - 20.0);
-        assert_eq!(drag.height_at(240.0, 300.0), preferred);
-        let (min, max) = height_bounds(720.0);
-        assert_eq!(preferred.clamp(min, max), preferred);
-        assert!(720.0 - max >= 200.0);
-    }
 }

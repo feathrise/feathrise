@@ -1,4 +1,4 @@
-//! 场景树顶端的配置入口与右栏属性页，只检查当前已进入的场景。
+//! 场景与 GLB 共用的配置入口；预览按当前内容适配，工程规则只读取已进入的场景。
 
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::theme as colors};
 use bevy::{prelude::*, text::FontSourceTemplate};
@@ -33,6 +33,19 @@ pub(crate) struct SceneConfigEntries;
 #[derive(Clone, Component, Default)]
 pub(crate) struct ScenePreviewSource;
 
+/// 未登记 GLB 的配置属性来源提示，绝不借用其他场景的草稿。
+#[derive(Clone, Component, Default)]
+pub(crate) struct SceneConfigUnregistered;
+#[derive(Clone, Component, Default)]
+pub(crate) struct SceneConfigWaiting;
+
+fn current_glb<'a>(
+    media: Option<&'a crate::ui::asset_preview::AssetPreviewWorkspace>,
+    workspace: Option<&crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+) -> Option<&'a str> {
+    crate::ui::asset_preview::gltf_tree::central_glb(media?, workspace?.active_tab)
+}
+
 pub(crate) fn current_scene_config_id<'a>(editor: &SceneEditorState, authoring: &'a EditorAuthoringSession) -> Option<&'a feathrise_scene_content::SceneId> {
     let draft = authoring.draft.as_ref()?;
     (editor.open && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
@@ -43,6 +56,8 @@ pub(crate) fn handle_scene_config_input(
     editor: Res<SceneEditorState>,
     authoring: Res<EditorAuthoringSession>,
     gate: crate::ui::terrain_objects::PanelWorkspaceGate,
+    media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
+    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     clicks: Query<(&SceneConfigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
@@ -55,7 +70,8 @@ pub(crate) fn handle_scene_config_input(
     if let Some((action, _)) = clicks.iter().find(|(_, click)| click.is_clicked()) {
         match action {
             SceneConfigAction::Toggle => sidebar.scene_config_expanded = !sidebar.scene_config_expanded,
-            SceneConfigAction::Select(page) if sidebar.scene_config_expanded && current_scene_config_id(&editor, &authoring).is_some() => {
+            SceneConfigAction::Select(page) if sidebar.scene_config_expanded &&
+                (current_glb(media.as_deref(), workspace.as_deref()).is_some() || current_scene_config_id(&editor, &authoring).is_some()) => {
                 // 选择只改属性来源。保留选中的对象、顶部工具和中央页面。
                 sidebar.reveal_scene_config(*page);
             }
@@ -68,24 +84,31 @@ pub(crate) fn sync_scene_config_presentation(
     editor: Res<SceneEditorState>,
     authoring: Res<EditorAuthoringSession>,
     sidebar: Res<SceneEditorSidebarState>,
+    media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
+    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     server: Option<Res<AssetServer>>,
     mut images: Local<Option<[Handle<Image>; 2]>>,
     mut regions: Query<(&SceneConfigRegion, &mut Node)>,
     mut buttons: Query<(&SceneConfigAction, &UiInteraction, &mut BackgroundColor, Has<SceneConfigArrow>)>,
     arrows: Query<&Children, With<SceneConfigArrow>>,
     mut icons: Query<&mut ImageNode>,
-    mut sources: Query<(&mut Text, &mut Node), (With<ScenePreviewSource>, Without<SceneConfigRegion>)>,
+    mut sources: Query<(&mut Text, &mut Node), (With<ScenePreviewSource>, Without<SceneConfigRegion>, Without<SceneConfigUnregistered>, Without<SceneConfigWaiting>)>,
+    mut messages: Query<(&mut Text, &mut Node, Has<SceneConfigUnregistered>),
+        (Or<(With<SceneConfigUnregistered>, With<SceneConfigWaiting>)>, Without<ScenePreviewSource>, Without<SceneConfigRegion>)>,
+    mut shown_glb: Local<Option<(String, SceneConfigPage)>>,
 ) {
-    let ready = current_scene_config_id(&editor, &authoring).is_some();
+    let glb = current_glb(media.as_deref(), workspace.as_deref());
+    let ready = glb.is_none() && current_scene_config_id(&editor, &authoring).is_some();
     let page = sidebar.scene_config_page();
     let expanded = sidebar.scene_config_expanded;
     for (region, mut node) in &mut regions {
         let shown = match region {
             SceneConfigRegion::Entries => expanded,
-            SceneConfigRegion::Preview => ready && page == Some(SceneConfigPage::Preview),
+            SceneConfigRegion::Preview => (ready || glb.is_some()) && page == Some(SceneConfigPage::Preview),
             SceneConfigRegion::Rules => ready && matches!(page, Some(SceneConfigPage::Variables | SceneConfigPage::Triggers)),
             // 交替进入场景时不投影上一次的场景表单。
-            SceneConfigRegion::Waiting => !ready && page.is_some(),
+            SceneConfigRegion::Waiting => !ready && page.is_some()
+                && !(glb.is_some() && page == Some(SceneConfigPage::Preview)),
         };
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
@@ -103,7 +126,7 @@ pub(crate) fn sync_scene_config_presentation(
     for (action, interaction, mut fill, arrow) in &mut buttons {
         let color = match action {
             SceneConfigAction::Toggle if arrow => tree_branch_fill(true, *interaction),
-            SceneConfigAction::Select(_) if !ready => BackgroundColor(colors::SLOT_BG),
+            SceneConfigAction::Select(_) if !ready && glb.is_none() => BackgroundColor(colors::SLOT_BG),
             SceneConfigAction::Select(item) => BackgroundColor(super::sidebar_tab_background(*interaction, page == Some(*item))),
             SceneConfigAction::Toggle => BackgroundColor(super::sidebar_tab_background(*interaction, false)),
         };
@@ -124,6 +147,21 @@ pub(crate) fn sync_scene_config_presentation(
         if node.display != display { node.display = display; }
         if let Some(source) = source && text.strip_prefix("基础网格来源  ") != Some(source) {
             **text = format!("基础网格来源  {source}");
+        }
+    }
+    for (mut text, mut node, unregistered) in &mut messages {
+        let display = if unregistered == glb.is_some() { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+        if unregistered && let (Some(path), Some(page)) = (glb, page) {
+            if shown_glb.as_ref().is_none_or(|(old, selected)| old != path || *selected != page) {
+                let section = match page {
+                    SceneConfigPage::Preview => "场景预览",
+                    SceneConfigPage::Variables => "场景变量",
+                    SceneConfigPage::Triggers => "场景触发",
+                };
+                **text = format!("当前 GLB：{path}\n{section}：此文件尚未登记为工程场景。");
+                *shown_glb = Some((path.to_owned(), page));
+            }
         }
     }
 }
@@ -184,8 +222,15 @@ pub(super) fn properties() -> impl Scene {
                 flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() }--
 
             ~{SceneConfigRegion::Waiting}
-            Node { display: Display::None, padding: UiRect::all(px(6)) }
-            Children [@caption("等待当前场景就绪")]
+            Node { display: Display::None, padding: UiRect::all(px(6)), flex_direction: FlexDirection::Column }
+            Children [
+                SceneConfigWaiting Text("等待当前场景就绪") @feathrise_editor_ui::localization::label_scene("等待当前场景就绪")
+                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(FONT_CONTROL) }
+                TextColor(colors::TEXT_PRIMARY)--
+                SceneConfigUnregistered Text("") TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
+                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(FONT_CONTROL) }
+                TextColor(colors::TEXT_PRIMARY) Node { display: Display::None, min_width: px(0) }
+            ]
         ]
     }
 }

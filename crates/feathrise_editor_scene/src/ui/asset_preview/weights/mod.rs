@@ -15,7 +15,7 @@ mod systems;
 #[cfg(feature = "validation")]
 mod validation;
 
-pub(super) use fields::parameter_toolbar;
+pub(crate) use fields::parameter_toolbar;
 pub(in crate::ui) use commands::{RequestWeightCommand, WeightCommandStatus, WeightCommands};
 pub(super) use resources::TreePick;
 pub(crate) use resources::WeightEditor;

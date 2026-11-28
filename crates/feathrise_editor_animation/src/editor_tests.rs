@@ -551,6 +551,7 @@ fn directory_clip_adopts_latest_source_index_without_losing_drafts_and_expires_o
         path: "animation-regression-alpha.glb".into(),
         return_tab: PresetWorkspaceTab::Scene,
         view: default(),
+        image: default(), snapping: default(), framed: false,
         target: default(),
         audio_position: 0.0,
         restore_cursor: 0,
@@ -626,6 +627,52 @@ fn queue(app: &mut App, action: PendingAction) {
         .resource_mut::<AnimationEditorState>()
         .pending = Some(action);
     run_until_idle(app);
+}
+
+#[test]
+fn channel_tree_keeps_all_nodes_and_locates_selected_bone_after_collapse() {
+    let document = test_document();
+    let mut session = Session::new(document);
+    let count = session.document.clips[0].channels.len();
+    let nodes = session.document.clips[0].channels.iter().map(|channel| channel.node)
+        .collect::<std::collections::HashSet<_>>().len();
+    assert_eq!(session.tree_len(), count + nodes);
+    let first = session.document.clips[0].channels[0].node;
+    let other = session.document.clips[0].channels.iter().find(|channel| channel.node != first).unwrap().node;
+    let first_count = session.metadata.channels_by_node[0][&first].len();
+    session.toggle_group(first);
+    assert_eq!(session.tree_len(), count + nodes - first_count);
+    assert!(session.visible_tree_rows().iter().any(|row| matches!(row, ChannelTreeRow::Group { node, .. } if *node == other)));
+    session.select_node(first);
+    assert_eq!(session.tree_len(), count + nodes);
+    assert!(matches!(session.visible_tree_rows().first(), Some(ChannelTreeRow::Group { node, expanded: true }) if *node == first));
+    assert!(session.channel.is_some());
+}
+
+#[test]
+fn large_channel_tree_only_projects_visible_slots() {
+    let mut document = test_document();
+    let original_node = document.nodes[0].clone();
+    let original_channel = document.clips[0].channels[0].clone();
+    for i in 0..4096 {
+        let node = document.nodes.len();
+        let mut value = original_node.clone();
+        value.name = format!("骨骼{i}");
+        document.nodes.push(value);
+        let mut channel = original_channel.clone();
+        channel.node = node;
+        document.clips[0].channels.push(channel);
+    }
+    let last = document.nodes.len() - 1;
+    let mut session = Session::new(document);
+    session.select_node(last);
+    assert!(session.visible_tree_rows().len() <= CHANNEL_SLOTS);
+    assert!(matches!(session.visible_tree_rows().first(), Some(ChannelTreeRow::Group { node, expanded: true }) if *node == last));
+    let full = session.tree_len();
+    session.toggle_group(last);
+    assert_eq!(session.tree_len(), full - 1);
+    session.select_node(last);
+    assert_eq!(session.tree_len(), full);
 }
 
 #[test]
@@ -1045,7 +1092,7 @@ fn a_model_asset_notification_during_material_undo_keeps_the_document_transactio
     }
     app.world_mut().resource_mut::<AnimationHost>().tab=PresetWorkspaceTab::AssetPreview;
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded=Some(ExpandedAssetPreview {
-        id:1,path:"animation-regression-alpha.glb".into(),return_tab:PresetWorkspaceTab::Scene,view:default(),target:default(),audio_position:0.,restore_cursor:0
+        id:1,path:"animation-regression-alpha.glb".into(),return_tab:PresetWorkspaceTab::Scene,view:default(),image:default(),snapping:default(),framed:false,target:default(),audio_position:0.,restore_cursor:0
     });
     app.world_mut().resource_mut::<AssetPreviewState>().model=Some(AssetPreviewModelSession::new(2,Handle::default()));
     app.update();

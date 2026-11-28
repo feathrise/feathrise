@@ -6,28 +6,36 @@ use feathrise_editor_ui::{
     NumericInputSetValue, NumericInputSpec, NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle,
     NumericValue, UiInteraction, animation_timeline as timeline, colors, metrics, spawn_numeric_scrub_field,
 };
-use feathrise_scene_content::{SceneId, ScenePlacementRecord};
+use feathrise_scene_content::SceneId;
 use crate::{
     authoring::{EditorAuthoringSession, scene_motion::{SceneMotionPlayback, SceneMotionTrack}},
     resources::SceneEditorState,
     ui::scene::FONT_PATH,
 };
-use super::{Channel, Context, FPS, SceneMotionButton, SceneMotionField, SelectedKey, Workbench, overview, preview};
+use super::{Channel, Context, FPS, SceneMotionButton, SceneMotionField, SelectedKey, Workbench, overview, preview, tree};
 
 #[derive(Component, Clone, Copy)]
-enum Panel { Entry, CopyId, Workbench, Create, Track, TrackRow(Channel), AllObjects, ObjectPages, EmptyObjects, KeyControls }
+enum Panel { Entry, CopyId, Workbench, Create, Track, TrackRow(usize), EmptyObjects, KeyControls }
 #[derive(Component, Clone, Copy)]
-enum Caption { Subject, TrackHeading, TrackRow(Channel), ObjectPage, Play, Playback, AutoPlay, Pending, Tick(usize) }
+enum Caption { Subject, TrackHeading, TrackRow(usize), Play, Playback, AutoPlay, Pending, Tick(usize) }
 #[derive(Component, Clone, Copy)]
 struct Slot(SceneMotionField);
 #[derive(Component, Clone, Copy)]
-pub(super) struct Lane(pub(super) Option<Channel>);
+pub(super) struct Lane(pub(super) Option<usize>);
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct TimelineHitArea;
 #[derive(Component, Clone, Copy, Default)]
 struct Playhead;
 #[derive(Component, Clone, Copy)]
-pub(super) struct Marker { pub(super) channel: Channel, slot: usize }
+pub(super) struct Marker { pub(super) row: usize, slot: usize }
+#[derive(Component, Clone, Copy, Default)] pub(super) struct SceneTimelineDock;
+#[derive(Component, Clone, Copy, Default)] pub(super) struct SceneTimelineSplitter;
+#[derive(Component, Clone, Copy, Default)] pub(super) struct SceneTimelineScroller;
+#[derive(Component, Clone, Copy, Default)] pub(super) struct SceneTimelineRuler;
+#[derive(Component, Clone, Copy, Default)] pub(super) struct SceneTimelinePlaybar;
+#[derive(Component, Clone, Copy, Default)] struct SceneTimelineContent;
+#[derive(Component, Clone, Copy, Default)] struct SceneTimelineRows;
+#[derive(Component, Clone, Copy)] struct SceneTimelinePoolRow(usize);
 #[derive(Component)]
 pub(super) struct FieldTarget(pub(super) SceneId, pub(super) String);
 
@@ -101,14 +109,6 @@ fn row() -> impl Scene {
     }
 }
 
-fn caption_cell() -> impl Scene {
-    bsn! {
-        Node { width: px(152), min_width: px(92), max_width: percent(42), height: percent(100),
-            flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::left(px(5)), overflow: Overflow::clip() }
-        BackgroundColor(colors::PANEL_BG_STRONG)
-    }
-}
-
 fn tick(index: usize) -> impl Scene {
     let node = timeline::tick_node(index);
     let caption = Caption::Tick(index);
@@ -119,9 +119,9 @@ fn tick(index: usize) -> impl Scene {
 
 fn ruler() -> impl Scene {
     bsn! {
-        Node { width: percent(100), min_width: px(0), height: px(24), flex_shrink: 0.0 }
+        SceneTimelineRuler @timeline::ruler_shell()
         Children [
-            @caption_cell() Children [~{Caption::TrackHeading} @label("轨道 · Ctrl 多选", colors::TEXT_PRIMARY)]
+            @timeline::caption_cell() Children [~{Caption::TrackHeading} @label("通道 · 帧", colors::TEXT_PRIMARY)]
         --
             ~{Lane(None)} ~{SceneMotionButton::Seek} @timeline::lane(true)
             Children [@tick(0)-- @tick(2)-- @tick(4)-- @tick(6)-- @tick(8)-- Playhead @timeline::playhead()]
@@ -129,37 +129,32 @@ fn ruler() -> impl Scene {
     }
 }
 
-fn marker(channel: Channel, slot: usize) -> impl Scene {
-    bsn! { ~{Marker { channel, slot }} @timeline::key_marker() }
+fn marker(row: usize, slot: usize) -> impl Scene {
+    bsn! { ~{Marker { row, slot }} @timeline::key_marker() }
 }
 
 // 沿用动作时间线的固定可见池，密集轨道仍可用帧尺定位实际键。
-fn markers(channel: Channel, start: usize) -> Box<dyn Scene> {
+fn markers(row: usize, start: usize) -> Box<dyn Scene> {
     Box::new(bsn! { ~{FocusPolicy::Pass}
         Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
             width: percent(100), height: percent(100) }
-        Children [@marker(channel, start)-- @marker(channel, start+1)-- @marker(channel, start+2)--
-            @marker(channel, start+3)-- @marker(channel, start+4)-- @marker(channel, start+5)--
-            @marker(channel, start+6)-- @marker(channel, start+7)]
+        Children [@marker(row, start)-- @marker(row, start+1)-- @marker(row, start+2)--
+            @marker(row, start+3)-- @marker(row, start+4)-- @marker(row, start+5)--
+            @marker(row, start+6)-- @marker(row, start+7)]
     })
 }
 
-fn channel(channel: Channel) -> impl Scene {
-    let select = channel.select_button();
-    let name = channel.label();
+fn channel(slot: usize) -> impl Scene {
     bsn! {
-        ~{Panel::TrackRow(channel)}
-        Node { width: percent(100), min_width: px(0), height: px(24), flex_shrink: 0.0,
-            border: UiRect::bottom(px(1)) }
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
+        ~{Panel::TrackRow(slot)} ~{SceneTimelinePoolRow(slot)} @timeline::channel_row_shell()
         Children [
-            @caption_cell() InteractionButton ~{select} ~{overview::Row::new(channel)}
-            Children [~{Caption::TrackRow(channel)} @label(name, colors::TEXT_PRIMARY) TextLayout::no_wrap()]
+            @timeline::caption_cell() InteractionButton ~{SceneMotionButton::ChooseObject} ~{tree::Row::new(slot)}
+            Children [~{Caption::TrackRow(slot)} @label("", colors::TEXT_PRIMARY) TextLayout::no_wrap()]
         --
-            ~{Lane(Some(channel))} @timeline::lane(false)
+            ~{Lane(Some(slot))} @timeline::lane(false)
             Children [Playhead @timeline::playhead()--
-                @markers(channel, 0)-- @markers(channel, 8)-- @markers(channel, 16)-- @markers(channel, 24)--
-                @markers(channel, 32)-- @markers(channel, 40)-- @markers(channel, 48)-- @markers(channel, 56)]
+                @markers(slot, 0)-- @markers(slot, 8)-- @markers(slot, 16)-- @markers(slot, 24)--
+                @markers(slot, 32)-- @markers(slot, 40)-- @markers(slot, 48)-- @markers(slot, 56)]
         ]
     }
 }
@@ -168,50 +163,58 @@ pub(in crate::ui) fn workbench() -> impl Scene {
     use SceneMotionButton::*;
     use SceneMotionField::*;
     bsn! {
-        ~{Panel::Workbench}
-        TimelineHitArea RelativeCursorPosition::default()
-        Node { display: Display::None, flex_direction: FlexDirection::Column, flex_shrink: 0.0,
-            width: percent(100), min_width: px(0), row_gap: px(3), padding: UiRect::all(px(4)),
-            border: UiRect::top(px(1)) }
-        BackgroundColor(colors::PANEL_BG_SECTION) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        ~{Panel::Workbench} SceneTimelineDock @timeline::dock()
         Children [
+            SceneTimelineSplitter @timeline::dock_splitter()
+        --
+            TimelineHitArea RelativeCursorPosition::default() @timeline::dock_body()
+            Children [
+            Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
+                flex_direction: FlexDirection::Column, row_gap: px(3), padding: UiRect::all(px(4)) }
+            Children [
             Node { width: percent(100), min_width: px(0), justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center }
             Children [
                 ~{Caption::Subject} @label("场景动画", colors::TEXT_PRIMARY)
                 --
                 Node { align_items: AlignItems::Center, column_gap: px(4) }
-                Children [~{Panel::AllObjects} @button(ShowObjects, "全部对象")-- @button(Close, "关闭动画")]
+                Children [@button(Close, "关闭动画")]
             ]
         --
             ~{Panel::Create} @row()
             Children [@button(Add, "新建动画")]
         --
-            ~{Panel::Track}
-            Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3) }
+            ~{Panel::Track} ~{timeline::TimelineViewRoot}
+            Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
+                flex_direction: FlexDirection::Column, row_gap: px(3) }
             Children [
-                @row() Children [
+                SceneTimelinePlaybar @row() Children [
                     @button(First, "首帧")-- @button(PreviousFrame, "前帧")--
                     @changing_button(TogglePlay, "播放", Caption::Play)-- @button(NextFrame, "后帧")-- @button(Last, "末帧")--
                     @changing_button(CyclePlayback, "单次", Caption::Playback)--
                     @changing_button(ToggleAutoPlay, "手动播放", Caption::AutoPlay)-- @slot(Frame)-- @slot(EndFrame)
                 ]
             --
-                @ruler()-- @channel(Channel::Position)-- @channel(Channel::Rotation)-- @channel(Channel::Scale)
+                @ruler()
             --
-                ~{Panel::EmptyObjects} @row()
-                Children [@label("暂无关键帧。选择场景对象后插入关键帧。", colors::TEXT_MUTED)]
-            --
-                ~{Panel::ObjectPages} @row()
-                Children [
-                    @button(PreviousObjects, "上一组")-- @button(NextObjects, "下一组")
-                    -- ~{Caption::ObjectPage} @label("", colors::TEXT_MUTED)
+                SceneTimelineScroller @timeline::channels() Children [
+                    SceneTimelineContent @timeline::channel_content() Children [
+                        SceneTimelineRows @timeline::channel_rows() Children [
+                            @channel(0)-- @channel(1)-- @channel(2)-- @channel(3)--
+                            @channel(4)-- @channel(5)-- @channel(6)-- @channel(7)
+                        ]
+                    ]
                 ]
             --
+                ~{Panel::EmptyObjects} @row() Children [@label("选择场景对象后插入关键帧。", colors::TEXT_MUTED)]
+            --
                 ~{Panel::KeyControls} @row() Children [
+                    @button(Fit, "适配")-- @button(ZoomIn, "+")-- @button(ZoomOut, "−")--
                     @button(InsertKey, "插入关键帧 (I)")-- @button(DeleteKey, "删除关键帧")--
                     @button(ResetPose, "还原当前帧")-- ~{Caption::Pending} @label("", colors::TEXT_ACCENT)
                 ]
+            ]
+            ]
             ]
         ]
     }
@@ -219,7 +222,7 @@ pub(in crate::ui) fn workbench() -> impl Scene {
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update,
-        (spawn_fields, preview::apply, sync).chain()
+        (spawn_fields, tree::build, sync_layout, preview::apply, sync).chain()
             .after(crate::viewport::placement_move::handle_placement_move)
             .in_set(crate::SceneEditorSystemSet::Presentation));
 }
@@ -249,20 +252,58 @@ fn spawn_fields(mut commands: Commands, assets: Res<AssetServer>, slots: Query<(
     }
 }
 
+// 只分配当前可见高度所需的行，滚动时复用这些实体。
+fn sync_layout(
+    mut commands: Commands, mut timeline: ResMut<tree::SceneTimeline>,
+    dock: Res<feathrise_editor_core::animation_timeline::DockLayout>,
+    parent: Query<&ComputedNode, With<crate::ui::vegetation_preset_editor::PresetWorkspaceScenePage>>,
+    mut docks: Query<&mut Node, (With<SceneTimelineDock>, Without<SceneTimelineContent>, Without<SceneTimelineRows>)>,
+    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition), With<SceneTimelineScroller>>,
+    mut content: Query<&mut Node, (With<SceneTimelineContent>, Without<SceneTimelineDock>, Without<SceneTimelineRows>)>,
+    mut rows: Query<(Entity, &mut Node), (With<SceneTimelineRows>, Without<SceneTimelineDock>, Without<SceneTimelineContent>)>,
+    pool: Query<(Entity, &SceneTimelinePoolRow)>,
+) {
+    if let (Ok(parent), Ok(mut node)) = (parent.single(), docks.single_mut()) {
+        let height = dock.height(parent.size().y * parent.inverse_scale_factor());
+        if node.height != px(height) { node.height = px(height); }
+    }
+    let Ok((computed, mut scroll)) = scrollers.single_mut() else { return; };
+    if computed.size().y <= 0.0 { return; }
+    let view_height = computed.size().y * computed.inverse_scale_factor();
+    let capacity = feathrise_editor_core::animation_timeline::viewport_capacity(view_height);
+    timeline.viewport.page_size = capacity;
+    let count = timeline.len();
+    timeline.viewport.clamp_page(count);
+    let top = timeline.viewport.page as f32 * 24.0;
+    if scroll.y != top { scroll.y = top; }
+    if let Ok(mut node) = content.single_mut() {
+        // 保留不足一行的底部余量，使 Bevy 的滚动钳制仍能对齐末页的整行。
+        let height = px(count as f32 * 24.0 + (view_height - capacity as f32 * 24.0).max(0.0));
+        if node.height != height { node.height = height; }
+    }
+    if let Ok((parent, mut node)) = rows.single_mut() {
+        if node.top != px(top) { node.top = px(top); }
+        let mut existing = 0;
+        for (entity, slot) in &pool {
+            if slot.0 >= capacity { commands.entity(entity).despawn(); }
+            else { existing += 1; }
+        }
+        for slot in existing..capacity { commands.spawn_scene(channel(slot)).insert(ChildOf(parent)); }
+    }
+}
+
 fn sync(
     mut commands: Commands, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
-    context: Context, state: Res<Workbench>,
+    context: Context, state: Res<Workbench>, timeline: Res<tree::SceneTimeline>,
     mut panels: Query<(&mut Node, &Panel), (Without<Playhead>, Without<Marker>)>,
     mut playheads: Query<&mut Node, (With<Playhead>, Without<Panel>, Without<Marker>)>,
     mut markers: Query<(&mut Node, &Marker, &Children), (Without<Playhead>, Without<Panel>)>,
-    mut marker_colors: Query<&mut TextColor>,
-    mut captions: Query<(&mut Text, &Caption)>,
+    mut marker_colors: Query<&mut TextColor>, mut captions: Query<(&mut Text, &Caption)>,
     mut buttons: Query<(Entity, &mut SceneMotionButton, Has<InteractionDisabled>, &UiInteraction,
-        &mut BackgroundColor, Option<(&mut overview::Row, &mut EditorButtonClick)>), With<InteractionButton>>,
+        &mut BackgroundColor, Option<(&mut tree::Row, &mut EditorButtonClick)>), With<InteractionButton>>,
     fields: Query<(Entity, &SceneMotionField, &NumericInputValue, Has<NumericInputDisabled>, Option<&FieldTarget>)>,
     active: Res<ActiveNumericInput>, scrub: Res<ActiveNumericInputScrub>,
     mut values: MessageWriter<NumericInputSetValue>,
-    mut summary: Local<overview::Summary>,
 ) {
     let scene = context.scene(&editor, &session);
     let selected = context.record(&editor, &session);
@@ -274,21 +315,12 @@ fn sync(
     let motion = session.draft.as_ref().map(|draft| &draft.motion);
     let active_clip = motion.and_then(|motion| motion.active_clip_id());
     let created = opened && active_clip.is_some() && state.clip_id.as_deref() == active_clip;
-    let objects = created && state.shows_objects(selected.is_some());
-    let object_count = motion.map_or(0, |motion| motion.keyed_track_count());
-    let page = overview::page(state.object_page, object_count);
-    let first = page * overview::ROWS;
-    let object_rows: [Option<&SceneMotionTrack>; overview::ROWS] = std::array::from_fn(|index| {
-        if !objects { return None; }
-        motion.and_then(|motion| motion.keyed_track_at(first + index))
-    });
-    let records: [Option<&ScenePlacementRecord>; overview::ROWS] =
-        object_rows.map(|track| track.and_then(|track| context.placement(&session, &track.placement_id)));
+    let bindings = timeline.bindings();
     let track = selected.and_then(|(_, record)| motion?.get(&record.id));
     let timing = motion.map(|motion| motion.timing()).unwrap_or_default();
     let duration = timing.duration_seconds;
     let editing = opened && context.can_edit(&editor, &session);
-    let can_pose = editing && !objects && selected.is_some_and(|(scene, record)| state.can_pose(scene, &record.id));
+    let can_pose = editing && selected.is_some_and(|(scene, record)| state.can_pose(scene, &record.id));
     let can_add = editing && motion.is_some_and(|motion| motion.available()) && !created;
     let dirty_pose = state.draft.position.is_some() || state.draft.rotation.is_some() || state.draft.scale.is_some();
     let valid_key = track.zip(state.selected_key).is_some_and(|(track, selected)| {
@@ -297,16 +329,10 @@ fn sync(
 
     for (mut node, panel) in &mut panels {
         let visible = match panel {
-            Panel::Entry => show_entry,
-            Panel::CopyId => selected_clip.is_some(),
-            Panel::Workbench => opened,
-            Panel::Create => opened && !created,
-            Panel::Track => created,
-            Panel::TrackRow(channel) => created && (!objects || object_rows[channel.index()].is_some()),
-            Panel::AllObjects => created && !objects && object_count > 0,
-            Panel::ObjectPages => objects && object_count > overview::ROWS,
-            Panel::EmptyObjects => objects && object_count == 0,
-            Panel::KeyControls => created && !objects,
+            Panel::Entry => show_entry, Panel::CopyId => selected_clip.is_some(),
+            Panel::Workbench => opened, Panel::Create => opened && !created, Panel::Track => created,
+            Panel::TrackRow(slot) => created && bindings.get(*slot).is_some(),
+            Panel::EmptyObjects => created && bindings.is_empty(), Panel::KeyControls => created,
         };
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
@@ -314,46 +340,36 @@ fn sync(
     use SceneMotionButton::*;
     for (entity, mut button, disabled, interaction, mut background, row) in &mut buttons {
         let mut selectable = false;
+        let mut row_selected = None;
         if let Some((mut row, mut click)) = row {
-            let index = row.channel.index();
-            let bound = scene.zip(active_clip).zip(object_rows[index])
-                .map(|((scene, clip), track)| (scene, clip, track.placement_id.as_str()));
-            if row.bind(bound) { click.invalidate(); }
-            let action = if objects { ChooseObject } else { row.channel.select_button() };
-            if *button != action { *button = action; }
-            selectable = records[index].is_some_and(Context::can_target);
+            let binding = bindings.get(row.slot).cloned();
+            if row.bind(binding.clone()) { click.invalidate(); }
+            if let Some(binding) = binding {
+                let action = binding.channel.map_or(ChooseObject, Channel::select_button);
+                if *button != action { *button = action; }
+                selectable = context.placement(&session, &binding.placement).is_some_and(Context::can_target);
+                row_selected = Some(selected.is_some_and(|(_, record)| record.id == binding.placement)
+                    && binding.channel.is_none_or(|channel| state.keys_channel(channel)));
+            }
         }
         let enabled = match *button {
             Open => show_entry && context.can_edit(&editor, &session)
                 && (!opened || selected_clip.is_some_and(|id| Some(id) != state.clip_id.as_deref())),
             CopyId => selected_clip.is_some() && context.can_edit(&editor, &session),
-            Close => editing,
-            Add => can_add,
-            InsertKey => can_pose && state.has_keying_tracks(),
-            DeleteKey => can_pose && valid_key,
-            ResetPose => can_pose && dirty_pose,
-            ShowObjects => editing && created && !objects && object_count > 0,
-            ChooseObject => editing && objects && selectable,
-            PreviousObjects => editing && objects && page > 0,
-            NextObjects => editing && objects && first + overview::ROWS < object_count,
+            Close => editing, Add => can_add, InsertKey => can_pose && state.has_keying_tracks(),
+            DeleteKey => can_pose && valid_key, ResetPose => can_pose && dirty_pose,
+            ChooseObject | SelectPosition | SelectRotation | SelectScale => editing && created && selectable,
             _ => editing && created,
         };
         if enabled == disabled {
             if enabled { commands.entity(entity).remove::<InteractionDisabled>(); }
             else { commands.entity(entity).insert(InteractionDisabled); }
         }
-        let selected = match *button {
-            SelectPosition => state.keys_channel(Channel::Position),
-            SelectRotation => state.keys_channel(Channel::Rotation),
-            SelectScale => state.keys_channel(Channel::Scale),
-            ToggleAutoPlay => timing.auto_play,
-            _ => false,
-        };
+        let selected = row_selected.unwrap_or(matches!(*button, ToggleAutoPlay) && timing.auto_play);
         let color = if !enabled { colors::SLOT_BG_DISABLED } else if *interaction == UiInteraction::Pressed {
             colors::SELECT_BG_PRESSED
         } else if *interaction == UiInteraction::Hovered { colors::SELECT_BG_HOVER }
-        else if selected { colors::SELECT_BG }
-        else { colors::SLOT_BG };
+        else if selected { colors::SELECT_BG } else { colors::SLOT_BG };
         if background.0 != color { background.0 = color; }
     }
     for (entity, field, current, disabled, binding) in &fields {
@@ -366,11 +382,8 @@ fn sync(
         let bound = scene.zip(active_clip).filter(|_| enabled);
         let rebound = binding.map(|binding| (&binding.0, binding.1.as_str())) != bound;
         if rebound {
-            if let Some((scene, id)) = bound {
-                commands.entity(entity).insert(FieldTarget(scene.clone(), id.to_owned()));
-            } else {
-                commands.entity(entity).remove::<FieldTarget>();
-            }
+            if let Some((scene, id)) = bound { commands.entity(entity).insert(FieldTarget(scene.clone(), id.to_owned())); }
+            else { commands.entity(entity).remove::<FieldTarget>(); }
         } else if active.entity == Some(entity) || scrub.entity == Some(entity) { continue; }
         let value = field.value(&state, duration);
         if rebound || current.0.as_f32() != Some(value) {
@@ -380,47 +393,50 @@ fn sync(
     let clip_name = motion.and_then(|motion| motion.clip_name()).unwrap_or("场景动画");
     for (mut text, caption) in &mut captions {
         let value = match caption {
-            Caption::Subject if objects => format!("{clip_name} · {object_count} 个对象"),
-            Caption::Subject => selected.map_or_else(|| clip_name.to_owned(), |(_, record)| {
-                format!("{clip_name} · {}", overview::name(record))
+            Caption::Subject => clip_name.to_owned(), Caption::TrackHeading => "通道 · 帧".into(),
+            Caption::TrackRow(slot) => bindings.get(*slot).map_or_else(String::new, |binding| {
+                if let Some(channel) = binding.channel {
+                    timeline::channel_caption(match channel { Channel::Position => "translation", Channel::Rotation => "rotation", Channel::Scale => "scale" })
+                } else {
+                    let name = context.placement(&session, &binding.placement).map_or(binding.placement.as_str(), overview::name);
+                    timeline::group_caption(name, binding.expanded)
+                }
             }),
-            Caption::TrackHeading => if objects { "对象" } else { "轨道 · Ctrl 多选" }.into(),
-            Caption::TrackRow(channel) if objects => records[channel.index()].map_or_else(
-                || object_rows[channel.index()].map_or("", |track| track.placement_id.as_str()),
-                overview::name,
-            ).into(),
-            Caption::TrackRow(channel) => channel.label().into(),
-            Caption::ObjectPage => format!("{}–{} / {object_count}", first + 1, (first + overview::ROWS).min(object_count)),
             Caption::Play => if state.playing { "暂停" } else { "播放" }.into(),
             Caption::Playback => match timing.playback {
-                SceneMotionPlayback::Once => "单次",
-                SceneMotionPlayback::Loop => "循环",
-                SceneMotionPlayback::PingPong => "往返",
+                SceneMotionPlayback::Once => "单次", SceneMotionPlayback::Loop => "循环", SceneMotionPlayback::PingPong => "往返",
             }.into(),
             Caption::AutoPlay => if timing.auto_play { "自动播放" } else { "手动播放" }.into(),
             Caption::Pending if state.draft.scale.is_some() => "变换待插帧".into(),
             Caption::Pending => match (state.draft.position.is_some(), state.draft.rotation.is_some()) {
-                (true, true) => "位置和旋转待插帧",
-                (true, false) => "位置待插帧",
-                (false, true) => "旋转待插帧",
-                (false, false) => "",
+                (true, true) => "位置和旋转待插帧", (true, false) => "位置待插帧",
+                (false, true) => "旋转待插帧", (false, false) => "",
             }.into(),
-            Caption::Tick(index) => format!("{:.0}", f64::from(duration) * FPS * *index as f64 / 8.0),
+            Caption::Tick(index) => format!("{:.0}", f64::from(timeline.viewport.start + timeline.viewport.span * *index as f32 / 8.0) * FPS),
         };
         if text.0 != value { text.0 = value; }
     }
-    let left = percent((100.0 * state.seconds / f64::from(duration)).clamp(0.0, 100.0) as f32);
-    for mut playhead in &mut playheads { if playhead.left != left { playhead.left = left; } }
-    summary.update(scene.zip(active_clip).filter(|_| objects), &session, page, duration, object_rows);
+    let position = (state.seconds as f32 - timeline.viewport.start) / timeline.viewport.span;
+    for mut playhead in &mut playheads {
+        let display = if (0.0..=1.0).contains(&position) { Display::Flex } else { Display::None };
+        if playhead.display != display { playhead.display = display; }
+        let left = percent(position * 100.0);
+        if playhead.left != left { playhead.left = left; }
+    }
     for (mut node, marker, children) in &mut markers {
-        let time = if objects { summary.time(marker.channel, marker.slot) }
-            else { track.and_then(|track| displayed_key(track, marker)).map(|key| key.time) };
+        let binding = bindings.get(marker.row);
+        let channel = binding.and_then(|binding| binding.channel);
+        let time = binding.zip(channel).and_then(|(binding, channel)| {
+            let track = motion?.get(&binding.placement)?;
+            displayed_key(track, channel, marker.slot, timeline.viewport.start, timeline.viewport.span).map(|key| key.time)
+        });
         let display = if time.is_some() { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         if let Some(time) = time {
-            let left = percent((100.0 * time / duration).clamp(0.0, 100.0));
+            let left = percent(100.0 * (time - timeline.viewport.start) / timeline.viewport.span);
             if node.left != left { node.left = left; }
-            let selected = !objects && state.selected_key == Some(SelectedKey { channel: marker.channel, time });
+            let selected = binding.is_some_and(|binding| selected.is_some_and(|(_, record)| record.id == binding.placement))
+                && channel.is_some_and(|channel| state.selected_key == Some(SelectedKey { channel, time }));
             if let Some(mut color) = children.first().and_then(|entity| marker_colors.get_mut(*entity).ok()) {
                 let tone = if selected { colors::TEXT_ACCENT } else { colors::TEXT_VALUE };
                 if color.0 != tone { color.0 = tone; }
@@ -429,9 +445,31 @@ fn sync(
     }
 }
 
-fn displayed_key<'a>(track: &'a SceneMotionTrack, marker: &Marker) -> Option<&'a crate::authoring::scene_motion::SceneMotionKey> {
-    let keys = marker.channel.keys(track);
-    let index = if keys.len() > timeline::KEY_SLOTS { marker.slot * (keys.len() - 1) / (timeline::KEY_SLOTS - 1) }
-        else { marker.slot };
-    keys.get(index)
+fn displayed_key(track: &SceneMotionTrack, channel: Channel, slot: usize, start: f32, span: f32) -> Option<&crate::authoring::scene_motion::SceneMotionKey> {
+    let keys = channel.keys(track);
+    // 先二分可见区间，再抽样显示槽：放大密集曲线时仍能看到当前窗口内的键。
+    let first = keys.partition_point(|key| key.time < start);
+    let end = keys.partition_point(|key| key.time <= start + span);
+    let visible = &keys[first..end];
+    let index = if visible.len() > timeline::KEY_SLOTS { slot * (visible.len() - 1) / (timeline::KEY_SLOTS - 1) } else { slot };
+    visible.get(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authoring::scene_motion::{SceneMotionKey, SceneMotionPlayback};
+
+    #[test]
+    fn dense_track_zooms_into_visible_keys_before_sampling() {
+        let track = SceneMotionTrack {
+            placement_id: "fixture".into(), duration_seconds: 1000.0, playback: SceneMotionPlayback::Once,
+            position: (0..=1000).map(|time| SceneMotionKey { time: time as f32, value: [0.0; 3] }).collect(),
+            rotation: Vec::new(), scale: Vec::new(), collider: None,
+        };
+        let time = |slot| displayed_key(&track, Channel::Position, slot, 333.0, 3.0).map(|key| key.time);
+        assert_eq!((time(0), time(1), time(2), time(3), time(4)), (Some(333.0), Some(334.0), Some(335.0), Some(336.0), None));
+        let dense = |slot| displayed_key(&track, Channel::Position, slot, 100.0, 500.0).map(|key| key.time);
+        assert_eq!((dense(0), dense(timeline::KEY_SLOTS - 1)), (Some(100.0), Some(600.0)));
+    }
 }
