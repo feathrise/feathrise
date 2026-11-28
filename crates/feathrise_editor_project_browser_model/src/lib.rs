@@ -63,6 +63,8 @@ pub struct DirectoryFilters {
 pub struct AnimationClipInfo {
     pub index: usize,
     pub label: String,
+    /// 可跨 GLB 重新导出引用的唯一名称；显示出来的序号不作为工程资产身份。
+    pub unique_name: Option<String>,
 }
 
 pub type DirectoryAnimations = HashMap<String, Arc<[AnimationClipInfo]>>;

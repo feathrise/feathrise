@@ -221,6 +221,15 @@ fn new_file_bytes(kind: NewFileKind, name: &str) -> Result<Vec<u8>, String> {
             bytes.push(b'\n');
             bytes
         }
+        NewFileKind::AnimationController => {
+            // 新建资产不注入状态、参数或角色分层，入口也留待作者显式指定。
+            r#"{
+  "schema_version": 1,
+  "parameters": [],
+  "layers": []
+}
+"#.as_bytes().to_vec()
+        }
         NewFileKind::Glb => {
             // GLB 2允许只有JSON块；提供可独立打开的空默认场景，不制造无用途的BIN块。
             let json = br#"{"asset":{"version":"2.0","generator":"Feathrise"},"scene":0,"scenes":[{"nodes":[]}]}"#;

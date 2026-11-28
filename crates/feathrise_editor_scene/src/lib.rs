@@ -15,6 +15,7 @@ mod monitor_resources; // F4两级分页、显隐与半秒刷新状态独立于F
 mod resources; // 编辑会话、资产目录和后台任务槽。
 mod types; // 工具、视图、动作和后台结果普通类型。
 mod ui; // BSN静态布局、固定动态行池与交互系统。
+pub use ui::asset_preview::documents::animation_controller::OpenAnimationController;
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
 mod world_environment_controls; // 从 F1 迁入的时间、月份和运行时天气调试控件。
 pub mod workbench; // 原工作台的独立装配入口；新旧宿主共用实体树，作者/运行时系统按边界分别接入。
@@ -443,6 +444,7 @@ impl Plugin for SceneEditorPlugin {
                             handle_asset_row_clicks,
                             handle_gltf_browser_input, // 场景树直接选中，不切换视口工具。
                             handle_placement_transform_actions, // 使用本帧最终完整实例选择执行移动、复制或删除。
+                            ui::placement_transform::animation_controller::edit,
                             handle_apply_transform, // 在数值输入和场景树切换收口后冻结唯一完整记录。
                             handle_placement_water_actions, // 使用本帧最终场景树选择修改完整摆放记录。
                             control_editor_viewport,

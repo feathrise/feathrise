@@ -40,7 +40,7 @@ pub(super) fn extract(
                 Option<&RelativeCursorPosition>,
             ),
             // 遮罩绘制固定；不能因关闭按钮悬停生成另一层普通按钮背景。
-            (With<InteractionButton>, Without<crate::EditorDialogBackdrop>),
+            (With<InteractionButton>, Without<crate::EditorDialogBackdrop>, Without<crate::EditorNoButtonBackground>),
         >,
     >,
     disabled_numeric: Extract<Query<(), With<NumericInputDisabled>>>,

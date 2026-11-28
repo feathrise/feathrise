@@ -77,7 +77,8 @@ pub(super) fn sync(
         let show = if panel {
             state.active.is_some() && replacement.as_ref().is_none_or(|state| !state.preview_visible())
                 && !(state.in_center() && doc.is_some_and(|d| {
-                    (super::cinematic::is_path(&d.path) || ui_layouts.is_some() && super::ui_layout::is_document(&d.path, &d.source))
+                    super::animation_controller::owns_document(&d.path, d.mode)
+                        || (super::cinematic::is_path(&d.path) || ui_layouts.is_some() && super::ui_layout::is_document(&d.path, &d.source))
                         && d.mode == super::types::ViewMode::Preview
                 }))
         } else if source || edit_area {

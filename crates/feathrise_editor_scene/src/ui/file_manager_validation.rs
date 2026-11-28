@@ -100,6 +100,9 @@ pub fn install(app: &mut App, work: PathBuf, project: PathBuf) -> Result<(), Str
     if let Ok(phase)=std::env::var("FEATHRISE_CINEMATIC_AUTHOR_VALIDATION") {
         return super::asset_preview::documents::cinematic::validation::install(app,work,phase);
     }
+    if let Ok(phase) = std::env::var("FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION") {
+        return super::asset_preview::documents::animation_controller::validation::install(app, work, phase);
+    }
     // 归属仍使用 canonical 身份核验；浏览行遵循展示路径，统一移除 Windows 扩展前缀再比较。
     let project = crate::ui::external_files::platform_path(&project);
     let now = Instant::now();
@@ -755,7 +758,7 @@ fn select(world: &mut World, run: &mut Run, window: Entity, id: u64, path: &Path
     false
 }
 
-fn fixed_blank_position(world: &mut World) -> Option<DVec2> {
+pub(crate) fn fixed_blank_position(world: &mut World) -> Option<DVec2> {
     let view = world.get_resource::<super::project_browser::ProjectBrowserState>()?.view;
     let entity = visible(world, |page: &super::project_browser::ProjectBrowserContent| page.0 == view)?;
     let node = world.get::<ComputedNode>(entity)?;

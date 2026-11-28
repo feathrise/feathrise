@@ -12,3 +12,7 @@ pub struct EditorCodeSurface;
 /// 仅作用于当前绘制实体，按钮仍保留原生悬停与按下反馈。
 #[derive(Component, Clone, Copy, Default)]
 pub struct EditorLiteralColor;
+
+/// 透明图标按钮只显示图标，不注入悬停或按下背景。
+#[derive(Component, Clone, Copy, Default)]
+pub struct EditorNoButtonBackground;

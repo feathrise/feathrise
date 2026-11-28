@@ -27,6 +27,26 @@ pub struct ProjectSceneTreeRow {
     pub index: u32,
 }
 
+#[derive(serde::Deserialize)]
+pub struct AnimationDiagnostic {
+    pub placement_id: String,
+    pub summary: String,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct ProjectAnimationDiagnostic(pub(crate) Option<AnimationDiagnostic>);
+
+pub fn animation_selection(world: &World) -> Option<&str> {
+    crate::ui::placement_transform::animation_controller::selected_controller_placement(world)
+}
+
+pub fn publish_animation(world: &mut World, diagnostic: Option<AnimationDiagnostic>) {
+    let current = diagnostic.filter(|value| animation_selection(world) == Some(value.placement_id.as_str()));
+    if let Some(mut state) = world.get_resource_mut::<ProjectAnimationDiagnostic>() {
+        state.0 = current;
+    }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct ProjectSceneTree {
     rows: Option<Arc<Vec<ProjectSceneTreeRow>>>,
@@ -37,6 +57,7 @@ pub(crate) struct ProjectSceneTree {
 
 pub fn install(app: &mut App) {
     app.init_resource::<ProjectSceneTree>()
+        .init_resource::<ProjectAnimationDiagnostic>()
         .init_resource::<AuthoringRetirement>()
         .add_systems(Update, present.in_set(SceneEditorSystemSet::Presentation));
 }
@@ -77,6 +98,7 @@ pub fn unavailable(world: &mut World) {
 }
 
 pub fn clear(world: &mut World) {
+    publish_animation(world, None);
     let previous = world.get_resource_mut::<ProjectSceneTree>().and_then(|mut state| {
         state.generation = state.generation.wrapping_add(1);
         state.unavailable = false;

@@ -142,7 +142,7 @@ pub(super) enum FilePicker {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileAction {
-    NewWindow, Copy, Cut, Paste, Delete, NewMenu, NewFolder, NewText, NewMarkdown, NewGlb, NewCinematic, NewUiLayout, Rename,
+    NewWindow, Copy, Cut, Paste, Delete, NewMenu, NewFolder, NewText, NewMarkdown, NewGlb, NewCinematic, NewUiLayout, NewController, Rename,
     Back, Forward, Up, Refresh, Minimize, Maximize, Close,
     Confirm, Cancel, ChooseClip, CancelPicker, ConflictPolicy, CopyHere, MoveHere,
     ReviewReferences, PreviousReferences, NextReferences, MoveWithoutRepair,
@@ -164,6 +164,7 @@ impl FileAction {
             (Self::NewGlb, false) => "GLB 场景 (.glb)", (Self::NewGlb, true) => "GLB scene (.glb)",
             (Self::NewCinematic, false) => "剧情演出", (Self::NewCinematic, true) => "Cinematic",
             (Self::NewUiLayout, false) => "界面布局（.rs）", (Self::NewUiLayout, true) => "UI Layout (.rs)",
+            (Self::NewController, false) => "动画状态机", (Self::NewController, true) => "Animation state machine",
             (Self::Rename, false) => "重命名", (Self::Rename, true) => "Rename",
             (Self::Back, _) => "←", (Self::Forward, _) => "→", (Self::Up, _) => "↑",
             (Self::Refresh, false) => "刷新", (Self::Refresh, true) => "Refresh",
@@ -184,9 +185,9 @@ impl FileAction {
         }
     }
 
-    pub(super) fn creates_entry(self) -> bool { matches!(self, Self::NewFolder | Self::NewText | Self::NewMarkdown | Self::NewGlb | Self::NewCinematic | Self::NewUiLayout) }
+    pub(super) fn creates_entry(self) -> bool { matches!(self, Self::NewFolder | Self::NewText | Self::NewMarkdown | Self::NewGlb | Self::NewCinematic | Self::NewUiLayout | Self::NewController) }
     pub(super) fn extension(self) -> Option<&'static str> {
-        match self { Self::NewText => Some("txt"), Self::NewMarkdown => Some("md"), Self::NewGlb => Some("glb"), Self::NewCinematic => Some("cinematic.json"), Self::NewUiLayout => Some("rs"), _ => None }
+        match self { Self::NewText => Some("txt"), Self::NewMarkdown => Some("md"), Self::NewGlb => Some("glb"), Self::NewCinematic => Some("cinematic.json"), Self::NewUiLayout => Some("rs"), Self::NewController => Some("animation_controller.json"), _ => None }
     }
 }
 

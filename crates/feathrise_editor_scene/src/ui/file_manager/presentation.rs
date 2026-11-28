@@ -170,8 +170,8 @@ pub(super) fn sync(world: &mut World) {
                             .unwrap_or_else(|| match (window.is_glb_picker(), english) {
                                 (true, true) => "Select a GLB file from the project assets".into(),
                                 (true, false) => "选择当前工程的 GLB 文件".into(),
-                                (false, true) => "Select an animation file, then choose a clip with its arrow".into(),
-                                (false, false) => "选择动画文件，点击箭头选择片段".into(),
+                                (false, true) => "Select a file and click its arrow to see its animations".into(),
+                                (false, false) => "选择文件，点击箭头展开动画列表".into(),
                             })
                     }
                     else if english { format!("{} items  ·  {} selected  ·  Drag to move, Ctrl to copy", window.entries.len(), window.selection.len()) }

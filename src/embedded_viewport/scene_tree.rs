@@ -7,7 +7,7 @@ use super::{
 use bevy::prelude::*;
 use feathrise_editor_protocol::{Envelope, Message, PreviewKind, SessionIdentity};
 use feathrise_editor_scene::standalone::{
-    embedded_scene_tree::{self, ProjectSceneTreeRow},
+    embedded_scene_tree::{self, AnimationDiagnostic, ProjectSceneTreeRow},
     embedded_snapshot::EmbeddedSnapshotState,
 };
 use std::{
@@ -17,6 +17,7 @@ use std::{
 
 // 可选实时预览格式由工程 SDK 实现，沿用公开协议库已有的 Preview 信封。
 pub(super) const CAPABILITY: &str = "scene-tree-v1";
+pub(super) const ANIMATION_CAPABILITY: &str = "animation-controller-status-v1";
 const REQUEST: &str = "feathrise-scene-tree-request-v1";
 pub(super) const RESPONSE: &str = "feathrise-scene-tree-v1";
 const EMPTY_SCENE: &str = "__empty_world__";
@@ -24,6 +25,8 @@ const EMPTY_SCENE: &str = "__empty_world__";
 #[derive(Debug, Default)]
 pub(super) struct SceneTreeHost {
     pub supported: bool,
+    pub animation_supported: bool,
+    animation_selection: Option<String>,
     scope: Option<SceneTreeScope>,
     next_id: u64,
     flight: Option<(u64, u64)>,
@@ -58,6 +61,7 @@ struct TreeReply {
     revision: u64,
     version: Option<u64>,
     rows: Option<Arc<Vec<ProjectSceneTreeRow>>>,
+    animation: Option<AnimationDiagnostic>,
 }
 
 #[derive(serde::Deserialize)]
@@ -66,6 +70,8 @@ struct WireReply {
     revision: u64,
     version: Option<u64>,
     rows: Option<Vec<WireRow>>,
+    #[serde(default)]
+    animation: Option<AnimationDiagnostic>,
 }
 
 #[derive(serde::Deserialize)]
@@ -137,6 +143,7 @@ pub(super) fn decode(frame: Envelope) -> Event {
             revision: reply.revision,
             version: reply.version,
             rows,
+            animation: reply.animation,
         })
     });
     Event::SceneTree(Response {
@@ -151,7 +158,7 @@ pub(super) fn receive(
     world: &mut World,
     runtime: &mut Runtime,
     status: &EmbeddedStatus,
-    response: Response,
+    mut response: Response,
 ) {
     let tree = &mut runtime.tree;
     let Some((id, revision)) = tree.flight else {
@@ -177,6 +184,9 @@ pub(super) fn receive(
     let current = response.reply.as_ref().is_some_and(|reply| {
         reply.world_id == status.world_id && reply.revision == revision
     });
+    if current {
+        embedded_scene_tree::publish_animation(world, response.reply.as_mut().and_then(|reply| reply.animation.take()));
+    }
     match response.reply {
         Some(TreeReply {
             version: Some(version),
@@ -234,7 +244,16 @@ pub(super) fn sync(
         runtime.tree.flight = None;
         runtime.tree.version = None;
         runtime.tree.refresh_after = None;
+        runtime.tree.animation_selection = None;
         embedded_scene_tree::clear(world);
+    }
+    if runtime.tree.animation_supported {
+        let selected = scope.and_then(|_| embedded_scene_tree::animation_selection(world));
+        if selected != runtime.tree.animation_selection.as_deref() {
+            runtime.tree.animation_selection = selected.map(str::to_owned);
+            runtime.tree.refresh_after = None;
+            embedded_scene_tree::publish_animation(world, None);
+        }
     }
     if scope.is_none()
         || !visible
@@ -252,10 +271,13 @@ pub(super) fn sync(
     }
     let request_id = runtime.tree.next_id.wrapping_add(1).max(1);
     let revision = status.applied_revision;
-    let payload = serde_json::to_vec(&serde_json::json!({
+    let mut request = serde_json::json!({
         "revision": revision, "known": runtime.tree.version,
-    }))
-    .expect("固定场景树查询可序列化");
+    });
+    if let Some(selected) = &runtime.tree.animation_selection {
+        request["animation_controller"] = serde_json::json!(selected);
+    }
+    let payload = serde_json::to_vec(&request).expect("固定场景树查询可序列化");
     if send(
         runtime,
         Outgoing {
@@ -326,6 +348,7 @@ mod tests {
             request_id: 2,
             reply: Some(TreeReply {
                 world_id: 5, revision: 1, version: Some(8), rows: Some(Arc::new(Vec::new())),
+                animation: None,
             }),
         };
         receive(world, &mut runtime, &status, response);
@@ -346,7 +369,7 @@ mod tests {
             identity: SessionIdentity { project_id: "fixture".into(), session: 8, generation: 2 },
             scene_id: "fixture".into(),
             request_id: 1,
-            reply: Some(TreeReply { world_id: 4, revision: 1, version: Some(1), rows: Some(rows) }),
+            reply: Some(TreeReply { world_id: 4, revision: 1, version: Some(1), rows: Some(rows), animation: None }),
         };
         receive(app.world_mut(), &mut Runtime::default(), &EmbeddedStatus::default(), response);
         assert!(retired.upgrade().is_some());

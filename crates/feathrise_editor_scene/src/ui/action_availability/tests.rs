@@ -37,7 +37,7 @@ const SCENE_ACTIONS: [EditorAction; 10] = [
     EditorAction::FrameScene,
 ];
 
-fn app(ready: bool) -> App {
+pub(in crate::ui) fn app(ready: bool) -> App {
     let mut app = App::new();
     let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let scene_id = draft.scene_id.clone();

@@ -22,6 +22,7 @@ const CANCEL_ITEMS: usize = 4097;
 mod project_rules;
 mod cinematic;
 mod ui_bsn;
+mod animation_controller;
 
 pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     run_report(target, report, PURPOSE, exercise)
@@ -37,6 +38,10 @@ pub(crate) fn run_cinematic(target: PathBuf, report: PathBuf) -> Result<(), Stri
 
 pub(crate) fn run_ui_bsn(target: PathBuf, report: PathBuf) -> Result<(), String> {
     run_report(target, report, "owned-ui-bsn-validation", ui_bsn::exercise)
+}
+
+pub(crate) fn run_animation_controller(target: PathBuf, report: PathBuf) -> Result<(), String> {
+    run_report(target, report, "owned-animation-controller-author-validation", animation_controller::exercise)
 }
 
 fn run_report(target: PathBuf, report: PathBuf, purpose: &str, exercise: fn(&Path, &Path, &mut Value) -> Result<(), String>) -> Result<(), String> {
@@ -328,6 +333,12 @@ pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
             && fs::read(work.join(".cinematic-author-fixture")).ok().as_deref() == Some(b"cinematic-author-v1")
             && !work.join(format!("cinematic-{}.json", phase.to_string_lossy())).exists() { return Ok(Some(work)); }
         return Err("剧情演出验收阶段、归属或输出路径不匹配".into());
+    }
+    if let Some(phase) = std::env::var_os(animation_controller::SCENARIO) {
+        if phase.to_str().is_some_and(|phase| animation_controller::PHASES.contains(&phase))
+            && fs::read(work.join(animation_controller::MARKER)).ok().as_deref() == Some(b"animation-controller-v2")
+            && !work.join(format!("controller-{}.json", phase.to_string_lossy())).exists() { return Ok(Some(work)); }
+        return Err("动画控制器验收阶段、归属或输出路径不匹配".into());
     }
     for name in ["整理来源", "整理目标"] {
         let path = project.root.join("assets").join(name);

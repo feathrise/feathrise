@@ -11,6 +11,7 @@ pub(super) fn mount_asset_preview_panel(
     workspace: Res<VegetationPresetEditorState>,
     media: Option<Res<AssetPreviewWorkspace>>,
     external: Res<ExternalAssetPreviewRequest>,
+    controller: Option<Res<super::documents::animation_controller::ControllerPreviewRequest>>,
     panels: Query<(Entity, &ChildOf), With<AssetPreviewPanel>>,
     mut centers: Query<(Entity, &mut Node), With<AssetPreviewCenterHost>>,
     mut original: Local<Option<Entity>>,
@@ -18,11 +19,13 @@ pub(super) fn mount_asset_preview_panel(
     let Ok((panel, parent)) = panels.single() else { return; };
     let center = centers.single_mut().ok();
     let central = editor.open && media.as_ref().is_some_and(|media| media.active(workspace.active_tab));
+    let controller = controller.as_deref().filter(|_| editor.open).and_then(|request| request.host);
     if original.is_none() && center.as_ref().is_none_or(|(id, _)| *id != parent.parent())
-        && external.host != Some(parent.parent()) {
+        && external.host != Some(parent.parent()) && controller != Some(parent.parent()) {
         *original = Some(parent.parent());
     }
-    let target = if central { center.as_ref().map(|(id, _)| *id) }
+    let target = if controller.is_some() { controller }
+        else if central { center.as_ref().map(|(id, _)| *id) }
         else if editor.open && external.active { external.host.or(*original) }
         else { *original };
     if let Some(target) = target && target != parent.parent() {

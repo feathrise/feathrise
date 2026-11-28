@@ -75,6 +75,7 @@ pub(super) fn control(
     mut wheels: MessageReader<MouseWheel>,
     mut clips: MessageWriter<PickProjectAnimationClip>,
     mut cine: Option<ResMut<Messages<crate::ui::asset_preview::documents::cinematic::PickCinematicClip>>>,
+    mut controller: Option<ResMut<Messages<crate::ui::asset_preview::documents::animation_controller::PickControllerClip>>>,
     mut glbs: MessageWriter<PickedSceneGlb>,
     mut file_commands: MessageWriter<super::super::FileManagerCommand>,
     search_state: Option<Res<AssetSearchState>>,
@@ -273,6 +274,14 @@ pub(super) fn control(
             let target = window.animation_picker().unwrap().target.clone();
             if crate::ui::asset_preview::documents::cinematic::is_path(&target.path) {
                 if let Some(cine)=cine.as_deref_mut(){cine.write(crate::ui::asset_preview::documents::cinematic::PickCinematicClip{target,name:clip.label.clone()});}
+                return;
+            }
+            if crate::ui::asset_preview::documents::animation_controller::is_path(&target.path) {
+                if let Some(controller) = controller.as_deref_mut() {
+                    controller.write(crate::ui::asset_preview::documents::animation_controller::PickControllerClip {
+                        target, path, name: clip.unique_name.clone(),
+                    });
+                }
                 return;
             }
             browsers.clip_intent = Some((path.clone(), index));

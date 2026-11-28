@@ -14,7 +14,7 @@ mod dialog;
 mod numeric_scrub_settings; // 所有作者数值框共用速度恢复与松键保存。
 pub use dialog::EditorDialogBackdrop;
 pub mod theme; // 三套可选主题只作用于显式所属的编辑器绘制项。
-pub use theme::{EditorCodeSurface, EditorLiteralColor, EditorPalette, EditorThemePlugin, EditorThemeRoot};
+pub use theme::{EditorCodeSurface, EditorLiteralColor, EditorNoButtonBackground, EditorPalette, EditorThemePlugin, EditorThemeRoot};
 pub mod helpers;
 pub use feathrise_ui_widgets::types;
 pub mod widgets;

@@ -614,6 +614,7 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                 match frame.message {
                     Message::Ready { pid, world_id, capabilities, .. } => {
                         runtime.tree.supported = capabilities.iter().any(|cap| cap == super::scene_tree::CAPABILITY);
+                        runtime.tree.animation_supported = capabilities.iter().any(|cap| cap == super::scene_tree::ANIMATION_CAPABILITY);
                         runtime.cinematic = super::cinematic::Link::default();
                         runtime.cinematic.supported = capabilities.iter().any(|cap| cap == super::cinematic::CAP);
                         status.ready = true;

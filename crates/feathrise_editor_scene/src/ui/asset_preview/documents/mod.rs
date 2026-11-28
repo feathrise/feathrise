@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 mod components;
 mod commands; // 公共工具栏绑定文件身份，继续复用原保存和历史入口。
+pub(crate) mod animation_controller;
 pub(crate) mod cinematic;
 mod rules;
 mod batch_save; // 本批/全部草稿共享唯一IO槽，逐文件校验并保留失败项。
@@ -44,6 +45,7 @@ pub(crate) mod validation; // 仅显式有限验收访问固定文本会话，�
 
 pub(crate) use resources::{DocumentState, DocumentMinimapState};
 pub(crate) use types::UiDocumentCommandStatus;
+pub(in crate::ui) use commands::{DocumentCommands, RequestDocumentCommand};
 pub(crate) use project_files::OpenProjectDocument;
 pub(crate) use rules::RulesEditorDialogOverlay;
 #[cfg(test)]
@@ -66,7 +68,9 @@ pub(crate) use scene::center_host;
 pub(crate) use workspace::{install_snapshot_document_tabs, set_snapshot_document_tabs_active};
 
 pub(super) fn install(app: &mut App) {
+    commands::install(app);
     project_files::install(app);
+    animation_controller::install(app);
     cinematic::install(app);
     rules::install(app);
     source_location::install(app);
