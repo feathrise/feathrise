@@ -1,5 +1,6 @@
 //! 独占工程内沿原按钮、独立弹框草稿和真实播放器验收；宿主独立回读同一个状态机文件。
 
+mod composition;
 mod player;
 
 use super::{view::{Action, Field}, *};
@@ -39,12 +40,13 @@ struct Run {
     capture: Option<evidence::CaptureTask>, shot: Option<Value>, screenshots: Map<String, Value>, checks: Map<String, Value>,
     source: Option<String>, target: Option<String>, edge: Option<String>, baseline: Option<DocumentProof>,
     preview_layout: Option<PreviewLayout>,
+    author_toolbars: Option<[(Entity, Rect); 2]>,
     player: player::Proof,
     first_mix: Option<(f64, f32)>, blend_seconds: Option<f64>, first_pose: Option<(Entity, f32)>, pose_delta: Option<f32>,
 }
 
 pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String> {
-    if !matches!(phase.as_str(), "edit" | "reopen" | "preview" | "delete" | "player")
+    if !matches!(phase.as_str(), "edit" | "reopen" | "preview" | "delete" | "player" | "composition" | "composition-reopen")
         || std::fs::read(work.join(".animation-controller-fixture")).ok().as_deref() != Some(b"animation-controller-v2")
     { return Err("动画控制器验收归属或阶段无效".into()); }
     // 归属确认后仅隐藏本轮作者窗口；仍使用真实窗口目标、原输入系统和 GPU 截图，不争抢桌面。
@@ -53,7 +55,7 @@ pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(),
         work, phase, stage: 0, since: Instant::now(), pending_click: None, right: None,
         capture: None, shot: None, screenshots: Map::new(), checks: Map::new(),
         source: None, target: None, edge: None, baseline: None,
-        preview_layout: None,
+        preview_layout: None, author_toolbars: None,
         player: player::Proof::default(),
         first_mix: None, blend_seconds: None, first_pose: None, pose_delta: None,
     }).add_systems(PreStartup, hide_window)
@@ -245,11 +247,14 @@ fn verify_horizontal_label(world: &World, entity: Entity) -> Result<bool, String
 }
 
 fn verify_toolbars(world: &mut World) -> Result<bool, String> {
-    for (container, title) in [
-        (visible(world, |_: &view::StateList| true), "状态"),
-        (visible(world, |_: &view::TransitionList| true), "规则"),
+    let Some(toolbars) = author_toolbars(world) else { return Ok(false); };
+    for ((container, bounds), title, list) in [
+        (toolbars[0], "目标", visible(world, |_: &view::StateList| true)),
+        (toolbars[1], "规则", visible(world, |_: &view::TransitionList| true)),
     ] {
-        let Some(label) = container.and_then(|entity| label_entity(world, entity, title)) else { return Ok(false); };
+        let Some(list) = list.and_then(|entity| ui_bounds(world, entity)) else { return Ok(false); };
+        if bounds.max.y > list.min.y + 1. { return Err("状态或规则操作栏没有固定在滚动正文上方".into()); }
+        let Some(label) = label_entity(world, container, title) else { return Ok(false); };
         if !verify_horizontal_label(world, label)? { return Ok(false); }
     }
     let mut first: Option<Vec2> = None;
@@ -265,6 +270,13 @@ fn verify_toolbars(world: &mut World) -> Result<bool, String> {
         } else { first = Some(node.size()); }
     }
     Ok(true)
+}
+
+fn author_toolbars(world: &mut World) -> Option<[(Entity, Rect); 2]> {
+    let [Some(states), Some(rules)] = [view::AuthorToolbar::States, view::AuthorToolbar::Rules]
+        .map(|kind| visible(world, |toolbar: &view::AuthorToolbar| *toolbar == kind))
+    else { return None; };
+    Some([(states, ui_bounds(world, states)?), (rules, ui_bounds(world, rules)?)])
 }
 
 fn ui_bounds(world: &World, entity: Entity) -> Option<Rect> {
@@ -309,6 +321,8 @@ fn verify_author_layout(world: &mut World) -> Result<bool, String> {
     let Some(workspace) = visible(world, |_: &view::AuthorWorkspace| true) else { return Ok(false); };
     let Some(states) = visible(world, |_: &view::StateList| true) else { return Ok(false); };
     let Some(rules) = visible(world, |_: &view::TransitionList| true) else { return Ok(false); };
+    let (Some(states), Some(rules)) = (world.get::<ChildOf>(states).map(ChildOf::parent),
+        world.get::<ChildOf>(rules).map(ChildOf::parent)) else { return Ok(false); };
     let [Some(workspace), Some(states), Some(rules)] = [workspace, states, rules]
         .map(|entity| ui_bounds(world, entity))
     else { return Ok(false); };
@@ -323,7 +337,13 @@ fn verify_author_layout(world: &mut World) -> Result<bool, String> {
     if !contains_bounds(preview, host) { return Err("真实模型预览越过属性栏预览区域".into()); }
     let overlap = workspace.intersect(preview).size();
     if overlap.min_element() > 1. { return Err("属性栏预览覆盖了中央作者区".into()); }
-    verify_relation_layout(world)
+    let studio = world.resource::<Studio>();
+    if studio.layer().zip(studio.source_state()).is_some_and(|(layer, source)|
+        layer.transitions.iter().any(|edge| edge.from == source.id))
+    {
+        return verify_relation_layout(world);
+    }
+    Ok(true)
 }
 
 fn route_columns(world: &World, entity: Entity) -> Result<Option<[Rect; 3]>, String> {
@@ -461,28 +481,28 @@ fn edit_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::pat
             action(world, run, window, Action::Target(LayerKind::Base, edge))
         }
         45 => action(world, run, window, Action::TargetChoice(target.clone())),
-        46 => action(world, run, window, Action::TargetChoice(attack.clone())),
+        46 => matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if draft.targets == [target.clone()]),
         47 => action(world, run, window, Action::Confirm),
         48 => {
-            if !ready(world) || !authored_edge(world, run).is_some_and(|edge| edge.targets == [target.clone(), attack.clone()]) { return Ok(false); }
-            if !run.checks.contains_key("multi_target_commit") {
+            if !ready(world) || !authored_edge(world, run).is_some_and(|edge| edge.targets == [target.clone()]) { return Ok(false); }
+            if !run.checks.contains_key("single_target_commit") {
                 if proof(world)?.history.0 != run.baseline.as_ref().unwrap().history.0 + 1 {
-                    return Err("一次多目标确认没有形成一笔历史".into());
+                    return Err("目标确认没有形成一笔历史".into());
                 }
-                run.checks.insert("multi_target_commit".into(), json!(true));
+                run.checks.insert("single_target_commit".into(), json!(true));
                 run.baseline = Some(proof(world)?);
             }
             action(world, run, window, Action::Target(LayerKind::Base, run.edge.clone().unwrap()))
         }
         49 => {
             let Some(wrap) = state_id(world, WRAP_PROBE) else { return Ok(false); };
-            if !matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if draft.targets == [target.clone(), attack.clone()])
+            if !matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if draft.targets == [target.clone()])
                 || !verify_target_choices(world, [&target, &attack, &wrap])? { return Ok(false); }
             run.checks.insert("existing_targets_only".into(),json!(true));
             run.checks.insert("wrapped_target_choices".into(), json!(true));
             return screenshot(world, run, "controller-target-dialog.png");
         }
-        50 => action(world, run, window, Action::TargetChoice(target.clone())),
+        50 => action(world, run, window, Action::TargetChoice(attack.clone())),
         51 => {
             matches!(&world.resource::<Studio>().dialog, Some(Dialog::Target(draft)) if draft.targets == [attack])
                 && action(world, run, window, Action::Cancel)
@@ -539,15 +559,16 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
     let target = run.target.clone().unwrap_or_default();
     if let Some(expected) = &run.preview_layout {
         // 从第一次点击前开始逐帧检查真实画布，连短到无法截图的跳动也要检出。
-        let actual = preview_layout(world);
-        if actual.as_ref() != Some(expected) {
+        let Some(actual) = preview_layout(world) else { return Ok(false); };
+        // 播放按钮改变会重建工具栏实体，但状态区、画布和取消按钮的位置仍须不动。
+        if actual.status != expected.status || actual.canvas != expected.canvas || actual.cancel.1 != expected.cancel.1 {
             return Err(format!("点播时预览布局发生变化：{expected:?} → {actual:?}"));
         }
         let label = world.get::<Text>(expected.status.0).ok_or("预览状态文字丢失")?;
         if label.0.contains("请求：") || (run.stage >= 10 && label.0.contains("等待：")) {
             return Err(format!("点播时出现多余的请求提示：{}", label.0));
         }
-        if run.stage >= 10 && world.get::<bevy::ui::InteractionDisabled>(expected.cancel.0).is_none() {
+        if run.stage >= 10 && world.get::<bevy::ui::InteractionDisabled>(actual.cancel.0).is_none() {
             return Err("直接切换短暂启用了取消请求".into());
         }
     }
@@ -564,14 +585,15 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
             action(world,run,window,Action::State(LayerKind::Base,source))
         }
         2 => preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == run.source.as_ref())
-            && action(world,run,window,Action::State(LayerKind::Base,target.clone())),
+            && action(world,run,window,Action::LayerPlayback(LayerKind::Base,target.clone())),
         3 => {
             if !waiting_for_target(world, run) { return Ok(false); }
             if world.resource::<Studio>().rule_target.as_ref() != run.target.as_ref() { return Err("等待条件时丢失点击目标".into()); }
             let layout = run.preview_layout.as_ref().unwrap();
             let label = world.get::<Text>(layout.status.0).unwrap();
             if !label.0.contains("等待：走路") || !label.0.contains("尚未提供") { return Ok(false); }
-            if world.get::<bevy::ui::InteractionDisabled>(layout.cancel.0).is_some() { return Err("等待切换时取消按钮不可用".into()); }
+            let cancel = preview_layout(world).ok_or("取消按钮不可见")?.cancel.0;
+            if world.get::<bevy::ui::InteractionDisabled>(cancel).is_some() { return Err("等待切换时取消按钮不可用".into()); }
             if !run.screenshots.contains_key("controller-waiting.png") && !screenshot(world, run, "controller-waiting.png")? { return Ok(false); }
             run.checks.insert("condition_wait".into(),json!(true)); action(world,run,window,Action::PreviewInputs)
         }
@@ -602,9 +624,11 @@ fn preview_step(world: &mut World, run: &mut Run, window: Entity, assets: &std::
                 run.pose_delta = Some(delta); run.checks.insert("condition_resume".into(),json!(true)); true
             } else { run.first_pose = Some((joint,y)); false }
         }
-        10 => action(world,run,window,Action::State(LayerKind::Base,source.clone())),
+        // 无片段状态仍走普通直接切换；带片段的其他行则按用户要求同时播放。
+        10 => state_id(world, WRAP_PROBE).is_some_and(|id| action(world,run,window,Action::LayerPlayback(LayerKind::Base,id))),
         11 => {
-            if !preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == run.source.as_ref() && layer.blend_progress == 1. && layer.transition.is_none()) { return Ok(false); }
+            let direct = state_id(world, WRAP_PROBE);
+            if !preview_layer(world).is_some_and(|(_,layer)| Some(&layer.state) == direct.as_ref() && layer.blend_progress == 1. && layer.transition.is_none()) { return Ok(false); }
             run.checks.insert("direct".into(),json!(true)); unchanged(world,run)?;
             run.checks.insert("stable_preview_layout".into(),json!(true));
             run.checks.insert("document_unchanged".into(),json!(true)); true
@@ -654,6 +678,7 @@ fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String
         "preview" => preview_step(world,run,window,&assets),
         "delete" => delete_step(world,run,window,&assets),
         "player" => player::step(world, run, window, &assets),
+        "composition" | "composition-reopen" => composition::step(world, run, window, &assets),
         _ => Ok(match run.stage {
             0 => { world.write_message(OpenManagedFile {path:assets.join(NAME)}); true }
             1 => {

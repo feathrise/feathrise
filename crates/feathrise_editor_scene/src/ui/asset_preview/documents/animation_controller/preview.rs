@@ -23,14 +23,18 @@ pub(crate) struct ControllerPreviewRequest {
 }
 
 impl ControllerPreviewRequest {
+    pub(super) fn adopted_status<'a>(&self, studio: &Studio, status: &'a ControllerStatus,
+        assets: &Assets<ControllerAsset>) -> Option<&'a ControllerStatus>
+    {
+        // 发出新绑定后仍可能保留旧图；只有已采用相同定义的回执能说明本次规则。
+        (self.asset == studio.asset && assets.get(&studio.asset).is_some_and(|asset| status.uses_definition(asset)))
+            .then_some(status)
+    }
+
     pub(super) fn adopted_layer<'a>(&self, studio: &Studio, status: &'a ControllerStatus,
         assets: &Assets<ControllerAsset>) -> Option<&'a LayerStatus>
     {
-        // 发出新绑定后仍可能保留旧图；只有已采用相同定义的回执能说明本次规则。
-        if self.asset != studio.asset || !assets.get(&studio.asset).is_some_and(|asset| status.uses_definition(asset)) {
-            return None;
-        }
-        status.layers.iter().find(|layer| layer.kind == studio.preview_layer)
+        self.adopted_status(studio, status, assets)?.layers.iter().find(|layer| layer.kind == studio.preview_layer)
     }
 }
 
@@ -130,17 +134,21 @@ pub(super) fn apply(
 fn set_inputs(studio: &mut Studio, live: &mut ControllerInputs, applied_activities: &mut Vec<(LayerKind, String)>) {
     live.set_preview_clock(true);
     live.set_paused(!studio.playing);
-    // 点状态只提交播放目标，同一个播放器继续使用控制器已准备的动画图和当前混合权重。
-    // 通用轨与旧移动轨都走实际请求和条件；旧动作轨仍支持原有单片段预览入口。
-    live.set_preview_state((studio.preview_layer == LayerKind::Action).then(|| {
-        studio.rule_target.as_deref().map(|state| (studio.preview_layer, state, studio.playback_revision))
-    }).flatten());
-    if let Some(target) = studio.rule_target.as_deref().filter(|_| studio.preview_layer != LayerKind::Action) {
+    for kind in [LayerKind::Base, LayerKind::Action] {
+        live.set_preview_layer_stopped(kind, studio.layer_stopped(kind));
+    }
+    // 只有状态或状态组一个目标；组的成员由资产图展开，不再发送临时多目标组合。
+    live.set_overlays(&[]);
+    if let Some(target) = studio.rule_target.as_deref() {
         live.set_next(target);
     } else {
         live.clear_next();
     }
-    live.set_preview_overlays(&studio.preview_overlays);
+    if let Some(target) = studio.action_target.as_deref() {
+        live.set_next_action(target);
+    } else {
+        live.clear_next_action();
+    }
     // 活动输入属于当前测试会话，包括显式撤回信号或退出时从 SDK 移除旧值。
     for (layer, state) in applied_activities.drain(..) {
         live.clear_state_active(layer, &state);

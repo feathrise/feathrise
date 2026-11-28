@@ -17,7 +17,7 @@ use bevy::{
     render::{ExtractSchedule, RenderApp},
     ui_render::RenderUiSystems,
 };
-pub use components::{EditorCodeSurface, EditorLiteralColor, EditorThemeRoot};
+pub use components::{EditorCodeSurface, EditorLiteralColor, EditorNoButtonBackground, EditorThemeRoot};
 pub use resources::EditorPalette;
 
 pub struct EditorThemePlugin;

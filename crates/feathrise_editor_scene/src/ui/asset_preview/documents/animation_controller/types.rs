@@ -13,6 +13,8 @@ pub(super) struct StateDraft {
     pub looping: bool,
     pub initial: bool,
     pub mask: Mask,
+    pub action_weight: String,
+    pub upper_body_root: String,
 }
 
 #[derive(Clone)]
@@ -44,8 +46,29 @@ pub(super) struct PreviewInputs {
 
 #[derive(Clone)]
 pub(super) enum Dialog {
+    Group(GroupDraft),
     State(StateDraft),
     Rule(RuleDraft),
     Target(TargetDraft),
     Inputs(PreviewInputs),
+}
+
+#[derive(Clone)]
+pub(super) struct GroupMemberDraft {
+    pub member: feathrise_scene::character_animation::GroupMember,
+    pub weight: String,
+    pub bones: String,
+}
+
+#[derive(Clone)]
+pub(super) struct GroupDraft {
+    pub kind: LayerKind,
+    pub id: String,
+    pub existing: bool,
+    pub name: String,
+    pub initial: bool,
+    pub upper_body_root: String,
+    pub members: Vec<GroupMemberDraft>,
+    /// 添加到组时保留本次多选，切换目标组也不会丢失待加入的状态。
+    pub additions: Vec<feathrise_scene::character_animation::GroupMember>,
 }

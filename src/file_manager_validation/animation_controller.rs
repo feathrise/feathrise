@@ -1,11 +1,11 @@
 //! 宿主只启动本轮独占工程，退出后从磁盘复核控制器和各阶段的 GPU 截图。
 
 use super::*;
-use feathrise_scene::character_animation::{Condition, ControllerDefinition, LayerKind};
+use feathrise_scene::character_animation::{Condition, ControllerDefinition, LayerKind, Mask, GroupBlend, GroupMask};
 
 pub(super) const SCENARIO: &str = "FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION";
 pub(super) const MARKER: &str = ".animation-controller-fixture";
-pub(super) const PHASES: [&str; 5] = ["edit", "reopen", "preview", "delete", "player"];
+pub(super) const PHASES: [&str; 7] = ["edit", "reopen", "preview", "delete", "player", "composition", "composition-reopen"];
 const PREVIEW_MODEL: &str = "scene/controller-preview-rig.glb";
 const PREVIEW_BLEND: f32 = 0.8;
 const DOCUMENT: &str = "状态图验收.animation_controller.json";
@@ -21,7 +21,13 @@ fn verify_image(work: &Path, name: &str, receipt: &Value) -> Result<(), String> 
 
 fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
     let document = fs::read(source.join(DOCUMENT)).map_err(|error| error.to_string())?;
-    let definition: ControllerDefinition = serde_json::from_slice(&document).map_err(|error| error.to_string())?;
+    let mut definition: ControllerDefinition = serde_json::from_slice(&document).map_err(|error| error.to_string())?;
+    // 夹具显式指定攻击的覆盖范围，验证真实用户配置而不是播放器偷偷假定上半身。
+    let attack = definition.layers.iter_mut().flat_map(|layer| &mut layer.states)
+        .find(|state| state.name == "普通攻击").ok_or("玩家夹具缺少普通攻击")?;
+    attack.mask = Mask::UpperBody;
+    // 自有夹具使用循环动作，持续核对目标切换、组成员取样及停止重播。
+    attack.looping = true;
     definition.validate()?;
     let model = definition.preview_model.as_deref().ok_or("玩家夹具未指定模型")?;
     let mut references = std::collections::HashSet::from([model]);
@@ -33,8 +39,36 @@ fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
         if let Some(parent) = destination.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
         write_new(&destination, &bytes)?;
     }
+    let document = serde_json::to_vec_pretty(&definition).map_err(|error| error.to_string())?;
     write_new(&assets.join(PLAYER_DOCUMENT), &document)?;
     Ok(sha256(&document))
+}
+
+fn verify_composition(bytes: &[u8]) -> Result<(), String> {
+    let definition: ControllerDefinition = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    definition.validate()?;
+    for (index, name) in ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合"].into_iter().enumerate() {
+        let group = definition.groups.iter().find(|group| group.name == name && group.layer == LayerKind::Base)
+            .ok_or_else(|| format!("保存文件缺少状态组 {name}"))?;
+        let [walk, attack] = group.members.as_slice() else { return Err("保存文件的组成员数量不符".into()); };
+        if definition.state(walk.layer, &walk.state).is_none_or(|state| state.name != "行走")
+            || definition.state(attack.layer, &attack.state).is_none_or(|state| state.name != "普通攻击")
+            || walk.blend != GroupBlend::Blend || attack.blend != if index == 2 { GroupBlend::Add } else { GroupBlend::Blend }
+        { return Err(format!("{name} 的成员引用或混合模式未保留")); }
+        let expected = match index { 1 => [0.63, 0.37], 2 => [1., 0.37], _ => [1., 1.] };
+        if [walk.weight, attack.weight].iter().zip(expected).any(|(actual, expected)| (*actual - expected).abs() > 0.001) {
+            return Err(format!("{name} 的权重未保存"));
+        }
+        let masks = match index {
+            0 => walk.mask == GroupMask::LowerBody && attack.mask == GroupMask::UpperBody,
+            1 => walk.mask == GroupMask::FullBody && attack.mask == GroupMask::FullBody,
+            2 => walk.mask == GroupMask::FullBody && attack.mask == GroupMask::UpperBody,
+            _ => matches!(&walk.mask, GroupMask::Custom { bones, descendants: true, invert: true } if !bones.is_empty())
+                && matches!(&attack.mask, GroupMask::Custom { bones, descendants: true, invert: false } if !bones.is_empty()),
+        };
+        if !masks { return Err(format!("{name} 的骨骼范围未保存")); }
+    }
+    Ok(())
 }
 
 pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
@@ -75,9 +109,10 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut child, work)?;
     let mut saved_digest = None;
+    let mut composition_digest = None;
     for phase in PHASES {
         if phase == "delete" && !cfg!(windows) { continue; } // 可恢复回收只在接入系统回收站的平台验收。
-        if phase == "player" && player_digest.is_none() { continue; }
+        if matches!(phase, "player" | "composition" | "composition-reopen") && player_digest.is_none() { continue; }
         child.env(SCENARIO, phase);
         let result = build_process::run(&child, &BuildControl::default(), Some(Duration::from_secs(170)), tail)?;
         write_new(&work.join(format!("controller-{phase}.log")), format!("{}\n{}", result.stdout, result.stderr).as_bytes())?;
@@ -94,16 +129,41 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         }
         verify_image(work, &format!("controller-{phase}.png"), &window["screenshot"])?;
         if phase == "player" {
-            for check in ["complementary_player_overlay", "player_overlay_removed_without_restart", "stable_preview_layout"] {
-                if window["checks"][check] != true { return Err(format!("实际玩家组合点播缺少验收证据：{check}")); }
+            for check in ["selection_preserves_playback", "stopped_selection", "playback_toggle", "playback_clock", "playback_colors",
+                "exclusive_live_switch", "single_target_stop", "global_playback_toggle", "stable_preview_layout"] {
+                if window["checks"][check] != true { return Err(format!("实际玩家点播缺少验收证据：{check}")); }
             }
-            verify_image(work, "controller-player-layered.png", &window["screenshots"]["controller-player-layered.png"])?;
+            verify_image(work, "controller-player-stopped.png", &window["screenshots"]["controller-player-stopped.png"])?;
+            verify_image(work, "controller-player-exclusive.png", &window["screenshots"]["controller-player-exclusive.png"])?;
             let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
             if player_digest.as_deref() != Some(sha256(&bytes).as_str()) { return Err("组合点播改变玩家夹具".into()); }
             continue;
         }
+        if matches!(phase, "composition" | "composition-reopen") {
+            for check in ["authored_modes", "saved", "split", "weighted", "additive", "custom",
+                "exclusive_target_switch", "fixed_toolbars_while_scrolling", "group_stop", "group_restart"] {
+                if window["checks"][check] != true { return Err(format!("状态组缺少验收证据：{check}")); }
+            }
+            let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
+            verify_composition(&bytes)?;
+            let prefix = if phase == "composition-reopen" { "reopen-" } else { "" };
+            for index in 0..4 {
+                let file = format!("controller-group-{prefix}{index}.png");
+                verify_image(work, &file, &window["screenshots"][&file])?;
+            }
+            let file = format!("controller-group-{prefix}stopped.png");
+            verify_image(work, &file, &window["screenshots"][&file])?;
+            let digest = sha256(&bytes);
+            if phase == "composition" {
+                verify_image(work, "controller-group-dialog.png", &window["screenshots"]["controller-group-dialog.png"])?;
+                verify_image(work, "controller-group-custom-dialog.png", &window["screenshots"]["controller-group-custom-dialog.png"])?;
+                if player_digest.as_deref() == Some(digest.as_str()) { return Err("全局保存没有写入状态组".into()); }
+                composition_digest = Some(digest);
+            } else if composition_digest.as_deref() != Some(digest.as_str()) { return Err("重开播放改写了状态组文件".into()); }
+            continue;
+        }
         if phase == "edit" {
-            for check in ["empty_new", "cancel_state", "atomic_confirmation", "global_history", "cancel_rule", "rule_before_target", "existing_targets_only", "wrapped_target_choices", "multi_target_commit", "cancel_retarget", "uniform_toolbars", "global_save"] {
+            for check in ["empty_new", "cancel_state", "atomic_confirmation", "global_history", "cancel_rule", "rule_before_target", "existing_targets_only", "wrapped_target_choices", "single_target_commit", "cancel_retarget", "uniform_toolbars", "global_save"] {
                 if window["checks"][check] != true { return Err(format!("作者交互没有完成验收：{check}")); }
             }
             for name in ["controller-state-dialog.png", "controller-rule-dialog.png", "controller-target-dialog.png"] {
@@ -141,7 +201,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             .ok_or("新建通用状态机不能包含固定移动层或动作层")?;
         let source = layer.states.iter().find(|state| state.name == "待机").ok_or("落盘缺少窗口创建的待机状态")?;
         let destination = layer.states.iter().find(|state| state.name == "走路").ok_or("落盘缺少窗口创建的走路状态")?;
-        let attack = layer.states.iter().find(|state| state.name == "普通攻击").ok_or("落盘缺少第二个规则目标")?;
+        let _attack = layer.states.iter().find(|state| state.name == "普通攻击").ok_or("落盘缺少第二个规则目标")?;
         if layer.states.len() != 4 || layer.initial != source.id || !definition.parameters.is_empty()
             || definition.preview_model.as_deref() != Some(PREVIEW_MODEL) {
             return Err("取消的新建草稿泄漏，或预览模型没有由原界面保存".into());
@@ -151,7 +211,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
                 return Err(format!("状态 {} 没有保存本轮选择的真实动画", state.name));
             }
         }
-        let edge = layer.transitions.iter().find(|edge| edge.from == source.id && edge.targets == [destination.id.clone(), attack.id.clone()])
+        let edge = layer.transitions.iter().find(|edge| edge.from == source.id && edge.targets == [destination.id.clone()])
             .ok_or("落盘缺少窗口连接的过渡")?;
         if !matches!(edge.conditions.as_slice(),
             [Condition::State { layer: LayerKind::Base, state, active: false }] if state == &source.id)
@@ -167,5 +227,6 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         proof["authored"] = json!({"source_id":source.id,"target_ids":edge.targets,"rule_id":edge.id});
     }
     proof["asset_sha256"] = json!(saved_digest);
+    proof["composition_sha256"] = json!(composition_digest);
     Ok(())
 }

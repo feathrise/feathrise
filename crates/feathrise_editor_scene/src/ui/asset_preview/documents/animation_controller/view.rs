@@ -1,6 +1,7 @@
 //! 状态和规则只在主界面选择；新建、编辑使用草稿弹框，预览沿用真实资产相机。
 
 mod input;
+mod groups;
 pub(super) use input::{input, picks, preview_controls};
 
 use super::{Dialog, Selection, Studio, active, state_conditions};
@@ -9,7 +10,7 @@ use crate::ui::asset_preview::documents::{DocumentState, components::DocumentCen
 use crate::ui::sidebars::{EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState};
 use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, text::{EditableText, LineBreak}, ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition}};
 use feathrise_editor_ui::{ButtonColors, InteractionButton, TextButtonStyle, UiInteraction, colors as c, localization::EditorLocale};
-use feathrise_scene::character_animation::{Condition, ConditionTest, ControllerAsset, ControllerStatus, LayerKind, Transition, Value};
+use feathrise_scene::character_animation::{Condition, ConditionTest, ControllerAsset, ControllerStatus, LayerKind, LayerStatus, Mask, GroupMask, GroupBlend, Transition, Value};
 use std::collections::HashSet;
 
 #[derive(Component)]
@@ -18,6 +19,8 @@ pub(super) struct Panel;
 pub(super) struct StateList;
 #[derive(Component)]
 pub(super) struct TransitionList;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AuthorToolbar { States, Rules }
 #[derive(Component)]
 pub(super) struct AuthorWorkspace;
 #[derive(Component)]
@@ -29,6 +32,8 @@ pub(super) struct PreviewSection;
 #[derive(Component)]
 pub(super) struct ListScroll;
 #[derive(Component)]
+pub(super) struct GroupMemberCard;
+#[derive(Component)]
 pub(super) struct PreviewControls;
 #[derive(Component)]
 pub(super) struct CancelPreviewRequest;
@@ -39,7 +44,13 @@ pub(super) struct CurrentStatus;
 #[derive(Component)]
 pub(super) struct RuleRow;
 #[derive(Component)]
-pub(super) struct StateStatus(pub LayerKind, pub String);
+pub(super) struct StateStatus {
+    kind: LayerKind,
+    state: String,
+    entry: bool,
+    has_clip: bool,
+    playback: (Entity, RowPlayback),
+}
 #[derive(Component)]
 pub(crate) struct ControllerPreviewHost;
 #[derive(Component)]
@@ -56,8 +67,11 @@ pub(super) struct DialogSlots { header: Entity, body: Entity, footer: Entity }
 #[derive(Component, Clone, PartialEq, Eq)]
 pub(super) enum Action {
     NewState, EditState, DeleteState, NewRule, EditRule, DeleteRule,
-    State(LayerKind, String), Edge(LayerKind, String), Target(LayerKind, String),
+    AddToGroup, GroupDestination(String), MemberMask(usize, GroupMask), MemberBlend(usize, GroupBlend),
+    MemberLoop(usize), MemberDescendants(usize), MemberInvert(usize), RemoveMember(usize),
+    State(LayerKind, String), LayerPlayback(LayerKind, String), Edge(LayerKind, String), Target(LayerKind, String),
     TargetChoice(String), Confirm, Cancel, ToggleLoop, ToggleInitial,
+    StateMask(Mask),
     Clip, ClearClip, PickModel, Playback, PreviewInputs, CancelRequest, Step,
     AddCondition, RemoveCondition(usize), ChooseCondition(usize),
     ConditionState(usize, LayerKind, String), ConditionTest(usize), Blend(bool), AfterEnd,
@@ -65,13 +79,32 @@ pub(super) enum Action {
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub(super) enum Field { Name, Seconds, Threshold(usize), TestValue(String) }
+pub(super) enum Field { Name, Seconds, ActionWeight, UpperBodyRoot, MemberWeight(usize), MemberBones(usize), Threshold(usize), TestValue(String) }
 
 #[derive(Clone, Copy)]
 struct Words(bool);
 impl Words {
     fn label(self, chinese: &'static str, english: &'static str) -> &'static str {
         if self.0 { english } else { chinese }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowPlayback { Play, Stop }
+pub(super) const PLAY_ICON_COLOR: Color = Color::srgb(0.33, 0.75, 0.48);
+pub(super) const STOP_ICON_COLOR: Color = Color::srgb(0.93, 0.32, 0.32);
+impl RowPlayback {
+    fn icon(self) -> &'static str {
+        match self { Self::Play => "▶", Self::Stop => "■" }
+    }
+    fn color(self) -> Color {
+        match self { Self::Play => PLAY_ICON_COLOR, Self::Stop => STOP_ICON_COLOR }
+    }
+    fn name(self, w: Words) -> &'static str {
+        match self {
+            Self::Play => w.label("播放", "Play"),
+            Self::Stop => w.label("停止", "Stop"),
+        }
     }
 }
 
@@ -117,7 +150,18 @@ fn caption(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, value: impl Into
 fn paragraph(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, value: impl Into<String>, color: Color) {
     parent.spawn((Text::new(value), font(h, 12.), TextColor(color),
         TextLayout::linebreak(LineBreak::AnyCharacter), Pickable::IGNORE,
-        Node { width: percent(100), min_width: px(0), flex_shrink: 1., ..default() }));
+        Node { width: percent(100), min_width: px(0), flex_shrink: 0., ..default() }));
+}
+
+fn mask_label(w: Words, mask: Mask) -> &'static str {
+    match mask {
+        Mask::FullBody => w.label("全身覆盖", "Full-body override"),
+        Mask::UpperBody => w.label("上半身覆盖", "Upper-body override"),
+        Mask::LowerBody => w.label("下半身覆盖", "Lower-body override"),
+        Mask::FullBodyBlend { .. } => w.label("全身加权混合", "Weighted full-body blend"),
+        Mask::UpperBodyBlend { .. } => w.label("上半身加权混合", "Weighted upper-body blend"),
+        Mask::LowerBodyBlend { .. } => w.label("下半身加权混合", "Weighted lower-body blend"),
+    }
 }
 
 fn button(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: impl Into<String>, action: Action) {
@@ -142,6 +186,21 @@ fn styled_action(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: imp
     if !enabled { entity.insert(InteractionDisabled); }
     entity.with_children(|p| caption(p, h, label, style.text_color));
     entity.id()
+}
+
+fn playback_button(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words,
+    action: Action, playback: RowPlayback, enabled: bool) -> Entity
+{
+    let mut style = feathrise_editor_ui::dialog_compact_button_style(false);
+    // 图标颜色表示点击后的操作，透明命中区不绘制外框或悬停底色。
+    style.node = Node { width: px(30), min_width: px(30), height: px(28), flex_shrink: 0.,
+        justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+    style.colors = ButtonColors::new(Color::NONE, Color::NONE, Color::NONE);
+    style.border_color = None;
+    style.text_color = playback.color();
+    let button = styled_action(parent, h, playback.icon(), action, enabled, style);
+    parent.commands().entity(button).insert((Name::new(playback.name(w)), feathrise_editor_ui::EditorNoButtonBackground));
+    button
 }
 
 fn choice_button(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: impl Into<String>, action: Action, selected: bool) {
@@ -179,7 +238,8 @@ fn management_actions(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Wo
 }
 
 fn field(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, label: &str, kind: Field, value: &str) {
-    parent.spawn(column()).with_children(|p| {
+    // 表单保留标签及输入框的实际高度；空间不足交给正文滚动，不能压扁控件。
+    parent.spawn(Node { flex_shrink: 0., ..column() }).with_children(|p| {
         caption(p, h, label, c::TEXT_MUTED);
         let mut input = EditableText { allow_newlines: false, ..default() };
         crate::ui::text_input::replace_single_line_value(&mut input, value, None);
@@ -214,12 +274,20 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
                 overflow: Overflow::clip(), ..column() }, BackgroundColor(c::PANEL_BG_STRONG))).with_children(|p| {
                 // 参考稿的两块作者面板共用顶线；固定状态栏和轻分隔让关系区保持完整层级。
                 p.spawn((AuthorWorkspace, Node { flex_grow: 1., flex_basis: px(0), min_height: px(170), width: percent(100), ..default() })).with_children(|p| {
-                    p.spawn((StateList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
-                        Node { width: px(240), max_width: percent(40), flex_shrink: 0., padding: UiRect::all(px(16)),
-                            border: UiRect::right(px(1)), row_gap: px(5), overflow: Overflow::scroll_y(), ..column() },
-                        BackgroundColor(c::PANEL_BG_STRONG), BorderColor::all(c::COPPER_BORDER_WEAK)));
-                    p.spawn((TransitionList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
-                        Node { flex_grow: 1., flex_basis: px(0), padding: UiRect::all(px(16)), row_gap: px(8), overflow: Overflow::scroll_y(), ..column() }));
+                    // 两栏都只让正文接收滚轮，操作栏留在同级的固定节点上。
+                    p.spawn((Node { width: px(240), max_width: percent(40), flex_shrink: 0., padding: UiRect::all(px(16)),
+                        border: UiRect::right(px(1)), row_gap: px(5), ..column() },
+                        BackgroundColor(c::PANEL_BG_STRONG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|p| {
+                        p.spawn((AuthorToolbar::States, Node { flex_shrink: 0., ..column() }));
+                        p.spawn((StateList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                            Node { flex_grow: 1., flex_basis: px(0), row_gap: px(5), overflow: Overflow::scroll_y(), ..column() }));
+                    });
+                    p.spawn(Node { flex_grow: 1., flex_basis: px(0), padding: UiRect::all(px(16)), row_gap: px(8), ..column() })
+                        .with_children(|p| {
+                            p.spawn((AuthorToolbar::Rules, Node { flex_shrink: 0., ..column() }));
+                            p.spawn((TransitionList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                                Node { flex_grow: 1., flex_basis: px(0), row_gap: px(8), overflow: Overflow::scroll_y(), ..column() }));
+                        });
                 });
                 p.spawn((Notice, Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED), Pickable::IGNORE,
                     Node { padding: UiRect::axes(px(16), px(8)), border: UiRect::top(px(1)), flex_shrink: 0., ..default() },
@@ -235,10 +303,10 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
                 padding: UiRect::all(px(10)), overflow: Overflow::clip(), ..column() }, BackgroundColor(c::PANEL_BG)))
                 .with_children(|p| {
                     p.spawn((PreviewControls, row()));
-                    // 固定两行用于当前状态和实际等待原因，文本更新不能改变 3D 画布尺寸。
+                    // 为双层回执和等待原因保留固定高度，避免切换状态时移动 3D 画布。
                     p.spawn((CurrentStatus, Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED),
                         TextLayout::no_wrap(), Pickable::IGNORE,
-                        Node { width: percent(100), height: px(32), flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
+                        Node { width: percent(100), height: px(56), flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
                     // 真实模型宿主保持稳定，重绘列表和弹框不能拆掉相机及动画时钟。
                     p.spawn((ControllerPreviewHost, Node { flex_grow: 1., flex_basis: px(0), min_height: px(70), ..column() }));
                 });
@@ -290,9 +358,10 @@ pub(super) fn present_preview_toolbar(
         heading(p, &h, w.label("实时预览", "Live preview"));
         p.spawn(Node { width: percent(100), height: px(0), ..default() });
         button(p, &h, w.label("选择模型", "Choose model"), Action::PickModel);
-        action_button(p, &h, if studio.playing { w.label("暂停", "Pause") } else { w.label("播放", "Play") }, Action::Playback,
-            studio.definition.as_ref().is_some_and(|definition| definition.preview_model.is_some()), None);
-        if !studio.playing { button(p, &h, w.label("单步", "Step"), Action::Step); }
+        playback_button(p, &h, w, Action::Playback, if studio.playing { RowPlayback::Stop } else { RowPlayback::Play },
+            studio.definition.as_ref().is_some_and(|definition| definition.preview_model.is_some()));
+        // 单步始终占据相同位置，避免播放切换时工具栏换行挤动预览画布。
+        action_button(p, &h, w.label("单步", "Step"), Action::Step, !studio.playing, None);
         if studio.definition.as_ref().is_some_and(|definition| !definition.parameters.is_empty() || state_conditions(definition).next().is_some()) {
             button(p, &h, w.label("预览输入", "Preview inputs"), Action::PreviewInputs);
         }
@@ -308,6 +377,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
     mut panels: Query<(Entity, &mut Node), (With<Panel>, Without<DialogOverlay>, Without<PreviewSection>)>,
     mut previews: Query<&mut Node, (With<PreviewSection>, Without<Panel>, Without<DialogOverlay>)>,
     states: Query<Entity, With<StateList>>, transitions: Query<Entity, With<TransitionList>>,
+    toolbars: Query<(Entity, &AuthorToolbar)>,
     children: Query<&Children>,
     mut dialogs: Query<(Entity, &DialogSlots, &mut Node, &mut Visibility, &mut FocusPolicy, &mut UiInteraction), (With<DialogOverlay>, Without<Panel>, Without<PreviewSection>)>,
     mut painted: Local<Option<(Entity, u64, bool)>>, mut modal_painted: Local<Option<(Entity, String, bool, bool)>>)
@@ -329,37 +399,65 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
     let redraw = *painted != Some(key);
     if visible && redraw {
         *painted = Some(key);
+        for (host, toolbar) in &toolbars {
+            clear(&mut commands, host, &children);
+            commands.entity(host).with_children(|p| match toolbar {
+                AuthorToolbar::States => {
+                    management_actions(p, &h, w, w.label("目标", "Targets"),
+                        [Action::NewState, Action::EditState, Action::DeleteState], studio.definition.is_some(), studio.source_target().is_some());
+                    action_button(p, &h, w.label("添加到状态组", "Add to state group"), Action::AddToGroup,
+                        !studio.selected_states.is_empty(), None);
+                }
+                AuthorToolbar::Rules => management_actions(p, &h, w, w.label("规则", "Rules"),
+                    [Action::NewRule, Action::EditRule, Action::DeleteRule], studio.source_target().is_some(), matches!(studio.selected, Some(Selection::Edge(_)))),
+            });
+        }
         if let (Ok(state_list), Ok(rules)) = (states.single(), transitions.single()) {
             for host in [state_list, rules] { clear(&mut commands, host, &children); }
             commands.entity(state_list).with_children(|p| {
-                management_actions(p, &h, w, w.label("状态", "States"), [Action::NewState, Action::EditState, Action::DeleteState],
-                    studio.definition.is_some(), studio.source_state().is_some());
                 if let Some(definition) = &studio.definition {
                     if definition.layers.iter().all(|layer| layer.states.is_empty()) { empty_list(p, &h, w.label("尚未创建状态", "No states yet")); }
                     if definition.layers.iter().flat_map(|layer| &layer.states).nth(1).is_some() {
-                        paragraph(p, &h, w.label("点击播放 · Ctrl 点击叠加", "Click to play · Ctrl-click to layer"), c::TEXT_MUTED);
+                        paragraph(p, &h, w.label("Ctrl／Shift 多选状态后加入组；点击图标播放目标", "Ctrl / Shift selects states for a group; use the icon to play a target"), c::TEXT_MUTED);
                     }
-                    for layer in &definition.layers { for state in &layer.states {
-                        p.spawn((RuleRow, Action::State(layer.kind, state.id.clone()), InteractionButton, FocusPolicy::Block,
-                            Node { width: percent(100), min_width: px(0), min_height: px(39), flex_shrink: 0., padding: UiRect::axes(px(10), px(8)),
-                                border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)),
-                                justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, column_gap: px(5), ..default() },
-                            BackgroundColor(c::SLOT_BG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|p| {
-                                p.spawn(Node { flex_grow: 1., flex_basis: px(0), min_width: px(0), ..default() })
-                                    .with_children(|p| paragraph(p, &h, &state.name, c::TEXT_PRIMARY));
-                                p.spawn((StateStatus(layer.kind, state.id.clone()), Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED), Pickable::IGNORE,
-                                    TextLayout::no_wrap(), Node { flex_shrink: 0., ..default() }));
-                            });
-                    } }
+                    let grouped = definition.layers.iter().any(|layer| layer.kind == LayerKind::Action);
+                    for kind in [LayerKind::Base, LayerKind::Movement, LayerKind::Action] {
+                        let Some(layer) = definition.layers.iter().find(|layer| layer.kind == kind) else { continue; };
+                        if grouped {
+                            heading(p, &h, if kind == LayerKind::Action { w.label("动作层", "Action layer") } else { w.label("基础层", "Base layer") });
+                        }
+                        for (id, name) in definition.targets(kind) {
+                            p.spawn((RuleRow, Action::State(kind, id.to_owned()), InteractionButton, FocusPolicy::Block,
+                                Node { width: percent(100), min_width: px(0), min_height: px(39), flex_shrink: 0., padding: UiRect::axes(px(10), px(8)),
+                                    border_radius: BorderRadius::all(px(3)),
+                                    justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, column_gap: px(5), ..default() },
+                                BackgroundColor(c::SLOT_BG), BorderColor::all(Color::NONE))).with_children(|p| {
+                                    p.spawn(Node { flex_grow: 1., flex_basis: px(0), width: Val::Auto, row_gap: px(2), ..column() })
+                                        .with_children(|p| {
+                                            paragraph(p, &h, name, c::TEXT_PRIMARY);
+                                            if let Some(group) = definition.group(kind, id) {
+                                                paragraph(p, &h, format!("{} · {}", w.label("状态组", "Group"), group.members.len()), PLAY_ICON_COLOR);
+                                            } else if let Some(state) = definition.state(kind, id) && (state.mask != Mask::FullBody || kind == LayerKind::Action) {
+                                                paragraph(p, &h, if state.clip.is_some() { mask_label(w, state.mask) }
+                                                    else { w.label("无动作片段", "No action clip") }, c::TEXT_MUTED);
+                                            }
+                                        });
+                                    let badge = p.spawn((Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED), Pickable::IGNORE,
+                                        TextLayout::no_wrap(), Node { flex_shrink: 0., ..default() })).id();
+                                    let button = playback_button(p, &h, w,
+                                        Action::LayerPlayback(kind, id.to_owned()), RowPlayback::Play, true);
+                                    p.commands().entity(badge).insert(StateStatus { kind, state: id.to_owned(),
+                                        entry: id == layer.initial, has_clip: definition.target_has_clip(kind, id), playback: (button, RowPlayback::Play) });
+                                });
+                        }
+                    }
                 }
             });
             commands.entity(rules).with_children(|p| {
-                management_actions(p, &h, w, w.label("规则", "Rules"), [Action::NewRule, Action::EditRule, Action::DeleteRule],
-                    studio.source_state().is_some(), matches!(studio.selected, Some(Selection::Edge(_))));
                 let Some(definition) = studio.definition.as_deref() else { return; };
                 let Some(layer) = studio.layer() else { empty_list(p, &h, w.label("选择一个状态后，查看或新建它的规则。", "Select a state to view or create its rules.")); return; };
-                let Some(source) = studio.source_state() else { empty_list(p, &h, w.label("选择一个状态后，查看或新建它的规则。", "Select a state to view or create its rules.")); return; };
-                let mut outgoing = layer.transitions.iter().filter(|edge| edge.from == source.id).peekable();
+                let Some((source, source_name)) = studio.source_target() else { empty_list(p, &h, w.label("选择一个目标后，查看或新建它的规则。", "Select a target to view or create its rules.")); return; };
+                let mut outgoing = layer.transitions.iter().filter(|edge| edge.from == source).peekable();
                 if outgoing.peek().is_none() { empty_list(p, &h, w.label("尚未创建规则\n未配置的切换请求可以直接切换。", "No rules yet.\nUnconfigured requests switch directly.")); }
                 else {
                     p.spawn((RouteLabels, route_grid())).with_children(|r| {
@@ -373,7 +471,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                 for edge in outgoing {
                     p.spawn((RelationRow(layer.kind, edge.id.clone()), Node { min_height: px(80), ..route_grid() },
                         BackgroundColor(c::PANEL_BG_STRONG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|r| {
-                        r.spawn(Node { min_width: px(0), ..default() }).with_children(|p| paragraph(p, &h, &source.name, c::TEXT_PRIMARY));
+                        r.spawn(Node { min_width: px(0), ..default() }).with_children(|p| paragraph(p, &h, source_name, c::TEXT_PRIMARY));
                         caption(r, &h, "→", c::TEXT_MUTED);
                         r.spawn((RuleRow, Action::Edge(layer.kind, edge.id.clone()), InteractionButton, FocusPolicy::Block,
                             Node { min_width: px(0), padding: UiRect::all(px(10)), row_gap: px(5),
@@ -388,8 +486,8 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                         caption(r, &h, "→", c::TEXT_MUTED);
                         r.spawn(Node { align_items: AlignItems::Start, row_gap: px(3), ..column() }).with_children(|p| {
                             for id in &edge.targets {
-                                if let Some(target) = layer.states.iter().find(|state| &state.id == id) {
-                                    paragraph(p, &h, &target.name, c::TEXT_PRIMARY);
+                                if let Some(name) = definition.target_name(layer.kind, id) {
+                                    paragraph(p, &h, name, c::TEXT_PRIMARY);
                                 }
                             }
                             link_button(p, &h, if edge.targets.is_empty() { w.label("选择目标", "Choose targets") } else { w.label("更换目标", "Change targets") }, Action::Target(layer.kind, edge.id.clone()));
@@ -429,7 +527,9 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
 // 文本框自身保留正在输入的文本；播放器回执不重建模态草稿节点。
 fn dialog_signature(dialog: &Dialog) -> String {
     match dialog {
-        Dialog::State(draft) => format!("state:{}:{:?}:{}:{}:{:?}", draft.id, draft.kind, draft.looping, draft.initial, draft.clip),
+        Dialog::Group(draft) => format!("group:{}:{}:{:?}", draft.id, draft.initial,
+            draft.members.iter().map(|member| (&member.member.state, &member.member.mask, member.member.blend, member.member.looping)).collect::<Vec<_>>()),
+        Dialog::State(draft) => format!("state:{}:{:?}:{}:{}:{:?}:{:?}", draft.id, draft.kind, draft.looping, draft.initial, draft.clip, draft.mask),
         Dialog::Rule(draft) => {
             let conditions: Vec<_> = draft.conditions.iter().map(|condition| match condition {
                 Condition::State { layer, state, active } => format!("{layer:?}:{state}:{active}"),
@@ -451,6 +551,8 @@ fn dialog_signature(dialog: &Dialog) -> String {
 
 fn dialog_title(w: Words, dialog: &Dialog) -> &'static str {
     match dialog {
+        Dialog::Group(draft) if draft.existing => w.label("编辑状态组", "Edit state group"),
+        Dialog::Group(_) => w.label("创建状态组", "Create state group"),
         Dialog::State(draft) if draft.existing => w.label("编辑状态", "Edit state"),
         Dialog::State(_) => w.label("新建状态", "New state"),
         Dialog::Rule(draft) if draft.existing => w.label("编辑规则", "Edit rule"),
@@ -461,8 +563,7 @@ fn dialog_title(w: Words, dialog: &Dialog) -> &'static str {
 }
 
 fn state_name(definition: &feathrise_scene::character_animation::ControllerDefinition, kind: LayerKind, id: &str) -> String {
-    definition.layers.iter().find(|layer| layer.kind == kind).and_then(|layer| layer.states.iter().find(|state| state.id == id))
-        .map_or_else(|| id.to_owned(), |state| state.name.clone())
+    definition.target_name(kind, id).unwrap_or(id).to_owned()
 }
 
 fn condition_label(w: Words, condition: &Condition, definition: &feathrise_scene::character_animation::ControllerDefinition) -> String {
@@ -483,13 +584,14 @@ fn rule_summary(w: Words, edge: &Transition, definition: &feathrise_scene::chara
     let conditions = if edge.conditions.is_empty() { w.label("无条件", "No conditions").into() }
         else { edge.conditions.iter().map(|value| condition_label(w, value, definition)).collect::<Vec<_>>().join(w.label("，", ", ")) };
     let method = if edge.blend_seconds == 0. { w.label("直接切换", "Instant").into() }
-        else { format!("{} {} {}", w.label("混合", "Blend"), edge.blend_seconds, w.label("秒", "s")) };
+        else { format!("{} {} {}", w.label("线性交叉淡化", "Linear crossfade"), edge.blend_seconds, w.label("秒", "s")) };
     format!("{conditions}\n{method}{}", if edge.exit_on_finish { w.label(" · 播完后", " · after end") } else { "" })
 }
 
 fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, dialog: &Dialog, studio: &Studio) {
     let Some(definition) = studio.definition.as_deref() else { return; };
     match dialog {
+        Dialog::Group(draft) => groups::render(parent, h, w, draft, definition),
         Dialog::State(draft) => {
             field(parent, h, w.label("名称", "Name"), Field::Name, &draft.name);
             parent.spawn(column()).with_children(|p| {
@@ -503,6 +605,20 @@ fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, 
                     if draft.clip.is_some() { link_button(p, h, w.label("移除", "Clear"), Action::ClearClip); }
                 });
             });
+            {
+                parent.spawn(column()).with_children(|p| {
+                    caption(p, h, w.label("动作覆盖范围和权重", "Action coverage and weight"), c::TEXT_MUTED);
+                    p.spawn(row()).with_children(|p| {
+                        for mask in [Mask::FullBody, Mask::UpperBody, Mask::LowerBody] {
+                            let selected = draft.mask.with_weight(100) == mask;
+                            choice_button(p, h, mask_label(w, mask), Action::StateMask(mask), selected);
+                        }
+                    });
+                    field(p, h, w.label("动作权重（%）", "Action weight (%)"), Field::ActionWeight, &draft.action_weight);
+                    field(p, h, w.label("局部根骨骼（所有状态共享；留空自动识别）", "Partial root bone (shared; empty for auto)"),
+                        Field::UpperBodyRoot, &draft.upper_body_root);
+                });
+            }
             toggle(parent, h, w, w.label("循环播放", "Loop"), draft.looping, Action::ToggleLoop);
             toggle(parent, h, w, w.label("作为入口状态", "Initial state"), draft.initial, Action::ToggleInitial);
         }
@@ -552,7 +668,7 @@ fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, 
                     caption(p, h, w.label("切换方式", "Transition"), c::TEXT_MUTED);
                     p.spawn(Node { flex_wrap: FlexWrap::NoWrap, ..row() }).with_children(|p| {
                         choice_button(p, h, w.label("直接切换", "Instant"), Action::Blend(false), !draft.blend);
-                        choice_button(p, h, w.label("混合", "Blend"), Action::Blend(true), draft.blend);
+                        choice_button(p, h, w.label("线性交叉淡化", "Linear crossfade"), Action::Blend(true), draft.blend);
                     });
                 });
                 if draft.blend {
@@ -566,20 +682,19 @@ fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, 
         Dialog::Target(draft) => {
             let Some(layer) = definition.layers.iter().find(|layer| layer.kind == draft.kind) else { return; };
             let Some(edge) = layer.transitions.iter().find(|edge| edge.id == draft.edge) else { return; };
-            if layer.states.len() <= 1 {
+            if definition.targets(draft.kind).count() <= 1 {
                 paragraph(parent, h, w.label("没有其他状态可选。", "No other states are available."), c::TEXT_MUTED);
                 return;
             }
-            paragraph(parent, h, w.label("可多选。自动切换时使用最先勾选的目标。",
-                "Select multiple states. Automatic transitions use the first selection."), c::TEXT_MUTED);
+            paragraph(parent, h, w.label("选择一个状态或状态组作为目标。", "Choose one state or state group."), c::TEXT_MUTED);
             parent.spawn(row()).with_children(|p| {
                 // 按钮按单行文字度量，候选之间换行，避免中文被布局压成逐字竖排。
-                for state in layer.states.iter().filter(|state| state.id != edge.from) {
-                    let mut style = feathrise_editor_ui::dialog_button_style(draft.targets.contains(&state.id));
+                for (id, name) in definition.targets(draft.kind).filter(|(id, _)| *id != edge.from) {
+                    let mut style = feathrise_editor_ui::dialog_button_style(draft.targets.iter().any(|target| target == id));
                     style.node.min_width = px(0);
                     style.node.justify_content = JustifyContent::Start;
                     style.node.overflow = Overflow::clip();
-                    styled_action(p, h, &state.name, Action::TargetChoice(state.id.clone()), true, style);
+                    styled_action(p, h, name, Action::TargetChoice(id.to_owned()), true, style);
                 }
             });
         }
@@ -613,38 +728,87 @@ fn render_dialog(parent: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, 
 
 #[derive(Default)]
 pub(super) struct FeedbackKey {
-    revision: u64, playback_revision: u64, english: bool, state: Option<String>, edge: Option<String>, waiting_target: Option<String>,
-    waiting_reason: Option<String>, playing: bool, percent: u8, adopted: bool, layer: Option<LayerKind>,
+    revision: u64, playback_revision: u64, english: bool, tracks: [Option<PlaybackTrack>; 2],
+    waiting_target: Option<String>, waiting_reason: Option<String>, playing: bool, adopted: bool, layer: Option<LayerKind>,
+}
+
+struct PlaybackTrack {
+    kind: LayerKind,
+    state: String,
+    edge: Option<String>,
+    percent: u8,
+}
+
+impl PlaybackTrack {
+    fn from_status(layer: &LayerStatus) -> Self {
+        Self { kind: layer.kind, state: layer.state.clone(), edge: layer.transition.clone(), percent: blend_percent(layer) }
+    }
+
+    fn matches(&self, layer: &LayerStatus) -> bool {
+        self.kind == layer.kind && self.state == layer.state && self.edge == layer.transition && self.percent == blend_percent(layer)
+    }
+}
+
+fn blend_percent(layer: &LayerStatus) -> u8 {
+    (layer.blend_progress.clamp(0., 1.) * 100.).floor() as u8
+}
+
+fn playback_label(w: Words, definition: &feathrise_scene::character_animation::ControllerDefinition,
+    layer: Option<&LayerStatus>, heading: &str, studio: &Studio) -> String
+{
+    let Some(layer) = layer.filter(|layer| !layer.state.is_empty() && studio.playing && !studio.layer_stopped(layer.kind)) else {
+        return format!("{heading}：{}", w.label("未播放", "Inactive"));
+    };
+    let name = state_name(definition, layer.kind, &layer.state);
+    let percent = blend_percent(layer);
+    if percent == 100 { return format!("{heading}：{name}"); }
+    let source = layer.transition.as_deref().and_then(|id| definition.layers.iter()
+        .find(|track| track.kind == layer.kind)?.transitions.iter().find(|edge| edge.id == id))
+        .map(|edge| state_name(definition, layer.kind, &edge.from)).unwrap_or_default();
+    format!("{heading}：{source} → {name} · {} {percent}%", w.label("混合", "Blend"))
 }
 
 pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<DocumentState>, locale: Option<Res<EditorLocale>>,
-    preview: Res<super::preview::ControllerPreviewRequest>, assets: Res<Assets<ControllerAsset>>,
+    children: Query<&Children>, preview: Res<super::preview::ControllerPreviewRequest>, assets: Res<Assets<ControllerAsset>>,
     statuses: Query<&ControllerStatus>,
     cancel: Query<(Entity, Has<InteractionDisabled>), With<CancelPreviewRequest>>,
-    mut rows: Query<(&Action, &mut BackgroundColor, &mut BorderColor), (With<RuleRow>, Without<RelationRow>)>,
+    mut rows: Query<(&Action, &RuleRow, &mut BackgroundColor, &mut BorderColor), Without<RelationRow>>,
     mut relations: Query<(&RelationRow, &mut BackgroundColor, &mut BorderColor), Without<RuleRow>>,
     mut notice: Query<&mut Text, (With<Notice>, Without<CurrentStatus>, Without<DialogNotice>, Without<StateStatus>)>,
     mut current_status: Query<&mut Text, (With<CurrentStatus>, Without<Notice>, Without<DialogNotice>, Without<StateStatus>)>,
     mut dialog_notice: Query<(&mut Text, &mut Node), (With<DialogNotice>, Without<Notice>, Without<CurrentStatus>, Without<StateStatus>)>,
-    mut badges: Query<(&StateStatus, &mut Text), (Without<Notice>, Without<CurrentStatus>, Without<DialogNotice>)>,
+    mut badges: Query<(&mut StateStatus, &mut Text), (Without<Notice>, Without<CurrentStatus>, Without<DialogNotice>)>,
     mut painted: Local<Option<FeedbackKey>>)
 {
     if active(&docs).is_none() { *painted = None; return; }
     let status = preview.rig.and_then(|root| statuses.get(root).ok());
-    let current = status.and_then(|status| preview.adopted_layer(&studio, status, &assets));
-    let adopted = current.is_some();
+    let adopted_status = status.and_then(|status| preview.adopted_status(&studio, status, &assets));
+    let adopted = adopted_status.is_some();
+    let find_track = |action| adopted_status.and_then(|status| {
+        if action && status.preview_action_disabled { None } else {
+            status.layers.iter().find(|layer| (layer.kind == LayerKind::Action) == action)
+        }
+    });
+    let tracks = [find_track(false), find_track(true)];
+    let live_track = |kind| tracks.into_iter().flatten().find(|layer| layer.kind == kind);
+    let current = live_track(studio.preview_layer);
     let english = matches!(locale.as_deref(), Some(EditorLocale::English));
     let w = Words(english);
     let state = current.map(|layer| layer.state.as_str());
-    let edge = current.and_then(|layer| layer.transition.as_deref());
-    let requested = studio.rule_target.as_deref();
-    // 直接切换会先记录目标，再收到播放器回执。只有暂停或确实受阻时才显示等待并允许取消。
+    let requested = studio.preview_target();
+    // 直接切换会先记录目标，再收到播放器回执；停止的层不显示过期请求。
     let waiting = requested.filter(|target| adopted && state != Some(*target)).and_then(|target| {
-        let reason = if studio.playing {
-            status.filter(|status| status.requested_state.as_deref() == Some(target))
-                .and_then(|status| status.request_blocker.as_deref())
+        let reason = if studio.layer_stopped(studio.preview_layer) {
+            None
+        } else if studio.playing {
+            adopted_status.and_then(|status| {
+                let (request, blocker) = if studio.preview_layer == LayerKind::Action {
+                    (&status.requested_action, &status.action_request_blocker)
+                } else { (&status.requested_state, &status.request_blocker) };
+                (request.as_deref() == Some(target)).then_some(blocker.as_deref()).flatten()
+            })
         } else {
-            Some(w.label("请播放或单步继续", "Play or step to continue"))
+            Some(w.label("请先播放或单步", "Play or step first"))
         };
         reason.map(|reason| (target, reason))
     });
@@ -656,67 +820,74 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
             commands.entity(button).insert(InteractionDisabled);
         }
     }
-    let percent = current.map_or(100, |layer| (layer.blend_progress.clamp(0., 1.) * 100.).floor() as u8);
     let changed = painted.as_ref().is_none_or(|key| key.revision != studio.visual_revision
         || key.playback_revision != studio.playback_revision || key.english != english
-        || key.state.as_deref() != state || key.edge.as_deref() != edge || key.waiting_target.as_deref() != waiting_target
-        || key.waiting_reason.as_deref() != waiting_reason || key.playing != studio.playing || key.percent != percent || key.adopted != adopted
+        || key.tracks.iter().zip(tracks).any(|(old, now)| match (old, now) {
+            (Some(old), Some(now)) => !old.matches(now),
+            (None, None) => false,
+            _ => true,
+        })
+        || key.waiting_target.as_deref() != waiting_target || key.waiting_reason.as_deref() != waiting_reason
+        || key.playing != studio.playing || key.adopted != adopted
         || key.layer != Some(studio.preview_layer));
     if changed {
-        *painted = Some(FeedbackKey { revision: studio.visual_revision, playback_revision: studio.playback_revision, english, state: state.map(str::to_owned),
-            edge: edge.map(str::to_owned), waiting_target: waiting_target.map(str::to_owned), waiting_reason: waiting_reason.map(str::to_owned),
-            playing: studio.playing, percent, adopted, layer: Some(studio.preview_layer) });
-        for (action, mut background, mut border) in &mut rows {
-            let (selected, live) = match action {
+        *painted = Some(FeedbackKey { revision: studio.visual_revision, playback_revision: studio.playback_revision, english,
+            tracks: tracks.map(|layer| layer.map(PlaybackTrack::from_status)),
+            waiting_target: waiting_target.map(str::to_owned), waiting_reason: waiting_reason.map(str::to_owned),
+            playing: studio.playing, adopted, layer: Some(studio.preview_layer) });
+        // 旧格式仍按所属轨查回执；作者会话只允许一个目标取样。
+        let blending_edge = |kind, id: &str| live_track(kind).is_some_and(|layer| {
+            blend_percent(layer) < 100 && layer.transition.as_deref() == Some(id)
+        });
+        for (action, _, mut background, mut border) in &mut rows {
+            let (selected, border_color) = match action {
                 Action::State(kind, id) => {
-                    let overlay = studio.preview_overlays.iter().any(|(layer, state)| layer == kind && state == id);
-                    (overlay || studio.layer == *kind && studio.source.as_deref() == Some(id),
-                        overlay || adopted && *kind == studio.preview_layer && state == Some(id.as_str()))
+                    (if studio.definition.as_ref().is_some_and(|doc| doc.state(*kind, id).is_some()) {
+                        studio.selected_states.contains(&(*kind, id.clone()))
+                    } else { studio.layer == *kind && studio.source.as_deref() == Some(id) }, Color::NONE)
                 }
-                Action::Edge(kind, id) => (false,
-                    *kind == studio.preview_layer && percent < 100 && edge == Some(id.as_str())),
+                Action::Edge(kind, id) => (false, if blending_edge(*kind, id) { c::COPPER_BORDER } else { c::COPPER_BORDER_WEAK }),
                 _ => continue,
             };
             background.set_if_neq(BackgroundColor(if selected { c::TAB_ACTIVE_BG } else { c::SLOT_BG }));
-            border.set_if_neq(BorderColor::all(if live { c::COPPER_BORDER } else { c::COPPER_BORDER_WEAK }));
+            border.set_if_neq(BorderColor::all(border_color));
         }
         for (row, mut background, mut border) in &mut relations {
             let selected = studio.layer == row.0 && matches!(studio.selected.as_ref(), Some(Selection::Edge(id)) if *id == row.1);
-            let live = row.0 == studio.preview_layer && percent < 100 && edge == Some(row.1.as_str());
+            let live = blending_edge(row.0, &row.1);
             background.set_if_neq(BackgroundColor(if selected { c::TAB_ACTIVE_BG } else { c::PANEL_BG_STRONG }));
             border.set_if_neq(BorderColor::all(if live { c::COPPER_BORDER } else { c::COPPER_BORDER_WEAK }));
         }
         if let Some(definition) = studio.definition.as_deref() {
-            for (badge, mut text) in &mut badges {
-                let layer = current.filter(|layer| layer.kind == badge.0);
+            for (mut badge, mut text) in &mut badges {
                 let mut words = Vec::new();
-                if definition.layers.iter().any(|layer| layer.kind == badge.0 && layer.initial == badge.1) { words.push(w.label("入口", "Entry")); }
-                if layer.is_some_and(|layer| layer.state == badge.1) {
-                    let has_clip = definition.layers.iter().find(|layer| layer.kind == badge.0)
-                        .and_then(|layer| layer.states.iter().find(|state| state.id == badge.1)).is_some_and(|state| state.clip.is_some());
-                    words.push(if !has_clip { w.label("未绑定动画", "No animation") } else if percent < 100 { w.label("切换中", "Blending") }
-                        else if studio.playing { w.label("播放中", "Playing") } else { w.label("已暂停", "Paused") });
-                } else if studio.preview_layer == badge.0 && waiting_target == Some(badge.1.as_str()) { words.push(w.label("等待中", "Waiting")); }
-                if studio.preview_overlays.iter().any(|(kind, state)| *kind == badge.0 && *state == badge.1) {
-                    words.push(w.label("叠加", "Layered"));
-                }
+                if badge.entry { words.push(w.label("入口", "Entry")); }
+                let live = live_track(badge.kind).filter(|layer| studio.preview_started && layer.state == badge.state);
+                if let Some(layer) = live {
+                    if blend_percent(layer) < 100 { words.push(w.label("切换中", "Blending")); }
+                    else if !badge.has_clip { words.push(w.label("无片段", "No clip")); }
+                } else if studio.preview_layer == badge.kind && waiting_target == Some(badge.state.as_str()) { words.push(w.label("等待中", "Waiting")); }
                 text.set_if_neq(Text::new(words.join(" · ")));
+                // 播放中的行显示红色停止，其余行显示绿色播放。
+                let playback = if studio.playing && live.is_some() && !studio.layer_stopped(badge.kind) { RowPlayback::Stop }
+                    else { RowPlayback::Play };
+                if badge.playback.1 != playback
+                    && let Some(&label) = children.get(badge.playback.0).ok().and_then(|labels| labels.first())
+                {
+                    commands.entity(label).insert((Text::new(playback.icon()), TextColor(playback.color())));
+                    commands.entity(badge.playback.0).insert(Name::new(playback.name(w)));
+                    badge.playback.1 = playback;
+                }
             }
-            let mut label = if definition.preview_model.is_none() { w.label("选择模型后，点击状态即可实时预览。", "Choose a model, then click a state to preview.").into() }
+            let mut label = if definition.preview_model.is_none() { w.label("选择模型后，点击状态的播放按钮预览。", "Choose a model, then use a state's Play button.").into() }
                 else if !adopted { w.label("正在准备本次状态机预览。", "Preparing the current state machine.").into() }
-                else if let Some(id) = state.filter(|id| !id.is_empty()) {
-                    let name = state_name(definition, studio.preview_layer, id);
-                    let paused = if studio.playing { "" } else { w.label(" · 已暂停", " · paused") };
-                    if percent < 100 {
-                        let source = edge.and_then(|id| definition.layers.iter().find(|layer| layer.kind == studio.preview_layer)
-                            .and_then(|layer| layer.transitions.iter().find(|edge| edge.id == id)))
-                            .map(|edge| state_name(definition, studio.preview_layer, &edge.from)).unwrap_or_default();
-                        format!("{}：{source} → {name} · {} {percent}%{paused}", w.label("当前", "Current"), w.label("混合", "Blend"))
-                    } else { format!("{}：{name}{paused}", w.label("当前", "Current")) }
-                } else { w.label("点击状态开始预览。", "Click a state to begin preview.").into() };
+                else if !studio.preview_started { w.label("点击状态的播放按钮开始预览。", "Use a state's Play button to begin preview.").into() }
+                else if state.is_some_and(|id| !id.is_empty()) {
+                    playback_label(w, definition, current, w.label("当前", "Current"), &studio)
+                } else { w.label("点击状态的播放按钮开始预览。", "Use a state's Play button to begin preview.").into() };
             if let Some((target, reason)) = waiting {
                 let name = state_name(definition, studio.preview_layer, target);
-                label.push_str(&format!(" · {}：{name}\n{reason}", w.label("等待", "Waiting")));
+                label.push_str(&format!("\n{}：{name}\n{reason}", w.label("等待", "Waiting")));
             }
             if let Ok(mut text) = current_status.single_mut() { text.set_if_neq(Text::new(label)); }
         }

@@ -62,13 +62,106 @@ fn click(app: &mut App, action: view::Action) {
 
 /// 夹具提供已完成的官方文本值，仍由生产确认按钮读取并提交，不能直接写草稿或成功状态。
 fn fields(app: &mut App, values: &[(view::Field, &str)], action: view::Action) {
-    let entities: Vec<_> = values.iter().map(|(field, value)| {
+    let mut entities: Vec<_> = values.iter().map(|(field, value)| {
         let mut text = EditableText { allow_newlines: false, ..default() };
         text.editor.set_text(value);
         app.world_mut().spawn((field.clone(), text)).id()
     }).collect();
+    if let Some(Dialog::Group(draft)) = app.world().resource::<Studio>().dialog.clone() {
+        let defaults = [(view::Field::Name, draft.name), (view::Field::UpperBodyRoot, draft.upper_body_root)].into_iter()
+            .chain(draft.members.into_iter().enumerate().flat_map(|(index, member)|
+                [(view::Field::MemberWeight(index), member.weight), (view::Field::MemberBones(index), member.bones)]));
+        for (field, value) in defaults.filter(|(field, _)| !values.iter().any(|(given, _)| given == field)) {
+            let mut text = EditableText { allow_newlines: false, ..default() };
+            text.editor.set_text(&value);
+            entities.push(app.world_mut().spawn((field, text)).id());
+        }
+    }
+    if !values.iter().any(|(field, _)| *field == view::Field::ActionWeight)
+        && let Some(Dialog::State(draft)) = app.world().resource::<Studio>().dialog.as_ref()
+    {
+        let mut text = EditableText { allow_newlines: false, ..default() };
+        text.editor.set_text(&draft.action_weight);
+        entities.push(app.world_mut().spawn((view::Field::ActionWeight, text)).id());
+    }
+    if !values.iter().any(|(field, _)| *field == view::Field::UpperBodyRoot)
+        && let Some(Dialog::State(draft)) = app.world().resource::<Studio>().dialog.as_ref()
+    {
+        let mut text = EditableText { allow_newlines: false, ..default() };
+        text.editor.set_text(&draft.upper_body_root);
+        entities.push(app.world_mut().spawn((view::Field::UpperBodyRoot, text)).id());
+    }
     click(app, action);
     for entity in entities { app.world_mut().despawn(entity); }
+}
+
+#[test]
+fn multi_selection_creates_independent_group_members_and_uses_original_history() {
+    use feathrise_scene::character_animation::{GroupBlend, GroupMask, Mask};
+    use view::{Action as A, Field as F};
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    let walk = create_state(&mut app, "行走");
+    let attack = create_state(&mut app, "攻击");
+    click(&mut app, A::State(LayerKind::Base, walk.clone()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    click(&mut app, A::State(LayerKind::Base, attack.clone()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+    assert_eq!(app.world().resource::<Studio>().selected_states.len(), 2);
+    let original = source(&app);
+    click(&mut app, A::AddToGroup);
+    fields(&mut app, &[(F::Name, "边走边攻击")], A::MemberMask(0, GroupMask::LowerBody));
+    fields(&mut app, &[], A::MemberMask(1, GroupMask::UpperBody));
+    fields(&mut app, &[], A::MemberBlend(1, GroupBlend::Add));
+    assert_eq!(source(&app), original);
+    fields(&mut app, &[(F::MemberWeight(1), "37")], A::Confirm);
+    wait(&mut app, settled);
+    let doc = app.world().resource::<Studio>().definition.as_ref().unwrap().clone();
+    let [group] = doc.groups.as_slice() else { panic!("未创建状态组"); };
+    assert_eq!(group.name, "边走边攻击");
+    assert_eq!(group.members[0].mask, GroupMask::LowerBody);
+    assert_eq!(group.members[1].mask, GroupMask::UpperBody);
+    assert_eq!(group.members[1].blend, GroupBlend::Add);
+    assert_eq!(group.members[1].weight, 0.37);
+    assert_eq!(doc.state(LayerKind::Base, &walk).unwrap().mask, Mask::FullBody);
+    assert_eq!(doc.state(LayerKind::Base, &attack).unwrap().mask, Mask::FullBody);
+    let group_id = group.id.clone();
+    let authored = source(&app);
+    global(&mut app, EditorAction::Undo);
+    assert_eq!(source(&app), original);
+    global(&mut app, EditorAction::Redo);
+    assert_eq!(source(&app), authored);
+    global(&mut app, EditorAction::Save);
+    wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
+    let saved: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
+    assert_eq!(saved.groups, doc.groups);
+    click(&mut app, A::State(LayerKind::Base, group_id.clone()));
+    click(&mut app, A::EditState);
+    fields(&mut app, &[(F::Name, "取消改名")], A::Cancel);
+    assert_eq!(source(&app), authored);
+    click(&mut app, A::DeleteState);
+    wait(&mut app, settled);
+    let doc = app.world().resource::<Studio>().definition.as_ref().unwrap();
+    assert!(doc.groups.is_empty());
+    assert!(doc.state(LayerKind::Base, &walk).is_some() && doc.state(LayerKind::Base, &attack).is_some());
+}
+
+#[test]
+fn generic_state_stores_partial_overlay_weight_without_action_layer() {
+    let fixture = Fixture::new();
+    let mut app = app(&fixture, &ControllerDefinition::empty());
+    click(&mut app, view::Action::NewState);
+    fields(&mut app, &[(view::Field::Name, "挥剑"), (view::Field::ActionWeight, "37")],
+        view::Action::StateMask(feathrise_scene::character_animation::Mask::UpperBody));
+    fields(&mut app, &[(view::Field::Name, "挥剑"), (view::Field::ActionWeight, "37"),
+        (view::Field::UpperBodyRoot, "Spine")], view::Action::Confirm);
+    wait(&mut app, settled);
+    let definition = app.world().resource::<Studio>().definition.as_ref().unwrap();
+    assert_eq!(definition.layers.len(), 1);
+    assert_eq!(definition.layers[0].kind, LayerKind::Base);
+    assert_eq!(definition.upper_body_root.as_deref(), Some("Spine"));
+    assert_eq!(definition.layers[0].states[0].mask,
+        feathrise_scene::character_animation::Mask::UpperBodyBlend { action_percent: 37 });
 }
 
 fn source(app: &App) -> String {
@@ -160,24 +253,24 @@ fn empty_controller_dialogs_global_history_and_saved_reopen() {
     click(&mut app, view::Action::TargetChoice(walk.clone()));
     click(&mut app, view::Action::TargetChoice(attack.clone()));
     assert!(matches!(app.world().resource::<Studio>().dialog.as_ref(),
-        Some(Dialog::Target(draft)) if draft.edge == rule && draft.targets == [walk.clone(), attack.clone()]));
+        Some(Dialog::Target(draft)) if draft.edge == rule && draft.targets == [attack.clone()]));
     click(&mut app, view::Action::Cancel);
     assert!(app.world().resource::<Studio>().dialog.is_none());
     assert_eq!(source(&app), unlinked);
     assert!(edge(&app, &rule).targets.is_empty());
     click(&mut app, view::Action::Target(LayerKind::Base, rule.clone()));
-    click(&mut app, view::Action::TargetChoice(walk.clone()));
     click(&mut app, view::Action::TargetChoice(attack.clone()));
+    click(&mut app, view::Action::TargetChoice(walk.clone()));
     assert_eq!(source(&app), unlinked, "目标候选不是已确认文档修改");
     let before_link = revision(&app);
     click(&mut app, view::Action::Confirm);
     wait(&mut app, settled);
     assert_eq!(revision(&app), before_link + 1);
-    assert_eq!(edge(&app, &rule).targets, [walk.clone(), attack.clone()]);
+    assert_eq!(edge(&app, &rule).targets, [walk.clone()]);
     global(&mut app, EditorAction::Undo);
     assert!(edge(&app, &rule).targets.is_empty());
     global(&mut app, EditorAction::Redo);
-    assert_eq!(edge(&app, &rule).targets, [walk.clone(), attack.clone()]);
+    assert_eq!(edge(&app, &rule).targets, [walk.clone()]);
     click(&mut app, view::Action::Edge(LayerKind::Base, rule.clone()));
     let linked = source(&app);
     let before_edit = revision(&app);
@@ -220,19 +313,28 @@ fn empty_controller_dialogs_global_history_and_saved_reopen() {
 }
 
 #[test]
-fn state_click_requests_live_preview_and_preview_inputs_do_not_edit_document() {
+fn selection_preserves_live_preview_and_playback_requires_button() {
     let fixture = Fixture::new();
     let mut app = app(&fixture, &ControllerDefinition::humanoid_template());
     let original = source(&app);
     let original_revision = revision(&app);
     click(&mut app, view::Action::State(LayerKind::Movement, "idle".into()));
+    assert_eq!(app.world().resource::<Studio>().rule_target, None);
+    click(&mut app, view::Action::LayerPlayback(LayerKind::Movement, "idle".into()));
     assert_eq!(app.world().resource::<Studio>().rule_target.as_deref(), Some("idle"));
-    click(&mut app, view::Action::State(LayerKind::Movement, "walk".into()));
+    click(&mut app, view::Action::LayerPlayback(LayerKind::Movement, "walk".into()));
     let playback = app.world().resource::<Studio>().playback_revision;
     assert_eq!(app.world().resource::<Studio>().rule_target.as_deref(), Some("walk"));
-    click(&mut app, view::Action::State(LayerKind::Movement, "walk".into()));
+    click(&mut app, view::Action::State(LayerKind::Movement, "idle".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    click(&mut app, view::Action::State(LayerKind::Action, "attack".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.selected, Some(Selection::State("attack".into())));
+    assert_eq!(studio.preview_layer, LayerKind::Movement);
+    assert_eq!(studio.rule_target.as_deref(), Some("walk"));
     assert_eq!(app.world().resource::<Studio>().playback_revision, playback,
-        "重复点击同一目标不能重新计时");
+        "选中状态不能改变待处理的播放请求");
     click(&mut app, view::Action::Edge(LayerKind::Movement, "walk-idle".into()));
     click(&mut app, view::Action::EditRule);
     click(&mut app, view::Action::Cancel);

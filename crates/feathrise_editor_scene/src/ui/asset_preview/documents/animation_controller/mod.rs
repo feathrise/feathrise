@@ -19,7 +19,7 @@ use feathrise_scene::character_animation::{
     Condition, ControllerAsset, ControllerDefinition, LayerKind, State as AnimationState, Value,
 };
 use std::{collections::HashMap, sync::Arc};
-use types::{Dialog, PreviewInputs, RuleDraft, StateDraft, TargetDraft};
+use types::{Dialog, GroupDraft, GroupMemberDraft, PreviewInputs, RuleDraft, StateDraft, TargetDraft};
 
 pub(crate) use preview::ControllerPreviewRequest;
 pub(crate) use view::ControllerPreviewHost;
@@ -79,6 +79,8 @@ pub(crate) struct Studio {
     asset: Handle<ControllerAsset>,
     job: Option<Job>,
     selected: Option<Selection>,
+    selected_states: Vec<(LayerKind, String)>,
+    selection_anchor: Option<(LayerKind, String)>,
     layer: LayerKind,
     source: Option<String>,
     dialog: Option<Dialog>,
@@ -95,8 +97,10 @@ pub(crate) struct Studio {
     trigger: Option<String>,
     step: bool,
     playing: bool,
+    stopped_layers: [bool; 2],
+    preview_started: bool,
     rule_target: Option<String>,
-    preview_overlays: Vec<(LayerKind, String)>,
+    action_target: Option<String>,
     preview_layer: LayerKind,
     playback_revision: u64,
 }
@@ -110,6 +114,8 @@ impl Default for Studio {
             asset: default(),
             job: None,
             selected: None,
+            selected_states: Vec::new(),
+            selection_anchor: None,
             layer: LayerKind::Base,
             source: None,
             dialog: None,
@@ -125,9 +131,12 @@ impl Default for Studio {
             parameters_revision: 0,
             trigger: None,
             step: false,
-            playing: true,
+            // 入口状态先作为静止预览，只有用户点击播放后才开始计时。
+            playing: false,
+            stopped_layers: [false; 2],
+            preview_started: false,
             rule_target: None,
-            preview_overlays: Vec::new(),
+            action_target: None,
             preview_layer: LayerKind::Base,
             playback_revision: 0,
         }
@@ -150,20 +159,46 @@ impl Studio {
         }
     }
 
+    fn layer_stopped(&self, kind: LayerKind) -> bool {
+        self.stopped_layers[usize::from(kind == LayerKind::Action)]
+    }
+
+    fn set_layer_stopped(&mut self, kind: LayerKind, stopped: bool) {
+        let current = &mut self.stopped_layers[usize::from(kind == LayerKind::Action)];
+        if *current != stopped {
+            *current = stopped;
+            // 仅刷新实时输入和反馈，保留状态选择、图资产以及正在播放的节点。
+            self.playback_revision = self.playback_revision.wrapping_add(1);
+        }
+    }
+
+    fn preview_target(&self) -> Option<&str> {
+        if self.preview_layer == LayerKind::Action { self.action_target.as_deref() }
+        else { self.rule_target.as_deref() }
+    }
+
     fn set_rule_target(&mut self, target: Option<&str>) {
-        if self.rule_target.as_deref() != target {
-            self.rule_target = target.map(str::to_owned);
+        // 目标请求复用原 SDK 规则；作者预览另外停止非目标轨，保证只播放一个目标。
+        let current = if self.preview_layer == LayerKind::Action { &mut self.action_target } else { &mut self.rule_target };
+        if current.as_deref() != target {
+            *current = target.map(str::to_owned);
             self.playback_revision = self.playback_revision.wrapping_add(1);
             self.redraw();
         }
     }
 
     fn select(&mut self, selected: Selection) {
+        let mut changed = self.selected.as_ref() != Some(&selected);
         // 查看规则不改变播放请求；源状态只负责作者列表的上下文。
         if let Selection::State(id) = &selected {
             self.source = Some(id.clone());
+            let states = self.definition.as_ref().and_then(|doc| doc.state(self.layer, id))
+                .map(|_| vec![(self.layer, id.clone())]).unwrap_or_default();
+            changed |= self.selected_states != states;
+            self.selected_states = states;
+            self.selection_anchor = self.selected_states.first().cloned();
         }
-        if self.selected.as_ref() != Some(&selected) {
+        if changed {
             self.selected = Some(selected);
             self.redraw();
         }
@@ -174,13 +209,18 @@ impl Studio {
     }
 
     fn source_state(&self) -> Option<&AnimationState> {
-        let layer = self.layer()?;
-        self.source.as_deref().and_then(|id| layer.states.iter().find(|state| state.id == id))
-            .or_else(|| layer.states.iter().find(|state| state.id == layer.initial))
+        self.definition.as_ref()?.state(self.layer, self.source_target()?.0)
+    }
+
+    fn source_target(&self) -> Option<(&str, &str)> {
+        let definition = self.definition.as_ref()?;
+        let id = self.source.as_deref().filter(|id| definition.target_name(self.layer, id).is_some())
+            .or_else(|| self.layer().map(|layer| layer.initial.as_str()))?;
+        definition.target_name(self.layer, id).map(|name| (id, name))
     }
 
     fn reconcile_selection(&mut self) {
-        let source = self.source_state().map(|state| state.id.clone());
+        let source = self.source_target().map(|(id, _)| id.to_owned());
         let valid = match self.selected.as_ref() {
             Some(Selection::State(id)) => source.as_ref() == Some(id),
             Some(Selection::Edge(id)) => self.layer().is_some_and(|layer| {
@@ -193,18 +233,16 @@ impl Studio {
             self.selected = source.clone().map(Selection::State);
         }
         self.source = source;
-        if self.rule_target.as_ref().is_some_and(|id| {
-            !self.definition.as_ref().is_some_and(|definition| definition.layers.iter().any(|layer| {
-                layer.kind == self.preview_layer && layer.states.iter().any(|state| state.id == *id)
-            }))
-        }) {
-            self.set_rule_target(None);
-        }
         let definition = self.definition.as_deref();
-        self.preview_overlays.retain(|(kind, id)| definition.is_some_and(|definition| {
-            definition.layers.iter().any(|layer| layer.kind == *kind
-                && layer.states.iter().any(|state| state.id == *id && state.clip.is_some()))
-        }));
+        self.selected_states.retain(|(kind, id)| definition.is_some_and(|doc| doc.state(*kind, id).is_some()));
+        for (action, target) in [(false, &mut self.rule_target), (true, &mut self.action_target)] {
+            if target.as_ref().is_some_and(|id| !definition.is_some_and(|definition| definition.layers.iter().any(|layer| {
+                (layer.kind == LayerKind::Action) == action && definition.target_name(layer.kind, id).is_some()
+            }))) {
+                *target = None;
+                self.playback_revision = self.playback_revision.wrapping_add(1);
+            }
+        }
     }
 }
 
@@ -363,6 +401,8 @@ fn sync(
         studio.definition = None;
         studio.asset = default();
         studio.selected = None;
+        studio.selected_states.clear();
+        studio.selection_anchor = None;
         studio.layer = LayerKind::Base;
         studio.source = None;
         studio.dialog = None;
@@ -377,9 +417,11 @@ fn sync(
         studio.parameters_revision = studio.parameters_revision.wrapping_add(1);
         studio.trigger = None;
         studio.step = false;
-        studio.playing = true;
+        studio.playing = false;
+        studio.stopped_layers = [false; 2];
+        studio.preview_started = false;
         studio.rule_target = None;
-        studio.preview_overlays.clear();
+        studio.action_target = None;
         studio.preview_layer = LayerKind::Base;
         studio.redraw();
     }

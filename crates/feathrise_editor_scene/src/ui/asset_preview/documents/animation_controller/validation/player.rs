@@ -1,54 +1,66 @@
-//! 真人形资源验证组合点播的实际剪辑、骨骼遮罩、取样时钟和画布。
+//! 真人形资源验证状态点播、播放停止、取样时钟和画布。
 
 use super::*;
-use bevy::{
-    animation::{AnimationTargetId, graph::AnimationNodeType},
-    input::{ButtonState, keyboard::Key},
-};
+use bevy::animation::{AnimationTargetId, graph::AnimationNodeType};
 
-const DOCUMENT: &str = "玩家组合点播.animation_controller.json";
+pub(super) const DOCUMENT: &str = "玩家组合点播.animation_controller.json";
 
 #[derive(Default)]
 pub(super) struct Proof {
-    walk: Option<AssetId<AnimationClip>>,
-    attack: Option<AssetId<AnimationClip>>,
-    graph: Option<AssetId<AnimationGraph>>,
-    clock: (f64, f32),
-    first: Option<(Quat, Quat)>,
+    pub(super) walk: Option<AssetId<AnimationClip>>,
+    pub(super) attack: Option<AssetId<AnimationClip>>,
+    pub(super) graph: Option<AssetId<AnimationGraph>>,
+    pub(super) clock: (f64, f32),
+    pub(super) held_action: f32,
+    selected_from: Option<(String, u64, AssetId<AnimationClip>)>,
+    selection_clicked: bool,
 }
 
-struct Sample {
-    clip: AssetId<AnimationClip>,
-    mask: u64,
-    time: f32,
+pub(super) struct Sample {
+    pub(super) clip: AssetId<AnimationClip>,
+    pub(super) mask: u64,
+    pub(super) weight: f32,
+    pub(super) time: f32,
     duration: f32,
 }
 
-fn samples(world: &World, player: Entity, graph: &AnimationGraph) -> Option<Vec<Sample>> {
+pub(super) fn samples(world: &World, player: Entity, graph: &AnimationGraph) -> Option<Vec<Sample>> {
     let clips = world.resource::<Assets<AnimationClip>>();
     world.get::<AnimationPlayer>(player)?.playing_animations().map(|(index, active)| {
         let node = &graph[*index];
         let AnimationNodeType::Clip(handle) = &node.node_type else { return None; };
-        (active.weight() == 1.0).then_some(Sample {
-            clip: handle.id(), mask: node.mask, time: active.seek_time(), duration: clips.get(handle)?.duration(),
+        Some(Sample {
+            clip: handle.id(), mask: node.mask, weight: active.weight(),
+            time: active.seek_time(), duration: clips.get(handle)?.duration(),
         })
     }).collect()
 }
 
-fn bone(world: &mut World, player: Entity, bone: &str) -> Option<(AnimationTargetId, Quat)> {
+pub(super) fn bone(world: &mut World, player: Entity, bone: &str) -> Option<(AnimationTargetId, Quat)> {
     world.query::<(&AnimatedBy, &Name, &AnimationTargetId, &Transform)>().iter(world)
         .find_map(|(owner, name, target, transform)| {
             (owner.0 == player && name.as_str().rsplit(':').next() == Some(bone)).then_some((*target, transform.rotation))
         })
 }
 
-fn ctrl(world: &mut World, window: Entity, state: ButtonState) {
-    crate::standalone::validation_fixture::key_state(world, window, KeyCode::ControlLeft, Key::Control, state);
-}
-
-fn clock_advanced(previous: (f64, f32), now: f64, sample: &Sample) -> bool {
+pub(super) fn clock_advanced(previous: (f64, f32), now: f64, sample: &Sample) -> bool {
     let difference = (sample.time - previous.1 - (now - previous.0) as f32).rem_euclid(sample.duration);
     difference.min(sample.duration - difference) < 0.025
+}
+
+fn icon_is(world: &World, button: Entity, icon: &str, color: Color) -> bool {
+    let Some(label) = world.get::<Children>(button).and_then(|children| children.first()) else { return false; };
+    button_label(world, button) == icon && world.get::<TextColor>(*label).is_some_and(|value| value.0 == color)
+        && world.get::<feathrise_editor_ui::EditorNoButtonBackground>(button).is_some()
+        && world.get::<Node>(button).is_some_and(|node| node.border == UiRect::ZERO)
+        && world.get::<BackgroundColor>(button).is_some_and(|background| background.0 == Color::NONE)
+}
+
+pub(super) fn playback_icon_is(world: &mut World, id: &str, icon: &str, color: Color) -> bool {
+    let row = visible(world, |action: &Action| matches!(action, Action::State(LayerKind::Base, state) if state == id));
+    let button = visible(world, |action: &Action| matches!(action, Action::LayerPlayback(LayerKind::Base, state) if state == id));
+    row.is_some_and(|row| world.get::<Node>(row).is_some_and(|node| node.border == UiRect::ZERO))
+        && button.is_some_and(|button| icon_is(world, button, icon, color))
 }
 
 pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path) -> Result<bool, String> {
@@ -62,89 +74,154 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
     };
     let Some((player, layer)) = preview_layer(world) else { return Ok(false); };
     let state = layer.state.clone();
+    let blended = layer.blend_progress >= 1.;
     let graph_id = world.get::<AnimationGraphHandle>(player).ok_or("玩家没有实际播放图")?.0.id();
     let graph = world.resource::<Assets<AnimationGraph>>().get(graph_id).ok_or("玩家播放图未登记")?;
     let playing = samples(world, player, graph).unwrap_or_default();
-    if let Some(expected) = &run.preview_layout && preview_layout(world).as_ref() != Some(expected) {
-        return Err("组合点播导致属性栏画布位置或大小变化".into());
+    if let Some(expected) = &run.preview_layout {
+        let Some(actual) = preview_layout(world) else { return Ok(false); };
+        // 整体播放切换会重建工具栏，取消按钮的屏幕位置仍须保持不动。
+        if actual.status != expected.status || actual.canvas != expected.canvas
+            || actual.cancel.1 != expected.cancel.1
+        { return Err(format!("播放切换导致预览布局变化：{expected:?} → {actual:?}")); }
     }
     let now = world.resource::<Time<Real>>().elapsed_secs_f64();
-    let walk_action = Action::State(LayerKind::Base, walk.clone());
-    let attack_action = Action::State(LayerKind::Base, attack.clone());
+    let walk_playback = Action::LayerPlayback(LayerKind::Base, walk.clone());
+    let attack_playback = Action::LayerPlayback(LayerKind::Base, attack.clone());
     Ok(match run.stage {
-        1 => action(world, run, window, attack_action),
+        1 => {
+            if !run.player.selection_clicked {
+                let [sample] = playing.as_slice() else { return Ok(false); };
+                if run.player.selected_from.is_none() {
+                    if state == attack { return Err("选择验收需要从其他实际播放状态开始".into()); }
+                    run.player.selected_from = Some((state.clone(), world.resource::<Studio>().playback_revision, sample.clip));
+                    run.player.clock = (now, sample.time);
+                }
+                if action(world, run, window, Action::State(LayerKind::Base, attack.clone())) {
+                    run.player.selection_clicked = true;
+                }
+                return Ok(false);
+            }
+            if !run.checks.contains_key("selection_preserves_playback") {
+                if world.resource::<Studio>().selected.as_ref() != Some(&Selection::State(attack.clone())) { return Ok(false); }
+                let (original, revision, clip) = run.player.selected_from.as_ref().unwrap();
+                let [sample] = playing.as_slice() else { return Err("选中状态改变了实际播放节点".into()); };
+                if &state != original || world.resource::<Studio>().playback_revision != *revision
+                    || sample.clip != *clip || sample.time != run.player.clock.1 || world.resource::<Studio>().playing
+                { return Err("选中状态启动了预览或改变了播放请求".into()); }
+                if !playback_icon_is(world, &attack, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+                run.checks.insert("selection_preserves_playback".into(), json!(true));
+            }
+            action(world, run, window, walk_playback.clone())
+        }
         2 => {
-            if state != attack { return Ok(false); }
+            if state != walk || !blended { return Ok(false); }
             let [sample] = playing.as_slice() else { return Ok(false); };
-            run.player.attack = Some(sample.clip);
-            action(world, run, window, walk_action)
+            if !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR) { return Ok(false); }
+            if run.player.graph.is_none() {
+                run.preview_layout = preview_layout(world);
+                if run.preview_layout.is_none() { return Ok(false); }
+                run.baseline = Some(proof(world)?);
+                run.player.graph = Some(graph_id);
+                run.player.walk = Some(sample.clip);
+                run.player.clock = (now, sample.time);
+            }
+            if now - run.player.clock.0 < 0.25 { return Ok(false); }
+            if !clock_advanced(run.player.clock, now, sample) {
+                return Err("播放取样时钟没有随真实时间推进".into());
+            }
+            run.checks.insert("playback_clock".into(), json!(true));
+            run.player.held_action = sample.time;
+            action(world, run, window, walk_playback.clone())
         }
         3 => {
-            if state != walk { return Ok(false); }
-            let [sample] = playing.as_slice() else { return Ok(false); };
-            let Some(layout) = preview_layout(world) else { return Ok(false); };
-            run.preview_layout = Some(layout);
-            run.baseline = Some(proof(world)?);
-            run.player.graph = Some(graph_id);
-            run.player.walk = Some(sample.clip);
-            ctrl(world, window, ButtonState::Pressed);
-            true
+            if !world.resource::<Studio>().layer_stopped(LayerKind::Base) || !playing.is_empty()
+                || !playback_icon_is(world, &walk, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+            run.player.clock.0 = now;
+            screenshot(world, run, "controller-player-stopped.png")?
         }
         4 => {
-            let [sample] = playing.as_slice() else { return Ok(false); };
-            run.player.clock = (now, sample.time);
-            action(world, run, window, attack_action)
+            if now - run.player.clock.0 < 0.15 { return Ok(false); }
+            if !playing.is_empty() { return Err("停止行走后仍有动画取样".into()); }
+            action(world, run, window, Action::State(LayerKind::Base, attack.clone()))
         }
-        5 | 6 => {
-            if state != walk || playing.len() != 2 { return Ok(false); }
-            if run.player.graph != Some(graph_id) { return Err("叠加时替换了播放图".into()); }
-            let Some(upper) = playing.iter().find(|sample| Some(sample.clip) == run.player.attack) else {
-                return Err("叠加节点没有采样实际普通攻击剪辑".into());
-            };
-            let lower = playing.iter().find(|sample| Some(sample.clip) == run.player.walk).ok_or("行走剪辑不再采样")?;
-            let Some((leg, leg_rotation)) = bone(world, player, "LeftUpLeg") else { return Err("玩家骨架缺少左大腿".into()); };
-            let Some((arm, arm_rotation)) = bone(world, player, "RightForeArm") else { return Err("玩家骨架缺少右前臂".into()); };
-            let groups = &world.resource::<Assets<AnimationGraph>>().get(graph_id).unwrap().mask_groups;
-            let (leg, arm) = (groups.get(&leg).copied().unwrap_or_default(), groups.get(&arm).copied().unwrap_or_default());
-            if leg == 0 || arm == 0 || upper.mask & leg == 0 || upper.mask & arm != 0 || lower.mask & arm == 0 || lower.mask & leg != 0 {
-                return Err("行走和攻击的实际播放遮罩没有分别保留腿部和前臂".into());
+        5 => {
+            if world.resource::<Studio>().selected.as_ref() != Some(&Selection::State(attack.clone())) { return Ok(false); }
+            if !playing.is_empty() || !world.resource::<Studio>().layer_stopped(LayerKind::Base)
+                || !playback_icon_is(world, &walk, "▶", view::PLAY_ICON_COLOR)
+            { return Err("选中其他状态改变了停止状态".into()); }
+            run.checks.insert("stopped_selection".into(), json!(true));
+            action(world, run, window, walk_playback.clone())
+        }
+        6 => {
+            if world.resource::<Studio>().layer_stopped(LayerKind::Base) || state != walk { return Ok(false); }
+            let [sample] = playing.as_slice() else { return Ok(false); };
+            if !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR) { return Ok(false); }
+            if run.player.graph != Some(graph_id) || run.player.walk != Some(sample.clip) {
+                return Err("再次播放时替换了原动画".into());
             }
-            if run.stage == 5 {
-                if !clock_advanced(run.player.clock, now, lower) { return Err("勾选叠加时行走时钟重置".into()); }
-                if !world.resource::<Studio>().preview_overlays.contains(&(LayerKind::Base, attack)) {
-                    return Err("叠加状态没有经原按钮进入组合选区".into());
-                }
-                run.player.first = Some((leg_rotation, arm_rotation));
-                ctrl(world, window, ButtonState::Released);
-                true
-            } else {
-                let (first_leg, first_arm) = run.player.first.unwrap();
-                if first_leg.dot(leg_rotation).abs() > 0.99999 || first_arm.dot(arm_rotation).abs() > 0.99999 {
-                    return Ok(false);
-                }
-                run.checks.insert("complementary_player_overlay".into(), json!(true));
-                true
-            }
+            if sample.time >= run.player.held_action { return Err("停止后重播没有从头开始".into()); }
+            run.checks.insert("playback_toggle".into(), json!(true));
+            action(world, run, window, attack_playback.clone())
         }
         7 => {
-            if !screenshot(world, run, "controller-player-layered.png")? { return Ok(false); }
-            ctrl(world, window, ButtonState::Pressed);
+            if state != attack || !blended { return Ok(false); }
+            let [sample] = playing.as_slice() else { return Err("切换到攻击后仍有多个目标取样".into()); };
+            if Some(sample.clip) == run.player.walk { return Err("目标回执已切换但仍播放行走".into()); }
+            run.player.attack = Some(sample.clip);
+            if !playback_icon_is(world, &walk, "▶", view::PLAY_ICON_COLOR)
+                || !playback_icon_is(world, &attack, "■", view::STOP_ICON_COLOR) { return Ok(false); }
+            screenshot(world, run, "controller-player-exclusive.png")?
+        }
+        8 => action(world, run, window, walk_playback.clone()),
+        9 => {
+            if state != walk || !blended { return Ok(false); }
+            let [sample] = playing.as_slice() else { return Err("切回行走后残留其他目标".into()); };
+            if Some(sample.clip) != run.player.walk { return Err("切回行走播放了错误片段".into()); }
+            run.checks.insert("exclusive_live_switch".into(), json!(true));
+            action(world, run, window, Action::State(LayerKind::Base, attack.clone()))
+        }
+        10 => {
+            if state != walk || playing.len() != 1 { return Err("播放中选中状态改变了实际目标".into()); }
+            action(world, run, window, attack_playback.clone())
+        }
+        11 => {
+            if state != attack || !blended { return Ok(false); }
+            if playing.len() != 1 || Some(playing[0].clip) != run.player.attack { return Err("重复切换仍残留其他状态".into()); }
+            action(world, run, window, attack_playback.clone())
+        }
+        12 => {
+            if !playing.is_empty() || world.resource::<Studio>().playing { return Ok(false); }
+            run.checks.insert("single_target_stop".into(), json!(true));
+            action(world, run, window, walk_playback.clone())
+        }
+        13 => {
+            if state != walk || !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR) { return Ok(false); }
+            action(world, run, window, Action::Playback)
+        }
+        14 => {
+            if world.resource::<Studio>().playing || !playing.is_empty()
+                || !playback_icon_is(world, &walk, "▶", view::PLAY_ICON_COLOR)
+                || !playback_icon_is(world, &attack, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+            let Some(button) = visible(world, |value: &Action| *value == Action::Playback) else { return Ok(false); };
+            if !icon_is(world, button, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+            run.player.clock.0 = now;
             true
         }
-        8 => {
-            let Some(lower) = playing.iter().find(|sample| Some(sample.clip) == run.player.walk) else { return Ok(false); };
-            run.player.clock = (now, lower.time);
-            action(world, run, window, attack_action)
+        15 => {
+            if now - run.player.clock.0 < 0.15 { return Ok(false); }
+            if !playing.is_empty() { return Err("全部停止后仍有动画取样".into()); }
+            action(world, run, window, Action::Playback)
         }
-        9 => {
-            if state != walk || !world.resource::<Studio>().preview_overlays.is_empty() { return Ok(false); }
-            let [sample] = playing.as_slice() else { return Ok(false); };
-            if sample.mask != 0 || Some(sample.clip) != run.player.walk || !clock_advanced(run.player.clock, now, sample) {
-                return Err("移除攻击后没有从原行走相位恢复全身播放".into());
-            }
-            ctrl(world, window, ButtonState::Released);
+        16 => {
+            if !world.resource::<Studio>().playing || state != walk
+                || !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR)
+                || !playback_icon_is(world, &attack, "▶", view::PLAY_ICON_COLOR) { return Ok(false); }
+            let Some(button) = visible(world, |value: &Action| *value == Action::Playback) else { return Ok(false); };
+            if !icon_is(world, button, "■", view::STOP_ICON_COLOR) { return Ok(false); }
             unchanged(world, run)?;
-            run.checks.insert("player_overlay_removed_without_restart".into(), json!(true));
+            run.checks.insert("playback_colors".into(), json!(true));
+            run.checks.insert("global_playback_toggle".into(), json!(true));
             run.checks.insert("stable_preview_layout".into(), json!(true));
             true
         }

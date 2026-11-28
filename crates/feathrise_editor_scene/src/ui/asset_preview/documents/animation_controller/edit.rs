@@ -1,12 +1,14 @@
 //! 将已确认的弹框草稿变成一笔文档修订；状态、规则、引用和入口一起校验。
 
-use super::types::{RuleDraft, StateDraft};
+use super::types::{GroupDraft, RuleDraft, StateDraft};
 use feathrise_scene::character_animation::{
-    Condition, ControllerDefinition, Layer, LayerKind, State, Transition,
+    Condition, ControllerDefinition, Layer, LayerKind, State, StateGroup, Transition,
 };
 
 pub(super) enum Edit {
     State(StateDraft),
+    Group(GroupDraft),
+    RemoveGroup(LayerKind, String),
     Rule(RuleDraft),
     RemoveState(LayerKind, String),
     RemoveEdge(LayerKind, String),
@@ -21,13 +23,38 @@ fn loses_all_links(edge: &Transition, id: &str) -> bool {
 impl Edit {
     pub(super) fn apply(self, doc: &mut ControllerDefinition) -> Result<(), String> {
         match self {
+            Self::Group(draft) => {
+                if draft.name.trim().is_empty() { return Err("请输入状态组名称".into()); }
+                let group = StateGroup { id: draft.id.clone(), name: draft.name.trim().into(), layer: draft.kind,
+                    members: draft.members.into_iter().map(|member| member.member).collect() };
+                if draft.existing {
+                    *doc.groups.iter_mut().find(|group| group.layer == draft.kind && group.id == draft.id)
+                        .ok_or("状态组已不存在")? = group;
+                } else { doc.groups.push(group); }
+                doc.upper_body_root = (!draft.upper_body_root.trim().is_empty()).then(|| draft.upper_body_root.trim().to_owned());
+                let layer = doc.layers.iter_mut().find(|layer| layer.kind == draft.kind).ok_or("状态组的播放轨不存在")?;
+                if draft.initial { layer.initial = draft.id; }
+                else if layer.initial == draft.id { layer.initial.clear(); }
+            }
+            Self::RemoveGroup(kind, id) => {
+                doc.groups.retain(|group| group.layer != kind || group.id != id);
+                let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("状态组已不存在")?;
+                layer.transitions.retain_mut(|edge| {
+                    if loses_all_links(edge, &id) { return false; }
+                    edge.targets.retain(|target| *target != id);
+                    true
+                });
+                if layer.initial == id { layer.initial.clear(); }
+            }
             Self::State(draft) => {
                 if draft.name.trim().is_empty() { return Err("请输入状态名称".into()); }
                 if !draft.existing && !doc.layers.iter().any(|layer| layer.kind == draft.kind) {
-                    // 第一笔作者操作才建立通用轨；空文件不预置移动、动作或任何状态。
-                    if draft.kind != LayerKind::Base { return Err("原播放轨已不存在".into()); }
-                    doc.layers.push(Layer { kind: LayerKind::Base, initial: String::new(), states: Vec::new(), transitions: Vec::new() });
+                    // 新状态统一放入主体轨；旧分层文档继续编辑原轨。
+                    if draft.kind == LayerKind::Movement { return Err("原播放轨已不存在".into()); }
+                    doc.layers.push(Layer { kind: draft.kind, initial: String::new(), states: Vec::new(), transitions: Vec::new() });
                 }
+                // 局部范围共用同一根骨骼，空值让运行时自动识别人形脊柱。
+                doc.upper_body_root = (!draft.upper_body_root.trim().is_empty()).then(|| draft.upper_body_root.trim().to_owned());
                 let layer = doc.layers.iter_mut().find(|layer| layer.kind == draft.kind).ok_or("状态已不存在")?;
                 if draft.existing {
                     let state = layer.states.iter_mut().find(|state| state.id == draft.id).ok_or("状态已不存在")?;
@@ -46,8 +73,8 @@ impl Edit {
             Self::Rule(draft) => {
                 let seconds = if draft.blend { draft.seconds.parse::<f32>().map_err(|_| "请输入有效的混合时长")? } else { 0. };
                 if !seconds.is_finite() || seconds < 0. { return Err("混合时长必须是不小于零的有限数字".into()); }
-                let layer = doc.layers.iter_mut().find(|layer| layer.kind == draft.kind).ok_or("源状态已不存在")?;
-                if !layer.states.iter().any(|state| state.id == draft.from) { return Err("源状态已不存在".into()); }
+                if doc.target_name(draft.kind, &draft.from).is_none() { return Err("源目标已不存在".into()); }
+                let layer = doc.layers.iter_mut().find(|layer| layer.kind == draft.kind).ok_or("源目标已不存在")?;
                 if draft.existing {
                     let edge = layer.transitions.iter_mut().find(|edge| edge.id == draft.id).ok_or("规则已不存在")?;
                     // 编辑条件和方案不会重建规则，也不会丢掉目标或求值顺序。
@@ -60,6 +87,9 @@ impl Edit {
                 }
             }
             Self::RemoveState(kind, id) => {
+                if doc.groups.iter().any(|group| group.members.iter().any(|member| member.layer == kind && member.state == id)) {
+                    return Err("状态组仍引用此状态，请先在组内移除该成员".into());
+                }
                 // 保留其他规则的条件含义，不能悄悄删除条件而放开本来受限的切换。
                 if doc.layers.iter().any(|layer| layer.transitions.iter().any(|edge| {
                     (layer.kind != kind || !loses_all_links(edge, &id))
