@@ -9,16 +9,13 @@ use crate::{
             TerrainGroundSnapshot, cursor_for_tests, cursor_running_for_tests,
             hold_cursor_result_for_tests,
         },
+        test_support::install_top_down_cursor_viewport,
     },
-    components::SceneEditorCamera,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorViewportState},
     ui::{asset_preview::AssetPreviewState, placement_transform::PlacementTransformInputState},
     viewport::sync_editor_viewport_camera,
 };
-use bevy::{
-    asset::AssetPlugin,
-    camera::{ComputedCameraValues, RenderTargetInfo},
-};
+use bevy::asset::AssetPlugin;
 use feathrise_scene_content::{
     SCENE_SURFACE_SCHEMA_VERSION, SceneCollisionLod, SceneSurfaceAsset, SceneSurfaceLayer,
     SceneTerrainDescriptor, SceneTerrainKind, ResolvedSurfacePresetCatalog,
@@ -185,54 +182,7 @@ fn fixture() -> App {
             )
                 .chain(),
         );
-    let size = UVec2::splat(128);
-    let camera = app
-        .world_mut()
-        .spawn((
-            SceneEditorCamera,
-            Camera {
-                computed: ComputedCameraValues {
-                    target_info: Some(RenderTargetInfo {
-                        physical_size: size,
-                        scale_factor: 1.0,
-                    }),
-                    clip_from_view: bevy::math::proj::perspective_infinite_reverse(
-                        50_f32.to_radians(),
-                        1.0,
-                        0.1,
-                    ),
-                    ..default()
-                },
-                ..default()
-            },
-            Projection::default(),
-            Transform::default(),
-            feathrise_scene::DynamicClipmapAuthoringView {
-                focus_xz: Vec2::ZERO,
-                focus_y: 2.0,
-            },
-        ))
-        .id();
-    let (yaw, pitch) = (0.0, std::f32::consts::FRAC_PI_2);
-    app.insert_resource(SceneEditorViewportState {
-        _image: Handle::default(),
-        camera,
-        center: Vec3::new(0.0, 2.0, 0.0),
-        scene_center: Vec3::ZERO,
-        scene_half_extents: Vec3::splat(32.0),
-        extent: 16.0,
-        yaw,
-        pitch,
-        framed_scene_id: None,
-        render_size: size,
-    });
-    app.world_mut().spawn((
-        SceneEditorViewport,
-        RelativeCursorPosition {
-            cursor_over: true,
-            normalized: Some(Vec2::ZERO),
-        },
-    ));
+    install_top_down_cursor_viewport(&mut app);
     app
 }
 

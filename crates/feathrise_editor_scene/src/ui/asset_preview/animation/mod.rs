@@ -167,6 +167,8 @@ fn install_input_boundary(app: &mut App) {
             Update,
             publish_host.after(super::interaction::handle_asset_preview_actions)
                 .after(crate::ui::file_manager::FileManagerInput)
+                // 首次打开或重新获得输入资格时，时间轴必须读取本帧的宿主状态。
+                .before(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
                 .before(AnimationSystems::Input)
                 .in_set(AnimationInputHost)
                 .in_set(SceneEditorSystemSet::Input),

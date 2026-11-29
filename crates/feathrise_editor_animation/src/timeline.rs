@@ -63,12 +63,14 @@ pub(super) fn prepare_view_input(
     }
     target.identity = binding.generation;
     target.available = binding.identity.is_some();
-    target.can_start = !state.busy() && state.gesture.is_none() && state.drag.is_none()
+    let can_receive_input = state.gesture.is_none() && state.drag.is_none()
         && !state.pose_mouse_owned && !context.host.scene_dragging
         && context.numeric.as_ref().is_none_or(|value| value.entity.is_none())
         && context.numeric_text.as_ref().is_none_or(|value| value.entity.is_none())
         && context.text.as_ref().is_none_or(|value| !value.block_shortcuts);
-    target.allow_shortcuts = !context.text_input_focused();
+    target.can_start = can_receive_input && !state.busy();
+    // 等待后台操作时保留时间轴快捷键归属，文字和数值输入仍可先使用按键。
+    target.allow_shortcuts = can_receive_input && !context.text_input_focused();
     if let Some(session) = state.current() {
         target.duration = session.metadata.durations.get(session.clip).copied().unwrap_or(0.0);
         target.fps = state.fps;
@@ -386,39 +388,13 @@ mod tests {
             .add_systems(Update, input.after(animation_timeline::TimelineViewInputSet::Apply))
             ;
         app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
-        let dock = app.world_mut().spawn(animation_timeline::TimelineViewRoot).id();
-        app.world_mut().spawn((
-            AnimationChannels, animation_timeline::TimelineViewInput::default(), ChildOf(dock), InheritedVisibility::VISIBLE,
-            ComputedNode { size: Vec2::new(400.0, 48.0), inverse_scale_factor: 1.0, ..default() },
-            RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) },
-        ));
-        let revision = app.world().resource::<AnimationEditorState>().revision;
         app.world_mut()
             .resource_mut::<AnimationEditorState>()
             .current_mut()
             .unwrap()
             .window_span = 2.0;
         app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().page = 1;
-        let entity = app
-            .world_mut()
-            .spawn((
-                AnimationTrack {
-                    row,
-                    binding: revision,
-                },
-                animation_timeline::TimelineLane, ChildOf(dock), InheritedVisibility::VISIBLE,
-                ComputedNode {
-                    size: Vec2::new(400., 24.),
-                    inverse_scale_factor: 1.,
-                    ..default()
-                },
-                RelativeCursorPosition {
-                    cursor_over: true,
-                    normalized: Some(Vec2::new(-0.5, 0.0)),
-                },
-                UiInteraction::Hovered,
-            ))
-            .id();
+        let entity = crate::test_support::spawn_timeline_track(app.world_mut(), row, Vec2::new(-0.5, 0.0));
         (app, entity)
     }
     fn cursor(app: &mut App, entity: Entity, x: f32, y: f32) {

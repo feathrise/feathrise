@@ -1,6 +1,5 @@
 //! 作者命令及真实系统回归：精确撤销三次切线、保存点、迟到任务与只读输入门。
 
-use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_animation_model::{
     host::{AnimationHost, SceneEditorNumericScrubMouseGuard},
     media::{AssetPreviewContent, AssetPreviewModelSession, AssetPreviewPhase, AssetPreviewState, AssetPreviewWorkspace},
@@ -1219,9 +1218,10 @@ fn ordinary_text_focus_blocks_timeline_shortcuts_without_an_ime_guard() {
             let (mut app, _, _) = app_context();
             app.init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<InputFocus>()
-                .init_resource::<EditorTextInputGuard>()
-                .add_systems(Update, super::timeline::input);
-            let binding = {
+                .init_resource::<EditorTextInputGuard>();
+            crate::install_controls(&mut app);
+            app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
+            {
                 let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
                 let session = state.current_mut().unwrap();
                 session.history.push(Edit::Interpolation {
@@ -1233,21 +1233,8 @@ fn ordinary_text_focus_blocks_timeline_shortcuts_without_an_ime_guard() {
                 session.cursor = 1;
                 session.window_start = 0.5;
                 session.window_span = 0.25;
-                state.revision
-            };
-            app.world_mut().spawn((
-                super::components::AnimationTrack { row: None, binding },
-                ComputedNode {
-                    size: Vec2::new(400.0, 24.0),
-                    inverse_scale_factor: 1.0,
-                    ..default()
-                },
-                bevy::ui::RelativeCursorPosition {
-                    cursor_over: true,
-                    normalized: Some(Vec2::ZERO),
-                },
-                UiInteraction::Hovered,
-            ));
+            }
+            crate::test_support::spawn_timeline_track(app.world_mut(), None, Vec2::ZERO);
             let field = if native {
                 app.world_mut().spawn(bevy::text::EditableText::new("Search")).id()
             } else {
@@ -1293,6 +1280,7 @@ fn ordinary_text_focus_blocks_timeline_shortcuts_without_an_ime_guard() {
                 assert_eq!(state.current().unwrap().window_start, 0.0);
                 assert_eq!(state.current().unwrap().window_span, 2.0);
             }
+            assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(key));
         }
     }
 }

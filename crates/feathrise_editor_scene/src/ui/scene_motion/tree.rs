@@ -212,7 +212,7 @@ pub(super) fn prepare_view_input(
     target.can_start = focus.0.as_ref().is_none_or(|state| state.entity.is_none())
         && focus.1.as_ref().is_none_or(|state| state.entity.is_none())
         && focus.2.as_ref().is_none_or(|state| !state.block_shortcuts);
-    target.allow_shortcuts = !text_focus.active();
+    target.allow_shortcuts = target.can_start && !text_focus.active();
     target.duration = session.draft.as_ref().map_or(0.0, |draft| draft.motion.timing().duration_seconds);
     target.fps = FPS as u32;
     target.rows = view.len();

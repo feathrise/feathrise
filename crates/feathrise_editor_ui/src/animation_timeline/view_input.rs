@@ -107,7 +107,14 @@ pub(super) fn input(
         let over_list = cursor.cursor_over();
         if !over_list && hovered.is_none() { continue; }
         target.wheel_owned = true;
-        if !target.can_start || guard.blocked() { continue; }
+        if guard.blocked() { continue; }
+        let fit_requested = target.allow_shortcuts && keys.as_ref().is_some_and(|keys|
+            EditorKeyBinding::plain(KeyCode::Home).just_pressed(keys));
+        // 忙碌的时间轴仍消费已归属的 Home，避免其他使用同一快捷键的工具收到按键。
+        if fit_requested && let Some(keys) = keys.as_mut() {
+            keys.clear_just_pressed(KeyCode::Home);
+        }
+        if !target.can_start { continue; }
         let before = target.viewport;
         let mut view = before;
         if wheel != 0.0 {
@@ -122,11 +129,8 @@ pub(super) fn input(
                 view.scroll(wheel, target.rows, &mut target.remainder);
             }
         }
-        if target.allow_shortcuts && keys.as_ref().is_some_and(|keys| (EditorKeyBinding {
-            key: KeyCode::Home, control: false, shift: false, alt: false,
-        }).just_pressed(keys)) {
+        if fit_requested {
             view.fit(target.duration, target.fps);
-            if let Some(keys) = keys.as_mut() { keys.clear_just_pressed(KeyCode::Home); }
         }
         target.changed = view != before;
         target.viewport = view;

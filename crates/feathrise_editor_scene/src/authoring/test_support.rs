@@ -325,6 +325,52 @@ pub fn attach_scene_viewport_navigation(app: &mut bevy::prelude::App, node: bevy
         ComputedNode { size, ..default() }, feathrise_editor_ui::UiInteraction::Hovered));
 }
 
+/// 画刷回归共用真实相机姿态系统；无渲染器时补上计算后的初始视口尺寸与投影。
+#[cfg(test)]
+pub(crate) fn install_top_down_cursor_viewport(app: &mut bevy::prelude::App) {
+    use crate::{
+        components::SceneEditorViewport,
+        resources::SceneEditorViewportState,
+        viewport::{instances::sync_viewport_cameras, sync_editor_viewport_camera},
+    };
+    use bevy::{
+        camera::{ComputedCameraValues, RenderTargetInfo},
+        prelude::*,
+        ui::RelativeCursorPosition,
+    };
+
+    let size = UVec2::splat(128);
+    let center = Vec3::Y * 2.0;
+    let mut viewport = viewport_state(Vec3::ZERO, Vec3::splat(32.0));
+    viewport.center = center;
+    viewport.extent = 16.0;
+    viewport.pitch = std::f32::consts::FRAC_PI_2;
+    viewport.render_size = size;
+    app.insert_resource(viewport).add_systems(
+        Update,
+        sync_viewport_cameras.before(sync_editor_viewport_camera),
+    );
+    let canvas = app.world_mut().spawn((
+        SceneEditorViewport,
+        RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+    )).id();
+    attach_scene_viewport_navigation(app, canvas);
+    let viewport = app.world().resource::<SceneEditorViewportState>();
+    let camera = viewport.camera;
+    let (projection, _) = crate::viewport::editor_camera_pose(false, viewport);
+    app.world_mut().entity_mut(camera).insert((
+        Camera {
+            computed: ComputedCameraValues {
+                target_info: Some(RenderTargetInfo { physical_size: size, scale_factor: 1.0 }),
+                clip_from_view: projection.get_clip_from_view(),
+                ..default()
+            },
+            ..default()
+        },
+        feathrise_scene::DynamicClipmapAuthoringView { focus_xz: Vec2::ZERO, focus_y: center.y },
+    ));
+}
+
 pub fn set_editor_view(
     editor: &mut crate::resources::SceneEditorState,
     viewport: Option<&mut crate::resources::SceneEditorViewportState>,

@@ -435,6 +435,7 @@ fn input_app() -> App {
     })
     .init_asset::<Image>()
     .init_resource::<ActiveDynamicScene>()
+    .init_resource::<feathrise_scene::DynamicBladeDraft>() // 正式植被显隐同步读取根草稿；无窗口夹具只补资源，不启用地形渲染。
     .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(33),
     ));

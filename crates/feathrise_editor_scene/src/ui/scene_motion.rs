@@ -305,8 +305,6 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<feathrise_editor_core::animation_timeline::DockLayout>()
         .init_resource::<bevy::clipboard::Clipboard>()
         .add_systems(PostUpdate, tree::publish_dock_target.after(bevy::ui::UiSystems::PostLayout))
-        .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare
-            .after(super::asset_preview::animation::AnimationInputHost))
         .add_systems(Update, tree::prepare_view_input
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
             .in_set(SceneEditorSystemSet::Input))

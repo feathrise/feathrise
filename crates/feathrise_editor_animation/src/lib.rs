@@ -31,7 +31,7 @@ mod skeleton;
 mod timeline;
 mod timeline_dock;
 
-#[cfg(feature = "runtime_test_support")]
+#[cfg(any(test, feature = "runtime_test_support"))]
 pub mod test_support;
 #[cfg(any(feature = "runtime_test_support", feature = "validation"))]
 pub mod workflow_validation;

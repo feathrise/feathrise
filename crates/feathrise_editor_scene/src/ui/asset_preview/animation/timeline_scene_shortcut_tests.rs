@@ -2,7 +2,7 @@
 
 use feathrise_editor_ui::UiInteraction;
 use bevy::{prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_animation::test_support::{AnimationTrack, copy, timeline_input_type};
+use feathrise_editor_animation::test_support::{copy, spawn_timeline_track, timeline_input_type};
 use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, Edit, PendingAction}, types::KeySelection,
 };
@@ -19,7 +19,7 @@ use crate::{
     },
 };
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub};
-use feathrise_editor_core::EditorSettings;
+use feathrise_editor_core::{EditorKeyBinding, EditorSettings, EditorShortcutAction};
 use crate::authoring::placement_batch::{PlacementBatchState, handle_placement_batch};
 use crate::viewport::multi_select::{PlacementSelectionSet, SelectedMember};
 use bevy::ecs::{
@@ -72,7 +72,7 @@ fn fixture(read_only: bool, history: bool) -> (App, Entity) {
     app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     super::tests::install_controls(&mut app);
     app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(scene_id);
-    let binding = {
+    {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.current_mut().unwrap();
         std::sync::Arc::make_mut(&mut session.document).read_only = read_only;
@@ -86,21 +86,8 @@ fn fixture(read_only: bool, history: bool) -> (App, Entity) {
             });
             session.cursor = 1;
         }
-        state.revision
-    };
-    let track = app.world_mut().spawn((
-        AnimationTrack { row: None, binding },
-        ComputedNode {
-            size: Vec2::new(400.0, 24.0),
-            inverse_scale_factor: 1.0,
-            ..default()
-        },
-        RelativeCursorPosition {
-            cursor_over: true,
-            normalized: Some(Vec2::ZERO),
-        },
-        UiInteraction::Hovered,
-    )).id();
+    }
+    let track = spawn_timeline_track(app.world_mut(), None, Vec2::ZERO);
     (app, track)
 }
 
@@ -140,19 +127,27 @@ fn timeline_undo_consumes_the_edge_before_scene_dispatch_and_releases_on_leave()
 #[test]
 fn timeline_home_fits_animation_without_framing_the_scene_until_pointer_leaves() {
     let (mut app, track) = fixture(false, false);
-    {
-        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
-        let session = state.current_mut().unwrap();
-        session.window_start = 0.5;
-        session.window_span = 0.25;
+    for reopened in [false, true] {
+        if reopened {
+            app.world_mut().resource_mut::<SceneEditorState>().open = false;
+            press(&mut app, &[]);
+            // 重开后第一帧立即按 Home，时间轴应采用本帧发布的输入资格。
+            app.world_mut().resource_mut::<SceneEditorState>().open = true;
+        }
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let session = state.current_mut().unwrap();
+            session.window_start = 0.5;
+            session.window_span = 0.25;
+        }
+        press(&mut app, &[KeyCode::Home]);
+        let state = app.world().resource::<AnimationEditorState>();
+        let session = state.current().unwrap();
+        assert_eq!(session.window_start, 0.0);
+        assert_eq!(session.window_span, session.metadata.durations[session.clip].max(1.0 / 30.0));
+        assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Home));
     }
-    press(&mut app, &[KeyCode::Home]);
-    let state = app.world().resource::<AnimationEditorState>();
-    let session = state.current().unwrap();
-    assert_eq!(session.window_start, 0.0);
-    assert_eq!(session.window_span, session.metadata.durations[session.clip].max(1.0 / 30.0));
-    assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
-    assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Home));
 
     leave_timeline(&mut app, track);
     press(&mut app, &[KeyCode::Home]);
@@ -163,8 +158,8 @@ fn timeline_home_fits_animation_without_framing_the_scene_until_pointer_leaves()
 fn remapped_frame_shortcut_stays_in_timeline_until_pointer_leaves() {
     let (mut app, track) = fixture(false, false);
     app.world_mut().resource_mut::<EditorSettings>().editor_keybindings.assign(
-        feathrise_editor_core::EditorShortcutAction::FrameScene,
-        Some(feathrise_editor_core::EditorKeyBinding::plain(KeyCode::KeyG)),
+        EditorShortcutAction::FrameScene,
+        Some(EditorKeyBinding::plain(KeyCode::KeyG)),
     ).unwrap();
     press(&mut app, &[KeyCode::KeyG]);
     assert!(app.world().resource::<SceneEditorState>().viewport_framing_requested.is_none());
@@ -190,10 +185,24 @@ fn unavailable_animation_undo_stays_in_timeline_instead_of_falling_back_to_scene
 fn busy_timeline_consumes_shortcuts_without_replacing_the_pending_operation() {
     for key in [KeyCode::KeyZ, KeyCode::Home] {
         let (mut app, track) = fixture(false, true);
-        app.world_mut().resource_mut::<AnimationEditorState>().pending = Some(PendingAction::Reload);
-        let keys = if key == KeyCode::KeyZ { vec![KeyCode::ControlLeft, key] } else { vec![key] };
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            state.pending = Some(PendingAction::Reload);
+            state.current_mut().unwrap().window_span = 0.25;
+        }
+        let keys = if key == KeyCode::KeyZ {
+            vec![KeyCode::ControlLeft, key]
+        } else {
+            // 查看全图另有悬停门。把 Home 绑定为场景撤销，才能验证按键边沿是否真的被消费。
+            let mut settings = app.world_mut().resource_mut::<EditorSettings>();
+            settings.editor_keybindings.assign(EditorShortcutAction::FrameScene, None).unwrap();
+            settings.editor_keybindings.assign(EditorShortcutAction::Undo, Some(EditorKeyBinding::plain(key))).unwrap();
+            vec![key]
+        };
         press(&mut app, &keys);
-        assert!(matches!(app.world().resource::<AnimationEditorState>().pending, Some(PendingAction::Reload)));
+        let animation = app.world().resource::<AnimationEditorState>();
+        assert!(matches!(animation.pending, Some(PendingAction::Reload)));
+        assert_eq!(animation.current().unwrap().window_span, 0.25);
         let editor = app.world().resource::<SceneEditorState>();
         assert!(!editor.undo_requested);
         assert!(editor.viewport_framing_requested.is_none());
@@ -203,11 +212,7 @@ fn busy_timeline_consumes_shortcuts_without_replacing_the_pending_operation() {
         leave_timeline(&mut app, track);
         press(&mut app, &keys);
         let editor = app.world().resource::<SceneEditorState>();
-        if key == KeyCode::KeyZ {
-            assert!(editor.undo_requested);
-        } else {
-            assert_eq!(editor.viewport_framing_requested, Some(EditorViewportFraming::Scene));
-        }
+        assert!(editor.undo_requested);
     }
 }
 
@@ -367,5 +372,7 @@ fn numeric_and_ime_focus_keep_the_timeline_shortcut_edge() {
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyZ]);
         assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
         assert!(app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::KeyZ));
+        press(&mut app, &[KeyCode::Home]);
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Home));
     }
 }
