@@ -2,8 +2,10 @@
 
 use bevy::camera::primitives::Aabb; // glTF primitive局部包围盒用于联合世界范围。
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers}; // 精确覆盖只进入F12辅助渲染层。
+use bevy::ecs::{change_detection::Tick, system::EntityCommands};
 use bevy::gltf::GltfMeshName; // 覆盖源与徽标Visibility查询使用稳定网格marker隔离。
 use bevy::light::{NotShadowCaster, NotShadowReceiver}; // 作者辅助层不参与世界光照副作用。
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::picking::Pickable; // 覆盖层不得抢占世界或UI选择。
 use bevy::prelude::*; // ECS、Mesh3d、Transform、UI与Gizmo类型。
 use feathrise_scene_core::view::CameraRaycastIgnore; // 相机防穿墙忽略作者覆盖。
@@ -31,6 +33,29 @@ use crate::viewport::tool_preview::AuthorToolFrame;
 use crate::viewport::content_selection::LayerCandidateState; // 预览身份来自统一候选，不回写Outliner。
 
 const HIGHLIGHT_DEPTH_BIAS: f32 = 20_100.0; // 排在正式透明材质之后，稳定显示淡青覆盖。
+
+#[derive(Component, PartialEq, Eq)]
+pub(crate) struct HighlightSkinSource {
+    entity: Entity,
+    changed: Tick,
+}
+
+fn sync_highlight_skin(
+    overlay: &mut EntityCommands,
+    current: Option<&HighlightSkinSource>,
+    entity: Entity,
+    skin: Option<Ref<SkinnedMesh>>,
+) {
+    if let Some(skin) = skin {
+        let source = HighlightSkinSource { entity, changed: skin.last_changed() };
+        // 同一网格可供多个角色实例使用。仅在骨架身份或绑定变化时复用原关节与逆绑定矩阵。
+        if current != Some(&source) {
+            overlay.insert(((*skin).clone(), source));
+        }
+    } else if current.is_some() {
+        overlay.remove::<(SkinnedMesh, HighlightSkinSource)>();
+    }
+}
 
 /// 隐藏全部已创建覆盖槽；实体和唯一材质保留供后续选择复用。
 fn hide_highlights(
@@ -103,12 +128,14 @@ pub(crate) fn sync_selected_placement_viewport(
     mut selection: ResMut<SelectedPlacementViewportState>,
     viewport: Option<ResMut<SceneEditorViewportState>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    (meshes, shading, cameras, surface_materials, lod_inspection): (
+    (meshes, shading, cameras, surface_materials, lod_inspection, source_skins, highlight_skins): (
         Res<Assets<Mesh>>,
         Option<Res<crate::viewport::shading::ShadingState>>,
         Query<(Entity, Option<&SelectionOutline>), With<SceneEditorCamera>>,
         Query<&MeshMaterial3d<StandardMaterial>>,
         Option<Res<MeshLodInspection>>,
+        Query<Ref<SkinnedMesh>, Without<SceneEditorSelectedPlacementHighlight>>,
+        Query<&HighlightSkinSource>,
     ),
     sources: Query<
         (
@@ -237,11 +264,19 @@ pub(crate) fn sync_selected_placement_viewport(
             else {
                 continue; // 上方已经全量验证；仅防御同系统内不可变Query异常。
             };
-            if inherited_visibility.is_some_and(|visibility| !visibility.get()) {
+            let skin_required = meshes.get(&source_mesh.0)
+                .filter(|mesh| mesh.try_attributes().is_ok())
+                .map(feathrise_scene::direct_primitive_requires_skinning);
+            let skin = source_skins.get(source_entity).ok()
+                .filter(|_| skin_required != Some(false));
+            // 蒙皮顶点和骨骼绑定须同时就绪，半透明覆盖才能使用同一套 PBR 布局。
+            if inherited_visibility.is_some_and(|visibility| !visibility.get())
+                || (skin_required == Some(true) && skin.is_none())
+            {
                 if let Some(&entity) = selection.highlight_entities.get(index)
                     && let Ok((_, _, mut visibility, _)) = highlights.get_mut(entity)
                 {
-                    *visibility = Visibility::Hidden; // 隐藏源不能借同父级辅助覆盖重新出现。
+                    *visibility = Visibility::Hidden;
                 }
                 if index >= selection.highlight_entities.len() {
                     selection.highlight_entities.push(Entity::PLACEHOLDER); // 保持源与覆盖槽位一一对应。
@@ -252,7 +287,6 @@ pub(crate) fn sync_selected_placement_viewport(
             let source_transform = *source_transform;
             let source_parent = parent.parent();
             let existing = selection.highlight_entities.get(index).copied();
-            let mut reused = false;
             if let Some(entity) = existing
                 && let Ok((mut mesh, mut transform, mut visibility, overlay_parent)) =
                     highlights.get_mut(entity)
@@ -269,12 +303,12 @@ pub(crate) fn sync_selected_placement_viewport(
                 } else if *visibility != Visibility::Inherited {
                     *visibility = Visibility::Inherited; // 有效完整选择恢复当前覆盖槽。
                 }
-                reused = true;
-            }
-            if reused {
+                sync_highlight_skin(
+                    &mut commands.entity(entity), highlight_skins.get(entity).ok(), source_entity, skin,
+                );
                 continue; // 当前槽已经原位更新，不创建第二个覆盖实体。
             }
-            let entity = commands
+            let mut overlay = commands
                 .spawn((
                     Name::new("场景编辑器选中Scene0网格精确覆盖"), // 调试层级明确不是正式场景内容。
                     SceneEditorSelectedPlacementHighlight, // 实体池与解析DFS使用稳定辅助marker。
@@ -291,8 +325,9 @@ pub(crate) fn sync_selected_placement_viewport(
                     NotShadowReceiver, // 作者覆盖层不被世界阴影压暗。
                     Pickable::IGNORE, // 不参与世界Picking。
                     ChildOf(source_parent), // 与源primitive同父级，保留父缩放、旋转和潜在剪切。
-                ))
-                .id();
+                ));
+            sync_highlight_skin(&mut overlay, None, source_entity, skin);
+            let entity = overlay.id();
             if index < selection.highlight_entities.len() {
                 selection.highlight_entities[index] = entity; // 替换已随World父级销毁的旧槽。
             } else {
@@ -476,6 +511,7 @@ pub(crate) fn draw_selected_placement_highlight_frame(
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::{IntoSystem, System}; // 初始化生产系统即可触发Bevy查询访问冲突校验。
+    use bevy::mesh::{VertexAttributeValues, skinning::SkinnedMeshInverseBindposes};
 
     use super::*; // 回归直接锁定完整系统参数组合。
 
@@ -484,5 +520,71 @@ mod tests {
         let mut world = World::new(); // 最小World足以初始化全部SystemParam查询状态。
         let mut system = IntoSystem::into_system(sync_selected_placement_viewport); // 使用真实生产系统锁定过滤组合。
         system.initialize(&mut world); // 若互斥过滤退化，Bevy会在本行以B0001终止测试。
+    }
+
+    #[test]
+    fn placement_highlight_reuses_current_skin_binding() {
+        let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
+        let mut app = App::new();
+        app.insert_resource(SceneEditorState { open: true, tool: EditorTool::Inspect, ..default() })
+            .init_resource::<EditorGltfBrowserState>()
+            .init_resource::<LayerCandidateState>()
+            .init_resource::<ScenePlacementRuntimeStatus>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .add_systems(Update, sync_selected_placement_viewport);
+        app.world_mut().resource_mut::<EditorGltfBrowserState>().selected_placement_id = Some("角色".into());
+        let parent = app.world_mut().spawn(Transform::default()).id();
+        let joints = [app.world_mut().spawn(Transform::default()).id(), app.world_mut().spawn(Transform::default()).id()];
+        let inverse_bindposes = app.world_mut().resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let mut mesh = Mesh::from(Cuboid::default());
+        let vertices = mesh.count_vertices();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[0; 4]; vertices]));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; vertices]);
+        let meshes = &mut app.world_mut().resource_mut::<Assets<Mesh>>();
+        let skinned = meshes.add(mesh);
+        let rigid = meshes.add(Cuboid::default());
+        let source = app.world_mut().spawn((
+            Mesh3d(skinned.clone()), ChildOf(parent), InheritedVisibility::VISIBLE,
+            SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: vec![joints[0]] },
+        )).id();
+        app.insert_resource(SelectedPlacementViewportState {
+            resolved_identity: Some(SelectedPlacementMeshIdentity {
+                scene_id: draft.scene_id.clone(), placement_id: "角色".into(), whole_instance: true,
+                node_path: Vec::new(), mesh_name: String::new(),
+            }),
+            resolution: PlacementMeshResolution::Ready,
+            source_entities: vec![source],
+            ..default()
+        })
+        .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
+        app.update();
+        let overlay = app.world().resource::<SelectedPlacementViewportState>().highlight_entities[0];
+        let skin = app.world().get::<SkinnedMesh>(overlay).expect("透明覆盖必须带原角色的骨骼绑定");
+        assert_eq!(skin.inverse_bindposes, inverse_bindposes);
+        assert_eq!(skin.joints, vec![joints[0]]);
+
+        // 同一个网格切到另一骨架时复用覆盖槽，同时把姿势来源切到新的关节实体。
+        let other = app.world_mut().spawn((
+            Mesh3d(skinned), ChildOf(parent), InheritedVisibility::VISIBLE,
+            SkinnedMesh { inverse_bindposes, joints: vec![joints[1]] },
+        )).id();
+        app.world_mut().resource_mut::<SelectedPlacementViewportState>().source_entities[0] = other;
+        app.update();
+        assert_eq!(app.world().get::<SkinnedMesh>(overlay).unwrap().joints, vec![joints[1]]);
+        app.world_mut().get_mut::<SkinnedMesh>(other).unwrap().joints[0] = joints[0];
+        app.update();
+        assert_eq!(app.world().get::<SkinnedMesh>(overlay).unwrap().joints, vec![joints[0]]);
+
+        app.world_mut().entity_mut(other).remove::<SkinnedMesh>();
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(overlay), Some(&Visibility::Hidden));
+        app.world_mut().entity_mut(other).insert(Mesh3d(rigid.clone()));
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(overlay).unwrap().0, rigid);
+        assert!(app.world().get::<SkinnedMesh>(overlay).is_none());
+        assert_eq!(app.world().get::<Visibility>(overlay), Some(&Visibility::Inherited));
     }
 }

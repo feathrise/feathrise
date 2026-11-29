@@ -35,7 +35,12 @@ const SCENE_TREE_STARTUP: &str = "FEATHRISE_SCENE_TREE_STARTUP_VALIDATION";
 const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
 
 fn scene_tree_validation_mode() -> Option<String> {
-    std::env::var(SCENE_TREE_STARTUP).ok().filter(|mode| matches!(mode.as_str(), "1" | "lights" | "glb" | "environment"))
+    std::env::var(SCENE_TREE_STARTUP).ok()
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment") || is_scene_tree_glb_mode(mode))
+}
+
+fn is_scene_tree_glb_mode(mode: &str) -> bool {
+    matches!(mode, "glb" | "skinned-glb")
 }
 
 fn uses_scene_tree_fixture() -> bool {
@@ -43,7 +48,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    matches!(std::env::var(SCENE_TREE_STARTUP).as_deref(), Ok("glb" | "environment"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || mode == "environment")
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -89,7 +94,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let started = Instant::now();
     let scene_tree_mode = scene_tree_validation_mode();
     let scene_tree_startup = scene_tree_mode.is_some();
-    let scene_tree_glb = scene_tree_mode.as_deref() == Some("glb");
+    let scene_tree_glb = scene_tree_mode.as_deref().is_some_and(is_scene_tree_glb_mode);
     let animation_edit = std::env::var(ANIMATION_EDIT_VALIDATION).as_deref() == Ok("1");
     let animation_workspaces = std::env::var(animation_workspaces::ENABLE).as_deref() == Ok("1");
     let motion_triggers = animation_workspaces && std::env::var("FEATHRISE_MOTION_TRIGGER_VALIDATION").as_deref() == Ok("1");
@@ -571,11 +576,12 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
 #[cfg(windows)]
 fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>, mode: &str) -> Result<(), String> {
     let label = "独立工程 A";
-    let root = project_template::create_with_control(&work.join(label), label, repository, control)?;
+    let name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| label.into());
+    let root = project_template::create_with_control(&work.join(label), &name, repository, control)?;
     fixture::prepare(&root, label)?;
     steps.push(json!({"stage":"create_owned_scene_tree_startup_fixture","passed":true,"root":root}));
-    if mode == "glb" {
-        return run_scene_tree_glb(&root, work, target, control, steps);
+    if is_scene_tree_glb_mode(mode) {
+        return run_scene_tree_glb(&root, work, target, control, steps, mode);
     }
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(&root, target, &output, control, mode)?;
@@ -832,12 +838,23 @@ fn run_scene_tree_glb(
     target: &Path,
     control: &BuildControl,
     steps: &mut Vec<Value>,
+    mode: &str,
 ) -> Result<(), String> {
-    const SOURCE: &str = "scene/probe.glb";
     const GROUP: &str = "验收根目录";
+    let skinned = mode == "skinned-glb";
+    let source = if skinned { "scene/skinned_animated_rig.glb" } else { "scene/probe.glb" };
     let fixture = project::open(root)?;
     let asset_root = &fixture.context.asset_roots[0];
-    let source_path = asset_root.join(SOURCE);
+    let source_path = asset_root.join(source);
+    if skinned {
+        use std::io::Write;
+        // 复用动画预览的蒙皮夹具，保留普通场景验收使用的静态探针。
+        fs::OpenOptions::new().write(true).create_new(true).open(&source_path)
+            .and_then(|mut file| file.write_all(include_bytes!(
+                "../crates/feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"
+            )))
+            .map_err(|error| error.to_string())?;
+    }
     let scene_path = asset_root.join(fixture::MODEL_SURFACE_SOURCE);
     let source_before = fs::read(&source_path).map_err(|error| error.to_string())?;
     let before = feathrise_scene_content::read_scene_placements(
@@ -845,13 +862,13 @@ fn run_scene_tree_glb(
         fixture::MODEL_SURFACE_SOURCE,
     )?;
     // 夹具已有同源摆放，必须通过新增稳定 ID 区分这次选择和原场景里的引用。
-    let existing: Vec<_> = before.placements.iter().filter(|record| record.asset_path == SOURCE).collect();
-    if existing.is_empty() || existing.iter().any(|record| record.editor.group == GROUP) {
+    let existing: Vec<_> = before.placements.iter().filter(|record| record.asset_path == source).collect();
+    if (!skinned && existing.is_empty()) || existing.iter().any(|record| record.editor.group == GROUP) {
         return Err("场景树夹具缺少原同源引用，或目标文件夹已包含源模型".into());
     }
 
     let output = work.join("editor-1");
-    let (_, observed) = save_scene_tree(root, target, &output, control, "glb")?;
+    let (_, observed) = save_scene_tree(root, target, &output, control, mode)?;
     let proof = &observed["author_save"];
     if proof["original_save_sequence"].as_u64().and_then(|sequence| sequence.checked_add(1))
         != proof["successful_save_sequence"].as_u64()
@@ -861,9 +878,10 @@ fn run_scene_tree_glb(
     let startup = &proof["scene_tree"]["startup"];
     let chosen = &startup["chosen_glb"];
     let id = chosen["id"].as_str().filter(|id| !id.is_empty()).ok_or("缺少文件窗口添加的 GLB ID")?;
-    let identity = json!({"id":id,"asset_path":SOURCE,"group":GROUP});
+    let identity = json!({"id":id,"asset_path":source,"group":GROUP});
     if chosen != &identity || proof["new_placement_id"] != id
         || startup["visible_tree_row"] != true || startup["rendered_instance"] != true
+        || (skinned && startup["skinned_highlight"] != true)
         || before.placements.iter().any(|record| record.id == id)
     {
         return Err(format!("首窗未将新 GLB 放到目标树行：{chosen}"));
@@ -878,8 +896,8 @@ fn run_scene_tree_glb(
     let extras = &document["extras"];
     if before.scene_id.as_str() != "M1-SAMPLE" || saved.scene_id != before.scene_id
         || saved.placements.len() != before.placements.len() + 1
-        || added.asset_path != SOURCE || added.editor.group != GROUP || !added.asset_target.is_scene0()
-        || saved.placements.iter().filter(|record| record.asset_path == SOURCE).count() != existing.len() + 1
+        || added.asset_path != source || added.editor.group != GROUP || !added.asset_target.is_scene0()
+        || saved.placements.iter().filter(|record| record.asset_path == source).count() != existing.len() + 1
         || !existing.iter().all(|old| saved.placements.iter().any(|record| record.id == old.id
             && record.asset_path == old.asset_path && record.asset_target == old.asset_target
             && record.editor.group == old.editor.group))
@@ -896,11 +914,12 @@ fn run_scene_tree_glb(
         "screenshot":screenshot,"report":observed}));
 
     let output = work.join("editor-2");
-    let reopened = reopen_tree(root, target, &output, control, Some("glb"))?;
+    let reopened = reopen_tree(root, target, &output, control, Some(mode))?;
     let document = &reopened["current_author_document"];
     let tree = &document["reopened_source_node"];
     if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
         || tree["chosen_glb"] != identity || tree["visible_tree_row"] != true || tree["rendered_instance"] != true
+        || (skinned && tree["skinned_highlight"] != true)
         || fs::read(&scene_path).map_err(|error| error.to_string())? != saved_bytes
         || fs::read(&source_path).map_err(|error| error.to_string())? != source_before
     {

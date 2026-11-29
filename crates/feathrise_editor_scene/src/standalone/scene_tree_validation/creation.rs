@@ -252,7 +252,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 NestedGlb => model_exists(NESTED_GLB, ROOT_FOLDER),
                 DisposableGlb => model_exists(DELETED_GLB, ROOT_FOLDER),
                 ChooseGlb => draft.placements.placements.iter().any(|item| {
-                    item.asset_path == ASSET_PATH && item.editor.group == ROOT_FOLDER && item.asset_target.is_scene0()
+                    item.asset_path == chosen_glb::asset_path() && item.editor.group == ROOT_FOLDER && item.asset_target.is_scene0()
                 }),
                 SourceFolder => source_folder_exists(),
                 RemoveSourceFolder => !source_folder_exists(),
@@ -345,7 +345,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
         }
         Stage::PickFile(frame) => {
             let Some((id, _)) = ready_picker(world) else { return Ok(false); };
-            let Some(row) = picker_row(world, id, ASSET_PATH) else { return Ok(false); };
+            let Some(row) = picker_row(world, id, chosen_glb::asset_path()) else { return Ok(false); };
             click_control(world, row, frame)?.map_or(Stage::ConfirmFile(0), Stage::PickFile)
         }
         Stage::ConfirmFile(frame) => {

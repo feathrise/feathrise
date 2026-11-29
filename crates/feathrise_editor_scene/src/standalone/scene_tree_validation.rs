@@ -102,7 +102,7 @@ pub(super) enum Step {
     ChildFolderName(u8),
     ChildFolderCreated,
     CreateObjects(creation::Stage),
-    ChosenGlb(u8),
+    ChosenGlb(chosen_glb::Check),
     DragFolder { drop: FolderDrop, frame: u8 },
     FolderDropped(FolderDrop),
     NestedFolderScreenshot,
@@ -144,7 +144,7 @@ fn lights_only() -> bool {
 }
 
 pub(super) fn choose_glb_only() -> bool {
-    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("glb")
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("glb" | "skinned-glb"))
 }
 
 pub(super) fn preflight(project: &Path, scene: &SceneId) -> Result<(), String> {
@@ -574,7 +574,7 @@ pub(super) fn advance(
         }
         Step::CreateObjects(mut stage) => {
             *step = if creation::advance(world, &mut stage, cube, revision, pulse)? {
-                if choose_glb_only() { Step::ChosenGlb(0) }
+                if choose_glb_only() { Step::ChosenGlb(default()) }
                 else { Step::DragFolder { drop: FolderDrop::IntoParent, frame: 0 } }
             } else { Step::CreateObjects(stage) };
         }
