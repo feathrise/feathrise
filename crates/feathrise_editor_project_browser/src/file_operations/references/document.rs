@@ -1,7 +1,9 @@
 //! 仅替换结构化资产字段的原文字节。场景 GLB 解开摆放 extras 的内层 JSON，保留全部其他块和二进制。
 
 use super::Moves;
-use feathrise_editor_assets::{glb_metadata, json_fields::{authored_asset_field, placement_node, visit_strings}};
+use feathrise_editor_assets::{glb_metadata, json_fields::{
+    AuthoredAssetReference, AuthoredJsonDocument, placement_asset_field, placement_node, visit_strings,
+}};
 pub(super) use feathrise_editor_assets::json_fields::authored_reference_document as supported;
 use feathrise_scene_content::ScenePlacementAssetTarget;
 use serde_json::Value;
@@ -90,6 +92,7 @@ pub(super) fn rewrite_as(path: &Path, kind: &Path, root: &Path, moves: &Moves, s
 
 fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn Fn(&Path) -> Option<PathBuf>, exact: bool, prepare: bool, cancel: &dyn Fn() -> bool) -> Result<Rewrite, String> {
     let glb = kind.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"));
+    let document_kind = AuthoredJsonDocument::from_path(kind);
     let (bytes, tail) = if glb {
         let (json, tail, len) = glb_metadata::json_prefix(path, u64::from(u32::MAX), None)?;
         (json, Some((tail, len)))
@@ -104,7 +107,7 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
     let mut fragments = BTreeSet::new();
     let mut unrepresentable = false;
     let inspect_bindings = exact && !prepare;
-    let mut remap = |value: &str, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
+    let mut remap = |value: &str, reference: AuthoredAssetReference, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
         let (physical, fragment) = value.find('#').map_or((value, ""), |i| value.split_at(i));
         if physical.is_empty() || physical.contains(['\\', ':']) || physical.split('/').any(|c| c.is_empty() || c == "." || c == "..")
             || !Path::new(physical).components().all(|c| matches!(c, Component::Normal(_))) { return None; }
@@ -125,18 +128,17 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         count += 1;
         if inspect_bindings && let Some(label) = fragment.strip_prefix('#') { fragments.insert(label.to_owned()); }
         let relative = target.strip_prefix(root).ok().and_then(Path::to_str);
-        let Some(relative) = relative.filter(|s| !s.is_empty() && !s.contains('#')) else {
+        // 搬移可以改变扩展名；引用确认只写回 SDK 能按原类型装载的资产。
+        let Some(relative) = relative.filter(|s| !s.is_empty() && !s.contains('#') && reference.accepts_target(s, fragment)) else {
             unrepresentable = true; return None;
         };
         // 外层表示命中，只有暂存阶段才需要生成内层的替换字符串。
         Some(prepare.then(|| format!("{}{fragment}", relative.replace('\\', "/"))))
     };
     let is_catalog = kind.file_name().is_some_and(|n| n == "catalog.scene_catalog.json");
-    let records = kind.file_name().and_then(|n| n.to_str()).and_then(|name| {
-        if name.ends_with(".scene_placements.json") { Some("placements") }
-        else if name.ends_with(".building_presets.json") { Some("presets") }
-        else { None }
-    });
+    let records = if matches!(document_kind, AuthoredJsonDocument::ScenePlacements) { Some("placements") }
+        else if kind.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.ends_with(".building_presets.json")) { Some("presets") }
+        else { None };
     let mut matched_records = Vec::new();
     let mut edits = Vec::new();
     visit_strings(text, None, cancel, |pointer, key, value, range| {
@@ -144,8 +146,10 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
             if placement_node(pointer).is_none() { return Ok(()); }
             let mut inner = Vec::new();
             visit_strings(value, None, cancel, |pointer, _, path, range| {
-                if pointer == "/asset_path" && let Some(replacement) = remap(path, &mut fragments) {
-                    if inspect_bindings {
+                let Some(reference) = placement_asset_field(pointer) else { return Ok(()); };
+                if let Some(replacement) = remap(path, reference, &mut fragments) {
+                    if inspect_bindings && pointer == "/asset_path" {
+                        // GLB 子资产标签只约束模型替换，动画控制器是独立的 JSON 资产。
                         let record = serde_json::from_str(value).map_err(|e| e.to_string())?;
                         require_target(&record, path.contains('#'), &mut fragments)?;
                     }
@@ -154,9 +158,10 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
                 Ok(())
             })?;
             (!inner.is_empty()).then(|| replace_ranges(value, &inner))
-        } else if authored_asset_field(key) || key == "asset_roots"
-            || is_catalog && key == "folder" && pointer.starts_with("/scenes/") {
-            let matched = remap(value, &mut fragments);
+        } else if let Some(reference_kind) = document_kind.asset_field(key, pointer)
+            .or_else(|| (key == "asset_roots" || is_catalog && key == "folder" && pointer.starts_with("/scenes/")).then_some(AuthoredAssetReference::Asset))
+        {
+            let matched = remap(value, reference_kind, &mut fragments);
             if inspect_bindings && matched.is_some() && key == "asset_path"
                 && let Some((list, index)) = pointer.strip_prefix('/').and_then(|s| s.strip_suffix("/asset_path")).and_then(|s| s.split_once('/'))
                 && records == Some(list) && let Ok(index) = index.parse::<usize>() {

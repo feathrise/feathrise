@@ -314,3 +314,94 @@ fn directory_claimed_by_another_writer_is_left_intact() {
     assert!(result.is_err());
     assert_eq!(fs::read(fixture.root.join("scenes/已被占用/保留.txt")).unwrap(), b"preexisting");
 }
+
+#[test]
+fn copy_reopens_private_animation_controller_dependencies_in_both_placement_formats() {
+    use feathrise_scene::character_animation::{ClipRef, ControllerDefinition, Layer, LayerKind, Mask, State};
+
+    const RIG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
+    let rig_json: Value = serde_json::from_slice(&Glb::from_slice(RIG).unwrap().json).unwrap();
+    let clip = rig_json["animations"][0]["name"].as_str().unwrap();
+    let public_controller = "config/公共.animation_controller.json";
+    let public_rig = "models/公共动作.glb";
+    let private_controller = "角色.animation_controller.json";
+    let private_rig = "角色动作.glb";
+
+    for glb in [false, true] {
+        let fixture = Fixture::new(!glb, glb);
+        let source = &fixture.source;
+        let owned_controller = format!("{}/{private_controller}", source.folder);
+        let owned_rig = format!("{}/{private_rig}", source.folder);
+        let state = |id: &str, path: &str| State {
+            id: id.into(), name: id.into(), clip: Some(ClipRef { path: path.into(), name: clip.into() }),
+            looping: true, position: [0.0; 2], mask: Mask::FullBody,
+        };
+        let controller = ControllerDefinition {
+            preview_model: Some(owned_rig.clone()),
+            layers: vec![Layer { kind: LayerKind::Base, initial: "private".into(), transitions: Vec::new(),
+                states: vec![state("private", &owned_rig), state("shared", public_rig)],
+            }],
+            ..ControllerDefinition::empty()
+        };
+        controller.validate().unwrap();
+        fixture.write_json(&owned_controller, &controller);
+        fixture.write_json(public_controller, &ControllerDefinition::empty());
+        fixture.write(&owned_rig, RIG);
+        fixture.write(public_rig, RIG);
+
+        let placement = |id: &str, controller: &str, rig: &str| {
+            let mut record = crate::viewport::placement_move::interaction_tests::record();
+            record.id = id.into();
+            record.asset_path = rig.into();
+            record.water_surfaces.clear();
+            assert!(record.asset_target.set_animation_controller(Some(controller.into())));
+            record
+        };
+        let placements = ScenePlacementsAsset {
+            scene_id: source.id.clone(),
+            placements: vec![placement("private", &owned_controller, &owned_rig),
+                placement("shared", public_controller, public_rig)],
+            ..Default::default()
+        };
+        let source_placements = source.placements_path();
+        if glb {
+            fixture.write(&source_placements, &write_scene_placements_glb(&placements, &source_placements, None).unwrap());
+        } else {
+            // 自定义备注可以包含同名字段，只有正式摆放的绑定需要重绑。
+            let mut raw = serde_json::to_value(&placements).unwrap();
+            raw["placements"][0]["notes"] = json!({"asset_target":{"animation_controller":owned_controller}});
+            raw["placements"][0]["asset_target/animation_controller"] = json!(owned_controller);
+            fixture.write_json(&source_placements, &raw);
+        }
+        let original_controller = fs::read(fixture.root.join(&owned_controller)).unwrap();
+        let original_placements = fs::read(fixture.root.join(&source_placements)).unwrap();
+
+        let copied = fixture.copy("带动作场景副本");
+        let copy_controller = format!("{}/{private_controller}", copied.folder);
+        let copy_rig = format!("{}/{private_rig}", copied.folder);
+        let catalog: SceneCatalogAsset = serde_json::from_value(fixture.read_json(SCENE_CATALOG_ASSET_PATH)).unwrap();
+        let registered = catalog.scenes.iter().find(|scene| scene.id == copied.scene_id).unwrap();
+        let copy_placements = registered.placements_path();
+        let bytes = fs::read(fixture.root.join(&copy_placements)).unwrap();
+        if !glb {
+            let raw: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(raw["placements"][0]["notes"]["asset_target"]["animation_controller"], owned_controller);
+            assert_eq!(raw["placements"][0]["asset_target/animation_controller"], owned_controller);
+        }
+        let loaded = read_scene_placements(&bytes, &copy_placements).unwrap();
+        assert_eq!(loaded.scene_id, copied.scene_id);
+        let bound_controller = |id| loaded.placements.iter().find(|record| record.id == id)
+            .unwrap().asset_target.animation_controller().unwrap();
+        // 两跳引用按正式读法重开。私有动作变更根，公共动作和片段名称沿用原记录。
+        assert_eq!(bound_controller("private"), copy_controller);
+        assert_eq!(bound_controller("shared"), public_controller);
+        let reopened: ControllerDefinition = serde_json::from_value(fixture.read_json(bound_controller("private"))).unwrap();
+        reopened.validate().unwrap();
+        assert_eq!(reopened.preview_model.as_deref(), Some(copy_rig.as_str()));
+        assert_eq!(reopened.layers[0].states, [state("private", &copy_rig), state("shared", public_rig)]);
+        assert_eq!(fs::read(fixture.root.join(copy_rig)).unwrap(), RIG);
+        assert_eq!(fs::read(fixture.root.join(&owned_controller)).unwrap(), original_controller);
+        assert_eq!(fs::read(fixture.root.join(&source_placements)).unwrap(), original_placements);
+    }
+}

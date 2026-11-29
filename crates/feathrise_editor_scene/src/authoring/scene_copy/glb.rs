@@ -5,7 +5,7 @@ use super::{
     content::{CopyPaths, Documents},
     filesystem::{self, CopyEntry},
 };
-use feathrise_editor_assets::{files::decode_gltf_uri, glb_metadata};
+use feathrise_editor_assets::{files::decode_gltf_uri, glb_metadata, json_fields::AuthoredJsonDocument};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::{Read, Seek, SeekFrom, Write}, sync::atomic::AtomicBool};
@@ -81,7 +81,7 @@ fn rebind_scene_root(documents: &Documents, document: &mut Value) -> Result<usiz
         let Some(value) = node.get_mut("extras").and_then(|extras| extras.get_mut("feathrise_placement")) else { continue; };
         let Some(raw) = value.as_str() else { continue; };
         let mut placement = serde_json::from_str(raw).map_err(|error| format!("场景 GLB 的摆放属性无效：{error}"))?;
-        documents.rewrite_paths("", &mut placement);
+        documents.rewrite_paths(&mut placement, AuthoredJsonDocument::PlacementExtra);
         *value = Value::String(serde_json::to_string(&placement).map_err(|error| error.to_string())?);
     }
     Ok(index)

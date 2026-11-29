@@ -1,17 +1,25 @@
 //! 从完整验证的 JSON 中定位字符串原文。引用搜索和资产搬移共用字段规则与精确字节范围。
 
 use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
-use std::{cell::Cell, fmt, io::Read, ops::Range};
+use std::{cell::Cell, fmt::{self, Write as _}, io::Read, ops::Range, path::Path};
 
 pub fn asset_path_field(key: &str) -> bool {
     key == "path" || key.ends_with("_path") || key.ends_with("_paths")
 }
 
 /// 文件整理和缺失检查共用可写范围。名称、节点路径和任意用户文本仍可用于搜索。
-pub fn authored_reference_document(path: &std::path::Path) -> bool {
+pub fn authored_reference_document(path: &Path) -> bool {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-    name.eq_ignore_ascii_case("scene.glb") || name.ends_with(".json")
+    animation_controller_document(path) || name.eq_ignore_ascii_case("scene.glb") || name.ends_with(".json")
         && (name.contains(".scene_") || name.contains(".map_") || name.ends_with("presets.json") || name.ends_with(".preset.json"))
+}
+
+fn animation_controller_document(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".animation_controller.json"))
+}
+
+fn scene_placements_document(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".scene_placements.json"))
 }
 
 pub fn authored_asset_field(key: &str) -> bool {
@@ -21,9 +29,84 @@ pub fn authored_asset_field(key: &str) -> bool {
         || key.ends_with("_texture") || key.ends_with("_source") || key.ends_with("_array")
 }
 
+#[derive(Clone, Copy)]
+pub enum AuthoredAssetReference {
+    Asset,
+    AnimationController,
+    AnimationModel,
+}
+
+impl AuthoredAssetReference {
+    pub fn accepts_target(self, path: &str, fragment: &str) -> bool {
+        match self {
+            Self::Asset => true,
+            Self::AnimationController => fragment.is_empty() && animation_controller_document(Path::new(path)),
+            Self::AnimationModel => fragment.is_empty() && path.rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("glb")),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum AuthoredJsonDocument {
+    Generic,
+    ScenePlacements,
+    PlacementExtra,
+    AnimationController,
+}
+
+impl AuthoredJsonDocument {
+    pub fn from_path(path: &Path) -> Self {
+        if scene_placements_document(path) { Self::ScenePlacements }
+        else if animation_controller_document(path) { Self::AnimationController }
+        else { Self::Generic }
+    }
+
+    /// 复制、整理和缺失重关联共用字段语义。控制器的备注、骨骼和片段名保持原值。
+    pub fn asset_field(self, key: &str, pointer: &str) -> Option<AuthoredAssetReference> {
+        let specific = match self {
+            Self::ScenePlacements => array_entry_tail(pointer, "/placements").and_then(placement_asset_field),
+            Self::PlacementExtra => placement_asset_field(pointer),
+            Self::AnimationController if pointer == "/preview_model"
+                || array_entry_tail(pointer, "/layers").and_then(|layer| array_entry_tail(layer, "/states"))
+                    == Some("/clip/path") => Some(AuthoredAssetReference::AnimationModel),
+            _ => None,
+        };
+        specific.or_else(|| authored_asset_field(key).then_some(AuthoredAssetReference::Asset))
+    }
+}
+
+fn array_entry_tail<'a>(pointer: &'a str, field: &str) -> Option<&'a str> {
+    let entry = pointer.strip_prefix(field)?.strip_prefix('/')?;
+    let slash = entry.find('/')?;
+    entry[..slash].parse::<usize>().ok()?;
+    Some(&entry[slash..])
+}
+
+/// 相对于已识别的正式摆放记录，确定可迁移的文件级引用。
+pub fn placement_asset_field(pointer: &str) -> Option<AuthoredAssetReference> {
+    match pointer {
+        "/asset_path" => Some(AuthoredAssetReference::Asset),
+        "/asset_target/animation_controller" => Some(AuthoredAssetReference::AnimationController),
+        _ => None,
+    }
+}
+
 /// 只识别 glTF 节点上由场景作者保存的摆放 extras。
 pub fn placement_node(pointer: &str) -> Option<usize> {
     pointer.strip_prefix("/nodes/")?.strip_suffix("/extras/feathrise_placement")?.parse().ok()
+}
+
+/// DOM 改写和精确字节定位采用相同的 JSON Pointer 转义，属性名中的斜杠仍属于同一段。
+pub fn push_pointer_key(pointer: &mut String, key: &str) {
+    pointer.push('/');
+    for ch in key.chars() {
+        match ch { '~' => pointer.push_str("~0"), '/' => pointer.push_str("~1"), ch => pointer.push(ch) }
+    }
+}
+
+pub fn push_pointer_index(pointer: &mut String, index: usize) {
+    let _ = write!(pointer, "/{index}");
 }
 
 /// 数组元素沿用所属字段。调用者可以设置自己的查询预算，或在后台按文件完整处理。
@@ -84,10 +167,7 @@ impl<'de> Visitor<'de> for Seed<'_, '_> {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
         while let Some(key) = map.next_key::<String>()? {
             let len = self.walker.pointer.len();
-            self.walker.pointer.push('/');
-            for ch in key.chars() {
-                match ch { '~' => self.walker.pointer.push_str("~0"), '/' => self.walker.pointer.push_str("~1"), ch => self.walker.pointer.push(ch) }
-            }
+            push_pointer_key(&mut self.walker.pointer, &key);
             self.walker.check_limit().map_err(M::Error::custom)?;
             map.next_value_seed(Seed { walker: self.walker, key: &key, start: 0 })?;
             self.walker.pointer.truncate(len);
@@ -97,7 +177,7 @@ impl<'de> Visitor<'de> for Seed<'_, '_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         for index in 0usize.. {
             let len = self.walker.pointer.len();
-            self.walker.pointer.push_str(&format!("/{index}"));
+            push_pointer_index(&mut self.walker.pointer, index);
             self.walker.check_limit().map_err(A::Error::custom)?;
             let next = seq.next_element_seed(Seed { walker: self.walker, key: self.key, start: 0 })?;
             self.walker.pointer.truncate(len);

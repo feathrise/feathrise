@@ -2,6 +2,7 @@
 
 use super::{constants::MAX_PATH_BYTES, references, types::Hit, worker};
 use bevy::tasks::AsyncComputeTaskPool;
+use feathrise_editor_assets::json_fields::{AuthoredJsonDocument, placement_asset_field, placement_node, visit_strings};
 use std::{
     path::{Component, Path},
     sync::{
@@ -78,10 +79,12 @@ pub(super) async fn check_file(
     cancel: Arc<AtomicBool>,
 ) -> Result<(Vec<Hit>, bool), String> {
     let parsing_cancel = cancel.clone();
-    let glb = Path::new(source).file_name().is_some_and(|n| n.eq_ignore_ascii_case("scene.glb"));
+    let source = Path::new(source);
+    let glb = source.file_name().is_some_and(|n| n.eq_ignore_ascii_case("scene.glb"));
+    let document = AuthoredJsonDocument::from_path(source);
     let (paths, mut limited) = AsyncComputeTaskPool::get()
         .spawn(async move { if glb { scene_references(&text, &parsing_cancel) }
-            else { references::collect_json(&text, MAX_PATHS_PER_FILE, &parsing_cancel) } })
+            else { references::collect_json(&text, document, MAX_PATHS_PER_FILE, &parsing_cancel) } })
         .await?; // 完整语法通过后才做元数据检查，坏JSON不产生半份诊断。
     let mut hits = Vec::new();
     for reference in paths {
@@ -125,17 +128,16 @@ pub(super) async fn check_file(
 }
 
 fn scene_references(text: &str, cancel: &AtomicBool) -> Result<(Vec<references::PathReference>, bool), String> {
-    use feathrise_editor_assets::json_fields::{placement_node, visit_strings};
     let mut paths = Vec::new();
     let mut limited = false;
     let stopped = || cancel.load(Ordering::Relaxed);
     visit_strings(text, None, &stopped, |pointer, _, placement, outer| {
         let Some(node) = placement_node(pointer) else { return Ok(()); };
         visit_strings(placement, None, &stopped, |field, _, path, _| {
-            if field != "/asset_path" || path.is_empty() { return Ok(()); }
+            if placement_asset_field(field).is_none() || path.is_empty() { return Ok(()); }
             if paths.len() == MAX_PATHS_PER_FILE { limited = true; return Ok(()); }
             paths.push(references::PathReference { path: path.into(), authored: true, hit: Hit { missing_path: None,
-                line: 0, column: 0, range: outer.clone(), snippet: format!("节点 {node} · asset_path") } });
+                line: 0, column: 0, range: outer.clone(), snippet: format!("节点 {node} · {}", field.trim_start_matches('/')) } });
             Ok(())
         })
     })?;

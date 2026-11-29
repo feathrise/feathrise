@@ -295,13 +295,13 @@ fn reference_body(plan: &ReferencePreview, page: usize, english: bool) -> String
     }
     let total = plan.documents.len();
     let pages = total.div_ceil(REFERENCE_PAGE);
-    lines.push(if english { format!("{total} affected files · {}/{pages}", page + 1) } else { format!("受影响的场景和预设共 {total} 份 · 第 {}／{pages} 页", page + 1) });
+    lines.push(if english { format!("{total} affected files · {}/{pages}", page + 1) } else { format!("受影响的文件共 {total} 份 · 第 {}／{pages} 页", page + 1) });
     for doc in plan.documents.iter().skip(page * REFERENCE_PAGE).take(REFERENCE_PAGE) {
         lines.push(format!("{}  ×{}", doc.path.strip_prefix(&plan.root).unwrap_or(&doc.path).display(), doc.matches));
     }
     if plan.unrepresentable {
-        lines.push(if english { "The destination cannot be stored as an asset reference. Moving files only leaves references at their old paths." }
-            else { "目标无法表示为资产引用。选择「仅移动文件」将保留文档中的旧路径。" }.into());
+        lines.push(if english { "The destination path or file format cannot be used by these references. Moving files only leaves references at their old paths." }
+            else { "目标路径或文件格式无法用于这些引用。选择「仅移动文件」将保留文档中的旧路径。" }.into());
     }
     lines.join("\n")
 }

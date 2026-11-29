@@ -5,7 +5,9 @@ use super::{
     filesystem::{self, CopyEntry}, glb, read_file,
     safe_asset_path,
 };
-use feathrise_editor_assets::json_fields::{authored_asset_field, authored_reference_document};
+use feathrise_editor_assets::json_fields::{
+    AuthoredJsonDocument, authored_reference_document, push_pointer_index, push_pointer_key,
+};
 use feathrise_scene_content::{SceneCatalogEntry, SceneId, SceneManifestAsset, SceneVegetationAsset, authoring_io::bytes_hash};
 use serde_json::Value;
 use std::{
@@ -261,6 +263,7 @@ impl<'a> Documents<'a> {
     fn copy_json(&self, entry: &CopyEntry, destination: &Path, output: &mut File) -> Result<(), String> {
         let (mut document, bom) = self.read_json(&entry.source)?;
         let path = &entry.source;
+        let is_placements = !self.source.placements_glb && same_path(path, &self.source.placements_path());
         if same_path(path, &self.source.manifest_path()) {
             let manifest: SceneManifestAsset = serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
             if manifest.runtime_scene != "data_driven" {
@@ -288,7 +291,9 @@ impl<'a> Documents<'a> {
                 }
             }
         }
-        self.rewrite_paths("", &mut document);
+        let document_kind = if is_placements { AuthoredJsonDocument::ScenePlacements }
+            else { AuthoredJsonDocument::from_path(Path::new(path)) };
+        self.rewrite_paths(&mut document, document_kind);
         write_json(destination, output, &document, bom)
     }
 
@@ -310,15 +315,30 @@ impl<'a> Documents<'a> {
         Ok(())
     }
 
-    pub(super) fn rewrite_paths(&self, field: &str, data: &mut Value) {
+    pub(super) fn rewrite_paths(&self, data: &mut Value, kind: AuthoredJsonDocument) {
+        self.rewrite_path_fields(data, "", &mut String::new(), kind);
+    }
+
+    fn rewrite_path_fields(&self, data: &mut Value, field: &str, pointer: &mut String, kind: AuthoredJsonDocument) {
+        // 通用文档只依赖字段名。正式摆放或控制器沿同一遍历提供结构位置。
+        let needs_pointer = !matches!(kind, AuthoredJsonDocument::Generic);
+        let depth = pointer.len();
         match data {
             Value::Object(fields) => {
-                for (field, value) in fields { self.rewrite_paths(field, value); }
+                for (field, value) in fields {
+                    if needs_pointer { push_pointer_key(pointer, field); }
+                    self.rewrite_path_fields(value, field, pointer, kind);
+                    pointer.truncate(depth);
+                }
             }
             Value::Array(values) => {
-                for value in values { self.rewrite_paths(field, value); }
+                for (index, value) in values.iter_mut().enumerate() {
+                    if needs_pointer { push_pointer_index(pointer, index); }
+                    self.rewrite_path_fields(value, field, pointer, kind);
+                    pointer.truncate(depth);
+                }
             }
-            Value::String(value) if authored_asset_field(field) || matches!(field, "asset_roots" | "sample_blocks") => {
+            Value::String(value) if kind.asset_field(field, pointer).is_some() || matches!(field, "asset_roots" | "sample_blocks") => {
                 let (path, label) = asset_path_label(value);
                 let model_block = (field == "sample_blocks").then(|| {
                     safe_asset_path(self.paths.assets, path).ok()?.canonicalize().ok()

@@ -222,3 +222,135 @@ fn reference_move_rejects_replaced_source_and_requires_a_separate_files_only_cho
     assert!(f.path("assets/models/门#楼.glb").is_file());
     assert!(fs::read_to_string(f.path("assets/scenes/b/placements.scene_placements.json")).unwrap().contains("models/门.glb"));
 }
+
+#[test]
+fn reference_rename_and_move_keep_animation_controller_bindings() {
+    use feathrise_scene_content::{ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
+
+    let f = Fixture::new();
+    let root = f.path("assets");
+    let scene_path = "scenes/a/scene.glb";
+    let legacy_path = "scenes/b/placements.scene_placements.json";
+    let controller = "scenes/a/旧角色.animation_controller.json";
+    let renamed = "scenes/a/新角色.animation_controller.json";
+    let rig = "scenes/a/动作.glb";
+    let moved_rig = "models/动作.glb";
+    let public_rig = "models/公共动作.glb";
+    for dir in ["scenes/a", "scenes/b", "models"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let mut controller_doc = json!({"schema_version":1,"preview_model":rig,"upper_body_root":rig,
+        "parameters":[],"layers":[{"kind":"base","initial":"turn","transitions":[],"states":[
+            {"id":"turn","name":"转身","clip":{"path":rig,"name":"转身"},"looping":true,"position":[0,0],"mask":"full_body"},
+            {"id":"idle","name":"待机","clip":{"path":public_rig,"name":"待机"},"looping":true,"position":[0,0],"mask":"full_body"}
+        ]}]});
+    let controller_bytes = serde_json::to_vec_pretty(&controller_doc).unwrap();
+    fs::write(root.join(controller), &controller_bytes).unwrap();
+    // 文件整理只迁移资产字节，动作模型沿用可解析的标准夹具。
+    let rig_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
+    fs::write(root.join(rig), rig_bytes).unwrap();
+    fs::write(root.join(public_rig), rig_bytes).unwrap();
+    let mut placements: ScenePlacementsAsset = serde_json::from_value(json!({
+        "schema_version":2, "scene_id":"SCENE-a", "placements":[{
+            "id":"character","asset_path":public_rig,"asset_target":{"kind":"scene0","animation_controller":controller},
+            "translation":[0,0,0],"yaw_degrees":0,"scale":[1,1,1]
+        }]
+    })).unwrap();
+    fs::write(root.join(scene_path), write_scene_placements_glb(&placements, scene_path, None).unwrap()).unwrap();
+    placements.scene_id = feathrise_scene_content::SceneId::parse("SCENE-b").unwrap();
+    let mut legacy = serde_json::to_value(&placements).unwrap();
+    legacy["placements"][0]["notes"] = json!({"asset_target":{"animation_controller":controller}});
+    legacy["placements"][0]["asset_target/animation_controller"] = json!(controller);
+    fs::write(root.join(legacy_path), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let mut rename = request(&f, FileOperation::Rename { source: root.join(controller),
+        stamp: FileEntryStamp::Untracked, name: "新角色.animation_controller.json".into() });
+    let preview = inspect(&rename);
+    assert_eq!(preview.documents.len(), 2);
+    assert!(preview.documents.iter().all(|entry| entry.matches == 1));
+    rename.references = Some(ReferenceUpdate::Confirm(preview));
+    let (receipt, result) = run(rename, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 2);
+    assert!(!root.join(controller).exists());
+    assert_eq!(fs::read(root.join(renamed)).unwrap(), controller_bytes);
+    legacy["placements"][0]["asset_target"]["animation_controller"] = json!(renamed);
+    assert_eq!(fs::read(root.join(legacy_path)).unwrap(), serde_json::to_vec(&legacy).unwrap());
+    for path in [scene_path, legacy_path] {
+        let loaded = read_scene_placements(&fs::read(root.join(path)).unwrap(), path).unwrap();
+        assert_eq!(loaded.placements[0].asset_path, public_rig);
+        assert_eq!(loaded.placements[0].asset_target.animation_controller(), Some(renamed));
+    }
+
+    let mut move_rig = request(&f, FileOperation::Move { sources: vec![root.join(rig)].into(),
+        destination: root.join("models"), conflict: ConflictPolicy::KeepBoth });
+    let preview = inspect(&move_rig);
+    assert_eq!(preview.documents.len(), 1);
+    assert!(preview.documents[0].path.ends_with(renamed));
+    assert_eq!(preview.documents[0].matches, 2);
+    move_rig.references = Some(ReferenceUpdate::Confirm(preview));
+    let (receipt, result) = run(move_rig, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 1);
+    assert!(!root.join(rig).exists());
+    assert_eq!(fs::read(root.join(moved_rig)).unwrap(), rig_bytes);
+    controller_doc["preview_model"] = json!(moved_rig);
+    controller_doc["layers"][0]["states"][0]["clip"]["path"] = json!(moved_rig);
+    let moved_controller_bytes = serde_json::to_vec_pretty(&controller_doc).unwrap();
+    assert_eq!(fs::read(root.join(renamed)).unwrap(), moved_controller_bytes);
+
+    // 引用的格式由运行时约束。作者仍能明确选择只改物理名称，场景和控制器文档不被写坏。
+    for (source, invalid, count) in [(moved_rig, "动作.txt", 1), (renamed, "角色.txt", 2)] {
+        let mut rename = request(&f, FileOperation::Rename { source: root.join(source),
+            stamp: FileEntryStamp::Untracked, name: invalid.into() });
+        let preview = inspect(&rename);
+        assert!(preview.unrepresentable);
+        assert_eq!(preview.documents.len(), count);
+        rename.references = Some(ReferenceUpdate::Confirm(preview.clone()));
+        assert!(run(rename.clone(), false).1.unwrap_err().contains("文件格式"));
+        assert!(root.join(source).is_file());
+        rename.references = Some(ReferenceUpdate::FilesOnly(preview));
+        let (receipt, result) = run(rename, false);
+        result.unwrap();
+        assert_eq!(receipt.repaired_documents, 0);
+        assert!(!root.join(source).exists());
+        let path = root.join(source).with_file_name(invalid);
+        assert_eq!(fs::read(path).unwrap(), if source == renamed { &moved_controller_bytes[..] } else { rig_bytes });
+    }
+    for path in [scene_path, legacy_path] {
+        let loaded = read_scene_placements(&fs::read(root.join(path)).unwrap(), path).unwrap();
+        assert_eq!(loaded.placements[0].asset_target.animation_controller(), Some(renamed));
+    }
+
+    let mut relink = request(&f, FileOperation::Relink { missing: renamed.into(),
+        target: root.join("scenes/a/角色.txt"), stamp: FileEntryStamp::Untracked });
+    assert!(run(relink.clone(), false).1.unwrap_err().contains("文件格式"));
+    let relinked = "scenes/a/已恢复.animation_controller.json";
+    fs::write(root.join(relinked), &moved_controller_bytes).unwrap();
+    relink.operation = FileOperation::Relink { missing: renamed.into(), target: root.join(relinked), stamp: FileEntryStamp::Untracked };
+    let preview = inspect(&relink);
+    assert_eq!(preview.documents.len(), 2);
+    relink.references = Some(ReferenceUpdate::Confirm(preview));
+    let (receipt, result) = run(relink, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 2);
+    assert!(receipt.completed.is_empty());
+    for path in [scene_path, legacy_path] {
+        let loaded = read_scene_placements(&fs::read(root.join(path)).unwrap(), path).unwrap();
+        assert_eq!(loaded.placements[0].asset_target.animation_controller(), Some(relinked));
+    }
+
+    let mut relink = request(&f, FileOperation::Relink { missing: moved_rig.into(),
+        target: root.join(public_rig), stamp: FileEntryStamp::Untracked });
+    let preview = inspect(&relink);
+    assert_eq!(preview.documents.len(), 1);
+    assert_eq!(preview.documents[0].matches, 2);
+    relink.references = Some(ReferenceUpdate::Confirm(preview));
+    let (receipt, result) = run(relink, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 1);
+    controller_doc["preview_model"] = json!(public_rig);
+    controller_doc["layers"][0]["states"][0]["clip"]["path"] = json!(public_rig);
+    assert_eq!(fs::read(root.join(relinked)).unwrap(), serde_json::to_vec_pretty(&controller_doc).unwrap());
+}

@@ -89,6 +89,47 @@ fn missing_assets_json_escapes_use_decoded_path_and_original_string_range() {
 }
 
 #[test]
+fn missing_animation_assets_offer_relink_only_for_formal_bindings() {
+    use feathrise_scene_content::{ScenePlacementsAsset, write_scene_placements_glb};
+    use serde_json::json;
+
+    let fixture = Fixture::new();
+    let missing_controller = "config/缺失.animation_controller.json";
+    let missing_rig = "models/缺失动作.glb";
+    let placement_path = "scenes/a/scene.glb";
+    let legacy_path = "scenes/b/placements.scene_placements.json";
+    let controller_path = "config/已有.animation_controller.json";
+    fixture.write("models/model.glb", "模型文件存在");
+    let mut placement = json!({
+        "schema_version": 2, "scene_id": "SCENE-a", "placements": [{
+            "id": "character", "asset_path": "models/model.glb",
+            "asset_target": {"kind": "scene0", "animation_controller": missing_controller},
+            "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        }]
+    });
+    let formal: ScenePlacementsAsset = serde_json::from_value(placement.clone()).unwrap();
+    fixture.write(placement_path, write_scene_placements_glb(&formal, placement_path, None).unwrap());
+    placement["scene_id"] = json!("SCENE-b");
+    placement["placements"][0]["notes"] = json!({"asset_target":{"animation_controller":missing_controller}});
+    placement["placements"][0]["asset_target/animation_controller"] = json!(missing_controller);
+    fixture.write(legacy_path, serde_json::to_vec(&placement).unwrap());
+    fixture.write(controller_path, json!({
+        "preview_model": missing_rig, "upper_body_root": missing_rig,
+        "layers": [{"states": [{"clip": {"path": missing_rig, "name": missing_rig}}]}]
+    }).to_string());
+
+    let result = search(request(&fixture));
+    assert_eq!((result.scanned, result.checked_paths, result.hits), (3, 6, 4));
+    assert!(!result.limited && result.skipped == 0);
+    for (path, missing, count) in [(placement_path, missing_controller, 1),
+        (legacy_path, missing_controller, 1), (controller_path, missing_rig, 2)] {
+        let hits = &result.files.iter().find(|file| file.path == path).unwrap().hits;
+        assert_eq!(hits.len(), count);
+        assert!(hits.iter().all(|hit| hit.missing_path.as_deref() == Some(missing)));
+    }
+}
+
+#[test]
 fn missing_assets_invalid_json_depth_or_oversized_path_never_publish_partial_diagnostics() {
     let fixture = Fixture::new();
     fixture.write("config/bad.json", r#"{"path":"missing.glb", broken}"#);

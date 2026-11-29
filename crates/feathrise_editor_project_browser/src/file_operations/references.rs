@@ -43,7 +43,7 @@ pub(super) fn execute(
     if preview.documents.is_empty() || matches!(update, ReferenceUpdate::FilesOnly(_)) {
         return files::execute_plain(request, roots, control, receipt, current, Some(&preview));
     }
-    if preview.unrepresentable { return Err("目标在资产根外或名称含片段分隔符，请重新选择目标或明确选择仅移动文件".into()); }
+    if preview.unrepresentable { return Err("目标路径或文件格式无法用于这些引用，请重新选择目标或明确选择仅移动文件".into()); }
     let result = files::execute_plain(request, roots, control, receipt, current, Some(&preview));
     // 批处理中止后也必须结清已经真正移走的来源。其余来源仍使用原路径。
     let actual: Moves = receipt.completed.iter().filter(|c| !c.source_retained).filter_map(|c|
@@ -147,7 +147,10 @@ fn inspect(root: PathBuf, operation: &FileOperation, moves: Moves, control: &Con
         }
     }
     documents.sort_by(|a,b| a.path.cmp(&b.path));
-    if relink && let Some(target) = moves.values().next() { relink::check_target(target, &documents, &labels)?; }
+    if relink && let Some(target) = moves.values().next() {
+        if unrepresentable { return Err("替代资产的路径或文件格式无法用于这些引用".into()); }
+        relink::check_target(target, &documents, &labels)?;
+    }
     let documents_selection = documents.iter().map(|d| platform_path(&d.path)).collect::<Vec<_>>().into();
     Ok(ReferencePreview { root, operation: operation.clone(), moves, source_stamps, replacement_digest: None, documents, documents_selection, unrepresentable })
 }
