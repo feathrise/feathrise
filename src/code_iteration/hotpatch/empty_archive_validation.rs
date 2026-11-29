@@ -76,11 +76,10 @@ fn production_empty_archive_gate_cold_and_warm() {
                     return Err("夹具归属marker已变化".into());
                 }
                 validate_project(&project, &control)?;
-                prepare(&context, &project, &control)?;
                 let mut command = context.command(&project)?;
                 command.args(["build", "--fat-binary"]);
                 context.arguments(&mut command);
-                let raw = execute(&command, None, &project, &control, None)?;
+                let raw = execute(&command, None, &context, &project, &control, None)?;
                 write_new(&directory.join("dx.stdout.raw"), &raw)?;
                 let fat = compiler_output::parse_fat_output(&raw)?;
                 validate_artifacts(&fat.artifacts, &project, &target)?;

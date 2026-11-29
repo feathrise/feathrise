@@ -97,7 +97,7 @@ pub(super) fn focus(
     vegetation_events: Option<Res<Messages<AssetEvent<feathrise_scene_content::SceneVegetationAsset>>>>,
     mut vegetation_cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<feathrise_scene_content::SceneVegetationAsset>>>,
 ) {
-    if session.water_preset_delete_pending { return; } // 保持引用检查过的当前/停放槽稳定，后台载入句柄仍由原槽持有。
+    if session.preset_delete_pending() { return; } // 保持引用检查过的当前/停放槽稳定，后台载入句柄仍由原槽持有。
     editor.terrain_canvas_target = selection.selected.clone();
     let water_revision = session.water_revision;
     if let Some(draft) = session.draft.as_mut() {
@@ -158,6 +158,7 @@ pub(super) fn focus(
         } else {
             selection.selected.as_ref() == Some(&pending.object.id)
         };
+        let preserve_load_migration = session.is_unedited_load_migration_for(&pending.scene_id);
         if editor.open
             && may_adopt
             && session.revision == pending.revision
@@ -221,12 +222,7 @@ pub(super) fn focus(
                         selection.selected_index = Some(pending.index);
                         editor.terrain_canvas_target = Some(pending.object.id.clone());
                     }
-                    session.revision = session.revision.wrapping_add(1);
-                    // 完整画布切换统一使三个作者域的预览身份失效。
-                    session.surface_revision = session.surface_revision.wrapping_add(1);
-                    session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
-                    session.vegetation_structure_revision = session.vegetation_structure_revision.wrapping_add(1);
-                    session.water_revision = session.water_revision.wrapping_add(1);
+                    session.advance_terrain_canvas_revision(preserve_load_migration);
                     if let Some(candidates) = candidates.as_deref_mut() {
                         // 载入独立画布会推进作者修订，但已确认网格仍有效；同帧撤销旧点击资格并保留属性目标。
                         candidates.complete_terrain_canvas(&pending.object.id, pending.index, pending.revision, session.revision);
@@ -315,14 +311,7 @@ pub(super) fn focus(
         author_target.scene_id = Some(draft.scene_id.clone());
         author_target.terrain = None;
         if draft.terrain_documents.active.is_some() {
-            super::transitions::park(draft);
-            super::root_water::restore(draft);
-            super::root_vegetation::restore(draft);
-            session.revision = session.revision.wrapping_add(1);
-            session.surface_revision = session.surface_revision.wrapping_add(1);
-            session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
-            session.vegetation_structure_revision = session.vegetation_structure_revision.wrapping_add(1);
-            session.water_revision = session.water_revision.wrapping_add(1);
+            session.focus_root_terrain_canvas();
         }
         return;
     };

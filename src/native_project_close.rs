@@ -63,6 +63,39 @@ pub(crate) fn confirm_workspace_validation_close(mut state: ResMut<NativeProject
     }
 }
 
+#[cfg(feature = "validation")]
+pub(crate) fn install_workspace_validation_close(app: &mut App) {
+    app.add_systems(
+        Update,
+        (trace_workspace_validation_close, confirm_workspace_validation_close)
+            .chain()
+            .after(ProjectCloseInput)
+            .before(crate::native_play::request_exit),
+    );
+}
+
+/// 下一帧读取真实关闭进度及原队列回执，只在状态推进时保留诊断。
+#[cfg(feature = "validation")]
+fn trace_workspace_validation_close(
+    world: &mut World,
+    mut previous: Local<Option<(CloseTarget, resources::CloseStage, feathrise_editor_scene::standalone::ProjectSaveProgress)>>,
+) {
+    let state = world.resource::<NativeProjectCloseState>();
+    if !state.active() && previous.is_none() {
+        return;
+    }
+    let progress = feathrise_editor_scene::standalone::project_save_progress(world);
+    let sample = (state.target(), state.stage, progress);
+    if previous.as_ref() != Some(&sample) {
+        info!(
+            pid = std::process::id(), target = ?sample.0, stage = ?sample.1, queue = ?sample.2,
+            documents = ?state.documents, status = %state.status, failure = ?state.failed,
+            "同窗口自有工程退出状态"
+        );
+    }
+    *previous = state.active().then_some(sample);
+}
+
 impl Plugin for NativeProjectClosePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NativeProjectCloseState>()

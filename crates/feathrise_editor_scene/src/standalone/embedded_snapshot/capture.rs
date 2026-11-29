@@ -112,7 +112,7 @@ impl Capture {
             boundary_path: draft
                 .boundaries
                 .as_ref()
-                .map(|_| format!("{}/{}", draft.folder, SCENE_BOUNDARIES_FILE_NAME)),
+                .map(|_| draft.boundary_asset_path()),
             characters_path: world
                 .get_resource::<SceneContentRegistry>()
                 .and_then(|registry| registry.handles(&draft.scene_id))

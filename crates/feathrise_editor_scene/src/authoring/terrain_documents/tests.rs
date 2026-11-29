@@ -601,9 +601,7 @@ fn explicit_primary_cold_focus_reads_declared_documents_before_granting_canvas()
     assert!(error.contains("missing-primary-focus.scene_vegetation.json"));
 }
 
-#[test]
-fn explicit_primary_cached_focus_adopts_complete_vegetation_pixels_instead_of_empty_container() {
-    let mut app = explicit_primary_focus_fixture(true);
+fn adopt_explicit_primary_focus(app: &mut bevy::prelude::App) {
     app.update();
     assert!(app.world().resource::<TerrainDocumentTask>().pending.is_some());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -612,6 +610,13 @@ fn explicit_primary_cached_focus_adopts_complete_vegetation_pixels_instead_of_em
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+#[test]
+fn explicit_primary_cached_focus_adopts_complete_vegetation_pixels_instead_of_empty_container() {
+    let mut app = explicit_primary_focus_fixture(true);
+    adopt_explicit_primary_focus(&mut app);
+
     let session = app.world().resource::<crate::authoring::EditorAuthoringSession>();
     let draft = session.draft.as_ref().unwrap();
     assert_eq!(draft.terrain_documents.active.as_ref().unwrap().definition.id, TerrainId::legacy());
@@ -620,6 +625,67 @@ fn explicit_primary_cached_focus_adopts_complete_vegetation_pixels_instead_of_em
     assert_eq!(draft.vegetation_author_densities["author"].as_slice(), &[173; 16]);
     assert_eq!(draft.vegetation_densities["grass"].as_slice(), &[93; 16]);
     assert_eq!(session.revision, 1);
+}
+
+#[test]
+fn browsing_terrain_canvas_keeps_load_migration_out_of_project_close_prompt() {
+    use crate::{
+        authoring::EditorAuthoringSession,
+        resources::SceneEditorState,
+        standalone::project_close_snapshot,
+        ui::terrain_objects::TerrainObjectsEditorState,
+    };
+
+    let mut app = explicit_primary_focus_fixture(true);
+    app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.loaded_migration_revision = Some(session.revision);
+        let draft = session.draft.as_mut().unwrap();
+        // 旧场景首次打开建立根水的空文档与冲突基线，只有显式保存才登记。
+        draft.water = Some(crate::authoring::default_water_asset(&draft.scene_id));
+        draft.water_catalog_registration_required = true;
+        draft.water_registration_source_hash = Some("missing".into());
+    }
+    let assert_unedited = |app: &bevy::prelude::App, revision, private| {
+        let world = app.world();
+        let session = world.resource::<EditorAuthoringSession>();
+        let draft = session.draft.as_ref().unwrap();
+        assert_eq!(draft.terrain_documents.active.is_some(), private);
+        assert_eq!(session.revision, revision);
+        assert_eq!(session.loaded_migration_revision, Some(revision));
+        let root_water = root_water::source(draft);
+        assert!(root_water.registration_required);
+        assert_eq!(root_water.registration_source_hash.map(String::as_str), Some("missing"));
+        assert!(session.has_scene_data_changes(), "显式保存仍应登记兼容文档");
+        assert!(project_close_snapshot(world).unsaved.is_empty());
+    };
+    assert_unedited(&app, 0, false);
+
+    adopt_explicit_primary_focus(&mut app);
+    assert_unedited(&app, 1, true);
+    {
+        let mut selection = app.world_mut().resource_mut::<TerrainObjectsEditorState>();
+        selection.selected = None;
+        selection.selected_index = None;
+    }
+    app.update();
+    assert_unedited(&app, 2, false);
+
+    // 视口候选与水域列表从缓存切换，也使用同一次作者及派生修订换代。
+    app.world_mut().resource_scope(|world, mut session: bevy::prelude::Mut<EditorAuthoringSession>| {
+        let mut editor = world.resource_mut::<SceneEditorState>();
+        crate::ui::water_feature_list::focus_author_source(
+            &mut editor, &mut session, Some(&TerrainId::legacy()), false, None, None,
+        ).unwrap();
+    });
+    assert_unedited(&app, 3, true);
+
+    app.world_mut().resource_scope(|world, mut session: bevy::prelude::Mut<EditorAuthoringSession>| {
+        let mut editor = world.resource_mut::<SceneEditorState>();
+        session.mark_changed(&mut editor);
+    });
+    assert_eq!(project_close_snapshot(app.world()).unsaved.len(), 1, "真实作者修订需要关闭确认");
 }
 
 #[test]

@@ -100,6 +100,7 @@ pub(crate) fn focus_author_source(
             return Err("正在整理当前画布撤销记录，请稍后重新选择水域来源".into()); // 历史尚未完整归属前绝不停放或换槽。
         }
     }
+    let preserve_load_migration = switching && session.current_draft_is_unedited_load_migration();
     let revision = session.water_revision;
     let draft = session.draft.as_mut().ok_or("当前场景没有可选择的水域作者数据")?;
     crate::authoring::terrain_documents::root_water::remember_revision(draft, revision);
@@ -116,12 +117,8 @@ pub(crate) fn focus_author_source(
     editor.cursor_world = None;
     editor.brush_cursor_world = None;
     if changed {
-        session.revision = session.revision.wrapping_add(1);
-        session.surface_revision = session.surface_revision.wrapping_add(1);
-        session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
-        session.vegetation_structure_revision = session.vegetation_structure_revision.wrapping_add(1);
-        session.water_revision = session.water_revision.wrapping_add(1);
-    } // 来源换代让旧数值输入、画笔和在途网格结果失效，水域像素保持原Arc。
+        session.advance_terrain_canvas_revision(preserve_load_migration);
+    }
     Ok(())
 }
 

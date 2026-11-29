@@ -114,6 +114,11 @@ pub(crate) struct SparseTerrainAuthoringState {
 }
 
 impl SparseTerrainAuthoringState {
+    /// 第一枚刷印在途时仍未标脏，其他保存入口也必须等当前笔划收口。
+    pub(crate) fn stroke_in_progress(&self) -> bool {
+        self.stroke.active
+    }
+
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn validation_applied_sculpt_point(&self) -> Option<Vec3> {
         self.stroke.applied_world_point.filter(|_| self.stroke.active)
@@ -659,6 +664,7 @@ pub(crate) fn apply_sparse_terrain_brush(
         .single()
         .is_ok_and(RelativeCursorPosition::cursor_over);
     if editor.close_requested
+        || editor.save_requested
         || state.pending_save
         || session.saving
         || !editor.open
@@ -679,6 +685,7 @@ pub(crate) fn apply_sparse_terrain_brush(
     }
     if !editor.open
         || editor.close_requested
+        || editor.save_requested
         || state.pending_save
         || session.saving
         || !sparse_scene
@@ -799,6 +806,15 @@ pub(crate) fn start_sparse_terrain_save(
     gate: super::resources::SparseBuildingSaveGate,
     simulation: Option<Res<crate::world_environment_controls::SimulationInputState>>,
 ) {
+    if editor.save_requested && state.stroke.active {
+        state.stroke.release_requested = true;
+        finish_sparse_stroke_if_ready(&mut state, &mut session);
+        if state.stroke.active {
+            // 保留原请求，让已发出的刷印归还作者源；尚未提交的光标输入随本笔结束。
+            editor.status = "等待地形笔划完成后保存…".into();
+            return;
+        }
+    }
     if editor.save_requested && simulation.as_ref().is_some_and(|input| input.busy()) {
         editor.status = "环境滑块尚未松手；松手后自动继续保存".into();
         return; // 稀疏保存也不能先设置saving，避免下一帧误取消环境拖动。
@@ -1129,6 +1145,85 @@ mod tests {
             },
         ));
         (world, root)
+    }
+
+    #[test]
+    fn saving_during_the_first_legacy_brush_drains_it_before_publishing() {
+        use crate::{
+            authoring::{DraftSaveTask, GlobalEnvironmentSaveTask, start_global_environment_save},
+            resources::SceneDeletionTask,
+        };
+        use bevy::tasks::TaskPool;
+        IoTaskPool::get_or_init(TaskPool::new);
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let finish_task = |world: &mut World| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while world.resource::<SparseTerrainAuthoringState>().task.is_some() {
+                assert!(std::time::Instant::now() < deadline);
+                world.run_system_once(poll_sparse_terrain_task).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        for (delta_seconds, expected_height) in [(0.05, 1.0), (0.0, 0.0)] {
+            let (mut world, root) = waiting_sculpt_world(EditorTool::Raise);
+            let map = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+            let height_path = root.join(feathrise_scene_content::sparse_height_manifest_asset_path(&map));
+            let baseline = std::fs::read(&height_path).unwrap();
+            let mut live = SparseHeightLiveOverride::default();
+            live.retarget(Some(map.clone()), 0);
+            world.insert_resource(live);
+            let mut global = GlobalEnvironmentAuthoringState::default();
+            global.dirty = true;
+            global.draft.schema_version = 0; // 若旧入口抢走保存请求，也不会写入真实工程的全局环境。
+            assert!(global.draft.validate().is_err());
+            world.insert_resource(global);
+            world.init_resource::<DraftSaveTask>();
+            world.init_resource::<GlobalEnvironmentSaveTask>();
+            world.init_resource::<SceneDeletionTask>();
+
+            world.run_system_once(apply_sparse_terrain_brush).unwrap();
+            let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
+            assert!(state.stroke.active && state.task.is_none());
+            // 用生产刷印后台任务固定首枚结果的采用时机，模拟按住左键时请求保存。
+            start_brush_task(&mut state, SparseTerrainBrushInput {
+                kind: SparseTerrainBrushKind::Raise,
+                center_xz: [0.0; 2],
+                radius_meters: 0.5,
+                strength: 1.0,
+                speed_meters_per_second: 20.0,
+                delta_seconds,
+                flatten_target_meters: None,
+            }, [1.0; 2]);
+            assert!(!world.resource::<EditorAuthoringSession>().sparse_terrain_dirty);
+            world.resource_mut::<SceneEditorState>().save_requested = true;
+            world.run_system_once(start_sparse_terrain_save).unwrap();
+            world.run_system_once(start_global_environment_save).unwrap();
+            assert!(world.resource::<SceneEditorState>().save_requested);
+            assert!(world.resource::<SparseTerrainAuthoringState>().stroke.release_requested);
+            assert_eq!(std::fs::read(&height_path).unwrap(), baseline);
+            world.resource_mut::<GlobalEnvironmentAuthoringState>().dirty = false;
+            finish_task(&mut world);
+            world.run_system_once(start_sparse_terrain_save).unwrap();
+            assert!(!world.resource::<SparseTerrainAuthoringState>().stroke.active);
+            let session = world.resource::<EditorAuthoringSession>();
+            if expected_height > 0.0 {
+                assert!(!world.resource::<SceneEditorState>().save_requested);
+                assert_eq!(session.undo.len(), 1);
+                assert!(session.saving);
+                finish_task(&mut world);
+                assert_eq!(world.resource::<EditorAuthoringSession>().successful_save_sequence, 1);
+            } else {
+                assert!(!session.saving && session.undo.is_empty());
+                assert!(world.resource::<SceneEditorState>().save_requested);
+                assert_eq!(std::fs::read(&height_path).unwrap(), baseline);
+            }
+            let mut reopened = SparseTerrainAuthorSession::load(&root, &map).unwrap();
+            reopened.prefetch_world_sample_tiles(0.0, 0.0).unwrap();
+            let persisted = reopened.sample_world_height(0.0, 0.0).unwrap().unwrap();
+            assert!((persisted - expected_height).abs() < 0.002);
+            drop(world);
+            std::fs::remove_dir_all(root).unwrap(); // 只删除本测试独占创建的临时根。
+        }
     }
 
     #[test]

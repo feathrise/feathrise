@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf}; // 后台任务只持有工作区资产根。
 use bevy::prelude::*; // AssetServer、Res 与系统参数。
 use bevy::tasks::IoTaskPool; // 文件读取、全图引用扫描和写入离开帧关键路径。
 use bevy::tasks::futures::check_ready; // 主线程只非阻塞轮询单任务。
+use feathrise_editor_assets::files::read_scene_catalog;
 use feathrise_scene_content::{
     BUILDING_PRESET_CATALOG_ASSET_PATH, BUILDING_PRESET_SCHEMA_VERSION, BuildingPresetCatalogAsset,
-    BuildingPresetDescriptor, BuildingPresetRegistry, SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION,
-    SceneCatalogAsset, ResolvedBuildingPresetCatalog,
+    BuildingPresetDescriptor, BuildingPresetRegistry, SCENE_SCHEMA_VERSION, ResolvedBuildingPresetCatalog,
 }; // 目录与场景引用统一复用公共严格格式。
 
 use super::types::{
@@ -164,6 +164,8 @@ fn write_catalog_transaction(
     baseline_revision: u64,
     tab_id: Option<u64>,
 ) -> Result<BuildingCatalogWriteResult, String> {
+    // 用场景保存的同一把锁保护基线比较、摆放引用扫描与目录发布。
+    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
     let catalog_path = safe_asset_path(&root, BUILDING_PRESET_CATALOG_ASSET_PATH)?; // 拒绝逃逸 assets 根。
     let bytes = std::fs::read(&catalog_path)
         .map_err(|error| format!("读取建筑预设目录{}失败：{error}", catalog_path.display()))?;
@@ -230,14 +232,7 @@ fn scan_scene_references(
     root: &Path,
     preset: &BuildingPresetDescriptor,
 ) -> Result<Vec<String>, String> {
-    let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?; // 全局场景目录是唯一枚举来源。
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取场景目录{}失败：{error}", catalog_path.display()))?;
-    let catalog: SceneCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析场景目录{}失败：{error}", catalog_path.display()))?;
-    if catalog.schema_version != SCENE_SCHEMA_VERSION {
-        return Err("场景目录版本不一致，不能安全删除建筑预设".to_owned()); // 不猜测未来路径协议。
-    }
+    let catalog = read_scene_catalog(root)?; // 全局场景目录是唯一枚举来源。
     let names = preset_reference_names(preset); // 旧场景别名仍阻止删除。
     let mut references = Vec::new(); // 只收集有引用场景的短摘要。
     for entry in catalog.scenes {
@@ -351,8 +346,9 @@ pub(super) fn poll_catalog_write(
 
 #[cfg(test)]
 mod tests {
-    use super::*; // 纯目录修改回归不触碰真实磁盘。
-    use feathrise_scene_content::ScenePlacementAssetTarget; // 合法测试模型目标。
+    use super::*;
+    use feathrise_editor_assets::files::atomic_write_json;
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, ScenePlacementAssetTarget};
 
     /// 构造一个完整合法建筑预设。
     fn preset(id: &str) -> BuildingPresetDescriptor {
@@ -391,5 +387,38 @@ mod tests {
         .expect("删除一个无引用项后目录仍应合法");
         assert_eq!(deleted.presets.len(), 1); // 只保留另一项。
         assert_eq!(deleted.presets[0].id, "house-b"); // 作者顺序保持稳定。
+    }
+
+    #[test]
+    fn catalog_delete_can_retry_after_the_content_author_lock_is_released() {
+        let root = std::env::temp_dir().join(format!("feathrise-building-catalog-lock-{}", std::process::id()));
+        std::fs::create_dir(&root).expect("创建独占的建筑预设回归目录");
+        struct FixtureRoot(PathBuf);
+        impl Drop for FixtureRoot {
+            fn drop(&mut self) {
+                // 只清理本次 create_dir 成功认领的临时根。
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = FixtureRoot(root);
+        let baseline = BuildingPresetCatalogAsset {
+            schema_version: BUILDING_PRESET_SCHEMA_VERSION,
+            presets: vec![preset("house-a"), preset("house-b")],
+        };
+        let path = root.0.join(BUILDING_PRESET_CATALOG_ASSET_PATH);
+        atomic_write_json(&path, &baseline).unwrap();
+        atomic_write_json(&root.0.join(SCENE_CATALOG_ASSET_PATH), &SceneCatalogAsset::default()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let delete = || write_catalog_transaction(root.0.clone(), baseline.clone(),
+            BuildingCatalogMutation::Delete { id: "house-a".into() }, 1, None);
+
+        let held = feathrise_scene_content::ContentAuthorLock::acquire(&root.0).unwrap();
+        let error = delete().unwrap_err();
+        assert!(error.contains("另一作者正在修改"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        drop(held);
+        assert!(delete().unwrap().deleted);
+        let disk: BuildingPresetCatalogAsset = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(disk.presets, baseline.presets[1..]);
     }
 }

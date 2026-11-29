@@ -84,7 +84,7 @@ pub(crate) fn drive_pending_scene_transition(
     mut documents: super::scene_documents::SceneDocumentTransition,
     mut coordinates: Option<ResMut<super::subscenes::SceneReferenceCoordinates>>,
 ) {
-    if authoring.session.water_preset_delete_pending { return; } // 保留切换场景请求；全局预设文件事务不能跨作者来源提交。
+    if authoring.session.preset_delete_pending() { return; } // 保留切换场景请求；全局预设文件事务不能跨作者来源提交。
     let preparing = documents
         .documents
         .as_ref()

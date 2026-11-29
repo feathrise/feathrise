@@ -169,6 +169,13 @@ impl TerrainCanvas {
         );
     }
     pub fn dirty(&self) -> bool {
+        self.dirty_without_registration()
+            || self.water_catalog_registration_required
+            || self.water_registration_source_hash.is_some()
+            || self.vegetation_registration_source_hash.is_some()
+    }
+
+    fn dirty_without_registration(&self) -> bool {
         self.structural_dirty
             || self.terrain_dirty
             || self.surface_dirty
@@ -176,9 +183,6 @@ impl TerrainCanvas {
             || !self.vegetation_dirty_layers.is_empty()
             || !self.vegetation_author_dirty_layers.is_empty()
             || !self.water_dirty_layers.is_empty()
-            || self.water_catalog_registration_required
-            || self.water_registration_source_hash.is_some()
-            || self.vegetation_registration_source_hash.is_some()
     }
     pub fn clear_dirty(&mut self) {
         self.structural_dirty = false;
@@ -195,9 +199,33 @@ impl TerrainCanvas {
 }
 impl EditorSceneDraft {
     pub fn stored_terrain_changes(&self) -> bool {
-        !self.terrain_documents.dirty_stored.is_empty() || self.terrain_documents.active_dirty || self.terrain_documents.paint_groups_dirty
-            || self.terrain_documents.root_water.as_ref().is_some_and(RootWaterCanvas::dirty)
-            || self.terrain_documents.root_vegetation.as_ref().is_some_and(|canvas| canvas.dirty())
+        self.stored_terrain_changes_with_root_registration(true)
+    }
+
+    /// 纯加载补齐只忽略根文档登记，显式保存仍通过原脏位读取完整登记责任。
+    pub(in crate::authoring) fn stored_terrain_edits(&self) -> bool {
+        self.stored_terrain_changes_with_root_registration(false)
+    }
+
+    fn stored_terrain_changes_with_root_registration(&self, include_root_registration: bool) -> bool {
+        let store = &self.terrain_documents;
+        !store.dirty_stored.is_empty()
+            || store.active_dirty
+            || store.paint_groups_dirty
+            || store.root_water.as_ref().is_some_and(|canvas| {
+                if include_root_registration {
+                    canvas.dirty()
+                } else {
+                    canvas.dirty_without_registration()
+                }
+            })
+            || store.root_vegetation.as_ref().is_some_and(|canvas| {
+                if include_root_registration {
+                    canvas.dirty()
+                } else {
+                    canvas.dirty_without_registration()
+                }
+            })
     }
     pub fn terrain_manifest(&self) -> &SceneManifestAsset {
         self.terrain_documents

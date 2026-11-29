@@ -130,7 +130,7 @@ pub(crate) fn apply_undo_redo(
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。
     if vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; }
     if session.model_vegetation_busy || session.source_glb_busy { return; } // 后台笔划和源文件修改先完整入栈。
-    if session.water_preset_delete_pending {
+    if session.preset_delete_pending() {
         editor.undo_requested = false;
         editor.redo_requested = false;
         return; // 删除可能移除历史中使用的预设，不能在文件提交期间恢复新的引用。

@@ -72,6 +72,7 @@ impl TerrainCanvas {
             domain: None, preserved_asset_paths: Default::default(),
             motion: Default::default(),
             boundaries: None,
+            boundary_catalog_path: None,
             boundary_catalog_registration_required: false,
             boundaries_dirty: false,
             environment_dirty: false,

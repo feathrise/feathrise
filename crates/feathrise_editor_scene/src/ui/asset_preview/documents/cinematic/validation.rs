@@ -761,7 +761,8 @@ fn probe_shared_viewport(world: &mut World, r: &mut Run, w: Entity) -> bool {
             });
             r.viewport_step = 3;
         }
-        3 if world.resource::<ViewportNavigationState>().drag == Some((ViewportHost::Scene, MouseButton::Right)) => {
+        3 if world.resource::<ViewportNavigationState>().drag_target()
+            .is_some_and(|(canvas, button)| button == MouseButton::Right && world.get::<FilmImage>(canvas).is_some()) => {
             world.write_message(MouseMotion { delta: Vec2::new(36., -16.) });
             r.viewport_step = 4;
         }
@@ -771,7 +772,7 @@ fn probe_shared_viewport(world: &mut World, r: &mut Run, w: Entity) -> bool {
             });
             r.viewport_step = 5;
         }
-        5 if world.resource::<ViewportNavigationState>().drag.is_none() && film_camera(world).is_some() => {
+        5 if world.resource::<ViewportNavigationState>().drag_target().is_none() && film_camera(world).is_some() => {
             r.pointer = None;
             r.viewport_verified = true;
             return true;

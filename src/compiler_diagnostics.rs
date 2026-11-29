@@ -52,7 +52,7 @@ pub(crate) struct CompilerDiagnostic {
 }
 
 /// 接收 Cargo 的完整 JSON 行；只解释 compiler-message，原 rendered 正文仍交给既有终端解码器。
-pub(crate) fn from_cargo(value: &Value, project_root: &Path) -> Option<CompilerDiagnostic> {
+pub(crate) fn from_cargo(value: &Value, project_root: &Path, source_base: Option<&Path>) -> Option<CompilerDiagnostic> {
     if value["reason"] != "compiler-message" { return None; }
     let message = &value["message"];
     let text = message["message"].as_str()?;
@@ -65,13 +65,12 @@ pub(crate) fn from_cargo(value: &Value, project_root: &Path) -> Option<CompilerD
         _ => DiagnosticLevel::Other,
     };
     let root = project_root.canonicalize().ok();
-    let manifest_parent = value["manifest_path"].as_str().and_then(|path| Path::new(path).parent());
     let location = root.as_deref().and_then(|root| {
         let spans = message["spans"].as_array()?;
         // 多主 span 取第一个可在本工程打开的位置；外部宏优先沿有限 expansion 链找作者调用点。
         spans.iter().take(SPAN_LIMIT).filter(|span| span["is_primary"] == true)
             .chain(spans.iter().take(SPAN_LIMIT).filter(|span| span["is_primary"] != true))
-            .find_map(|span| span_location(span, root, manifest_parent))
+            .find_map(|span| span_location(span, root, source_base))
     });
     Some(CompilerDiagnostic {
         level,
@@ -81,34 +80,26 @@ pub(crate) fn from_cargo(value: &Value, project_root: &Path) -> Option<CompilerD
     })
 }
 
-fn span_location(span: &Value, root: &Path, manifest_parent: Option<&Path>) -> Option<SourceLocation> {
+fn span_location(span: &Value, root: &Path, source_base: Option<&Path>) -> Option<SourceLocation> {
     let mut span = span;
     for _ in 0..=EXPANSION_LIMIT {
-        if let Some(location) = direct_location(span, root, manifest_parent) { return Some(location); }
+        if let Some(location) = direct_location(span, root, source_base) { return Some(location); }
         span = span.get("expansion")?.get("span")?;
     }
     None
 }
 
-fn direct_location(span: &Value, root: &Path, manifest_parent: Option<&Path>) -> Option<SourceLocation> {
+fn direct_location(span: &Value, root: &Path, source_base: Option<&Path>) -> Option<SourceLocation> {
     let raw = span["file_name"].as_str()?;
     if raw.is_empty() || raw.len() > PATH_BYTES || raw.chars().any(char::is_control) { return None; }
     let line = u32::try_from(span["line_start"].as_u64()?).ok().filter(|line| *line > 0)?;
     let column = u32::try_from(span["column_start"].as_u64()?).ok().filter(|column| *column > 0)?;
     let raw = Path::new(raw);
-    // Cargo 可同时返回工作区相对地址和包相对地址；所有候选最终都必须经过真实根包含检查。
-    let candidates = if raw.is_absolute() {
-        [Some(raw.to_path_buf()), None]
-    } else {
-        [Some(root.join(raw)), manifest_parent.map(|parent| parent.join(raw))]
-    };
-    let path = candidates.into_iter().flatten().find_map(|candidate| {
-        let path = candidate.canonicalize().ok()?;
-        let relative = path.strip_prefix(root).ok()?;
-        if !path.is_file() || !valid_source_path(relative) { return None; }
-        Some(relative.to_path_buf())
-    })?;
-    Some(SourceLocation { path, line, column })
+    // 工程根内可能有同名文件。相对位置只使用本次 Cargo 确认的编译根，打开仍要求在真实工程根下。
+    let path = if raw.is_absolute() { raw.to_path_buf() } else { source_base?.join(raw) }.canonicalize().ok()?;
+    let relative = path.strip_prefix(root).ok()?;
+    if !path.is_file() || !valid_source_path(relative) { return None; }
+    Some(SourceLocation { path: relative.to_path_buf(), line, column })
 }
 
 fn valid_source_path(path: &Path) -> bool {
@@ -158,11 +149,11 @@ mod tests {
     #[test]
     fn cargo_primary_span_retains_unicode_column_and_relative_project_identity() {
         let fixture = Fixture::new();
-        let result = from_cargo(&fixture.envelope(json!([span("src/main.rs")])), &fixture.0).unwrap();
+        let result = from_cargo(&fixture.envelope(json!([span("src/main.rs")])), &fixture.0, Some(&fixture.0)).unwrap();
         assert_eq!(result.level, DiagnosticLevel::Error);
         assert_eq!(result.code.as_deref(), Some("E0425"));
         assert_eq!(result.location, Some(SourceLocation { path: "src/main.rs".into(), line: 1, column: 23 }));
-        assert!(from_cargo(&json!({"reason":"compiler-artifact"}), &fixture.0).is_none());
+        assert!(from_cargo(&json!({"reason":"compiler-artifact"}), &fixture.0, Some(&fixture.0)).is_none());
     }
 
     #[test]
@@ -171,11 +162,19 @@ mod tests {
         fs::create_dir_all(fixture.0.join("target")).unwrap();
         fs::write(fixture.0.join("target/generated.rs"), "generated").unwrap();
         for path in ["../outside.rs", "target/generated.rs", "<proc-macro source code>", "missing.rs"] {
-            let diagnostic = from_cargo(&fixture.envelope(json!([span(path)])), &fixture.0).unwrap();
+            let diagnostic = from_cargo(&fixture.envelope(json!([span(path)])), &fixture.0, Some(&fixture.0)).unwrap();
             assert!(diagnostic.location.is_none(), "{path}");
             assert!(!diagnostic.message.is_empty());
         }
-        let result = from_cargo(&fixture.envelope(json!([])), &fixture.0).unwrap();
+        let result = from_cargo(&fixture.envelope(json!([])), &fixture.0, Some(&fixture.0)).unwrap();
+        assert!(result.location.is_none());
+    }
+
+    #[test]
+    fn unavailable_workspace_keeps_the_message_without_guessing_a_relative_source() {
+        let fixture = Fixture::new();
+        let result = from_cargo(&fixture.envelope(json!([span("src/main.rs")])), &fixture.0, None).unwrap();
+        assert_eq!(result.code.as_deref(), Some("E0425"));
         assert!(result.location.is_none());
     }
 
@@ -184,7 +183,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut generated = span("<macro expansion>");
         generated["expansion"] = json!({"span":span(fixture.0.join("src/main.rs").to_string_lossy().as_ref())});
-        let result = from_cargo(&fixture.envelope(json!([generated])), &fixture.0).unwrap();
+        let result = from_cargo(&fixture.envelope(json!([generated])), &fixture.0, None).unwrap();
         assert_eq!(result.location.unwrap().path, PathBuf::from("src/main.rs"));
     }
 
@@ -195,7 +194,7 @@ mod tests {
         envelope["message"]["level"] = "future-note".into();
         envelope["message"]["message"] = "中文".repeat(MESSAGE_BYTES).into();
         envelope["message"]["code"]["code"] = "x".repeat(CODE_BYTES + 1).into();
-        let result = from_cargo(&envelope, &fixture.0).unwrap();
+        let result = from_cargo(&envelope, &fixture.0, Some(&fixture.0)).unwrap();
         assert_eq!(result.level, DiagnosticLevel::Other);
         assert!(result.message.len() <= MESSAGE_BYTES);
         assert_eq!(result.code.unwrap().len(), CODE_BYTES);

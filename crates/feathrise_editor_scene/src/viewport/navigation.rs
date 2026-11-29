@@ -25,14 +25,26 @@ use feathrise_editor_ui::{
 /// 一个鼠标只能捕获一个实例，移出画布后继续处理原手势，松键帧仍归原实例。
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ViewportNavigationState {
-    pub(crate) drag: Option<(ViewportHost, MouseButton)>,
-    pub(crate) captured: bool,
+    drag: Option<ViewportDrag>,
+    captured: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewportDrag {
+    canvas: Entity,
+    host: ViewportHost,
+    button: MouseButton,
     generation: u64,
 }
 
 impl ViewportNavigationState {
     pub(crate) fn owns_mouse(&self) -> bool {
         self.drag.is_some() || self.captured
+    }
+
+    #[cfg(any(test, feature = "validation"))]
+    pub(crate) fn drag_target(&self) -> Option<(Entity, MouseButton)> {
+        self.drag.map(|drag| (drag.canvas, drag.button))
     }
 }
 
@@ -116,6 +128,10 @@ fn publish_asset_capture(
     }
 }
 
+fn canvas_ready(node: &ComputedNode) -> bool {
+    !node.is_empty() && node.size().is_finite()
+}
+
 pub(crate) fn control_editor_viewport(
     mut motions: MessageReader<MouseMotion>,
     mut wheels: MessageReader<MouseWheel>,
@@ -124,6 +140,7 @@ pub(crate) fn control_editor_viewport(
     gate: NavigationGate,
     mut navigation: ResMut<ViewportNavigationState>,
     canvases: Query<(
+        Entity,
         &ViewportCanvas,
         &ComputedNode,
         &RelativeCursorPosition,
@@ -158,8 +175,8 @@ pub(crate) fn control_editor_viewport(
         .sum();
     let mut next = *navigation;
     next.captured = false;
-    // 拖动及松键帧的滚轮跟随原宿主，不能因光标跨到另一画布而改变目标。
-    let mut wheel_owner = next.drag.map(|(owner, _)| owner);
+    // 拖动及松键帧的滚轮跟随实际画布，即使两张画布共用场景相机。
+    let mut wheel_owner = next.drag.map(|drag| drag.canvas);
     // 二维图片的所有权由图片适配发布；模型默认归还所有权，命中后才重新捕获。
     let mut asset_capture = views
         .preview
@@ -178,18 +195,23 @@ pub(crate) fn control_editor_viewport(
         .map_or(0, |model| model.generation);
     if gate.blocked()
         || views.rigging_owns_mouse()
-        || next.drag.is_some_and(|(host, _)| {
-            !views.available(host) || host == ViewportHost::Asset && generation != next.generation
+        || next.drag.is_some_and(|drag| {
+            !views.available(drag.host)
+                || (drag.host == ViewportHost::Asset && generation != drag.generation)
+                || !canvases.get(drag.canvas).is_ok_and(|(_, canvas, node, _, _)| {
+                    canvas.0 == drag.host && canvas_ready(node)
+                })
         })
     {
-        next.drag = None;
+        // 画布消失或换代时结束原手势，共用鼠标门继续拦截该手势的释放帧。
+        next.captured = next.drag.take().is_some();
         navigation.set_if_neq(next);
         publish_asset_capture(&mut views, asset_capture);
         return;
     }
-    for (canvas, node, cursor, interaction) in &canvases {
+    for (entity, canvas, node, cursor, interaction) in &canvases {
         let host = canvas.0;
-        if !views.available(host) || node.is_empty() || !node.size().is_finite() {
+        if !views.available(host) || !canvas_ready(node) {
             continue;
         }
         let over_controls = overlays.iter().any(|(owner, node, at)| {
@@ -199,7 +221,7 @@ pub(crate) fn control_editor_viewport(
                 .iter()
                 .any(|(node, at)| node.display != Display::None && at.cursor_over());
         let hovered = cursor.cursor_over() && *interaction != UiInteraction::None && !over_controls;
-        let held = next.drag.is_some_and(|(owner, _)| owner == host);
+        let held = next.drag.filter(|drag| drag.canvas == entity);
         let Some(mut view) = views.view(host) else {
             continue;
         };
@@ -223,7 +245,7 @@ pub(crate) fn control_editor_viewport(
                 }
             }
         }
-        if !held && gate.numeric.blocked() {
+        if held.is_none() && gate.numeric.blocked() {
             continue;
         }
         if next.drag.is_none() && hovered {
@@ -234,44 +256,39 @@ pub(crate) fn control_editor_viewport(
                         other != button && (mouse.pressed(other) || mouse.just_released(other))
                     })
                 {
-                    next.drag = Some((host, button));
-                    wheel_owner = Some(host);
-                    next.generation = generation;
-                    next.captured = true;
+                    next.drag = Some(ViewportDrag { canvas: entity, host, button, generation });
+                    wheel_owner = Some(entity);
                 }
             }
         }
-        let captured = next.drag.is_some_and(|(owner, _)| owner == host);
-        let wheel_owned = wheel_owner.map_or(hovered, |owner| owner == host);
+        let drag = next.drag.filter(|drag| drag.canvas == entity);
+        let wheel_owned = wheel_owner.map_or(hovered, |owner| owner == entity);
         if wheel_owned {
             view.zoom(wheel);
         }
-        if held && let Some((_, button)) = next.drag {
-            if mouse.pressed(button) || mouse.just_released(button) {
-                match button {
-                    MouseButton::Right => view.orbit(motion),
-                    MouseButton::Middle => view.pan(motion, node.size().y),
-                    _ => {}
-                }
+        if let Some(held) = held
+            && (mouse.pressed(held.button) || mouse.just_released(held.button))
+        {
+            match held.button {
+                MouseButton::Right => view.orbit(motion),
+                MouseButton::Middle => view.pan(motion, node.size().y),
+                _ => {}
             }
         }
         views.set_view(host, view);
         if host == ViewportHost::Asset {
-            let drag = next
-                .drag
-                .filter(|(owner, button)| *owner == host && mouse.pressed(*button))
-                .map(|(_, button)| {
-                    if button == MouseButton::Right {
-                        AssetPreviewDrag::ModelOrbit
-                    } else {
-                        AssetPreviewDrag::ModelPan
-                    }
-                });
-            asset_capture = Some((captured, wheel_owned, drag));
+            let asset_drag = drag.filter(|drag| mouse.pressed(drag.button)).map(|drag| {
+                if drag.button == MouseButton::Right {
+                    AssetPreviewDrag::ModelOrbit
+                } else {
+                    AssetPreviewDrag::ModelPan
+                }
+            });
+            asset_capture = Some((drag.is_some(), wheel_owned, asset_drag));
         }
-        if captured {
+        if let Some(drag) = drag {
             next.captured = true;
-            if next.drag.is_some_and(|(_, button)| !mouse.pressed(button)) {
+            if !mouse.pressed(drag.button) {
                 next.drag = None;
             }
         }

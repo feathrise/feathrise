@@ -8,12 +8,12 @@ use bevy::tasks::IoTaskPool;
 use bevy::tasks::futures::check_ready;
 use image::imageops::FilterType;
 use feathrise_scene_content::{
-    SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SCENE_SURFACE_SCHEMA_VERSION, SceneCatalogAsset,
-    SceneSurfaceAsset, ResolvedSurfacePresetCatalog, SURFACE_PRESET_CATALOG_ASSET_PATH,
+    SCENE_SURFACE_SCHEMA_VERSION, SceneSurfaceAsset, ResolvedSurfacePresetCatalog, SURFACE_PRESET_CATALOG_ASSET_PATH,
     SURFACE_PRESET_SCHEMA_VERSION, SurfacePresetCatalogAsset, SurfacePresetDescriptor,
-    SurfacePresetRegistry,
+    SurfacePresetRegistry, authoring_io::read_json_file,
 };
 use sha2::{Digest, Sha256};
+use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
 
 use super::types::{
     SurfaceCatalogAdoption, SurfaceCatalogWriteResult, SurfaceDraftMode, SurfacePresetEditorState,
@@ -68,27 +68,47 @@ pub(super) fn start_upsert(
 pub(super) fn start_delete(
     state: &mut SurfacePresetEditorState,
     registry: &SurfacePresetRegistry,
-    editor: &dyn SurfaceEditorHost,
+    editor: &mut dyn SurfaceEditorHost,
     preset: &SurfacePresetDescriptor,
 ) -> Result<(), String> {
     ensure_writable(state, registry)?;
-    let names = preset_reference_names(preset);
-    if editor.draft_references(&names) {
-        return Err("当前未保存场景仍引用该地表预设；请先完成该场景层的替换或迁移".to_owned());
-    }
-    let baseline = baseline_catalog(registry);
-    let mutation = SurfaceCatalogMutation::Delete {
-        id: preset.id.clone(),
-    };
-    mutate_catalog(baseline.clone(), &mutation)?;
-    let baseline_revision = registry.revision;
-    let root = workspace_asset_root();
-    state.status = "正在后台扫描全部场景引用；无引用后才会重建数组并删除…".to_owned();
+    editor.start_delete_check(preset.id.clone())?;
+    state.delete_preflight = Some(registry.revision);
+    state.status = "正在检查当前和停放草稿的地表引用；再次点击删除可取消检查…".into();
     state.save_feedback_target = None; // 删除沿用原提示，不占用本批保存回执。
-    state.write_task = Some(IoTaskPool::get().spawn(async move {
-        write_catalog_transaction(root, baseline, mutation, baseline_revision, None)
-    }));
+    state.save_feedback_error = None;
     Ok(())
+}
+
+fn advance_delete_preflight(
+    state: &mut SurfacePresetEditorState,
+    editor: &mut dyn SurfaceEditorHost,
+    registry: Option<&SurfacePresetRegistry>,
+) {
+    let Some(baseline_revision) = state.delete_preflight else { return; };
+    let result = registry
+        .filter(|registry| registry.revision == baseline_revision && registry.last_error.is_none())
+        .ok_or_else(|| "删除检查期间地表预设目录已变化；未写入文件，请重新确认删除".to_owned())
+        .and_then(|registry| editor.poll_delete_check(registry).map(|id| id.map(|id| (id, registry))));
+    match result {
+        Ok(None) => {}
+        Err(error) => {
+            state.delete_preflight = None;
+            editor.finish_delete();
+            editor.set_status(error.clone());
+            state.status = error;
+        }
+        Ok(Some((id, registry))) => {
+            state.delete_preflight = None;
+            let baseline = baseline_catalog(registry);
+            let mutation = SurfaceCatalogMutation::Delete { id };
+            let root = workspace_asset_root();
+            state.status = "正在后台扫描全部场景引用；无引用后才会重建数组并删除…".into();
+            state.write_task = Some(IoTaskPool::get().spawn(async move {
+                write_catalog_transaction(root, baseline, mutation, baseline_revision, None)
+            }));
+        }
+    }
 }
 
 fn ensure_writable(
@@ -162,6 +182,8 @@ fn write_catalog_transaction(
     baseline_revision: u64,
     tab_id: Option<u64>,
 ) -> Result<SurfaceCatalogWriteResult, String> {
+    // 与场景保存共用资产根作者锁，保护磁盘基线比较、引用扫描和发布的完整区间。
+    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
     let catalog_path = safe_asset_path(&root, SURFACE_PRESET_CATALOG_ASSET_PATH)?;
     let bytes = std::fs::read(&catalog_path)
         .map_err(|error| format!("读取地表预设目录{}失败：{error}", catalog_path.display()))?;
@@ -392,36 +414,27 @@ fn scan_scene_references(
     root: &Path,
     preset: &SurfacePresetDescriptor,
 ) -> Result<Vec<String>, String> {
-    let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取场景目录{}失败：{error}", catalog_path.display()))?;
-    let catalog: SceneCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析场景目录{}失败：{error}", catalog_path.display()))?;
-    if catalog.schema_version != SCENE_SCHEMA_VERSION {
-        return Err("场景目录版本不一致，不能安全删除地表预设".to_owned());
-    }
+    let catalog = read_scene_catalog(root)?;
     let names = preset_reference_names(preset);
     let mut references = Vec::new();
     for entry in catalog.scenes {
-        let Some(relative) = entry.surface_path.as_deref() else {
-            continue;
-        };
-        let path = safe_asset_path(root, relative)?;
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("读取场景{}地表文件失败：{error}", entry.id))?;
-        let surface: SceneSurfaceAsset = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("解析场景{}地表文件失败：{error}", entry.id))?;
-        if surface.schema_version != SCENE_SURFACE_SCHEMA_VERSION || surface.scene_id != entry.id {
-            return Err(format!(
-                "场景{}地表版本或身份不一致，不能安全删除预设",
-                entry.id
-            ));
+        let manifest = read_scene_manifest_for_reference_check(root, &entry)?;
+        let paths = scene_terrain_document_paths(entry.surface_path.as_deref(), &manifest,
+            |object| object.surface_path.as_deref());
+        let mut referenced = false;
+        for relative in paths {
+            let path = safe_asset_path(root, relative)?;
+            let surface: SceneSurfaceAsset = read_json_file(&path)
+                .map_err(|error| format!("场景{}地表文件不可用：{error}", entry.id))?;
+            if surface.schema_version != SCENE_SURFACE_SCHEMA_VERSION || surface.scene_id != entry.id {
+                return Err(format!(
+                    "场景{}地表版本或身份不一致，不能安全删除预设",
+                    entry.id
+                ));
+            }
+            referenced |= surface.layers.iter().any(|layer| names.contains(layer.preset_id.as_str()));
         }
-        if surface
-            .layers
-            .iter()
-            .any(|layer| names.contains(layer.preset_id.as_str()))
-        {
+        if referenced {
             references.push(format!("{}({})", entry.display_name, entry.id));
         }
     }
@@ -445,6 +458,9 @@ pub(crate) fn poll_catalog_write(
         registry,
         asset_server,
     } = params;
+    if state.delete_preflight.is_some() {
+        advance_delete_preflight(&mut state, editor, registry.as_deref());
+    }
     if let Some(task) = state.write_task.as_mut()
         && let Some(result) = check_ready(task)
     {
@@ -462,6 +478,7 @@ pub(crate) fn poll_catalog_write(
                 });
             }
             Err(error) => {
+                editor.finish_delete();
                 editor.set_status(error.clone());
                 state.status = error;
                 if let Some(target) = state.save_feedback_target.take() {
@@ -484,6 +501,12 @@ pub(crate) fn poll_catalog_write(
         return;
     };
     if registry.revision <= adoption.baseline_revision {
+        if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
+            let message = format!("地表预设已写盘，但新目录采用失败：{error}；请修复后等待重载，或关闭工程放弃现场");
+            editor.report_delete_adoption_failure(message.clone());
+            state.status = message;
+            return;
+        }
         if registry_changed || state.save_feedback_error.is_none() {
             state.observe_save_adoption_error(editor, registry.last_error.as_deref()); // 只观察失败证据；原等待、重试和采用资格不变。
         }
@@ -505,10 +528,12 @@ pub(crate) fn poll_catalog_write(
             );
         }
         state.adoption = None;
+        editor.finish_delete();
         return;
     }
     let adoption = state.adoption.take().expect("上方已确认采用状态");
     if adoption.deleted {
+        editor.finish_delete();
         if editor.selected_preset() == Some(&adoption.preset_id) {
             editor.set_selected_preset(None);
         }
@@ -543,7 +568,9 @@ pub(crate) fn poll_catalog_write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_scene_content::SurfaceProjection;
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SurfaceProjection};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn preset(id: &str) -> SurfacePresetDescriptor {
         SurfacePresetDescriptor {
@@ -565,21 +592,59 @@ mod tests {
         }
     }
 
-    #[test]
-    fn editing_preserves_stable_identity_and_deleting_last_fallback_is_rejected() {
-        let baseline = SurfacePresetCatalogAsset {
+    fn catalog(presets: Vec<SurfacePresetDescriptor>) -> SurfacePresetCatalogAsset {
+        SurfacePresetCatalogAsset {
             schema_version: SURFACE_PRESET_SCHEMA_VERSION,
             texture_resolution: [4, 4],
             base_color_array_path: "config/surface/base.ktx2".to_owned(),
             normal_array_path: "config/surface/normal.ktx2".to_owned(),
             arm_height_array_path: "config/surface/arm.ktx2".to_owned(),
-            presets: vec![preset("soil")],
-        };
+            presets,
+        }
+    }
+
+    struct FixtureRoot(PathBuf);
+
+    impl FixtureRoot {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "feathrise-surface-catalog-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            std::fs::create_dir(&path).expect("地表目录回归必须使用新建的独占临时目录");
+            Self(path)
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+
+        fn write_bom_json(&self, relative: &str, value: &serde_json::Value) -> Vec<u8> {
+            let mut bytes = b"\xEF\xBB\xBF".to_vec();
+            bytes.extend(serde_json::to_vec(value).unwrap());
+            self.write(relative, &bytes);
+            bytes
+        }
+    }
+
+    impl Drop for FixtureRoot {
+        fn drop(&mut self) {
+            // 只清理 create_dir 成功认领的独占临时子目录。
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn editing_preserves_stable_identity() {
         let mut renamed = preset("other");
         renamed.label = "新名称".to_owned();
         assert!(
             mutate_catalog(
-                baseline.clone(),
+                catalog(vec![preset("soil")]),
                 &SurfaceCatalogMutation::Upsert {
                     original_id: Some("soil".to_owned()),
                     descriptor: renamed,
@@ -587,14 +652,78 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            mutate_catalog(
-                baseline,
-                &SurfaceCatalogMutation::Delete {
-                    id: "soil".to_owned()
-                },
-            )
-            .is_err()
-        );
+    }
+
+    #[test]
+    fn empty_catalog_is_valid_but_last_unreferenced_preset_cannot_be_published() {
+        let root = FixtureRoot::new();
+        let baseline = catalog(vec![preset("soil")]);
+        let before = serde_json::to_vec(&baseline).unwrap();
+        root.write(SURFACE_PRESET_CATALOG_ASSET_PATH, &before);
+        root.write(SCENE_CATALOG_ASSET_PATH, &serde_json::to_vec(&SceneCatalogAsset::default()).unwrap());
+        let mutation = SurfaceCatalogMutation::Delete { id: "soil".into() };
+
+        // 空目录是新工程的有效格式。删除事务还须满足正式派生数组的发布条件。
+        assert!(mutate_catalog(baseline.clone(), &mutation).unwrap().presets.is_empty());
+        let error = write_catalog_transaction(root.0.clone(), baseline, mutation, 1, None)
+            .err().expect("真实删除事务不能发布零切片派生数组");
+        assert!(error.contains("纹理数组至少需要一个切片"), "{error}");
+        assert_eq!(std::fs::read(root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH)).unwrap(), before);
+        assert!(!root.0.join("config/surface_presets").exists());
+    }
+
+    #[test]
+    fn deletion_protects_legacy_and_private_surface_aliases() {
+        for private in [false, true] {
+            let root = FixtureRoot::new();
+            let mut soil = preset("soil");
+            soil.aliases.push("old-soil".into());
+            let baseline = catalog(vec![soil, preset("stone")]);
+            let before = serde_json::to_vec(&baseline).unwrap();
+            root.write(SURFACE_PRESET_CATALOG_ASSET_PATH, &before);
+
+            let folder = "scenes/SURFACE-TEST";
+            let manifest_path = format!("{folder}/{}", feathrise_scene_content::SCENE_MANIFEST_FILE_NAME);
+            let surface_folder = if private { format!("{folder}/terrains/private") } else { folder.to_owned() };
+            let relative = format!("{surface_folder}/{}", feathrise_scene_content::SCENE_SURFACE_FILE_NAME);
+            let terrain = json!({"kind":"gltf", "glb_path":format!("{surface_folder}/terrain.glb"),
+                "resolution":[3,3], "base_height":0.0, "height_scale":1.0});
+            let mut manifest = json!({
+                "schema_version":SCENE_SCHEMA_VERSION, "id":"SURFACE-TEST", "display_name":"地表场景",
+                "runtime_scene":"data_driven", "world_min":[0.0,0.0], "world_max":[2.0,2.0],
+                "default_spawn":[0.0,1.0,0.0],
+            });
+            if private {
+                manifest["terrains"] = json!([{"id":"private", "display_name":"停用地形", "enabled":false,
+                    "world_min":[0.0,0.0], "world_max":[2.0,2.0], "terrain":terrain, "surface_path":relative}]);
+            } else {
+                manifest["terrain"] = terrain;
+            }
+            let sources = [
+                (SCENE_CATALOG_ASSET_PATH, root.write_bom_json(SCENE_CATALOG_ASSET_PATH, &json!({
+                    "schema_version":SCENE_SCHEMA_VERSION, "scenes":[{"id":"SURFACE-TEST",
+                        "display_name":"地表场景", "folder":folder, "surface_path":(!private).then_some(&relative)}],
+                }))),
+                (manifest_path.as_str(), root.write_bom_json(&manifest_path, &manifest)),
+                (relative.as_str(), root.write_bom_json(&relative, &json!({
+                    "schema_version":SCENE_SURFACE_SCHEMA_VERSION, "scene_id":"SURFACE-TEST", "resolution":[2,2],
+                    "weight_source_path":format!("{surface_folder}/weight.rgba8"),
+                    "weight_texture_path":format!("{surface_folder}/weight.ktx2"),
+                    "index_source_path":format!("{surface_folder}/index.rgba32"),
+                    "index_texture_path":format!("{surface_folder}/index.ktx2"),
+                    "layers":[{"id":"paint", "label":"已刷地表", "preset_id":"old-soil"}],
+                }))),
+            ];
+
+            // 两项确保失败来自真实历史引用，避免被最后一项的发布约束掩盖。
+            let error = write_catalog_transaction(root.0.clone(), baseline,
+                SurfaceCatalogMutation::Delete { id: "soil".into() }, 1, None)
+                .err().expect("场景地表仍持有历史别名");
+            assert!(error.contains("仍被地表场景(SURFACE-TEST)引用"), "{error}");
+            assert_eq!(std::fs::read(root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH)).unwrap(), before);
+            for (path, bytes) in sources {
+                assert_eq!(std::fs::read(root.0.join(path)).unwrap(), bytes);
+            }
+        }
     }
 }

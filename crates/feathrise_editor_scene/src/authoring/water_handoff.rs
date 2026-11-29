@@ -84,6 +84,7 @@ struct PlacementPreviewCleanup {
 struct UnresolvedWaterFileHandoff {
     scene_id: SceneId,
     reason: String,
+    incomplete_file_rollback: bool, // 没有运行时接管输入时，同场景完整保存即可恢复磁盘责任。
     placement_retry_required: bool, // 原样重试通过显式重建请求恢复，不改写相同正式资产。
     late_placement: Option<PendingPlacementFileHandoff>, // Failed/超时后候选若迟到Ready，仍按原快照精确回收预览。
     terrain_recovery: Option<TerrainWaterBatch>, // 失败后仍拥有全部对象责任，按每帧8画布恢复到各自作者槽。
@@ -187,6 +188,27 @@ impl WaterFileHandoff {
         self.mark_scene_unresolved(scene_id, reason, false); // 回滚不完整/建门失败也不能遗失先前摆放的严格门和原批次。
     }
 
+    /// 无论是否有正式水域或摆放交接，事务回滚不完整都必须锁住本场景关闭。
+    pub(crate) fn mark_incomplete_file_rollback(&mut self, scene_id: SceneId) {
+        self.mark_unresolved(scene_id.clone(), "磁盘回滚未完整恢复全部正式目标".to_owned());
+        if let Some(unresolved) = self.unresolved.as_mut().filter(|old| old.scene_id == scene_id) {
+            unresolved.incomplete_file_rollback = true;
+        }
+    }
+
+    /// 无运行时交接的完整保存只解除磁盘回滚责任，原摆放或私有水批次仍须证明已接管。
+    pub(crate) fn finish_file_only_recovery(&mut self, scene_id: &SceneId) {
+        if self.unresolved.as_ref().is_some_and(|old| {
+            &old.scene_id == scene_id
+                && old.incomplete_file_rollback
+                && !old.placement_retry_required
+                && old.late_placement.is_none()
+                && old.terrain_recovery.is_none()
+        }) {
+            self.unresolved = None;
+        }
+    }
+
     /// 建门失败同样保留摆放原样重试责任，避免下一次因磁盘字节相同而静默跳过恢复。
     pub(crate) fn mark_placement_unresolved(&mut self, scene_id: SceneId, reason: String) {
         self.mark_scene_unresolved(scene_id, reason, true);
@@ -226,6 +248,7 @@ impl WaterFileHandoff {
             self.unresolved = Some(UnresolvedWaterFileHandoff {
                 scene_id,
                 reason,
+                incomplete_file_rollback: false,
                 placement_retry_required: retry_required,
                 late_placement: placement,
                 terrain_recovery,

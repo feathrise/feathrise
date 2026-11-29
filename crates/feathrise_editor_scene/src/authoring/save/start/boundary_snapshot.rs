@@ -48,6 +48,7 @@ pub(super) fn snapshot(
         water: source.water.clone(), // 保留该领域既有快照与共享语义。
         water_masks: source.water_masks.clone(), // 保留该领域既有快照与共享语义。
         boundaries,                  // 移动已经完整捕获的墙对象。
+        boundary_catalog_path: source.boundary_catalog_path.clone(),
         terrain_dirty: source.terrain_dirty.clone(), // 保留该领域既有快照与共享语义。
         surface_dirty: source.surface_dirty.clone(), // 保留该领域既有快照与共享语义。
         vegetation_dirty_layers: source.vegetation_dirty_layers.clone(), // 保留该领域既有快照与共享语义。

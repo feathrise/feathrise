@@ -8,7 +8,11 @@ use super::{
 use feathrise_editor_assets::json_fields::{
     AuthoredJsonDocument, authored_reference_document, push_pointer_index, push_pointer_key,
 };
-use feathrise_scene_content::{SceneCatalogEntry, SceneId, SceneManifestAsset, SceneVegetationAsset, authoring_io::bytes_hash};
+use feathrise_scene_content::{
+    SceneCatalogEntry, SceneId, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
+    SceneVegetationAsset, authoring_io::bytes_hash,
+};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -103,7 +107,7 @@ impl<'a> CopyPaths<'a> {
     }
 }
 
-fn same_path(left: &str, right: &str) -> bool {
+pub(super) fn same_path(left: &str, right: &str) -> bool {
     left == right || cfg!(windows) && left.to_lowercase() == right.to_lowercase()
 }
 
@@ -263,7 +267,16 @@ impl<'a> Documents<'a> {
     fn copy_json(&self, entry: &CopyEntry, destination: &Path, output: &mut File) -> Result<(), String> {
         let (mut document, bom) = self.read_json(&entry.source)?;
         let path = &entry.source;
+        let is_portals = same_path(path, &self.source.portals_path());
         let is_placements = !self.source.placements_glb && same_path(path, &self.source.placements_path());
+        // 正式摆放和传送必须能由 SDK 加载。验证后仍用原 JSON 重绑，保留扩展字段。
+        if is_portals {
+            ScenePortalsAsset::deserialize(&document)
+                .map_err(|error| format!("场景传送点文档无效：{error}"))?;
+        } else if is_placements {
+            ScenePlacementsAsset::deserialize(&document)
+                .map_err(|error| format!("场景摆放文档无效：{error}"))?;
+        }
         if same_path(path, &self.source.manifest_path()) {
             let manifest: SceneManifestAsset = serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
             if manifest.runtime_scene != "data_driven" {
@@ -278,7 +291,7 @@ impl<'a> Documents<'a> {
         } else if document.get("scene_id").is_some() || self.is_known_scene_document(entry) {
             self.set_owner(&mut document, "scene_id")?;
         }
-        if same_path(path, &self.source.portals_path()) {
+        if is_portals {
             let portals = document.get_mut("portals").and_then(Value::as_array_mut).ok_or("场景传送文件缺少传送表")?;
             for portal in portals {
                 let target = portal.get_mut("target").and_then(Value::as_object_mut)

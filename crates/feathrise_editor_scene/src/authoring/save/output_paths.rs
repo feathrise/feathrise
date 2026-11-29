@@ -91,6 +91,9 @@ pub(super) fn collect_reserved_asset_paths(
     ] {
         reserve(&format!("{folder}/{file_name}"))?; // 即使可选JSON当前不存在，也保留场景协议固定文件名。
     }
+    if let Some(path) = &draft.boundary_catalog_path {
+        reserve(path)?; // 已登记的自定义正文同样不能被水域输出覆盖。
+    }
     reserve(SCENE_CATALOG_ASSET_PATH)?; // 首次登记水域/边界时同一事务可能更新全局目录。
     for path in &*draft.preserved_asset_paths { reserve(path)?; }
     if let Some(domain) = &draft.domain { reserve(domain.asset_path())?; } // 保护未解释的旧文件。

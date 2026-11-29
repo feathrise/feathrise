@@ -22,6 +22,7 @@ pub(crate) fn start_global_environment_save(
     deletion: Res<SceneDeletionTask>,     // 回收事务拥有 catalog 与私有目录期间暂停保存。
     surface_task: Option<Res<SurfaceLayerEditTask>>, // 全局配置的独立测试场景允许没有场景删层资源。
     surface_stroke: Option<Res<SurfaceBrushStroke>>, // 若场景正在补画，保留顶部请求等待形成完整联合脏状态。
+    sparse_terrain: Option<Res<crate::authoring::SparseTerrainAuthoringState>>,
     simulation: Option<Res<crate::world_environment_controls::SimulationInputState>>,
 ) {
     if editor.save_requested && simulation.as_ref().is_some_and(|input| input.busy()) {
@@ -42,7 +43,11 @@ pub(crate) fn start_global_environment_save(
         editor.status = "当前地表作者操作正在后台完成；收口后会自动继续保存".to_owned(); // 删除成功后请求会自然进入场景联合保存。
         return; // 保留save_requested，且不启动任何磁盘IO。
     } // 地表原子作者事务保存门结束。
-    if !editor.save_requested || !global.dirty || session.has_scene_changes() {
+    if !editor.save_requested
+        || !global.dirty
+        || sparse_terrain.as_ref().is_some_and(|state| state.stroke_in_progress())
+        || session.has_scene_changes()
+    {
         return; // 场景也脏时保留请求，交给后续联合事务完整处理。
     }
     editor.save_requested = false; // 从此处起本系统完整拥有这次仅全局请求。

@@ -18,7 +18,7 @@ use crate::{
     scene_browser::{decode_folder_document, prepare_scene_assignment_mutation},
     types::SceneFolderFileSnapshot,
 };
-use content::{CopyPaths, SCENE_CHARACTERS_FILE};
+use content::{CopyPaths, SCENE_CHARACTERS_FILE, same_path};
 use feathrise_scene_content::{SceneId, SCENE_CATALOG_ASSET_PATH, authoring_io::ContentAuthorLock};
 use filesystem::{OwnedFolders, collect_entries, ordinary};
 use std::{
@@ -110,13 +110,15 @@ pub(crate) fn copy_scene(
                 .ok_or_else(|| format!("场景作者文件不在源场景目录：{relative}"))?;
         }
     }
-    content::require_private_file(&paths, &source.manifest_path())?;
-    if source.placements_glb {
-        content::require_private_file(&paths, &source.placements_path())?;
-    }
-
     // 在写目标以前冻结源文件清单，避免把同名、外部重解析链接或其他场景文件带入副本。
     let entries = collect_entries(&paths, cancelled)?;
+    // 打开工程需要这三份正式文件。复核冻结清单，以免枚举前消失的文件在副本登记时被遗漏。
+    for required in [source.manifest_path(), source.placements_path(), source.portals_path()] {
+        if !entries.iter().any(|entry| !entry.directory && same_path(&entry.source, &required)) {
+            return Err(format!("源场景复制清单缺少必需文件：{required}"));
+        }
+        content::require_private_file(&paths, &required)?;
+    }
     let mut owned = OwnedFolders::new(&scenes_root);
     let result = (|| {
         progress("正在复制场景文件…");

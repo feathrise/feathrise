@@ -2,6 +2,7 @@
 
 use feathrise_editor_ui::InteractionButton;
 use bevy::{
+    ecs::system::SystemParam,
     prelude::*,
     text::FontSourceTemplate,
     ui::{FocusPolicy, RelativeCursorPosition},
@@ -14,6 +15,103 @@ use crate::resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
 use crate::ui::{scene::FONT_PATH, theme as colors};
+
+#[derive(SystemParam)]
+pub(crate) struct FileMediaReaders<'w> {
+    media: Option<ResMut<'w, AssetPreviewWorkspace>>,
+    workspace: Option<ResMut<'w, VegetationPresetEditorState>>,
+    preview: Option<Res<'w, AssetPreviewState>>,
+    navigation: Option<Res<'w, AssetPreviewNavigation>>,
+    audio: Option<Res<'w, super::AudioPreviewState>>,
+    return_tabs: MediaReturnTabs<'w>,
+}
+
+#[derive(SystemParam)]
+pub(super) struct MediaReturnTabs<'w> {
+    surface: Option<Res<'w, crate::ui::surface_preset_editor::SurfacePresetEditorState>>,
+    water: Option<Res<'w, crate::ui::water_preset_editor::WaterPresetEditorState>>,
+    building: Option<Res<'w, crate::ui::building_presets::BuildingPresetEditorState>>,
+    domains: Option<Res<'w, feathrise_editor_core::WorkspaceDomainState>>,
+}
+
+impl MediaReturnTabs<'_> {
+    fn resolve(&self, tab: PresetWorkspaceTab, workspace: &VegetationPresetEditorState, document: bool) -> PresetWorkspaceTab {
+        let open = match tab {
+            PresetWorkspaceTab::Scene => true,
+            PresetWorkspaceTab::AssetPreview => false,
+            PresetWorkspaceTab::Document => document,
+            PresetWorkspaceTab::Vegetation(id) => workspace.has_tab(id),
+            PresetWorkspaceTab::Surface(id) => self.surface.as_ref().is_some_and(|state| state.has_tab(id)),
+            PresetWorkspaceTab::Water(id) => self.water.as_ref().is_some_and(|state| state.has_tab(id)),
+            PresetWorkspaceTab::Building(id) => self.building.as_ref().is_some_and(|state| state.has_tab(id)),
+            PresetWorkspaceTab::Domain(_, _) => self.domains.as_ref().is_some_and(|state| state.is_open(tab)),
+        };
+        if open { tab } else { PresetWorkspaceTab::Scene }
+    }
+}
+
+impl FileMediaReaders<'_> {
+    pub(crate) fn follow_files(&mut self, root: &std::path::Path, follow: impl Fn(&str) -> Option<Option<String>>, document: bool) {
+        let Some(media) = self.media.as_deref_mut() else { return; };
+        let rebind = |entry: &mut ExpandedAssetPreview, next| {
+            // 试听线程的游标可能超前于上次界面回写。改地址前按原根和原路径冻结真实位置。
+            if let Some(position) = self.audio.as_deref().and_then(|audio| audio.position_for(root, &entry.path)) {
+                entry.audio_position = position;
+            }
+            entry.path = next;
+            entry.restore_cursor = 0;
+        };
+        let current = media.expanded.as_ref().and_then(|entry| follow(&entry.path));
+        let mut parked_changed = false;
+        media.parked.retain_mut(|entry| {
+            let Some(next) = follow(&entry.path) else { return true; };
+            parked_changed = true;
+            let Some(next) = next.filter(|path| media_path(path)) else { return false; };
+            rebind(entry, next);
+            true
+        });
+        if let Some(next) = current {
+            if let Some(next) = next.filter(|path| media_path(path)) {
+                let entry = media.expanded.as_mut().expect("活动媒体标签仍在");
+                // 唯一画布随后按新路径加载。地址变更前保存正在使用的视角和图元选择。
+                if media.central_active && !media.restore_view
+                    && let Some((state, navigation)) = self.preview.as_deref().zip(self.navigation.as_deref())
+                    && state.selected_path.as_deref() == Some(entry.path.as_str())
+                    && state.external_preview.is_none()
+                {
+                    remember_view(entry, state, navigation);
+                }
+                rebind(entry, next);
+                media.restore_view = true;
+            } else {
+                let removed = media.expanded.take().expect("活动媒体标签仍在");
+                media.expanded = media.parked.pop();
+                media.restore_view = media.expanded.is_some();
+                if media.expanded.is_none() {
+                    media.central_active = false;
+                    if let Some(workspace) = self.workspace.as_deref_mut()
+                        && workspace.active_tab == PresetWorkspaceTab::AssetPreview
+                    {
+                        workspace.active_tab = self.return_tabs.resolve(removed.return_tab, workspace, document);
+                        workspace.touch_ui();
+                    }
+                }
+            }
+            parked_changed = true;
+        }
+        if parked_changed {
+            // 同一路径只保留一个观察会话，活动标签已经持有的视角优先。
+            let mut seen: std::collections::HashSet<_> = media.expanded.iter().map(|entry| entry.path.clone()).collect();
+            media.parked.retain(|entry| seen.insert(entry.path.clone()));
+        }
+    }
+}
+
+fn remember_view(entry: &mut ExpandedAssetPreview, state: &AssetPreviewState, navigation: &AssetPreviewNavigation) {
+    entry.remember(navigation);
+    entry.target = state.model.as_ref().map_or(default(), |model| model.target);
+    entry.restore_cursor = 0;
+}
 
 pub(crate) fn center_host() -> impl Scene {
     bsn! {
@@ -99,13 +197,8 @@ pub(super) fn actions(
         Changed<feathrise_editor_ui::EditorButtonClick>,
     >,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
-    return_tabs: (
-        Option<Res<super::DocumentState>>,
-        Option<Res<crate::ui::surface_preset_editor::SurfacePresetEditorState>>,
-        Option<Res<crate::ui::water_preset_editor::WaterPresetEditorState>>,
-        Option<Res<crate::ui::building_presets::BuildingPresetEditorState>>,
-        Option<Res<feathrise_editor_core::WorkspaceDomainState>>,
-    ),
+    document: Option<Res<super::DocumentState>>,
+    return_tabs: MediaReturnTabs,
     modals: (
         Option<Res<crate::resources::EditorTextInputGuard>>,
         Option<Res<crate::resources::SceneEditorSettingsState>>,
@@ -216,32 +309,9 @@ pub(super) fn actions(
                 if !central {
                     continue;
                 } // 关闭后台标签不抢走当前作者页或文件选择。
-                let (document, surface, water, building, domains) = &return_tabs;
-                let still_open = match expanded.return_tab {
-                    PresetWorkspaceTab::Scene => true,
-                    PresetWorkspaceTab::AssetPreview => false,
-                    PresetWorkspaceTab::Document => {
-                        document.as_ref().is_some_and(|state| state.expanded())
-                    }
-                    PresetWorkspaceTab::Vegetation(id) => workspace.has_tab(id),
-                    PresetWorkspaceTab::Surface(id) => {
-                        surface.as_ref().is_some_and(|state| state.has_tab(id))
-                    }
-                    PresetWorkspaceTab::Water(id) => {
-                        water.as_ref().is_some_and(|state| state.has_tab(id))
-                    }
-                    PresetWorkspaceTab::Building(id) => {
-                        building.as_ref().is_some_and(|state| state.has_tab(id))
-                    }
-                    PresetWorkspaceTab::Domain(_, _) => domains
-                        .as_ref()
-                        .is_some_and(|state| state.is_open(expanded.return_tab)),
-                };
-                workspace.active_tab = if still_open {
-                    expanded.return_tab
-                } else {
-                    PresetWorkspaceTab::Scene
-                };
+                workspace.active_tab = return_tabs.resolve(
+                    expanded.return_tab, &workspace, document.as_ref().is_some_and(|state| state.expanded()),
+                );
                 workspace.touch_ui();
                 editor.selected_asset = Some(expanded.path);
                 sidebar.reveal_asset_properties();
@@ -300,9 +370,7 @@ pub(super) fn expand(
                 && state.external_preview.is_none()
                 && state.selected_path.as_deref() == Some(previous.path.as_str())
             {
-                previous.remember(navigation);
-                previous.target = state.model.as_ref().map_or(default(), |model| model.target);
-                previous.restore_cursor = 0;
+                remember_view(&mut previous, state, navigation);
             }
             media.parked.push(previous);
         }
@@ -327,16 +395,12 @@ pub(super) fn expand(
         }));
         if current && !media.central_active {
             let entry = media.expanded.as_mut().unwrap();
-            entry.remember(navigation);
-            entry.target = state.model.as_ref().map_or(default(), |model| model.target);
-            entry.restore_cursor = 0; // 从侧栏打开已有标签，采用作者刚在侧栏调整的观察状态。
+            remember_view(entry, state, navigation); // 从侧栏打开已有标签，采用作者刚在侧栏调整的观察状态。
         }
     } else {
         let entry = media.expanded.as_mut().unwrap();
         if current && (!media.central_active || !media.restore_view) {
-            entry.remember(navigation);
-            entry.target = state.model.as_ref().map_or(default(), |model| model.target);
-            entry.restore_cursor = 0; // 从侧栏再次放大同一文件采用作者刚调整的视角。
+            remember_view(entry, state, navigation); // 从侧栏再次放大同一文件采用作者刚调整的视角。
         }
     }
     media.expanded.as_mut().unwrap().return_tab = return_tab; // 从其他作者页激活旧标签也更新返回目标。
@@ -370,9 +434,7 @@ pub(super) fn sync_activity(
         && let Some(entry) = media.expanded.as_mut()
         && state.selected_path.as_deref() == Some(entry.path.as_str())
     {
-        entry.remember(&navigation);
-        entry.target = state.model.as_ref().map_or(default(), |model| model.target);
-        entry.restore_cursor = 0;
+        remember_view(entry, &state, &navigation);
     }
     media.central_active = active;
     if active {

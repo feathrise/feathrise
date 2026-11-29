@@ -21,7 +21,7 @@ pub(super) fn enabled(
     editor.open
         && !session.vegetation_cross_busy
         && !session.saving
-        && !session.water_preset_delete_pending
+        && !session.preset_delete_pending()
         && !editor.save_requested
         && !editor.close_requested
         && !editor.new_scene_dialog_open

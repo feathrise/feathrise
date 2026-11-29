@@ -167,6 +167,9 @@ impl VolumeAuthoringState {
             || self.adoption.is_some()
             || self.release.is_some()
     }
+    pub(crate) fn surface_paint_busy(&self) -> bool {
+        self.stroke.as_ref().is_some_and(|stroke| stroke.tool == crate::types::EditorTool::Surface)
+    }
     pub(crate) fn save_files(&self) -> Vec<VolumeSaveFile> {
         self.files.clone()
     }

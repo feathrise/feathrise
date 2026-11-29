@@ -1,8 +1,13 @@
 //! 地表作者的薄宿主：原阶段、唯一工作区、消息游标和延迟命令仍由场景调度拥有。
 use crate::{
-    authoring::{EditorAuthoringSession, SurfaceBrushStroke, SurfaceLayerEditTask},
+    authoring::{EditorAuthoringSession, SurfaceBrushStroke, SurfaceLayerEditTask, volume_sculpt::VolumeAuthoringState},
     resources::{SceneBrowserState, SceneEditorState},
-    ui::vegetation_preset_editor::{VegetationPresetEditorState, edit_shared_workspace},
+    ui::{
+        preset_reference_check::{CHECKS_PER_FRAME, PresetReferenceCheck, ReferenceKind},
+        scene_documents::SceneDocuments,
+        terrain_objects::TerrainObjectsEditorState,
+        vegetation_preset_editor::{VegetationPresetEditorState, edit_shared_workspace},
+    },
 };
 use bevy::prelude::*;
 use feathrise_editor_core::{
@@ -13,8 +18,10 @@ use feathrise_scene_content::{SurfacePresetDescriptor, SurfacePresetRegistry};
 
 struct Host<'w, 's> {
     editor: ResMut<'w, SceneEditorState>,
-    session: Option<&'s EditorAuthoringSession>,
+    session: Option<ResMut<'w, EditorAuthoringSession>>,
+    documents: Option<&'s SceneDocuments>,
     surface_busy: bool,
+    terrain_write_pending: bool,
     fallback: PresetWorkspaceTab,
 }
 // 读宿主事实不标记 Changed；只有原本写状态或选择的动作才解引用写入。
@@ -47,19 +54,47 @@ impl SurfaceEditorHost for Host<'_, '_> {
     ) -> Result<String, String> {
         let session = self
             .session
+            .as_deref()
             .ok_or_else(|| "场景作者会话尚未就绪".to_owned())?;
         super::selection::select_preset(&mut self.editor, session, preset, registry)
     }
-    fn draft_references(&self, names: &std::collections::BTreeSet<&str>) -> bool {
-        self.session
-            .and_then(|s| s.draft.as_ref())
-            .and_then(|d| d.surface.as_ref())
-            .is_some_and(|surface| {
-                surface
-                    .layers
-                    .iter()
-                    .any(|layer| names.contains(layer.preset_id.as_str()))
-            })
+    fn start_delete_check(&mut self, id: String) -> Result<(), String> {
+        let session = self.session.as_deref_mut().ok_or("场景作者会话尚未就绪")?;
+        // 已受理的三维刷印应先完成采用，避免检查结束后才发布一个新引用根。
+        if self.surface_busy || self.terrain_write_pending || session.saving || self.editor.close_requested
+            || self.editor.scene_transition_in_progress
+            || session.draft.as_ref().is_some_and(|draft| draft.terrain_documents.loading)
+        {
+            return Err("场景保存、切换或地表操作尚未完成，请稍候删除地表预设".into());
+        }
+        session.surface_preset_delete = Some(PresetReferenceCheck::new(session, ReferenceKind::Surface, id));
+        Ok(())
+    }
+    fn poll_delete_check(&mut self, registry: &SurfacePresetRegistry) -> Result<Option<String>, String> {
+        if !self.editor.open || self.editor.close_requested {
+            return Err("已取消尚未写入的地表预设删除检查".into());
+        }
+        let session = self.session.as_deref_mut().ok_or("场景作者会话已失效")?;
+        let mut check = session.surface_preset_delete.take().ok_or("地表预设删除检查已失效")?;
+        let result = check.advance(session, self.documents, CHECKS_PER_FRAME, |preset, target| {
+            registry.resolve(preset).is_some_and(|resolved| resolved.id == target)
+        });
+        let result = result.map(|complete| complete.then(|| check.id.clone()));
+        // IO 扫描与正式目录采用期间仍保留目标门，避免旧目录再次写入该引用。
+        session.surface_preset_delete = Some(check);
+        result
+    }
+    fn finish_delete(&mut self) {
+        if let Some(session) = self.session.as_deref_mut() {
+            session.surface_preset_delete = None;
+        }
+    }
+    fn report_delete_adoption_failure(&mut self, message: String) {
+        // 落盘后的旧目录仍可见；取消被引用门拦下的保存与切换，允许处理失败后的工程关闭。
+        self.editor.save_requested = false;
+        self.editor.pending_scene_transition = None;
+        self.editor.scene_switch_confirmation = None;
+        self.editor.status = message;
     }
     fn record_operation_result(
         &mut self,
@@ -87,6 +122,7 @@ pub(super) fn handle_buttons(
     mut workspace: ResMut<VegetationPresetEditorState>,
     session: ResMut<EditorAuthoringSession>,
     surface_work: (Res<SurfaceBrushStroke>, Res<SurfaceLayerEditTask>),
+    terrain_work: (Option<Res<VolumeAuthoringState>>, Option<Res<TerrainObjectsEditorState>>),
     params: ButtonsParams,
 ) {
     let Some(extension) = extension else {
@@ -100,8 +136,11 @@ pub(super) fn handle_buttons(
         });
     let mut host = Host {
         editor,
-        session: Some(&session),
+        session: Some(session),
+        documents: None,
         surface_busy: surface_work.0.active || surface_work.1.is_pending(),
+        terrain_write_pending: terrain_work.0.as_deref().is_some_and(VolumeAuthoringState::surface_paint_busy)
+            || terrain_work.1.as_deref().is_some_and(TerrainObjectsEditorState::preparing),
         fallback,
     };
     edit_shared_workspace(&mut workspace, |workspace| {
@@ -127,6 +166,8 @@ pub(super) fn poll_catalog_write(
     extension: Option<Res<SurfaceEditorExtension>>,
     editor: ResMut<SceneEditorState>,
     mut workspace: ResMut<VegetationPresetEditorState>,
+    session: Option<ResMut<EditorAuthoringSession>>,
+    documents: Option<Res<SceneDocuments>>,
     params: PersistenceParams,
 ) {
     let Some(extension) = extension else {
@@ -134,8 +175,10 @@ pub(super) fn poll_catalog_write(
     };
     let mut host = Host {
         editor,
-        session: None,
+        session,
+        documents: documents.as_deref(),
         surface_busy: false,
+        terrain_write_pending: false,
         fallback: PresetWorkspaceTab::Scene,
     };
     edit_shared_workspace(&mut workspace, |workspace| {
@@ -190,13 +233,15 @@ mod tests {
             let host = Host {
                 editor: system.get_mut(&mut world).unwrap(),
                 session: None,
+                documents: None,
                 surface_busy: false,
+                terrain_write_pending: false,
                 fallback: PresetWorkspaceTab::Scene,
             };
             assert!(!host.is_open());
             assert!(host.selected_asset().is_none());
             assert!(host.selected_preset().is_none());
-            assert!(!host.draft_references(&default()));
+            assert!(!host.surface_busy());
         }
         assert!(
             !world
@@ -208,7 +253,9 @@ mod tests {
             let mut host = Host {
                 editor: system.get_mut(&mut world).unwrap(),
                 session: None,
+                documents: None,
                 surface_busy: false,
+                terrain_write_pending: false,
                 fallback: PresetWorkspaceTab::Scene,
             };
             host.set_status("地表宿主回执".into());

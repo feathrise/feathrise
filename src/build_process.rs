@@ -9,9 +9,10 @@ use std::sync::atomic::AtomicUsize;
 #[path = "build_process_input.rs"]
 mod input;
 use std::{
+    collections::VecDeque,
     fs::File,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     thread,
@@ -206,6 +207,33 @@ pub(crate) fn run<T: Send + 'static>(
     stdout_reader: impl FnOnce(File) -> Result<T, String> + Send + 'static,
 ) -> Result<ProcessOutput<T>, String> {
     run_with_started(command, control, timeout, None, stdout_reader)
+}
+
+pub(crate) fn small_output(command: &Command, control: &BuildControl) -> Result<String, String> {
+    let result = run(command, control, Some(Duration::from_secs(30)), |mut file| {
+        let mut bytes = VecDeque::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let count = file.read(&mut chunk).map_err(|error| error.to_string())?;
+            if count == 0 { break; }
+            bytes.extend(&chunk[..count]);
+            let excess = bytes.len().saturating_sub(DIAGNOSTIC_LIMIT);
+            bytes.drain(..excess);
+        }
+        String::from_utf8(bytes.into_iter().collect()).map_err(|error| error.to_string())
+    })?;
+    if result.exit_code != 0 { return Err(format!("工具准备失败（{}）：{}", result.exit_code, result.stderr)); }
+    Ok(result.stdout)
+}
+
+/// 精确使用本次 Cargo 的工作区根。相对源码位置由该根解释，嵌套包和本地依赖可能各有自己的清单。
+pub(crate) fn cargo_workspace_root(mut command: Command, manifest: &Path, control: &BuildControl) -> Result<PathBuf, String> {
+    command.args(["locate-project", "--workspace", "--message-format", "plain", "--manifest-path"]).arg(manifest);
+    let output = small_output(&command, control)?;
+    let path = Path::new(output.trim_end_matches(['\r', '\n']));
+    if !path.is_absolute() { return Err("Cargo 工作区必须返回绝对清单路径".into()); }
+    let manifest = path.canonicalize().map_err(|error| error.to_string())?;
+    manifest.parent().map(Path::to_path_buf).ok_or_else(|| "Cargo 工作区清单缺少父目录".into())
 }
 
 /// DX 薄补丁的冻结输入由唯一后台写线程完整发送并关闭stdin；不经shell，也不在作者帧等待管道。

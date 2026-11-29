@@ -117,6 +117,71 @@ fn queued_file_rename_rejects_native_input_and_clean_tab_saves_at_receipt_destin
 }
 
 #[test]
+fn repaired_references_refresh_moved_clean_tab_and_preserve_new_draft() {
+    use feathrise_editor_project_browser_model::file_operations::{ConflictPolicy, FileSources, ReferenceUpdate};
+
+    let fixture = Fixture::new();
+    let original = "scenes/old/room.scene_placements.json";
+    let moved = "scenes/new/old/room.scene_placements.json";
+    let preset = "config/room.building_presets.json";
+    let before = r#"{"asset_path":"scenes/old/door.glb"}"#;
+    let after = r#"{"asset_path":"scenes/new/old/door.glb"}"#;
+    for directory in ["scenes/old", "scenes/new", "config"] {
+        std::fs::create_dir_all(fixture.root.join(directory)).unwrap();
+    }
+    std::fs::write(fixture.root.join("scenes/old/door.glb"), b"model").unwrap();
+    for path in [original, preset] { std::fs::write(fixture.root.join(path), before).unwrap(); }
+    let (mut app, _) = native_app(&fixture, fixture.document_at(original));
+    let clean_tab = {
+        let mut documents = app.world_mut().resource_mut::<DocumentState>();
+        documents.documents.push(fixture.document_at(preset));
+        let mut workspace = VegetationPresetEditorState::default();
+        documents.expand(preset.into(), &mut workspace).unwrap();
+        documents.expand(original.into(), &mut workspace).unwrap();
+        documents.external.available = true; // 保持窗口焦点，不用失焦边沿触发核对。
+        documents.active_tab_id()
+    };
+    let service = feathrise_editor_project_browser::file_operation_service();
+    let mut request = FileOperationRequest {
+        context: 1,
+        allowed_roots: vec![fixture.root.clone()],
+        operation: FileOperation::Move {
+            sources: FileSources::from(vec![fixture.root.join("scenes/old")]),
+            destination: fixture.root.join("scenes/new"),
+            conflict: ConflictPolicy::Fail,
+        },
+        references: Some(ReferenceUpdate::Inspect(fixture.root.clone())),
+    };
+    let preview = operation_receipt(&service, service.enqueue(request.clone()).unwrap());
+    request.references = Some(ReferenceUpdate::Confirm(preview.reference_preview.clone().unwrap()));
+    let receipt = operation_receipt(&service, service.enqueue(request).unwrap());
+    assert_eq!(receipt.repaired_documents, 2);
+    assert!(!fixture.root.join(original).exists());
+    for path in [moved, preset] { assert_eq!(std::fs::read_to_string(fixture.root.join(path)).unwrap(), after); }
+
+    app.world_mut().resource_mut::<DocumentState>().apply_file_receipt(&receipt, None);
+    app.world_mut().run_system_once(session::drive_tasks).unwrap();
+    let draft = r#"{"asset_path":"scenes/old/door.glb","notes":"未保存"}"#;
+    {
+        let mut documents = app.world_mut().resource_mut::<DocumentState>();
+        assert!(documents.io.is_some(), "真实发布回执应启动文档核对");
+        // 在后台已取得读取身份后再编辑另一文件，迟到结果必须保留新草稿。
+        documents.documents.iter_mut().find(|doc| doc.path == preset).unwrap().edit(draft);
+    }
+    settle_real_io(&mut app);
+    let documents = app.world().resource::<DocumentState>();
+    assert_eq!(documents.active_tab_id(), clean_tab);
+    assert_eq!(documents.active.as_deref(), Some(moved));
+    let clean = documents.current().unwrap();
+    assert_eq!(clean.source_text(), after);
+    assert!(!clean.dirty());
+    let dirty = documents.documents.iter().find(|doc| doc.path == preset).unwrap();
+    assert_eq!(dirty.source_text(), draft);
+    assert!(dirty.dirty() && dirty.external.warning);
+    assert_eq!(std::fs::read_to_string(fixture.root.join(preset)).unwrap(), after);
+}
+
+#[test]
 fn file_receipts_classify_only_the_main_asset_root_project_rules_file() {
     use feathrise_editor_documents_model::project_rules::{EMPTY, PATH};
     use feathrise_editor_project_browser_model::file_operations::{ConflictPolicy, FileEntryStamp, FileSources};

@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use bevy::{prelude::*, tasks::IoTaskPool, ui::RelativeCursorPosition};
-use feathrise_scene_content::{ScenePlacementRecord, SceneTerrainKind};
+use feathrise_scene_content::{ScenePlacementRecord, SceneTerrainKind, SurfacePresetRegistry};
 use feathrise_terrain::volume::{
     VolumeBrush, VolumeBrushKind,
     sparse::{SPARSE_CHUNK_CELLS, VolumeSource},
@@ -54,6 +54,7 @@ pub(super) fn brush(
     stream: Res<feathrise_scene::TerrainVolumeStreamControl>,
     mut spatial: Option<ResMut<crate::viewport::spatial_brush::SpatialBrushState>>,
     paint_scope: Option<Res<crate::authoring::vegetation_paint_scope::VegetationPaintSettings>>,
+    presets: Option<Res<SurfacePresetRegistry>>,
 ) {
     let sparse = session
         .draft
@@ -65,21 +66,21 @@ pub(super) fn brush(
             "puddles".to_owned(),
             GroundCursorTarget::Puddles,
         )),
-        EditorTool::Surface => d
-            .surface
-            .as_ref()?
-            .layers
-            .get(editor.selected_surface_layer)
-            .and_then(|layer| {
-                Some((
-                    feathrise_terrain::volume::sparse::paged::VolumeFieldChannel::Surface,
-                    editor.surface_selected_preset_id.clone()?,
-                    GroundCursorTarget::Surface {
-                        layer_id: layer.id.clone(),
-                        preset_id: editor.surface_selected_preset_id.clone(),
-                    },
-                ))
-            }),
+        EditorTool::Surface => {
+            let id = editor.surface_selected_preset_id.as_ref()?;
+            if session.blocks_surface_preset_reference(id, presets.as_deref()) {
+                return None; // 旧落笔目标同时失效，未受理的尾段不会在删除预检后写入。
+            }
+            let layer = d.surface.as_ref()?.layers.get(editor.selected_surface_layer)?;
+            Some((
+                feathrise_terrain::volume::sparse::paged::VolumeFieldChannel::Surface,
+                id.clone(),
+                GroundCursorTarget::Surface {
+                    layer_id: layer.id.clone(),
+                    preset_id: Some(id.clone()),
+                },
+            ))
+        }
         EditorTool::Vegetation if crate::authoring::layer_categories::edit_error(d, true).is_none() => d
             .vegetation
             .as_ref()?

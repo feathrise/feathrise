@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex}; // 保存身份共享不可变句柄，延迟纹理
 
 use bevy::math::Rect; // 保存前使用清单受检XZ范围复用公共摆放变换校验。
 use feathrise_scene_content::{
-    SCENE_BOUNDARIES_FILE_NAME, SCENE_MANIFEST_FILE_NAME,
+    SCENE_MANIFEST_FILE_NAME,
     SCENE_PORTALS_FILE_NAME, SCENE_SCHEMA_VERSION, SCENE_SURFACE_FILE_NAME, SCENE_SURFACE_SCHEMA_VERSION,
     SCENE_VEGETATION_FILE_NAME, SceneId, ScenePlacementsAsset,
     SceneSurfaceAsset, SurfaceSourceSaveIdentity, WORLD_ENVIRONMENT_ASSET_PATH, WorldEnvironmentAsset,
@@ -383,7 +383,7 @@ fn prepare_draft_writes<'a>(
             .ok_or_else(|| "场景世界范围无效，无法保存区域边界".to_owned())?;
         boundaries.validate(&draft.scene_id, world_bounds)?; // 未闭合或越界草稿在任何暂存前拒绝。
         writes.push(PreparedWrite::json(
-            folder.join(SCENE_BOUNDARIES_FILE_NAME),
+            safe_asset_path(root, &draft.boundary_asset_path())?,
             boundaries,
         ));
     }

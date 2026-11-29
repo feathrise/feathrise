@@ -1,7 +1,10 @@
 //! 水体目录真实文件事务回归：空目录、规范/历史引用与拒绝覆盖均使用自建临时根。
 
 use super::*;
-use feathrise_scene_content::{SceneCatalogEntry, SceneId, SceneWaterLayer, TerrainId};
+use feathrise_scene_content::{
+    SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneId,
+    SceneManifestAsset, SceneWaterLayer, TerrainId,
+};
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -117,6 +120,12 @@ fn editing_preserves_stable_id_but_allows_label_changes() {
 #[test]
 fn deleting_unreferenced_last_preset_publishes_empty_catalog_and_allows_recreation() {
     let root = TestRoot::new();
+    let before = root.catalog_bytes();
+    let held = feathrise_scene_content::ContentAuthorLock::acquire(&root.0).unwrap();
+    let error = root.delete(catalog()).unwrap_err();
+    assert!(error.contains("另一作者正在修改"), "{error}");
+    assert_eq!(root.catalog_bytes(), before);
+    drop(held);
     let result = root.delete(catalog()).unwrap();
     assert!(result.deleted);
     assert_eq!(result.preset_id, "water-main");
@@ -143,6 +152,28 @@ fn canonical_and_alias_references_in_root_or_private_water_block_the_last_preset
             assert_eq!(water_before, std::fs::read(root.0.join(path)).unwrap());
         }
     }
+}
+
+#[test]
+fn utf8_bom_scene_catalog_still_reports_the_referencing_water_scene() {
+    let root = TestRoot::new();
+    let (entry, _, _) = root.map("legacy-water", true);
+    let paths = [root.0.join(SCENE_CATALOG_ASSET_PATH), root.0.join(entry.manifest_path())];
+    // 旧 Windows 作者工具写入的 BOM 不应让引用扫描停在目录解码。
+    let sources = paths.map(|path| {
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend(std::fs::read(&path).unwrap());
+        std::fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    });
+    let preset_bytes = root.catalog_bytes();
+
+    let error = root.delete(catalog()).unwrap_err();
+    assert!(error.contains("仍被中性场景(EDGE-TEST)引用"), "{error}");
+    for (path, bytes) in sources {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(root.catalog_bytes(), preset_bytes);
 }
 
 #[test]

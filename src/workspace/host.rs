@@ -256,13 +256,13 @@ pub(super) fn advance(
         }
     }
     for (candidate, pid, event) in events {
+        // 同一帧的关闭或失败可能先撤掉候选；迟到的首帧和诊断只归原PID。
+        if candidate && host.candidate.as_ref().is_none_or(|instance| instance.child.id() != pid) {
+            continue;
+        }
         match event {
             #[cfg(windows)]
             AuthorEvent::Ready { hwnd, frame } if candidate => {
-                // 命令与回执同帧到达时，先核对候选仍是发送该帧的进程。
-                if host.candidate.as_ref().is_none_or(|instance| instance.child.id() != pid) {
-                    continue;
-                }
                 if crate::workspace_window::find_child(parent, pid) == Some(hwnd) {
                     if let Some(instance) = host.candidate.as_mut() {
                         instance.hwnd = Some(hwnd);
@@ -326,6 +326,7 @@ pub(super) fn advance(
         }
     }
     poll_prepared(&mut host, world, parent);
+    poll_candidate_exit(&mut host, parent);
     #[cfg(unix)]
     poll_surfaces(&mut host, world);
     poll_picker(&mut host, world);
@@ -373,13 +374,7 @@ fn handle(
     }
     if matches!(command, WorkspaceCommand::CancelOperation) {
         cancel_preparation(host);
-        if host.close_sent {
-            if let Some(current) = &host.current {
-                let _ = current.send(HostEvent::CancelClose);
-            }
-        }
-        host.want_close = false;
-        host.close_sent = false;
+        cancel_pending_close(host);
         host.exit_app = false;
         host.notice("正在取消本次准备，当前工程和已发布文件保留");
         return;
@@ -626,25 +621,35 @@ fn poll_jobs(host: &mut Host) {
                 .unwrap_or_else(|_| Err("工程后台未返回结果".into()))
         };
         match result {
-            Ok(project)
-                if host
-                    .current
-                    .as_ref()
-                    .is_some_and(|current| current.project.root == project.root) =>
-            {
-                if let Some(current) = &host.current {
-                    let _ = current.send(HostEvent::Activate);
-                }
-                host.notice("已返回当前工程，原文档与历史保留");
-            }
             Ok(project) if !host.exit_app => {
-                host.prepared = Some(project);
-                host.notice("工程已校验，正在确认首页界面偏好已保存…");
+                if let Some(current) = host.current.as_ref()
+                    .filter(|current| current.project.root == project.root)
+                {
+                    match return_to_current(&current.project, &project, |event| current.send(event)) {
+                        Ok(()) => host.notice("已返回当前工程，原文档与历史保留"),
+                        Err(error) => host.notice(error),
+                    }
+                } else {
+                    host.prepared = Some(project);
+                    host.notice("工程已校验，正在确认首页界面偏好已保存…");
+                }
             }
             Ok(_) => host.notice("工程准备已停止"),
             Err(error) => host.notice(error),
         }
     }
+}
+
+fn return_to_current(
+    current: &crate::project::Project,
+    opened: &crate::project::Project,
+    send: impl FnOnce(HostEvent) -> Result<(), String>,
+) -> Result<(), String> {
+    // 同根作者仍持有写锁。工程身份或路由变化时保留现会话，由用户关闭后重新打开。
+    if !current.same_session(opened) {
+        return Err("当前工程的身份或路径配置已变化，请关闭当前工程后重新打开".into());
+    }
+    send(HostEvent::Activate)
 }
 
 fn authors_present(host: &Host) -> bool {
@@ -727,7 +732,7 @@ fn poll_picker(host: &mut Host, world: &mut World) {
 
 #[cfg(unix)]
 fn poll_surfaces(host: &mut Host, world: &mut World) {
-    if let Some(candidate) = host.candidate.as_mut() {
+    if let Some(candidate) = host.candidate.as_mut().filter(|candidate| !candidate.startup_stopped()) {
         if let Err(error) = crate::portable_author::host::poll(&mut candidate.surface, world, false) {
             fail_candidate(host, error);
         }
@@ -736,6 +741,22 @@ fn poll_surfaces(host: &mut Host, world: &mut World) {
         if let Err(error) = crate::portable_author::host::poll(&mut current.surface, world, true) {
             host.notice(error);
         }
+    }
+}
+
+fn poll_candidate_exit(host: &mut Host, parent: usize) {
+    let Some(candidate) = host.candidate.as_mut() else { return; };
+    if candidate.exit_status.is_none() {
+        candidate.exit_status = candidate.child.try_wait().ok().flatten();
+    }
+    let timed_out = candidate.started.elapsed() > Duration::from_secs(120);
+    if let Some(status) = candidate.exit_status.filter(|_| candidate.transport.read_ended() || timed_out) {
+        fail_candidate(host, format!("目标工程工作台未能打开：{status}；原工程保留"));
+    } else if timed_out && !candidate.ready(parent) {
+        fail_candidate(host, "目标工程准备超时，原工程保留".into());
+    } else if candidate.startup_stopped() {
+        // 进程可能先于读线程退出。保留候选身份继续接收尾帧，同时撤回旧作者的交接关闭。
+        cancel_pending_close(host);
     }
 }
 
@@ -756,17 +777,6 @@ fn poll_processes(host: &mut Host, world: &mut World, parent: usize) {
     {
         host.retiring = None;
         host.changed = true;
-    }
-    if let Some(candidate) = host.candidate.as_mut() {
-        if let Ok(Some(status)) = candidate.child.try_wait() {
-            fail_candidate(
-                host,
-                format!("目标工程工作台未能打开：{status}；原工程保留"),
-            );
-        } else if candidate.started.elapsed() > Duration::from_secs(120) && !candidate.ready(parent)
-        {
-            fail_candidate(host, "目标工程准备超时，原工程保留".into());
-        }
     }
     let ended = host
         .current
@@ -852,14 +862,18 @@ fn retire_candidate(host: &mut Host) {
         host.changed = true;
     }
 }
-fn fail_candidate(host: &mut Host, error: String) {
+fn cancel_pending_close(host: &mut Host) {
     if host.close_sent {
         if let Some(current) = &host.current {
             let _ = current.send(HostEvent::CancelClose);
         }
     }
+    host.changed |= host.want_close || host.close_sent;
     host.want_close = false;
     host.close_sent = false;
+}
+fn fail_candidate(host: &mut Host, error: String) {
+    cancel_pending_close(host);
     retire_candidate(host);
     host.notice(error);
 }

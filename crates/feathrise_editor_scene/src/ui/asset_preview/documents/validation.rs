@@ -80,12 +80,27 @@ pub(crate) fn snapshot(world: &World) -> Option<Value> {
     }))
 }
 
-/// 仅回读自有文件桌面夹具已经通过原加载器采用的正文，不直接安装文档或预期成功状态。
 #[cfg(feature = "validation")]
-pub(crate) fn loaded_text(world: &World, path: &str) -> Option<(String, bool)> {
+pub(crate) struct LoadedText<'a> {
+    pub source: &'a str,
+    pub dirty: bool,
+    pub tab_id: Option<u64>,
+    pub generation: u64,
+    pub settled: bool,
+}
+
+/// 仅回读自有文件桌面夹具已经通过原加载器采用的正文和中央标签身份。
+#[cfg(feature = "validation")]
+pub(crate) fn loaded_text<'a>(world: &'a World, path: &str) -> Option<LoadedText<'a>> {
     let state = world.get_resource::<DocumentState>()?;
     let doc = state.documents.iter().find(|doc| doc.path == path && doc.source.len() <= 4096)?;
-    Some((doc.source.to_string(), doc.dirty()))
+    Some(LoadedText {
+        source: doc.source_text(), dirty: doc.dirty(), generation: doc.generation,
+        tab_id: state.tabs().find(|tab| tab.path == path).map(|tab| tab.id),
+        // 引用发布验收从稳定的已聚焦状态比较两次采用，排除还在等待的加载或焦点核对。
+        settled: state.io.is_none() && state.pending_load.is_none() && state.external.available
+            && !state.external.requested && state.external.ready.is_none(),
+    })
 }
 
 #[cfg(feature = "validation")]

@@ -58,6 +58,9 @@ pub(crate) fn create_surface_layer(
         .as_deref()
         .ok_or_else(|| "请先选择地表预设".to_owned())?; // 新层必须明确指定材质。
     let registry = registry.ok_or_else(|| "地表预设目录尚未加载".to_owned())?; // 使用正式目录。
+    if session.blocks_surface_preset_reference(selected, Some(registry)) {
+        return Err("该地表预设的删除事务尚未完成，暂不能新增引用".to_owned());
+    }
     let draft = session
         .draft
         .as_mut()

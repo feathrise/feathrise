@@ -11,6 +11,8 @@ pub struct SurfacePresetEditorState {
     pub delete_confirmation_id: Option<String>,
     pub active_field: Option<SurfacePresetField>,
     pub input_buffer: String,
+    /// 已二次确认且尚未写盘时冻结目录修订，作者草稿游标由场景宿主持有。
+    pub delete_preflight: Option<u64>,
     pub write_task: Option<Task<Result<SurfaceCatalogWriteResult, String>>>,
     pub adoption: Option<SurfaceCatalogAdoption>,
     pub save_feedback_target: Option<feathrise_editor_core::EditorStatusTarget>,
@@ -27,6 +29,7 @@ impl Default for SurfacePresetEditorState {
             delete_confirmation_id: None,
             active_field: None,
             input_buffer: String::new(),
+            delete_preflight: None,
             write_task: None,
             adoption: None,
             save_feedback_target: None,
@@ -113,7 +116,7 @@ impl SurfacePresetEditorState {
     }
 
     pub fn busy(&self) -> bool {
-        self.write_task.is_some() || self.adoption.is_some()
+        self.delete_preflight.is_some() || self.write_task.is_some() || self.adoption.is_some()
     }
 
     /// 工程退出和依赖资产改名共用原作者现场保护条件。

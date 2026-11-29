@@ -1,6 +1,8 @@
 //! 同窗口验收的有界磁盘工作：自有目录、完整原生报告轮询、设置重读与最终报告发布。
 
-use super::resources::{IoResult, NativeReport, Paths, same_path};
+use super::resources::{
+    IoResult, LeaseFixture, NativeReport, OCCUPIED_SCREENSHOT, Paths, fixture_name, same_path,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +19,7 @@ use std::{
 
 const REPORT_LIMIT: u64 = 8 * 1024 * 1024;
 
-pub(super) fn prepare(directory: PathBuf) -> Result<IoResult, String> {
+pub(super) fn prepare(directory: PathBuf, prefix: Option<String>) -> Result<IoResult, String> {
     let parent = directory.join("Projects");
     // 只采用本轮独占创建的空父目录；不重用用户已有工程或旧失败现场，也不删除任何目录。
     fs::create_dir(&parent).map_err(|error| format!("无法独占创建验收工程父目录：{error}"))?;
@@ -29,9 +31,12 @@ pub(super) fn prepare(directory: PathBuf) -> Result<IoResult, String> {
     owner.write_all(&serde_json::to_vec(&json!({
         "schema":1,"purpose":"ordinary-author-boundary-validation","work_root":parent
     })).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let parent_input = parent.to_string_lossy();
+    let a = crate::project_creation::destination(&parent_input, &fixture_name(prefix.as_deref(), 'A'))?;
+    let b = crate::project_creation::destination(&parent_input, &fixture_name(prefix.as_deref(), 'B'))?;
     Ok(IoResult::Prepared(Paths {
-        a: parent.join("中文 工程A"),
-        b: parent.join("中文 工程B"),
+        a,
+        b,
         parent,
         missing: directory.join("不存在的 工程"),
         default: directory.join("默认 工程目录"),
@@ -40,6 +45,11 @@ pub(super) fn prepare(directory: PathBuf) -> Result<IoResult, String> {
 
 /// 原创建事务完成后、候选窗口启动前执行；先确认当前进程持有同窗口验收根，再复用空骨架校验。
 pub(super) fn prepare_created(directory: &Path, root: &Path, label: &str) -> Result<(), String> {
+    let root = owned_project(directory, root)?;
+    crate::native_validation::prepare_workspace_fixture(&root, label)
+}
+
+fn owned_project(directory: &Path, root: &Path) -> Result<PathBuf, String> {
     let directory = directory.canonicalize().map_err(|error| error.to_string())?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     if root.parent() != Some(directory.join("Projects").as_path()) {
@@ -53,7 +63,56 @@ pub(super) fn prepare_created(directory: &Path, root: &Path, label: &str) -> Res
     {
         return Err("同窗口夹具标记不属于当前进程和验收根".into());
     }
-    crate::native_validation::prepare_workspace_fixture(&root, label)
+    Ok(root)
+}
+
+pub(super) fn hold_lease(
+    directory: PathBuf,
+    paths: Paths,
+    file: PathBuf,
+    home: PathBuf,
+) -> Result<IoResult, String> {
+    let root = owned_project(&directory, &paths.a)?;
+    let project = crate::project::open(&root)?;
+    let lease = crate::native_project_lease::NativeProjectLease::acquire(&project)?;
+    let prefs_before = read_optional(&file)?.ok_or("已切换到B，缺少最近工程落盘基线")?;
+    let recent = crate::user_preferences::Preferences::load_at(&file, &home)?.recent_projects;
+    if recent.len() != 2 || !same_path(&recent[0].path, &paths.b) || !same_path(&recent[1].path, &paths.a) {
+        return Err("尝试打开占用工程前的最近记录顺序应为B、A".into());
+    }
+    Ok(IoResult::LeaseHeld(LeaseFixture { _lease: lease, prefs_before, recent }))
+}
+
+pub(super) fn verify_lease_rejection(
+    directory: PathBuf,
+    file: PathBuf,
+    fixture: LeaseFixture,
+    notice: String,
+    cancelled: Arc<AtomicBool>,
+) -> Result<IoResult, String> {
+    let png = directory.join(OCCUPIED_SCREENSHOT);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let bytes = loop {
+        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err("未取得原作者打开页的工程占用提示GPU截图".into());
+        }
+        match fs::read(&png) {
+            Ok(bytes) => break bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => thread::sleep(Duration::from_millis(100)),
+            Err(error) => return Err(format!("无法读取工程占用提示GPU截图：{error}")),
+        }
+    };
+    let [width, height] = png_dimensions(bytes.as_slice())?;
+    let prefs_after = read_optional(&file)?.ok_or("工程占用失败后偏好文件丢失")?;
+    if prefs_after != fixture.prefs_before {
+        return Err("工程占用失败改写了个人偏好原文".into());
+    }
+    Ok(IoResult::LeaseVerified(json!({
+        "notice":notice,"candidate_exited":true,"current_author_preserved":true,
+        "preferences_file":file,"preferences_unchanged":true,"preferences_sha256_before":hash(&fixture.prefs_before),
+        "preferences_sha256_after":hash(&prefs_after),"recent":fixture.recent,
+        "gpu_image":{"path":png,"width":width,"height":height,"sha256":hash(&bytes)}
+    })))
 }
 
 pub(super) fn native_report(
@@ -115,18 +174,9 @@ pub(super) fn native_report(
             Value::Null
         };
         let png = file.with_file_name("native-editor.png");
-        let mut header = [0u8; 24];
-        File::open(&png)
-            .and_then(|mut file| file.read_exact(&mut header))
+        let image = File::open(&png)
             .map_err(|error| format!("原作者GPU截图缺失或不完整：{error}"))?;
-        if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
-            return Err("原作者GPU截图不是PNG输出".into());
-        }
-        let width = u32::from_be_bytes(header[16..20].try_into().unwrap());
-        let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
-        if width < 100 || height < 100 {
-            return Err("原作者GPU截图尺寸不足，不能作为完整工作台输出".into());
-        }
+        let [width, height] = png_dimensions(image)?;
         let document = serde_json::to_vec(&report["current_author_document"])
             .map_err(|error| error.to_string())?;
         let layout =
@@ -276,9 +326,9 @@ pub(super) fn preferences(file: PathBuf, home: PathBuf, paths: Paths) -> Result<
     })))
 }
 
-pub(super) fn publish(directory: PathBuf, report: Value) -> Result<IoResult, String> {
-    let path = directory.join("unified-workspace.json");
-    let temporary = directory.join(".unified-workspace.pending");
+pub(super) fn publish(directory: PathBuf, name: &str, report: Value) -> Result<IoResult, String> {
+    let path = directory.join(format!("{name}.json"));
+    let temporary = directory.join(format!(".{name}.pending"));
     let bytes = serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?;
     if bytes.len() > 256 * 1024 {
         return Err("同窗口汇总报告超过256KiB，未发布".into());
@@ -315,6 +365,21 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
+fn png_dimensions(mut image: impl Read) -> Result<[u32; 2], String> {
+    let mut header = [0u8; 24];
+    image.read_exact(&mut header)
+        .map_err(|error| format!("原作者GPU截图缺失或不完整：{error}"))?;
+    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
+        return Err("原作者GPU截图不是PNG输出".into());
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
+    if width < 100 || height < 100 {
+        return Err("原作者GPU截图尺寸不足，不能作为完整工作台输出".into());
+    }
+    Ok([width, height])
+}
+
 fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -343,7 +408,7 @@ mod fixture_owner_tests {
             std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&directory).unwrap();
         let owned = OwnedRoot(directory.canonicalize().unwrap());
-        let IoResult::Prepared(paths) = prepare(owned.0.clone()).unwrap() else { panic!("应准备独占目录") };
+        let IoResult::Prepared(paths) = prepare(owned.0.clone(), None).unwrap() else { panic!("应准备独占目录") };
         let project = paths.parent.join("owned");
         fs::create_dir(&project).unwrap();
         fs::write(project.join("Cargo.toml"), "[package]\nname='feathrise_game_template'\nversion='0.1.0'\n[dependencies.feathrise_runtime]\nversion='0.1.0'\nfeatures=[]\n").unwrap();

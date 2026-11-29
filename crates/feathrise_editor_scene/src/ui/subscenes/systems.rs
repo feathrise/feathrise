@@ -4,7 +4,8 @@ use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use bevy::{prelude::*, tasks::{IoTaskPool, futures_lite::future}};
 use feathrise_scene_content::{SceneCatalogAsset, SceneInstanceAuthorPreview, SceneInstanceId, SceneInstancePlacement,
-    SceneInstanceTransform, SceneManifestAsset, SCENE_CATALOG_ASSET_PATH, validate_saved_scene_instances};
+    SceneInstanceTransform, SceneManifestAsset, SCENE_CATALOG_ASSET_PATH, authoring_io::read_json_file,
+    validate_saved_scene_instances};
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputDisabled,
     NumericInputSetValue, NumericInputValue, NumericValue};
 use std::sync::Arc;
@@ -63,8 +64,7 @@ pub(crate) fn apply(session: &mut EditorAuthoringSession, editor: &mut SceneEdit
 fn validate_add(manifest: SceneManifestAsset) -> Result<(), String> {
     let root = feathrise_editor_core::workspace_asset_root();
     let _lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?; // 与源图保存和删除共享正式作者锁。
-    let bytes = std::fs::read(root.join(SCENE_CATALOG_ASSET_PATH)).map_err(|error| error.to_string())?;
-    let catalog: SceneCatalogAsset = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let catalog: SceneCatalogAsset = read_json_file(&root.join(SCENE_CATALOG_ASSET_PATH))?;
     validate_saved_scene_instances(&root, &catalog, &manifest).map(|_| ())
 }
 

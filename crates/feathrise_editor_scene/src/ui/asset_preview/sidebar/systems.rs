@@ -185,6 +185,7 @@ pub(super) fn copy_selected_path(
     sidebar: Res<SceneEditorSidebarState>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     mut clipboard: Option<ResMut<Clipboard>>,
+    documents: Option<Res<super::super::DocumentState>>,
     windows: Query<&Window>,
     modals: (
         Option<Res<crate::resources::EditorTextInputGuard>>,
@@ -217,7 +218,9 @@ pub(super) fn copy_selected_path(
         let Some(path) = button.path.as_deref().filter(|path| !path.is_empty()) else {
             continue;
         };
-        if editor.selected_asset.as_deref() != Some(path) {
+        if editor.selected_asset.as_deref() != Some(path)
+            || documents.as_ref().is_some_and(|documents| documents.file_change_pending(path))
+        {
             continue;
         }
         let status = if let Some(clipboard) = clipboard.as_mut() {

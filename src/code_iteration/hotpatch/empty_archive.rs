@@ -1,7 +1,7 @@
 //! 规范化 dx 0.7.9 空聚合库，并在 fat 发布前用本次原始链接回执核对其完整依赖清单。
 
-use super::{Context, MAX_COMPILER_OUTPUT_BYTES, small_output};
-use crate::{build_process::BuildControl, project::Project};
+use super::{Context, MAX_COMPILER_OUTPUT_BYTES};
+use crate::{build_process::{self, BuildControl}, project::Project};
 use serde_json::Value;
 use std::{fs::{self, OpenOptions}, io::{Read, Write}, os::windows::fs::{MetadataExt, OpenOptionsExt}, path::{Path, PathBuf}};
 
@@ -13,20 +13,23 @@ const MAX_SIDECAR: u64 = 128 * 1024;
 #[path = "empty_archive_validation.rs"]
 mod private_validation;
 
-pub(super) fn prepare(context: &Context, project: &Project, control: &BuildControl) -> Result<(), String> {
+pub(super) fn prepare(context: &Context, project: &Project, control: &BuildControl,
+    needs_source_base: bool) -> Result<Option<PathBuf>, String> {
     let profile = context.target.join("x86_64-pc-windows-msvc/render-dev");
     let candidates = empty_candidates(&profile, control)?;
-    if candidates.is_empty() { return Ok(()); }
-    // 与 dx 的 workspace_dir 判定一致，不能把嵌套 package 根误当 workspace 根。
-    let mut command = context.command_for(&context.cargo, project)?;
-    command.args(["locate-project", "--workspace", "--message-format", "plain", "--manifest-path"]).arg(&project.manifest);
-    let manifest = PathBuf::from(small_output(&command, control)?.trim()).canonicalize().map_err(|error| error.to_string())?;
-    let workspace = manifest.parent().ok_or("热更新 workspace 清单缺少父目录")?;
-    let repaired = repair_candidates(candidates, workspace, control)?;
+    if candidates.is_empty() && !needs_source_base { return Ok(None); }
+    // 空归档核验和源码定位共用与 DX 一致的实际 Cargo 工作区。只需定位时，探查失败仍可继续构建。
+    let workspace = build_process::cargo_workspace_root(context.command_for(&context.cargo, project)?, &project.manifest, control);
+    if candidates.is_empty() {
+        control.check()?;
+        return Ok(workspace.ok());
+    }
+    let workspace = workspace?;
+    let repaired = repair_candidates(candidates, &workspace, control)?;
     if repaired != 0 && let Some(log) = control.log_sink() {
         log.task_message(&format!("已校验合法成员并补齐{repaired}个 dx 空归档格式头，完整性由本次 fat 发布门核对"));
     }
-    Ok(())
+    Ok(Some(workspace))
 }
 
 /// 只核对本次 fat 实际使用的空 ar；原始完整 rlib 集合由已校正入口身份的 client 提供。

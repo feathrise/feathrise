@@ -98,6 +98,31 @@ fn copy_preserves_contents_beyond_legacy_folder_depth_limit() {
 }
 
 #[test]
+fn create_and_rename_accept_native_unicode_filename_lengths() {
+    let fixture = Fixture::new();
+    // 两个文件名各 250 个 UTF-8 字节，可由 NTFS 和常见支持 255 字节名称的文件系统保存。
+    let name = format!("{}.txt", "汉".repeat(82));
+    let renamed = format!("{}.txt", "字".repeat(82));
+    let parent = fixture.path("source").canonicalize().unwrap();
+    let source = parent.join(&name);
+    let target = parent.join(&renamed);
+
+    execute(fixture.request(FileOperation::CreateFile {
+        parent, name, kind: NewFileKind::Text,
+    }), false).1.unwrap();
+    assert_eq!(fs::read(&source).unwrap(), b"");
+    fs::write(&source, b"file contents").unwrap();
+
+    let (receipt, result) = execute(fixture.request(FileOperation::Rename {
+        source: source.clone(), stamp: FileEntryStamp::Untracked, name: renamed,
+    }), false);
+    result.unwrap();
+    assert_eq!(receipt.completed[0].destination.as_ref(), Some(&target));
+    assert_eq!(fs::read(target).unwrap(), b"file contents");
+    assert!(!source.exists());
+}
+
+#[test]
 fn create_rename_and_parent_child_selection_use_real_paths() {
     let fixture = Fixture::new();
     execute(fixture.request(FileOperation::CreateFolder { parent: fixture.path("source"), name: "文件夹".into() }), false).1.unwrap();

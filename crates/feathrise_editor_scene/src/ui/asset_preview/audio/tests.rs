@@ -579,6 +579,52 @@ fn audio_session_media_tabs_preserve_independent_positions_and_pause_on_author_p
 }
 
 #[test]
+fn renamed_active_audio_loads_from_the_new_file_and_restores_the_unpublished_cursor() {
+    use feathrise_editor_project_browser_model::file_operations::{
+        FileEntryStamp, FileOperation, FileOperationChange, FileOperationReceipt,
+    };
+
+    let fixture = Fixture::new();
+    let original = "sound.wav";
+    let renamed = "已移动.wav";
+    fixture.write(original, &wav(48, 8));
+    let mut app = app(&fixture, original);
+    app.add_plugins(bevy::asset::AssetPlugin::default())
+        .init_resource::<super::super::AssetPreviewNavigation>()
+        .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
+        .add_systems(Update, super::super::loading::sync_asset_preview_selection.before(drive::drive));
+    app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(tab(1, original));
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    settle(&mut app);
+    assert!(ready(&app));
+    {
+        let mut audio = app.world_mut().resource_mut::<AudioPreviewState>();
+        audio.cursor = Some(PlaybackCursor::new(audio.data.as_ref().unwrap(), 2.375));
+        audio.next_feedback = Instant::now() + Duration::from_secs(30);
+    }
+    assert_eq!(app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().audio_position, 0.0);
+
+    let source = fixture.0.join(original);
+    let destination = fixture.0.join(renamed);
+    std::fs::rename(&source, &destination).unwrap();
+    let operation = FileOperation::Rename { source: source.clone(), stamp: FileEntryStamp::Untracked, name: renamed.into() };
+    let mut receipt = FileOperationReceipt::new(1, 1, operation.kind());
+    receipt.completed.push(FileOperationChange { source: Some(source), destination: Some(destination), source_retained: false });
+    receipt.finish(&operation, None);
+    crate::ui::file_manager::apply_receipt_for_tests(app.world_mut(), &fixture.0, Arc::new(receipt));
+    settle(&mut app);
+
+    assert!(ready(&app));
+    let audio = app.world().resource::<AudioPreviewState>();
+    assert_eq!(audio.key.as_ref().unwrap().path, renamed);
+    assert_eq!(audio.position, 2.375);
+    assert!(!audio.playing && audio.output.is_none());
+    let media = app.world().resource::<AssetPreviewWorkspace>();
+    let active = media.expanded.as_ref().unwrap();
+    assert_eq!((active.id, active.path.as_str(), active.audio_position), (1, renamed, 2.375));
+}
+
+#[test]
 fn audio_session_same_path_under_new_asset_root_cannot_inherit_old_tab_position() {
     let first = Fixture::new();
     let second = Fixture::new();

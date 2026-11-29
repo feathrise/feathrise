@@ -59,6 +59,7 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
     vegetation_layers: Option<Res<'w, crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,
     terrain_objects: Option<Res<'w, crate::ui::terrain_objects::TerrainObjectsEditorState>>,
+    sparse_terrain: Option<Res<'w, crate::authoring::SparseTerrainAuthoringState>>,
     scene_objects: Option<Res<'w, crate::ui::scene_objects::SceneObjectState>>,
     terrain_content: Option<Res<'w, crate::authoring::content_bindings::ContentTerrainFollowState>>,
     volume: Option<Res<'w, crate::authoring::volume_sculpt::VolumeAuthoringState>>, // 尚未dirty的冻结点击和联合碰撞也必须先收口。
@@ -121,7 +122,7 @@ pub(crate) fn start_draft_save(
 ) {
     readiness.deletion_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
     readiness.placement_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
-    if session.water_preset_delete_pending || session.model_vegetation_busy || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
+    if session.preset_delete_pending() || session.model_vegetation_busy || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
     if readiness.vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; } // 作者层结构与模型样本共同采用后再响应保存意图。
     // 最先轮询：请求撤销、切换场景或其他领域仍在等待时，也不能遗弃持有旧源的后台任务。
     if readiness.terrain_objects.as_ref().is_some_and(|state| state.busy()) { return; } // 对象完整采用前不冻结过期集合。
@@ -147,6 +148,9 @@ pub(crate) fn start_draft_save(
         *readiness.boundary_capture = default(); // 已取消的请求不保留待保存墙点。
         *readiness.water_capture = default();
         return;
+    }
+    if readiness.sparse_terrain.as_ref().is_some_and(|state| state.stroke_in_progress()) {
+        return; // 首枚刷印完成前，旧根 Clipmap 尚未标脏，也没有独立对象编辑状态。
     }
     if readiness.simulation.as_ref().is_some_and(|input| input.busy()) {
         editor.status = "环境滑块尚未松手；松手后自动继续保存".into();

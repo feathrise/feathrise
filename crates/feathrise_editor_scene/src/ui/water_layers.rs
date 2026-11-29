@@ -179,7 +179,7 @@ fn focus_root_water(editor: &mut SceneEditorState, session: &mut EditorAuthoring
         return false;
     }
     crate::authoring::terrain_documents::root_water::remember_revision(draft, revision);
-    let changed = crate::authoring::terrain_documents::root_water::focus(draft);
+    session.focus_root_terrain_canvas();
     if let Some(selection) = selection {
         selection.selected = None;
         selection.selected_index = None;
@@ -187,19 +187,13 @@ fn focus_root_water(editor: &mut SceneEditorState, session: &mut EditorAuthoring
     }
     if let Some(documents) = documents { documents.requested = None; }
     // 在途网格载入仍占据原单槽；清选择和换代使其迟到结果只能退役，不能抢回根水。
+    let draft = session.draft.as_mut().expect("根水画布仍属于本场景草稿");
     draft.terrain_documents.loading = false;
     editor.terrain_canvas_target = None;
     if draft.water.is_none() {
         draft.water = Some(crate::authoring::default_water_asset(&draft.scene_id));
         draft.water_asset_path = format!("{}/{}", draft.folder.trim_end_matches('/'), feathrise_scene_content::SCENE_WATER_FILE_NAME);
         draft.water_catalog_registration_required = true;
-    }
-    if changed {
-        session.revision = session.revision.wrapping_add(1);
-        session.surface_revision = session.surface_revision.wrapping_add(1);
-        session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
-        session.vegetation_structure_revision = session.vegetation_structure_revision.wrapping_add(1);
-        session.water_revision = session.water_revision.wrapping_add(1);
     }
     true
 }

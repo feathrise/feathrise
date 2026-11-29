@@ -124,8 +124,10 @@ fn spawn_widget(
         let name = widget.action.clone();
         let preview = context.preview;
         entity.insert(Button::default()).observe(
-            move |click: On<PointerClick>, mut actions: MessageWriter<UiLayoutAction>| {
+            move |mut click: On<PointerClick>, mut actions: MessageWriter<UiLayoutAction>| {
                 if click.button == PointerButton::Primary {
+                    // 装饰子控件的点击可交给所属按钮；带动作的内层按钮处理后即结束传播。
+                    click.propagate(false);
                     actions.write(UiLayoutAction {
                         name: name.clone(),
                         preview,
@@ -177,5 +179,70 @@ fn insert_text(entity: &mut EntityCommands, widget: &UiWidget, context: &LayoutC
             offset: Vec2::ONE,
             color: Color::srgba(0.0, 0.0, 0.0, 0.80),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        asset::AssetPlugin,
+        camera::RenderTarget,
+        ecs::system::RunSystemOnce,
+        picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerId},
+        },
+        window::WindowRef,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn interactive_click_uses_the_nearest_button_action() {
+        let layout = UiLayout::parse(r#"#root Node {} Children [
+            #outer Node {} Button UiAction("outer") Children [
+                #inner Node {} Button UiAction("inner") --
+                #icon Node {} UiImage("")
+            ]
+        ]"#).unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .add_message::<UiLayoutAction>();
+        let world = app.world_mut();
+        world.run_system_once(move |mut commands: Commands, assets: Res<AssetServer>| {
+            let context = LayoutContext {
+                font: &Handle::default(),
+                assets: &assets,
+                text_color: Color::WHITE,
+                button_color: Color::BLACK,
+                interactive: true,
+                preview: true,
+            };
+            commands.spawn_empty().with_children(|children| {
+                spawn_layout(children, &layout, &context, |_, _| {}, |_, _| {});
+            });
+        }).unwrap();
+        let window = world.spawn(Window::default()).id();
+        let location = Location {
+            target: RenderTarget::Window(WindowRef::Entity(window)).normalize(Some(window)).unwrap(),
+            position: Vec2::ZERO,
+        };
+        // 用实际 Bevy 指针事件验证嵌套按钮和可命中的按钮装饰分别收到一次动作。
+        for (id, expected) in [("inner", "inner"), ("icon", "outer")] {
+            let entity = world.query::<(Entity, &Name)>().iter(world)
+                .find_map(|(entity, name)| (name.as_str() == id).then_some(entity)).unwrap();
+            world.trigger(PointerClick {
+                entity,
+                pointer: Pointer::new(PointerId::Mouse, location.clone()),
+                button: PointerButton::Primary,
+                hit: HitData::new(window, 0.0, None, None),
+                duration: Duration::ZERO,
+                count: 1,
+            });
+            let actions: Vec<_> = world.resource_mut::<Messages<UiLayoutAction>>()
+                .drain().map(|action| (action.name, action.preview)).collect();
+            assert_eq!(actions, [(expected.to_owned(), true)]);
+        }
     }
 }

@@ -515,7 +515,7 @@ fn rotation_scale_building_scale_does_not_arm() {
 #[test]
 fn rotation_scale_building_rotation_waits_for_real_validation_and_restores_on_failure() {
     use crate::authoring::buildings::move_test_support::{
-        ValidationPollingEnabled, install_existing_edit_validator,
+        install_existing_edit_validator, poll_finished_edit_validation,
     };
     use feathrise_scene_content::BuildingPresetDescriptor;
     for (delta, expected_yaw, accepted, formal_root) in [
@@ -588,19 +588,7 @@ fn rotation_scale_building_rotation_waits_for_real_validation_and_restores_on_fa
                     .is_empty()
             );
         }
-        app.world_mut().resource_mut::<ValidationPollingEnabled>().0 = true;
-        for _ in 0..64 {
-            step(&mut app, node, cursor);
-            if app
-                .world()
-                .resource::<PlacementMoveState>()
-                .pending_building
-                .is_none()
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        poll_finished_edit_validation(&mut app);
         assert!(
             app.world()
                 .resource::<PlacementMoveState>()

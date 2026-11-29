@@ -285,6 +285,10 @@ fn prepare_build(
     let manifest = project.manifest.clone();
     let project_root = project.root.clone();
     let log = control.log_sink();
+    let source_base = if diagnostics.is_some() || (is_dx && log.is_some()) {
+        diagnostic_workspace(&command, &manifest, is_dx, control)
+    } else { None };
+    control.check()?;
     if let Some(log) = &log {
         if build_backend == ProjectBuildBackend::Dx && !no_vc_redist && !use_dx {
             log.task_message("已选择 DX，当前平台或构建配置使用 Cargo");
@@ -302,7 +306,8 @@ fn prepare_build(
         }
     }
     build_process::log_build_command(&command, control);
-    let read = move |output| read_artifacts_with_diagnostics(output, &manifest, &project_root, log, diagnostics, is_dx);
+    let read = move |output| read_artifacts_with_diagnostics(
+        output, &manifest, &project_root, source_base.as_deref(), log, diagnostics, is_dx);
     let build = if is_dx { build_process::run_build(&command, control, None, read) }
         else { build_process::run_cargo(&command, control, None, read) }?;
     if build.exit_code != 0 {
@@ -495,6 +500,19 @@ fn configure_project_cargo(command: &mut Command, project: &Project, target: &Pa
         .env("CARGO_TARGET_DIR", target);
 }
 
+fn diagnostic_workspace(command: &Command, manifest: &Path, is_dx: bool, control: &BuildControl) -> Option<PathBuf> {
+    let program = if is_dx {
+        command.get_envs().find(|(name, _)| *name == "CARGO")?.1?
+    } else { command.get_program() };
+    let mut cargo = Command::new(program);
+    cargo.current_dir(command.get_current_dir()?);
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value { cargo.env(name, value); } else { cargo.env_remove(name); }
+    }
+    // 只在构建需要源码定位时查询。探查失败仍编译，并保留诊断正文和可证明的绝对位置。
+    build_process::cargo_workspace_root(cargo, manifest, control).ok()
+}
+
 fn configure_export_crt(command: &mut Command) {
     const STATIC_CRT: &str = "-Ctarget-feature=+crt-static";
     // Cargo 优先采用这两种环境变量。向已生效的值追加标志，避免丢失作者显式传入的参数。
@@ -576,15 +594,16 @@ fn validate_game_contract(name: &str, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 fn read_artifacts(output: impl Read, manifest: &Path, log: Option<crate::project_log::ProjectLogSink>) -> Result<CargoArtifacts, String> {
-    read_artifacts_with_diagnostics(output, manifest, manifest.parent().unwrap_or(Path::new(".")), log, None, false)
+    read_artifacts_with_diagnostics(output, manifest, manifest.parent().unwrap_or(Path::new(".")), None, log, None, false)
 }
 
 fn read_artifacts_with_diagnostics(output: impl Read, manifest: &Path, project_root: &Path,
-    log: Option<crate::project_log::ProjectLogSink>, diagnostics: Option<DiagnosticCallback>, is_dx: bool) -> Result<CargoArtifacts, String> {
+    source_base: Option<&Path>, log: Option<crate::project_log::ProjectLogSink>,
+    diagnostics: Option<DiagnosticCallback>, is_dx: bool) -> Result<CargoArtifacts, String> {
     let mut reader = BufReader::new(output);
     // DX 的原始 Cargo 回执走同一产物校验，进度和诊断仍交给 DX 日志适配器去重。
     #[cfg(windows)]
-    let mut dx_log = is_dx.then(|| dx_tools::DxOutputLog::new(project_root, log.clone(), diagnostics.clone()));
+    let mut dx_log = is_dx.then(|| dx_tools::DxOutputLog::new(project_root, source_base, log.clone(), diagnostics.clone()));
     let mut log = crate::project_log::LogDecoder::new(if is_dx { None } else { log }, crate::project_log::LogSource::Build);
     let line_limit = if is_dx { 8 * LINE_LIMIT } else { LINE_LIMIT };
     let mut artifacts = CargoArtifacts::default();
@@ -621,7 +640,7 @@ fn read_artifacts_with_diagnostics(output: impl Read, manifest: &Path, project_r
             continue;
         };
         if !is_dx && let Some(callback) = &diagnostics {
-            if let Some(diagnostic) = crate::compiler_diagnostics::from_cargo(&value, project_root) { callback(diagnostic); }
+            if let Some(diagnostic) = crate::compiler_diagnostics::from_cargo(&value, project_root, source_base) { callback(diagnostic); }
         }
         if value["reason"] == "compiler-artifact" {
             for path in value["filenames"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(PathBuf::from)

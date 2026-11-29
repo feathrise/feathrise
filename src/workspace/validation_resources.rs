@@ -1,5 +1,6 @@
 //! 显式同窗口有限验收的阶段与唯一后台槽；正常会话不创建这些状态。
 
+use crate::{native_project_lease::NativeProjectLease, user_preferences::RecentProject};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -13,6 +14,24 @@ use std::{
     time::Instant,
 };
 
+pub(super) const OCCUPIED_NOTICE: &str = "已在其他编辑器实例中打开";
+pub(super) const OCCUPIED_SCREENSHOT: &str = "occupied-open.png";
+pub(super) const OCCUPIED_REPORT: &str = "occupied-open";
+pub(super) const WORKSPACE_REPORT: &str = "unified-workspace";
+
+/// 显式专项由启动者提供当前工作树名和用途，普通同窗口验收保留原夹具名。
+pub(super) fn occupied_prefix() -> Result<Option<String>, String> {
+    match std::env::var("FEATHRISE_WORKSPACE_OCCUPIED_PROJECT_PREFIX") {
+        Ok(prefix) if !prefix.trim().is_empty() => Ok(Some(prefix.trim().to_owned())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        _ => Err("工程占用验收前缀必须是非空 Unicode 工程名称".into()),
+    }
+}
+
+pub(super) fn fixture_name(prefix: Option<&str>, suffix: char) -> String {
+    prefix.map_or_else(|| format!("中文 工程{suffix}"), |prefix| format!("{prefix}-{suffix}"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
     Preparing,
@@ -21,6 +40,10 @@ pub(super) enum Stage {
     BadOpen,
     CreateB,
     ReopenA,
+    HoldLease,
+    OccupiedOpen,
+    VerifyOccupiedOpen,
+    PublishOccupiedOpen,
     Close,
     SaveDefault,
     DefaultUi,
@@ -53,9 +76,17 @@ pub(super) struct NativeReport {
     pub proof: Value,
 }
 
+pub(super) struct LeaseFixture {
+    pub _lease: NativeProjectLease,
+    pub prefs_before: Vec<u8>,
+    pub recent: Vec<RecentProject>,
+}
+
 pub(super) enum IoResult {
     Prepared(Paths),
     Native(NativeReport),
+    LeaseHeld(LeaseFixture),
+    LeaseVerified(Value),
     Preferences(Value),
     Written(PathBuf),
 }
@@ -130,6 +161,9 @@ pub(super) struct Plan {
     pub home: PathBuf,
     pub a: Option<Identity>,
     pub b: Option<Identity>,
+    pub check_occupied_open: bool,
+    pub lease: Option<LeaseFixture>,
+    pub occupied_open: Option<Value>,
     pub candidates: Vec<Identity>,
     pub reports: Vec<NativeReport>,
     pub proofs: Vec<Value>,

@@ -69,11 +69,7 @@ fn retire(state: &mut AudioPreviewState, data: Arc<super::source::PcmData>) {
 
 fn save_position(state: &AudioPreviewState, media: &mut AssetPreviewWorkspace) {
     let Some(key) = &state.key else { return };
-    let position = state
-        .cursor
-        .as_ref()
-        .zip(state.data.as_ref())
-        .map_or(state.position, |(cursor, data)| cursor.position(data));
+    let position = state.playback_position();
     for tab in media.expanded.iter_mut().chain(media.parked.iter_mut()) {
         if tab.path == key.path {
             tab.audio_position = position;

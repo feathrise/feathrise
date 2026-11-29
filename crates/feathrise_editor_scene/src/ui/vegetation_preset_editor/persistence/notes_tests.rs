@@ -8,23 +8,23 @@ use super::*; // 直接验证生产迁移函数、目录修改与原子写入事
 static NEXT_TEST_ROOT: AtomicU64 = AtomicU64::new(0); // 仅为本进程测试隔离生成后缀。
 
 /// 测试结束时只删除自己在系统临时目录下创建的精确子目录。
-struct TestAssetRoot(PathBuf); // RAII避免把测试JSON留在用户工作区或真实assets中。
+pub(super) struct TestAssetRoot(PathBuf); // RAII避免把测试JSON留在用户工作区或真实assets中。
 
 impl TestAssetRoot {
     // 临时根的创建与写入都保持明确路径边界。
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // 每个测试获得一个独立assets等价根。
         let suffix = NEXT_TEST_ROOT.fetch_add(1, Ordering::Relaxed); // 顺序只要求本进程唯一。
         let root = std::env::temp_dir().join(format!(
             // 目标始终是系统临时目录的直接子项。
-            "bevy-learn5-vegetation-notes-{}-{suffix}", // 可审计前缀便于异常时辨认。
+            "feathrise-vegetation-catalog-{}-{suffix}", // 可审计前缀便于异常时辨认。
             std::process::id(),                         // 跨并行测试进程隔离。
         )); // 完成精确临时路径。
         std::fs::create_dir(&root).expect("应能创建隔离备注事务目录"); // 已存在即失败，绝不覆盖未知内容。
         Self(root) // Drop只负责这一个确定目录。
     } // 临时根创建完成。
 
-    fn path(&self) -> &std::path::Path {
+    pub(super) fn path(&self) -> &std::path::Path {
         // 生产事务只需要借用根路径。
         &self.0 // 不暴露删除或重命名操作。
     } // 返回精确测试根。
@@ -55,7 +55,7 @@ fn legacy_preset() -> VegetationPresetDescriptor {
 } // 返回缺省备注的真实预设。
 
 /// 把基线写成生产事务期望的资产目录位置。
-fn write_baseline(root: &std::path::Path, catalog: &VegetationPresetCatalogAsset) {
+pub(super) fn write_baseline(root: &std::path::Path, catalog: &VegetationPresetCatalogAsset) {
     // 只写本测试临时根。
     let path = safe_asset_path(root, VEGETATION_PRESET_CATALOG_ASSET_PATH) // 复用生产安全路径约束。
         .expect("正式植被目录路径必须安全"); // 常量非法应立即失败。

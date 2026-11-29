@@ -75,8 +75,10 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let label = "独立工程 A";
     let shared_timeline_only = std::env::var(SHARED_TIMELINE).as_deref() == Ok("1");
+    // 固定标签仍用于选择夹具内容，工程名用于辨认本工作树启动的窗口。
+    let project_name = super::fixture_project_name(label);
     let root =
-        project_template::create_with_control(&work.join(label), label, repository, control)?;
+        project_template::create_with_control(&work.join(label), &project_name, repository, control)?;
     fixture::prepare(&root, label)?;
     let project = project::open(&root)?;
     let assets = &project.context.asset_roots[0];

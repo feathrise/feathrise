@@ -126,8 +126,8 @@ fn editor(root: &Path, local: bool) -> (App, Entity, PathBuf) {
         .add_systems(Update, (
             handle_world_environment_controls, request_after_controls,
             // 即使没有摆放，也由原生产系统建立当前地形/结构来源的保存信用。
-            reconcile_following_placements, start_global_environment_save,
-            start_sparse_terrain_save, start_draft_save,
+            reconcile_following_placements, start_sparse_terrain_save,
+            start_global_environment_save, start_draft_save,
         ).chain());
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Environment;
     app.world_mut().resource_mut::<EnvironmentPageState>().page =

@@ -9,8 +9,12 @@ pub(super) fn collect(
 ) {
     super::authors::collect(world, snapshot, items);
     if let Some(state) = world.get_resource::<Surface>() {
-        if state.write_task.is_some()
-            || (state.adoption.is_some() && state.save_feedback_failure().is_none())
+        let adoption_failed = state.save_feedback_failure().is_some()
+            || state.adoption.as_ref().is_some_and(|adoption| adoption.deleted
+                && world.get_resource::<feathrise_scene_content::SurfacePresetRegistry>()
+                    .is_some_and(|registry| registry.last_error.is_some()));
+        if state.delete_preflight.is_some() || state.write_task.is_some()
+            || (state.adoption.is_some() && !adoption_failed)
         {
             snapshot.pending("地表预设写入或正式纹理目录采用尚未完成");
         }

@@ -5,6 +5,7 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
+    cell::Cell,
     io::{self, BufRead, BufReader, Read, Write},
     sync::{
         Arc, OnceLock,
@@ -22,8 +23,14 @@ const QUEUE_CAPACITY: usize = 4;
 
 pub(crate) struct Transport<In, Out> {
     outgoing: SyncSender<Out>,
-    incoming: Receiver<Result<In, String>>,
+    incoming: Receiver<ReceiveEvent<In>>,
+    read_ended: Cell<bool>,
     writer_failure: Arc<OnceLock<String>>,
+}
+
+enum ReceiveEvent<T> {
+    Frame(Result<T, String>),
+    ReadEnded(String),
 }
 
 #[derive(serde::Deserialize)]
@@ -49,9 +56,7 @@ where
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        if token.is_empty() || token.len() > 256 || token.chars().any(char::is_control) {
-            return Err("工程通信token为空、过长或包含控制字符".into());
-        }
+        validate_token(&token)?;
         let (outgoing, queued) = mpsc::sync_channel(QUEUE_CAPACITY);
         let (received, incoming) = mpsc::sync_channel(QUEUE_CAPACITY);
         let writer_failure = Arc::new(OnceLock::new());
@@ -71,6 +76,7 @@ where
         Ok(Self {
             outgoing,
             incoming,
+            read_ended: Cell::new(false),
             writer_failure,
         })
     }
@@ -95,22 +101,53 @@ where
     /// 非阻塞接收一项。坏帧作为错误投递；读线程排空该行后仍可继续接收后续合法帧。
     pub(crate) fn try_recv(&self) -> Result<Option<In>, String> {
         match self.incoming.try_recv() {
-            Ok(Ok(message)) => Ok(Some(message)),
-            Ok(Err(error)) => Err(error),
+            Ok(ReceiveEvent::Frame(frame)) => frame.map(Some),
+            Ok(ReceiveEvent::ReadEnded(error)) => {
+                // 结束标记与读帧走同一个FIFO；收到标记后才能判定没有未消费的最后回执。
+                self.read_ended.set(true);
+                Err(error)
+            }
             Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(self
-                .writer_failure
-                .get()
-                .cloned()
-                .unwrap_or_else(|| "工程通信后台通道已结束".into())),
+            Err(TryRecvError::Disconnected) => {
+                self.read_ended.set(true);
+                Err(self.writer_failure.get().cloned()
+                    .unwrap_or_else(|| "工程通信后台通道已结束".into()))
+            }
         }
     }
+
+    pub(crate) fn read_ended(&self) -> bool {
+        self.read_ended.get()
+    }
+}
+
+/// 作者在窗口启动前失败时直接提交单条回执，确保进程退出之前完成写入。
+pub(crate) fn write_immediate(
+    mut writer: impl Write,
+    token: &str,
+    message: impl Serialize,
+) -> Result<(), String> {
+    validate_token(token)?;
+    let frame = encode(token, message)?;
+    write_frame(&mut writer, &frame).map_err(|error| format!("工程通信写入失败：{error}"))
+}
+
+fn validate_token(token: &str) -> Result<(), String> {
+    if token.is_empty() || token.len() > 256 || token.chars().any(char::is_control) {
+        return Err("工程通信token为空、过长或包含控制字符".into());
+    }
+    Ok(())
+}
+
+fn write_frame(writer: &mut impl Write, frame: &[u8]) -> io::Result<()> {
+    writer.write_all(frame)?;
+    writer.flush()
 }
 
 fn write_frames<In, Out>(
     mut writer: impl Write,
     queued: Receiver<Out>,
-    events: SyncSender<Result<In, String>>,
+    events: SyncSender<ReceiveEvent<In>>,
     failure: Arc<OnceLock<String>>,
     token: &str,
 ) where
@@ -121,16 +158,16 @@ fn write_frames<In, Out>(
             Ok(frame) => frame,
             Err(error) => {
                 // 单条编码失败不污染pipe，也不终止后续合法命令；后台错误队列同样只有四槽。
-                if events.send(Err(error)).is_err() {
+                if events.send(ReceiveEvent::Frame(Err(error))).is_err() {
                     break;
                 }
                 continue;
             }
         };
-        if let Err(error) = writer.write_all(&frame).and_then(|_| writer.flush()) {
+        if let Err(error) = write_frame(&mut writer, &frame) {
             let error = format!("工程通信写入失败：{error}");
             let _ = failure.set(error.clone());
-            let _ = events.send(Err(error));
+            let _ = events.send(ReceiveEvent::Frame(Err(error)));
             break;
         }
     }
@@ -170,7 +207,7 @@ impl Write for FrameBuffer {
     }
 }
 
-fn read_frames<In>(reader: impl Read, events: SyncSender<Result<In, String>>, token: &str)
+fn read_frames<In>(reader: impl Read, events: SyncSender<ReceiveEvent<In>>, token: &str)
 where
     In: DeserializeOwned,
 {
@@ -179,11 +216,11 @@ where
         let line = match read_bounded_line(&mut reader) {
             Ok(Some(line)) => line,
             Ok(None) => {
-                let _ = events.send(Err("工程通信读取结束（EOF）".into()));
+                let _ = events.send(ReceiveEvent::ReadEnded("工程通信读取结束（EOF）".into()));
                 return;
             }
             Err(error) => {
-                let _ = events.send(Err(format!("工程通信读取失败：{error}")));
+                let _ = events.send(ReceiveEvent::ReadEnded(format!("工程通信读取失败：{error}")));
                 return;
             }
         };
@@ -209,7 +246,7 @@ where
                     }
                 })
         };
-        if events.send(result).is_err() {
+        if events.send(ReceiveEvent::Frame(result)).is_err() {
             return;
         }
     }
@@ -450,13 +487,16 @@ mod tests {
     #[test]
     fn ordinary_stdout_is_not_protocol_and_bad_json_does_not_poison_the_stream() {
         let mut bytes = b"normal project output\nFEATHRISE_WORKSPACE/1 {broken\n".to_vec();
-        bytes.extend(encode("session", message(4)).unwrap());
+        write_immediate(&mut bytes, "session", message(4)).unwrap();
         let transport =
             Transport::<Message, Message>::new(Cursor::new(bytes), io::sink(), "session".into())
                 .unwrap();
         assert!(wait_for(&transport).unwrap_err().contains("JSON帧无效"));
+        assert!(!transport.read_ended());
         assert_eq!(wait_for(&transport).unwrap(), message(4));
+        assert!(!transport.read_ended());
         assert!(wait_for(&transport).unwrap_err().contains("EOF"));
+        assert!(transport.read_ended());
     }
 
     struct BrokenWriter;

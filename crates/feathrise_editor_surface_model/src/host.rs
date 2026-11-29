@@ -16,7 +16,12 @@ pub trait SurfaceEditorHost {
         preset: &SurfacePresetDescriptor,
         registry: &SurfacePresetRegistry,
     ) -> Result<String, String>;
-    fn draft_references(&self, names: &std::collections::BTreeSet<&str>) -> bool;
+    /// 只有二次确认才冻结作者来源；宿主按帧检查全部活动与停放文档。
+    fn start_delete_check(&mut self, id: String) -> Result<(), String>;
+    /// 预检完成才返回冻结的规范 ID，由原目录事务继续检查磁盘。
+    fn poll_delete_check(&mut self, registry: &SurfacePresetRegistry) -> Result<Option<String>, String>;
+    fn finish_delete(&mut self);
+    fn report_delete_adoption_failure(&mut self, message: String);
     fn record_operation_result(
         &mut self,
         operation: EditorStatusOperation,

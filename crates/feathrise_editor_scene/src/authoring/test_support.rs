@@ -88,6 +88,7 @@ pub fn test_heightfield_draft(heights: Arc<Vec<u16>>) -> EditorSceneDraft {
         water: None,
         water_masks: Default::default(),
         boundaries: None,
+        boundary_catalog_path: None,
         terrain_dirty: false,
         surface_dirty: false,
         vegetation_dirty_layers: Default::default(),

@@ -117,7 +117,7 @@ pub(crate) struct CanvasIdle<'w> {
 }
 impl CanvasIdle<'_> {
     pub fn busy(&self, session: &super::super::EditorAuthoringSession) -> bool {
-        session.water_preset_delete_pending
+        session.preset_delete_pending()
             || session.model_vegetation_busy
             || self.vegetation_layers.as_ref().is_some_and(|state| state.busy())
             || self.surface.as_ref().is_some_and(|stroke| stroke.active)

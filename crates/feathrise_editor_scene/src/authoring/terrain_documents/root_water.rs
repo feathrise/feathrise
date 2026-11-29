@@ -104,8 +104,13 @@ impl RootWaterCanvas {
         std::mem::swap(&mut self.structural_dirty, &mut draft.terrain_documents.active_dirty);
     }
     pub(crate) fn dirty(&self) -> bool {
-        self.structural_dirty || !self.water_dirty_layers.is_empty() || self.water_catalog_registration_required
+        self.dirty_without_registration()
+            || self.water_catalog_registration_required
             || self.water_registration_source_hash.is_some()
+    }
+
+    pub(super) fn dirty_without_registration(&self) -> bool {
+        self.structural_dirty || !self.water_dirty_layers.is_empty()
     }
 }
 
@@ -132,7 +137,7 @@ pub(crate) fn restore_dirty(draft: &mut EditorSceneDraft, ids: impl IntoIterator
     }
 }
 
-/// 用户明确新建独立根水时使用；旧网格画布完整停放，不能丢失未保存的私有水。
+/// 返回场景根画布时完整停放旧网格，保留私有画布的像素和保存责任。
 pub(crate) fn focus(draft: &mut EditorSceneDraft) -> bool {
     let changed = draft.terrain_documents.active.is_some();
     if changed { super::transitions::park(draft); }

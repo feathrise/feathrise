@@ -24,6 +24,18 @@ struct Bridge {
     frame_pacing_sent: Option<crate::editor_frame_pacing::FramePacingRequest>,
 }
 
+pub(crate) fn send_startup_failure(error: &str) {
+    if !std::env::var_os("FEATHRISE_WORKSPACE_CANDIDATE").is_some_and(|value| value == "1") {
+        return;
+    }
+    if let Ok(token) = std::env::var("FEATHRISE_WORKSPACE_TOKEN") {
+        // 工程写租约等早期检查发生在作者ECS安装前，失败回执须在退出前写完。
+        let _ = crate::workspace_transport::write_immediate(
+            std::io::stdout().lock(), &token, AuthorEvent::Failed(error.into()),
+        );
+    }
+}
+
 pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Result<(), String> {
     if crate::workspace_window::EmbedTarget::from_env()?.is_none() {
         return Ok(());
@@ -64,12 +76,9 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Resul
         if !project.root.starts_with(owned.join("Projects")) {
             return Err("同窗口验收不得替用户已有工程确认关闭".into());
         }
-        app.add_systems(
-            Update,
-            crate::native_project_close::confirm_workspace_validation_close
-                .after(crate::native_project_close::ProjectCloseInput)
-                .before(crate::native_play::request_exit),
-        );
+        #[cfg(windows)]
+        super::validation::install_occupied_capture(app, &owned, &project.root);
+        crate::native_project_close::install_workspace_validation_close(app);
     }
     Ok(())
 }
@@ -264,8 +273,10 @@ mod close_target_tests {
     fn host_target_is_adopted_before_original_window_close_and_upgrade_restarts_confirmation() {
         let mut world = World::new();
         world.init_resource::<NativeProjectCloseState>();
+        world.init_resource::<WorkspaceModel>();
         world.init_resource::<Messages<WindowCloseRequested>>();
         world.init_resource::<Messages<WorkspaceCommand>>();
+        world.init_resource::<Messages<ProjectSettingsSaved>>();
         world.init_resource::<Messages<feathrise_editor_scene::standalone::SavedPlayFeedback>>();
         let window = world.spawn((Window::default(), PrimaryWindow)).id();
         world.insert_non_send(Bridge {

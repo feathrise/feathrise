@@ -72,8 +72,7 @@ fn verify_composition(bytes: &[u8]) -> Result<(), String> {
 }
 
 pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
-    let project_name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME")
-        .unwrap_or_else(|_| "状态机弹框实时预览验收".into());
+    let project_name = crate::native_validation::fixture_project_name("状态机弹框实时预览验收");
     let root = crate::project_template::create_with_control(
         &work.join("project"), &project_name, &crate::project_template_root(), &BuildControl::default(),
     )?;

@@ -257,6 +257,8 @@ pub(super) fn run(
     let mut stopped = false;
     let mut exit = None;
     let mut terminated = false;
+    #[cfg(feature = "validation")]
+    let (mut stop_queued_sequence, mut stopped_sequence) = (None, None);
     loop {
         if ready && last_received.elapsed() > Duration::from_secs(30) && failure.is_none() {
             failure = Some("运行进程30秒没有有效心跳，正在确认收口；作者现场保留".into());
@@ -281,8 +283,15 @@ pub(super) fn run(
 
         // 一个尚未写入的完整帧占住唯一待发槽，不能绕过它重排模式与作者修订。
         if let Some(message) = pending.take() {
+            #[cfg(feature = "validation")]
+            let stop_sequence = matches!(&message.message, Message::Stop).then_some(message.sequence);
             match transport.try_send(message) {
-                Ok(()) => (),
+                Ok(()) => {
+                    #[cfg(feature = "validation")]
+                    if stop_sequence.is_some() {
+                        stop_queued_sequence = stop_sequence;
+                    }
+                }
                 Err(async_channel::TrySendError::Full(message)) => pending = Some(message),
                 Err(async_channel::TrySendError::Closed(_)) => {
                     failure.get_or_insert("工程控制管道已关闭".into());
@@ -392,6 +401,11 @@ pub(super) fn run(
                         break;
                     }
                     Message::Stopped => {
+                        // 只从原控制管道采样通过会话和顺序校验的真实回执。
+                        #[cfg(feature = "validation")]
+                        if stop_queued_sequence.is_some() {
+                            stopped_sequence.get_or_insert(message.sequence);
+                        }
                         if stop_started.is_none() {
                             stop_started = Some(Instant::now());
                         }
@@ -479,6 +493,29 @@ pub(super) fn run(
     let transport_result = transport.finish();
     let output = stdout.join().map_err(|_| "运行进程stdout线程异常")??;
     let errors = stderr.join().map_err(|_| "运行进程stderr线程异常")??;
+    #[cfg(feature = "validation")]
+    if std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("scene-tree")
+        && let Some(world_id) = world_id
+    {
+        // 仅对已握手且核实进程退出、Job归零和线程收口的实例写一行验收证据。
+        let evidence = serde_json::json!({
+            "project_id": identity.project_id,
+            "session": identity.session,
+            "generation": identity.generation,
+            "pid": process.pid(),
+            "world_id": world_id,
+            "stop_queued_sequence": stop_queued_sequence,
+            "stopped_sequence": stopped_sequence,
+            "stopped_received": stopped_sequence.is_some(),
+            "exit_code": exit,
+            "job_active_processes": 0,
+            "transport_join_ok": transport_result.is_ok(),
+            "termination_called": terminated,
+            "host_cancelled": control.is_cancelled(),
+            "worker_failure": failure.as_deref(),
+        });
+        eprintln!("FEATHRISE_EMBEDDED_STOP_EVIDENCE {evidence}");
+    }
     if let Some(error) = failure {
         if !control.is_cancelled() {
             return Err(format!("{error}\n{errors}\n{output}"));

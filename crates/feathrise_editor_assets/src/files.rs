@@ -1,10 +1,14 @@
 //! 作者文件安全写入辅助函数。
 
+use std::collections::BTreeSet;
 use std::io::Write; // 临时文件完整写入和落盘。
 use std::path::{Component, Path, PathBuf}; // 资产根约束与同目录原子替换。
 use std::sync::atomic::{AtomicU64, Ordering}; // 同进程临时文件名不会碰撞。
 
-use feathrise_scene_content::{SCENE_SCHEMA_VERSION, SceneCatalogAsset}; // 创建与删除共用同一目录版本校验。
+use feathrise_scene_content::{
+    SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneManifestAsset,
+    SceneTerrainObject, authoring_io::read_json_file,
+};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0); // 只用于临时文件唯一后缀。
 
@@ -99,17 +103,44 @@ pub fn safe_scene_private_asset_path(
     Ok(path)
 }
 
-/// 从UTF-8字节解析并校验场景目录版本，供创建和可恢复删除事务复用。
+/// 从写入事务冻结的原字节解码场景目录，SDK 的场景类型统一校验格式版本。
 pub fn decode_scene_catalog(path: &Path, bytes: &[u8]) -> Result<SceneCatalogAsset, String> {
-    let catalog: SceneCatalogAsset = serde_json::from_slice(bytes)
-        .map_err(|error| format!("解析场景目录{}失败：{error}", path.display()))?; // 损坏目录绝不能被后续写入覆盖。
-    if catalog.schema_version != SCENE_SCHEMA_VERSION {
+    serde_json::from_slice(bytes)
+        .map_err(|error| format!("解析场景目录{}失败：{error}", path.display()))
+}
+
+/// 只读引用检查沿用 SDK 的文件读取，接受外部工具写入的 UTF-8 BOM。
+pub fn read_scene_catalog(root: &Path) -> Result<SceneCatalogAsset, String> {
+    let path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
+    read_json_file(&path)
+}
+
+/// 按目录登记读取正式场景清单。身份或运行类型存疑时，无法证明不存在引用。
+pub fn read_scene_manifest_for_reference_check(
+    root: &Path,
+    entry: &SceneCatalogEntry,
+) -> Result<SceneManifestAsset, String> {
+    let path = safe_asset_path(root, &entry.manifest_path())?;
+    let manifest: SceneManifestAsset = read_json_file(&path)
+        .map_err(|error| format!("场景{}清单不可用：{error}", entry.id))?;
+    if manifest.id != entry.id || !manifest.is_data_driven() {
         return Err(format!(
-            "场景目录版本{}与编辑器版本{}不一致",
-            catalog.schema_version, SCENE_SCHEMA_VERSION
-        )); // 不兼容版本必须先迁移，禁止静默重写。
+            "场景{}清单身份或场景类型不受支持，无法核对引用",
+            entry.id
+        ));
     }
-    Ok(catalog) // 返回经过统一格式版本门的完整目录。
+    Ok(manifest)
+}
+
+/// 旧主地形由目录登记，独立地形由清单登记。停用对象依然持有作者文件引用。
+pub fn scene_terrain_document_paths<'a>(
+    root_path: Option<&'a str>,
+    manifest: &'a SceneManifestAsset,
+    private_path: impl Fn(&'a SceneTerrainObject) -> Option<&'a str>,
+) -> BTreeSet<&'a str> {
+    root_path.into_iter()
+        .chain(manifest.terrains.iter().flat_map(|objects| objects.iter()).filter_map(private_path))
+        .collect()
 }
 
 /// 写入同目录临时文件并原子替换目标，避免AssetServer读到半份JSON或GLB。

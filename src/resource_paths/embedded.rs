@@ -116,6 +116,14 @@ mod tests {
         // 安装版不带开发仓库；热更新必须取得与当前 EXE 同一内容身份的链接代理源码。
         assert_eq!(fs::read(root.join("assets/hotpatch/原生热补丁链接代理.rs")).unwrap(),
             include_bytes!("../../assets/hotpatch/原生热补丁链接代理.rs"));
+        // 单 EXE 的缓存也要包含场景树、文件浏览与视口直接请求的图标。
+        for (name, expected) in [
+            ("tool_transform.png", include_bytes!("../../assets/icons/editor/tool_transform.png").as_slice()),
+            ("tree_glb.png", include_bytes!("../../assets/icons/editor/tree_glb.png").as_slice()),
+            ("tree_terrain.png", include_bytes!("../../assets/icons/editor/tree_terrain.png").as_slice()),
+        ] {
+            assert_eq!(fs::read(root.join("assets/icons/editor").join(name)).unwrap(), expected);
+        }
         assert!(!root.join("sdk-source.toml").exists());
         assert!(!root.join("assets/fonts").exists());
         assert_eq!(materialize_at(&fixture.0).unwrap(), root);

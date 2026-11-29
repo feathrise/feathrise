@@ -180,9 +180,10 @@ fn apply(root: &mut UiWidget, selected: &mut String, edit: Edit) -> Result<(), S
                 widget.gap = 6.0;
                 widget.background = Some([42, 50, 58, 255]);
             }
+            // 控件库只在选中容器时向内添加；按钮的装饰子控件仍可显式指定父节点。
             let slot = if root
                 .find(selected)
-                .is_some_and(|item| matches!(item.kind, WidgetKind::Container | WidgetKind::Button))
+                .is_some_and(|item| item.kind == WidgetKind::Container)
             {
                 root.find_mut(selected)
             } else {
@@ -429,6 +430,18 @@ mod tests {
         assert!(!is_document("src/main.rs", "fn main() {}"));
         assert!(!is_document("src/main.rs", "// example: bsn!\nfn main() {}"));
         assert!(!is_document("notes.txt", &source));
+    }
+
+    #[test]
+    fn palette_adds_inside_a_container_and_alongside_a_button() {
+        let mut layout = UiLayout::parse(r#"#root Node {} Children [
+            #panel Node {} Children [ #button Node {} Button ]
+        ]"#).unwrap();
+        for (selection, kind) in [("panel", WidgetKind::Binding), ("button", WidgetKind::Text)] {
+            let mut selected = selection.to_owned();
+            apply(&mut layout.root, &mut selected, Edit::Insert(kind)).unwrap();
+            assert_eq!(layout.root.parent_mut(&selected).unwrap().id, "panel");
+        }
     }
 
     #[test]

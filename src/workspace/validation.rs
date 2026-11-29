@@ -10,7 +10,7 @@ mod resources;
 
 use super::resources::Host;
 use crate::{
-    workspace_ui::{Page, WorkspaceCommand, WorkspaceModel, WorkspaceProbe},
+    workspace_ui::{Page, WorkspaceCommand, WorkspaceField, WorkspaceModel, WorkspaceProbe},
     workspace_window,
 };
 use bevy::{
@@ -55,7 +55,12 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
     {
         return Err("同窗口验收必须把FEATHRISE_PREFERENCES_FILE隔离到本次输出目录".into());
     }
-    if directory.join("unified-workspace.json").exists() || directory.join("Projects").exists() {
+    let occupied_prefix = occupied_prefix()?;
+    let check_occupied_open = occupied_prefix.is_some();
+    if directory.join(format!("{WORKSPACE_REPORT}.json")).exists()
+        || directory.join("Projects").exists()
+        || check_occupied_open && directory.join(format!("{OCCUPIED_REPORT}.json")).exists()
+    {
         return Err("同窗口验收目录已有报告或工程，拒绝重用".into());
     }
     let mut owner = OpenOptions::new()
@@ -72,7 +77,7 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
     let preferences_file = host.preferences.file().to_path_buf();
     let home = host.preferences.home().to_path_buf();
     let prepare_directory = directory.clone();
-    let job = IoJob::spawn(move |_| io::prepare(prepare_directory))?;
+    let job = IoJob::spawn(move |_| io::prepare(prepare_directory, occupied_prefix))?;
     app.insert_non_send(Plan {
         directory,
         started: Instant::now(),
@@ -91,6 +96,9 @@ pub(super) fn install(app: &mut App) -> Result<(), String> {
         home,
         a: None,
         b: None,
+        check_occupied_open,
+        lease: None,
+        occupied_open: None,
         candidates: Vec::new(),
         reports: Vec::new(),
         proofs: Vec::new(),
@@ -115,6 +123,52 @@ pub(super) fn prepare_created(root: &Path, label: &str) -> Result<(), String> {
         return Ok(());
     };
     io::prepare_created(Path::new(&directory), root, label)
+}
+
+/// B已接管后仍使用其生产打开页，等待实际诊断完成布局并采集GPU截图。
+pub(super) fn install_occupied_capture(app: &mut App, directory: &Path, root: &Path) {
+    let Ok(Some(prefix)) = occupied_prefix() else { return };
+    let projects = directory.join("Projects");
+    if !same_path(root, &projects.join(fixture_name(Some(&prefix), 'B')))
+        || !std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR")
+            .is_some_and(|path| same_path(Path::new(&path), &directory.join("editor-2")))
+    {
+        return;
+    }
+    let screenshot = directory.join(OCCUPIED_SCREENSHOT);
+    let attempted_path = crate::project::display_path(&projects.join(fixture_name(Some(&prefix), 'A')));
+    app.add_systems(Last, move |world: &mut World, mut captured: Local<bool>| {
+        use bevy::{render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::IoTaskPool};
+        let model = world.resource::<WorkspaceModel>();
+        if *captured || model.busy || !model.status.contains(OCCUPIED_NOTICE) {
+            return;
+        }
+        if world.resource::<WorkspaceProbe>().page != Page::Open {
+            crate::workspace_ui::show_page(world, Page::Open);
+            crate::workspace_ui::fill_path(world, WorkspaceField::OpenPath, attempted_path.clone());
+            return;
+        }
+        if !crate::workspace_ui::visible_status(world, OCCUPIED_NOTICE) {
+            return;
+        }
+        *captured = true;
+        let screenshot = screenshot.clone();
+        world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
+            let image = event.image.clone();
+            let screenshot = screenshot.clone();
+            // GPU已采到提示，恢复工作台以便继续原切换及关闭流程。
+            commands.queue(|world: &mut World| crate::workspace_ui::show_page(world, Page::Editor));
+            IoTaskPool::get().spawn(async move {
+                let result = (|| -> Result<(), String> {
+                    let pending = screenshot.with_extension("pending.png");
+                    image.try_into_dynamic().map_err(|error| error.to_string())?
+                        .to_rgb8().save(&pending).map_err(|error| error.to_string())?;
+                    fs::rename(&pending, &screenshot).map_err(|error| error.to_string())
+                })();
+                if let Err(error) = result { error!("保存工程占用提示截图失败：{error}"); }
+            }).detach();
+        });
+    });
 }
 
 fn drive(world: &mut World) {
@@ -181,6 +235,7 @@ fn tick(plan: &mut Plan, world: &mut World) -> Result<(), String> {
             && (!world.non_send::<Host>().busy()
                 || plan.stage_started.elapsed() > Duration::from_secs(30))
         {
+            plan.lease = None;
             publish(plan, world)?;
         }
         return Ok(());
@@ -267,7 +322,7 @@ fn tick(plan: &mut Plan, world: &mut World) -> Result<(), String> {
             let paths = plan.paths.as_ref().unwrap();
             world.write_message(WorkspaceCommand::Create {
                 parent: paths.parent.clone(),
-                name: "中文 工程A".into(),
+                name: paths.a.file_name().unwrap().to_string_lossy().into_owned(),
                 game_view: Default::default(),
             });
             plan.stage(Stage::CreateA);
@@ -301,7 +356,7 @@ fn tick(plan: &mut Plan, world: &mut World) -> Result<(), String> {
                 let paths = plan.paths.as_ref().unwrap();
                 world.write_message(WorkspaceCommand::Create {
                     parent: paths.parent.clone(),
-                    name: "中文 工程B".into(),
+                    name: paths.b.file_name().unwrap().to_string_lossy().into_owned(),
                     game_view: feathrise_runtime::GameView::FixedTopDown,
                 });
                 plan.stage(Stage::CreateB);
@@ -322,15 +377,94 @@ fn tick(plan: &mut Plan, world: &mut World) -> Result<(), String> {
                 }
                 plan.b = Some(identity);
                 record(plan, world, "B同窗口采用、原作者GPU报告及旧A窗口退役通过");
-                world.write_message(WorkspaceCommand::Open(
-                    plan.paths.as_ref().unwrap().a.clone(),
-                ));
-                plan.stage(Stage::ReopenA);
+                if plan.check_occupied_open {
+                    // B正式采用后旧A已经由宿主回收，此时才能为本轮A获取真实写租约。
+                    let directory = plan.directory.clone();
+                    let paths = plan.paths.as_ref().unwrap().clone();
+                    let file = plan.preferences_file.clone();
+                    let home = plan.home.clone();
+                    plan.job = Some(IoJob::spawn(move |_| io::hold_lease(directory, paths, file, home))?);
+                    plan.stage(Stage::HoldLease);
+                } else {
+                    reopen_a(plan, world);
+                }
+            }
+        }
+        Stage::HoldLease => {
+            if let Some(result) = plan.poll() {
+                let IoResult::LeaseHeld(lease) = result? else {
+                    return Err("工程占用准备返回了错误阶段结果".into());
+                };
+                // A的生产写租约保持到失败回执、候选退役和截图取证完成。
+                plan.lease = Some(lease);
+                world.write_message(WorkspaceCommand::Open(plan.paths.as_ref().unwrap().a.clone()));
+                plan.stage(Stage::OccupiedOpen);
+            }
+        }
+        Stage::OccupiedOpen if idle(world) && plan.frames >= plan.issued + 3 => {
+            let host = world.non_send::<Host>();
+            let expected = &plan.paths.as_ref().unwrap().a;
+            if host.current.as_ref().map(identity) != plan.b
+                || !plan.candidates.get(2).is_some_and(|candidate| {
+                    same_path(&candidate.project_root, expected) && candidate.hwnd.is_none()
+                        && workspace_window::find_child(parent, candidate.pid).is_none()
+                })
+            {
+                return Err("工程占用失败没有保留原B实例，或未观察到A候选从真实启动退役".into());
+            }
+            let notice = host.notice.clone();
+            let expected_name = expected.file_name().unwrap().to_string_lossy();
+            if !notice.contains(OCCUPIED_NOTICE) || !notice.contains(expected_name.as_ref())
+                || world.resource::<WorkspaceModel>().status != notice
+            {
+                return Err(format!("工作台未显示A的工程占用诊断：{notice}"));
+            }
+            let lease = plan.lease.take().ok_or("工程A的夹具写租约意外丢失")?;
+            if host.preferences.recent_projects != lease.recent {
+                return Err("工程占用失败改动了内存最近工程记录".into());
+            }
+            let directory = plan.directory.clone();
+            let file = plan.preferences_file.clone();
+            plan.job = Some(IoJob::spawn(move |cancelled| {
+                io::verify_lease_rejection(directory, file, lease, notice, cancelled)
+            })?);
+            plan.stage(Stage::VerifyOccupiedOpen);
+        }
+        Stage::VerifyOccupiedOpen => {
+            if let Some(result) = plan.poll() {
+                let IoResult::LeaseVerified(mut proof) = result? else {
+                    return Err("工程占用验证返回了错误阶段结果".into());
+                };
+                if world.non_send::<Host>().current.as_ref().map(identity) != plan.b {
+                    return Err("工程占用取证期间原B实例已变更".into());
+                }
+                proof["schema"] = json!(1);
+                proof["passed"] = json!(true);
+                proof["host_pid"] = json!(std::process::id());
+                proof["parent_hwnd"] = json!(parent);
+                proof["current_author"] = json!(plan.b);
+                proof["failed_candidate"] = json!(plan.candidates[2]);
+                let directory = plan.directory.clone();
+                plan.occupied_open = Some(proof.clone());
+                // 先持久化失败回执证据，后续重开与关闭仍由完整的原验收链判定。
+                plan.job = Some(IoJob::spawn(move |_| io::publish(directory, OCCUPIED_REPORT, proof))?);
+                plan.stage(Stage::PublishOccupiedOpen);
+            }
+        }
+        Stage::PublishOccupiedOpen => {
+            if let Some(result) = plan.poll() {
+                let IoResult::Written(path) = result? else {
+                    return Err("工程占用报告发布返回了错误阶段结果".into());
+                };
+                info!("工程占用回执验收报告已发布：{}", path.display());
+                record(plan, world, "A被占用时原B作者显示租约诊断，原PID、子HWND和最近记录保留");
+                reopen_a(plan, world);
             }
         }
         Stage::ReopenA => {
             let expected = plan.paths.as_ref().unwrap().a.clone();
-            if let Some(identity) = author_stage(plan, world, parent, 3, expected)? {
+            let report_index = if plan.check_occupied_open { 4 } else { 3 };
+            if let Some(identity) = author_stage(plan, world, parent, report_index, expected)? {
                 if identity.project_id != plan.a.as_ref().unwrap().project_id {
                     return Err("A重开采用了不同的工程身份".into());
                 }
@@ -410,6 +544,11 @@ fn tick(plan: &mut Plan, world: &mut World) -> Result<(), String> {
     Ok(())
 }
 
+fn reopen_a(plan: &mut Plan, world: &mut World) {
+    world.write_message(WorkspaceCommand::Open(plan.paths.as_ref().unwrap().a.clone()));
+    plan.stage(Stage::ReopenA);
+}
+
 fn idle(world: &World) -> bool {
     !world.non_send::<Host>().busy()
 }
@@ -479,7 +618,7 @@ fn observe_identities(plan: &mut Plan, world: &World, parent: usize) -> Result<(
             .find(|previous| previous.pid == current.pid)
         {
             *previous = current;
-        } else if plan.candidates.len() < 4 {
+        } else if plan.candidates.len() < if plan.check_occupied_open { 4 } else { 3 } {
             plan.candidates.push(current);
         } else {
             return Err("有限验收产生超过预期的作者候选数量".into());
@@ -533,7 +672,7 @@ fn author_stage(
         return Ok(None);
     }
     if plan.job.is_none() {
-        let first = (index == 3)
+        let first = (plan.stage == Stage::ReopenA)
             .then(|| {
                 plan.reports
                     .iter()
@@ -600,6 +739,7 @@ fn publish(plan: &mut Plan, world: &World) -> Result<(), String> {
         "initial_default_directory":plan.initial_default,"initial_default_is_home_feathrise":same_path(&plan.initial_default,&plan.home.join("feathrise")),
         "preferences_file":plan.preferences_file,"preferences_proof":plan.default_disk,
         "candidate_identities":plan.candidates,"steps":plan.proofs,
+        "occupied_open":plan.occupied_open,
         "native_reports":plan.reports.iter().map(|report| &report.proof).collect::<Vec<_>>(),
         "process_cleanup_observed_before_quit":host.current.is_none()&&host.candidate.is_none()&&host.retiring.is_none()&&!host.busy(),
         "remaining_current":host.current.as_ref().map(identity),
@@ -608,7 +748,7 @@ fn publish(plan: &mut Plan, world: &World) -> Result<(), String> {
         "not_verified":["native foreground and focus recovery","physical keyboard/mouse and desktop hit testing","IME candidate composition","manual brush/gizmo feel","manual dirty-document switch confirmation","same-World or unsaved instant play","all professional tools or standalone game regression"]
     });
     let directory = plan.directory.clone();
-    plan.job = Some(IoJob::spawn(move |_| io::publish(directory, report))?);
+    plan.job = Some(IoJob::spawn(move |_| io::publish(directory, WORKSPACE_REPORT, report))?);
     plan.stage(Stage::Writing);
     Ok(())
 }

@@ -9,7 +9,7 @@ mod types;
 #[cfg(all(feature = "validation", windows))]
 mod validation;
 
-pub(crate) use author::install as install_author;
+pub(crate) use author::{install as install_author, send_startup_failure as send_author_startup_failure};
 pub(crate) use host::run;
 
 use crate::{user_preferences::Preferences, workspace_ui::*};

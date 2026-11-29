@@ -3,7 +3,7 @@ use super::types::{AuthorEvent, HostEvent};
 use crate::{project::Project, workspace_transport::Transport};
 use std::{
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,6 +15,7 @@ pub(super) struct AuthorProcess {
     #[cfg(windows)]
     pub startup_frame: Option<crate::workspace_window::StartupFrameSize>,
     pub started: Instant,
+    pub exit_status: Option<ExitStatus>,
     pub model_revision: u64,
     #[cfg(windows)]
     pub frame_pacing: Option<crate::editor_frame_pacing::FramePacingRequest>,
@@ -94,6 +95,7 @@ impl AuthorProcess {
                 #[cfg(windows)]
                 startup_frame: None,
                 started: Instant::now(),
+                exit_status: None,
                 model_revision: 0,
                 #[cfg(windows)]
                 frame_pacing: None,
@@ -115,7 +117,12 @@ impl AuthorProcess {
         self.transport.try_send(event)
     }
 
+    pub fn startup_stopped(&self) -> bool {
+        self.exit_status.is_some() || self.transport.read_ended()
+    }
+
     pub fn ready(&self, parent: usize) -> bool {
+        if self.startup_stopped() { return false; }
         #[cfg(windows)]
         { self.hwnd.zip(self.startup_frame).is_some_and(|(child, frame)|
             crate::workspace_window::startup_frame_matches(parent, child, frame)) }

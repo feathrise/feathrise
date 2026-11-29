@@ -46,6 +46,11 @@ impl Fixture {
         };
         let fixture = Self { root, source };
         let source = &fixture.source;
+        if !glb {
+            fixture.write_json(&source.placements_path(), &ScenePlacementsAsset {
+                scene_id: source.id.clone(), ..Default::default()
+            });
+        }
         let height = sparse_height_manifest_asset_path(&source.id);
         fixture.write_json(SCENE_CATALOG_ASSET_PATH, &SceneCatalogAsset {
             schema_version: SCENE_SCHEMA_VERSION,
@@ -214,9 +219,6 @@ fn full_scene_copy_keeps_motion_binary_and_reuses_only_project_assets() {
 fn legacy_scene_and_stable_height_paths_can_share_one_new_root() {
     let fixture = Fixture::new(true, false);
     let source = &fixture.source;
-    fixture.write_json(&source.placements_path(), &ScenePlacementsAsset {
-        scene_id: source.id.clone(), ..Default::default()
-    });
     let mut folders = crate::types::SceneFolderDocument::default();
     folders.folders.push(crate::types::SceneFolderRecord {
         id: "FOLDER-mechanism".into(), display_name: "机关".into(), parent_id: None,
@@ -230,6 +232,63 @@ fn legacy_scene_and_stable_height_paths_can_share_one_new_root() {
     let copy_file = format!("{}/placements.scene_placements.json", target.folder);
     assert_eq!(fixture.read_json(&copy_file)["scene_id"], json!(target.scene_id));
     assert_eq!(fixture.read_json(&sparse_height_manifest_asset_path(&target.scene_id))["scene_id"], json!(target.scene_id));
+}
+
+#[test]
+fn missing_required_scene_file_does_not_publish_a_copy() {
+    let fixture = Fixture::new(false, false);
+    let source = &fixture.source;
+    let catalog_path = fixture.root.join(SCENE_CATALOG_ASSET_PATH);
+    let catalog = fs::read(&catalog_path).unwrap();
+    let existing = fixture.scene_names();
+
+    for relative in [source.placements_path(), source.portals_path()] {
+        let path = fixture.root.join(&relative);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+
+        let error = copy_scene(&fixture.root, &source.id, "不完整副本", &AtomicBool::new(false), |_| {})
+            .unwrap_err();
+        assert!(error.contains(&relative), "{error}");
+        assert_eq!(fs::read(&catalog_path).unwrap(), catalog);
+        assert_eq!(fixture.scene_names(), existing);
+
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
+fn unsupported_scene_json_version_leaves_no_copy_and_allows_retry() {
+    let fixture = Fixture::new(false, false);
+    let source = &fixture.source;
+    let catalog_path = fixture.root.join(SCENE_CATALOG_ASSET_PATH);
+    let catalog = fs::read(&catalog_path).unwrap();
+    let existing = fixture.scene_names();
+
+    for relative in [source.placements_path(), source.portals_path()] {
+        let original = fixture.read_json(&relative);
+        let mut unsupported = original.clone();
+        unsupported["schema_version"] = json!(1);
+        fixture.write_json(&relative, &unsupported);
+
+        let error = copy_scene(&fixture.root, &source.id, "旧格式副本", &AtomicBool::new(false), |_| {})
+            .expect_err("当前场景加载器拒绝的版本不能登记成副本");
+        assert!(
+            error.replace('\\', "/").contains(&relative) && error.contains("场景文件版本为 1"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&catalog_path).unwrap(), catalog);
+        assert_eq!(fixture.scene_names(), existing);
+        assert_eq!(fixture.read_json(&relative), unsupported);
+
+        fixture.write_json(&relative, &original);
+    }
+
+    let target = fixture.copy("旧格式副本");
+    let placements = format!("{}/placements.scene_placements.json", target.folder);
+    let bytes = fs::read(fixture.root.join(&placements)).unwrap();
+    let placements = read_scene_placements(&bytes, &placements).unwrap();
+    assert_eq!(placements.scene_id, target.scene_id);
 }
 
 #[test]

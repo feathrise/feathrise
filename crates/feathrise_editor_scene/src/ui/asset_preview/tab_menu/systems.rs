@@ -48,6 +48,14 @@ pub(super) struct MenuContext<'w, 's> {
     roots: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<SceneEditorRoot>>,
 }
 
+impl MenuContext<'_, '_> {
+    fn has_file(&self, path: &str) -> bool {
+        !self.documents.file_change_pending(path)
+            && (self.documents.has_tab_path(path)
+                || self.media.tabs().any(|tab| tab.path == path))
+    }
+}
+
 pub(super) fn control_menu(
     context: MenuContext,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -108,7 +116,8 @@ pub(super) fn control_menu(
             || menu
                 .path
                 .as_ref()
-                .is_none_or(|path| file_targets.iter().any(|(_, target)| &target.0 == path)))
+                .is_none_or(|path| context.has_file(path)
+                    && file_targets.iter().any(|(_, target)| &target.0 == path)))
         && !context.editor.new_scene_dialog_open
         && context.editor.pending_scene_transition.is_none()
         && context.windows.single().is_ok_and(|window| window.focused)
@@ -257,6 +266,7 @@ pub(super) fn control_menu(
     menu.path = file_targets
         .iter()
         .find(|(cursor, _)| cursor.cursor_over())
+        .filter(|(_, target)| context.has_file(&target.0))
         .map(|(_, target)| target.0.clone());
 }
 

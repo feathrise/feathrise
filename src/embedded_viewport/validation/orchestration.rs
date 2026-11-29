@@ -288,7 +288,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         let repository = crate::project_template_root()
             .canonicalize()
             .map_err(|error| error.to_string())?;
-        let name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| "常驻工程对比".into());
+        // 并行验收用工作树名称识别实际窗口，固定目录仍供原夹具归属检查。
+        let name = crate::native_validation::fixture_project_name("常驻工程对比");
         let root = crate::project_template::create_with_control(
             &work.join("常驻工程对比"),
             &name,

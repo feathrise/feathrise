@@ -1,7 +1,7 @@
 //! DX 完整构建、fat 基线与薄补丁的后台调用，冻结链接上下文并由宿主采用产物。
 
 use super::compiler_output::{self, FatBuildOutput, HotpatchOutput, MAX_COMPILER_OUTPUT_BYTES};
-use crate::{build_process::{self, BuildControl}, compiler_diagnostics::CompilerDiagnostic, project::{self, Project}};
+use crate::{build_process::{self, BuildControl, small_output}, compiler_diagnostics::CompilerDiagnostic, project::{self, Project}};
 use feathrise_editor_core::ProjectBuildProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,7 +14,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
-    time::Duration,
 };
 
 #[path = "captured_client.rs"]
@@ -32,7 +31,7 @@ mod dx_path;
 pub(crate) use bundled_dx::DxSource;
 pub(crate) use output_log::OutputLog as DxOutputLog;
 #[cfg(test)]
-use output_log::{cargo_verbose_process_line, compiler_diagnostic};
+use output_log::cargo_verbose_process_line;
 
 type Diagnostics = Option<Arc<dyn Fn(CompilerDiagnostic) + Send + Sync>>;
 const CONTEXT_ENV: &str = "FEATHRISE_FUNCTION_HOTPATCH_CONTEXT";
@@ -156,8 +155,7 @@ pub(crate) fn fat(project: &Project, target: &Path, dx: &Path, control: &BuildCo
     let mut command = context.command(project)?;
     command.args(["build", "--fat-binary"]);
     context.arguments(&mut command);
-    empty_archive::prepare(&context, project, control)?;
-    let output = execute(&command, None, project, control, diagnostics)?;
+    let output = execute(&command, None, &context, project, control, diagnostics)?;
     let mut result = compiler_output::parse_fat_output(&output)?;
     validate_artifacts(&result.artifacts, project, &target)?;
     let mut client: Value = serde_json::from_slice(&result.client_json).map_err(|error| error.to_string())?;
@@ -256,8 +254,7 @@ pub(crate) fn patch(project: &Project, target: &Path, frozen_client_json: Arc<Ve
     let mut command = context.command(project)?;
     command.args(["tools", "hotpatch", "--aslr-reference", &aslr_ref.to_string()]);
     context.arguments(&mut command);
-    empty_archive::prepare(&context, project, control)?;
-    let output = execute(&command, Some((*frozen_client_json).clone()), project, control, diagnostics)?;
+    let output = execute(&command, Some((*frozen_client_json).clone()), &context, project, control, diagnostics)?;
     let mut result = compiler_output::parse_hotpatch_output(&output)?;
     // 冻结 client.exe 是初始跳表的输入；thin 回执中的 exe 则是本次 rustc 在 deps 内的临时目标。
     // 二者分别核验，薄产物不能被提升成新的完整基线。
@@ -401,10 +398,12 @@ fn verify_imports_file(path: &Path, imports: &[(PathBuf, String)]) -> Result<(),
     Ok(())
 }
 
-fn execute(command: &Command, input: Option<Vec<u8>>, project: &Project, control: &BuildControl, diagnostics: Diagnostics) -> Result<Vec<u8>, String> {
-    build_process::log_build_command(command, control);
+fn execute(command: &Command, input: Option<Vec<u8>>, context: &Context, project: &Project, control: &BuildControl,
+    diagnostics: Diagnostics) -> Result<Vec<u8>, String> {
     let root = project.root.clone(); let log = control.log_sink();
-    let reader = move |output| read_output(output, &root, log, diagnostics);
+    let source_base = empty_archive::prepare(context, project, control, diagnostics.is_some() || log.is_some())?;
+    build_process::log_build_command(command, control);
+    let reader = move |output| read_output(output, &root, source_base.as_deref(), log, diagnostics);
     let result = if let Some(input) = input { build_process::run_with_input(command, control, None, input, reader) }
         else { build_process::run_build(command, control, None, reader) }?;
     if result.exit_code != 0 { return Err(format!("dx构建失败，退出码{}；{}", result.exit_code, result.stderr)); }
@@ -416,14 +415,15 @@ fn execute(command: &Command, input: Option<Vec<u8>>, project: &Project, control
 #[cfg(test)]
 pub(crate) fn with_fixture_output_log(sink: crate::project_log::ProjectLogSink, consume: impl FnOnce(&mut dyn FnMut(&[u8]))) {
     let root = std::env::current_dir().unwrap();
-    let mut log = output_log::OutputLog::new(&root, Some(sink), None);
+    let mut log = output_log::OutputLog::new(&root, Some(&root), Some(sink), None);
     consume(&mut |line| log.emit_line(line));
     log.finish();
 }
 
-fn read_output(mut output: File, project: &Path, log: Option<crate::project_log::ProjectLogSink>, diagnostics: Diagnostics) -> Result<Vec<u8>, String> {
+fn read_output(mut output: File, project: &Path, source_base: Option<&Path>,
+    log: Option<crate::project_log::ProjectLogSink>, diagnostics: Diagnostics) -> Result<Vec<u8>, String> {
     let mut tail = VecDeque::new(); let mut line = Vec::new(); let mut oversized = false; let mut truncated = false;
-    let mut log = output_log::OutputLog::new(project, log, diagnostics);
+    let mut log = output_log::OutputLog::new(project, source_base, log, diagnostics);
     let mut buffer = [0; 8192];
     loop {
         let count = output.read(&mut buffer).map_err(|error| error.to_string())?;
@@ -585,17 +585,6 @@ pub(crate) fn toolchain_path(tool: &Path) -> Result<std::ffi::OsString, String> 
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(std::iter::once(directory.to_owned()).chain(std::env::split_paths(&inherited)))
         .map_err(|error| error.to_string())
-}
-
-fn small_output(command: &Command, control: &BuildControl) -> Result<String, String> {
-    let result = build_process::run(command, control, Some(Duration::from_secs(30)), |mut file| {
-        let mut bytes = VecDeque::new(); let mut chunk = [0; 4096];
-        loop { let count = file.read(&mut chunk).map_err(|error| error.to_string())?; if count == 0 { break; }
-            bytes.extend(&chunk[..count]); let excess = bytes.len().saturating_sub(16 * 1024); if excess != 0 { bytes.drain(..excess); } }
-        String::from_utf8(bytes.into_iter().collect()).map_err(|error| error.to_string())
-    })?;
-    if result.exit_code != 0 { return Err(format!("工具准备失败（{}）：{}", result.exit_code, result.stderr)); }
-    Ok(result.stdout)
 }
 
 fn discover_lib(project: &Project, control: &BuildControl) -> Result<String, String> {
@@ -783,7 +772,7 @@ mod artifact_path_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let callback: Arc<dyn Fn(CompilerDiagnostic) + Send + Sync> = Arc::new(move |diagnostic| { sender.send(diagnostic).unwrap(); });
         let (sink, probe) = crate::project_log::fixture_log_probe("dx-thin-visible-diagnostics");
-        let raw = read_output(File::open(path).unwrap(), &fixture.directory, Some(sink), Some(callback)).unwrap();
+        let raw = read_output(File::open(path).unwrap(), &fixture.directory, Some(&fixture.directory), Some(sink), Some(callback)).unwrap();
         assert_eq!(raw, text.as_bytes(), "展示过滤不得删除/改写原始工具输出tail");
         let events = probe.drain();
         let visible = events.iter().filter(|event| event.kind == "line").map(|event| event.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -802,7 +791,7 @@ mod artifact_path_tests {
         assert_eq!(diagnostics[1].code.as_deref(), Some("unused_variables"));
         assert_eq!(diagnostics[1].message, "unused variable: retained");
         let cargo = serde_json::json!({"reason":"compiler-message","message":diagnostic});
-        assert_eq!(compiler_diagnostic(&cargo, &fixture.directory), Some(diagnostics[0].clone()));
+        assert_eq!(crate::compiler_diagnostics::from_cargo(&cargo, &fixture.directory, Some(&fixture.directory)), Some(diagnostics[0].clone()));
     }
 
     #[test]
@@ -821,7 +810,7 @@ mod artifact_path_tests {
             let path = fixture.directory.join(format!("{name}-verbose-output.txt"));
             fs::write(&path, &text).unwrap();
             let (sink, probe) = crate::project_log::fixture_log_probe("dx-fat-visible-output");
-            let raw = read_output(File::open(path).unwrap(), &fixture.directory, Some(sink), None).unwrap();
+            let raw = read_output(File::open(path).unwrap(), &fixture.directory, Some(&fixture.directory), Some(sink), None).unwrap();
             assert_eq!(raw, text.as_bytes());
             let events = probe.drain();
             let lines: Vec<_> = events.iter().filter(|event| event.kind == "line").map(|event| event.text.as_str()).collect();

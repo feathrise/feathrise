@@ -1,4 +1,4 @@
-//! F12作者草稿加载门的纯数据回归测试。
+//! F12 作者草稿加载与采用回归测试。
 
 use feathrise_scene_content::{SCENE_SURFACE_SCHEMA_VERSION, SceneId, SceneSurfaceAsset}; // 使用正式公开版本与文档类型构造最小夹具。
 
@@ -16,10 +16,8 @@ use super::{
 };
 use crate::authoring::{GlobalEnvironmentAuthoringState, test_heightfield_draft};
 
-/// 使用正式完成值采用系统建立作者基线，不绕过“载入即脏”的原始触发路径。
-fn load_completed_draft(migrated: bool) -> App {
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins)
+fn init_draft_loader(app: &mut App) -> &mut App {
+    app.init_resource::<DraftLoadTask>()
         .init_resource::<EditorAuthoringSession>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<SurfacePreviewState>()
@@ -28,7 +26,13 @@ fn load_completed_draft(migrated: bool) -> App {
         .init_resource::<WaterBrushStroke>()
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<feathrise_scene::DynamicWaterMaterial>>()
-        .add_systems(Update, poll_draft_load);
+}
+
+/// 使用正式完成值采用系统建立作者基线，不绕过“载入即脏”的原始触发路径。
+fn load_completed_draft(migrated: bool) -> App {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    init_draft_loader(&mut app).add_systems(Update, poll_draft_load);
     let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
     if migrated {
         draft.vegetation_registration_source_hash = Some("missing".to_owned());
@@ -355,6 +359,165 @@ fn ordinary_loader_reopens_custom_game_document_path_without_loading_or_creating
             std::thread::yield_now();
         }
     }
+}
+
+#[test]
+fn draft_open_waits_for_hot_reloaded_boundary_registration() {
+    use bevy::asset::{AssetPlugin, AssetTrackingSystems};
+    use feathrise_scene_content::{
+        SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneBoundariesAsset, SceneContentPlugin,
+        SceneContentRegistry, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
+        SceneTerrainDescriptor,
+    };
+    use std::{fs, path::PathBuf, time::{Duration, Instant}};
+
+    const ISOLATED: &str = "FEATHRISE_BOUNDARY_CATALOG_LOAD_FIXTURE";
+    if std::env::var_os(ISOLATED).is_none() {
+        // 工作区根由进程共享，重开用例在子进程绑定专用资产目录。
+        let name = format!("{}::draft_open_waits_for_hot_reloaded_boundary_registration",
+            module_path!().split_once("::").unwrap().1);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"]).env(ISOLATED, "1").output().unwrap();
+        assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    struct FixtureRoot(PathBuf);
+    impl Drop for FixtureRoot {
+        fn drop(&mut self) {
+            if self.0.parent() == Some(std::env::temp_dir().as_path()) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!("feathrise-boundary-catalog-load-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let root = FixtureRoot(path);
+    feathrise_editor_core::set_runtime_test_asset_root(Some(root.0.clone()));
+
+    let mut fixture = test_heightfield_draft(Arc::new(vec![0; 121]));
+    fixture.manifest.terrain = SceneTerrainDescriptor::empty();
+    fixture.manifest.terrains = Some(Default::default());
+    let id = fixture.scene_id;
+    let old_path = format!("{}/old.scene_boundaries.json", fixture.folder);
+    let new_path = format!("{}/new.scene_boundaries.json", fixture.folder);
+    let walls = SceneBoundariesAsset::rectangular_default(&id, [1.0; 2], [9.0; 2], -2.0, 15.0).unwrap();
+    let mut old_walls = walls.clone();
+    old_walls.paths[0].label = "旧正文".into();
+    let mut catalog: SceneCatalogAsset = serde_json::from_value(serde_json::json!({
+        "schema_version": SCENE_SCHEMA_VERSION,
+        "scenes": [{"id": id, "display_name": "目录换代", "folder": fixture.folder, "boundary_path": old_path}]
+    })).unwrap();
+    let entry = &catalog.scenes[0];
+    fs::create_dir_all(root.0.join(&entry.folder)).unwrap();
+    for (relative, bytes) in [
+        (entry.manifest_path(), serde_json::to_vec(&fixture.manifest).unwrap()),
+        (entry.placements_path(), serde_json::to_vec(&fixture.placements).unwrap()),
+        (entry.portals_path(), serde_json::to_vec(&fixture.portals).unwrap()),
+        (old_path.clone(), serde_json::to_vec(&old_walls).unwrap()),
+        (new_path.clone(), serde_json::to_vec(&walls).unwrap()),
+    ] {
+        fs::write(root.0.join(relative), bytes).unwrap();
+    }
+    let catalog_path = root.0.join(SCENE_CATALOG_ASSET_PATH);
+    fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let reload_catalog = |app: &App, catalog: &SceneCatalogAsset| {
+        fs::write(&catalog_path, serde_json::to_vec(catalog).unwrap()).unwrap();
+        app.world().resource::<AssetServer>().reload(SCENE_CATALOG_ASSET_PATH);
+    };
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin {
+        file_path: root.0.to_string_lossy().into_owned(), watch_for_changes_override: Some(false), ..default()
+    }, SceneContentPlugin));
+    #[derive(Default, Resource)]
+    struct PauseAfterStart(bool);
+    init_draft_loader(&mut app).insert_resource(SceneEditorState { open: true, ..default() })
+        .init_resource::<PauseAfterStart>()
+        .add_systems(Update, (super::start_draft_load,
+            |mut pause: ResMut<PauseAfterStart>, load: Res<DraftLoadTask>, mut session: ResMut<EditorAuthoringSession>| {
+                if pause.0 && load.task.is_some() {
+                    pause.0 = false;
+                    session.water_preset_delete_pending = true; // 用正式作者事务门暂停回执采用。
+                }
+            }, poll_draft_load).chain());
+    let settle = |app: &mut App, ready: &dyn Fn(&World) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.update();
+            if ready(app.world()) { return; }
+            assert!(Instant::now() < deadline, "场景打开未完成：{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    settle(&mut app, &|world| {
+        let Some(handles) = world.resource::<SceneContentRegistry>().handles(&id) else { return false; };
+        world.resource::<Assets<SceneManifestAsset>>().contains(&handles.manifest)
+            && world.resource::<Assets<ScenePlacementsAsset>>().contains(&handles.placements)
+            && world.resource::<Assets<ScenePortalsAsset>>().contains(&handles.portals)
+            && world.resource::<Assets<SceneBoundariesAsset>>().contains(handles.boundaries.as_ref().unwrap())
+    });
+    app.update(); // 先消化旧目录的依赖完成事件，等待真实重读生成下一代。
+
+    // 目录载入后若被 SDK 拒绝，作者仍能按原登记路径打开上一份正文。
+    catalog.scenes[0].boundary_path = Some("../outside.scene_boundaries.json".into());
+    reload_catalog(&app, &catalog);
+    settle(&mut app, &|world| world.resource::<SceneContentRegistry>().last_error.is_some());
+    app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(id.clone());
+    settle(&mut app, &|world| world.resource::<EditorAuthoringSession>().draft.is_some());
+    let loaded = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+    assert_eq!(loaded.boundary_asset_path(), old_path);
+    assert_eq!(loaded.boundaries.as_ref(), Some(&old_walls));
+    app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = None;
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft = None;
+    app.update();
+
+    let expected = new_path.clone();
+    let preceding_path = old_path.clone();
+    app.add_systems(PreUpdate, (move |registry: Res<SceneContentRegistry>, catalogs: Res<Assets<SceneCatalogAsset>>,
+        mut editor: ResMut<SceneEditorState>| {
+        if editor.selected_scene_id.is_some() { return; }
+        let entry = &catalogs.get(&registry.catalog).unwrap().scenes[0];
+        if entry.boundary_path.as_deref() != Some(expected.as_str()) { return; }
+        // 此帧 PreUpdate 已换目录资产，PostUpdate 尚未发布资产事件给 SDK 更新注册表。
+        let old = registry.handles(&entry.id).unwrap().boundaries.as_ref().unwrap().path().unwrap();
+        assert_eq!(old.to_string(), preceding_path);
+        editor.selected_scene_id = Some(entry.id.clone());
+    }).after(AssetTrackingSystems));
+    catalog.scenes[0].boundary_path = Some(new_path.clone());
+    reload_catalog(&app, &catalog);
+    settle(&mut app, &|world| world.resource::<SceneEditorState>().selected_scene_id.is_some());
+    assert!(app.world().resource::<DraftLoadTask>().task.is_none(), "正式句柄换代之前不可启动草稿加载");
+    assert!(app.world().resource::<EditorAuthoringSession>().draft.is_none());
+    settle(&mut app, &|world| world.resource::<EditorAuthoringSession>().draft.is_some());
+    let loaded = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+    assert_eq!(loaded.boundary_asset_path(), new_path);
+    assert_eq!(loaded.boundaries.as_ref(), Some(&walls));
+    assert!(app.world().resource::<SceneContentRegistry>().last_error.is_none());
+
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft = None;
+    app.world_mut().resource_mut::<PauseAfterStart>().0 = true;
+    settle(&mut app, &|world| world.resource::<EditorAuthoringSession>().water_preset_delete_pending);
+    let paused_ticket = app.world().resource::<DraftLoadTask>().ticket;
+    let paused_revision = app.world().resource::<SceneContentRegistry>().revision;
+    catalog.scenes[0].boundary_path = Some(old_path.clone());
+    reload_catalog(&app, &catalog);
+    settle(&mut app, &|world| {
+        let registry = world.resource::<SceneContentRegistry>();
+        registry.revision != paused_revision && registry.handles(&id)
+            .and_then(|handles| handles.boundaries.as_ref())
+            .and_then(Handle::path).is_some_and(|path| path.to_string() == old_path)
+    });
+    app.update();
+    app.update(); // 跨过原始资产事件帧才解除作者事务，迟到结果仍须拒绝。
+    app.world_mut().resource_mut::<EditorAuthoringSession>().water_preset_delete_pending = false;
+    app.update();
+    assert_ne!(app.world().resource::<DraftLoadTask>().ticket, paused_ticket);
+    assert!(app.world().resource::<EditorAuthoringSession>().draft.is_none());
+    settle(&mut app, &|world| world.resource::<EditorAuthoringSession>().draft.is_some());
+    let loaded = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+    assert_eq!(loaded.boundary_asset_path(), old_path);
+    assert_eq!(loaded.boundaries.as_ref(), Some(&old_walls));
 }
 
 /// 构造只供身份门使用的最小地表文档；像素路径不会在本组纯测试中读取。

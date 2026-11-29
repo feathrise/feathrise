@@ -1,7 +1,7 @@
 //! 文件整理占用源路径时保留可读文档，成功回执把干净标签交接到实际磁盘地址。
 
 use super::{resources::DocumentState, source::{is_project, project_key}, types::ViewMode};
-use crate::{asset_catalog::document_format, resources::SceneEditorState};
+use crate::{asset_catalog::document_format, resources::SceneEditorState, ui::file_manager::receipt_relative_path};
 use feathrise_editor_project_browser_model::file_operations::{FileOperationReceipt, FileSources, path_key};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ impl DocumentState {
         })
     }
 
-    pub(super) fn file_change_pending(&self, path: &str) -> bool {
+    pub(in crate::ui::asset_preview) fn file_change_pending(&self, path: &str) -> bool {
         if self.file_writes.is_empty() { return false; }
         self.documents.iter().find(|doc| doc.path == path).map_or_else(
             || self.physical_path(path).is_some_and(|path| self.file_writes.blocks(&path)),
@@ -33,17 +33,11 @@ impl DocumentState {
     }
 
     fn key_for_destination(&self, path: &Path) -> Option<String> {
-        let key = path_key(path);
-        let relative_to = |root: &Path| {
-            let count = key.strip_prefix(path_key(root)).ok()?.components().count();
-            let suffix: PathBuf = path.components().skip(path.components().count() - count).collect();
-            suffix.to_str().map(|value| value.replace('\\', "/"))
-        };
-        if let Some(relative) = relative_to(&self.root) {
+        if let Some(relative) = receipt_relative_path(&self.root, path) {
             return document_format(&relative).map(|_| relative);
         }
         let root = self.project_root.as_ref()?;
-        let relative = relative_to(root)?;
+        let relative = receipt_relative_path(root, path)?;
         project_key(&self.root, root, &relative).ok().filter(|key| document_format(super::source::display_path(key)).is_some())
     }
 
@@ -117,6 +111,9 @@ impl DocumentState {
                 if index.is_none() && let Some(path) = self.active.clone() { self.request_load(path); }
             }
         }
+        // 引用文件可能随目录一起移动。先完成路径交接，再通过原异步核对采用新正文并保留冲突草稿。
+        self.external.requested |= !receipt.repaired_paths.is_empty()
+            && self.documents.iter().any(|doc| receipt.repaired_paths.contains(&doc.disk.path));
     }
 
     pub(super) fn editing(&self) -> bool {

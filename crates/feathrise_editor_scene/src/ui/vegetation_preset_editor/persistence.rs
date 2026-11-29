@@ -5,11 +5,12 @@ use std::collections::BTreeSet; // 删除时规范ID与历史别名形成确定�
 use bevy::prelude::*; // AssetServer、Res与ECS资源。
 use bevy::tasks::IoTaskPool; // 跨场景扫描和文件写入绝不占用帧主线程。
 use bevy::tasks::futures::check_ready; // Update只做非阻塞任务探测。
+use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
 use feathrise_scene_content::{
-    SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneVegetationAsset,
+    SCENE_SCHEMA_VERSION, SceneVegetationAsset, SceneVegetationLayer,
     ResolvedVegetationPresetCatalog, VEGETATION_PRESET_CATALOG_ASSET_PATH,
     VEGETATION_PRESET_SCHEMA_VERSION, VegetationPresetCatalogAsset, VegetationPresetDescriptor,
-    VegetationPresetRegistry,
+    VegetationPresetRegistry, authoring_io::read_json_file,
 }; // 写入前后复用运行时同一目录校验与场景正式格式。
 
 use super::types::{
@@ -188,6 +189,8 @@ fn write_catalog_transaction(
     baseline_revision: u64,
     tab_id: Option<u64>,
 ) -> Result<CatalogWriteResult, String> {
+    // 在同一资产根的作者事务之间串行执行基线比较、引用扫描和目录发布。
+    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
     let catalog_path = safe_asset_path(&root, VEGETATION_PRESET_CATALOG_ASSET_PATH)?;
     let bytes = std::fs::read(&catalog_path)
         .map_err(|error| format!("读取植被预设目录{}失败：{error}", catalog_path.display()))?;
@@ -250,45 +253,32 @@ fn scan_scene_references(
     root: &std::path::Path,
     preset: &VegetationPresetDescriptor,
 ) -> Result<Vec<String>, String> {
-    let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取场景目录{}失败：{error}", catalog_path.display()))?;
-    let catalog: SceneCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析场景目录{}失败：{error}", catalog_path.display()))?;
-    if catalog.schema_version != SCENE_SCHEMA_VERSION {
-        return Err(format!(
-            "场景目录版本{}与编辑器版本{}不一致，不能安全删除预设",
-            catalog.schema_version, SCENE_SCHEMA_VERSION
-        ));
-    }
+    let catalog = read_scene_catalog(root)?;
     let names = preset_reference_names(preset);
+    let references_preset = |layer: &SceneVegetationLayer| {
+        layer.runtime_profile.as_deref().is_some_and(|profile| names.contains(profile))
+    };
     let mut references = Vec::new();
     for entry in catalog.scenes {
-        let Some(relative) = entry.vegetation_path.as_deref() else {
-            continue;
-        };
-        let path = safe_asset_path(root, relative)?;
-        let bytes = std::fs::read(&path).map_err(|error| {
-            format!(
-                "读取场景{}植被文件{}失败：{error}",
-                entry.id,
-                path.display()
-            )
-        })?;
-        let vegetation: SceneVegetationAsset = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("解析场景{}植被文件失败：{error}", entry.id))?;
-        if vegetation.schema_version != SCENE_SCHEMA_VERSION || vegetation.scene_id != entry.id {
-            return Err(format!(
-                "场景{}植被文件版本或场景身份不一致，不能安全删除预设",
-                entry.id
-            ));
+        let manifest = read_scene_manifest_for_reference_check(root, &entry)?;
+        // 绘制组在首次落笔时由模板新建正式输出，即使尚无成员也持有预设引用。
+        let mut referenced = manifest.vegetation_paint_groups.iter()
+            .any(|group| references_preset(&group.template));
+        let paths = scene_terrain_document_paths(entry.vegetation_path.as_deref(), &manifest,
+            |object| object.vegetation_path.as_deref());
+        for relative in paths {
+            let path = safe_asset_path(root, relative)?;
+            let vegetation: SceneVegetationAsset = read_json_file(&path)
+                .map_err(|error| format!("场景{}植被文件不可用：{error}", entry.id))?;
+            if vegetation.schema_version != SCENE_SCHEMA_VERSION || vegetation.scene_id != entry.id {
+                return Err(format!(
+                    "场景{}植被文件版本或场景身份不一致，不能安全删除预设",
+                    entry.id
+                ));
+            }
+            referenced |= vegetation.layers.iter().any(references_preset);
         }
-        if vegetation.layers.iter().any(|layer| {
-            layer
-                .runtime_profile
-                .as_deref()
-                .is_some_and(|profile| names.contains(profile))
-        }) {
+        if referenced {
             references.push(format!("{}({})", entry.display_name, entry.id));
         }
     }
@@ -413,6 +403,13 @@ mod feedback_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::notes_tests::{TestAssetRoot, write_baseline};
+    use feathrise_editor_assets::files::atomic_write_json;
+    use feathrise_scene_content::{
+        SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneTerrainDescriptor,
+        SceneVegetationPaintGroup, TerrainId,
+    };
+    use std::sync::Arc;
 
     /// 从随包树木复制合法完整数据Mesh，目录事务测试不再依赖已删除的注册后端。
     fn preset(id: &str) -> VegetationPresetDescriptor {
@@ -461,5 +458,83 @@ mod tests {
         )
         .expect("无引用纯目录删除应合法");
         assert!(deleted.presets.is_empty());
+    }
+
+    #[test]
+    fn catalog_delete_can_retry_after_the_content_author_lock_is_released() {
+        let fixture = TestAssetRoot::new();
+        let root = fixture.path();
+        let baseline = VegetationPresetCatalogAsset {
+            schema_version: VEGETATION_PRESET_SCHEMA_VERSION, presets: vec![preset("tree")],
+        };
+        write_baseline(root, &baseline);
+        atomic_write_json(&root.join(SCENE_CATALOG_ASSET_PATH), &SceneCatalogAsset::default()).unwrap();
+        let path = root.join(VEGETATION_PRESET_CATALOG_ASSET_PATH);
+        let before = std::fs::read(&path).unwrap();
+        let delete = || write_catalog_transaction(root.to_owned(), baseline.clone(),
+            CatalogMutation::Delete { id: "tree".into() }, 1, None);
+
+        let held = feathrise_scene_content::ContentAuthorLock::acquire(root).unwrap();
+        let error = delete().unwrap_err();
+        assert!(error.contains("另一作者正在修改"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        drop(held);
+        assert!(delete().unwrap().deleted);
+        let disk: VegetationPresetCatalogAsset = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(disk.presets.is_empty());
+    }
+
+    #[test]
+    fn deletion_protects_private_vegetation_and_unused_paint_group_templates() {
+        for template_only in [false, true] {
+            let fixture = TestAssetRoot::new();
+            let root = fixture.path();
+            let mut tree = preset("tree");
+            tree.aliases.push("old-tree".into());
+            let folder = "scenes/EDGE-TEST";
+            let entry: SceneCatalogEntry = serde_json::from_value(serde_json::json!({
+                "id": "EDGE-TEST", "display_name": "植被场景", "folder": folder,
+            })).unwrap();
+            let mut manifest = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121])).manifest;
+            let mut terrains = manifest.terrain_objects_for_edit().to_vec();
+            let terrain = &mut terrains[0];
+            terrain.id = TerrainId::parse("private").unwrap();
+            let terrain_folder = terrain.private_folder(&entry.id);
+            let mut layer = tree.create_scene_layer(&terrain_folder);
+            layer.runtime_profile = Some("old-tree".into());
+            let vegetation_path = format!("{terrain_folder}/{}", feathrise_scene_content::SCENE_VEGETATION_FILE_NAME);
+
+            if template_only {
+                manifest.vegetation_paint_groups = vec![SceneVegetationPaintGroup {
+                    id: "draw-tree".into(), label: "未落笔绘制组".into(), template: layer,
+                    targets: [terrain.id.clone()].into(), members: Default::default(),
+                }].into();
+            } else {
+                terrain.vegetation_path = Some(vegetation_path.clone());
+                atomic_write_json(&root.join(vegetation_path), &SceneVegetationAsset {
+                    scene_id: entry.id.clone(), layers: vec![layer], ..Default::default()
+                }).unwrap();
+            }
+            manifest.terrain = SceneTerrainDescriptor::empty();
+            manifest.terrains = Some(terrains.into());
+            let scene_path = root.join(entry.manifest_path());
+            atomic_write_json(&scene_path, &manifest).unwrap();
+            atomic_write_json(&root.join(SCENE_CATALOG_ASSET_PATH), &SceneCatalogAsset {
+                scenes: vec![entry], ..Default::default()
+            }).unwrap();
+            let baseline = VegetationPresetCatalogAsset {
+                schema_version: VEGETATION_PRESET_SCHEMA_VERSION, presets: vec![tree],
+            };
+            write_baseline(root, &baseline);
+            let files = [root.join(VEGETATION_PRESET_CATALOG_ASSET_PATH), scene_path];
+            let before = files.each_ref().map(|path| std::fs::read(path).unwrap());
+
+            // 两种来源都没有登记场景根植被，旧扫描会成功删除目录中唯一的预设。
+            let error = write_catalog_transaction(root.to_owned(), baseline,
+                CatalogMutation::Delete { id: "tree".into() }, 1, None)
+                .err().expect("正式地形和未落笔的绘制组都应阻止删除");
+            assert!(error.contains("仍被植被场景(EDGE-TEST)引用"), "{error}");
+            assert_eq!(files.map(|path| std::fs::read(path).unwrap()), before);
+        }
     }
 }

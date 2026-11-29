@@ -329,12 +329,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity) -> Resul
                 Some(Step::NoteRead)
             }
             Step::NoteRead => {
-                let Some((source, dirty)) = crate::ui::asset_preview::documents::validation::loaded_text(world, NOTES) else {
+                let Some(text) = crate::ui::asset_preview::documents::validation::loaded_text(world, NOTES) else {
                     // 与固定栏相同，活动媒体中央标签固定其来源；只有显式双击文档才切换中央并读取全文。
                     click_file(world, run, window, id, &assets.join(NOTES)); return Ok(false);
                 };
-                if source.trim() != TOKEN || dirty { return Err("浮窗Markdown没有由原文档读取器采用实际夹具正文".into()); }
-                run.steps.insert("floating_markdown_loaded".into(), json!({"path":NOTES,"source":source,"dirty":dirty,"input":"单击属性→真实双击中央→原文档读取"}));
+                if text.source.trim() != TOKEN || text.dirty { return Err("浮窗Markdown没有由原文档读取器采用实际夹具正文".into()); }
+                run.steps.insert("floating_markdown_loaded".into(), json!({"path":NOTES,"source":text.source,"dirty":text.dirty,"input":"单击属性→真实双击中央→原文档读取"}));
                 Some(Step::FavoriteMenu)
             }
             Step::FavoriteMenu => {

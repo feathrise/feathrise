@@ -88,20 +88,30 @@ pub(crate) fn parse_descriptor<T: DeserializeOwned>(name: &str, bytes: &[u8]) ->
 }
 
 /// 目录与工程清单共用只读入口；普通打开不升级、改写或创建工程文件。
-pub fn open(root: &Path) -> Result<Project, String> {
-    let selected = root
-        .canonicalize()
-        .map_err(|e| error(format!("工程目录无效：{e}")))?;
-    let root = if selected.is_file() {
-        if selected.file_name().is_none_or(|name| !DESCRIPTOR_NAMES.iter().any(|candidate| name == *candidate)) {
-            return Err("请选择工程目录或 feathrise.toml 清单".into());
-        }
-        selected.parent().ok_or("工程清单缺少所在目录")?.to_owned()
+pub fn open(requested: &Path) -> Result<Project, String> {
+    let selected_name = if requested.is_file() {
+        Some(requested.file_name().filter(|name| DESCRIPTOR_NAMES.iter().any(|candidate| {
+            if cfg!(windows) {
+                name.as_encoded_bytes().eq_ignore_ascii_case(candidate.as_bytes())
+            } else {
+                *name == *candidate
+            }
+        })).ok_or("请选择工程目录、feathrise.toml 或 editor-project.json 清单")?)
     } else {
-        selected
+        None
     };
+    // 用选中的清单所在目录确定工程归属，避免清单本身的链接把打开请求改到另一个工程。
+    let directory = if selected_name.is_some() {
+        requested.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    } else {
+        requested
+    };
+    let root = directory.canonicalize().map_err(|e| error(format!("工程目录无效：{e}")))?;
     if !root.is_dir() {
         return Err("工程根必须是目录".into());
+    }
+    if let Some(name) = selected_name {
+        contained_file(&root.join(name), &root)?;
     }
     let name = descriptor_name(&root)?;
     let descriptor = contained_file(&root.join(name), &root)?;
@@ -285,6 +295,37 @@ mod tests {
         assert_eq!(fs::read(&descriptor).unwrap(), toml_bytes);
         assert_eq!(fs::read(&legacy).unwrap(), b"{}");
         assert!(open(&fixture.0.join("Cargo.toml")).unwrap_err().contains(TOML_DESCRIPTOR));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn selected_linked_descriptor_uses_the_selected_project_root() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_file;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as link_file;
+
+        let fixture = Fixture::new();
+        let descriptor = fixture.0.join("editor-project.json");
+        let local = fixture.0.join("manifest-source.json");
+        fs::rename(&descriptor, &local).unwrap();
+        let linked = link_file(&local, &descriptor);
+        #[cfg(windows)]
+        if linked.as_ref().is_err_and(|error| {
+            error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1314)
+        }) {
+            eprintln!("当前 Windows 未授予符号链接权限，清单链接实物用例未执行");
+            return;
+        }
+        linked.unwrap();
+        assert_eq!(open(&descriptor).unwrap(), open(&fixture.0).unwrap());
+
+        fs::remove_file(&descriptor).unwrap();
+        let other = Fixture::new();
+        link_file(other.0.join("editor-project.json"), &descriptor).unwrap();
+        let error = open(&fixture.0).unwrap_err();
+        assert!(error.contains("工程根"), "{error}");
+        assert_eq!(open(&descriptor).unwrap_err(), error);
     }
 
     #[test]

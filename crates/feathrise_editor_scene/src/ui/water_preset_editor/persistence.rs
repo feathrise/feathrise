@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use bevy::tasks::IoTaskPool;
 use bevy::tasks::futures::check_ready;
+use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
 use feathrise_scene_content::{
-    SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SCENE_WATER_FILE_NAME, SceneCatalogAsset, SceneManifestAsset,
+    SCENE_SCHEMA_VERSION, SCENE_WATER_FILE_NAME,
     SceneTerrainKind, SceneWaterAsset,
     ResolvedWaterPresetCatalog, WATER_PRESET_CATALOG_ASSET_PATH, WATER_PRESET_SCHEMA_VERSION,
     WaterPresetCatalogAsset, WaterPresetDescriptor, WaterPresetRegistry,
@@ -151,6 +152,8 @@ fn write_catalog_transaction(
     baseline_revision: u64,
     tab_id: Option<u64>,
 ) -> Result<WaterCatalogWriteResult, String> {
+    // 场景不能在预设引用扫描之后、目录发布之前写入新的水体引用。
+    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
     let catalog_path = safe_asset_path(&root, WATER_PRESET_CATALOG_ASSET_PATH)?;
     let bytes = std::fs::read(&catalog_path)
         .map_err(|error| format!("读取水体预设目录{}失败：{error}", catalog_path.display()))?;
@@ -209,40 +212,18 @@ fn write_catalog_transaction(
 }
 
 fn scan_scene_references(root: &Path, preset: &WaterPresetDescriptor) -> Result<Vec<String>, String> {
-    let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
-    let bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取场景目录{}失败：{error}", catalog_path.display()))?;
-    let catalog: SceneCatalogAsset = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("解析场景目录{}失败：{error}", catalog_path.display()))?;
-    if catalog.schema_version != SCENE_SCHEMA_VERSION {
-        return Err("场景目录版本不一致，不能安全删除水体预设".to_owned());
-    }
+    let catalog = read_scene_catalog(root)?;
     let names = preset_reference_names(preset);
     let mut references = Vec::new();
     for entry in catalog.scenes {
-        // 根水与独立网格私有水都是正式引用，不能仅扫描目录的 water_path。
         // 全部读取在现有 IoTaskPool 事务内执行；任何来源不明都不能作为“无引用”。
-        let manifest_path = safe_asset_path(root, &entry.manifest_path())?;
-        let bytes = std::fs::read(&manifest_path)
-            .map_err(|error| format!("读取场景{}清单失败：{error}", entry.id))?;
-        let manifest: SceneManifestAsset = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("解析场景{}清单失败：{error}", entry.id))?;
-        if manifest.schema_version != SCENE_SCHEMA_VERSION || manifest.id != entry.id
-            || !manifest.is_data_driven()
-        {
-            return Err(format!(
-                "场景{}清单版本、身份或场景类型不受支持，不能安全删除预设",
-                entry.id
-            ));
-        }
+        let manifest = read_scene_manifest_for_reference_check(root, &entry)?;
         let optional_legacy = (entry.water_path.is_none()
             && matches!(manifest.terrain.kind, SceneTerrainKind::Empty | SceneTerrainKind::SparseClipmap))
             .then(|| format!("{}/{}", entry.folder.trim_end_matches('/'), SCENE_WATER_FILE_NAME));
         // 与正式后台装载相同：未登记根水只允许确切 NotFound，当坏文件存在时不能漏过引用。
-        let required_paths = entry.water_path.iter().map(String::as_str)
-            .chain(manifest.terrains.iter().flat_map(|objects| objects.iter())
-                .filter_map(|object| object.water_path.as_deref()))
-            .collect::<BTreeSet<_>>();
+        let required_paths = scene_terrain_document_paths(entry.water_path.as_deref(), &manifest,
+            |object| object.water_path.as_deref());
         let paths = required_paths.iter().copied()
             .chain(optional_legacy.as_deref())
             .collect::<BTreeSet<_>>();

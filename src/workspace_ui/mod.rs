@@ -173,3 +173,10 @@ pub(crate) fn show_page(world: &mut World, page: Page) {
         .resource_mut::<feathrise_editor_scene::workbench::WorkbenchHostPageState>()
         .active = !matches!(page, Page::Editor);
 }
+
+#[cfg(all(feature = "validation", windows))]
+pub(crate) fn visible_status(world: &mut World, expected: &str) -> bool {
+    world.query_filtered::<(&Text, &ComputedNode, &InheritedVisibility), With<components::StatusText>>()
+        .iter(world)
+        .any(|(text, layout, visible)| visible.get() && !layout.is_empty() && text.as_str().contains(expected))
+}

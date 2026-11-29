@@ -5,9 +5,10 @@ use super::*;
 pub(super) const PHASE_ENV: &str = "FEATHRISE_UI_BSN_VALIDATION";
 
 pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let project_name = crate::native_validation::fixture_project_name("界面布局验收");
     let root = crate::project_template::create_with_control(
         &work.join("project"),
-        "界面布局验收",
+        &project_name,
         &crate::project_template_root(),
         &BuildControl::default(),
     )?;
@@ -58,6 +59,12 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         proof[phase] = window.clone();
         if child.exit_code != 0 || window["passed"] != true {
             return Err(format!("界面布局窗口 {phase} 未通过，{}", window["error"]));
+        }
+        if !window["window"]["title"].as_str().is_some_and(|title| title.contains(&project.name))
+            || window["window"]["pid"].as_u64().is_none_or(|pid| pid == 0)
+            || window["controls"]["nested_preview_action"] != true
+        {
+            return Err(format!("界面布局窗口 {phase} 缺少工程归属或嵌套按钮的实际动作回执"));
         }
         let data = fs::read(&asset).map_err(|error| error.to_string())?;
         let source = std::str::from_utf8(&data).map_err(|error| error.to_string())?;

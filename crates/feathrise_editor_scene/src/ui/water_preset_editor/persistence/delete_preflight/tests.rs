@@ -3,6 +3,7 @@
 use super::*;
 use super::super::tests::{catalog, registry, water};
 use crate::authoring::terrain_documents::{RootWaterCanvas, TerrainCanvas};
+use feathrise_scene_content::{SceneId, TerrainId};
 use std::sync::Arc;
 
 fn session() -> EditorAuthoringSession {
@@ -90,7 +91,7 @@ fn each_frame_is_bounded_even_for_large_layers_and_many_empty_parked_canvases() 
     let mut pending = WaterDeletePreflight::new(&session, &registry, "water-main".into());
     let began = std::time::Instant::now();
     assert!(!pending.advance(&session, &registry, None, CHECKS_PER_FRAME).unwrap());
-    assert_eq!(pending.layer, CHECKS_PER_FRAME);
+    assert_eq!(pending.check.layer, CHECKS_PER_FRAME);
     let first = began.elapsed();
     let mut frames = 1;
     let mut peak = first;

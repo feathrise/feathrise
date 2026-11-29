@@ -6,9 +6,10 @@ mod blender;
 mod project_rules;
 pub(crate) use project_rules::reveal_rules_control;
 
+use super::asset_preview::types::{AssetPreviewAction, AssetPreviewContent, AssetPreviewPhase, AssetPreviewPrimaryReferenceText, AssetPreviewState};
 use super::file_manager::{
     FileAction, FileContextLabel, FileContextPanel, FileList, FileManagerButton, FileManagerCommand, FileManagerState, FileNameInput, FileResizeHandle, FileRow,
-    FileTaskButton, FileTitleBar, FileWindowStrip, OpenFileWindow,
+    FileTaskButton, FileTitleBar, FileWindowStrip, OpenFileWindow, OpenManagedFile,
 };
 use super::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton};
 use super::status_bar::{ITEMS_PER_PAGE, StatusAction, StatusButton, StatusPopup, StatusText, StatusTextRole};
@@ -16,7 +17,7 @@ use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::standalone::validation_fixture::{key_state, window_event};
 use bevy::{
     app::AppExit,
-    input::{ButtonState, keyboard::Key, mouse::MouseButtonInput},
+    input::{ButtonState, keyboard::Key, mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     input_focus::InputFocus,
     math::DVec2,
     prelude::*,
@@ -28,13 +29,18 @@ use feathrise_editor_ui::UiInteraction;
 use serde_json::{Map, Value, json};
 use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
 
+const REFERENCE_PRESET: &str = "config/引用预设.building_presets.json";
+const SOURCE_ASSET: &str = "整理来源/move-me.glb";
+const MOVED_ASSET: &str = "整理目标/move-me.glb";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     OpenSource, FixedSelection, FixedBlankContext, FixedBlankEscape, FixedBlankCopy, FixedBlankVerify,
     FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderWait,
     OpenSecond, SecondReady, TargetUp, TargetEnter, TargetReady,
     CopySelect, CopyCommand, CopyTarget, CopyPaste, CopyWait,
-    CutSelect, CutCommand, CutTarget, CutPaste, CutReview, CutWait,
+    CheckReferencePreset { repaired: bool }, CutSelect, CutCommand, CutTarget, CutPaste, CutReview, CutWait,
+    CopyMovedReference, VerifyMovedReference,
     NestedSource, NestedDrag, NestedWait,
     NewFolderCommand, NameNewFolder, NewFolderWait,
     NewTextCommand, NameNewText, NewTextWait, NewMarkdownCommand, NameNewMarkdown, NewMarkdownWait,
@@ -160,7 +166,8 @@ fn drive(world: &mut World) {
             Ok(None) => return,
             Err(error) => Some(error),
         };
-        let report = json!({"schema":1,"passed":error.is_none(),"error":error,"pid":std::process::id(),
+        let title = world.query_filtered::<&Window, With<PrimaryWindow>>().iter(world).next().map(|window| window.title.clone());
+        let report = json!({"schema":1,"passed":error.is_none(),"error":error,"pid":std::process::id(),"title":title,
             "stage":format!("{:?}",run.stage),"elapsed_seconds":run.started.elapsed().as_secs_f32(),
             "source":"真实Feathrise编辑器+Bevy WindowEvent+原文件业务服务", "os_input_verified":false,
             "fixed_sidebar_entry_verified":run.steps.contains_key("fixed_sidebar_entry"),"steps":run.steps,"screenshots":run.screenshots,
@@ -328,10 +335,39 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::CopyTarget => { if !activate(world, run, window, target) { return Ok(None); } Stage::CopyPaste }
         Stage::CopyPaste => { if !context_command(world, run, window, Some(target), FileAction::Paste)? { return Ok(None); } Stage::CopyWait }
-        Stage::CopyWait => { if !receipt(world, run, FileOperationKind::Copy, "copy")? { return Ok(None); } Stage::CutSelect }
+        Stage::CopyWait => {
+            if !receipt(world, run, FileOperationKind::Copy, "copy")? { return Ok(None); }
+            // 用浮窗双击发布的原业务命令打开夹具，剪切及确认仍走后续实际菜单输入。
+            world.write_message(OpenManagedFile { path: run.project.join("assets").join(REFERENCE_PRESET) });
+            Stage::CheckReferencePreset { repaired: false }
+        }
+        Stage::CheckReferencePreset { repaired } => {
+            let Some(text) = super::asset_preview::documents::validation::loaded_text(world, REFERENCE_PRESET)
+                .filter(|text| text.settled) else { return Ok(None); };
+            let Some(tab_id) = text.tab_id else { return Ok(None); };
+            let expected = if repaired { MOVED_ASSET } else { SOURCE_ASSET };
+            if repaired {
+                let before = &run.steps["open_reference_preset_tab"];
+                if before["tab_id"] != tab_id { return Err("引用发布更换了原正文标签".into()); }
+                if before["generation"] == text.generation { return Ok(None); } // 回执先于异步正文采用。
+            }
+            let catalog: feathrise_scene_content::BuildingPresetCatalogAsset = serde_json::from_str(text.source)
+                .map_err(|error| format!("已打开的引用预设正文无法解析：{error}"))?;
+            if text.dirty || catalog.presets.len() != 1 || catalog.presets[0].asset_path != expected {
+                return Err(format!("已打开的引用预设应采用已保存的模型路径 {expected}"));
+            }
+            let step = if repaired { "repaired_reference_preset_tab" } else { "open_reference_preset_tab" };
+            let input = if repaired { "同一标签采用文件发布后的异步核对" } else { "浮窗双击发布的 OpenManagedFile 业务命令" };
+            run.steps.insert(step.into(), json!({"path":REFERENCE_PRESET,"tab_id":tab_id,"generation":text.generation,
+                "asset_path":catalog.presets[0].asset_path,"dirty":text.dirty,"input":input}));
+            if repaired { Stage::CopyMovedReference } else { Stage::CutSelect }
+        }
         Stage::CutSelect => {
             let path = run.source.join("move-me.glb");
             if !activate(world, run, window, source) || !select(world, run, window, source, &path) { return Ok(None); }
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(SOURCE_ASSET) {
+                return Ok(None);
+            }
             Stage::CutCommand
         }
         Stage::CutCommand => { if !context_command(world, run, window, Some(source), FileAction::Cut)? { return Ok(None); } Stage::CutTarget }
@@ -351,7 +387,63 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if !click(world, &mut run.click, window, confirm) { return Ok(None); }
             Stage::CutWait
         }
-        Stage::CutWait => { if !receipt(world, run, FileOperationKind::Move, "cut_paste_move")? { return Ok(None); } Stage::NestedSource }
+        Stage::CutWait => { if !receipt(world, run, FileOperationKind::Move, "cut_paste_move")? { return Ok(None); } Stage::CheckReferencePreset { repaired: true } }
+        Stage::CopyMovedReference => {
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(MOVED_ASSET) {
+                return Err("移动回执已采用，资产属性仍未跟随实际目标".into());
+            }
+            let preview = world.resource::<AssetPreviewState>();
+            if preview.selected_path.as_deref() != Some(MOVED_ASSET)
+                || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+            {
+                return Ok(None);
+            }
+            let expected = format!("{MOVED_ASSET}#Scene0");
+            let reference = visible(world, |_: &AssetPreviewPrimaryReferenceText| true);
+            if reference.and_then(|entity| world.get::<Text>(entity)).is_none_or(|text| text.0 != expected) {
+                return Ok(None);
+            }
+            let button = visible(world, |action: &AssetPreviewAction| *action == AssetPreviewAction::CopyPrimaryReference);
+            let Some(button) = button else { return Ok(None); };
+            let Some(panel) = visible(world, |_: &crate::components::SceneEditorRightPanelScroll| true) else { return Ok(None); };
+            let (Some(button_rect), Some(panel_rect)) = (ui_rect(world, button), ui_rect(world, panel)) else { return Ok(None); };
+            if !panel_rect.contains(button_rect.center()) {
+                // 用右栏自己的滚轮入口露出画布下方引用，鼠标置于边缘以避开模型相机缩放。
+                let position = (panel_rect.max - Vec2::new(3., panel_rect.height() - 5.)).as_dvec2();
+                run.pointer = Some(position);
+                move_cursor(world, window, position);
+                window_event(world, MouseWheel { unit: MouseScrollUnit::Line, x: 0., y: -6., window, phase: TouchPhase::Moved });
+                return Ok(None);
+            }
+            // 松开事件在下一帧采用，仍保持真实按钮的悬停位置，防止 Winit 报回当前实体光标。
+            run.pointer = Some(button_rect.center().as_dvec2());
+            if !click(world, &mut run.click, window, Some(button)) { return Ok(None); }
+            Stage::VerifyMovedReference
+        }
+        Stage::VerifyMovedReference => {
+            let expected = format!("{MOVED_ASSET}#Scene0");
+            if !run.steps.contains_key("moved_asset_reference_copy") {
+                let status = &world.resource::<SceneEditorState>().status;
+                if status.starts_with("复制Scene0引用失败") { return Err(status.clone()); }
+                if status != &format!("已复制Scene0引用：{expected}") { return Ok(None); }
+                let mut clipboard = world.resource_mut::<bevy::clipboard::Clipboard>().fetch_text();
+                match clipboard.poll_result() {
+                    Some(Ok(text)) if text == expected => {}
+                    Some(Ok(_)) => return Err("系统剪贴板内容与移动后的 Scene0 引用不同".into()),
+                    Some(Err(error)) => return Err(format!("无法回读 Scene0 引用：{error}")),
+                    None => return Ok(None),
+                }
+                run.steps.insert("moved_asset_reference_copy".into(), json!({"receipt_id":run.receipt,
+                    "selected_asset":MOVED_ASSET,"reference":expected,"clipboard_reread":true,
+                    "input":"未重新选中文件，原复制引用按钮左键按下与释放"}));
+            }
+            // 复制回执已经冻结，正常预览进度覆盖临时状态时仍继续轮询同一张 GPU 截图。
+            let name = "files-moved-asset-reference.png";
+            let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join(name))? else { return Ok(None); };
+            run.screenshots.insert(name.into(), proof);
+            run.pointer = None;
+            Stage::NestedSource
+        }
         Stage::NestedSource => { if !activate(world, run, window, source) { return Ok(None); } Stage::NestedDrag }
         Stage::NestedDrag => {
             let path = run.source.join("嵌套");
@@ -596,7 +688,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::VerifyReferenceScene(second) => {
             let id = if second { "SCENE-reference-b" } else { "SCENE-reference-a" };
-            let moved = "整理目标/move-me.glb";
+            let moved = MOVED_ASSET;
             let session = world.resource::<crate::authoring::EditorAuthoringSession>();
             if !session.draft.as_ref().is_some_and(|draft| draft.scene_id.as_str() == id
                 && ["fixture-model", "fixture-missing"].iter().all(|wanted| draft.placements.placements.iter().any(|p| p.id == *wanted && p.asset_path == moved))) { return Ok(None); }
@@ -731,6 +823,10 @@ fn windows_proof(world: &World) -> Value {
 }
 
 fn rect_proof(rect: Rect) -> Value { json!({"min":[rect.min.x,rect.min.y],"max":[rect.max.x,rect.max.y]}) }
+
+fn ui_rect(world: &World, entity: Entity) -> Option<Rect> {
+    Some(Rect::from_center_size(world.get::<UiGlobalTransform>(entity)?.translation, world.get::<ComputedNode>(entity)?.size()))
+}
 
 fn descendant_text(world: &World, parent: Entity) -> String {
     let mut pending = vec![parent];

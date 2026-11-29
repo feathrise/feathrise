@@ -113,26 +113,18 @@ pub(super) fn focus_root(
     }
     terrain_documents::scope_history(&mut session);
     let history_len = session.undo.len();
-    let Some(draft) = session.draft.as_mut() else {
+    let Some(draft) = session.draft.as_ref() else {
         return;
     };
     if draft.terrain_documents.loading || draft.terrain_documents.scoped_through < history_len {
         return;
     }
-    let changed = terrain_documents::root_water::focus(draft);
+    session.focus_root_terrain_canvas();
     selection.selected = None;
     selection.selected_index = None;
     task.requested = None;
     editor.terrain_canvas_target = None;
     target.terrain = None;
-    if changed {
-        session.revision = session.revision.wrapping_add(1);
-        session.surface_revision = session.surface_revision.wrapping_add(1);
-        session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
-        session.vegetation_structure_revision =
-            session.vegetation_structure_revision.wrapping_add(1);
-        session.water_revision = session.water_revision.wrapping_add(1);
-    }
 }
 
 fn ray(

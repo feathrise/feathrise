@@ -55,20 +55,34 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     std::fs::create_dir_all(catalog_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(root.join(&entry.folder)).unwrap();
     let catalog = SceneCatalogAsset { schema_version: SCENE_SCHEMA_VERSION, scenes: vec![entry.clone()] };
-    std::fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let mut catalog_bytes = b"\xEF\xBB\xBF".to_vec();
+    serde_json::to_writer(&mut catalog_bytes, &catalog).unwrap();
+    std::fs::write(&catalog_path, &catalog_bytes).unwrap();
     let mut placements = draft.placements.clone();
     placements.scene_id = entry.id.clone();
     placements.placements.push(shared);
     let placements_path = root.join(entry.placements_path());
     std::fs::write(&placements_path, serde_json::to_vec(&placements).unwrap()).unwrap();
-    assert!(preflight(root, &draft).err().unwrap().contains(entry.id.as_str()));
+    let error = preflight(root, &draft).err().unwrap();
+    assert!(error.contains("仍被场景") && error.contains(entry.id.as_str()), "{error}");
     assert!(source.is_file());
 
     placements.placements.clear();
     let mut manifest = draft.manifest.clone();
     manifest.id = entry.id.clone();
     std::fs::write(&placements_path, serde_json::to_vec(&placements).unwrap()).unwrap();
-    std::fs::write(root.join(entry.manifest_path()), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let manifest_path = root.join(entry.manifest_path());
+    let mut manifest_bytes = b"\xEF\xBB\xBF".to_vec();
+    let other_terrain_path = std::mem::replace(&mut manifest.terrain.glb_path, "MODEL.glb".into());
+    serde_json::to_writer(&mut manifest_bytes, &manifest).unwrap();
+    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let error = preflight(root, &draft).err().unwrap();
+    assert!(error.contains("仍被场景") && error.contains(entry.id.as_str()), "{error}");
+
+    manifest.terrain.glb_path = other_terrain_path;
+    manifest_bytes.truncate(3); // 只移除引用，保留外部工具写入的 BOM。
+    serde_json::to_writer(&mut manifest_bytes, &manifest).unwrap();
+    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
     let prepared = preflight(root, &draft).unwrap();
     assert!(source.is_file()); // 保存前预检不得删除文件。
     std::fs::write(&source, b"new external version").unwrap();
@@ -81,6 +95,8 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     assert!(receipt.failures.is_empty());
     assert!(!source.exists());
     assert_eq!(std::fs::read(&blender).unwrap(), b"Blender authoring source");
+    assert_eq!(std::fs::read(catalog_path).unwrap(), catalog_bytes);
+    assert_eq!(std::fs::read(manifest_path).unwrap(), manifest_bytes);
 }
 
 #[test]
@@ -978,6 +994,62 @@ fn consume_completed_placement_save(app: &mut App) {
         assert!(std::time::Instant::now() < deadline, "保存完成结果未被真实poll消费");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+#[test]
+fn incomplete_scene_rollback_without_water_blocks_close_until_same_scene_save() {
+    let temporary = SaveTransactionTestDirectory::new();
+    let first = temporary.path.join("first.json");
+    let second = temporary.path.join("second.json");
+    std::fs::write(&first, b"old scene data").unwrap();
+    let writes = || vec![
+        PreparedWrite::new(first.clone(), b"new scene data".to_vec()),
+        PreparedWrite::new(second.clone(), b"second file".to_vec()),
+    ];
+    let failure = commit_with_replace_hook(writes(), |index, _| {
+        if index == 2 {
+            // 模拟目标已发布后无法覆盖恢复的文件系统错误，原备份仍由正式事务保留。
+            std::fs::remove_file(&first).unwrap();
+            std::fs::create_dir(&first).unwrap();
+            return Err("测试注入第二个目标发布失败".into());
+        }
+        Ok(())
+    }).unwrap_err();
+    assert!(!failure.rollback_complete());
+    let error = DraftSaveError::from_transaction(&temporary.path, failure);
+
+    let (mut app, scene, _, _) = completed_placement_save_app(false, false, true);
+    let revision = app.world().resource::<EditorAuthoringSession>().revision;
+    let success = {
+        let mut save = app.world_mut().resource_mut::<DraftSaveTask>();
+        assert!(save.water_handoff_snapshot.is_none());
+        let ticket = save.ticket;
+        let failed = bevy::tasks::IoTaskPool::get().spawn(async move { (ticket, revision, Err(error)) });
+        save.task.replace(failed).unwrap()
+    };
+    consume_completed_placement_save(&mut app);
+
+    let editor = app.world().resource::<SceneEditorState>();
+    assert!(editor.dirty && !editor.close_requested);
+    assert!(editor.status.contains("正式文件状态尚未证明完整"), "{}", editor.status);
+    let handoff = app.world().resource::<WaterFileHandoff>();
+    assert!(handoff.pending_for(&scene, 0, 0));
+    assert!(!handoff.blocks_new_save_for(Some(&scene)));
+    assert!(handoff.blocks_new_save_for(None));
+
+    // 修复外部文件系统状态后让两个目标完整落盘，再交给正式轮询收取本图成功回执。
+    std::fs::remove_dir(&first).unwrap();
+    commit_with_replace_hook(writes(), |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("{}", error.message()));
+    app.world_mut().resource_mut::<EditorAuthoringSession>().saving = true;
+    app.world_mut().resource_mut::<DraftSaveTask>().task = Some(success);
+    consume_completed_placement_save(&mut app);
+    let handoff = app.world().resource::<WaterFileHandoff>();
+    assert!(!handoff.pending_for(&scene, 0, 0));
+    assert!(!handoff.blocks_new_save_for(None));
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().successful_save_sequence, 1);
+    assert_eq!(std::fs::read(first).unwrap(), b"new scene data");
+    assert_eq!(std::fs::read(second).unwrap(), b"second file");
 }
 
 #[test]

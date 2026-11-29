@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet}; // 植被、水域密度和迁移脏
 use std::path::Path; // 作者源读取诊断使用绝对路径。
 use std::sync::Arc; // 水域预览任务共享R8画布，不在每次启动时复制整图。
 
+use bevy::asset::AssetPath;
 use bevy::prelude::*; // ECS资源与日志。
 use bevy::tasks::futures::check_ready; // Update只探测完成值。
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool}; // 文件读取与GLB派生分别进入对应后台池。
@@ -27,7 +28,8 @@ use crate::resources::SceneEditorState;
 /// 作者草稿的空气墙分帧输入；文件事件与加载票据共同拒绝混合代次。
 #[derive(Default)]
 pub(crate) struct BoundaryDraftCapture {
-    ticket: u64,                                  // 当前作者加载请求身份。
+    ticket: Option<u64>,                          // 当前作者加载请求身份，含未登记墙文件的场景。
+    catalog_revision: u64,
     source: Option<AssetId<SceneBoundariesAsset>>,  // 当前边界文件句柄身份。
     capture: feathrise_scene_content::SceneBoundaryCapture, // 点/路径双预算捕获器。
 }
@@ -88,7 +90,7 @@ pub(crate) fn start_draft_load(
     documents: Option<Res<crate::ui::scene_documents::SceneDocuments>>,
 ) {
     let (folder_persistence, domain_adapter, file_writes) = auxiliary;
-    if session.water_preset_delete_pending || session.model_vegetation_busy { return; } // 作者整笔结束后再改变文档来源。
+    if session.preset_delete_pending() || session.model_vegetation_busy { return; } // 作者整笔结束后再改变文档来源。
     for event in boundary_events.read() {
         if boundary_capture.source.is_some_and(|id| matches!(event,
             AssetEvent::Modified { id: changed } | AssetEvent::Removed { id: changed } if *changed == id)) {
@@ -117,12 +119,16 @@ pub(crate) fn start_draft_load(
     }) {
         return; // 已打开标签从内存恢复，禁止重新读盘覆盖未保存草稿。
     }
-    if session.draft.as_ref().map(|draft| &draft.scene_id) == Some(&scene_id) || load.task.is_some() {
+    if session.draft.as_ref().map(|draft| &draft.scene_id) == Some(&scene_id) {
         return;
     }
     let Some(registry) = registry.as_deref() else {
         return;
     };
+    let catalog_changed = catalogs.is_changed();
+    if load.task.is_some() && !catalog_changed && boundary_capture.catalog_revision == registry.revision {
+        return; // 作者事务暂停期间可能错过资产变更帧，恢复后仍按已采纳的目录修订重检。
+    }
     let Some(catalog) = catalogs.get(&registry.catalog) else {
         return;
     };
@@ -132,6 +138,31 @@ pub(crate) fn start_draft_load(
     let Some(handles) = registry.handles(&scene_id) else {
         return;
     };
+    let boundary_handle = handles.boundaries.as_ref();
+    let boundary_path = boundary_handle.and_then(Handle::path);
+    if boundary_handle.is_some() && boundary_path.is_none() {
+        return;
+    }
+    let boundary_source = boundary_handle.map(Handle::id);
+    let boundary_matches = match (entry.boundary_path.as_deref(), boundary_path) {
+        (Some(expected), Some(actual)) => {
+            AssetPath::try_parse(expected).is_ok_and(|expected| actual == &expected)
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    // Bevy 先更新目录资产，再发事件让 SDK 置换句柄。坏候选稳定后仍从上一版已登记正文打开。
+    let boundary_pending = !boundary_matches && (catalog_changed || registry.last_error.is_none());
+    if boundary_capture.ticket == Some(load.ticket)
+        && (boundary_pending || boundary_capture.source != boundary_source)
+    {
+        load.ticket = load.ticket.wrapping_add(1); // 原任务继续占槽，等正常回收时丢弃迟到结果。
+        *boundary_capture = BoundaryDraftCapture::default();
+    }
+    if boundary_pending || load.task.is_some() {
+        boundary_capture.catalog_revision = registry.revision;
+        return;
+    }
     if file_writes.as_ref().is_some_and(|files| !files.is_empty() && files.blocks_scene_load(&workspace_asset_root(), handles)) {
         editor.status = format!("正在整理场景「{}」的作者文件，完成后继续加载", entry.display_name);
         return;
@@ -150,17 +181,18 @@ pub(crate) fn start_draft_load(
         editor.status = format!("场景{scene_id}使用不支持的运行类型：{}", manifest.runtime_scene);
         return; // 即使上游手动注入资产，也不能绕过文件加载器的运行类型约束。
     }
-    if let Some(handle) = handles.boundaries.as_ref() {
+    if boundary_capture.ticket != Some(load.ticket) {
+        *boundary_capture = BoundaryDraftCapture {
+            ticket: Some(load.ticket),
+            catalog_revision: registry.revision,
+            source: boundary_source,
+            capture: default(),
+        };
+    }
+    if let Some(handle) = boundary_handle {
         let Some(source) = boundaries_assets.get(handle) else {
             return;
         }; // 等待正式JSON资源完整就绪。
-        if boundary_capture.ticket != load.ticket || boundary_capture.source != Some(handle.id()) {
-            *boundary_capture = BoundaryDraftCapture {
-                ticket: load.ticket,
-                source: Some(handle.id()),
-                capture: default(),
-            }; // 新请求不能继续旧点集。
-        }
         if !boundary_capture.capture.step(source, 4096, 64) {
             editor.status = "正在准备空气墙作者数据…".into(); // 主线程继续响应输入，未完成输入不发布。
             return;
@@ -292,6 +324,7 @@ pub(crate) fn start_draft_load(
         water,
         water_masks: BTreeMap::new(),
         boundaries,
+        boundary_catalog_path: boundary_path.map(ToString::to_string), // 正文和保存路径取自同一个正式句柄。
         terrain_dirty: false,
         surface_dirty: false,
         vegetation_dirty_layers: BTreeSet::new(), // 第二版预设协议不再在载入时改写旧适配器或散布字段。
@@ -454,7 +487,7 @@ pub(crate) fn poll_draft_load(
     mut documents: crate::ui::scene_documents::SceneDocumentLoad,
 ) {
     let (mut authoring_retirement, mut history_cleanup) = cleanup;
-    if session.water_preset_delete_pending || session.model_vegetation_busy { return; } // 保留在途完成值，整笔收口后再按原票据采用。
+    if session.preset_delete_pending() || session.model_vegetation_busy { return; } // 保留在途完成值，整笔收口后再按原票据采用。
     if let Some(task) = history_cleanup.as_mut() && let Some((mut undo, mut redo)) = check_ready(task) {
         *history_cleanup = None;
         undo.append(&mut session.undo); redo.append(&mut session.redo);

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf}; // 水域JSON必须解析为当前场景私有目录内的确定目标。
 
 use feathrise_scene_content::{
-    SCENE_BOUNDARIES_FILE_NAME, SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset,
+    SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset,
 }; // 首次水域或边界保存把新目录字节纳入同一回滚事务。
 
 use super::super::files::safe_scene_private_asset_path; // 自定义水JSON仍受当前场景私有目录约束。
@@ -85,11 +85,14 @@ pub(super) fn prepare_optional_catalog_bytes(
         entry.water_path = Some(root_water.asset_path.to_owned()); // 根水和私有网格分别保存，目录只登记真正的场景根路径。
     }
     if draft.boundary_catalog_registration_required {
-        entry.boundary_path = Some(format!(
-            "{}/{}",
-            entry.folder.trim_end_matches('/'),
-            SCENE_BOUNDARIES_FILE_NAME
-        )); // 边界JSON已经完整写入，运行时热更不会观察到半成品。
+        let path = draft.boundary_asset_path();
+        // 路径必须和同批正文一致；打开草稿后外部迁移目录或另行登记时保留原目录。
+        if entry.folder.trim_end_matches('/') != draft.folder.trim_end_matches('/')
+            || entry.boundary_path.as_ref().is_some_and(|current| current != &path)
+        {
+            return Err("场景空气墙目录入口已被外部修改，请重新打开场景后保存".to_owned());
+        }
+        entry.boundary_path = Some(path); // 目录仍在正文完成后最后发布。
     }
     let bytes = encode_json_bytes(&catalog_path, &catalog)?; // 目录序列化失败仍发生在任何事务暂存之前。
     Ok(Some((catalog_path, bytes)))

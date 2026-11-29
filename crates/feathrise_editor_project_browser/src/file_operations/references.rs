@@ -20,7 +20,7 @@ pub(super) fn execute(
     if matches!(request.operation, FileOperation::Relink { .. }) {
         return relink::execute(request, root, roots, update, control, receipt);
     }
-    let moves = destinations(&request.operation, roots, control)?;
+    let moves = destinations(&request.operation, roots, control, current)?;
     if matches!(update, ReferenceUpdate::Inspect(_))
         && !moves.keys().any(|source| platform_path(source).starts_with(platform_path(root))) {
         return files::execute_plain(request, roots, control, receipt, current, None);
@@ -77,10 +77,13 @@ pub(super) fn execute(
 }
 
 
-fn destinations(operation: &FileOperation, roots: &[PathBuf], control: &Control<'_>) -> Result<Moves, String> {
+fn destinations(
+    operation: &FileOperation, roots: &[PathBuf], control: &Control<'_>, current: &mut Option<PathBuf>,
+) -> Result<Moves, String> {
     let mut moves = Moves::new();
     match operation {
         FileOperation::Rename { source, stamp, name } => {
+            *current = Some(source.clone());
             let (source, metadata) = files::checked_entry(source, roots)?;
             files::verify_source_stamp(&source, *stamp, &metadata)?;
             files::validate_name(name)?;
@@ -89,9 +92,10 @@ fn destinations(operation: &FileOperation, roots: &[PathBuf], control: &Control<
         }
         FileOperation::Move { sources, destination, conflict } => {
             let destination = files::checked(destination, roots, true)?;
-            let sources = files::sources_checked(sources, roots, control, &mut Vec::new(), &mut None)?;
+            let sources = files::sources_checked(sources, roots, control, &mut Vec::new(), current)?;
             let mut occupied = HashSet::new();
             for (source, _) in sources {
+                *current = Some(source.clone());
                 let target = destination.join(source.file_name().ok_or("源文件缺少名称")?);
                 if target == source { continue; }
                 if let Some(target) = files::planned_target(&target, *conflict, &occupied)? {
@@ -102,6 +106,8 @@ fn destinations(operation: &FileOperation, roots: &[PathBuf], control: &Control<
         }
         _ => return Err("仅重命名和移动使用引用事务".into()),
     }
+    // 预检结束后清除当前条目，后续整批引用错误不会被记在最后一个源文件名下。
+    *current = None;
     Ok(moves)
 }
 

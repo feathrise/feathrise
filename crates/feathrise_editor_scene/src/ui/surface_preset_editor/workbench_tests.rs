@@ -172,7 +172,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: SurfacePresetEditorState) -> (A
     (app, host)
 }
 
-fn interaction_app(state: SurfacePresetEditorState) -> App {
+pub(super) fn interaction_app(state: SurfacePresetEditorState) -> App {
     let mut app = App::new();
     app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
     let mut shared = VegetationPresetEditorState::default();
@@ -192,7 +192,7 @@ fn interaction_app(state: SurfacePresetEditorState) -> App {
     app
 }
 
-fn press(app: &mut App, action: SurfacePresetAction) {
+pub(super) fn press(app: &mut App, action: SurfacePresetAction) {
     let button = app
         .world_mut()
         .spawn((SurfacePresetButton(action), feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))

@@ -62,13 +62,15 @@ fn run_report(target: PathBuf, report: PathBuf, purpose: &str, exercise: fn(&Pat
 }
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let name = crate::native_validation::fixture_project_name("文件桌面验收");
     let root = crate::project_template::create_with_control(
-        &work.join("project"), "文件桌面验收", &crate::project_template_root(), &BuildControl::default(),
+        &work.join("project"), &name, &crate::project_template_root(), &BuildControl::default(),
     )?;
     let project = crate::project::open(&root)?;
     if project.root != work.join("project") || project.context.asset_roots != [root.join("assets")] {
         return Err("文件管理夹具工程路径与资产根不符".into());
     }
+    proof["project"] = json!({"path":project.root,"name":project.name});
     let source = root.join("assets/整理来源");
     let destination = root.join("assets/整理目标");
     fs::create_dir(&source).and_then(|_| fs::create_dir(&destination))
@@ -154,6 +156,9 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     proof["window"] = read_json(&work.join("window.json"))?;
     if child.exit_code != 0 || proof["window"]["passed"] != true {
         return Err(format!("文件桌面窗口退出码 {}：{}", child.exit_code, proof["window"]["error"]));
+    }
+    if proof["window"]["title"] != format!("{} · Feathrise（羽立）", project.name) {
+        return Err("文件桌面窗口标题与本轮夹具工程名称不符".into());
     }
     if std::env::var("FEATHRISE_FILE_MANAGER_BLENDER_PROBE").as_deref() == Ok("1") {
         let evidence = proof["window"]["steps"]["blender_file_import"].clone();
@@ -270,7 +275,14 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     if isolation["fixed_sidebar_hidden"] != true || isolation["returned_search_closed"] != true {
         return Err("浮窗工具点击与固定栏隔离的实窗证据缺失".into());
     }
+    let copied = &proof["window"]["steps"]["moved_asset_reference_copy"];
+    if copied["clipboard_reread"] != true || copied["reference"] != format!("{MOVED_ASSET}#Scene0")
+        || copied["receipt_id"] != proof["window"]["steps"]["cut_paste_move"]["id"]
+    {
+        return Err("缺少移动后的 Scene0 引用及系统剪贴板回读".into());
+    }
     for name in ["files-context-menu.png", "files-new-submenu.png", "files-desktop.png", "files-restored.png", "files-reference-preview.png", "files-relink-preview.png",
+        "files-moved-asset-reference.png",
         "files-status-single.png", "files-status-crowded.png",
         "files-status-file-receipt.png",
         "files-assets-thumbnails.png", "files-assets-clips.png", "files-assets-services.png",

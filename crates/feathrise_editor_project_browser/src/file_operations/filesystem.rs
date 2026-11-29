@@ -313,7 +313,8 @@ fn protect_root(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
 
 pub(super) fn validate_name(name: &str) -> Result<(), String> {
     let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    if name.trim().is_empty() || name.len() > 240 || matches!(name, "." | "..") || name.ends_with([' ', '.'])
+    // 名称容量由目标文件系统判定，UTF-8 字节数不能代替 Windows 文件名的 UTF-16 容量。
+    if name.trim().is_empty() || matches!(name, "." | "..") || name.ends_with([' ', '.'])
         || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
         || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && matches!(stem.as_bytes()[3], b'1'..=b'9') {

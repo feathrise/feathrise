@@ -93,6 +93,10 @@ impl DocumentState {
         self.expanded.iter().chain(self.parked.iter())
     }
 
+    pub(in super::super) fn has_tab_path(&self, path: &str) -> bool {
+        self.tabs().any(|tab| tab.path == path)
+    }
+
     /// 批量关闭只释放中央身份；所有原文、脏草稿、原生状态和在途IO仍留在本进程会话。
     pub(in super::super) fn close_all_tabs(&mut self) -> Option<(String, PresetWorkspaceTab)> {
         self.parked.clear();

@@ -95,8 +95,11 @@ pub(super) fn input(
     };
     // 当前工具由真实三维字段接管，不能让同帧二维R8作者写入使对象事务持续过期。
     editor.terrain_volume_field_active = true;
-    if !mouse.pressed(MouseButton::Left) {
-        gesture.active = None;
+    // 删除时保留三维输入所有权，暂停新刷印，避免同次按压落入二维画布。
+    if session.preset_delete_pending() || !mouse.pressed(MouseButton::Left) {
+        if gesture.active.take().is_some() {
+            selection.brushing = false;
+        }
         gesture.elapsed = 0.;
         return;
     }

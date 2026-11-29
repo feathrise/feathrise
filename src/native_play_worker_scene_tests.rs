@@ -99,6 +99,46 @@ fn saved_play_accepts_old_current_and_custom_package_names_without_migrating_aut
 }
 
 #[test]
+fn nested_cargo_diagnostics_resolve_the_source_used_by_rustc() {
+    use std::{process::Command, sync::{Arc, Mutex}, time::Duration};
+
+    let fixture = Fixture::new();
+    let workspace = fixture.root.join("game");
+    let package = workspace.join("member");
+    fs::create_dir_all(package.join("src")).unwrap();
+    fs::create_dir_all(fixture.root.join("member/src")).unwrap();
+    // 放入同名源码，覆盖原先错误跳转和找不到成员模块两种情况。
+    fs::write(fixture.root.join("member/src/main.rs"), b"fn main() {}").unwrap();
+    fs::write(workspace.join("Cargo.toml"), b"[workspace]\nmembers = ['member']\nresolver = '3'\n").unwrap();
+    let manifest = package.join("Cargo.toml");
+    fs::write(&manifest, b"[package]\nname = 'diagnostic-fixture'\nversion = '0.1.0'\nedition = '2024'\n").unwrap();
+    fs::write(package.join("src/main.rs"), b"mod support;\nfn main() { let _ = missing_main; }").unwrap();
+    fs::write(package.join("src/support.rs"), b"fn helper() { let _ = missing_support; }").unwrap();
+
+    let control = BuildControl::default();
+    let mut command = Command::new(env!("CARGO"));
+    command.current_dir(&fixture.root)
+        .args(["check", "--offline", "--message-format=json", "--manifest-path", "game/member/Cargo.toml"])
+        .env("CARGO_TARGET_DIR", fixture.root.join("diagnostic-target"));
+    let source_base = super::diagnostic_workspace(&command, &manifest, false, &control).unwrap();
+    assert_eq!(source_base, workspace);
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let received = diagnostics.clone();
+    let callback: super::DiagnosticCallback = Arc::new(move |item| received.lock().unwrap().push(item));
+    let project_root = fixture.root.clone();
+    let output = super::build_process::run(&command, &control, Some(Duration::from_secs(30)), move |file| {
+        super::read_artifacts_with_diagnostics(file, &manifest, &project_root, Some(&source_base), None, Some(callback), false)
+    }).unwrap();
+    assert_eq!(output.exit_code, 101, "{}", output.stderr);
+    let diagnostics = diagnostics.lock().unwrap();
+    for expected in ["game/member/src/main.rs", "game/member/src/support.rs"] {
+        assert!(diagnostics.iter().any(|item| item.code.as_deref() == Some("E0425")
+            && item.location.as_ref().is_some_and(|location| location.path == std::path::Path::new(expected))),
+            "未定位到 {expected}：{diagnostics:?}");
+    }
+}
+
+#[test]
 fn prepared_standalone_worker_rejects_the_other_backend_before_any_spawn() {
     use crate::native_play::ProjectBuildBackend::{Dx, Native};
     let fixture = Fixture::new();

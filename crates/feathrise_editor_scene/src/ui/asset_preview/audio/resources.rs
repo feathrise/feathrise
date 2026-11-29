@@ -5,7 +5,7 @@ use super::{
     types::*,
 };
 use bevy::prelude::*;
-use std::{sync::Arc, time::Instant};
+use std::{path::Path, sync::Arc, time::Instant};
 
 #[derive(Resource)]
 pub(crate) struct AudioPreviewState {
@@ -63,6 +63,15 @@ impl Default for AudioPreviewState {
 }
 
 impl AudioPreviewState {
+    pub(in crate::ui::asset_preview) fn position_for(&self, root: &Path, path: &str) -> Option<f64> {
+        self.key.as_ref().filter(|key| key.root == root && key.path == path).map(|_| self.playback_position())
+    }
+
+    pub(super) fn playback_position(&self) -> f64 {
+        self.cursor.as_ref().zip(self.data.as_ref())
+            .map_or(self.position, |(cursor, data)| cursor.position(data))
+    }
+
     pub(crate) fn owns_mouse(&self) -> bool {
         self.mouse_owned || self.drag.is_some()
     }

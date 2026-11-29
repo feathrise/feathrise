@@ -4,6 +4,11 @@ use std::{fs::{self, OpenOptions}, io::Write, path::Path, process::Command};
 
 const PLUGIN_OWNER: &[u8] = b"feathrise-single-binary-validation-v1";
 
+/// 支持并行工作树在建档前设置可从标题识别的夹具名称。
+pub(crate) fn fixture_project_name(default: &str) -> String {
+    std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| default.to_owned())
+}
+
 /// 调用方先核对并独占创建本轮输出根；子根只允许新建，不重用用户目录或上轮现场。
 /// 只覆盖两项作者状态路径，保留现有验收开关、HOME、Cargo、Rustup及PATH，避免隐式冷编译。
 pub(crate) fn isolate_author_command(command: &mut Command, output: &Path) -> Result<(), String> {

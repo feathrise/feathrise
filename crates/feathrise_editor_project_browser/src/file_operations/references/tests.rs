@@ -191,7 +191,10 @@ fn reference_move_directory_uses_actual_conflict_name_and_preserves_external_cha
     let changed = "{\"asset_path\":\"models/门.glb\",\"label\":\"作者外部修改\"}";
     fs::write(&old, changed).unwrap();
     r.references = Some(ReferenceUpdate::Confirm(p));
-    assert!(run(r.clone(), false).1.is_err());
+    let (receipt, result) = run(r.clone(), false);
+    assert!(result.is_err());
+    assert!(receipt.failed.is_none());
+    assert_eq!(receipt.unprocessed, [f.path("assets/models")]);
     assert_eq!(fs::read_to_string(&old).unwrap(), changed);
     assert!(f.path("assets/models/门.glb").exists());
     r.references = Some(ReferenceUpdate::Inspect(f.path("assets")));
@@ -199,6 +202,116 @@ fn reference_move_directory_uses_actual_conflict_name_and_preserves_external_cha
     run(r, false).1.unwrap();
     assert!(f.path("assets/out/models (2)/门.glb").exists());
     assert!(fs::read_to_string(old).unwrap().contains("out/models (2)/门.glb"));
+}
+
+#[test]
+fn reference_move_keeps_legacy_scene_catalog_folder_resolvable() {
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, read_scene_placements};
+
+    let f = Fixture::new();
+    let root = f.path("assets");
+    let source = root.join("scenes/旧渡");
+    let destination = root.join("场景归档");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(destination.join("旧渡")).unwrap();
+    let catalog = root.join(SCENE_CATALOG_ASSET_PATH);
+    let original = r#"{
+  "schema_version": 2,
+  "scenes": [{"id":"SCENE-legacy","display_name":"旧渡","folder":"scenes/旧渡///",
+              "published":true,"metadata":{"folder":"scenes/旧渡///"}}]
+}"#;
+    fs::write(&catalog, original).unwrap();
+    let read_entry = || {
+        let catalog: SceneCatalogAsset = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
+        catalog.scenes.into_iter().next().unwrap()
+    };
+    let placements = br#"{"schema_version":2,"scene_id":"SCENE-legacy","placements":[]}"#;
+    fs::write(root.join(read_entry().placements_path()), placements).unwrap();
+    let mut r = request(&f, FileOperation::Move {
+        sources: vec![source.clone()].into(), destination, conflict: ConflictPolicy::KeepBoth,
+    });
+    let (inspected, result) = run(r.clone(), false);
+    result.unwrap();
+    let plan = inspected.reference_preview.as_ref()
+        .expect("旧场景目录应先预览引用，搬动必须等待确认").clone();
+    assert!(inspected.completed.is_empty() && source.is_dir());
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), original);
+    assert_eq!(plan.documents.len(), 1);
+    assert!(plan.documents[0].path.ends_with(SCENE_CATALOG_ASSET_PATH));
+    assert_eq!(plan.documents[0].matches, 1);
+
+    r.references = Some(ReferenceUpdate::Confirm(plan));
+    let (receipt, result) = run(r, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 1);
+    assert!(!source.exists());
+    let entry = read_entry();
+    assert_eq!(entry.folder, "场景归档/旧渡 (2)///");
+    assert_eq!(fs::read_to_string(catalog).unwrap(), original.replacen(
+        r#""folder":"scenes/旧渡///""#, r#""folder":"场景归档/旧渡 (2)///""#, 1,
+    ));
+    let placements_path = entry.placements_path();
+    let relocated = fs::read(root.join(&placements_path)).unwrap();
+    assert_eq!(relocated, placements);
+    assert_eq!(read_scene_placements(&relocated, &placements_path).unwrap().scene_id, entry.id);
+}
+
+#[test]
+fn reference_move_reports_replaced_file_as_failed_without_moving_the_batch() {
+    let f = Fixture::new();
+    let directory = f.path("assets/models");
+    let destination = f.path("assets/out");
+    fs::create_dir_all(&directory).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let snapshot = Arc::new(FileDirectory::with_stamps(&directory, ["a.txt", "b.txt"].map(|name| {
+        let path = directory.join(name);
+        fs::write(&path, b"original bytes").unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        (FileEntry { path, name: name.into(), directory: false, bytes: metadata.len() },
+            FileEntryStamp::from_metadata(Some(&metadata)))
+    })));
+    let mut sources = FileSources::default();
+    sources.select(&snapshot, 0..snapshot.len(), false);
+
+    let replaced = directory.join("b.txt");
+    let original = f.path("original-b.txt");
+    // 保留原对象，确保替换能按文件身份或长度识别，不依赖操作系统的时间戳精度。
+    fs::rename(&replaced, &original).unwrap();
+    fs::write(&replaced, b"replacement").unwrap();
+    let (receipt, result) = run(request(&f, FileOperation::Move {
+        sources, destination: destination.clone(), conflict: ConflictPolicy::Fail,
+    }), false);
+
+    assert!(result.unwrap_err().contains("文件已变化"));
+    assert_eq!(receipt.failed.as_deref(), Some(replaced.as_path()));
+    assert_eq!(receipt.unprocessed, [directory.join("a.txt")]);
+    assert!(receipt.completed.is_empty());
+    assert_eq!(fs::read(directory.join("a.txt")).unwrap(), b"original bytes");
+    assert_eq!(fs::read(replaced).unwrap(), b"replacement");
+    assert_eq!(fs::read(original).unwrap(), b"original bytes");
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}
+
+#[test]
+fn reference_rename_reports_the_source_replaced_after_opening_rename() {
+    let f = Fixture::new();
+    prepare(&f);
+    let source = f.path("assets/models/门.glb");
+    let target = f.path("assets/models/新名称.glb");
+    let metadata = fs::metadata(&source).unwrap();
+    let stamp = FileEntryStamp::from_metadata(Some(&metadata));
+    let request = request(&f, FileOperation::Rename { source: source.clone(), stamp, name: "新名称.glb".into() });
+
+    // 改名弹窗持有原磁盘身份。重写长度，避免依赖时间戳分辨率。
+    let replacement = vec![b'x'; usize::try_from(metadata.len()).unwrap() + 1];
+    fs::write(&source, &replacement).unwrap();
+    let (receipt, result) = run(request, false);
+
+    assert!(result.unwrap_err().contains("文件已变化"));
+    assert_eq!(receipt.failed.as_deref(), Some(source.as_path()));
+    assert!(receipt.unprocessed.is_empty());
+    assert_eq!(fs::read(source).unwrap(), replacement);
+    assert!(!target.exists());
 }
 
 #[test]

@@ -2,8 +2,9 @@
 
 use bevy::math::{Rect, Vec2}; // 摆放公共变换校验需要明确测试场景XZ范围。
 use feathrise_scene_content::{
-    MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE, ScenePlacementRecord, ScenePlacementWaterKind,
-    ScenePlacementWaterSurface, SceneSurfaceLayer, SCENE_PLACEMENTS_FILE_NAME,
+    MAX_SCENE_PLACEMENT_WATER_SURFACES_PER_SCENE, SCENE_BOUNDARIES_FILE_NAME,
+    SCENE_CATALOG_ASSET_PATH, SCENE_PLACEMENTS_FILE_NAME, SceneBoundariesAsset, SceneCatalogAsset,
+    ScenePlacementRecord, ScenePlacementWaterKind, ScenePlacementWaterSurface, SceneSurfaceLayer,
 }; // 使用正式摆放、水体与地表格式验证保存前失败门和语义写入决定。
 use sha2::{Digest, Sha256}; // 摆放 GLB 并发保存回归核对真实源摘要。
 
@@ -120,6 +121,85 @@ fn blank_scene_save_and_reopen_never_writes_a_terrain_or_implicit_canvas() {
     for name in ["terrain.glb", SCENE_SURFACE_FILE_NAME, feathrise_scene_content::SCENE_WATER_FILE_NAME, SCENE_BOUNDARIES_FILE_NAME] {
         assert!(!folder.join(name).exists(), "空白场景不应隐式创建{name}");
     }
+}
+
+fn boundary_save_fixture(root: &Path) -> (EditorSceneDraft, SceneCatalogAsset) {
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.manifest.schema_version = SCENE_SCHEMA_VERSION;
+    draft.placements.schema_version = SCENE_SCHEMA_VERSION;
+    draft.portals.schema_version = SCENE_SCHEMA_VERSION;
+    draft.boundaries = Some(SceneBoundariesAsset::rectangular_default(
+        &draft.scene_id, [0.0; 2], [10.0; 2], -2.0, 15.0,
+    ).unwrap());
+    let catalog = serde_json::from_value(serde_json::json!({
+        "schema_version": SCENE_SCHEMA_VERSION,
+        "scenes": [{"id": draft.scene_id, "display_name": "空气墙保存测试", "folder": draft.folder}]
+    })).unwrap();
+    std::fs::create_dir_all(root.join(SCENE_CATALOG_ASSET_PATH).parent().unwrap()).unwrap();
+    std::fs::create_dir_all(root.join(&draft.folder)).unwrap();
+    (draft, catalog)
+}
+
+#[test]
+fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_registered_path() {
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let (mut draft, mut catalog) = boundary_save_fixture(&temporary.path);
+    let catalog_path = temporary.path.join(SCENE_CATALOG_ASSET_PATH);
+    draft.boundary_catalog_registration_required = true;
+    let default_boundary = temporary.path.join(draft.boundary_asset_path());
+
+    for (folder, reference) in [
+        ("scenes/moved-by-external-editor".to_owned(), None),
+        (draft.folder.clone(), Some(format!("{}/custom.scene_boundaries.json", draft.folder))),
+    ] {
+        catalog.scenes[0].folder = folder;
+        catalog.scenes[0].boundary_path = reference;
+        let original = serde_json::to_vec(&catalog).unwrap();
+        std::fs::write(&catalog_path, &original).unwrap();
+        let failure = prepare_draft_writes(&temporary.path, &draft, None).err().unwrap();
+        assert!(failure.contains("空气墙目录入口已被外部修改"), "{failure}");
+        assert_eq!(std::fs::read(&catalog_path).unwrap(), original);
+        assert!(!default_boundary.exists());
+        assert_eq!(std::fs::read_dir(temporary.path.join(&draft.folder)).unwrap().count(), 0);
+    }
+
+    catalog.scenes[0].boundary_path = None;
+    std::fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    assert_eq!(prepared.writes.last().unwrap().path, catalog_path);
+    commit_prepared_writes(prepared.writes).unwrap_or_else(|error| panic!("{}", error.message()));
+    let saved_catalog: SceneCatalogAsset = serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
+    let published = temporary.path.join(saved_catalog.scenes[0].boundary_path.as_ref().unwrap());
+    assert_eq!(published, default_boundary);
+    let walls: SceneBoundariesAsset = serde_json::from_slice(&std::fs::read(published).unwrap()).unwrap();
+    assert_eq!(walls.scene_id, draft.scene_id);
+    assert_eq!(walls.paths.len(), 1);
+    // 目录已登记同一路径时，保持同图重试的幂等行为。
+    assert!(prepare_draft_writes(&temporary.path, &draft, None).is_ok());
+}
+
+#[test]
+fn registered_custom_boundary_save_writes_the_catalog_document() {
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let (mut draft, mut catalog) = boundary_save_fixture(&temporary.path);
+    let custom_path = format!("{}/custom.scene_boundaries.json", draft.folder);
+    catalog.scenes[0].boundary_path = Some(custom_path.clone());
+    let catalog_path = temporary.path.join(SCENE_CATALOG_ASSET_PATH);
+    let original_catalog = serde_json::to_vec(&catalog).unwrap();
+    std::fs::write(&catalog_path, &original_catalog).unwrap();
+    draft.boundary_catalog_path = Some(custom_path.clone());
+    let published = temporary.path.join(&custom_path);
+    let mut previous = draft.boundaries.clone().unwrap();
+    previous.paths.clear();
+    std::fs::write(&published, serde_json::to_vec(&previous).unwrap()).unwrap();
+
+    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    commit_prepared_writes(prepared.writes).unwrap_or_else(|error| panic!("{}", error.message()));
+    let walls: SceneBoundariesAsset = serde_json::from_slice(&std::fs::read(published).unwrap()).unwrap();
+    assert_eq!(walls.scene_id, draft.scene_id);
+    assert_eq!(walls.paths.len(), 1);
+    assert_eq!(std::fs::read(catalog_path).unwrap(), original_catalog);
+    assert!(!temporary.path.join(&draft.folder).join(SCENE_BOUNDARIES_FILE_NAME).exists());
 }
 
 #[test]

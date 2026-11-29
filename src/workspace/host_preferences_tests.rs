@@ -120,6 +120,33 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn reopening_the_current_root_requires_the_same_session_and_successful_activation() {
+    let fixture = Fixture::new();
+    let current = fixture.project();
+    let mut requested = current.clone();
+    requested.name = "外部修改的显示名".into();
+    requested.context.name.clone_from(&requested.name);
+    return_to_current(&current, &requested, |event| {
+        assert!(matches!(event, HostEvent::Activate));
+        Ok(())
+    }).unwrap();
+    assert_eq!(
+        return_to_current(&current, &requested, |_| Err("控制通道暂满".into())).unwrap_err(),
+        "控制通道暂满",
+    );
+
+    requested.context.asset_roots[0] = requested.root.join("other-assets");
+    let error = return_to_current(&current, &requested, |_| panic!("路由变化不能激活原会话")).unwrap_err();
+    assert!(error.contains("重新打开"), "{error}");
+
+    requested = current.clone();
+    requested.id = "different-project-at-same-root".into();
+    requested.context.id.clone_from(&requested.id);
+    let error = return_to_current(&current, &requested, |_| panic!("同根的新身份不能激活原会话")).unwrap_err();
+    assert!(error.contains("重新打开"), "{error}");
+}
+
+#[test]
 fn recent_pin_keeps_the_original_view_when_the_checked_write_fails() {
     let mut fixture = Fixture::new();
     let project = fixture.project().root;

@@ -6,7 +6,7 @@ use bevy::tasks::futures::check_ready; // Update只非阻塞探测结果。
 #[cfg(test)]
 use feathrise_scene_content::SceneId; // 保存预检与缓存发布单测构造稳定场景身份。
 use feathrise_scene_content::{
-    ActiveDynamicScene, SCENE_BOUNDARIES_FILE_NAME, SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
+    ActiveDynamicScene, SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
     SCENE_PORTALS_FILE_NAME, SCENE_VEGETATION_FILE_NAME, SceneContentRegistry,
     SceneManifestAsset, ScenePlacementsAsset, SceneSurfaceAsset, SceneVegetationAsset, SceneWaterAsset,
     WORLD_ENVIRONMENT_ASSET_PATH, WorldEnvironmentRegistry,
@@ -178,7 +178,7 @@ pub(crate) fn poll_draft_save(
             let scene_id = success.scene_id; // 保存身份在下方所有显式reload与交接门中保持一致。
             let mut catalog_registration_changed = false; // 清脏前冻结是否需要显式刷新全局目录。
             let mut water_catalog_registration_required = false; // 当前水交接失败时必须恢复首次water_path登记责任。
-            let mut boundary_asset_path = None; // 清脏前冻结当前场景私有边界AssetServer路径。
+            let mut boundary_asset_path = None; // 清脏前冻结本批实际写入的边界AssetServer路径。
             let mut manifest_asset_path = None; // 环境草稿归还玩法相机前显式刷新正式清单。
             let mut manifest_snapshot = None; // 与落盘事务同源的完整清单立即发布到唯一正式句柄。
             let mut placements_asset_path = None; // 没有可写现有句柄时使用保存后的摆放文件兜底重载。
@@ -215,13 +215,10 @@ pub(crate) fn poll_draft_save(
                     || root_water.registration_required
                     || draft.boundary_catalog_registration_required; // 两类新入口都通过同一目录原子替换发布。
                 water_catalog_registration_required = root_water.registration_required; // 清脏前冻结真正根水的登记责任。
-                boundary_asset_path = draft.boundaries.as_ref().map(|_| {
-                    format!(
-                        "{}/{}",
-                        draft.folder.trim_end_matches('/'),
-                        SCENE_BOUNDARIES_FILE_NAME
-                    )
-                }); // 只为实际存在边界文档的场景请求重载。
+                boundary_asset_path = draft.boundaries.as_ref().map(|_| draft.boundary_asset_path());
+                if draft.boundary_catalog_registration_required {
+                    draft.boundary_catalog_path.clone_from(&boundary_asset_path);
+                } // 后续保存和热重载沿用已落盘的目录路径。
                 manifest_asset_path = Some(format!(
                     "{}/{}",
                     draft.folder.trim_end_matches('/'),
@@ -458,6 +455,9 @@ pub(crate) fn poll_draft_save(
                 false // 水域门已经失败时不能继续建立半套摆放责任。
             }; // 必须早于AssetMut、reload或显式重建请求，避免新状态先于等待身份。
             if !placement_handoff_started && scene_handoff_start_error.is_none() {
+                if !water_handoff_started {
+                    water_handoff.finish_file_only_recovery(&scene_id);
+                } // 同场景同修订的文件完整保存，允许无水场景解除磁盘故障。
                 // 只有无错误的合法无门路径可回收；任一建门失败均保留整批预览供修复重试。
                 schedule_unclaimed_placement_previews(
                     &mut water_handoff,
@@ -638,17 +638,21 @@ pub(crate) fn poll_draft_save(
             let mut reload_paths = rollback_paths.clone();
             let mut rollback_gate_started = false;
             let mut rollback_unresolved = false;
-            if let Some(snapshot) = water_handoff_snapshot.as_mut()
+            if !error.rollback_complete()
+                && let Some(snapshot) = placement_handoff_snapshot.as_ref()
+                && session.draft.as_ref().is_some_and(|draft| draft.scene_id == snapshot.scene_id)
+            {
+                // 磁盘事务跟随打开的作者场景；所有保存都冻结此身份，水域输入可缺省。
+                water_handoff.mark_incomplete_file_rollback(snapshot.scene_id.clone());
+                editor.dirty = true;
+                rollback_unresolved = true;
+            }
+            if error.rollback_complete()
+                && let Some(snapshot) = water_handoff_snapshot.as_mut()
                 && runtime_water.p0().scene_id.as_ref() == Some(&snapshot.scene_id)
                 && !rollback_paths.is_empty()
             {
-                if !error.rollback_complete() {
-                    water_handoff.mark_unresolved(
-                        snapshot.scene_id.clone(),
-                        "磁盘回滚未完整恢复全部正式目标".to_owned(),
-                    ); // 混合磁盘版本不能通过任何AssetServer Ready证据放行。
-                    rollback_unresolved = true;
-                } else if let Some(inputs) = select_rollback_water_inputs(snapshot, &rollback_paths) {
+                if let Some(inputs) = select_rollback_water_inputs(snapshot, &rollback_paths) {
                     let baseline_generation = water_handoff_generation_baseline(
                         snapshot.baseline_generation, runtime_water.p1().desired_generation);
                     let result = water_handoff.begin_rollback(&asset_server, snapshot.scene_id.clone(),

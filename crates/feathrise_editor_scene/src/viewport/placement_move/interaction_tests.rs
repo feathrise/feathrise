@@ -672,7 +672,7 @@ fn building_drag_previews_real_root_and_rejected_request_restores_unchanged_draf
 #[test]
 fn building_preview_waits_without_snapback_and_real_validation_accepts_or_restores() {
     use crate::authoring::buildings::move_test_support::{
-        ValidationPollingEnabled, install_existing_edit_validator,
+        install_existing_edit_validator, poll_finished_edit_validation,
     };
     use feathrise_scene_content::BuildingPresetDescriptor;
     for (handle, delta, accepted, formal_root) in
@@ -750,19 +750,7 @@ fn building_preview_waits_without_snapback_and_real_validation_accepts_or_restor
             );
             assert!(!app.world().resource::<SceneEditorState>().dirty);
         } // 延迟采用真实后台结果，确认等待期间模型没有闪回、作者数据没有提前落位。
-        app.world_mut().resource_mut::<ValidationPollingEnabled>().0 = true;
-        for _ in 0..64 {
-            step(&mut app, node, cursor);
-            if app
-                .world()
-                .resource::<PlacementMoveState>()
-                .pending_building
-                .is_none()
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        poll_finished_edit_validation(&mut app);
         assert!(
             app.world()
                 .resource::<PlacementMoveState>()

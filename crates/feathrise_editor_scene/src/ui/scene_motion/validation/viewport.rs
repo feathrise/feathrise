@@ -240,14 +240,18 @@ impl InputCheck {
                 crate::standalone::validation_fixture::window_event(world, MouseButtonInput { window, button: MouseButton::Right, state: ButtonState::Pressed });
                 self.step = Drag;
             }
-            Drag => if world.resource::<ViewportNavigationState>().drag == Some((host, MouseButton::Right)) {
-                world.write_message(MouseMotion { delta: Vec2::new(36.0, -16.0) }); self.step = Dragged;
-            },
+            Drag => {
+                let Some((canvas, _)) = instance(world, host) else { return Ok(false); };
+                if world.resource::<ViewportNavigationState>().drag_target() == Some((canvas, MouseButton::Right)) {
+                    world.write_message(MouseMotion { delta: Vec2::new(36.0, -16.0) });
+                    self.step = Dragged;
+                }
+            }
             Dragged => if current.yaw != self.before.unwrap().yaw && current.pitch != self.before.unwrap().pitch {
                 crate::standalone::validation_fixture::window_event(world, MouseButtonInput { window, button: MouseButton::Right, state: ButtonState::Released });
                 self.step = Release;
             },
-            Release => if world.resource::<ViewportNavigationState>().drag.is_none() {
+            Release => if world.resource::<ViewportNavigationState>().drag_target().is_none() {
                 self.before = Some(current);
                 self.step = if host == ViewportHost::Asset { SelectAssetNode } else { Focus };
             },

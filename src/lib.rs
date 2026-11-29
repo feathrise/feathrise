@@ -226,9 +226,12 @@ pub fn run() -> Result<(), String> {
         }
     }
     if native {
-        let project = project::open(&root.ok_or("--native-editor需要--project")?)?;
-        let target = writable_paths::project_target(&project.root, target_override.as_deref())?;
-        return native_editor::run(project, target);
+        return (|| {
+            let project = project::open(&root.ok_or("--native-editor需要--project")?)?;
+            let target = writable_paths::project_target(&project.root, target_override.as_deref())?;
+            native_editor::run(project, target)
+        })()
+        .inspect_err(|error| workspace::send_author_startup_failure(error));
     }
     workspace::run(root, target_override)
 }

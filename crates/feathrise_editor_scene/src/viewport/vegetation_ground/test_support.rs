@@ -54,3 +54,13 @@ pub fn click_retained(cursor: &VegetationGroundCursor, target: &GroundCursorTarg
     };
     request.is_some_and(|request| request.context.target.as_ref() == Some(target))
 }
+
+#[cfg(test)]
+pub(crate) fn seeded_volume_paint(map: SceneId, target: GroundCursorTarget) -> VegetationGroundCursor {
+    let mut cursor = seeded_click(map, target, 0, 2);
+    let mut hit = cursor.completed_author_click.take().unwrap();
+    hit.terrain_mesh = true;
+    cursor.accepted = Some(hit);
+    cursor.paint_ready = true;
+    cursor
+}

@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod components;
+#[cfg(test)]
+mod delete_tests;
 mod systems;
 mod selection;
 mod interaction;

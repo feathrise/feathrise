@@ -142,6 +142,9 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
     let mut matched_records = Vec::new();
     let mut edits = Vec::new();
     visit_strings(text, None, cancel, |pointer, key, value, range| {
+        let catalog_folder = is_catalog && key == "folder"
+            && pointer.strip_prefix("/scenes/").and_then(|rest| rest.strip_suffix("/folder"))
+                .is_some_and(|index| index.parse::<usize>().is_ok());
         let replacement = if glb {
             if placement_node(pointer).is_none() { return Ok(()); }
             let mut inner = Vec::new();
@@ -159,15 +162,17 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
             })?;
             (!inner.is_empty()).then(|| replace_ranges(value, &inner))
         } else if let Some(reference_kind) = document_kind.asset_field(key, pointer)
-            .or_else(|| (key == "asset_roots" || is_catalog && key == "folder" && pointer.starts_with("/scenes/")).then_some(AuthoredAssetReference::Asset))
+            .or_else(|| (key == "asset_roots" || catalog_folder).then_some(AuthoredAssetReference::Asset))
         {
-            let matched = remap(value, reference_kind, &mut fragments);
+            // SDK 从旧目录项查找场景时会忽略尾斜线。移动与改名按同一路径匹配，写回保留原尾斜线。
+            let reference = if catalog_folder && !exact { value.trim_end_matches('/') } else { value };
+            let matched = remap(reference, reference_kind, &mut fragments);
             if inspect_bindings && matched.is_some() && key == "asset_path"
                 && let Some((list, index)) = pointer.strip_prefix('/').and_then(|s| s.strip_suffix("/asset_path")).and_then(|s| s.split_once('/'))
                 && records == Some(list) && let Ok(index) = index.parse::<usize>() {
                 matched_records.push((index, value.contains('#')));
             }
-            matched.flatten()
+            matched.flatten().map(|next| next + &value[reference.len()..])
         } else { None };
         if let Some(next) = replacement { edits.push((range, json_string(&next)?)); }
         Ok(())

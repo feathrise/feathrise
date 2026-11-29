@@ -760,6 +760,7 @@ fn water_selection_refresh_keeps_same_source_edits_and_rejects_restored_other_so
 
 #[test]
 fn scene_layers_domain_focus_adopts_complete_bounds_and_rejects_late_camera_changes() {
+    use std::time::{Duration, Instant};
     use crate::resources::SceneEditorViewportState;
     use crate::ui::scene_context_menu::{
         SceneContextMenuState, SceneMenuAction, SceneObjectRequest,
@@ -814,24 +815,25 @@ fn scene_layers_domain_focus_adopts_complete_bounds_and_rejects_late_camera_chan
         app.world_mut()
             .resource_mut::<SceneContextMenuState>()
             .ready = None;
+        let pending = app
+            .world()
+            .resource::<resources::LayerFocusState>()
+            .pending
+            .as_ref()
+            .expect("聚焦系统未提交场景图层包围盒任务");
+        // 测试先等原后台任务结束，保存结果给正式系统轮询，再验证移动镜头后的迟到结果。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pending.task.is_finished() {
+            assert!(Instant::now() < deadline, "场景图层包围盒任务未在五秒内完成");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let moved = Vec3::new(123.0, 456.0, 789.0);
         if late {
             app.world_mut()
                 .resource_mut::<SceneEditorViewportState>()
                 .center = moved;
         }
-        for _ in 0..100 {
-            app.update();
-            if app
-                .world()
-                .resource::<resources::LayerFocusState>()
-                .pending
-                .is_none()
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        app.update();
         assert!(
             app.world()
                 .resource::<resources::LayerFocusState>()

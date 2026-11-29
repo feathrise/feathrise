@@ -12,6 +12,12 @@ use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
 pub(crate) use types::{VolumeAuthoringState, VolumeSaveFile, VolumeSculptChange};
 
+#[cfg(test)]
+pub(crate) fn run_brush_for_test(world: &mut World) {
+    use bevy::ecs::system::RunSystemOnce;
+    world.run_system_once(input::brush).unwrap();
+}
+
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<VolumeAuthoringState>()
         .init_resource::<native_fields::NativeFieldGesture>()

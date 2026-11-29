@@ -95,7 +95,7 @@ pub fn switch_pending(world: &World) -> bool {
 fn publish(
     mut projection: ResMut<ViewportHostProjection>,
     nodes: Query<
-        (Entity, &ComputedNode, &UiGlobalTransform, &InheritedVisibility),
+        (&ComputedNode, &UiGlobalTransform, &InheritedVisibility, Option<&Children>),
         Or<(With<SceneEditorViewport>, With<crate::ui::asset_preview::documents::cinematic::FilmImage>)>,
     >,
     editor: Option<Res<SceneEditorState>>,
@@ -132,20 +132,20 @@ fn publish(
     >,
     axes: axis_occlusion::AxisOcclusion,
 ) {
-    let viewport = nodes.iter().find_map(|(entity, node, transform, visible)| {
-        (visible.get() && !node.is_empty()).then_some((entity, (node.size(), transform.translation)))
+    let viewport = nodes.iter().find_map(|(node, transform, visible, children)| {
+        (visible.get() && !node.is_empty()).then_some(((node.size(), transform.translation), children))
     });
-    projection.layout = viewport.map(|(_, layout)| layout);
+    projection.layout = viewport.map(|(layout, _)| layout);
     projection.error = None;
     projection.excluded_rects.clear();
     projection.excluded_shapes.clear();
-    if let Some((canvas, (size, center))) = viewport {
-        let bounds = Rect::from_center_size(center, size);
-        match occlusion::capture(bounds, roots.iter(), borders.iter()) {
+    if let Some(((size, center), children)) = viewport {
+        let rect = Rect::from_center_size(center, size);
+        match occlusion::capture(rect, roots.iter(), borders.iter()) {
             Ok(rects) => projection.excluded_rects = rects,
             Err(error) => projection.error = Some(error),
         }
-        match axes.capture(canvas, bounds) {
+        match axes.capture(rect, children) {
             Ok(shapes) => projection.excluded_shapes = shapes,
             Err(error) => projection.error = Some(error),
         }

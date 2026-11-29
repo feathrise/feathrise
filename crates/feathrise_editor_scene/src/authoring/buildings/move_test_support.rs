@@ -12,10 +12,13 @@ use feathrise_scene_content::{
     BUILDING_PRESET_SCHEMA_VERSION, BuildingPresetCatalogAsset, BuildingPresetDescriptor,
     BuildingPresetRegistry, ResolvedBuildingPresetCatalog,
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Resource, Default)]
-pub(crate) struct ValidationPollingEnabled(pub bool);
+struct ValidationPollingEnabled(bool);
 
 pub(crate) fn install_existing_edit_validator(app: &mut App, preset: BuildingPresetDescriptor) {
     let registry = BuildingPresetRegistry {
@@ -48,4 +51,23 @@ pub(crate) fn install_existing_edit_validator(app: &mut App, preset: BuildingPre
                 .chain()
                 .after(handle_placement_move),
         ); // 请求在手柄松手后受理，采用仍走完整原子校验门。
+}
+
+pub(crate) fn poll_finished_edit_validation(app: &mut App) {
+    let task = app
+        .world()
+        .resource::<BuildingAuthoringState>()
+        .validation_task
+        .as_ref()
+        .expect("松手后未受理建筑校验请求");
+    // 夹具等待真实后台任务，保留回执给生产采用系统；并行用例调度无需在固定帧数内结束。
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !task.is_finished() {
+        assert!(Instant::now() < deadline, "建筑后台校验任务未在五秒内完成");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    app.world_mut().resource_mut::<ValidationPollingEnabled>().0 = true;
+    app.update(); // 原校验系统采用结果。
+    app.update(); // 下一帧手柄按当前权威位置结束预览。
 }

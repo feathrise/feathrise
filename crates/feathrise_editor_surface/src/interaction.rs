@@ -283,9 +283,14 @@ fn edit_selected(
 
 fn delete_selected(
     state: &mut SurfacePresetEditorState,
-    editor: &dyn SurfaceEditorHost,
+    editor: &mut dyn SurfaceEditorHost,
     registry: Option<&SurfacePresetRegistry>,
 ) -> Result<(), String> {
+    if state.delete_preflight.take().is_some() {
+        editor.finish_delete();
+        state.status = "已取消地表预设删除检查，没有写入文件".into();
+        return Ok(());
+    }
     if state.busy() {
         return Err("地表目录任务进行中，暂不能删除".to_owned());
     }

@@ -201,6 +201,7 @@ pub(super) fn handle_asset_preview_actions(
         Option<ResMut<super::AssetPreviewWorkspace>>,
         Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     ),
+    documents: Option<Res<super::DocumentState>>,
 ) {
     let (mut media, workspace) = central;
     // 中央子模型操作与画布使用同一文件身份，不依赖隐藏的资产页。
@@ -231,6 +232,12 @@ pub(super) fn handle_asset_preview_actions(
     for (interaction, action) in &buttons {
         if !interaction.is_clicked() {
             continue; // 悬停与按住只由表现系统改变颜色。
+        }
+        if matches!(action, AssetPreviewAction::CopyPrimaryReference | AssetPreviewAction::CopyMaterialReference)
+            && state.selected_path.as_deref().is_some_and(|path|
+                documents.as_ref().is_some_and(|documents| documents.file_change_pending(path)))
+        {
+            continue; // 整理回执采用前，旧地址可能已从磁盘移除。
         }
         let result = match *action {
             AssetPreviewAction::ShowScene0 => {

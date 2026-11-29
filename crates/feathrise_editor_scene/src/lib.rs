@@ -531,9 +531,9 @@ impl Plugin for SceneEditorPlugin {
                             cleanup_placement_handoff_previews, // 严格新Ready同帧只回收本批精确Scene0实体。
                             cleanup_saved_portal_previews, // 传送正式新修订完整Ready后才无缝回收作者预览。
                             poll_apply_transform, // 通过原作者事务采用已完整准备的几何，然后生成本帧保存快照。
+                            start_sparse_terrain_save, // 先收口在途高度笔划，再判定这次保存涉及哪些文件。
                             start_global_environment_save, // 仅全局脏时直接消费统一保存请求并绕过场景预检。
                             poll_global_environment_save, // 单文件结果非阻塞采用并立即发布动态场景配置。
-                            start_sparse_terrain_save, // 新图先原子提交脏块与清单，再继续其余作者文件。
                             start_draft_save,
                             poll_draft_save,
                             ui::new_scene_dialog::copy::resume_after_save,

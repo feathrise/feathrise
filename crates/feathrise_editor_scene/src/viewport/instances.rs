@@ -271,7 +271,9 @@ pub(crate) fn sync_viewport_cameras(
                 &mut next_projection,
             );
             transform.set_if_neq(next_transform);
+            // Bevy 的无限反向 Z 透视矩阵不包含远平面，视锥裁剪另读 far。
             if std::mem::discriminant(&*projection) != std::mem::discriminant(&next_projection)
+                || projection.far() != next_projection.far()
                 || projection.get_clip_from_view() != next_projection.get_clip_from_view()
             {
                 *projection = next_projection;

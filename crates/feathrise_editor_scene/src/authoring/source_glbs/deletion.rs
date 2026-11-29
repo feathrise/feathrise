@@ -1,8 +1,10 @@
 //! 红色删除绑定摆放及源字节。只在场景保存成功后永久删除实际 GLB。
 
 use super::{source_path, verify_source_hash};
-use crate::authoring::{EditorSceneDraft, files::{asset_path_collision_key, decode_scene_catalog, safe_asset_path}};
-use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneId, ScenePlacementRecord, read_scene_placements};
+use crate::authoring::{EditorSceneDraft, files::{
+    asset_path_collision_key, read_scene_catalog, read_scene_manifest_for_reference_check, safe_asset_path,
+}};
+use feathrise_scene_content::{SceneId, ScenePlacementRecord, read_scene_placements};
 use feathrise_scene_content::authoring_io::file_hash;
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::Arc};
 
@@ -80,9 +82,8 @@ pub(crate) fn preflight<'a>(root: &Path, draft: &'a EditorSceneDraft) -> Result<
     for terrain in draft.manifest.terrains.as_deref().into_iter().flatten() {
         verify_path(&draft.scene_id, &terrain.terrain.glb_path)?;
     }
-    let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
-    let catalog = decode_scene_catalog(&catalog_path, &std::fs::read(&catalog_path)
-        .map_err(|error| format!("读取场景目录以核对 GLB 引用失败：{error}"))?)?;
+    let catalog = read_scene_catalog(root)
+        .map_err(|error| format!("核对 GLB 引用时场景目录不可用：{error}"))?;
     for entry in catalog.scenes.iter().filter(|entry| entry.id != draft.scene_id) {
         let relative = entry.placements_path();
         verify_path(&entry.id, &relative)?;
@@ -93,10 +94,7 @@ pub(crate) fn preflight<'a>(root: &Path, draft: &'a EditorSceneDraft) -> Result<
             return Err(format!("场景 {} 摆放身份不一致，无法核对 GLB 引用", entry.id));
         }
         verify_records(&entry.id, &placements.placements)?;
-        let path = safe_asset_path(root, &entry.manifest_path())?;
-        let manifest: feathrise_scene_content::SceneManifestAsset = serde_json::from_slice(&std::fs::read(&path)
-            .map_err(|error| format!("读取场景 {} 清单以核对 GLB 引用失败：{error}", entry.id))?)
-            .map_err(|error| format!("解析场景 {} 清单以核对 GLB 引用失败：{error}", entry.id))?;
+        let manifest = read_scene_manifest_for_reference_check(root, entry)?;
         verify_path(&entry.id, &manifest.terrain.glb_path)?;
         for terrain in manifest.terrains.as_deref().into_iter().flatten() {
             verify_path(&entry.id, &terrain.terrain.glb_path)?;

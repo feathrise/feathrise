@@ -34,6 +34,14 @@ pub struct SurfaceAuthoringChange {
     pub(super) after: SurfaceAuthoringSnapshot, // 删除后经过重映射的完整版本。
 } // 前后快照结束。
 
+impl SurfaceAuthoringChange {
+    /// 删除全局预设时只借用历史图层定义，保留前后像素快照的所有权。
+    pub(crate) fn reference_layers(&self, after: bool) -> &[feathrise_scene_content::SceneSurfaceLayer] {
+        let snapshot = if after { &self.after } else { &self.before };
+        &snapshot.surface.layers
+    }
+}
+
 #[derive(Clone, Copy)] // 操作种类属于固定大小任务身份。
 pub(super) enum SurfaceEditKind {
     // 完成当前地表作者事务的受检参数或值转换。

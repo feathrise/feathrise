@@ -34,7 +34,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_documents_model::history::components::HistoryAction;
-use feathrise_ui_bsn::{UiLayout, WidgetKind};
+use feathrise_ui_bsn::{UiLayout, UiWidget, WidgetKind};
 use serde_json::json;
 use std::{
     path::PathBuf,
@@ -44,6 +44,7 @@ use std::{
 
 const FILE: &str = "character_stats.rs";
 const USER_CODE: &str = "\npub const EDITOR_USER_CODE: &str = \"manual Rust is retained\";\n";
+const PREVIEW_BUTTON: &str = "preview_inner";
 
 #[derive(Debug, PartialEq, Eq)]
 struct SceneSnapshot {
@@ -77,6 +78,7 @@ struct Run {
     scene_route_error: Option<String>,
     preview_document: Option<DocumentSnapshot>,
     modes_verified: bool,
+    nested_preview_action: bool,
     pointer: Option<bevy::math::DVec2>,
     capture: Option<evidence::CaptureTask>,
 }
@@ -104,6 +106,7 @@ pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(),
         scene_route_error: None,
         preview_document: None,
         modes_verified: false,
+        nested_preview_action: false,
         pointer: None,
         capture: None,
     })
@@ -242,7 +245,13 @@ fn drive(world: &mut World) {
                     "public_undo_clicks":run.public_actions[1],
                     "public_redo_clicks":run.public_actions[2],
                     "adjacent_modes_and_no_preview_draft":run.modes_verified,
+                    "nested_preview_action":run.nested_preview_action,
                     "hidden_scene_unchanged":run.scene.as_ref().is_some_and(|before| *before == scene_snapshot(world)),
+                });
+                value["window"] = json!({
+                    "project_root": run.work.join("project"),
+                    "pid": std::process::id(),
+                    "title": world.get::<Window>(window).map(|window| &window.title),
                 });
                 let output = run.work.join(format!("ui-bsn-{}.json", run.phase));
                 let ok = value["passed"] == true && evidence::report(&output, &value).is_ok();
@@ -692,6 +701,17 @@ fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<Progress, St
                 // 只准备键盘输入文本；实际修订仍由中央源码输入系统采用，不能直接写文档结果。
                 let mut layout = UiLayout::parse_document(&doc.source)?;
                 layout.root.width = Val::Percent(85.0);
+                // 两个动作都由源码录入，预览必须证明实际命中内层按钮后没有继续触发父按钮。
+                if layout.root.find(PREVIEW_BUTTON).is_none() {
+                    let mut inner = UiWidget::new(PREVIEW_BUTTON.into(), WidgetKind::Button);
+                    inner.content = "预览子按钮".into();
+                    inner.action = PREVIEW_BUTTON.into();
+                    let mut outer = UiWidget::new("preview_outer".into(), WidgetKind::Button);
+                    outer.content.clear();
+                    outer.action = "preview_outer".into();
+                    outer.children.push(inner);
+                    layout.root.children.push(outer);
+                }
                 let mut source = layout.replace_document(&doc.source)?;
                 if !source.ends_with(USER_CODE) {
                     source.push_str(USER_CODE);
@@ -767,7 +787,7 @@ fn modes_round_trip(world: &mut World, run: &mut Run, window: Entity, first_stag
             run.preview_document.is_some()
         }
         1 => action(world, run, window, Action::Preview(true)),
-        2 | 4 => {
+        2 | 6 => {
             if world.resource::<UiLayouts>().interactive != (stage == 2) {
                 return Ok(Progress::Wait);
             }
@@ -775,10 +795,26 @@ fn modes_round_trip(world: &mut World, run: &mut Run, window: Entity, first_stag
             if document_snapshot(world) != run.preview_document {
                 return Err("编辑与交互预览切换产生了文档草稿或改变了历史".into());
             }
-            if stage == 4 { run.modes_verified = true; }
+            if stage == 6 { run.modes_verified = true; }
             true
         }
-        3 => action(world, run, window, Action::Preview(false)),
+        3 => {
+            let Some(button) = visible(world, |name: &Name| name.as_str() == PREVIEW_BUTTON) else {
+                return Ok(Progress::Wait);
+            };
+            let at = world.get::<UiGlobalTransform>(button).unwrap().translation.as_dvec2();
+            pointer_click(world, &mut run.pointer_click, window, at, MouseButton::Left)
+        }
+        4 => {
+            let notice = &world.resource::<UiLayouts>().notice;
+            let Some(triggered) = notice.strip_prefix("预览触发 ") else { return Ok(Progress::Wait); };
+            if triggered != PREVIEW_BUTTON {
+                return Err(format!("点击内层按钮后收到错误的动作回执：{triggered}"));
+            }
+            run.nested_preview_action = true;
+            true
+        }
+        5 => action(world, run, window, Action::Preview(false)),
         _ => return photograph(world, run),
     };
     Ok(if advance { Progress::Next } else { Progress::Wait })

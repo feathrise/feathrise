@@ -5,18 +5,18 @@ use crate::{
     authoring::{DraftLoadTask, EditorAuthoringSession, EditorSceneDraft},
     resources::SceneEditorState,
     ui::{
-        asset_preview::{AnimationEditorState, DocumentState, weights::WeightEditor},
+        asset_preview::{AnimationEditorState, DocumentState, FileMediaReaders, weights::WeightEditor},
         scene_documents::SceneDocuments,
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_project_browser_model::file_operations::{FileOperationReceipt, FileSources};
+use feathrise_editor_project_browser_model::file_operations::{FileOperationReceipt, FileSources, path_key};
 use feathrise_scene_content::{
-    SCENE_BOUNDARIES_FILE_NAME, SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
+    SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
     SCENE_PORTALS_FILE_NAME, SCENE_SURFACE_FILE_NAME, SCENE_VEGETATION_FILE_NAME,
     SceneContentHandles, SceneContentRegistry, SceneId, SceneTerrainKind, sparse_height_manifest_asset_path,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Reservation {
@@ -175,7 +175,7 @@ fn scene_handles_match(handles: &SceneContentHandles, matches: &impl Fn(&Path) -
 
 fn scene_draft_matches(root: &Path, draft: &EditorSceneDraft, matches: &impl Fn(&Path) -> bool) -> bool {
     let folder = root.join(&draft.folder);
-    [SCENE_MANIFEST_FILE_NAME, SCENE_PORTALS_FILE_NAME, SCENE_SURFACE_FILE_NAME, SCENE_VEGETATION_FILE_NAME, SCENE_BOUNDARIES_FILE_NAME]
+    [SCENE_MANIFEST_FILE_NAME, SCENE_PORTALS_FILE_NAME, SCENE_SURFACE_FILE_NAME, SCENE_VEGETATION_FILE_NAME]
         .into_iter().any(|file| matches(&folder.join(file)))
         || [draft.water_asset_path.as_str(), draft.manifest.terrain.glb_path.as_str(), SCENE_CATALOG_ASSET_PATH]
             .into_iter().chain(draft.manifest.terrain.height_path.as_deref())
@@ -186,6 +186,7 @@ fn scene_draft_matches(root: &Path, draft: &EditorSceneDraft, matches: &impl Fn(
             .chain(draft.preserved_asset_paths.iter().map(String::as_str))
             .chain(draft.domain.as_ref().map(|domain| domain.asset_path()))
             .filter(|path| !path.is_empty()).any(|path| matches(&root.join(path)))
+        || matches(&root.join(draft.boundary_asset_path()))
         || matches(&root.join(draft.placements_path()))
         || draft.glb_deletions.values().any(|deletion| matches(&root.join(deletion.relative())))
 }
@@ -222,6 +223,7 @@ pub(super) fn settle(
     mut editor: Option<ResMut<SceneEditorState>>,
     mut animation: Option<ResMut<AnimationEditorState>>,
     mut weights: Option<ResMut<WeightEditor>>,
+    mut media: FileMediaReaders,
     mut retirement: Option<ResMut<crate::authoring::AuthoringRetirement>>,
     mut refresh: Option<ResMut<super::reference_sessions::Pending>>,
     server: Option<Res<AssetServer>>,
@@ -239,7 +241,19 @@ pub(super) fn settle(
         }
         reservations.0.retain(|job| (job.context, job.id) != (receipt.context, receipt.id));
         if receipt.context == state.context {
+            let selection = editor.as_deref().and_then(|editor| editor.selected_asset.clone());
             if let Some(documents) = documents.as_mut() { documents.apply_file_receipt(receipt, editor.as_deref_mut()); }
+            if let Some(root) = state.asset_root.as_deref().or_else(|| documents.as_deref().map(DocumentState::asset_root)) {
+                let follow = |path: &str| changed_asset_selection(root, path, receipt);
+                // 正文优先交接自己的 project:// 或资产身份，普通属性只跟随此刻仍选中的文件。
+                if let Some(editor) = editor.as_deref_mut().filter(|editor| editor.selected_asset == selection)
+                    && let Some(destination) = selection.as_deref().and_then(follow)
+                {
+                    editor.selected_asset = destination;
+                }
+                let audio_root = documents.as_deref().map_or(root, DocumentState::asset_root);
+                media.follow_files(audio_root, follow, documents.as_deref().is_some_and(DocumentState::expanded));
+            }
             if let Some(animation) = animation.as_deref_mut() {
                 retire_animation_sources(animation, receipt, retirement.as_deref_mut());
             }
@@ -250,6 +264,21 @@ pub(super) fn settle(
     if released && let Some(documents) = documents.as_mut() {
         documents.file_writes = reservations.clone();
     }
+}
+
+/// 回执和文档比较词法根，输出实际目标路径的原始字母大小写和文件名。
+pub(crate) fn receipt_relative_path(root: &Path, path: &Path) -> Option<String> {
+    let count = path_key(path).strip_prefix(path_key(root)).ok()?.components().count();
+    let suffix: PathBuf = path.components().skip(path.components().count() - count).collect();
+    suffix.to_str().map(|value| value.replace('\\', "/"))
+}
+
+// 外层 None 表示当前身份未变；内层 None 表示真实源已消失，且目标不在资产根下。
+fn changed_asset_selection(root: &Path, selected: &str, receipt: &FileOperationReceipt) -> Option<Option<String>> {
+    let (change, suffix) = receipt.change_for(&root.join(selected))?;
+    if change.source_retained { return None; }
+    Some(change.destination.as_ref().and_then(|target|
+        receipt_relative_path(root, &target.join(suffix)).filter(|relative| !relative.is_empty())))
 }
 
 fn retire_animation_sources(
@@ -275,13 +304,159 @@ fn retire_animation_sources(
 }
 
 #[cfg(test)]
+fn test_receipt_state(
+    root: &Path, context: u64, completed: Vec<std::sync::Arc<FileOperationReceipt>>,
+) -> (FileManagerState, FileWriteReservations) {
+    use feathrise_editor_project_browser_model::file_operations::FileOperationSnapshot;
+
+    let mut reservations = FileWriteReservations::default();
+    for receipt in &completed {
+        let sources = receipt.completed.iter().filter_map(|change| change.source.clone()).collect::<Vec<_>>();
+        reservations.add(receipt.context, receipt.id, FileSources::from(sources));
+    }
+    (FileManagerState {
+        asset_root: Some(root.to_owned()), context,
+        snapshot: Some(FileOperationSnapshot { completed, ..default() }), ..default()
+    }, reservations)
+}
+
+#[cfg(test)]
+pub(crate) fn apply_receipt_for_tests(world: &mut World, root: &Path, receipt: std::sync::Arc<FileOperationReceipt>) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let (state, reservations) = test_receipt_state(root, receipt.context, vec![receipt]);
+    world.insert_resource(state);
+    world.insert_resource(reservations);
+    world.run_system_once(settle).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::{
+        asset_preview::{AssetPreviewWorkspace, types::ExpandedAssetPreview},
+        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
+    };
+    use feathrise_editor_project_browser_model::file_operations::{
+        ConflictPolicy, FileOperation, FileOperationChange,
+    };
     use std::sync::Arc;
+
+    const ROOT: &str = "C:/fixture/assets";
+
+    fn preview_tab(id: u64, path: &str) -> ExpandedAssetPreview {
+        ExpandedAssetPreview {
+            id, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
+            view: default(), image: default(), snapping: default(), framed: false,
+            target: default(), audio_position: 2.0, restore_cursor: 0,
+        }
+    }
+
+    fn asset_receipt(
+        id: u64, context: u64, source: &str, destination: Option<&str>, source_retained: bool,
+    ) -> Arc<FileOperationReceipt> {
+        let source = Path::new(ROOT).join(source);
+        let destination = destination.map(|path| Path::new(ROOT).join(path));
+        let sources = FileSources::from(vec![source.clone()]);
+        let operation = if let Some(target) = &destination {
+            FileOperation::Move { sources, destination: target.parent().unwrap().to_owned(), conflict: ConflictPolicy::KeepBoth }
+        } else {
+            FileOperation::Delete { sources }
+        };
+        let mut receipt = FileOperationReceipt::new(id, context, operation.kind());
+        receipt.completed.push(FileOperationChange { source: Some(source), destination, source_retained });
+        receipt.finish(&operation, None);
+        Arc::new(receipt)
+    }
+
+    fn settle_assets(
+        selected: &str, media: AssetPreviewWorkspace, completed: Vec<Arc<FileOperationReceipt>>,
+    ) -> App {
+        let (state, reservations) = test_receipt_state(Path::new(ROOT), 1, completed);
+        let mut workspace = VegetationPresetEditorState::default();
+        workspace.active_tab = PresetWorkspaceTab::AssetPreview;
+        let mut app = App::new();
+        app.insert_resource(state)
+        .insert_resource(reservations)
+        .insert_resource(SceneEditorState { selected_asset: Some(selected.into()), ..default() })
+        .insert_resource(media)
+        .insert_resource(workspace)
+        .add_systems(Update, settle);
+        app.update();
+        assert!(app.world().resource::<FileWriteReservations>().is_empty());
+        app
+    }
+
+    #[test]
+    fn asset_selection_and_media_tabs_follow_completed_destinations_in_order() {
+        let media = AssetPreviewWorkspace {
+            expanded: Some(preview_tab(4, "Source/Sub/Tree.GLB")),
+            parked: vec![preview_tab(2, "Source/Track.WAV"), preview_tab(3, "Elsewhere/Photo.png")],
+            central_active: true, ..default()
+        };
+        let app = settle_assets("Source/Sub/Tree.GLB", media, vec![
+            asset_receipt(1, 1, "Source", Some("Target/Source (2)"), false),
+            asset_receipt(2, 1, "Target/Source (2)/Sub/Tree.GLB", Some("Target/Pine.GLB"), false),
+        ]);
+        let world = app.world();
+        assert_eq!(world.resource::<SceneEditorState>().selected_asset.as_deref(), Some("Target/Pine.GLB"));
+        let media = world.resource::<AssetPreviewWorkspace>();
+        assert_eq!(media.tabs().map(|entry| (entry.id, entry.path.as_str())).collect::<Vec<_>>(), [
+            (4, "Target/Pine.GLB"), (2, "Target/Source (2)/Track.WAV"), (3, "Elsewhere/Photo.png"),
+        ]);
+        assert!(media.restore_view);
+        assert_eq!(media.parked[0].audio_position, 2.0);
+    }
+
+    #[test]
+    fn deleted_and_exported_sources_leave_media_workspace_without_affecting_other_selections() {
+        let media = AssetPreviewWorkspace {
+            expanded: Some(preview_tab(4, "Source/Tree.glb")),
+            parked: vec![preview_tab(2, "Source/Music.wav")],
+            central_active: true, ..default()
+        };
+        let app = settle_assets("Elsewhere/Photo.png", media, vec![
+            asset_receipt(1, 1, "Source/Tree.glb", Some("C:/fixture/Tree.glb"), false),
+            asset_receipt(2, 1, "Source/Music.wav", None, false),
+            asset_receipt(3, 1, "Elsewhere/Photo.png", Some("New/Photo.png"), true),
+            asset_receipt(4, 8, "Elsewhere/Photo.png", None, false),
+        ]);
+        let world = app.world();
+        assert_eq!(world.resource::<SceneEditorState>().selected_asset.as_deref(), Some("Elsewhere/Photo.png"));
+        let media = world.resource::<AssetPreviewWorkspace>();
+        assert!(!media.has_tabs());
+        assert!(!media.central_active);
+        assert_eq!(world.resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene);
+    }
+
+    #[test]
+    fn deleting_the_selected_asset_clears_its_properties() {
+        let app = settle_assets("Source/Tree.glb", default(), vec![asset_receipt(1, 1, "Source/Tree.glb", None, false)]);
+        assert!(app.world().resource::<SceneEditorState>().selected_asset.is_none());
+    }
+
+    #[test]
+    fn deleting_active_media_continues_with_the_latest_parked_tab() {
+        let media = AssetPreviewWorkspace {
+            expanded: Some(preview_tab(4, "Source/Tree.glb")),
+            parked: vec![preview_tab(2, "Source/Music.wav"), preview_tab(3, "Source/Photo.png")],
+            central_active: true, ..default()
+        };
+        let app = settle_assets("Source/Tree.glb", media, vec![asset_receipt(1, 1, "Source/Tree.glb", None, false)]);
+        let world = app.world();
+        let media = world.resource::<AssetPreviewWorkspace>();
+        assert_eq!(media.expanded.as_ref().unwrap().id, 3);
+        assert_eq!(media.parked[0].id, 2);
+        assert!(media.central_active && media.restore_view);
+        assert_eq!(world.resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::AssetPreview);
+        assert!(world.resource::<SceneEditorState>().selected_asset.is_none());
+    }
 
     #[test]
     fn live_scene_owns_its_author_files_without_owning_unrelated_files_in_its_folder() {
-        let draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        let boundary = format!("{}/custom.scene_boundaries.json", draft.folder);
+        draft.boundary_catalog_path = Some(boundary.clone());
         let root = Path::new("C:/fixture/assets");
         let folder = root.join(&draft.folder);
         let overlaps = |path| {
@@ -291,6 +466,7 @@ mod tests {
         assert!(overlaps(folder.join(SCENE_MANIFEST_FILE_NAME)));
         assert!(overlaps(folder.clone()));
         assert!(overlaps(root.join(draft.placements_path())));
+        assert!(overlaps(root.join(boundary)));
         assert!(overlaps(folder.join("vegetation/models/sample.json")));
         assert!(!overlaps(folder.join("notes.txt")));
         assert!(!overlaps(root.join("unrelated/scene.glb")));

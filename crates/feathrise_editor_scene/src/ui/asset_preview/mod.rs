@@ -71,6 +71,7 @@ pub(crate) use documents::center_host as document_center_host;
 #[cfg(test)]
 pub(crate) use documents::{install_snapshot_document_tabs, set_snapshot_document_tabs_active};
 pub(crate) use workspace::{center_host as asset_preview_center_host, sidebar_launch as asset_preview_sidebar_launch};
+pub(crate) use workspace::FileMediaReaders;
 
 /// 目录交互验证当前行之后，预览才解析当前标签的动作目标。
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]

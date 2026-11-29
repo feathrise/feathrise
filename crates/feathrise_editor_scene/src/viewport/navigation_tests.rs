@@ -291,6 +291,18 @@ fn stable_common_camera_keeps_change_ticks_and_recovers_content_overrides() {
     assert!(matches!(app.world().get::<Projection>(camera), Some(Projection::Perspective(_))));
     app.update();
     assert_eq!(app.world().resource::<Changes>().0, 0);
+
+    // 扩展内容深度只改变远裁剪面，反向 Z 投影矩阵保持相同。
+    let projection = app.world().get::<Projection>(camera).unwrap();
+    let (clip, far) = (projection.get_clip_from_view(), projection.far());
+    app.world_mut().resource_mut::<SceneEditorViewportState>().scene_half_extents = Vec3::splat(20_000.0);
+    app.update();
+    let projection = app.world().get::<Projection>(camera).unwrap();
+    assert_eq!(projection.get_clip_from_view(), clip);
+    assert!(projection.far() > far);
+    assert_eq!(app.world().resource::<Changes>().0, 1);
+    app.update();
+    assert_eq!(app.world().resource::<Changes>().0, 0);
 }
 
 #[test]
@@ -389,8 +401,8 @@ fn wheel_follows_drag_owner_across_visible_scene_and_asset_canvases() {
                 app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(button);
                 app.update();
                 app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-                assert_eq!(app.world().resource::<ViewportNavigationState>().drag.map(|drag| drag.0),
-                    Some(if from_asset { ViewportHost::Asset } else { ViewportHost::Scene }));
+                assert_eq!(app.world().resource::<ViewportNavigationState>().drag_target(),
+                    Some((if from_asset { asset } else { scene }, button)));
                 app.world_mut().get_mut::<RelativeCursorPosition>(scene).unwrap().cursor_over = from_asset;
                 app.world_mut().get_mut::<RelativeCursorPosition>(asset).unwrap().cursor_over = !from_asset;
 
@@ -430,6 +442,67 @@ fn wheel_follows_drag_owner_across_visible_scene_and_asset_canvases() {
             }
         }
     }
+}
+
+#[test]
+fn scene_viewport_releases_drag_after_canvas_collapses() {
+    let mut app = fixture(EditorView::Perspective);
+    let canvas = app.world_mut().query_filtered::<Entity, With<SceneEditorViewport>>()
+        .single(app.world()).unwrap();
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+    app.update();
+    assert!(app.world().resource::<ViewportNavigationState>().owns_mouse());
+
+    app.world_mut().get_mut::<ComputedNode>(canvas).unwrap().size = Vec2::ZERO;
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Right);
+    app.update();
+    assert!(app.world().resource::<ViewportNavigationState>().owns_mouse());
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+    app.update();
+    assert!(!app.world().resource::<ViewportNavigationState>().owns_mouse());
+}
+
+#[test]
+fn scene_viewport_replacement_does_not_inherit_drag() {
+    use crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard;
+    use feathrise_editor_ui::ActiveNumericInputScrub;
+
+    let mut app = fixture(EditorView::Perspective);
+    app.init_resource::<ActiveNumericInputScrub>().add_systems(
+        Update,
+        update_scene_editor_numeric_scrub_mouse_guard.after(control_editor_viewport),
+    );
+    let canvas = app.world_mut().query_filtered::<Entity, With<SceneEditorViewport>>()
+        .single(app.world()).unwrap();
+    let before = snapshot(&app);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+    assert!(app.world().resource::<ViewportNavigationState>().owns_mouse());
+
+    app.world_mut().despawn(canvas);
+    // 镜头文档与场景共用相机，切换后的画布属于另一个输入实例。
+    app.world_mut().spawn((
+        ViewportCanvas(ViewportHost::Scene),
+        ComputedNode { size: Vec2::splat(300.0), ..default() },
+        UiInteraction::Hovered,
+        RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+    ));
+    app.world_mut().write_message(MouseMotion { delta: Vec2::new(30.0, 15.0) });
+    wheel(&mut app, 1.0);
+    app.update();
+    assert_eq!(snapshot(&app), before);
+
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Right);
+    wheel(&mut app, 1.0);
+    app.update();
+    assert_eq!(snapshot(&app), before);
+    assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+    app.update();
+    wheel(&mut app, 1.0);
+    app.update();
+    assert!(snapshot(&app).extent < before.extent);
 }
 
 #[test]

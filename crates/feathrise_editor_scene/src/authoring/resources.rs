@@ -116,6 +116,8 @@ pub struct EditorSceneDraft {
     pub water_masks: BTreeMap<String, Arc<Vec<u8>>>,
     /// 独立空气墙对象文档；未创建墙的动态场景使用空列表。
     pub boundaries: Option<SceneBoundariesAsset>,
+    /// 已登记的空气墙正文路径；首次创建时使用场景私有目录内的标准文件名。
+    pub(crate) boundary_catalog_path: Option<String>,
     /// 顶点高度变化时保存任务重写唯一 terrain.glb。
     pub terrain_dirty: bool,
     /// 地表权重或层参数发生变化。
@@ -141,6 +143,13 @@ pub struct EditorSceneDraft {
 }
 
 impl EditorSceneDraft {
+    pub(crate) fn boundary_asset_path(&self) -> String {
+        self.boundary_catalog_path.clone().unwrap_or_else(|| {
+            let folder = self.folder.trim_end_matches('/');
+            format!("{folder}/{}", feathrise_scene_content::SCENE_BOUNDARIES_FILE_NAME)
+        })
+    }
+
     pub(crate) fn placements_path(&self) -> String {
         let name = if self.placement_glb_hash.is_some() {
             feathrise_scene_content::SCENE_PLACEMENTS_GLB_FILE_NAME
@@ -185,6 +194,8 @@ pub struct EditorAuthoringSession {
     pub saving: bool,
     /// 水体预设删除独占引用写侧，持续至文件事务及目录采用收口；不冒充场景保存或冻结视图。
     pub(crate) water_preset_delete_pending: bool,
+    /// 地表预设冻结的规范 ID 和草稿游标；文件和目录收口前不能恢复或新建该引用。
+    pub(crate) surface_preset_delete: Option<crate::ui::preset_reference_check::PresetReferenceCheck>,
     /// 只在高度变化时递增，避免摆放模型触发无关全地形重建。
     pub terrain_revision: u64,
     /// 新图稀疏高度块尚未写回清单；它不能借用旧GLB的terrain_dirty保存分支。
@@ -208,6 +219,24 @@ pub struct EditorAuthoringSession {
 }
 
 impl EditorAuthoringSession {
+    /// 两类预设共用作者来源门，各自只限制本域的新引用。
+    pub(crate) fn preset_delete_pending(&self) -> bool {
+        self.water_preset_delete_pending || self.surface_preset_delete.is_some()
+    }
+
+    /// 二维层和三维洞面共用规范预设身份；目录不可用时暂停新增引用。
+    pub(crate) fn blocks_surface_preset_reference(
+        &self,
+        id: &str,
+        registry: Option<&feathrise_scene_content::SurfacePresetRegistry>,
+    ) -> bool {
+        self.surface_preset_delete.as_ref().is_some_and(|check| {
+            registry
+                .and_then(|registry| registry.resolve(id))
+                .is_none_or(|preset| preset.id == check.id)
+        })
+    }
+
     /// 保存建立新历史基线时，同帧复位画布归属游标；后续新笔不能继承旧栈下标。
     pub fn clear_history(
         &mut self,
@@ -275,13 +304,37 @@ impl EditorAuthoringSession {
             && !self.sparse_terrain_dirty
             && self.draft.as_ref().is_some_and(|draft| {
                 &draft.scene_id == scene_id
-                    && !draft.domain_dirty() && !draft.stored_terrain_changes()
+                    && !draft.domain_dirty()
+                    && !draft.stored_terrain_edits()
                     && !draft.terrain_dirty
                     && !draft.surface_dirty
                     && !draft.puddles_dirty
                     && !draft.environment_dirty
                     && !draft.boundaries_dirty
             }) // 身份、修订及真实编辑脏位共同证明，不能仅因没有撤销记录就放行。
+    }
+
+    pub(crate) fn current_draft_is_unedited_load_migration(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| self.is_unedited_load_migration_for(&draft.scene_id))
+    }
+
+    pub(crate) fn advance_terrain_canvas_revision(&mut self, preserve_load_migration: bool) {
+        // 浏览画布仍让旧输入和派生结果失效；换槽前已确认的纯加载补齐可一起换代。
+        self.revision = self.revision.wrapping_add(1);
+        self.loaded_migration_revision = preserve_load_migration.then_some(self.revision);
+        self.surface_revision = self.surface_revision.wrapping_add(1);
+        self.vegetation_revision = self.vegetation_revision.wrapping_add(1);
+        self.vegetation_structure_revision = self.vegetation_structure_revision.wrapping_add(1);
+        self.water_revision = self.water_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn focus_root_terrain_canvas(&mut self) {
+        let preserve_load_migration = self.current_draft_is_unedited_load_migration();
+        if self.draft.as_mut().is_some_and(super::terrain_documents::root_water::focus) {
+            self.advance_terrain_canvas_revision(preserve_load_migration);
+        }
     }
 
     /// 加载补齐仍可显式保存，但未编辑的兼容草稿可由下次打开重建，不应阻止浏览场景。

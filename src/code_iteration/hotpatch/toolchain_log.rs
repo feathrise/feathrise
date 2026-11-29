@@ -7,6 +7,7 @@ use std::{borrow::Cow, path::Path};
 
 pub(crate) struct OutputLog<'a> {
     root: &'a Path,
+    source_base: Option<&'a Path>,
     decoder: LogDecoder,
     callback: Diagnostics,
     // 与原诊断上限共用固定预算；原记录与RustcOutput镜像不能各占一次展示/定位回执。
@@ -16,8 +17,9 @@ pub(crate) struct OutputLog<'a> {
 }
 
 impl<'a> OutputLog<'a> {
-    pub(crate) fn new(root: &'a Path, sink: Option<ProjectLogSink>, callback: Diagnostics) -> Self {
-        Self { root, decoder: LogDecoder::new(sink, LogSource::Build), callback, seen: Vec::new(), compiled_progress: false }
+    pub(crate) fn new(root: &'a Path, source_base: Option<&'a Path>, sink: Option<ProjectLogSink>, callback: Diagnostics) -> Self {
+        Self { root, source_base, decoder: LogDecoder::new(sink, LogSource::Build),
+            callback, seen: Vec::new(), compiled_progress: false }
     }
 
     pub(crate) fn emit_line(&mut self, line: &[u8]) {
@@ -95,7 +97,7 @@ impl<'a> OutputLog<'a> {
 
     fn diagnostic(&mut self, message: &Value) -> bool {
         let envelope = serde_json::json!({"reason":"compiler-message","message":message});
-        let Some(diagnostic) = compiler_diagnostic(&envelope, self.root) else { return false; };
+        let Some(diagnostic) = crate::compiler_diagnostics::from_cargo(&envelope, self.root, self.source_base) else { return false; };
         if self.seen.contains(&diagnostic) { return true; }
         if self.seen.len() < DIAGNOSTIC_LIMIT {
             if let Some(callback) = &self.callback { callback(diagnostic.clone()); }
@@ -218,12 +220,6 @@ fn cargo_process_text(text: &str) -> bool {
     }
 }
 
-pub(super) fn compiler_diagnostic(record: &Value, root: &Path) -> Option<CompilerDiagnostic> {
-    if record["$message_type"] == "diagnostic" {
-        crate::compiler_diagnostics::from_cargo(&serde_json::json!({"reason":"compiler-message","message":record}), root)
-    } else { crate::compiler_diagnostics::from_cargo(record, root) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,7 +230,7 @@ mod tests {
     fn dx_lf_crlf_and_tracing_compiled_updates_share_one_bounded_tail_and_disappear_at_eof() {
         let (sink, probe) = crate::project_log::fixture_log_probe("dx-compiled-progress");
         let root = std::env::current_dir().unwrap();
-        let mut output = OutputLog::new(&root, Some(sink), None);
+        let mut output = OutputLog::new(&root, Some(&root), Some(sink), None);
         for index in 1..=889 {
             let text = format!("Compiled [{index:3}/889]: fixture_{index}");
             match index % 3 {
@@ -266,7 +262,7 @@ mod tests {
     fn compiled_progress_never_joins_real_compiling_lines_or_structured_diagnostics() {
         let (sink, probe) = crate::project_log::fixture_log_probe("dx-mixed-compiled-progress");
         let root = std::env::current_dir().unwrap();
-        let mut output = OutputLog::new(&root, Some(sink), None);
+        let mut output = OutputLog::new(&root, Some(&root), Some(sink), None);
         for (index, package, krate) in [(417, "generational-box", "generational_box"), (418, "warnings", "warnings"),
             (419, "tracing-subscriber", "bevy_ecs_macros"), (420, "skrifa", "skrifa")]
         {
@@ -313,7 +309,7 @@ mod tests {
         let root = std::env::var_os("FEATHRISE_DX_REPLAY_PROJECT_ROOT")
             .map(std::path::PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
         assert!(root.is_absolute() && root.is_dir());
-        let mut output = OutputLog::new(&root, Some(sink), Some(callback));
+        let mut output = OutputLog::new(&root, Some(&root), Some(sink), Some(callback));
         // 与Cargo的实际wire字段同形；测试不使用空sink或直接写成功状态。
         let artifact = json!({"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#cfg-if@1.0.5",
             "manifest_path":"C:/fixture/cfg-if/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"cfg_if",
@@ -366,7 +362,7 @@ mod tests {
     fn cr_erase_process_mixes_keep_true_errors_and_only_mirror_diagnostics_are_visible() {
         let (sink, probe) = crate::project_log::fixture_log_probe("dx-terminal-mix");
         let root = std::env::current_dir().unwrap();
-        let mut output = OutputLog::new(&root, Some(sink), None);
+        let mut output = OutputLog::new(&root, Some(&root), Some(sink), None);
         output.emit_line(b"\x1b[2K       Dirty game v0.1.0: source changed\r\x1b[Kerror[E0308]: retained error\n");
         output.emit_line(b"warning: retained before overwrite\r\x1b[K       Fresh game v0.1.0\n");
         let mirror = json!({"RustcOutput":{"message":{"message":"mirror only warning","level":"warning","spans":[],
@@ -400,7 +396,7 @@ mod tests {
         let callback: Arc<dyn Fn(CompilerDiagnostic) + Send + Sync> = Arc::new(move |diagnostic| {
             received.lock().unwrap().push(diagnostic);
         });
-        let mut output = OutputLog::new(&root, Some(sink), Some(callback));
+        let mut output = OutputLog::new(&root, Some(&root), Some(sink), Some(callback));
         let mut events = Vec::new();
         let mut records = 0;
         for line in raw.split_inclusive(|byte| *byte == b'\n') {
