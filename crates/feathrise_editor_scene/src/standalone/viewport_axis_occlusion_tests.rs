@@ -3,18 +3,24 @@
 use feathrise_editor_ui::InteractionButton;
 use super::*;
 use bevy::math::Affine2;
+use crate::viewport::components::{ViewportCanvas, ViewportHost};
 
 #[derive(Resource, Default)]
 struct Captured(Option<Result<Vec<ViewportControlShape>, String>>);
 
-fn capture(axes: AxisOcclusion, mut result: ResMut<Captured>) {
-    result.0 = Some(axes.capture(Rect::new(0., 0., 500., 500.)));
+#[derive(Resource)]
+struct ProjectedCanvas(Entity);
+
+fn capture(axes: AxisOcclusion, canvas: Res<ProjectedCanvas>, mut result: ResMut<Captured>) {
+    result.0 = Some(axes.capture(canvas.0, Rect::new(0., 0., 500., 500.)));
 }
 
 fn fixture() -> (App, Entity) {
     let mut app = App::new();
-    app.init_resource::<Captured>().add_systems(Update, capture);
-    let root = app.world_mut().spawn((SceneEditorOrientationAxisRoot, Node::default(),
+    let canvas = app.world_mut().spawn(ViewportCanvas(ViewportHost::Scene)).id();
+    app.insert_resource(ProjectedCanvas(canvas))
+        .init_resource::<Captured>().add_systems(Update, capture);
+    let root = app.world_mut().spawn((ChildOf(canvas), SceneEditorOrientationAxisRoot, Node::default(),
         InheritedVisibility::VISIBLE)).id();
     (app, root)
 }
@@ -45,8 +51,17 @@ fn xyz_contours_transform_the_actual_line_and_keep_negative_endpoint_hollow() {
 }
 
 #[test]
-fn xyz_capture_reads_only_visible_direct_children_and_is_stable_when_order_changes() {
+fn xyz_capture_reads_only_the_projected_canvas_and_is_stable_when_order_changes() {
     let (mut app, root) = fixture();
+    // 剧情镜头和 GLB 都能挂载方向球。即使坐标重叠，其他画布也不占当前视口的轮廓。
+    for host in [ViewportHost::Scene, ViewportHost::Asset] {
+        let canvas = app.world_mut().spawn(ViewportCanvas(host)).id();
+        let other_root = app.world_mut().spawn((ChildOf(canvas), SceneEditorOrientationAxisRoot,
+            Node::default(), InheritedVisibility::VISIBLE)).id();
+        app.world_mut().spawn((ChildOf(other_root), Node::default(),
+            ComputedNode { size: Vec2::splat(14.), ..default() },
+            UiGlobalTransform::from_xy(200., 100.), InheritedVisibility::VISIBLE, InteractionButton));
+    }
     let mut endpoints = Vec::new();
     for (axis, x) in [(Vec3::X, 110.), (Vec3::Y, 140.), (Vec3::Z, 170.)] {
         let mut circle = ComputedNode { size: Vec2::splat(14.), ..default() };
@@ -82,8 +97,9 @@ fn xyz_capture_rejects_duplicate_roots_or_more_than_ten_fixed_nodes_without_trun
     assert!(app.world().resource::<Captured>().0.as_ref().unwrap().is_err());
 
     app.world_mut().entity_mut(root).despawn();
+    let canvas = app.world().resource::<ProjectedCanvas>().0;
     for _ in 0..2 {
-        let root = app.world_mut().spawn((SceneEditorOrientationAxisRoot, Node::default(),
+        let root = app.world_mut().spawn((ChildOf(canvas), SceneEditorOrientationAxisRoot, Node::default(),
             InheritedVisibility::VISIBLE)).id();
         app.world_mut().spawn((ChildOf(root), Node::default(),
             ComputedNode { size: Vec2::splat(10.), ..default() },

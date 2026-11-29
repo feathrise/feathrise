@@ -125,6 +125,7 @@ pub(crate) fn supports_dx(profile: ProjectBuildProfile) -> bool {
         && !cfg!(any(feature = "rtx_rendering", feature = "dlss_frame_generation", feature = "fsr3_frame_generation"))
 }
 
+/// 代码应用夹具的 DX 产物回执。
 #[cfg(test)]
 pub(crate) fn prepared_for_test(project: &Project, profile: ProjectBuildProfile) -> PreparedGame {
     PreparedGame { executable: project.root.join("test-version/game.exe"), target: project.root.join("unused-target"),
@@ -203,7 +204,7 @@ pub(crate) fn prepare_with_diagnostics(
     control: &BuildControl,
     diagnostics: Option<DiagnosticCallback>,
 ) -> Result<PreparedGame, String> {
-    prepare_with_backend(project, target, scene_id, profile, super::ProjectBuildBackend::Dx,
+    prepare_with_backend(project, target, scene_id, profile, super::ProjectBuildBackend::default(),
         &ProjectBuildFeatures::default(), control, diagnostics)
 }
 

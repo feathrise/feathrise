@@ -5,12 +5,12 @@ use bevy::prelude::*;
 use feathrise_editor_core::ProjectBuildProfile;
 use std::{path::PathBuf, sync::{Arc, mpsc::Receiver}, thread::JoinHandle};
 
-/// 两种3D方式共用工程已保存的构建选择；新工程默认DX，Cargo不准备fat基线或函数补丁。
+/// 两种 3D 方式共用工程的构建选择。默认用 Cargo，Debug 可复用普通开发缓存。
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProjectBuildBackend {
-    #[default]
     Dx,
+    #[default]
     #[serde(rename = "cargo", alias = "native")]
     Native,
 }

@@ -207,6 +207,8 @@ fn run_cargo_settings(root: &Path, target: &Path, output: &Path) -> Result<Value
     }
     let launch = project.context.checked_data_directory()?.join("launch.json");
     if launch.exists() { return Err("工程配置验收要求尚无启动配置的新夹具，拒绝改写旧现场".into()); }
+    // 共享 DX 与保存的 Cargo 不同，才能证明第二轮确实恢复了个人设置。
+    crate::native_validation::seed_dx_launch_for_fixture(&project)?;
     fs::create_dir(output).map_err(|error|error.to_string())?;
     let before = asset_hashes(&project.root)?;
     println!("FEATHRISE_EMBEDDED_CARGO_SETTINGS_START select");
@@ -286,9 +288,10 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         let repository = crate::project_template_root()
             .canonicalize()
             .map_err(|error| error.to_string())?;
+        let name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| "常驻工程对比".into());
         let root = crate::project_template::create_with_control(
             &work.join("常驻工程对比"),
-            "常驻工程对比",
+            &name,
             &repository,
             &BuildControl::default(),
         )?;

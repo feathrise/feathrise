@@ -255,7 +255,7 @@ pub(super) fn install(app: &mut App, preferences: &Preferences, project: Option<
     .init_resource::<ProjectLaunchSettings>()
     .insert_non_send(Runtime(Rc::clone(&state)))
     .add_systems(Last, capture_and_poll);
-    // 先于代码监听和首次工程预览恢复，避免按默认DX开始一次无用构建。
+    // 先于代码监听和首次工程预览恢复，让第一次构建直接采用工程保存的配置。
     app.world_mut().resource_mut::<ProjectLaunchSettings>().profile = selection.profile;
     Completion(state)
 }
@@ -458,29 +458,36 @@ mod tests {
     #[test]
     fn project_choices_survive_reopen_and_remain_separate_from_other_projects_and_legacy() {
         let legacy = Fixture::new();
-        // 旧文件缺少新增字段时保持Debug/DX，且不在读取时改写原文。
-        fs::write(&legacy.0, br#"{"format":1,"mode":"embedded_world"}"#).unwrap();
-        let original = fs::read(&legacy.0).unwrap();
         let first = ProjectFixture::new();
         let second = ProjectFixture::new();
         let descriptor = fs::read(first.root.join("editor-project.json")).unwrap();
         let mut store = Store::for_project(&first.project, legacy.0.clone()).unwrap();
-        assert_eq!(store.mode, ViewportMode::EmbeddedWorld);
+        assert_eq!(store.mode, ViewportMode::SavedWorld);
         assert_eq!(store.profile, ProjectBuildProfile::Debug);
-        assert_eq!(store.backend, ProjectBuildBackend::Dx);
+        assert_eq!(store.backend, ProjectBuildBackend::Native);
         assert!(!store.path.exists());
-        store.backend = ProjectBuildBackend::Native;
+        store.mode = ViewportMode::EmbeddedWorld;
+        store.backend = ProjectBuildBackend::Dx;
         store.profile = ProjectBuildProfile::Release;
         store.save().unwrap();
         assert!(store.path.starts_with(first.root.join("author-state").canonicalize().unwrap()));
         let reopened = Store::for_project(&first.project, legacy.0.clone()).unwrap();
-        assert_eq!(reopened.backend, ProjectBuildBackend::Native);
+        assert_eq!(reopened.mode, ViewportMode::EmbeddedWorld);
+        assert_eq!(reopened.backend, ProjectBuildBackend::Dx);
         assert_eq!(reopened.profile, ProjectBuildProfile::Release);
-        assert_eq!(Store::for_project(&second.project, legacy.0.clone()).unwrap().backend, ProjectBuildBackend::Dx);
+
+        // 旧全局文件只提供视口模式，另一工程仍采用默认的 Cargo 和 Debug。
+        let original = br#"{"format":1,"mode":"embedded_world","backend":"dx","profile":"release"}"#;
+        fs::write(&legacy.0, original).unwrap();
+        let other = Store::for_project(&second.project, legacy.0.clone()).unwrap();
+        assert_eq!(other.mode, ViewportMode::EmbeddedWorld);
+        assert_eq!(other.backend, ProjectBuildBackend::Native);
+        assert_eq!(other.profile, ProjectBuildProfile::Debug);
+        assert!(!other.path.exists());
         assert_eq!(fs::read(&legacy.0).unwrap(), original);
         assert_eq!(fs::read(first.root.join("editor-project.json")).unwrap(), descriptor);
         let stored: serde_json::Value = serde_json::from_slice(&fs::read(store.path).unwrap()).unwrap();
-        assert_eq!(stored["backend"], "cargo");
+        assert_eq!(stored["backend"], "dx");
         assert_eq!(stored["profile"], "release");
     }
 
@@ -498,6 +505,7 @@ mod tests {
         let defaults = load();
         assert_eq!(defaults.mode, ViewportMode::EmbeddedWorld);
         assert_eq!(defaults.profile, ProjectBuildProfile::Release);
+        assert_eq!(defaults.backend, ProjectBuildBackend::Dx);
         assert!(!personal.exists());
 
         let legacy = fixture.root.join(".feathrise").join(&fixture.project.id).join("launch.json");
@@ -523,7 +531,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(TaskPoolPlugin::default());
         let completion = install(&mut app, &preferences, Some(&fixture.project));
-        app.insert_resource(ProjectBuildBackend::Native);
+        app.insert_resource(ProjectBuildBackend::Dx);
         app.update();
         // 在第一份写入尚可能在途时再变配置，收口必须落盘末次完整选择。
         app.world_mut().resource_mut::<ProjectLaunchSettings>().profile = ProjectBuildProfile::Release;
@@ -532,7 +540,7 @@ mod tests {
         completion.finish().unwrap();
         let mut reopened = App::new();
         let completion = install(&mut reopened, &preferences, Some(&fixture.project));
-        assert_eq!(ProjectBuildBackend::selected(reopened.world()), ProjectBuildBackend::Native);
+        assert_eq!(ProjectBuildBackend::selected(reopened.world()), ProjectBuildBackend::Dx);
         assert_eq!(reopened.world().resource::<ProjectLaunchSettings>().profile, ProjectBuildProfile::Release);
         assert_eq!(reopened.world().resource::<ViewportModeState>().selected, ViewportMode::EmbeddedWorld);
         completion.finish().unwrap();

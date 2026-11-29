@@ -11,7 +11,7 @@ const MAX_SHAPES: usize = 10; // 三条轴线、六个端点和一个中心，�
 
 #[derive(SystemParam)]
 pub(super) struct AxisOcclusion<'w, 's> {
-    roots: Query<'w, 's, (&'static Node, &'static InheritedVisibility, &'static Children),
+    roots: Query<'w, 's, (&'static ChildOf, &'static Node, &'static InheritedVisibility, &'static Children),
         With<SceneEditorOrientationAxisRoot>>,
     nodes: Query<'w, 's, (&'static Node, &'static ComputedNode, &'static UiGlobalTransform,
         &'static InheritedVisibility, Option<&'static SceneEditorOrientationAxisLine>,
@@ -19,9 +19,11 @@ pub(super) struct AxisOcclusion<'w, 's> {
 }
 
 impl AxisOcclusion<'_, '_> {
-    pub(super) fn capture(&self, viewport: Rect) -> Result<Vec<ViewportControlShape>, String> {
+    pub(super) fn capture(&self, canvas: Entity, viewport: Rect) -> Result<Vec<ViewportControlShape>, String> {
         let mut shapes = Vec::new();
-        for (index, (root, visible, children)) in self.roots.iter().enumerate() {
+        // 场景和剧情镜头可共用观察状态。原生子窗口的留孔跟随当前投影画布的控件。
+        let canvas_roots = self.roots.iter().filter(|(parent, ..)| parent.parent() == canvas);
+        for (index, (_, root, visible, children)) in canvas_roots.enumerate() {
             if index != 0 || children.len() > MAX_SHAPES {
                 return Err("XYZ 方向轴超过一个根或10个固定子控件，已隐藏工程视口".into());
             }
