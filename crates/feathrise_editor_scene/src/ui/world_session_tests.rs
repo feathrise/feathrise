@@ -681,15 +681,25 @@ fn editor_world_controls_hide_only_scene_actions_and_leave_preset_workspaces_usa
 
 #[test]
 fn editor_world_viewport_allocates_only_after_scene_entry_and_releases_it_on_exit() {
+    use bevy::picking::pointer::PointerId;
+    use crate::viewport::{
+        bind_editor_viewport_camera, setup_editor_viewport, sync_editor_camera_activity,
+        components::{ViewportCanvas, ViewportHost, ViewportSurface},
+    };
+
     let mut app = App::new();
     // 正式视口创建鼠标指针，最小夹具要先提供拾取系统的指针索引。
     app.init_resource::<bevy::picking::pointer::PointerMap>()
         .init_resource::<Assets<Image>>()
-        .init_resource::<SceneEditorState>()
+        .insert_resource(SceneEditorState { open: true, ..default() })
         .init_resource::<crate::resources::SceneEditorViewMemory>()
         .insert_resource(State::new(ScenePhase::Idle))
-        .add_systems(Update, crate::viewport::setup_editor_viewport);
-    let node = app.world_mut().spawn(SceneEditorViewport).id();
+        .add_systems(Update, (setup_editor_viewport, sync_editor_camera_activity).chain())
+        .add_systems(PostUpdate, bind_editor_viewport_camera);
+    let node = app.world_mut().spawn((
+        SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene),
+        ComputedNode { size: Vec2::new(800.0, 600.0), ..default() },
+    )).id();
     app.update();
     assert!(!app.world().contains_resource::<SceneEditorViewportState>());
     assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
@@ -714,7 +724,8 @@ fn editor_world_viewport_allocates_only_after_scene_entry_and_releases_it_on_exi
     let camera = app.world().resource::<SceneEditorViewportState>().camera;
     assert!(app.world().get::<SceneEditorCamera>(camera).is_some());
     assert!(app.world().get::<bevy::camera::Hdr>(camera).is_some()); // 四视图由工作台显式拥有HDR，不能依赖动态大气临时引入。
-    assert!(app.world().get::<ViewportNode>(node).is_some());
+    assert_eq!(app.world().get::<ViewportNode>(node).unwrap().camera, Some(camera));
+    let pointer = *app.world().get::<PointerId>(node).unwrap();
     assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
     app.update();
     assert_eq!(
@@ -727,7 +738,9 @@ fn editor_world_viewport_allocates_only_after_scene_entry_and_releases_it_on_exi
     app.update();
     assert!(!app.world().contains_resource::<SceneEditorViewportState>());
     assert!(app.world().get_entity(camera).is_err());
-    assert!(app.world().get::<ViewportNode>(node).is_none());
+    // 布局后的公共绑定清空旧相机，保留视口和拾取指针供下一张场景复用。
+    assert_eq!(app.world().get::<ViewportNode>(node).unwrap().camera, None);
+    assert_eq!(app.world().get::<PointerId>(node), Some(&pointer));
     assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
     app.world_mut().remove_resource::<ActiveDynamicScene>(); // 模拟下一个场景身份尚未采用。
     app.world_mut()
@@ -738,5 +751,9 @@ fn editor_world_viewport_allocates_only_after_scene_entry_and_releases_it_on_exi
         scene_id: Some(SceneId::parse("MAP-editor-test").unwrap()),
     });
     app.update();
-    assert!(app.world().contains_resource::<SceneEditorViewportState>());
+    let next = app.world().resource::<SceneEditorViewportState>().camera;
+    assert_ne!(camera, next);
+    assert_eq!(app.world().get::<ViewportNode>(node).unwrap().camera, Some(next));
+    assert_eq!(app.world().get::<PointerId>(node), Some(&pointer));
+    assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
 }

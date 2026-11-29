@@ -6,15 +6,19 @@ use super::*;
 use bevy::text::LineHeight;
 
 #[test]
-fn directory_keeps_the_same_two_columns_at_both_widths() {
+fn directory_keeps_four_columns_and_two_rows_at_both_widths() {
     let (mut app, host) = page(false);
-    let rows = [
-        (GameplaySidebarPage::Portal, GameplaySidebarPage::Boundary),
-        (GameplaySidebarPage::MotionTrigger, GameplaySidebarPage::Locations),
-        (GameplaySidebarPage::Variables, GameplaySidebarPage::Rules),
+    let pages = [
+        GameplaySidebarPage::Portal,
+        GameplaySidebarPage::Boundary,
+        GameplaySidebarPage::MotionTrigger,
+        GameplaySidebarPage::Locations,
+        GameplaySidebarPage::Variables,
+        GameplaySidebarPage::Rules,
     ];
     let mut original = None;
-    for width in [200.0, 420.0] {
+    // 使用正式右栏的最小宽度，目录在拖宽后仍保持首行四项、次行两项。
+    for width in [260.0, 420.0] {
         app.world_mut().get_mut::<Node>(host).unwrap().width = px(width);
         settle(&mut app);
         let world = app.world_mut();
@@ -25,14 +29,15 @@ fn directory_keeps_the_same_two_columns_at_both_widths() {
             let label = world.get::<ComputedNode>(text).unwrap().size();
             assert!(label.x > 0.0 && label.y > 0.0 && label.x <= size.x && label.y <= size.y, "{}: {label:?}/{size:?}", page.label());
         }
-        let positions = rows.map(|(left, right)| {
-            let center = |page| entries.iter().find(|entry| entry.0 == page).unwrap().2;
-            let (left, right) = (center(left), center(right));
-            assert!(left.x < right.x && (left.y - right.y).abs() <= 1.0);
-            left.y
-        });
-        assert!(positions[0] < positions[1] && positions[1] < positions[2]);
-        assert_eq!(*original.get_or_insert(positions), positions);
+        let centers = pages.map(|page| entries.iter().find(|entry| entry.0 == page).unwrap().2);
+        for pair in centers[..4].windows(2) {
+            assert!(pair[0].x < pair[1].x && (pair[0].y - pair[1].y).abs() <= 1.0);
+        }
+        assert!(centers[4].y > centers[0].y && (centers[4].y - centers[5].y).abs() <= 1.0);
+        assert!((centers[4].x - centers[0].x).abs() <= 1.0);
+        assert!((centers[5].x - centers[1].x).abs() <= 1.0);
+        let rows = [centers[0].y, centers[4].y];
+        assert_eq!(*original.get_or_insert(rows), rows);
     }
 }
 

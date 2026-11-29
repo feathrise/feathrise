@@ -206,7 +206,7 @@ fn folder_modes_keep_the_official_name_entity_and_buffer() {
         ..folder(SceneFolderDialogMode::Create)
     });
     app.update();
-    assert_eq!(value::<FolderTargetText>(&mut app), "创建位置：虚拟根目录");
+    assert_eq!(value::<FolderTargetText>(&mut app), "创建位置：根文件夹");
     assert!(
         app.world()
             .get::<crate::ui::text_input::EditorTextInput>(name)

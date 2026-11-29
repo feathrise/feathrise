@@ -239,7 +239,7 @@ fn scale_tooltip_changes_with_edit_mode_and_keeps_element_key_independent_of_obj
     app.insert_resource(MeshEditState::default());
     advance(&mut app, 0);
     assert_eq!(text(&mut app, TooltipText::Title), "缩放 · Ctrl+Shift+G");
-    assert!(text(&mut app, TooltipText::Description).contains("所选普通资产"));
+    assert!(text(&mut app, TooltipText::Description).contains("拖动中心圆或外环"));
 }
 
 #[test]

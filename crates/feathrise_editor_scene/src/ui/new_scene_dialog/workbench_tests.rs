@@ -31,11 +31,13 @@ fn every_scene_dialog_contains_only_text_metadata_and_two_actions() {
         ]}"#,
     )
     .unwrap();
-    for entry in scenes.scenes {
+    for entry in scenes.scenes.into_iter().map(Some).chain([None]) {
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
-            editor.new_scene_edit_target = Some(target(&entry.id.0));
-            editor.new_scene_name = entry.display_name;
+            editor.new_scene_edit_target = entry.as_ref().map(|entry| target(&entry.id.0));
+            if let Some(entry) = entry {
+                editor.new_scene_name = entry.display_name;
+            }
         }
         app.update();
         let world = app.world_mut();
@@ -73,22 +75,6 @@ fn every_scene_dialog_contains_only_text_metadata_and_two_actions() {
             assert_ne!(text.0, "碰撞 LOD");
         }
     }
-    app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .new_scene_edit_target = None;
-    app.update();
-    let world = app.world_mut();
-    assert_eq!(
-        world
-            .query::<&bevy::text::EditableText>()
-            .iter(world)
-            .count(),
-        2
-    );
-    assert_eq!(
-        world.query::<&SceneEditorActionButton>().iter(world).count(),
-        2
-    );
 }
 
 #[test]
