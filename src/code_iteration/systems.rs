@@ -21,7 +21,7 @@ pub(super) fn poll(
     mut runtime: NonSendMut<CodeIterationRuntime>,
 ) {
     // 稳定运行不借用整个作者状态的可变引用，避免每帧误标changed并触发代码UI重排。
-    let selected_backend = build_backend.map_or(crate::native_play::ProjectBuildBackend::Dx, |backend| *backend);
+    let selected_backend = build_backend.as_deref().copied().unwrap_or_default();
     let selected_features = features.as_deref().cloned().unwrap_or_default();
     if runtime.lifecycle != BackendLifecycle::Running
         && !super::lifecycle::advance(&mut runtime, &mut state, launch.profile, selected_backend, &selected_features) { return; }

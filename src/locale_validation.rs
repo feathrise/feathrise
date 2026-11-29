@@ -355,7 +355,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<(), String> {
             if click(world, run, window, "Done") { run.stage = Stage::OpenDocument; }
         }
         Stage::BuildMenu => {
-            if click(world, run, window, "Debug · DX ▼") { run.stage = Stage::BuildBackend; }
+            if click(world, run, window, "Debug · Cargo ▼") { run.stage = Stage::BuildBackend; }
         }
         Stage::BuildBackend => {
             if click(world, run, window, "Cargo") { run.stage = Stage::StartBuild; }

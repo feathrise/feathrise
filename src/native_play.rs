@@ -153,7 +153,7 @@ fn request_play(
     let project = settings.project.clone();
     let target = settings.target.clone();
     // 受理时冻结顶栏的构建工具与工程特性，后台任务不回读之后的选择。
-    let build_backend = backend.map_or(ProjectBuildBackend::Dx, |backend| *backend);
+    let build_backend = backend.as_deref().copied().unwrap_or_default();
     let features = features.as_deref().cloned().unwrap_or_default();
     runtime.active_request = Some(request.clone());
     runtime.code_apply_active_token = None;

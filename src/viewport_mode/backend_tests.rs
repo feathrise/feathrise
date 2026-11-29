@@ -40,26 +40,31 @@ fn select(app: &mut App, backend: ProjectBuildBackend) {
 }
 
 #[test]
-fn editor_3d_menu_defaults_to_dx_and_changes_only_the_next_launch_backend() {
+fn editor_3d_menu_defaults_to_debug_cargo_and_changes_only_the_next_launch_backend() {
     let mut app = app();
+    let world = app.world_mut();
+    let title = world.query::<(&ProfileLabel, &Text)>().iter(world).find(|(label,_)|label.0.is_none()).unwrap().1;
+    assert_eq!(title.as_str(), "Debug · Cargo ▼");
     app.update();
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
+    assert_eq!(app.world().resource::<ProjectLaunchSettings>().profile, feathrise_editor_core::ProjectBuildProfile::Debug);
+    assert_eq!(app.world().resource::<ViewportModeState>().selected, ViewportMode::SavedWorld);
     let group = { let world=app.world_mut(); world.query_filtered::<Entity, With<BackendOptions>>().single(world).unwrap() };
     assert_eq!(app.world().get::<Node>(group).unwrap().display, Display::Flex);
-    select(&mut app, ProjectBuildBackend::Native);
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
-    assert_eq!(ProjectBuildBackend::effective(app.world()), ProjectBuildBackend::Native);
+    select(&mut app, ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
+    assert_eq!(ProjectBuildBackend::effective(app.world()), ProjectBuildBackend::Dx);
     assert_eq!(app.world().resource::<ViewportModeState>().selected, ViewportMode::SavedWorld);
     assert_eq!(app.world().resource::<ViewportModeState>().revision, 1, "编辑器3D选择工具不能触发工程预览重建");
     assert!(!app.world().resource::<ProjectLaunchSettings>().switching_profile);
     assert!(app.world().resource::<ViewportModeState>().status.contains("下次启动"));
     let world = app.world_mut();
     let title = world.query::<(&ProfileLabel, &Text)>().iter(world).find(|(label,_)|label.0.is_none()).unwrap().1;
-    assert_eq!(title.as_str(), "Debug · Cargo ▼");
-    select(&mut app, ProjectBuildBackend::Native);
-    assert_eq!(app.world().resource::<ViewportModeState>().revision, 1, "重复选择不重启或换代");
+    assert_eq!(title.as_str(), "Debug · DX ▼");
     select(&mut app, ProjectBuildBackend::Dx);
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
+    assert_eq!(app.world().resource::<ViewportModeState>().revision, 1, "重复选择不重启或换代");
+    select(&mut app, ProjectBuildBackend::Native);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
     assert_eq!(app.world().resource::<ViewportModeState>().revision, 1);
 }
 
@@ -67,7 +72,6 @@ fn editor_3d_menu_defaults_to_dx_and_changes_only_the_next_launch_backend() {
 #[cfg(windows)]
 fn shared_backend_survives_mode_round_trips_and_only_rebuilds_project_3d() {
     let mut app = app();
-    select(&mut app, ProjectBuildBackend::Native);
     app.world_mut().write_message(RequestViewportMode(ViewportMode::EmbeddedWorld));
     app.update();
     assert_eq!(app.world().resource::<ViewportModeState>().selected, ViewportMode::EmbeddedWorld);
@@ -91,13 +95,13 @@ fn blocked_backend_click_is_consumed_and_requires_a_fresh_selection() {
     let mut app = app();
     app.world_mut().resource_mut::<ViewportModeState>().selected = ViewportMode::EmbeddedWorld;
     app.world_mut().resource_mut::<ViewportModeAvailability>().blocked_reason = Some("等待旧任务收口".into());
-    select(&mut app, ProjectBuildBackend::Native);
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
+    select(&mut app, ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
     app.world_mut().resource_mut::<ViewportModeAvailability>().blocked_reason = None;
     app.update();
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
-    select(&mut app, ProjectBuildBackend::Native);
     assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
+    select(&mut app, ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
 }
 
 #[test]
@@ -120,7 +124,7 @@ fn build_environment_menu_dispatches_one_check_without_changing_launch_choices()
     assert_eq!(reader.read(app.world().resource()).count(), 1, "按钮只发布一次检查意图");
     assert!(!app.world().resource::<BuildProfileMenuState>().open);
     assert_eq!(app.world().resource::<ProjectLaunchSettings>().profile, feathrise_editor_core::ProjectBuildProfile::Debug);
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
     assert_eq!(app.world().resource::<ViewportModeState>().revision, 1);
 }
 
@@ -128,12 +132,12 @@ fn build_environment_menu_dispatches_one_check_without_changing_launch_choices()
 fn active_standalone_run_rejects_backend_selection_without_replaying_the_click() {
     let mut app = app();
     app.insert_resource(crate::native_play::NativePlayStatus { active: true, ..default() });
-    select(&mut app, ProjectBuildBackend::Native);
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
+    select(&mut app, ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
     assert!(!app.world().resource::<BuildProfileMenuState>().open);
     app.world_mut().resource_mut::<crate::native_play::NativePlayStatus>().active = false;
     app.update();
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx, "运行收口不能重放被拒的后端点击");
-    select(&mut app, ProjectBuildBackend::Native);
-    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Native, "运行收口不能重放被拒的后端点击");
+    select(&mut app, ProjectBuildBackend::Dx);
+    assert_eq!(*app.world().resource::<ProjectBuildBackend>(), ProjectBuildBackend::Dx);
 }

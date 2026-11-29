@@ -116,6 +116,9 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         let function_hotpatch = std::env::var_os("FEATHRISE_CODE_ITERATION_FUNCTION_HOTPATCH").is_some_and(|value| value == "1");
         configure_function_probe(&root, function_hotpatch)?;
         let project = embedded::code_iteration_owner(&root)?;
+        if function_hotpatch {
+            crate::native_validation::seed_dx_launch_for_fixture(&project)?;
+        }
         let output = work.join("evidence");
         fs::create_dir(&output).map_err(|error| error.to_string())?;
         fs::create_dir(output.join("game")).map_err(|error| error.to_string())?;

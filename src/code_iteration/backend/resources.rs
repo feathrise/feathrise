@@ -411,7 +411,7 @@ mod tests {
             source_thread: None, build_thread: None,
         };
         let mut identity = BuildIdentity {
-            project_id: "owned-resumed-code".into(), root, profile: ProjectBuildProfile::Debug, build_backend: Default::default(), backend_revision: 0,
+            project_id: "owned-resumed-code".into(), root, profile: ProjectBuildProfile::Debug, build_backend: ProjectBuildBackend::Dx, backend_revision: 0,
             generation: 73, source_sha256: "same-source".into(), context_sha256: "same-context".into(),
         };
         assert!(!backend.is_current(&identity));

@@ -58,6 +58,17 @@ pub(crate) fn prepare_workspace_fixture(root: &Path, label: &str) -> Result<(), 
     fixture::prepare(root, label)
 }
 
+/// 调用方先核验夹具归属。需要 DX 的专项用工程共享配置声明前提。
+#[cfg(windows)]
+pub(crate) fn seed_dx_launch_for_fixture(project: &crate::project::Project) -> Result<(), String> {
+    use std::io::Write;
+    let shared = project.context.shared_config_directory().ok_or("DX 验收夹具缺少共享配置目录")?;
+    fs::create_dir_all(shared).map_err(|error| error.to_string())?;
+    fs::OpenOptions::new().write(true).create_new(true).open(shared.join("launch.json"))
+        .and_then(|mut file| file.write_all(br#"{"format":1,"backend":"dx"}"#))
+        .map_err(|error| format!("不能为自有夹具创建 DX 启动预设：{error}"))
+}
+
 // 此历史专项包含Win32工程子窗口对比，Unix实现不能据此冒充已通过双视口验收。
 #[cfg(windows)]
 pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {

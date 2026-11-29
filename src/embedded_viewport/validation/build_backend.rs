@@ -11,7 +11,8 @@ use bevy::{camera::RenderTarget,
     window::{PrimaryWindow, WindowRef}};
 use crate::{native_play::{ProjectBuildBackend as Backend, ProjectBuildFeatures},
     viewport_mode::{ViewportMode, ViewportModeState}};
-use feathrise_editor_scene::standalone::{self, embedded_validation as author};
+use feathrise_editor_scene::{game_authoring::scene_api::components::SceneEditorViewport,
+    standalone::{self, embedded_validation as author}};
 use feathrise_editor_core::{EditorSettings, ProjectBuildProfile, ProjectLaunchSettings};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -147,12 +148,15 @@ fn drive(world: &mut World) {
 fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
     match plan.phase {
         Phase::Open if plan.frames > 30 => {
-            let expected = if plan.settings_stage == Some(SettingsStage::Reopen) { Backend::Native } else { Backend::Dx };
+            let expected = if plan.settings_stage == Some(SettingsStage::Select) { Backend::Dx } else { Backend::Native };
             if plan.initial_backend != expected || Backend::selected(world) != expected {
                 return Err("新作者会话没有恢复预期的初始构建方式".into());
             }
             if plan.initial_profile != ProjectBuildProfile::Debug || world.resource::<ProjectLaunchSettings>().profile != ProjectBuildProfile::Debug {
                 return Err("新作者会话没有恢复 Debug 配置".into());
+            }
+            if world.resource::<ViewportModeState>().selected != ViewportMode::SavedWorld {
+                return Err("新作者会话未以编辑器 3D 打开".into());
             }
             if feature_settings() {
                 let selected = ProjectBuildFeatures::selected(world);
@@ -183,17 +187,24 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         Phase::Added => {
             let current = author::probe(world)?;
             if !current.dirty || current.undo_len != plan.author.as_ref().unwrap().undo_len + 1 { return Ok(()); }
-            // 原生专项先通过原菜单选择构建方式，再由原工程 3D 按钮启动。
-            if native_only() && Backend::selected(world) != Backend::Native {
+            // 需要不同构建方式的专项先通过原菜单选择，再用工程 3D 按钮启动。
+            let selected = Backend::selected(world);
+            let target = plan.backend();
+            if selected != target {
                 if plan.settings_stage == Some(SettingsStage::Reopen) { return Err("重开作者丢失已保存的 Cargo，拒绝重新点选掩盖问题".into()); }
-                if press(world, plan, Backend::Native.label())? { plan.selection_clicks += 1; }
-                else { press(world, plan, "Debug · DX ▼")?; }
+                if press(world, plan, target.label())? { plan.selection_clicks += 1; }
+                else { press(world, plan, &format!("Debug · {} ▼", selected.label()))?; }
                 return Ok(());
             }
             if feature_settings() && !select_features(world, plan)? { return Ok(()); }
             if press(world, plan, "工程 3D")? { plan.author = Some(current); plan.advance(Phase::Await); }
         }
         Phase::Await => {
+            // 原按钮在下一帧切换模式。直接报告业务拒绝原因，避免误等编译超时。
+            let mode = world.resource::<ViewportModeState>();
+            if mode.selected != ViewportMode::EmbeddedWorld {
+                return Err(format!("工程 3D 点击未完成模式切换：{}", mode.status));
+            }
             let expected = plan.backend();
             let status = world.resource::<super::EmbeddedStatus>();
             if let Some(error) = &status.error { return Err(error.clone()); }
@@ -310,22 +321,23 @@ fn feature_layout(world: &mut World) -> Result<Value, String> {
     }))
 }
 
-/// 仅在本轮固定夹具的一次截图阶段读取原节点；Name用于验收定位，不进入产品布局逻辑。
+/// 窄窗截图只核对中央场景画布。共享视口的 GLB 控件使用相同名称。
 fn narrow_layout(world: &mut World) -> Result<Value, String> {
+    let viewport = world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world)
+        .map_err(|_| "窄窗缺少唯一中央场景视口")?;
     let roots: Vec<_> = world.query::<(Entity, &Name, &ChildOf, &Node, &ComputedNode, &UiGlobalTransform, &InheritedVisibility)>()
-        .iter(world).filter(|(_, name, ..)| matches!(name.as_str(), "场景编辑器XYZ方向轴" | "视口着色"))
-        .map(|(entity, name, parent, node, computed, transform, visible)|
-            (entity, name.as_str().to_owned(), parent.parent(), node.clone(), computed.size(), transform.translation, visible.get()))
+        .iter(world).filter(|(_, name, parent, ..)| parent.parent() == viewport
+            && matches!(name.as_str(), "视口方向轴" | "视口着色"))
         .collect();
-    let find = |name: &str| {
-        let matches: Vec<_> = roots.iter().filter(|root|root.1 == name).collect();
-        if matches.len() != 1 { return Err(format!("窄窗缺少唯一原节点：{name}")); }
-        Ok(matches[0])
+    let find = |label: &str| {
+        let mut matches = roots.iter().filter(|(_, name, ..)| name.as_str() == label);
+        match (matches.next(), matches.next()) {
+            (Some(root), None) => Ok(root),
+            _ => Err(format!("窄窗缺少唯一原节点：{label}")),
+        }
     };
-    let axis = find("场景编辑器XYZ方向轴")?;
+    let axis = find("视口方向轴")?;
     let shading = find("视口着色")?;
-    if axis.2 != shading.2 { return Err("XYZ 与着色栏不属于同一真实中央视口".into()); }
-    let viewport = axis.2;
     let node = world.get::<ComputedNode>(viewport).ok_or("中央视口尚未完成真实布局")?;
     let center = world.get::<UiGlobalTransform>(viewport).ok_or("中央视口缺少真实坐标")?.translation;
     let rect = Rect::from_center_size(center, node.size());
@@ -337,18 +349,19 @@ fn narrow_layout(world: &mut World) -> Result<Value, String> {
     let projection = world.resource::<standalone::viewport_projection::ViewportHostProjection>();
     if projection.layout != Some((node.size(), center)) { return Err("测得的XYZ父节点不是生产系统当前投影的视口".into()); }
     let mut controls = Vec::new();
-    for (root, top) in [(shading, 8.), (axis, 42.)] {
-        let bounds = Rect::from_center_size(root.5, root.4);
+    for ((entity, name, _, control, computed, transform, visible), top) in [(shading, 8.), (axis, 42.)] {
+        let name = name.as_str();
+        let bounds = Rect::from_center_size(transform.translation, computed.size());
         let top_inset = (bounds.min.y - rect.min.y) * inverse_scale;
         let right_inset = (rect.max.x - bounds.max.x) * inverse_scale;
-        if !root.6 || root.3.display == Display::None || root.3.position_type != PositionType::Absolute
-            || root.3.top != px(top) || root.3.right != px(8) || root.3.bottom != Val::Auto
+        if !visible.get() || control.display == Display::None || control.position_type != PositionType::Absolute
+            || control.top != px(top) || control.right != px(8) || control.bottom != Val::Auto
             || !bounds.min.is_finite() || !bounds.max.is_finite() || bounds.size().min_element() <= 0.
             || bounds.min.x < rect.min.x || bounds.max.y > rect.max.y
             || (top_inset - top).abs() > 2. || (right_inset - 8.).abs() > 2. {
-            return Err(format!("窄窗原控件未保持右上角：{}，top={top_inset} right={right_inset}", root.1));
+            return Err(format!("窄窗原控件未保持右上角：{name}，top={top_inset} right={right_inset}"));
         }
-        controls.push(json!({"name":root.1,"entity":format!("{:?}",root.0),
+        controls.push(json!({"name":name,"entity":format!("{entity:?}"),
             "physical_rect":[bounds.min.x,bounds.min.y,bounds.max.x,bounds.max.y],
             "logical_top_inset":top_inset,"logical_right_inset":right_inset}));
     }

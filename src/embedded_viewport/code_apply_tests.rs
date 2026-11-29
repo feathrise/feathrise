@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::embedded_viewport::{code_apply, resources::{CodeApply, CodeApplyStage}};
-use crate::native_play::{CodeApplyState, CodeApplyStatus};
+use crate::native_play::{CodeApplyState, CodeApplyStatus, ProjectBuildBackend};
 use feathrise_editor_protocol::Envelope;
 use feathrise_editor_surface_model::SurfacePresetEditorState;
 
@@ -53,6 +53,7 @@ fn fixture(resume_playing: bool) -> Fixture {
     });
     let mut world = World::new();
     world.insert_resource(Settings { target: project.root.join("unused-target"), project });
+    world.insert_resource(ProjectBuildBackend::Dx);
     world.init_resource::<ViewportModeState>();
     world.init_resource::<Messages<SavedPlayFeedback>>();
     world.init_resource::<EmbeddedSnapshotState>();

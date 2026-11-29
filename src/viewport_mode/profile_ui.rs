@@ -28,6 +28,10 @@ pub(super) fn mount(header: &mut ChildSpawnerCommands, font: &Handle<Font>, diag
     ));
 }
 
+fn selector_caption(profile: ProjectBuildProfile, backend: &str) -> String {
+    format!("{} · {backend} ▼", profile.label())
+}
+
 fn mount_selector(selector: &mut ChildSpawnerCommands, font: &Handle<Font>, diagnostics: bool) {
     selector.spawn((
         InteractionButton, ProfileToggle, Name::new("启动配置"),
@@ -39,7 +43,7 @@ fn mount_selector(selector: &mut ChildSpawnerCommands, font: &Handle<Font>, diag
         },
         BackgroundColor(c::BUTTON_DEV_SMALL_NORMAL), BorderColor::all(c::COPPER_BORDER_WEAK),
     )).with_child((
-        ProfileLabel(None), Text::new("Debug · DX ▼"),
+        ProfileLabel(None), Text::new(selector_caption(ProjectBuildProfile::default(), ProjectBuildBackend::default().label())),
         TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
         TextColor(c::TEXT_PRIMARY), TextLayout::no_wrap(), Pickable::IGNORE,
     ));
@@ -195,7 +199,7 @@ pub(super) fn present(
     }
     for (label, mut text) in &mut labels {
         let caption = match label.0 {
-            None => format!("{} · {} ▼", launch.profile.label(), locale.editor_label(backend.label())),
+            None => selector_caption(launch.profile, locale.editor_label(backend.label())),
             Some(profile) => format!("{} {}", if profile == launch.profile { "✓" } else { "  " }, profile.label()),
         };
         if text.as_str() != caption { **text = caption; }
