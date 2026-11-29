@@ -20,6 +20,14 @@ pub(super) struct WorldMesh {
     screen: [Option<ScreenIndex>; 3],
 }
 
+fn point_ray_depth(point: Vec3, ray: Ray3d) -> (f64, f64) {
+    let direction = ray.direction.as_dvec3();
+    let distance = (point.as_dvec3() - ray.origin.as_dvec3()).dot(direction) / direction.length_squared();
+    // 世界标记由 f32 投影，局部射线使用 f64；只容忍原有世界坐标的舍入误差。
+    let epsilon = 0.00005 + distance.abs().max(f64::from(point.abs().max_element())) * f64::from(f32::EPSILON) * 2.0;
+    (distance, epsilon)
+}
+
 pub(super) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
     let geometry = record.asset_target.editable_geometry()?;
     let translation = Vec3::from_array(record.translation);
@@ -137,16 +145,17 @@ impl WorldMesh {
             }).collect(),
         }
     }
-    fn nearest_face_within(&self, ray: Ray3d, max_distance: f32) -> Option<(usize, f32)> {
+    fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
         let half_mm = 2_000.0 / self.scale.as_dvec3();
         // 射线逆变换后方向保留尺度，交距参数继续以世界米计，非均匀缩放也可比较遮挡。
-        let origin = (self.inverse_rotation * (ray.origin.as_dvec3() - self.translation.as_dvec3())) * half_mm;
-        let direction = (self.inverse_rotation * ray.direction.as_dvec3()) * half_mm;
-        let (triangle, distance) = self.geometry.nearest_triangle(origin, direction, f64::from(max_distance))?;
-        Some((self.geometry.triangles_with_faces()[triangle].0, distance as f32))
+        let origin = (self.inverse_rotation * (origin - self.translation.as_dvec3())) * half_mm;
+        let direction = (self.inverse_rotation * direction) * half_mm;
+        let (triangle, distance) = self.geometry.nearest_triangle(origin, direction, max_distance)?;
+        Some((self.geometry.triangles_with_faces()[triangle].0, distance))
     }
     pub fn nearest_face(&self, ray: Ray3d) -> Option<(usize, f32)> {
-        self.nearest_face_within(ray, f32::INFINITY)
+        self.nearest_face_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY)
+            .map(|(face, distance)| (face, distance as f32))
     }
     pub fn visible(&self, camera: MoveCamera, point: Vec3) -> bool {
         camera.project(point).is_some_and(|screen| self.visible_at(camera, point, screen))
@@ -155,11 +164,12 @@ impl WorldMesh {
         let Some(ray) = camera.ray(screen) else {
             return false;
         };
-        let distance = (point - ray.origin).dot(*ray.direction);
-        // 世界标记由 f32 投影，局部射线使用 f64。量级舍入容差避免把原表面的边判为隐藏。
-        let epsilon = 0.00005 + distance.abs().max(point.abs().max_element()) * f32::EPSILON * 2.0;
+        let (distance, epsilon) = point_ray_depth(point, ray);
         let limit = distance - epsilon;
-        limit <= 0.0 || self.nearest_face_within(ray, limit).is_none_or(|(_, hit)| hit >= limit)
+        let direction = ray.direction.as_dvec3();
+        // 保留观察方向和近面起点深度，由已知几何点锚定射线，避免投影往返将轮廓角移出前方包围盒。
+        let origin = point.as_dvec3() - direction * distance;
+        limit <= 0.0 || self.nearest_face_within(origin, direction, limit).is_none_or(|(_, hit)| hit >= limit)
     }
     pub fn center(&self, kind: MeshElementKind, index: usize) -> Vec3 {
         let mut sum = DVec3::ZERO;
@@ -181,7 +191,16 @@ impl WorldMesh {
             self.geometry.face_triangles(index)?
                 .iter()
                 .map(|&[a, b, c]| (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0)
-                .find(|&point| self.visible(camera, point))
+                .find(|&point| {
+                    let Some(ray) = camera.project(point).and_then(|screen| camera.ray(screen)) else {
+                        return false;
+                    };
+                    let (distance, epsilon) = point_ray_depth(point, ray);
+                    // 标记必须能由正常点击命中同一处表面，侧朝视线的零面积三角不显示标记。
+                    self.nearest_face(ray).is_some_and(|(face, hit)| {
+                        face == index && (f64::from(hit) - distance).abs() <= epsilon
+                    })
+                })
         } else {
             let point = self.center(kind, index);
             self.visible(camera, point).then_some(point)

@@ -9,7 +9,9 @@ fn front_camera(orthographic: bool, inverse_scale: f32) -> MoveCamera {
         &SceneEditorState { orthographic, ..default() },
         &SceneEditorViewportState {
             _image: default(), camera: Entity::PLACEHOLDER,
-            center: Vec3::ZERO, scene_center: Vec3::ZERO, scene_half_extents: Vec3::splat(10.0),
+            center: Vec3::ZERO, scene_center: Vec3::ZERO,
+            // 高度给动态近面留出可分辨的深度，正面观察的 Z 量程仍为 ±10 米。
+            scene_half_extents: Vec3::new(10.0, 1000.0, 10.0),
             extent: 8.0, yaw: 0.0, pitch: 0.0, framed_scene_id: None,
             render_size: UVec2::new((800.0 / inverse_scale) as u32, (600.0 / inverse_scale) as u32),
         },
@@ -71,19 +73,24 @@ fn face_pick_keeps_partially_clipped_surfaces_in_both_actual_projections() {
     for orthographic in [false, true] {
         for inverse_scale in [1.0, 0.5] {
             let camera = front_camera(orthographic, inverse_scale);
+            let clip = if orthographic { Vec3::ZERO } else { Vec3::Z };
+            let boundary = camera.unproject(clip).unwrap();
             let mut before = record();
-            before.translation = [0.0, 0.0, if orthographic { -75.0 } else { 7.8 }];
+            before.translation = boundary.to_array();
             before.yaw_degrees = 45.0;
             if !orthographic {
                 before.asset_target = ScenePlacementAssetTarget::Cuboid {
                     size_mm: [200; 3], color_srgb: [160; 3], roughness_milli: 700, collision: true,
                 };
+                // 透视近面随缩放改变，以近面到反向深度 0.5 的距离缩放样本，保留有效视口内命中。
+                let near_depth = boundary.distance(camera.unproject(Vec3::Z * 0.5).unwrap());
+                before.scale = [near_depth / 0.2; 3];
             }
             let mesh = world_mesh(&before).unwrap();
             assert!(mesh.vertices.iter().any(|&point| camera.project(point).is_none()));
             assert!(mesh.vertices.iter().any(|&point| camera.project(point).is_some()));
             let local = if orthographic { Vec3::new(0.5, 0.2, 1.0) } else { Vec3::new(-0.05, 0.02, -0.1) };
-            let point = Vec3::from_array(before.translation) + Quat::from_rotation_y(45.0_f32.to_radians()) * local;
+            let point = boundary + Quat::from_rotation_y(45.0_f32.to_radians()) * (local * Vec3::from_array(before.scale));
             let cursor = camera.project(point).unwrap();
             assert!(cursor.abs().max_element() < 0.5, "样本必须在实际视口内");
             let ray = camera.ray(cursor).unwrap();
@@ -105,7 +112,9 @@ fn face_pick_keeps_near_clipping_and_front_surface_occlusion() {
         assert_eq!(mesh.pick(MeshElementKind::Face, camera, Vec2::ZERO), Some(5));
         assert!(!mesh.visible(camera, Vec3::new(0.0, 0.0, -1.0)), "后面仍被同一真实前面遮挡");
 
-        before.translation[2] = if orthographic { 73.95 } else { 7.9 };
+        let near_z = camera.unproject(Vec3::Z).unwrap().z;
+        before.translation[2] = near_z + 0.0004;
+        before.scale = [0.01; 3];
         before.asset_target = ScenePlacementAssetTarget::Cuboid {
             size_mm: [20; 3], color_srgb: [160; 3], roughness_milli: 700, collision: true,
         };

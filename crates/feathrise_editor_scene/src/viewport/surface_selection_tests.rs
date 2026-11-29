@@ -240,9 +240,10 @@ fn same_scene_same_layer_delayed_surface_overlay_cannot_be_adopted_by_another_ca
         .unwrap();
     let count = app.world().resource::<Assets<Image>>().len();
     let completion = previous.clone();
+    let pool = AsyncComputeTaskPool::get();
     app.world_mut()
         .resource_mut::<SurfaceSelectionOverlay>()
-        .task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        .task = Some(pool.spawn_local(async move {
         (
             completion,
             build_overlay(&pairs(&[[0; 4]]), &[255, 0, 0, 0], [1, 1], 0),
@@ -267,21 +268,11 @@ fn same_scene_same_layer_delayed_surface_overlay_cannot_be_adopted_by_another_ca
     app.world_mut()
         .resource_mut::<SceneEditorState>()
         .terrain_canvas_target = Some(next.clone());
-    // 固定次数推进真实异步完成；不无限轮询，不把测试等待放进生产系统。
-    for _ in 0..100 {
-        app.update();
-        if app
-            .world()
-            .resource::<SurfaceSelectionOverlay>()
-            .task
-            .is_none()
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    // 在切换画布后由夹具推进旧任务，验收采用顺序，无需等待共享 worker 调度。
+    pool.with_local_executor(|executor| assert!(executor.try_tick()));
+    app.update();
     let state = app.world().resource::<SurfaceSelectionOverlay>();
-    assert!(state.task.is_none(), "小型覆盖worker应在有限测试窗口内完成");
+    assert!(state.task.is_none(), "旧任务完成后应由正式系统腾出槽位");
     assert_eq!(state.applied.as_ref(), Some(&previous));
     assert_eq!(state.image.as_ref(), Some(&image));
     assert_eq!(
