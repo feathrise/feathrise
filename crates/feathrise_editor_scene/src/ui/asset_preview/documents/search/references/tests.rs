@@ -1,5 +1,6 @@
 //! 引用字段、真实原文范围、子资源、JSON失败及有限后台扫描回归。
 
+use feathrise_editor_assets::json_fields::AuthoredJsonDocument;
 use feathrise_editor_ui::UiInteraction;
 use super::super::super::resources::DocumentState;
 use super::super::{
@@ -19,7 +20,14 @@ use bevy::{
 use std::sync::{Arc, atomic::AtomicBool};
 
 fn hits(source: &str, path: &str) -> Vec<Hit> {
-    match_json(source, path, 1024, &AtomicBool::new(false)).unwrap()
+    match_json(
+        source,
+        path,
+        AuthoredJsonDocument::Generic,
+        1024,
+        &AtomicBool::new(false),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -61,23 +69,27 @@ fn references_escapes_duplicates_unicode_and_real_lines() {
 
 #[test]
 fn references_invalid_json_is_atomic_and_cancellable() {
+    let document = AuthoredJsonDocument::Generic;
     let cancel = AtomicBool::new(false);
     for source in [
         r#"{"path":"a.glb","bad":}"#,
         r#"{"path":"a.glb"} trailing"#,
         r#"{"path":"a.glb","path":"\ud800"}"#,
     ] {
-        assert!(match_json(source, "a.glb", 1, &cancel).is_err());
+        assert!(match_json(source, "a.glb", document, 1, &cancel).is_err());
     }
     let deep = format!("{}0{}", "[".repeat(150), "]".repeat(150));
-    assert!(match_json(&deep, "a.glb", 1, &cancel).is_err());
+    assert!(match_json(&deep, "a.glb", document, 1, &cancel).is_err());
     let long = format!("{{\"{}_path\":\"a.glb\"}}", "x".repeat(1024));
-    assert!(match_json(&long, "a.glb", 1, &cancel).is_err());
+    assert!(match_json(&long, "a.glb", document, 1, &cancel).is_err());
     let source = r#"{"path":"a.glb","path":"a.glb"}"#;
-    assert_eq!(match_json(source, "a.glb", 1, &cancel).unwrap().len(), 1);
-    assert!(match_json(source, "a.glb", 1, &AtomicBool::new(true)).is_err());
+    assert_eq!(
+        match_json(source, "a.glb", document, 1, &cancel).unwrap().len(),
+        1,
+    );
+    assert!(match_json(source, "a.glb", document, 1, &AtomicBool::new(true)).is_err());
     let large = format!("{}{{\"path\":\"a.glb\"}}", " ".repeat(256 * 1024));
-    assert!(match_json(&large, "a.glb", 1, &cancel).is_err());
+    assert!(match_json(&large, "a.glb", document, 1, &cancel).is_err());
 }
 
 #[test]
@@ -117,6 +129,78 @@ fn references_worker_scans_config_scenes_only_and_drafts_win() {
         std::fs::read_to_string(fixture.0.join("config/draft.json")).unwrap(),
         r#"{"asset_path":"other.glb"}"#
     );
+}
+
+#[test]
+fn references_worker_finds_formal_animation_paths_with_original_locations() {
+    let fixture = Fixture::new();
+    let placements_path = "scenes/a/placements.scene_placements.json";
+    let controller_path = "config/角色.animation_controller.json";
+    let model_path = "models/动作.glb";
+    let placements = r#"{
+  "schema_version":2, "scene_id":"SCENE-a", "placements":[{
+    "id":"角色", "asset_path":"models/角色.glb",
+    "asset_target":{"kind":"scene0","animation_controller":"config/\u89d2\u8272.animation_controller.json"},
+    "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1],
+    "notes":{"asset_target":{"animation_controller":"config/角色.animation_controller.json"}},
+    "asset_target/animation_controller":"config/角色.animation_controller.json"
+  }]
+}"#;
+    let controller = r#"{
+  "schema_version":1, "preview_model":"models/动作.glb", "upper_body_root":"models/动作.glb",
+  "parameters":[], "layers":[{"kind":"base","initial":"turn","transitions":[],"states":[
+    {"id":"turn","name":"转身","clip":{"path":"models/动作.glb","name":"models/动作.glb"},"looping":true,"position":[0,0],"mask":"full_body"}
+  ]}]
+}"#;
+    let generic_path = "config/普通.json";
+    let generic = r#"{"asset_target":{"animation_controller":"config/角色.animation_controller.json"},"preview_model":"models/动作.glb","custom_path":"models/动作.glb#Animation1"}"#;
+    fixture.write(placements_path, placements);
+    fixture.write(controller_path, controller);
+    fixture.write(generic_path, generic);
+    fixture.write(model_path, "只读查询不解析动作文件");
+    fixture.write("notes/other.json", generic);
+
+    let query = |target| {
+        let mut request = fixture.request(target);
+        request.references = true;
+        let result = search(request);
+        assert!(result.references && result.error.is_empty() && !result.limited && result.skipped == 0);
+        result
+    };
+    let controller_uses = query(controller_path);
+    let model_uses = query(model_path);
+    assert_eq!((controller_uses.hits, model_uses.hits), (1, 3));
+
+    // 查找引用仍包含普通 JSON 的路径字段；同名文字和带斜杠的单个键不会冒充正式引用。
+    for (result, path, text, target, pointers) in [
+        (
+            &controller_uses,
+            placements_path,
+            placements,
+            controller_path,
+            &["/placements/0/asset_target/animation_controller"][..],
+        ),
+        (
+            &model_uses,
+            controller_path,
+            controller,
+            model_path,
+            &["/preview_model", "/layers/0/states/0/clip/path"][..],
+        ),
+        (&model_uses, generic_path, generic, model_path, &["/custom_path"][..]),
+    ] {
+        let file = result.files.iter().find(|file| file.path == path).unwrap();
+        assert_eq!(file.hits.len(), pointers.len());
+        for (hit, pointer) in file.hits.iter().zip(pointers) {
+            assert_eq!(hit.snippet, *pointer);
+            let value: String = serde_json::from_str(&text[hit.range.clone()]).unwrap();
+            assert_eq!(value.split('#').next(), Some(target));
+            let prefix = &text[..hit.range.start];
+            assert_eq!(hit.line, prefix.bytes().filter(|&byte| byte == b'\n').count() + 1);
+            assert_eq!(hit.column, prefix.rsplit('\n').next().unwrap().chars().count() + 1);
+        }
+        assert_eq!(std::fs::read(fixture.0.join(path)).unwrap(), text.as_bytes());
+    }
 }
 
 #[test]

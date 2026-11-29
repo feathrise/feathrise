@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(in super::super) fn match_json(
     source: &str,
     target: &str,
+    document: AuthoredJsonDocument,
     maximum: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<Hit>, String> {
-    parse_json(source, Some(target), AuthoredJsonDocument::Generic, maximum, cancel).map(|(hits, _, _)| hits)
+    parse_json(source, Some(target), document, maximum, cancel).map(|(hits, _, _)| hits)
 }
 
 pub(in super::super) fn collect_json(

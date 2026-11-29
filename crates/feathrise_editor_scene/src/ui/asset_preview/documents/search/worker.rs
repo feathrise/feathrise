@@ -4,6 +4,7 @@ use super::super::{io, navigation, source};
 use super::{constants::*, missing_assets, references, types::*};
 use crate::asset_catalog::document_format;
 use bevy::tasks::AsyncComputeTaskPool;
+use feathrise_editor_assets::json_fields::AuthoredJsonDocument;
 use std::{
     path::{Component, Path},
     sync::atomic::Ordering,
@@ -152,14 +153,18 @@ async fn add_file(
             Ok((hits, limited)) => { result.limited |= limited; Ok(hits) }
             Err(error) => Err(error),
         }
-    } else { AsyncComputeTaskPool::get()
-        .spawn(async move {
-            match regex {
-                Some(regex) => Ok(match_text(&regex, &text, maximum, &cancel)),
-                None => references::match_json(&text, &target, maximum, &cancel),
-            }
-        })
-        .await };
+    } else {
+        // 磁盘文件和打开的草稿都按原路径识别，沿用缺失检查的正式字段规则。
+        let document = AuthoredJsonDocument::from_path(Path::new(&path));
+        AsyncComputeTaskPool::get()
+            .spawn(async move {
+                match regex {
+                    Some(regex) => Ok(match_text(&regex, &text, maximum, &cancel)),
+                    None => references::match_json(&text, &target, document, maximum, &cancel),
+                }
+            })
+            .await
+    };
     let Ok(hits) = hits else {
         result.skipped += 1; // 非法/过深JSON整份跳过，原文件和草稿都不变。
         return;
