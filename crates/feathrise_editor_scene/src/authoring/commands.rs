@@ -210,10 +210,16 @@ pub struct SceneObjectFolderRename {
 }
 
 impl SceneObjectFolderRename {
-    pub(crate) fn apply(&self, folders: &mut Arc<super::placement_folders::PlacementFolders>, undoing: bool) -> Result<(), String> {
-        if !self.explicit { return Ok(()); }
-        let (before, after) = if undoing { (&self.after, &self.before) } else { (&self.before, &self.after) };
-        Arc::make_mut(folders).rename(before, after)
+    pub(crate) fn apply(
+        &self, folders: &mut Arc<super::placement_folders::PlacementFolders>, undoing: bool,
+    ) -> Result<(&str, &str), String> {
+        let (before, after) = if undoing {
+            (self.after.as_str(), self.before.as_str())
+        } else {
+            (self.before.as_str(), self.after.as_str())
+        };
+        if self.explicit { Arc::make_mut(folders).rename(before, after)?; }
+        Ok((before, after)) // 场景树使用与作者数据相同的改名方向。
     }
 }
 

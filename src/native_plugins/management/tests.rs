@@ -70,24 +70,32 @@ fn legacy_archive_refuses_a_link_to_another_directory() {
     fs::write(target.join("owner-data"), b"unrelated-must-survive").unwrap();
     let link = fixture.project().join("plugins/linked-package");
     fs::create_dir_all(link.parent().unwrap()).unwrap();
+    link_directory(&link, &target);
+    let result = packages::stage_at(&fixture.roots, PluginScope::Project, ManagementCommand::Remove { id: "fixture.legacy".into() });
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(fs::read(target.join("owner-data")).unwrap(), b"unrelated-must-survive");
+    unlink_directory(&link);
+}
+
+fn link_directory(link: &Path, target: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // Junction无需开发者模式，创建与移除均只操作本测试owner目录内的确切路径。
         let result = std::process::Command::new("cmd.exe")
-            .args(["/D", "/C", "mklink", "/J"]).arg(&link).arg(&target)
+            .args(["/D", "/C", "mklink", "/J"]).arg(link).arg(target)
             .creation_flags(0x08000000).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let result = packages::stage_at(&fixture.roots, PluginScope::Project, ManagementCommand::Remove { id: "fixture.legacy".into() });
-    assert!(result.is_err(), "{result:?}");
-    assert_eq!(fs::read(target.join("owner-data")).unwrap(), b"unrelated-must-survive");
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+fn unlink_directory(link: &Path) {
     #[cfg(windows)]
-    fs::remove_dir(&link).unwrap();
+    fs::remove_dir(link).unwrap();
     #[cfg(unix)]
-    fs::remove_file(&link).unwrap();
+    fs::remove_file(link).unwrap();
 }
 
 struct Fixture {
@@ -1048,6 +1056,41 @@ fn corrupt_global_object_does_not_hide_other_valid_plugin() {
     let discovery = super::super::loader::discover_with_roots(&f.roots).unwrap();
     assert_eq!(discovery.packages.len(), 1);
     assert_eq!(discovery.packages[0].manifest.id, "fixture.second");
+}
+
+#[test]
+fn invalid_global_object_path_does_not_hide_other_plugins() {
+    let f = Fixture::new();
+    f.install(PluginScope::Global, "first", "fixture.first", "1.0.0");
+    f.install(PluginScope::Global, "second", "fixture.second", "1.0.0");
+    let first = f.global_path("fixture.first");
+    let second = f.global_path("fixture.second");
+    let second_bytes = fs::read(&second).unwrap();
+    let index = f.roots.global.join("index.json");
+    let index_bytes = fs::read(&index).unwrap();
+    let object_dir = first.parent().unwrap();
+    let relocated = f.root.join("relocated-object");
+    fs::rename(object_dir, &relocated).unwrap();
+    link_directory(object_dir, &relocated);
+
+    // 单个全局版本路径拒绝后，管理和工程发现仍采用其他已核验的对象。
+    let catalog = f.catalog(PluginScope::Global);
+    let discovery = super::super::loader::discover_with_roots(&f.roots).unwrap();
+    unlink_directory(object_dir);
+    fs::rename(&relocated, object_dir).unwrap();
+
+    assert_eq!(catalog.entries.len(), 2, "{:?}", catalog.warnings);
+    assert_eq!(catalog.entries[0].id, "fixture.first");
+    assert!(catalog.entries[0].error.is_some());
+    assert_eq!(catalog.entries[1].id, "fixture.second");
+    assert!(catalog.entries[1].error.is_none());
+    assert!(discovery.states["fixture.first"].contains("加载失败"));
+    assert_eq!(discovery.packages.len(), 1);
+    assert_eq!(discovery.packages[0].manifest.id, "fixture.second");
+    assert_eq!(fs::read(&second).unwrap(), second_bytes);
+    assert_eq!(fs::read(index).unwrap(), index_bytes);
+    let restored = super::super::loader::discover_with_roots(&f.roots).unwrap();
+    assert_eq!(restored.packages.len(), 2);
 }
 
 #[test]

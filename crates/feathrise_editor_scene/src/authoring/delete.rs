@@ -9,7 +9,7 @@ use bevy::tasks::IoTaskPool; // 目录扫描、JSON读写和文件夹移动全�
 use bevy::tasks::futures::check_ready; // 主线程只非阻塞探测单一删除任务。
 use feathrise_scene_content::{
     ActiveDynamicScene, GENERATED_SCENE_ID_PREFIX, SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneCatalogEntry,
-    SceneId, SceneManifestAsset, ScenePortalsAsset,
+    SceneId, SceneManifestAsset, ScenePortalsAsset, authoring_io::read_json_file,
 }; // 删除严格复用正式目录、传送图和版本契约。
 use feathrise_scene_core::state::ScenePhase; // 只有安全到达HN-01后才允许移动当前场景目录。
 
@@ -24,7 +24,6 @@ use crate::types::{DeletedScene, SceneBrowserItem, SceneDeletionMode, SceneDelet
 
 #[cfg(test)]
 const FALLBACK_SCENE_ID: &str = "HN-01"; // 文件事务测试使用受保护的开封正式场景作为保留目录项。
-const MAX_REFERENCE_SCAN_SCENES: usize = 4_096; // 删除前最多检查四千零九十六个场景，超限明确拒绝而不无界扫描。
 const MAX_TRASH_NAME_ATTEMPTS: u32 = 10_000; // 同一毫秒回收目录碰撞具有固定最坏尝试次数。
 
 /// 从正式目录入口构造受限删除请求；专用场景和自定义宽目录在弹框出现前即被拒绝。
@@ -73,19 +72,12 @@ fn next_trash_destination(
     )) // 异常目录风暴下安全拒绝。
 }
 
-/// 删除前扫描其他场景的正式传送图，防止发布悬空跨场景目标。
+/// 在单一后台事务中逐项检查其他场景的正式传送图，防止发布悬空跨场景目标。
 fn ensure_no_incoming_portals(
     asset_root: &Path,           // 所有相对作者路径都从同一assets根解析。
     catalog: &SceneCatalogAsset,   // 使用准备改写的同一目录快照。
     target: &SceneDeletionRequest, // 查找指向当前删除目标的外部引用。
 ) -> Result<BTreeSet<SceneId>, String> {
-    if catalog.scenes.len() > MAX_REFERENCE_SCAN_SCENES {
-        return Err(format!(
-            "场景目录共有{}项，超过删除引用检查上限{}项",
-            catalog.scenes.len(),
-            MAX_REFERENCE_SCAN_SCENES
-        )); // 不以一次删除请求启动无界文件IO。
-    }
     let mut absent = BTreeSet::new();
     for entry in catalog
         .scenes
@@ -223,10 +215,7 @@ fn delete_scene_with_cleanup(
             if source.file_name().is_none_or(|name| name != request.scene_id.as_str()) {
                 // 名称目录可能与显示名不同，使用清单里的稳定 ID 确认真正的拥有者。
                 let path = safe_asset_path(asset_root, &entry.manifest_path())?;
-                let bytes = std::fs::read(&path)
-                    .map_err(|error| format!("读取场景清单{}失败：{error}", path.display()))?;
-                let manifest: SceneManifestAsset = serde_json::from_slice(&bytes)
-                    .map_err(|error| format!("解析场景清单{}失败：{error}", path.display()))?;
+                let manifest: SceneManifestAsset = read_json_file(&path)?; // 沿用 SDK 兼容外部工具写入的 UTF-8 BOM。
                 if manifest.id != request.scene_id {
                     return Err(format!("场景目录{}的清单不属于{}，已拒绝删除", request.folder, request.scene_id));
                 }
@@ -756,6 +745,10 @@ mod tests {
             scenes: vec![fallback, target.clone()],
         };
         write_fixture(root.path(), &catalog, Vec::new());
+        let manifest_path = root.path().join(target.manifest_path());
+        let mut manifest_bytes = b"\xef\xbb\xbf".to_vec();
+        manifest_bytes.extend(std::fs::read(&manifest_path).unwrap());
+        std::fs::write(&manifest_path, &manifest_bytes).unwrap(); // 外部工具写入的 BOM 不能影响目录所有者识别。
         atomic_write_json(
             &root.path().join(SCENE_FOLDER_ASSET_PATH),
             &SceneFolderDocument {
@@ -776,11 +769,11 @@ mod tests {
         let request = scene_deletion_request(&target).unwrap();
         let deleted = move_scene_to_trash_at(root.path(), &request).expect("可恢复删除应成功");
         assert!(!root.path().join(&request.folder).exists()); // 正式私有目录不再可被运行时发现。
-        assert!(
-            root.path()
-                .join(deleted.trash_folder.as_ref().unwrap())
-                .is_dir()
-        ); // 原始全目录保留在可恢复位置。
+        let backup = root.path().join(deleted.trash_folder.as_ref().unwrap());
+        assert_eq!(
+            std::fs::read(backup.join(manifest_path.file_name().unwrap())).unwrap(),
+            manifest_bytes
+        ); // 回收保留清单原字节用于恢复。
         let catalog_path = root.path().join(SCENE_CATALOG_ASSET_PATH);
         let catalog_bytes = std::fs::read(&catalog_path).expect("读取删除后目录");
         let updated = decode_scene_catalog(&catalog_path, &catalog_bytes).expect("解析删除后目录");
@@ -865,14 +858,13 @@ mod tests {
     }
 
     #[test]
-    fn incoming_portal_reference_blocks_deletion_without_moving_or_rewriting() {
+    fn large_catalog_checks_incoming_portals_before_deletion() {
         let root = TestAssetRoot::new("incoming-reference");
         let fallback = entry("HN-01", "开封城郊");
-        let stale = entry("SCENE-stale", "已手动删除的场景"); // 先跳过缺失目录后仍需继续扫描有效来源。
         let target = entry("SCENE-linked", "被引用场景");
-        let catalog = SceneCatalogAsset {
+        let mut catalog = SceneCatalogAsset {
             schema_version: SCENE_SCHEMA_VERSION,
-            scenes: vec![stale.clone(), fallback, target.clone()], // 缺失项先于包含入向引用的场景。
+            scenes: vec![fallback.clone(), target.clone()],
         };
         let portal = ScenePortalRecord {
             terrain_binding: None,
@@ -887,15 +879,18 @@ mod tests {
             arrow_degrees: 0.0,
         };
         write_fixture(root.path(), &catalog, vec![portal]);
-        std::fs::remove_dir_all(root.path().join(&stale.folder))
-            .expect("模拟手动删除另一个场景目录"); // 例外只跳过该项，不提前宣告无入向引用。
+        // 模拟已手动删除的私有目录，让真实引用排在原来的 4096 项限制之后。
+        drop(catalog.scenes.splice(0..0, (0..4096).map(|index| {
+            entry(&format!("SCENE-stale-{index}"), "已手动删除的场景")
+        })));
         let catalog_path = root.path().join(SCENE_CATALOG_ASSET_PATH);
+        atomic_write_json(&catalog_path, &catalog).unwrap();
         let original_catalog = std::fs::read(&catalog_path).expect("读取原目录快照");
 
         let request = scene_deletion_request(&target).unwrap();
         for mode in [SceneDeletionMode::Recycle, SceneDeletionMode::Permanent] {
             let error = delete_scene_at(root.path(), &request, mode).expect_err("两种删除方式都必须拦截外部引用");
-            assert!(error.contains("通往被引用场景")); // 永久删除不能绕过原保护门。
+            assert!(error.contains("通往被引用场景"), "{error}"); // 两种方式都必须扫描到真实引用。
         }
         assert!(root.path().join(&request.folder).is_dir()); // 校验失败时私有文件夹绝不移动。
         assert_eq!(
@@ -903,6 +898,14 @@ mod tests {
             original_catalog
         ); // 校验失败时目录字节也不发生变化。
         assert!(!root.path().join("scenes/.trash").exists()); // 引用门在创建回收区之前就终止事务。
+
+        let portals_path = root.path().join(fallback.portals_path());
+        let mut portals: ScenePortalsAsset = read_json_file(&portals_path).unwrap();
+        portals.portals.clear();
+        atomic_write_json(&portals_path, &portals).unwrap();
+        let deleted = move_scene_to_trash_at(root.path(), &request).unwrap();
+        assert!(root.path().join(deleted.trash_folder.unwrap()).is_dir());
+        assert!(!root.path().join(&request.folder).exists());
     }
 
     #[test]

@@ -197,10 +197,54 @@ fn folder_rename_preserves_members_and_empty_folders_in_one_history() {
         for (undoing, name) in [(true, "旧文件夹"), (false, "新文件夹")] {
             editor.undo_requested = undoing;
             editor.redo_requested = !undoing;
-            state.apply_metadata_history(&mut session, &mut editor, undoing);
+            state.apply_metadata_history(&mut session, &mut editor, None, undoing);
             while state.managing() { state.write_metadata(&mut session, &browser, None); }
             assert_folder(&session, name);
         }
+    }
+}
+
+#[test]
+fn folder_rename_history_keeps_selection_and_expansion_with_the_branch() {
+    let mut app = app(130, "旧文件夹");
+    app.add_plugins(AssetPlugin::default())
+        .init_resource::<crate::ui::placement_water::PlacementInstanceIndex>();
+    crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        Arc::make_mut(&mut session.draft.as_mut().unwrap().object_folders).insert("旧文件夹".into());
+        let mut browser = app.world_mut().resource_mut::<EditorGltfBrowserState>();
+        browser.selected_placement_id = None;
+        browser.selected_group = Some("旧文件夹".into());
+        browser.expanded_groups.insert("旧文件夹".into());
+    }
+    app.update();
+    app.world_mut().resource_mut::<SceneObjectState>().name = "新文件夹".into();
+    press(&mut app, ObjectAction::Rename);
+    finish(&mut app);
+
+    let assert_branch = |app: &App, name: &str| {
+        let browser = app.world().resource::<EditorGltfBrowserState>();
+        assert_eq!(browser.selected_group.as_deref(), Some(name));
+        assert_eq!(browser.expanded_groups.iter().map(String::as_str).collect::<Vec<_>>(), [name]);
+    };
+    assert_branch(&app, "新文件夹");
+
+    let history = app.world_mut().register_system(crate::authoring::apply_undo_redo);
+    for (undoing, before, after) in [(true, "新文件夹", "旧文件夹"), (false, "旧文件夹", "新文件夹")] {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.undo_requested = undoing;
+        editor.redo_requested = !undoing;
+        app.world_mut().run_system(history).unwrap();
+        assert_branch(&app, before); // 首帧只准备部分成员，树行仍指向当前分支。
+        app.world_mut().run_system(history).unwrap();
+        assert_branch(&app, after);
+        finish(&mut app);
+
+        let draft = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+        assert!(draft.object_folders.contains(after));
+        assert!(draft.placements.placements.iter().all(|record| record.editor.group == after));
+        assert_eq!(app.world().resource::<SceneObjectState>().name, after);
     }
 }
 

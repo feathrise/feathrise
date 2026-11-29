@@ -138,8 +138,6 @@ pub(super) fn install(app: &mut App) {
 
 pub(crate) use feathrise_editor_animation_model::media::central_glb;
 
-pub(super) use feathrise_editor_animation_model::media::is_glb;
-
 /// 右栏文件选择独立于中央标签。只有作者正在查看该模型的属性时才显示它的工程动作。
 pub(crate) fn owns_properties(
     media: &AssetPreviewWorkspace,

@@ -371,8 +371,9 @@ fn scan_global(store: &Store, dependencies: &BTreeSet<String>) -> Result<Catalog
     let index = read_index(store)?;
     let mut result = Catalog::default();
     for (id, record) in index.entries {
-        let path = object_path(store, &record)?;
-        let mut row = match inspect_package(&path) {
+        // 索引已校验每项身份。单个版本对象不可达时保留该项诊断和其余插件的发现结果。
+        let inspected = object_path(store, &record).and_then(|path| inspect_package(&path));
+        let mut row = match inspected {
             Ok((metadata, library)) if metadata.id == id => entry_from_manifest(
                 metadata,
                 library,
@@ -380,12 +381,16 @@ fn scan_global(store: &Store, dependencies: &BTreeSet<String>) -> Result<Catalog
                 &settings,
                 dependencies,
             ),
-            Ok(_) => invalid_entry(
-                &path,
+            Ok((_, library)) => invalid_entry(
+                &library,
                 PluginScope::Global,
                 "全局索引与插件自带ID不一致".into(),
             ),
-            Err(e) => invalid_entry(&path, PluginScope::Global, e),
+            Err(e) => invalid_entry(
+                &store.plugins.join(object_relative_path(&record)),
+                PluginScope::Global,
+                e,
+            ),
         };
         row.id = id;
         if row
@@ -1519,13 +1524,10 @@ fn object_path(store: &Store, record: &GlobalRecord) -> Result<PathBuf, String> 
         return Err("全局对象摘要无效".into());
     }
     validate_component(&record.filename)?;
-    checked_child(
-        &store.plugins,
-        &Path::new("objects")
-            .join(&record.digest)
-            .join(&record.filename),
-        false,
-    )
+    checked_child(&store.plugins, &object_relative_path(record), false)
+}
+fn object_relative_path(record: &GlobalRecord) -> PathBuf {
+    Path::new("objects").join(&record.digest).join(&record.filename)
 }
 fn ticket() -> String {
     format!(

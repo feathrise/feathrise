@@ -313,7 +313,10 @@ pub(super) fn poll_asset_preview_loading(
                     *visibility = Visibility::Hidden; // 热更失败也不留下与新文件不一致的旧画面。
                 }
                 Some(PollResult::Failed(error))
-            } else if *phase == AssetPreviewPhase::Failed {
+            } else if *phase == AssetPreviewPhase::Failed
+                && state.model.as_ref().is_some_and(|model| !model.scene_ready)
+            {
+                // Scene0 已实例化时，空网格等扫描失败须保留，等真实热更新或显式选择后再扫描。
                 Some(PollResult::Waiting(
                     "模型文件已更新，正在重新加载Scene0".to_owned(),
                 ))

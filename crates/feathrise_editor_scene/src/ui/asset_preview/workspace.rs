@@ -512,10 +512,11 @@ pub(super) fn sync_presentation(
     } // 稳定帧不复制路径或遍历入口。
     let file_media =
         state.selected_path.as_deref().is_some_and(media_path) && state.external_preview.is_none();
+    // 标题已能归还当前文件；只有侧栏改看其他文件时才需另外提供打开与返回入口。
     let actions_in_sidebar = media.central_active
+        && file_media
         && media.expanded.as_ref().is_some_and(|entry| {
-            super::gltf_tree::is_glb(&entry.path)
-                && editor.selected_asset.as_deref() == Some(entry.path.as_str())
+            editor.selected_asset.as_deref() == Some(entry.path.as_str())
                 && state.selected_path.as_deref() == Some(entry.path.as_str())
         });
     for (mut node, launch, _, document) in &mut nodes {
@@ -526,7 +527,7 @@ pub(super) fn sync_presentation(
                     .as_deref()
                     .is_some_and(|path| crate::asset_catalog::document_format(path).is_some())
         } else if launch.is_some() {
-            media.expanded.is_some() && !actions_in_sidebar // 当前 GLB 的返回入口已在右侧预览标题中。
+            media.expanded.is_some() && !actions_in_sidebar
         } else {
             file_media
         };

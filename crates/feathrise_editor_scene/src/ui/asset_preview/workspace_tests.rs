@@ -146,43 +146,60 @@ fn scene_and_asset_share_workspace_while_asset_chrome_stays_in_sidebar() {
 }
 
 #[test]
-fn central_model_controls_follow_the_sidebar_file_without_hiding_the_viewport() {
-    let (mut app, panel, sidebar, center) = fixture();
-    let path = "models/central.glb";
-    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
-    {
-        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
-        state.selected_path = Some(path.into());
-        state.content = AssetPreviewContent::Model {
-            root: panel, handle: Handle::default(), phase: AssetPreviewPhase::Ready,
-        };
+fn central_media_controls_follow_the_sidebar_file_without_hiding_the_preview() {
+    for path in [
+        "models/central.glb",
+        "models/central.gltf",
+        "textures/central.png",
+        "textures/central.ktx2",
+        "audio/central.wav",
+    ] {
+        let (mut app, panel, sidebar, center) = fixture();
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+        {
+            let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+            state.selected_path = Some(path.into());
+            let phase = AssetPreviewPhase::Ready;
+            state.content = match preview_file_kind(path) {
+                AssetPreviewFileKind::Model => AssetPreviewContent::Model {
+                    root: panel, handle: Handle::default(), phase,
+                },
+                AssetPreviewFileKind::Image => AssetPreviewContent::Image {
+                    handle: Handle::default(), phase,
+                },
+                AssetPreviewFileKind::Audio => AssetPreviewContent::Audio { phase },
+                _ => unreachable!("{path}"),
+            };
+        }
+        let frame = app.world_mut().spawn((AssetPreviewSidebarFrame, Node::default(), ChildOf(sidebar))).id();
+        app.world_mut().entity_mut(panel).insert(ChildOf(frame));
+        let title_button = app.world_mut().spawn((AssetPreviewExpandButton, Node::default(), ChildOf(frame))).id();
+        let launch = app.world_mut().spawn((AssetPreviewSidebarLaunch, Node::default(), ChildOf(sidebar))).id();
+        app.add_systems(Update, (super::super::presentation::sync_asset_preview_presentation, sync_presentation).chain());
+        press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
+        app.world_mut().resource_mut::<AssetPreviewWorkspace>().restore_view = false;
+        app.update();
+        let view = app.world().resource::<AssetPreviewNavigation>().view;
+        assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<Node>(title_button).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None, "{path} 仍显示重复的侧栏操作");
+        assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+
+        // 另选文件后恢复打开和返回入口，中央仍固定在打开的媒体。
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/other.glb".into());
+        app.update();
+        assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::None);
+        assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<Node>(panel).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+        assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, view);
+        assert_eq!(app.world().resource::<AssetPreviewState>().selected_path.as_deref(), Some(path));
+
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+        app.update();
+        assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None);
     }
-    let frame = app.world_mut().spawn((AssetPreviewSidebarFrame, Node::default(), ChildOf(sidebar))).id();
-    app.world_mut().entity_mut(panel).insert(ChildOf(frame));
-    let launch = app.world_mut().spawn((AssetPreviewSidebarLaunch, Node::default())).id();
-    app.add_systems(Update, (super::super::presentation::sync_asset_preview_presentation, sync_presentation).chain());
-    press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
-    app.world_mut().resource_mut::<AssetPreviewWorkspace>().restore_view = false;
-    app.update();
-    let view = app.world().resource::<AssetPreviewNavigation>().view;
-    assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
-    assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None);
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
-
-    // 检查另一个文件的属性不应改变中央模型，也不能暴露旧模型的操作。
-    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/other.glb".into());
-    app.update();
-    assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::None);
-    assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::Flex);
-    assert_eq!(app.world().get::<Node>(panel).unwrap().display, Display::Flex);
-    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
-    assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, view);
-    assert_eq!(app.world().resource::<AssetPreviewState>().selected_path.as_deref(), Some(path));
-
-    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
-    app.update();
-    assert_eq!(app.world().get::<Node>(frame).unwrap().display, Display::Flex);
-    assert_eq!(app.world().get::<Node>(launch).unwrap().display, Display::None);
 }
 
 #[test]
@@ -582,6 +599,179 @@ fn asset_center_load_failure_keeps_bottom_diagnostic_while_restore_is_pending() 
             .is_some()
     );
     assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
+}
+
+#[test]
+fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
+    use super::super::{interaction, loading, model, subasset_presentation, subassets};
+    use bevy::{
+        asset::io::{
+            AssetSourceBuilder, AssetSourceId,
+            memory::{Dir, MemoryAssetReader},
+        },
+        gltf::GltfPlugin,
+        world_serialization::WorldSerializationPlugin,
+    };
+    use gltf::binary::{Glb, Header};
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
+
+    let path = "isolated-primitive.glb";
+    let mut source: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/asset_reference/reference.gltf"
+    ))
+    .unwrap();
+    // 第零场景合法但没有网格；真实静态图元仍可从文件目录加载。
+    let nodes = source["nodes"].as_array_mut().unwrap();
+    let empty = nodes.len();
+    nodes.push(serde_json::json!({"name": "Empty"}));
+    source["scenes"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, serde_json::json!({"nodes": [empty]}));
+    let bytes = Glb {
+        header: Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
+        json: serde_json::to_vec(&source).unwrap().into(),
+        bin: None,
+    }
+    .to_vec()
+    .unwrap();
+    let assets = Dir::default();
+    assets.insert_asset(Path::new(path), bytes);
+
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(move || {
+            Box::new(MemoryAssetReader {
+                root: assets.clone(),
+            })
+        }),
+    )
+    .add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        WorldSerializationPlugin,
+        GltfPlugin::default(),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<Image>()
+    .init_asset::<StandardMaterial>()
+    .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+    .insert_resource(SceneEditorState {
+        open: true,
+        selected_asset: Some(path.into()),
+        ..default()
+    })
+    .init_resource::<SceneEditorSidebarState>()
+    .init_resource::<SceneEditorNumericScrubMouseGuard>()
+    .init_resource::<VegetationPresetEditorState>()
+    .init_resource::<AssetPreviewWorkspace>()
+    .init_resource::<AssetPreviewFocus>()
+    .init_resource::<AssetPreviewNavigation>()
+    .init_resource::<AssetPreviewState>()
+    .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
+    .add_systems(
+        Update,
+        (
+            actions,
+            interaction::handle_asset_preview_actions,
+            sync_activity,
+            restore_navigation,
+            loading::sync_asset_preview_selection,
+            subassets::advance_model_catalog,
+            loading::poll_asset_preview_loading,
+            subasset_presentation::sync_asset_preview_subassets,
+        )
+            .chain(),
+    )
+    .add_systems(PostUpdate, model::advance_asset_preview_bounds)
+    .add_observer(model::observe_asset_preview_world_ready);
+    app.world_mut()
+        .resource_mut::<SceneEditorSidebarState>()
+        .right = EditorRightSidebarTab::Assets;
+    let row = app
+        .world_mut()
+        .spawn((
+            AssetPreviewPrimitiveRow(0),
+            Node {
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .id();
+    app.finish();
+    app.cleanup();
+    press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = app.world().resource::<AssetPreviewState>();
+        if let Some(model) = &state.model
+            && model.catalog.phase == AssetPreviewCatalogPhase::Ready
+            && matches!(
+                state.content,
+                AssetPreviewContent::Model {
+                    phase: AssetPreviewPhase::Failed,
+                    ..
+                }
+            )
+        {
+            assert!(
+                state.status.contains("没有找到可显示的Mesh"),
+                "{}",
+                state.status
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "预览与目录未完成：{}",
+            state.status
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        app.update();
+    }
+    assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
+    assert_eq!(app.world().get::<Node>(row).unwrap().display, Display::Flex);
+    app.update();
+    let kept_diagnostic = app
+        .world()
+        .resource::<AssetPreviewState>()
+        .status
+        .contains("没有找到可显示的Mesh");
+    app.world_mut().entity_mut(row).insert((
+        AssetPreviewAction::ShowPrimitive(0),
+        feathrise_editor_ui::EditorButtonClick::triggered(),
+    ));
+    app.update();
+
+    let world = app.world();
+    let model = world
+        .resource::<AssetPreviewState>()
+        .model
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (kept_diagnostic, model.target),
+        (
+            true,
+            AssetPreviewModelTarget::Primitive(AssetPreviewPrimitiveId {
+                mesh: 0,
+                primitive: 0
+            })
+        ),
+    );
+    let request = model.primitive_load.as_ref().unwrap();
+    assert_eq!(request.choice.material, Some(0));
+    assert!(!world.resource::<AssetPreviewWorkspace>().restore_view);
+    assert!(!world.resource::<SceneEditorState>().dirty);
 }
 
 #[test] // 尺寸来自已采用Image，复制回执不覆盖属性；选择换代也不能借用旧文件尺寸。

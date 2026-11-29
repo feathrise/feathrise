@@ -135,6 +135,7 @@ impl super::SceneObjectState {
         &mut self,
         session: &mut EditorAuthoringSession,
         editor: &mut SceneEditorState,
+        browser: Option<&mut EditorGltfBrowserState>,
         undoing: bool,
     ) {
         if !accepts_history(editor) || self.managing() || self.retirement.is_some() { return; }
@@ -144,7 +145,10 @@ impl super::SceneObjectState {
         let Some(EditorCommand::SceneObjectsChanged(command)) = command.map(EditorCommand::unscoped) else { return; };
         let prepared = self.prepare_metadata_history(&draft.scene_id, session, command, undoing).and_then(|ready| {
             if ready && let Some(rename) = &command.folder {
-                rename.apply(&mut session.draft.as_mut().unwrap().object_folders, undoing)?;
+                let (before, after) = rename.apply(&mut session.draft.as_mut().unwrap().object_folders, undoing)?;
+                if let Some(browser) = browser {
+                    browser.rename_folder_branch(before, after); // 完整采用后，让选中和展开继续指向同一分支。
+                }
             }
             Ok(ready)
         });

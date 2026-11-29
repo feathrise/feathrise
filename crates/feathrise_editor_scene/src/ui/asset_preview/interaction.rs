@@ -197,17 +197,30 @@ pub(super) fn handle_asset_preview_actions(
     mut state: ResMut<AssetPreviewState>,     // 当前唯一预览会话。
     mut navigation: ResMut<AssetPreviewNavigation>, // 切目标重置观察状态。
     mut scene_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 完整根显隐。
-    central: (Option<Res<super::AssetPreviewWorkspace>>, Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>),
+    central: (
+        Option<ResMut<super::AssetPreviewWorkspace>>,
+        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    ),
 ) {
-    let in_center = central.0.as_ref().zip(central.1.as_ref()).is_some_and(|(media, workspace)| {
-        media.active(workspace.active_tab) && media.expanded.as_ref().is_some_and(|entry| state.selected_path.as_deref() == Some(entry.path.as_str()))
-    }); // 中央子模型操作与画布使用同一文件身份；不依赖隐藏的资产页。
+    let (mut media, workspace) = central;
+    // 中央子模型操作与画布使用同一文件身份，不依赖隐藏的资产页。
+    let in_center = media.as_ref().zip(workspace.as_ref()).is_some_and(|(media, workspace)| {
+        media.active(workspace.active_tab)
+            && media.expanded.as_ref().is_some_and(|entry| {
+                state.selected_path.as_deref() == Some(entry.path.as_str())
+            })
+    });
+    let restoring = in_center && media.as_ref().is_some_and(|media| media.restore_view);
+    let catalog_ready_after_failure = matches!(
+        state.content,
+        AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }
+    ) && state.model.as_ref().is_some_and(|model| model.catalog.phase == AssetPreviewCatalogPhase::Ready);
     if !editor.open
         || editor.close_requested
         || editor.pending_scene_transition.is_some()
         || (!in_center && sidebar.right != EditorRightSidebarTab::Assets)
         || (!in_center && editor.selected_asset != state.selected_path)
-        || (in_center && central.0.as_ref().is_some_and(|media| media.restore_view))
+        || (restoring && !catalog_ready_after_failure)
         || guard.blocked()
         || state.external_preview.is_some()
     // 装备预览保持完整模型身份，不切换成未绑定作者字段的primitive。
@@ -288,6 +301,12 @@ pub(super) fn handle_asset_preview_actions(
         };
         if let Err(error) = result {
             state.status = error; // 失败不切换目标、不重试剪贴板。
+        } else if restoring
+            && matches!(action, AssetPreviewAction::ShowScene0 | AssetPreviewAction::ShowPrimitive(_))
+            && let Some(media) = media.as_mut()
+        {
+            // 已采用的手动目标优先于失败的恢复请求，等待原加载链完成后按新目标取景。
+            media.restore_view = false;
         }
         editor.status = state.status.clone(); // F12底栏始终回显本次明确动作结果。
         break; // 单帧最多执行一个按钮，避免异常多Pressed组合重复平台写入。

@@ -1,4 +1,4 @@
-//! 用真实PNG/GLTF和GPU验证中央预览；夹具只写临时资产，截图保存在本地验证目录。
+//! 用真实PNG、KTX2、GLTF与GLB验证中央预览和GPU回读。
 
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, resources::*, types::*, workspace};
@@ -15,6 +15,10 @@ use bevy::{
     window::{ExitCondition, WindowPlugin},
     winit::WinitPlugin,
 };
+use gltf::binary::{Glb, Header};
+
+const MODEL_GLTF: &str = "预览模型.gltf";
+const EMPTY_SCENE_GLB: &str = "空场景静态图元.glb";
 
 #[test]
 #[ignore = "需要真实GPU；用--ignored --test-threads=1运行"]
@@ -106,6 +110,10 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         feathrise_editor_project_browser::ProjectBrowserPlugin,
     ));
     super::install(&mut app); // 使用完整生产预览系统，包括模型异步加载、专层隔离、取景和唯一挂载。
+    // 动画IO使用正式宿主发布的工程资产根，与AssetServer读取同一份临时模型。
+    app.world_mut()
+        .resource_mut::<super::DocumentState>()
+        .set_asset_root_for_tests(root.clone());
     crate::viewport::instances::install(&mut app); // 真实公共相机工厂、控制器和视图同步。
     app.add_systems(Update, crate::viewport::sync_editor_camera_activity.in_set(crate::SceneEditorSystemSet::Cursor));
     app.add_systems(PostUpdate, (
@@ -228,7 +236,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         app.world().resource::<AssetPreviewNavigation>().image.zoom,
         1.25
     );
-    snapshot(&mut app, target.clone(), "asset-browser-central-image.png");
+    snapshot(&mut app, target.clone(), "asset-browser-central-image.png", bright);
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     frames(&mut app, 4);
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar_frame);
@@ -251,14 +259,15 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     frames(&mut app, 6);
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), central);
-    snapshot(&mut app, target.clone(), "asset-browser-integer-image.png");
+    snapshot(&mut app, target.clone(), "asset-browser-integer-image.png", bright);
     press(&mut app, AssetPreviewWorkspaceAction::RestoreSidebar);
     frames(&mut app, 4);
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar_frame);
     app.world_mut()
         .resource_mut::<SceneEditorState>()
-        .selected_asset = Some("预览模型.gltf".into());
+        .selected_asset = Some(MODEL_GLTF.into());
     wait_ready(&mut app, true);
+    wait_animation_document(&mut app, &root.join(MODEL_GLTF));
     let (model_root, model_camera) = {
         let state = app.world().resource::<AssetPreviewState>();
         (state.scene_root().unwrap(), state.camera.unwrap())
@@ -288,10 +297,11 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         app.world().resource::<AssetPreviewNavigation>().view.yaw,
         1.15
     );
-    let viewport_size = {
+    let (viewport, viewport_size) = {
         let world = app.world_mut();
-        let mut nodes = world.query_filtered::<&ComputedNode, With<AssetPreviewModelViewport>>();
-        nodes.single(world).unwrap().size()
+        let mut nodes = world.query_filtered::<(Entity, &ComputedNode), With<AssetPreviewModelViewport>>();
+        let (viewport, computed) = nodes.single(world).unwrap();
+        (viewport, computed.size())
     };
     assert!(
         viewport_size.x > 850.0 && viewport_size.y > 300.0,
@@ -311,7 +321,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         .size();
     assert_eq!(dimensions.x, viewport_size.x.round() as u32);
     assert_eq!(dimensions.y, viewport_size.y.round() as u32);
-    snapshot(&mut app, target.clone(), "asset-browser-central-model.png");
+    snapshot(&mut app, target.clone(), "asset-browser-central-model.png", bright);
     // 中央子模型入口沿用原函数和原材质；之后把唯一视图借给另一文件，验证完整恢复链。
     let button = app
         .world_mut()
@@ -397,6 +407,59 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
             .resource::<SceneEditorLayoutState>()
             .inspector_visible
     );
+
+    // 第零场景失败后仍有真实静态单体可选。失败帧应保留右栏操作和中央恢复票据。
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(EMPTY_SCENE_GLB.into());
+    press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+    wait_for_preview(&mut app, |world| {
+        let state = world.resource::<AssetPreviewState>();
+        state.selected_path.as_deref() == Some(EMPTY_SCENE_GLB)
+            && matches!(state.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. })
+            && state.model.as_ref().is_some_and(|model| {
+                model.target == AssetPreviewModelTarget::Scene0
+                    && model.catalog.phase == AssetPreviewCatalogPhase::Ready
+            })
+    });
+    let world = app.world();
+    let state = world.resource::<AssetPreviewState>();
+    assert!(state.status.contains("没有找到可显示的Mesh"), "{}", state.status);
+    let empty_scene = state.scene_root().unwrap();
+    assert!(world.resource::<AssetPreviewWorkspace>().restore_view);
+    assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), central);
+    let first_row = {
+        let world = app.world_mut();
+        let mut rows = world.query::<(Entity, &AssetPreviewPrimitiveRow, &Node, &ComputedNode)>();
+        let (row, _, node, computed) = rows.iter(world).find(|(_, slot, ..)| slot.0 == 0).unwrap();
+        assert_eq!(node.display, Display::Flex);
+        assert!(!computed.is_empty());
+        let mut parents = world.query::<&ChildOf>();
+        assert!(parents.query(world).iter_ancestors(row).any(|parent| parent == sidebar_frame));
+        row
+    };
+    // 离屏测试注入共享按钮的释放脉冲，由已安装的生产输入系统选择右栏当前槽位。
+    app.world_mut().entity_mut(first_row).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    frames(&mut app, 1);
+    app.world_mut().entity_mut(first_row).insert(feathrise_editor_ui::EditorButtonClick::default());
+    wait_ready(&mut app, true);
+    wait_animation_document(&mut app, &root.join(EMPTY_SCENE_GLB));
+    let world = app.world();
+    let model = world.resource::<AssetPreviewState>().model.as_ref().unwrap();
+    assert_eq!(model.target, primitive);
+    assert!(model.primitive_load.is_none());
+    let primitive_root = model.primitive_root.unwrap();
+    let server = world.resource::<AssetServer>();
+    let mesh = &world.get::<Mesh3d>(primitive_root).unwrap().0;
+    let material = &world.get::<MeshMaterial3d<StandardMaterial>>(primitive_root).unwrap().0;
+    assert_eq!(server.get_handle::<Mesh>(format!("{EMPTY_SCENE_GLB}#Mesh0/Primitive0")).as_ref(), Some(mesh));
+    assert_eq!(server.get_handle::<StandardMaterial>(format!("{EMPTY_SCENE_GLB}#Material0/std")).as_ref(), Some(material));
+    assert!(server.is_loaded_with_dependencies(mesh.id()) && server.is_loaded_with_dependencies(material.id()));
+    assert_eq!(world.get::<Visibility>(empty_scene), Some(&Visibility::Hidden));
+    assert_eq!(world.get::<bevy::ui::widget::ViewportNode>(viewport).unwrap().camera, Some(model_camera));
+    assert!(world.get::<Camera>(model_camera).unwrap().is_active);
+    // 单体材质的绿色只能来自新GLB，旧铜色模型、图片、网格和按钮无法通过中央像素门。
+    snapshot(&mut app, target, "asset-browser-central-primitive-after-scene0-failure.png", |pixel| {
+        pixel[1] > 100 && pixel[1].saturating_sub(pixel[0].max(pixel[2])) > 35
+    });
     drop(app); // 先释放后台资产IO，再回收这一唯一临时根。
     assert_eq!(
         root.parent().unwrap().canonicalize().unwrap(),
@@ -419,10 +482,8 @@ fn frames(app: &mut App, count: usize) {
 }
 
 fn wait_ready(app: &mut App, model: bool) {
-    let started = std::time::Instant::now();
-    loop {
-        frames(app, 1);
-        let state = app.world().resource::<AssetPreviewState>();
+    wait_for_preview(app, |world| {
+        let state = world.resource::<AssetPreviewState>();
         let ready = if model {
             matches!(
                 state.content,
@@ -440,19 +501,36 @@ fn wait_ready(app: &mut App, model: bool) {
                 }
             )
         };
-        let restored = !app.world().resource::<AssetPreviewWorkspace>().restore_view;
-        if ready && restored {
-            break;
-        }
+        ready && !world.resource::<AssetPreviewWorkspace>().restore_view
+    });
+}
+
+fn wait_animation_document(app: &mut App, path: &std::path::Path) {
+    wait_for_preview(app, |world| {
+        let animation = world.resource::<super::AnimationEditorState>();
+        assert!(!animation.status.contains("无法打开动画文件"), "{}", animation.status);
+        animation.source() == Some(path) && animation.active_document().is_some()
+    });
+}
+
+fn wait_for_preview(app: &mut App, ready: impl Fn(&World) -> bool) {
+    let started = std::time::Instant::now();
+    loop {
+        frames(app, 1);
+        if ready(app.world()) { return; }
         assert!(
             started.elapsed().as_secs() < 30,
-            "中央预览加载超时：{}",
-            state.status
+            "中央预览未到达预期状态：{}",
+            app.world().resource::<AssetPreviewState>().status
         );
     }
 }
 
-fn snapshot(app: &mut App, target: Handle<Image>, filename: &str) {
+fn bright(pixel: &[u8]) -> bool {
+    pixel[0] > 90 && pixel[1] > 90 && pixel[2] > 90
+}
+
+fn snapshot(app: &mut App, target: Handle<Image>, filename: &str, matches_pixel: impl Fn(&[u8]) -> bool) {
     // AssetServer Ready不等于RenderApp已完成纹理上传/管线准备；只按真实中央像素验收，不靠固定等待帧数。
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let readback = app
@@ -475,9 +553,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, filename: &str) {
                     let y = index / 1280;
                     (20..940).contains(&x)
                         && (200..720).contains(&y)
-                        && pixel[0] > 90
-                        && pixel[1] > 90
-                        && pixel[2] > 90
+                        && matches_pixel(pixel)
                 })
                 .count(); // 只核对中央画布，标题/按钮字形不能冒充图片或模型。
             if visible > 20_000 {
@@ -486,7 +562,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, filename: &str) {
             if started.elapsed().as_secs() >= 10 {
                 save_snapshot(bytes, filename);
                 panic!(
-                    "中央预览没有真实图像：{filename}，亮像素{visible}，{}",
+                    "中央预览没有预期画面：{filename}，匹配像素{visible}，{}",
                     app.world().resource::<AssetPreviewState>().status
                 );
             }
@@ -513,7 +589,7 @@ fn save_snapshot(mut bytes: Vec<u8>, filename: &str) {
         .unwrap();
 }
 
-/// 有真实外部BIN、法线、材质与Scene0的立方体，不注入Ready或用假网格代替加载链。
+/// 同一个真实立方体分别写成可预览的GLTF和Scene0空白但有可选网格的GLB。
 fn write_model(root: &std::path::Path) {
     let faces = [
         (
@@ -570,12 +646,22 @@ fn write_model(root: &std::path::Path) {
         .flat_map(f32::to_le_bytes)
         .collect();
     std::fs::write(root.join("cube.bin"), &data).unwrap();
-    let model = serde_json::json!({"asset":{"version":"2.0"}, "buffers":[{"uri":"cube.bin","byteLength":data.len()}],
+    let mut model = serde_json::json!({"asset":{"version":"2.0"}, "buffers":[{"uri":"cube.bin","byteLength":data.len()}],
         "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":432},{"buffer":0,"byteOffset":432,"byteLength":432}],
         "accessors":[{"bufferView":0,"componentType":5126,"count":36,"type":"VEC3","min":[-1,-1,-1],"max":[1,1,1]},
             {"bufferView":1,"componentType":5126,"count":36,"type":"VEC3"}],
         "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.7,0.42,0.15,1.0],"metallicFactor":0.0,"roughnessFactor":0.65}}],
         "meshes":[{"name":"铜木立方体","primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"material":0}]}],
         "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
-    std::fs::write(root.join("预览模型.gltf"), model.to_string()).unwrap();
+    std::fs::write(root.join(MODEL_GLTF), model.to_string()).unwrap();
+    model["buffers"][0].as_object_mut().unwrap().remove("uri");
+    model["nodes"].as_array_mut().unwrap().push(serde_json::json!({"name":"Empty"}));
+    model["scenes"].as_array_mut().unwrap().insert(0, serde_json::json!({"nodes":[1]}));
+    model["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = serde_json::json!([0.045, 0.8, 0.1, 1.0]);
+    let bytes = Glb {
+        header: Header { magic: *b"glTF", version: 2, length: 0 },
+        json: serde_json::to_vec(&model).unwrap().into(),
+        bin: Some(data.into()),
+    }.to_vec().unwrap();
+    std::fs::write(root.join(EMPTY_SCENE_GLB), bytes).unwrap();
 }

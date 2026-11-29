@@ -109,7 +109,8 @@ pub(crate) fn apply_undo_redo(
         Local<deletion_preparation::HistoryDeletionPreparation>), // 删除准备Local并入领域组，保持Bevy系统顶层参数不超过16项。
     domain_state: (Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, Option<Res<crate::authoring::domain_documents::SceneDomainAdapter>>,
         Option<Res<crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,
-        Option<ResMut<crate::ui::scene_objects::SceneObjectState>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
+        Option<ResMut<crate::ui::scene_objects::SceneObjectState>>,
+        Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     preview_assets: Res<EditorPreviewAssets>,
@@ -125,7 +126,7 @@ pub(crate) fn apply_undo_redo(
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
     handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
-    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects) = domain_state;
+    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser) = domain_state;
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。
     if vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; }
     if session.model_vegetation_busy || session.source_glb_busy { return; } // 后台笔划和源文件修改先完整入栈。
@@ -236,7 +237,7 @@ pub(crate) fn apply_undo_redo(
     let candidate = candidate.unscoped();
     if matches!(candidate, EditorCommand::SceneObjectsChanged(_)) {
         if let Some(objects) = scene_objects.as_deref_mut() {
-            objects.apply_metadata_history(&mut session, &mut editor, undoing);
+            objects.apply_metadata_history(&mut session, &mut editor, browser.as_deref_mut(), undoing);
         }
         return; // 元数据历史只从分帧预检及原子发布入口采用。
     }
