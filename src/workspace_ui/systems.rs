@@ -417,10 +417,12 @@ pub(super) fn present(
     let target = if state.name.trim().is_empty() {
         locale.text("workspace.enter_project_name").into()
     } else {
-        let destination = crate::project::display_path(
-            &std::path::Path::new(state.parent.trim()).join(state.name.trim()),
-        );
-        format!("{}\n{destination}", locale.editor_label(state.game_view.label()))
+        let view = locale.editor_label(state.game_view.label());
+        // 与后台采用同一条目标路径，粘贴带引号路径时也回显真实的创建位置。
+        match crate::project_creation::destination(&state.parent, &state.name) {
+            Ok(destination) => format!("{view}\n{}", crate::project::display_path(&destination)),
+            Err(_) => view.into(),
+        }
     };
     for mut text in &mut targets {
         if text.as_str() != target {
@@ -716,6 +718,25 @@ pub(super) fn measure(
 mod tests {
     use super::*;
     use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+
+    #[cfg(windows)]
+    #[test]
+    fn new_project_previews_the_resolved_quoted_parent() {
+        let mut app = App::new();
+        app.insert_resource(Presentation {
+            page: Page::New,
+            name: "中文 工程".into(),
+            parent: r#""D:\作者 目录""#.into(),
+            ..default()
+        })
+        .init_resource::<WorkspaceModel>()
+        .init_resource::<WorkbenchProjectOpenProgress>()
+        .add_systems(Update, present);
+        let target = app.world_mut().spawn((TargetText, Text::default())).id();
+        app.update();
+        let text = app.world().get::<Text>(target).unwrap();
+        assert_eq!(text.lines().last(), Some(r"D:\作者 目录\中文 工程"));
+    }
 
     #[test]
     fn adopting_a_saved_project_name_keeps_the_current_page() {

@@ -70,7 +70,7 @@ fn create_checked(
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
         return Err("工程名称必须为 1—256 字节的普通文本".into());
     }
-    let destination = checked_destination(destination)?;
+    let destination = checked_destination(destination, control)?;
     let parent = destination.parent().ok_or("工程目录缺少父目录")?;
     let id = new_uuid()?;
     let temporary = parent.join(format!(".editor-create-{id}"));
@@ -123,7 +123,7 @@ fn toml_path(path: &Path) -> Result<String, String> {
     Ok(path)
 }
 
-fn checked_destination(destination: &Path) -> Result<PathBuf, String> {
+fn checked_destination(destination: &Path, control: &BuildControl) -> Result<PathBuf, String> {
     let absolute = if destination.is_absolute() {
         destination.to_owned()
     } else {
@@ -133,12 +133,16 @@ fn checked_destination(destination: &Path) -> Result<PathBuf, String> {
     };
     let name = absolute.file_name().ok_or("请选择新的工程子目录")?;
     let parent = absolute.parent().ok_or("工程目录缺少父目录")?;
-    // 显式拒绝已有路径中的符号链接和 junction，不能借新建操作写入作者未选择的目录。
-    let mut cursor = Some(parent);
-    while let Some(path) = cursor {
-        reject_reparse(path)?;
-        cursor = path.parent();
+    // 作者确认创建后才补齐缺失的父目录。先检查已有祖先，避免沿联接在别处创建目录。
+    for path in parent.ancestors() {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => reject_reparse_metadata(&metadata)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("无法检查工程父目录：{error}")),
+        }
     }
+    control.check()?;
+    fs::create_dir_all(parent).map_err(|e| format!("无法创建工程父目录：{e}"))?;
     let parent = parent
         .canonicalize()
         .map_err(|e| format!("工程父目录无效：{e}"))?;
@@ -407,7 +411,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("editor-create-test-{}", new_uuid().unwrap()));
         fs::create_dir(&root).unwrap();
         fs::write(root.join("author.txt"), b"keep").unwrap();
-        assert!(checked_destination(&root).is_err());
+        assert!(checked_destination(&root, &BuildControl::default()).is_err());
         assert_eq!(fs::read(root.join("author.txt")).unwrap(), b"keep");
         fs::remove_dir_all(root).unwrap();
     }

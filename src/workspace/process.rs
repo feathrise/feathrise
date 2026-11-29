@@ -150,9 +150,6 @@ pub(super) fn open_job(
                 } => {
                     let destination =
                         crate::project_creation::destination(&parent.to_string_lossy(), &name)?;
-                    // 默认目录可能尚不存在；只有作者确认创建时才建父目录，保存偏好本身不创建工程。
-                    std::fs::create_dir_all(&parent)
-                        .map_err(|e| format!("无法创建工程父目录：{e}"))?;
                     let root = crate::project_template::create_empty_with_control(
                         &destination,
                         &name,
@@ -193,4 +190,76 @@ pub(super) fn save_preferences(
         let _ = sender.send(result);
     });
     super::resources::PreferencesJob { worker, result }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::workspace_ui::WorkspaceCommand;
+    use std::{fs, path::PathBuf};
+
+    fn project_creation_fixture() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "feathrise-create-job-{}",
+            bevy::asset::uuid::Uuid::new_v4(),
+        ));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn create_job(parent: PathBuf) -> Result<Project, String> {
+        let job = open_job(WorkspaceCommand::Create {
+            parent,
+            name: "中文 工程".into(),
+            game_view: feathrise_runtime::GameView::FixedTopDown,
+        });
+        let result = job.result.recv_timeout(std::time::Duration::from_secs(30));
+        if result.is_err() {
+            job.control.cancel();
+        }
+        job.worker.join().unwrap();
+        result.unwrap()
+    }
+
+    #[test]
+    fn create_job_opens_a_project_in_a_quoted_missing_parent() {
+        let root = project_creation_fixture();
+        let parent = root.join("作者 目录").join("新建 父目录");
+        let result = create_job(format!("\"{}\"", parent.display()).into());
+        let created = parent.join("中文 工程");
+        let reopened = crate::project::open(&created);
+        let scenes = feathrise_project::ProjectScenes::load(&created.join("assets"));
+        // 仅删除本轮创建且核对过真实父目录的UUID夹具。
+        let actual = root.canonicalize().unwrap();
+        assert_eq!(actual.parent(), Some(std::env::temp_dir().canonicalize().unwrap().as_path()));
+        fs::remove_dir_all(actual).unwrap();
+        let project = result.unwrap();
+        assert!(project.same_session(&reopened.unwrap()));
+        assert!(scenes.unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn create_job_rejects_a_junction_before_creating_a_nested_parent() {
+        use std::os::windows::process::CommandExt;
+        let root = project_creation_fixture();
+        let redirected = root.join("other-project");
+        let junction = root.join("alias");
+        fs::create_dir(&redirected).unwrap();
+        fs::write(redirected.join("author.txt"), b"author bytes").unwrap();
+        // 用真实Windows联接验证生产任务拒绝目录别名，两端都在本轮夹具内。
+        let status = Command::new("cmd").args(["/D", "/C"])
+            .raw_arg(format!("mklink /J \"{}\" \"{}\"", junction.display(), redirected.display()))
+            .creation_flags(0x0800_0000).output().unwrap();
+        assert!(status.status.success(), "无法创建联接夹具：{status:?}");
+        let result = create_job(junction.join("not-yet-created"));
+        let created_elsewhere = redirected.join("not-yet-created").exists();
+        let author_bytes = fs::read(redirected.join("author.txt")).unwrap();
+        fs::remove_dir(junction).unwrap();
+        let actual = root.canonicalize().unwrap();
+        assert_eq!(actual.parent(), Some(std::env::temp_dir().canonicalize().unwrap().as_path()));
+        fs::remove_dir_all(actual).unwrap();
+        assert!(result.unwrap_err().contains("junction"));
+        assert!(!created_elsewhere, "校验失败前不应在联接目标创建目录");
+        assert_eq!(author_bytes, b"author bytes");
+    }
 }
