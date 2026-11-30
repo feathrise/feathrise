@@ -375,7 +375,7 @@ mod tests {
                 "asset_roots": ["assets"],
                 "editor_data": data
             });
-            fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+            fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
             let project = crate::project::open(&root).unwrap();
             Self { root, project }
         }

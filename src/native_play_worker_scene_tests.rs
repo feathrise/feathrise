@@ -39,7 +39,7 @@ impl Fixture {
             "package":package,"cargo_manifest":"Cargo.toml",
             "asset_roots":["assets"],"editor_data":".editor","game_entry":{"kind":"saved-world","version":1}
         });
-        fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         fs::write(root.join("assets").join(SCENE_CATALOG_ASSET_PATH), serde_json::to_vec(&json!({"schema_version":2,"scenes":[
             {"id":"SELECTED","display_name":"有效目标","folder":"scenes/SELECTED","published":true},
             {"id":"UNRELATED","display_name":"无关坏图","folder":"scenes/UNRELATED","published":false}

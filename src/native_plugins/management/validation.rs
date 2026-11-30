@@ -432,7 +432,7 @@ pub(crate) fn legacy_coexistence_at(output: PathBuf, source: PathBuf, ids: &[&st
         "format":1,"id":"migration-fixture","name":"迁移诊断夹具",
         "cargo_manifest":"Cargo.toml","package":"migration_fixture",
     });
-    fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+    fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
     let mut originals = Vec::new();
     for &id in ids {
         let filename = packages::binary_filename(id);
@@ -562,7 +562,7 @@ fn production_plugin_manager_gpu_and_reopen_transactions() {
     write_new(&root.join("src/main.rs"), b"fn main() {}\n");
     let descriptor = json!({"format":1,"id":format!("plugin-manager-{}",std::process::id()),
         "name":"插件管理器验收","cargo_manifest":"Cargo.toml","package":"manager_fixture","asset_roots":["assets"]});
-    let descriptor = crate::project::descriptor_toml(&descriptor).unwrap();
+    let descriptor = feathrise_project::serialize_descriptor(&descriptor).unwrap();
     write_new(&root.join(crate::project::TOML_DESCRIPTOR), descriptor.as_bytes());
     feathrise_project::seed::create_empty(&root.join("assets")).unwrap();
     let author_data = "作者数据保护：停用、升级和移除插件均不能修改这份内容。\n".as_bytes();

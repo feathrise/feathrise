@@ -1,15 +1,16 @@
 //! 正式工程的只读清单、编辑器迁移与路径校验；构建和F12运行由native_play唯一后台槽负责。
-use serde::{Deserialize, de::DeserializeOwned};
+use feathrise_project::{
+    DESCRIPTOR_FILE_NAMES as DESCRIPTOR_NAMES, DESCRIPTOR_MAX_BYTES as MANIFEST_LIMIT,
+    LEGACY_DESCRIPTOR_FILE_NAME as LEGACY_DESCRIPTOR, parse_descriptor, serialize_descriptor,
+};
+use serde::Deserialize;
 use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
 #[path = "project_context.rs"]
 mod context;
 pub use context::ProjectContext;
 pub(crate) use context::DEFAULT_EDITOR_DATA;
+pub(crate) use feathrise_project::DESCRIPTOR_FILE_NAME as TOML_DESCRIPTOR;
 pub(crate) mod metadata;
-const MANIFEST_LIMIT: usize = 64 * 1024;
-pub(crate) const TOML_DESCRIPTOR: &str = "feathrise.toml";
-const LEGACY_DESCRIPTOR: &str = "editor-project.json";
-pub(crate) const DESCRIPTOR_NAMES: [&str; 2] = [TOML_DESCRIPTOR, LEGACY_DESCRIPTOR];
 // 只兼容旧清单里的固定字段值；它不再作为正式编辑器与游戏的DLL接口版本。
 #[cfg(test)]
 pub(crate) const LEGACY_SDK_ABI: u32 = 3;
@@ -75,26 +76,6 @@ pub(crate) fn find_descriptor_name(root: &Path) -> Result<Option<&'static str>, 
 
 pub(crate) fn descriptor_name(root: &Path) -> Result<&'static str, String> {
     find_descriptor_name(root)?.ok_or_else(|| "工程根缺少 feathrise.toml 清单".into())
-}
-
-/// TOML 和旧 JSON 使用同一套工程字段，按清单文件名选择解析器。
-pub(crate) fn parse_descriptor<T: DeserializeOwned>(name: &str, bytes: &[u8]) -> Result<T, String> {
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    if name == TOML_DESCRIPTOR {
-        let source = std::str::from_utf8(bytes).map_err(|error| format!("工程清单不是 UTF-8：{error}"))?;
-        toml::from_str(source).map_err(|error| format!("工程清单 TOML 无效：{error}"))
-    } else {
-        serde_json::from_slice(bytes).map_err(|error| format!("工程清单 JSON 无效：{error}"))
-    }
-}
-
-/// 新建工程、旧清单迁移和自有验收夹具共用同一 TOML 编码，避免普通流程继续制造旧 JSON。
-pub(crate) fn descriptor_toml(value: &serde_json::Value) -> Result<String, toml::ser::Error> {
-    let mut source = toml::to_string_pretty(value)?;
-    if !source.ends_with('\n') {
-        source.push('\n');
-    }
-    Ok(source)
 }
 
 /// 内部身份复核保持只读，不能在保存或构建事务中顺带改写作者工程。
@@ -196,7 +177,7 @@ fn read_descriptor_bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// 先发布并复核新清单，再删除旧清单；失败时回退新文件，让旧工程保持可打开。
 fn migrate_legacy_descriptor(root: &Path, legacy_raw: &[u8]) -> Result<(), String> {
     let value: serde_json::Value = parse_descriptor(LEGACY_DESCRIPTOR, legacy_raw)?;
-    let source = descriptor_toml(&value)
+    let source = serialize_descriptor(&value)
         .map_err(|error| format!("旧工程清单无法转换为 TOML：{error}"))?;
     let migrated = source.into_bytes();
     if migrated.len() > MANIFEST_LIMIT {
@@ -345,7 +326,7 @@ mod tests {
             let value = json!({
                 "format": 1, "sdk_abi": sdk_abi, "id": "test-project", "name": "中文工程 空格", "cargo_manifest": cargo_manifest, "package": "new_editor_runtime"
             });
-            fs::write(self.0.join(TOML_DESCRIPTOR), toml::to_string(&value).unwrap()).unwrap();
+            fs::write(self.0.join(TOML_DESCRIPTOR), serialize_descriptor(&value).unwrap()).unwrap();
         }
 
         fn write_legacy_manifest(&self, sdk_abi: u32, cargo_manifest: &str) {

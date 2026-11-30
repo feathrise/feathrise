@@ -69,7 +69,7 @@ feathrise_scene_core = { version = "0.2.0" } # 场景基础契约统一按模块
 feathrise_fps_display = { version = "0.2.0" }
 feathrise_frame_generation = { version = "0.2.0", optional = true }
 feathrise_fsr3_frame_generation = { version = "0.2.0", optional = true }
-feathrise_project = { path = "crates/feathrise_project" }
+feathrise_project = { workspace = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.11.0"
@@ -96,7 +96,7 @@ rfd = "=0.17.2"
 feathrise_runtime = { workspace = true }
 feathrise_plugin_api = { version = "=0.2.0", features = ["reader-test-support"] }
 bevy = { version = "=0.20.1", features = ["free_camera"] } # 直接驱动新工程模板的原生相机，不在普通宿主安装控制器。
-feathrise_project = { path = "crates/feathrise_project", features = ["validation"] }
+feathrise_project = { workspace = true, features = ["validation"] }
 
 [build-dependencies]
 flate2 = "=1.1.10"
@@ -129,6 +129,7 @@ feathrise_editor_documents = { path = "crates/feathrise_editor_documents" }
 feathrise_editor_assets = { path = "crates/feathrise_editor_assets" }
 feathrise_editor_surface_model = { path = "crates/feathrise_editor_surface_model" }
 feathrise_editor_surface = { path = "crates/feathrise_editor_surface" }
+feathrise_project = { path = "crates/feathrise_project" } # 编辑器各 crate 共用工程清单与工程内容契约。
 feathrise_scene_core = { version = "0.2.0" } # 场景基础契约统一按模块消费。
 
 bevy = { version = "=0.20.1", default-features = true, features = [

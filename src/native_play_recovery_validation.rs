@@ -48,12 +48,12 @@ pub(crate) fn install(app: &mut App, project: &Project) -> Result<(), String> {
     }
     check_owner(project)?;
     let original = read_owned(&project.root, DESCRIPTOR, LIMIT)?;
-    let mut value: Value = crate::project::parse_descriptor(DESCRIPTOR, &original)?;
+    let mut value: Value = feathrise_project::parse_descriptor(DESCRIPTOR, &original)?;
     if value["game_entry"]["kind"] != "saved-world" || value["game_entry"]["version"] != 1 {
         return Err("失败恢复夹具必须从有效的正式工程实例入口开始".into());
     }
     value["game_entry"] = json!({"kind":"native-recovery-invalid-entry","version":0});
-    let injected = crate::project::descriptor_toml(&value)
+    let injected = feathrise_project::serialize_descriptor(&value)
         .map_err(|error| error.to_string())?
         .into_bytes();
     if project.root.join(BACKUP_FILE).exists() {

@@ -417,7 +417,7 @@ mod fixture_owner_tests {
             "package":"feathrise_game_template","cargo_manifest":"Cargo.toml",
             "asset_roots":["assets"],"editor_data":".editor"
         });
-        fs::write(project.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(project.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         feathrise_project::seed::create_empty(&project.join("assets")).unwrap();
         let catalog = project.join("assets/scenes/catalog.scene_catalog.json");
         let original = fs::read(&catalog).unwrap();

@@ -1544,7 +1544,7 @@ fn project_dependencies(root: &Path) -> Result<BTreeSet<String>, String> {
     let relative = if let Some(name) = crate::project::find_descriptor_name(root)? {
         let descriptor = checked_child(root, Path::new(name), true)?;
         let bytes = read_limited(&descriptor, MAX_JSON)?;
-        let value: serde_json::Value = crate::project::parse_descriptor(name, &bytes)?;
+        let value: serde_json::Value = feathrise_project::parse_descriptor(name, &bytes)?;
         value
             .get("cargo_manifest")
             .and_then(|v| v.as_str())

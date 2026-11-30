@@ -142,7 +142,7 @@ impl RecoveryFixture {
             "cargo_manifest":"Cargo.toml","asset_roots":["assets"],"editor_data":".editor",
             "game_entry":{"kind":"saved-world","version":1}
         });
-        fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         let project = crate::project::open(&root).unwrap();
         let control = crate::build_process::BuildControl::default();
         let (source_release, source_gate) = mpsc::sync_channel(1);

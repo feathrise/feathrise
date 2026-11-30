@@ -33,7 +33,7 @@ impl Drop for Fixture {
 fn project_metadata_toml_preserves_comments_and_imports_original_icon_bytes() {
     let source = "# 工程清单\nformat = 1\nid = 'metadata-fixture'\nname = '旧名称' # 保留标题注释\ncargo_manifest = 'Cargo.toml'\npackage = 'fixture'\nasset_roots = ['assets']\n[unknown]\nkeep = '原格式' # 保留未知内容\n";
     let original = [b"\xef\xbb\xbf".as_slice(), source.replace('\n', "\r\n").as_bytes()].concat();
-    let fixture = Fixture::new("feathrise.toml", &original);
+    let fixture = Fixture::new(feathrise_project::DESCRIPTOR_FILE_NAME, &original);
     let old = crate::project::open(&fixture.0).unwrap();
     let before = read(&old).unwrap();
     let source_image = fixture.0.join("选中图标.png");
@@ -50,7 +50,7 @@ fn project_metadata_toml_preserves_comments_and_imports_original_icon_bytes() {
     assert!(icon.starts_with("assets/project-branding"));
     let saved_icon = saved_icon_path(&old, icon).unwrap();
     assert_eq!(fs::read(&saved_icon).unwrap(), PNG);
-    let saved = fs::read(fixture.0.join("feathrise.toml")).unwrap();
+    let saved = fs::read(fixture.0.join(feathrise_project::DESCRIPTOR_FILE_NAME)).unwrap();
     assert!(saved.starts_with(b"\xef\xbb\xbf"));
     let text = std::str::from_utf8(&saved).unwrap();
     assert!(text.contains(" # 保留标题注释\r\n"));
@@ -65,12 +65,12 @@ fn project_metadata_toml_preserves_comments_and_imports_original_icon_bytes() {
 #[test]
 fn migrated_project_metadata_preserves_unknown_fields_and_rejects_stale_or_bad_input() {
     let original = r#"{"format":1,"id":"legacy-fixture","name":"旧工程","cargo_manifest":"Cargo.toml","package":"fixture","unknown":{"preserve":true}}"#;
-    let fixture = Fixture::new("editor-project.json", original.as_bytes());
+    let fixture = Fixture::new(feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME, original.as_bytes());
     let project = crate::project::open_for_editor(&fixture.0).unwrap();
     let before = read(&project).unwrap();
     let edit = |icon| Edit { name: "新工程".into(), description: "简介".into(), icon };
-    let path = fixture.0.join("feathrise.toml");
-    assert!(!fixture.0.join("editor-project.json").exists());
+    let path = fixture.0.join(feathrise_project::DESCRIPTOR_FILE_NAME);
+    assert!(!fixture.0.join(feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME).exists());
     let migrated = fs::read_to_string(&path).unwrap();
     let bad = fixture.0.join("坏图标.png");
     fs::write(&bad, b"not a PNG").unwrap();

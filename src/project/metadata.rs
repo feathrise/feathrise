@@ -49,7 +49,7 @@ pub(crate) fn read(project: &Project) -> Result<MetadataSnapshot, String> {
     if digest(&raw) != identity.descriptor_sha256 || project_identity::identity(project)? != identity {
         return Err("读取期间工程清单已变化，请重新载入工程设置".into());
     }
-    let metadata = super::parse_descriptor(file_name, &raw)?;
+    let metadata = feathrise_project::parse_descriptor(file_name, &raw)?;
     Ok(MetadataSnapshot { metadata, identity, file_name, raw: raw.into() })
 }
 
@@ -80,8 +80,8 @@ pub(crate) fn save(
         if bytes.len() > super::MANIFEST_LIMIT {
             return Err("保存后的工程清单超过 64 KiB 上限".into());
         }
-        let _: ProjectManifest = super::parse_descriptor(before.file_name, &bytes)?;
-        if super::parse_descriptor::<Metadata>(before.file_name, &bytes)? != metadata {
+        let _: ProjectManifest = feathrise_project::parse_descriptor(before.file_name, &bytes)?;
+        if feathrise_project::parse_descriptor::<Metadata>(before.file_name, &bytes)? != metadata {
             return Err("工程资料写入后的清单校验不一致".into());
         }
         Arc::from(bytes)

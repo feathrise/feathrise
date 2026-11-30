@@ -53,7 +53,7 @@ fn production_empty_archive_gate_cold_and_warm() {
             "format":2,"id":bevy::asset::uuid::Uuid::new_v4().to_string(),"name":"DX空归档归属夹具","cargo_manifest":"Cargo.toml","package":bin,
             "asset_roots":["assets"],"editor_data":"editor_data"
         });
-        let descriptor = crate::project::descriptor_toml(&descriptor).map_err(|error| error.to_string())?;
+        let descriptor = feathrise_project::serialize_descriptor(&descriptor).map_err(|error| error.to_string())?;
         write_new(&root.join(crate::project::TOML_DESCRIPTOR), descriptor.as_bytes())?;
         let project = crate::project::open(&root)?;
         validate_project(&project, &control)?;

@@ -32,7 +32,7 @@ pub(super) fn legacy_files(
 ) -> Result<Vec<LegacyFile>, String> {
     let descriptor = files::read_bounded(&root.join(descriptor_name), 64 * 1024, control)?;
     let descriptor: serde_json::Value =
-        crate::project::parse_descriptor(descriptor_name, &descriptor)?;
+        feathrise_project::parse_descriptor(descriptor_name, &descriptor)?;
     if descriptor["rpg_content"] != "sword-and-wanderer" {
         return Err(EXTRA_CONTENT.into());
     }

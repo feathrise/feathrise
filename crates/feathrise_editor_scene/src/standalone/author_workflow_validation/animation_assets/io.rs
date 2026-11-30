@@ -223,11 +223,14 @@ fn check_owner(paths: &Paths) -> Result<(), String> {
     ordinary(&paths.assets)?;
     let owner: Value = serde_json::from_slice(&read_small(&paths.project.join(OWNER), 4096)?)
         .map_err(|error| error.to_string())?;
-    let descriptor = read_small(&paths.project.join("feathrise.toml"), 64 * 1024)?;
-    let descriptor: Value = toml::from_str(
-        std::str::from_utf8(&descriptor).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
+    let descriptor = read_small(
+        &paths.project.join(feathrise_project::DESCRIPTOR_FILE_NAME),
+        feathrise_project::DESCRIPTOR_MAX_BYTES as u64,
+    )?;
+    let descriptor: Value = feathrise_project::parse_descriptor(
+        feathrise_project::DESCRIPTOR_FILE_NAME,
+        &descriptor,
+    )?;
     let owner_root = owner["project_root"]
         .as_str()
         .map(PathBuf::from)

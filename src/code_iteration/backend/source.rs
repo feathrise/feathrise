@@ -662,7 +662,7 @@ pub(super) fn source_file_path(path: &Path) -> bool {
         return false;
     };
     path.extension().is_some_and(|extension| extension == "rs")
-        || crate::project::DESCRIPTOR_NAMES.contains(&name)
+        || feathrise_project::DESCRIPTOR_FILE_NAMES.contains(&name)
         || matches!(
             name,
             "Cargo.toml"
@@ -754,7 +754,7 @@ mod tests {
             .unwrap();
             fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
             let descriptor = serde_json::json!({"format":1,"id":"owned-source","name":"源码夹具","cargo_manifest":"Cargo.toml","package":"owned_source_fixture"});
-            fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+            fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
             let project = crate::project::open(&root).unwrap();
             Self { directory, project }
         }
@@ -838,7 +838,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let root = fixture.project.root.clone();
         let descriptor = serde_json::json!({"format":1,"id":"owned-source","name":"源码夹具","cargo_manifest":"Cargo.toml","package":"owned_source_fixture","editor_data":"src/author-store"});
-        fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         fixture.project = crate::project::open(&root).unwrap();
         let target = root.join("src/custom-cache");
         for relative in ["assets/font.otf", "target/generated.bin", "src/custom-cache/input.bin", "src/author-store/input.bin", "output/input.bin", ".editor/input.bin"] {
@@ -958,7 +958,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let root = fixture.project.root.clone();
         let descriptor = serde_json::json!({"format":1,"id":"owned-source","name":"源码夹具","cargo_manifest":"Cargo.toml","package":"owned_source_fixture","asset_roots":["src/player-data"],"editor_data":"src/author-store"});
-        fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         fixture.project = crate::project::open(&root).unwrap();
         let target = root.join("src/temporary/../out-cache");
         let normalized_target = root.join("src/out-cache");

@@ -338,12 +338,13 @@ mod tests {
             }
             let code = fs::read_to_string(root.join("src/controller.rs")).unwrap();
             assert!(code.contains("ProjectScenePlugin"));
-            let descriptor: toml::Value =
-                toml::from_str(&fs::read_to_string(root.join("feathrise.toml")).unwrap()).unwrap();
+            let descriptor: toml::Value = toml::from_str(
+                &fs::read_to_string(root.join(feathrise_project::DESCRIPTOR_FILE_NAME)).unwrap(),
+            ).unwrap();
             let expected_view = serde_json::to_value(view).unwrap();
             assert_eq!(descriptor["game_view"].as_str(), expected_view.as_str());
             assert_eq!(descriptor["package"].as_str(), Some("feathrise_game_template"));
-            assert!(!root.join("editor-project.json").exists());
+            assert!(!root.join(feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME).exists());
             let author = crate::project::open(&root).unwrap();
             assert_eq!(author.context.editor_data, root.join(".feathrise/.local"));
             let ignore = fs::read_to_string(root.join(".gitignore")).unwrap();

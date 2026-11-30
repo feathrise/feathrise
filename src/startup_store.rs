@@ -182,7 +182,7 @@ mod tests {
             )
             .unwrap();
             let descriptor = json!({"format":2,"sdk_abi":crate::project::LEGACY_SDK_ABI,"id":"045f04e0-1234-4abc-8def-123456789abc","name":"scene-test","cargo_manifest":"Cargo.toml","package":"new_editor_runtime","asset_roots":["assets"],"editor_data":".editor","startup_scene":{"root":0,"path":"old.glb","scene":0},"unknown":{"keep":true}});
-            fs::write(root.join(project::TOML_DESCRIPTOR), project::descriptor_toml(&descriptor).unwrap()).unwrap();
+            fs::write(root.join(project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
             Self(root.canonicalize().unwrap())
         }
         fn project(&self) -> Project {

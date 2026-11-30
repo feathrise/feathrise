@@ -15,6 +15,7 @@ feathrise_terrain = { version = "0.2.0", optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.11.0"
+toml = "1.1.4" # 工程清单公共契约统一解析正式 TOML，并兼容迁移前 JSON。
 
 [dev-dependencies]
 feathrise_terrain = { version = "0.2.0" }

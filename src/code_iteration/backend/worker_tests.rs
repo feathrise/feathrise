@@ -30,7 +30,7 @@ impl Fixture {
         .unwrap();
         fs::write(directory.join("src/main.rs"), "fn main() {}\n").unwrap();
         let descriptor = serde_json::json!({"format":1,"id":"owned-watch","name":"监听夹具","cargo_manifest":"Cargo.toml","package":"owned_watch_fixture"});
-        fs::write(directory.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(directory.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         let project = crate::project::open(&directory).unwrap();
         Self { directory, project }
     }
@@ -490,7 +490,7 @@ fn native_watch_start_failure_revokes_old_candidate_and_stops_both_slots() {
 fn native_generated_rust_in_custom_cache_asset_and_author_roots_never_requeues_build() {
     let mut fixture = Fixture::new();
     let descriptor = serde_json::json!({"format":1,"id":"owned-watch","name":"监听夹具","cargo_manifest":"Cargo.toml","package":"owned_watch_fixture","asset_roots":["src/player-data"],"editor_data":"src/author-store"});
-    fs::write(fixture.project.root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+    fs::write(fixture.project.root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
     fixture.project = crate::project::open(&fixture.directory).unwrap();
     let target = fixture.project.root.join("src/out-cache");
     let shared = shared();

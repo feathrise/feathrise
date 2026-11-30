@@ -46,7 +46,7 @@ impl Fixture {
             });
         fs::write(
             directory.join(crate::project::TOML_DESCRIPTOR),
-            crate::project::descriptor_toml(&descriptor).unwrap(),
+            feathrise_project::serialize_descriptor(&descriptor).unwrap(),
         ).unwrap();
         Self { directory, workers_drained: false }
     }

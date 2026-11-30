@@ -569,7 +569,7 @@ fn verify_game_contract(project: &Project, control: &BuildControl) -> Result<(),
     let mut bytes = Vec::new();
     File::open(descriptor)
         .map_err(|error| error.to_string())?
-        .take(64 * 1024 + 1)
+        .take(feathrise_project::DESCRIPTOR_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     validate_game_contract(name, &bytes)?;
@@ -577,10 +577,10 @@ fn verify_game_contract(project: &Project, control: &BuildControl) -> Result<(),
 }
 
 fn validate_game_contract(name: &str, bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > 64 * 1024 {
+    if bytes.len() > feathrise_project::DESCRIPTOR_MAX_BYTES {
         return Err("工程入口清单超过64KiB预算".into());
     }
-    let manifest: serde_json::Value = crate::project::parse_descriptor(name, bytes)?;
+    let manifest: serde_json::Value = feathrise_project::parse_descriptor(name, bytes)?;
     if manifest["game_entry"]["kind"] != "saved-world"
         || manifest["game_entry"]["version"].as_u64() != Some(1)
     {
@@ -838,16 +838,16 @@ mod tests {
     #[test]
     fn saved_game_contract_is_explicit_and_old_project_code_is_not_auto_upgraded() {
         assert!(
-            validate_game_contract("editor-project.json", br#"{"game_entry":{"kind":"saved-world","version":1}}"#).is_ok()
+            validate_game_contract(feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME, br#"{"game_entry":{"kind":"saved-world","version":1}}"#).is_ok()
         );
-        assert!(validate_game_contract("feathrise.toml", b"[game_entry]\nkind = 'saved-world'\nversion = 1\n").is_ok());
+        assert!(validate_game_contract(feathrise_project::DESCRIPTOR_FILE_NAME, b"[game_entry]\nkind = 'saved-world'\nversion = 1\n").is_ok());
         for old in [
             br#"{}"#.as_slice(),
             br#"{"game_entry":{"kind":"preview","version":1}}"#,
             br#"{"game_entry":{"kind":"saved-world","version":2}}"#,
         ] {
             assert!(
-                validate_game_contract("editor-project.json", old)
+                validate_game_contract(feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME, old)
                     .unwrap_err()
                     .contains("不会覆写工程源码")
             );

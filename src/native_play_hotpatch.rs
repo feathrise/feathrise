@@ -74,7 +74,7 @@ mod tests {
         fs::write(fixture.0.join("game/src/main.rs"), "fn main() {}\n").unwrap();
         fs::write(fixture.0.join("game/src/lib.rs"), "pub fn live_step() -> f32 { 1.0 }\n").unwrap();
         let descriptor = serde_json::json!({"format":1,"id":"owned-nested-lib","name":"自有嵌套库","cargo_manifest":"game/Cargo.toml","package":"owned_nested_lib"});
-        fs::write(fixture.0.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
+        fs::write(fixture.0.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&descriptor).unwrap()).unwrap();
         let project = crate::project::open(&fixture.0).unwrap();
         assert!(!project.root.join("src/lib.rs").exists());
         assert!(project.manifest.parent().unwrap().join("src/lib.rs").is_file());

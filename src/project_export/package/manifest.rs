@@ -106,7 +106,7 @@ pub(super) fn verify(directory: &Path, project: &Project, control: &BuildControl
         }
         expected_files.insert(file.path.clone());
     }
-    let descriptor = crate::project::DESCRIPTOR_NAMES.into_iter().find(|name| expected_files.contains(Path::new(name)));
+    let descriptor = feathrise_project::DESCRIPTOR_FILE_NAMES.into_iter().find(|name| expected_files.contains(Path::new(name)));
     let Some(descriptor) = descriptor.filter(|_| expected_files.contains(&marker.executable)) else {
         return Err("导出清单缺少程序入口或工程描述".into());
     };

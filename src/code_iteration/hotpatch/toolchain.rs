@@ -667,7 +667,7 @@ mod artifact_path_tests {
         fs::write(root.join("Cargo.toml"),"[workspace]\nmembers=['game']\n").unwrap();
         fs::write(leaf.join("Cargo.toml"),"[package]\nname='selected-package'\nversion='0.1.0'\n").unwrap();
         fs::write(leaf.join("src/main.rs"),"fn main() {}\n").unwrap();
-        let write_descriptor = |manifest: &str| fs::write(root.join(project::TOML_DESCRIPTOR),project::descriptor_toml(&serde_json::json!({
+        let write_descriptor = |manifest: &str| fs::write(root.join(project::TOML_DESCRIPTOR),feathrise_project::serialize_descriptor(&serde_json::json!({
             "format":1,"id":"nested-manifest-fixture","name":"嵌套清单夹具","cargo_manifest":manifest,"package":"selected-package"
         })).unwrap()).unwrap();
         write_descriptor("game/Cargo.toml");

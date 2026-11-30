@@ -3556,6 +3556,7 @@ dependencies = [
  "feathrise_grounding",
  "feathrise_plugin_api",
  "feathrise_portal",
+ "feathrise_project",
  "feathrise_runtime",
  "feathrise_scene",
  "feathrise_scene_content",
@@ -3825,6 +3826,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]

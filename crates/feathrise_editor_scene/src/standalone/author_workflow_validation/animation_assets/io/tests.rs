@@ -38,9 +38,10 @@ impl Fixture {
             .unwrap(),
         )
         .unwrap();
+        let descriptor = json!({"id": "owned-animation-test"});
         fs::write(
-            paths.project.join("feathrise.toml"),
-            b"id = 'owned-animation-test'\n",
+            paths.project.join(feathrise_project::DESCRIPTOR_FILE_NAME),
+            feathrise_project::serialize_descriptor(&descriptor).unwrap(),
         )
         .unwrap();
         let fixture = Self { paths, source };

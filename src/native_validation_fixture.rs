@@ -686,7 +686,7 @@ mod tests {
             "name":"fixture","package":"feathrise_game_template","cargo_manifest":"Cargo.toml",
             "asset_roots":["assets"],"editor_data":".editor"
         });
-        let descriptor = crate::project::descriptor_toml(&descriptor).unwrap();
+        let descriptor = feathrise_project::serialize_descriptor(&descriptor).unwrap();
         write_new(&project.join(crate::project::TOML_DESCRIPTOR), descriptor.as_bytes()).unwrap();
         let assets = project.join("assets");
         feathrise_project::seed::create_empty(&assets).unwrap();

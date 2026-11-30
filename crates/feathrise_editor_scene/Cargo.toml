@@ -24,6 +24,7 @@ feathrise_editor_weights_model = { workspace = true } # 权重页动作和静态
 feathrise_editor_glb_model = { workspace = true } # 场景只派发 GLB 请求并采用受检结果。
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_surface_model = { workspace = true }
+feathrise_project = { workspace = true } # 动画热更验收复用唯一工程清单格式契约。
 avian3d = { workspace = true }
 bevy = { workspace = true, features = ["system_clipboard"] } # 编辑器复制路径/备注粘贴使用操作系统剪贴板，而不是仅进程内缓冲。
 feathrise_atmosphere = { workspace = true } # 编辑器离屏相机与玩法相机复用场景天空盒加载、热更新和失败回退。
@@ -41,7 +42,6 @@ feathrise_editor_core = { workspace = true } # 原共享状态和 ECS 类型的�
 feathrise_editor_ui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] } # GLB 调权另存要保留未修改的 JSON 浮点值。
-toml = { workspace = true } # 自有动画热更验收按正式 feathrise.toml 核对工程身份。
 image = { workspace = true }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] } # 复用Bevy已锁定解析器，仅后台读取旧场景实际地形三角。
 sha2 = { workspace = true } # 保存前后比较terrain.glb精确摘要，阻止覆盖Blender并发导出。

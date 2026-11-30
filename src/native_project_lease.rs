@@ -188,7 +188,7 @@ mod tests {
                 "asset_roots": ["assets"],
                 "editor_data": data
             });
-            std::fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&manifest).unwrap())
+            std::fs::write(root.join(crate::project::TOML_DESCRIPTOR), feathrise_project::serialize_descriptor(&manifest).unwrap())
                 .unwrap();
             crate::project::open(root).unwrap()
         }
