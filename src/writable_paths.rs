@@ -124,22 +124,6 @@ pub(crate) fn preferences_file(home: &Path) -> Result<PathBuf, String> {
     Ok(home.join(".feathrise/editor.json"))
 }
 
-/// 旧地址只用于首次迁移；新配置存在时不读取旧地址，也不因旧环境变量异常阻断新配置。
-pub(crate) fn legacy_preferences_file(home: &Path) -> PathBuf {
-    #[cfg(windows)]
-    let roaming = std::env::var_os("APPDATA").filter(|value| !value.is_empty()).map(PathBuf::from);
-    #[cfg(not(windows))]
-    let roaming: Option<PathBuf> = None;
-    legacy_preferences_file_at(home, roaming.as_deref())
-}
-
-fn legacy_preferences_file_at(home: &Path, roaming: Option<&Path>) -> PathBuf {
-    if let Some(root) = roaming {
-        return root.join("Feathrise/editor.json");
-    }
-    home.join(".config/feathrise/editor.json")
-}
-
 /// 沿用个人偏好的既有词法约束；不访问目录或改变作者选择的路径。
 pub(crate) fn validate_absolute(path: &Path, label: &str) -> Result<(), String> {
     let text = path.to_str().ok_or_else(|| "目录名称不是有效UTF-8".to_owned())?;
