@@ -54,7 +54,7 @@ project.open	打开工程	Open Project
 project.close	关闭工程	Close Project
 project.close.unsaved	有 {count} 项未保存修改，是否保存后关闭？	Save {count} unsaved changes before closing?
 workspace.parent	父目录	Parent Directory
-workspace.open_path	工程目录或 editor-project.json 清单	Project folder or editor-project.json manifest
+workspace.open_path	工程目录或 feathrise.toml 清单	Project folder or feathrise.toml manifest
 workspace.empty_template	创建空工程，不附带场景、模型或预设。	Create an empty project with no scenes, models, or presets.
 workspace.create	创建并打开	Create and Open
 workspace.default_dir_help	新建工程的父目录；初始值为 ~/feathrise。已有工程不会移动。	New projects are created here. The default is ~/feathrise.
@@ -781,7 +781,7 @@ workspace.handoff_failed	工程未交接：{error}；已发布的工程文件保
 workspace.author_exited	工程工作台异常退出：{status}；工程文件保留，可从最近记录重开	The project workspace exited unexpectedly: {status}. You can reopen it from Recent Projects.
 workspace.invalid_name	请填写有效工程名称，名称中不能包含路径分隔符。	Enter a valid project name without path separators.
 workspace.choose_parent	请选择父目录。	Select a parent directory.
-workspace.choose_project	请选择工程目录或 editor-project.json。	Select a project folder or editor-project.json.
+workspace.choose_project	请选择工程目录或 feathrise.toml。	Select a project folder or feathrise.toml.
 workspace.ime_active	请先完成或取消输入法候选。	Finish or cancel the input method composition first.
 workspace.recent.now	刚刚	Just now
 workspace.recent.minutes	{count} 分钟前	{count} min ago

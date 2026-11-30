@@ -227,7 +227,7 @@ pub fn run() -> Result<(), String> {
     }
     if native {
         return (|| {
-            let project = project::open(&root.ok_or("--native-editor需要--project")?)?;
+            let project = project::open_for_editor(&root.ok_or("--native-editor需要--project")?)?;
             let target = writable_paths::project_target(&project.root, target_override.as_deref())?;
             native_editor::run(project, target)
         })()

@@ -1,14 +1,15 @@
-//! 正式工程的只读清单与路径校验；构建和F12运行由native_play唯一后台槽负责。
+//! 正式工程的只读清单、编辑器迁移与路径校验；构建和F12运行由native_play唯一后台槽负责。
 use serde::{Deserialize, de::DeserializeOwned};
-use std::{fs::File, io::Read, path::{Path, PathBuf}};
+use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
 #[path = "project_context.rs"]
 mod context;
 pub use context::ProjectContext;
 pub(crate) use context::DEFAULT_EDITOR_DATA;
 pub(crate) mod metadata;
 const MANIFEST_LIMIT: usize = 64 * 1024;
-const TOML_DESCRIPTOR: &str = "feathrise.toml";
-pub(crate) const DESCRIPTOR_NAMES: [&str; 2] = [TOML_DESCRIPTOR, "editor-project.json"];
+pub(crate) const TOML_DESCRIPTOR: &str = "feathrise.toml";
+const LEGACY_DESCRIPTOR: &str = "editor-project.json";
+pub(crate) const DESCRIPTOR_NAMES: [&str; 2] = [TOML_DESCRIPTOR, LEGACY_DESCRIPTOR];
 // 只兼容旧清单里的固定字段值；它不再作为正式编辑器与游戏的DLL接口版本。
 #[cfg(test)]
 pub(crate) const LEGACY_SDK_ABI: u32 = 3;
@@ -60,7 +61,7 @@ struct ProjectManifest {
     startup_scene: Option<context::SceneSelection>,
 }
 
-/// 同一工程只有一个生效清单。优先使用新名称，仅在其缺失时读取旧名称。
+/// 同一工程只有一个生效清单。旧名称仅用于首次打开时迁移。
 pub(crate) fn find_descriptor_name(root: &Path) -> Result<Option<&'static str>, String> {
     for name in DESCRIPTOR_NAMES {
         match std::fs::symlink_metadata(root.join(name)) {
@@ -87,8 +88,17 @@ pub(crate) fn parse_descriptor<T: DeserializeOwned>(name: &str, bytes: &[u8]) ->
     }
 }
 
-/// 目录与工程清单共用只读入口；普通打开不升级、改写或创建工程文件。
+/// 内部身份复核保持只读，不能在保存或构建事务中顺带改写作者工程。
 pub fn open(requested: &Path) -> Result<Project, String> {
+    open_with_migration(requested, false)
+}
+
+/// 用户通过编辑器打开工程时，旧 JSON 在完成校验后一次迁移为正式 TOML 清单。
+pub(crate) fn open_for_editor(requested: &Path) -> Result<Project, String> {
+    open_with_migration(requested, true)
+}
+
+fn open_with_migration(requested: &Path, migrate: bool) -> Result<Project, String> {
     let selected_name = if requested.is_file() {
         Some(requested.file_name().filter(|name| DESCRIPTOR_NAMES.iter().any(|candidate| {
             if cfg!(windows) {
@@ -138,14 +148,20 @@ pub fn open(requested: &Path) -> Result<Project, String> {
         manifest.editor_data,
         manifest.startup_scene,
     )?;
-    Ok(Project {
+    let project = Project {
         id: manifest.id,
         name: manifest.name,
         manifest: cargo_manifest,
         root,
         package: manifest.package,
         context,
-    })
+    };
+    if migrate && name == LEGACY_DESCRIPTOR {
+        migrate_legacy_descriptor(&project.root, &bytes)?;
+        // 重新经过正式入口读取 TOML，保证返回身份不再引用已经删除的旧清单。
+        return open(&project.root);
+    }
+    Ok(project)
 }
 
 fn valid_text(label: &str, value: &str, max: usize) -> Result<(), String> {
@@ -166,6 +182,70 @@ fn read_descriptor_bytes(path: &Path) -> Result<Vec<u8>, String> {
         return Err("工程清单超过 64 KiB 上限".into());
     }
     Ok(bytes)
+}
+
+/// 先发布并复核新清单，再删除旧清单；失败时回退新文件，让旧工程保持可打开。
+fn migrate_legacy_descriptor(root: &Path, legacy_raw: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value = parse_descriptor(LEGACY_DESCRIPTOR, legacy_raw)?;
+    let mut source = toml::to_string_pretty(&value)
+        .map_err(|error| format!("旧工程清单无法转换为 TOML：{error}"))?;
+    if !source.ends_with('\n') {
+        source.push('\n');
+    }
+    let migrated = source.into_bytes();
+    if migrated.len() > MANIFEST_LIMIT {
+        return Err("迁移后的工程清单超过 64 KiB 上限".into());
+    }
+    let _: ProjectManifest = parse_descriptor(TOML_DESCRIPTOR, &migrated)?;
+    let target = root.join(TOML_DESCRIPTOR);
+    crate::startup_store::replace_project_file(&target, &migrated, false, || {
+        if find_descriptor_name(root)? != Some(LEGACY_DESCRIPTOR) {
+            return Err("迁移期间工程清单入口已变化".into());
+        }
+        let legacy = contained_file(&root.join(LEGACY_DESCRIPTOR), root)?;
+        if read_descriptor_bytes(&legacy)? != legacy_raw {
+            return Err("迁移期间旧工程清单已被外部修改".into());
+        }
+        Ok(())
+    })?;
+
+    let finish = (|| {
+        let created = contained_file(&target, root)?;
+        if read_descriptor_bytes(&created)? != migrated {
+            return Err("迁移后的工程清单复核不一致".into());
+        }
+        let legacy = contained_file(&root.join(LEGACY_DESCRIPTOR), root)?;
+        if read_descriptor_bytes(&legacy)? != legacy_raw {
+            return Err("迁移发布后旧工程清单已被外部修改".into());
+        }
+        // 删除固定的旧入口本身；若它是工程内链接，不跟随链接删除其目标文件。
+        fs::remove_file(root.join(LEGACY_DESCRIPTOR))
+            .map_err(|error| format!("新工程清单已创建，但无法删除旧清单：{error}"))
+    })();
+    if let Err(error) = finish {
+        return match rollback_migrated_descriptor(root, &migrated) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(format!("{error}；回退新工程清单也失败：{rollback}")),
+        };
+    }
+    Ok(())
+}
+
+fn rollback_migrated_descriptor(root: &Path, migrated: &[u8]) -> Result<(), String> {
+    let path = root.join(TOML_DESCRIPTOR);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("无法检查待回退的新工程清单：{error}")),
+    };
+    if !metadata.is_file() {
+        return Err("待回退的新工程清单已不再是普通文件".into());
+    }
+    let created = contained_file(&path, root)?;
+    if read_descriptor_bytes(&created)? != migrated {
+        return Err("待回退的新工程清单已被外部修改".into());
+    }
+    fs::remove_file(path).map_err(|error| format!("无法回退新工程清单：{error}"))
 }
 
 fn contained_file(path: &Path, root: &Path) -> Result<PathBuf, String> {
@@ -256,8 +336,17 @@ mod tests {
         }
 
         fn write_manifest(&self, sdk_abi: u32, cargo_manifest: &str) {
-            fs::write(self.0.join("editor-project.json"), serde_json::to_vec(&json!({
+            let value = json!({
                 "format": 1, "sdk_abi": sdk_abi, "id": "test-project", "name": "中文工程 空格", "cargo_manifest": cargo_manifest, "package": "new_editor_runtime"
+            });
+            fs::write(self.0.join(TOML_DESCRIPTOR), toml::to_string(&value).unwrap()).unwrap();
+        }
+
+        fn write_legacy_manifest(&self, sdk_abi: u32, cargo_manifest: &str) {
+            let _ = fs::remove_file(self.0.join(TOML_DESCRIPTOR));
+            fs::write(self.0.join(LEGACY_DESCRIPTOR), serde_json::to_vec(&json!({
+                "format": 1, "sdk_abi": sdk_abi, "id": "test-project", "name": "中文工程 空格",
+                "cargo_manifest": cargo_manifest, "package": "new_editor_runtime", "unknown": {"keep": true}
             })).unwrap()).unwrap();
         }
 
@@ -281,20 +370,33 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_and_directory_open_the_same_project_without_writing() {
+    fn legacy_descriptor_is_migrated_once_and_directory_uses_the_new_manifest() {
         let fixture = Fixture::new();
-        let legacy = fixture.0.join("editor-project.json");
-        let before = fs::read(&legacy).unwrap();
-        assert_eq!(open(&fixture.0).unwrap(), open(&legacy).unwrap());
+        fixture.write_legacy_manifest(LEGACY_SDK_ABI, "Cargo.toml");
+        let legacy = fixture.0.join(LEGACY_DESCRIPTOR);
+        let project = open_for_editor(&legacy).unwrap();
         let descriptor = fixture.0.join(TOML_DESCRIPTOR);
-        let value: serde_json::Value = serde_json::from_slice(&before).unwrap();
-        let toml_bytes = toml::to_string(&value).unwrap().into_bytes();
-        fs::write(&descriptor, &toml_bytes).unwrap();
-        fs::write(&legacy, b"{}").unwrap();
-        assert_eq!(open(&fixture.0).unwrap(), open(&descriptor).unwrap());
-        assert_eq!(fs::read(&descriptor).unwrap(), toml_bytes);
-        assert_eq!(fs::read(&legacy).unwrap(), b"{}");
+        assert!(!legacy.exists());
+        let value: toml::Value = toml::from_str(&fs::read_to_string(&descriptor).unwrap()).unwrap();
+        assert_eq!(value["sdk_abi"].as_integer(), Some(LEGACY_SDK_ABI.into()));
+        assert_eq!(value["unknown"]["keep"].as_bool(), Some(true));
+        assert_eq!(project, open(&fixture.0).unwrap());
+        assert_eq!(project, open(&descriptor).unwrap());
         assert!(open(&fixture.0.join("Cargo.toml")).unwrap_err().contains(TOML_DESCRIPTOR));
+    }
+
+    #[test]
+    fn unrepresentable_legacy_json_keeps_the_old_manifest() {
+        let fixture = Fixture::new();
+        fixture.write_legacy_manifest(LEGACY_SDK_ABI, "Cargo.toml");
+        let legacy = fixture.0.join(LEGACY_DESCRIPTOR);
+        let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+        value["unknown"] = serde_json::Value::Null;
+        let original = serde_json::to_vec(&value).unwrap();
+        fs::write(&legacy, &original).unwrap();
+        assert!(open_for_editor(&fixture.0).unwrap_err().contains("无法转换为 TOML"));
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+        assert!(!fixture.0.join(TOML_DESCRIPTOR).exists());
     }
 
     #[cfg(any(unix, windows))]
@@ -306,7 +408,8 @@ mod tests {
         use std::os::windows::fs::symlink_file as link_file;
 
         let fixture = Fixture::new();
-        let descriptor = fixture.0.join("editor-project.json");
+        fixture.write_legacy_manifest(LEGACY_SDK_ABI, "Cargo.toml");
+        let descriptor = fixture.0.join(LEGACY_DESCRIPTOR);
         let local = fixture.0.join("manifest-source.json");
         fs::rename(&descriptor, &local).unwrap();
         let linked = link_file(&local, &descriptor);
@@ -318,14 +421,17 @@ mod tests {
             return;
         }
         linked.unwrap();
-        assert_eq!(open(&descriptor).unwrap(), open(&fixture.0).unwrap());
+        assert_eq!(open_for_editor(&descriptor).unwrap(), open(&fixture.0).unwrap());
+        assert!(!descriptor.exists());
+        assert!(local.exists());
 
-        fs::remove_file(&descriptor).unwrap();
+        fs::remove_file(fixture.0.join(TOML_DESCRIPTOR)).unwrap();
         let other = Fixture::new();
-        link_file(other.0.join("editor-project.json"), &descriptor).unwrap();
-        let error = open(&fixture.0).unwrap_err();
+        other.write_legacy_manifest(LEGACY_SDK_ABI, "Cargo.toml");
+        link_file(other.0.join(LEGACY_DESCRIPTOR), &descriptor).unwrap();
+        let error = open_for_editor(&fixture.0).unwrap_err();
         assert!(error.contains("工程根"), "{error}");
-        assert_eq!(open(&descriptor).unwrap_err(), error);
+        assert_eq!(open_for_editor(&descriptor).unwrap_err(), error);
     }
 
     #[test]
@@ -336,8 +442,8 @@ mod tests {
         let child = fixture.0.join("child");
         fs::create_dir(&child).unwrap();
         fs::copy(
-            fixture.0.join("editor-project.json"),
-            child.join("editor-project.json"),
+            fixture.0.join(TOML_DESCRIPTOR),
+            child.join(TOML_DESCRIPTOR),
         )
         .unwrap();
         let child_fixture = Fixture(child);
@@ -349,7 +455,7 @@ mod tests {
     fn rejects_large_or_missing_manifest_inputs() {
         let fixture = Fixture::new();
         fs::write(
-            fixture.0.join("editor-project.json"),
+            fixture.0.join(TOML_DESCRIPTOR),
             vec![b' '; MANIFEST_LIMIT + 1],
         )
         .unwrap();

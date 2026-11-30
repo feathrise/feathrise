@@ -63,27 +63,29 @@ fn project_metadata_toml_preserves_comments_and_imports_original_icon_bytes() {
 }
 
 #[test]
-fn project_metadata_legacy_json_preserves_unknown_fields_and_rejects_stale_or_bad_input() {
+fn migrated_project_metadata_preserves_unknown_fields_and_rejects_stale_or_bad_input() {
     let original = r#"{"format":1,"id":"legacy-fixture","name":"旧工程","cargo_manifest":"Cargo.toml","package":"fixture","unknown":{"preserve":true}}"#;
     let fixture = Fixture::new("editor-project.json", original.as_bytes());
-    let project = crate::project::open(&fixture.0).unwrap();
+    let project = crate::project::open_for_editor(&fixture.0).unwrap();
     let before = read(&project).unwrap();
     let edit = |icon| Edit { name: "新工程".into(), description: "简介".into(), icon };
-    let path = fixture.0.join("editor-project.json");
+    let path = fixture.0.join("feathrise.toml");
+    assert!(!fixture.0.join("editor-project.json").exists());
+    let migrated = fs::read_to_string(&path).unwrap();
     let bad = fixture.0.join("坏图标.png");
     fs::write(&bad, b"not a PNG").unwrap();
     assert!(save(&project, &before, edit(IconEdit::Import(bad))).is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
-    let external = original.replace("true", "false");
+    assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
+    let external = migrated.replace("preserve = true", "preserve = false");
     fs::write(&path, &external).unwrap();
     assert!(save(&project, &before, edit(IconEdit::Keep)).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), external);
     let (_, after) = save(&project, &read(&project).unwrap(), edit(IconEdit::Keep)).unwrap();
-    let saved: serde_json::Value = serde_json::from_slice(&after.raw).unwrap();
-    assert_eq!(saved["unknown"]["preserve"], false);
-    assert_eq!(saved["name"], "新工程");
+    let saved: toml::Value = toml::from_str(std::str::from_utf8(&after.raw).unwrap()).unwrap();
+    assert_eq!(saved["unknown"]["preserve"].as_bool(), Some(false));
+    assert_eq!(saved["name"].as_str(), Some("新工程"));
     assert!(saved_icon_path(&project, Path::new("../unrelated.png")).is_err());
 
-    fs::write(&path, String::from_utf8(after.raw.to_vec()).unwrap().replace("fixture\"", "changed-package\"")).unwrap();
+    fs::write(&path, String::from_utf8(after.raw.to_vec()).unwrap().replace("package = \"fixture\"", "package = \"changed-package\"")).unwrap();
     assert!(project.refresh_for_session().is_err());
 }

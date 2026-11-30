@@ -61,8 +61,9 @@ pub(super) fn write_with_sdk_configuration(
     if sdk::requires_editor_data(&selected_manifest) {
         descriptor["editor_data"] = json!(crate::project::DEFAULT_EDITOR_DATA);
     }
-    fs::write(root.join("editor-project.json"), serde_json::to_vec_pretty(&descriptor).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let mut descriptor = toml::to_string_pretty(&descriptor).map_err(|e| e.to_string())?;
+    descriptor.push('\n');
+    fs::write(root.join(crate::project::TOML_DESCRIPTOR), descriptor).map_err(|e| e.to_string())?;
     fs::write(root.join(".cargo/config.toml"), "# 不记录开发机SDK或缓存绝对路径。\n[target.x86_64-pc-windows-msvc]\nlinker = \"rust-lld\"\n").map_err(|e| e.to_string())?;
     // 源码模板和单文件资源共用生成入口。项目默认配置可提交，个人偏好及构建目录忽略。
     fs::write(root.join(".gitignore"), "/target/\n/.feathrise/.local/\n/plugins/.management/\n")

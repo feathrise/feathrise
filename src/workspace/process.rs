@@ -171,7 +171,7 @@ pub(super) fn open_job(
                 }
                 _ => return Err("不是工程打开请求".into()),
             };
-            let project = crate::project::open(&root)?;
+            let project = crate::project::open_for_editor(&root)?;
             feathrise_project::ProjectScenes::load_with_check(
                 &project.context.asset_roots[0],
                 || check.check(),

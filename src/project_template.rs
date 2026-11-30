@@ -338,11 +338,12 @@ mod tests {
             }
             let code = fs::read_to_string(root.join("src/controller.rs")).unwrap();
             assert!(code.contains("ProjectScenePlugin"));
-            let descriptor: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join("editor-project.json")).unwrap())
-                    .unwrap();
-            assert_eq!(descriptor["game_view"], serde_json::to_value(view).unwrap());
-            assert_eq!(descriptor["package"], "feathrise_game_template");
+            let descriptor: toml::Value =
+                toml::from_str(&fs::read_to_string(root.join("feathrise.toml")).unwrap()).unwrap();
+            let expected_view = serde_json::to_value(view).unwrap();
+            assert_eq!(descriptor["game_view"].as_str(), expected_view.as_str());
+            assert_eq!(descriptor["package"].as_str(), Some("feathrise_game_template"));
+            assert!(!root.join("editor-project.json").exists());
             let author = crate::project::open(&root).unwrap();
             assert_eq!(author.context.editor_data, root.join(".feathrise/.local"));
             let ignore = fs::read_to_string(root.join(".gitignore")).unwrap();
@@ -354,7 +355,7 @@ mod tests {
             assert!(!manifest.contains("feathrise_editor_"));
             let manifest: toml::Value = toml::from_str(&manifest).unwrap();
             assert_eq!(
-                descriptor.get("editor_data").and_then(serde_json::Value::as_str),
+                descriptor.get("editor_data").and_then(toml::Value::as_str),
                 sdk::requires_editor_data(&manifest).then_some(crate::project::DEFAULT_EDITOR_DATA),
             );
             assert_eq!(manifest["package"]["name"].as_str(), descriptor["package"].as_str());
