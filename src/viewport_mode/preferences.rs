@@ -1,14 +1,14 @@
-//! 视口、构建方式、Debug/Release 和工程特性按工程保存，旧全局文件只用于继承视口模式。
+//! 视口、构建方式、Debug/Release 和工程特性只读写当前工程的 .feathrise/launch.json。
 //! 最多一个后台写入和一份最新选择；只有成功回执才能更新磁盘身份，失败保留最后有效文件。
 
 use super::{ViewportMode, ViewportModeState};
-use crate::user_preferences::{Preferences, publish_checked, read_optional};
+use crate::user_preferences::{publish_checked, read_optional};
 use crate::{native_play::{ProjectBuildBackend, ProjectBuildFeatures}, project::{Project, ProjectContext}};
 use feathrise_editor_core::{ProjectBuildProfile, ProjectLaunchSettings};
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,85 +37,58 @@ struct Selection {
 struct Store {
     path: PathBuf,
     original: Option<Vec<u8>>,
-    mode: ViewportMode,
-    profile: ProjectBuildProfile,
-    backend: ProjectBuildBackend,
-    features: ProjectBuildFeatures,
-    context: Option<ProjectContext>,
+    selection: Selection,
+    context: ProjectContext,
 }
 
 impl Store {
-    fn load(path: PathBuf) -> Result<Self, String> {
-        let original = read_optional(&path)?;
-        let selection = if let Some(bytes) = original.as_deref() {
-            let stored: Stored = serde_json::from_slice(bytes)
-                .map_err(|error| format!("视口偏好损坏，原文保留：{error}"))?;
-            if stored.format != 1 {
-                return Err(format!("不支持视口偏好版本{}，原文保留", stored.format));
-            }
-            Selection { mode: stored.mode, profile: stored.profile, backend: stored.backend,
-                features: ProjectBuildFeatures::new(stored.default_features.unwrap_or(true), stored.features) }
-        } else {
-            Selection::default()
+    fn read_selection(path: &Path) -> Result<Option<(Selection, Vec<u8>)>, String> {
+        let Some(bytes) = read_optional(path)? else {
+            return Ok(None);
         };
-        Ok(Self {
-            path,
-            original,
-            mode: selection.mode,
-            profile: selection.profile,
-            backend: selection.backend,
-            features: selection.features,
-            context: None,
-        })
+        let stored: Stored = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("视口偏好损坏，原文保留：{error}"))?;
+        if stored.format != 1 {
+            return Err(format!("不支持视口偏好版本{}，原文保留", stored.format));
+        }
+        let selection = Selection {
+            mode: stored.mode,
+            profile: stored.profile,
+            backend: stored.backend,
+            features: ProjectBuildFeatures::new(stored.default_features.unwrap_or(true), stored.features),
+        };
+        Ok(Some((selection, bytes)))
     }
 
-    fn for_project(project: &Project, legacy: PathBuf) -> Result<Self, String> {
-        let mut store = Self::load(project.context.checked_data_directory()?.join("launch.json"))?;
-        store.context = Some(project.context.clone());
-        if store.original.is_some() {
+    fn for_project(project: &Project) -> Result<Self, String> {
+        let context = &project.context;
+        let mut store = Self {
+            path: context.checked_launch_settings_file()?,
+            original: None,
+            selection: Selection::default(),
+            context: context.clone(),
+        };
+        if let Some((selection, original)) = Self::read_selection(&store.path)? {
+            store.selection = selection;
+            store.original = Some(original);
             return Ok(store);
         }
-        // 个人旧设置优先于团队默认。两个读取来源都不成为保存目标。
-        for directory in [
-            project.context.checked_legacy_data_directory()?,
-            project.context.shared_config_directory().map(std::path::Path::to_path_buf),
-        ].into_iter().flatten() {
-            let inherited = Self::load(directory.join("launch.json"))?;
-            if inherited.original.is_some() {
-                store.set_selection(inherited.selection());
-                return Ok(store);
-            }
-        }
-        // 全局历史文件只继承视口模式。
-        store.mode = Self::load(legacy)?.mode;
         Ok(store)
     }
 
-    fn selection(&self) -> Selection {
-        Selection { mode: self.mode, profile: self.profile, backend: self.backend, features: self.features.clone() }
-    }
-
-    fn set_selection(&mut self, selection: Selection) {
-        self.mode = selection.mode;
-        self.profile = selection.profile;
-        self.backend = selection.backend;
-        self.features = selection.features;
-    }
-
     fn save(&mut self) -> Result<(), String> {
-        if let Some(context) = &self.context {
-            // 每次后台写入重新核对工程边界，防止打开后替换目录将配置写到其它工程。
-            if context.ensure_data_directory()?.join("launch.json") != self.path {
-                return Err("工程启动配置路径已变化，原文保留".into());
-            }
+        // 每次后台写入重新核对工程边界，防止打开后替换目录将配置写到其它工程。
+        if self.context.ensure_launch_settings_file()? != self.path {
+            return Err("工程启动配置路径已变化，原文保留".into());
         }
+        let selection = &self.selection;
         let mut bytes = serde_json::to_vec_pretty(&Stored {
             format: 1,
-            mode: self.mode,
-            profile: self.profile,
-            backend: self.backend,
-            features: self.features.names().to_vec(),
-            default_features: (!self.features.default_enabled()).then_some(false),
+            mode: selection.mode,
+            profile: selection.profile,
+            backend: selection.backend,
+            features: selection.features.names().to_vec(),
+            default_features: (!selection.features.default_enabled()).then_some(false),
         })
         .map_err(|error| error.to_string())?;
         bytes.push(b'\n');
@@ -163,7 +136,7 @@ impl State {
     fn adopt(&mut self, written: Written) {
         match written.result {
             Ok(()) => {
-                self.committed = written.store.selection();
+                self.committed = written.store.selection.clone();
                 self.failure = None;
             }
             Err(error) => {
@@ -193,7 +166,7 @@ impl State {
             ));
             return;
         };
-        store.set_selection(self.current.clone());
+        store.selection = self.current.clone();
         let revision = self.revision;
         let (sender, receiver) = async_channel::bounded(1);
         self.job = Some(receiver);
@@ -214,29 +187,20 @@ struct Runtime(Rc<RefCell<State>>);
 
 pub(crate) struct Completion(Rc<RefCell<State>>);
 
-pub(super) fn install(app: &mut App, preferences: &Preferences, project: Option<&Project>) -> Completion {
-    let legacy = preferences.file().with_extension("viewport.json");
-    let path = project.map_or_else(|| legacy.clone(), |project| project.context.editor_data.join("launch.json"));
-    let loaded = match project {
-        Some(project) => Store::for_project(project, legacy),
-        None => Store::load(path.clone()),
-    };
-    let (store, error) = match loaded {
+pub(super) fn install(app: &mut App, project: &Project) -> Completion {
+    let (store, error) = match Store::for_project(project) {
         Ok(store) => (store, None),
         Err(error) => (
             Store {
-                path,
+                path: project.root.join(crate::project::DEFAULT_EDITOR_DATA).join("launch.json"),
                 original: None,
-                mode: ViewportMode::default(),
-                profile: ProjectBuildProfile::default(),
-                backend: ProjectBuildBackend::default(),
-                features: ProjectBuildFeatures::default(),
-                context: project.map(|project| project.context.clone()),
+                selection: Selection::default(),
+                context: project.context.clone(),
             },
             Some(error),
         ),
     };
-    let selection = store.selection();
+    let selection = store.selection.clone();
     let state = Rc::new(RefCell::new(State {
         store: Some(store),
         current: selection.clone(),
@@ -315,7 +279,7 @@ impl Completion {
         }
         let selection = state.current.clone();
         let store = state.store.as_mut().ok_or("视口偏好写入槽未归还")?;
-        store.set_selection(selection.clone());
+        store.selection = selection.clone();
         store.save()?;
         state.committed = selection;
         Ok(())
@@ -325,70 +289,41 @@ impl Completion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    struct Fixture(PathBuf);
-    impl Fixture {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "feathrise-viewport-preferences-{}-{}-{}.json",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            assert!(!path.exists());
-            Self(path)
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
+    use std::fs;
 
     #[test]
     fn missing_selection_keeps_original_mode_and_choice_survives_reopen() {
-        let fixture = Fixture::new();
-        let mut store = Store::load(fixture.0.clone()).unwrap();
-        assert_eq!(store.mode, ViewportMode::SavedWorld);
-        assert!(!fixture.0.exists());
-        store.mode = ViewportMode::EmbeddedWorld;
+        let fixture = ProjectFixture::new();
+        let load = || Store::for_project(&fixture.project).unwrap();
+        let mut store = load();
+        assert_eq!(store.selection.mode, ViewportMode::SavedWorld);
+        assert!(!store.path.exists());
+        store.selection.mode = ViewportMode::EmbeddedWorld;
         store.save().unwrap();
-        assert_eq!(
-            Store::load(fixture.0.clone()).unwrap().mode,
-            ViewportMode::EmbeddedWorld
-        );
-        store.mode = ViewportMode::SavedWorld;
+        assert_eq!(load().selection.mode, ViewportMode::EmbeddedWorld);
+        store.selection.mode = ViewportMode::SavedWorld;
         store.save().unwrap();
-        assert_eq!(
-            Store::load(fixture.0.clone()).unwrap().mode,
-            ViewportMode::SavedWorld
-        );
+        assert_eq!(load().selection.mode, ViewportMode::SavedWorld);
     }
 
     #[test]
     fn project_features_reopen_disabled_defaults_and_migrate_legacy_choices() {
-        let fixture = Fixture::new();
-        fs::write(&fixture.0, r#"{"format":1,"profile":"debug","backend":"cargo"}"#).unwrap();
-        let store = Store::load(fixture.0.clone()).unwrap();
-        assert!(store.features.names().is_empty());
-        assert!(store.features.default_enabled());
+        let fixture = ProjectFixture::new();
+        let path = fixture.project.context.ensure_launch_settings_file().unwrap();
+        let load = || Store::for_project(&fixture.project).unwrap();
+        fs::write(&path, r#"{"format":1,"profile":"debug","backend":"cargo"}"#).unwrap();
+        let selection = load().selection;
+        assert!(selection.features.names().is_empty());
+        assert!(selection.features.default_enabled());
 
-        fs::write(&fixture.0, r#"{"format":1,"profile":"debug","backend":"cargo","features":["beta","default","alpha","beta"]}"#).unwrap();
-        let mut store = Store::load(fixture.0.clone()).unwrap();
-        assert!(store.features.default_enabled());
-        assert_eq!(store.features.names(), ["alpha", "beta"]);
+        fs::write(&path, r#"{"format":1,"profile":"debug","backend":"cargo","features":["beta","default","alpha","beta"]}"#).unwrap();
+        let mut store = load();
+        assert!(store.selection.features.default_enabled());
+        assert_eq!(store.selection.features.names(), ["alpha", "beta"]);
 
-        store.features = ProjectBuildFeatures::new(false, store.features.names().to_vec());
+        store.selection.features = ProjectBuildFeatures::new(false, store.selection.features.names().to_vec());
         store.save().unwrap();
-        let reopened = Store::load(fixture.0.clone()).unwrap();
+        let reopened = load().selection;
         assert!(!reopened.features.default_enabled());
         assert_eq!(reopened.features.names(), ["alpha", "beta"]);
         assert_eq!(reopened.backend, ProjectBuildBackend::Native);
@@ -396,22 +331,21 @@ mod tests {
 
     #[test]
     fn corrupt_and_external_preferences_are_not_overwritten() {
-        let fixture = Fixture::new();
-        let mut store = Store::load(fixture.0.clone()).unwrap();
-        fs::write(&fixture.0, b"broken").unwrap();
-        assert!(Store::load(fixture.0.clone()).is_err());
+        let fixture = ProjectFixture::new();
+        let path = fixture.project.context.ensure_launch_settings_file().unwrap();
+        let load = || Store::for_project(&fixture.project);
+        let mut store = load().unwrap();
+        fs::write(&path, b"broken").unwrap();
+        assert!(load().is_err());
         assert!(store.save().is_err());
-        assert_eq!(fs::read(&fixture.0).unwrap(), b"broken");
-        fs::remove_file(&fixture.0).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+        fs::remove_file(&path).unwrap();
         store.save().unwrap();
-        let mut stale = Store::load(fixture.0.clone()).unwrap();
-        store.mode = ViewportMode::EmbeddedWorld;
+        let mut stale = load().unwrap();
+        store.selection.mode = ViewportMode::EmbeddedWorld;
         store.save().unwrap();
         assert!(stale.save().is_err());
-        assert_eq!(
-            Store::load(fixture.0.clone()).unwrap().mode,
-            ViewportMode::EmbeddedWorld
-        );
+        assert_eq!(load().unwrap().selection.mode, ViewportMode::EmbeddedWorld);
     }
 
     struct ProjectFixture {
@@ -425,7 +359,10 @@ mod tests {
         }
 
         fn with_data(data: &str) -> Self {
-            let root = Fixture::new().0.with_extension("project");
+            let root = std::env::temp_dir().join(format!(
+                "feathrise-viewport-preferences-{}",
+                bevy::asset::uuid::Uuid::new_v4()
+            ));
             fs::create_dir(&root).unwrap();
             fs::create_dir(root.join("assets")).unwrap();
             fs::write(root.join("Cargo.toml"), "[package]\nname='launch_fixture'\nversion='0.1.0'\n").unwrap();
@@ -456,35 +393,30 @@ mod tests {
     }
 
     #[test]
-    fn project_choices_survive_reopen_and_remain_separate_from_other_projects_and_legacy() {
-        let legacy = Fixture::new();
+    fn project_choices_survive_reopen_and_remain_separate_from_other_projects() {
         let first = ProjectFixture::new();
         let second = ProjectFixture::new();
         let descriptor = fs::read(first.root.join("editor-project.json")).unwrap();
-        let mut store = Store::for_project(&first.project, legacy.0.clone()).unwrap();
-        assert_eq!(store.mode, ViewportMode::SavedWorld);
-        assert_eq!(store.profile, ProjectBuildProfile::Debug);
-        assert_eq!(store.backend, ProjectBuildBackend::Native);
+        let mut store = Store::for_project(&first.project).unwrap();
+        assert_eq!(store.selection.mode, ViewportMode::SavedWorld);
+        assert_eq!(store.selection.profile, ProjectBuildProfile::Debug);
+        assert_eq!(store.selection.backend, ProjectBuildBackend::Native);
         assert!(!store.path.exists());
-        store.mode = ViewportMode::EmbeddedWorld;
-        store.backend = ProjectBuildBackend::Dx;
-        store.profile = ProjectBuildProfile::Release;
+        store.selection.mode = ViewportMode::EmbeddedWorld;
+        store.selection.backend = ProjectBuildBackend::Dx;
+        store.selection.profile = ProjectBuildProfile::Release;
         store.save().unwrap();
-        assert!(store.path.starts_with(first.root.join("author-state").canonicalize().unwrap()));
-        let reopened = Store::for_project(&first.project, legacy.0.clone()).unwrap();
+        assert_eq!(store.path, first.project.root.join(".feathrise/launch.json"));
+        let reopened = Store::for_project(&first.project).unwrap().selection;
         assert_eq!(reopened.mode, ViewportMode::EmbeddedWorld);
         assert_eq!(reopened.backend, ProjectBuildBackend::Dx);
         assert_eq!(reopened.profile, ProjectBuildProfile::Release);
 
-        // 旧全局文件只提供视口模式，另一工程仍采用默认的 Cargo 和 Debug。
-        let original = br#"{"format":1,"mode":"embedded_world","backend":"dx","profile":"release"}"#;
-        fs::write(&legacy.0, original).unwrap();
-        let other = Store::for_project(&second.project, legacy.0.clone()).unwrap();
-        assert_eq!(other.mode, ViewportMode::EmbeddedWorld);
-        assert_eq!(other.backend, ProjectBuildBackend::Native);
-        assert_eq!(other.profile, ProjectBuildProfile::Debug);
+        let other = Store::for_project(&second.project).unwrap();
+        assert_eq!(other.selection.mode, ViewportMode::SavedWorld);
+        assert_eq!(other.selection.backend, ProjectBuildBackend::Native);
+        assert_eq!(other.selection.profile, ProjectBuildProfile::Debug);
         assert!(!other.path.exists());
-        assert_eq!(fs::read(&legacy.0).unwrap(), original);
         assert_eq!(fs::read(first.root.join("editor-project.json")).unwrap(), descriptor);
         let stored: serde_json::Value = serde_json::from_slice(&fs::read(store.path).unwrap()).unwrap();
         assert_eq!(stored["backend"], "dx");
@@ -492,45 +424,41 @@ mod tests {
     }
 
     #[test]
-    fn project_launch_overrides_preserve_shared_and_legacy_choices() {
+    fn only_project_launch_file_is_read_and_written() {
         let fixture = ProjectFixture::with_data(".feathrise");
-        let global = Fixture::new();
-        fs::write(&global.0, br#"{"format":1,"mode":"saved_world"}"#).unwrap();
-        let shared = fixture.root.join(".feathrise/launch.json");
-        let personal = fixture.root.join(".feathrise/.local/launch.json");
-        fs::create_dir(shared.parent().unwrap()).unwrap();
-        let shared_bytes = br#"{"format":1,"mode":"embedded_world","profile":"release","backend":"dx"}"#;
-        fs::write(&shared, shared_bytes).unwrap();
-        let load = || Store::for_project(&fixture.project, global.0.clone()).unwrap();
-        let defaults = load();
-        assert_eq!(defaults.mode, ViewportMode::EmbeddedWorld);
-        assert_eq!(defaults.profile, ProjectBuildProfile::Release);
-        assert_eq!(defaults.backend, ProjectBuildBackend::Dx);
-        assert!(!personal.exists());
-
-        let legacy = fixture.root.join(".feathrise").join(&fixture.project.id).join("launch.json");
+        let launch = fixture.project.root.join(".feathrise/launch.json");
+        let personal = fixture.project.root.join(".feathrise/.local/launch.json");
+        fs::create_dir(launch.parent().unwrap()).unwrap();
+        fs::create_dir(personal.parent().unwrap()).unwrap();
+        let ignored = br#"{"format":1,"mode":"embedded_world","profile":"release","backend":"dx"}"#;
+        fs::write(&personal, ignored).unwrap();
+        let legacy = fixture.project.root.join(".feathrise").join(&fixture.project.id).join("launch.json");
         fs::create_dir(legacy.parent().unwrap()).unwrap();
-        let legacy_bytes = br#"{"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"}"#;
-        fs::write(&legacy, legacy_bytes).unwrap();
-        let mut previous = load();
-        assert_eq!(previous.mode, ViewportMode::SavedWorld);
-        assert_eq!(previous.profile, ProjectBuildProfile::Debug);
-        assert_eq!(previous.backend, ProjectBuildBackend::Native);
-        previous.profile = ProjectBuildProfile::Release;
-        previous.save().unwrap();
-        assert!(personal.is_file());
-        assert_eq!(load().profile, ProjectBuildProfile::Release);
-        assert_eq!(fs::read(shared).unwrap(), shared_bytes);
-        assert_eq!(fs::read(legacy).unwrap(), legacy_bytes);
+        fs::write(&legacy, ignored).unwrap();
+        let load = || Store::for_project(&fixture.project).unwrap();
+        let mut settings = load();
+        assert_eq!(settings.path, launch);
+        assert_eq!(settings.selection.mode, ViewportMode::SavedWorld);
+        assert_eq!(settings.selection.profile, ProjectBuildProfile::Debug);
+        assert_eq!(settings.selection.backend, ProjectBuildBackend::Native);
+        settings.selection.mode = ViewportMode::EmbeddedWorld;
+        settings.selection.profile = ProjectBuildProfile::Release;
+        settings.selection.backend = ProjectBuildBackend::Dx;
+        settings.save().unwrap();
+        let reopened = load().selection;
+        assert_eq!(reopened.mode, ViewportMode::EmbeddedWorld);
+        assert_eq!(reopened.profile, ProjectBuildProfile::Release);
+        assert_eq!(reopened.backend, ProjectBuildBackend::Dx);
+        assert_eq!(fs::read(personal).unwrap(), ignored);
+        assert_eq!(fs::read(legacy).unwrap(), ignored);
     }
 
     #[test]
     fn last_frame_autosaves_latest_choices_and_restores_before_next_build_setup() {
         let fixture = ProjectFixture::new();
-        let preferences = Preferences::load_at(&fixture.root.join("user/editor.json"), &fixture.root).unwrap();
         let mut app = App::new();
         app.add_plugins(TaskPoolPlugin::default());
-        let completion = install(&mut app, &preferences, Some(&fixture.project));
+        let completion = install(&mut app, &fixture.project);
         app.insert_resource(ProjectBuildBackend::Dx);
         app.update();
         // 在第一份写入尚可能在途时再变配置，收口必须落盘末次完整选择。
@@ -539,7 +467,7 @@ mod tests {
         app.update();
         completion.finish().unwrap();
         let mut reopened = App::new();
-        let completion = install(&mut reopened, &preferences, Some(&fixture.project));
+        let completion = install(&mut reopened, &fixture.project);
         assert_eq!(ProjectBuildBackend::selected(reopened.world()), ProjectBuildBackend::Dx);
         assert_eq!(reopened.world().resource::<ProjectLaunchSettings>().profile, ProjectBuildProfile::Release);
         assert_eq!(reopened.world().resource::<ViewportModeState>().selected, ViewportMode::EmbeddedWorld);

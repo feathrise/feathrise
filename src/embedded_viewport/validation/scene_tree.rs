@@ -74,7 +74,7 @@ fn scene_tree_fixture(mut commands: Commands, assets: Res<AssetServer>, mut mesh
 }
 "#);
     fs::write(path, source).map_err(|error| error.to_string())?;
-    let settings = project.context.ensure_data_directory()?.join("launch.json");
+    let settings = project.context.ensure_launch_settings_file()?;
     fs::write(
         settings,
         serde_json::to_vec(&json!({

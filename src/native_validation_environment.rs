@@ -24,7 +24,7 @@ pub(crate) fn isolate_author_command(command: &mut Command, output: &Path) -> Re
     fs::create_dir(&global).map_err(|error| format!("隔离全局插件目录必须为本轮新建：{error}"))?;
     OpenOptions::new().write(true).create_new(true).open(global.join(".feathrise-plugin-fixture-owner"))
         .and_then(|mut file| file.write_all(PLUGIN_OWNER)).map_err(|error| error.to_string())?;
-    // 维持现有验收owner对preferences/viewport相对位置的合同，文件由真实保存路径创建。
+    // 保持验收归属标记使用的作者偏好路径，文件由真实保存流程创建。
     command.env("FEATHRISE_PREFERENCES_FILE", output.join("isolated-preferences.json"))
         .env("FEATHRISE_VALIDATION_GLOBAL_PLUGINS", global);
     Ok(())

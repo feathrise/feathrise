@@ -1,5 +1,5 @@
 //! 正式作者视口双模式：原作者 World 与常驻工程实例 World 保留为可对照的用户选择。
-//! 此模块只拥有选择、用户偏好和中央窗口几何；构建、IPC 与游戏生命周期由宿主桥接层负责。
+//! 此模块只拥有选择、工程启动配置和中央窗口几何；构建、IPC 与游戏生命周期由宿主桥接层负责。
 
 mod components;
 mod compilation;
@@ -33,17 +33,11 @@ use bevy::prelude::*;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ViewportModeInput;
 
-pub(crate) fn install(
-    app: &mut App,
-    preferences: &crate::user_preferences::Preferences,
-    project: Option<&crate::project::Project>,
-) -> Completion {
+pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Completion {
     feathrise_editor_scene::standalone::viewport_projection::install(app);
-    let completion = self::preferences::install(app, preferences, project);
-    if let Some(project) = project {
-        app.insert_resource(resources::FeatureMenu::new(project.manifest.clone()))
-            .add_systems(Update, (feature_ui::controls, feature_ui::present).after(ViewportModeInput));
-    }
+    let completion = self::preferences::install(app, project);
+    app.insert_resource(resources::FeatureMenu::new(project.manifest.clone()))
+        .add_systems(Update, (feature_ui::controls, feature_ui::present).after(ViewportModeInput));
     {
         let mut mode = app.world_mut().resource_mut::<ViewportModeState>();
         if !mode.selected.supported() {
@@ -103,7 +97,7 @@ pub(crate) fn install(
                 feathrise_editor_scene::standalone::viewport_projection::ViewportProjectionSet,
             ).after(crate::window_chrome::ChromeMeasure),
         );
-    crate::environment_diagnostics::install(app, project);
+    crate::environment_diagnostics::install(app, Some(project));
     completion
 }
 

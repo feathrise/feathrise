@@ -1,4 +1,4 @@
-//! 独占夹具、偏好工程3D和真实Cargo延迟的准备／聚合；所有整树哈希都在App之外执行。
+//! 独占夹具、工程3D启动配置和真实Cargo延迟的准备／聚合；所有整树哈希都在App之外执行。
 
 use super::{ENVIRONMENT, OWNER_FILE, PURPOSE, REPORT_FILE, RELEASE_FILE, RETRY_FILE, START_FILE};
 use crate::{build_process::{self, BuildControl}, project::Project};
@@ -19,7 +19,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let started = Instant::now();
     let result = (|| -> Result<Value, String> {
         let template = crate::project_template_root().canonicalize().map_err(|error|error.to_string())?;
-        let root = crate::project_template::create_with_control(&work.join("工程3D停止编译"), "工程3D停止编译", &template, &BuildControl::default())?;
+        let name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| "工程3D停止编译".into());
+        let root = crate::project_template::create_with_control(&work.join("工程3D停止编译"), &name, &template, &BuildControl::default())?;
         crate::native_validation::prepare_workspace_fixture(&root, "工程3D停止编译")?;
         let project = super::super::orchestration::owner(&root)?;
         let directory = work.join("build-cancel");
@@ -35,13 +36,16 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         fs::write(root.join("build.rs"), source.as_bytes()).map_err(|error|error.to_string())?;
         write_bytes_new(&root.join(".validation-build-token"), nonce.as_bytes())?;
         let preferences = directory.join("isolated-preferences.json");
-        write_new(&preferences.with_extension("viewport.json"), &json!({"format":1,"mode":"embedded_world"}))?;
+        // 由本轮工程自身的启动配置直接进入工程3D，覆盖真实首次启动编译。
+        let launch_path = project.context.ensure_launch_settings_file()?;
+        let mut launch = json!({"format":1,"mode":"embedded_world"});
         // 限帧专项显式选择原生 Cargo，普通停止编译验收继续覆盖工程的默认构建方式。
         let cargo_pacing = std::env::var_os("FEATHRISE_BUILD_CANCEL_USE_CARGO").as_deref() == Some(std::ffi::OsStr::new("1"));
         if cargo_pacing {
-            let launch = project.context.ensure_data_directory()?.join("launch.json");
-            write_new(&launch, &json!({"format":1,"mode":"embedded_world","profile":"debug","backend":"cargo"}))?;
+            launch["profile"] = json!("debug");
+            launch["backend"] = json!("cargo");
         }
+        write_new(&launch_path, &launch)?;
         write_new(&root.join(OWNER_FILE), &json!({"schema":1,"purpose":PURPOSE,"project_root":project.root,
             "project_id":project.id,"directory":directory,"target":target,"nonce":nonce,
             "build_script_sha256":hash_bytes(source.as_bytes()),"original_build_script_sha256":hash_bytes(&original_script),
