@@ -209,12 +209,17 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
 #[test]
 fn version_tag_patches_work_with_git_and_registry_sdk_sources() {
     let fixture = Fixture::new();
-    let git = format!("kind='git'\ngit='https://example.invalid/sdk.git'\nrev='{}'\npatch_git='https://example.invalid/patches.git'", "a".repeat(40));
+    let git = "kind='git'\ngit='https://example.invalid/sdk.git'\ntag='0.3.0'\npatch_git='https://example.invalid/patches.git'";
     let registry = "kind='registry'\nversion='0.3.0'\ngit='https://example.invalid/patches.git'";
-    for (base, key) in [(git.as_str(), "patch_"), (registry, "")] {
+    for (base, key) in [(git, "patch_"), (registry, "")] {
         fixture.config(&format!("{base}\n{key}tag='0.3.0'"));
         let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
         let manifest = generated(&source);
+        if key == "patch_" {
+            let sdk = &manifest["dependencies"]["feathrise_runtime"];
+            assert_eq!(sdk["tag"].as_str(), Some("0.3.0"));
+            assert!(sdk.get("rev").is_none());
+        }
         for (name, _) in PATCHES {
             let patch = &manifest["patch"]["crates-io"][name];
             assert_eq!(patch["tag"].as_str(), Some("0.3.0"));
@@ -316,6 +321,9 @@ fn malformed_or_incomplete_source_never_silently_falls_back() {
         "kind='path'\npath='missing'",
         "kind='path'\npath=''",
         "kind='path'\npath='../feathrise_runtime'\nrev='ignored'",
+        "kind='git'\ngit='https://example.invalid/sdk.git'",
+        "kind='git'\ngit='https://example.invalid/sdk.git'\ntag=''",
+        "kind='git'\ngit='https://example.invalid/sdk.git'\ntag='0.3.0'\nrev='0000000000000000000000000000000000000000'",
         "kind='git'\ngit='https://example.invalid/sdk.git'\nrev='main'",
         "kind='git'\ngit='https://example.invalid/sdk.git'\nrev='abc123'",
         "kind='git'\ngit='https://example.invalid/sdk.git'\nrev='000000000000000000000000000000000000000g'",

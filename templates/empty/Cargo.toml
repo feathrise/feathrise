@@ -32,7 +32,7 @@ functions = ["src/controller.rs::walk_speed", "src/controller.rs::run_speed"]
 [dependencies]
 bevy = { version = "=0.20.1", default-features = false, features = ["dynamic_linking", "free_camera"] } # 工程应用显式选择开发动态链接，SDK库不替应用决定。
 # 配套工程变量、场景覆盖、剧情演出与逐帧摄影；清单、锁和打包 GitHub 配方一起更新。
-feathrise_runtime = { git = "https://github.com/feathrise/feathrise_runtime.git", rev = "a0c47d5e8dfe719f411d64bc4e24dc3b7d1b2826", default-features = false, features = ["default_font"] }
+feathrise_runtime = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0", default-features = false, features = ["default_font"] }
 
 [workspace]
 resolver = "3"

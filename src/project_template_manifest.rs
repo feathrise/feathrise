@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use toml::{Value, map::Map};
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum GitPin {
     Rev { git: String, rev: String },
@@ -11,6 +11,16 @@ pub(crate) enum GitPin {
 }
 
 impl GitPin {
+    pub(crate) fn from_parts(git: String, rev: Option<String>, tag: Option<String>) -> Result<Self, String> {
+        let mut pin = match (rev, tag) {
+            (Some(rev), None) => Self::Rev { git, rev },
+            (None, Some(tag)) => Self::Tag { git, tag },
+            _ => return Err("Git 来源必须且只能指定 rev 或 tag 中的一个".into()),
+        };
+        pin.validate()?;
+        Ok(pin)
+    }
+
     pub(crate) fn validate(&mut self) -> Result<(), String> {
         match self {
             Self::Rev { rev, .. } => validate_git_revision(rev),

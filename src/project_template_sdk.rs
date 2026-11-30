@@ -41,14 +41,14 @@ struct Configuration {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum SourceConfiguration {
     Path { path: String, patch_path: Option<String> },
-    Git { git: String, rev: String, patch_git: Option<String>, patch_rev: Option<String>, patch_tag: Option<String>, bevy_version: Option<String> },
+    Git { git: String, rev: Option<String>, tag: Option<String>, patch_git: Option<String>, patch_rev: Option<String>, patch_tag: Option<String>, bevy_version: Option<String> },
     Registry { version: String, git: String, rev: Option<String>, tag: Option<String>, bevy_version: Option<String> },
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) enum SdkSource {
     Path { root: PathBuf, patches: PathBuf },
-    Git { git: String, rev: String, patches: GitPin },
+    Git { sdk: GitPin, patches: GitPin },
     Registry { version: String, patches: GitPin },
 }
 
@@ -130,16 +130,16 @@ impl SdkSource {
                 }
                 Ok(Self::Path { root, patches })
             }
-            SourceConfiguration::Git { git, rev, patch_git, patch_rev, patch_tag, bevy_version } => {
+            SourceConfiguration::Git { git, rev, tag, patch_git, patch_rev, patch_tag, bevy_version } => {
                 validate_bevy(bevy_version.as_deref())?;
-                let (git, rev) = checked_git_source(git, rev)?;
+                let sdk = checked_git_source(git, rev, tag)?;
                 let patches = match (patch_git, patch_rev, patch_tag) {
                     (Some(git), rev, tag) => checked_patch_source(git, rev, tag)?,
-                    // 旧配方不指定独立补丁仓时，仍让 SDK 与补丁共用同一完整提交。
-                    (None, None, None) => GitPin::Rev { git: git.clone(), rev: rev.clone() },
+                    // 旧配方不指定独立补丁仓时，仍让 SDK 与补丁共用同一个固定引用。
+                    (None, None, None) => sdk.clone(),
                     _ => return Err("独立补丁仓必须同时提供 patch_git 和 patch_rev 或 patch_tag".into()),
                 };
-                Ok(Self::Git { git, rev, patches })
+                Ok(Self::Git { sdk, patches })
             }
             SourceConfiguration::Registry { version, git, rev, tag, bevy_version } => {
                 validate_bevy(bevy_version.as_deref())?;
@@ -166,8 +166,8 @@ impl SdkSource {
                 let path = patch.map_or_else(|| root.clone(), |name| patches.join(name));
                 Map::from_iter([("path".into(), Value::String(super::toml_path(&path)?))])
             }
-            Self::Git { git, rev, patches } => if patch.is_some() { patches.dependency() }
-                else { manifest::git_dependency(git, "rev", rev) },
+            Self::Git { sdk, patches } => if patch.is_some() { patches.dependency() }
+                else { sdk.dependency() },
             Self::Registry { version, patches } => match patch {
                 Some(_) => patches.dependency(),
                 // 与原 Git 固定提交策略一致，新工程不能悄悄升级至另一份 SDK／补丁组合。
@@ -184,21 +184,15 @@ impl SdkSource {
 
 }
 
-fn checked_git_source(git: String, mut rev: String) -> Result<(String, String), String> {
+fn checked_git_source(git: String, rev: Option<String>, tag: Option<String>) -> Result<GitPin, String> {
     checked_git_url(&git)?;
-    manifest::validate_git_revision(&mut rev)?;
-    Ok((git, rev))
+    GitPin::from_parts(git, rev, tag).map_err(|error| format!("SDK {error}"))
 }
 
 fn checked_patch_source(git: String, rev: Option<String>, tag: Option<String>) -> Result<GitPin, String> {
     checked_git_url(&git)?;
-    let mut pin = match (rev, tag) {
-        (Some(rev), None) => GitPin::Rev { git, rev },
-        (None, Some(tag)) => GitPin::Tag { git, tag },
-        _ => return Err("补丁来源必须且只能指定 rev 或 tag（patch_rev 或 patch_tag）中的一个".into()),
-    };
-    pin.validate()?;
-    Ok(pin)
+    GitPin::from_parts(git, rev, tag)
+        .map_err(|_| "补丁来源必须且只能指定 rev 或 tag（patch_rev 或 patch_tag）中的一个".into())
 }
 
 fn checked_git_url(git: &str) -> Result<(), String> {
