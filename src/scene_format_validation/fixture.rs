@@ -66,7 +66,7 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
     if !cube_only() {
         enable_runtime_validation(&project)?;
         // 完整场景格式验收使用生产预览与导出。立方体问题只经过编辑器3D的保存、热接管和重开。
-        let launch = project.context.ensure_data_directory()?.join("launch.json");
+        let launch = project.context.ensure_launch_settings_file()?;
         write_json_new(
             &launch,
             &json!({"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"}),

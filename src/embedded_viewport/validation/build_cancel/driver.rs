@@ -20,12 +20,13 @@ pub(crate) fn install(app: &mut App, root: &Path) -> Result<Option<Completion>, 
     }
     let target = app.world().resource::<Settings>().target.canonicalize().map_err(|error|error.to_string())?;
     let preferences = std::env::var_os("FEATHRISE_PREFERENCES_FILE").map(PathBuf::from).ok_or("停止编译验收缺少隔离偏好路径")?;
+    let launch = fixture::read_json(&project.context.checked_launch_settings_file()?)?;
     if owner["target"] != json!(target) || owner["preferences"] != json!(preferences)
         || preferences.parent() != Some(directory.as_path())
-        || fixture::read_json(&preferences.with_extension("viewport.json"))? != json!({"format":1,"mode":"embedded_world"})
+        || launch["format"] != 1 || launch["mode"] != "embedded_world"
         || app.world().resource::<ViewportModeState>().selected != ViewportMode::EmbeddedWorld
         || app.world().resource::<ViewportModeState>().revision != 1 {
-        return Err("停止编译验收必须由本轮工程3D偏好直接打开，不能注入初始模式请求替代".into());
+        return Err("停止编译验收必须由本轮工程启动配置直接进入工程3D，初始修订必须为1".into());
     }
     author::install(app);
     // 仅自有实窗验收保持连续更新，避免后台焦点策略让60帧观察依赖桌面焦点偶然性。

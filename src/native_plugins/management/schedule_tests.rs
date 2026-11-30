@@ -88,11 +88,6 @@ fn drain_code_workers(app: &mut App) -> Result<(), String> {
 fn check_production_composition(workspace: bool) {
     let mut fixture = Fixture::new();
     let project = crate::project::open(&fixture.directory).unwrap();
-    let preferences = crate::user_preferences::Preferences::load_at(
-        fixture.directory.join("preferences.json"),
-        fixture.directory.join("home"),
-    )
-    .unwrap();
     // 只传已有开发缓存的位置；测试不发送构建请求，也不创建另一份 target。
     let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
     let mut app = App::new();
@@ -106,7 +101,7 @@ fn check_production_composition(workspace: bool) {
             .add_plugins(crate::native_project_close::NativeProjectClosePlugin)
             .add_plugins(crate::native_project_menu::NativeProjectMenuPlugin::new(project.clone()))
             .add_plugins(crate::native_play::NativePlayPlugin::new(project.clone(), target.clone()));
-        completion = Some(crate::viewport_mode::install(&mut app, &preferences, None));
+        completion = Some(crate::viewport_mode::install(&mut app, &project));
         app.add_plugins(crate::embedded_viewport::EmbeddedViewportPlugin::new(project.clone(), target.clone()));
         app.add_plugins(crate::code_iteration::CodeIterationPlugin::new(project.clone(), target.clone()));
         app.add_plugins(crate::project_export::ProjectExportPlugin::new(project.clone(), target));

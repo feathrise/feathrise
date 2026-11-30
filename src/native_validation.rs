@@ -62,9 +62,8 @@ pub(crate) fn prepare_workspace_fixture(root: &Path, label: &str) -> Result<(), 
 #[cfg(windows)]
 pub(crate) fn seed_dx_launch_for_fixture(project: &crate::project::Project) -> Result<(), String> {
     use std::io::Write;
-    let shared = project.context.shared_config_directory().ok_or("DX 验收夹具缺少共享配置目录")?;
-    fs::create_dir_all(shared).map_err(|error| error.to_string())?;
-    fs::OpenOptions::new().write(true).create_new(true).open(shared.join("launch.json"))
+    let launch = project.context.ensure_launch_settings_file()?;
+    fs::OpenOptions::new().write(true).create_new(true).open(launch)
         .and_then(|mut file| file.write_all(br#"{"format":1,"backend":"dx"}"#))
         .map_err(|error| format!("不能为自有夹具创建 DX 启动预设：{error}"))
 }

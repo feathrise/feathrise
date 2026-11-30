@@ -126,6 +126,15 @@ fn run_owned_project_stage(
     if preview_chrome && std::env::var("FEATHRISE_PREVIEW_CHROME_NATIVE_INPUT").as_deref()!=Ok("1") {
         return Err("预览三键专项必须由真实NC输入观察器启动（FEATHRISE_PREVIEW_CHROME_NATIVE_INPUT=1）".into());
     }
+    let preferences = output.join("isolated-preferences.json");
+    if std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("native-cargo") {
+        // 在独占验收目录模拟旧全局设置，工程留空以验证实际首次启动采用内置默认。
+        fs::write(
+            preferences.with_extension("viewport.json"),
+            br#"{"format":1,"mode":"embedded_world","backend":"dx","profile":"release"}"#,
+        )
+        .map_err(|error| error.to_string())?;
+    }
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     // 原常驻报告继续直开作者；显式三键专项才通过正常主入口得到root→author→game。
     if !preview_chrome && !native_preview { command.arg("--native-editor"); }
@@ -134,11 +143,7 @@ fn run_owned_project_stage(
         .arg(&project.root)
         .arg("--target-dir")
         .arg(target)
-        // 每轮从独立默认偏好启动；中止的上一轮模式或用户当前选择不能污染比较顺序。
-        .env(
-            "FEATHRISE_PREFERENCES_FILE",
-            output.join("isolated-preferences.json"),
-        )
+        .env("FEATHRISE_PREFERENCES_FILE", preferences)
         .env("FEATHRISE_EMBEDDED_SMOKE_DIR", output)
         .env("NEW_EDITOR_EMBEDDED_GAME_SMOKE_DIR", output.join("game"))
         .env_remove("NEW_EDITOR_NATIVE_SMOKE_DIR")
@@ -199,15 +204,15 @@ fn run_owned_project_stage(
     Ok(report)
 }
 
-/// 只复用本轮新工程和既有Cargo缓存；两轮使用独立个人偏好与输出，恢复来源只能是工程配置。
+/// 只复用本轮新工程和既有 Cargo 缓存；第二个作者进程只能从工程启动配置恢复首轮选择。
 fn run_cargo_settings(root: &Path, target: &Path, output: &Path) -> Result<Value, String> {
     let project = owner(root)?;
     if !output.is_absolute() || output.exists() {
         return Err("工程配置验收输出必须为本轮未存在的绝对路径".into());
     }
-    let launch = project.context.checked_data_directory()?.join("launch.json");
+    let launch = project.context.checked_launch_settings_file()?;
     if launch.exists() { return Err("工程配置验收要求尚无启动配置的新夹具，拒绝改写旧现场".into()); }
-    // 共享 DX 与保存的 Cargo 不同，才能证明第二轮确实恢复了个人设置。
+    // 首轮从工程 DX 预设切换为 Cargo，第二轮必须从同一工程文件恢复被实际保存的选择。
     crate::native_validation::seed_dx_launch_for_fixture(&project)?;
     fs::create_dir(output).map_err(|error|error.to_string())?;
     let before = asset_hashes(&project.root)?;
@@ -234,14 +239,14 @@ fn run_cargo_settings(root: &Path, target: &Path, output: &Path) -> Result<Value
         "owner_checked":true,"project_id":project.id,"project_root":project.root,
         "launch_after_select":saved,"launch_after_reopen":restored,"selection":selected,"reopen":reopened,
         "all_author_asset_bytes_preserved":before == after,"asset_files_checked":before.len(),
-        "reopen_uses_fresh_personal_preferences":true,"os_input_verified":false});
+        "reopen_uses_project_launch_settings":true,"os_input_verified":false});
     fs::write(output.join("cargo-settings.json"), serde_json::to_vec_pretty(&report).map_err(|error|error.to_string())?)
         .map_err(|error|error.to_string())?;
     Ok(report)
 }
 
 fn capture_launch_settings(project: &project::Project, output: &Path, stage: &str) -> Result<Value, String> {
-    let path = project.context.checked_data_directory()?.join("launch.json");
+    let path = project.context.checked_launch_settings_file()?;
     if fs::metadata(&path).map_err(|error|format!("真实作者退出后缺少工程启动配置：{error}"))?.len() > 16 * 1024 {
         return Err("本轮有限工程启动配置超过验收读取预算".into());
     }

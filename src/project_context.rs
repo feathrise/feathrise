@@ -81,7 +81,7 @@ impl ProjectContext {
             }
             resolved.push(path);
         }
-        // .feathrise 保存团队默认值。日常调整只写个人覆盖，避免修改工程的共享配置。
+        // .feathrise 承载工程配置；数值输入等个人设置仍写入工作树私有的 .local。
         let editor_data = if is_shared_config_directory(root, &data_root) {
             safe_directory(root, &data.join(PERSONAL_EDITOR_DATA))?
         } else {
@@ -117,6 +117,16 @@ impl ProjectContext {
             .strip_prefix(&self.root)
             .map_err(|_| "作者数据路径不属于工程".to_string())?;
         safe_directory(&self.root, relative)
+    }
+
+    /// 启动配置固定属于工程，不随个人作者数据目录或旧工程 UUID 改变位置。
+    pub(crate) fn checked_launch_settings_file(&self) -> Result<PathBuf, String> {
+        Ok(safe_directory(&self.root, Path::new(DEFAULT_EDITOR_DATA))?.join("launch.json"))
+    }
+
+    /// 保存启动配置前重新核对并创建工程配置目录，拒绝跟随符号链接或 junction。
+    pub(crate) fn ensure_launch_settings_file(&self) -> Result<PathBuf, String> {
+        Ok(ensure_directory(&self.root, Path::new(DEFAULT_EDITOR_DATA))?.join("launch.json"))
     }
 
     pub(crate) fn shared_config_directory(&self) -> Option<&Path> {
