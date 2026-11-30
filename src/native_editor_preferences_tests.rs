@@ -438,49 +438,35 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn legacy_author_preferences_follow_main_location_without_overwriting_new_settings() {
+fn author_preferences_ignore_old_directories_for_default_and_explicit_files() {
     let fixture = Fixture::new();
-    let legacy = fixture.root.join("旧设置/editor.json");
-    let legacy_author = legacy.with_extension("author.json");
-    let preferences = Preferences::load_migrating_at(fixture.preferences.file(), fixture.preferences.home(), &legacy).unwrap();
+    let home = fixture.preferences.home();
+    let legacy_author = home.join("AppData/Roaming/Feathrise/editor.author.json");
+    let other_legacy = home.join(".config/feathrise/editor.author.json");
     let mut original = Store::load(legacy_author.clone()).unwrap();
     original.editor.ui_scale = 1.35;
     original.save().unwrap();
     let bytes = fs::read(&legacy_author).unwrap();
-    let (mut migrated, error) = load(&preferences);
-    assert!(error.is_none());
-    assert_eq!(migrated.editor.ui_scale, 1.35);
-    assert_eq!(fs::read(fixture.file()).unwrap(), bytes);
+    fs::create_dir_all(other_legacy.parent().unwrap()).unwrap();
+    fs::write(&other_legacy, b"{broken legacy author preferences").unwrap();
+
+    for file in [
+        crate::writable_paths::preferences_file(home).unwrap(),
+        fixture.preferences.file().to_owned(),
+    ] {
+        let preferences = Preferences::load_at(&file, home).unwrap();
+        let author_file = file.with_extension("author.json");
+        let (mut store, error) = load(&preferences);
+        assert!(error.is_none());
+        assert_eq!(store.editor, EditorSettingsData::default());
+        assert!(!author_file.exists());
+        store.editor.ui_scale = 1.7;
+        store.save().unwrap();
+        assert_eq!(load(&preferences).0.editor.ui_scale, 1.7);
+        assert!(!file.exists(), "作者偏好保存不能顺带创建最近工程文件");
+    }
     assert_eq!(fs::read(&legacy_author).unwrap(), bytes);
-    assert!(!preferences.file().exists(), "作者偏好迁移不能顺带创建或改写最近工程文件");
-
-    migrated.editor.ui_scale = 1.7;
-    migrated.save().unwrap();
-    assert_eq!(load(&preferences).0.editor.ui_scale, 1.7);
-    assert_eq!(fs::read(&legacy_author).unwrap(), bytes);
-}
-
-#[test]
-fn explicit_author_preferences_never_import_legacy_and_bad_legacy_stays_read_only() {
-    let fixture = Fixture::new();
-    let legacy = fixture.root.join("旧设置/editor.json");
-    let legacy_author = legacy.with_extension("author.json");
-    fs::create_dir_all(legacy_author.parent().unwrap()).unwrap();
-    fs::write(&legacy_author, b"{broken legacy author preferences").unwrap();
-    let (explicit, error) = load(&fixture.preferences);
-    assert!(error.is_none());
-    assert_eq!(explicit.editor, EditorSettingsData::default());
-    assert!(!fixture.file().exists());
-
-    let mut preferences = Preferences::load_migrating_at(fixture.preferences.file(), fixture.preferences.home(), &legacy).unwrap();
-    let (mut store, error) = load(&preferences);
-    assert!(error.is_some());
-    store.editor.ui_scale = 1.6;
-    assert!(store.save().unwrap_err().contains("拒绝覆盖"));
-    assert_eq!(fs::read(fixture.file()).unwrap(), fs::read(&legacy_author).unwrap());
-    preferences.save().unwrap(); // 作者文件损坏不能妨碍独立的主窗口偏好保存。
-    assert!(preferences.file().is_file());
-    assert_eq!(fs::read(&legacy_author).unwrap(), b"{broken legacy author preferences");
+    assert_eq!(fs::read(&other_legacy).unwrap(), b"{broken legacy author preferences");
 }
 
 #[test]

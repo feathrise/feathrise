@@ -4,7 +4,7 @@
 //! 偏好始终归当前用户，不读取或写入工程的settings.json，也不会因记录移除删除工程。
 
 use serde::{Deserialize, Serialize};
-use crate::writable_paths::{legacy_preferences_file, preferences_file, validate_absolute};
+use crate::writable_paths::{preferences_file, validate_absolute};
 pub(crate) use crate::writable_paths::user_home;
 use std::{
     fs::{self, File, OpenOptions},
@@ -64,8 +64,6 @@ pub(crate) struct Preferences {
     pub main_window: Option<WindowPlacement>,
     home: PathBuf,
     file: PathBuf,
-    // 仅标准用户位置携带旧来源；显式验收/自定义文件不读取真实用户配置。
-    legacy_file: Option<PathBuf>,
     load_failed: bool,
     // 保存时核对读取到的完整原文；坏配置或另一实例的新设置不能被默认值静默覆盖。
     original: Option<Vec<u8>>,
@@ -96,18 +94,14 @@ impl Preferences {
     /// 不存在配置时使用真实用户主目录下的feathrise；坏配置返回错误，不冒充首次启动。
     pub(crate) fn load() -> Result<Self, String> {
         let home = user_home()?;
-        let file = preferences_file(&home)?;
-        let legacy = legacy_preferences_file(&home);
-        Self::load_migrating_at(file, home, legacy)
+        // 个人配置只认当前用户根；缺席时使用默认值，不探测或复制旧目录。
+        Self::load_at(preferences_file(&home)?, home)
     }
 
     /// 用于读取失败后的只读托底。若磁盘上已有配置，save仍会拒绝覆盖它。
     pub(crate) fn defaults() -> Result<Self, String> {
         let home = user_home()?;
-        let legacy = legacy_preferences_file(&home);
-        let mut value = Self::fallback_at(preferences_file(&home)?, home)?;
-        value.legacy_file = Some(legacy);
-        Ok(value)
+        Self::fallback_at(preferences_file(&home)?, home)
     }
 
     /// 明确传入主目录的默认数据，便于隔离测试；不创建默认工程目录或偏好文件。
@@ -116,7 +110,7 @@ impl Preferences {
         Self::default_at(preferences_file(home)?, home)
     }
 
-    /// 显式位置的读取失败托底，隔离验收不得因此跳回真实APPDATA配置。
+    /// 显式位置的读取失败托底，隔离验收不得因此跳回真实用户配置。
     /// 原文身份仍为“未成功读取”，save会拒绝覆盖该位置已有的损坏或未知配置。
     pub(crate) fn fallback_at(
         file: impl Into<PathBuf>,
@@ -124,22 +118,6 @@ impl Preferences {
     ) -> Result<Self, String> {
         let mut value = Self::default_at(file, home)?;
         value.load_failed = true;
-        Ok(value)
-    }
-
-    /// 启动前迁移完整原文字节；新文件优先，旧文件保留为备份，作者配置稍后沿同一来源迁移。
-    pub(crate) fn load_migrating_at(
-        file: impl Into<PathBuf>,
-        home: impl Into<PathBuf>,
-        legacy: impl Into<PathBuf>,
-    ) -> Result<Self, String> {
-        let file = file.into();
-        let home = home.into();
-        let legacy = legacy.into();
-        validate_absolute(&home, "用户主目录")?;
-        migrate_file_if_missing(&legacy, &file)?;
-        let mut value = Self::load_at(file, home)?;
-        value.legacy_file = Some(legacy);
         Ok(value)
     }
 
@@ -183,7 +161,6 @@ impl Preferences {
             main_window: None,
             home,
             file,
-            legacy_file: None,
             load_failed: false,
             original: None,
         })
@@ -191,10 +168,6 @@ impl Preferences {
 
     pub(crate) fn file(&self) -> &Path {
         &self.file
-    }
-
-    pub(crate) fn legacy_file(&self) -> Option<&Path> {
-        self.legacy_file.as_deref()
     }
 
     #[cfg(any(test, feature = "validation"))]
@@ -400,27 +373,6 @@ fn same_location(a: &Path, b: &Path) -> bool {
             .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-/// 首次启动的有界迁移；只复制已有普通文件，原文与并发目标均由原子发布规则保护。
-pub(crate) fn migrate_file_if_missing(source: &Path, destination: &Path) -> Result<bool, String> {
-    validate_absolute(destination, "个人设置文件")?;
-    match fs::symlink_metadata(destination) {
-        Ok(_) => return Ok(false), // 包括坏文件；必须由新位置的读取流程诊断，不能拿旧配置盖掉它。
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("无法检查新个人设置：{error}")),
-    }
-    validate_absolute(source, "旧个人设置文件")?;
-    let Some(bytes) = read_optional(source)? else { return Ok(false); };
-    // 不改写旧格式或原文，不删除来源；坏配置仍由各自加载器报告并保持只读。
-    match publish_checked(destination, &None, &bytes) {
-        Ok(()) => Ok(true),
-        Err(error) => {
-            // 其他实例已先完成迁移时采用新文件，不能因一次写入竞争回退到默认值。
-            if fs::symlink_metadata(destination).is_ok() { return Ok(false); }
-            Err(format!("迁移个人设置失败，旧文件已保留：{error}"))
-        }
-    }
-}
-
 pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -607,64 +559,29 @@ mod tests {
     }
 
     #[test]
-    fn legacy_preferences_migrate_exact_bytes_and_new_file_wins_without_rewriting_backup() {
+    fn old_preferences_are_ignored_and_only_current_location_is_saved() {
         let fixture = Fixture::new();
-        let legacy = fixture.root.join("旧设置/editor.json");
-        let target = fixture.home.join(".feathrise/editor.json");
+        let legacy = fixture.home.join("AppData/Roaming/Feathrise/editor.json");
+        let other_legacy = fixture.home.join(".config/feathrise/editor.json");
+        let target = preferences_file(&fixture.home).unwrap();
         let mut old = Preferences::load_at(&legacy, &fixture.home).unwrap();
         old.set_default_project_directory(fixture.root.join("原工程目录").to_str().unwrap()).unwrap();
         old.record_opened_at("保留的工程", &fixture.root.join("工程 A"), 42).unwrap();
         old.save().unwrap();
         let original = fs::read(&legacy).unwrap();
+        fs::create_dir_all(other_legacy.parent().unwrap()).unwrap();
+        fs::write(&other_legacy, b"{broken legacy preferences").unwrap();
 
-        let mut migrated = Preferences::load_migrating_at(&target, &fixture.home, &legacy).unwrap();
-        assert_eq!(migrated.default_project_directory, old.default_project_directory);
-        assert_eq!(migrated.recent_projects, old.recent_projects);
-        assert_eq!(fs::read(&target).unwrap(), original);
-        assert_eq!(fs::read(&legacy).unwrap(), original, "旧位置只作备份，不能删除或重写");
-
-        migrated.set_default_project_directory("~/新的工程目录").unwrap();
-        migrated.save().unwrap();
-        let current = fs::read(&target).unwrap();
-        // 新位置已有有效配置时，旧环境甚至无效也不能抢回写入归属。
-        let reopened = Preferences::load_migrating_at(&target, &fixture.home, "relative-legacy").unwrap();
-        assert_eq!(reopened.default_project_directory, migrated.default_project_directory);
-        assert_eq!(fs::read(&target).unwrap(), current);
+        let mut current = Preferences::load_at(&target, &fixture.home).unwrap();
+        assert_eq!(current.default_project_directory, fixture.home.join("feathrise"));
+        assert!(current.recent_projects.is_empty());
+        assert!(!target.parent().unwrap().exists(), "读取缺席的当前配置不能迁移或创建文件");
+        current.set_default_project_directory("~/新的工程目录").unwrap();
+        current.save().unwrap();
+        let reopened = Preferences::load_at(&target, &fixture.home).unwrap();
+        assert_eq!(reopened.default_project_directory, current.default_project_directory);
         assert_eq!(fs::read(&legacy).unwrap(), original);
-    }
-
-    #[test]
-    fn missing_legacy_does_not_create_directories_and_explicit_files_keep_migration_disabled() {
-        let fixture = Fixture::new();
-        let target = fixture.home.join(".feathrise/editor.json");
-        let legacy = fixture.root.join("缺席旧位置/editor.json");
-        let migrated = Preferences::load_migrating_at(&target, &fixture.home, &legacy).unwrap();
-        assert_eq!(migrated.legacy_file(), Some(legacy.as_path()));
-        assert!(!fixture.home.exists());
-        assert!(!legacy.exists());
-        let explicit = fixture.load();
-        assert!(explicit.legacy_file().is_none(), "隔离验收不能读取真实用户的旧配置");
-        assert!(!fixture.config.exists());
-    }
-
-    #[test]
-    fn corrupt_legacy_is_preserved_and_failed_migration_fallback_cannot_publish_defaults() {
-        let fixture = Fixture::new();
-        let target = fixture.home.join(".feathrise/editor.json");
-        let legacy = fixture.root.join("旧配置/editor.json");
-        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        fs::write(&legacy, b"{broken legacy preferences").unwrap();
-        assert!(Preferences::load_migrating_at(&target, &fixture.home, &legacy).is_err());
-        assert_eq!(fs::read(&target).unwrap(), fs::read(&legacy).unwrap());
-        let mut fallback = Preferences::fallback_at(&target, &fixture.home).unwrap();
-        assert!(fallback.save().unwrap_err().contains("拒绝覆盖"));
-
-        let missing_target = fixture.root.join("尚未创建的新位置/editor.json");
-        assert!(Preferences::load_migrating_at(&missing_target, &fixture.home, legacy.parent().unwrap()).is_err());
-        let mut fallback = Preferences::fallback_at(&missing_target, &fixture.home).unwrap();
-        assert!(fallback.save().unwrap_err().contains("拒绝覆盖"));
-        assert!(!missing_target.parent().unwrap().exists());
-        assert_eq!(fs::read(&legacy).unwrap(), b"{broken legacy preferences");
+        assert_eq!(fs::read(&other_legacy).unwrap(), b"{broken legacy preferences");
     }
 
     #[test]
