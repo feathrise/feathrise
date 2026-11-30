@@ -375,7 +375,7 @@ mod tests {
                 "asset_roots": ["assets"],
                 "editor_data": data
             });
-            fs::write(root.join("editor-project.json"), serde_json::to_vec(&descriptor).unwrap()).unwrap();
+            fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
             let project = crate::project::open(&root).unwrap();
             Self { root, project }
         }
@@ -396,7 +396,7 @@ mod tests {
     fn project_choices_survive_reopen_and_remain_separate_from_other_projects() {
         let first = ProjectFixture::new();
         let second = ProjectFixture::new();
-        let descriptor = fs::read(first.root.join("editor-project.json")).unwrap();
+        let descriptor = fs::read(first.root.join(crate::project::TOML_DESCRIPTOR)).unwrap();
         let mut store = Store::for_project(&first.project).unwrap();
         assert_eq!(store.selection.mode, ViewportMode::SavedWorld);
         assert_eq!(store.selection.profile, ProjectBuildProfile::Debug);
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(other.selection.backend, ProjectBuildBackend::Native);
         assert_eq!(other.selection.profile, ProjectBuildProfile::Debug);
         assert!(!other.path.exists());
-        assert_eq!(fs::read(first.root.join("editor-project.json")).unwrap(), descriptor);
+        assert_eq!(fs::read(first.root.join(crate::project::TOML_DESCRIPTOR)).unwrap(), descriptor);
         let stored: serde_json::Value = serde_json::from_slice(&fs::read(store.path).unwrap()).unwrap();
         assert_eq!(stored["backend"], "dx");
         assert_eq!(stored["profile"], "release");

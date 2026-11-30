@@ -315,7 +315,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<(), String> {
             if click(world, run, window, "Project") { run.stage = Stage::ProjectContext; }
         }
         Stage::ProjectContext => {
-            if pointer_click(world, run, window, "editor-project.json", MouseButton::Right) {
+            if pointer_click(world, run, window, "feathrise.toml", MouseButton::Right) {
                 run.stage = Stage::ProjectContextCapture;
             }
         }

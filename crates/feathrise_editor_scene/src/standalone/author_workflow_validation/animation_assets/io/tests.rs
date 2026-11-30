@@ -39,8 +39,8 @@ impl Fixture {
         )
         .unwrap();
         fs::write(
-            paths.project.join("editor-project.json"),
-            br#"{"id":"owned-animation-test"}"#,
+            paths.project.join("feathrise.toml"),
+            b"id = 'owned-animation-test'\n",
         )
         .unwrap();
         let fixture = Self { paths, source };

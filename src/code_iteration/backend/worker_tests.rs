@@ -29,7 +29,8 @@ impl Fixture {
         )
         .unwrap();
         fs::write(directory.join("src/main.rs"), "fn main() {}\n").unwrap();
-        fs::write(directory.join("editor-project.json"), r#"{"format":1,"id":"owned-watch","name":"监听夹具","cargo_manifest":"Cargo.toml","package":"owned_watch_fixture"}"#).unwrap();
+        let descriptor = serde_json::json!({"format":1,"id":"owned-watch","name":"监听夹具","cargo_manifest":"Cargo.toml","package":"owned_watch_fixture"});
+        fs::write(directory.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
         let project = crate::project::open(&directory).unwrap();
         Self { directory, project }
     }
@@ -136,7 +137,7 @@ fn unchanged_watch_paths_still_require_the_new_explicit_source_scope() {
     let mut fixture = Fixture::new();
     let project_root = fixture.directory.join("nested-project");
     fs::create_dir(&project_root).unwrap();
-    for name in ["src", "assets", "Cargo.toml", "editor-project.json"] {
+    for name in ["src", "assets", "Cargo.toml", crate::project::TOML_DESCRIPTOR] {
         fs::rename(fixture.directory.join(name), project_root.join(name)).unwrap();
     }
     fixture.project = crate::project::open(&project_root).unwrap();
@@ -488,7 +489,8 @@ fn native_watch_start_failure_revokes_old_candidate_and_stops_both_slots() {
 #[test]
 fn native_generated_rust_in_custom_cache_asset_and_author_roots_never_requeues_build() {
     let mut fixture = Fixture::new();
-    fs::write(fixture.project.root.join("editor-project.json"), r#"{"format":1,"id":"owned-watch","name":"监听夹具","cargo_manifest":"Cargo.toml","package":"owned_watch_fixture","asset_roots":["src/player-data"],"editor_data":"src/author-store"}"#).unwrap();
+    let descriptor = serde_json::json!({"format":1,"id":"owned-watch","name":"监听夹具","cargo_manifest":"Cargo.toml","package":"owned_watch_fixture","asset_roots":["src/player-data"],"editor_data":"src/author-store"});
+    fs::write(fixture.project.root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
     fixture.project = crate::project::open(&fixture.directory).unwrap();
     let target = fixture.project.root.join("src/out-cache");
     let shared = shared();
@@ -590,7 +592,7 @@ fn external_explicit_build_script_saves_and_aba_revoke_old_generations() {
     let mut fixture = Fixture::new();
     let project_root = fixture.directory.join("nested-project");
     fs::create_dir(&project_root).unwrap();
-    for name in ["src", "assets", "Cargo.toml", "editor-project.json"] {
+    for name in ["src", "assets", "Cargo.toml", crate::project::TOML_DESCRIPTOR] {
         fs::rename(fixture.directory.join(name), project_root.join(name)).unwrap();
     }
     fs::write(project_root.join("Cargo.toml"),
@@ -742,7 +744,7 @@ fn native_external_build_script_rename_and_delete_revoke_then_restore_source_cap
     let mut fixture = Fixture::new();
     let project_root = fixture.directory.join("nested-project");
     fs::create_dir(&project_root).unwrap();
-    for name in ["src", "assets", "Cargo.toml", "editor-project.json"] {
+    for name in ["src", "assets", "Cargo.toml", crate::project::TOML_DESCRIPTOR] {
         fs::rename(fixture.directory.join(name), project_root.join(name)).unwrap();
     }
     fs::write(project_root.join("Cargo.toml"),

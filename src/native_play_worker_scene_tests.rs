@@ -33,12 +33,13 @@ impl Fixture {
             format!("[package]\nname='{package}'\nversion='0.1.0'\nedition='2024'\n"),
         )
         .unwrap();
-        fs::write(root.join("editor-project.json"), serde_json::to_vec(&json!({
+        let descriptor = json!({
             "format":2,"sdk_abi":crate::project::LEGACY_SDK_ABI,
             "id":"26c5f149-a3ca-43a8-9cc1-741eb25c0298","name":"F12目标回归",
             "package":package,"cargo_manifest":"Cargo.toml",
             "asset_roots":["assets"],"editor_data":".editor","game_entry":{"kind":"saved-world","version":1}
-        })).unwrap()).unwrap();
+        });
+        fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
         fs::write(root.join("assets").join(SCENE_CATALOG_ASSET_PATH), serde_json::to_vec(&json!({"schema_version":2,"scenes":[
             {"id":"SELECTED","display_name":"有效目标","folder":"scenes/SELECTED","published":true},
             {"id":"UNRELATED","display_name":"无关坏图","folder":"scenes/UNRELATED","published":false}
@@ -75,7 +76,7 @@ impl Fixture {
 }
 
 #[test]
-fn saved_play_accepts_old_current_and_custom_package_names_without_migrating_author_files() {
+fn saved_play_accepts_template_and_custom_package_names_without_rewriting_author_files() {
     // 包名归作者工程：模板改名只影响未来新建，不成为打开或F12合同的白名单。
     for package in ["new_editor_game_template", "feathrise_game_template", "author-custom-game"] {
         let fixture = Fixture::with_package(package);
@@ -83,7 +84,7 @@ fn saved_play_accepts_old_current_and_custom_package_names_without_migrating_aut
         fs::write(fixture.root.join("src/main.rs"), b"fn main() { /* author source */ }").unwrap();
         fs::write(fixture.root.join("Cargo.lock"), b"# author-owned lockfile\nversion = 4\n").unwrap();
         let paths = [
-            "Cargo.toml", "Cargo.lock", "editor-project.json", "src/main.rs",
+            "Cargo.toml", "Cargo.lock", crate::project::TOML_DESCRIPTOR, "src/main.rs",
             "author-draft.sentinel",
         ];
         let before: Vec<_> = paths.iter().map(|path| fs::read(fixture.root.join(path)).unwrap()).collect();

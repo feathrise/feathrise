@@ -88,6 +88,15 @@ pub(crate) fn parse_descriptor<T: DeserializeOwned>(name: &str, bytes: &[u8]) ->
     }
 }
 
+/// 新建工程、旧清单迁移和自有验收夹具共用同一 TOML 编码，避免普通流程继续制造旧 JSON。
+pub(crate) fn descriptor_toml(value: &serde_json::Value) -> Result<String, toml::ser::Error> {
+    let mut source = toml::to_string_pretty(value)?;
+    if !source.ends_with('\n') {
+        source.push('\n');
+    }
+    Ok(source)
+}
+
 /// 内部身份复核保持只读，不能在保存或构建事务中顺带改写作者工程。
 pub fn open(requested: &Path) -> Result<Project, String> {
     open_with_migration(requested, false)
@@ -187,11 +196,8 @@ fn read_descriptor_bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// 先发布并复核新清单，再删除旧清单；失败时回退新文件，让旧工程保持可打开。
 fn migrate_legacy_descriptor(root: &Path, legacy_raw: &[u8]) -> Result<(), String> {
     let value: serde_json::Value = parse_descriptor(LEGACY_DESCRIPTOR, legacy_raw)?;
-    let mut source = toml::to_string_pretty(&value)
+    let source = descriptor_toml(&value)
         .map_err(|error| format!("旧工程清单无法转换为 TOML：{error}"))?;
-    if !source.ends_with('\n') {
-        source.push('\n');
-    }
     let migrated = source.into_bytes();
     if migrated.len() > MANIFEST_LIMIT {
         return Err("迁移后的工程清单超过 64 KiB 上限".into());

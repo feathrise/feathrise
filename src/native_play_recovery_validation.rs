@@ -34,8 +34,8 @@ pub(crate) use types::RecoveryReport;
 use types::{AuthorSnapshot, Phase, SurfaceSession};
 
 pub(crate) const OWNER_FILE: &str = ".new-editor-recovery-owner.json";
-const BACKUP_FILE: &str = ".new-editor-recovery-original.json";
-const DESCRIPTOR: &str = "editor-project.json";
+const BACKUP_FILE: &str = ".new-editor-recovery-original.toml";
+const DESCRIPTOR: &str = crate::project::TOML_DESCRIPTOR;
 const LIMIT: u64 = 64 * 1024;
 
 /// 同时要求显式开关、原生验收目录和匹配本工程的普通小标记；正常会话没有资源或系统。
@@ -48,12 +48,14 @@ pub(crate) fn install(app: &mut App, project: &Project) -> Result<(), String> {
     }
     check_owner(project)?;
     let original = read_owned(&project.root, DESCRIPTOR, LIMIT)?;
-    let mut value: Value = serde_json::from_slice(&original).map_err(|error| error.to_string())?;
+    let mut value: Value = crate::project::parse_descriptor(DESCRIPTOR, &original)?;
     if value["game_entry"]["kind"] != "saved-world" || value["game_entry"]["version"] != 1 {
         return Err("失败恢复夹具必须从有效的正式工程实例入口开始".into());
     }
     value["game_entry"] = json!({"kind":"native-recovery-invalid-entry","version":0});
-    let injected = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
+    let injected = crate::project::descriptor_toml(&value)
+        .map_err(|error| error.to_string())?
+        .into_bytes();
     if project.root.join(BACKUP_FILE).exists() {
         return Err("失败恢复原字节备份已存在，拒绝重用上一轮现场".into());
     }

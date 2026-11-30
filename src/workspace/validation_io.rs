@@ -412,11 +412,12 @@ mod fixture_owner_tests {
         let project = paths.parent.join("owned");
         fs::create_dir(&project).unwrap();
         fs::write(project.join("Cargo.toml"), "[package]\nname='feathrise_game_template'\nversion='0.1.0'\n[dependencies.feathrise_runtime]\nversion='0.1.0'\nfeatures=[]\n").unwrap();
-        fs::write(project.join("editor-project.json"), serde_json::to_vec(&json!({
+        let descriptor = json!({
             "format":2,"id":"c2ec3247-0bd1-422d-945e-5ddf94d6cad0","name":"owned",
             "package":"feathrise_game_template","cargo_manifest":"Cargo.toml",
             "asset_roots":["assets"],"editor_data":".editor"
-        })).unwrap()).unwrap();
+        });
+        fs::write(project.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
         feathrise_project::seed::create_empty(&project.join("assets")).unwrap();
         let catalog = project.join("assets/scenes/catalog.scene_catalog.json");
         let original = fs::read(&catalog).unwrap();

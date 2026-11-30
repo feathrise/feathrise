@@ -137,11 +137,12 @@ impl RecoveryFixture {
         fs::create_dir(root.join("assets")).unwrap();
         fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
         fs::write(root.join("Cargo.toml"), "[package]\nname='fixture_game'\nversion='0.1.0'\nedition='2024'\n").unwrap();
-        fs::write(root.join("editor-project.json"), serde_json::to_vec(&serde_json::json!({
+        let descriptor = serde_json::json!({
             "format":2,"id":"845f04e0-1234-4abc-8def-123456789abc","name":"关闭取消恢复夹具","package":"fixture_game",
             "cargo_manifest":"Cargo.toml","asset_roots":["assets"],"editor_data":".editor",
             "game_entry":{"kind":"saved-world","version":1}
-        })).unwrap()).unwrap();
+        });
+        fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
         let project = crate::project::open(&root).unwrap();
         let control = crate::build_process::BuildControl::default();
         let (source_release, source_gate) = mpsc::sync_channel(1);
@@ -221,7 +222,7 @@ impl Drop for RecoveryFixture {
             .and_then(|name| name.strip_prefix("feathrise-code-recovery-tests-"))
             .is_some_and(|id| bevy::asset::uuid::Uuid::parse_str(id).is_ok());
         if !owned || self.root.canonicalize().ok().as_ref() != Some(&self.root) { return; }
-        for path in ["src/main.rs", "Cargo.toml", "editor-project.json"] { let _ = fs::remove_file(self.root.join(path)); }
+        for path in ["src/main.rs", "Cargo.toml", crate::project::TOML_DESCRIPTOR] { let _ = fs::remove_file(self.root.join(path)); }
         for path in ["src", "assets", "target", ".editor"] { let _ = fs::remove_dir(self.root.join(path)); }
         let _ = fs::remove_dir(&self.root);
     }

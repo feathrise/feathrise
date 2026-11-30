@@ -69,11 +69,12 @@ mod tests {
                 "[package]\nname=\"menu_fixture\"\nversion=\"0.1.0\"\n",
             )
             .unwrap();
-            fs::write(root.join("editor-project.json"), serde_json::to_vec(&serde_json::json!({
+            let descriptor = serde_json::json!({
                 "format":2,"sdk_abi":crate::project::LEGACY_SDK_ABI,
                 "id":"6a97a1b1-9b38-4d40-9d91-04fcd3ba4712","name":"菜单工程",
                 "cargo_manifest":"Cargo.toml","package":"menu_fixture","asset_roots":["assets"],"editor_data":".editor"
-            })).unwrap()).unwrap();
+            });
+            fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
             let project = crate::project::open(&root).unwrap();
             let mut document = crate::startup_document::Document::empty(&project.id);
             document.select_scene("M1-SAMPLE").unwrap();

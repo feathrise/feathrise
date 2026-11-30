@@ -35,9 +35,7 @@ impl Fixture {
             "[package]\nname='schedule_fixture'\nversion='0.1.0'\nedition='2024'\n",
         )
         .unwrap();
-        fs::write(
-            directory.join("editor-project.json"),
-            serde_json::to_vec(&serde_json::json!({
+        let descriptor = serde_json::json!({
                 "format": 2,
                 "id": "8713b203-9cfb-4ef6-8750-d62a325a9101",
                 "name": "生产组合调度回归",
@@ -45,10 +43,11 @@ impl Fixture {
                 "package": "schedule_fixture",
                 "asset_roots": ["assets"],
                 "editor_data": ".editor"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+            });
+        fs::write(
+            directory.join(crate::project::TOML_DESCRIPTOR),
+            crate::project::descriptor_toml(&descriptor).unwrap(),
+        ).unwrap();
         Self { directory, workers_drained: false }
     }
 }

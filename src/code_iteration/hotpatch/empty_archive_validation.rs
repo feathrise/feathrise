@@ -49,10 +49,12 @@ fn production_empty_archive_gate_cold_and_warm() {
         write_new(&root.join("src/main.rs"), format!("fn main() {{ println!(\"{{}}\", {leaf}::value()); }}\n").as_bytes())?;
         write_new(&root.join("leaf/Cargo.toml"), format!("[package]\nname='{leaf}'\nversion='0.1.0'\nedition='2024'\n").as_bytes())?;
         write_new(&root.join("leaf/src/lib.rs"), b"pub fn value() -> u32 { 7 }\n")?;
-        write_new(&root.join("editor-project.json"), &serde_json::to_vec(&serde_json::json!({
+        let descriptor = serde_json::json!({
             "format":2,"id":bevy::asset::uuid::Uuid::new_v4().to_string(),"name":"DX空归档归属夹具","cargo_manifest":"Cargo.toml","package":bin,
             "asset_roots":["assets"],"editor_data":"editor_data"
-        })).map_err(|error| error.to_string())?)?;
+        });
+        let descriptor = crate::project::descriptor_toml(&descriptor).map_err(|error| error.to_string())?;
+        write_new(&root.join(crate::project::TOML_DESCRIPTOR), descriptor.as_bytes())?;
         let project = crate::project::open(&root)?;
         validate_project(&project, &control)?;
         // 与正式构建共用 DX 发现路径，实测必须取得实际工具。
@@ -64,7 +66,7 @@ fn production_empty_archive_gate_cold_and_warm() {
         metadata.args(["generate-lockfile", "--offline", "--manifest-path"])
             .arg(&project.manifest);
         small_output(&metadata, &control).map_err(|error| format!("生成新夹具离线锁：{error}"))?;
-        let inputs = ["owner.json", "editor-project.json", "Cargo.toml", "Cargo.lock", "src/main.rs", "leaf/Cargo.toml", "leaf/src/lib.rs"];
+        let inputs = ["owner.json", crate::project::TOML_DESCRIPTOR, "Cargo.toml", "Cargo.lock", "src/main.rs", "leaf/Cargo.toml", "leaf/src/lib.rs"];
         let before = inputs.iter().map(|path| hash_file(&root.join(path), &control)).collect::<Result<Vec<_>, _>>()?;
         // 同一夹具/链接上下文复用原target做暖构建；不删除任何归档，也不按mtime猜当前回执。
         for stage in ["cold", "warm"] {

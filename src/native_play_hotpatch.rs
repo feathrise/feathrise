@@ -73,7 +73,8 @@ mod tests {
         fs::write(fixture.0.join("game/Cargo.toml"), "[package]\nname='owned_nested_lib'\nversion='0.1.0'\n[features]\nfunction_hotpatch=[]\n[package.metadata.feathrise.hotpatch]\nenabled=true\nfunctions=['game/src/lib.rs::live_step']\n").unwrap();
         fs::write(fixture.0.join("game/src/main.rs"), "fn main() {}\n").unwrap();
         fs::write(fixture.0.join("game/src/lib.rs"), "pub fn live_step() -> f32 { 1.0 }\n").unwrap();
-        fs::write(fixture.0.join("editor-project.json"), r#"{"format":1,"id":"owned-nested-lib","name":"自有嵌套库","cargo_manifest":"game/Cargo.toml","package":"owned_nested_lib"}"#).unwrap();
+        let descriptor = serde_json::json!({"format":1,"id":"owned-nested-lib","name":"自有嵌套库","cargo_manifest":"game/Cargo.toml","package":"owned_nested_lib"});
+        fs::write(fixture.0.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&descriptor).unwrap()).unwrap();
         let project = crate::project::open(&fixture.0).unwrap();
         assert!(!project.root.join("src/lib.rs").exists());
         assert!(project.manifest.parent().unwrap().join("src/lib.rs").is_file());

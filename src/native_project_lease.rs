@@ -188,7 +188,7 @@ mod tests {
                 "asset_roots": ["assets"],
                 "editor_data": data
             });
-            std::fs::write(root.join("editor-project.json"), serde_json::to_vec(&manifest).unwrap())
+            std::fs::write(root.join(crate::project::TOML_DESCRIPTOR), crate::project::descriptor_toml(&manifest).unwrap())
                 .unwrap();
             crate::project::open(root).unwrap()
         }
@@ -215,7 +215,7 @@ mod tests {
                 let _ = std::fs::remove_dir(&directory);
                 let _ = std::fs::remove_dir(project.context.author_data_root());
             }
-            for relative in ["assets/keep.txt", "Cargo.toml", "editor-project.json"] {
+            for relative in ["assets/keep.txt", "Cargo.toml", crate::project::TOML_DESCRIPTOR] {
                 let _ = std::fs::remove_file(project.root.join(relative));
             }
             let _ = std::fs::remove_dir(project.root.join("assets"));

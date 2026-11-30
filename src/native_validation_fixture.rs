@@ -681,11 +681,13 @@ mod tests {
         fs::create_dir(&project).unwrap();
         fs::create_dir(project.join(".editor")).unwrap();
         write_new(&project.join("Cargo.toml"), b"[package]\nname=\"feathrise_game_template\"\nversion=\"0.1.0\"\n").unwrap();
-        write_new(&project.join("editor-project.json"), &serde_json::to_vec(&json!({
+        let descriptor = json!({
             "format":2,"sdk_abi":crate::project::LEGACY_SDK_ABI,"id":"045f04e0-1234-4abc-8def-123456789abc",
             "name":"fixture","package":"feathrise_game_template","cargo_manifest":"Cargo.toml",
             "asset_roots":["assets"],"editor_data":".editor"
-        })).unwrap()).unwrap();
+        });
+        let descriptor = crate::project::descriptor_toml(&descriptor).unwrap();
+        write_new(&project.join(crate::project::TOML_DESCRIPTOR), descriptor.as_bytes()).unwrap();
         let assets = project.join("assets");
         feathrise_project::seed::create_empty(&assets).unwrap();
         fs::write(assets.join("scenes/catalog.scene_catalog.json"), b"author-owned-modification").unwrap();

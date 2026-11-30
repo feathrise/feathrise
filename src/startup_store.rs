@@ -181,7 +181,8 @@ mod tests {
                 b"[package]\nname='new_editor_runtime'\nversion='0.1.0'\n",
             )
             .unwrap();
-            fs::write(root.join("editor-project.json"), serde_json::to_vec(&json!({"format":2,"sdk_abi":crate::project::LEGACY_SDK_ABI,"id":"045f04e0-1234-4abc-8def-123456789abc","name":"scene-test","cargo_manifest":"Cargo.toml","package":"new_editor_runtime","asset_roots":["assets"],"editor_data":".editor","startup_scene":{"root":0,"path":"old.glb","scene":0},"unknown":{"keep":true}})).unwrap()).unwrap();
+            let descriptor = json!({"format":2,"sdk_abi":crate::project::LEGACY_SDK_ABI,"id":"045f04e0-1234-4abc-8def-123456789abc","name":"scene-test","cargo_manifest":"Cargo.toml","package":"new_editor_runtime","asset_roots":["assets"],"editor_data":".editor","startup_scene":{"root":0,"path":"old.glb","scene":0},"unknown":{"keep":true}});
+            fs::write(root.join(project::TOML_DESCRIPTOR), project::descriptor_toml(&descriptor).unwrap()).unwrap();
             Self(root.canonicalize().unwrap())
         }
         fn project(&self) -> Project {
@@ -215,7 +216,7 @@ mod tests {
     fn save_reopen_and_atomic_replace_keep_other_project_files() {
         let fixture = Fixture::new();
         let project = fixture.project();
-        let descriptor = fs::read(fixture.0.join("editor-project.json")).unwrap();
+        let descriptor = fs::read(fixture.0.join(project::TOML_DESCRIPTOR)).unwrap();
         let cargo = fs::read(&project.manifest).unwrap();
         let mut loaded = load(&project).unwrap();
         fixture.add(&mut loaded);
@@ -226,7 +227,7 @@ mod tests {
         save(&project, &document, &identity).unwrap();
         assert_eq!(&load(&project).unwrap().document, &document);
         assert_eq!(
-            fs::read(fixture.0.join("editor-project.json")).unwrap(),
+            fs::read(fixture.0.join(project::TOML_DESCRIPTOR)).unwrap(),
             descriptor
         );
         assert_eq!(fs::read(&project.manifest).unwrap(), cargo);
@@ -255,7 +256,7 @@ mod tests {
 
     #[test]
     fn scene_and_raw_descriptor_or_cargo_external_edits_reject_stale_save() {
-        for file in [FILE_NAME, "editor-project.json", "Cargo.toml"] {
+        for file in [FILE_NAME, project::TOML_DESCRIPTOR, "Cargo.toml"] {
             let fixture = Fixture::new();
             let project = fixture.project();
             let mut loaded = load(&project).unwrap();
