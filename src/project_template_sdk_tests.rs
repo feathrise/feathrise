@@ -153,6 +153,7 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
     let embedded = bevy_embedded_assets::EmbeddedAssetReader::preloaded()
         .load_path_sync(&Path::new(super::super::resources::DIRECTORY).join("Cargo.toml"))
         .is_ok();
+    println!("FEATHRISE_PUBLIC_TEMPLATE_EMBEDDED={embedded}");
     if !embedded {
         // 用正式模板配方构造接收方布局；作者对模板单独运行 Cargo 产生的 target 不属于交付内容。
         let editor = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -174,9 +175,10 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
     ] {
         // 等价配置应和默认来源共用模板锁，即使目标机器暂时无法启动 Cargo。
         if explicit {
+            let reference = if patch.get("tag").is_some() { "tag" } else { "rev" };
             let text = format!(
-                "format = 1\n[source]\nkind = 'git'\ngit = {}\nrev = {}\npatch_git = {}\npatch_rev = {}\n",
-                runtime["git"], runtime["rev"], patch["git"], patch["rev"],
+                "format = 1\n[source]\nkind = 'git'\ngit = {}\nrev = {}\npatch_git = {}\npatch_{reference} = {}\n",
+                runtime["git"], runtime["rev"], patch["git"], patch[reference],
             );
             fs::write(installation.join(CONFIG_NAME), text).unwrap();
         }
@@ -202,6 +204,27 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
     assert!(fs::read_dir(&fixture.root).unwrap().all(|entry| {
         !entry.unwrap().file_name().to_string_lossy().starts_with(".editor-create-")
     }));
+}
+
+#[test]
+fn version_tag_patches_work_with_git_and_registry_sdk_sources() {
+    let fixture = Fixture::new();
+    let git = format!("kind='git'\ngit='https://example.invalid/sdk.git'\nrev='{}'\npatch_git='https://example.invalid/patches.git'", "a".repeat(40));
+    let registry = "kind='registry'\nversion='0.3.0'\ngit='https://example.invalid/patches.git'";
+    for (base, key) in [(git.as_str(), "patch_"), (registry, "")] {
+        fixture.config(&format!("{base}\n{key}tag='0.3.0'"));
+        let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+        let manifest = generated(&source);
+        for (name, _) in PATCHES {
+            let patch = &manifest["patch"]["crates-io"][name];
+            assert_eq!(patch["tag"].as_str(), Some("0.3.0"));
+            assert!(patch.get("rev").is_none());
+        }
+        for reference in [format!("{key}tag=''"), format!("{key}tag='0.3.0'\n{key}rev='{}'", "b".repeat(40))] {
+            fixture.config(&format!("{base}\n{reference}"));
+            assert!(SdkSource::load(&fixture.editor).is_err());
+        }
+    }
 }
 
 #[test]

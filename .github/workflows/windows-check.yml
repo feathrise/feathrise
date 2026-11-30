@@ -40,7 +40,7 @@ jobs:
       FEATHRISE_SDK_REPOSITORY: ${{ vars.FEATHRISE_SDK_REPOSITORY || 'feathrise/feathrise_runtime' }}
       FEATHRISE_SDK_REV: ${{ vars.FEATHRISE_SDK_REV || 'a0c47d5e8dfe719f411d64bc4e24dc3b7d1b2826' }}
       FEATHRISE_PATCH_REPOSITORY: ${{ vars.FEATHRISE_PATCH_REPOSITORY || 'feathrise/feathrise_patches' }}
-      FEATHRISE_PATCH_REV: ${{ vars.FEATHRISE_PATCH_REV || '5eaec9241a2c1860f8b2f683a80fbe2b150236e8' }}
+      FEATHRISE_PATCH_REV: ${{ vars.FEATHRISE_PATCH_REV || '7e03aee4a537d6c377d20144a2c18b1b730df8cc' }}
     steps:
       - name: Require the public patch repository and full revision
         if: env.LOCAL_SOURCE == 'true'

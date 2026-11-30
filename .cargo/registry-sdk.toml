@@ -1,10 +1,10 @@
-# crates.io 验收使用已发布的配套 SDK，Bevy 0.20.1 渲染和物理补丁固定到同一公开提交。
+# crates.io 验收使用配套 SDK 和 Bevy 0.20.1 补丁标签，具体提交由本轮独立锁固定。
 [patch.crates-io]
-avian3d = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-bevy_anti_alias = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-bevy_render = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-bevy_core_pipeline = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-bevy_extract = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-wgpu-hal = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-dlss_wgpu = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
-wgpu-ffx = { git = "https://github.com/feathrise/feathrise_patches.git", rev = "019fd1fe13ed9107d17b360b8f5a3df61bfc139a" }
+avian3d = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+bevy_anti_alias = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+bevy_render = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+bevy_core_pipeline = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+bevy_extract = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+wgpu-hal = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+dlss_wgpu = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+wgpu-ffx = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }

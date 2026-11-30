@@ -1,6 +1,6 @@
 //! 新建工程的 SDK 来源；引擎版本和八项补丁一同绑定到所选 SDK。
 
-use super::manifest::{self, PATCHES, scene_registry_sdk_version};
+use super::manifest::{self, GitPin, PATCHES, scene_registry_sdk_version};
 use serde::Deserialize;
 use std::{
     fs::File,
@@ -41,15 +41,15 @@ struct Configuration {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum SourceConfiguration {
     Path { path: String, patch_path: Option<String> },
-    Git { git: String, rev: String, patch_git: Option<String>, patch_rev: Option<String>, bevy_version: Option<String> },
-    Registry { version: String, git: String, rev: String, bevy_version: Option<String> },
+    Git { git: String, rev: String, patch_git: Option<String>, patch_rev: Option<String>, patch_tag: Option<String>, bevy_version: Option<String> },
+    Registry { version: String, git: String, rev: Option<String>, tag: Option<String>, bevy_version: Option<String> },
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) enum SdkSource {
     Path { root: PathBuf, patches: PathBuf },
-    Git { git: String, rev: String, patch_git: String, patch_rev: String },
-    Registry { version: String, git: String, rev: String },
+    Git { git: String, rev: String, patches: GitPin },
+    Registry { version: String, patches: GitPin },
 }
 
 impl SdkSource {
@@ -130,23 +130,24 @@ impl SdkSource {
                 }
                 Ok(Self::Path { root, patches })
             }
-            SourceConfiguration::Git { git, rev, patch_git, patch_rev, bevy_version } => {
+            SourceConfiguration::Git { git, rev, patch_git, patch_rev, patch_tag, bevy_version } => {
                 validate_bevy(bevy_version.as_deref())?;
                 let (git, rev) = checked_git_source(git, rev)?;
-                let (patch_git, patch_rev) = match (patch_git, patch_rev) {
-                    (Some(git), Some(rev)) => checked_git_source(git, rev)?,
-                    (None, None) => (git.clone(), rev.clone()), // 同一 Git 修订可同时提供 SDK 和补丁包。
-                    _ => return Err("独立补丁仓必须同时提供 patch_git 和 patch_rev".into()),
+                let patches = match (patch_git, patch_rev, patch_tag) {
+                    (Some(git), rev, tag) => checked_patch_source(git, rev, tag)?,
+                    // 旧配方不指定独立补丁仓时，仍让 SDK 与补丁共用同一完整提交。
+                    (None, None, None) => GitPin::Rev { git: git.clone(), rev: rev.clone() },
+                    _ => return Err("独立补丁仓必须同时提供 patch_git 和 patch_rev 或 patch_tag".into()),
                 };
-                Ok(Self::Git { git, rev, patch_git, patch_rev })
+                Ok(Self::Git { git, rev, patches })
             }
-            SourceConfiguration::Registry { version, git, rev, bevy_version } => {
+            SourceConfiguration::Registry { version, git, rev, tag, bevy_version } => {
                 validate_bevy(bevy_version.as_deref())?;
                 validate_text(&version, "SDK crates.io 版本", 128)?;
                 let version = scene_registry_sdk_version(&version)?;
-                let (git, rev) = checked_git_source(git, rev)?;
+                let patches = checked_patch_source(git, rev, tag)?;
                 // registry 提供实际 SDK；补丁不随 crate 传递，仍显式绑定与此版本配套的公开 Git 修订。
-                Ok(Self::Registry { version: version.to_string(), git, rev })
+                Ok(Self::Registry { version: version.to_string(), patches })
             }
         }
     }
@@ -165,19 +166,10 @@ impl SdkSource {
                 let path = patch.map_or_else(|| root.clone(), |name| patches.join(name));
                 Map::from_iter([("path".into(), Value::String(super::toml_path(&path)?))])
             }
-            Self::Git { git, rev, patch_git, patch_rev, .. } => {
-                let (url, revision) = if patch.is_some() { (patch_git, patch_rev) } else { (git, rev) };
-                // 源码以完整提交锁定，允许选择仍沿用已有包版本号的场景改造。
-                Map::from_iter([
-                    ("git".into(), Value::String(url.clone())),
-                    ("rev".into(), Value::String(revision.clone())),
-                ])
-            }
-            Self::Registry { version, git, rev, .. } => match patch {
-                Some(_) => Map::from_iter([
-                    ("git".into(), Value::String(git.clone())),
-                    ("rev".into(), Value::String(rev.clone())),
-                ]),
+            Self::Git { git, rev, patches } => if patch.is_some() { patches.dependency() }
+                else { manifest::git_dependency(git, "rev", rev) },
+            Self::Registry { version, patches } => match patch {
+                Some(_) => patches.dependency(),
                 // 与原 Git 固定提交策略一致，新工程不能悄悄升级至另一份 SDK／补丁组合。
                 None => Map::from_iter([("version".into(), Value::String(format!("={version}")))]),
             },
@@ -192,20 +184,34 @@ impl SdkSource {
 
 }
 
-fn checked_git_source(git: String, rev: String) -> Result<(String, String), String> {
-    validate_text(&git, "SDK Git 地址", 4096)?;
+fn checked_git_source(git: String, mut rev: String) -> Result<(String, String), String> {
+    checked_git_url(&git)?;
+    manifest::validate_git_revision(&mut rev)?;
+    Ok((git, rev))
+}
+
+fn checked_patch_source(git: String, rev: Option<String>, tag: Option<String>) -> Result<GitPin, String> {
+    checked_git_url(&git)?;
+    let mut pin = match (rev, tag) {
+        (Some(rev), None) => GitPin::Rev { git, rev },
+        (None, Some(tag)) => GitPin::Tag { git, tag },
+        _ => return Err("补丁来源必须且只能指定 rev 或 tag（patch_rev 或 patch_tag）中的一个".into()),
+    };
+    pin.validate()?;
+    Ok(pin)
+}
+
+fn checked_git_url(git: &str) -> Result<(), String> {
+    validate_text(git, "SDK Git 地址", 4096)?;
     if !["https://", "http://", "ssh://", "git://", "file://"]
         .iter().any(|prefix| git.starts_with(prefix))
     {
         return Err("SDK Git 地址需使用 https://、http://、ssh://、git:// 或显式 file:// URL".into());
     }
     if git.chars().any(char::is_whitespace) || git.contains(['#', '?']) {
-        return Err("SDK Git 地址不能包含空白、查询或片段；提交只由 rev 指定".into());
+        return Err("SDK Git 地址不能包含空白、查询或片段；引用由 rev 或 tag 字段指定".into());
     }
-    if rev.len() != 40 || !rev.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("SDK rev 必须为完整 40 位十六进制提交 ID，不接受分支、标签或短 rev".into());
-    }
-    Ok((git, rev.to_ascii_lowercase()))
+    Ok(())
 }
 
 fn validate_text(value: &str, label: &str, limit: usize) -> Result<(), String> {

@@ -23,7 +23,7 @@
 | `FEATHRISE_SDK_REPOSITORY` | `feathrise/feathrise_runtime` |
 | `FEATHRISE_SDK_REV` | 可选，默认 `a0c47d5e8dfe719f411d64bc4e24dc3b7d1b2826` |
 | `FEATHRISE_PATCH_REPOSITORY` | `feathrise/feathrise_patches` |
-| `FEATHRISE_PATCH_REV` | 可选，默认 `5eaec9241a2c1860f8b2f683a80fbe2b150236e8` |
+| `FEATHRISE_PATCH_REV` | 可选，默认 `7e03aee4a537d6c377d20144a2c18b1b730df8cc`，对应补丁标签 `0.3.0` |
 
 覆盖来源时使用 `owner/repository` 格式和对应的完整提交 ID。工作流在检出前检查格式，检出后核对实际提交。
 
