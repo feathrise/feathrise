@@ -2,7 +2,7 @@
 
 use super::super::{constants::MAX_PATH_BYTES, types::Hit};
 use super::types::PathReference;
-use feathrise_editor_assets::json_fields::{AuthoredJsonDocument, asset_path_field, visit_strings};
+use feathrise_editor_assets::json_fields::{AuthoredJsonDocument, asset_path_field, placement_asset_field, placement_node, visit_strings};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in super::super) fn match_json(
@@ -23,6 +23,30 @@ pub(in super::super) fn collect_json(
 ) -> Result<(Vec<PathReference>, bool), String> {
     let (hits, paths, limited) = parse_json(source, None, document, maximum, cancel)?;
     Ok((hits.into_iter().zip(paths).map(|(hit, (path, authored))| PathReference { hit, path, authored }).collect(), limited))
+}
+
+/// 场景主 GLB 把摆放记录序列化在节点 extras 中。反查只收位置，缺失检查才保留完整路径。
+pub(in super::super) fn scan_scene<T>(
+    text: &str, target: Option<&str>, maximum: usize, cancel: &AtomicBool,
+    entry: impl Fn(&str, Hit) -> T,
+) -> Result<(Vec<T>, bool), String> {
+    let mut paths = Vec::new();
+    let mut limited = false;
+    let stopped = || cancel.load(Ordering::Relaxed);
+    visit_strings(text, None, &stopped, |pointer, _, placement, outer| {
+        let Some(node) = placement_node(pointer) else { return Ok(()); };
+        visit_strings(placement, None, &stopped, |field, _, path, _| {
+            if placement_asset_field(field).is_none() || path.is_empty()
+                || target.is_some_and(|target| path.split('#').next() != Some(target)) {
+                return Ok(());
+            }
+            if paths.len() == maximum { limited = true; return Ok(()); }
+            paths.push(entry(path, Hit { missing_path: None, line: 0, column: 0, range: outer.clone(),
+                snippet: format!("节点 {node} · {}", field.trim_start_matches('/')) }));
+            Ok(())
+        })
+    })?;
+    Ok((paths, limited))
 }
 
 fn parse_json(

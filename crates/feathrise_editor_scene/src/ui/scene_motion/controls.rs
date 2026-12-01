@@ -17,7 +17,7 @@ use super::{Channel, Context, FPS, SceneMotionButton, SceneMotionField, Selected
 #[derive(Component, Clone, Copy)]
 enum Panel { Entry, CopyId, Workbench, Create, Track, TrackRow(usize), EmptyObjects, KeyControls }
 #[derive(Component, Clone, Copy)]
-enum Caption { Subject, TrackHeading, TrackRow(usize), Play, Playback, AutoPlay, Pending, Tick(usize) }
+enum Caption { Subject, TrackHeading, Disclosure(usize), TrackRow(usize), Play, Playback, AutoPlay, Pending, Tick(usize) }
 #[derive(Component, Clone, Copy)]
 struct Slot(SceneMotionField);
 #[derive(Component, Clone, Copy)]
@@ -144,12 +144,16 @@ fn markers(row: usize, start: usize) -> Box<dyn Scene> {
     })
 }
 
+fn channel_button(slot: usize, caption: Caption) -> impl Scene {
+    bsn! { ~{SceneMotionButton::ChooseObject} ~{tree::Row::new(slot)}
+        Children [~{caption} @label("", colors::TEXT_PRIMARY) TextLayout::no_wrap() Pickable::IGNORE] }
+}
+
 fn channel(slot: usize) -> impl Scene {
     bsn! {
         ~{Panel::TrackRow(slot)} ~{SceneTimelinePoolRow(slot)} @timeline::channel_row_shell()
         Children [
-            @timeline::caption_cell() InteractionButton ~{SceneMotionButton::ChooseObject} ~{tree::Row::new(slot)}
-            Children [~{Caption::TrackRow(slot)} @label("", colors::TEXT_PRIMARY) TextLayout::no_wrap()]
+            @timeline::channel_caption_controls(channel_button(slot, Caption::Disclosure(slot)), channel_button(slot, Caption::TrackRow(slot)))
         --
             ~{Lane(Some(slot))} @timeline::lane(false)
             Children [Playhead @timeline::playhead()--
@@ -300,7 +304,8 @@ fn sync(
     mut markers: Query<(&mut Node, &Marker, &Children), (Without<Playhead>, Without<Panel>)>,
     mut marker_colors: Query<&mut TextColor>, mut captions: Query<(&mut Text, &Caption)>,
     mut buttons: Query<(Entity, &mut SceneMotionButton, Has<InteractionDisabled>, &UiInteraction,
-        &mut BackgroundColor, Option<(&mut tree::Row, &mut EditorButtonClick)>), With<InteractionButton>>,
+        &mut BackgroundColor, Option<(&mut tree::Row, &mut EditorButtonClick)>,
+        Option<(&timeline::ChannelDisclosure, &mut Visibility)>), With<InteractionButton>>,
     fields: Query<(Entity, &SceneMotionField, &NumericInputValue, Has<NumericInputDisabled>, Option<&FieldTarget>)>,
     active: Res<ActiveNumericInput>, scrub: Res<ActiveNumericInputScrub>,
     mut values: MessageWriter<NumericInputSetValue>,
@@ -338,16 +343,22 @@ fn sync(
         if node.display != display { node.display = display; }
     }
     use SceneMotionButton::*;
-    for (entity, mut button, disabled, interaction, mut background, row) in &mut buttons {
+    for (entity, mut button, disabled, interaction, mut background, row, disclosure) in &mut buttons {
         let mut selectable = false;
         let mut row_selected = None;
         if let Some((mut row, mut click)) = row {
             let binding = bindings.get(row.slot).cloned();
             if row.bind(binding.clone()) { click.invalidate(); }
+            let has_children = binding.as_ref().is_some_and(|binding| binding.channel.is_none());
+            let is_disclosure = disclosure.is_some();
+            if let Some((_, mut visibility)) = disclosure {
+                visibility.set_if_neq(if has_children { Visibility::Inherited } else { Visibility::Hidden });
+            }
             if let Some(binding) = binding {
                 let action = binding.channel.map_or(ChooseObject, Channel::select_button);
                 if *button != action { *button = action; }
-                selectable = context.placement(&session, &binding.placement).is_some_and(Context::can_target);
+                selectable = (!is_disclosure || has_children)
+                    && context.placement(&session, &binding.placement).is_some_and(Context::can_target);
                 row_selected = Some(selected.is_some_and(|(_, record)| record.id == binding.placement)
                     && binding.channel.is_none_or(|channel| state.keys_channel(channel)));
             }
@@ -394,12 +405,13 @@ fn sync(
     for (mut text, caption) in &mut captions {
         let value = match caption {
             Caption::Subject => clip_name.to_owned(), Caption::TrackHeading => "通道 · 帧".into(),
+            Caption::Disclosure(slot) => bindings.get(*slot).map_or("", |binding| timeline::disclosure_text(binding.expanded)).into(),
             Caption::TrackRow(slot) => bindings.get(*slot).map_or_else(String::new, |binding| {
                 if let Some(channel) = binding.channel {
                     timeline::channel_caption(match channel { Channel::Position => "translation", Channel::Rotation => "rotation", Channel::Scale => "scale" })
                 } else {
                     let name = context.placement(&session, &binding.placement).map_or(binding.placement.as_str(), overview::name);
-                    timeline::group_caption(name, binding.expanded)
+                    name.to_owned()
                 }
             }),
             Caption::Play => if state.playing { "暂停" } else { "播放" }.into(),

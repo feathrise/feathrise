@@ -133,7 +133,8 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         presets: vec![feathrise_scene_content::BuildingPresetDescriptor::from_asset(
             "reference-building".into(), "引用预设".into(), "整理来源/move-me.glb".into(), Default::default())],
     };
-    write_new(&preset, &serde_json::to_vec(&catalog).map_err(|e| e.to_string())?)?;
+    let preset_bytes = serde_json::to_vec(&catalog).map_err(|e| e.to_string())?;
+    write_new(&preset, &preset_bytes)?;
     let missing_fixture = config.join("文件管理验收缺失.json");
     let missing_bytes = b"{\"model_path\":\"file-manager-validation/absent.glb\"}\n";
     write_new(&missing_fixture, missing_bytes)?;
@@ -177,6 +178,39 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         verify_screenshot(work, &proof["window"]["screenshots"]["files-blender-menu.png"], "files-blender-menu.png")?;
         proof["blender_import"] = evidence;
         proof["source_unchanged"] = json!(true);
+        return Ok(());
+    }
+    let original_path = "整理来源/move-me.glb";
+    let mut reference_files = vec!["config/引用预设.building_presets.json".to_string()];
+    reference_files.extend(REFERENCE_SCENES.map(|(_, name)| format!("scenes/{name}/scene.glb")));
+    reference_files.sort();
+    for step in ["fixed_asset_references", "floating_asset_references"] {
+        let evidence = &proof["window"]["steps"][step];
+        if evidence["hits"] != 3 || evidence["files"] != json!(reference_files) || evidence["target"] != original_path {
+            return Err(format!("{step} 的右键查询与本轮三份夹具的直接引用不符"));
+        }
+    }
+    let empty = &proof["window"]["steps"]["unused_asset_references"];
+    if empty["hits"] != 0 || empty["files"] != json!([]) || empty["target"] != "整理来源/copy-me.txt" {
+        return Err("未引用夹具的实际显示结果错误".into());
+    }
+    if std::env::var("FEATHRISE_FILE_MANAGER_REFERENCES_PROBE").as_deref() == Ok("1") {
+        for name in ["files-fixed-asset-references.png", "files-floating-asset-references.png", "files-unused-asset-references.png"] {
+            verify_screenshot(work, &proof["window"]["screenshots"][name], name)?;
+        }
+        if fs::read(assets.join(original_path)).map_err(|e| e.to_string())? != model
+            || fs::read(&preset).map_err(|e| e.to_string())? != preset_bytes {
+            return Err("引用查询改变了夹具模型或引用预设".into());
+        }
+        for (_, name) in REFERENCE_SCENES {
+            let path = format!("scenes/{name}/scene.glb");
+            let bytes = fs::read(assets.join(&path)).map_err(|e| e.to_string())?;
+            let placements = feathrise_scene_content::read_scene_placements(&bytes, &path)?;
+            if placements.placements.iter().filter(|p| p.asset_path == original_path).count() != 1 {
+                return Err(format!("退出后回读场景引用与窗口结果不符：{name}"));
+            }
+        }
+        proof["references_verified"] = json!(true);
         return Ok(());
     }
     if proof["window"]["context_menu_verified"] != true || proof["window"]["new_file_types_verified"] != true

@@ -23,8 +23,8 @@ pub struct DockTarget {
 pub const KEY_SLOTS: usize = 64;
 
 /// 两种作者工作台使用同一套分组符号和通道缩进。
-pub fn group_caption(name: &str, expanded: bool) -> String {
-    format!("{} {name}", if expanded { "▼" } else { "▶" })
+pub fn disclosure_text(expanded: bool) -> &'static str {
+    if expanded { "▼" } else { "▶" }
 }
 
 pub fn channel_caption(path: &str) -> String {
@@ -51,6 +51,10 @@ pub struct Ruler;
 pub struct ChannelRow;
 #[derive(Component, Clone, Copy, Default)]
 pub struct ChannelCaption;
+#[derive(Component, Clone, Copy, Default)]
+pub struct ChannelDisclosure;
+#[derive(Component, Clone, Copy, Default)]
+pub struct ChannelName;
 #[derive(Component, Clone, Copy, Default)]
 pub struct Channels;
 #[derive(Component, Clone, Copy, Default)]
@@ -111,6 +115,22 @@ pub fn caption_cell() -> impl Scene {
             flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::horizontal(px(5)),
             overflow: Overflow::clip_x(), border: UiRect::right(px(1)) }
         BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+    }
+}
+
+/// 展开和选中使用两个独立的释放区域。模型骨骼与场景对象共用布局，宿主绑定各自的行身份。
+pub fn channel_caption_controls(disclosure: impl Scene, name: impl Scene) -> impl Scene {
+    bsn! { @caption_cell()
+        Children [
+            ChannelDisclosure InteractionButton @disclosure
+            Node { width: px(20), height: percent(100), flex_shrink: 0.0,
+                align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            BackgroundColor(colors::SLOT_BG)--
+            ChannelName InteractionButton @name
+            Node { height: percent(100), flex_grow: 1.0, min_width: px(0),
+                align_items: AlignItems::Center, overflow: Overflow::clip_x() }
+            BackgroundColor(colors::SLOT_BG)
+        ]
     }
 }
 

@@ -1,5 +1,8 @@
 //! 内存 GLB 与隔离临时文件覆盖保真、共享 sampler、三次切线和磁盘并发保护。
 
+#[cfg(test)]
+mod clip_timing;
+
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK},
     types::*,
@@ -434,6 +437,7 @@ fn appended_pose_track_can_be_undone_and_saved_without_moving_original_channels(
     translation.insert_key(0.5, vec![3.0, 2.0, 1.0]).unwrap();
     let change = Edit::Channels {
         clip: 0,
+        duration: None,
         values: Arc::new(vec![(0, original.channels[0].keys.clone(), translation.keys)]),
         appended: appended.into(),
         first_appended: original.channels.len(),

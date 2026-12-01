@@ -19,7 +19,7 @@ pub(super) fn input(
     runtime: Option<Res<PreviewRuntime>>,
     mut state: ResMut<AnimationEditorState>,
     buttons: Query<(&AnimationButton, &EditorButtonClick), Changed<EditorButtonClick>>,
-    channels: Query<(&AnimationChannelButton, &EditorButtonClick), Changed<EditorButtonClick>>,
+    channels: Query<(&AnimationChannelButton, &EditorButtonClick, Has<feathrise_editor_ui::animation_timeline::ChannelDisclosure>), Changed<EditorButtonClick>>,
     fields: Query<&AnimationNumericInput>,
 ) {
     let host = &context.host;
@@ -172,27 +172,22 @@ pub(super) fn input(
             break;
         }
     }
-    for (button, click) in &channels {
+    for (button, click, disclosure) in &channels {
         if !click.is_clicked() || button.binding != state.revision {
             continue;
         }
         if let Some(node) = button.group
             && let Some(session) = state.current_mut()
         {
-            // 组行与场景对象行同样更新姿势目标，再按共同树状态折叠。
-            session.selected_node = Some(node);
-            session.channel = session.metadata.channels_by_node.get(session.clip)
-                .and_then(|channels| channels.get(&node)).and_then(|channels| channels.first()).copied();
-            session.key = None;
-            session.toggle_group(node);
+            if disclosure { session.toggle_group(node); }
+            else { session.select_channel_row(node, None); }
             state.changed();
             state.mouse_owned = true;
-        } else if let Some(index) = button.index
+        } else if !disclosure && let Some(index) = button.index
             && let Some(session) = state.current_mut()
         {
-            session.selected_node = Some(session.document.clips[session.clip].channels[index].node);
-            session.channel = Some(index);
-            session.key = None;
+            let node = session.document.clips[session.clip].channels[index].node;
+            session.select_channel_row(node, Some(index));
             state.changed();
             state.mouse_owned = true;
         }

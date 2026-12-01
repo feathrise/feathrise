@@ -36,6 +36,8 @@ mod material_slots;
 mod curve;
 #[cfg(feature = "validation")]
 mod timeline_tree;
+#[cfg(feature = "validation")]
+mod clip_timing;
 use std::{path::PathBuf, time::{Duration, Instant}};
 
 #[derive(Resource)]
@@ -95,6 +97,8 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
             if state.started.is_some_and(|start|start.elapsed()>Duration::from_secs(180)){
                 #[cfg(feature = "validation")]
                 if state.phase==Phase::MaterialSlots {return Err(format!("材质槽验收超时：{}；{}",material_slots::diagnostic(world),bridge::diagnostic(world)));}
+                #[cfg(feature = "validation")]
+                if state.phase==Phase::ClipTiming {return Err(format!("动画时间编辑验收超时：{}；{}",clip_timing::diagnostic(world),bridge::diagnostic(world)));}
                 return Err(format!("动画资产验收超时：{:?}；{}",state.phase,bridge::diagnostic(world)));
             }
             observe_events(world,&mut state)?;
@@ -112,6 +116,11 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 }
                 Phase::OpenAnimation=>{
                     if !expanded_model_ready(world, ANIMATION) { return Ok(()); }
+                    #[cfg(feature = "validation")]
+                    if std::env::var("FEATHRISE_CLIP_TIMING_VALIDATION").as_deref() == Ok("reopen") {
+                        state.phase = Phase::ReopenClipTiming;
+                        return Ok(());
+                    }
                     let Some(probe)=bridge::animation_probe(world,&source,None)?else{return Ok(());};
                     if probe.dirty||probe.cursor!=0||probe.key.value.len()!=3{return Err("动画验收必须从本工程干净平移通道开始".into());}
                     let author = world.resource::<AnimationEditorState>();
@@ -234,6 +243,25 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 Phase::ClickEnterEditMode => {
                     if click_animation_button(world, &mut state, bridge::AnimationCommand::ToggleEditing)? {
                         state.phase = Phase::EnterEditMode;
+                        #[cfg(feature = "validation")]
+                        if std::env::var("FEATHRISE_CLIP_TIMING_VALIDATION").as_deref() == Ok("1") {
+                            state.phase = Phase::ClipTiming;
+                        }
+                    }
+                }
+                #[cfg(feature = "validation")]
+                Phase::ClipTiming | Phase::ReopenClipTiming => {
+                    if let Some(proof) = clip_timing::advance(world, &paths, state.phase == Phase::ReopenClipTiming)? {
+                        state.report = Some(json!({"passed":true, "source_asset_root":paths.assets,
+                            "clip_timing":proof, "timeline_tree":state.timeline_tree_proof, "sha256_on_open":state.disk_before}));
+                        state.pulse = Some(crate::standalone::validation_fixture::request_scene_tab(world)?);
+                        state.phase = Phase::ReturnAfterClipTiming;
+                    }
+                }
+                #[cfg(feature = "validation")]
+                Phase::ReturnAfterClipTiming => {
+                    if crate::standalone::preview_ready_for(world, "M1-SAMPLE") {
+                        state.phase = Phase::Complete;
                     }
                 }
                 Phase::EnterEditMode => {

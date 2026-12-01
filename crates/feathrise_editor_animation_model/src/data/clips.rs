@@ -62,6 +62,27 @@ impl AnimationDocument {
         (2..).map(|index| format!("{base} {index}")).find(|name| !in_use(name)).unwrap()
     }
 
+    /// 整段变换和跨文件动作导入都必须覆盖全部原通道，包括解析器跳过的只读轨道。
+    pub(super) fn check_complete_channels(&self, clip: &Clip) -> Result<(), String> {
+        let count = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
+        if clip.channels.is_empty() || clip.channels.len() < count
+            || clip.channels[..count].iter().enumerate().any(|(index, channel)| channel.source_index != index)
+        {
+            return Err(format!("「{}」含只读通道或没有可编辑的通道，无法处理整个片段", clip.name));
+        }
+        if let Some((_, animation)) = self.original_clip(clip.source_index) {
+            // 未识别扩展可能另外引用采样器或时间轴，无法随整段改绑或改时。
+            let channels = array(animation, "channels");
+            if std::iter::once(animation).chain(array(animation, "samplers")).chain(channels)
+                .chain(channels.iter().map(|channel| &channel["target"]))
+                .any(|part| part.get("extensions").is_some_and(|ext| ext.as_object().is_none_or(|obj| !obj.is_empty())))
+            {
+                return Err(format!("片段「{}」含有无法处理的动画扩展", clip.name));
+            }
+        }
+        Ok(())
+    }
+
     pub fn renamed_clip_name(&self, id: usize, name: &str) -> Result<String, String> {
         if self.read_only {
             return Err("外置 GLTF/buffer 仅可查看，请先导出独立 GLB".into());
@@ -82,12 +103,17 @@ impl AnimationDocument {
             return Err("外置 GLTF/buffer 仅可查看，请先导出独立 GLB".into());
         }
         let clip = self.clips.get(position).ok_or("动画片段已改变")?;
-        let retained = if let Some(index) = self.disk_clip_index(clip.source_index) {
+        let mut retained = if let Some(index) = self.disk_clip_index(clip.source_index) {
             let animation = array(&self.source.json, "animations").get(index).ok_or("原动画片段不存在")?;
             Some(Arc::new(RetainedClip { original: self.source.original_clips[index].clone(), animation: animation.clone() }))
         } else {
             self.retained_clips.get(&clip.source_index).cloned()
         };
+        if let Some(duration) = self.scene_durations.get(&clip.source_index)
+            && let Some(original) = &mut retained
+        {
+            super::clip_timing::write_scene_duration(&mut Arc::make_mut(original).animation, duration.as_ref());
+        }
         Ok(ClipSnapshot {
             clip: Arc::new(clip.clone()),
             retained,
@@ -96,9 +122,13 @@ impl AnimationDocument {
     }
 
     pub fn duplicate_clip(&self, position: usize) -> Result<ClipSnapshot, String> {
+        self.copy_clip(position, " 副本")
+    }
+
+    pub(super) fn copy_clip(&self, position: usize, suffix: &str) -> Result<ClipSnapshot, String> {
         let mut copy = self.snapshot_clip(position)?;
         let clip = Arc::make_mut(&mut copy.clip);
-        clip.name = self.unique_clip_name(&format!("{} 副本", clip.name));
+        clip.name = self.unique_clip_name(&format!("{}{suffix}", clip.name));
         clip.source_index = self.next_clip_index();
         if let Some(retained) = &mut copy.retained
             && retained.animation["extras"]["feathrise_scene_animation"].as_bool() == Some(true)

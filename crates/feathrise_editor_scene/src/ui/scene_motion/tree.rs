@@ -137,19 +137,20 @@ pub(super) fn select(
     keyboard: Option<Res<ButtonInput<KeyCode>>>, mut timeline: ResMut<SceneTimeline>,
     mut workbench: ResMut<Workbench>, mut selection: ResMut<SceneLayerSelection>,
     mut sidebar: Option<ResMut<SceneEditorSidebarState>>,
-    rows: Query<(&Row, &EditorButtonClick), (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
+    rows: Query<(&Row, &EditorButtonClick, Has<feathrise_editor_ui::animation_timeline::ChannelDisclosure>), (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
 ) {
     if numeric.blocked() || menu.owns_mouse() || selection.0.is_some() || !context.can_edit(&editor, &session) { return; }
-    let Some(binding) = rows.iter().find_map(|(row, click)| {
+    let Some((binding, disclosure)) = rows.iter().find_map(|(row, click, disclosure)| {
         if !click.is_clicked() { return None; }
         let binding = row.binding.as_ref()?;
         let (node, channel, _) = timeline.row(row.slot)?;
         (binding.node == node && binding.channel == channel
-            && timeline.placement(node) == Some(binding.placement.as_str())).then_some(binding.clone())
+            && timeline.placement(node) == Some(binding.placement.as_str())).then_some((binding.clone(), disclosure))
     }) else { return; };
     let Some(scene) = context.scene(&editor, &session) else { return; };
     if workbench.scene.as_ref() != Some(scene) { return; }
     if binding.channel.is_none() { timeline.toggle(binding.node); }
+    if disclosure { return; }
     let Some(record) = context.placement(&session, &binding.placement).filter(|record| Context::can_target(record)) else { return; };
     let additive = keyboard.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     if context.record(&editor, &session).is_some_and(|(_, current)| current.id == record.id) {
@@ -243,7 +244,8 @@ pub(super) fn apply_view_input(
 
 #[cfg(feature = "validation")]
 pub(super) fn row_for_validation(world: &mut World, placement: &str, channel: Option<Channel>) -> Option<(Entity, bool)> {
-    world.query_filtered::<(Entity, &Row, &InheritedVisibility, &ComputedNode), Without<InteractionDisabled>>()
+    world.query_filtered::<(Entity, &Row, &InheritedVisibility, &ComputedNode),
+        (Without<InteractionDisabled>, Without<feathrise_editor_ui::animation_timeline::ChannelDisclosure>)>()
         .iter(world).find_map(|(entity, row, visible, node)| {
             let binding = row.binding.as_ref()?;
             (binding.placement == placement && binding.channel == channel && visible.get() && node.size().min_element() > 1.0)

@@ -2,9 +2,11 @@
 
 pub(crate) mod evidence;
 mod assets;
+mod asset_references;
 mod blender;
 mod project_rules;
-pub(crate) use project_rules::reveal_rules_control;
+pub(crate) use project_rules::{replace_validation_field, reveal_rules_control};
+use asset_references::ReferenceSample;
 
 use super::asset_preview::types::{AssetPreviewAction, AssetPreviewContent, AssetPreviewPhase, AssetPreviewPrimaryReferenceText, AssetPreviewState};
 use super::file_manager::{
@@ -37,6 +39,7 @@ const MOVED_ASSET: &str = "整理目标/move-me.glb";
 enum Stage {
     OpenSource, FixedSelection, FixedBlankContext, FixedBlankEscape, FixedBlankCopy, FixedBlankVerify,
     FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderWait,
+    ReferenceMenu(ReferenceSample), ReferenceResults(ReferenceSample), CloseReferences(ReferenceSample),
     OpenSecond, SecondReady, TargetUp, TargetEnter, TargetReady,
     CopySelect, CopyCommand, CopyTarget, CopyPaste, CopyWait,
     CheckReferencePreset { repaired: bool }, CutSelect, CutCommand, CutTarget, CutPaste, CutReview, CutWait,
@@ -281,7 +284,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if visible(world, |_: &FileWindowStrip| true).is_some() { return Err("单个可见文件窗仍显示窗口按钮".into()); }
             let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join("files-status-single.png"))? else { return Ok(None); };
             run.screenshots.insert("files-status-single.png".into(), proof);
-            if blender::enabled() { Stage::BlenderMenu } else { Stage::OpenSecond }
+            if blender::enabled() { Stage::BlenderMenu } else { Stage::ReferenceMenu(ReferenceSample::Fixed) }
         }
         Stage::BlenderMenu => {
             if !blender::open(world, run, window, source)? { return Ok(None); }
@@ -291,6 +294,23 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(proof) = blender::poll(world, run)? else { return Ok(None); };
             run.steps.insert("blender_file_import".into(), proof);
             Stage::Complete
+        }
+        Stage::ReferenceMenu(sample) => {
+            if !asset_references::open(world, run, window, source, sample)? { return Ok(None); }
+            Stage::ReferenceResults(sample)
+        }
+        Stage::ReferenceResults(sample) => {
+            if !asset_references::verify(world, run, source, sample)? { return Ok(None); }
+            Stage::CloseReferences(sample)
+        }
+        Stage::CloseReferences(sample) => {
+            if !asset_references::close(world, run, window, source, sample) { return Ok(None); }
+            match sample {
+                ReferenceSample::Fixed => Stage::ReferenceMenu(ReferenceSample::Floating),
+                ReferenceSample::Floating => Stage::ReferenceMenu(ReferenceSample::Unused),
+                ReferenceSample::Unused if std::env::var("FEATHRISE_FILE_MANAGER_REFERENCES_PROBE").as_deref() == Ok("1") => Stage::Complete,
+                ReferenceSample::Unused => Stage::OpenSecond,
+            }
         }
         Stage::OpenSecond => {
             if !context_command(world, run, window, Some(source), FileAction::NewWindow)? { return Ok(None); }
@@ -972,6 +992,31 @@ fn context_command(world: &mut World, run: &mut Run, window: Entity, id: Option<
     // 截图期间保持“新建”父项悬停；等 GPU 回执完成后才移入目标子项执行。
     run.pointer = world.get::<UiGlobalTransform>(entity).map(|transform| transform.translation.as_dvec2());
     if !click(world, &mut run.click, window, Some(entity)) { return Ok(false); }
+    run.pointer = None;
+    run.menu_step = 0;
+    Ok(true)
+}
+
+fn click_file_menu_item(
+    world: &mut World, run: &mut Run, window: Entity, row: Option<Entity>, label: &str, capture: Option<&str>,
+) -> Result<bool, String> {
+    if run.menu_step == 0 {
+        let Some(position) = row.and_then(|row| world.get::<UiGlobalTransform>(row)).map(|transform| transform.translation.as_dvec2()) else { return Ok(false); };
+        run.pointer = Some(position);
+        if !right_click(world, &mut run.right, window, position) { return Ok(false); }
+        if !world.resource::<FileManagerState>().context_menu_open() { return Err(format!("右键夹具文件未打开「{label}」所在菜单")); }
+        run.menu_step = 1;
+        return Ok(false);
+    }
+    // 通过实际菜单文字找到原控件，再投递按下和释放。
+    let item = visible(world, |text: &Text| text.as_str() == label);
+    let Some(button) = item.and_then(|item| world.get::<ChildOf>(item)).map(ChildOf::parent) else { return Ok(false); };
+    run.pointer = world.get::<UiGlobalTransform>(button).map(|transform| transform.translation.as_dvec2());
+    if let Some(name) = capture.filter(|name| !run.screenshots.contains_key(*name)) {
+        let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join(name))? else { return Ok(false); };
+        run.screenshots.insert(name.into(), proof);
+    }
+    if !click(world, &mut run.click, window, Some(button)) { return Ok(false); }
     run.pointer = None;
     run.menu_step = 0;
     Ok(true)

@@ -96,8 +96,7 @@ pub(super) fn dispatch(
                 {
                     // 同一右键引用也可来自固定栏；先保存相应宿主的开合状态再发布查询。
                     search.set_floating_host(browsers.as_ref().is_some_and(|browser| browser.search_window().is_some()));
-                    search.request_references(relative, root);
-                    "等待输入确认后查看直接引用…".into()
+                    search.request_references(relative, root).into()
                 } else { "请选择当前工程资产目录中的文件以查看引用".into() }
             }
             ExtraAction::External(action) => {

@@ -710,7 +710,7 @@ fn wheel_grid(world: &mut World, run: &mut Run, window: Entity, id: u64, y: f32)
     window_event(world, MouseWheel { unit: MouseScrollUnit::Line, x: 0., y, window, phase: TouchPhase::Moved });
     true
 }
-fn tool(world: &mut World, run: &mut Run, window: Entity, id: u64, action: BrowserAction) -> bool {
+pub(super) fn tool(world: &mut World, run: &mut Run, window: Entity, id: u64, action: BrowserAction) -> bool {
     let target = visible(world, |button: &BrowserButton| {
         button.window == id && button.action == action
     });
@@ -778,7 +778,7 @@ fn shortcut_button(world: &mut World, id: u64, path: &str) -> Option<Entity> {
         None
     })
 }
-fn inside<C: Component>(world: &mut World, id: u64) -> bool {
+pub(super) fn inside<C: Component>(world: &mut World, id: u64) -> bool {
     world
         .query_filtered::<Entity, With<C>>()
         .iter(world)

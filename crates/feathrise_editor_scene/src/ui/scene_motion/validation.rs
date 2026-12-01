@@ -842,18 +842,10 @@ fn contains_text(world: &World, entity: Entity, expected: &str) -> bool {
 }
 
 fn visible_key_markers(world: &mut World, caption: Entity) -> usize {
-    let Some(row) = world.get::<ChildOf>(caption).map(ChildOf::parent) else { return 0; };
-    world.query_filtered::<(Entity, &Node), With<super::controls::Marker>>()
-        .iter(world).filter(|(entity, node)| {
-            if node.display == Display::None { return false; }
-            let mut parent = *entity;
-            for _ in 0..12 {
-                if parent == row { return true; }
-                let Some(next) = world.get::<ChildOf>(parent) else { return false; };
-                parent = next.parent();
-            }
-            false
-        }).count()
+    // 轨道名称和标记共用可见行槽位。按实际标记的显示状态核对，避免依赖标题的父子层数。
+    let Some(slot) = world.get::<super::tree::Row>(caption).map(|row| row.slot) else { return 0; };
+    world.query::<(&super::controls::Marker, &Node, &InheritedVisibility)>().iter(world)
+        .filter(|(marker, node, visibility)| marker.row == slot && node.display != Display::None && visibility.get()).count()
 }
 
 fn tree_animation_selected(world: &World, row: Entity) -> bool {

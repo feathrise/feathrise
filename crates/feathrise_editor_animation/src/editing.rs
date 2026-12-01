@@ -63,6 +63,11 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
             let snapshot = document.snapshot_clip(position)?;
             return Ok(Edit::ClipSlot { position, snapshot, insert_forward: false });
         }
+        Command::TrimClip { id, start, end } => {
+            let snapshot = document.trim_clip(clip_position(*id)?, *start, *end)?;
+            return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
+        }
+        Command::ScaleClipDuration { id, .. } => clip_position(*id)?,
         Command::Copy { clip, .. }
         | Command::Move { clip, .. }
         | Command::Delete { clip, .. }
@@ -71,6 +76,10 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         | Command::CapturePose { clip, .. } => *clip,
     };
     let original = document.clips.get(clip).ok_or("动作已改变")?;
+    let duration = match &command {
+        Command::ScaleClipDuration { duration, .. } => Some(document.duration_change(original, *duration)?),
+        _ => None,
+    };
     if let Command::Pose { draft, .. } = &command
         && draft.iter().any(|(node, _)| !document.can_animate_node(node))
     {
@@ -100,6 +109,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         }
         let mut after = channel.clone();
         match &command {
+            Command::ScaleClipDuration { .. } => duration.as_ref().expect("时长已核对").scale_keys(&mut after.keys)?,
             Command::Move {
                 selection, delta, ..
             } => {
@@ -183,11 +193,12 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
             channel.insert_key(time, pose_key(channel, transform, property, time))?;
         }
     }
-    if values.is_empty() && appended.is_empty() {
+    if values.is_empty() && appended.is_empty() && duration.is_none() {
         return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
     }
     Ok(Edit::Channels {
         clip,
+        duration,
         values: Arc::new(values),
         appended: appended.into(),
         first_appended: original.channels.len(),
@@ -211,6 +222,37 @@ fn pose_key(channel: &Channel, transform: Transform, property: PoseProperty, tim
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clip_timing_commands_create_a_copy_and_resize_it_in_one_reversible_edit() {
+        let mut doc = super::super::data::tests::test_document();
+        let source = doc.clips[1].clone();
+        let trim = build(&doc, Command::TrimClip { id: source.source_index, start: 0.5, end: 1.5 }).unwrap();
+        trim.apply(&mut doc, true).unwrap();
+        let copy = doc.clips[2].clone();
+        assert_eq!((copy.name.as_str(), copy.duration()), ("待机-裁剪", 1.0));
+        assert_eq!(copy.channels[0].keys[0].value, source.channels[0].sample(0.5));
+        let scale = build(&doc, Command::ScaleClipDuration { id: copy.source_index, duration: 4.0 }).unwrap();
+        scale.apply(&mut doc, true).unwrap();
+        assert_eq!(doc.clips[2].duration(), 4.0);
+        assert_eq!(doc.clips[2].channels[0].sample(2.0), source.channels[0].sample(1.0));
+        assert_eq!(doc.clips[1].channels, source.channels);
+        scale.apply(&mut doc, false).unwrap();
+        assert_eq!(doc.clips[2].channels, copy.channels);
+        trim.apply(&mut doc, false).unwrap();
+        assert_eq!(doc.clips.len(), 2);
+        trim.apply(&mut doc, true).unwrap();
+        scale.apply(&mut doc, true).unwrap();
+        assert_eq!((doc.clips[2].source_index, doc.clips[2].duration()), (copy.source_index, 4.0));
+
+        let track = &mut doc.clips[2].channels[0];
+        track.insert_key(1.0, track.sample(1.0)).unwrap();
+        let before = doc.clips[2].clone();
+        let error = build(&doc, Command::ScaleClipDuration { id: copy.source_index, duration: f32::from_bits(1) })
+            .err().expect("不同关键帧被缩放到相同 FLOAT 时间时须放弃整笔修改");
+        assert!(error.contains("严格递增"));
+        assert_eq!(doc.clips[2].channels, before.channels);
+    }
+
     #[test]
     fn adjacent_keys_move_as_one_transaction_and_undo_restores_tangents() {
         let mut doc = super::super::data::tests::test_document();

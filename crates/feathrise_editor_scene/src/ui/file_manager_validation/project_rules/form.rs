@@ -326,7 +326,7 @@ fn bottom_status(world: &mut World) -> Option<String> {
 }
 
 /// 每份按键先按下再释放，在真实焦点的原生输入框提交 IME。未向文档注册表或表单模型直接写值。
-pub(super) fn replace(
+pub(crate) fn replace(
     world: &mut World,
     pending: &mut Option<(Entity, bool)>,
     step: &mut u8,

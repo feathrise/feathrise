@@ -215,6 +215,9 @@ impl AnimationDocument {
             let mut animation = disk_index
                 .map(|index| std::mem::take(&mut source_animations[index]))
                 .unwrap_or_else(|| source_animation.clone());
+            if let Some(duration) = self.scene_durations.get(&index) {
+                changed |= super::clip_timing::write_scene_duration(&mut animation, duration.as_ref());
+            }
             let preserved = self.preserved_channel_counts.get(index).copied().unwrap_or(0);
             let raw_channels = array(source_animation, "channels");
             let authored = clip.channels.partition_point(|channel| channel.source_index < preserved);

@@ -23,7 +23,7 @@ pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     check_owner(paths)?;
     let animation = read_asset(paths, ANIMATION)?;
     if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
-        write_timeline_fixture(paths, &animation)?;
+        write_timeline_fixture(paths)?;
     }
     let model = read_asset(paths, MODEL)?;
     let texture = read_asset(paths, TEXTURE)?;
@@ -43,17 +43,14 @@ pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     }))
 }
 
-/// 从本轮中性动画创建独立的多节点动作，保留原文件供后续保存验收。
-fn write_timeline_fixture(paths: &Paths, source: &[u8]) -> Result<(), String> {
+/// 五根实际蒙皮骨骼供选择验收，再补六条辅助通道形成需要垂直滚动的时间轴。
+fn write_timeline_fixture(paths: &Paths) -> Result<(), String> {
     check_owner(paths)?;
+    let source = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
     let glb = gltf::binary::Glb::from_slice(source).map_err(|error| error.to_string())?;
     let mut json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
-    if json["asset"]["generator"] != "Feathrise owned native validation"
-        || json["animations"][0]["channels"].as_array().is_none_or(|channels| channels.len() != 1)
-    {
-        return Err("时间轴夹具来源不是本轮中性单通道动画".into());
-    }
-    for index in 0..10 {
+    for index in 0..6 {
         let node = json["nodes"].as_array().ok_or("中性动画缺少节点")?.len();
         json["nodes"].as_array_mut().unwrap().push(json!({"name":format!("验收节点{index}")}));
         json["scenes"][0]["nodes"].as_array_mut().ok_or("中性动画缺少场景节点")?.push(json!(node));
@@ -223,11 +220,14 @@ fn check_owner(paths: &Paths) -> Result<(), String> {
     ordinary(&paths.assets)?;
     let owner: Value = serde_json::from_slice(&read_small(&paths.project.join(OWNER), 4096)?)
         .map_err(|error| error.to_string())?;
-    let descriptor: Value = serde_json::from_slice(&read_small(
-        &paths.project.join("editor-project.json"),
-        64 * 1024,
-    )?)
-    .map_err(|error| error.to_string())?;
+    // 父进程已用正式清单解析器核对工程 ID；每次写入前复验相同 TOML 原字节。
+    let same_descriptor = if let Some(digest) = owner["descriptor_sha256"].as_str() {
+        digest == hash(&read_small(&paths.project.join("feathrise.toml"), 64 * 1024)?)
+    } else {
+        let descriptor: Value = serde_json::from_slice(&read_small(&paths.project.join("editor-project.json"), 64 * 1024)?)
+            .map_err(|error| error.to_string())?;
+        owner["project_id"] == descriptor["id"]
+    };
     let owner_root = owner["project_root"]
         .as_str()
         .map(PathBuf::from)
@@ -235,7 +235,7 @@ fn check_owner(paths: &Paths) -> Result<(), String> {
     if owner["schema"] != 1
         || owner["purpose"] != "native-play-recovery"
         || owner["project_id"].as_str().is_none()
-        || owner["project_id"] != descriptor["id"]
+        || !same_descriptor
         || owner_root
             .canonicalize()
             .map_err(|error| error.to_string())?
