@@ -6,9 +6,10 @@ use crate::{
 };
 use bevy::text::TextLayoutInfo;
 
+const COLLISION_MANAGER_ENTRY: &str = "碰撞管理";
 const ROWS: &[&[&str]] = &[
     &["传送点", "空气墙", "动画触发", "地点区域"],
-    &["工程变量", "触发规则"],
+    &["工程变量", "触发规则", COLLISION_MANAGER_ENTRY],
 ];
 
 pub(super) fn ancestor(world: &World, mut child: Entity, parent: Entity) -> bool {
@@ -47,7 +48,7 @@ pub(super) fn measure(world: &mut World) -> Result<Value, String> {
     if entries.len() != ROWS.iter().map(|labels| labels.len()).sum::<usize>()
         || entries.iter().any(|entry| entry == "资产摆放")
     {
-        return Err(format!("交互目录应仅有六个工具，实际为 {entries:?}"));
+        return Err(format!("交互目录应有七个入口，实际为 {entries:?}"));
     }
     if world
         .query::<(Entity, &Name)>()
@@ -96,7 +97,7 @@ pub(super) fn measure(world: &mut World) -> Result<Value, String> {
     }
     if nav_rect.max.y > body.min.y + 1. {
         return Err(format!(
-            "六个固定入口应保留在正文上方，目录 {nav_rect:?}，正文 {body:?}"
+            "七个固定入口应保留在正文上方，目录 {nav_rect:?}，正文 {body:?}"
         ));
     }
     let mut rows = Vec::new();
@@ -146,7 +147,7 @@ pub(super) fn measure(world: &mut World) -> Result<Value, String> {
                 json!({"label":label,"bounds":layout::coords(rect),"glyphs":layout::coords(ink)}),
             );
         }
-        // 两行共用同一四列栅格，第二行只占前两列；拖动侧栏不会改变按钮的行列。
+        // 两行共用同一四列栅格，第二行只占前三列；拖动侧栏不会改变按钮的行列。
         let first = buttons[0];
         if buttons.iter().any(|rect| {
             (rect.min.y - first.min.y).abs() > 1.
@@ -163,7 +164,7 @@ pub(super) fn measure(world: &mut World) -> Result<Value, String> {
                     })
             })
         {
-            return Err(format!("交互目录应固定首行四项、次行两项：{buttons:?}"));
+            return Err(format!("交互目录应固定首行四项、次行三项：{buttons:?}"));
         }
         if first_row.is_none() {
             first_row = Some(buttons);
@@ -173,7 +174,7 @@ pub(super) fn measure(world: &mut World) -> Result<Value, String> {
     Ok(
         json!({"entity":nav.to_bits(),"workspace":layout::coords(owner_bounds),
         "bounds":layout::coords(nav_rect),"content":layout::coords(body),"placement":"上方",
-        "row_counts":[4,2],"rows":rows}),
+        "row_counts":rows.iter().map(Vec::len).collect::<Vec<_>>(),"rows":rows}),
     )
 }
 
@@ -372,7 +373,12 @@ pub(super) fn on_document(
     window: Entity,
     index: usize,
 ) -> Result<Option<Stage>, String> {
-    let finish = ROWS.iter().map(|labels| labels.len()).sum::<usize>() * 2;
+    // 碰撞管理会切换中央标签，由碰撞管理实窗验收覆盖。
+    let mut sidebar_tools = ROWS
+        .iter()
+        .flat_map(|labels| labels.iter().copied())
+        .filter(|&label| label != COLLISION_MANAGER_ENTRY);
+    let finish = sidebar_tools.clone().count() * 2;
     if index == finish {
         let path = run.work.join("rules-catalog-context.png");
         let Some(shot) = evidence::capture(world, &mut run.capture, &path)? else {
@@ -381,16 +387,11 @@ pub(super) fn on_document(
         let record = run
             .layout
             .get_mut("catalog-context")
-            .ok_or("缺少六项直达记录")?;
+            .ok_or("缺少六个侧栏直达工具的记录")?;
         record["screenshot"] = shot;
         return Ok(Some(Stage::ContextSceneConfig(0)));
     }
-    let label = ROWS
-        .iter()
-        .flat_map(|labels| labels.iter())
-        .nth(index / 2)
-        .copied()
-        .ok_or("未知右栏工具")?;
+    let label = sidebar_tools.nth(index / 2).ok_or("未知右栏工具")?;
     if index % 2 == 0 {
         return Ok(
             form::named_click(world, run, window, &format!("交互目录条目{label}"))
@@ -419,7 +420,7 @@ pub(super) fn on_document(
         .or_insert_with(|| json!({"center":run.center,"tools":[]}));
     record["tools"]
         .as_array_mut()
-        .ok_or("六项直达记录无效")?
+        .ok_or("侧栏工具直达记录无效")?
         .push(json!({"tool":label,"directory":geometry}));
     Ok(Some(Stage::ContextTools(index + 1)))
 }

@@ -3,9 +3,10 @@ use super::*;
 pub(super) const ENV: &str = "FEATHRISE_PROJECT_RULES_VALIDATION";
 
 fn fixture(target: &Path, work: &Path, with_scenes: bool) -> Result<Command, String> {
+    let project_name = crate::native_validation::fixture_project_name("工程规则验收");
     let root = crate::project_template::create_with_control(
         &work.join("project"),
-        "工程规则验收",
+        &project_name,
         &crate::project_template_root(),
         &BuildControl::default(),
     )?;
@@ -171,7 +172,7 @@ fn verify_window(
                 .is_some_and(|path| path.contains("inline_context.md"))
             || tools.len() != expected.len()
             || tools.iter().zip(expected).any(|(tool, name)| {
-                tool["tool"] != name || tool["directory"]["row_counts"] != json!([4, 2])
+                tool["tool"] != name || tool["directory"]["row_counts"] != json!([4, 3])
             })
             || layout["location-drawing"]["center"] != layout["catalog-narrow"]["center"]
             || layout["catalog-narrow"]["center"]["tab"] != "Scene"

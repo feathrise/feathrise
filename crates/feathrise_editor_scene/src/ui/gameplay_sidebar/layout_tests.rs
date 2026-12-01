@@ -8,34 +8,42 @@ use bevy::text::LineHeight;
 #[test]
 fn directory_keeps_four_columns_and_two_rows_at_both_widths() {
     let (mut app, host) = page(false);
-    let pages = [
-        GameplaySidebarPage::Portal,
-        GameplaySidebarPage::Boundary,
-        GameplaySidebarPage::MotionTrigger,
-        GameplaySidebarPage::Locations,
-        GameplaySidebarPage::Variables,
-        GameplaySidebarPage::Rules,
+    let titles = [
+        "传送点", "空气墙", "动画触发", "地点区域", "工程变量", "触发规则", "碰撞管理",
     ];
     let mut original = None;
-    // 使用正式右栏的最小宽度，目录在拖宽后仍保持首行四项、次行两项。
+    // 使用正式右栏的最小宽度，目录在拖宽后仍保持首行四项、次行三项。
     for width in [260.0, 420.0] {
         app.world_mut().get_mut::<Node>(host).unwrap().width = px(width);
         settle(&mut app);
         let world = app.world_mut();
-        let entries: Vec<_> = world.query::<(&GameplaySidebarTab, &ComputedNode, &UiGlobalTransform, &Children)>().iter(world)
-            .map(|(tab, node, position, children)| (tab.0, node.size(), position.translation, children[0])).collect();
-        assert_eq!(entries.len(), 6);
-        for &(page, size, _, text) in &entries {
+        let entries: Vec<_> = world
+            .query_filtered::<
+                (&ComputedNode, &UiGlobalTransform, &Children),
+                Or<(With<GameplaySidebarTab>, With<crate::OpenCollisionSettings>)>,
+            >()
+            .iter(world)
+            .map(|(node, position, children)| (node.size(), position.translation, children[0]))
+            .collect();
+        assert_eq!(entries.len(), titles.len());
+        let centers = titles.map(|title| {
+            let &(size, center, text) = entries
+                .iter()
+                .find(|(_, _, text)| world.get::<Text>(*text).unwrap().as_str() == title)
+                .unwrap_or_else(|| panic!("缺少交互目录条目 {title}"));
             let label = world.get::<ComputedNode>(text).unwrap().size();
-            assert!(label.x > 0.0 && label.y > 0.0 && label.x <= size.x && label.y <= size.y, "{}: {label:?}/{size:?}", page.label());
+            assert!(label.x > 0.0 && label.y > 0.0 && label.x <= size.x && label.y <= size.y, "{title}: {label:?}/{size:?}");
+            center
+        });
+        for row in [&centers[..4], &centers[4..]] {
+            for pair in row.windows(2) {
+                assert!(pair[0].x < pair[1].x && (pair[0].y - pair[1].y).abs() <= 1.0);
+            }
         }
-        let centers = pages.map(|page| entries.iter().find(|entry| entry.0 == page).unwrap().2);
-        for pair in centers[..4].windows(2) {
-            assert!(pair[0].x < pair[1].x && (pair[0].y - pair[1].y).abs() <= 1.0);
+        assert!(centers[4].y > centers[0].y);
+        for (upper, lower) in centers[..4].iter().zip(&centers[4..]) {
+            assert!((upper.x - lower.x).abs() <= 1.0);
         }
-        assert!(centers[4].y > centers[0].y && (centers[4].y - centers[5].y).abs() <= 1.0);
-        assert!((centers[4].x - centers[0].x).abs() <= 1.0);
-        assert!((centers[5].x - centers[1].x).abs() <= 1.0);
         let rows = [centers[0].y, centers[4].y];
         assert_eq!(*original.get_or_insert(rows), rows);
     }
