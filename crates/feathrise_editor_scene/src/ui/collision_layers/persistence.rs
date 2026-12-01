@@ -22,17 +22,23 @@ fn reference(record: &ScenePlacementRecord, id: CollisionLayerId) -> bool {
             || record.building_preset_id.is_some())
 }
 
-fn row(scene: &str, record: &ScenePlacementRecord, source: &str) -> String {
-    let object = record.editor.name.trim();
-    format!(
-        "{scene} / {} [{}] · {source}",
-        if object.is_empty() {
-            &record.id
-        } else {
-            object
-        },
-        record.id
-    )
+/// 同一对象可在已保存、草稿和历史中分别出现，来源参与排序及去重。
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ReferenceRow {
+    pub scene: String,
+    /// 未命名摆放和院落成员直接以稳定 ID 作为显示名称。
+    pub object: String,
+    pub object_id: Option<String>,
+    pub source: &'static str,
+}
+
+fn row(scene: &str, record: &ScenePlacementRecord, source: &'static str) -> ReferenceRow {
+    ReferenceRow {
+        scene: scene.into(),
+        object: record.editor.name.trim().into(),
+        object_id: Some(record.id.clone()),
+        source,
+    }
 }
 
 pub(super) struct Scan {
@@ -44,7 +50,7 @@ pub(super) struct Scan {
     parked: Option<SceneId>,
     index: usize,
     snapshot: usize,
-    rows: BTreeSet<String>,
+    rows: BTreeSet<ReferenceRow>,
 }
 
 impl Scan {
@@ -152,7 +158,7 @@ pub(super) enum Outcome {
 pub(super) struct ReferenceResults {
     pub active_scene: Option<SceneId>,
     pub revision: u64,
-    pub rows: Vec<String>,
+    pub rows: Vec<ReferenceRow>,
 }
 
 pub(super) fn transact(
@@ -189,7 +195,11 @@ pub(super) fn scan_disk(
     baseline: CollisionCatalog,
     mut scan: Scan,
 ) -> Result<Outcome, String> {
-    let _lock = ContentAuthorLock::acquire(root)?;
+    // 浏览读取各文件的已发布版本。删除必须锁住工程，从全量重查到提交配置均在同一事务内。
+    let _lock = scan
+        .delete
+        .then(|| ContentAuthorLock::acquire(root))
+        .transpose()?;
     if scan.scope == ReferenceScope::All {
         scan_project_sources(root, &baseline, &mut scan)?;
     }
@@ -231,7 +241,12 @@ fn scan_project_sources(
     scan: &mut Scan,
 ) -> Result<(), String> {
     if let Some(source) = baseline.layer(scan.id).and_then(|l| l.source.as_ref()) {
-        scan.rows.insert(format!("工程 / {source}"));
+        scan.rows.insert(ReferenceRow {
+            scene: "工程".into(),
+            object: source.clone(),
+            object_id: None,
+            source: "工程代码",
+        });
     }
     let presets = safe_asset_path(
         root,
@@ -251,8 +266,12 @@ fn scan_project_sources(
                             || crate::authoring::mesh_collision_enabled(&member.asset_target)
                                 == Some(true))
                     {
-                        scan.rows
-                            .insert(format!("院落预设 / {} / {}", preset.label, member.id));
+                        scan.rows.insert(ReferenceRow {
+                            scene: preset.label.clone(),
+                            object: String::new(),
+                            object_id: Some(member.id),
+                            source: "院落预设",
+                        });
                     }
                 }
             }
@@ -323,14 +342,25 @@ mod tests {
             Ok(Outcome::References(refs)) => refs.rows,
             _ => panic!("应返回完整引用列表"),
         };
+        let held = ContentAuthorLock::acquire(&root).unwrap();
         let current = expect_rows(read(ReferenceScope::Current, false));
         let all = expect_rows(read(ReferenceScope::All, false));
+        assert!(read(ReferenceScope::Current, true).is_err());
+        drop(held);
         let deletion = expect_rows(read(ReferenceScope::Current, true));
         assert_eq!(current.len(), 2);
-        assert!(current.iter().any(|row| row.contains("active-draft")));
-        assert!(current.iter().any(|row| row.contains("active-disk")));
+        assert!(current.iter().any(|row| {
+            row.object_id.as_deref() == Some("active-draft") && row.source == "打开的草稿"
+        }));
+        assert!(current.iter().any(|row| {
+            row.object_id.as_deref() == Some("active-disk")
+                && row.source == "已保存"
+                && row.scene == "当前地图"
+        }));
         assert_eq!(all.len(), 3);
-        assert!(all.iter().any(|row| row.contains("other-disk")));
+        assert!(all.iter().any(|row| {
+            row.object_id.as_deref() == Some("other-disk") && row.scene == "其他地图"
+        }));
         assert_eq!(deletion, all);
 
         // 只回收本测试创建的已知文件与空目录，绝不递归清理外部路径。

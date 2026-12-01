@@ -46,11 +46,11 @@ fn editor_scroll_system_keeps_tree_tabs_and_panels_disjoint() {
     system.initialize(&mut world); // 三个可变ScrollPosition查询必须在真实系统元数据中保持互斥。
 }
 
-#[test]
-fn domain_status_scroll_shows_full_summary_without_scrolling_the_form() {
+fn scroll_workspace_fixture() -> (App, Entity, RelativeCursorPosition) {
     let mut app = App::new();
     app.add_message::<MouseWheel>()
         .insert_resource(SceneEditorState { open: true, ..default() })
+        .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<SceneBrowserDragState>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .add_systems(Update, scroll_editor_side_panels);
@@ -61,6 +61,20 @@ fn domain_status_scroll_shows_full_summary_without_scrolling_the_form() {
         ScrollPosition(Vec2::new(0.0, 70.0)),
         ComputedNode { size: Vec2::new(300.0, 200.0), content_size: Vec2::new(300.0, 900.0), ..default() },
     )).id();
+    (app, form, cursor)
+}
+
+fn workspace_wheel(app: &mut App, x: f32, y: f32) {
+    app.world_mut().write_message(MouseWheel {
+        unit: MouseScrollUnit::Pixel, x, y,
+        window: Entity::PLACEHOLDER, phase: bevy::input::touch::TouchPhase::Moved,
+    });
+    app.update();
+}
+
+#[test]
+fn domain_status_scroll_shows_full_summary_without_scrolling_the_form() {
+    let (mut app, form, cursor) = scroll_workspace_fixture();
     let status = app.world_mut().spawn((
         DomainHorizontalScroll,
         cursor,
@@ -69,12 +83,35 @@ fn domain_status_scroll_shows_full_summary_without_scrolling_the_form() {
         ChildOf(form),
     )).id();
     for (distance, expected) in [(27.0, 27.0), (10_000.0, 600.0), (-10_000.0, 0.0)] {
-        app.world_mut().write_message(MouseWheel {
-            unit: MouseScrollUnit::Pixel, x: 0.0, y: -distance,
-            window: Entity::PLACEHOLDER, phase: bevy::input::touch::TouchPhase::Moved,
-        });
-        app.update();
+        workspace_wheel(&mut app, 0.0, -distance);
         assert_eq!(app.world().get::<ScrollPosition>(status).unwrap().0, Vec2::new(expected, 0.0));
         assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, 70.0);
     }
+}
+
+#[test]
+fn collision_matrix_scroll_routes_horizontal_and_vertical_gestures_once() {
+    let (mut app, form, cursor) = scroll_workspace_fixture();
+    let matrix = app.world_mut().spawn((
+        crate::ui::collision_layers::MatrixHorizontalScroll,
+        DomainHorizontalScroll,
+        cursor,
+        ScrollPosition::default(),
+        ComputedNode { size: Vec2::new(300.0, 160.0), content_size: Vec2::new(900.0, 160.0), ..default() },
+        ChildOf(form),
+    )).id();
+
+    // 即使触控板的纵向滚动带少量横向偏移，也应继续滚动正文。
+    workspace_wheel(&mut app, -2.0, -27.0);
+    assert_eq!(app.world().get::<ScrollPosition>(matrix).unwrap().x, 0.0);
+    assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, 97.0);
+
+    workspace_wheel(&mut app, -36.0, -1.0);
+    assert_eq!(app.world().get::<ScrollPosition>(matrix).unwrap().x, 36.0);
+    assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, 97.0);
+
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    workspace_wheel(&mut app, 0.0, -54.0);
+    assert_eq!(app.world().get::<ScrollPosition>(matrix).unwrap().x, 90.0);
+    assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, 97.0);
 }

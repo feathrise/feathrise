@@ -662,10 +662,14 @@ fn saved(world: &World, observed: &author::Observation, before: u64) -> Result<b
 
 pub(crate) fn click_text(world: &mut World, label: &str) -> Option<Entity> {
     let entity = text_button(world, label)?;
+    Some(press_button(world, entity))
+}
+
+pub(super) fn press_button(world: &mut World, entity: Entity) -> Entity {
     world
         .entity_mut(entity)
         .insert((UiInteraction::Pressed, EditorButtonClick::triggered()));
-    Some(entity)
+    entity
 }
 
 pub(super) fn text_button(world: &mut World, label: &str) -> Option<Entity> {
@@ -689,7 +693,7 @@ pub(super) fn text_button(world: &mut World, label: &str) -> Option<Entity> {
         })
 }
 
-fn visible(world: &World, entity: Entity) -> bool {
+pub(super) fn visible(world: &World, entity: Entity) -> bool {
     world
         .get::<ComputedNode>(entity)
         .is_some_and(|node| node.size().min_element() > 2.)
