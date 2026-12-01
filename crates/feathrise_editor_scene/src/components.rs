@@ -264,11 +264,11 @@ pub(crate) struct SceneEditorCurrentPortalRowText;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorTargetPortalListTitle;
 
-/// 目标场景全部落点行的纵向容器；首项是清单安全默认出生点。
+/// 目标场景全部落点行的纵向容器；首项是原点自动贴地落点。
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorTargetPortalList;
 
-/// 目标场景落点行；`portal_id == None`明确代表清单默认出生点。
+/// 目标场景落点行；`portal_id == None`明确代表原点自动贴地落点。
 #[derive(Component)]
 pub(crate) struct SceneEditorTargetPortalRow {
     pub(crate) slot: usize, // 全量列表扁平索引，零固定对应默认出生点。

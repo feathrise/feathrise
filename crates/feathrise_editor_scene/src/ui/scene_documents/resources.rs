@@ -59,7 +59,6 @@ pub(crate) struct SceneDocumentSceneTarget {
     pub(crate) scene_id: SceneId,
     pub(crate) scene: feathrise_scene_core::state::ScenePhase,
     pub(crate) name: String,
-    pub(crate) spawn: Vec3,
 }
 
 /// 全部大对象只移动所有权；一份历史交接任务限制切换场景期间的CPU及快照并发。

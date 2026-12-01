@@ -90,11 +90,11 @@ impl<'a> PortalDisplayContext<'a> {
     /// 把当前目标选择解析成简短端点名；完整场景身份和坐标由点击详情提供。
     pub(super) fn target_endpoint_label(
         &self,
-        target: &ScenePortalTarget,  // None表示清单默认出生点。
+        target: &ScenePortalTarget,  // None表示目标场景原点的自动贴地落点。
         portals: &ScenePortalsAsset, // 具体ID只在目标传送图内部完成稳定解析。
     ) -> String {
         let Some(portal_id) = target.portal_id.as_deref() else {
-            return "默认起始位置".to_owned(); // 默认目标不伪造传送点名称。
+            return "默认落点（原点贴地）".to_owned(); // 默认目标不伪造传送点名称或固定高度。
         };
         portals
             .portals
@@ -113,8 +113,8 @@ impl<'a> PortalDisplayContext<'a> {
         if portal.target.portal_id.is_none() {
             return self
                 .scene_manifest(&portal.target.scene_id)
-                .map(|manifest| scene_position_text(manifest.default_spawn)) // 默认目标取清单安全出生坐标。
-                .unwrap_or_else(|| "坐标未就绪".to_owned()); // 不被无关传送图加载状态阻塞。
+                .map(|_| "原点贴地".to_owned()) // 默认目标由玩家落地射线确定实际高度。
+                .unwrap_or_else(|| "场景未就绪".to_owned()); // 不被无关传送图加载状态阻塞。
         }
         match target_portal_documents(
             &portal.target.scene_id, // 只解析该源点实际引用的一张目标场景。
@@ -155,7 +155,7 @@ pub(super) fn target_portal_documents<'a>(
         .filter(|draft| &draft.scene_id == scene_id)
     {
         return TargetPortalDocuments::Ready {
-            manifest: &draft.manifest, // 同图默认出生点读取当前作者草稿。
+            manifest: &draft.manifest, // 同图目标仍复用当前作者草稿身份。
             portals: &draft.portals,   // 同图目标列表包含未保存的新传送点。
         };
     }
@@ -183,7 +183,7 @@ pub(super) fn target_exists(
         return false; // 加载中或缺失状态不能证明目标有效。
     };
     match target.portal_id.as_deref() {
-        None => true, // 默认出生点由同一Ready清单保证存在。
+        None => true, // 默认原点由同一Ready清单保证场景身份存在。
         Some(portal_id) if portal_id.trim().is_empty() => false, // 空字符串是损坏旧引用，不等于默认出生点。
         Some(portal_id) => portals.portals.iter().any(|portal| portal.id == portal_id), // 具体ID必须仍在目标传送图中。
     }
@@ -197,7 +197,7 @@ pub(super) fn selected_target_scene(browser: &SceneBrowserState) -> Option<&Scen
     }
 }
 
-/// 把三维位置压缩成固定一位小数，当前列表和默认出生点列表保持同一坐标格式。
+/// 把具体传送点的三维位置压缩成固定一位小数。
 fn scene_position_text(position: [f32; 3]) -> String {
     let display_component = |value: f32| {
         if value.abs() < 0.05 { 0.0 } else { value } // 一位小数会归零的负值不得显示成“-0.0”。
@@ -224,7 +224,7 @@ fn portal_endpoint_row_text(
 pub(super) fn current_portal_row_text(
     portal_label: &str,              // 第一段使用源点世界Billboard名称。
     target_scene_identity_label: &str, // 第二段使用目标场景名称与编号。
-    target_arrival_label: &str,      // 第三段使用目标default_spawn或arrival。
+    target_arrival_label: &str,      // 第三段使用自动贴地说明或具体端点arrival。
 ) -> String {
     portal_endpoint_row_text(
         "◇",                       // 普通传送点使用空心菱形。
@@ -234,9 +234,9 @@ pub(super) fn current_portal_row_text(
     )
 }
 
-/// 默认出生点点击详情保留安全坐标；紧凑列表独立显示简短名称。
-pub(super) fn default_spawn_row_text(default_spawn: [f32; 3]) -> String {
-    format!("◎ 默认起始位置 · {}", scene_position_text(default_spawn)) // 不重复场景身份制造噪音。
+/// 默认端点没有可预先存储的高度，列表明确说明原点射线落地。
+pub(super) fn default_spawn_row_text() -> String {
+    "◎ 默认落点 · 原点贴地".to_owned()
 }
 
 /// 具体目标点的点击详情描述它自己的外传目标，而不是重复当前所在场景。
@@ -249,7 +249,7 @@ pub(super) fn target_portal_row_text(
         "◇",                       // 具体传送点使用空心菱形。
         portal_label,              // 例如作者自定义“前往王府”。
         target_scene_identity_label, // 例如目标“a [MAP-a]”，而不是点当前所在的b。
-        target_arrival_label,      // 使用该点绑定目标的default_spawn或arrival。
+        target_arrival_label,      // 使用该点绑定目标的自动贴地说明或具体arrival。
     )
 }
 
@@ -258,7 +258,7 @@ mod tests {
     use super::*; // 行文案回归使用与生产完全相同的格式化入口。
 
     #[test]
-    fn snapshot_portal_uses_actual_default_target_arrival_instead_of_its_source_position() {
+    fn snapshot_portal_uses_target_origin_instead_of_its_source_position() {
         let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
         let mut app = bevy::prelude::App::new();
         app.insert_resource(EditorAuthoringSession { draft: Some(draft), ..Default::default() })
@@ -276,8 +276,7 @@ mod tests {
         let manifests = Assets::<SceneManifestAsset>::default();
         let portals = Assets::<ScenePortalsAsset>::default();
         let display = PortalDisplayContext::new(session, None, &manifests);
-        assert_eq!(display.current_target_arrival_label(portal, &portals), scene_position_text(draft.manifest.default_spawn));
-        assert_eq!(draft.manifest.default_spawn, [5.0, 0.0, 5.0]);
+        assert_eq!(display.current_target_arrival_label(portal, &portals), "原点贴地");
         assert!(session.portal_revision > 0);
     }
 
@@ -288,8 +287,8 @@ mod tests {
             "◇ 前往b | b [MAP-1788077435114] | 0.0,2.0,0.0", // 作者可以同时核对名称、场景身份和实际到达坐标。
         );
         assert_eq!(
-            default_spawn_row_text([0.0, 2.0, 0.0]), // 默认点归属已由目标标题表达，不重复整段场景身份。
-            "◎ 默认起始位置 · 0.0,2.0,0.0",
+            default_spawn_row_text(), // 默认点归属已由目标标题表达，落地高度留给物理射线。
+            "◎ 默认落点 · 原点贴地",
         );
         assert_eq!(
             target_portal_row_text("前往a", "a [MAP-1787934853043]", "8.0,2.0,-3.0"), // b中的点描述它自己传往a的关系。

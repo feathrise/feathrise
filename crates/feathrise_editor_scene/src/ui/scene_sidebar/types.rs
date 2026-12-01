@@ -13,14 +13,13 @@ pub(super) enum ScenePropertiesField {
     Kind,
     Notes,
     Runtime,
-    Spawn,
     Manifest,
     Source,
 }
 
 impl ScenePropertiesField {
-    pub(super) const ALL: [Self; 8] = [Self::Name, Self::Id, Self::Kind, Self::Notes,
-        Self::Runtime, Self::Spawn, Self::Manifest, Self::Source];
+    pub(super) const ALL: [Self; 7] = [Self::Name, Self::Id, Self::Kind, Self::Notes,
+        Self::Runtime, Self::Manifest, Self::Source];
 
     pub(super) const fn index(self) -> usize { self as usize }
 }

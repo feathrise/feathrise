@@ -83,17 +83,12 @@ pub fn create(asset_root: &Path, label: &str) -> Result<(), String> {
         } else {
             vec![]
         };
-        let spawn = if id == sample_id {
-            [0., 2., 6.]
-        } else {
-            [0., 2., 0.]
-        };
         write(
             asset_root,
             &format!("{folder}/{SCENE_MANIFEST_FILE_NAME}"),
             &json!({"schema_version":SCENE_SCHEMA_VERSION,"id":id,
             "display_name":name,"runtime_scene":SceneRuntimeKind::DataDriven.as_str(),"world_min":[-32.,-32.],"world_max":[32.,32.],
-            "default_spawn":spawn,"terrains":terrains,"asset_roots":["scene"]}),
+            "default_spawn":[0.,0.,0.],"terrains":terrains,"asset_roots":["scene"]}), // 旧版SDK兼容字段固定原点；高度由玩家射线确定。
         )?;
         write(
             asset_root,

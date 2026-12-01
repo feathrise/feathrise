@@ -361,7 +361,6 @@ fn editor_world_f12_can_cancel_close_while_document_is_preparing() {
             scene_id: SceneId::parse("MAP-preparing").unwrap(),
             scene: ScenePhase::Active,
             name: "切换中的场景".into(),
-            spawn: Vec3::ZERO,
         });
     {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();

@@ -194,14 +194,9 @@ fn sample_has_real_standable_terrain_and_private_author_sources_while_empty_stay
         &document.manifest().spec, terrain.terrain.display_lods.as_ref().unwrap()).unwrap();
     assert_eq!(plan.bands.len(), 1);
     assert_eq!(plan.bands[0].outer_half_cells, [32, 32]);
-    assert!(
-        sample.default_spawn[0] > terrain.world_min[0]
-            && sample.default_spawn[0] < terrain.world_max[0]
-    );
-    assert!(
-        sample.default_spawn[2] > terrain.world_min[1]
-            && sample.default_spawn[2] < terrain.world_max[1]
-    );
+    assert_eq!(sample.default_spawn, [0.0; 3]); // 生成工程只存兼容原点，不再预设玩家高度。
+    assert!(terrain.world_min[0] < 0.0 && terrain.world_max[0] > 0.0);
+    assert!(terrain.world_min[1] < 0.0 && terrain.world_max[1] > 0.0);
     let surface: SceneSurfaceAsset = serde_json::from_slice(
         &fs::read(fixture.0.join(terrain.surface_path.as_deref().unwrap())).unwrap(),
     )

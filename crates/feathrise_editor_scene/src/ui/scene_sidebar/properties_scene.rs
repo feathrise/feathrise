@@ -58,7 +58,6 @@ pub(crate) fn scene_properties_page() -> impl Scene {
             @field("类型", ScenePropertiesField::Kind)--
             @field("备注", ScenePropertiesField::Notes)--
             @field("场景", ScenePropertiesField::Runtime)--
-            @field("起始位置", ScenePropertiesField::Spawn)--
             @field("清单", ScenePropertiesField::Manifest)--
             @field("来源", ScenePropertiesField::Source)--
             @crate::ui::subscenes::creation_button()

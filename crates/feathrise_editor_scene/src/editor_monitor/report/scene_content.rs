@@ -19,12 +19,7 @@ pub(super) fn build_overview_report(
     let mut lines = page_header("总览", editor, session, draft); // 统一场景身份和保存状态。
     if let Some((width, length)) = world_extent(draft.manifest.world_min, draft.manifest.world_max)
     {
-        lines.push(format!(
-            "世界范围：{width:.1}m × {length:.1}m  |  默认出生：({:.1}, {:.1}, {:.1})",
-            draft.manifest.default_spawn[0],
-            draft.manifest.default_spawn[1],
-            draft.manifest.default_spawn[2]
-        )); // 只读取清单中的米制端点和出生点。
+        lines.push(format!("世界范围：{width:.1}m × {length:.1}m")); // 默认进入位置由原点射线确定，不读取旧清单坐标。
     } else {
         lines.push("世界范围：无效  |  请检查场景清单的world_min/world_max".to_owned());
     }
