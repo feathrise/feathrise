@@ -230,7 +230,7 @@ pub(crate) fn handle_portal_list_row_clicks(
         };
         let endpoint_text = target.portal_id.as_deref()
             .and_then(|id| portals.portals.iter().find(|portal| portal.id == id))
-            .map_or_else(|| default_spawn_row_text(manifest.default_spawn), |portal| target_portal_row_text(
+            .map_or_else(default_spawn_row_text, |portal| target_portal_row_text(
                 &display_context.portal_label(portal), &display_context.target_scene_identity_label(&portal.target),
                 &display_context.current_target_arrival_label(portal, &portal_assets)));
         // 短列表只保留名称；完整端点关系与安全到达坐标仍可在底栏点击反馈中核对。

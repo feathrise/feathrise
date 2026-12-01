@@ -86,7 +86,7 @@ pub(super) fn build_portals_report(
             portal.position[1],
             portal.position[2],
             portal.target.scene_id.as_str(),
-            portal.target.portal_id.as_deref().unwrap_or("默认起始位置") // None是正式默认落点语义，监控页不得输出Option调试格式。
+            portal.target.portal_id.as_deref().unwrap_or("默认落点（原点贴地）") // None是正式默认落点语义，监控页不得输出Option调试格式。
         )); // 固定最多八条目标身份，避免传送点数量影响稳定刷新预算。
     }
     if draft.portals.portals.len() > 8 {

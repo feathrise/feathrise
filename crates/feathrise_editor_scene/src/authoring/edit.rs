@@ -593,7 +593,7 @@ pub(crate) fn place_from_viewport(
     {
         let Some(target) = editor.portal_target.clone() else {
             if clicked_in_viewport {
-                editor.status = "请先在目标场景落点列表选择默认起始位置或具体传送点".to_owned();
+                editor.status = "请先在目标场景落点列表选择默认落点或具体传送点".to_owned();
             }
             if let Some(ground) = ground_cursor.as_mut() {
                 ground.cancel_portal_click();
@@ -757,7 +757,7 @@ pub(crate) fn place_from_viewport(
         }
         EditorTool::Portal => {
             let Some(target) = editor.portal_target.clone() else {
-                editor.status = "请先在目标场景落点列表选择默认起始位置或具体传送点".to_owned(); // 双列表显式选择替代盲目循环目标。
+                editor.status = "请先在目标场景落点列表选择默认落点或具体传送点".to_owned(); // 双列表显式选择替代盲目循环目标。
                 return;
             };
             let Some(target_display_name) = authoring_target_display_name(

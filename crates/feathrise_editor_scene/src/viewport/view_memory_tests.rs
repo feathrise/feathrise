@@ -11,7 +11,6 @@ fn manifest(id: &SceneId, offset: f32) -> SceneManifestAsset {
     let mut manifest = crate::authoring::test_support::test_gltf_scene_manifest(id, id.as_str(), &format!("scenes/{id}/terrain.glb"));
     manifest.world_min = [offset, offset];
     manifest.world_max = [offset + 1_000.0, offset + 600.0];
-    manifest.default_spawn = [offset + 100.0, 0.0, offset + 100.0];
     manifest.terrain.resolution = [129, 129];
     manifest.terrain.base_height = -80.0;
     manifest.terrain.height_scale = 160.0;

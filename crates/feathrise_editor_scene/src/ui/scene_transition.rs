@@ -1,7 +1,7 @@
 //! F12显式“进入场景”与新建完成共用的正式场景切换事务。
 //!
 //! 请求只保存稳定SceneId；目录热更新和清单异步加载完成后，本模块才写入动态场景身份、
-//! 出生点与共享加载事务；F12外壳保持可见，使用编辑器自己的场景加载提示。
+//! 默认原点与共享加载事务；F12外壳保持可见，使用编辑器自己的场景加载提示。
 
 use bevy::ecs::system::SystemParam; // 两个作者资源共用切换场景保存判断，并保持浏览器系统参数数量受控。
 use bevy::prelude::*; // ECS资源、状态与主窗口查询。
@@ -129,7 +129,6 @@ pub(crate) fn drive_pending_scene_transition(
             scene_id: scene_id.clone(),
             scene: target_scene,
             name: manifest.display_name.clone(),
-            spawn: manifest.default_spawn_vec3(),
         }
     };
     let target_scene = target.scene;
@@ -242,7 +241,7 @@ pub(crate) fn drive_pending_scene_transition(
     } else {
         portal_destination.dynamic_scene_id = None; // 静态专用场景不得继承上一张动态场景身份。
     }
-    portal_destination.spawn_pos = (!warm && !runtime_already_here).then_some(target.spawn); // 驻留返回保留原玩家位置，冷图采用清单出生点。
+    portal_destination.spawn_pos = (!warm && !runtime_already_here).then_some(Vec3::ZERO); // 驻留返回保留原位置；冷图由原点射线求落地高度。
     editor.pending_scene_transition = None; // 完整输入已经采用，本请求只能消费一次。
     workspace.active_tab = PresetWorkspaceTab::Scene;
     workspace.touch_ui(); // 重复打开同SceneId与返回干净标签都更新活动页和底线。
@@ -291,7 +290,6 @@ mod tests {
                 scene_id: map.clone(),
                 scene: ScenePhase::Active,
                 name: "准备中的场景".into(),
-                spawn: Vec3::ZERO,
             });
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -332,7 +330,6 @@ mod tests {
                 scene_id: map.clone(),
                 scene: ScenePhase::Active,
                 name: "已准备的场景".into(),
-                spawn: Vec3::ZERO,
             });
         {
             let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -467,7 +464,7 @@ mod tests {
         );
         saved_manifest.world_min = [-512.0, -512.0];
         saved_manifest.world_max = [512.0, 512.0];
-        saved_manifest.default_spawn = [0.0, 2.0, 0.0];
+        saved_manifest.default_spawn = [21.0, 7.0, -13.0]; // 旧清单值不应影响新默认落点。
         saved_manifest.terrain.resolution = [129, 129];
         saved_manifest.terrain.base_height = -80.0;
         saved_manifest.terrain.height_scale = 160.0;
@@ -534,6 +531,7 @@ mod tests {
             app.world().resource::<ActiveDynamicScene>().scene_id.as_ref(),
             Some(&scene_id)
         ); // LoadingScene开始前必须已写入新场景身份。
+        assert_eq!(app.world().resource::<PortalDestination>().spawn_pos, Some(Vec3::ZERO));
         let pending = app.world().resource::<PendingSceneTransition>(); // 检查正式加载事务而非仅UI选中态。
         assert_eq!(pending.target, ScenePhase::Active); // 新场景最终目标必须是统一动态场景。
         assert!(!pending.fresh_world); // 作者切换场景保持驻留重用，不请求重建运行会话。

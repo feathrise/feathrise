@@ -66,7 +66,7 @@ pub(super) fn sync_scene_properties(
         let display = if enabled { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
-    // 值以固定八个字段表达，独立网格只读取len而不展开/复制整个作者集合。
+    // 值以固定七个字段表达，独立网格只读取len而不展开/复制整个作者集合。
     let value = |field: ScenePropertiesField| -> String {
         let Some(manifest) = manifest else {
             return match field {
@@ -89,7 +89,6 @@ pub(super) fn sync_scene_properties(
             }.into(),
             ScenePropertiesField::Notes => if manifest.notes.trim().is_empty() { "未填写".into() } else { manifest.notes.clone() },
             ScenePropertiesField::Runtime => manifest.runtime_scene.clone(),
-            ScenePropertiesField::Spawn => format!("X {}  Y {}  Z {}", manifest.default_spawn[0], manifest.default_spawn[1], manifest.default_spawn[2]),
             ScenePropertiesField::Manifest => manifest_path.clone().unwrap_or_default(),
             ScenePropertiesField::Source => if let Some(terrains) = &manifest.terrains {
                 format!("{} 个独立网格", terrains.len())

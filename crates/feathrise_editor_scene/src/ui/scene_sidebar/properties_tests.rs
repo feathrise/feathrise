@@ -3,13 +3,12 @@
 use super::*;
 use crate::ui::scene_sidebar::tests::{initialize, manifest, scene_item, register_manifest};
 
-fn fixture() -> (App, [(ScenePropertiesField, Entity, Entity); 8], Entity) {
+fn fixture() -> (App, [(ScenePropertiesField, Entity, Entity); 7], Entity) {
     let mut app = App::new();
     initialize(&mut app);
     register_manifest(&mut app, manifest("MAP-1", "已经进入的场景"));
     let mut second = manifest("MAP-2", "目录所选场景");
     second.notes = "第二张图的备注".into();
-    second.default_spawn = [21.0, 3.0, 45.0];
     second.terrain.glb_path = "scenes/selected/source.glb".into();
     register_manifest(&mut app, second);
     app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(feathrise_scene_content::SceneId::parse("MAP-1").unwrap());
@@ -26,7 +25,7 @@ fn fixture() -> (App, [(ScenePropertiesField, Entity, Entity); 8], Entity) {
     (app, fields, button)
 }
 
-fn value(app: &App, fields: &[(ScenePropertiesField, Entity, Entity); 8], field: ScenePropertiesField) -> String {
+fn value(app: &App, fields: &[(ScenePropertiesField, Entity, Entity); 7], field: ScenePropertiesField) -> String {
     app.world().get::<Text>(fields[field.index()].1).unwrap().0.clone()
 }
 
@@ -38,7 +37,6 @@ fn directory_scene_properties_show_selected_metadata_without_using_entered_scene
     assert_eq!(value(&app, &fields, ScenePropertiesField::Kind), "GLB场景"); // 目录夹具使用GLB来源，独立Heightfield作者类型已移除。
     assert_eq!(value(&app, &fields, ScenePropertiesField::Notes), "第二张图的备注");
     assert_eq!(value(&app, &fields, ScenePropertiesField::Source), "scenes/selected/source.glb");
-    assert_eq!(value(&app, &fields, ScenePropertiesField::Spawn), "X 21  Y 3  Z 45");
     assert!(app.world().get::<ScenePropertiesEditBinding>(button).unwrap().enabled);
     let pointer = app.world().get::<Text>(fields[ScenePropertiesField::Notes.index()].1).unwrap().0.as_ptr();
     app.update();

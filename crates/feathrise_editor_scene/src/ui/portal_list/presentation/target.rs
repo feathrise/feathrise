@@ -198,8 +198,8 @@ pub(crate) fn sync_target_portal_rows(
                 if flat_index == 0 =>
             {
                 Some((
-                    ScenePortalTarget::default_spawn(scene_id.clone()), // None端点是正式安全出生点语义。
-                    "◎ 默认起始位置".to_owned(), // 归属与安全坐标由目标上下文解析，不挤入窄栏单行。
+                    ScenePortalTarget::default_spawn(scene_id.clone()), // None端点表示目标场景原点自动贴地。
+                    "◎ 默认落点（原点贴地）".to_owned(), // 实际高度要在目标场景碰撞就绪后由射线确定。
                 ))
             }
             (Some(scene_id), Some(TargetPortalDocuments::Ready { portals, .. })) => portals

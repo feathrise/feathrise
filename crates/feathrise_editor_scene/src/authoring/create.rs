@@ -249,7 +249,7 @@ fn create_scene(
             "runtime_scene": feathrise_scene_content::SceneRuntimeKind::DataDriven.as_str(),
             "world_min": dimensions.world_min,
             "world_max": dimensions.world_max,
-            "default_spawn": [0.0, 2.0, 0.0],
+            "default_spawn": [0.0, 0.0, 0.0], // 旧版SDK仍要求字段；正式落点由原点射线确定。
             "asset_roots": [folder_relative.as_str(), "gltf", "textures"],
         })).map_err(|error| format!("构造新场景清单失败：{error}"))?;
         manifest.environment = feathrise_scene_content::SceneEnvironmentDescriptor::inheriting_default(); // 只给新场景选项目默认，保留旧清单的原解析。
