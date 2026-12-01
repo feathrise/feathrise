@@ -36,21 +36,29 @@ fn row(scene: &str, record: &ScenePlacementRecord, source: &str) -> String {
 }
 
 pub(super) struct Scan {
-    pub id: CollisionLayerId,
-    pub delete: bool,
+    id: CollisionLayerId,
+    delete: bool,
+    scope: ReferenceScope,
     revision: u64,
     active_scene: Option<SceneId>,
     parked: Option<SceneId>,
     index: usize,
     snapshot: usize,
-    pub rows: BTreeSet<String>,
+    rows: BTreeSet<String>,
 }
 
 impl Scan {
-    pub fn new(id: CollisionLayerId, delete: bool, session: &EditorAuthoringSession) -> Self {
+    pub fn new(
+        id: CollisionLayerId,
+        scope: ReferenceScope,
+        delete: bool,
+        session: &EditorAuthoringSession,
+    ) -> Self {
         Self {
             id,
             delete,
+            // 删除验证不受查看范围影响，必须继续覆盖整个工程。
+            scope: if delete { ReferenceScope::All } else { scope },
             revision: session.revision,
             active_scene: session.draft.as_ref().map(|draft| draft.scene_id.clone()),
             parked: None,
@@ -118,6 +126,9 @@ impl Scan {
                     continue;
                 }
             }
+            if self.scope == ReferenceScope::Current {
+                return Ok(true);
+            }
             let start = self.parked.as_ref().map_or(Unbounded, Excluded);
             self.parked = docs
                 .parked
@@ -135,7 +146,13 @@ impl Scan {
 
 pub(super) enum Outcome {
     Saved(CollisionCatalog, CollisionLayerId),
-    References(Vec<String>),
+    References(ReferenceResults),
+}
+
+pub(super) struct ReferenceResults {
+    pub active_scene: Option<SceneId>,
+    pub revision: u64,
+    pub rows: Vec<String>,
 }
 
 pub(super) fn transact(
@@ -173,6 +190,46 @@ pub(super) fn scan_disk(
     mut scan: Scan,
 ) -> Result<Outcome, String> {
     let _lock = ContentAuthorLock::acquire(root)?;
+    if scan.scope == ReferenceScope::All {
+        scan_project_sources(root, &baseline, &mut scan)?;
+    }
+    for entry in read_scene_catalog(root)?
+        .scenes
+        .into_iter()
+        .filter(|entry| {
+            scan.scope == ReferenceScope::All || scan.active_scene.as_ref() == Some(&entry.id)
+        })
+    {
+        let relative = entry.placements_path();
+        let bytes = fs::read(safe_asset_path(root, &relative)?)
+            .map_err(|e| format!("读取 {} 失败：{e}", entry.display_name))?;
+        let objects = read_scene_placements(&bytes, &relative)?;
+        if objects.scene_id != entry.id || objects.schema_version != SCENE_SCHEMA_VERSION {
+            return Err(format!("{} 的摆放文件身份或版本无效", entry.display_name));
+        }
+        for p in &objects.placements {
+            if reference(p, scan.id) {
+                scan.rows.insert(row(&entry.display_name, p, "已保存"));
+            }
+        }
+    }
+    if scan.delete && scan.rows.is_empty() {
+        let mut updated = baseline.clone();
+        updated.remove(scan.id)?;
+        return save(root, &baseline, updated, CollisionLayerId::WORLD);
+    }
+    Ok(Outcome::References(ReferenceResults {
+        active_scene: scan.active_scene,
+        revision: scan.revision,
+        rows: scan.rows.into_iter().collect(),
+    }))
+}
+
+fn scan_project_sources(
+    root: &Path,
+    baseline: &CollisionCatalog,
+    scan: &mut Scan,
+) -> Result<(), String> {
     if let Some(source) = baseline.layer(scan.id).and_then(|l| l.source.as_ref()) {
         scan.rows.insert(format!("工程 / {source}"));
     }
@@ -203,24 +260,90 @@ pub(super) fn scan_disk(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(format!("无法读取院落预设引用：{e}")),
     }
-    for entry in read_scene_catalog(root)?.scenes {
-        let relative = entry.placements_path();
-        let bytes = fs::read(safe_asset_path(root, &relative)?)
-            .map_err(|e| format!("读取 {} 失败：{e}", entry.display_name))?;
-        let objects = read_scene_placements(&bytes, &relative)?;
-        if objects.scene_id != entry.id || objects.schema_version != SCENE_SCHEMA_VERSION {
-            return Err(format!("{} 的摆放文件身份或版本无效", entry.display_name));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn collision_reference_scope_limits_reads_but_deletion_checks_every_scene() {
+        let root =
+            std::env::temp_dir().join(format!("feathrise-collision-scope-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut catalog = CollisionCatalog::default();
+        let layer = catalog.add("验收层").unwrap();
+        let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        let placement: ScenePlacementRecord = serde_json::from_value(json!({
+            "id": "active-draft", "collision_layer": layer, "translation": [0., 0., 0.],
+            "yaw_degrees": 0., "scale": [1., 1., 1.]
+        }))
+        .unwrap();
+        let mut session = EditorAuthoringSession::default();
+        let mut scenes = SceneCatalogAsset::default();
+        let specs = [
+            (draft.scene_id.clone(), "当前地图", "active-disk"),
+            (
+                SceneId::parse("MAP-collision-other").unwrap(),
+                "其他地图",
+                "other-disk",
+            ),
+        ];
+        for (id, label, object) in specs {
+            let entry: SceneCatalogEntry = serde_json::from_value(json!({
+                "id": id, "display_name": label, "folder": format!("scenes/{id}")
+            }))
+            .unwrap();
+            fs::create_dir_all(root.join(&entry.folder)).unwrap();
+            let mut record = placement.clone();
+            record.id = object.into();
+            let asset = json!({"schema_version": SCENE_SCHEMA_VERSION, "scene_id": id, "placements": [record]});
+            fs::write(root.join(entry.placements_path()), asset.to_string()).unwrap();
+            scenes.scenes.push(entry);
         }
-        for p in &objects.placements {
-            if reference(p, scan.id) {
-                scan.rows.insert(row(&entry.display_name, p, "已保存"));
-            }
+        fs::write(
+            root.join(SCENE_CATALOG_ASSET_PATH),
+            serde_json::to_vec(&scenes).unwrap(),
+        )
+        .unwrap();
+        draft.placements.placements.push(placement);
+        session.draft = Some(draft);
+        let docs = SceneDocuments::default();
+        let read = |scope, delete| {
+            let mut scan = Scan::new(layer, scope, delete, &session);
+            assert!(scan.advance(&session, &docs).unwrap());
+            scan_disk(&root, catalog.clone(), scan)
+        };
+
+        let expect_rows = |result| match result {
+            Ok(Outcome::References(refs)) => refs.rows,
+            _ => panic!("应返回完整引用列表"),
+        };
+        let current = expect_rows(read(ReferenceScope::Current, false));
+        let all = expect_rows(read(ReferenceScope::All, false));
+        let deletion = expect_rows(read(ReferenceScope::Current, true));
+        assert_eq!(current.len(), 2);
+        assert!(current.iter().any(|row| row.contains("active-draft")));
+        assert!(current.iter().any(|row| row.contains("active-disk")));
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().any(|row| row.contains("other-disk")));
+        assert_eq!(deletion, all);
+
+        // 只回收本测试创建的已知文件与空目录，绝不递归清理外部路径。
+        for entry in &scenes.scenes {
+            fs::remove_file(root.join(entry.placements_path())).unwrap();
+            fs::remove_dir(root.join(&entry.folder)).unwrap();
         }
+        fs::remove_file(root.join(SCENE_CATALOG_ASSET_PATH)).unwrap();
+        fs::remove_dir(root.join("scenes")).unwrap();
+        fs::remove_file(
+            feathrise_scene_content::authoring_io::content_author_lock_path(&root).unwrap(),
+        )
+        .unwrap();
+        fs::remove_dir(root).unwrap();
     }
-    if scan.delete && scan.rows.is_empty() {
-        let mut updated = baseline.clone();
-        updated.remove(scan.id)?;
-        return save(root, &baseline, updated, CollisionLayerId::WORLD);
-    }
-    Ok(Outcome::References(scan.rows.into_iter().collect()))
 }

@@ -16,11 +16,17 @@ use bevy::{
 };
 use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceTab, WorkspaceDomainState};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, colors};
-use feathrise_scene_content::{CollisionCatalog, CollisionLayerId};
-use persistence::{Outcome, Scan};
+use feathrise_scene_content::{CollisionCatalog, CollisionLayerId, CollisionResponse};
+use persistence::{Outcome, ReferenceResults, Scan};
 
 const TAB: PresetWorkspaceTab = PresetWorkspaceTab::Domain("feathrise.collision-layers", 0);
-const PAGE_SIZE: usize = 6;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ReferenceScope {
+    #[default]
+    Current,
+    All,
+}
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct OpenCollisionSettings;
@@ -28,13 +34,12 @@ pub struct OpenCollisionSettings;
 pub(crate) enum Action {
     Close,
     Select(CollisionLayerId),
-    Rule(CollisionLayerId),
+    Rule(CollisionLayerId, CollisionLayerId, CollisionResponse),
     Add,
     Rename,
     Delete,
-    References,
+    References(Option<ReferenceScope>),
     Reload,
-    Page(usize),
 }
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -47,8 +52,9 @@ pub(crate) struct Panel {
     selected: CollisionLayerId,
     search: String,
     status: String,
-    references: Vec<String>,
-    reference_page: usize,
+    references: Option<ReferenceResults>,
+    references_open: bool,
+    reference_scope: ReferenceScope,
     scan: Option<Scan>,
     task: Option<Task<Result<Outcome, String>>>,
     deleting: Option<CollisionLayerId>,
@@ -64,9 +70,8 @@ impl Panel {
         self.deleting == Some(id)
     }
     fn clear_references(&mut self) {
-        if !self.references.is_empty() {
+        if let Some(old) = self.references.take() {
             // 旧查询可能包含整个工程的对象名称，换层时让后台回收旧结果。
-            let old = std::mem::take(&mut self.references);
             IoTaskPool::get().spawn(async move { drop(old) }).detach();
         }
     }
@@ -128,6 +133,7 @@ fn button<'a>(
 
 fn input(
     mut panel: ResMut<Panel>,
+    mut expanded: ResMut<selector::Expanded>,
     catalog: Res<CollisionCatalog>,
     session: Res<EditorAuthoringSession>,
     mut work: ResMut<VegetationPresetEditorState>,
@@ -155,6 +161,7 @@ fn input(
         .iter()
         .find_map(|(a, c)| c.is_clicked().then_some(*a));
     if matches!(action, Some(Action::Close)) {
+        expanded.close_response();
         domains.open_tabs.retain(|t| *t != TAB);
         let previous = panel.return_tab.take();
         if work.active_tab == TAB {
@@ -193,8 +200,9 @@ fn input(
         Action::Close => return,
         Action::Select(id) => {
             panel.selected = id;
-            panel.reference_page = 0;
             panel.clear_references();
+            panel.references_open = false;
+            expanded.close_response();
             panel.status.clear();
             if let Some(layer) = catalog.layer(id) {
                 for (kind, mut field) in &mut fields {
@@ -207,18 +215,27 @@ fn input(
             panel.refresh();
             return;
         }
-        Action::Page(page) => {
-            panel.reference_page = page;
-            panel.refresh();
-            return;
-        }
-        Action::References | Action::Delete => {
+        Action::References(_) | Action::Delete => {
             let delete = matches!(action, Action::Delete);
+            if let Action::References(Some(scope)) = action {
+                panel.reference_scope = scope;
+            }
             panel.clear_references();
-            panel.reference_page = 0;
-            panel.deleting = delete.then_some(id);
-            panel.scan = Some(Scan::new(id, delete, &session));
-            panel.status = "正在检查工程和打开的场景…".into();
+            panel.references_open = !delete;
+            expanded.close_response();
+            let current = !delete && panel.reference_scope == ReferenceScope::Current;
+            if current && session.draft.is_none() {
+                panel.status = "当前没有打开的场景".into();
+            } else {
+                panel.deleting = delete.then_some(id);
+                panel.scan = Some(Scan::new(id, panel.reference_scope, delete, &session));
+                panel.status = if current {
+                    "正在检查当前场景…"
+                } else {
+                    "正在检查所有场景和工程引用…"
+                }
+                .into();
+            }
             panel.refresh();
             return;
         }
@@ -231,9 +248,12 @@ fn input(
         }
         Action::Add => updated.add(&name),
         Action::Rename => updated.rename(id, &name).map(|_| id),
-        Action::Rule(other) => updated
-            .set_response(id, other, catalog.response(id, other).next())
-            .map(|_| id),
+        Action::Rule(from, to, response) => {
+            if from != id || catalog.response(from, to) == response {
+                return;
+            }
+            updated.set_response(from, to, response).map(|_| id)
+        }
     };
     match result {
         Ok(selected) => {
@@ -255,6 +275,17 @@ fn poll(
     session: Res<EditorAuthoringSession>,
     docs: Res<SceneDocuments>,
 ) {
+    let active_scene = session.draft.as_ref().map(|draft| &draft.scene_id);
+    if panel.reference_scope == ReferenceScope::Current
+        && panel
+            .references
+            .as_ref()
+            .is_some_and(|refs| refs.active_scene.as_ref() != active_scene)
+    {
+        panel.clear_references();
+        panel.status = "当前场景已切换，请重新查看引用".into();
+        panel.refresh();
+    }
     if let Some(scan) = panel.scan.as_mut() {
         match scan.advance(&session, &docs) {
             Ok(true) => {
@@ -294,6 +325,7 @@ fn poll(
                 CollisionLayerId::WORLD
             };
             panel.clear_references();
+            panel.references_open = false;
             panel.status = if deletion {
                 "已删除无引用的碰撞层"
             } else {
@@ -301,13 +333,21 @@ fn poll(
             }
             .into();
         }
-        Ok(Outcome::References(rows)) => {
-            panel.status = if deletion {
-                format!("仍有 {} 条引用，无法删除", rows.len())
+        Ok(Outcome::References(result)) => {
+            let count = result.rows.len();
+            let stale =
+                result.revision != session.revision || result.active_scene.as_ref() != active_scene;
+            panel.references = Some(result);
+            if deletion {
+                panel.references_open = true;
+                panel.reference_scope = ReferenceScope::All;
+                panel.status = format!("仍有 {count} 条引用，无法删除");
+            } else if stale {
+                panel.clear_references();
+                panel.status = "场景草稿已变化，请重新检查引用".into();
             } else {
-                format!("找到 {} 条引用", rows.len())
-            };
-            panel.references = rows;
+                panel.status = format!("找到 {count} 条引用");
+            }
         }
         Err(error) => panel.status = error,
     }

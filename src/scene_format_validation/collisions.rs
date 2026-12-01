@@ -43,6 +43,24 @@ fn close_tab(world: &mut World) -> Result<Option<Entity>, String> {
     Ok(entity)
 }
 
+fn references_visible(
+    world: &mut World,
+    record: &ScenePlacementRecord,
+    scope: &str,
+    proof: &mut serde_json::Value,
+) -> bool {
+    let mut scope_checked = false;
+    let mut draft_found = false;
+    let mut loaded = false;
+    for text in world.query::<&Text>().iter(world) {
+        scope_checked |= text.as_str() == scope;
+        draft_found |= text.contains(&record.id) && text.contains("打开的草稿");
+        loaded |= text.starts_with("找到 ") && text.ends_with(" 条引用");
+    }
+    proof["reference_ui"] = serde_json::json!({"scope":scope,"scope_checked":scope_checked,"draft_found":draft_found,"loaded":loaded});
+    scope_checked && draft_found && loaded
+}
+
 impl Probe {
     pub(super) fn advance(
         &mut self,
@@ -54,7 +72,7 @@ impl Probe {
         proof: &mut serde_json::Value,
     ) -> Result<bool, String> {
         let table = world.resource::<CollisionCatalog>().clone();
-        if reopen || self.stage == 18 {
+        if reopen || self.stage == 23 {
             let Some(layer) = table
                 .layer(record.collision_layer)
                 .filter(|l| l.name == NAME)
@@ -109,27 +127,50 @@ impl Probe {
                 {
                     return Ok(false);
                 }
-                click_text(world, "默认环境　忽略")
+                click_text(world, "默认环境　忽略 ▼")
             }
-            7 => {
+            7 => click_text(world, "感应"),
+            8 => {
                 if table.response(self.id.unwrap(), CollisionLayerId::WORLD)
-                    != CollisionResponse::Block
+                    != CollisionResponse::Sense
                 {
                     return Ok(false);
                 }
+                proof["direct_response_option"] = "感应".into();
                 close_tab(world)?
             }
-            // 管理链接保留了展开的检查器。随后使用真实层按钮修改摆放记录。
-            8 => click_text(world, NAME),
-            9 => {
+            // 关闭配对下拉后，重新在原检查器中展开层列表并修改摆放记录。
+            9 => click_text(world, "碰撞层　默认环境 ▼"),
+            10 => click_text(world, NAME),
+            11 => {
                 if Some(record.collision_layer) != self.id {
                     return Ok(false);
                 }
                 click_text(world, "碰撞层　验收地板 ▼")
             }
-            10 => click_text(world, "管理工程碰撞层…"),
-            11 => click_text(world, "删除此层"),
-            12 => {
+            12 => click_text(world, "管理工程碰撞层…"),
+            13 => click_text(world, "查看引用"),
+            14 => {
+                if !references_visible(world, record, "✓ 当前场景", proof) {
+                    return Ok(false);
+                }
+                proof["current_scene_references"] = true.into();
+                click_text(world, "所有场景")
+            }
+            15 => {
+                if !references_visible(world, record, "✓ 所有场景", proof) {
+                    return Ok(false);
+                }
+                proof["all_scene_references"] = true.into();
+                click_text(world, "当前场景")
+            }
+            16 => {
+                if !references_visible(world, record, "✓ 当前场景", proof) {
+                    return Ok(false);
+                }
+                click_text(world, "删除此层")
+            }
+            17 => {
                 let refused = world
                     .query::<&Text>()
                     .iter(world)
@@ -147,7 +188,7 @@ impl Probe {
                 self.stage += 1;
                 return Ok(false);
             }
-            13 => {
+            18 => {
                 if !dir.join("collision-settings.png").is_file() {
                     return Ok(false);
                 }
@@ -156,7 +197,7 @@ impl Probe {
                 }
                 return Ok(false);
             }
-            14 => {
+            19 => {
                 if !world
                     .query::<&Text>()
                     .iter(world)
@@ -170,14 +211,14 @@ impl Probe {
                 self.stage += 1;
                 return Ok(false);
             }
-            15 => click_text(world, "新增"),
-            16 => {
+            20 => click_text(world, "新增"),
+            21 => {
                 if !table.layers.iter().any(|l| l.name == UNUSED) {
                     return Ok(false);
                 }
                 click_text(world, "删除此层")
             }
-            17 => {
+            22 => {
                 if table.layers.iter().any(|l| l.name == UNUSED)
                     || !world
                         .query::<&Text>()

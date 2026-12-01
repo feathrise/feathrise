@@ -1,6 +1,13 @@
 //! 中央工程页常驻输入框；列表只在选择、搜索、配置或引用检查改变后刷新。
+use super::selector::{DismissMenu, Expanded, Menu, ToggleMenu};
 use super::*;
-use crate::ui::vegetation_preset_editor::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
+use crate::{
+    components::SceneEditorPresetWorkspaceScroll,
+    ui::{
+        continuous_list,
+        vegetation_preset_editor::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost},
+    },
+};
 use bevy::{
     text::{EditableText, LineBreak},
     ui::FocusPolicy,
@@ -17,6 +24,12 @@ struct Details;
 struct LayerList;
 #[derive(Component)]
 struct Status;
+#[derive(Component)]
+struct ReferenceList;
+#[derive(Component)]
+struct ReferenceRow(usize);
+
+const REFERENCE_ROW_HEIGHT: f32 = feathrise_editor_ui::metrics::ROW_HEIGHT;
 
 pub(super) fn text(font: &Handle<Font>, value: &str) -> impl Bundle {
     (
@@ -83,7 +96,7 @@ fn field(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, kind: Field) {
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (mount, present)
+        (mount, present, present_references)
             .chain()
             .after(crate::ui::vegetation_preset_editor::PresetWorkspaceRebuildSet)
             .in_set(SceneEditorSystemSet::Presentation),
@@ -123,27 +136,16 @@ fn mount(
                     });
                     p.spawn((Details, column()));
                     p.spawn((Status, text(&font, "")));
+                    p.spawn((
+                        ReferenceList,
+                        Node {
+                            flex_shrink: 0.0,
+                            ..column()
+                        },
+                    ));
                 });
         });
     }
-}
-
-fn pager(p: &mut ChildSpawnerCommands, font: &Handle<Font>, page: usize, total: usize) {
-    if total <= PAGE_SIZE {
-        return;
-    }
-    p.spawn(row()).with_children(|r| {
-        if page > 0 {
-            button(r, font, "上一页", Action::Page(page - 1));
-        }
-        r.spawn(text(
-            font,
-            &format!("{} / {}", page + 1, total.div_ceil(PAGE_SIZE)),
-        ));
-        if (page + 1) * PAGE_SIZE < total {
-            button(r, font, "下一页", Action::Page(page + 1));
-        }
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -151,6 +153,7 @@ fn present(
     mut commands: Commands,
     panel: Res<Panel>,
     catalog: Res<CollisionCatalog>,
+    expanded: Res<Expanded>,
     workspace: Res<VegetationPresetEditorState>,
     domains: Res<WorkspaceDomainState>,
     server: Res<AssetServer>,
@@ -161,7 +164,7 @@ fn present(
     details: Query<Entity, With<Details>>,
     mut status: Query<&mut Text, With<Status>>,
     mut tab_key: Local<Option<(Entity, u64, bool, bool)>>,
-    mut content_key: Local<Option<(Entity, u64)>>,
+    mut content_key: Local<Option<(Entity, u64, Option<CollisionLayerId>)>>,
 ) {
     let open = domains.is_open(TAB);
     let active = open && workspace.active_tab == TAB;
@@ -202,10 +205,11 @@ fn present(
     let (Ok(list), Ok(detail)) = (lists.single(), details.single()) else {
         return;
     };
-    if *content_key == Some((list, panel.revision)) && !catalog.is_changed() {
+    let key = (list, panel.revision, expanded.response());
+    if *content_key == Some(key) && !catalog.is_changed() {
         return;
     }
-    *content_key = Some((list, panel.revision));
+    *content_key = Some(key);
     let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
     let pattern = panel.search.trim().to_lowercase();
     let matches: Vec<_> = catalog
@@ -241,40 +245,143 @@ fn present(
             };
             p.spawn(row()).with_children(|r| {
                 r.spawn(text(&font, &format!("{} · 碰撞关系", layer.name)));
-                button(r, &font, "查看引用", Action::References);
+                button(r, &font, "查看引用", Action::References(None));
                 button(r, &font, "删除此层", Action::Delete);
             });
             p.spawn(text(
                 &font,
-                "点击下方关系可切换。阻挡会拦住物体，感应会报告接触，忽略会让物体直接穿过。",
+                "阻挡会阻止穿过。感应允许穿过并报告重叠的开始和结束。忽略会跳过这对层的接触和感应。",
             ));
-            p.spawn(row()).with_children(|r| {
+            p.spawn(Node { align_items: AlignItems::FlexStart, ..row() }).with_children(|r| {
                 for other in &catalog.layers {
                     let response = catalog.response(layer.id, other.id);
-                    button(
-                        r,
-                        &font,
-                        &format!("{}　{}", other.name, response.label()),
-                        Action::Rule(other.id),
-                    );
+                    let open = expanded.response() == Some(other.id);
+                    r.spawn(Node { width: Val::Auto, ..column() }).with_children(|menu| {
+                        let arrow = if open { "▲" } else { "▼" };
+                        button(menu, &font, &format!("{}　{} {arrow}", other.name, response.label()),
+                            ToggleMenu(Menu::Response(other.id)));
+                        if open {
+                            for value in [CollisionResponse::Block, CollisionResponse::Sense, CollisionResponse::Ignore] {
+                                let label = if response == value {
+                                    format!("✓ {}", value.label())
+                                } else {
+                                    value.label().into()
+                                };
+                                button(menu, &font, &label, Action::Rule(layer.id, other.id, value))
+                                    .insert(DismissMenu);
+                            }
+                        }
+                    });
                 }
             });
-            if !panel.references.is_empty() {
-                let page = panel
-                    .reference_page
-                    .min((panel.references.len() - 1) / PAGE_SIZE);
-                for item in panel
-                    .references
-                    .iter()
-                    .skip(page * PAGE_SIZE)
-                    .take(PAGE_SIZE)
-                {
-                    p.spawn(text(&font, item));
-                }
-                pager(p, &font, page, panel.references.len());
+            if panel.references_open {
+                p.spawn(row()).with_children(|r| {
+                    for (scope, label) in [(ReferenceScope::Current, "当前场景"), (ReferenceScope::All, "所有场景")] {
+                        let label = if panel.reference_scope == scope { format!("✓ {label}") } else { label.into() };
+                        button(r, &font, &label, Action::References(Some(scope)));
+                    }
+                });
             }
         });
     for mut text in &mut status {
         text.0.clone_from(&panel.status);
+    }
+}
+
+/// 复用正文的滚动位置和连续列表几何。完整结果决定高度，文字槽只跟随可见行数。
+fn present_references(
+    mut commands: Commands,
+    panel: Res<Panel>,
+    workspace: Res<VegetationPresetEditorState>,
+    server: Res<AssetServer>,
+    pages: Query<
+        (&ComputedNode, &UiGlobalTransform, &ScrollPosition),
+        With<SceneEditorPresetWorkspaceScroll>,
+    >,
+    parents: Query<&ChildOf>,
+    mut lists: Query<(Entity, &mut Node, &ComputedNode, &UiGlobalTransform), With<ReferenceList>>,
+    mut slots: Query<(&ReferenceRow, &mut Node, &mut Text), Without<ReferenceList>>,
+    mut previous: Local<Option<(Entity, u64, usize, usize)>>,
+) {
+    if workspace.active_tab != TAB {
+        return;
+    }
+    let Ok((entity, mut node, list, list_transform)) = lists.single_mut() else {
+        return;
+    };
+    // 工作台内其他工具也能滚动。只使用引用列表所在正文的实际视区。
+    let Some((page, page_transform, scroll)) = parents
+        .iter_ancestors(entity)
+        .find_map(|parent| pages.get(parent).ok())
+    else {
+        return;
+    };
+    let rows = panel
+        .references
+        .as_ref()
+        .map_or(&[][..], |refs| refs.rows.as_slice());
+    let height = px(continuous_list::content_height(
+        rows.len(),
+        1,
+        REFERENCE_ROW_HEIGHT,
+        0.0,
+    ));
+    if node.height != height {
+        node.height = height;
+    }
+    let capacity = continuous_list::pool_capacity(
+        page.size().y * page.inverse_scale_factor(),
+        1,
+        REFERENCE_ROW_HEIGHT,
+    );
+    let first = continuous_list::first_visible(
+        list,
+        list_transform,
+        page,
+        page_transform,
+        scroll,
+        1,
+        REFERENCE_ROW_HEIGHT,
+        rows.len(),
+    );
+    let window = &rows[first..(first + capacity).min(rows.len())];
+    let key = (entity, panel.revision, first, window.len());
+    if *previous == Some(key) {
+        return;
+    }
+    *previous = Some(key);
+    let offset = |slot| px((first + slot) as f32 * REFERENCE_ROW_HEIGHT);
+    let mut allocated = 0;
+    for (slot, mut row, mut text) in &mut slots {
+        allocated = allocated.max(slot.0 + 1);
+        let value = window.get(slot.0);
+        visible(&mut row, value.is_some());
+        if let Some(value) = value {
+            row.top = offset(slot.0);
+            if text.0 != *value {
+                text.0.clone_from(value);
+            }
+        }
+    }
+    if allocated < window.len() {
+        let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
+        commands.entity(entity).with_children(|children| {
+            for (slot, value) in window.iter().enumerate().skip(allocated) {
+                children
+                    .spawn((
+                        ReferenceRow(slot),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: offset(slot),
+                            width: percent(100),
+                            height: px(REFERENCE_ROW_HEIGHT),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        text(&font, value),
+                    ))
+                    .insert(TextLayout::linebreak(LineBreak::NoWrap));
+            }
+        });
     }
 }
