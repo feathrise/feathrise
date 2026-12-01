@@ -55,7 +55,9 @@ pub(crate) use rules::{
     set_sidebar_project_rules_error, set_sidebar_project_rules_page, sidebar_project_rules_ready,
 };
 pub(crate) use source::is_project as is_project_document;
-pub(crate) use search::AssetSearchState;
+pub(crate) use search::{AssetSearchState, OpenAssetReferences};
+#[cfg(feature = "validation")]
+pub(crate) use search::{ReferenceTabAction, ReferenceWorkspace, REFERENCES_TAB};
 pub(crate) use search::AssetReplaceState;
 pub(crate) use batch_save::{DocumentBatchSaveState, SaveAllDocuments};
 pub(crate) use search::panel as asset_search_panel;

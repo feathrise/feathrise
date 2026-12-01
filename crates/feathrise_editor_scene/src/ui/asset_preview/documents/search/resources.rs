@@ -1,4 +1,4 @@
-//! 唯一搜索会话和串行IO/CPU工作槽；旧任务真正结束前不另开搜索。
+//! 搜索会话的输入、快照与结果；后台统一等旧任务真正结束再启动下一项。
 
 use super::types::*;
 use crate::ui::external_files::{ExternalEditor, ExternalEditors};
@@ -99,11 +99,6 @@ impl AssetSearchState {
         // 先用用户选择；入口被卸载时回退到仍可用的IDE，不能让旧缓存绕过安装门。
         self.preferred_editor.filter(|editor| available.installed(*editor))
             .or_else(|| ExternalEditor::ALL.into_iter().find(|editor| available.installed(*editor)))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn requested_reference_target(&self) -> Option<&str> {
-        self.reference_target.as_deref().filter(|_| self.reference_requested)
     }
 
     pub(crate) fn request_references(&mut self, path: String, root: std::path::PathBuf) -> &str {

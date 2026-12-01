@@ -158,7 +158,7 @@ fn fixture(path: &str) -> Fixture {
         .init_resource::<SceneDeletionTask>() // 初始无删除确认。
         .init_resource::<TerrainExternalChangeState>() // 初始无外部冲突。
         .init_resource::<AssetContextMenuState>() // 尚未打开菜单。
-        .init_resource::<crate::ui::asset_preview::AssetSearchState>()
+        .add_message::<crate::ui::asset_preview::OpenAssetReferences>()
         .init_resource::<crate::ui::asset_preview::DocumentState>()
         .init_resource::<ButtonInput<MouseButton>>() // 显式模拟按下/松开边沿。
         .init_resource::<ButtonInput<KeyCode>>() // Esc关闭也是实际边沿。

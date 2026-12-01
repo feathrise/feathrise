@@ -35,7 +35,7 @@ pub(super) struct MediaReturnTabs<'w> {
 }
 
 impl MediaReturnTabs<'_> {
-    fn resolve(&self, tab: PresetWorkspaceTab, workspace: &VegetationPresetEditorState, document: bool) -> PresetWorkspaceTab {
+    pub(super) fn resolve(&self, tab: PresetWorkspaceTab, workspace: &VegetationPresetEditorState, document: bool) -> PresetWorkspaceTab {
         let open = match tab {
             PresetWorkspaceTab::Scene => true,
             PresetWorkspaceTab::AssetPreview => false,

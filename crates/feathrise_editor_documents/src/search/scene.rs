@@ -79,7 +79,7 @@ pub(crate) fn panel() -> impl Scene {
             --
                 Node { width: percent(100), column_gap: px(3) }
                 Children [@path_submit()-- @button("取消", SearchAction::Cancel)--
-                    @button("内容搜索", SearchAction::TextSearch)]
+                    SearchBrowserControl Node {} Children [@button("内容搜索", SearchAction::TextSearch)]]
             ]
             --
             SearchTextControls

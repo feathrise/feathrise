@@ -2,6 +2,7 @@
 
 use super::super::{resources::DocumentState, source};
 use super::{resources::AssetSearchState, types::*, worker};
+use super::workspace::ReferenceWorkspace;
 use crate::resources::{EditorAssetCatalog, SceneEditorState};
 use bevy::{
     prelude::*,
@@ -49,6 +50,29 @@ pub(super) fn drive(
     catalog: Res<EditorAssetCatalog>,
     documents: Res<DocumentState>,
     mut state: ResMut<AssetSearchState>,
+    mut references: Option<ResMut<ReferenceWorkspace>>,
+) {
+    advance(state.reborrow(), &editor, &catalog, &documents);
+    if let Some(tab) = references.as_mut() {
+        let mut center = tab.reborrow().map_unchanged(|tab| &mut tab.search);
+        advance(center.reborrow(), &editor, &catalog, &documents);
+        // 两套可见结果独立保留，工作槽仍只有一份。旧任务真正返回后才接下一张页面的请求。
+        if state.task.is_some() || center.task.is_some() {
+            return;
+        }
+        if center.pending.is_some() {
+            start(center);
+            return;
+        }
+    }
+    start(state.reborrow());
+}
+
+fn advance(
+    mut state: Mut<AssetSearchState>,
+    editor: &SceneEditorState,
+    catalog: &EditorAssetCatalog,
+    documents: &DocumentState,
 ) {
     let stale = state
         .pending
@@ -58,12 +82,12 @@ pub(super) fn drive(
         .is_some_and(|request| {
             request.root != documents.root
                 || (!request.references && state.current_folder && request.folder.as_str() != state.host_folder.as_deref().unwrap_or(&catalog.current_folder))
-                || !request_drafts_current(request, &documents)
+                || !request_drafts_current(request, documents)
         })
         || state.current().is_some_and(|result| {
             result.root != documents.root
                 || (!result.references && state.current_folder && result.folder.as_str() != state.host_folder.as_deref().unwrap_or(&catalog.current_folder))
-                || !drafts_current(&result.drafts, &documents)
+                || !drafts_current(&result.drafts, documents)
         });
     if stale {
         state.invalidate("文档或目录已变化，请重新搜索或查找引用");
@@ -121,6 +145,9 @@ pub(super) fn drive(
         // 即便迟到也先O(1)保留；下一任务在后台释放，不能在采用帧析构可变长度结果。
         state.result = Some(Arc::new(result));
     }
+}
+
+fn start(mut state: Mut<AssetSearchState>) {
     if state.task.is_none()
         && state.pending.is_some()
         && let Some(request) = state.pending.take()

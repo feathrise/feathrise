@@ -100,6 +100,15 @@ impl FileManagerState {
     pub(crate) fn owns_keyboard(&self) -> bool { self.focused.is_some() || self.prompt.is_some() || self.menu.is_some() || self.release_guard }
     pub(super) fn active(&self, id: u64) -> Option<&FileWindow> { self.windows.iter().find(|window| window.id == id) }
     pub(super) fn active_mut(&mut self, id: u64) -> Option<&mut FileWindow> { self.windows.iter_mut().find(|window| window.id == id) }
+    pub(super) fn minimize(&mut self, select: impl Fn(&FileWindow) -> bool) {
+        for window in self.windows.iter_mut().filter(|window| select(window)) {
+            window.minimized = true;
+            if self.focused == Some(window.id) { self.focused = None; }
+        }
+    }
+    pub(crate) fn minimize_file_windows(&mut self) {
+        self.minimize(|window| !window.is_picker());
+    }
     pub(super) fn raise(&mut self, id: u64) {
         if let Some(index) = self.windows.iter().position(|window| window.id == id) {
             let window = self.windows.remove(index);

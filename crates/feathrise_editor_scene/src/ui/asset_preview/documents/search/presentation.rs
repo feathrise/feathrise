@@ -4,9 +4,11 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use super::{components::*, constants::*, resources::AssetSearchState, types::{ContentIdentity, ResultRow}};
+use super::workspace::{PanelScope, ReferenceWorkspace};
 use crate::{
     resources::EditorAssetCatalog,
     ui::{scene::FONT_PATH, theme as colors},
+    ui::vegetation_preset_editor::VegetationPresetEditorState,
 };
 use bevy::{prelude::*, ui::FocusPolicy};
 
@@ -87,9 +89,12 @@ pub(super) fn sync(
     catalog: Res<EditorAssetCatalog>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     available: Res<crate::ui::external_files::ExternalEditors>,
-    scrolls: Query<&ScrollPosition, With<SearchResults>>,
+    (references, workspace, scope): (Option<Res<ReferenceWorkspace>>, Option<Res<VegetationPresetEditorState>>, PanelScope),
+    scrolls: Query<(Entity, &ScrollPosition), With<SearchResults>>,
+    new_bodies: Query<(), Added<SearchBody>>,
     mut nodes: Query<
         (
+            Entity,
             &mut Node,
             Option<&SearchBody>,
             Option<&SearchResults>,
@@ -99,6 +104,7 @@ pub(super) fn sync(
             Option<&SearchRelinkRow>,
             Option<&SearchTextControls>,
             Option<&SearchReferenceControls>,
+            Option<&SearchBrowserControl>,
             Option<&SearchEditorControls>,
             Option<&SearchEditorOption>,
         ),
@@ -111,12 +117,14 @@ pub(super) fn sync(
             With<SearchRelinkRow>,
             With<SearchTextControls>,
             With<SearchReferenceControls>,
+            With<SearchBrowserControl>,
             With<SearchEditorControls>,
             With<SearchEditorOption>,
         )>,
     >,
-    mut labels: Query<(&SearchLabel, &mut Text, &mut TextColor)>,
+    mut labels: Query<(Entity, &SearchLabel, &mut Text, &mut TextColor)>,
     mut actions: Query<(
+        Entity,
         &mut SearchAction,
         Option<&SearchRow>,
         Option<&SearchExternalRow>,
@@ -126,15 +134,20 @@ pub(super) fn sync(
         &mut BorderColor,
     ), Without<crate::ui::file_manager::browser::BrowserButton>>,
     changed: Query<(), (With<SearchAction>, Without<crate::ui::file_manager::browser::BrowserButton>, Changed<UiInteraction>)>,
-    mut previous: Local<Option<(u64, usize, bool, u64)>>,
+    mut previous: Local<Option<([usize; 2], bool)>>,
 ) {
-    let scroll = scrolls.single().map_or(0.0, |scroll| scroll.y);
-    let start = (scroll.max(0.0) / ROW_HEIGHT).floor() as usize;
-    let key = (state.ticket, start, state.open, catalog.requested_revision);
+    let mut starts = [0; 2];
+    for (entity, scroll) in &scrolls {
+        starts[usize::from(scope.is_reference(entity))] = (scroll.y.max(0.0) / ROW_HEIGHT).floor() as usize;
+    }
+    let active = references.as_ref().zip(workspace.as_ref()).is_some_and(|(tab, workspace)| tab.active(workspace.active_tab));
+    let key = (starts, active);
     if !state.is_changed()
+        && references.as_ref().is_none_or(|tab| !tab.is_changed())
         && !catalog.is_changed()
         && !locale.as_ref().is_some_and(|locale| locale.is_changed())
         && !available.is_changed()
+        && new_bodies.is_empty()
         && previous.as_ref() == Some(&key)
         && changed.is_empty()
     {
@@ -142,18 +155,25 @@ pub(super) fn sync(
     }
     *previous = Some(key);
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let result = state.current();
-    let references = state.path_query();
     let (sidebar_open, sidebar_missing) = state.sidebar_display();
     let ide = state.selected_editor(&available); // 两种打开方式共享所选IDE；切工具不改变按钮宽度或结果布局。
-    let count = result.map_or(0, |result| result.rows.len());
-    for (mut node, body, results, content, row, external, relink, text_controls, reference_controls, editor_controls, editor_option) in &mut nodes {
+    let panel = |entity| {
+        let center = scope.is_reference(entity);
+        let state = references.as_ref().filter(|_| center).map_or(state.as_ref(), |tab| &tab.search);
+        (state, state.current(), starts[usize::from(center)], center)
+    };
+    for (entity, mut node, body, results, content, row, external, relink, text_controls, reference_controls, browser_control, editor_controls, editor_option) in &mut nodes {
+        let (state, result, start, center) = panel(entity);
+        let references = state.path_query();
+        let count = result.map_or(0, |result| result.rows.len());
+        let visible = state.open && (!center || active);
         if text_controls.is_some() { node.display = if references { Display::None } else { Display::Flex }; }
         if reference_controls.is_some() { node.display = if references { Display::Flex } else { Display::None }; }
+        if browser_control.is_some() { node.display = if center { Display::None } else { Display::Flex }; }
         if editor_controls.is_some() { node.display = if ide.is_some() { Display::Flex } else { Display::None }; }
         if let Some(option) = editor_option { node.display = if available.installed(option.0) { Display::Flex } else { Display::None }; }
         if body.is_some() {
-            node.display = if state.open {
+            node.display = if visible {
                 Display::Flex
             } else {
                 Display::None
@@ -162,7 +182,7 @@ pub(super) fn sync(
         if results.is_some() {
             // 文件分组与命中均占一行；少量结果只占实际高度，多量结果沿用滚动与虚拟行池。
             node.height = px((count as f32 * ROW_HEIGHT).min(VIEW_HEIGHT));
-            node.display = if state.open && count > 0 {
+            node.display = if visible && count > 0 {
                 Display::Flex
             } else {
                 Display::None
@@ -191,7 +211,9 @@ pub(super) fn sync(
                 { Display::Flex } else { Display::None };
         }
     }
-    for (kind, mut text, mut color) in &mut labels {
+    for (entity, kind, mut text, mut color) in &mut labels {
+        let (state, result, start, _) = panel(entity);
+        let references = state.path_query();
         let value = match kind {
             SearchLabel::Relink => if locale == feathrise_editor_ui::localization::EditorLocale::English { "Relink" } else { "重新关联" }.into(),
             SearchLabel::Toggle => locale.editor_label(if state.missing_assets && state.open {
@@ -262,7 +284,8 @@ pub(super) fn sync(
             text.0 = value;
         }
     }
-    for (mut action, row, external, relink, interaction, mut background, mut border) in &mut actions {
+    for (entity, mut action, row, external, relink, interaction, mut background, mut border) in &mut actions {
+        let (state, result, start, _) = panel(entity);
         if let Some(slot) = row.map(|row| row.0).or_else(|| external.map(|row| row.0)).or_else(|| relink.map(|row| row.0)) {
             let index = start + slot;
             *action = if let Some((file, hit)) = result.and_then(|r| r.hit_at(index)) {

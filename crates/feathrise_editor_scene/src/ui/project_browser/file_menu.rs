@@ -4,10 +4,10 @@ use crate::{
     asset_catalog::project_files::EditorProjectFileCatalog,
     resources::SceneEditorState,
     ui::{
-        asset_preview::{AssetSearchState, DocumentState},
+        asset_preview::{DocumentState, OpenAssetReferences},
         asset_shortcuts::{AssetShortcuts, SetAssetFavorite},
         external_files::{ExternalEditors, OpenExternalFile, OpenExternalProjectFile, platform_path},
-        file_manager::{ExtraAction, ExtraRequest, FileManagerState, browser::BrowserSessions},
+        file_manager::{ExtraAction, ExtraRequest, FileManagerState},
     },
     workbench::WorkbenchModel,
 };
@@ -32,12 +32,11 @@ pub(super) fn dispatch(
     files: Res<EditorProjectFileCatalog>,
     mut clipboard: Option<ResMut<Clipboard>>,
     shortcuts: Option<Res<AssetShortcuts>>,
-    mut search: Option<ResMut<AssetSearchState>>,
+    mut references: Option<ResMut<Messages<OpenAssetReferences>>>,
     available: Res<ExternalEditors>,
     mut external: MessageWriter<OpenExternalFile>,
     mut project_external: MessageWriter<OpenExternalProjectFile>,
     mut favorites: MessageWriter<SetAssetFavorite>,
-    browsers: Option<Res<BrowserSessions>>,
 ) {
     let Some(request) = requests.read().last() else { return; };
     let Some(manager) = manager.as_deref_mut() else { return; };
@@ -91,12 +90,11 @@ pub(super) fn dispatch(
             ExtraAction::References => {
                 if let Some(relative) = asset.filter(|relative| relative != ".")
                     && target.is_directory == Some(false)
-                    && let Some(search) = search.as_deref_mut()
+                    && let Some(references) = references.as_deref_mut()
                     && let Some(root) = asset_root
                 {
-                    // 同一右键引用也可来自固定栏；先保存相应宿主的开合状态再发布查询。
-                    search.set_floating_host(browsers.as_ref().is_some_and(|browser| browser.search_window().is_some()));
-                    search.request_references(relative, root).into()
+                    references.write(OpenAssetReferences { path: relative, root });
+                    "已打开资产引用".into()
                 } else { "请选择当前工程资产目录中的文件以查看引用".into() }
             }
             ExtraAction::External(action) => {

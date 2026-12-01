@@ -2,9 +2,9 @@
 
 use super::super::{
     components::{FileManagerButton, FileRow, FileWindowRoot},
-    messages::{ExtraRequest, PickedSceneGlb},
+    messages::PickedSceneGlb,
     resources::FileManagerState,
-    types::{ExtraAction, FileAction},
+    types::FileAction,
 };
 use super::{components::*, resources::*, types::*};
 use crate::{
@@ -80,7 +80,6 @@ pub(super) fn control(
     mut file_commands: MessageWriter<super::super::FileManagerCommand>,
     search_state: Option<Res<AssetSearchState>>,
     mut navigation: MessageReader<BrowserNavigate>,
-    mut extras: MessageReader<ExtraRequest>,
 ) {
     browsers.clip_intent = None;
     if mouse.get_pressed().next().is_none() && mouse.get_just_released().next().is_none() {
@@ -105,7 +104,6 @@ pub(super) fn control(
         let relink_review = files.prompt.as_ref().is_some_and(|p| p.action == FileAction::ReviewReferences)
             && files.reference_reviews.front().is_some_and(|p| matches!(p.operation, feathrise_editor_project_browser_model::file_operations::FileOperation::Relink { .. }));
         if files.suspended || !relink_review { browsers.service = None; }
-        extras.clear();
         navigation.clear();
         return;
     }
@@ -172,26 +170,6 @@ pub(super) fn control(
         session.reveal = (!is_directory).then(|| (window.revision, path.clone()));
         browsers.release_window = Some(id);
         browsers.service = None;
-    }
-    for request in extras.read() {
-        if request.action != ExtraAction::References {
-            continue;
-        }
-        if let Some(id) = files.focused.filter(|id| {
-            files
-                .active(*id)
-                .is_some_and(|window| window.path == request.target.directory)
-        }) {
-            browsers.service = Some(ServiceHost {
-                window: id,
-                search: true,
-                recent: false,
-            });
-            browsers.service_input = true;
-        } else if browsers.search_window().is_some() {
-            // 固定文件栏的右键引用接回唯一搜索表单，不把结果送给仍开着的另一窗。
-            browsers.service = None;
-        }
     }
     let focused = files.focused;
     // 真实前景浮层先仲裁；日志/详情盖住文件窗时，几何重叠不能被当成服务鼠标资格。

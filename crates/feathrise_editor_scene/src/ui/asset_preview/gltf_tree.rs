@@ -11,10 +11,15 @@ use crate::{
     },
 };
 use bevy::{
+    camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
+    gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
+    transform::TransformSystems,
 };
+use feathrise_author_tools::SelectionPreview;
+use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use feathrise_editor_animation_model::types::SkeletonMapping;
 use std::{
@@ -119,8 +124,21 @@ impl TreeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusTarget { Scene, Node(usize) }
 
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct MeshSelectionGizmos;
+
 pub(super) fn install(app: &mut App) {
     app.init_resource::<TreeState>()
+        .init_gizmo_group::<MeshSelectionGizmos>()
+        .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
+            let (config, _) = store.config_mut::<MeshSelectionGizmos>();
+            config.render_layers = RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER);
+            config.depth_bias = -1.0;
+            config.line.width = 2.5;
+        })
+        .add_systems(PostUpdate, draw_selected_mesh
+            .after(TransformSystems::Propagate)
+            .after(VisibilitySystems::VisibilityPropagate))
         // 权重选骨须先于权重输入和打开资产；动画选骨则在打开资产后核对新目标。
         .add_systems(Update, weight_row_input
             .before(super::opening::open).in_set(SceneEditorSystemSet::Input))
@@ -134,6 +152,66 @@ pub(super) fn install(app: &mut App) {
                 .after(super::loading::poll_asset_preview_loading)
                 .in_set(SceneEditorSystemSet::Tasks),
         );
+}
+
+fn draw_selected_mesh(
+    editor: Res<SceneEditorState>,
+    state: Res<TreeState>,
+    documents: Res<DocumentState>,
+    media: Res<AssetPreviewWorkspace>,
+    preview: Res<AssetPreviewState>,
+    workspace: Res<VegetationPresetEditorState>,
+    animation: (Option<Res<super::animation::AnimationPreviewRuntime>>, Option<Res<super::animation::WeightBinding>>),
+    transforms: Query<(&GlobalTransform, &InheritedVisibility)>,
+    mut gizmos: Gizmos<MeshSelectionGizmos>,
+) {
+    use super::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
+    if !editor.open || editor.close_requested || !preview.render_visible
+        || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+    {
+        return;
+    }
+    let Some(path) = central_glb(&media, workspace.active_tab) else { return; };
+    let Some(model) = preview.model.as_ref().filter(|model| model.target == AssetPreviewModelTarget::Scene0) else { return; };
+    let Some(FocusTarget::Node(index)) = media.expanded.as_ref().and_then(|tab|
+        state.focus_target(documents.asset_root(), path, model.generation, tab.id))
+    else { return; };
+    let Some(node) = model.scene_nodes.get(&index) else { return; };
+    let Some(bounds) = node.local_bounds else { return; };
+    let visible_transform = |entity| transforms.get(entity).ok().filter(|(_, visible)| visible.get()).map(|(transform, _)| transform);
+    let Some(transform) = visible_transform(node.entity).or_else(|| {
+        // 内嵌动画显示已发布姿态的实例，原 Scene0 暂时隐藏。通过同代索引定位显示中的网格节点。
+        let (runtime, binding) = animation.0.as_deref().zip(animation.1.as_deref())?;
+        runtime.weight_frame_root(binding, path)?;
+        if runtime.in_place_hidden_scene != preview.scene_root()
+            || binding.identity.as_ref()?.embedded_generation != Some(model.generation)
+        { return None; }
+        visible_transform(binding.node(runtime.front, index)?)
+    }) else { return; };
+
+    // 复用已发布的节点图元范围和公共选择框，单击只查当前节点，不扫描模型、不替换材质。
+    let affine = transform.affine();
+    let center = affine.transform_point3((bounds.minimum + bounds.maximum) * 0.5);
+    let half = (bounds.maximum - bounds.minimum) * 0.5;
+    let axes = [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z]
+        .map(|axis| affine.transform_vector3(axis));
+    if center.is_finite() && axes.iter().all(|axis| axis.is_finite()) {
+        feathrise_scene::author_view::tools::draw_selection(&mut gizmos, &SelectionPreview {
+            target: String::new(),
+            center: center.to_array(),
+            half_axes: axes.map(|axis| axis.to_array()),
+            color: colors::TEXT_ACCENT.to_linear().to_f32_array(),
+        });
+    }
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn selection_line_count(world: &World) -> Option<usize> {
+    use bevy::gizmos::{GizmoAsset, GizmoHandles};
+    let handle = world.get_resource::<GizmoHandles>()?.handles()
+        .get(&std::any::TypeId::of::<MeshSelectionGizmos>())?.as_ref()?;
+    let mesh = world.get_resource::<Assets<GizmoAsset>>()?.get(handle)?;
+    Some(mesh.buffer().buffer().list_positions.len() / 2)
 }
 
 pub(crate) use feathrise_editor_animation_model::media::central_glb;
@@ -448,7 +526,8 @@ fn icon(row: &data::Row, collapsed: bool) -> &'static str {
     match row.kind {
         Scene => "icons/editor/tree_scene.png",
         LooseNodes | LooseAssets => if collapsed { "icons/editor/tree_folder.png" } else { "icons/editor/tree_root.png" },
-        Node | Mesh(_) => "icons/editor/tree_mesh.png",
+        Node => "icons/editor/tool_transform.png",
+        Mesh(_) => "icons/editor/tree_mesh.png",
         Joint | Skin(_) => "icons/editor/tree_file.png",
     }
 }
@@ -510,7 +589,8 @@ impl TreeView<'_> {
         let animation_rows = animation.and_then(|animation| animation_rows(state, animation, self.binding.as_deref()));
         let active = animation.and_then(|animation| animation.current()).and_then(|session| session.selected_node);
         let selected = selected || animation_rows.as_ref().and_then(|rows| rows.node(row)).is_some_and(|node| Some(node) == active)
-            || (!weights_active && animation_rows.is_none() && state.selected_row == Some(raw));
+            || (!weights_active && state.selected_row == Some(raw)
+                && (animation_rows.is_none() || matches!(row.kind, data::Kind::Mesh(_))));
         Some(VisibleRow { raw, depth: row.depth, selected, icon: icon(row, tree.is_collapsed(raw)) })
     }
     pub(crate) fn label(&self, raw: usize, locale: EditorLocale) -> Option<(String, Color)> {
@@ -718,7 +798,7 @@ mod selection_tests {
         ui::gltf_browser::{EditorGltfBrowserState, SceneTreeRootRow, handle_gltf_browser_input, scene_tree_root_row},
         viewport::{LayerCandidateState, SelectedPlacementViewportState},
     };
-    use bevy::{asset::{AssetApp, AssetPlugin}, scene::ScenePlugin, text::TextPlugin};
+    use bevy::{asset::{AssetApp, AssetPlugin}, gizmos::GizmoAsset, scene::ScenePlugin, text::TextPlugin};
     use feathrise_editor_animation_model::{
         data::tests::test_document,
         media::{AssetPreviewModelSession, ExpandedAssetPreview},
@@ -764,6 +844,7 @@ mod selection_tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin, TextPlugin))
             .init_asset::<bevy::world_serialization::WorldAsset>()
             .init_asset::<Image>()
+            .init_asset::<GizmoAsset>() // 正式选择框的资源也在无渲染测试中注册。
             .init_resource::<SceneEditorState>()
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<SceneEditorNumericScrubMouseGuard>()

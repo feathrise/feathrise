@@ -1,6 +1,7 @@
 //! 在独占多节点 GLB 上用真实窗口输入检查通道树、滚动和视图恢复。
 
 use super::*;
+use crate::ui::asset_preview::gltf_tree::{FocusTarget, Slot, TreeState, selection_line_count};
 use bevy::{
     input::{ButtonState, keyboard::Key, mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     ui::RelativeCursorPosition,
@@ -43,6 +44,10 @@ enum Step {
     Fit,
     Fitted,
     Screenshot,
+    MeshSceneTree,
+    MeshPick,
+    MeshSelected,
+    MeshScreenshot,
     CloseTab,
     Closed,
 }
@@ -117,6 +122,16 @@ fn center(world: &World, entity: Entity) -> Option<Vec2> {
 fn row_label(world: &World, button: Entity) -> Option<String> {
     let label = *world.get::<Children>(button)?.first()?;
     Some(world.get::<Text>(label)?.as_str().to_owned())
+}
+
+fn mesh_row(world: &mut World) -> Option<Entity> {
+    world.query::<(Entity, &Text, &ChildOf)>().iter(world)
+        .filter(|(_, text, _)| text.starts_with("网格 0 ") && text.contains("图元"))
+        .find_map(|(_, _, parent)| {
+            let row = world.get::<ChildOf>(parent.parent())?.parent();
+            (world.get::<Slot>(row).is_some()
+                && crate::standalone::validation_fixture::ui_visible(world, row)).then_some(row)
+        })
 }
 
 fn under(world: &World, entity: Entity, parent: Entity) -> bool {
@@ -203,6 +218,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let selected_name = selected_node.and_then(|index| session.document.nodes.get(index)).map(|node| node.name.clone());
         let editable = author.editable();
         let can_edit = author.can_edit_selected();
+        let surface = session.document.nodes.iter().position(|node| node.name == "FixtureSurface");
         let Some(ui) = controls(world) else { return Ok(false); };
         let Some(playback) = center(world, ui.playback) else { return Ok(false); };
         let Some(ruler) = center(world, ui.ruler) else { return Ok(false); };
@@ -326,7 +342,8 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.step = Step::SelectTrack;
             }
             Step::SelectTrack => {
-                let button = row_control::<ChannelName>(world, ui.rows, 1);
+                let button = row_control::<ChannelName>(world, ui.rows, 1)
+                    .filter(|button| crate::standalone::validation_fixture::ui_visible(world, *button));
                 if click_window_button(world, fixture, "TimelineSelectTrackName", |_| button)? {
                     check.step = Step::TrackSelected;
                 }
@@ -500,7 +517,49 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.step = Step::Screenshot;
             }
             Step::Screenshot => {
-                if mode_captured(world)? { check.step = Step::CloseTab; }
+                if mode_captured(world)? { check.step = Step::MeshSceneTree; }
+            }
+            Step::MeshSceneTree => {
+                if fixture.click.is_none() && world.resource::<SceneEditorSidebarState>().scene_tree_visible() {
+                    check.step = Step::MeshPick;
+                } else if click_window_button(world, fixture, "TimelineMeshSceneTree", |world| {
+                    world.query::<(Entity, &SceneEditorSidebarTabButton)>().iter(world)
+                        .find_map(|(entity, tab)| (tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
+                            && crate::standalone::validation_fixture::ui_visible(world, entity)).then_some(entity))
+                })? {
+                    check.step = Step::MeshPick;
+                }
+            }
+            Step::MeshPick => {
+                if click_window_button(world, fixture, "TimelineMeshRow", mesh_row)? {
+                    check.step = Step::MeshSelected;
+                }
+            }
+            Step::MeshSelected => {
+                let index = surface.ok_or("角色夹具缺少实际蒙皮网格节点")?;
+                let media = world.resource::<AssetPreviewWorkspace>();
+                let Some(tab) = media.expanded.as_ref() else { return Ok(false); };
+                let preview = world.resource::<AssetPreviewState>();
+                let Some(model) = preview.model.as_ref() else { return Ok(false); };
+                let selected = world.resource::<TreeState>().focus_target(
+                    &paths.assets, TIMELINE_ANIMATION, model.generation, tab.id);
+                if selected != Some(FocusTarget::Node(index)) { return Ok(false); }
+                let node = model.scene_nodes.get(&index).ok_or("角色网格节点未进入预览实例")?;
+                if node.local_bounds.is_none() || !preview.render_visible {
+                    return Err("选中的角色网格没有正在显示的图元范围".into());
+                }
+                if selection_line_count(world) != Some(12) { return Ok(false); }
+                capture_mode(world, "animation-mesh-selection.png")?;
+                check.step = Step::MeshScreenshot;
+            }
+            Step::MeshScreenshot => {
+                if mode_captured(world)? {
+                    if let Some(proof) = fixture.timeline_tree_proof.as_mut() {
+                        proof["mesh_selection"] = json!({"node": surface, "selection_lines": selection_line_count(world),
+                            "screenshot": "animation-mesh-selection.png"});
+                    }
+                    check.step = Step::CloseTab;
+                }
             }
             Step::CloseTab | Step::Closed => unreachable!(),
         }

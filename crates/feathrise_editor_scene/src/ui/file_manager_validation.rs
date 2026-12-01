@@ -39,7 +39,7 @@ const MOVED_ASSET: &str = "整理目标/move-me.glb";
 enum Stage {
     OpenSource, FixedSelection, FixedBlankContext, FixedBlankEscape, FixedBlankCopy, FixedBlankVerify,
     FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderWait,
-    ReferenceMenu(ReferenceSample), ReferenceResults(ReferenceSample), CloseReferences(ReferenceSample),
+    ReferenceMenu(ReferenceSample), ReferenceResults(ReferenceSample), CloseReferences,
     OpenSecond, SecondReady, TargetUp, TargetEnter, TargetReady,
     CopySelect, CopyCommand, CopyTarget, CopyPaste, CopyWait,
     CheckReferencePreset { repaired: bool }, CutSelect, CutCommand, CutTarget, CutPaste, CutReview, CutWait,
@@ -296,23 +296,28 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::Complete
         }
         Stage::ReferenceMenu(sample) => {
+            if sample != ReferenceSample::Fixed && !activate(world, run, window, source) { return Ok(None); }
             if !asset_references::open(world, run, window, source, sample)? { return Ok(None); }
             Stage::ReferenceResults(sample)
         }
         Stage::ReferenceResults(sample) => {
-            if !asset_references::verify(world, run, source, sample)? { return Ok(None); }
-            Stage::CloseReferences(sample)
-        }
-        Stage::CloseReferences(sample) => {
-            if !asset_references::close(world, run, window, source, sample) { return Ok(None); }
+            if !asset_references::verify(world, run, sample)? { return Ok(None); }
             match sample {
                 ReferenceSample::Fixed => Stage::ReferenceMenu(ReferenceSample::Floating),
                 ReferenceSample::Floating => Stage::ReferenceMenu(ReferenceSample::Unused),
-                ReferenceSample::Unused if std::env::var("FEATHRISE_FILE_MANAGER_REFERENCES_PROBE").as_deref() == Ok("1") => Stage::Complete,
-                ReferenceSample::Unused => Stage::OpenSecond,
+                ReferenceSample::Unused => Stage::CloseReferences,
+            }
+        }
+        Stage::CloseReferences => {
+            if !asset_references::close(world, run, window) { return Ok(None); }
+            if std::env::var("FEATHRISE_FILE_MANAGER_REFERENCES_PROBE").as_deref() == Ok("1") {
+                Stage::Complete
+            } else {
+                Stage::OpenSecond
             }
         }
         Stage::OpenSecond => {
+            if !activate(world, run, window, source) { return Ok(None); }
             if !context_command(world, run, window, Some(source), FileAction::NewWindow)? { return Ok(None); }
             Stage::SecondReady
         }

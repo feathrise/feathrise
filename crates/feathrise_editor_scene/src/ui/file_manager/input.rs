@@ -420,7 +420,7 @@ fn handle_action(state: &mut FileManagerState, id: u64, action: FileAction, requ
     }
     let Some(window) = state.active_mut(id) else { return; };
     match action {
-        FileAction::Minimize => { window.minimized = true; state.focused = None; }
+        FileAction::Minimize => state.minimize(|window| window.id == id),
         FileAction::Maximize => {
             window.maximized = !window.maximized;
             if window.maximized { window.restored_rect = window.rect; window.rect = bounds; }
