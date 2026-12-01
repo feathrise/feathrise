@@ -1,4 +1,4 @@
-//! 创建面板和检查器共用按名称展开的层选择器。检查器的选择仍交回原摆放事务。
+//! 碰撞配置、创建面板和检查器共用下拉交互。检查器的选择仍交回原摆放事务。
 use super::{LayerSelection, OpenCollisionSettings};
 use crate::{
     authoring::EditorAuthoringSession,
@@ -20,8 +20,16 @@ pub(crate) enum Location {
     Creation,
     Inspector,
 }
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Menu {
+    Layer(Location),
+    Response(CollisionLayerId),
+}
 #[derive(Component, Clone, Copy)]
-struct Toggle(Location);
+pub(super) struct ToggleMenu(pub Menu);
+#[derive(Component, Clone, Copy)]
+pub(super) struct DismissMenu;
 #[derive(Component, Clone, Copy)]
 struct Choose(Location, CollisionLayerId);
 #[derive(Component, Clone, Copy)]
@@ -29,7 +37,22 @@ struct Choices(Location);
 #[derive(Component, Clone, Copy)]
 struct Caption(Location);
 #[derive(Resource, Default)]
-struct Expanded(Option<Location>);
+pub(super) struct Expanded(Option<Menu>);
+
+impl Expanded {
+    pub fn response(&self) -> Option<CollisionLayerId> {
+        match self.0 {
+            Some(Menu::Response(layer)) => Some(layer),
+            _ => None,
+        }
+    }
+
+    pub fn close_response(&mut self) {
+        if self.response().is_some() {
+            self.0 = None;
+        }
+    }
+}
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<Expanded>()
@@ -43,7 +66,7 @@ pub(super) fn install(app: &mut App) {
 pub(crate) fn control(location: Location) -> impl Scene {
     bsn! { ~{location} Node { width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(2), flex_shrink: 0.0 }
     Children [
-        InteractionButton ~{Toggle(location)} Node { height: px(26), align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)) }
+        InteractionButton ~{ToggleMenu(Menu::Layer(location))} Node { height: px(26), align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)) }
         BackgroundColor(feathrise_editor_ui::colors::BUTTON_DEV_SMALL_NORMAL)
         Children [ ~{Caption(location)} Text("碰撞层") TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(13) } ]--
         ~{Choices(location)} Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: px(2) }
@@ -54,7 +77,8 @@ fn input(
     mut expanded: ResMut<Expanded>,
     selection: LayerSelection,
     mut creation: ResMut<TerrainObjectsEditorState>,
-    toggles: Query<(&Toggle, &EditorButtonClick), Changed<EditorButtonClick>>,
+    toggles: Query<(&ToggleMenu, &EditorButtonClick), Changed<EditorButtonClick>>,
+    dismissals: Query<&EditorButtonClick, (With<DismissMenu>, Changed<EditorButtonClick>)>,
     choices: Query<(&Choose, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
     for (toggle, click) in &toggles {
@@ -62,12 +86,12 @@ fn input(
             expanded.0 = (expanded.0 != Some(toggle.0)).then_some(toggle.0);
         }
     }
+    if dismissals.iter().any(EditorButtonClick::is_clicked) {
+        expanded.0 = None;
+    }
     for (choice, click) in &choices {
-        if click.is_clicked() {
-            if choice.0 == Location::Creation && selection.available(choice.1) {
-                creation.creation_layer = choice.1;
-            }
-            expanded.0 = None;
+        if click.is_clicked() && choice.0 == Location::Creation && selection.available(choice.1) {
+            creation.creation_layer = choice.1;
         }
     }
 }
@@ -125,7 +149,7 @@ fn present(
         }
     }
     for (entity, place, mut node) in &mut roots {
-        let open = expanded.0 == Some(place.0) && show(place.0);
+        let open = expanded.0 == Some(Menu::Layer(place.0)) && show(place.0);
         super::visible(&mut node, open);
         if !open || !(expanded.is_changed() || catalog.is_changed() || place.is_added()) {
             continue;
@@ -137,6 +161,7 @@ fn present(
             .with_children(|p| {
                 for l in &catalog.layers {
                     let mut button = super::button(p, &font, &l.name, Choose(place.0, l.id));
+                    button.insert(DismissMenu);
                     if place.0 == Location::Inspector {
                         button.insert(SceneEditorPlacementTransformActionButton(
                             PlacementTransformAction::ChooseCollisionLayer(l.id),
