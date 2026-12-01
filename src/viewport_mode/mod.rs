@@ -21,7 +21,7 @@ mod gpu_tests;
 pub(crate) mod window;
 
 pub(crate) use messages::{RequestViewportMode, ViewportModeChanged};
-pub(crate) use preferences::{Completion, ready_to_exit};
+pub(crate) use preferences::{Completion, ready_to_exit, export_save_status};
 pub(crate) use resources::{BuildProfileMenuState, ViewportGeometry, ViewportModeAvailability, ViewportModeState};
 pub(crate) use types::ViewportMode;
 
@@ -74,7 +74,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Compl
             .before(ViewportModeInput))
         .add_systems(
             Update,
-            (ui::input, profile_ui::input, feature_ui::input, compilation::return_when_stopped,
+            (ui::input, feature_ui::route, profile_ui::input, feature_ui::input, compilation::return_when_stopped,
                 systems::apply, systems::apply_profile, systems::apply_backend, systems::apply_features)
                 .chain()
                 .in_set(ViewportModeInput)

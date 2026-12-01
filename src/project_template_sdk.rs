@@ -53,19 +53,19 @@ pub(super) enum SdkSource {
 }
 
 impl SdkSource {
-    pub(super) fn load(configuration_root: &Path) -> Result<Option<Self>, String> {
-        Self::load_checked(configuration_root).map_err(|error| {
+    pub(super) fn load(configuration_root: &Path, editor: Option<&Path>) -> Result<Option<Self>, String> {
+        Self::load_checked(configuration_root, editor).map_err(|error| {
             crate::environment_diagnostics::sdk_configuration_failure(&configuration_root.join(CONFIG_NAME), error)
         })
     }
 
-    fn load_checked(configuration_root: &Path) -> Result<Option<Self>, String> {
+    fn load_checked(configuration_root: &Path, editor: Option<&Path>) -> Result<Option<Self>, String> {
         // 这是 sdk-source.toml 的实际父目录，不一定是解出的模板/字体等静态资源根。
         let file = configuration_root.join(CONFIG_NAME);
         let text = match File::open(&file) {
             Ok(stream) => read_bounded(stream, CONFIG_LIMIT, &file)?,
-            // 无外置配置时直接使用模板的 Cargo 清单和锁。
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            // 源码开发的新工程继承编辑器本地覆盖；发行模板不查找开发机的 Cargo 配置。
+            Err(error) if error.kind() == ErrorKind::NotFound => return editor.map(Self::from_editor).transpose().map(Option::flatten),
             Err(error) => return Err(format!("SDK 来源配置不可读（{}）：{error}", file.display())),
         };
         Self::parse_configuration(&text, &file).map(Some)
@@ -77,7 +77,39 @@ impl SdkSource {
         if configuration.format != 1 {
             return Err(format!("SDK 来源配置版本不支持：{}", configuration.format));
         }
-        match configuration.source {
+        Self::from_source(configuration.source, file)
+    }
+
+    fn from_editor(editor: &Path) -> Result<Option<Self>, String> {
+        let Some(file) = manifest::local_cargo_config(editor)? else { return Ok(None); };
+        let cargo = read_manifest(&file)?;
+        let patches = cargo.get("patch").and_then(|patch| patch.get("crates-io"))
+            .ok_or_else(|| format!("本地联调配置缺少 patch.crates-io：{}", file.display()))?;
+        let local_path = |package: &str| -> Result<PathBuf, String> {
+            let dependency = patches.get(package).ok_or_else(|| format!("本地联调配置缺少 {package}：{}", file.display()))?;
+            let path = dependency.get("path").and_then(Value::as_str)
+                .filter(|_| dependency.get("git").is_none())
+                .ok_or_else(|| format!("本地联调的 {package} 必须使用 path：{}", file.display()))?;
+            // Cargo include 中的相对 path 仍以编辑器根解析，不以 .cargo/ 为基准。
+            editor.join(path).canonicalize().map_err(|error| format!("本地联调的 {package} 目录不可读：{error}"))
+        };
+        let root = local_path("feathrise_runtime")?;
+        let first_patch = local_path(PATCHES[0].0)?;
+        let patch_root = first_patch.parent().ok_or("本地补丁缺少所在目录")?;
+        let source = Self::from_source(SourceConfiguration::Path {
+            path: super::toml_path(&root)?, patch_path: Some(super::toml_path(patch_root)?),
+        }, &file)?;
+        // 不允许工程只覆盖部分补丁，或新建时悄悄换成编辑器未采用的同名仓库。
+        for (package, directory) in PATCHES {
+            if local_path(package)? != patch_root.join(directory).canonicalize().map_err(|error| error.to_string())? {
+                return Err(format!("本地联调的 {package} 不属于同一补丁仓：{}", file.display()));
+            }
+        }
+        Ok(Some(source))
+    }
+
+    fn from_source(source: SourceConfiguration, file: &Path) -> Result<Self, String> {
+        match source {
             SourceConfiguration::Path { path, patch_path } => {
                 let configuration_root = file.parent().ok_or("SDK 配置缺少所在目录")?;
                 validate_text(&path, "SDK 本地路径", 4096)?;

@@ -4,6 +4,7 @@
 use super::{ViewportMode, ViewportModeState};
 use crate::user_preferences::{publish_checked, read_optional};
 use crate::{native_play::{ProjectBuildBackend, ProjectBuildFeatures}, project::{Project, ProjectContext}};
+use crate::project_export::types::ExportOptions;
 use feathrise_editor_core::{ProjectBuildProfile, ProjectLaunchSettings};
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
@@ -24,6 +25,8 @@ struct Stored {
     features: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_features: Option<bool>,
+    #[serde(default)]
+    export: ExportOptions,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -32,6 +35,7 @@ struct Selection {
     profile: ProjectBuildProfile,
     backend: ProjectBuildBackend,
     features: ProjectBuildFeatures,
+    export: ExportOptions,
 }
 
 struct Store {
@@ -56,6 +60,7 @@ impl Store {
             profile: stored.profile,
             backend: stored.backend,
             features: ProjectBuildFeatures::new(stored.default_features.unwrap_or(true), stored.features),
+            export: stored.export,
         };
         Ok(Some((selection, bytes)))
     }
@@ -89,6 +94,7 @@ impl Store {
             backend: selection.backend,
             features: selection.features.names().to_vec(),
             default_features: (!selection.features.default_enabled()).then_some(false),
+            export: selection.export.clone(),
         })
         .map_err(|error| error.to_string())?;
         bytes.push(b'\n');
@@ -216,18 +222,25 @@ pub(super) fn install(app: &mut App, project: &Project) -> Completion {
     })
     .insert_resource(selection.backend)
     .insert_resource(selection.features)
+    .insert_resource(selection.export.clone())
     .init_resource::<ProjectLaunchSettings>()
     .insert_non_send(Runtime(Rc::clone(&state)))
     .add_systems(Last, capture_and_poll);
     // 先于代码监听和首次工程预览恢复，让第一次构建直接采用工程保存的配置。
     app.world_mut().resource_mut::<ProjectLaunchSettings>().profile = selection.profile;
+    if !selection.export.destination.is_empty()
+        && let Some(mut export) = app.world_mut().get_resource_mut::<crate::project_export::resources::ExportState>() {
+        export.destination = selection.export.destination;
+    }
     Completion(state)
 }
 
 fn capture_and_poll(mut mode: ResMut<ViewportModeState>, launch: Res<ProjectLaunchSettings>,
-    backend: Res<ProjectBuildBackend>, features: Res<ProjectBuildFeatures>, runtime: NonSend<Runtime>) {
+    backend: Res<ProjectBuildBackend>, features: Res<ProjectBuildFeatures>, runtime: NonSend<Runtime>,
+    mut export: ResMut<ExportOptions>, export_state: Option<Res<crate::project_export::resources::ExportState>>) {
+    if let Some(export_state) = export_state { export.destination.clone_from(&export_state.destination); }
     let mut state = runtime.0.borrow_mut();
-    state.capture(Selection { mode: mode.selected, profile: launch.profile, backend: *backend, features: features.clone() });
+    state.capture(Selection { mode: mode.selected, profile: launch.profile, backend: *backend, features: features.clone(), export: export.clone() });
     state.advance();
     if let Some(error) = state.error() {
         let message = format!("工程启动配置尚未保存：{error}");
@@ -248,6 +261,12 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
         profile: world.resource::<ProjectLaunchSettings>().profile,
         backend: *world.resource::<ProjectBuildBackend>(),
         features: ProjectBuildFeatures::selected(world),
+        export: world.get_resource::<ExportOptions>().cloned().map(|mut options| {
+            if let Some(export) = world.get_resource::<crate::project_export::resources::ExportState>() {
+                options.destination.clone_from(&export.destination);
+            }
+            options
+        }).unwrap_or_default(),
     });
     if retry {
         state.failure = None;
@@ -259,6 +278,15 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
         return Err(format!("工程启动配置未保存：{error}"));
     }
     Ok(!state.dirty() && state.job.is_none())
+}
+
+/// 导出与预览共用原子保存队列，但导出配置不参与预览的构建身份。
+pub(crate) fn export_save_status(world: &World) -> String {
+    let Some(runtime) = world.get_non_send::<Runtime>() else { return String::new(); };
+    let state = runtime.0.borrow();
+    if let Some(error) = state.error() { format!("配置尚未保存：{error}") }
+    else if state.dirty() || state.job.is_some() { "正在保存到工程配置…".into() }
+    else { "已自动保存到当前工程".into() }
 }
 
 impl Completion {
@@ -327,6 +355,26 @@ mod tests {
         assert!(!reopened.features.default_enabled());
         assert_eq!(reopened.features.names(), ["alpha", "beta"]);
         assert_eq!(reopened.backend, ProjectBuildBackend::Native);
+    }
+
+    #[test]
+    fn export_options_reopen_per_project_without_changing_preview_choices() {
+        use crate::project_export::types::AssetMode;
+        let first = ProjectFixture::new();
+        let other = ProjectFixture::new();
+        let mut store = Store::for_project(&first.project).unwrap();
+        let preview = store.selection.features.clone();
+        store.selection.export = ExportOptions { destination: "D:/导出目录/发布 包".into(), assets: AssetMode::Pak,
+            profile: ProjectBuildProfile::Debug, backend: ProjectBuildBackend::Dx,
+            default_features: false, features: vec!["alpha".into(), "beta".into()] };
+        store.save().unwrap();
+        let reopened = Store::for_project(&first.project).unwrap();
+        assert_eq!(reopened.selection.export, store.selection.export);
+        assert_eq!(reopened.selection.features, preview);
+        assert_eq!(reopened.selection.profile, ProjectBuildProfile::Debug);
+        assert_eq!(reopened.selection.backend, ProjectBuildBackend::Native);
+        assert_eq!(Store::for_project(&other.project).unwrap().selection.export, ExportOptions::default());
+        assert!(!other.project.root.join(".feathrise/launch.json").exists());
     }
 
     #[test]
@@ -460,10 +508,15 @@ mod tests {
         app.add_plugins(TaskPoolPlugin::default());
         let completion = install(&mut app, &fixture.project);
         app.insert_resource(ProjectBuildBackend::Dx);
+        app.world_mut().resource_mut::<ExportOptions>().assets = crate::project_export::types::AssetMode::Pak;
         app.update();
         // 在第一份写入尚可能在途时再变配置，收口必须落盘末次完整选择。
         app.world_mut().resource_mut::<ProjectLaunchSettings>().profile = ProjectBuildProfile::Release;
         app.world_mut().resource_mut::<ViewportModeState>().selected = ViewportMode::EmbeddedWorld;
+        let final_export = ExportOptions { destination: "D:/末次目录/发布".into(),
+            assets: crate::project_export::types::AssetMode::Embedded, profile: ProjectBuildProfile::Debug,
+            backend: ProjectBuildBackend::Dx, default_features: false, features: vec!["raytracing".into()] };
+        app.insert_resource(final_export.clone());
         app.update();
         completion.finish().unwrap();
         let mut reopened = App::new();
@@ -471,6 +524,7 @@ mod tests {
         assert_eq!(ProjectBuildBackend::selected(reopened.world()), ProjectBuildBackend::Dx);
         assert_eq!(reopened.world().resource::<ProjectLaunchSettings>().profile, ProjectBuildProfile::Release);
         assert_eq!(reopened.world().resource::<ViewportModeState>().selected, ViewportMode::EmbeddedWorld);
+        assert_eq!(*reopened.world().resource::<ExportOptions>(), final_export);
         completion.finish().unwrap();
     }
 }

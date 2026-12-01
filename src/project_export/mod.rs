@@ -6,7 +6,7 @@ mod package;
 mod systems;
 pub(crate) mod types;
 pub(crate) mod ui;
-mod components;
+pub(crate) mod components;
 mod worker;
 #[cfg(all(feature = "validation", windows))]
 pub(crate) mod validation;
@@ -31,6 +31,7 @@ impl ProjectExportPlugin {
 impl Plugin for ProjectExportPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(resources::ExportState::new(&self.project))
+            .init_resource::<types::ExportOptions>()
             .insert_resource(resources::ExportSettings { project: self.project.clone(), target: self.target.clone() })
             .init_non_send::<resources::ExportRuntime>()
             .add_message::<messages::OpenExportDialog>()
@@ -51,6 +52,8 @@ impl Plugin for ProjectExportPlugin {
                 .before(feathrise_editor_core::SceneEditorSystemSet::Input))
             .add_systems(Update, ui::present.after(ExportInput));
         ui::install(app);
+        let destination = app.world().resource::<types::ExportOptions>().destination.clone();
+        if !destination.is_empty() { app.world_mut().resource_mut::<resources::ExportState>().destination = destination; }
     }
 }
 

@@ -1,6 +1,6 @@
-//! 导出浮窗的输入释放与有界状态投影回归，不以普通编译代替实窗验收。
+//! 导出浮窗的输入释放和失败日志回归，不以普通编译代替实窗验收。
 
-use super::{resources::ExportOverlayState, systems::visible_status};
+use super::resources::ExportOverlayState;
 use super::super::{components::*, messages::{CancelExport, RequestExport}, resources::ExportState};
 use bevy::{ecs::message::MessageCursor, input_focus::InputFocus, prelude::*, text::EditableText};
 
@@ -8,6 +8,7 @@ fn input_app(working: bool) -> App {
     let mut app = App::new();
     app.insert_resource(ExportState { open: true, destination: "D:/中文工程/output".into(),
         status: "准备导出".into(), failed: None, receipt: None, revision: 1, working })
+        .init_resource::<super::super::types::ExportOptions>()
         .init_resource::<InputFocus>().init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<feathrise_editor_core::EditorTextInputGuard>()
         .init_resource::<feathrise_editor_core::EditorHostOverlay>()
@@ -61,7 +62,7 @@ fn cancel_waits_for_the_real_background_busy_gate_before_closing() {
 #[test]
 fn busy_export_does_not_accept_a_second_start_or_an_edited_destination() {
     let mut app = input_app(true);
-    app.world_mut().spawn((ExportAction::Start, feathrise_editor_ui::EditorButtonClick::triggered()));
+    let button = app.world_mut().spawn((ExportAction::Start, feathrise_editor_ui::EditorButtonClick::triggered())).id();
     app.update();
     let field = app.world_mut().query_filtered::<Entity, With<ExportDestination>>().single(app.world()).unwrap();
     app.world_mut().get_mut::<EditableText>(field).unwrap().editor.set_text("D:/另一个输出");
@@ -69,6 +70,14 @@ fn busy_export_does_not_accept_a_second_start_or_an_edited_destination() {
     let mut cursor = MessageCursor::<RequestExport>::default();
     assert_eq!(cursor.read(app.world().resource::<Messages<RequestExport>>()).count(), 0);
     assert_eq!(app.world().resource::<ExportState>().destination, "D:/中文工程/output");
+    let frozen = app.world().resource::<super::super::types::ExportOptions>().clone();
+    for action in [ExportAction::Assets(super::super::types::AssetMode::Embedded),
+        ExportAction::Profile(feathrise_editor_core::ProjectBuildProfile::Debug),
+        ExportAction::Backend(crate::native_play::ProjectBuildBackend::Dx)] {
+        *app.world_mut().get_mut::<ExportAction>(button).unwrap() = action;
+        app.update();
+        assert_eq!(*app.world().resource::<super::super::types::ExportOptions>(), frozen, "构建中不能改写冻结配置");
+    }
 }
 
 #[test]
@@ -87,12 +96,25 @@ fn export_overlay_keeps_one_release_frame_and_picker_ownership() {
 }
 
 #[test]
-fn export_error_projection_preserves_utf8_and_full_short_error() {
-    let error = "输出目录不可写：D:/中文工程/output";
-    assert_eq!(visible_status(error), error);
-    let long = "中文路径/".repeat(600);
-    let visible = visible_status(&long);
-    assert!(visible.len() < 2150);
-    assert!(visible.ends_with("…（完整输出见日志）"));
-    assert!(long.starts_with(visible.split('…').next().unwrap()));
+fn directory_error_is_logged_once_without_replacing_build_diagnostics() {
+    use crate::project_log::{LogDecoder, LogSource, LogTaskKind};
+    let mut app = input_app(false);
+    let (_, probe) = crate::project_log::fixture_log_probe("导出目录错误夹具");
+    let channel = probe.channel();
+    let sink = channel.begin_task(LogTaskKind::Export);
+    let mut decoder = LogDecoder::new(Some(sink), LogSource::Stderr);
+    decoder.write("原有完整构建诊断\n".as_bytes());
+    decoder.finish();
+    app.insert_resource(channel);
+    let button = app.world_mut().spawn((ExportAction::Browse, feathrise_editor_ui::EditorButtonClick::triggered())).id();
+    app.update();
+    app.world_mut().get_mut::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().invalidate();
+    let events = probe.drain();
+    let original = events.iter().find(|event| event.text == "原有完整构建诊断").unwrap();
+    let error = events.iter().find(|event| event.text.contains("当前窗口尚未准备好")).unwrap();
+    assert_eq!(error.target, LogTaskKind::Export);
+    assert_eq!(error.task, original.task, "目录错误不能换代隐藏已有构建输出");
+    assert!(app.world().resource::<ExportState>().failed.is_some());
+    app.update();
+    assert!(probe.drain().is_empty(), "错误不能在每帧重复写入");
 }

@@ -3,7 +3,7 @@
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{Plan, Phase, evidence, resources::Scenario};
-use super::super::{components::{ExportAction, ExportProfile}, resources::ExportState};
+use super::super::{components::{ExportAction, ExportFeatureHost, ExportLogHost}, resources::ExportState, types::ExportOptions};
 use bevy::{prelude::*, tasks::{IoTaskPool, futures::check_ready}, window::WindowCloseRequested};
 use feathrise_editor_scene::standalone::{self, embedded_validation as author};
 use serde_json::{Value, json};
@@ -53,9 +53,10 @@ pub(super) fn drive(world: &mut World) {
             eprintln!("FEATHRISE_EXPORT_VALIDATION_FAILED {error}");
             let failed_phase = format!("{:?}",plan.phase);
             plan.proofs.push(json!({"stage":"actual_ui_failure_snapshot","phase":failed_phase,"ui":diagnostic(world)}));
-            plan.error = Some(error);
-            // 错误报告同样独占落盘并走真实关闭事务；不得把失败轮覆盖为成功。
-            report(&mut plan);
+            let capturing = plan.phase == Phase::CaptureFailure;
+            if plan.error.is_none() { plan.error = Some(error); }
+            // 失败也保留真实窗口；截图失败时直接收口，不能递归截图或改写原失败结果。
+            if capturing { report(&mut plan); } else { plan.advance(Phase::CaptureFailure); }
         }
     });
 }
@@ -63,12 +64,25 @@ pub(super) fn drive(world: &mut World) {
 fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
     if let Phase::Custom(phase) = plan.phase { return super::custom::advance(world, plan, phase); }
     match plan.phase {
+        Phase::CaptureFailure if plan.frames > 4 => {
+            if let Some(capture) = evidence::screenshot(world, plan, "export-failed.png")? {
+                plan.proofs.push(json!({"stage":"actual_failure_dialog_gpu",
+                    "log":crate::project_log::export_validation_probe(world),"capture":capture}));
+                report(plan);
+            }
+        }
         Phase::OpenScene if plan.frames > 25 => {
             world.write_message(crate::viewport_mode::RequestViewportMode(crate::viewport_mode::ViewportMode::SavedWorld));
             standalone::request_open_scene(world, "M1-SAMPLE")?;
             plan.advance(Phase::WaitScene);
         }
         Phase::WaitScene if standalone::preview_ready_for(world, "M1-SAMPLE") => {
+            // 在输入前记录真实窗口归属；内部驱动也保留工程、进程与标题证据，便于并行验收审计。
+            let title = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>().single(world)
+                .map_err(|_| "导出验收未找到唯一作者主窗口")?.title.clone();
+            if !title.contains(&plan.project.name) { return Err("作者窗口标题尚未对应本轮夹具工程".into()); }
+            plan.proofs.push(json!({"stage":"owned_editor_window","process_id":std::process::id(),
+                "project_root":plan.project.root,"project_name":plan.project.name,"window_title":title}));
             plan.baseline = Some(serde_json::to_value(author::probe(world)?).map_err(|error| error.to_string())?);
             author::request_cuboid(world, [7.0, 1.0, -2.0])?;
             plan.advance(Phase::WaitDraft);
@@ -97,26 +111,48 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             if opened && let Some(button) = pulse_text(world, "导出工程…") {
                 plan.pulse = Some(button);
                 plan.proofs.push(json!({"stage":"original_export_menu_pressed","entity":button.to_bits()}));
-                plan.advance(Phase::CaptureDialog);
+                plan.advance(Phase::ChooseOptions);
             }
+        }
+        Phase::ChooseOptions if plan.frames > 4 && world.resource::<ExportState>().open => {
+            use feathrise_editor_core::ProjectBuildProfile;
+            use crate::native_play::ProjectBuildBackend;
+            let options = world.resource::<ExportOptions>().clone();
+            let action = if options.profile != ProjectBuildProfile::Debug { Some(ExportAction::Profile(ProjectBuildProfile::Debug)) }
+                else if options.assets != plan.assets { Some(ExportAction::Assets(plan.assets)) }
+                else if options.backend != ProjectBuildBackend::Native { Some(ExportAction::Backend(ProjectBuildBackend::Native)) }
+                else { None };
+            if let Some(action) = action {
+                if let Some(button) = pulse_export(world, action) { plan.pulse = Some(button); }
+                return Ok(());
+            }
+            if plan.feature_choice {
+                let menu_open = world.resource::<crate::viewport_mode::BuildProfileMenuState>().features_open();
+                if !options.features.iter().any(|name|name == "export_validation_choice") {
+                    let label = if menu_open { "□ export_validation_choice" } else { "特性 ▼" };
+                    if let Some(button) = pulse_text(world, label) { plan.pulse = Some(button); }
+                    return Ok(());
+                }
+                if menu_open {
+                    if let Some(button) = pulse_text(world, "特性 (1) ▼") { plan.pulse = Some(button); }
+                    return Ok(());
+                }
+            }
+            plan.proofs.push(json!({"stage":"original_export_options_selected","options":options,"feature_applied_immediately":plan.feature_choice}));
+            plan.advance(Phase::CaptureDialog);
         }
         Phase::CaptureDialog if plan.frames > 4 && world.resource::<ExportState>().open => {
             let expected = crate::project::display_path(&plan.project.root.join("output"));
             if world.resource::<ExportState>().destination != expected {
                 return Err("导出面板未将当前工程output设置为默认目录".into());
             }
-            let profile = world.get_resource::<feathrise_editor_core::ProjectLaunchSettings>()
-                .map_or(feathrise_editor_core::ProjectBuildProfile::Debug, |launch| launch.profile);
-            let expected_profile = format!("构建配置：{}（沿用顶栏选择）", profile.label());
-            let profiles: Vec<_> = world.query_filtered::<(Entity, &Text, &ComputedNode), With<ExportProfile>>().iter(world)
-                .filter(|(entity,text,node)|text.as_str() == expected_profile && node.size().min_element() > 2.
-                    && visible_node(world,*entity)).map(|(entity,text,node)|json!({"entity":entity.to_bits(),
-                        "text":text.as_str(),"computed_size":node.size().to_array()})).collect();
-            // 只观察原正文实际布局；文字为空或被压成零宽时不采图冒充配置已经呈现。
-            if profiles.len() != 1 { return Ok(()); }
+            let hosts: Vec<_> = world.query_filtered::<(Entity, &ComputedNode), Or<(With<ExportFeatureHost>, With<ExportLogHost>)>>()
+                .iter(world).filter(|(entity,node)|node.size().min_element() > 2. && visible_node(world,*entity))
+                .map(|(entity,node)|json!({"entity":entity.to_bits(),"computed_size":node.size().to_array()})).collect();
+            if hosts.len() != 2 || crate::viewport_mode::export_save_status(world) != "已自动保存到当前工程" { return Ok(()); }
             if let Some(capture) = evidence::screenshot(world, plan, "export-dialog.png")? {
                 plan.proofs.push(json!({"stage":"default_output_and_actual_dialog_gpu","destination":expected,
-                    "profile":profiles[0],"capture":capture}));
+                    "options":world.resource::<ExportOptions>().clone(),"shared_hosts":hosts,"capture":capture}));
                 plan.advance(Phase::Start);
             }
         }
@@ -128,6 +164,16 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             }
         }
         Phase::Exporting => {
+            if !plan.proofs.iter().any(|proof| proof["stage"] == "actual_export_log_gpu") {
+                let log = crate::project_log::export_validation_probe(world);
+                if (log["has_build_output"] == true && log["panel_fits_host"] == true && log["visible_text"] == true)
+                    || plan.screenshot.is_some() {
+                    if let Some(capture) = evidence::screenshot(world, plan, "export-building.png")? {
+                        plan.proofs.push(json!({"stage":"actual_export_log_gpu","log":log,"capture":capture}));
+                    }
+                    return Ok(());
+                }
+            }
             let state = world.resource::<ExportState>();
             if let Some(error) = &state.failed { return Err(format!("真实工程导出失败：{error}")); }
             if state.busy() { return Ok(()); }

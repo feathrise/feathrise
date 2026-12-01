@@ -30,10 +30,19 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 
 fn scenario(target: &Path, work: &Path, selected: Scenario, evidence: &mut Value) -> Result<(), String> {
     let repository = crate::project_template_root().canonicalize().map_err(|error|error.to_string())?;
-    let label = "导出自有工程";
-    let root = crate::project_template::create_with_control(&work.join(label), label, &repository, &BuildControl::default())?;
+    let label = "bevy_learn5_3d-导出验收";
+    // 夹具目录保持固定归属；窗口名称复用原验收入口，支持启动者标明工作树和用途。
+    let name = crate::native_validation::fixture_project_name(label);
+    let root = crate::project_template::create_with_control(&work.join(label), &name, &repository, &BuildControl::default())?;
     evidence["project_root"] = json!(root);
     crate::native_validation::prepare_workspace_fixture(&root, label)?;
+    // 空特性只用于验收原选择器、即时保存及真实命令穿透，不改变夹具的运行内容。
+    let manifest = root.join("Cargo.toml");
+    let mut cargo: toml::Value = toml::from_str(&fs::read_to_string(&manifest).map_err(|error|error.to_string())?)
+        .map_err(|error|error.to_string())?;
+    cargo.get_mut("features").and_then(toml::Value::as_table_mut).ok_or("验收模板缺少工程特性表")?
+        .insert("export_validation_choice".into(), toml::Value::Array(Vec::new()));
+    fs::write(&manifest, toml::to_string_pretty(&cargo).map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
     owned_scenario(target, work, &root, selected, false, &BuildControl::default(), evidence)
 }
 
@@ -45,6 +54,8 @@ pub(crate) fn run_owned_project(target: &Path, work: &Path, root: &Path, control
 }
 
 fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, saved_author_tools: bool, control: &BuildControl, evidence: &mut Value) -> Result<(), String> {
+    let assets = super::resources::asset_mode()?;
+    evidence["asset_mode"] = json!(assets);
     // 不接受任意已有工程；父级独占归属、正式夹具来源和规范化父子路径必须全部匹配。
     let project = embedded::code_iteration_owner(root)?;
     if project.root != root || project.root.parent() != Some(work) {
@@ -65,7 +76,8 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     let child_report = output.join("editor-report.json");
     write_new(&root.join(OWNER_FILE), &serde_json::to_vec_pretty(&json!({
         "schema":1,"purpose":PURPOSE,"project_id":project.id,"project_root":root,"report":child_report,
-        "fixture_source":"formal-empty-template+owned-neutral-author-fixture","scenario":selected.label()
+        "fixture_source":"formal-empty-template+owned-neutral-author-fixture","scenario":selected.label(),"assets":assets,
+        "feature_choice":!saved_author_tools
     })).map_err(|error|error.to_string())?)?;
     let before = embedded::code_iteration_asset_hashes(&root)?;
     evidence["asset_files_before"] = json!(before.len());
@@ -74,6 +86,7 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     command.args(["--native-editor", "--project"]).arg(&root).arg("--target-dir").arg(target)
         .env("FEATHRISE_EXPORT_VALIDATION_REPORT", &child_report)
         .env("FEATHRISE_EXPORT_VALIDATION_SCENARIO", selected.label())
+        .env("FEATHRISE_EXPORT_VALIDATION_ASSETS", serde_json::to_value(assets).unwrap().as_str().unwrap())
         .env("FEATHRISE_PREFERENCES_FILE", output.join("isolated-preferences.json"));
     crate::native_validation::isolate_author_command(&mut command, &output)?;
     println!("FEATHRISE_EXPORT_VALIDATION_COORDINATOR editor {}", root.display());
@@ -93,6 +106,10 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
         return Err("原作者导出进程退出、资产字节或启动设置保护检查失败".into());
     }
     verify_editor(&child, &root, &project.id, &output, selected)?;
+    let launch = read_json(&project.context.checked_launch_settings_file()?, 64 * 1024)?;
+    if launch["export"]["assets"] != json!(assets) || launch["export"]["profile"] != "debug"
+        || launch["export"]["backend"] != "cargo" { return Err("导出选择未通过原偏好队列实际落盘".into()); }
+    evidence["persisted_export_options"] = launch["export"].clone();
     let exported = root.join(if selected == Scenario::CustomCancelRetry { custom::DIRECTORY } else { "output" });
     let (inventory, marker) = package::verify(&exported, &project.id, &project.package)?;
     evidence["default_output"] = json!(root.join("output"));

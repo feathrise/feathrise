@@ -65,6 +65,14 @@ impl Fixture {
         export_bundle(&self.project, &self.bundle, destination, &self.target, control, &sender)
     }
 
+    fn export_mode(&self, mode: crate::project_export::types::AssetMode) -> Result<ExportReceipt, String> {
+        let control = BuildControl::default();
+        let (sender, _) = mpsc::sync_channel(32);
+        let embedding = (mode == crate::project_export::types::AssetMode::Embedded)
+            .then(|| delivery::prepare_embedded(&self.project, &self.target, &control).unwrap());
+        export_selected_bundle(&self.project, &self.bundle, &self.output(), &self.target, &control, &sender, mode, embedding.as_ref())
+    }
+
     fn output(&self) -> PathBuf { self.project.root.join("output") }
 
     fn player_data(&self) -> PathBuf {
@@ -110,6 +118,80 @@ fn default_output_contains_complete_saved_runtime_without_source_or_author_data(
 }
 
 const STAGE_NAME: &str = ".feathrise-export-stage-owner";
+
+/// 从真实导出索引按偏移读回字节，独立核对增量引用，而非只看成功回执。
+fn pak_file(output: &Path, path: &str) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let index: serde_json::Value = serde_json::from_slice(&fs::read(output.join("asset-delivery.json")).unwrap()).unwrap();
+    let entry = index["files"].as_array().unwrap().iter()
+        .find(|entry| Path::new(entry["record"]["path"].as_str().unwrap()) == Path::new(path))?;
+    let mut input = fs::File::open(output.join(entry["archive"].as_str().unwrap())).unwrap();
+    input.seek(SeekFrom::Start(entry["offset"].as_u64().unwrap())).unwrap();
+    let mut bytes = vec![0; entry["record"]["bytes"].as_u64().unwrap() as usize];
+    input.read_exact(&mut bytes).unwrap();
+    Some(bytes)
+}
+
+#[test]
+fn pak_updates_reuse_unchanged_archives_and_remove_deleted_assets() {
+    use crate::project_export::types::AssetMode;
+    let fixture = Fixture::new();
+    let control = BuildControl::default();
+    fixture.export_mode(AssetMode::Pak).unwrap();
+    let output = fixture.output();
+    assert!(!output.join("assets").exists() && !output.join("secondary").exists());
+    assert_eq!(pak_file(&output, "assets/config.json").unwrap(), b"{\"value\":1}");
+    let base = fs::read(output.join("assets-base.pak")).unwrap();
+    fixture.export_mode(AssetMode::Pak).unwrap();
+    assert_eq!(fs::read(output.join("assets-base.pak")).unwrap(), base);
+    assert_eq!(fs::read_dir(&output).unwrap().filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "pak")).count(), 1);
+
+    fs::write(fixture.project.root.join("assets/config.json"), b"changed").unwrap();
+    fs::write(fixture.project.root.join("assets/new.txt"), b"added").unwrap();
+    fs::remove_file(fixture.project.root.join("secondary/models/mesh.glb")).unwrap();
+    fixture.export_mode(AssetMode::Pak).unwrap();
+    assert_eq!(fs::read(output.join("assets-base.pak")).unwrap(), base);
+    assert_eq!(pak_file(&output, "assets/config.json").unwrap(), b"changed");
+    assert_eq!(pak_file(&output, "assets/new.txt").unwrap(), b"added");
+    assert!(pak_file(&output, "secondary/models/mesh.glb").is_none());
+    let before = manifest::verify(&output, &fixture.project, &control, false).unwrap();
+    let cancelled = BuildControl::default(); cancelled.cancel();
+    let (sender, _) = mpsc::sync_channel(32);
+    assert!(export_selected_bundle(&fixture.project, &fixture.bundle, &output, &fixture.target,
+        &cancelled, &sender, AssetMode::Pak, None).is_err());
+    assert_eq!(manifest::verify(&output, &fixture.project, &control, false).unwrap().marker.export_id, before.marker.export_id);
+
+    // 还原文件写入新的当前引用，不能被上次补丁遮蔽；切回外置也删除旧 PAK。
+    fs::write(fixture.project.root.join("assets/config.json"), b"{\"value\":1}").unwrap();
+    fixture.export_mode(AssetMode::Pak).unwrap();
+    assert_eq!(pak_file(&output, "assets/config.json").unwrap(), b"{\"value\":1}");
+    fixture.export_mode(AssetMode::External).unwrap();
+    assert!(!output.join("asset-delivery.json").exists() && !output.join("assets-base.pak").exists());
+    assert_eq!(fs::read(output.join("assets/new.txt")).unwrap(), b"added");
+}
+
+#[test]
+fn embedded_delivery_uses_frozen_snapshot_without_loose_assets_and_preserves_previous_on_change() {
+    use crate::project_export::types::AssetMode;
+    let fixture = Fixture::new();
+    fixture.export_mode(AssetMode::Embedded).unwrap();
+    let output = fixture.output();
+    assert!(!output.join("assets").exists() && !output.join("secondary").exists());
+    assert!(!output.join("asset-delivery.json").exists() && !output.join("assets-base.pak").exists());
+    let control = BuildControl::default();
+    let before = manifest::verify(&output, &fixture.project, &control, false).unwrap();
+    assert_eq!(before.marker.asset_mode, AssetMode::Embedded);
+    assert!(before.marker.asset_manifest_sha256.is_some());
+    let snapshot = delivery::prepare_embedded(&fixture.project, &fixture.target, &control).unwrap();
+    assert!(snapshot.source.join("assets-base.pak").is_file());
+    fs::write(fixture.project.root.join("assets/config.json"), b"changed after compile").unwrap();
+    let (sender, _) = mpsc::sync_channel(32);
+    let error = export_selected_bundle(&fixture.project, &fixture.bundle, &output, &fixture.target,
+        &control, &sender, AssetMode::Embedded, Some(&snapshot)).unwrap_err();
+    assert!(error.contains("嵌入构建期间已保存资产变化"));
+    assert_eq!(manifest::verify(&output, &fixture.project, &control, false).unwrap().marker.export_id, before.marker.export_id);
+}
 
 #[test]
 fn independently_moved_package_keeps_exact_relative_identity_and_hashes() {

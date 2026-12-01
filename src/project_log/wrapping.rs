@@ -19,6 +19,7 @@ pub(super) struct LogWrapLayout {
 
 #[derive(Default)]
 pub(super) struct WrapCache {
+    task_filter: Option<super::types::LogTaskKind>,
     font: Option<TextFont>,
     width: f32,
     scale: f32,
@@ -66,10 +67,12 @@ pub(super) fn sync(
     let Ok(family) = font.font.resolve_font_family(&fonts) else { return; };
     // 字体须已由官方字体登记阶段发布；中文回退变化也会标记TextFont需要重排。
     let family = family.into_owned();
-    let changed = cache.font.as_ref() != Some(&*font)
+    // 两个阅读视图的本地字节偏移可以重合，挂载切换时不能复用另一份正文的折行缓存。
+    let changed = cache.task_filter != state.task_filter || cache.font.as_ref() != Some(&*font)
         || font.is_changed() || cache.width != width || cache.scale != scale
         || cache.clear_revision != state.clear_revision;
     if changed {
+        cache.task_filter = state.task_filter;
         cache.font = Some((*font).clone());
         cache.width = width;
         cache.scale = scale;

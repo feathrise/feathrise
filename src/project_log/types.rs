@@ -71,7 +71,7 @@ pub(super) struct LogSpan {
     pub style: LogStyle,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct LogEvent {
     pub owner: LogOwner,
     pub generation: u64,

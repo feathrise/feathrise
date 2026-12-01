@@ -1,4 +1,4 @@
-//! 「特性」下拉只编辑一份临时勾选。整组应用走原预览配置事务，清单读取留给后台。
+//! 顶栏与导出共用完整特性选择器；预览按组应用，导出即时保存，清单读取留给后台。
 
 use super::{components::*, messages::RequestBuildFeatures, resources::{BuildProfileMenuState, FeatureMenu}};
 use crate::native_play::{ProjectBuildFeatures, project_feature_catalog};
@@ -16,8 +16,41 @@ use feathrise_editor_ui::{
 
 const ROW_HEIGHT: f32 = 26.;
 
+/// 两个入口共用同一个完整选择器；导出展开为表单内列表，顶栏仍使用原弹出菜单。
+pub(super) fn route(
+    mut commands: Commands, menu: Option<ResMut<FeatureMenu>>, mut state: ResMut<BuildProfileMenuState>,
+    export: Option<Res<crate::project_export::resources::ExportState>>,
+    host: Query<Entity, With<crate::project_export::components::ExportFeatureHost>>,
+    mut anchors: Query<(Entity, &ChildOf, &mut Node), (With<FeatureAnchor>, Without<FeaturePanel>)>,
+    mut panels: Query<(Entity, &mut Node), (With<FeaturePanel>, Without<FeatureAnchor>)>,
+) {
+    let Some(mut menu) = menu else { return; };
+    let Ok((anchor, parent, mut node)) = anchors.single_mut() else { return; };
+    if menu.home.is_none() { menu.home = Some((anchor, parent.parent())); }
+    let exporting = export.as_ref().is_some_and(|export| export.open);
+    if exporting != menu.export_context {
+        let target = if exporting { host.single().ok() } else { menu.home.map(|(_, parent)| parent) };
+        let Some(target) = target else { return; };
+        commands.entity(target).add_child(anchor);
+        menu.export_context = exporting;
+        menu.was_open = false;
+        state.open = false;
+        node.height = if exporting { Val::Auto } else { px(26) };
+        node.width = if exporting { percent(100) } else { Val::Auto };
+        node.flex_direction = if exporting { FlexDirection::Column } else { FlexDirection::Row };
+        for (entity, mut panel) in &mut panels {
+            commands.entity(entity).insert(GlobalZIndex(if exporting { 4401 } else { 4201 }));
+            panel.position_type = if exporting { PositionType::Relative } else { PositionType::Absolute };
+            panel.top = if exporting { px(0) } else { px(28) };
+            panel.width = if exporting { percent(100) } else { px(280) };
+            panel.max_height = if exporting { px(180) } else { Val::Vh(50.) };
+        }
+    }
+    if exporting && export.is_some_and(|export| export.busy()) { state.open = false; }
+}
+
 pub(super) fn mount(group: &mut ChildSpawnerCommands, font: &Handle<Font>) {
-    group.spawn(Node { height: px(26), flex_shrink: 0., ..default() }).with_children(|anchor| {
+    group.spawn((FeatureAnchor, Node { height: px(26), flex_shrink: 0., ..default() })).with_children(|anchor| {
         anchor.spawn((button(), FeatureToggle, Name::new("特性"))).with_child(
             (FeatureToggleLabel, text(font, "特性 ▼")),
         );
@@ -91,8 +124,10 @@ pub(super) fn input(
     apply: Query<&EditorButtonClick, (With<ApplyFeaturesButton>, Changed<EditorButtonClick>)>,
     mut requests: MessageWriter<RequestBuildFeatures>,
     mut feedback: MessageWriter<feathrise_editor_scene::standalone::SavedPlayFeedback>,
+    mut export: Option<ResMut<crate::project_export::types::ExportOptions>>,
 ) {
     let Some(mut menu) = menu else { return; };
+    let selected = if menu.export_context { export.as_ref().map(|options| options.build_features()).unwrap_or_default() } else { selected.clone() };
     if !state.features_open() {
         if menu.was_open { menu.was_open = false; }
         return;
@@ -149,7 +184,13 @@ pub(super) fn input(
             Err(index) => menu.draft.insert(index, name),
         }
     }
-    if apply.iter().any(EditorButtonClick::is_clicked) && menu.changed(&selected) {
+    if menu.export_context {
+        // 导出不触发预览重编，也没有“应用”这一步；完整勾选交给工程偏好队列实时保存。
+        if let Some(export) = export.as_mut() {
+            export.default_features = menu.draft_default;
+            export.features.clone_from(&menu.draft);
+        }
+    } else if apply.iter().any(EditorButtonClick::is_clicked) && menu.changed(&selected) {
         let draft = ProjectBuildFeatures::new(menu.draft_default, std::mem::take(&mut menu.draft));
         requests.write(RequestBuildFeatures(draft));
         state.open = false;
@@ -164,8 +205,10 @@ pub(super) fn controls(
     selected: Res<ProjectBuildFeatures>,
     locale: Option<Res<EditorLocale>>,
     mut headings: Query<(&mut Text, &mut Node, Has<FeatureToggleLabel>), Or<(With<FeatureToggleLabel>, With<FeatureStatusLabel>)>>,
-    apply: Query<(Entity, Has<InteractionDisabled>), With<ApplyFeaturesButton>>,
+    mut apply: Query<(Entity, Has<InteractionDisabled>, &mut Node), (With<ApplyFeaturesButton>, Without<FeatureToggleLabel>, Without<FeatureStatusLabel>)>,
+    export: Option<Res<crate::project_export::types::ExportOptions>>,
 ) {
+    let selected = if menu.export_context { export.as_ref().map(|options| options.build_features()).unwrap_or_default() } else { selected.clone() };
     let locale = locale.as_deref().copied().unwrap_or_default();
     let status = match &menu.catalog {
         None => Some("toolbar.launch.features.loading"),
@@ -189,7 +232,8 @@ pub(super) fn controls(
     if !state.features_open() { return; }
 
     let can_apply = matches!(menu.catalog.as_ref(), Some(Ok(_))) && menu.changed(&selected);
-    for (entity, disabled) in &apply {
+    for (entity, disabled, mut node) in &mut apply {
+        node.display = if menu.export_context { Display::None } else { Display::Flex };
         if can_apply == disabled {
             if can_apply { commands.entity(entity).remove::<InteractionDisabled>(); }
             else { commands.entity(entity).insert(InteractionDisabled); }

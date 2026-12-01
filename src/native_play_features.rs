@@ -1,24 +1,7 @@
-//! 工程启动使用工程声明的 Cargo 默认组和显式选择，独立导出沿用发布能力。
+//! 工程启动与导出共用工程声明的 Cargo 默认组和显式特性校验。
 
 use super::ProjectBuildFeatures;
 use std::{collections::BTreeSet, process::Command};
-
-// 仅独立导出沿用编辑器发布版本的能力合同。
-const GAME_FEATURES: [(&str, bool); 7] = [
-    ("raytracing", cfg!(feature = "raytracing")),
-    ("rtx_rendering", cfg!(feature = "rtx_rendering")),
-    (
-        "dlss_frame_generation",
-        cfg!(feature = "dlss_frame_generation"),
-    ),
-    ("fsr3_upscaling", cfg!(feature = "fsr3_upscaling")),
-    (
-        "fsr3_frame_generation",
-        cfg!(feature = "fsr3_frame_generation"),
-    ),
-    ("physics_debug", cfg!(feature = "physics_debug")),
-    ("initial_items", cfg!(feature = "initial_items")),
-];
 
 fn declared(manifest: &toml::Value) -> impl Iterator<Item = &str> {
     manifest.get("features").and_then(toml::Value::as_table).into_iter().flatten()
@@ -39,12 +22,6 @@ pub(crate) fn catalog(path: &std::path::Path) -> Result<Vec<ProjectFeature>, Str
     }).collect();
     options.sort_unstable_by(|a, b| (a.name != "default", &a.name).cmp(&(b.name != "default", &b.name)));
     Ok(options)
-}
-
-pub(super) fn export_selection() -> ProjectBuildFeatures {
-    let names = GAME_FEATURES.into_iter().filter(|(_, enabled)| *enabled)
-        .map(|(name, _)| name.to_owned()).collect();
-    ProjectBuildFeatures::new(false, names)
 }
 
 pub(super) fn validate(manifest: &toml::Value, selected: &ProjectBuildFeatures) -> Result<(), String> {
@@ -121,10 +98,10 @@ mod tests {
 
     #[test]
     fn complete_game_capability_contract_is_declared_by_the_project_template() {
-        // 模板保留各发布版本用于导出的工程特性名。
+        // 模板的可选能力由工程自身声明，不再从宿主编译选项拼出导出特性。
         let manifest = include_str!("../templates/empty/Cargo.toml");
         let mut command = Command::new("cargo");
-        let all = ProjectBuildFeatures::new(false, GAME_FEATURES.into_iter().map(|(name, _)| name.to_owned()).collect());
+        let all = ProjectBuildFeatures::new(false, ["raytracing", "rtx_rendering", "dlss_frame_generation", "fsr3_upscaling", "fsr3_frame_generation", "physics_debug", "initial_items"].into_iter().map(str::to_owned).collect());
         apply(&mut command, &all);
         let args = command
             .get_args()

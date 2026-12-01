@@ -136,12 +136,11 @@ feathrise_patches/
 
 ```powershell
 Copy-Item .cargo/local-sdk.example.toml .cargo/local-dev.toml
-Copy-Item sdk-source.local.example.toml sdk-source.toml
 cargo fetch
 cargo run --locked
 ```
 
-`.cargo/local-dev.toml` 为本地 SDK 启用独立锁 `.local/sdk/Cargo.lock`。普通 Cargo 命令和 IDE 都会读取它，仓库根目录的 `Cargo.lock` 继续锁定公开 Git 来源。`sdk-source.toml` 单独控制新建工程来源。已有联调配置的迁移方式见[开发与验收](docs/开发与验收.md#本地源码覆盖)。 [Windows CI](docs/ci.md) · [SDK 来源](docs/使用说明.md#sdk-来源)
+`.cargo/local-dev.toml` 为本地 SDK 启用独立锁 `.local/sdk/Cargo.lock`。普通 Cargo 命令、IDE 和源码编辑器新建的工程共用其中的 SDK／补丁路径，仓库根目录的 `Cargo.lock` 继续锁定公开 Git 来源。只有需要为新建工程单独指定来源时才配置 `sdk-source.toml`。发行版新建采用打包时冻结的模板，不继承开发机路径。已有联调配置的迁移方式见[开发与验收](docs/开发与验收.md#本地源码覆盖)。 [Windows CI](docs/ci.md) · [SDK 来源](docs/使用说明.md#sdk-来源)
 
 开发产物为 `target/debug/feathrise.exe`，内部 Cargo 包名为 `feathrise_host`。普通用户可使用编译好的编辑器，构建工程需要工程所用的 Rust/Cargo 环境。
 
