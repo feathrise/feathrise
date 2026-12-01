@@ -1,6 +1,35 @@
 //! 空工程 Cargo 清单的生成规则，由编辑器与打包工具共用。
 
 use toml::{Value, map::Map};
+use std::{fs, path::{Path, PathBuf}};
+
+pub(crate) const LOCAL_CONFIGS: [&str; 2] = [".cargo/local-dev.toml", ".cargo/local-sdk.toml"];
+
+/// 编辑器新建和打包快照共用实际启用的本地配方；遗留文件未被 include 时不生效。
+pub(crate) fn local_cargo_config(editor: &Path) -> Result<Option<PathBuf>, String> {
+    let file = editor.join(".cargo/config.toml");
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cargo 配置不可读（{}）：{error}", file.display())),
+    };
+    let cargo: Value = toml::from_str(&text)
+        .map_err(|error| format!("Cargo 配置无效（{}）：{error}", file.display()))?;
+    let mut selected = None;
+    for relative in LOCAL_CONFIGS {
+        let name = Path::new(relative).file_name().unwrap();
+        let included = cargo.get("include").and_then(Value::as_array).is_some_and(|entries| {
+            entries.iter().any(|entry| entry.as_str().or_else(|| entry.get("path").and_then(Value::as_str))
+                .is_some_and(|path| Path::new(path).components().eq(Path::new(name).components())))
+        });
+        let path = editor.join(relative);
+        if included && path.try_exists().map_err(|error| error.to_string())? {
+            if selected.is_some() { return Err("编辑器不能同时加载新旧两份本地联调配置".into()); }
+            selected = Some(path);
+        }
+    }
+    Ok(selected)
+}
 
 pub(crate) const BEVY_PIN: &str = "=0.20.1";
 pub(crate) const PATCHES: [(&str, &str); 8] = [

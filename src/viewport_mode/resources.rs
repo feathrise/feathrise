@@ -44,7 +44,9 @@ pub(crate) struct BuildProfileMenuState {
 }
 
 impl BuildProfileMenuState {
-    pub(super) fn features_open(&self) -> bool { self.open && self.features }
+    pub(crate) fn features_open(&self) -> bool { self.open && self.features }
+
+    pub(crate) fn close(&mut self) { self.open = false; }
 
     pub(crate) fn captures_input(&self) -> bool { self.captured }
 }
@@ -53,6 +55,8 @@ pub(super) type FeatureCatalog = Result<Vec<ProjectFeature>, String>;
 
 #[derive(Resource)]
 pub(super) struct FeatureMenu {
+    pub(super) export_context: bool,
+    pub(super) home: Option<(Entity, Entity)>,
     pub(super) manifest: PathBuf,
     pub(super) catalog: Option<FeatureCatalog>,
     pub(super) loading: Option<async_channel::Receiver<FeatureCatalog>>,
@@ -65,7 +69,7 @@ pub(super) struct FeatureMenu {
 
 impl FeatureMenu {
     pub(super) fn new(manifest: PathBuf) -> Self {
-        Self { manifest, catalog: None, loading: None, discard_read: false,
+        Self { export_context: false, home: None, manifest, catalog: None, loading: None, discard_read: false,
             was_open: false, revision: 0, draft: Vec::new(), draft_default: true }
     }
 

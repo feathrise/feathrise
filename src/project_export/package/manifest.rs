@@ -20,6 +20,10 @@ pub(super) struct FileRecord {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Marker {
+    #[serde(default)]
+    pub asset_mode: super::super::types::AssetMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_manifest_sha256: Option<String>,
     pub format: u32,
     pub kind: String,
     pub project_id: String,
@@ -57,7 +61,8 @@ pub(super) fn write(project: &Project, bundle: &PublishedBundle, plan: &Plan, di
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > files::MANIFEST_LIMIT { return Err("完整导出清单超过32MiB，未发布导出包".into()); }
     files::write_new(&directory.join(MANIFEST), &bytes)?;
-    let marker = Marker { format: 1, kind: "feathrise-export".into(), project_id: project.id.clone(), package: project.package.clone(),
+    let marker = Marker { asset_mode: plan.asset_mode, asset_manifest_sha256: plan.asset_manifest_sha256.clone(),
+        format: 1, kind: "feathrise-export".into(), project_id: project.id.clone(), package: project.package.clone(),
         executable: plan.executable.clone(), profile: plan.profile.clone(), export_id: bevy::asset::uuid::Uuid::new_v4().to_string(),
         manifest: MANIFEST.into(), manifest_sha256: digest(&bytes), runtime_manifest_sha256: bundle.manifest_sha256.clone(),
         source_identity: plan.source_identity.clone() };

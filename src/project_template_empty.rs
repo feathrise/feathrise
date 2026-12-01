@@ -28,9 +28,9 @@ pub(super) fn write_with_sdk_configuration(
     control: &BuildControl,
     view: GameView,
 ) -> Result<(), String> {
-    // 先完成来源校验；显式 Git 配置不要求编辑器旁边存在源码 SDK。
-    let sdk = sdk::SdkSource::load(configuration)?;
-    let (source, lock) = copy_template(editor, configuration, root, control)?;
+    let (source, lock, embedded) = copy_template(editor, configuration, root, control)?;
+    // 发行配方由打包器冻结；普通源码入口默认继承同一份 Cargo 本地覆盖。
+    let sdk = sdk::SdkSource::load(configuration, (!embedded).then_some(editor))?;
     let (selected, selected_manifest, resolve) = if let Some(sdk) = sdk {
         let selected = sdk.apply_template(&source)?;
         let original: toml::Value = toml::from_str(&source).map_err(|e| e.to_string())?;
@@ -98,9 +98,9 @@ pub(super) fn copy_template(
     configuration: &Path,
     root: &Path,
     control: &BuildControl,
-) -> Result<(String, Vec<u8>), String> {
+) -> Result<(String, Vec<u8>, bool), String> {
     if let Some(template) = resources::copy(root, control)? {
-        return Ok(template);
+        return Ok((template.0, template.1, true));
     }
 
     let relative = resources::DIRECTORY;
@@ -117,5 +117,5 @@ pub(super) fn copy_template(
     for file in ["build.rs", "README.md"] {
         files::copy_file(&template, root, file, &mut budget, control)?;
     }
-    Ok((manifest, lock))
+    Ok((manifest, lock, false))
 }

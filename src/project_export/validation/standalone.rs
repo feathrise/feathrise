@@ -69,7 +69,7 @@ pub(super) fn run(work: &Path, delivered: &Path, marker: &Value, project: &Proje
         let process = build_process::run(&command, control, Some(Duration::from_secs(240)), super::fixture::tail)?;
         write_new(&output.join("process.log"), format!("{}\n{}", process.stdout, process.stderr).as_bytes())?;
         if process.exit_code != 0 { return Err(format!("独立交付程序退出{}：{}", process.exit_code, process.stderr)); }
-        let game = verify_game(delivered, &output, project)?;
+        let game = verify_game(delivered, &output, project, marker)?;
         Ok(json!({"process_exit":process.exit_code,"executable":delivered.join(&executable),"cwd":cwd,
             "original_project_unreachable_during_process":true,"environment":environment,"game":game,
             "screenshot":output.join("game.png"),"os_input_verified":false,"toolchain_uninstalled_machine_verified":false}))
@@ -84,17 +84,23 @@ pub(super) fn run(work: &Path, delivered: &Path, marker: &Value, project: &Proje
     }
 }
 
-fn verify_game(delivered: &Path, output: &Path, project: &Project) -> Result<Value, String> {
+fn verify_game(delivered: &Path, output: &Path, project: &Project, marker: &Value) -> Result<Value, String> {
     let game = read_json(&output.join("game.json"), 1024 * 1024)?;
     crate::native_validation::verify_scene_view(&game)?;
+    let asset_base = if marker["asset_mode"].as_str().is_none_or(|mode| mode == "external") { delivered.to_owned() }
+        else {
+            let key = marker["asset_manifest_sha256"].as_str().filter(|key| key.len() == 64 && key.bytes().all(|byte|byte.is_ascii_hexdigit()))
+                .ok_or("独立包缺少资产快照摘要")?;
+            std::env::temp_dir().join("feathrise-runtime-assets-v1").join(key).canonicalize().map_err(|error|error.to_string())?
+        };
     let roots = project.context.asset_roots.iter().map(|root| {
         let relative = root.strip_prefix(&project.root).map_err(|error| error.to_string())?;
-        delivered.join(relative).canonicalize().map_err(|error| error.to_string())
+        asset_base.join(relative).canonicalize().map_err(|error| error.to_string())
     }).collect::<Result<Vec<_>, _>>()?;
     if game["passed"] != true || game["scene_id"] != "M1-SAMPLE" || game["runtime"]["phase"] != "Ready"
         || game["placements"]["phase"] != "Ready" || game["source"]["project_id"] != project.id
         || game["source"]["project_root"] != json!(delivered) || game["source"]["asset_roots"] != json!(roots)
-        || roots.iter().any(|root| !root.starts_with(delivered)) {
+        || roots.iter().any(|root| !root.starts_with(&asset_base)) {
         return Err(format!("独立进程未采用包内完整生产场景与资产根：{}", game["reason"]));
     }
     let files = game["source"]["files"].as_array().filter(|files| !files.is_empty() && files.len() <= 64)

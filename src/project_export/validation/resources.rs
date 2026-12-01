@@ -6,7 +6,16 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::{Arc, Mutex}, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Phase { OpenScene, WaitScene, WaitDraft, OpenMenu, OpenExport, CaptureDialog, Start, Exporting, CaptureSuccess, Custom(CustomPhase), CloseDialog, Report, Closing, Finished }
+pub(super) enum Phase { OpenScene, WaitScene, WaitDraft, OpenMenu, OpenExport, ChooseOptions, CaptureDialog, Start, Exporting, CaptureSuccess, CaptureFailure, Custom(CustomPhase), CloseDialog, Report, Closing, Finished }
+
+pub(super) fn asset_mode() -> Result<crate::project_export::types::AssetMode, String> {
+    use crate::project_export::types::AssetMode;
+    match std::env::var("FEATHRISE_EXPORT_VALIDATION_ASSETS").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("external") => Ok(AssetMode::External),
+        Ok("embedded") => Ok(AssetMode::Embedded), Ok("pak") => Ok(AssetMode::Pak),
+        _ => Err("导出验收资产方式必须是 external、embedded 或 pak".into()),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CustomPhase {
@@ -69,6 +78,8 @@ pub(super) struct Plan {
     pub(super) writer: Option<Task<Result<(), String>>>,
     pub(super) completion: Completion,
     pub(super) scenario: Scenario,
+    pub(super) assets: crate::project_export::types::AssetMode,
+    pub(super) feature_choice: bool,
     pub(super) custom: Option<CustomState>,
 }
 

@@ -85,6 +85,13 @@ impl ProjectLogChannel {
         sink
     }
 
+    /// 非构建操作沿用当前任务，避免打开目录等提示换代后隐藏已有的完整构建日志。
+    pub(crate) fn current_task(&self, kind: LogTaskKind) -> Option<ProjectLogSink> {
+        let number = self.tasks[kind.index()].load(Ordering::Acquire);
+        (number != 0).then(|| ProjectLogSink { channel:self.clone(),
+            generation:self.generation.load(Ordering::Acquire), task:LogTask { kind, number } })
+    }
+
     pub(super) fn set_locale(&self, locale: EditorLocale) {
         self.english.store(locale == EditorLocale::English, Ordering::Relaxed);
     }
@@ -115,6 +122,8 @@ impl ProjectLogReceiver {
 
 #[derive(Resource)]
 pub(crate) struct ProjectLogState {
+    pub(super) task_filter: Option<LogTaskKind>,
+    pub(super) filtered_task: u64,
     pub(super) owner: LogOwner,
     tasks: Arc<[AtomicU64; LogTaskKind::COUNT]>,
     /// 当前阅读快照中的任务代次；后台原子换代不能在一次排版中途改掉正文来源。
@@ -153,6 +162,7 @@ pub(crate) struct ProjectLogState {
 impl ProjectLogState {
     pub(super) fn new(channel: &ProjectLogChannel, _project_name: &str) -> Self {
         Self {
+            task_filter: None, filtered_task: 0,
             owner: channel.owner.clone(), generation: 0, after_sequence: 0,
             tasks: channel.tasks.clone(),
             current_tasks: std::array::from_fn(|index| channel.tasks[index].load(Ordering::Acquire)),
@@ -247,6 +257,13 @@ impl ProjectLogState {
         self.refresh_tasks();
         if event.owner != self.owner || event.generation != self.generation
             || event.sequence <= self.after_sequence || !self.current_task(event.task) { return; }
+        if let Some(kind) = self.task_filter {
+            if event.task.kind != kind { return; }
+            if self.filtered_task != event.task.number {
+                self.clear();
+                self.filtered_task = event.task.number;
+            }
+        }
         let source = tail_index(event.task, event.source);
         // latest尾行与FIFO独立轮询；跨线程迟到的旧尾行不能复活已提交内容。
         if event.kind == LogEventKind::Tail && (event.sequence <= self.last_line_sequences[source]

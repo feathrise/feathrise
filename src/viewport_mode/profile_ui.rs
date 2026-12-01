@@ -130,12 +130,15 @@ pub(super) fn input(
     mut requests: MessageWriter<super::messages::RequestBuildProfile>,
     mut backend_requests: MessageWriter<super::messages::RequestBuildBackend>,
     mut diagnostic_requests: MessageWriter<RequestBuildEnvironment>,
+    export_job: Option<Res<crate::project_export::resources::ExportState>>,
 ) {
     let was_open = state.open;
+    let exporting = blockers.2.as_ref().is_some_and(|export| export.captures_input());
     let blocked = windows.iter().any(|window| !window.focused)
+        || (exporting && export_job.is_none_or(|export| !export.open || export.busy()))
+        || blockers.2.as_ref().is_some_and(|export| export.picking)
         || blockers.0.is_some_and(|close| close.captures_input())
         || blockers.1.is_some_and(|menu| menu.is_open())
-        || blockers.2.is_some_and(|export| export.captures_input())
         || blockers.3.is_some_and(|plugins| plugins.captures_input());
     if blocked {
         state.open = false;
@@ -143,6 +146,7 @@ pub(super) fn input(
         if let Some(features) = toggles.iter().find_map(|(click, features)| click.is_clicked().then_some(features)) {
             state.open = !state.open || state.features != features;
             state.features = features;
+            if exporting && !features { state.open = false; }
             if state.open { focus.clear(); }
         }
         if was_open {
@@ -182,6 +186,7 @@ pub(super) fn present(
     mut backend_options: Query<(&BackendOption, &mut BorderColor), Without<ProfileOption>>,
     diagnostics: Option<Res<BuildEnvironmentState>>,
     mut diagnostic_labels: Query<&mut Text, (With<BuildEnvironmentLabel>, Without<ProfileLabel>, Without<BackendLabel>)>,
+    export: Option<Res<crate::project_export::resources::ExportState>>,
 ) {
     if !state.is_changed() && !launch.is_changed() && !backend.is_changed()
         && !locale.as_ref().is_some_and(|locale| locale.is_changed())
@@ -194,7 +199,7 @@ pub(super) fn present(
     }
     // 收起时恢复普通子节点堆叠；显式全局0会把按钮压到作者工作台背景之后。
     for (entity, elevated) in &toggles {
-        if state.open && !elevated { commands.entity(entity).insert(GlobalZIndex(4202)); }
+        if state.open && !elevated { commands.entity(entity).insert(GlobalZIndex(if export.as_ref().is_some_and(|export| export.open) { 4402 } else { 4202 })); }
         else if !state.open && elevated { commands.entity(entity).remove::<GlobalZIndex>(); }
     }
     for (label, mut text) in &mut labels {

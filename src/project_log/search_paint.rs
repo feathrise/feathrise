@@ -32,6 +32,7 @@ impl LogSearchBrush {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PaintKey {
+    task_filter: Option<super::types::LogTaskKind>,
     page: Option<u64>,
     origin: u64,
     revision: u64,
@@ -80,6 +81,7 @@ pub(super) fn paint(
     let left = scroll.x * scale;
     let right = left + width;
     let key = (ready && search.count() > 0).then_some(PaintKey {
+        task_filter: state.task_filter,
         page: page.fingerprint, origin: page.origin, revision: page.revision,
         query: search.paint_revision, active, left, right,
     });

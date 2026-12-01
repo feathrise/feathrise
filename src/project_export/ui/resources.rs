@@ -7,6 +7,7 @@ pub(crate) struct ExportOverlayState {
     pub was_open: bool,
     pub captured: bool,
     pub close_when_idle: bool,
+    pub picking: bool,
     pub last_destination: String,
     pub open_directory: Option<Task<Result<(), String>>>,
     pub(super) wheel_cursor: MessageCursor<MouseWheel>,
@@ -16,6 +17,7 @@ impl ExportOverlayState {
     pub(crate) fn captures_input(&self) -> bool { self.captured }
 
     pub(super) fn capture(&mut self, open: bool, picker: bool) {
+        self.picking = picker;
         self.captured = open || self.was_open || picker;
         self.was_open = open;
     }

@@ -5,6 +5,8 @@ mod manifest;
 mod paths;
 mod player_data;
 mod transaction;
+mod delivery;
+pub(super) use delivery::prepare_embedded;
 #[cfg(test)]
 mod tests;
 
@@ -19,15 +21,18 @@ pub(crate) fn export(
     destination: &Path,
     control: &BuildControl,
     progress: &SyncSender<String>,
+    mode: super::types::AssetMode,
+    embedding: Option<&delivery::Embedding>,
 ) -> Result<ExportReceipt, String> {
     control.check()?;
     if crate::project::open(&project.root)? != *project {
         return Err("工程清单已变化，请重新打开工程后导出".into());
     }
     let bundle = prepared.distribution_bundle(control)?;
-    export_bundle(project, bundle, destination, &prepared.target, control, progress)
+    export_selected_bundle(project, bundle, destination, &prepared.target, control, progress, mode, embedding)
 }
 
+#[cfg(test)]
 fn export_bundle(
     project: &Project,
     bundle: &crate::build_artifacts::PublishedBundle,
@@ -35,6 +40,13 @@ fn export_bundle(
     target: &Path,
     control: &BuildControl,
     progress: &SyncSender<String>,
+) -> Result<ExportReceipt, String> {
+    export_selected_bundle(project, bundle, destination, target, control, progress, super::types::AssetMode::External, None)
+}
+
+fn export_selected_bundle(
+    project: &Project, bundle: &crate::build_artifacts::PublishedBundle, destination: &Path, target: &Path,
+    control: &BuildControl, progress: &SyncSender<String>, mode: super::types::AssetMode, embedding: Option<&delivery::Embedding>,
 ) -> Result<ExportReceipt, String> {
     control.check()?;
     let destination = paths::destination(project, destination, target)?;
@@ -47,8 +59,11 @@ fn export_bundle(
     let mut stage = transaction::Stage::create(&destination)?;
     let result = (|| {
         let _ = progress.try_send(format!("正在复制 {} 个文件（{:.1} MiB）", plan.files.len(), plan.bytes as f64 / 1048576.0));
-        plan.copy(&stage.path, control, progress)?;
-        let marker = manifest::write(project, bundle, &plan, &stage.path, control)?;
+        let previous_pak = previous.as_ref().filter(|previous| matches!(previous,
+            transaction::Previous::Package(package) if package.marker.asset_mode == super::types::AssetMode::Pak))
+            .map(|_| destination.as_path());
+        let delivered = delivery::deliver(project, &plan, &stage.path, mode, previous_pak, embedding, control, progress)?;
+        let marker = manifest::write(project, bundle, &delivered, &stage.path, control)?;
         let metadata_bytes = std::fs::metadata(stage.path.join(manifest::MARKER)).map_err(|error| error.to_string())?.len()
             + std::fs::metadata(stage.path.join(manifest::MANIFEST)).map_err(|error| error.to_string())?.len();
         let _ = progress.try_send("正在校验导出文件与已保存来源".into());
@@ -61,8 +76,8 @@ fn export_bundle(
         Ok(ExportReceipt {
             executable: destination.join(marker.executable),
             directory: destination,
-            files: plan.files.len() + 2,
-            bytes: plan.bytes + metadata_bytes,
+            files: delivered.files.len() + 2,
+            bytes: delivered.bytes + metadata_bytes,
             warning,
         })
     })();

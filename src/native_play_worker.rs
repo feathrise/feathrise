@@ -121,8 +121,8 @@ pub(crate) fn cargo_program() -> std::ffi::OsString {
 }
 
 pub(crate) fn supports_dx(profile: ProjectBuildProfile) -> bool {
+    // 工程能力以本次选择展开后判断；宿主编入的厂商特性不决定另一个工程能否使用 DX。
     cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) && profile == ProjectBuildProfile::Debug
-        && !cfg!(any(feature = "rtx_rendering", feature = "dlss_frame_generation", feature = "fsr3_frame_generation"))
 }
 
 /// 代码应用夹具的 DX 产物回执。
@@ -186,14 +186,17 @@ pub(crate) fn prepare(
 pub(crate) fn prepare_export(
     project: &Project,
     target: &Path,
-    profile: ProjectBuildProfile,
+    options: &crate::project_export::types::ExportOptions,
+    embedded_assets: Option<&Path>,
     control: &BuildControl,
 ) -> Result<PreparedGame, String> {
     // 显式厂商原生组合有独立的运行库前提，基础 Windows 导出才要求整个依赖闭包免装 VC Redist。
+    let manifest = crate::project_template::read_cargo_manifest(&project.manifest)?;
+    let selected = options.build_features();
     let no_vc_redist = cfg!(all(windows, target_env = "msvc"))
-        && !cfg!(any(feature = "rtx_rendering", feature = "dlss_frame_generation", feature = "fsr3_frame_generation"));
-    prepare_build(project, target, None, profile, super::ProjectBuildBackend::Dx,
-        &features::export_selection(), control, None, no_vc_redist)
+        && options.profile == ProjectBuildProfile::Release && !features::requires_native(&manifest, &selected);
+    prepare_build(project, target, None, options.profile, options.backend,
+        &selected, control, None, no_vc_redist, Some((options.assets, embedded_assets)))
 }
 
 pub(crate) fn prepare_with_diagnostics(
@@ -214,7 +217,7 @@ pub(crate) fn prepare_with_backend(
     build_backend: super::ProjectBuildBackend, selected_features: &ProjectBuildFeatures,
     control: &BuildControl, diagnostics: Option<DiagnosticCallback>,
 ) -> Result<PreparedGame, String> {
-    prepare_build(project, target, scene_id, profile, build_backend, selected_features, control, diagnostics, false)
+    prepare_build(project, target, scene_id, profile, build_backend, selected_features, control, diagnostics, false, None)
 }
 
 fn prepare_build(
@@ -227,6 +230,7 @@ fn prepare_build(
     control: &BuildControl,
     diagnostics: Option<DiagnosticCallback>,
     no_vc_redist: bool,
+    delivery: Option<(crate::project_export::types::AssetMode, Option<&Path>)>,
 ) -> Result<PreparedGame, String> {
     let _guard = acquire_build_slot(control)?;
     let started = std::time::Instant::now();
@@ -241,7 +245,7 @@ fn prepare_build(
     fs::create_dir_all(&target).map_err(|error| crate::environment_diagnostics::cache_failure(&target, "准备构建缓存", &error))?;
     let target = target.canonicalize().map_err(|error| crate::environment_diagnostics::cache_failure(&target, "确认构建缓存目录", &error))?;
     // DX 工具入口与函数热更新资格分开：普通 Debug 工程用 DX 完整构建，合格工程才准备 fat 基线。
-    // 独立交付、Release 和未经验证的厂商组合继续使用原生发布链。
+    // 导出只跳过热补丁基线；Release 和未经验证的厂商组合继续使用原生发布链。
     let cargo_manifest = crate::project_template::read_cargo_manifest(&project.manifest)?;
     features::validate(&cargo_manifest, selected_features)?;
     let use_dx = !no_vc_redist && build_backend == ProjectBuildBackend::Dx && supports_dx(profile)
@@ -250,7 +254,7 @@ fn prepare_build(
     let dx_has_rustup = use_dx && dx_tools::rustup_available();
     #[cfg(windows)]
     let dx_command = if dx_has_rustup && let Some((dx, bin)) = dx_tools::project_tool(project, &target, control)? {
-        if let Some(prepared) = hotpatch::prepare(project, &target, profile, &dx, &cargo_manifest,
+        if delivery.is_none() && let Some(prepared) = hotpatch::prepare(project, &target, profile, &dx, &cargo_manifest,
             selected_features, control, diagnostics.clone())? {
             if crate::project_identity::identity(project)? != identity {
                 return Err("工程清单在构建期间变化，本次工程运行已取消".into());
@@ -281,6 +285,14 @@ fn prepare_build(
     // 只依据该工程自己的依赖决定是否允许取源，不把编辑器的新建配置套到旧工程上。
     crate::project_template::apply_project_network_policy(&cargo_manifest, &mut command);
     features::apply(&mut command, selected_features);
+    if let Some((mode, embedded)) = delivery {
+        if let Some(feature) = mode.feature() { command.args(["--features", feature]); }
+        if let Some(source) = embedded { command.env("BEVY_ASSET_PATH", source); }
+        if let Some(log) = control.log_sink() {
+            log.task_message(&format!("资产方式：{}；默认特性：{}；显式特性：{}", mode.label(),
+                selected_features.default_enabled(), selected_features.names().join(", ")));
+        }
+    }
     let is_dx = actual_backend == ProjectBuildBackend::Dx;
     let manifest = project.manifest.clone();
     let project_root = project.root.clone();
@@ -290,7 +302,7 @@ fn prepare_build(
     } else { None };
     control.check()?;
     if let Some(log) = &log {
-        if build_backend == ProjectBuildBackend::Dx && !no_vc_redist && !use_dx {
+        if build_backend == ProjectBuildBackend::Dx && !use_dx {
             log.task_message("已选择 DX，当前平台或构建配置使用 Cargo");
         }
         #[cfg(windows)]
@@ -461,8 +473,8 @@ fn rust_runtime_directory(project: &Project, control: &BuildControl) -> Result<P
 fn append_vendor_runtime(outputs: &[(String, PathBuf)], target: &Path, files: &mut Vec<crate::build_artifacts::RuntimeFile>) -> Result<(), String> {
     // SDK 的动态 LoadLibrary 组件不会出现在 PE 导入表；按同次 build.rs 回执复制其既有完整白名单。
     let groups: &[(&str, bool, &str, &[&str])] = &[
-        ("dlss_wgpu", cfg!(feature = "rtx_rendering"), "dlss_runtime", &["nvngx_dlss.dll", "nvngx_dlssd.dll"]),
-        ("feathrise_fsr3_frame_generation", cfg!(feature = "fsr3_frame_generation"), "fsr3-frame-generation-runtime", &["amd_fidelityfx_vk.dll", "manifest.json", "LICENSE-FidelityFX-SDK.txt", "v1.1.4-vulkan-lifetime.patch", "source-manifest.json", "README.md"]),
+        ("dlss_wgpu", outputs.iter().any(|(name, _)| name == "dlss_wgpu"), "dlss_runtime", &["nvngx_dlss.dll", "nvngx_dlssd.dll"]),
+        ("feathrise_fsr3_frame_generation", outputs.iter().any(|(name, _)| name == "feathrise_fsr3_frame_generation"), "fsr3-frame-generation-runtime", &["amd_fidelityfx_vk.dll", "manifest.json", "LICENSE-FidelityFX-SDK.txt", "v1.1.4-vulkan-lifetime.patch", "source-manifest.json", "README.md"]),
     ];
     for (package, enabled, directory, names) in groups {
         if !enabled { continue; }
@@ -476,7 +488,7 @@ fn append_vendor_runtime(outputs: &[(String, PathBuf)], target: &Path, files: &m
             files.push(crate::build_artifacts::RuntimeFile { source: root.join(directory).join(name), relative });
         }
     }
-    if cfg!(feature = "dlss_frame_generation") {
+    if outputs.iter().any(|(name, _)| name == "feathrise_frame_generation") {
         let mut matching = outputs.iter().filter(|(name, _)| name == "feathrise_frame_generation");
         let (_, root) = matching.next().ok_or("本次 Cargo 缺少 Streamline 运行库回执")?;
         if matching.next().is_some() { return Err("本次 Cargo 的 Streamline 来源不唯一".into()); }

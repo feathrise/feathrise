@@ -17,6 +17,13 @@ pub(crate) struct ExportState {
 }
 
 impl ExportState {
+    /// 跨模块布局回归只借用空闲导出窗口，不暴露工作槽或伪造完成回执。
+    #[cfg(test)]
+    pub(crate) fn fixture_open() -> Self {
+        Self { open: true, destination: String::new(), status: String::new(),
+            failed: None, receipt: None, revision: 1, working: false }
+    }
+
     pub(crate) fn new(project: &Project) -> Self {
         Self {
             open: false,

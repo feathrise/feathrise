@@ -51,6 +51,19 @@ impl Fixture {
     fn config(&self, source: &str) {
         fs::write(self.editor.join(CONFIG_NAME), format!("format=1\n[source]\n{source}\n")).unwrap();
     }
+
+    fn local_cargo(&self) -> PathBuf {
+        fs::create_dir(self.editor.join(".cargo")).unwrap();
+        fs::write(self.editor.join(".cargo/config.toml"), "include = [{path='local-dev.toml',optional=true}]\n").unwrap();
+        let mut config = "[resolver]\nlockfile-path='.local/sdk/Cargo.lock'\n[patch.crates-io]\n\
+            feathrise_runtime={path='../feathrise_runtime'}\n".to_owned();
+        for (package, directory) in PATCHES {
+            config.push_str(&format!("{package}={{path='../feathrise_patches/{directory}'}}\n"));
+        }
+        let path = self.editor.join(".cargo/local-dev.toml");
+        fs::write(&path, config).unwrap();
+        path
+    }
 }
 
 impl Drop for Fixture {
@@ -73,10 +86,10 @@ fn template_uses_scene_sdk_and_rejects_legacy_source() {
     let fixture = Fixture::new();
     let template = include_str!("../templates/empty/Cargo.toml");
     fixture.config("kind='registry'\nversion='0.2.0'\ngit='https://example.invalid/patches.git'\nrev='3c251d3530980b66e49b4748769db36ae9c6bd5a'");
-    assert!(SdkSource::load(&fixture.editor).is_err());
+    assert!(SdkSource::load(&fixture.editor, None).is_err());
 
     fixture.config("kind='path'\npath='../feathrise_runtime'\npatch_path='../feathrise_runtime/third_party'");
-    let candidate = SdkSource::load(&fixture.editor).unwrap().unwrap();
+    let candidate = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
     let current: Value = toml::from_str(&candidate.apply_template(template).unwrap()).unwrap();
     assert_eq!(current["dependencies"]["bevy"]["version"].as_str(), Some("=0.20.1"));
     assert!(current["patch"]["crates-io"].get("parley").is_none());
@@ -87,7 +100,7 @@ fn template_uses_scene_sdk_and_rejects_legacy_source() {
     let legacy = fs::read_to_string(&sdk_manifest).unwrap()
         .replace("feathrise_scene_content={", "feathrise_map_content={");
     fs::write(&sdk_manifest, legacy).unwrap();
-    let error = SdkSource::load(&fixture.editor).err().expect("旧地图版源码必须拒绝");
+    let error = SdkSource::load(&fixture.editor, None).err().expect("旧地图版源码必须拒绝");
     assert!(error.contains("缺少 feathrise_scene_content 本地依赖"));
 }
 
@@ -98,7 +111,7 @@ fn explicit_sibling_configuration_uses_matching_source() {
     let configuration = fixture.editor.join(CONFIG_NAME);
     fixture.config("kind='path'\npath='../feathrise_runtime'\npatch_path='../feathrise_patches'");
     {
-        let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+        let source = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
         let value: Value = toml::from_str(&source.apply_template(template).unwrap()).unwrap();
         let sdk = &value["dependencies"]["feathrise_runtime"];
         let expected_sdk = super::super::toml_path(&fixture.sdk).unwrap();
@@ -121,7 +134,7 @@ fn explicit_sibling_configuration_uses_matching_source() {
     let unused = fixture.root.join("unused-sdk");
     assert!(unused.starts_with(&fixture.root));
     fs::rename(&fixture.sdk, unused).unwrap();
-    let error = SdkSource::load(&fixture.editor).err().expect("缺少配套源码应提示配置路径");
+    let error = SdkSource::load(&fixture.editor, None).err().expect("缺少配套源码应提示配置路径");
     assert!(error.contains(CONFIG_NAME));
     assert!(error.contains("SDK 本地目录不存在"));
 }
@@ -134,9 +147,49 @@ fn missing_configuration_does_not_probe_sibling_sdk() {
     assert!(fixture.editor.parent().unwrap().join("feathrise_runtime").is_dir());
     assert!(!relocated.parent().unwrap().join("feathrise_runtime").exists());
     for directory in [&fixture.editor, &relocated] {
-        assert!(SdkSource::load(directory).unwrap().is_none());
+        assert!(SdkSource::load(directory, None).unwrap().is_none());
         assert!(!directory.join(CONFIG_NAME).exists());
     }
+}
+
+#[test]
+fn development_inherits_cargo_override_and_packaged_template_keeps_its_selected_source() {
+    let fixture = Fixture::new();
+    let local = fixture.local_cargo();
+    let before = fs::read(&local).unwrap();
+    // 未被 include 的旧配置不能抢占当前 Cargo 配方，也不再要求另一份 sdk-source.toml。
+    fs::write(fixture.editor.join(".cargo/local-sdk.toml"), "已失效的旧配置").unwrap();
+    let source = SdkSource::load(&fixture.editor, Some(&fixture.editor)).unwrap().unwrap();
+    let value = generated(&source);
+    assert_eq!(value["dependencies"]["feathrise_runtime"]["path"].as_str(),
+        Some(super::super::toml_path(&fixture.sdk).unwrap().as_str()));
+    for (package, directory) in PATCHES {
+        let expected = super::super::toml_path(&fixture.root.join("feathrise_patches").join(directory)).unwrap();
+        assert_eq!(value["patch"]["crates-io"][package]["path"].as_str(), Some(expected.as_str()));
+    }
+    assert!(!fixture.editor.join(CONFIG_NAME).exists());
+    assert_eq!(fs::read(&local).unwrap(), before);
+    // 内嵌发行模板不给出源码编辑器根，即使目录里存在本地配置也保持打包选定的配方。
+    assert!(SdkSource::load(&fixture.editor, None).unwrap().is_none());
+    fixture.config(&format!("kind='git'\ngit='https://example.invalid/sdk.git'\nrev='{}'", "a".repeat(40)));
+    for editor in [None, Some(fixture.editor.as_path())] {
+        let selected = generated(&SdkSource::load(&fixture.editor, editor).unwrap().unwrap());
+        assert_eq!(selected["dependencies"]["feathrise_runtime"]["rev"].as_str(), Some("a".repeat(40).as_str()));
+        assert!(selected["dependencies"]["feathrise_runtime"].get("path").is_none());
+    }
+}
+
+#[test]
+fn incomplete_or_missing_development_source_never_falls_back_to_the_public_sdk() {
+    let fixture = Fixture::new();
+    let local = fixture.local_cargo();
+    let original = fs::read_to_string(&local).unwrap();
+    fs::write(&local, original.replace("bevy_extract={path='../feathrise_patches/bevy_extract'}\n", "")).unwrap();
+    let error = SdkSource::load(&fixture.editor, Some(&fixture.editor)).err().unwrap();
+    assert!(error.contains("缺少 bevy_extract"), "{error}");
+    fs::write(&local, original.replace("../feathrise_runtime", "../missing-sdk")).unwrap();
+    let error = SdkSource::load(&fixture.editor, Some(&fixture.editor)).err().unwrap();
+    assert!(error.contains("feathrise_runtime 目录不可读"), "{error}");
 }
 
 #[test]
@@ -157,7 +210,7 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
         // 用正式模板配方构造接收方布局；作者对模板单独运行 Cargo 产生的 target 不属于交付内容。
         let editor = Path::new(env!("CARGO_MANIFEST_DIR"));
         let template = installation.join("templates/empty");
-        let (manifest, lock) = super::super::empty::copy_template(editor, editor, &template, &control).unwrap();
+        let (manifest, lock, _) = super::super::empty::copy_template(editor, editor, &template, &control).unwrap();
         fs::write(template.join("Cargo.toml"), manifest).unwrap();
         fs::write(template.join("Cargo.lock"), lock).unwrap();
     }
@@ -208,7 +261,7 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
 fn explicit_local_paths_keep_explicit_patch_layout_and_are_not_cwd_relative() {
     let fixture = Fixture::new();
     fixture.config("kind='path'\npath='../feathrise_runtime'\npatch_path='../feathrise_runtime/third_party'");
-    let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+    let source = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
     {
         let value = generated(&source);
         assert_eq!(value["dependencies"]["feathrise_runtime"]["path"].as_str(), Some(super::super::toml_path(&fixture.sdk).unwrap().as_str()));
@@ -225,11 +278,11 @@ fn explicit_local_paths_keep_explicit_patch_layout_and_are_not_cwd_relative() {
     let renamed = fixture.root.join("本地 SDK 带空格");
     fs::rename(&fixture.sdk, &renamed).unwrap();
     fixture.config("kind='path'\npath='../本地 SDK 带空格'\npatch_path='../本地 SDK 带空格/third_party'");
-    assert!(SdkSource::load(&fixture.editor).is_ok());
+    assert!(SdkSource::load(&fixture.editor, None).is_ok());
     // 原路径仍存在与否不控制显式配置，绝对 Unicode 路径也按 TOML 正确编码。
     let path = super::super::toml_path(&renamed).unwrap();
     fixture.config(&format!("kind='path'\npath={}\npatch_path='../本地 SDK 带空格/third_party'", Value::String(path)));
-    assert!(SdkSource::load(&fixture.editor).is_ok());
+    assert!(SdkSource::load(&fixture.editor, None).is_ok());
 }
 
 #[test]
@@ -302,18 +355,18 @@ fn malformed_or_incomplete_source_never_silently_falls_back() {
     ] {
         fixture.config(source);
         let before = fs::read(fixture.editor.join(CONFIG_NAME)).unwrap();
-        let error = SdkSource::load(&fixture.editor).err().expect("错误配置必须拒绝");
+        let error = SdkSource::load(&fixture.editor, None).err().expect("错误配置必须拒绝");
         assert!(error.contains("SDK 配置位置："), "{error}");
         assert!(error.contains("不会改写已创建工程的 Cargo 文件"));
         assert_eq!(fs::read(fixture.editor.join(CONFIG_NAME)).unwrap(), before);
     }
     fs::write(fixture.editor.join(CONFIG_NAME), "format=2\n[source]\nkind='path'\npath='../feathrise_runtime'").unwrap();
-    assert!(SdkSource::load(&fixture.editor).err().unwrap().contains("版本"));
+    assert!(SdkSource::load(&fixture.editor, None).err().unwrap().contains("版本"));
     fs::write(fixture.editor.join(CONFIG_NAME), " ".repeat(CONFIG_LIMIT + 1)).unwrap();
-    assert!(SdkSource::load(&fixture.editor).err().unwrap().contains("16 KiB"));
+    assert!(SdkSource::load(&fixture.editor, None).err().unwrap().contains("16 KiB"));
     fixture.config("kind='path'\npath='../feathrise_runtime'\npatch_path='../feathrise_runtime/third_party'");
     fs::write(fixture.sdk.join("third_party/bevy_extract/Cargo.toml"), "[package]\nname='other-package'\n").unwrap();
-    assert!(SdkSource::load(&fixture.editor).err().unwrap().contains("包身份"));
+    assert!(SdkSource::load(&fixture.editor, None).err().unwrap().contains("包身份"));
 }
 
 #[test]
@@ -322,7 +375,7 @@ fn git_source_has_one_revision_for_sdk_and_all_patches_without_sibling_requireme
     let revision = "ABCDEF0123".repeat(4);
     fixture.config(&format!("kind='git'\ngit='https://example.invalid/sdk.git'\nrev='{revision}'"));
     fs::rename(&fixture.sdk, fixture.root.join("unused-sdk")).unwrap();
-    let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+    let source = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
     let value = generated(&source);
     let sdk = &value["dependencies"]["feathrise_runtime"];
     assert_eq!(sdk["rev"].as_str(), Some(revision.to_ascii_lowercase().as_str()));
@@ -344,7 +397,7 @@ fn separate_patch_checkout_is_used_for_path_and_git_sources() {
     let patches = fixture.root.join("单独补丁仓");
     fs::rename(fixture.sdk.join("third_party"), &patches).unwrap();
     fixture.config("kind='path'\npath='../feathrise_runtime'\npatch_path='../单独补丁仓'");
-    let manifest = generated(&SdkSource::load(&fixture.editor).unwrap().unwrap());
+    let manifest = generated(&SdkSource::load(&fixture.editor, None).unwrap().unwrap());
     for (package, directory) in PATCHES {
         let path = super::super::toml_path(&patches.join(directory)).unwrap();
         assert_eq!(manifest["patch"]["crates-io"][package]["path"].as_str(), Some(path.as_str()));
@@ -354,9 +407,9 @@ fn separate_patch_checkout_is_used_for_path_and_git_sources() {
     let patch_rev = "b".repeat(40);
     let git = format!("kind='git'\ngit='https://example.invalid/sdk.git'\nrev='{sdk_rev}'\npatch_git='https://example.invalid/patches.git'");
     fixture.config(&git);
-    assert!(SdkSource::load(&fixture.editor).is_err());
+    assert!(SdkSource::load(&fixture.editor, None).is_err());
     fixture.config(&format!("{git}\npatch_rev='{patch_rev}'"));
-    let manifest = generated(&SdkSource::load(&fixture.editor).unwrap().unwrap());
+    let manifest = generated(&SdkSource::load(&fixture.editor, None).unwrap().unwrap());
     assert_eq!(manifest["dependencies"]["feathrise_runtime"]["rev"].as_str(), Some(sdk_rev.as_str()));
     for (package, _) in PATCHES {
         let patch = &manifest["patch"]["crates-io"][package];
@@ -371,7 +424,7 @@ fn registry_source_pins_sdk_version_and_git_patches_without_a_sibling_checkout()
     let revision = "ABCDEF0123".repeat(4);
     fixture.config(&format!("kind='registry'\nversion='0.3.0-beta.1'\ngit='https://example.invalid/sdk.git'\nrev='{revision}'"));
     fs::rename(&fixture.sdk, fixture.root.join("unused-sdk")).unwrap();
-    let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+    let source = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
     let value = generated(&source);
     let sdk = &value["dependencies"]["feathrise_runtime"];
     assert_eq!(sdk["version"].as_str(), Some("=0.3.0-beta.1"));
@@ -399,12 +452,12 @@ fn registry_configuration_rejects_version_ranges_and_unpinned_patch_sources() {
     for version in ["", "main", "*", "^0.1.0", "0.1", " 0.1.0"] {
         fixture.config(&format!("kind='registry'\nversion='{version}'\ngit='https://example.invalid/sdk.git'\nrev='{revision}'"));
         let before = fs::read(fixture.editor.join(CONFIG_NAME)).unwrap();
-        assert!(SdkSource::load(&fixture.editor).is_err(), "{version}");
+        assert!(SdkSource::load(&fixture.editor, None).is_err(), "{version}");
         assert_eq!(fs::read(fixture.editor.join(CONFIG_NAME)).unwrap(), before);
     }
     for extra in ["rev='main'", "rev='abc123'", "rev='000000000000000000000000000000000000000g'", "rev='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\npath='../feathrise_runtime'"] {
         fixture.config(&format!("kind='registry'\nversion='0.1.0'\ngit='https://example.invalid/sdk.git'\n{extra}"));
-        assert!(SdkSource::load(&fixture.editor).is_err(), "{extra}");
+        assert!(SdkSource::load(&fixture.editor, None).is_err(), "{extra}");
     }
 }
 
@@ -442,7 +495,7 @@ fn existing_project_network_policy_is_read_only_and_does_not_assume_new_source_c
 fn sdk_override_preserves_workspace_settings_and_unrelated_patches() {
     let fixture = Fixture::new();
     fixture.config("kind='path'\npath='../feathrise_runtime'\npatch_path='../feathrise_patches'");
-    let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+    let source = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
     let custom = MINIMAL_TEMPLATE.replace("src/main.rs", "../shared/main.rs");
     let custom = format!("{custom}\n[workspace]\nresolver='3'\n[patch.crates-io]\nother={{path='other'}}\n");
     let generated: Value = toml::from_str(&source.apply_template(&custom).unwrap()).unwrap();
@@ -483,7 +536,7 @@ fn local_git_cargo_metadata_resolves_sdk_and_eight_patches_from_the_exact_commit
     let revision = checked_output(Command::new("git").arg("-C").arg(&fixture.sdk).args(["rev-parse", "HEAD"]));
     let revision = String::from_utf8(revision.stdout).unwrap().trim().to_owned();
     fixture.config(&format!("kind='git'\ngit='{}'\nrev='{revision}'", file_url(&fixture.sdk)));
-    let source = SdkSource::load(&fixture.editor).unwrap().unwrap();
+    let source = SdkSource::load(&fixture.editor, None).unwrap().unwrap();
     let project = fixture.root.join("生成 工程");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();

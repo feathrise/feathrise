@@ -44,15 +44,19 @@ pub(in crate::project_export) fn handle(world: &mut World) {
             .iter(world).find_map(|(action, click, disabled, visible)|
                 (!disabled && visible.is_none_or(|visible| visible.get()) && click.is_clicked()).then_some(*action));
         let escape = !composing && world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape);
-        if escape || matches!(action, Some(ExportAction::Close | ExportAction::Cancel)) {
+        let features_open = world.get_resource::<crate::viewport_mode::BuildProfileMenuState>()
+            .is_some_and(|menu| menu.features_open());
+        if escape && features_open {
+            // 导出先认领 Esc；只折叠共用特性列表，避免一次按键同时退出整个导出窗口。
+            world.resource_mut::<crate::viewport_mode::BuildProfileMenuState>().close();
+        } else if escape || matches!(action, Some(ExportAction::Close | ExportAction::Cancel)) {
             request_close(world, busy, picking);
         } else if !composing {
             match action {
                 Some(ExportAction::Start) if !busy && !picking => {
                     let destination = world.resource::<ExportState>().destination.trim().to_owned();
                     if destination.is_empty() {
-                        let mut state = world.resource_mut::<ExportState>();
-                        state.failed = Some("请填写导出目录。".into());
+                        super::super::systems::report_failure(world, "请填写导出目录。".into());
                     } else {
                         world.resource_mut::<InputFocus>().clear();
                         world.write_message(RequestExport { destination: PathBuf::from(destination) });
@@ -60,6 +64,9 @@ pub(in crate::project_export) fn handle(world: &mut World) {
                 }
                 Some(ExportAction::Browse) if !busy && !picking => choose_directory(world),
                 Some(ExportAction::OpenDirectory) if !busy && !picking => open_directory(world),
+                Some(ExportAction::Assets(mode)) if !busy && !picking => world.resource_mut::<super::super::types::ExportOptions>().assets = mode,
+                Some(ExportAction::Profile(profile)) if !busy && !picking => world.resource_mut::<super::super::types::ExportOptions>().profile = profile,
+                Some(ExportAction::Backend(backend)) if !busy && !picking => world.resource_mut::<super::super::types::ExportOptions>().backend = backend,
                 _ => {}
             }
         }
@@ -107,7 +114,7 @@ fn choose_directory(world: &mut World) {
     let owner = world.query_filtered::<&RawHandleWrapper, With<PrimaryWindow>>().iter(world)
         .next().and_then(crate::workspace_window::primary_hwnd);
     let Some(owner) = owner else {
-        world.resource_mut::<ExportState>().failed = Some("当前窗口尚未准备好；可直接填写导出目录。".into());
+        super::super::systems::report_failure(world, "当前窗口尚未准备好；可直接填写导出目录。".into());
         return;
     };
     let initial = PathBuf::from(&world.resource::<ExportState>().destination);
@@ -116,7 +123,7 @@ fn choose_directory(world: &mut World) {
             world.non_send_mut::<ExportFolderPicker>().0 = Some(picker);
             world.resource_mut::<InputFocus>().clear();
         }
-        Err(error) => world.resource_mut::<ExportState>().failed = Some(error),
+        Err(error) => super::super::systems::report_failure(world, error),
     }
 }
 
@@ -144,7 +151,7 @@ fn poll_directory_tasks(world: &mut World) {
                     world.resource_mut::<ExportState>().destination = path.clone();
                     sync_destination(world, &path);
                 }
-                Err(error) => world.resource_mut::<ExportState>().failed = Some(error),
+                Err(error) => super::super::systems::report_failure(world, error),
                 Ok(None) => {}
             }
         }
@@ -152,7 +159,7 @@ fn poll_directory_tasks(world: &mut World) {
     let result = world.resource_mut::<ExportOverlayState>().open_directory.as_mut().and_then(check_ready);
     if let Some(result) = result {
         world.resource_mut::<ExportOverlayState>().open_directory = None;
-        if let Err(error) = result { world.resource_mut::<ExportState>().failed = Some(error); }
+        if let Err(error) = result { super::super::systems::report_failure(world, error); }
     }
 }
 
@@ -168,6 +175,17 @@ fn scroll_body(world: &mut World) {
     });
     if !world.resource::<ExportState>().open || super::super::systems::modal_blocked(world)
         || (lines == 0. && pixels == 0.) { return; }
+    // 特性列表沿用自己的滚动系统；同一滚轮不能同时移动整个设置区。
+    let hovered: Vec<_> = world.query_filtered::<(Entity, &RelativeCursorPosition), (With<ScrollPosition>, Without<ExportBody>)>()
+        .iter(world).filter_map(|(entity, cursor)| cursor.cursor_over().then_some(entity)).collect();
+    if hovered.into_iter().any(|mut entity| {
+        for _ in 0..128 {
+            let Some(parent) = world.get::<ChildOf>(entity) else { return false; };
+            entity = parent.parent();
+            if world.get::<ExportBody>(entity).is_some() { return true; }
+        }
+        false
+    }) { return; }
     for (cursor, node, mut scroll) in world.query_filtered::<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), With<ExportBody>>().iter_mut(world) {
         if !cursor.cursor_over() || node.is_empty() { continue; }
         let maximum = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.);
@@ -187,12 +205,7 @@ fn sync_destination(world: &mut World, value: &str) {
 pub(in crate::project_export) fn present(world: &mut World) {
     let locale = world.get_resource::<feathrise_editor_ui::localization::EditorLocale>().copied().unwrap_or_default();
     let state = world.resource::<ExportState>();
-    let (open, busy, destination, failed, receipt) = (state.open, state.busy(), state.destination.clone(), state.failed.clone(), state.receipt.clone());
-    let mut status = failed.as_deref().unwrap_or(&state.status).to_owned();
-    if let Some(warning) = receipt.as_ref().and_then(|receipt| receipt.warning.as_deref()) {
-        if !status.contains(warning) { status.push('\n'); status.push_str(warning); }
-    }
-    let status = visible_status(&locale.editor_notice(&status));
+    let (open, busy, destination, receipt) = (state.open, state.busy(), state.destination.clone(), state.receipt.clone());
     let picking = picker_active(world);
     for mut node in world.query_filtered::<&mut Node, With<ExportOverlay>>().iter_mut(world) {
         let display = if open { Display::Flex } else { Display::None };
@@ -200,11 +213,10 @@ pub(in crate::project_export) fn present(world: &mut World) {
     }
     if !open { return; }
     if world.resource::<ExportOverlayState>().last_destination != destination { sync_destination(world, &destination); }
-    let profile = world.get_resource::<feathrise_editor_core::ProjectLaunchSettings>()
-        .map_or(feathrise_editor_core::ProjectBuildProfile::Debug, |launch| launch.profile);
-    let profile = locale.format("project.export.profile", &[("profile", profile.label().into())]);
-    for (mut text, status_node, profile_node, label) in world.query::<(&mut Text, Has<ExportStatus>, Has<ExportProfile>, Option<&ExportActionLabel>)>().iter_mut(world) {
-        let next = if status_node { Some(status.as_str()) } else if profile_node { Some(profile.as_str()) }
+    let options = world.resource::<super::super::types::ExportOptions>().clone();
+    let save_status = crate::viewport_mode::export_save_status(world);
+    for (mut text, asset_help, save, label) in world.query::<(&mut Text, Has<ExportAssetHelp>, Has<ExportSaveStatus>, Option<&ExportActionLabel>)>().iter_mut(world) {
+        let next = if asset_help { Some(options.assets.help()) } else if save { Some(save_status.as_str()) }
             else { label.map(|label| locale.editor_label(match label.0 {
                 ExportAction::Browse => "选择目录…",
                 ExportAction::OpenDirectory => "打开输出目录",
@@ -212,12 +224,11 @@ pub(in crate::project_export) fn present(world: &mut World) {
                 ExportAction::Close => "×",
                 ExportAction::Cancel if busy || picking => "取消导出",
                 ExportAction::Cancel => "关闭 (Esc)",
+                ExportAction::Assets(mode) => mode.label(),
+                ExportAction::Profile(profile) => profile.label(),
+                ExportAction::Backend(backend) => backend.label(),
             })) };
         if let Some(next) = next && text.as_str() != next { text.0 = next.to_owned(); }
-    }
-    for mut color in world.query_filtered::<&mut TextColor, With<ExportStatus>>().iter_mut(world) {
-        let next = if failed.is_some() { Color::srgb(0.92, 0.45, 0.40) } else { c::TEXT_PRIMARY };
-        if color.0 != next { color.0 = next; }
     }
     let changes: Vec<_> = world.query::<(Entity, &ExportAction, Has<InteractionDisabled>)>().iter(world)
         .filter_map(|(entity, action, disabled)| {
@@ -226,6 +237,7 @@ pub(in crate::project_export) fn present(world: &mut World) {
                 ExportAction::Browse => busy || picking,
                 ExportAction::OpenDirectory => busy || picking || receipt.is_none(),
                 ExportAction::Close | ExportAction::Cancel => false,
+                ExportAction::Assets(_) | ExportAction::Profile(_) | ExportAction::Backend(_) => busy || picking,
             };
             (disabled != next).then_some((entity, next))
         }).collect();
@@ -233,17 +245,19 @@ pub(in crate::project_export) fn present(world: &mut World) {
         let mut entity = world.entity_mut(entity);
         if disabled { entity.insert(InteractionDisabled); } else { entity.remove::<InteractionDisabled>(); }
     }
+    for (action, mut border) in world.query::<(&ExportAction, &mut BorderColor)>().iter_mut(world) {
+        let selected = match action {
+            ExportAction::Assets(mode) => *mode == options.assets,
+            ExportAction::Profile(profile) => *profile == options.profile,
+            ExportAction::Backend(backend) => *backend == options.backend,
+            _ => continue,
+        };
+        *border = BorderColor::all(if selected { c::TEXT_ACCENT } else { c::DIALOG_BORDER });
+    }
     let fields: Vec<_> = world.query_filtered::<(Entity, Has<InteractionDisabled>), With<ExportDestination>>().iter(world)
         .filter_map(|(entity, disabled)| (disabled != (busy || picking)).then_some(entity)).collect();
     for field in fields {
         if busy || picking { world.entity_mut(field).insert(InteractionDisabled); }
         else { world.entity_mut(field).remove::<InteractionDisabled>(); }
     }
-}
-
-/// 完整错误保留在导出状态和日志中，浮窗只排版有界首段，避免超长路径挤掉操作区。
-pub(super) fn visible_status(value: &str) -> String {
-    let mut end = value.len().min(2048);
-    while !value.is_char_boundary(end) { end -= 1; }
-    if end == value.len() { value.to_owned() } else { format!("{}…（完整输出见日志）", &value[..end]) }
 }

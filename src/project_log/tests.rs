@@ -5,6 +5,40 @@ use bevy::{input_focus::InputFocus, prelude::*};
 use std::{io::Read, sync::atomic::Ordering};
 
 #[test]
+fn export_view_keeps_only_current_task_while_general_history_and_reading_state_survive() {
+    let (channel, inbox) = ProjectLogChannel::new("导出日志夹具");
+    let mut app = App::new();
+    let state = ProjectLogState::new(&channel, "导出日志夹具");
+    app.insert_resource(super::views::LogViews::new(&channel)).insert_resource(state)
+        .insert_resource(channel.clone()).insert_non_send(inbox).add_systems(Update, super::systems::collect);
+    let original = channel.begin_task(LogTaskKind::CodeBuild);
+    original.task_message("原工程构建");
+    for index in 0..28 { original.task_message(&format!("原日志历史 {index}")); }
+    let first = channel.begin_task(LogTaskKind::Export);
+    LogDecoder::new(Some(first.clone()), LogSource::Stderr).write(b"first real cargo line\n");
+    app.update();
+    app.update();
+    assert!(app.world().resource::<ProjectLogState>().lines.iter().any(|line| line.text.contains("原工程构建")));
+    let export = &app.world().resource::<super::views::LogViews>().inactive;
+    assert!(export.text().contains("first real cargo line"));
+    assert!(!export.text().contains("原工程构建"));
+    app.world_mut().resource_mut::<ProjectLogState>().follow = false;
+    app.world_mut().resource_mut::<ProjectLogState>().scroll_back = 2;
+
+    let next = channel.begin_task(LogTaskKind::Export);
+    first.task_message("过期输出");
+    LogDecoder::new(Some(next), LogSource::Stdout).write(b"second real dx line\n");
+    app.update();
+    let views = app.world().resource::<super::views::LogViews>();
+    assert!(views.inactive.text().contains("second real dx line"));
+    assert!(!views.inactive.text().contains("first real cargo line"));
+    assert!(!views.inactive.text().contains("过期输出"));
+    let general = app.world().resource::<ProjectLogState>();
+    assert!(!general.follow && general.scroll_back >= 2);
+    assert!(general.lines.iter().any(|line| line.text.contains("first real cargo line")));
+}
+
+#[test]
 fn build_command_log_keeps_actual_arguments_and_long_paths_without_environment_dump() {
     let (channel, inbox) = ProjectLogChannel::new("构建命令夹具");
     let sink = channel.begin();

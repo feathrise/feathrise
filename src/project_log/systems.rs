@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 
 pub(super) fn collect(
     channel: Res<ProjectLogChannel>, inbox: NonSend<ProjectLogInbox>, mut state: ResMut<ProjectLogState>,
+    mut views: Option<ResMut<super::views::LogViews>>,
 ) {
     let generation = channel.generation.load(Ordering::Acquire);
     if state.generation != generation {
@@ -21,9 +22,19 @@ pub(super) fn collect(
     }
     // 即使新任务的首条分隔消息尚未到达，也要按完整阅读身份撤回旧任务尾行和索引。
     state.refresh_tasks();
-    for event in inbox.0.try_iter().take(FRAME_LINES) { state.adopt(event); }
+    if let Some(views) = views.as_mut() {
+        if views.inactive.generation != generation { views.inactive.generation = generation; views.inactive.clear(); }
+        views.inactive.refresh_tasks();
+    }
+    for event in inbox.0.try_iter().take(FRAME_LINES) {
+        if let Some(views) = views.as_mut() { views.inactive.adopt(event.clone()); }
+        state.adopt(event);
+    }
     let dropped = channel.dropped.load(Ordering::Relaxed);
     if state.dropped != dropped { state.dropped = dropped; state.dirty = true; }
+    if let Some(views) = views.as_mut() && views.inactive.dropped != dropped {
+        views.inactive.dropped = dropped; views.inactive.dirty = true;
+    }
 }
 
 pub(super) fn control(
@@ -51,15 +62,17 @@ pub(super) fn control(
 ) {
     let (mut keys, mouse) = input;
     let previous = (state.open, state.follow, state.wrap, state.scroll_back, state.visible_rows);
+    let embedded = state.task_filter == Some(super::types::LogTaskKind::Export);
     let close_active = close.is_some_and(|close| close.captures_input())
-        || export.is_some_and(|export| export.captures_input())
+        || (!embedded && export.is_some_and(|export| export.captures_input()))
         || blockers.0.is_some_and(|plugins| plugins.captures_input())
         || blockers.1.is_some_and(|about| about.captures_input())
         || blockers.2.is_some_and(|page| page.settings_open);
     let window = windows.single().ok();
     let focused = window.is_none_or(|(_, window)| window.focused);
-    let host_overlay = blockers.3.is_some_and(|overlay| overlay.active);
-    let hovered = !host_overlay && panels.hovered().is_some_and(|entity| overlays.contains(entity));
+    let host_overlay = !embedded && blockers.3.is_some_and(|overlay| overlay.active);
+    let hovered = !host_overlay && (panels.hovered().is_some_and(|entity| overlays.contains(entity))
+        || (embedded && panes.iter().any(|(cursor, _, _)| cursor.cursor_over())));
     let text_pressed = state.text_pressed.take();
     let body_focused = focus.get().is_some_and(|entity| bodies.contains(entity));
     let search_field = focus.get().and_then(|entity| search_fields.get(entity).ok());
@@ -69,7 +82,7 @@ pub(super) fn control(
     if close_active {
         state.open = false; // 原工程关闭确认优先，日志不能挡住保存/放弃/取消。
     } else {
-        if toggles.iter().any(EditorButtonClick::is_clicked) {
+        if !embedded && toggles.iter().any(EditorButtonClick::is_clicked) {
             state.open = !state.open;
             if state.open && focused {
                 // 用户从底栏主动进入日志后，Ctrl+F 可以直接使用。
@@ -125,7 +138,7 @@ pub(super) fn control(
                 focus.set(field, FocusCause::Navigated);
             }
             // 官方文本输入可能在 Esc 的早期分发中先释放焦点，仍由刚才的日志拥有者收口。
-            if focused && !search_composing && (body_focused || search_focused
+            if !embedded && focused && !search_composing && (body_focused || search_focused
                 || ((hovered || state.keyboard_owned) && focus.get().is_none()))
                 && keys.clear_just_pressed(KeyCode::Escape) {
                 state.open = false;
@@ -220,7 +233,7 @@ pub(super) fn present(
     if !state.dirty && !locale.as_ref().is_some_and(|locale| locale.is_changed()) { return; }
     let locale = locale.as_deref().copied().unwrap_or_default();
     for mut node in &mut overlays {
-        node.display = if state.open { Display::Flex } else { Display::None };
+        node.display = if state.open && state.task_filter.is_none() { Display::Flex } else { Display::None };
     }
     if state.open {
         // 宽度重排分帧期间，旧行边界不能切新UTF-8尾行。保持上一页实际字形，

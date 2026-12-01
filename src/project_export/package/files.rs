@@ -3,6 +3,7 @@
 use super::{manifest::FileRecord, paths};
 use crate::{build_artifacts::{self, PublishedBundle}, build_process::BuildControl, project::Project};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::mpsc::SyncSender};
 
 // 边界是明确拒绝门而非静默截断；单个64KiB缓冲复用，清单内存随有界路径集合增长。
@@ -16,7 +17,7 @@ pub(super) struct SourceFile {
     pub record: FileRecord,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Plan {
     pub files: BTreeMap<PathBuf, SourceFile>,
     pub directories: BTreeSet<PathBuf>,
@@ -25,6 +26,8 @@ pub(super) struct Plan {
     pub executable: PathBuf,
     pub profile: String,
     pub source_identity: String,
+    pub asset_mode: super::super::types::AssetMode,
+    pub asset_manifest_sha256: Option<String>,
     names: BTreeMap<String, bool>,
 }
 
@@ -55,7 +58,8 @@ impl Plan {
             .filter(|identity| !identity.is_empty() && identity.len() <= 256).ok_or("运行版本尚未绑定本次导出的完整源码身份")?.to_owned();
         let mut plan = Self { files: BTreeMap::new(), directories: BTreeSet::new(), bytes: 0,
             runtime_manifest_sha256: bundle.manifest_sha256.clone(), executable: manifest.executable,
-            profile: manifest.metadata["profile"].as_str().unwrap_or("unknown").to_owned(), source_identity, names: BTreeMap::new() };
+            profile: manifest.metadata["profile"].as_str().unwrap_or("unknown").to_owned(), source_identity, names: BTreeMap::new(),
+            asset_mode: super::super::types::AssetMode::External, asset_manifest_sha256: None };
         for record in manifest.files {
             paths::relative(&record.path)?;
             let source = bundle.directory.join(&record.path);
@@ -64,9 +68,25 @@ impl Plan {
                 return Err("本次运行文件与已验证构建清单不一致".into());
             }
         }
+        plan.add_project_files(project, control)?;
+        if !plan.files.contains_key(&plan.executable) { return Err("导出包缺少构建回执中的运行入口".into()); }
+        Ok(plan)
+    }
+
+    /// 构建前的嵌入快照与构建后的外置/PAK导出使用同一份已保存文件收集规则。
+    pub(super) fn project_files(project: &Project, control: &BuildControl) -> Result<Self, String> {
+        let mut plan = Self { files: BTreeMap::new(), directories: BTreeSet::new(), bytes: 0,
+            runtime_manifest_sha256: String::new(), executable: PathBuf::new(), profile: String::new(),
+            source_identity: String::new(), names: BTreeMap::new(),
+            asset_mode: super::super::types::AssetMode::External, asset_manifest_sha256: None };
+        plan.add_project_files(project, control)?;
+        Ok(plan)
+    }
+
+    fn add_project_files(&mut self, project: &Project, control: &BuildControl) -> Result<(), String> {
         // 随包保留实际运行端识别的清单文件名，新旧工程各自沿用原文件。
         let descriptor = crate::project::descriptor_name(&project.root)?;
-        plan.add_file(project.root.join(descriptor), descriptor.into(), control)?;
+        self.add_file(project.root.join(descriptor), descriptor.into(), control)?;
         // 导出使用独立运行的启动解析，包括未设置时的已发布场景回退与空工程规则。
         let context = feathrise_runtime::ProjectContext {
             root: project.root.clone(), id: project.id.clone(), name: project.name.clone(),
@@ -75,7 +95,7 @@ impl Plan {
         feathrise_runtime::validate_saved_startup_with_check(&context, || control.check())?;
         let selection = project.root.join(crate::startup_document::FILE_NAME);
         match fs::symlink_metadata(&selection) {
-            Ok(_) => plan.add_file(selection, crate::startup_document::FILE_NAME.into(), control)?,
+            Ok(_) => self.add_file(selection, crate::startup_document::FILE_NAME.into(), control)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(format!("已保存启动场景不可读：{error}")),
         }
@@ -85,15 +105,25 @@ impl Plan {
             let relative = root.strip_prefix(&project.root).map_err(|_| "资产根不属于工程")?;
             paths::relative(relative)?;
             let tree = tree(root, control)?;
-            plan.add_directory(relative.to_owned())?;
-            for directory in tree.directories { plan.add_directory(relative.join(directory))?; }
-            for file in tree.files { plan.add_file(root.join(&file), relative.join(file), control)?; }
+            self.add_directory(relative.to_owned())?;
+            for directory in tree.directories { self.add_directory(relative.join(directory))?; }
+            for file in tree.files { self.add_file(root.join(&file), relative.join(file), control)?; }
         }
-        if !plan.files.contains_key(&plan.executable) { return Err("导出包缺少构建回执中的运行入口".into()); }
-        Ok(plan)
+        Ok(())
     }
 
-    fn add_directory(&mut self, path: PathBuf) -> Result<(), String> {
+    /// 只移除登记资产根内的松散文件；程序、启动选择与工程描述仍由原包事务分发。
+    pub(super) fn without_assets(&self, project: &Project) -> Self {
+        let roots: Vec<_> = project.context.asset_roots.iter().filter_map(|root| root.strip_prefix(&project.root).ok()).collect();
+        let is_asset = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+        let mut plan = self.clone();
+        plan.files.retain(|path, _| !is_asset(path));
+        plan.directories.retain(|path| !is_asset(path) && plan.files.keys().any(|file| file.starts_with(path)));
+        plan.bytes = plan.files.values().map(|file| file.record.bytes).sum();
+        plan
+    }
+
+    pub(super) fn add_directory(&mut self, path: PathBuf) -> Result<(), String> {
         paths::relative(&path)?;
         let mut current = PathBuf::new();
         for component in path.components() {
@@ -107,7 +137,7 @@ impl Plan {
         Ok(())
     }
 
-    fn add_file(&mut self, source: PathBuf, relative: PathBuf, control: &BuildControl) -> Result<(), String> {
+    pub(super) fn add_file(&mut self, source: PathBuf, relative: PathBuf, control: &BuildControl) -> Result<(), String> {
         paths::relative(&relative)?;
         if relative == Path::new(super::manifest::MARKER) || relative == Path::new(super::manifest::MANIFEST)
             || relative == Path::new(super::transaction::STAGE_OWNER) {
@@ -228,10 +258,16 @@ pub(super) fn read_bounded(path: &Path, limit: u64, control: &BuildControl) -> R
 
 pub(super) fn copy_file(source: &Path, destination: &Path, expected_bytes: u64, control: &BuildControl) -> Result<(), String> {
     paths::checked(destination.parent().ok_or("导出文件缺少父目录")?, true)?;
-    let mut source = File::open(source).map_err(|error| format!("导出来源不可读：{error}"))?;
     let mut destination = OpenOptions::new().write(true).create_new(true).open(destination).map_err(|error| format!("导出文件无法独占创建：{error}"))?;
+    copy_into(source, &mut destination, expected_bytes, control)?;
+    destination.sync_all().map_err(|error| error.to_string())
+}
+
+pub(super) fn copy_into(source: &Path, destination: &mut impl Write, expected_bytes: u64, control: &BuildControl) -> Result<String, String> {
+    let mut source = File::open(source).map_err(|error| format!("导出来源不可读：{error}"))?;
     let mut buffer = [0_u8; 64 * 1024];
     let mut copied = 0_u64;
+    let mut hash = Sha256::new();
     loop {
         control.check()?;
         let count = source.read(&mut buffer).map_err(|error| error.to_string())?;
@@ -240,9 +276,11 @@ pub(super) fn copy_file(source: &Path, destination: &Path, expected_bytes: u64, 
         copied = copied.checked_add(count as u64).filter(|bytes| *bytes <= expected_bytes)
             .ok_or("导出来源在复制期间增长，已停止写入并保留原输出")?;
         destination.write_all(&buffer[..count]).map_err(|error| error.to_string())?;
+        // PAK 多文件共用一个写入器，必须核对实际送入的片段，不能只在结束后回读可能已恢复的来源。
+        hash.update(&buffer[..count]);
     }
     if copied != expected_bytes { return Err("导出来源在复制期间缩短，原输出保留".into()); }
-    destination.sync_all().map_err(|error| error.to_string())
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {

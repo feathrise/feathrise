@@ -35,6 +35,10 @@ struct TestFont(Handle<Font>);
 
 /// 安装原生产插件，只用ECS窗口与明确的相机目标尺寸提供布局环境。
 fn layout_app(payload: &str) -> (App, Entity, Entity) {
+    layout_app_with(payload, |_| {})
+}
+
+fn layout_app_with(payload: &str, configure: impl FnOnce(&mut App)) -> (App, Entity, Entity) {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -108,6 +112,7 @@ fn layout_app(payload: &str) -> (App, Entity, Entity) {
     let mut decoder = LogDecoder::new(Some(channel.begin()), LogSource::Stdout);
     decoder.write(payload.as_bytes());
     decoder.finish();
+    configure(&mut app);
     settle(&mut app);
     (app, window, camera)
 }
@@ -286,6 +291,114 @@ fn assert_last_row_fits(app: &App, pane: Entity, body: Entity) {
         row.min.y >= viewport.min.y - 1.1 && row.max.y <= viewport.max.y + 1.1,
         "End之后最新完整行仍被裁切：viewport={viewport:?}, last_row={row:?}"
     );
+}
+
+#[test]
+fn export_mount_reuses_terminal_and_restores_general_search_wrap_and_history_position() {
+    use super::{components::LogPanel, types::LogTaskKind};
+    use crate::project_export::{components::ExportLogHost, resources::ExportState};
+    let (mut app, window, _) = layout_app("General BUILD history\n");
+    let channel = app.world().resource::<ProjectLogChannel>().clone();
+    let mut output = LogDecoder::new(Some(channel.begin_task(LogTaskKind::Export)), LogSource::Stderr);
+    output.write(format!("{}\n", "当前导出真实输出 ".repeat(40)).as_bytes());
+    output.finish();
+    settle(&mut app);
+    click_action(&mut app, LogAction::Search);
+    let search = entity::<LogSearchInput>(&mut app);
+    app.world_mut().get_mut::<EditableText>(search).unwrap().editor.set_text("BUILD");
+    settle(&mut app);
+    key(&mut app, window, KeyCode::Home, Key::Home);
+    settle(&mut app);
+    let panel = entity::<LogPanel>(&mut app);
+    let home = app.world().get::<ChildOf>(panel).unwrap().parent();
+    let size = bounds(&app, home).size();
+    let host = app.world_mut().spawn((ExportLogHost, Node { width: px(size.x), height: px(size.y), ..default() })).id();
+    let before = app.world().resource::<ProjectLogState>().first_row();
+    app.insert_resource(ExportState::fixture_open());
+    settle(&mut app);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), host);
+    assert_eq!(app.world().get::<EditableText>(search).unwrap().value(), "");
+    assert_eq!(app.world().resource::<ProjectLogState>().task_filter, Some(LogTaskKind::Export));
+    let body = entity::<LogBody>(&mut app);
+    assert!(app.world().get::<EditableText>(body).unwrap().value().to_string().contains("当前导出真实输出"));
+    let pane = entity::<LogScroll>(&mut app);
+    assert_last_row_fits(&app, pane, body);
+    toggle_wrap(&mut app);
+    assert!(!app.world().resource::<ProjectLogState>().wrap);
+    app.world_mut().resource_mut::<ExportState>().open = false;
+    settle(&mut app);
+    assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), home);
+    assert_eq!(app.world().get::<EditableText>(search).unwrap().value(), "BUILD");
+    let state = app.world().resource::<ProjectLogState>();
+    assert!(state.task_filter.is_none() && state.wrap && !state.follow);
+    assert_eq!(state.first_row(), before);
+    assert!(state.lines.iter().any(|line| line.text.contains("General BUILD history")));
+}
+
+#[test]
+fn export_failure_keeps_settings_and_terminal_scroll_separate_without_empty_tail() {
+    use crate::project_export::{components::{ExportBody, ExportFeatureHost, ExportLogHost}, resources::ExportState};
+    use bevy::{input::mouse::{MouseScrollUnit, MouseWheel}, ui::RelativeCursorPosition};
+    let error = format!("工程构建失败：\n{}", "SDK 不支持 embedded_assets；请检查工程依赖。\n".repeat(36));
+    let (mut app, window, camera) = layout_app_with("", |app| {
+        app.add_plugins((bevy::mesh::MeshPlugin, bevy::camera::visibility::VisibilityPlugin));
+        // 只安装生产导出插件，不发送构建请求；失败内容用于布局，不伪造导出成功回执。
+        let root = std::path::PathBuf::from("unused-owned-layout-project");
+        let context = crate::project::ProjectContext { root:root.clone(), id:"layout".into(), name:"布局夹具".into(),
+            format:1, asset_roots:vec![], editor_data:root.join(".feathrise"), storage_key:"layout".into(), startup_scene:None };
+        let project = crate::project::Project { id:context.id.clone(), name:context.name.clone(),
+            manifest:root.join("Cargo.toml"), root:root.clone(), package:"layout".into(), context };
+        app.add_plugins(crate::project_export::ProjectExportPlugin::new(project, root.join("target")));
+        let mut state = app.world_mut().resource_mut::<ExportState>();
+        state.open = true;
+        state.status = error.clone();
+        state.failed = Some(error.clone());
+    });
+    let channel = app.world().resource::<ProjectLogChannel>().clone();
+    let mut output = LogDecoder::new(Some(channel.begin_task(super::LogTaskKind::Export)), LogSource::Stderr);
+    output.write(error.as_bytes());
+    output.finish();
+    // 为展开的特性区域提供内容高度，实际滚轮、终端和表单仍由生产系统处理。
+    let features = entity::<ExportFeatureHost>(&mut app);
+    let feature_content = app.world_mut().spawn(Node { height:px(220), flex_shrink:0., ..default() }).id();
+    app.world_mut().entity_mut(features).add_child(feature_content);
+    settle(&mut app);
+    let form = entity::<ExportBody>(&mut app);
+    let host = entity::<ExportLogHost>(&mut app);
+    let pane = entity::<LogScroll>(&mut app);
+    let body = entity::<LogBody>(&mut app);
+    let terminal = bounds(&app, host);
+    assert!(bounds(&app, form).max.y <= terminal.min.y + 1.1,
+        "设置与终端不能共用全文滚动范围：form={:?}, terminal={terminal:?}", bounds(&app, form));
+    assert!(scroll_range(&app, form).y > 0., "展开设置必须真正产生独立滚动范围");
+    assert!(terminal.min.y >= 0. && terminal.max.y <= 720., "终端必须留在窗口内：{terminal:?}");
+    assert_last_row_fits(&app, pane, body);
+    let world = app.world_mut();
+    assert!(!world.query::<&Text>().iter(world).any(|text| text.as_str().contains("SDK 不支持")),
+        "诊断只能出现在共享终端，不能重复生成表单文本");
+
+    let terminal_y = app.world().get::<ScrollPosition>(pane).unwrap().y;
+    let cursor = bounds(&app, form).center().as_dvec2();
+    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(cursor));
+    settle(&mut app);
+    assert!(app.world().get::<RelativeCursorPosition>(form).unwrap().cursor_over());
+    app.world_mut().write_message(MouseWheel { unit:MouseScrollUnit::Line, x:0., y:-1000., window, phase:bevy::input::touch::TouchPhase::Moved });
+    settle(&mut app);
+    let form_y = app.world().get::<ScrollPosition>(form).unwrap().y;
+    assert!((form_y - scroll_range(&app, form).y).abs() < 1.1, "设置末端不能留出日志全文长度的空白");
+    assert_eq!(bounds(&app, host), terminal, "滚动设置不能移动终端");
+    assert_eq!(app.world().get::<ScrollPosition>(pane).unwrap().y, terminal_y);
+
+    let cursor = bounds(&app, pane).center().as_dvec2();
+    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(cursor));
+    settle(&mut app);
+    app.world_mut().write_message(MouseWheel { unit:MouseScrollUnit::Line, x:0., y:4., window, phase:bevy::input::touch::TouchPhase::Moved });
+    settle(&mut app);
+    assert!(app.world().get::<ScrollPosition>(pane).unwrap().y < terminal_y, "日志滚轮必须能回看错误");
+    assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, form_y, "日志滚轮不能带动设置");
+    drag_scrollbar(&mut app, window, camera, ControlOrientation::Vertical, Vec2::new(0., 100_000.));
+    assert_last_row_fits(&app, pane, body);
+    assert_eq!(bounds(&app, host), terminal);
 }
 
 #[test]

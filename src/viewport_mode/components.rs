@@ -4,6 +4,9 @@ use super::ViewportMode;
 use bevy::prelude::*;
 
 #[derive(Component)]
+pub(super) struct FeatureAnchor;
+
+#[derive(Component)]
 pub(super) struct ModeButton(pub ViewportMode);
 
 #[derive(Component)]

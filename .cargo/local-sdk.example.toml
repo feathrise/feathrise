@@ -1,5 +1,5 @@
 # 编辑器与两个公开依赖仓同级检出后，复制为编辑器 .cargo/local-dev.toml。
-# 路径覆盖和独立锁一起生效；普通 Cargo 命令及 IDE 都继续使用本地 SDK。
+# 路径覆盖和独立锁一起生效；普通 Cargo、IDE 和源码编辑器新建工程共用本地 SDK／补丁。
 [resolver]
 lockfile-path = ".local/sdk/Cargo.lock"
 

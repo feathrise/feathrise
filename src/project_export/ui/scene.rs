@@ -23,7 +23,7 @@ pub(in crate::project_export) fn mount(
                     width: Val::Vw(100.), height: Val::Vh(100.), align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center, ..default() }, BackgroundColor(c::DIALOG_BACKDROP),
             )).with_children(|overlay| {
-                overlay.spawn((Node { width: Val::Vw(94.), max_width: px(640), max_height: Val::Vh(94.),
+                overlay.spawn((Node { width: Val::Vw(94.), max_width: px(760), height: Val::Vh(88.), max_height: Val::Vh(94.),
                     min_width: px(0), min_height: px(0), overflow: Overflow::clip(), flex_direction: FlexDirection::Column,
                     ..feathrise_editor_ui::dialog_panel_node() }, BackgroundColor(c::DIALOG_BG),
                     BorderColor::all(c::DIALOG_BORDER), FocusPolicy::Block,
@@ -37,41 +37,72 @@ pub(in crate::project_export) fn mount(
                             style.colors, BackgroundColor(style.colors.normal), BorderColor::all(c::DIALOG_BORDER),
                         )).with_child(label(&font, "×", style.font_size, c::TEXT_PRIMARY));
                     });
-                    panel.spawn((ExportBody, RelativeCursorPosition::default(), ScrollPosition::default(),
-                        Node { row_gap: px(9), min_width: px(0), min_height: px(0), flex_shrink: 1.,
-                        max_height: Val::Vh(64.), overflow: Overflow::scroll_y(),
-                        flex_direction: FlexDirection::Column, ..feathrise_editor_ui::dialog_body_node() },
+                    panel.spawn((Node { row_gap: px(9), flex_grow: 1., flex_shrink: 1., overflow: Overflow::clip(),
+                        ..feathrise_editor_ui::dialog_body_node() },
                         BackgroundColor(c::DIALOG_BG),
-                    )).with_children(|body| {
-                        body.spawn((label(&font, "导出目录", 12., c::TEXT_PRIMARY),
-                            Node { flex_shrink: 0., ..default() }));
-                        body.spawn((ExportDestination, feathrise_editor_core::EditorTextInput,
-                            feathrise_editor_ui::single_line_input(&state.destination, 2048),
-                            EditableTextFilter::new(|character| !character.is_control()),
-                            Node { width: percent(100), min_width: px(0), height: px(30), flex_shrink: 0.,
-                                padding: UiRect::axes(px(7), px(5)), border: UiRect::all(px(1)),
-                                overflow: Overflow::clip_x(), ..default() },
-                            TextFont { font: font.clone().into(), font_size: 13.0.into(), ..default() },
-                            TextColor(c::TEXT_PRIMARY), TextLayout::no_wrap(),
-                            TextCursorStyle { color: c::TEXT_PRIMARY, selection_color: c::SELECT_BG_HOVER,
-                                unfocused_selection_color: c::SELECT_BG, selection_radius: 0.0, selected_text_color: Some(c::TEXT_PRIMARY) },
-                            BackgroundColor(c::INPUT_BG), BorderColor::all(c::COPPER_BORDER_WEAK), TabIndex(0),
-                        ));
-                        body.spawn(Node { column_gap: px(8), row_gap: px(5), flex_wrap: FlexWrap::Wrap,
-                            flex_shrink: 0., ..default() })
-                            .with_children(|row| {
-                                button(row, &font, ExportAction::Browse, "选择目录…", false);
+                    )).with_children(|content| {
+                        // 设置与终端各自滚动；日志的虚拟全文高度不能进入外层表单的滚动范围。
+                        content.spawn((ExportBody, RelativeCursorPosition::default(), ScrollPosition::default(),
+                            Node { width: percent(100), row_gap: px(9), min_width: px(0), min_height: px(0), flex_shrink: 1.,
+                                overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column, ..default() },
+                        )).with_children(|body| {
+                            body.spawn((label(&font, "导出目录", 12., c::TEXT_PRIMARY),
+                                Node { flex_shrink: 0., ..default() }));
+                            body.spawn(Node { width: percent(100), column_gap: px(8), align_items: AlignItems::Center,
+                                flex_shrink: 0., ..default() }).with_children(|row| {
+                            row.spawn((ExportDestination, feathrise_editor_core::EditorTextInput,
+                                feathrise_editor_ui::single_line_input(&state.destination, 2048),
+                                EditableTextFilter::new(|character| !character.is_control()),
+                                Node { flex_grow: 1., flex_basis: px(0), min_width: px(0), height: px(30),
+                                    padding: UiRect::axes(px(7), px(5)), border: UiRect::all(px(1)),
+                                    overflow: Overflow::clip_x(), ..default() },
+                                TextFont { font: font.clone().into(), font_size: 13.0.into(), ..default() },
+                                TextColor(c::TEXT_PRIMARY), TextLayout::no_wrap(),
+                                TextCursorStyle { color: c::TEXT_PRIMARY, selection_color: c::SELECT_BG_HOVER,
+                                    unfocused_selection_color: c::SELECT_BG, selection_radius: 0.0, selected_text_color: Some(c::TEXT_PRIMARY) },
+                                BackgroundColor(c::INPUT_BG), BorderColor::all(c::COPPER_BORDER_WEAK), TabIndex(0),
+                            ));
+                            button(row, &font, ExportAction::Browse, "选择目录…", false);
                             });
-                        // 配置独占完整正文宽度，避免初次空文本在可换行按钮行里被压成零宽。
-                        body.spawn((ExportProfile, wrapped_label(&font, "构建配置", 12., c::TEXT_MUTED),
-                            Node { width: percent(100), min_width: px(0), flex_shrink: 0., ..default() }));
-                        body.spawn((wrapped_label(&font,
-                            "默认导出到工程文件夹的 output。导出使用已保存的场景、资产和源码；未保存草稿请先通过原保存入口保存。",
-                            12., c::TEXT_MUTED), LocalizedText::new("project.export.path_help"),
-                            Node { flex_shrink: 0., min_width: px(0), ..default() }));
-                        // 状态投影本身有界，正文滚动承担长错误；不能再次裁掉错误尾部。
-                        body.spawn((ExportStatus, wrapped_label(&font, "准备导出。", 12., c::TEXT_PRIMARY),
-                            Node { min_width: px(0), flex_shrink: 0., ..default() }));
+                            body.spawn(label(&font, "资产方式", 12., c::TEXT_PRIMARY));
+                            body.spawn(Node { column_gap: px(6), row_gap: px(4), flex_wrap: FlexWrap::Wrap, flex_shrink: 0., ..default() })
+                                .with_children(|row| {
+                                    for mode in [super::super::types::AssetMode::External, super::super::types::AssetMode::Embedded, super::super::types::AssetMode::Pak] {
+                                        button(row, &font, ExportAction::Assets(mode), mode.label(), false);
+                                    }
+                                });
+                            body.spawn((ExportAssetHelp, wrapped_label(&font, "", 12., c::TEXT_MUTED), Node { flex_shrink: 0., ..default() }));
+                            body.spawn(Node { column_gap: px(20), row_gap: px(8), flex_wrap: FlexWrap::Wrap, flex_shrink: 0., ..default() })
+                                .with_children(|row| {
+                                    row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(6), ..default() }).with_children(|group| {
+                                        group.spawn(label(&font, "构建配置", 12., c::TEXT_PRIMARY));
+                                        group.spawn(Node { column_gap: px(6), ..default() }).with_children(|row| {
+                                            for profile in [feathrise_editor_core::ProjectBuildProfile::Debug, feathrise_editor_core::ProjectBuildProfile::Release] {
+                                                button(row, &font, ExportAction::Profile(profile), profile.label(), false);
+                                            }
+                                        });
+                                    });
+                                    row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(6), ..default() }).with_children(|group| {
+                                        group.spawn(label(&font, "构建工具", 12., c::TEXT_PRIMARY));
+                                        group.spawn(Node { column_gap: px(6), ..default() }).with_children(|row| {
+                                            for backend in [crate::native_play::ProjectBuildBackend::Native, crate::native_play::ProjectBuildBackend::Dx] {
+                                                button(row, &font, ExportAction::Backend(backend), backend.label(), false);
+                                            }
+                                        });
+                                    });
+                                });
+                            // 复用顶栏的完整特性选择器；只改变配置目标和即时保存策略。
+                            body.spawn((ExportFeatureHost, Node { min_height: px(28), flex_shrink: 0., ..default() }));
+                            body.spawn((ExportSaveStatus, wrapped_label(&font, "", 11., c::TEXT_MUTED), Node { flex_shrink: 0., ..default() }));
+                            body.spawn((wrapped_label(&font,
+                                "默认导出到工程文件夹的 output。导出使用已保存的场景、资产和源码；未保存草稿请先通过原保存入口保存。",
+                                12., c::TEXT_MUTED), LocalizedText::new("project.export.path_help"),
+                                Node { flex_shrink: 0., min_width: px(0), ..default() }));
+                        });
+                        // 工程日志原组件在此挂载，保留有界缓存、选区复制、跟随和软换行。
+                        // 状态和诊断只在日志呈现；终端保留基准高度，设置过长时只收缩上方设置区。
+                        content.spawn((ExportLogHost, Node { width: percent(100), height: px(180), min_height: px(180),
+                            flex_basis: px(180), flex_grow: 1., flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
                     });
                     panel.spawn((Node { column_gap: px(8), row_gap: px(5), flex_wrap: FlexWrap::Wrap,
                         ..feathrise_editor_ui::dialog_footer_node() }, BackgroundColor(c::DIALOG_HEADER_BG),
