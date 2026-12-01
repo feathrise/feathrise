@@ -24,7 +24,7 @@ pub(crate) enum Location {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Menu {
     Layer(Location),
-    Response(CollisionLayerId),
+    Response(CollisionLayerId, CollisionLayerId),
 }
 #[derive(Component, Clone, Copy)]
 pub(super) struct ToggleMenu(pub Menu);
@@ -37,12 +37,12 @@ struct Choices(Location);
 #[derive(Component, Clone, Copy)]
 struct Caption(Location);
 #[derive(Resource, Default)]
-pub(super) struct Expanded(Option<Menu>);
+pub(super) struct Expanded(Option<(Menu, Entity)>);
 
 impl Expanded {
-    pub fn response(&self) -> Option<CollisionLayerId> {
+    pub fn response(&self) -> Option<(CollisionLayerId, CollisionLayerId, Entity)> {
         match self.0 {
-            Some(Menu::Response(layer)) => Some(layer),
+            Some((Menu::Response(from, to), entity)) => Some((from, to, entity)),
             _ => None,
         }
     }
@@ -77,13 +77,14 @@ fn input(
     mut expanded: ResMut<Expanded>,
     selection: LayerSelection,
     mut creation: ResMut<TerrainObjectsEditorState>,
-    toggles: Query<(&ToggleMenu, &EditorButtonClick), Changed<EditorButtonClick>>,
+    toggles: Query<(Entity, &ToggleMenu, &EditorButtonClick), Changed<EditorButtonClick>>,
     dismissals: Query<&EditorButtonClick, (With<DismissMenu>, Changed<EditorButtonClick>)>,
     choices: Query<(&Choose, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
-    for (toggle, click) in &toggles {
+    for (entity, toggle, click) in &toggles {
         if click.is_clicked() {
-            expanded.0 = (expanded.0 != Some(toggle.0)).then_some(toggle.0);
+            expanded.0 = (!expanded.0.is_some_and(|(menu, _)| menu == toggle.0))
+                .then_some((toggle.0, entity));
         }
     }
     if dismissals.iter().any(EditorButtonClick::is_clicked) {
@@ -149,7 +150,10 @@ fn present(
         }
     }
     for (entity, place, mut node) in &mut roots {
-        let open = expanded.0 == Some(Menu::Layer(place.0)) && show(place.0);
+        let open = expanded
+            .0
+            .is_some_and(|(menu, _)| menu == Menu::Layer(place.0))
+            && show(place.0);
         super::visible(&mut node, open);
         if !open || !(expanded.is_changed() || catalog.is_changed() || place.is_added()) {
             continue;
@@ -168,7 +172,8 @@ fn present(
                         ));
                     }
                 }
-                super::button(p, &font, "管理工程碰撞层…", OpenCollisionSettings);
+                super::button(p, &font, "管理工程碰撞层…", OpenCollisionSettings)
+                    .insert(DismissMenu);
             });
     }
 }

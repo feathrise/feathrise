@@ -40,7 +40,11 @@ pub(super) fn editor_scroll_delta(unit: MouseScrollUnit, wheel_y: f32) -> f32 {
 /// 低高度窗口只滚动鼠标所在的左右生产栏；中央视口滚轮仍独立负责相机缩放。
 pub(crate) fn scroll_editor_side_panels(
     mut wheels: MessageReader<MouseWheel>,
-    editor_context: (Res<SceneEditorState>, Option<ResMut<EditorAssetCatalog>>),
+    editor_context: (
+        Res<SceneEditorState>,
+        Option<ResMut<EditorAssetCatalog>>,
+        Option<Res<ButtonInput<KeyCode>>>,
+    ),
     mouse: (Res<SceneEditorNumericScrubMouseGuard>, Option<Res<super::project_browser::ProjectBrowserPopup>>), // 轻量工作台也让目录菜单独占滚轮。
     scene_wheel: super::management_dialogs::ManagementWheelGuard<'_>, // 原场景拖拽/release门加管理模态所有权；保持16个顶层参数以内。
     asset_preview: (Option<Res<super::asset_preview::AssetPreviewNavigation>>, Option<Res<super::asset_preview::AudioPreviewState>>, Option<Res<super::asset_preview::AnimationEditorState>>, Option<Res<super::scene_motion::Workbench>>), // 音频滑杆、动画时间轴和画布手势不能同时滚外栏。
@@ -59,7 +63,12 @@ pub(crate) fn scroll_editor_side_panels(
         (Or<(With<SceneEditorSceneTreeScroll>, With<super::asset_shortcuts::ShortcutList>, With<super::list_layout::SceneObjectListScroll>)>, Without<PresetNotesScroll>), // 目录树与有界收藏列表共同使用局部滚动协议。
     >, // 场景树优先接管其独立滚动视口。
     mut horizontal_scrolls: Query<
-        (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
+        (
+            &RelativeCursorPosition,
+            &ComputedNode,
+            &mut ScrollPosition,
+            Option<&super::collision_layers::MatrixHorizontalScroll>,
+        ),
         (
             Or<(
                 With<SceneEditorPresetTabScroll>,
@@ -102,11 +111,13 @@ pub(crate) fn scroll_editor_side_panels(
         ),
     >,
 ) {
-    let (editor, mut catalog) = editor_context;
-    let delta = wheels
-        .read()
-        .map(|event| editor_scroll_delta(event.unit, event.y))
-        .sum::<f32>();
+    let (editor, mut catalog, keys) = editor_context;
+    let (delta, horizontal) = wheels.read().fold((0.0, 0.0), |(vertical, horizontal), event| {
+        (
+            vertical + editor_scroll_delta(event.unit, event.y),
+            horizontal + editor_scroll_delta(event.unit, event.x),
+        )
+    });
     if mouse.0.blocked() || mouse.1.as_ref().is_some_and(|popup| popup.owns_mouse())
         || documents.as_ref().is_some_and(|state| state.owns_wheel())
         || minimap.as_ref().is_some_and(|state| state.owns_wheel())
@@ -127,7 +138,7 @@ pub(crate) fn scroll_editor_side_panels(
         // 当前帧已交给预览的滚轮只消费一次。
         return; // MessageReader已显式读空，解锁后不会补滚数值拖动期间积累的事件。
     }
-    if !editor.open || delta == 0.0 {
+    if !editor.open || (delta == 0.0 && horizontal == 0.0) {
         return;
     }
     if matches!(editor.tool, crate::types::EditorTool::Domain(_))
@@ -135,15 +146,35 @@ pub(crate) fn scroll_editor_side_panels(
     {
         return;
     }
-    for (cursor, computed, mut scroll) in &mut horizontal_scrolls {
+    let shift = keys.as_ref().is_some_and(|keys| {
+        keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+    });
+    for (cursor, computed, mut scroll, matrix) in &mut horizontal_scrolls {
         if !cursor.cursor_over() {
+            continue;
+        }
+        // 矩阵占据较高的正文区域。明确的横向手势交给矩阵，纯纵向滚轮仍滚动正文。
+        let amount = if matrix.is_some() && horizontal.abs() > delta.abs() {
+            horizontal
+        } else if matrix.is_none() || shift {
+            delta
+        } else {
+            continue;
+        };
+        if amount == 0.0 {
             continue;
         }
         let maximum = ((computed.content_size().x - computed.size().x)
             * computed.inverse_scale_factor())
         .max(0.0);
-        scroll.x = (scroll.x + delta).clamp(0.0, maximum);
-        return; // 标签或工具条命中后不把同一滚轮继续传给中央正文或侧栏。
+        if matrix.is_some() && maximum == 0.0 {
+            continue;
+        }
+        scroll.x = (scroll.x + amount).clamp(0.0, maximum);
+        return; // 同一滚轮不同时推动横向视区和中央正文。
+    }
+    if delta == 0.0 {
+        return;
     }
     for (cursor, computed, mut scroll) in &mut scene_tree_scrolls {
         if !cursor.cursor_over() {
