@@ -156,10 +156,13 @@ async fn add_file(
     } else {
         // 磁盘文件和打开的草稿都按原路径识别，沿用缺失检查的正式字段规则。
         let document = AuthoredJsonDocument::from_path(Path::new(&path));
+        let scene_glb = identity == ContentIdentity::SceneGlb;
         AsyncComputeTaskPool::get()
             .spawn(async move {
                 match regex {
                     Some(regex) => Ok(match_text(&regex, &text, maximum, &cancel)),
+                    None if scene_glb => references::scan_scene(&text, Some(&target), maximum, &cancel, |_, hit| hit)
+                        .map(|(hits, _)| hits),
                     None => references::match_json(&text, &target, document, maximum, &cancel),
                 }
             })
@@ -259,7 +262,7 @@ pub(super) async fn run(
         // 后台也核验命名空间，防止旧请求把工程源码草稿伪装成资产路径结果。
         if source::is_project(&draft.stamp.key.path) { continue; }
         if in_folder(&draft.stamp.key.path, &request.folder)
-            && if request.references { references::accepts(&draft.stamp.key.path) }
+            && if request.references { references::accepts(&draft.stamp.key.path, !request.missing_assets) }
                 else { accepts(&draft.stamp.key.path, &request.filters) }
         {
             add_file(
@@ -308,8 +311,8 @@ pub(super) async fn run(
             result.skipped += 1;
             continue;
         }
-        // 固定只进入config/scenes，避免为查一个模型遍历纹理、源资产等无关目录。
-        if request.references && !references::in_scope(&relative) {
+        // 控制器可保存在任意资产子目录；直接查询遍历目录，只读取目标格式。
+        if request.missing_assets && !references::in_scope(&relative) {
             continue;
         }
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -332,7 +335,8 @@ pub(super) async fn run(
             }
             continue;
         }
-        if request.missing_assets && metadata.is_file() && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("scene.glb")) {
+        if request.references && references::in_scope(&relative) && metadata.is_file()
+            && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("scene.glb")) {
             match feathrise_editor_assets::glb_metadata::json_prefix(&path, u32::MAX.into(), None)
                 .and_then(|(bytes, _, _)| String::from_utf8(bytes).map_err(|e| e.to_string())) {
                 Ok(text) => add_file(&request, &mut result, &regex, &root, relative, text.into(), ContentIdentity::SceneGlb,
@@ -342,7 +346,7 @@ pub(super) async fn run(
             continue;
         }
         if !metadata.is_file()
-            || !(if request.references { references::accepts(&relative) }
+            || !(if request.references { references::accepts(&relative, !request.missing_assets) }
                 else { accepts(&relative, &request.filters) })
             || request
                 .drafts

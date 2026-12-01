@@ -57,6 +57,7 @@ pub(super) fn enabled(action: FileContextAction, state: &FileManagerState) -> bo
 
 fn visible(action: FileContextAction, target: &FileManagerContextRequest, available: &ExternalEditors) -> bool {
     match action {
+        FileContextAction::Extra(ExtraAction::References) => target.sources.len() == 1 && target.is_directory == Some(false),
         FileContextAction::Extra(ExtraAction::Blender) => target.is_directory == Some(false)
             && target.sources.len() == 1
             && target.sources.first().and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("glb")),

@@ -1,7 +1,7 @@
 //! 独占文件夹具的 Blender 右键专项；只核验并结束本轮编辑器创建的子进程。
 
-use super::{Run, click, evidence, right_click, visible};
-use crate::ui::file_manager::{FileManagerState, FileRow};
+use super::{Run, visible};
+use crate::ui::file_manager::FileRow;
 use bevy::{prelude::*, tasks::{IoTaskPool, Task as IoTask, futures::check_ready}};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, sync::{Mutex, mpsc}, time::{Duration, Instant}};
@@ -18,29 +18,8 @@ pub(super) fn enabled() -> bool {
 
 pub(super) fn open(world: &mut World, run: &mut Run, window: Entity, source: u64) -> Result<bool, String> {
     let target = run.source.join("move-me.glb");
-    if run.menu_step == 0 {
-        let row = visible(world, |row: &FileRow| row.window == source && row.path.as_deref() == Some(target.as_path()));
-        let Some(position) = row.and_then(|row| world.get::<UiGlobalTransform>(row)).map(|transform| transform.translation.as_dvec2()) else { return Ok(false); };
-        run.pointer = Some(position);
-        if !right_click(world, &mut run.right, window, position) { return Ok(false); }
-        if !world.resource::<FileManagerState>().context_menu_open() {
-            return Err("右键夹具 GLB 未打开文件菜单".into());
-        }
-        run.menu_step = 1;
-        return Ok(false);
-    }
-    // 通过实际菜单文字找到原控件，再投递按下和释放，不直接发送业务命令。
-    let label = visible(world, |text: &Text| text.as_str() == "用 Blender 打开");
-    let Some(button) = label.and_then(|label| world.get::<ChildOf>(label)).map(|parent| parent.parent()) else { return Ok(false); };
-    run.pointer = world.get::<UiGlobalTransform>(button).map(|transform| transform.translation.as_dvec2());
-    if !run.screenshots.contains_key("files-blender-menu.png") {
-        let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join("files-blender-menu.png"))? else { return Ok(false); };
-        run.screenshots.insert("files-blender-menu.png".into(), proof);
-    }
-    if !click(world, &mut run.click, window, Some(button)) { return Ok(false); }
-    run.pointer = None;
-    run.menu_step = 0;
-    Ok(true)
+    let row = visible(world, |row: &FileRow| row.window == source && row.path.as_deref() == Some(target.as_path()));
+    super::click_file_menu_item(world, run, window, row, "用 Blender 打开", Some("files-blender-menu.png"))
 }
 
 pub(super) fn poll(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {

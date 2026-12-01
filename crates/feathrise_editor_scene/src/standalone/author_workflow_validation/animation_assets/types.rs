@@ -36,6 +36,12 @@ pub(super) enum Phase {
     LocateInsertFrame,
     VerifyReadOnly,
     ClickEnterEditMode,
+    #[cfg(feature = "validation")]
+    ClipTiming,
+    #[cfg(feature = "validation")]
+    ReopenClipTiming,
+    #[cfg(feature = "validation")]
+    ReturnAfterClipTiming,
     EnterEditMode,
     RotatePoseTool,
     ClickMovePoseTool,

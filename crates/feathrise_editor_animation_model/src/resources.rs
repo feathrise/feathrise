@@ -45,6 +45,7 @@ pub enum Edit {
     Channels {
         clip: usize,
         values: Arc<Vec<(usize, Vec<Keyframe>, Vec<Keyframe>)>>,
+        duration: Option<ClipDurationChange>,
         /// 新增的通道始终追加在现有末端，随本组姿势一起撤销。
         appended: Arc<[Channel]>,
         first_appended: usize,
@@ -71,7 +72,7 @@ impl Edit {
             Self::ImportClips { position, .. } => (*position, 0),
             Self::RenameClip { clip, .. } => (*clip, 0),
             Self::ClipSlot { position, .. } => (*position, 0),
-            Self::Channels { clip, values, appended: _, first_appended } => {
+            Self::Channels { clip, values, first_appended, .. } => {
                 (*clip, values.first().map_or(*first_appended, |v| v.0))
             }
             Self::Key { clip, channel, .. } | Self::Interpolation { clip, channel, .. } => {
@@ -118,7 +119,7 @@ impl Edit {
                 }
                 Ok(None)
             }
-            Self::Channels { clip, values, appended, first_appended } => {
+            Self::Channels { clip, values, appended, first_appended, duration } => {
                 let clip = doc.clips.get_mut(*clip).ok_or("动作已改变")?;
                 if !appended.is_empty() && if forward {
                     clip.channels.len() != *first_appended
@@ -142,6 +143,10 @@ impl Edit {
                     } else {
                         clip.channels.truncate(*first_appended);
                     }
+                }
+                if let Some(change) = duration {
+                    let id = clip.source_index;
+                    change.apply_scene_duration(doc, id, forward);
                 }
                 Ok(None)
             }
@@ -308,11 +313,17 @@ impl Session {
         previous
     }
     pub fn select_node(&mut self, node: usize) {
+        self.select_channel_row(node, None);
+        self.locate_node(node);
+    }
+
+    /// 通道区点名称只变更编辑目标。只有从视口或属性栏定位时才展开并滚动到该骨骼。
+    pub fn select_channel_row(&mut self, node: usize, channel: Option<usize>) {
         if node >= self.document.nodes.len() {
             return;
         }
         self.selected_node = Some(node);
-        self.channel = self
+        self.channel = channel.or_else(|| self
             .metadata
             .channels_by_node
             .get(self.clip)
@@ -322,9 +333,9 @@ impl Session {
                     .copied()
                     .find(|i| self.document.clips[self.clip].channels[*i].path == "rotation")
                     .or_else(|| v.first().copied())
-            });
+            }));
         self.key = None;
-        self.locate_node(node);
+        self.selected.0.clear();
     }
 
     pub fn locate_node(&mut self, node: usize) {
@@ -342,14 +353,16 @@ impl Session {
         // 撤销唯一新片段后仍可保留文件会话和重做历史。
         let clip = clip.min(self.document.clips.len().saturating_sub(1));
         self.clip = clip;
-        self.channel = self.document.clips.get(clip).is_some_and(|clip| !clip.channels.is_empty()).then_some(0);
+        let first_track = self.document.clips.get(clip).and_then(|clip| clip.channels.first());
+        self.channel = first_track.map(|_| 0);
+        self.selected_node = first_track.map(|track| track.node)
+            .or_else(|| self.metadata.bones.get(clip)?.first().copied());
         self.key = None;
         self.position = 0.0;
         self.page = 0;
         self.selected = KeySelection::default();
         self.window_start = 0.0;
         self.window_span = self.metadata.durations.get(clip).copied().unwrap_or(1.0).max(1.0 / 30.0);
-        self.selected_node = self.metadata.bones.get(clip).and_then(|bones| bones.first()).copied();
     }
     pub fn clip_from_source(&self, index: usize) -> Option<usize> {
         // 删除并保存会压缩磁盘数组。目录仍传磁盘序号，再由会话映射到稳定片段。
@@ -357,11 +370,6 @@ impl Session {
         self.document.clips.binary_search_by_key(&id, |clip| clip.source_index).ok()
     }
     pub fn new(document: AnimationDocument) -> Self {
-        let channel = document
-            .clips
-            .first()
-            .filter(|clip| !clip.channels.is_empty())
-            .map(|_| 0);
         let metadata = Metadata::new(&document);
         let window_span = metadata
             .durations
@@ -374,16 +382,7 @@ impl Session {
             .first()
             .and_then(|bones| bones.first())
             .copied();
-        let channel = selected_node
-            .and_then(|node| {
-                metadata
-                    .channels_by_node
-                    .first()?
-                    .get(&node)?
-                    .first()
-                    .copied()
-            })
-            .or(channel);
+        let channel = selected_node.and_then(|node| metadata.channels_by_node.first()?.get(&node)?.first().copied());
         Self {
             document: Arc::new(document),
             metadata,
@@ -423,13 +422,15 @@ pub struct Metadata {
 
 impl Metadata {
     pub fn new(document: &AnimationDocument) -> Self {
+        let joints = document.skin_preview_topology();
         Self {
             bones: document
                 .clips
                 .iter()
                 .map(|clip| {
-                    let mut nodes: Vec<_> = clip.channels.iter().map(|c| c.node).collect();
-                    nodes.sort_by(|a, b| document.nodes[*a].name.cmp(&document.nodes[*b].name));
+                    let mut nodes: Vec<_> = clip.channels.iter().map(|c| c.node)
+                        .chain(joints.iter().map(|joint| joint.node)).collect();
+                    nodes.sort_unstable_by(|a, b| document.nodes[*a].name.cmp(&document.nodes[*b].name).then(a.cmp(b)));
                     nodes.dedup();
                     nodes
                 })
@@ -446,9 +447,10 @@ impl Metadata {
                 })
                 .collect(),
             channel_trees: document.clips.iter().map(|clip| {
-                ChannelTree::new(clip.channels.iter().enumerate().map(|(index, channel)| (channel.node, index)))
+                ChannelTree::with_nodes(clip.channels.iter().enumerate().map(|(index, channel)| (channel.node, index)),
+                    joints.iter().map(|joint| joint.node))
             }).collect(),
-            durations: document.clips.iter().map(Clip::duration).collect(),
+            durations: document.clips.iter().map(|clip| document.clip_duration(clip)).collect(),
         }
     }
 }
@@ -907,6 +909,7 @@ impl AnimationEditorState {
                     ChannelTreeRow::Group { node, expanded } => return AnimationChannelView {
                         index: None,
                         group: Some((node, expanded)),
+                        has_children: session.metadata.channels_by_node[session.clip].contains_key(&node),
                         name: session.document.nodes.get(node).map_or_else(String::new, |n| n.name.clone()),
                         path: String::new(),
                         selected: session.selected_node == Some(node),
@@ -924,6 +927,7 @@ impl AnimationEditorState {
                 AnimationChannelView {
                     index: Some(index),
                     group: None,
+                    has_children: false,
                     name: channel.node_name.clone(),
                     path: channel.path.clone(),
                     selected: session.channel == Some(index),

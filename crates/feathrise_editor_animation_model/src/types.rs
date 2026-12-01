@@ -254,6 +254,7 @@ pub struct AnimationView {
 pub struct AnimationChannelView {
     pub index: Option<usize>,
     pub group: Option<(usize, bool)>,
+    pub has_children: bool,
     pub name: String,
     pub path: String,
     pub keys: Vec<AnimationKeyView>,
@@ -316,6 +317,9 @@ pub enum Command {
     RenameClip { id: usize, name: String },
     DuplicateClip { id: usize },
     DeleteClip { id: usize },
+    /// 区间和目标时长均为 GLB 秒值，与显示帧率、预览倍速无关。
+    TrimClip { id: usize, start: f32, end: f32 },
+    ScaleClipDuration { id: usize, duration: f32 },
     Copy {
         clip: usize,
         selection: KeySelection,

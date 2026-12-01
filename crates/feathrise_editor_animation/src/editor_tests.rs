@@ -629,6 +629,46 @@ fn queue(app: &mut App, action: PendingAction) {
 }
 
 #[test]
+fn clip_timing_keeps_the_playhead_pose_and_selected_track_through_resize_and_undo() {
+    use super::types::Command;
+    let (mut app, source, _) = app_context();
+    app.add_systems(Update, drive::drive);
+    let mut document = test_document();
+    let mut track = document.create_pose_tracks(&document.clips[1], &[(1, PoseProperty::Scale)]).unwrap().remove(0);
+    track.insert_key(0.0, vec![1.0; 3]).unwrap();
+    track.insert_key(2.0, vec![2.0; 3]).unwrap();
+    let pose = track.sample(0.75);
+    document.clips[1].channels.push(track);
+    let mut session = Session::new(document);
+    session.select_clip(1);
+    session.select_channel_row(1, Some(1));
+    session.key = Some(1);
+    session.position = 0.75;
+    session.window_start = 0.5;
+    session.window_span = 0.5;
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.sessions.insert(source, session);
+        assert!(state.select_current_clip() && state.enter_animation_edit());
+    }
+    for (action, ratio, cursor) in [
+        (PendingAction::Command(Command::ScaleClipDuration { id: 1, duration: 4.0 }), 2., 1),
+        (PendingAction::Undo, 1., 0), (PendingAction::Redo, 2., 1),
+    ] {
+        queue(&mut app, action);
+        let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+        assert_eq!((session.clip, session.channel, session.key, session.cursor), (1, Some(1), Some(1), cursor));
+        assert_eq!((session.window_start, session.window_span, session.position), (0.5 * ratio, 0.5 * ratio, 0.75 * ratio));
+        assert_eq!(session.document.clips[1].channels[1].sample(session.position), pose);
+        assert!(session.selected.contains(1, 2.0 * ratio));
+    }
+    queue(&mut app, PendingAction::Command(Command::TrimClip { id: 1, start: 0.5, end: 2.5 }));
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    assert_eq!((session.clip, session.position, session.window_start, session.window_span), (2, 0.0, 0.0, 2.0));
+    assert_eq!(session.document.clips[2].name, "待机-裁剪");
+}
+
+#[test]
 fn channel_tree_keeps_all_nodes_and_locates_selected_bone_after_collapse() {
     let document = test_document();
     let mut session = Session::new(document);
@@ -646,6 +686,48 @@ fn channel_tree_keeps_all_nodes_and_locates_selected_bone_after_collapse() {
     assert_eq!(session.tree_len(), count + nodes);
     assert!(matches!(session.visible_tree_rows().first(), Some(ChannelTreeRow::Group { node, expanded: true }) if *node == first));
     assert!(session.channel.is_some());
+}
+
+#[test]
+fn unkeyed_skin_joint_can_be_selected_in_channels_and_keyed_at_the_playhead() {
+    let mut document = super::data::tests::test_scene(&serde_json::json!({
+        "asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "模型", "children": [1]}, {"name": "髋", "children": [2]}, {"name": "手"}],
+        "skins": [{"joints": [1, 2]}]
+    }));
+    let mut clip = document.create_clip().unwrap();
+    clip.channels.retain(|channel| channel.node == 1);
+    document.clips.push(clip);
+    let (mut app, source, _) = app_context();
+    app.add_systems(Update, (control::input, drive::drive).chain());
+    let binding = {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let mut session = Session::new(document);
+        session.position = 0.5;
+        session.select_node(1);
+        assert!(!session.metadata.bones[0].contains(&0), "场景包装节点不是骨骼");
+        state.sessions.insert(source, session);
+        let row = state.view().rows.into_iter().find(|row| row.group.is_some_and(|(node, _)| node == 2)).unwrap();
+        assert!(!row.has_children);
+        state.revision
+    };
+    app.world_mut().spawn((AnimationChannelButton { binding, group: Some(2), ..default() }, EditorButtonClick::triggered()));
+    app.update();
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = state.current_mut().unwrap();
+        assert_eq!((session.selected_node, session.channel, session.position), (Some(2), None, 0.5));
+        assert!(!session.dirty());
+        assert!(session.set_pose(2, Transform::from_xyz(1.0, 2.0, 3.0), PoseProperty::Translation));
+        control::action(&mut state, AnimationAction::InsertPose);
+    }
+    run_until_idle(&mut app);
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    let indices = &session.metadata.channels_by_node[0][&2];
+    assert_eq!(indices.len(), 1);
+    let track = &session.document.clips[0].channels[indices[0]];
+    assert_eq!(track.path, "translation");
+    assert_eq!(track.sample(0.5), [1.0, 2.0, 3.0]);
 }
 
 #[test]

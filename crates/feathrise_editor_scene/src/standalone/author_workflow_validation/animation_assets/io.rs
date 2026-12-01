@@ -23,7 +23,7 @@ pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     check_owner(paths)?;
     let animation = read_asset(paths, ANIMATION)?;
     if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
-        write_timeline_fixture(paths, &animation)?;
+        write_timeline_fixture(paths)?;
     }
     let model = read_asset(paths, MODEL)?;
     let texture = read_asset(paths, TEXTURE)?;
@@ -43,17 +43,14 @@ pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     }))
 }
 
-/// 从本轮中性动画创建独立的多节点动作，保留原文件供后续保存验收。
-fn write_timeline_fixture(paths: &Paths, source: &[u8]) -> Result<(), String> {
+/// 五根实际蒙皮骨骼供选择验收，再补六条辅助通道形成需要垂直滚动的时间轴。
+fn write_timeline_fixture(paths: &Paths) -> Result<(), String> {
     check_owner(paths)?;
+    let source = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
     let glb = gltf::binary::Glb::from_slice(source).map_err(|error| error.to_string())?;
     let mut json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
-    if json["asset"]["generator"] != "Feathrise owned native validation"
-        || json["animations"][0]["channels"].as_array().is_none_or(|channels| channels.len() != 1)
-    {
-        return Err("时间轴夹具来源不是本轮中性单通道动画".into());
-    }
-    for index in 0..10 {
+    for index in 0..6 {
         let node = json["nodes"].as_array().ok_or("中性动画缺少节点")?.len();
         json["nodes"].as_array_mut().unwrap().push(json!({"name":format!("验收节点{index}")}));
         json["scenes"][0]["nodes"].as_array_mut().ok_or("中性动画缺少场景节点")?.push(json!(node));
@@ -227,6 +224,10 @@ fn check_owner(paths: &Paths) -> Result<(), String> {
         &paths.project.join(feathrise_project::DESCRIPTOR_FILE_NAME),
         feathrise_project::DESCRIPTOR_MAX_BYTES as u64,
     )?;
+    // 拒绝父进程确认归属后被改写的工程清单，旧租约仍通过工程 ID 校验。
+    let same_descriptor = owner["descriptor_sha256"]
+        .as_str()
+        .is_none_or(|expected| expected == hash(&descriptor));
     let descriptor: Value = feathrise_project::parse_descriptor(
         feathrise_project::DESCRIPTOR_FILE_NAME,
         &descriptor,
@@ -239,6 +240,7 @@ fn check_owner(paths: &Paths) -> Result<(), String> {
         || owner["purpose"] != "native-play-recovery"
         || owner["project_id"].as_str().is_none()
         || owner["project_id"] != descriptor["id"]
+        || !same_descriptor
         || owner_root
             .canonicalize()
             .map_err(|error| error.to_string())?

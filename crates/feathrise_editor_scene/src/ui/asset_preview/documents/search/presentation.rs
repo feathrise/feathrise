@@ -208,8 +208,21 @@ pub(super) fn sync(
                 "内容搜索 Ctrl+Shift+F"
             }).into(),
             SearchLabel::Status => locale.editor_notice(&state.hint).into_owned(),
-            SearchLabel::ReferenceTarget => if state.missing_assets { locale.text("asset.search.missing_scope").into() }
-                else { locale.format("asset.search.reference_target", &[("path", state.reference_target.as_deref().unwrap_or("").into())]) },
+            SearchLabel::ReferenceTarget if state.missing_assets => locale.text("asset.search.missing_scope").into(),
+            SearchLabel::ReferenceTarget => {
+                let target = locale.format("asset.search.reference_target", &[("path", state.reference_target.as_deref().unwrap_or("").into())]);
+                // 分组没有行时也在查询目标旁显示结果；跳过或截断不能被解释为完整零命中。
+                let summary = match result {
+                    Some(result) if !result.error.is_empty() => locale.editor_notice(&result.error).into_owned(),
+                    Some(result) => locale.format(if result.limited || result.skipped > 0 {
+                        "asset.search.references.partial"
+                    } else { "asset.search.references.summary" }, &[
+                        ("hits", result.hits.to_string()), ("files", result.files.len().to_string()),
+                    ]),
+                    None => locale.editor_notice(&state.hint).into_owned(),
+                };
+                format!("{target}\n{summary}")
+            }
             SearchLabel::PathSubmit => locale.editor_label(if state.missing_assets { "重新检查" } else { "重新查找" }).into(),
             SearchLabel::External(in_project) => locale.editor_label(if *in_project { "打开工程" } else { "打开文件" }).into(),
             SearchLabel::Scope if state.missing_assets => locale.text("asset.search.scope.missing").into(),

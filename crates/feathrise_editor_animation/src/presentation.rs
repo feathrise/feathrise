@@ -227,6 +227,7 @@ pub(super) fn sync(
             &mut AnimationChannelButton,
             &UiInteraction,
             &mut BackgroundColor,
+            Option<(&animation_timeline::ChannelDisclosure, &mut Visibility)>,
             Has<InteractionDisabled>,
             Option<&mut EditorButtonClick>,
         ),
@@ -431,7 +432,7 @@ pub(super) fn sync(
                 && view.pose_tool == super::types::PoseTool::Rotate);
         color.set_if_neq(background(interaction, enabled, selected));
     }
-    for (entity, mut marker, interaction, mut color, disabled, click) in &mut channels {
+    for (entity, mut marker, interaction, mut color, disclosure, disabled, click) in &mut channels {
         let row = view.rows.get(marker.slot);
         let index = row.and_then(|row| row.index);
         let group = row.and_then(|row| row.group.map(|(node, _)| node));
@@ -443,7 +444,12 @@ pub(super) fn sync(
             marker.index = index;
             marker.group = group;
         }
-        let enabled = ready && row.is_some();
+        let mut enabled = ready && row.is_some();
+        if let Some((_, mut visibility)) = disclosure {
+            let has_children = row.is_some_and(|row| row.has_children);
+            visibility.set_if_neq(if has_children { Visibility::Inherited } else { Visibility::Hidden });
+            enabled &= has_children;
+        }
         set_disabled(&mut commands, entity, enabled, disabled);
         color.set_if_neq(background(
             interaction,
@@ -528,12 +534,14 @@ pub(super) fn sync(
                     format!("{state} · {}", view.status)
                 }
             }
+            AnimationLabel::Disclosure(slot) => view.rows.get(slot).and_then(|row| row.group)
+                .map_or("", |(_, expanded)| animation_timeline::disclosure_text(expanded)).into(),
             AnimationLabel::Channel(slot) => view
                 .rows
                 .get(slot)
                 .map(|row| {
-                    if let Some((_, expanded)) = row.group {
-                        animation_timeline::group_caption(&row.name, expanded)
+                    if row.group.is_some() {
+                        row.name.clone()
                     } else {
                         animation_timeline::channel_caption(&row.path)
                     }

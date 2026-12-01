@@ -135,15 +135,15 @@ fn references_worker_scans_config_scenes_only_and_drafts_win() {
 fn references_worker_finds_formal_animation_paths_with_original_locations() {
     let fixture = Fixture::new();
     let placements_path = "scenes/a/placements.scene_placements.json";
-    let controller_path = "config/角色.animation_controller.json";
+    let controller_path = "actors/角色.animation_controller.json";
     let model_path = "models/动作.glb";
     let placements = r#"{
   "schema_version":2, "scene_id":"SCENE-a", "placements":[{
     "id":"角色", "asset_path":"models/角色.glb",
-    "asset_target":{"kind":"scene0","animation_controller":"config/\u89d2\u8272.animation_controller.json"},
+    "asset_target":{"kind":"scene0","animation_controller":"actors/\u89d2\u8272.animation_controller.json"},
     "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1],
-    "notes":{"asset_target":{"animation_controller":"config/角色.animation_controller.json"}},
-    "asset_target/animation_controller":"config/角色.animation_controller.json"
+    "notes":{"asset_target":{"animation_controller":"actors/角色.animation_controller.json"}},
+    "asset_target/animation_controller":"actors/角色.animation_controller.json"
   }]
 }"#;
     let controller = r#"{
@@ -153,12 +153,21 @@ fn references_worker_finds_formal_animation_paths_with_original_locations() {
   ]}]
 }"#;
     let generic_path = "config/普通.json";
-    let generic = r#"{"asset_target":{"animation_controller":"config/角色.animation_controller.json"},"preview_model":"models/动作.glb","custom_path":"models/动作.glb#Animation1"}"#;
+    let generic = r#"{"asset_target":{"animation_controller":"actors/角色.animation_controller.json"},"preview_model":"models/动作.glb","custom_path":"models/动作.glb#Animation1"}"#;
     fixture.write(placements_path, placements);
     fixture.write(controller_path, controller);
     fixture.write(generic_path, generic);
     fixture.write(model_path, "只读查询不解析动作文件");
     fixture.write("notes/other.json", generic);
+    let scene_path = "scenes/b/scene.glb";
+    let formal: feathrise_scene_content::ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
+        "schema_version": 2, "scene_id": "SCENE-b", "placements": [{
+            "id": "fixture-actor", "asset_path": model_path,
+            "asset_target": {"kind": "scene0", "animation_controller": controller_path},
+            "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        }]
+    })).unwrap();
+    fixture.write(scene_path, feathrise_scene_content::write_scene_placements_glb(&formal, scene_path, None).unwrap());
 
     let query = |target| {
         let mut request = fixture.request(target);
@@ -169,7 +178,16 @@ fn references_worker_finds_formal_animation_paths_with_original_locations() {
     };
     let controller_uses = query(controller_path);
     let model_uses = query(model_path);
-    assert_eq!((controller_uses.hits, model_uses.hits), (1, 3));
+    assert_eq!((controller_uses.hits, model_uses.hits), (2, 4));
+    assert_eq!(query("models/没有引用.glb").hits, 0);
+    for (result, field) in [(&controller_uses, "asset_target/animation_controller"), (&model_uses, "asset_path")] {
+        let scene = result.files.iter().find(|file| file.path == scene_path).unwrap();
+        assert!(scene.identity == ContentIdentity::SceneGlb);
+        assert_eq!(scene.hits.len(), 1);
+        let hit = &scene.hits[0];
+        assert_eq!((hit.line, hit.column), (0, 0));
+        assert!(hit.snippet.starts_with("节点 ") && hit.snippet.ends_with(&format!(" · {field}")));
+    }
 
     // 查找引用仍包含普通 JSON 的路径字段；同名文字和带斜杠的单个键不会冒充正式引用。
     for (result, path, text, target, pointers) in [
@@ -218,6 +236,12 @@ fn references_targets_are_physical_asset_paths() {
     ] {
         assert!(!valid_target(path));
     }
+    let mut state = AssetSearchState::default();
+    state.request_references("models/a.glb".into(), "assets".into());
+    let hint = state.request_references("models/a#1.glb".into(), "assets".into());
+    assert!(hint.contains("无法作为资产引用"));
+    assert!(state.open && !state.reference_requested);
+    assert_eq!(state.reference_target.as_deref(), Some("models/a#1.glb"));
 }
 
 fn settle(app: &mut App) {

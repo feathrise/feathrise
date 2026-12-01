@@ -98,21 +98,31 @@ pub struct ChannelTree {
 
 impl ChannelTree {
     pub fn new(channels: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        Self::with_nodes(channels, [])
+    }
+
+    /// 先保留片段已有轨道的顺序，再追加尚未插键的骨骼；空组仍可作为姿势编辑目标。
+    pub fn with_nodes(channels: impl IntoIterator<Item = (usize, usize)>, nodes: impl IntoIterator<Item = usize>) -> Self {
         let mut tree = Self::default();
         for (node, channel) in channels {
-            let group = *tree.by_node.entry(node).or_insert_with(|| {
-                let index = tree.groups.len();
-                tree.groups.push(Group { node, ordinal: index, channels: Vec::new() });
-                index
-            });
-            tree.groups[group].channels.push(channel);
+            tree.group_mut(node).channels.push(channel);
         }
+        for node in nodes { tree.group_mut(node); }
         let mut end = 0;
         tree.ends = tree.groups.iter().map(|group| {
             end += 1 + group.channels.len();
             end
         }).collect();
         tree
+    }
+
+    fn group_mut(&mut self, node: usize) -> &mut Group {
+        let index = *self.by_node.entry(node).or_insert_with(|| {
+            let ordinal = self.groups.len();
+            self.groups.push(Group { node, ordinal, channels: Vec::new() });
+            ordinal
+        });
+        &mut self.groups[index]
     }
 }
 
@@ -161,6 +171,7 @@ impl TreeState {
     pub fn toggle(&mut self, clip: usize, tree: &ChannelTree, node: usize) -> bool {
         let Some(&group) = tree.by_node.get(&node) else { return false; };
         let count = tree.groups[group].channels.len();
+        if count == 0 { return false; }
         let collapsing = self.collapsed.insert((clip, node));
         if !collapsing { self.collapsed.remove(&(clip, node)); }
         let mut at = group + 1;

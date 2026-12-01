@@ -310,7 +310,7 @@ label.heavy-rain	大雨	Heavy Rain
 label.mist	薄雾	Mist
 label.check-missing-assets	缺失检查	Check Missing Assets
 label.asset-search	资产搜索	Asset Search
-help.type-a-query-and-press-enter-enter	按 Ctrl+Shift+F 打开内容搜索。输入文字后按Enter搜索；文件类型可填json、rs或*.wgsl，留空搜索全部受支持文本。点击结果在内置编辑器定位；外部打开使用磁盘版本，“打开工程”会同时打开工程目录。直接引用检查config/scenes JSON和当前工程的 Rust 源码中的完整路径，JSON优先使用草稿；不判断运行分支、拼接路径、预设ID或模型内部依赖，0处不代表未使用。缺失检查只核对明确路径的物理文件，子资源检查其来源文件。	Press Ctrl+Shift+F to open content search. Type a query and press Enter. Enter a type such as json, rs, or *.wgsl, or leave it blank to search all supported text. Select a result to jump to it in the editor. External editors open the saved file. Open Project also opens the project directory. The reference check looks for full paths in config/scenes JSON and project Rust files, using JSON drafts when available. It does not resolve runtime branches, composed paths, preset IDs, or model dependencies. Zero matches does not prove an asset is unused. The missing asset check looks for explicit paths and checks the source file for sub-assets.
+help.type-a-query-and-press-enter-enter	按 Ctrl+Shift+F 打开内容搜索。输入文字后按 Enter 搜索。文件类型可填 json、rs 或 *.wgsl，留空搜索全部受支持文本。右键资产选择「查看引用」，可查到场景摆放、资产目录中的动画控制器、config/scenes JSON 和工程 Rust 源码里的直接路径。场景结果显示节点与字段，文本结果可点击定位。资产 JSON 优先使用已确认的草稿。查询范围不包含运行分支、拼接路径、预设 ID 或模型内部依赖，0 处不代表未使用。外部编辑器打开磁盘版本，「打开工程」同时打开工程目录。缺失检查核对物理文件，子资源按来源文件检查。	Press Ctrl+Shift+F to search file contents. Enter a query and press Enter. Filter by types such as json, rs, or *.wgsl, or leave the filter empty for all supported text. Right-click an asset and choose Find references to see direct paths in scene placements, animation controllers, config/scenes JSON and project Rust files. Scene results show the node and field. Click a text result to open its location. Asset JSON uses confirmed drafts when available. The search does not resolve runtime branches, composed paths, preset IDs or model dependencies. Zero matches does not prove an asset is unused. External editors open the saved file. Open Project also opens its project directory. The missing asset check verifies physical files, including the source file for sub-assets.
 label.search-contents	内容搜索	Search Contents
 label.all-assets	全部资产	All Assets
 label.current-folder	当前目录	Current Folder
@@ -545,6 +545,14 @@ animation.clip.current	动作 {index}/{count} · {name}	Clip {index}/{count} · 
 animation.clip.parameters	时长 {duration} 秒 · {fps} fps · {speed}× · {loop}	Duration {duration} s · {fps} fps · {speed}× · {loop}
 animation.clip.rename	重命名动画	Rename Animation
 animation.clip.duplicate	复制动画	Duplicate Animation
+animation.clip.trim	裁剪动画	Trim Animation
+animation.clip.scale	缩放时长	Scale Duration
+animation.clip.trim.copy	裁剪为新片段	Trim to new clip
+animation.clip.name	动画名称	Animation name
+animation.clip.start	起点（秒）	Start (s)
+animation.clip.end	终点（秒）	End (s)
+animation.clip.duration	目标时长（秒）	Target duration (s)
+animation.clip.apply	确定	Apply
 animation.content.open	GLB 内容	GLB Contents
 animation.content.objects	对象	Objects
 animation.content.skins	骨架	Skeletons
@@ -572,7 +580,7 @@ animation.mode.edit	编辑动画	Edit Animation
 animation.mode.exit	退出动画编辑	Exit Animation Editing
 animation.loop.on	循环开	Loop on
 animation.loop.off	循环关	Loop off
-help.select-a-bone-and-pose-it-with	点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。时间轴滚轮缩放，中键或Shift滚轮平移；空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。	Select a bone and pose it with the translation gizmo or rotation rings. Auto Key records on release. When disabled, insert or restore the pose manually. Scroll over the timeline to zoom. Pan with middle drag or Shift+scroll. Drag empty space to box select, use Ctrl to change the selection, and drag a diamond to move the selection. With the pointer over the timeline, use Delete, Ctrl+C/V/Z, or Space. Esc cancels a drag. Rotation uses XYZ degrees. Left-click and release without dragging for precise input. Dense keys appear as bands. Zoom in to select individual keys. Keep the animation tab open and bind a character GLB with the same skeleton from Assets. The model is for preview. Save writes the current animation GLB. External GLTF files are read-only.
+help.select-a-bone-and-pose-it-with	点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动，Ctrl+滚轮缩放，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。	Select a bone and pose it with the translation gizmo or rotation rings. Auto Key records on release. When disabled, insert or restore the pose manually. In Channels, click an arrow to expand or collapse a group, a bone name to select the bone, or a track name to select that property on the bone. Scroll vertically, zoom with Ctrl+scroll, and pan with middle drag or Shift+scroll. Fit shows the full duration. Drag empty space to box select, use Ctrl to change the selection, and drag a diamond to move the selection. With the pointer over the timeline, use Delete, Ctrl+C/V/Z, or Space. Esc cancels a drag. Rotation uses XYZ degrees. Left-click and release without dragging for precise input. Dense keys appear as bands. Zoom in to select individual keys. Keep the animation tab open and bind a character GLB with the same skeleton from Assets. The model is for preview. Save writes the current animation GLB. External GLTF files are read-only.
 label.first-frame	首帧	First Frame
 label.previous-frame	前帧	Previous Frame
 label.next-frame	后帧	Next Frame
@@ -1370,7 +1378,11 @@ asset.search.check_again	重新检查	Check Again
 asset.search.missing_scope	资产缺失检查 · 场景和配置	Missing Asset Check · Scenes and Config
 asset.search.reference_target	引用目标：assets/{path}	Reference Target: assets/{path}
 asset.search.scope.missing	范围：config、scenes · 草稿优先	Scope: config and scenes · Prefer Drafts
-asset.search.scope.references	范围：config/scenes JSON、工程 Rust 源码 · 草稿优先	Scope: config/scenes JSON and Project Rust Source · Prefer Drafts
+asset.search.scope.references	范围：场景摆放、动画控制器、config/scenes JSON、工程 Rust 源码 · 草稿优先	Scope: Scene Placements, Animation Controllers, config/scenes JSON and Project Rust Source · Prefer Drafts
+asset.search.references.invalid_target	该文件路径无法作为资产引用，请检查路径和文件名中的 # 等字符	This file path cannot be used in an asset reference. Check the path and characters such as # in the file name.
+asset.search.references.opened	已打开资产引用	Opened asset references
+asset.search.references.summary	{hits} 处直接引用 · {files} 个文件	{hits} direct references · {files} files
+asset.search.references.partial	已找到 {hits} 处直接引用 · {files} 个文件 · 部分内容未查完	{hits} direct references found · {files} files · Search incomplete
 asset.search.scope.recursive	范围：assets/{folder}（递归） · 草稿优先	Scope: assets/{folder} and Subfolders · Prefer Drafts
 asset.search.result.file	{source}{file}{dirty} · {count}处	{source}{file}{dirty} · {count} matches
 asset.search.result.source	源码	Source

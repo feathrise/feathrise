@@ -34,6 +34,7 @@ use feathrise_editor_documents_model::{
     project_rules::{EMPTY, EXAMPLE, PATH},
 };
 pub(crate) use layout::reveal_rules_control;
+pub(crate) use form::replace as replace_validation_field;
 use serde_json::{Value, json};
 use std::{
     fs,

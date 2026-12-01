@@ -136,56 +136,7 @@ impl AnimationDocument {
             .iter()
             .find(|c| c.source_index == id)
             .ok_or("所选片段已改变")?;
-        // 解析器遇到未知通道会保留原字节。跨文件改绑无法原样沿用该索引，拒绝整段而非丢轨。
-        let preserved = self.preserved_channel_counts.get(id).copied().unwrap_or(0);
-        if clip.channels.is_empty()
-            || clip.channels.len() < preserved
-            || clip.channels[..preserved]
-                .iter()
-                .enumerate()
-                .any(|(i, c)| c.source_index != i)
-        {
-            return Err(format!(
-                "「{}」包含无法重映射的通道或没有可导入的通道",
-                clip.name
-            ));
-        }
-        if let Some((_, animation)) = self.original_clip(id) {
-            // 新片段会重建通道与采样器，可能引用源文档索引的扩展必须先有明确映射规则。
-            let channels = array(animation, "channels");
-            let extended = std::iter::once(animation)
-                .chain(array(animation, "samplers"))
-                .chain(channels)
-                .chain(channels.iter().map(|channel| &channel["target"]))
-                .any(|part| {
-                    part.get("extensions").is_some_and(|extensions| {
-                        !extensions
-                            .as_object()
-                            .is_some_and(|values| values.is_empty())
-                    })
-                });
-            if extended {
-                return Err(format!("片段「{}」含有无法跨文件重映射的扩展", clip.name));
-            }
-        }
-        if let Some((_, animation)) = self.original_clip(id) {
-            // 新片段会重建通道与采样器，可能引用源文档索引的扩展必须先有明确映射规则。
-            let channels = array(animation, "channels");
-            let extended = std::iter::once(animation)
-                .chain(array(animation, "samplers"))
-                .chain(channels)
-                .chain(channels.iter().map(|channel| &channel["target"]))
-                .any(|part| {
-                    part.get("extensions").is_some_and(|extensions| {
-                        !extensions
-                            .as_object()
-                            .is_some_and(|values| values.is_empty())
-                    })
-                });
-            if extended {
-                return Err(format!("片段「{}」含有无法跨文件重映射的扩展", clip.name));
-            }
-        }
+        self.check_complete_channels(clip)?;
         Ok(clip)
     }
 

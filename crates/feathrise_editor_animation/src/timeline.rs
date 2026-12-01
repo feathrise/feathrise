@@ -21,6 +21,21 @@ fn apply_viewport(session: &mut Session, view: Viewport) {
     session.page_size = view.page_size;
 }
 
+/// 整体变速及其撤销保持播放头姿态、视区和活动键。旧框选以原秒值记录，重新落到活动键。
+pub(super) fn rescale_view(session: &mut Session, from: f32, to: f32, fps: u32) {
+    let ratio = f64::from(to) / f64::from(from);
+    let scaled = |time: f32| (f64::from(time) * ratio) as f32;
+    session.position = scaled(session.position).min(to);
+    let mut view = viewport(session);
+    view.start = scaled(view.start);
+    view.span = scaled(view.span);
+    view.sanitize(to, fps);
+    apply_viewport(session, view);
+    session.selected = session.channel.zip(session.key)
+        .map(|(channel, key)| KeySelection::single(channel, session.document.clips[session.clip].channels[channel].keys[key].time))
+        .unwrap_or_default();
+}
+
 /// 宿主只映射会话字段，滚动、缩放和平移算法与场景时间轴共用。
 pub(super) fn navigate(state: &mut AnimationEditorState, change: impl FnOnce(&mut Viewport, f32, u32)) {
     let fps = state.fps;

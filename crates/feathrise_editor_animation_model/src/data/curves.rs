@@ -240,7 +240,7 @@ fn check_rotation(values: &[f32]) -> Result<(), String> {
     Ok(())
 }
 
-fn hermite(
+pub(super) fn hermite(
     before: &Keyframe,
     after: &Keyframe,
     amount: f32,

@@ -106,16 +106,16 @@ impl AssetSearchState {
         self.reference_target.as_deref().filter(|_| self.reference_requested)
     }
 
-    pub(crate) fn request_references(&mut self, path: String, root: std::path::PathBuf) {
-        if !super::references::valid_target(&path) {
-            return;
-        }
-        self.invalidate("等待输入确认后查看直接引用…");
+    pub(crate) fn request_references(&mut self, path: String, root: std::path::PathBuf) -> &str {
+        let valid = super::references::valid_target(&path);
+        self.invalidate(if valid { "等待输入确认后查看直接引用…" }
+            else { "该文件路径无法作为资产引用，请检查路径和文件名中的 # 等字符" });
         self.missing_assets = false;
         self.reference_target = Some(path);
-        self.reference_requested = true;
-        self.reference_root = Some(root);
+        self.reference_requested = valid;
+        self.reference_root = valid.then_some(root);
         self.open = true;
+        if valid { "已打开资产引用" } else { &self.hint }
     }
 
     pub(crate) fn request_missing_assets(&mut self, root: std::path::PathBuf) {

@@ -6,8 +6,9 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use feathrise_editor_animation_model::resources::ChannelTreeRow;
+use feathrise_editor_ui::animation_timeline::{ChannelDisclosure, ChannelName};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Step {
     #[default]
     Open,
@@ -15,10 +16,24 @@ enum Step {
     DragDivider,
     ReleaseDivider,
     Resized,
+    PositionPlayhead,
+    SelectBone,
+    BoneSelected,
     Collapse,
     Collapsed,
     Expand,
     Expanded,
+    SelectTrack,
+    TrackSelected,
+    OpenRoleContents,
+    PickRoleClip,
+    CloseRoleContents,
+    EnterRoleEditing,
+    FirstEditedFrame,
+    CaptureEditSelection,
+    EditScreenshot,
+    LeaveRoleEditing,
+    PrepareScroll,
     Point,
     Scroll,
     Scrolled,
@@ -36,6 +51,12 @@ enum Step {
 struct Check {
     step: Step,
     node: usize,
+    selected_bone: usize,
+    selected_channel: Option<usize>,
+    edit_pass: bool,
+    edit_selection: Option<Value>,
+    step_started: Option<(Step, Instant)>,
+    held_position: f32,
     count: usize,
     page: usize,
     span: f32,
@@ -58,6 +79,7 @@ struct Check {
 struct Controls {
     viewport: Entity,
     group: Entity,
+    disclosure: Entity,
     track: Entity,
     playback: Entity,
     ruler: Entity,
@@ -78,7 +100,14 @@ fn controls(world: &mut World) -> Option<Controls> {
     let rows = *world.get::<Children>(content)?.first()?;
     let row = *world.get::<Children>(rows)?.first()?;
     let parts = world.get::<Children>(row)?;
-    Some(Controls { viewport, group: *parts.first()?, track: *parts.get(1)?, playback, ruler, panel, rows })
+    Some(Controls { viewport, group: row_control::<ChannelName>(world, rows, 0)?,
+        disclosure: row_control::<ChannelDisclosure>(world, rows, 0)?, track: *parts.get(1)?, playback, ruler, panel, rows })
+}
+
+fn row_control<C: Component>(world: &World, rows: Entity, slot: usize) -> Option<Entity> {
+    let row = *world.get::<Children>(rows)?.get(slot)?;
+    let caption = *world.get::<Children>(row)?.first()?;
+    world.get::<Children>(caption)?.iter().find(|entity| world.get::<C>(*entity).is_some())
 }
 
 fn center(world: &World, entity: Entity) -> Option<Vec2> {
@@ -107,6 +136,15 @@ fn fit_button(world: &mut World, panel: Entity) -> Option<Entity> {
     })
 }
 
+/// 属性区由原作者表现系统绘制。滚入窗口后读取显示文本，可发现会话选择已变而属性仍停在上一根骨骼。
+fn bone_property_visible(world: &mut World, window: Entity, name: &str, scroll: &mut Option<Vec2>) -> bool {
+    let label = format!("骨骼：{name}");
+    let entity = world.query::<(Entity, &Text, &ComputedNode, &InheritedVisibility)>().iter(world)
+        .find_map(|(entity, text, node, visible)| (text.as_str() == label && !node.is_empty() && visible.get()).then_some(entity));
+    entity.is_some_and(|entity| crate::ui::file_manager_validation::reveal_rules_control(world, window, entity, scroll)
+        && crate::standalone::validation_fixture::ui_visible(world, entity))
+}
+
 fn wheel(world: &mut World, window: Entity, y: f32) {
     crate::standalone::validation_fixture::window_event(world, MouseWheel {
         window, unit: MouseScrollUnit::Line, x: 0.0, y, phase: TouchPhase::Moved,
@@ -116,6 +154,13 @@ fn wheel(world: &mut World, window: Entity, y: f32) {
 pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -> Result<bool, String> {
     world.init_resource::<Check>();
     world.resource_scope(|world, mut check: Mut<Check>| {
+        if let Some((previous, started)) = check.step_started && previous == check.step {
+            if started.elapsed() > Duration::from_secs(25) {
+                return Err(format!("角色通道窗口停在 {:?}，编辑回合 {}；{}", check.step, check.edit_pass, bridge::diagnostic(world)));
+            }
+        } else {
+            check.step_started = Some((check.step, Instant::now()));
+        }
         if matches!(check.step, Step::CloseTab | Step::Closed) {
             if matches!(check.step, Step::Closed) {
                 let closed = !world.resource::<AssetPreviewWorkspace>().tabs().any(|tab| tab.path == TIMELINE_ANIMATION);
@@ -152,6 +197,12 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let span = session.window_span;
         let duration = session.metadata.durations[session.clip];
         let visible_rows = session.page_size;
+        let (selected_node, selected_channel, position, playing) =
+            (session.selected_node, session.channel, session.position, author.playing);
+        let joints = session.document.skin_preview_topology();
+        let selected_name = selected_node.and_then(|index| session.document.nodes.get(index)).map(|node| node.name.clone());
+        let editable = author.editable();
+        let can_edit = author.can_edit_selected();
         let Some(ui) = controls(world) else { return Ok(false); };
         let Some(playback) = center(world, ui.playback) else { return Ok(false); };
         let Some(ruler) = center(world, ui.ruler) else { return Ok(false); };
@@ -212,16 +263,46 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 {
                     return Err(format!("分隔条释放后未保留布局或行池：{sizes:?}，可见 {visible_rows}，行槽 {allocated}"));
                 }
+                check.step = Step::PositionPlayhead;
+            }
+            Step::PositionPlayhead => {
+                // 停在两个关键帧之间，选择行如果意外定位到关键帧，随后能从播放头发现。
+                if click_animation_button(world, fixture, bridge::AnimationCommand::NextFrame)? {
+                    check.step = Step::SelectBone;
+                }
+            }
+            Step::SelectBone => {
+                let Some(ChannelTreeRow::Group { node, .. }) = rows.get(2) else { return Ok(false); };
+                if playing || position <= 0.0 { return Ok(false); }
+                if !joints.iter().any(|joint| joint.node == *node) || !joints.iter().any(|joint| joint.node == check.node) {
+                    return Err("名称点击验收缺少两个真实蒙皮关节".into());
+                }
+                check.selected_bone = *node;
+                check.held_position = position;
+                let button = row_control::<ChannelName>(world, ui.rows, 2);
+                if click_window_button(world, fixture, "TimelineSelectBoneName", |_| button)? {
+                    check.step = Step::BoneSelected;
+                }
+            }
+            Step::BoneSelected => {
+                if selected_node != Some(check.selected_bone) || count != check.count || position != check.held_position {
+                    return Err(format!("骨名点击没有只选中关节：当前 {selected_node:?}，行数 {count}，时间 {position}"));
+                }
+                if check.edit_pass && !bone_property_visible(world, window, selected_name.as_deref().unwrap_or_default(), &mut check.wheel_point) {
+                    return Ok(false);
+                }
+                check.selected_channel = selected_channel;
                 check.step = Step::Collapse;
             }
             Step::Collapse => {
-                if click_window_button(world, fixture, "TimelineCollapseGroup", |_| Some(ui.group))? {
+                if click_window_button(world, fixture, "TimelineCollapseGroup", |_| Some(ui.disclosure))? {
                     check.step = Step::Collapsed;
                 }
             }
             Step::Collapsed => {
                 if count == check.count { return Ok(false); }
-                if count + 1 != check.count
+                if count + 1 != check.count || selected_node != Some(check.selected_bone)
+                    || selected_channel != check.selected_channel || position != check.held_position
                     || !matches!(rows.first(), Some(ChannelTreeRow::Group { node, expanded: false }) if *node == check.node)
                 {
                     return Err("真实点击没有折叠对应节点及其一条属性通道".into());
@@ -229,7 +310,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.step = Step::Expand;
             }
             Step::Expand => {
-                if click_window_button(world, fixture, "TimelineExpandGroup", |_| Some(ui.group))? {
+                if click_window_button(world, fixture, "TimelineExpandGroup", |_| Some(ui.disclosure))? {
                     check.step = Step::Expanded;
                 }
             }
@@ -237,9 +318,91 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if count != check.count { return Ok(false); }
                 if !matches!(rows.first(), Some(ChannelTreeRow::Group { node, expanded: true }) if *node == check.node)
                     || !matches!(rows.get(1), Some(ChannelTreeRow::Channel(_)))
+                    || selected_node != Some(check.selected_bone) || selected_channel != check.selected_channel
+                    || position != check.held_position
                 {
                     return Err("展开后未恢复同一节点及其属性行".into());
                 }
+                check.step = Step::SelectTrack;
+            }
+            Step::SelectTrack => {
+                let button = row_control::<ChannelName>(world, ui.rows, 1);
+                if click_window_button(world, fixture, "TimelineSelectTrackName", |_| button)? {
+                    check.step = Step::TrackSelected;
+                }
+            }
+            Step::TrackSelected => {
+                let Some(ChannelTreeRow::Channel(channel)) = rows.get(1) else { return Err("首个骨骼的属性行消失".into()); };
+                if selected_node != Some(check.node) || selected_channel != Some(*channel)
+                    || count != check.count || position != check.held_position
+                { return Err(format!("属性名称没有选中对应骨骼和通道：{selected_node:?}/{selected_channel:?}，时间 {position}")); }
+                check.step = if check.edit_pass { Step::CaptureEditSelection } else { Step::OpenRoleContents };
+            }
+            Step::OpenRoleContents => {
+                let button = bridge::composition_button(world, "open");
+                if click_property_button(world, fixture, "TimelineOpenRoleContents", button)? { check.step = Step::PickRoleClip; }
+            }
+            Step::PickRoleClip => {
+                // 通过原 GLB 内容行选中角色自己的动作，保留原蒙皮与内嵌片段的直接预览。
+                let button = bridge::composition_button(world, "first");
+                if click_property_button(world, fixture, "TimelinePickRoleClip", button)? { check.step = Step::CloseRoleContents; }
+            }
+            Step::CloseRoleContents => {
+                if !can_edit { return Ok(false); }
+                let button = bridge::composition_button(world, "open");
+                if click_property_button(world, fixture, "TimelineCloseRoleContents", button)? { check.step = Step::EnterRoleEditing; }
+            }
+            Step::EnterRoleEditing => {
+                if !can_edit && fixture.click.is_none() { return Ok(false); }
+                let button = bridge::original_button(world, bridge::AnimationCommand::ToggleEditing);
+                if click_property_button(world, fixture, "TimelineEnterRoleEditing", button)? {
+                    check.step = Step::FirstEditedFrame;
+                }
+            }
+            Step::FirstEditedFrame => {
+                // 只读和角色编辑两种模式通过同一组实际骨名、箭头、轨道点击，分别核对结果。
+                if !editable || !bridge::pose_toolbar_visible(world)? { return Ok(false); }
+                if click_animation_button(world, fixture, bridge::AnimationCommand::FirstFrame)? {
+                    check.edit_pass = true;
+                    check.step = Step::PositionPlayhead;
+                }
+            }
+            Step::CaptureEditSelection => {
+                let name = selected_name.as_deref().ok_or("角色编辑缺少所选骨骼")?;
+                if !editable || !bridge::pose_toolbar_visible(world)? || page != 0 || position != check.held_position {
+                    return Err("角色编辑截图缺少姿势工具栏、所选行或正确播放头".into());
+                }
+                let author = world.resource::<AnimationEditorState>();
+                let session = author.current().ok_or("角色编辑缺少动画会话")?;
+                let pose = world.resource::<PreviewRuntime>().published_pose.as_ref()
+                    .filter(|pose| !author.in_place_rig_preview() && pose.matches_session(session) && (pose.time - position).abs() < 1e-5);
+                let Some(published_time) = pose.map(|p| p.time) else { return Ok(false); };
+                if !bone_property_visible(world, window, name, &mut check.wheel_point) { return Ok(false); }
+                let attribute = row_control::<ChannelName>(world, ui.rows, 1).ok_or("位置通道缺少名称")?;
+                // 移开悬停，实际选中色和属性文字必须在同一帧都可见。
+                crate::ui::file_manager_validation::move_cursor(world, window, ruler.as_dvec2());
+                let highlighted = [ui.group, attribute].into_iter().all(|id|
+                    crate::standalone::validation_fixture::ui_visible(world, id) &&
+                    world.get::<BackgroundColor>(id).is_some_and(|c| c.0 == feathrise_editor_ui::colors::SELECT_BG));
+                if !highlighted { return Ok(false); }
+                let track_name = row_label(world, attribute).ok_or("位置轨道缺少文字")?;
+                if row_label(world, ui.group).as_deref() != Some(name) || track_name.trim() != "位置" { return Err("界面显示的骨骼或轨道与实际选中身份不符".into()); }
+                check.edit_selection = Some(json!({"first_selected_bone":check.selected_bone, "track_node":selected_node,
+                    "selected_channel":selected_channel,"selected_bone_name":name,"track_name":track_name.trim(),
+                    "bone_property":format!("骨骼：{name}"),"position":position,"embedded_pose_time":published_time,"disclosure_preserved_selection":true,
+                    "two_highlighted_rows_visible":true,"pose_toolbar_visible":true,"screenshot":"animation-role-edit-selection.png"}));
+                capture_mode(world, "animation-role-edit-selection.png")?;
+                check.step = Step::EditScreenshot;
+            }
+            Step::EditScreenshot => {
+                if mode_captured(world)? { check.step = Step::LeaveRoleEditing; }
+            }
+            Step::LeaveRoleEditing => {
+                let button = bridge::original_button(world, bridge::AnimationCommand::ToggleEditing);
+                if click_property_button(world, fixture, "TimelineLeaveRoleEditing", button)? { check.step = Step::PrepareScroll; }
+            }
+            Step::PrepareScroll => {
+                if editable { return Ok(false); }
                 check.page = page;
                 check.start = start;
                 check.span = span;
@@ -321,6 +484,9 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     "dock_before":check.dock_before.to_array(),"dock_after":check.dock_after.to_array(),
                     "visible_rows_before":check.visible_before,"visible_rows_after":check.visible_after,
                     "divider_released_and_layout_preserved":true,
+                    "bone_name_selected":check.selected_bone,"track_name_selected":check.node,
+                    "skin_joints":joints.len(),"selection_playhead":check.held_position,"disclosure_preserved_selection":true,
+                    "edit_mode":check.edit_selection,
                     "collapsed_and_expanded":true,"scroll_before":check.page,"scroll_after":page,
                     "scroll_y_before":check.scroll_y,"scroll_y_after":world.get::<ScrollPosition>(ui.viewport).map(|scroll|scroll.y),
                     "row_label_before":check.label,"row_label_after":row_label(world, ui.group),

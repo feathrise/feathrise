@@ -130,6 +130,7 @@ pub(super) enum AnimationLabel {
     Bone,
     Model,
     Hint,
+    Disclosure(usize),
     Channel(usize),
     Tick(usize),
     Button(AnimationAction),

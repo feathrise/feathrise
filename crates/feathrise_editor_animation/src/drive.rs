@@ -223,6 +223,7 @@ pub(super) fn drive(
                         let mut clips_changed = false;
                         let mut channels_changed = false;
                         let document = Arc::new(document);
+                        let fps = state.fps;
                         let retired = if let Some(session) = state.sessions.get_mut(&work.path) {
                             let previous = std::mem::replace(&mut session.document, document);
                             let previous_metadata = metadata.map(|next| std::mem::replace(&mut session.metadata, next));
@@ -234,6 +235,12 @@ pub(super) fn drive(
                                 _ => None,
                             };
                             let renamed_clip = matches!(applied_edit, Some(Edit::RenameClip { .. }));
+                            let resized = match applied_edit {
+                                Some(Edit::Channels { duration: Some(change), .. }) => Some(if matches!(action, PendingAction::Undo) {
+                                    (change.after, change.before)
+                                } else { (change.before, change.after) }),
+                                _ => None,
+                            };
                             // 切换插值只改变通道采样，保留同轨道的活动键与跨键选区，使切线可立即拖动。
                             let keep_keys = matches!(applied_edit, Some(Edit::Interpolation { .. }))
                                 && session.clip == target.0 && session.channel == Some(target.1);
@@ -263,9 +270,11 @@ pub(super) fn drive(
                             // 旧树的折叠索引随旧文档在后台释放，不在采用帧清空大容器。
                             let previous_tree = (clips_changed || channels_changed)
                                 .then(|| session.reset_channel_tree());
-                            if clips_changed || renamed_clip && session.clip != target.0 {
+                            if clips_changed || (renamed_clip || resized.is_some()) && session.clip != target.0 {
                                 // 删除后选列表中相邻的片段，撤销删除直接选中还原的身份。
                                 session.select_clip(target.0);
+                            } else if let Some((from, to)) = resized {
+                                super::timeline::rescale_view(session, from, to, fps);
                             } else if !renamed_clip && !material {
                                 let channels = &session.document.clips[target.0].channels;
                                 let clip_changed = session.clip != target.0;

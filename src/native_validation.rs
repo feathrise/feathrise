@@ -473,6 +473,7 @@ fn write_author_fixture_owner(project: &project::Project) -> Result<(), String> 
     let bytes = serde_json::to_vec_pretty(&json!({
         "schema":1,"purpose":"native-play-recovery",
         "project_id":project.id,"project_root":project.root,
+        "descriptor_sha256":digest(&fs::read(project.root.join(project::TOML_DESCRIPTOR)).map_err(|e| e.to_string())?),
     })).map_err(|error| error.to_string())?;
     fs::OpenOptions::new().write(true).create_new(true)
         .open(project.root.join(".new-editor-recovery-owner.json"))
@@ -482,20 +483,74 @@ fn write_author_fixture_owner(project: &project::Project) -> Result<(), String> 
 #[cfg(windows)]
 fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>) -> Result<(), String> {
     let label = "独立工程 A";
-    let root = project_template::create_with_control(&work.join(label), label, repository, control)?;
+    let name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| label.into());
+    let root = project_template::create_with_control(&work.join(label), &name, repository, control)?;
     fixture::prepare(&root, label)?;
     write_author_fixture_owner(&project::open(&root)?)?;
     let output = work.join("editor-1");
     let mut command = author_window_command(&root, target, &output, true)?;
     command.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
         .env(ANIMATION_EDIT_VALIDATION, "1");
-    for option in ["FEATHRISE_CURVE_VALIDATION", "FEATHRISE_GLB_COMPOSITION_VALIDATION", "FEATHRISE_MATERIAL_SLOT_VALIDATION", "FEATHRISE_TIMELINE_TREE_VALIDATION"] {
+    for option in ["FEATHRISE_CURVE_VALIDATION", "FEATHRISE_GLB_COMPOSITION_VALIDATION", "FEATHRISE_MATERIAL_SLOT_VALIDATION", "FEATHRISE_TIMELINE_TREE_VALIDATION", "FEATHRISE_CLIP_TIMING_VALIDATION"] {
         if std::env::var(option).as_deref() == Ok("1") {
             command.env(option, "1");
         }
     }
     let (project, observed) = run_author_window(&command, control, &root, &output)?;
     let workflow = &observed["animation_edit"];
+    if std::env::var("FEATHRISE_CLIP_TIMING_VALIDATION").as_deref() == Ok("1") {
+        let assets = &workflow["animation_assets"];
+        let timing = &assets["clip_timing"];
+        let path = project.context.asset_roots[0].join("scene/animation.glb");
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let sha256 = digest(&bytes);
+        let history = timing["history"].as_array().ok_or("缺少裁剪和缩放的历史游标记录")?;
+        if workflow["complete"] != true || assets["passed"] != true || assets["sha256_on_open"] == sha256
+            || timing["save_receipt"] != json!({"Ok":null}) || timing["saved_cursor"] != 2
+            || history.iter().map(|s| s["cursor"].as_u64()).ne([0,1,0,1,2,1,2].map(Some))
+        { return Err(format!("实际编辑器未完成裁剪、缩放或保存：{assets}")); }
+        // 独立从写回后的标准 glTF 访问器读数据，随后另起编辑器进程检查干净会话。
+        let gltf = bevy::gltf::gltf::Gltf::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let samples = [("中性平移动画", 1.0, [0.0, 0.1]), ("中性平移动画-裁剪", 1.5, [0.025, 0.075])];
+        if gltf.animations().count() != samples.len() { return Err("写回 GLB 的动作数量错误".into()); }
+        for (clip, (name, end, ys)) in gltf.animations().zip(samples) {
+            let mut channels = clip.channels();
+            let channel = channels.next().ok_or("写回 GLB 缺少动画通道")?;
+            let reader = channel.reader(|_| gltf.blob.as_deref());
+            let Some(bevy::gltf::gltf::animation::util::ReadOutputs::Translations(translations)) = reader.read_outputs()
+                else { return Err("写回 GLB 的通道类型错误".into()); };
+            let positions = translations.collect::<Vec<_>>();
+            let times = reader.read_inputs().ok_or("写回 GLB 缺少时间访问器")?.collect::<Vec<_>>();
+            if clip.name() != Some(name) || channels.next().is_some() || times != [0.0, end] || positions.len() != 2
+                || positions.iter().zip(ys).any(|(p, y)| p[0] != 0.0 || (p[1] - y).abs() > 1e-5 || p[2] != 0.0)
+            { return Err(format!("写回 GLB 的 {name} 曲线不符：{times:?}、{positions:?}")); }
+        }
+        let mut screenshots = ["animation-clip-trim.png", "animation-clip-scale.png"].into_iter()
+            .map(|file| read_author_screenshot(&output.join(file))).collect::<Result<Vec<_>, _>>()?;
+        if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
+            let tree = &assets["timeline_tree"];
+            let edit = &tree["edit_mode"];
+            if tree["skin_joints"] != 5 || tree["disclosure_preserved_selection"] != true
+                || tree["bone_name_selected"] == tree["track_name_selected"] || tree["selection_playhead"].as_f64().is_none_or(|v| v <= 0.0)
+                || edit["disclosure_preserved_selection"] != true || edit["two_highlighted_rows_visible"] != true
+                || edit["pose_toolbar_visible"] != true || edit["bone_property"] != "骨骼：Root" || edit["track_name"] != "位置"
+            { return Err(format!("角色时间轴缺少骨名、属性名或箭头的选择验证：{tree}")); }
+            screenshots.push(read_author_screenshot(&output.join("animation-timeline-tree.png"))?);
+            screenshots.push(read_author_screenshot(&output.join("animation-role-edit-selection.png"))?);
+        }
+        let reopened_output = work.join("editor-reopen");
+        let mut reopen = author_window_command(&root, target, &reopened_output, true)?;
+        reopen.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
+            .env(ANIMATION_EDIT_VALIDATION, "1").env("FEATHRISE_CLIP_TIMING_VALIDATION", "reopen");
+        let (_, reopened) = run_author_window(&reopen, control, &root, &reopened_output)?;
+        let clean = &reopened["animation_edit"]["animation_assets"]["clip_timing"]["reopened"];
+        if clean["dirty"] != false || clean["cursor"] != 0 || clean["clips"] != history.last().unwrap()["clips"]
+            || digest(&fs::read(path).map_err(|e| e.to_string())?) != sha256
+        { return Err(format!("重开后的 GLB 与保存结果不一致：{clean}")); }
+        steps.push(json!({"stage":"clip_timing_in_original_editor","passed":true,"sha256":sha256,
+            "window":assets,"reopened":clean,"screenshots":screenshots}));
+        return Ok(());
+    }
     let animation = &workflow["animation_assets"]["animation"];
     let gate = &animation["edit_gate"];
     let toolbar = &animation["pose_toolbar"];

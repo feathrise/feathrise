@@ -74,6 +74,22 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn owner_digest_rejects_a_rewritten_descriptor_with_the_same_id() {
+    let fixture = Fixture::new();
+    let descriptor = fixture.paths.project.join(feathrise_project::DESCRIPTOR_FILE_NAME);
+    let mut bytes = fs::read(&descriptor).unwrap();
+    let owner = fixture.paths.project.join(OWNER);
+    let mut marker: Value = serde_json::from_slice(&fs::read(&owner).unwrap()).unwrap();
+    marker["descriptor_sha256"] = json!(hash(&bytes));
+    fs::write(owner, serde_json::to_vec(&marker).unwrap()).unwrap();
+    assert!(check_owner(&fixture.paths).is_ok());
+
+    bytes.push(b'\n');
+    fs::write(descriptor, bytes).unwrap();
+    assert!(check_owner(&fixture.paths).is_err());
+}
+
+#[test]
 fn disk_hot_reload_updates_only_owned_geometry_then_material_without_corrupting_glb() {
     let fixture = Fixture::new();
     let IoResult::Written { bytes: mesh, .. } = write(
@@ -161,40 +177,16 @@ fn wrong_owner_and_external_changes_reject_overwrite_but_repaired_attempt_can_re
 #[test]
 fn timeline_fixture_requires_owner_and_never_overwrites_existing_file() {
     let fixture = Fixture::new();
-    let mut binary = Vec::new();
-    for value in [0_f32, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
-        binary.extend_from_slice(&value.to_le_bytes());
-    }
-    let mut json = serde_json::to_vec(&json!({
-        "asset":{"version":"2.0","generator":"Feathrise owned native validation"},
-        "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"root"}],
-        "buffers":[{"byteLength":binary.len()}],
-        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],
-        "accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0.0],"max":[1.0]},
-            {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],
-        "animations":[{"samplers":[{"input":0,"output":1}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]
-    })).unwrap();
-    while json.len() % 4 != 0 { json.push(b' '); }
-    let mut input = b"glTF".to_vec();
-    input.extend_from_slice(&2_u32.to_le_bytes());
-    input.extend_from_slice(&((28 + json.len() + binary.len()) as u32).to_le_bytes());
-    input.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    input.extend_from_slice(&0x4e4f534a_u32.to_le_bytes());
-    input.extend_from_slice(&json);
-    input.extend_from_slice(&(binary.len() as u32).to_le_bytes());
-    input.extend_from_slice(&0x004e4942_u32.to_le_bytes());
-    input.extend_from_slice(&binary);
-
     fixture.owner("another-project");
-    assert!(write_timeline_fixture(&fixture.paths, &input).is_err());
+    assert!(write_timeline_fixture(&fixture.paths).is_err());
     assert!(!fixture.paths.assets.join(TIMELINE_ANIMATION).exists());
     fixture.owner("owned-animation-test");
-    write_timeline_fixture(&fixture.paths, &input).unwrap();
+    write_timeline_fixture(&fixture.paths).unwrap();
     let path = fixture.paths.assets.join(TIMELINE_ANIMATION);
     let bytes = fs::read(&path).unwrap();
     let parsed = gltf::Gltf::from_slice(&bytes).unwrap();
-    assert_eq!(parsed.nodes().count(), 11);
+    assert_eq!(parsed.skins().next().unwrap().joints().count(), 5);
     assert_eq!(parsed.animations().next().unwrap().channels().count(), 11);
-    assert!(write_timeline_fixture(&fixture.paths, &input).is_err());
+    assert!(write_timeline_fixture(&fixture.paths).is_err());
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
