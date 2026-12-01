@@ -10,7 +10,9 @@ name = "project"
 path = "src/main.rs"
 
 [features]
-default = ["raytracing"]
+default = ["raytracing", "dynamic_linking"]
+# 日常开发默认动态链接；导出关闭这一独立开关，保留其余工程特性。
+dynamic_linking = ["bevy/dynamic_linking"]
 raytracing = ["feathrise_runtime/raytracing"]
 dlss = ["dlss_frame_generation"]
 fsr = ["fsr3_upscaling", "fsr3_frame_generation"]
@@ -30,7 +32,7 @@ enabled = true
 functions = ["src/controller.rs::walk_speed", "src/controller.rs::run_speed"]
 
 [dependencies]
-bevy = { version = "=0.20.1", default-features = false, features = ["dynamic_linking", "free_camera"] } # 工程应用显式选择开发动态链接，SDK库不替应用决定。
+bevy = { version = "=0.20.1", default-features = false, features = ["free_camera"] } # 开发动态链接由上方独立特性控制，交付构建可关闭。
 # 配套工程变量、场景覆盖、剧情演出与逐帧摄影；清单、锁和打包 GitHub 配方一起更新。
 feathrise_runtime = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0", default-features = false, features = ["default_font"] }
 

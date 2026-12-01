@@ -39,7 +39,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project, _target:
     app.insert_resource(Plan {
         project: project.clone(), report, phase: Phase::OpenScene, changed: Instant::now(), frames: 0,
         pulse: None, baseline: None, receipt: None, proofs: Vec::new(), error: None,
-        screenshot: None, writer: None, completion: completion.clone(), scenario, assets,
+        screenshot: None, scroll_baseline: None, writer: None, completion: completion.clone(), scenario, assets,
         feature_choice: owner["feature_choice"] == true,
         custom: (scenario == Scenario::CustomCancelRetry).then(|| custom::State::new(&project.root)),
     }).add_systems(Last, (driver::drive, driver::observe_lifecycle).chain());

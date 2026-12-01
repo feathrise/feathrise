@@ -190,11 +190,9 @@ pub(crate) fn prepare_export(
     embedded_assets: Option<&Path>,
     control: &BuildControl,
 ) -> Result<PreparedGame, String> {
-    // 显式厂商原生组合有独立的运行库前提，基础 Windows 导出才要求整个依赖闭包免装 VC Redist。
-    let manifest = crate::project_template::read_cargo_manifest(&project.manifest)?;
+    // Debug 与 Release 都交付静态运行库；厂商组合不允许静默退回开发动态链接。
     let selected = options.build_features();
-    let no_vc_redist = cfg!(all(windows, target_env = "msvc"))
-        && options.profile == ProjectBuildProfile::Release && !features::requires_native(&manifest, &selected);
+    let no_vc_redist = cfg!(all(windows, target_env = "msvc"));
     prepare_build(project, target, None, options.profile, options.backend,
         &selected, control, None, no_vc_redist, Some((options.assets, embedded_assets)))
 }
@@ -245,10 +243,11 @@ fn prepare_build(
     fs::create_dir_all(&target).map_err(|error| crate::environment_diagnostics::cache_failure(&target, "准备构建缓存", &error))?;
     let target = target.canonicalize().map_err(|error| crate::environment_diagnostics::cache_failure(&target, "确认构建缓存目录", &error))?;
     // DX 工具入口与函数热更新资格分开：普通 Debug 工程用 DX 完整构建，合格工程才准备 fat 基线。
-    // 导出只跳过热补丁基线；Release 和未经验证的厂商组合继续使用原生发布链。
+    // 导出走 Cargo 静态链接；开发用 DX 的完整构建与热补丁保持原样。
     let cargo_manifest = crate::project_template::read_cargo_manifest(&project.manifest)?;
     features::validate(&cargo_manifest, selected_features)?;
-    let use_dx = !no_vc_redist && build_backend == ProjectBuildBackend::Dx && supports_dx(profile)
+    let export_features = delivery.is_some().then(|| features::for_export(&cargo_manifest, selected_features)).transpose()?;
+    let use_dx = delivery.is_none() && build_backend == ProjectBuildBackend::Dx && supports_dx(profile)
         && !features::requires_native(&cargo_manifest, selected_features);
     #[cfg(windows)]
     let dx_has_rustup = use_dx && dx_tools::rustup_available();
@@ -275,8 +274,8 @@ fn prepare_build(
             let mut command = Command::new(cargo_program());
             command.arg("build");
             configure_project_cargo(&mut command, project, &target, cargo_profile);
-            if no_vc_redist {
-                configure_export_crt(&mut command);
+            if delivery.is_some() {
+                configure_export_linking(&mut command, &project.root)?;
             }
             command.args(["--bins", "--message-format=json"]);
             (ProjectBuildBackend::Native, command)
@@ -284,11 +283,12 @@ fn prepare_build(
     };
     // 只依据该工程自己的依赖决定是否允许取源，不把编辑器的新建配置套到旧工程上。
     crate::project_template::apply_project_network_policy(&cargo_manifest, &mut command);
-    features::apply(&mut command, selected_features);
+    features::apply(&mut command, export_features.as_ref().unwrap_or(selected_features));
     if let Some((mode, embedded)) = delivery {
         if let Some(feature) = mode.feature() { command.args(["--features", feature]); }
         if let Some(source) = embedded { command.env("BEVY_ASSET_PATH", source); }
         if let Some(log) = control.log_sink() {
+            log.task_message("静态导出：Bevy 与 Rust 运行库静态链接；Windows MSVC 使用静态 CRT");
             log.task_message(&format!("资产方式：{}；默认特性：{}；显式特性：{}", mode.label(),
                 selected_features.default_enabled(), selected_features.names().join(", ")));
         }
@@ -302,7 +302,9 @@ fn prepare_build(
     } else { None };
     control.check()?;
     if let Some(log) = &log {
-        if build_backend == ProjectBuildBackend::Dx && !use_dx {
+        if delivery.is_some() && build_backend == ProjectBuildBackend::Dx {
+            log.task_message("已选择 DX，本次静态导出使用 Cargo 完整构建");
+        } else if build_backend == ProjectBuildBackend::Dx && !use_dx {
             log.task_message("已选择 DX，当前平台或构建配置使用 Cargo");
         }
         #[cfg(windows)]
@@ -327,10 +329,13 @@ fn prepare_build(
         if is_dx {
             return Err(format!("DX 构建失败，退出码{}：{}\n{}", build.exit_code, build.stderr, build.stdout.diagnostics));
         }
-        return Err(crate::environment_diagnostics::cargo_exit_failure(
+        let error = crate::environment_diagnostics::cargo_exit_failure(
             crate::environment_diagnostics::CargoStage::Build,
             &command, build.exit_code, &build.stdout.diagnostics, &build.stderr,
-        ));
+        );
+        return Err(if delivery.is_some() && (error.contains("bevy_dylib") || error.contains("dynamic_linking")) {
+            format!("{error}\n静态导出不能编入开发动态库。请检查工程或工作区依赖，把 dynamic_linking 改为可关闭的独立工程特性；工程文件未修改")
+        } else { error });
     }
     let executable = select_executable(build.stdout.executables, &target)?;
     control.check()?;
@@ -378,6 +383,7 @@ impl PreparedGame {
         search_paths.extend([profile.join("deps"), profile.to_path_buf(), rust_runtime_directory(project, control)?]);
         let mut files = crate::build_artifacts::runtime_files(&self.executable, &self.target, &self.dlls, &search_paths, no_vc_redist, control)?;
         append_vendor_runtime(&self.build_outputs, &self.target, &mut files)?;
+        if no_vc_redist { crate::build_artifacts::validate_static_distribution(&self.executable, &files, control)?; }
         let bundle = crate::build_artifacts::publish(&self.target, &project.context.storage_key, &self.executable, &files,
             serde_json::json!({"project_id":project.id,"project_root":project.root,"profile":self.build_backend.cargo_profile(self.profile)}), control)?;
         let mut prepared = self.clone();
@@ -525,21 +531,24 @@ fn diagnostic_workspace(command: &Command, manifest: &Path, is_dx: bool, control
     build_process::cargo_workspace_root(cargo, manifest, control).ok()
 }
 
-fn configure_export_crt(command: &mut Command) {
-    const STATIC_CRT: &str = "-Ctarget-feature=+crt-static";
-    // Cargo 优先采用这两种环境变量。向已生效的值追加标志，避免丢失作者显式传入的参数。
-    if let Some(mut flags) = std::env::var_os("CARGO_ENCODED_RUSTFLAGS") {
-        if !flags.is_empty() { flags.push("\x1f"); }
-        flags.push(STATIC_CRT);
-        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
-    } else if let Some(mut flags) = std::env::var_os("RUSTFLAGS") {
-        flags.push(" ");
-        flags.push(STATIC_CRT);
-        command.env("RUSTFLAGS", flags);
-    } else {
-        // 使用独立的 cfg 键与工程的具体 target 配置合并，避免改写工程的 Cargo 文件或目标选择。
-        command.args(["--config", r#"target.'cfg(all(windows, target_env = "msvc"))'.rustflags=['-Ctarget-feature=+crt-static']"#]);
-    }
+fn configure_export_linking(command: &mut Command, directory: &Path) -> Result<(), String> {
+    let options = cargo_config2::ResolveOptions::default().cargo(command.get_program().to_os_string());
+    let config = cargo_config2::Config::load_with_options(directory, options).map_err(|error| format!("静态导出无法读取 Cargo 配置：{error}"))?;
+    let mut targets = config.build_target_for_cli(std::iter::empty::<&str>()).map_err(|error| error.to_string())?;
+    if targets.is_empty() { targets.push(config.host_triple().map_err(|error| error.to_string())?.to_owned()); }
+    if targets.len() != 1 { return Err("文件夹导出要求单一目标平台，以核对唯一启动程序".into()); }
+    let target = &targets[0];
+    // 复用与 DX 相同的配置解析器，保留实际生效的环境变量、target 与 cfg rustflags 后再追加交付约束。
+    let flags = config.rustflags(target.as_str()).map_err(|error| error.to_string())?.map_or_else(Vec::new, |flags| flags.flags);
+    configure_static_target(command, target, flags);
+    Ok(())
+}
+
+fn configure_static_target(command: &mut Command, target: &str, mut flags: Vec<String>) {
+    flags.push("-Cprefer-dynamic=no".into());
+    if target.ends_with("-windows-msvc") { flags.push("-Ctarget-feature=+crt-static".into()); }
+    // 显式 target 让静态 CRT 只作用于交付目标，宿主 build.rs/proc-macro 仍可正常动态加载。
+    command.args(["--target", target]).env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
 }
 
 fn validate_requested_scene(
@@ -772,6 +781,18 @@ fn append_tail(tail: &mut String, text: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn static_export_link_flags_preserve_author_arguments_and_isolate_host_tools() {
+        let mut command = Command::new("cargo");
+        configure_static_target(&mut command, "x86_64-pc-windows-msvc", vec!["--cfg=author_option".into(), "-Cprefer-dynamic=yes".into()]);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--target", "x86_64-pc-windows-msvc"]);
+        let flags = command.get_envs().find(|(key, _)| *key == "CARGO_ENCODED_RUSTFLAGS").unwrap().1.unwrap();
+        assert_eq!(flags, "--cfg=author_option\x1f-Cprefer-dynamic=yes\x1f-Cprefer-dynamic=no\x1f-Ctarget-feature=+crt-static");
+        let mut other = Command::new("cargo");
+        configure_static_target(&mut other, "x86_64-unknown-linux-gnu", vec![]);
+        assert_eq!(other.get_envs().find(|(key, _)| *key == "CARGO_ENCODED_RUSTFLAGS").unwrap().1.unwrap(), "-Cprefer-dynamic=no");
+    }
 
     #[test]
     fn unconfirmed_cleanup_latches_build_slot_across_new_controls() {

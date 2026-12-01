@@ -377,6 +377,16 @@ fn export_failure_keeps_settings_and_terminal_scroll_separate_without_empty_tail
     assert!(!world.query::<&Text>().iter(world).any(|text| text.as_str().contains("SDK 不支持")),
         "诊断只能出现在共享终端，不能重复生成表单文本");
 
+    // 普通子节点也有 ScrollPosition，但不能据此被当作独占滚轮的嵌套视口。
+    let heading = app.world().get::<Children>(form).unwrap()[0];
+    app.world_mut().entity_mut(heading).insert(RelativeCursorPosition::default());
+    let cursor = bounds(&app, heading).center().as_dvec2();
+    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(cursor));
+    settle(&mut app);
+    app.world_mut().write_message(MouseWheel { unit:MouseScrollUnit::Line, x:0., y:-1., window, phase:bevy::input::touch::TouchPhase::Moved });
+    settle(&mut app);
+    assert!(app.world().get::<ScrollPosition>(form).unwrap().y > 0., "普通子节点悬停不能阻止设置区滚动");
+
     let terminal_y = app.world().get::<ScrollPosition>(pane).unwrap().y;
     let cursor = bounds(&app, form).center().as_dvec2();
     app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(cursor));
@@ -386,8 +396,20 @@ fn export_failure_keeps_settings_and_terminal_scroll_separate_without_empty_tail
     settle(&mut app);
     let form_y = app.world().get::<ScrollPosition>(form).unwrap().y;
     assert!((form_y - scroll_range(&app, form).y).abs() < 1.1, "设置末端不能留出日志全文长度的空白");
+    let last_setting = *app.world().get::<Children>(form).unwrap().last().unwrap();
+    assert!((bounds(&app, last_setting).max.y - content_bounds(&app, form).max.y).abs() <= 2.,
+        "滚到底必须仍能看见最后一项：last={:?}, viewport={:?}, position={form_y}",
+        bounds(&app, last_setting), content_bounds(&app, form));
     assert_eq!(bounds(&app, host), terminal, "滚动设置不能移动终端");
     assert_eq!(app.world().get::<ScrollPosition>(pane).unwrap().y, terminal_y);
+
+    // 到底后连续输入不能累积越界位移，也不能扩大后续滚动的内容范围。
+    for _ in 0..6 {
+        app.world_mut().write_message(MouseWheel { unit:MouseScrollUnit::Line, x:0., y:-1000., window, phase:bevy::input::touch::TouchPhase::Moved });
+        settle(&mut app);
+        assert!((app.world().get::<ScrollPosition>(form).unwrap().y - form_y).abs() < 1.1);
+        assert!((scroll_range(&app, form).y - form_y).abs() < 1.1);
+    }
 
     let cursor = bounds(&app, pane).center().as_dvec2();
     app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(cursor));
@@ -399,6 +421,19 @@ fn export_failure_keeps_settings_and_terminal_scroll_separate_without_empty_tail
     drag_scrollbar(&mut app, window, camera, ControlOrientation::Vertical, Vec2::new(0., 100_000.));
     assert_last_row_fits(&app, pane, body);
     assert_eq!(bounds(&app, host), terminal);
+
+    // 收起特性、改变缩放和窗口尺寸都可能缩短正文；没有新滚轮时也必须收回旧位移。
+    app.world_mut().despawn(feature_content);
+    settle(&mut app);
+    let shortened = app.world().get::<ScrollPosition>(form).unwrap().y;
+    assert!(shortened < form_y, "收起特性后不能继续保留旧的滚动尾部");
+    assert!(shortened <= scroll_range(&app, form).y + 1.1);
+    app.world_mut().resource_mut::<UiScale>().0 = 1.25;
+    settle(&mut app);
+    assert!(app.world().get::<ScrollPosition>(form).unwrap().y <= scroll_range(&app, form).y + 1.1);
+    app.world_mut().get_mut::<Camera>(camera).unwrap().computed.target_info.as_mut().unwrap().physical_size = UVec2::new(1600, 1000);
+    settle(&mut app);
+    assert!(app.world().get::<ScrollPosition>(form).unwrap().y <= scroll_range(&app, form).y + 1.1);
 }
 
 #[test]

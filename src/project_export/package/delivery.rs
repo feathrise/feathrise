@@ -6,8 +6,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::Write, path::{Path, PathBuf}};
 
-const INDEX: &str = "asset-delivery.json";
+pub(super) const INDEX: &str = "asset-delivery.json";
 const BASE: &str = "assets-base.pak";
+
+/// 基线绑定已核验的索引摘要，后续复制只采用同一份索引描述的偏移与资产包。
+pub(super) struct PakBaseline {
+    pub directory: PathBuf,
+    pub manifest_sha256: String,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +52,7 @@ pub(crate) fn prepare_embedded(project: &Project, target: &Path, control: &Build
 
 pub(super) fn deliver(
     project: &Project, original: &Plan, directory: &Path, mode: AssetMode,
-    previous: Option<&Path>, embedding: Option<&Embedding>, control: &BuildControl,
+    previous: Option<&PakBaseline>, embedding: Option<&Embedding>, control: &BuildControl,
     progress: &std::sync::mpsc::SyncSender<String>,
 ) -> Result<Plan, String> {
     if mode == AssetMode::External { original.copy(directory, control, progress)?; return Ok(original.clone()); }
@@ -62,7 +68,7 @@ pub(super) fn deliver(
         }
         AssetMode::Pak => {
             let digest = write_snapshot(project, &snapshot, previous, directory, control)?;
-            let manifest = read_index(directory, project, control)?;
+            let manifest = read_index(directory, project, None, control)?;
             for archive in manifest.archives {
                 delivered.add_file(directory.join(&archive.path), archive.path, control)?;
             }
@@ -74,15 +80,20 @@ pub(super) fn deliver(
     Ok(delivered)
 }
 
-fn read_index(directory: &Path, project: &Project, control: &BuildControl) -> Result<DeliveryManifest, String> {
+fn read_index(directory: &Path, project: &Project, expected_digest: Option<&str>, control: &BuildControl) -> Result<DeliveryManifest, String> {
     let bytes = files::read_bounded(&directory.join(INDEX), files::MANIFEST_LIMIT, control)?;
+    // 使用本次实际读到的字节核对冻结摘要，再解析偏移，避免旧目录校验后被改写而产生坏包。
+    if let Some(expected) = expected_digest
+        && Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>() != expected {
+        return Err("旧 PAK 索引在校验后变化，请重新导出；原输出保留".into());
+    }
     let index: DeliveryManifest = serde_json::from_slice(&bytes).map_err(|error| format!("资产包清单无效：{error}"))?;
     if index.format != 1 || index.project_id != project.id { return Err("资产包清单不属于当前工程".into()); }
     Ok(index)
 }
 
-fn write_snapshot(project: &Project, snapshot: &Plan, previous: Option<&Path>, directory: &Path, control: &BuildControl) -> Result<String, String> {
-    let old = previous.map(|previous| read_index(previous, project, control)).transpose()?;
+fn write_snapshot(project: &Project, snapshot: &Plan, previous: Option<&PakBaseline>, directory: &Path, control: &BuildControl) -> Result<String, String> {
+    let old = previous.map(|previous| read_index(&previous.directory, project, Some(&previous.manifest_sha256), control)).transpose()?;
     let old_files: BTreeMap<_, _> = old.as_ref().into_iter().flat_map(|old| &old.files)
         .map(|file| (file.record.path.clone(), file.clone())).collect();
     let changed: Vec<_> = snapshot.files.values().filter(|file| old_files.get(&file.record.path)
@@ -125,7 +136,7 @@ fn write_snapshot(project: &Project, snapshot: &Plan, previous: Option<&Path>, d
         if let Some(previous) = previous.filter(|_| !path.exists()) {
             let expected = old.as_ref().and_then(|old| old.archives.iter().find(|archive| archive.path == Path::new(&name)))
                 .ok_or("旧资产清单缺少仍被引用的 PAK")?;
-            files::copy_file(&previous.join(&name), &path, expected.bytes, control)?;
+            files::copy_file(&previous.directory.join(&name), &path, expected.bytes, control)?;
             if build_artifacts::hash_file(&path, control)? != (expected.sha256.clone(), expected.bytes) { return Err("旧 PAK 已变化，原输出保留".into()); }
         }
         let (sha256, bytes) = build_artifacts::hash_file(&path, control)?;

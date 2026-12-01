@@ -46,6 +46,8 @@ pub(super) fn start(world: &mut World, mut requests: Local<MessageCursor<Request
             .map(|_| "作者保存或事务尚未完成，请完成后再导出".into()));
     let log = world.get_resource::<crate::project_log::ProjectLogChannel>()
         .map(|channel| channel.begin_task(crate::project_log::LogTaskKind::Export));
+    // 新请求即撤下上一轮成功回执，启动前被拒绝也要显示本次的真实结果。
+    world.resource_mut::<ExportState>().receipt = None;
     if let Some(error) = reason { report_failure(world, format!("导出未开始：{error}")); return; }
     if request.destination.as_os_str().is_empty() {
         report_failure(world, "导出未开始：请选择导出目录".into()); return;
@@ -163,12 +165,16 @@ mod modal_tests {
         app.insert_resource(ExportState::fixture_open()).insert_resource(probe.channel())
             .insert_non_send(ExportRuntime { failure:Some("构建进程尚未收口".into()), ..default() })
             .add_message::<RequestExport>().add_systems(Update, start);
+        app.world_mut().resource_mut::<ExportState>().receipt = Some(super::super::types::ExportReceipt {
+            directory:"previous-build".into(), executable:"previous-build/game.exe".into(), files:1, bytes:1, warning:None,
+        });
         app.world_mut().write_message(RequestExport { destination:"unused/output".into() });
         app.update();
         let events = probe.drain();
         assert!(events.iter().any(|event| event.target == crate::project_log::LogTaskKind::Export
             && event.text.contains("导出未开始：构建进程尚未收口")));
         assert!(!app.world().resource::<ExportState>().busy());
+        assert!(app.world().resource::<ExportState>().receipt.is_none(), "新请求被拒绝也不能继续显示上轮成功");
         assert!(app.world().non_send::<ExportRuntime>().active.is_none());
     }
 

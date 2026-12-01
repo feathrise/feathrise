@@ -126,10 +126,7 @@ fn runtime_files_windows(
         for name in pe::imported_dlls(&binary, no_vc_redist)? {
             control.check()?;
             let lower = name.to_ascii_lowercase();
-            // 导出不能把开发机上碰巧已安装的 VC DLL 当成系统自带库。
-            if no_vc_redist && pe::is_vc_runtime(&lower) {
-                return Err(format!("免装 VC Redist 的导出仍依赖运行库：{} -> {name}。请将相应原生依赖以静态 CRT 重新构建。", binary.display()));
-            }
+            if no_vc_redist { pe::validate_static_import(&binary, &name)?; }
             let source = if let Some(source) = candidates.get(&lower) {
                 Some(source.clone())
             } else if lower.starts_with("bevy_dylib-") {
@@ -150,16 +147,7 @@ fn runtime_files_windows(
                 found
             };
             let Some(source) = source else {
-                // 只承认系统实际提供的 DLL 和 API-set 合同；漏失工程库不能静默借 PATH 的另一版。
-                let system = std::env::var_os("SystemRoot")
-                    .map(PathBuf::from)
-                    .map(|root| root.join("System32").join(&name));
-                if lower.starts_with("api-ms-win-")
-                    || lower.starts_with("ext-ms-win-")
-                    || system.is_some_and(|path| path.is_file())
-                {
-                    continue;
-                }
+                if is_system_import(&name) { continue; }
                 return Err(format!("本次构建缺少实际导入的运行库：{name}"));
             };
             if let Some(previous) = files.get(&lower) {
@@ -182,6 +170,56 @@ fn runtime_files_windows(
         }
     }
     Ok(files.into_values().collect())
+}
+
+#[cfg(windows)]
+fn is_system_import(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // 只承认系统实际提供的 DLL 和 API-set 合同；漏失工程库不能静默借 PATH 的另一版。
+    lower.starts_with("api-ms-win-") || lower.starts_with("ext-ms-win-")
+        || std::env::var_os("SystemRoot")
+            .is_some_and(|root| PathBuf::from(root).join("System32").join(name).is_file())
+}
+
+/// LoadLibrary 厂商组件补齐后复核交付全集，避免导入闭包之外的 DLL 绕过静态约束。
+pub(crate) fn validate_static_distribution(
+    executable: &Path, files: &[RuntimeFile], control: &BuildControl,
+) -> Result<(), String> {
+    control.check()?;
+    #[cfg(not(windows))]
+    {
+        let _ = (executable, files);
+        Err("当前平台尚不支持严格静态导出校验".into())
+    }
+    #[cfg(windows)]
+    {
+        let mut binaries = vec![(executable, PathBuf::from(file_name(executable)?))];
+        for file in files {
+            control.check()?;
+            validate_relative(&file.relative)?;
+            if file.relative.extension().and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("exe")) {
+                binaries.push((file.source.as_path(), file.relative.clone()));
+            }
+        }
+        let shipped: BTreeSet<_> = binaries.iter()
+            .map(|(_, relative)| PathBuf::from(relative.to_string_lossy().to_ascii_lowercase())).collect();
+        for (binary, relative) in binaries {
+            control.check()?;
+            pe::validate_static_import(binary, file_name(&relative)?)?;
+            for name in pe::imported_dlls(binary, true)? {
+                control.check()?;
+                pe::validate_static_import(binary, &name)?;
+                let lower = PathBuf::from(name.to_ascii_lowercase());
+                let sibling = PathBuf::from(relative.parent().unwrap_or(Path::new("")).to_string_lossy().to_ascii_lowercase()).join(&lower);
+                // 这里只核对最终清单的根目录/同目录依赖，不从开发机搜索并补入另一套运行库。
+                if !shipped.contains(&lower) && !shipped.contains(&sibling) && !is_system_import(&name) {
+                    return Err(format!("静态导出缺少交付的运行库：{} -> {name}", relative.display()));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -556,6 +594,78 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn static_collection_rejects_runtimes_and_preserves_development_linking() {
+        let root = std::env::temp_dir().join(format!("feathrise-static-collection-{}", bevy::asset::uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let target = root.canonicalize().unwrap();
+        let executable = target.join("game.exe");
+        let control = BuildControl::default();
+        for name in ["bevy_dylib.dll", "bevy_dylib-0123456789abcdef.dll", "std-0123456789abcdef.dll", "vcruntime140.dll"] {
+            let source = target.join(name);
+            fs::write(&source, pe::test_image(&[], &[])).unwrap();
+            let records = [CargoDll { path: source.clone(), package_id: "fixture".into(), target_name: "fixture".into(), dylib: true }];
+            for delayed in [false, true] {
+                let (ordinary, delay) = if delayed { (vec![], vec![name]) } else { (vec![name], vec![]) };
+                fs::write(&executable, pe::test_image(&ordinary, &delay)).unwrap();
+                let development = runtime_files_windows(&executable, &target, &records, &[], false, &control).unwrap();
+                assert_eq!(development.len(), usize::from(!delayed));
+                if !delayed { assert_eq!(development[0].source, source); }
+                let error = runtime_files_windows(&executable, &target, &records, &[], true, &control).unwrap_err();
+                assert!(error.contains("静态导出仍依赖"), "{name}: {error}");
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn static_distribution_rechecks_vendor_imports_and_the_delivered_closure() {
+        let root = std::env::temp_dir().join(format!("feathrise-static-distribution-{}", bevy::asset::uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let executable = root.join("game.exe");
+        let vendor = root.join("vendor.dll");
+        let helper = root.join("helper.dll");
+        let license = root.join("LICENSE.txt");
+        fs::write(&executable, pe::test_image(&[], &[])).unwrap();
+        fs::write(&helper, pe::test_image(&[], &[])).unwrap();
+        fs::write(&license, b"not a PE file").unwrap();
+        let mut files = vec![
+            RuntimeFile { source: vendor.clone(), relative: "vendor/vendor.dll".into() },
+            RuntimeFile { source: license, relative: "vendor/LICENSE.txt".into() },
+        ];
+        let control = BuildControl::default();
+        for name in ["bevy_dylib.dll", "std-0123456789abcdef.dll", "vcruntime140.dll"] {
+            for delayed in [false, true] {
+                let (ordinary, delay) = if delayed { (vec![], vec![name]) } else { (vec![name], vec![]) };
+                fs::write(&vendor, pe::test_image(&ordinary, &delay)).unwrap();
+                let error = validate_static_distribution(&executable, &files, &control).unwrap_err();
+                assert!(error.contains("静态导出仍依赖"), "{name}: {error}");
+            }
+        }
+        fs::write(&vendor, pe::test_image(&["KERNEL32.dll"], &["api-ms-win-core-synch-l1-2-0.dll"])).unwrap();
+        validate_static_distribution(&executable, &files, &control).unwrap();
+        for delayed in [false, true] {
+            let (ordinary, delay) = if delayed { (vec![], vec!["helper.dll"]) } else { (vec!["helper.dll"], vec![]) };
+            fs::write(&vendor, pe::test_image(&ordinary, &delay)).unwrap();
+            assert!(validate_static_distribution(&executable, &files, &control).unwrap_err().contains("缺少交付的运行库"));
+            files.push(RuntimeFile { source: helper.clone(), relative: "elsewhere/helper.dll".into() });
+            assert!(validate_static_distribution(&executable, &files, &control).is_err(), "其他目录中的同名 DLL 不能冒充加载闭包");
+            for relative in ["vendor/helper.dll", "helper.dll"] {
+                files.last_mut().unwrap().relative = relative.into();
+                validate_static_distribution(&executable, &files, &control).unwrap();
+            }
+            files.pop();
+        }
+        fs::write(&vendor, pe::test_image(&[], &[])).unwrap();
+        for name in ["bevy_dylib.dll", "STD-0123456789abcdef.DLL", "vcruntime140.dll"] {
+            files[0].relative = PathBuf::from("vendor").join(name);
+            assert!(validate_static_distribution(&executable, &files, &control).unwrap_err().contains("静态导出仍依赖"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn version_paths_reject_escape_and_manifest_overwrite() {

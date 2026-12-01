@@ -207,39 +207,49 @@ fn custom_output_scope_releases_failure_and_revokes_a_published_target_without_i
     // 此处只验监听租约；实际目标路径／内容的准入另由导出包事务回归验证。
     let invalidations = Arc::new(AtomicU64::new(0));
     let invalidated = invalidations.clone();
-    let lease = scope.register(&destination, &fixture.project.id, move || { invalidated.fetch_add(1, Ordering::AcqRel); }).unwrap();
-    assert!(scope.register(&destination, &fixture.project.id, || {}).is_err(), "活动目标只占一个槽");
-    assert!(scope.ignores(&destination.join("generated.rs"), true));
-    assert!(!scope.ignores(&fixture.project.root.join("src/main.rs"), true));
+    let lease = scope.prepare(&fixture.project.root, false, &fixture.project.id, move || { invalidated.fetch_add(1, Ordering::AcqRel); }).unwrap();
+    lease.activate(&destination, || Ok(())).unwrap();
+    assert!(scope.prepare(&fixture.project.root, false, &fixture.project.id, || {}).is_err(), "活动目标只占一个槽");
+    assert!(scope.ignores(&destination.join("generated.rs"), &EventKind::Any, false, true));
+    assert!(!scope.ignores(&fixture.project.root.join("src/main.rs"), &EventKind::Any, false, true));
     drop(lease);
-    assert!(!scope.ignores(&destination.join("generated.rs"), true), "失败或取消必须归还精确排除");
+    assert!(!scope.ignores(&destination.join("generated.rs"), &EventKind::Any, false, true), "失败或取消必须归还精确排除");
     assert_eq!(invalidations.load(Ordering::Acquire), 1, "活动期吞过的真实源码通知不能随失败永久丢失");
 
     fs::create_dir(&destination).unwrap();
     write_export_marker(&destination, "published-one");
-    scope.register(&destination, &fixture.project.id, || {}).unwrap().published("published-one".into());
+    let lease = scope.prepare(&fixture.project.root, false, &fixture.project.id, || {}).unwrap();
+    lease.activate(&destination, || Ok(())).unwrap();
+    lease.published("published-one".into());
     assert!(!scope.refresh());
-    assert!(scope.ignores(&destination, true), "完成之后仍吸收延迟的目录rename通知");
+    assert!(scope.ignores(&destination, &EventKind::Any, false, true), "完成之后仍吸收延迟的目录rename通知");
     assert!(!scope.refresh());
     #[cfg(windows)]
     {
-        scope.register(&fixture.project.root.join("CUSTOM-OUTPUT"), &fixture.project.id, || {}).unwrap()
-            .published("published-one".into());
+        let lease = scope.prepare(&fixture.project.root, false, &fixture.project.id, || {}).unwrap();
+        lease.activate(&fixture.project.root.join("CUSTOM-OUTPUT"), || Ok(())).unwrap();
+        lease.published("published-one".into());
         assert!(!scope.refresh(), "Windows用户输入大小写不改变同一普通输出目录的身份");
     }
     fs::remove_file(destination.join("feathrise-export.json")).unwrap();
-    assert!(scope.ignores(&destination.join("feathrise-export.json"), false));
+    assert!(scope.ignores(&destination.join("feathrise-export.json"), &EventKind::Any, false, false));
     let invalidated = invalidations.clone();
-    assert!(scope.register(&fixture.project.root.join("next-output"), &fixture.project.id, move || {
+    assert!(scope.prepare(&fixture.project.root, false, &fixture.project.id, move || {
         invalidated.fetch_add(1, Ordering::AcqRel);
     }).is_err(), "新目标不能覆盖旧published槽尚未重验的失效通知");
     assert_eq!(invalidations.load(Ordering::Acquire), 2, "换槽前标记移除也必须撤销旧代次");
-    assert!(!scope.ignores(&destination.join("real-source.rs"), true));
+    assert!(!scope.ignores(&destination.join("real-source.rs"), &EventKind::Any, false, true));
 }
 
 #[test]
-fn native_custom_export_renames_keep_the_input_lease_and_real_source_aba_revokes_it() {
+fn native_preparing_output_keeps_input_lease_and_root_nested_source_aba_revokes_it() {
     let fixture = Fixture::new();
+    // 根 main.rs 的自定义嵌套模块仍依赖工程根递归监听，不能为导出目录缩小源码事件范围。
+    fs::write(&fixture.project.manifest, "[package]\nname='owned_watch_fixture'\nversion='0.1.0'\n[[bin]]\nname='owned_watch_fixture'\npath='main.rs'\n").unwrap();
+    fs::write(fixture.project.root.join("main.rs"), "mod custom; fn main() {}\n").unwrap();
+    fs::create_dir(fixture.project.root.join("custom")).unwrap();
+    fs::write(fixture.project.root.join("custom/mod.rs"), "mod nested;\n").unwrap();
+    fs::write(fixture.project.root.join("custom/nested.rs"), "pub const VALUE: u8 = 0;\n").unwrap();
     let shared = shared();
     let worker_shared = shared.clone();
     let project = fixture.project.clone();
@@ -253,7 +263,8 @@ fn native_custom_export_renames_keep_the_input_lease_and_real_source_aba_revokes
         let lease_shared = shared.clone();
         let control = BuildControl::with_input_guard(None, Some(crate::build_process::InputGuard(Arc::new(move ||
             !lease_shared.stopped() && lease_shared.generation() == generation))));
-        let destination = fixture.project.root.join("custom-output");
+        let parent = fixture.project.root.join("custom-output");
+        let destination = parent.join("build-1");
         for (index, export_id) in ["first-export", "second-export"].into_iter().enumerate() {
             let stage = fixture.project.root.join(format!(".feathrise-export-stage-scope-{index}"));
             let backup = fixture.project.root.join(format!(".feathrise-export-backup-scope-{index}"));
@@ -261,11 +272,18 @@ fn native_custom_export_renames_keep_the_input_lease_and_real_source_aba_revokes
             write_export_marker(&stage, export_id);
             fs::write(stage.join("generated.rs"), "exported asset, never source").unwrap();
             let invalidated = shared.clone();
-            let output = shared.output_scope.register(&destination, &fixture.project.id, move || {
+            let output = shared.output_scope.prepare(&parent, index == 0, &fixture.project.id, move || {
                 invalidated.advance();
                 invalidated.wake.notify_all();
             }).unwrap();
-            if index != 0 { fs::rename(&destination, &backup).unwrap(); }
+            if index == 0 {
+                fs::create_dir(&parent).unwrap();
+                output.activate(&destination, || fs::create_dir(&destination)).unwrap();
+                fs::remove_dir(&destination).unwrap();
+            } else {
+                output.activate(&destination, || Ok(())).unwrap();
+                fs::rename(&destination, &backup).unwrap();
+            }
             fs::rename(&stage, &destination).unwrap();
             output.published(export_id.into());
             // 在租约已完成后等待真实原生通知，覆盖迟到的首次发布和旧包更新rename。
@@ -275,8 +293,8 @@ fn native_custom_export_renames_keep_the_input_lease_and_real_source_aba_revokes
             assert!(shared.latest.lock().unwrap().is_none());
             assert!(receiver.try_recv().is_err());
         }
-        let source = fixture.project.root.join("src/main.rs");
-        for contents in ["fn main() { let changed = 1; }\n", "fn main() {}\n"] {
+        let source = fixture.project.root.join("custom/nested.rs");
+        for contents in ["pub const VALUE: u8 = 1;\n", "pub const VALUE: u8 = 0;\n"] {
             let before = shared.generation();
             fs::write(&source, contents).unwrap();
             let deadline = Instant::now() + Duration::from_secs(6);

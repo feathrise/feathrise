@@ -57,12 +57,14 @@ impl Plan {
         let source_identity = manifest.metadata["export_source_identity"].as_str()
             .filter(|identity| !identity.is_empty() && identity.len() <= 256).ok_or("运行版本尚未绑定本次导出的完整源码身份")?.to_owned();
         let mut plan = Self { files: BTreeMap::new(), directories: BTreeSet::new(), bytes: 0,
-            runtime_manifest_sha256: bundle.manifest_sha256.clone(), executable: manifest.executable,
+            runtime_manifest_sha256: bundle.manifest_sha256.clone(), executable: format!("{}.exe", paths::project_name(&project.name)).into(),
             profile: manifest.metadata["profile"].as_str().unwrap_or("unknown").to_owned(), source_identity, names: BTreeMap::new(),
             asset_mode: super::super::types::AssetMode::External, asset_manifest_sha256: None };
-        for record in manifest.files {
+        for mut record in manifest.files {
             paths::relative(&record.path)?;
             let source = bundle.directory.join(&record.path);
+            // 仅改变交付文件名；源构建清单、缓存和 EXE 原字节保持不变，长度与摘要仍逐项核对。
+            if record.path == manifest.executable { record.path = plan.executable.clone(); }
             plan.add_file(source, record.path.clone(), control)?;
             if plan.files.get(&record.path).is_none_or(|file| file.record != record) {
                 return Err("本次运行文件与已验证构建清单不一致".into());

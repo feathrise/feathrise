@@ -240,10 +240,10 @@ impl Backend {
     pub(crate) fn export_output_registrar(&self) -> crate::build_process::OutputRegistrar {
         let shared = self.shared.clone();
         let project_id = self.project_id.clone();
-        crate::build_process::OutputRegistrar(Arc::new(move |path| {
+        crate::build_process::OutputRegistrar(Arc::new(move |parent, create_parent| {
             if shared.stopped() { return Err("代码监听已停止，不能登记导出目标".into()); }
             let invalidated = shared.clone();
-            shared.output_scope.register(path, &project_id, move || {
+            shared.output_scope.prepare(parent, create_parent, &project_id, move || {
                 invalidated.advance();
                 invalidated.wake.notify_all();
             })

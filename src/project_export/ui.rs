@@ -13,7 +13,8 @@ use bevy::prelude::*;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<resources::ExportOverlayState>()
-        .init_non_send::<resources::ExportFolderPicker>();
+        .init_non_send::<resources::ExportFolderPicker>()
+        .add_systems(PostUpdate, systems::clamp_body_scroll.after(bevy::ui::UiSystems::Layout));
 }
 
 /// 关闭释放帧也占有输入，不能把Esc、鼠标释放或滚轮交给背后的场景工具。

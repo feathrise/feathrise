@@ -55,12 +55,9 @@ pub(in crate::project_export) fn handle(world: &mut World) {
             match action {
                 Some(ExportAction::Start) if !busy && !picking => {
                     let destination = world.resource::<ExportState>().destination.trim().to_owned();
-                    if destination.is_empty() {
-                        super::super::systems::report_failure(world, "请填写导出目录。".into());
-                    } else {
-                        world.resource_mut::<InputFocus>().clear();
-                        world.write_message(RequestExport { destination: PathBuf::from(destination) });
-                    }
+                    // 空路径也属于新的导出请求，统一由导出入口撤下旧回执并报告拒绝原因。
+                    world.resource_mut::<InputFocus>().clear();
+                    world.write_message(RequestExport { destination: PathBuf::from(destination) });
                 }
                 Some(ExportAction::Browse) if !busy && !picking => choose_directory(world),
                 Some(ExportAction::OpenDirectory) if !busy && !picking => open_directory(world),
@@ -176,8 +173,10 @@ fn scroll_body(world: &mut World) {
     if !world.resource::<ExportState>().open || super::super::systems::modal_blocked(world)
         || (lines == 0. && pixels == 0.) { return; }
     // 特性列表沿用自己的滚动系统；同一滚轮不能同时移动整个设置区。
-    let hovered: Vec<_> = world.query_filtered::<(Entity, &RelativeCursorPosition), (With<ScrollPosition>, Without<ExportBody>)>()
-        .iter(world).filter_map(|(entity, cursor)| cursor.cursor_over().then_some(entity)).collect();
+    // 普通 Node 也必需 ScrollPosition；只把真实的纵向滚动视口视为内部滚轮接管者。
+    let hovered: Vec<_> = world.query_filtered::<(Entity, &RelativeCursorPosition, &Node), Without<ExportBody>>()
+        .iter(world).filter_map(|(entity, cursor, node)|
+            (cursor.cursor_over() && node.overflow.y == OverflowAxis::Scroll).then_some(entity)).collect();
     if hovered.into_iter().any(|mut entity| {
         for _ in 0..128 {
             let Some(parent) = world.get::<ChildOf>(entity) else { return false; };
@@ -188,10 +187,19 @@ fn scroll_body(world: &mut World) {
     }) { return; }
     for (cursor, node, mut scroll) in world.query_filtered::<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), With<ExportBody>>().iter_mut(world) {
         if !cursor.cursor_over() || node.is_empty() { continue; }
-        let maximum = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.);
+        let maximum = ((node.content_size().y - (node.size().y - node.scrollbar_size.y)) * node.inverse_scale_factor()).max(0.);
         // 像素滚轮先转为UI逻辑尺寸，行滚轮始终使用编辑器统一的24逻辑像素。
         let delta = lines * 24. + pixels * node.inverse_scale_factor();
         scroll.y = (scroll.y - delta).clamp(0., maximum);
+    }
+}
+
+/// 收起特性或改变窗口/缩放后，即使没有新滚轮，也按本帧真实布局收回旧位移。
+pub(super) fn clamp_body_scroll(mut bodies: Query<(&ComputedNode, &mut ScrollPosition), With<ExportBody>>) {
+    for (node, mut scroll) in &mut bodies {
+        let maximum = ((node.content_size().y - (node.size().y - node.scrollbar_size.y)) * node.inverse_scale_factor()).max(0.);
+        let next = scroll.y.clamp(0., maximum);
+        if scroll.y != next { scroll.y = next; }
     }
 }
 
@@ -206,12 +214,39 @@ pub(in crate::project_export) fn present(world: &mut World) {
     let locale = world.get_resource::<feathrise_editor_ui::localization::EditorLocale>().copied().unwrap_or_default();
     let state = world.resource::<ExportState>();
     let (open, busy, destination, receipt) = (state.open, state.busy(), state.destination.clone(), state.receipt.clone());
+    // 只有完整发布的真实回执能显示成功，准备、取消和失败均不沿用上次成功文案。
+    let (outcome_key, outcome_color) = if busy && state.status.starts_with("正在取消导出") {
+        ("project.export.outcome.cancelling", c::TEXT_ACCENT)
+    } else if busy {
+        ("project.export.outcome.working", c::TEXT_ACCENT)
+    } else if receipt.is_some() {
+        ("project.export.outcome.success", c::TEXT_GREEN)
+    } else if state.failed.is_some() {
+        ("project.export.outcome.failed", c::DANGER_TEXT)
+    } else if state.status.starts_with("导出已取消") {
+        ("project.export.outcome.canceled", c::TEXT_MUTED)
+    } else {
+        ("project.export.outcome.ready", c::TEXT_MUTED)
+    };
+    let outcome = locale.text(outcome_key);
+    let outcome_directory = if busy { String::new() } else {
+        receipt.as_ref().and_then(|receipt| receipt.directory.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    };
     let picking = picker_active(world);
     for mut node in world.query_filtered::<&mut Node, With<ExportOverlay>>().iter_mut(world) {
         let display = if open { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
     if !open { return; }
+    for (mut text, mut color) in world.query_filtered::<(&mut Text, &mut TextColor), With<ExportOutcome>>().iter_mut(world) {
+        if text.as_str() != outcome { text.0 = outcome.to_owned(); }
+        if color.0 != outcome_color { color.0 = outcome_color; }
+    }
+    for (mut text, mut node) in world.query_filtered::<(&mut Text, &mut Node), With<ExportOutcomeDirectory>>().iter_mut(world) {
+        if text.as_str() != outcome_directory { text.0.clone_from(&outcome_directory); }
+        let display = if outcome_directory.is_empty() { Display::None } else { Display::Flex };
+        if node.display != display { node.display = display; }
+    }
     if world.resource::<ExportOverlayState>().last_destination != destination { sync_destination(world, &destination); }
     let options = world.resource::<super::super::types::ExportOptions>().clone();
     let save_status = crate::viewport_mode::export_save_status(world);

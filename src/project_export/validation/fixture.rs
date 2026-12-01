@@ -71,6 +71,7 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     fs::write(&startup, &startup_bytes).map_err(|error|error.to_string())?;
     let descriptor = crate::project::descriptor_name(root)?;
     let descriptor_bytes = fs::read(root.join(descriptor)).map_err(|error|error.to_string())?;
+    let cargo_bytes = fs::read(&project.manifest).map_err(|error|error.to_string())?;
     let output = work.join("evidence");
     fs::create_dir(&output).map_err(|error|error.to_string())?;
     let child_report = output.join("editor-report.json");
@@ -98,26 +99,39 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     let after = embedded::code_iteration_asset_hashes(&root)?;
     evidence["all_author_asset_bytes_preserved"] = json!(before == after);
     evidence["startup_bytes_preserved"] = json!(fs::read(&startup).map_err(|error|error.to_string())? == startup_bytes);
+    evidence["cargo_manifest_bytes_preserved"] = json!(fs::read(&project.manifest).map_err(|error|error.to_string())? == cargo_bytes);
     // 提前退出或报告损坏也保留独立资产保护核对，不能让“缺报告”掩盖已经可确认的事实。
     let child = read_json(&child_report, 1024 * 1024)
         .map_err(|error|format!("作者验收进程退出{}，未取得有效完成报告：{error}；查看{}", process.exit_code, output.join("editor-process.log").display()))?;
     evidence["editor"] = child.clone();
-    if process.exit_code != 0 || before != after || evidence["startup_bytes_preserved"] != true {
+    if process.exit_code != 0 || before != after || evidence["startup_bytes_preserved"] != true || evidence["cargo_manifest_bytes_preserved"] != true {
         return Err("原作者导出进程退出、资产字节或启动设置保护检查失败".into());
     }
-    verify_editor(&child, &root, &project.id, &output, selected)?;
+    verify_editor(&child, &root, &project.id, &project.name, &output, selected)?;
     let launch = read_json(&project.context.checked_launch_settings_file()?, 64 * 1024)?;
     if launch["export"]["assets"] != json!(assets) || launch["export"]["profile"] != "debug"
         || launch["export"]["backend"] != "cargo" { return Err("导出选择未通过原偏好队列实际落盘".into()); }
     evidence["persisted_export_options"] = launch["export"].clone();
-    let exported = root.join(if selected == Scenario::CustomCancelRetry { custom::DIRECTORY } else { "output" });
+    let exported = receipt_directory(&child["receipt"])?;
     let (inventory, marker) = package::verify(&exported, &project.id, &project.package)?;
+    // 夹具名称使用合法的中文与空格，直接核对作者名称，避免用生产转换函数掩盖重命名错误。
+    let expected_executable = format!("{}.exe", project.name);
+    let runtime_dlls: Vec<_> = inventory.files.keys().filter(|path| path.extension().is_some_and(|extension|
+        extension.eq_ignore_ascii_case("dll"))).cloned().collect();
+    if marker["executable"] != expected_executable || child["receipt"]["executable"] != json!(exported.join(&expected_executable)) {
+        return Err("导出启动程序名称未使用当前工程名称，或回执与标记不一致".into());
+    }
+    // 本中性工程不启用厂商原生组合，完整静态交付不应携带任何 Rust/Bevy 开发 DLL。
+    if !runtime_dlls.is_empty() { return Err(format!("基础静态导出夹具仍携带动态运行库：{runtime_dlls:?}")); }
+    evidence["static_named_executable"] = json!({"executable":expected_executable,"runtime_dlls":runtime_dlls,
+        "receipt_and_marker_match":true,"cargo_manifest_bytes_preserved":true});
     evidence["default_output"] = json!(root.join("output"));
     evidence["exported_directory"] = json!(exported);
     evidence["package"] = package::summary(&inventory);
     if selected == Scenario::CustomCancelRetry {
         evidence["custom_checkpoints"] = verify_custom_checkpoints(&child, &root, &project.id, &output, &inventory, &marker)?;
-        let (default_inventory, _) = package::verify(&root.join("output"), &project.id, &project.package)?;
+        let default_receipt = &step(child["stages"].as_array().ok_or("原作者导出缺少阶段")?, "real_worker_completed_and_author_preserved")?["receipt"];
+        let (default_inventory, _) = package::verify(&receipt_directory(default_receipt)?, &project.id, &project.package)?;
         evidence["default_package_still_valid"] = package::summary(&default_inventory);
     }
     if fs::read(exported.join(descriptor)).map_err(|error|error.to_string())? != descriptor_bytes
@@ -155,21 +169,30 @@ fn clear_other_validation(command: &mut Command) {
     }
 }
 
-fn verify_editor(child: &Value, root: &Path, id: &str, output: &Path, selected: Scenario) -> Result<(), String> {
+fn receipt_directory(receipt: &Value) -> Result<PathBuf, String> {
+    receipt["directory"].as_str().map(PathBuf::from).ok_or_else(|| "导出验收缺少实际版本目录回执".into())
+}
+
+fn verify_editor(child: &Value, root: &Path, id: &str, project_name: &str, output: &Path, selected: Scenario) -> Result<(), String> {
     let expected = root.join(if selected == Scenario::CustomCancelRetry { custom::DIRECTORY } else { "output" });
     if child["schema"] != 1 || child["scope"] != "owned-project-folder-export-editor" || child["passed"] != true
-        || child["project_id"] != id || child["project_root"] != json!(root) || child["scenario"] != selected.label()
-        || child["receipt"]["directory"] != json!(expected) {
+        || child["project_id"] != id || child["project_root"] != json!(root) || child["scenario"] != selected.label() {
         return Err(format!("原作者导出验收未通过：{}", child["error"]));
     }
+    package::build_number(&receipt_directory(&child["receipt"])?, &expected, project_name)?;
     let stages = child["stages"].as_array().ok_or("原作者导出缺少阶段证据")?;
     for required in ["unsaved_author_draft_prepared", "original_project_menu_pressed", "original_export_menu_pressed",
-        "default_output_and_actual_dialog_gpu", "original_start_export_pressed", "real_worker_completed_and_author_preserved", "actual_success_dialog_gpu"] {
+        "default_output_and_actual_dialog_gpu", "original_start_export_pressed", "real_worker_completed_and_author_preserved", "actual_success_dialog_gpu",
+        "repeated_original_settings_wheel_bounded", "actual_settings_scroll_end_gpu"] {
         if !stages.iter().any(|stage|stage["stage"] == required) { return Err(format!("导出验收缺少实际阶段：{required}")); }
     }
-    let mut screenshots = vec!["export-dialog.png", "export-completed.png"];
+    let success = step(stages, "actual_success_dialog_gpu")?;
+    if success["feedback"]["text"] != "导出成功" || success["feedback"]["directory"].as_str().is_none() {
+        return Err("真实窗口缺少匹配本次完成回执的固定成功提示".into());
+    }
+    let mut screenshots = vec!["export-dialog.png", "export-completed.png", "export-settings-end.png"];
     if selected == Scenario::CustomCancelRetry {
-        verify_custom_stages(child, root)?;
+        verify_custom_stages(child, root, project_name)?;
         screenshots.extend(["custom-export-dialog.png", "custom-export-created.png", "custom-export-cancelled.png", "custom-export-completed.png"]);
     }
     for name in screenshots {
@@ -187,7 +210,7 @@ fn step<'a>(stages: &'a [Value], required: &str) -> Result<&'a Value, String> {
 }
 
 /// 场景选择是验收合同：不能只完成默认导出就用旧回执宣称自选、取消及重试已经通过。
-fn verify_custom_stages(child: &Value, root: &Path) -> Result<(), String> {
+fn verify_custom_stages(child: &Value, root: &Path, project_name: &str) -> Result<(), String> {
     let stages = child["stages"].as_array().filter(|stages|stages.len() <= 64).ok_or("附加阶段缺失或超过64项预算")?;
     let expected = root.join(custom::DIRECTORY);
     let mut previous = None;
@@ -213,8 +236,12 @@ fn verify_custom_stages(child: &Value, root: &Path) -> Result<(), String> {
     let baseline = &step(stages, "unsaved_author_draft_prepared")?["author"];
     let first = step(stages, "custom_export_completed_and_author_preserved")?;
     let retry = step(stages, "retry_export_completed_and_author_preserved")?;
+    let first_directory = receipt_directory(&first["receipt"])?;
+    let retry_directory = receipt_directory(&retry["receipt"])?;
+    if package::build_number(&retry_directory, &expected, project_name)? <= package::build_number(&first_directory, &expected, project_name)? {
+        return Err("再次导出未创建构建号递增的独立版本目录".into());
+    }
     if baseline.is_null() || first["author"] != *baseline || drained["author"] != *baseline || retry["author"] != *baseline
-        || first["receipt"]["directory"] != json!(expected) || retry["receipt"]["directory"] != json!(expected)
         || retry["receipt"] != child["receipt"] || step(stages, "original_retry_export_start_after_drain")?["active_slot_before"] != false {
         return Err("自选或重试未保持作者现场，或最终回执没有绑定取消收口后的新任务".into());
     }
@@ -222,7 +249,8 @@ fn verify_custom_stages(child: &Value, root: &Path) -> Result<(), String> {
     let after = step(stages, "complete_old_package_unchanged_after_cancel")?;
     let fresh = step(stages, "complete_retry_package_verified_with_new_export_id")?;
     if after["entire_inventory_equal"] != true || after["export_id_unchanged"] != true || after["package"]["export_id"] != *before
-        || fresh["previous_export_id"] != *before || fresh["new_export_id"] == *before || fresh["new_export_id"] != fresh["package"]["export_id"] {
+        || fresh["previous_export_id"] != *before || fresh["new_export_id"] == *before || fresh["new_export_id"] != fresh["package"]["export_id"]
+        || fresh["old_package_unchanged_after_retry"] != true {
         return Err("取消未保留完整旧包，或再次导出沿用了旧发布身份".into());
     }
     for id in [before, &fresh["new_export_id"]] {
@@ -235,6 +263,12 @@ fn verify_custom_checkpoints(
     child: &Value, root: &Path, id: &str, output: &Path, inventory: &package::Inventory, marker: &Value,
 ) -> Result<Value, String> {
     let stages = child["stages"].as_array().ok_or("缺少自选阶段证据")?;
+    let first = receipt_directory(&step(stages, "custom_export_completed_and_author_preserved")?["receipt"])?;
+    let retry = receipt_directory(&child["receipt"])?;
+    let parent = root.join(custom::DIRECTORY);
+    if first.parent() != Some(parent.as_path()) || retry.parent() != Some(parent.as_path()) {
+        return Err("独立包检查点目录越出本轮自选父目录".into());
+    }
     let mut checkpoints = Vec::new();
     for (name, stage) in [("before-cancel", "complete_old_package_captured_before_cancel"),
         ("after-cancel", "complete_old_package_unchanged_after_cancel"), ("after-retry", "complete_retry_package_verified_with_new_export_id")] {
@@ -242,7 +276,7 @@ fn verify_custom_checkpoints(
         let checkpoint = read_json(&path, 32 * 1024 * 1024)?;
         let proof = &step(stages, stage)?["package"];
         if checkpoint["schema"] != 1 || checkpoint["checkpoint"] != name || checkpoint["project_id"] != id
-            || checkpoint["directory"] != json!(root.join(custom::DIRECTORY)) || proof["path"] != json!(path)
+            || checkpoint["directory"] != json!(if name == "after-retry" { &retry } else { &first }) || proof["path"] != json!(path)
             || proof["file_identity"] != serde_json::to_value(package::hash(&path)?).map_err(|error|error.to_string())?
             || proof["export_id"] != checkpoint["marker"]["export_id"] {
             return Err(format!("自选包独立检查点未匹配真实报告与文件身份：{name}"));
@@ -254,9 +288,14 @@ fn verify_custom_checkpoints(
         || checkpoints[0]["marker"]["export_id"] == checkpoints[2]["marker"]["export_id"] {
         return Err("外层核对发现取消前后完整旧包不一致，或重试检查点不是最终新发布包".into());
     }
+    let (old_inventory, old_marker) = package::verify(&first, id, marker["package"].as_str().ok_or("最终包缺少工程包名")?)?;
+    if checkpoints[0]["package"] != package::summary(&old_inventory) || checkpoints[0]["marker"] != old_marker {
+        return Err("外层核对发现再次导出修改了先前版本".into());
+    }
     Ok(json!({"all_checkpoint_files_verified":true,"entire_old_inventory_unchanged_after_cancel":true,
         "old_export_id":checkpoints[0]["marker"]["export_id"],"retry_export_id":checkpoints[2]["marker"]["export_id"],
-        "retry_checkpoint_matches_actual_final_package":true,"copy_or_publish_cancellation_verified":false}))
+        "retry_checkpoint_matches_actual_final_package":true,"entire_old_inventory_unchanged_after_retry":true,
+        "copy_or_publish_cancellation_verified":false}))
 }
 
 #[cfg(test)]
@@ -265,9 +304,11 @@ mod tests {
 
     fn contract() -> (PathBuf, Value) {
         let root = PathBuf::from("D:/owned-export-contract");
+        let first = root.join(custom::DIRECTORY).join("验收工程-0.1.0-build-1");
+        let retry = root.join(custom::DIRECTORY).join("验收工程-0.1.0-build-2");
         let mut stages = vec![json!({"stage":"unsaved_author_draft_prepared","author":{"dirty":true,"revision":2,"undo_len":1}})];
         stages.extend(custom::REQUIRED_STAGES.iter().map(|stage|json!({"stage":stage})));
-        let mut child = json!({"stages":stages,"receipt":{"directory":root.join(custom::DIRECTORY)}});
+        let mut child = json!({"stages":stages,"receipt":{"directory":retry}});
         let author = child["stages"][0]["author"].clone();
         for stage in child["stages"].as_array_mut().unwrap() {
             match stage["stage"].as_str().unwrap() {
@@ -284,8 +325,11 @@ mod tests {
                     stage["working"] = json!(false); stage["receipt"] = Value::Null; stage["failed"] = Value::Null;
                     stage["status"] = json!("导出已取消，原输出与作者草稿保留"); stage["author"] = author.clone();
                 }
-                "custom_export_completed_and_author_preserved" | "retry_export_completed_and_author_preserved" => {
-                    stage["receipt"] = json!({"directory":root.join(custom::DIRECTORY)}); stage["author"] = author.clone();
+                "custom_export_completed_and_author_preserved" => {
+                    stage["receipt"] = json!({"directory":first}); stage["author"] = author.clone();
+                }
+                "retry_export_completed_and_author_preserved" => {
+                    stage["receipt"] = json!({"directory":retry}); stage["author"] = author.clone();
                 }
                 "original_retry_export_start_after_drain" => stage["active_slot_before"] = json!(false),
                 "complete_old_package_captured_before_cancel" | "complete_old_package_unchanged_after_cancel" => {
@@ -296,6 +340,7 @@ mod tests {
                     stage["previous_export_id"] = json!("00000000-0000-4000-8000-000000000001");
                     stage["new_export_id"] = json!("00000000-0000-4000-8000-000000000002");
                     stage["package"] = json!({"export_id":"00000000-0000-4000-8000-000000000002"});
+                    stage["old_package_unchanged_after_retry"] = json!(true);
                 }
                 _ => (),
             }
@@ -306,9 +351,9 @@ mod tests {
     #[test]
     fn custom_contract_rejects_missing_cancel_stage_even_with_final_receipt() {
         let (root, mut child) = contract();
-        verify_custom_stages(&child, &root).unwrap();
+        verify_custom_stages(&child, &root, "验收工程").unwrap();
         child["stages"].as_array_mut().unwrap().retain(|stage|stage["stage"] != "original_cancel_export_pressed_while_real_worker_running");
-        assert!(verify_custom_stages(&child, &root).unwrap_err().contains("original_cancel_export_pressed"));
+        assert!(verify_custom_stages(&child, &root, "验收工程").unwrap_err().contains("original_cancel_export_pressed"));
     }
 
     #[test]
@@ -316,11 +361,25 @@ mod tests {
         let (root, mut child) = contract();
         let fresh = child["stages"].as_array_mut().unwrap().iter_mut().find(|stage|stage["stage"] == "complete_retry_package_verified_with_new_export_id").unwrap();
         fresh["new_export_id"] = fresh["previous_export_id"].clone();
-        assert!(verify_custom_stages(&child, &root).unwrap_err().contains("旧发布身份"));
+        assert!(verify_custom_stages(&child, &root, "验收工程").unwrap_err().contains("旧发布身份"));
         let (root, mut child) = contract();
         let drained = child["stages"].as_array_mut().unwrap().iter_mut().find(|stage|stage["stage"] == "cancelled_worker_really_drained_and_author_preserved").unwrap();
         drained["receipt"] = json!({"directory":root.join(custom::DIRECTORY)});
-        assert!(verify_custom_stages(&child, &root).unwrap_err().contains("无成功回执"));
+        assert!(verify_custom_stages(&child, &root, "验收工程").unwrap_err().contains("无成功回执"));
+    }
+
+    #[test]
+    fn custom_contract_requires_new_directory_and_preserved_previous_version() {
+        let (root, mut child) = contract();
+        let first = step(child["stages"].as_array().unwrap(), "custom_export_completed_and_author_preserved").unwrap()["receipt"].clone();
+        let retry = child["stages"].as_array_mut().unwrap().iter_mut().find(|stage|stage["stage"] == "retry_export_completed_and_author_preserved").unwrap();
+        retry["receipt"] = first.clone();
+        child["receipt"] = first;
+        assert!(verify_custom_stages(&child, &root, "验收工程").unwrap_err().contains("独立版本目录"));
+        let (root, mut child) = contract();
+        let fresh = child["stages"].as_array_mut().unwrap().iter_mut().find(|stage|stage["stage"] == "complete_retry_package_verified_with_new_export_id").unwrap();
+        fresh["old_package_unchanged_after_retry"] = json!(false);
+        assert!(verify_custom_stages(&child, &root, "验收工程").is_err());
     }
 }
 

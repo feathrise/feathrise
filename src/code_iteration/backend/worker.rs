@@ -55,7 +55,7 @@ pub(super) fn watch(
                         let accepted = (!exclusions.contains(path)
                             || (scope.captured_file(path) || ancestor_changed) && exclusions.allows_compiled_file(path))
                             && scope.contains(path)
-                            && !callback_shared.output_scope.ignores(path, relevant) && relevant;
+                            && !callback_shared.output_scope.ignores(path, &event.kind, event.need_rescan(), relevant) && relevant;
                         if accepted && ancestor_changed { callback_refresh.store(true, Ordering::Release); }
                         accepted
                     })

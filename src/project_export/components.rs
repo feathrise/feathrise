@@ -26,6 +26,10 @@ pub(super) struct ExportAssetHelp;
 #[derive(Component)]
 pub(super) struct ExportSaveStatus;
 #[derive(Component)]
+pub(super) struct ExportOutcome;
+#[derive(Component)]
+pub(super) struct ExportOutcomeDirectory;
+#[derive(Component)]
 pub(crate) struct ExportFeatureHost;
 #[derive(Component)]
 pub(crate) struct ExportLogHost;

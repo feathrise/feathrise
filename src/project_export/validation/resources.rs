@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::{Arc, Mutex}, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Phase { OpenScene, WaitScene, WaitDraft, OpenMenu, OpenExport, ChooseOptions, CaptureDialog, Start, Exporting, CaptureSuccess, CaptureFailure, Custom(CustomPhase), CloseDialog, Report, Closing, Finished }
+pub(super) enum Phase { OpenScene, WaitScene, WaitDraft, OpenMenu, OpenExport, ChooseOptions, CaptureDialog, Start, Exporting, CaptureSuccess, PrepareSettingsScroll, ScrollSettings, CaptureScrolledSettings, RestoreSettingsWindow, CaptureFailure, Custom(CustomPhase), CloseDialog, Report, Closing, Finished }
 
 pub(super) fn asset_mode() -> Result<crate::project_export::types::AssetMode, String> {
     use crate::project_export::types::AssetMode;
@@ -35,9 +35,17 @@ pub(super) struct CustomState {
 }
 
 pub(super) struct PackageCheckpoint {
+    pub directory: PathBuf,
     pub inventory: Arc<super::package_evidence::Inventory>,
     pub marker: Value,
     pub proof: Value,
+}
+
+pub(super) struct ScrollBaseline {
+    pub window_size: Vec2,
+    pub maximum: f32,
+    pub feedback_bounds: [Rect; 2],
+    pub stable_frames: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +83,7 @@ pub(super) struct Plan {
     pub(super) proofs: Vec<Value>,
     pub(super) error: Option<String>,
     pub(super) screenshot: Option<async_channel::Receiver<Result<Value, String>>>,
+    pub(super) scroll_baseline: Option<ScrollBaseline>,
     pub(super) writer: Option<Task<Result<(), String>>>,
     pub(super) completion: Completion,
     pub(super) scenario: Scenario,

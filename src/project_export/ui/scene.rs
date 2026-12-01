@@ -46,7 +46,7 @@ pub(in crate::project_export) fn mount(
                             Node { width: percent(100), row_gap: px(9), min_width: px(0), min_height: px(0), flex_shrink: 1.,
                                 overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column, ..default() },
                         )).with_children(|body| {
-                            body.spawn((label(&font, "导出目录", 12., c::TEXT_PRIMARY),
+                            body.spawn((label(&font, "输出位置", 12., c::TEXT_PRIMARY),
                                 Node { flex_shrink: 0., ..default() }));
                             body.spawn(Node { width: percent(100), column_gap: px(8), align_items: AlignItems::Center,
                                 flex_shrink: 0., ..default() }).with_children(|row| {
@@ -95,22 +95,33 @@ pub(in crate::project_export) fn mount(
                             body.spawn((ExportFeatureHost, Node { min_height: px(28), flex_shrink: 0., ..default() }));
                             body.spawn((ExportSaveStatus, wrapped_label(&font, "", 11., c::TEXT_MUTED), Node { flex_shrink: 0., ..default() }));
                             body.spawn((wrapped_label(&font,
-                                "默认导出到工程文件夹的 output。导出使用已保存的场景、资产和源码；未保存草稿请先通过原保存入口保存。",
+                                "每次在所选目录内新建“工程名称-版本-build-构建号”文件夹。导出使用已保存的内容，未保存草稿请先保存。",
                                 12., c::TEXT_MUTED), LocalizedText::new("project.export.path_help"),
-                                Node { flex_shrink: 0., min_width: px(0), ..default() }));
+                                // 明确正文宽度，避免换行文本的最小宽度测量被计入滚动内容高度。
+                                Node { width: percent(100), flex_shrink: 0., min_width: px(0), ..default() }));
                         });
                         // 工程日志原组件在此挂载，保留有界缓存、选区复制、跟随和软换行。
-                        // 状态和诊断只在日志呈现；终端保留基准高度，设置过长时只收缩上方设置区。
+                        // 完整构建诊断保留在共享日志；终端保留基准高度，设置过长时只收缩上方设置区。
                         content.spawn((ExportLogHost, Node { width: percent(100), height: px(180), min_height: px(180),
                             flex_basis: px(180), flex_grow: 1., flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
                     });
-                    panel.spawn((Node { column_gap: px(8), row_gap: px(5), flex_wrap: FlexWrap::Wrap,
+                    panel.spawn((Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Stretch,
+                        row_gap: px(6), flex_wrap: FlexWrap::NoWrap,
                         ..feathrise_editor_ui::dialog_footer_node() }, BackgroundColor(c::DIALOG_HEADER_BG),
                         BorderColor::all(c::DIALOG_BORDER),
                     )).with_children(|footer| {
-                        button(footer, &font, ExportAction::OpenDirectory, "打开输出目录", false);
-                        button(footer, &font, ExportAction::Start, "开始导出", true);
-                        button(footer, &font, ExportAction::Cancel, "关闭 (Esc)", false);
+                        // 完成回执固定在按钮上方，回看日志或滚动设置时仍能看到本次导出结果。
+                        footer.spawn((ExportOutcome, wrapped_label(&font, "", 14., c::TEXT_MUTED),
+                            Node { flex_shrink: 0., ..default() }));
+                        footer.spawn((ExportOutcomeDirectory, wrapped_label(&font, "", 12., c::TEXT_PRIMARY),
+                            Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0., ..default() }));
+                        footer.spawn(Node { width: percent(100), column_gap: px(8), row_gap: px(5),
+                            flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::FlexEnd, flex_shrink: 0., ..default() },
+                        ).with_children(|buttons| {
+                            button(buttons, &font, ExportAction::OpenDirectory, "打开输出目录", false);
+                            button(buttons, &font, ExportAction::Start, "开始导出", true);
+                            button(buttons, &font, ExportAction::Cancel, "关闭 (Esc)", false);
+                        });
                     });
                 });
             });

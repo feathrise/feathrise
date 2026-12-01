@@ -118,3 +118,59 @@ fn directory_error_is_logged_once_without_replacing_build_diagnostics() {
     app.update();
     assert!(probe.drain().is_empty(), "错误不能在每帧重复写入");
 }
+
+#[test]
+fn completion_notice_requires_a_receipt_and_keeps_the_actual_build_directory() {
+    use super::super::types::ExportReceipt;
+    use feathrise_editor_ui::{colors as c, localization::EditorLocale};
+    let mut app = input_app(false);
+    let outcome = app.world_mut().spawn((ExportOutcome, Text::new(""), TextColor(c::TEXT_MUTED))).id();
+    let directory = app.world_mut().spawn((ExportOutcomeDirectory, Text::new(""), Node::default())).id();
+    let open = app.world_mut().spawn(ExportAction::OpenDirectory).id();
+    app.world_mut().resource_mut::<ExportState>().status = "构建完成，正在收集运行文件和已保存资产…".into();
+    super::systems::present(app.world_mut());
+    assert_eq!(app.world().get::<Text>(outcome).unwrap().as_str(), "准备导出");
+    assert_eq!(app.world().get::<Node>(directory).unwrap().display, Display::None);
+    assert!(app.world().get::<bevy::ui::InteractionDisabled>(open).is_some());
+
+    // 仅核对呈现层对回执的投影，实际成功发布与固定区域位置另由真实窗口验收证明。
+    let actual = std::path::PathBuf::from("D:/中文工程/output/中文 工程-1.2.0-build-7");
+    app.world_mut().resource_mut::<ExportState>().receipt = Some(ExportReceipt {
+        executable: actual.join("game.exe"), directory: actual.clone(), files: 1, bytes: 1, warning: None,
+    });
+    super::systems::present(app.world_mut());
+    assert_eq!(app.world().get::<Text>(outcome).unwrap().as_str(), "导出成功");
+    assert_eq!(app.world().get::<TextColor>(outcome).unwrap().0, c::TEXT_GREEN);
+    assert_eq!(app.world().get::<Text>(directory).unwrap().as_str(), "中文 工程-1.2.0-build-7");
+    assert_eq!(app.world().get::<Node>(directory).unwrap().display, Display::Flex);
+    assert!(app.world().get::<bevy::ui::InteractionDisabled>(open).is_none());
+    app.world_mut().resource_mut::<ExportState>().destination = "D:/下次输出".into();
+    app.insert_resource(EditorLocale::English);
+    super::systems::present(app.world_mut());
+    assert_eq!(app.world().get::<Text>(outcome).unwrap().as_str(), "Export successful");
+    assert_eq!(app.world().get::<Text>(directory).unwrap().as_str(), "中文 工程-1.2.0-build-7");
+    assert_eq!(app.world().resource::<ExportState>().receipt.as_ref().unwrap().directory, actual);
+
+    app.insert_resource(EditorLocale::Chinese);
+    app.world_mut().resource_mut::<ExportState>().working = true;
+    super::systems::present(app.world_mut());
+    assert_eq!(app.world().get::<Text>(outcome).unwrap().as_str(), "正在导出…");
+    assert_eq!(app.world().get::<Node>(directory).unwrap().display, Display::None);
+    assert!(app.world().get::<bevy::ui::InteractionDisabled>(open).is_some());
+    {
+        let mut state = app.world_mut().resource_mut::<ExportState>();
+        state.working = false;
+        state.receipt = None;
+        state.failed = Some("很长的构建诊断".repeat(100));
+    }
+    super::systems::present(app.world_mut());
+    assert_eq!(app.world().get::<Text>(outcome).unwrap().as_str(), "导出未完成，详情见日志");
+    assert!(!app.world().get::<Text>(outcome).unwrap().as_str().contains("很长的构建诊断"));
+    {
+        let mut state = app.world_mut().resource_mut::<ExportState>();
+        state.failed = None;
+        state.status = "导出已取消，原输出与作者草稿保留".into();
+    }
+    super::systems::present(app.world_mut());
+    assert_eq!(app.world().get::<Text>(outcome).unwrap().as_str(), "导出已取消");
+}

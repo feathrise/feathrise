@@ -248,6 +248,7 @@ fn public_template_creates_and_reopens_while_cargo_is_unusable() {
         }
         let actual: Value = toml::from_str(&fs::read_to_string(project.join("Cargo.toml")).unwrap()).unwrap();
         assert_eq!(actual["dependencies"], expected["dependencies"]);
+        assert_eq!(actual["features"], expected["features"], "新建工程必须保留开发/导出共用的特性声明");
         assert_eq!(actual["patch"], expected["patch"]);
         let reopened = crate::project::open(&project).unwrap();
         assert_eq!(reopened.name, name);

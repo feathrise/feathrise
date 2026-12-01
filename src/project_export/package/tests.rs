@@ -4,10 +4,15 @@ use super::*;
 use crate::build_artifacts::{self, PublishedBundle, RuntimeFile};
 use std::{fs, path::PathBuf, sync::mpsc};
 
-struct Fixture { root: PathBuf, project: Project, target: PathBuf, bundle: PublishedBundle }
+pub(super) struct Fixture {
+    root: PathBuf,
+    pub(super) project: Project,
+    pub(super) target: PathBuf,
+    pub(super) bundle: PublishedBundle,
+}
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with_data(".editor")
     }
 
@@ -70,10 +75,10 @@ impl Fixture {
         let (sender, _) = mpsc::sync_channel(32);
         let embedding = (mode == crate::project_export::types::AssetMode::Embedded)
             .then(|| delivery::prepare_embedded(&self.project, &self.target, &control).unwrap());
-        export_selected_bundle(&self.project, &self.bundle, &self.output(), &self.target, &control, &sender, mode, embedding.as_ref())
+        export_selected_bundle(&self.project, &self.bundle, &self.output(), &self.target, &control, &sender, mode, embedding.as_ref(), None, None)
     }
 
-    fn output(&self) -> PathBuf { self.project.root.join("output") }
+    pub(super) fn output(&self) -> PathBuf { self.project.root.join("output") }
 
     fn player_data(&self) -> PathBuf {
         let key = feathrise_scene_content::authoring_io::bytes_hash(self.project.id.as_bytes());
@@ -96,10 +101,14 @@ impl Drop for Fixture {
 #[test]
 fn default_output_contains_complete_saved_runtime_without_source_or_author_data() {
     let fixture = Fixture::with_data(".feathrise");
+    let runtime_manifest = fs::read(fixture.bundle.directory.join("runtime-manifest.json")).unwrap();
     let receipt = fixture.export(Path::new("output"), &BuildControl::default()).unwrap();
     assert_eq!(receipt.directory, fixture.output());
-    assert_eq!(receipt.executable, fixture.output().join("fixture_game.exe"));
+    assert_eq!(receipt.executable, fixture.output().join("中文 工程.exe"));
     assert_eq!(fs::read(receipt.executable).unwrap(), b"runtime-byte-fixture");
+    assert!(!fixture.output().join("fixture_game.exe").exists(), "交付包只保留工程名入口");
+    assert_eq!(fs::read(fixture.bundle.directory.join("runtime-manifest.json")).unwrap(), runtime_manifest);
+    assert_eq!(fs::read(&fixture.bundle.executable).unwrap(), b"runtime-byte-fixture");
     assert_eq!(fs::read(fixture.output().join("fixture-runtime.dll")).unwrap(), b"dll-byte-fixture");
     for relative in [feathrise_project::DESCRIPTOR_FILE_NAME, crate::startup_document::FILE_NAME, "assets/config.json", "secondary/models/mesh.glb"] {
         assert_eq!(fs::read(fixture.output().join(relative)).unwrap(), fs::read(fixture.project.root.join(relative)).unwrap());
@@ -109,6 +118,7 @@ fn default_output_contains_complete_saved_runtime_without_source_or_author_data(
         assert!(!fixture.output().join(excluded).exists(), "{excluded} must not be exported");
     }
     let verified = manifest::verify(&fixture.output(), &fixture.project, &BuildControl::default(), false).unwrap();
+    assert_eq!(verified.marker.executable, PathBuf::from("中文 工程.exe"));
     assert_eq!(verified.marker.profile, "render-dev");
     assert_eq!(verified.marker.manifest, "export-manifest.json");
     let marker = fs::read_to_string(fixture.output().join(manifest::MARKER)).unwrap();
@@ -117,10 +127,30 @@ fn default_output_contains_complete_saved_runtime_without_source_or_author_data(
     assert!(receipt.bytes > 0 && receipt.warning.is_none());
 }
 
+#[test]
+fn exported_project_name_conflict_preserves_previous_package_and_build_inputs() {
+    let mut fixture = Fixture::new();
+    let control = BuildControl::default();
+    fixture.export(&fixture.output(), &control).unwrap();
+    let previous = fs::read(fixture.output().join(manifest::MARKER)).unwrap();
+    let source = fixture.root.join("other-runtime.bin");
+    fs::write(&source, b"other runtime bytes").unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.bundle.directory.join("runtime-manifest.json")).unwrap()).unwrap();
+    fixture.bundle = build_artifacts::publish(&fixture.target, &fixture.project.context.storage_key, &fixture.bundle.executable,
+        &[RuntimeFile { source: source.clone(), relative: "中文 工程.exe".into() }], metadata["metadata"].clone(), &control).unwrap();
+    let error = fixture.export(&fixture.output(), &control).unwrap_err();
+    assert!(error.contains("同一相对文件名"), "{error}");
+    assert_eq!(fs::read(fixture.output().join(manifest::MARKER)).unwrap(), previous);
+    assert_eq!(fs::read(fixture.output().join("中文 工程.exe")).unwrap(), b"runtime-byte-fixture");
+    assert_eq!(fs::read(source).unwrap(), b"other runtime bytes");
+    build_artifacts::verify(&fixture.bundle, &control).unwrap();
+}
+
 const STAGE_NAME: &str = ".feathrise-export-stage-owner";
 
 /// 从真实导出索引按偏移读回字节，独立核对增量引用，而非只看成功回执。
-fn pak_file(output: &Path, path: &str) -> Option<Vec<u8>> {
+pub(super) fn pak_file(output: &Path, path: &str) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let index: serde_json::Value = serde_json::from_slice(&fs::read(output.join("asset-delivery.json")).unwrap()).unwrap();
     let entry = index["files"].as_array().unwrap().iter()
@@ -159,7 +189,7 @@ fn pak_updates_reuse_unchanged_archives_and_remove_deleted_assets() {
     let cancelled = BuildControl::default(); cancelled.cancel();
     let (sender, _) = mpsc::sync_channel(32);
     assert!(export_selected_bundle(&fixture.project, &fixture.bundle, &output, &fixture.target,
-        &cancelled, &sender, AssetMode::Pak, None).is_err());
+        &cancelled, &sender, AssetMode::Pak, None, None, None).is_err());
     assert_eq!(manifest::verify(&output, &fixture.project, &control, false).unwrap().marker.export_id, before.marker.export_id);
 
     // 还原文件写入新的当前引用，不能被上次补丁遮蔽；切回外置也删除旧 PAK。
@@ -188,7 +218,7 @@ fn embedded_delivery_uses_frozen_snapshot_without_loose_assets_and_preserves_pre
     fs::write(fixture.project.root.join("assets/config.json"), b"changed after compile").unwrap();
     let (sender, _) = mpsc::sync_channel(32);
     let error = export_selected_bundle(&fixture.project, &fixture.bundle, &output, &fixture.target,
-        &control, &sender, AssetMode::Embedded, Some(&snapshot)).unwrap_err();
+        &control, &sender, AssetMode::Embedded, Some(&snapshot), None, None).unwrap_err();
     assert!(error.contains("嵌入构建期间已保存资产变化"));
     assert_eq!(manifest::verify(&output, &fixture.project, &control, false).unwrap().marker.export_id, before.marker.export_id);
 }
@@ -200,7 +230,7 @@ fn independently_moved_package_keeps_exact_relative_identity_and_hashes() {
     let moved = fixture.root.join("可移动 独立包");
     fs::rename(fixture.output(), &moved).unwrap();
     let verified = manifest::verify(&moved, &fixture.project, &BuildControl::default(), false).unwrap();
-    assert_eq!(verified.marker.executable, PathBuf::from("fixture_game.exe"));
+    assert_eq!(verified.marker.executable, PathBuf::from("中文 工程.exe"));
     assert_eq!(fs::read(moved.join("secondary/models/mesh.glb")).unwrap(), b"saved model bytes");
 }
 
@@ -304,7 +334,7 @@ fn unowned_nonempty_directory_is_never_overwritten() {
     fs::write(fixture.output().join("important.txt"), b"author bytes").unwrap();
     assert!(fixture.export(&fixture.output(), &BuildControl::default()).is_err());
     assert_eq!(fs::read(fixture.output().join("important.txt")).unwrap(), b"author bytes");
-    assert!(!fixture.output().join("fixture_game.exe").exists());
+    assert!(!fixture.output().join("中文 工程.exe").exists());
 }
 
 #[test]
@@ -313,12 +343,20 @@ fn custom_target_listener_is_registered_only_after_path_and_existing_content_val
     let fixture = Fixture::new();
     let registrations = Arc::new(Mutex::new(Vec::new()));
     let completions = Arc::new(Mutex::new(Vec::new()));
+    let activations = Arc::new(Mutex::new(Vec::new()));
     let observed = registrations.clone();
     let completed = completions.clone();
-    let control = BuildControl::with_export_guards(None, None, Some(crate::build_process::OutputRegistrar(Arc::new(move |path| {
+    let activated = activations.clone();
+    let control = BuildControl::with_export_guards(None, None, Some(crate::build_process::OutputRegistrar(Arc::new(move |path, create_parent| {
+        assert!(!create_parent);
         observed.lock().unwrap().push(path.to_owned());
         let completed = completed.clone();
-        Ok(crate::build_process::OutputLease::new(move |published| completed.lock().unwrap().push(published)))
+        let activated = activated.clone();
+        Ok(crate::build_process::OutputLease::new(move |path, create| {
+            create()?;
+            activated.lock().unwrap().push(path.to_owned());
+            Ok(())
+        }, move |published| completed.lock().unwrap().push(published)))
     }))));
     let destination = fixture.project.root.join("custom-output");
     assert!(fixture.export(&fixture.project.root.join("src"), &control).is_err());
@@ -329,7 +367,8 @@ fn custom_target_listener_is_registered_only_after_path_and_existing_content_val
     fs::remove_file(destination.join("author.txt")).unwrap();
     fixture.export(&destination, &control).unwrap();
     fixture.export(&destination, &control).unwrap();
-    assert_eq!(*registrations.lock().unwrap(), vec![destination.clone(), destination]);
+    assert_eq!(*registrations.lock().unwrap(), vec![fixture.project.root.clone(), fixture.project.root.clone()]);
+    assert_eq!(*activations.lock().unwrap(), vec![destination.clone(), destination]);
     let completions = completions.lock().unwrap();
     assert_eq!(completions.len(), 2);
     assert!(completions.iter().all(|id| id.as_deref().is_some_and(|id| bevy::asset::uuid::Uuid::parse_str(id).is_ok())));
@@ -537,10 +576,25 @@ fn destination_created_after_preflight_is_preserved() {
 
 #[test]
 fn relative_paths_reject_windows_devices_and_traversal() {
-    for path in ["", "../escape", "/absolute", "CON", "aux.txt", "bad:stream", "trailing.", "trailing ", "COM1.log"] {
+    for path in ["", "../escape", "/absolute", "CON", "aux.txt", "bad:stream", "trailing.", "trailing ", "COM1.log", "LPT².exe", "CON .exe"] {
         assert!(paths::relative(Path::new(path)).is_err(), "{path}");
     }
     assert!(paths::relative(Path::new("assets/中文 模型.glb")).is_ok());
+}
+
+#[test]
+fn exported_project_names_preserve_unicode_and_convert_only_windows_unsafe_parts() {
+    for (original, expected) in [
+        ("中文 工程", "中文 工程"), ("剑与侠客：第一章", "剑与侠客：第一章"),
+        ("工程:测试/一\\二?*", "工程_测试_一_二__"), ("末尾. ", "末尾"),
+        ("CON", "_CON"), ("aux.demo", "_aux.demo"), ("COM1", "_COM1"), ("LPT²", "_LPT²"),
+        ("CON .demo", "_CON .demo"), ("... ", "_"), ("", "_"),
+    ] {
+        let name = paths::project_name(original);
+        assert_eq!(name, expected, "{original}");
+        paths::relative(Path::new(&format!("{name}.exe"))).unwrap();
+        paths::relative(Path::new(&format!("{name}-0.1.0-build-1"))).unwrap();
+    }
 }
 
 #[test]

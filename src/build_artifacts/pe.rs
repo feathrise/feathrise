@@ -115,7 +115,24 @@ fn read_imports(file: &mut (impl Read + Seek), include_delay: bool) -> Result<Ve
 }
 
 #[cfg(windows)]
-pub(super) fn is_vc_runtime(lower: &str) -> bool {
+pub(super) fn validate_static_import(binary: &Path, name: &str) -> Result<(), String> {
+    let lower = name.to_ascii_lowercase();
+    // 普通导入、延迟导入和显式交付 DLL 共用同一规则；不能因开发机已有 DLL 而放行。
+    let reason = if lower == "bevy_dylib.dll" || lower.starts_with("bevy_dylib-") && lower.ends_with(".dll") {
+        Some(("Bevy", "请关闭 dynamic_linking 后重新构建"))
+    } else if lower == "std.dll" || lower.starts_with("std-") && lower.ends_with(".dll") {
+        Some(("Rust 标准库", "请使用 -Cprefer-dynamic=no 重新构建"))
+    } else if is_vc_runtime(&lower) {
+        Some(("VC", "请将相应原生依赖以静态 CRT 重新构建"))
+    } else { None };
+    if let Some((runtime, remedy)) = reason {
+        return Err(format!("静态导出仍依赖 {runtime} 动态运行库：{} -> {name}。{remedy}。", binary.display()));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_vc_runtime(lower: &str) -> bool {
     // ucrtbase.dll 与 msvcrt.dll 由支持的 Windows 提供，版本化 VC DLL 和调试 UCRT 除外。
     lower == "ucrtbased.dll" || ["vcruntime", "msvcp", "msvcr", "concrt", "vccorlib", "vcomp", "vcamp", "mfc", "mfcm"]
         .iter()
@@ -137,31 +154,53 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 }
 
 #[cfg(test)]
+pub(super) fn test_image(imports: &[&str], delayed: &[&str]) -> Vec<u8> {
+    // 一节真实 PE32+ 夹具供解析器和完整交付校验共用，普通/延迟导入各自保留结束项。
+    let delay_offset = 0x200 + (imports.len() + 1) * 20;
+    let mut name_offset = delay_offset + (delayed.len() + 1) * 32;
+    let length = name_offset + imports.iter().chain(delayed).map(|name| name.len() + 1).sum::<usize>();
+    let mut bytes = vec![0u8; length];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+    for (offset, value) in [(0x86, 1u16), (0x94, 0xf0), (0x98, 0x20b)] {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (offset, value) in [
+        (0x3c, 0x80u32), (0x98 + 108, 16), (0x188 + 12, 0x1000),
+        (0x188 + 16, (length - 0x200) as u32), (0x188 + 20, 0x200),
+    ] {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (names, table, stride, name_field, directory) in [
+        (imports, 0x200, 20, 12, 1), (delayed, delay_offset, 32, 4, 13),
+    ] {
+        if names.is_empty() { continue; }
+        let entry = 0x98 + 112 + directory * 8;
+        bytes[entry..entry + 4].copy_from_slice(&(0x1000 + table as u32 - 0x200).to_le_bytes());
+        bytes[entry + 4..entry + 8].copy_from_slice(&(((names.len() + 1) * stride) as u32).to_le_bytes());
+        for (index, name) in names.iter().enumerate() {
+            let descriptor = table + index * stride;
+            if directory == 13 { bytes[descriptor] = 1; }
+            let field = descriptor + name_field;
+            bytes[field..field + 4].copy_from_slice(&(0x1000 + name_offset as u32 - 0x200).to_le_bytes());
+            bytes[name_offset..name_offset + name.len()].copy_from_slice(name.as_bytes());
+            name_offset += name.len() + 1;
+        }
+    }
+    bytes
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
 
     #[test]
     fn checks_delay_imports_even_without_an_ordinary_import_table() {
-        // 只有一个含延迟导入描述符的 PE32+ 节，模拟可选功能稍后才加载 VC DLL。
-        let mut bytes = [0u8; 0x300];
-        bytes[..2].copy_from_slice(b"MZ");
-        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
-        for (offset, value) in [(0x86, 1u16), (0x94, 0xf0), (0x98, 0x20b)] {
-            bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-        }
-        for (offset, value) in [
-            (0x3c, 0x80u32), (0x98 + 108, 16), (0x98 + 112 + 13 * 8, 0x1000),
-            (0x98 + 112 + 13 * 8 + 4, 64), (0x188 + 12, 0x1000), (0x188 + 16, 0x100),
-            (0x188 + 20, 0x200), (0x200, 1), (0x204, 0x1050),
-        ] {
-            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        let name = b"vcruntime140.dll";
-        bytes[0x250..0x250 + name.len()].copy_from_slice(name);
+        let mut bytes = test_image(&[], &["vcruntime140.dll"]);
         assert!(read_imports(&mut Cursor::new(&bytes), false).unwrap().is_empty());
         assert_eq!(read_imports(&mut Cursor::new(&bytes), true).unwrap(), ["vcruntime140.dll"]);
-        bytes[0x200] = 0;
+        bytes[0x214] = 0;
         assert!(read_imports(&mut Cursor::new(&bytes), true).is_err());
     }
 

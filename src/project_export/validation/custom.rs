@@ -1,4 +1,4 @@
-//! 自选目录、真实任务取消和再次导出的增量窗口验收；完整包取证留在单飞后台。
+//! 自选父目录、真实任务取消和独立版本再次导出的窗口验收；完整包取证留在单飞后台。
 
 use super::{Plan, Phase as EditorPhase, driver, evidence, package_evidence as package,
     resources::PackageCheckpoint};
@@ -80,8 +80,9 @@ pub(super) fn advance(world: &mut World, plan: &mut Plan, phase: Phase) -> Resul
             }
         }
         Phase::CaptureCreated if plan.frames > 4 => {
+            let (feedback, _) = evidence::completion_feedback(world, plan.receipt.as_ref().ok_or("自选导出缺少完成回执")?)?;
             if let Some(capture) = evidence::screenshot(world, plan, "custom-export-created.png")? {
-                plan.proofs.push(json!({"stage":"actual_created_custom_dialog_gpu","capture":capture}));
+                plan.proofs.push(json!({"stage":"actual_created_custom_dialog_gpu","feedback":feedback,"capture":capture}));
                 next(plan, Phase::BeforeCancel);
             }
         }
@@ -164,14 +165,16 @@ pub(super) fn advance(world: &mut World, plan: &mut Plan, phase: Phase) -> Resul
             if let Some(checkpoint) = checkpoint(plan, "after-retry")? {
                 let previous = &plan.custom.as_ref().unwrap().baseline.as_ref().ok_or("重试缺少旧包基线")?.marker;
                 plan.proofs.push(json!({"stage":"complete_retry_package_verified_with_new_export_id","package":checkpoint.proof,
-                    "previous_export_id":previous["export_id"],"new_export_id":checkpoint.marker["export_id"]}));
+                    "previous_export_id":previous["export_id"],"new_export_id":checkpoint.marker["export_id"],
+                    "old_package_unchanged_after_retry":true}));
                 next(plan, Phase::CaptureRetry);
             }
         }
         Phase::CaptureRetry if plan.frames > 4 => {
+            let (feedback, _) = evidence::completion_feedback(world, plan.receipt.as_ref().ok_or("重试导出缺少完成回执")?)?;
             if let Some(capture) = evidence::screenshot(world, plan, "custom-export-completed.png")? {
                 ensure_author(world, plan)?;
-                plan.proofs.push(json!({"stage":"actual_retry_success_dialog_gpu","capture":capture}));
+                plan.proofs.push(json!({"stage":"actual_retry_success_dialog_gpu","feedback":feedback,"capture":capture}));
                 plan.custom.as_mut().unwrap().completed = true;
                 plan.advance(EditorPhase::CloseDialog);
             }
@@ -198,9 +201,10 @@ fn completed_receipt(world: &World, plan: &mut Plan, destination: &Path) -> Resu
     }
     if !plan.custom.as_ref().unwrap().started { return Ok(None); }
     let Some(receipt) = &state.receipt else { return Ok(None); };
-    if world.non_send::<ExportRuntime>().active.is_some() || receipt.directory != destination {
+    if world.non_send::<ExportRuntime>().active.is_some() {
         return Err("自选导出回执未绑定当前目录或真实线程尚未归槽".into());
     }
+    package::build_number(&receipt.directory, destination, &plan.project.name)?;
     ensure_author(world, plan)?;
     Ok(Some(receipt.clone()))
 }
@@ -213,9 +217,14 @@ fn checkpoint(plan: &mut Plan, name: &'static str) -> Result<Option<PackageCheck
         custom.io = None;
         return result.map(Some);
     }
-    let destination = custom.destination.clone();
+    // 取消后检查首个已发布版本，重试后检查新回执；父目录本身不再是交付包。
+    let destination = if name == "after-cancel" {
+        custom.baseline.as_ref().ok_or("取消后缺少旧版本目录")?.directory.clone()
+    } else { plan.receipt.as_ref().ok_or("包核验缺少真实导出回执")?.directory.clone() };
+    let parent = custom.destination.clone();
     let old = custom.baseline.as_ref().map(|checkpoint|checkpoint.inventory.clone());
     let old_id = custom.baseline.as_ref().map(|checkpoint|checkpoint.marker["export_id"].clone());
+    let old_directory = custom.baseline.as_ref().map(|checkpoint|checkpoint.directory.clone());
     let project = plan.project.clone();
     let path = plan.report.parent().ok_or("本轮证据目录缺失")?.join(format!("custom-{name}-package.json"));
     custom.io = Some(IoTaskPool::get().spawn(async move {
@@ -226,25 +235,36 @@ fn checkpoint(plan: &mut Plan, name: &'static str) -> Result<Option<PackageCheck
             if old.as_deref() != Some(&inventory) || old_id.as_ref() != Some(&marker["export_id"]) {
                 return Err("取消后旧包的完整路径、目录或任一文件字节变化".into());
             }
-            for entry in std::fs::read_dir(destination.parent().ok_or("自选目录缺少父目录")?).map_err(|error|error.to_string())? {
+            for entry in std::fs::read_dir(&parent).map_err(|error|error.to_string())? {
                 let entry = entry.map_err(|error|error.to_string())?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.starts_with(".feathrise-export-stage-") || name.starts_with(".feathrise-export-backup-") {
                     return Err("取消任务收口后仍遗留本轮暂存或备份目录".into());
                 }
+                if package::build_number(&entry.path(), &parent, &project.name).is_ok() && entry.path() != destination {
+                    return Err("取消任务收口后仍遗留未发布的版本目录".into());
+                }
             }
         }
-        if name == "after-retry" && (old_id.is_none() || old_id.as_ref() == Some(&marker["export_id"])) {
-            return Err("再次导出没有新的发布身份，拒绝沿用旧包回执".into());
+        if name == "after-retry" {
+            let old_directory = old_directory.ok_or("再次导出缺少旧版本目录")?;
+            if package::build_number(&destination, &parent, &project.name)? <= package::build_number(&old_directory, &parent, &project.name)?
+                || old_id.as_ref() == Some(&marker["export_id"]) {
+                return Err("再次导出没有新的递增构建目录与发布身份".into());
+            }
+            let (preserved, preserved_marker) = package::verify(&old_directory, &project.id, &project.package)?;
+            if old.as_deref() != Some(&preserved) || old_id.as_ref() != Some(&preserved_marker["export_id"]) {
+                return Err("再次导出修改了先前版本的完整路径、目录或文件字节".into());
+            }
         }
         let summary = package::summary(&inventory);
         super::write_new(&path, &serde_json::to_vec_pretty(&json!({"schema":1,"checkpoint":name,
             "project_id":project.id,"directory":destination,"marker":marker,"package":summary})).map_err(|error|error.to_string())?)?;
-        let proof = json!({"checkpoint":name,"path":path,"file_identity":package::hash(&path)?,
+        let proof = json!({"checkpoint":name,"path":path,"directory":destination,"file_identity":package::hash(&path)?,
             "export_id":marker["export_id"],"files":inventory.files.len(),"directories":inventory.directories.len(),
             "bytes":inventory.files.values().map(|file|file.bytes).sum::<u64>()});
-        Ok(PackageCheckpoint { inventory:Arc::new(inventory), marker, proof })
+        Ok(PackageCheckpoint { directory:destination, inventory:Arc::new(inventory), marker, proof })
     }));
     Ok(None)
 }

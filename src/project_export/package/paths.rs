@@ -12,6 +12,24 @@ pub(super) fn ordinary(metadata: &fs::Metadata) -> bool {
     !metadata.file_type().is_symlink()
 }
 
+/// 版本目录和启动程序共用工程名；只转换 Windows 无法表示的部分，保留中文和名称中的空格。
+pub(super) fn project_name(name: &str) -> String {
+    let name: String = name.chars().map(|character| {
+        if character.is_control() || "<>:\"/\\|?*".contains(character) { '_' } else { character }
+    }).collect();
+    let mut name = name.trim_end_matches(['.', ' ']).to_owned();
+    if name.is_empty() { name.push('_'); }
+    if device_name(&name) { name.insert(0, '_'); }
+    name
+}
+
+fn device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|value| matches!(value, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+
 pub(super) fn relative(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.components().count() > 64 {
         return Err("导出相对路径不能为空或超过64层".into());
@@ -19,13 +37,9 @@ pub(super) fn relative(path: &Path) -> Result<(), String> {
     for component in path.components() {
         let Component::Normal(name) = component else { return Err("导出路径不能是绝对路径、当前目录或父跳转".into()); };
         let name = name.to_str().ok_or("导出路径必须使用UTF-8名称")?;
-        let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
-        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
-                .is_some_and(|value| value.len() == 1 && matches!(value.as_bytes()[0], b'1'..=b'9'));
         // Windows 的单个文件名预算按 UTF-16 单元计算，不能把合法中文名按 UTF-8 字节误判超长。
         if name.encode_utf16().count() > 255 || name.contains([':', '<', '>', '"', '|', '?', '*'])
-            || name.ends_with(['.', ' ']) || name.chars().any(char::is_control) || device {
+            || name.ends_with(['.', ' ']) || name.chars().any(char::is_control) || device_name(name) {
             return Err("导出路径包含不安全的Windows名称".into());
         }
     }
@@ -84,12 +98,30 @@ fn windows_component_equal(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> b
 
 fn overlaps(left: &Path, right: &Path) -> bool { contains(left, right) || contains(right, left) }
 
-pub(super) fn destination(project: &Project, selected: &Path, target: &Path) -> Result<PathBuf, String> {
+/// 父位置和最终目标共用路径解析；只容许末级缺席，已有各级仍拒绝链接和非目录。
+pub(super) fn directory(project: &Project, selected: &Path) -> Result<PathBuf, String> {
     let selected = if selected.is_absolute() { selected.to_owned() } else { project.root.join(selected) };
+    if selected.parent().is_none() { return checked(&selected, true); }
     let name = selected.file_name().ok_or("请选择工程导出的子目录")?;
     relative(Path::new(name))?;
     let parent = checked(selected.parent().ok_or("导出目录缺少父目录")?, true)?;
     let destination = parent.join(name);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => { checked(&destination, true)?; }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(format!("导出目录不可访问：{error}")),
+    }
+    Ok(destination)
+}
+
+pub(super) fn destination(project: &Project, selected: &Path, target: &Path) -> Result<PathBuf, String> {
+    let destination = directory(project, selected)?;
+    destination_scope(project, &destination, target)?;
+    Ok(destination)
+}
+
+/// 重叠限制约束实际发布的构建目录；其父位置可以是工程根、上级目录或盘符根。
+pub(super) fn destination_scope(project: &Project, destination: &Path, target: &Path) -> Result<(), String> {
     if destination.components().any(|part| part.as_os_str().to_string_lossy()
         .to_ascii_lowercase().starts_with(super::player_data::DIRECTORY_PREFIX)) {
         return Err("导出目标不能占用玩家数据目录".into());
@@ -104,10 +136,5 @@ pub(super) fn destination(project: &Project, selected: &Path, target: &Path) -> 
     for reserved in ["src", "crates", "tests", "examples", "benches", ".git", ".cargo", ".feathrise", "target", "plugins", "editor_plugins"] {
         if overlaps(&destination, &project.root.join(reserved)) { return Err("导出目录不能占用工程源码、插件或构建目录".into()); }
     }
-    match fs::symlink_metadata(&destination) {
-        Ok(_) => { checked(&destination, true)?; }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(format!("导出目录不可访问：{error}")),
-    }
-    Ok(destination)
+    Ok(())
 }

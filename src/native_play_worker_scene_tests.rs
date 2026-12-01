@@ -299,6 +299,61 @@ fn main() {}\n").unwrap();
     assert_eq!(targets[0], targets[2]);
 }
 
+#[cfg(all(windows, target_env = "msvc"))]
+#[test]
+fn static_export_builds_without_running_and_preserves_author_inputs() {
+    use feathrise_editor_core::ProjectBuildProfile;
+    use super::ProjectBuildBackend;
+    let fixture = Fixture::with_package("static_export_fixture");
+    fs::create_dir_all(fixture.root.join("renderer/src")).unwrap();
+    fs::create_dir(fixture.root.join("src")).unwrap();
+    fs::create_dir(fixture.root.join(".cargo")).unwrap();
+    // 微型真实 Cargo 工程同时证明：静态 CRT、原配置参数、玩法/可选依赖保留及宿主构建脚本隔离。
+    fs::write(&fixture.project.manifest, "\
+[package]\nname='static_export_fixture'\nversion='0.1.0'\nedition='2024'\n\
+[features]\ndefault=['gameplay','dynamic_linking']\ngameplay=[]\ndynamic_linking=['renderer/dynamic_linking']\n\
+[dependencies]\nrenderer={path='renderer',optional=true}\n\
+[profile.render-dev]\ninherits='dev'\n").unwrap();
+    fs::write(fixture.root.join("renderer/Cargo.toml"), "\
+[package]\nname='renderer'\nversion='0.1.0'\nedition='2024'\n\
+[features]\ndynamic_linking=[]\n").unwrap();
+    fs::write(fixture.root.join("renderer/src/lib.rs"), "\
+#[cfg(feature = \"dynamic_linking\")]\ncompile_error!(\"dynamic linking must be disabled\");\n\
+pub fn value() -> u8 { 7 }\n").unwrap();
+    fs::write(fixture.root.join("src/main.rs"), "\
+#[cfg(any(not(feature = \"gameplay\"), feature = \"dynamic_linking\", not(target_feature = \"crt-static\"), not(author_option)))]\n\
+compile_error!(\"static export must preserve gameplay and author flags\");\n\
+fn main() { println!(\"{}\", renderer::value()); }\n").unwrap();
+    fs::write(fixture.root.join("build.rs"), "\
+#[cfg(target_feature = \"crt-static\")]\ncompile_error!(\"target CRT flags must not leak into host tools\");\n\
+fn main() { println!(\"cargo::rustc-check-cfg=cfg(author_option)\"); }\n").unwrap();
+    fs::write(fixture.root.join(".cargo/config.toml"), "\
+[target.'cfg(all(windows, target_env = \"msvc\"))']\nrustflags=['--cfg=author_option']\n").unwrap();
+    fs::write(fixture.root.join("Cargo.lock"), "\
+version=4\n[[package]]\nname='renderer'\nversion='0.1.0'\n\
+[[package]]\nname='static_export_fixture'\nversion='0.1.0'\ndependencies=['renderer']\n").unwrap();
+    let paths = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "src/main.rs", "build.rs", crate::project::TOML_DESCRIPTOR];
+    let before: Vec<_> = paths.iter().map(|path| fs::read(fixture.root.join(path)).unwrap()).collect();
+    let target = fixture.root.join("target");
+    for backend in [ProjectBuildBackend::Native, ProjectBuildBackend::Dx] {
+        let options = crate::project_export::types::ExportOptions { profile: ProjectBuildProfile::Debug, backend, ..Default::default() };
+        let (sink, logs) = crate::project_log::fixture_log_probe(&fixture.project.id);
+        let prepared = super::prepare_export(&fixture.project, &target, &options, None, &BuildControl::with_log(sink)).unwrap();
+        assert!(prepared.executable.is_file());
+        let bundle = prepared.distribution_bundle(&BuildControl::default()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(bundle.directory.join("runtime-manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["files"].as_array().unwrap().len(), 1, "静态微型工程只交付主程序");
+        assert_eq!(manifest["metadata"]["profile"], backend.cargo_profile(ProjectBuildProfile::Debug));
+        assert!(prepared.matches_build_selection(backend, &options.build_features()));
+        let logs = logs.drain().into_iter().map(|event| event.text).collect::<Vec<_>>().join("\n");
+        assert!(logs.contains("--target") && logs.contains("--no-default-features"), "{logs}");
+        assert!(logs.contains(&format!("--profile {}", backend.cargo_profile(ProjectBuildProfile::Debug))), "{logs}");
+        assert!(logs.contains(" build --locked"), "导出必须进入 Cargo 完整构建：{logs}");
+        for (path, bytes) in paths.iter().zip(&before) { assert_eq!(&fs::read(fixture.root.join(path)).unwrap(), bytes, "{path}"); }
+    }
+    // 只调用准备/静态产物核验，不启动生成的 EXE，也不创建编辑器或游戏窗口。
+}
+
 fn fat_metadata_version(fixture: &Fixture) -> super::PreparedGame {
     use crate::{build_artifacts::{self, RuntimeFile}, code_iteration::{SourceSnapshot, hotpatch::FatBaseline}};
     let executable = fixture.root.join("metadata-unexecuted.exe");

@@ -92,6 +92,13 @@ pub(super) fn verify(directory: &Path, project: &Project, control: &BuildControl
     if manifest.format != 1 || manifest.files.is_empty() || manifest.files.len() > files::FILE_LIMIT || manifest.directories.len() > files::FILE_LIMIT {
         return Err("完整导出清单版本或容量无效".into());
     }
+    if marker.asset_mode == super::super::types::AssetMode::Pak {
+        let index = manifest.files.iter().find(|file| file.path == Path::new(super::delivery::INDEX));
+        // 基线接受前核对标记与受完整清单保护的索引摘要；损坏历史由调用方降级为完整 PAK。
+        if index.is_none_or(|file| marker.asset_manifest_sha256.as_ref() != Some(&file.sha256)) {
+            return Err("PAK 标记与资产索引摘要不一致，原目录保留".into());
+        }
+    }
     let mut names = BTreeSet::new();
     let mut expected_files = BTreeSet::new();
     let mut expected_directories = BTreeSet::new();

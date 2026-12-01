@@ -73,7 +73,7 @@ project.close.current	关闭当前工程	Close Current Project
 project.close.confirm	确定关闭当前工程？	Close the current project?
 project.close.save	保存并关闭	Save and Close
 project.close.discard	不保存并关闭	Discard and Close
-project.export.path_help	默认导出到工程文件夹的 output。导出使用已保存的场景、资产和源码；未保存草稿请先通过原保存入口保存。	Exports go to the project output directory by default. Save your changes before exporting. The export uses the saved scenes, assets, and source code.
+project.export.path_help	每次在所选目录内新建“工程名称-版本-build-构建号”文件夹。导出使用已保存的内容，未保存草稿请先保存。	Each export creates a Project Name-Version-build-Build Number folder in the selected directory. Save your changes before exporting.
 common.cancel_escape	取消 (Esc)	Cancel (Esc)
 viewport.editor_3d	编辑器3D	Editor 3D
 viewport.project_3d	工程3D	Project 3D
@@ -295,6 +295,7 @@ label.no-build-diagnostics-saving-source-files-starts	还没有编译诊断。�
 help.select-a-diagnostic-location-to-jump-to	点击诊断位置在中央源码定位；完整输出可在日志中选择复制。	Select a diagnostic location to jump to it in the source editor. Copy the full output from the log.
 label.export-project.2	导出工程	Export Project
 label.export-directory	导出目录	Export Directory
+label.export-output-location	输出位置	Output Location
 label.choose-directory	选择目录…	Choose Directory…
 label.build-configuration	构建配置	Build Configuration
 label.ready-to-export	准备导出。	Ready to export.
@@ -802,6 +803,12 @@ project.export.cancelling	正在取消导出，等待本次构建和文件事务
 project.export.canceled	导出已取消，原输出与作者草稿保留	Export canceled
 project.export.choose_dir	请选择导出目录	Choose an export directory
 project.export.collecting	构建完成，正在收集运行文件和已保存资产…	Build complete. Collecting runtime files and saved assets…
+project.export.outcome.ready	准备导出	Ready to export
+project.export.outcome.working	正在导出…	Exporting…
+project.export.outcome.cancelling	正在取消导出…	Canceling export…
+project.export.outcome.success	导出成功	Export successful
+project.export.outcome.failed	导出未完成，详情见日志	Export did not complete. See the log for details.
+project.export.outcome.canceled	导出已取消	Export canceled
 project.startup.label	工程启动设置	Project Startup Settings
 project.startup.help	此操作只保存启动设置；场景草稿请使用原保存按钮。	This saves the startup settings. Use the scene Save action for scene drafts.
 project.startup.back	返回工程管理	Back to Project Manager

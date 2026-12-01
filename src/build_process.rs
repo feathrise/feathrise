@@ -62,9 +62,9 @@ impl std::fmt::Debug for InputGuard {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("InputGuard") }
 }
 
-/// 后台目标注册只接受导出器已经核对归属的真实目录；回调不做目录扫描或暂停源码监听。
+/// 后台先登记已经核对的父位置及本轮缺席状态，再由同一租约原子占用实际构建目录。
 #[derive(Clone)]
-pub(crate) struct OutputRegistrar(pub(crate) Arc<dyn Fn(&Path) -> Result<OutputLease, String> + Send + Sync>);
+pub(crate) struct OutputRegistrar(pub(crate) Arc<dyn Fn(&Path, bool) -> Result<OutputLease, String> + Send + Sync>);
 
 impl std::fmt::Debug for OutputRegistrar {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("OutputRegistrar") }
@@ -72,12 +72,20 @@ impl std::fmt::Debug for OutputRegistrar {
 
 /// 默认释放表示取消／失败；只有完整发布回执才能保留目标以吸收迟到的原生通知。
 pub(crate) struct OutputLease {
+    activate: Box<dyn Fn(&Path, &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> + Send + Sync>,
     finish: Option<Box<dyn FnOnce(Option<String>) + Send + Sync>>,
 }
 
 impl OutputLease {
-    pub(crate) fn new(finish: impl FnOnce(Option<String>) + Send + Sync + 'static) -> Self {
-        Self { finish: Some(Box::new(finish)) }
+    pub(crate) fn new(
+        activate: impl Fn(&Path, &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> + Send + Sync + 'static,
+        finish: impl FnOnce(Option<String>) + Send + Sync + 'static,
+    ) -> Self {
+        Self { activate: Box::new(activate), finish: Some(Box::new(finish)) }
+    }
+    /// 槽锁只包围一次 create_dir；成功后立即绑定目标，原生通知不能落入占号与激活之间。
+    pub(crate) fn activate(&self, directory: &Path, mut create: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        (self.activate)(directory, &mut create)
     }
     pub(crate) fn published(mut self, export_id: String) {
         if let Some(finish) = self.finish.take() { finish(Some(export_id)); }
@@ -110,10 +118,10 @@ impl BuildControl {
         output_registrar: Option<OutputRegistrar>) -> Self {
         Self(Arc::new(ControlState { log, input_guard, output_registrar, ..Default::default() }))
     }
-    /// 仅在后台完成 destination/existing 双重校验后调用；普通构建与无监听夹具不安装注册器。
-    pub(crate) fn register_output_target(&self, directory: &Path) -> Result<Option<OutputLease>, String> {
+    /// 仅在后台校验父位置后调用；create_parent 只授权该已确认缺席路径自身的 Create 事件。
+    pub(crate) fn register_output_target(&self, parent: &Path, create_parent: bool) -> Result<Option<OutputLease>, String> {
         self.check()?;
-        self.0.output_registrar.as_ref().map(|registrar| (registrar.0)(directory)).transpose()
+        self.0.output_registrar.as_ref().map(|registrar| (registrar.0)(parent, create_parent)).transpose()
     }
     pub(crate) fn with_log(log: crate::project_log::ProjectLogSink) -> Self {
         Self(Arc::new(ControlState { log: Some(log), ..Default::default() }))

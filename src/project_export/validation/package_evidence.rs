@@ -9,6 +9,16 @@ use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, path::{Compo
 const ENTRY_LIMIT: usize = 100_000;
 const BYTE_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 
+/// 独立验证实际回执的版本目录，避免只接受父目录或沿用上次目录的成功报告。
+pub(super) fn build_number(directory: &Path, parent: &Path, project_name: &str) -> Result<u64, String> {
+    if directory.parent() != Some(parent) { return Err("导出回执未指向所选目录内的独立版本文件夹".into()); }
+    let name = directory.file_name().and_then(|name| name.to_str()).ok_or("导出版本目录名称无效")?;
+    let suffix = name.strip_prefix(&format!("{project_name}-")).ok_or("导出目录未使用当前工程名称")?;
+    let (version, number) = suffix.rsplit_once("-build-").ok_or("导出目录缺少版本或构建号")?;
+    semver::Version::parse(version).map_err(|_| "导出目录未使用有效的工程版本")?;
+    number.parse::<u64>().ok().filter(|number| *number > 0).ok_or_else(|| "导出目录构建号必须为正整数".into())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Identity { pub bytes: u64, pub sha256: String }
 

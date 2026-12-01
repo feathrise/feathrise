@@ -178,9 +178,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             if let Some(error) = &state.failed { return Err(format!("真实工程导出失败：{error}")); }
             if state.busy() { return Ok(()); }
             let Some(receipt) = state.receipt.clone() else { return Ok(()); };
-            if receipt.directory != plan.project.root.join("output") {
-                return Err("导出完成回执未指向本轮工程的默认output目录".into());
-            }
+            super::package_evidence::build_number(&receipt.directory, &plan.project.root.join("output"), &plan.project.name)?;
             let current = serde_json::to_value(author::probe(world)?).map_err(|error| error.to_string())?;
             if Some(&current) != plan.baseline.as_ref() {
                 return Err("工程导出修改了作者草稿、撤销历史或保存修订".into());
@@ -190,12 +188,76 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             plan.advance(Phase::CaptureSuccess);
         }
         Phase::CaptureSuccess if plan.frames > 4 => {
+            let receipt = plan.receipt.as_ref().ok_or("成功界面核对缺少真实导出回执")?;
+            let (feedback, bounds) = evidence::completion_feedback(world, receipt)?;
             if let Some(capture) = evidence::screenshot(world, plan, "export-completed.png")? {
-                plan.proofs.push(json!({"stage":"actual_success_dialog_gpu","capture":capture}));
-                plan.advance(if plan.scenario == Scenario::CustomCancelRetry {
-                    Phase::Custom(super::custom::Phase::FillDestination)
-                } else { Phase::CloseDialog });
+                plan.proofs.push(json!({"stage":"actual_success_dialog_gpu","feedback":feedback,"capture":capture}));
+                let (_, maximum, _) = evidence::settings_position(world)?;
+                let mut window = world.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>().single_mut(world)
+                    .map_err(|_| "滚动验收缺少唯一作者窗口")?;
+                let window_size = Vec2::new(window.width(), window.height());
+                // 只缩小本轮夹具，随后必须读到实际溢出，不能把 maximum=0 的空滚轮算作滚动覆盖。
+                window.resolution.set(window_size.x, window_size.y.min(400.));
+                plan.scroll_baseline = Some(super::resources::ScrollBaseline {
+                    window_size, maximum, feedback_bounds:bounds, stable_frames:0,
+                });
+                plan.advance(Phase::PrepareSettingsScroll);
             }
+        }
+        Phase::PrepareSettingsScroll if plan.frames > 4 => {
+            let (_, maximum, _) = evidence::settings_position(world)?;
+            let (feedback, bounds) = evidence::completion_feedback(world, plan.receipt.as_ref().ok_or("缩窗核对缺少导出回执")?)?;
+            let baseline = plan.scroll_baseline.as_mut().ok_or("缺少缩窗前布局基线")?;
+            // 原窗口缩放、UiScale 与排版都收敛后再取基线，连续两帧相同才能开始滚轮输入。
+            baseline.stable_frames = if baseline.maximum == maximum && baseline.feedback_bounds == bounds {
+                baseline.stable_frames.saturating_add(1)
+            } else { 0 };
+            baseline.maximum = maximum;
+            baseline.feedback_bounds = bounds;
+            if plan.frames > 8 && baseline.stable_frames >= 2 {
+                if maximum <= 1.1 { return Err("缩小真实窗口后设置区仍无正向滚动范围，未覆盖滚到底".into()); }
+                plan.proofs.push(json!({"stage":"actual_settings_scroll_layout_ready","maximum":maximum,
+                    "original_window_size":baseline.window_size,"feedback":feedback,"stable_frames":baseline.stable_frames}));
+                plan.advance(Phase::ScrollSettings);
+            }
+        }
+        Phase::ScrollSettings => {
+            // 原窗口事件驱动生产滚动，多帧继续向下滚以捕获随滚轮增长的伪内容高度。
+            evidence::wheel_settings(world, -1000.)?;
+            if plan.frames > 8 {
+                let (position, maximum, last) = evidence::settings_position(world)?;
+                let baseline = plan.scroll_baseline.as_ref().ok_or("缺少滚动前真实布局基线")?;
+                let (_, after_bounds) = evidence::completion_feedback(world, plan.receipt.as_ref().ok_or("滚动核对缺少导出回执")?)?;
+                if maximum <= 1.1 || (maximum - baseline.maximum).abs() > 1.1 || (position - maximum).abs() > 1.1
+                    || baseline.feedback_bounds != after_bounds {
+                    return Err("重复滚到底后设置范围增长、发生越界或固定成功提示移动".into());
+                }
+                plan.proofs.push(json!({"stage":"repeated_original_settings_wheel_bounded","wheel_frames":plan.frames,
+                    "scroll_y":position,"maximum":maximum,"maximum_before":baseline.maximum,"last_setting":last,
+                    "success_bounds_unchanged":true,"directory_bounds_unchanged":true,"input":"CursorMoved + MouseWheel WindowEvent"}));
+                plan.advance(Phase::CaptureScrolledSettings);
+            }
+        }
+        Phase::CaptureScrolledSettings if plan.frames > 4 => {
+            if let Some(capture) = evidence::screenshot(world, plan, "export-settings-end.png")? {
+                plan.proofs.push(json!({"stage":"actual_settings_scroll_end_gpu","capture":capture}));
+                evidence::wheel_settings(world, 1000.)?;
+                let size = plan.scroll_baseline.as_ref().ok_or("恢复窗口缺少原尺寸")?.window_size;
+                world.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>().single_mut(world)
+                    .map_err(|_| "恢复尺寸缺少唯一作者窗口")?.resolution.set(size.x, size.y);
+                plan.advance(Phase::RestoreSettingsWindow);
+            }
+        }
+        Phase::RestoreSettingsWindow if plan.frames > 8 => {
+            let size = plan.scroll_baseline.as_ref().ok_or("恢复窗口缺少原尺寸")?.window_size;
+            let window = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>().single(world)
+                .map_err(|_| "恢复尺寸缺少唯一作者窗口")?;
+            if (Vec2::new(window.width(), window.height()) - size).abs().max_element() > 1.1 { return Ok(()); }
+            evidence::settings_position(world)?;
+            evidence::completion_feedback(world, plan.receipt.as_ref().ok_or("恢复窗口核对缺少导出回执")?)?;
+            plan.advance(if plan.scenario == Scenario::CustomCancelRetry {
+                Phase::Custom(super::custom::Phase::FillDestination)
+            } else { Phase::CloseDialog });
         }
         Phase::CloseDialog => {
             if world.resource::<ExportState>().open {
