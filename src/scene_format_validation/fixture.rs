@@ -54,7 +54,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String> {
     let root = crate::project_template::create_with_control(
         &work.join("project"),
-        "场景格式验收",
+        &std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| "场景格式验收".into()),
         &crate::project_template_root(),
         &BuildControl::default(),
     )?;
@@ -117,7 +117,7 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
 }
 
 fn exercise_cube(work: &Path, target: &Path, project: &Project, proof: &mut Value) -> Result<(), String> {
-    proof["scope"] = json!("editor-3d-plain-cube-save-wireframe");
+    proof["scope"] = json!(if super::collision_probe() { "editor-3d-named-collision-layers" } else { "editor-3d-plain-cube-save-wireframe" });
     let author = run_editor(work, target, project, "author", 135);
     let disk = verify_saved_cube(project);
     // 原始版本失败时依然对照磁盘和作者草稿，让报告区分写盘问题、空接管及实体被隐藏。
@@ -229,6 +229,12 @@ pub(super) fn verify_saved_cube(project: &Project) -> Result<SavedCube, String> 
         || record.translation != [0.0; 3]
     {
         return Err("落盘场景没有同身份的可见普通未细分立方体".into());
+    }
+    if super::collision_probe() {
+        let table: feathrise_scene_content::CollisionCatalog = read_asset(&assets.join(feathrise_scene_content::COLLISION_CATALOG_PATH))?;
+        if table.layer(record.collision_layer).is_none_or(|l| l.name != super::collisions::NAME) || record.collision_layer.is_world() {
+            return Err("落盘 GLB 的碰撞层未指向工程配置中的新名称".into());
+        }
     }
     Ok(SavedCube { scene: entry.id.clone(), record, file })
 }
@@ -355,6 +361,9 @@ fn run_editor(
         .arg("--target-dir")
         .arg(target)
         .env(ENV, mode);
+    if super::collision_probe() {
+        command.env("FEATHRISE_COLLISION_LAYERS_VALIDATION", "1");
+    }
     if cube_only() {
         command.env(CUBE_ENV, "1");
     } else if copy_only() {

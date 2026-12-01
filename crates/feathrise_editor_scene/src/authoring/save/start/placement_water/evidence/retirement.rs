@@ -168,7 +168,7 @@ mod tests {
     fn author_revision_moves_water_records_without_clearing_owned_strings() {
         let mut cache = PlacementWaterSavePreflightCache::default(); // 模拟已经完成的上一作者修订记录缓存。
         cache.water_records.push(ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

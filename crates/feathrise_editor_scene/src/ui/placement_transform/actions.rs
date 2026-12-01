@@ -131,6 +131,9 @@ fn sync_placement_record_world_impl(
             visibility, // 删除/恢复不销毁可撤销预览身份。
             ScenePlacementInstance::new(&draft_scene_id, record),
         ));
+        if previous_target.is_builtin_mesh() && instance.collision_layer() != record.collision_layer {
+            feathrise_scene::set_builtin_collision_layer(commands, entity, record.collision_layer);
+        }
         if builtin_changed {
             feathrise_scene::spawn_builtin_placement_visual(commands, entity, record.asset_target.clone());
         }
@@ -210,7 +213,7 @@ pub(crate) fn handle_placement_transform_actions(
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
     selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    terrain_context: (feathrise_scene::TerrainObjectQueries, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>),
+    terrain_context: (feathrise_scene::TerrainObjectQueries, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>, crate::ui::collision_layers::LayerSelection),
 ) {
     if mesh_edit.as_ref().is_some_and(|state| state.active()) { return; } // 点边面会话冻结完整对象，不接收其他配方操作。
     let Some(action) = buttons.iter().find_map(|(interaction, button)| {
@@ -257,8 +260,13 @@ pub(crate) fn handle_placement_transform_actions(
             transform_state.focus = None;
             transform_state.relocation_target = None;
         }
-        PlacementTransformAction::ToggleCuboidCollision => {
-            if let Err(error) = super::cuboid::toggle_collision(
+        PlacementTransformAction::ToggleCuboidCollision | PlacementTransformAction::ChooseCollisionLayer(_) => {
+            let layer = if let PlacementTransformAction::ChooseCollisionLayer(id) = action {
+                if !terrain_context.2.available(id) { editor.status = "该碰撞层已删除或正在删除，请重新选择".into(); return; }
+                Some(id)
+            } else { None };
+            if let Err(error) = super::cuboid::edit_collision(
+                layer,
                 &target, record, &mut commands, &asset_server, &mut session,
                 &root_index, &roots, &mut editor,
             ) {

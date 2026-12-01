@@ -16,6 +16,7 @@ mod resources; // 编辑会话、资产目录和后台任务槽。
 mod types; // 工具、视图、动作和后台结果普通类型。
 mod ui; // BSN静态布局、固定动态行池与交互系统。
 pub use ui::asset_preview::documents::animation_controller::OpenAnimationController;
+pub use ui::collision_layers::OpenCollisionSettings;
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
 mod world_environment_controls; // 从 F1 迁入的时间、月份和运行时天气调试控件。
 pub mod workbench; // 原工作台的独立装配入口；新旧宿主共用实体树，作者/运行时系统按边界分别接入。
@@ -819,6 +820,7 @@ impl Plugin for SceneEditorPlugin {
         ui::scene_sidebar::install(app); // 浏览身份和真实操作反馈只读显示，不建立第二份场景或目录。
         ui::subscenes::install(app); // 完整子场景只拥有引用和整体变换，内部内容仍走源场景文档。
         ui::terrain_objects::install(app);
+        ui::collision_layers::install(app);
         authoring::terrain_ground::install(app);
         authoring::terrain_editing::install(app);
         authoring::terrain_documents::install(app);

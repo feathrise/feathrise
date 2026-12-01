@@ -82,7 +82,7 @@ fn multi_shift_candidate_add_remove_empty_and_transform_lock_share_formal_select
     app.init_resource::<PlacementSelectionSet>()
         .add_systems(Update, super::super::layer_apply::apply_layer_candidate);
     for (index, id) in ["asset-a", "asset-b"].into_iter().enumerate() {
-        let record = ScenePlacementRecord { mesh_lod: None, terrain_binding: None, editor: Default::default(), id: id.into(), asset_path: "gltf/test.glb".into(), asset_target: default(),
+        let record = ScenePlacementRecord { collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, editor: Default::default(), id: id.into(), asset_path: "gltf/test.glb".into(), asset_target: default(),
             building_preset_id: None, courtyard: None, terrain_patch: None, translation: [5.0 + index as f32, 2.0, 5.0],
             height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0, yaw_degrees: 0.0,
             scale: [1.0; 3], water_surfaces: vec![] };

@@ -94,7 +94,7 @@ pub(super) fn control(
         if let Some(shapes) = shapes.as_deref_mut() {
             shapes.creation_identity = Some((map, session.revision));
             shapes.creation_request = Some(crate::authoring::basic_shapes::CuboidCreationRequest {
-                target, position: (state.placement_mode == CreationPlacementMode::Coordinates)
+                layer: if state.cuboid_collision { state.creation_layer } else { Default::default() }, target, position: (state.placement_mode == CreationPlacementMode::Coordinates)
                     .then(|| Vec3::from_array(state.creation[..3].try_into().unwrap())),
             });
         } else { editor.status = "内置网格创建入口尚未就绪".into(); }
@@ -243,7 +243,7 @@ fn create_model(point: Vec3, path: String, target: feathrise_scene_content::Scen
     let map = draft.scene_id.clone();
     let id = crate::authoring::next_author_id(session, "placement");
     let record = ScenePlacementRecord {
-        id: id.clone(), asset_path: path, asset_target: target, editor: Default::default(), mesh_lod: None,
+        id: id.clone(), asset_path: path, asset_target: target, editor: Default::default(), collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
         translation: point.to_array(), height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
         yaw_degrees: yaw.rem_euclid(360.0), scale: [1.0; 3], water_surfaces: Vec::new(),

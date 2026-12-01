@@ -159,6 +159,13 @@ fn write_catalog(
     root: std::path::PathBuf,
     descriptor: CourtyardPresetDescriptor,
 ) -> Result<(), String> {
+    let _lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?;
+    if descriptor.members.iter().any(|member| !member.collision_layer.is_world()) {
+        let layers = feathrise_scene_content::CollisionCatalog::read(&root)?;
+        for member in &descriptor.members {
+            if layers.layer(member.collision_layer).is_none() { return Err(format!("院落成员 {} 的碰撞层已删除", member.id)); }
+        }
+    }
     let path = safe_asset_path(&root, COURTYARD_PRESET_CATALOG_ASSET_PATH)?;
     let bytes = std::fs::read(&path)
         .map_err(|error| format!("读取院落目录{}失败：{error}", path.display()))?;

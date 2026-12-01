@@ -24,6 +24,7 @@ pub fn create_empty(asset_root: &Path) -> Result<(), String> {
         &json!({"schema_version":1,"folders":[],"scene_folders":{}}),
     )?;
     // 角色、装备、技能和对话属于工程／插件；空工程不携带原游戏的格式骨架。
+    write(asset_root, COLLISION_CATALOG_PATH, &CollisionCatalog::default())?;
     write(
         asset_root,
         BUILDING_PRESET_CATALOG_ASSET_PATH,
@@ -121,6 +122,7 @@ pub fn create(asset_root: &Path, label: &str) -> Result<(), String> {
         "scene/probe.glb".into(),
         Default::default(),
     );
+    write(asset_root, COLLISION_CATALOG_PATH, &CollisionCatalog::default())?;
     write(
         asset_root,
         BUILDING_PRESET_CATALOG_ASSET_PATH,

@@ -3,6 +3,11 @@
 mod driver;
 mod fixture;
 mod cube;
+mod collisions;
+
+fn collision_probe() -> bool {
+    std::env::var("FEATHRISE_COLLISION_LAYERS_VALIDATION").as_deref() == Ok("1")
+}
 
 pub(crate) use fixture::run;
 pub(crate) use driver::click_text;
@@ -84,7 +89,7 @@ pub(crate) fn preflight(project: &crate::project::Project) -> Result<Option<Owne
 }
 
 fn cube_only() -> bool {
-    std::env::var(CUBE_ENV).as_deref() == Ok("1")
+    collision_probe() || std::env::var(CUBE_ENV).as_deref() == Ok("1")
 }
 
 fn copy_only() -> bool {

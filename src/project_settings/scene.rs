@@ -51,6 +51,10 @@ pub(super) fn mount(
                 },
             ))
             .with_children(|body| {
+                let style = feathrise_editor_ui::dialog_button_style(false);
+                body.spawn((InteractionButton, feathrise_editor_scene::OpenCollisionSettings, style.node, style.colors,
+                    BackgroundColor(style.colors.normal), BorderColor::all(c::DIALOG_BORDER)))
+                    .with_child(label(&font, "碰撞层与关系…", c::TEXT_PRIMARY));
                 body.spawn(label(&font, "工程名称", c::TEXT_PRIMARY));
                 body.spawn(field(&font, Field::Name, &state.name));
                 body.spawn(label(&font, "工程图标", c::TEXT_PRIMARY));

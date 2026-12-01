@@ -90,6 +90,7 @@ pub(super) fn preset_from_placements(
         .map(|(index, record)| {
             let local = rotate_y(Vec3::from_array(record.translation) - origin, -yaw_degrees); // 保存完整当前局部改动。
             CourtyardMemberDescriptor {
+                collision_layer: record.collision_layer,
                 mesh_lod: record.mesh_lod,
                 id: format!("member-{}", index + 1), // 目录内身份与当前场景摆放ID分离。
                 asset_path: record.asset_path.clone(), // GLB来源可独立于建筑目录加载。
@@ -129,7 +130,7 @@ pub(super) fn instantiate_preset(
             let translation =
                 origin + rotate_y(Vec3::from_array(member.local_translation), yaw_degrees); // 局部米制位置随整体朝向旋转。
             ScenePlacementRecord {
-                mesh_lod: member.mesh_lod,
+                collision_layer: member.collision_layer, mesh_lod: member.mesh_lod,
                 terrain_binding: None,
                 editor: Default::default(),
                 terrain_patch: None,
@@ -196,7 +197,7 @@ mod tests {
     /// 两栋独立资产足以验证模板局部坐标与场景记录分离。
     fn member(id: &str, x: f32, z: f32) -> ScenePlacementRecord {
         ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,
@@ -272,6 +273,8 @@ mod tests {
             }),
             collision: feathrise_scene_content::MeshLodMode::Disabled,
         };
+        let layer = feathrise_scene_content::CollisionLayerId(5);
+        original.collision_layer = layer;
         original.mesh_lod = Some(policy);
         let (preset, _, _) = preset_from_placements("yard-lod".into(), "策略院落".into(), &[original]).unwrap();
         assert_eq!(preset.members[0].mesh_lod, Some(policy));
@@ -283,6 +286,7 @@ mod tests {
         assert_eq!(moved.mesh_lod, Some(policy));
         let copied = transform_existing_member(&moved, Some("yard-copy"), Vec3::new(10.0, 2.0, 8.0), 180.0, Some("copy-a")).unwrap();
         assert_eq!(copied.mesh_lod, Some(policy));
+        assert_eq!([preset.members[0].collision_layer, stamped[0].collision_layer, moved.collision_layer, copied.collision_layer], [layer; 4]);
         assert_eq!(stamped[0].id, "stamp-a");
         assert_eq!(copied.id, "copy-a");
     }

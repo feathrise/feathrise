@@ -5,7 +5,7 @@
 mod actions; // 高度模式、复制、删除及运行时根定向同步。
 pub(crate) mod animation_controller;
 pub(crate) mod apply_transform; // 普通内置网格应用对象变换，完整候选就绪后发布。
-mod cuboid; // 内置立方体的米制尺寸、材质和盒碰撞，复用完整记录事务。
+pub(super) mod cuboid; // 内置立方体的米制尺寸、材质和盒碰撞，复用完整记录事务。
 mod light;
 pub(crate) use light::LightField;
 mod lod; // 普通摆放网格的显示/碰撞策略及自定义精度，写回同一作者记录。
@@ -464,6 +464,7 @@ pub(crate) enum PlacementTransformAction {
     RotateQuarterTurn,   // 建筑专用：顺时针旋转90°并走完整后台占地与地基校验。
     ToggleTerrainPatch,  // 普通GLB与静态三维地形之间切换，开启时固定当前世界高度。
     ToggleTerrainCutout, // 一条记录内的可撤销矩形开口，不建立独立孤立洞口实体。
+    ChooseCollisionLayer(feathrise_scene_content::CollisionLayerId),
     ToggleCuboidCollision, // 内置网格和普通 GLB 的碰撞设置随场景保存。
     DisplayLodInherit,
     DisplayLodOriginal,
@@ -635,7 +636,7 @@ mod tests {
 
     fn record() -> ScenePlacementRecord {
         ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

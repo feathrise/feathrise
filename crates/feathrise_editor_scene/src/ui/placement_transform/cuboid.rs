@@ -86,7 +86,7 @@ pub(super) fn set_field_value(
 }
 
 /// 地形、建筑和水面保留各自的正式碰撞语义。
-pub(super) fn collision_state(record: &ScenePlacementRecord) -> Option<bool> {
+pub(in crate::ui) fn collision_state(record: &ScenePlacementRecord) -> Option<bool> {
     if !record.asset_target.is_builtin()
         && (!record.asset_target.is_scene0()
             || record.terrain_patch.is_some()
@@ -102,7 +102,8 @@ pub(super) fn collision_state(record: &ScenePlacementRecord) -> Option<bool> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn toggle_collision(
+pub(super) fn edit_collision(
+    layer: Option<feathrise_scene_content::CollisionLayerId>,
     target: &PlacementTransformTarget,
     before: ScenePlacementRecord,
     commands: &mut Commands,
@@ -112,12 +113,15 @@ pub(super) fn toggle_collision(
     roots: &Query<(Entity, &feathrise_scene::ScenePlacementInstance)>,
     editor: &mut SceneEditorState,
 ) -> Result<(), String> {
-    let enabled = !collision_state(&before).ok_or("当前对象不支持碰撞设置")?;
-    let after = ScenePlacementRecord {
-        asset_target: asset_target_with_mesh_collision(&before.asset_target, enabled)
-            .ok_or("当前对象不支持碰撞设置")?,
-        ..before.clone()
-    };
+    let enabled = collision_state(&before).ok_or("当前对象不支持碰撞设置")?;
+    let mut after = before.clone();
+    if let Some(layer) = layer {
+        if !enabled || layer == before.collision_layer { return Ok(()); }
+        after.collision_layer = layer;
+    } else {
+        after.asset_target = asset_target_with_mesh_collision(&before.asset_target, !enabled)
+            .ok_or("当前对象不支持碰撞设置")?;
+    }
     let builtin = after.asset_target.is_builtin();
     let draft = session.draft.as_ref().ok_or("场景作者草稿尚未就绪")?;
     let bounds = draft.manifest.world_bounds().ok_or("场景范围无效")?;
@@ -151,11 +155,11 @@ pub(super) fn toggle_collision(
         after,
     });
     session.mark_changed(editor);
-    let state = if enabled { "开启" } else { "关闭" };
+    let change = if layer.is_some() { "碰撞层已更新" } else if enabled { "碰撞已关闭" } else { "碰撞已开启" };
     editor.status = if builtin {
-        format!("内置网格碰撞已{state}，可撤销并随场景保存")
+        format!("内置网格{change}，可撤销并随场景保存")
     } else {
-        format!("网格碰撞已设为{state}，保存场景后生效")
+        format!("模型{change}，保存场景后生效")
     };
     Ok(())
 }

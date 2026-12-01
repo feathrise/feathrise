@@ -25,7 +25,7 @@ pub(super) fn apply(
             let mut record = match &request.operation {
                 BuildingPlacementOperation::DuplicateExisting { source, .. } => source.clone(),
                 _ => ScenePlacementRecord {
-                    mesh_lod: None,
+                    collision_layer: Default::default(), mesh_lod: None,
                     terrain_binding: None,
                     editor: Default::default(),
                     terrain_patch: None,

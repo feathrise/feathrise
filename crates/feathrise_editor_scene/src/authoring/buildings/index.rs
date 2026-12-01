@@ -224,7 +224,7 @@ mod tests {
             crate::authoring::terrain::tests::test_heightfield_draft(Arc::new(vec![0; 121]));
         let scene_id = draft.scene_id.clone();
         let ordinary = ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,
@@ -242,7 +242,7 @@ mod tests {
         }; // 普通资产仍占扫描预算，但无需构造建筑预设。
         draft.placements.placements = (0..257)
             .map(|index| ScenePlacementRecord {
-                mesh_lod: None,
+                collision_layer: Default::default(), mesh_lod: None,
                 terrain_binding: None,
                 terrain_patch: None,
                 id: format!("ordinary-{index}"),

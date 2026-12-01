@@ -251,7 +251,7 @@ fn adopt(
             group: placement.destination.group.clone().unwrap_or_default(),
             ..default()
         }.into(),
-        mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
+        collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, terrain_patch: None, building_preset_id: None, courtyard: None,
         translation: [0.0; 3], height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
         yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
     };

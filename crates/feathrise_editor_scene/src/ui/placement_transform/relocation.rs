@@ -408,7 +408,7 @@ mod tests {
     /// 构造一条具有非零离地偏移的跟随型资产。
     fn following_record() -> ScenePlacementRecord {
         ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,
@@ -429,7 +429,7 @@ mod tests {
     /// 构造一条只保持世界Y的固定高度资产。
     fn fixed_record() -> ScenePlacementRecord {
         ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

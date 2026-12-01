@@ -62,7 +62,8 @@ pub(crate) struct TerrainObjectsEditorState {
     pub(crate) placement_mode: super::types::CreationPlacementMode,
     /// 尺寸XYZ、sRGB三色和粗糙度；定点单位在请求边界归一为毫米与千分比。
     pub(super) cuboid_creation: [f32; 7],
-    pub(super) cuboid_collision: bool,
+    pub(crate) creation_layer: feathrise_scene_content::CollisionLayerId,
+    pub(crate) cuboid_collision: bool,
     pub(super) point_placement: Option<super::creation_placement::PointPlacement>,
     pub(super) point_query: Option<super::creation_placement::PointQuery>,
     pub(super) placement_mouse_capture: bool,
@@ -99,6 +100,7 @@ impl Default for TerrainObjectsEditorState {
             creation_source: Default::default(),
             placement_mode: Default::default(),
             cuboid_creation: [2.0, 2.0, 2.0, 160.0, 160.0, 160.0, 0.7],
+            creation_layer: Default::default(),
             cuboid_collision: true,
             point_placement: None,
             point_query: None,

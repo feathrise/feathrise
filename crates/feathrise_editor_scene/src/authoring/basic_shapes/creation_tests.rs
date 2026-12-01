@@ -83,7 +83,7 @@ fn author_identity_reopened_legacy_cuboid_keeps_original_through_create_undo_red
     let create = |mut commands: Commands, assets: Res<AssetServer>,
                   mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>| {
         crate::authoring::edit::create_builtin_at(&mut commands, &assets, &mut editor, &mut session,
-            ScenePlacementAssetTarget::DEFAULT_CUBOID, Vec3::new(7.0, 1.0, 2.0)).unwrap()
+            ScenePlacementAssetTarget::DEFAULT_CUBOID, Default::default(), Vec3::new(7.0, 1.0, 2.0)).unwrap()
     };
     let id = app.world_mut().run_system_once(create).unwrap();
     assert_ne!(id, original.id, "重开后的首次创建不能覆盖已保存对象的稳定身份");

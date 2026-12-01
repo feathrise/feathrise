@@ -7,6 +7,7 @@ use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
 #[derive(Clone, Debug)]
 pub(crate) struct CuboidCreationRequest {
     pub(crate) target: ScenePlacementAssetTarget,
+    pub(crate) layer: feathrise_scene_content::CollisionLayerId,
     pub(crate) position: Option<Vec3>,
 }
 
@@ -17,6 +18,7 @@ pub(crate) struct BasicShapeState {
     pub(crate) creation_request: Option<CuboidCreationRequest>,
     pub(crate) creation_identity: Option<(SceneId, u64)>,
     pub(crate) cancel_requested: bool,
+    pub(crate) placement_layer: feathrise_scene_content::CollisionLayerId,
     pub(super) placement_target: Option<ScenePlacementAssetTarget>,
     pub(super) placement_identity: Option<(SceneId, u64)>,
     pub(super) captured_this_frame: bool,

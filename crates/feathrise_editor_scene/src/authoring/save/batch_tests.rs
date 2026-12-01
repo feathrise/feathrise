@@ -473,7 +473,7 @@ fn placement_document(scene_id: &SceneId) -> ScenePlacementsAsset {
         schema_version: SCENE_SCHEMA_VERSION, // 使用当前正式格式版本。
         scene_id: scene_id.clone(),             // 文档身份必须与保存目标场景一致。
         placements: vec![ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

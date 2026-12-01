@@ -46,7 +46,7 @@ fn failed_candidate_keeps_retry_preview_and_late_ready_only_cleans_saved_entity(
         height_offset: 0.0,
     };
     let record = ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None,

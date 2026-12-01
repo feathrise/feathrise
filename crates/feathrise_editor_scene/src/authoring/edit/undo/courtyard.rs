@@ -156,7 +156,7 @@ mod tests {
 
     fn member(id: &str, member_id: &str, x: f32) -> ScenePlacementRecord {
         ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

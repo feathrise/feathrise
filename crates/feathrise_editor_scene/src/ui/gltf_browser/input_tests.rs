@@ -28,7 +28,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
     let record = |id: &str, group: &str| ScenePlacementRecord {
         editor: ScenePlacementEditorMetadata { name: id.into(), group: group.into(), ..default() }.into(),
         id: id.into(), asset_path: "gltf/scene-tree-input-fixture.glb".into(), asset_target: default(),
-        mesh_lod: None, terrain_binding: None, building_preset_id: None, courtyard: None, terrain_patch: None,
+        collision_layer: Default::default(), mesh_lod: None, terrain_binding: None, building_preset_id: None, courtyard: None, terrain_patch: None,
         translation: [0.0; 3], height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
         yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
     };

@@ -337,7 +337,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default())); // 提供AssetServer和基础任务池。
         let scene_id = SceneId::parse("MAP-direct-primitive-hit").expect("测试场景ID合法"); // 稳定场景身份。
         let record = ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

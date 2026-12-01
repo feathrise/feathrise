@@ -499,7 +499,7 @@ pub(super) fn queue_main_glb_shape(
     match target {
         Ok(target) => {
             shapes.creation_request = Some(crate::authoring::basic_shapes::CuboidCreationRequest {
-                target, position: Some(position),
+                layer: Default::default(), target, position: Some(position),
             });
             // 消费发生在下一输入帧，换场景或修订后原创建槽会拒绝旧请求。
             shapes.creation_identity = Some((request.target.scene_id.clone(), request.target.revision));

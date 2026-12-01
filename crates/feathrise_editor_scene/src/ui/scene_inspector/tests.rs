@@ -24,7 +24,7 @@ struct TestFont(Handle<Font>);
 
 fn placement(index: usize) -> ScenePlacementRecord {
     ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         id: format!("instance-{index}"),

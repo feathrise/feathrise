@@ -19,6 +19,7 @@ use bevy::{prelude::*, window::PrimaryWindow};
 pub(super) struct CreationContext<'w, 's> {
     commands: Commands<'w, 's>,
     asset_server: Res<'w, AssetServer>,
+    layers: crate::ui::collision_layers::LayerSelection<'w>,
     browser: ResMut<'w, EditorGltfBrowserState>,
     selection: Option<ResMut<'w, crate::resources::EditorViewportSelectionState>>,
     placements: Option<ResMut<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
@@ -58,6 +59,7 @@ pub(super) fn control_menu(
         && !windows.single().is_ok_and(|window| !window.focused)
         && session.draft.as_ref().is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
     let stale = state.placement_identity.is_some() && (state.placement_target(&session).is_none()
+        || !context.layers.available(state.placement_layer)
         || !meshes.creation_source.is_builtin()
         || state.placement_target.as_ref().is_some_and(|target|
             matches!(target, feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open())
@@ -88,12 +90,16 @@ pub(super) fn control_menu(
     {
         return;
     }
+    if !context.layers.available(request.layer) {
+        editor.status = "该碰撞层已删除或正在删除，请重新选择".into();
+        return;
+    }
     state.captured_this_frame = true; // 创建按钮的释放不能同时落到视口。
     state.work_plane = None;
     if let Some(position) = request.position {
         let light = super::super::local_lights::parameters(&request.target).is_some();
         if let Some(id) = edit::create_builtin_at(&mut context.commands, &context.asset_server,
-            &mut editor, &mut session, request.target, position)
+            &mut editor, &mut session, request.target, request.layer, position)
         {
             super::select_created(id, &session, &mut context.browser, context.placements.as_deref_mut(), context.candidates.as_deref_mut());
             if let Some(selection) = context.selection.as_deref_mut() { selection.clear_vegetation_selection(); }
@@ -109,6 +115,7 @@ pub(super) fn control_menu(
     let draft = session.draft.as_ref().expect("上方资格已经确认草稿");
     state.placement_identity = Some((draft.scene_id.clone(), session.revision));
     let label = super::creation_label(&request.target);
+    state.placement_layer = request.layer;
     state.placement_target = Some(request.target); // 后续面板调整不得改写已武装点放的规格。
     editor.selected_asset = Some(CUBOID_SELECTION.into());
     editor.tool = EditorTool::PlaceAsset;

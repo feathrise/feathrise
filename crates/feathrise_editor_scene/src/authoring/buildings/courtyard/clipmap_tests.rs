@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 fn record(id: &str, xz: f32, preset: Option<&BuildingPresetDescriptor>) -> ScenePlacementRecord {
     ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None,
