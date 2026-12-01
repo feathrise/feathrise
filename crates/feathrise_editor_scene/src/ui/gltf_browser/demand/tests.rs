@@ -7,7 +7,7 @@ use crate::authoring::placement_structure_differs;
 
 fn water_record(id: &str, asset_path: &str) -> ScenePlacementRecord {
     ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None,

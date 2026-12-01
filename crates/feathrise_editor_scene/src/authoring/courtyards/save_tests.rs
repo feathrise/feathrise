@@ -41,7 +41,7 @@ fn member(id: &str, x: f32) -> ScenePlacementRecord {
         water_surfaces: Vec::new(),
         terrain_binding: None,
         terrain_patch: None,
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         editor: default(),
     }
 }

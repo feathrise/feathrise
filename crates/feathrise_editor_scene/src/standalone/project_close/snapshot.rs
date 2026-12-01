@@ -12,6 +12,7 @@ pub(super) fn collect(world: &World) -> (ProjectCloseSnapshot, Vec<SaveItem>) {
     let mut snapshot = ProjectCloseSnapshot::default();
     let mut items = Vec::new();
     scene_pending(world, &mut snapshot);
+    if any::<ui::collision_layers::Panel>(world, |p| p.writing()) { snapshot.pending("正在保存工程碰撞配置"); }
     input_blocker(world, &mut snapshot);
     if let Some(blender) = world.get_resource::<authoring::blender_mesh::BlenderMeshSession>() {
         if blender.close_pending() {

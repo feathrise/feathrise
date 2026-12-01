@@ -364,7 +364,7 @@ pub(crate) fn refresh_owned_portal_preview(
 /// 显式坐标创建以世界中心为准，不读取隐藏视口或替作者补贴地偏移。
 pub(super) fn create_builtin_at(
     commands: &mut Commands, asset_server: &AssetServer, editor: &mut SceneEditorState,
-    session: &mut EditorAuthoringSession, target: ScenePlacementAssetTarget, position: Vec3,
+    session: &mut EditorAuthoringSession, target: ScenePlacementAssetTarget, collision_layer: feathrise_scene_content::CollisionLayerId, position: Vec3,
 ) -> Option<String> {
     if !target.is_builtin() || target.validate().is_err() || !position.is_finite() {
         return None;
@@ -375,7 +375,7 @@ pub(super) fn create_builtin_at(
     let id = next_author_id(session, "placement");
     let label = super::basic_shapes::creation_label(&target);
     let mut record = ScenePlacementRecord {
-        mesh_lod: None, terrain_binding: None, editor: Default::default(), terrain_patch: None,
+        collision_layer, mesh_lod: None, terrain_binding: None, editor: Default::default(), terrain_patch: None,
         id: id.clone(), asset_path: String::new(), asset_target: target,
         building_preset_id: None, courtyard: None, translation: position.to_array(),
         height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
@@ -407,6 +407,7 @@ pub(super) fn create_builtin_at(
 pub(crate) struct PlacementViewportContext<'w> {
     mesh_snap: Option<ResMut<'w, crate::viewport::snapping::MeshSnapCursor>>,
     shapes: Option<Res<'w, super::basic_shapes::BasicShapeState>>,
+    collision_layers: crate::ui::collision_layers::LayerSelection<'w>,
     browser: Option<ResMut<'w, crate::ui::gltf_browser::EditorGltfBrowserState>>,
     sidebars: Option<ResMut<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     selection: Option<ResMut<'w, crate::resources::EditorViewportSelectionState>>,
@@ -484,7 +485,9 @@ pub(crate) fn place_from_viewport(
         return;
     }
     let cuboid_target = if super::basic_shapes::is_cuboid_selection(&editor) {
-        let Some(target) = context.shapes.as_deref().and_then(|state| state.placement_target(&session)) else {
+        let Some(state) = context.shapes.as_deref() else { return; };
+        if !context.collision_layers.available(state.placement_layer) { return; }
+        let Some(target) = state.placement_target(&session) else {
             return; // 参数和场景修订在开始点放时冻结，迟到真实地面结果不能替新场景创建。
         };
         Some(target)
@@ -690,7 +693,7 @@ pub(crate) fn place_from_viewport(
             };
             let builtin = asset_target.is_builtin();
             let mut record = ScenePlacementRecord {
-                mesh_lod: None,
+                collision_layer: if builtin { context.shapes.as_deref().map(|s| s.placement_layer).unwrap_or_default() } else { Default::default() }, mesh_lod: None,
                 terrain_binding: None,
                 editor: Default::default(),
                 terrain_patch: None,

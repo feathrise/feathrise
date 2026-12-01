@@ -17,7 +17,7 @@ fn selection() -> EditorGltfMeshSelection {
 
 fn record() -> ScenePlacementRecord {
     ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None,

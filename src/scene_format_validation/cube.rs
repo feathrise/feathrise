@@ -46,6 +46,7 @@ pub(super) struct Probe {
     adopted_since: Option<Instant>,
     after_framed: bool,
     tree_focus: TreeFocusProbe,
+    collision: super::collisions::Probe,
 }
 
 impl Probe {
@@ -54,7 +55,7 @@ impl Probe {
             reopen, phase: Phase::Frame, record: None,
             pending: None, capture_attempt: 0, stable_frames: 0,
             rev_before: 0, save_before: 0, adopted_since: None, after_framed: false,
-            tree_focus: TreeFocusProbe::default(),
+            tree_focus: TreeFocusProbe::default(), collision: Default::default(),
         }
     }
 
@@ -67,10 +68,12 @@ impl Probe {
         directory: &Path,
         proof: &mut Value,
     ) -> Result<bool, String> {
-        if !standalone::preview_ready_for(world, scene.as_str()) {
-            return Ok(false);
-        }
+        let viewport_ready = standalone::preview_ready_for(world, scene.as_str());
+        if !viewport_ready && (self.reopen.is_some() || !super::collision_probe()) { return Ok(false); }
         let record = author::draft_record(world, scene).ok_or("目标草稿没有恰好一个立方体")?;
+        // 碰撞配置占用中央标签时场景相机会暂停；全局表单应能独立运行。
+        if super::collision_probe() && !self.collision.advance(world, &record, self.reopen.is_some(), pulse, directory, proof)? { return Ok(false); }
+        if !viewport_ready { return Ok(false); }
         if record.asset_target != ScenePlacementAssetTarget::DEFAULT_CUBOID
             || record.translation != [0.0; 3]
             || record.editor.hidden

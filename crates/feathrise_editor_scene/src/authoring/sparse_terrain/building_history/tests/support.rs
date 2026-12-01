@@ -33,7 +33,7 @@ pub(super) fn fixture() -> (
     draft.terrain_editing_index = None;
     draft.heights = None;
     let record = ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None,

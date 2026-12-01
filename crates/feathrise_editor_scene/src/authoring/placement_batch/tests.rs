@@ -15,7 +15,7 @@ mod model_vegetation;
 
 fn record(id: &str, x: f32) -> ScenePlacementRecord {
     ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None, // 剪贴板普通资产夹具不携带体积地形。

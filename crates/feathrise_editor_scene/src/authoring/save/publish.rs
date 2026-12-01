@@ -308,7 +308,7 @@ mod tests {
             schema_version: SCENE_SCHEMA_VERSION,
             scene_id: scene_id.clone(),
             placements: vec![ScenePlacementRecord {
-                mesh_lod: None,
+                collision_layer: Default::default(), mesh_lod: None,
                 terrain_binding: None,
                 editor: Default::default(),
                 terrain_patch: None,

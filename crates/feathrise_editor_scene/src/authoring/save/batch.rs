@@ -190,6 +190,14 @@ pub(super) async fn save_draft_with_volumes(
     } else { None };
     let root = workspace_asset_root();
     let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?; // 与AI及预设删除同源串行保护引用。
+    if draft.placements.placements.iter().any(|p| !p.collision_layer.is_world()) {
+        let catalog = feathrise_scene_content::CollisionCatalog::read(&root)?;
+        for record in &draft.placements.placements {
+            if catalog.layer(record.collision_layer).is_none() {
+                return Err(format!("对象 {} 的碰撞层已删除，请重新选择碰撞层", record.id).into());
+            }
+        }
+    }
     if !draft.manifest.subscenes.is_empty() {
         let catalog_path = root.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH);
         let bytes = std::fs::read(&catalog_path).map_err(|e| format!("读取子场景引用目录失败：{e}"))?;

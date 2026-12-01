@@ -276,6 +276,7 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
             if shapes.creation_request.is_some() { return Err("原网格创建槽已经占用".into()); }
             shapes.creation_identity = Some((map.clone(), revision));
             shapes.creation_request = Some(CuboidCreationRequest {
+                layer: Default::default(),
                 target: ScenePlacementAssetTarget::DEFAULT_CUBOID, position: Some(Vec3::from_array(POSITION)),
             });
         }

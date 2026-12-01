@@ -246,7 +246,7 @@ impl Plan {
                     courtyard: None,
                     water_surfaces: Vec::new(),
                     editor: default(),
-                    mesh_lod: None,
+                    collision_layer: Default::default(), mesh_lod: None,
                     terrain_binding: None,
                     terrain_patch: None,
                 };

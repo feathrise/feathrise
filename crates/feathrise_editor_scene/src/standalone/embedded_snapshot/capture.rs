@@ -314,7 +314,7 @@ fn append_placements(
                 return Err(format!("摆放 {} 的地形洞口超过正式格式预算", record.id));
             }
             target.push(ScenePlacementRecord {
-                mesh_lod: record.mesh_lod,
+                collision_layer: record.collision_layer, mesh_lod: record.mesh_lod,
                 terrain_binding: record.terrain_binding.clone(),
                 editor: record.editor.clone(),
                 terrain_patch: record.terrain_patch.clone(),

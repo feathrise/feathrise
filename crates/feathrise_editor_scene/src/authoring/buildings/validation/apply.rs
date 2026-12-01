@@ -310,7 +310,7 @@ fn apply_created_building(
     let scene_id = request.identity.scene_id.clone();
     let id = next_author_id(session, "building");
     let record = ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: validated.terrain_binding.clone(),
         editor: Default::default(),
         terrain_patch: None,
@@ -668,7 +668,7 @@ mod tests {
             let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
             draft.manifest.terrain.kind = SceneTerrainKind::SparseClipmap;
             let source = ScenePlacementRecord {
-                mesh_lod: None,
+                collision_layer: Default::default(), mesh_lod: None,
                 terrain_binding: None,
                 editor: Default::default(),
                 terrain_patch: None,

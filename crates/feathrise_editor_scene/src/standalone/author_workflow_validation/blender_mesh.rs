@@ -100,6 +100,7 @@ pub(in crate::standalone) fn begin(world: &mut World, original: ScenePlacementRe
     if shapes.creation_request.is_some() { return Err("原网格创建槽已占用".into()); }
     shapes.creation_identity = Some(identity);
     shapes.creation_request = Some(CuboidCreationRequest {
+        layer: Default::default(),
         target: ScenePlacementAssetTarget::DEFAULT_CUBOID,
         position: Some(Vec3::from_array(PEER_POSITION)),
     });

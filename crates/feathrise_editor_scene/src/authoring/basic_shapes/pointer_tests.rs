@@ -32,7 +32,7 @@ fn request(app: &mut App, position: Option<Vec3>) {
     let identity = { let session = app.world().resource::<EditorAuthoringSession>(); (session.draft.as_ref().unwrap().scene_id.clone(), session.revision) };
     let mut state = app.world_mut().resource_mut::<BasicShapeState>();
     state.creation_identity = Some(identity);
-    state.creation_request = Some(CuboidCreationRequest { target: ScenePlacementAssetTarget::Cuboid {
+    state.creation_request = Some(CuboidCreationRequest { layer: Default::default(), target: ScenePlacementAssetTarget::Cuboid {
         size_mm: [3000, 4000, 5000], color_srgb: [100, 150, 200], roughness_milli: 250, collision: false,
     }, position });
 }
@@ -156,4 +156,39 @@ fn stale_creation_request_cannot_be_adopted_by_a_new_author_revision() {
     app.update();
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     assert!(app.world().resource::<BasicShapeState>().creation_request.is_none());
+}
+
+#[test]
+fn collision_layers_from_mesh_creation_reach_plane_and_cuboid_records() {
+    use crate::ui::terrain_objects::{CreationPlacementMode, CreationSource, TerrainObjectsEditorState};
+    for source in [CreationSource::Plane, CreationSource::Cuboid] {
+        let (mut app, _) = page();
+        let mut catalog = feathrise_scene_content::CollisionCatalog::default();
+        let layer = catalog.add("地板").unwrap();
+        app.insert_resource(catalog);
+        {
+            let mut meshes = app.world_mut().resource_mut::<TerrainObjectsEditorState>();
+            meshes.creation_source = source;
+            meshes.placement_mode = CreationPlacementMode::Coordinates;
+            meshes.creation_layer = layer;
+            meshes.cuboid_collision = true;
+        }
+        let values = app.world().resource::<TerrainObjectsEditorState>().creation;
+        crate::ui::terrain_objects::validation_request_creation(app.world_mut(), source, values).unwrap();
+        app.update();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let record = session.draft.as_ref().unwrap().placements.placements.first()
+            .unwrap_or_else(|| panic!("网格未创建：{}", app.world().resource::<SceneEditorState>().status));
+        assert_eq!(record.collision_layer, layer);
+        assert_eq!(crate::authoring::mesh_collision_enabled(&record.asset_target), Some(true));
+        assert_eq!(matches!(record.asset_target, ScenePlacementAssetTarget::EditableMesh { .. }), source == CreationSource::Plane);
+
+        crate::ui::terrain_objects::validation_request_creation(app.world_mut(), source, values).unwrap();
+        app.world_mut().resource_mut::<TerrainObjectsEditorState>().placement_mode = CreationPlacementMode::Viewport;
+        app.update();
+        assert_eq!(app.world().resource::<BasicShapeState>().placement_layer, layer);
+        app.world_mut().resource_mut::<feathrise_scene_content::CollisionCatalog>().remove(layer).unwrap();
+        app.update();
+        assert!(app.world().resource::<BasicShapeState>().placement_target.is_none());
+    }
 }

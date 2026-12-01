@@ -95,6 +95,7 @@ pub fn request_cuboid(world: &mut World, position: [f32; 3]) -> Result<(), Strin
     }
     shapes.creation_identity = Some((SceneId::parse("M1-SAMPLE")?, before.revision));
     shapes.creation_request = Some(CuboidCreationRequest {
+        layer: Default::default(),
         target: ScenePlacementAssetTarget::DEFAULT_CUBOID,
         position: Some(Vec3::from_array(position)),
     });

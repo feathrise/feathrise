@@ -193,6 +193,42 @@ pub enum EditorCommand {
     },
 }
 
+impl EditorCommand {
+    /// 引用面板对不同历史载荷逐条读，包含批量复制和删除，避免在一帧摊开整组。
+    pub(crate) fn placement_snapshot(&self, index: usize) -> Option<&ScenePlacementRecord> {
+        match self {
+            Self::PlacementAdded(r) | Self::PlacementRemoved { record: r, .. } => (index == 0).then_some(r),
+            Self::PlacementChanged { before, after, .. } => [before, after].get(index).copied(),
+            Self::BuildingTerrainChanged(change) => change.placement.snapshot(index),
+            Self::BuildingSparseTerrainChanged(change) => change.placement.snapshot(index),
+            Self::CourtyardBatch(batch) => {
+                if let Some(r) = batch.added.get(index) { return Some(r); }
+                let index = index - batch.added.len();
+                if let Some((_, r)) = batch.removed.get(index) { return Some(r); }
+                let index = index - batch.removed.len();
+                let (_, before, after) = batch.changed.get(index / 2)?;
+                Some(if index % 2 == 0 { before } else { after })
+            }
+            Self::VolumeSculptChanged(change) => match index {
+                0 => Some(&change.after.record),
+                1 => change.before.as_ref().map(|v| &v.record),
+                _ => None,
+            },
+            Self::TerrainCanvas { command, .. } | Self::RootWater(command) => command.placement_snapshot(index),
+            _ => None,
+        }
+    }
+}
+
+impl BuildingPlacementChange {
+    fn snapshot(&self, index: usize) -> Option<&ScenePlacementRecord> {
+        match self {
+            Self::Added { record, .. } => (index == 0).then_some(record),
+            Self::Changed { before, after, .. } => [before, after].get(index).copied(),
+        }
+    }
+}
+
 /// 对象管理历史只保存轻量Arc字段差分，预先计费避免每次历史裁剪重扫全组。
 #[derive(Clone)]
 pub struct SceneObjectBatchChange {
@@ -1059,7 +1095,7 @@ mod tests {
     #[test]
     fn placement_water_changes_share_the_bounded_water_history() {
         let mut before = ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,
@@ -1099,7 +1135,7 @@ mod tests {
     #[test]
     fn pure_placement_transform_does_not_consume_water_history_budget() {
         let before = ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,
@@ -1133,7 +1169,7 @@ mod tests {
     #[test]
     fn placement_structure_commands_with_water_use_the_same_budget() {
         let mut record = ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: Default::default(),
             terrain_patch: None,

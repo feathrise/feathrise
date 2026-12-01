@@ -10,7 +10,7 @@ use crate::resources::SceneEditorState; // 验证无净变化时恢复进入拖�
 fn record_and_target() -> (ScenePlacementRecord, PlacementWaterNumericTarget) {
     let scene_id = SceneId::parse("MAP-numeric-water").expect("测试场景ID必须合法"); // 稳定场景身份用于模拟作者焦点冻结。
     let record = ScenePlacementRecord {
-        mesh_lod: None,
+        collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None,
         editor: Default::default(),
         terrain_patch: None,

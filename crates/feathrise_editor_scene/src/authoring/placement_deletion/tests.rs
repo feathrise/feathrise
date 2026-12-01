@@ -11,7 +11,7 @@ fn fixture() -> (App, SceneId, feathrise_scene_content::ScenePlacementRecord) {
         id: "deleted".to_owned(), asset_path: "gltf/test.glb".to_owned(), asset_target: Default::default(),
         building_preset_id: None, courtyard: None, translation: [0.; 3],
         height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.,
-        yaw_degrees: 0., scale: [1.; 3], water_surfaces: Vec::new(), mesh_lod: None,
+        yaw_degrees: 0., scale: [1.; 3], water_surfaces: Vec::new(), collision_layer: Default::default(), mesh_lod: None,
         terrain_binding: None, editor: Default::default(), terrain_patch: None,
     };
     draft.placements.placements.clear();

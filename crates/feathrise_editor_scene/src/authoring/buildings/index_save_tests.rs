@@ -149,7 +149,7 @@ fn add_clipmap(app: &mut App, with_house: bool) {
     draft.terrain_ground = None; // 对齐正式新增采用：定义已完整写入，新查询源尚未原子采用。
     if with_house {
         draft.placements.placements.push(ScenePlacementRecord {
-            mesh_lod: None,
+            collision_layer: Default::default(), mesh_lod: None,
             terrain_binding: None,
             editor: default(),
             terrain_patch: None,
