@@ -11,6 +11,7 @@ use super::{
     control::{SearchGate, busy},
     resources::AssetSearchState,
     types::*,
+    workspace::ReferenceWorkspace,
 };
 use crate::resources::SceneEditorState;
 use bevy::{
@@ -29,12 +30,23 @@ pub(super) fn identity_matches(identity: &ContentIdentity, doc: &Document) -> bo
     }
 }
 
+fn session<'a>(
+    browser: Mut<'a, AssetSearchState>,
+    center: Option<Mut<'a, ReferenceWorkspace>>,
+    pending: impl Fn(&AssetSearchState) -> bool,
+) -> Mut<'a, AssetSearchState> {
+    center.filter(|tab| pending(&tab.search))
+        .map_or(browser, |tab| tab.map_unchanged(|tab| &mut tab.search))
+}
+
 pub(super) fn prepare(
     editor: Res<SceneEditorState>,
     gate: SearchGate,
     mut documents: ResMut<DocumentState>,
     mut state: ResMut<AssetSearchState>,
+    mut references: Option<ResMut<ReferenceWorkspace>>,
 ) {
+    let mut state = session(state.reborrow(), references.as_mut().map(ResMut::reborrow), |state| state.jump.is_some());
     let Some(jump) = &state.jump else {
         return;
     };
@@ -72,6 +84,7 @@ pub(super) fn select(
     gate: SearchGate,
     documents: Res<DocumentState>,
     mut state: ResMut<AssetSearchState>,
+    mut references: Option<ResMut<ReferenceWorkspace>>,
     inputs: Query<&EditableText, Without<DocumentSource>>,
     mut sources: Query<(Entity, &DocumentSource, &mut EditableText)>,
     mut labels: Query<(&SearchLabel, &mut Text)>,
@@ -79,6 +92,7 @@ pub(super) fn select(
     mut layout: ResMut<LayoutCx>,
     mut focus: ResMut<InputFocus>,
 ) {
+    let mut state = session(state.reborrow(), references.as_mut().map(ResMut::reborrow), |state| state.jump.is_some());
     if state.jump.is_none() {
         return;
     }
@@ -134,6 +148,7 @@ pub(super) fn select(
 pub(super) fn reveal(
     documents: Res<DocumentState>,
     mut state: ResMut<AssetSearchState>,
+    mut references: Option<ResMut<ReferenceWorkspace>>,
     mut sources: Query<(
         Entity,
         &DocumentSource,
@@ -143,6 +158,7 @@ pub(super) fn reveal(
         &mut DocumentScrollState,
     )>,
 ) {
+    let mut state = session(state.reborrow(), references.as_mut().map(ResMut::reborrow), |state| state.reveal.is_some());
     if state.reveal.is_none() {
         return;
     }

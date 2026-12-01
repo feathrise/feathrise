@@ -4,6 +4,10 @@ use bevy::prelude::*;
 
 #[derive(Component, Default, Clone)]
 pub struct SearchBody;
+#[derive(Component)]
+pub struct ReferencePanel;
+#[derive(Component, Default, Clone)]
+pub struct SearchBrowserControl;
 #[derive(Component, Default, Clone)]
 pub struct SearchResults;
 #[derive(Component, Default, Clone)]

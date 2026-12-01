@@ -2,6 +2,7 @@
 
 use super::super::{resources::DocumentState, source};
 use super::{components::*, resources::AssetSearchState, types::*, worker};
+use super::workspace::{PanelScope, ReferenceWorkspace};
 use crate::{
     resources::*,
     ui::{
@@ -87,6 +88,22 @@ pub(in super::super) fn busy(text: &EditableText) -> bool {
     text.is_composing() || text.pending_paste.is_some() || !text.pending_edits.is_empty()
 }
 
+fn queue_path_query(state: &mut AssetSearchState, documents: &DocumentState) {
+    state.reference_requested = false;
+    state.hint = if state.missing_assets { "正在检查资产路径…可取消" } else { "正在查看直接引用…可取消" }.into();
+    state.pending = Some(SearchRequest {
+        ticket: state.ticket, root: documents.root.clone(), folder: String::new(),
+        query: state.reference_target.clone().unwrap_or_default(), references: true, missing_assets: state.missing_assets,
+        filters: Vec::new(), case_sensitive: true, whole_word: false,
+        // 两类路径查询在输入确认后才共享资产根内的草稿，仍由同一后台槽执行。
+        drafts: documents.documents.iter().filter(|doc| !source::is_project(&doc.path)).map(|doc| Draft {
+            stamp: DraftStamp { key: doc.source_key(), revision: doc.revision },
+            text: doc.source.clone(), dirty: doc.dirty(),
+        }).collect(),
+        cancel: AssetSearchState::cancellation(),
+    });
+}
+
 pub(super) fn input(
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
@@ -100,13 +117,14 @@ pub(super) fn input(
     gate: SearchGate,
     fields: Query<(Entity, &SearchField, &EditableText)>,
     inputs: Query<&EditableText>,
-    buttons: Query<(&feathrise_editor_ui::EditorButtonClick, &SearchAction, Option<&BrowserButton>), Changed<feathrise_editor_ui::EditorButtonClick>>,
+    buttons: Query<(Entity, &feathrise_editor_ui::EditorButtonClick, &SearchAction, Option<&BrowserButton>), Changed<feathrise_editor_ui::EditorButtonClick>>,
     mut outer_scrolls: Query<
         &mut ScrollPosition,
         With<crate::components::SceneEditorLeftPanelScroll>,
     >,
     (mut external, mut file_commands): (MessageWriter<crate::ui::external_files::OpenExternalFile>,
         Option<ResMut<Messages<crate::ui::file_manager::FileManagerCommand>>>),
+    (mut references, scope): (Option<ResMut<ReferenceWorkspace>>, PanelScope),
 ) {
     let search_window = gate.floating.as_ref().and_then(|browser| browser.search_window());
     let hosted = search_window.is_some();
@@ -122,8 +140,11 @@ pub(super) fn input(
     let block_input = gate.browser_blocked(&editor);
     let floating_input = hosted && !block_input
         && gate.floating.as_ref().is_some_and(|browser| browser.accepts_service_input());
-    let form_input = !block_input && (!hosted || floating_input);
-    if gate.followup_blocked(&editor) {
+    let followup_blocked = gate.followup_blocked(&editor);
+    let form_input = !followup_blocked && !block_input && (!hosted || floating_input);
+    let reference_input = references.as_ref().is_some_and(|tab| tab.active(workspace.active_tab))
+        && !gate.blocked(&editor);
+    if followup_blocked {
         if (state.reference_requested && (!editor.open || editor.close_requested || editor.pending_scene_transition.is_some()))
             || state.pending.is_some()
             || state.jump.is_some()
@@ -142,13 +163,13 @@ pub(super) fn input(
         {
             focus.clear();
         }
-        return;
     }
     if !shown && focus.get().is_some_and(|entity| fields.contains(entity)) {
         focus.clear();
     }
     if form_input && shown && !state.path_query() {
-        for (_, field, input) in &fields {
+        for (entity, field, input) in &fields {
+            if scope.is_reference(entity) { continue; }
             let value = input.value().to_string();
             let old = match field {
                 SearchField::Query => &state.query,
@@ -166,49 +187,46 @@ pub(super) fn input(
     if inputs.iter().any(busy) {
         return;
     }
-    if state.reference_requested && state.path_query() {
-        // 右键菜单先冻结短路径，输入资格恢复后才共享至多8份已确认草稿；沿用唯一搜索槽。
-        state.reference_requested = false;
-        state.hint = if state.missing_assets { "正在检查资产路径…可取消" } else { "正在查看直接引用…可取消" }.into();
-        state.pending = Some(SearchRequest {
-            ticket: state.ticket, root: documents.root.clone(), folder: String::new(),
-            query: state.reference_target.clone().unwrap_or_default(), references: true, missing_assets: state.missing_assets,
-            filters: Vec::new(), case_sensitive: true, whole_word: false,
-            // 工程源码与资产共用会话容量，但资产查询只冻结其自身受检根内的草稿。
-            drafts: documents.documents.iter().filter(|doc| !source::is_project(&doc.path)).map(|doc| Draft {
-                stamp: DraftStamp { key: doc.source_key(), revision: doc.revision },
-                text: doc.source.clone(), dirty: doc.dirty(),
-            }).collect(),
-            cancel: AssetSearchState::cancellation(),
-        });
+    if !followup_blocked && state.reference_requested && state.path_query() {
+        queue_path_query(&mut state, &documents);
         if !hosted {
             for mut scroll in &mut outer_scrolls { scroll.y = 0.0; }
         }
         focus.clear();
     }
-    if !form_input { return; }
+    // 已从文件浮窗受理的查询不受悬停影响；中央按钮仍服从正常鼠标归属。
+    if !gate.blocked_with_mouse(&editor, false) && let Some(tab) = references.as_mut()
+        && tab.search.reference_requested && tab.search.reference_root.as_deref() == Some(documents.asset_root())
+    {
+        queue_path_query(&mut tab.search, &documents);
+    }
+    if !form_input && !reference_input { return; }
     let mut actions: Vec<_> = buttons
         .iter()
-        .filter_map(|(interaction, action, toolbar)| {
+        .filter_map(|(entity, interaction, action, toolbar)| {
             if !interaction.is_clicked() { return None; }
+            if scope.is_reference(entity) {
+                return reference_input.then_some((*action, false, true));
+            }
+            if !form_input { return None; }
             if let Some(toolbar) = toolbar {
                 if search_window != Some(toolbar.window) { return None; }
                 // 浮窗工具显式选择同一表单的模式与宿主。移交给另一窗时不能反转已打开的状态。
                 let action = if *action == SearchAction::Toggle { SearchAction::TextSearch } else { *action };
-                Some((action, true))
+                Some((action, true, false))
             } else if hosted && matches!(action, SearchAction::Toggle | SearchAction::MissingAssets) {
                 None // 固定工具须先显式收回表单，不能改写浮窗的模式。
             } else {
-                Some((*action, false))
+                Some((*action, false, false))
             }
         })
         .collect();
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    if ctrl && shift && keys.just_pressed(KeyCode::KeyF) {
+    if form_input && ctrl && shift && keys.just_pressed(KeyCode::KeyF) {
         if state.path_query() { state.text_search(); }
         if !state.open {
-            actions.push((SearchAction::Toggle, false));
+            actions.push((SearchAction::Toggle, false, false));
         }
         if !hosted {
             // 固定栏搜索只打开左侧资产导航，不覆盖对象/文件属性意图。
@@ -223,27 +241,40 @@ pub(super) fn input(
         }
         if let Some((entity, _, _)) = fields
             .iter()
-            .find(|(_, kind, _)| **kind == SearchField::Query)
+            .find(|(entity, kind, _)| **kind == SearchField::Query && !scope.is_reference(*entity))
         {
             focus.set(entity, FocusCause::Navigated);
         }
         keys.clear_just_pressed(KeyCode::KeyF); // 与当前文件Ctrl+F共享实体键盘，先消费组合边沿。
     }
-    if shown && focus.get().is_some_and(|entity| fields.contains(entity)) {
+    if form_input && shown && focus.get().is_some_and(|entity| fields.contains(entity)) {
         if keys.just_pressed(KeyCode::Enter) {
-            actions.push((SearchAction::Submit, false));
+            actions.push((SearchAction::Submit, false, false));
             keys.clear_just_pressed(KeyCode::Enter);
         }
         if keys.just_pressed(KeyCode::Escape) {
-            actions.push((SearchAction::Toggle, false));
+            actions.push((SearchAction::Toggle, false, false));
             keys.clear_just_pressed(KeyCode::Escape);
         }
     }
     // 子按钮和所属结果行可能在同一帧报告释放，只执行子按钮的重新关联操作。
-    if actions.iter().any(|(a, _)| matches!(a, SearchAction::Relink { .. })) {
-        actions.retain(|(a, _)| !matches!(a, SearchAction::Row { .. }));
+    if actions.iter().any(|(a, _, _)| matches!(a, SearchAction::Relink { .. })) {
+        actions.retain(|(a, _, center)| *center || !matches!(a, SearchAction::Row { .. }));
     }
-    for (action, window_tool) in actions {
+    for (action, window_tool, center) in actions {
+        let shown = center || shown;
+        if let SearchAction::ChooseEditor(ide) = action {
+            if shown && gate.available.installed(ide) {
+                state.preferred_editor = Some(ide);
+            }
+            continue;
+        }
+        let preferred_editor = state.selected_editor(&gate.available);
+        let mut state = if center {
+            references.as_mut().unwrap().reborrow().map_unchanged(|tab| &mut tab.search)
+        } else {
+            state.reborrow()
+        };
         if !matches!(action, SearchAction::Toggle | SearchAction::TextSearch | SearchAction::MissingAssets) && !state.open {
             continue;
         }
@@ -265,7 +296,7 @@ pub(super) fn input(
             }
             SearchAction::TextSearch => {
                 state.text_search();
-                if let Some((entity, _, _)) = fields.iter().find(|(_, kind, _)| **kind == SearchField::Query) {
+                if let Some((entity, _, _)) = fields.iter().find(|(entity, kind, _)| **kind == SearchField::Query && !scope.is_reference(*entity)) {
                     focus.set(entity, FocusCause::Navigated);
                 }
             }
@@ -279,7 +310,7 @@ pub(super) fn input(
                 if state.open && !state.path_query() {
                     if let Some((entity, _, _)) = fields
                         .iter()
-                        .find(|(_, kind, _)| **kind == SearchField::Query)
+                        .find(|(entity, kind, _)| **kind == SearchField::Query && !scope.is_reference(*entity))
                     {
                         focus.set(entity, FocusCause::Navigated);
                     }
@@ -360,9 +391,6 @@ pub(super) fn input(
                     cancel: AssetSearchState::cancellation(),
                 });
             }
-            SearchAction::ChooseEditor(ide) if shown && gate.available.installed(ide) => {
-                state.preferred_editor = Some(ide); // 只选打开工具；不取消查询、不重新扫描、不触碰草稿。
-            }
             SearchAction::External { ticket, index, editor: ide, in_project }
                 if ticket == state.ticket && gate.available.installed(ide) =>
             {
@@ -402,7 +430,7 @@ pub(super) fn input(
                 let file = &result.files[*file];
                 if let ContentIdentity::ProjectSource(digest) = &file.identity {
                     use crate::ui::external_files::{ExternalFileAction, OpenExternalFile};
-                    if let Some(ide) = state.selected_editor(&gate.available) {
+                    if let Some(ide) = preferred_editor {
                         let hit = &file.hits[*hit];
                         external.write(OpenExternalFile { path: file.path.clone(), has_draft: false,
                             action: ExternalFileAction::ProjectSource { editor: ide, line: hit.line, column: hit.column, digest: *digest, in_project: true } });
@@ -439,8 +467,9 @@ pub(super) fn scroll(
     layout: Option<Res<SceneEditorLayoutState>>,
     gate: SearchGate,
     mut state: ResMut<AssetSearchState>,
+    (mut references, workspace, scope): (Option<ResMut<ReferenceWorkspace>>, Option<Res<VegetationPresetEditorState>>, PanelScope),
     mut views: Query<
-        (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
+        (Entity, &RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         With<SearchResults>,
     >,
 ) {
@@ -459,21 +488,27 @@ pub(super) fn scroll(
         })
         .sum();
     let hosted = gate.floating.as_ref().is_some_and(|browser| browser.search_window().is_some());
-    if !state.open
-        || !editor.open
-        || (!hosted
-            && (!sidebar.assets_browser_visible() || layout.as_ref().is_some_and(|layout| !layout.content_shown())))
-        || gate.browser_blocked(&editor)
-        || (hosted
-            && !gate.floating.as_ref().is_some_and(|browser| browser.accepts_service_mouse()))
-    {
-        return;
-    }
-    let count = state.current().map_or(0, |result| result.rows.len());
-    for (cursor, node, mut scroll) in &mut views {
-        if state.reset_scroll {
+    let browser_input = state.open && !gate.browser_blocked(&editor)
+        && if hosted {
+            gate.floating.as_ref().is_some_and(|browser| browser.accepts_service_mouse())
+        } else {
+            sidebar.assets_browser_visible() && layout.as_ref().is_none_or(|layout| layout.content_shown())
+        };
+    let center_input = references.as_ref().zip(workspace.as_ref())
+        .is_some_and(|(tab, workspace)| tab.active(workspace.active_tab)) && !gate.blocked(&editor);
+    for (entity, cursor, node, mut scroll) in &mut views {
+        let mut session = if scope.is_reference(entity) {
+            if !center_input { continue; }
+            references.as_mut().unwrap().reborrow().map_unchanged(|tab| &mut tab.search)
+        } else {
+            if !browser_input { continue; }
+            state.reborrow()
+        };
+        if session.reset_scroll {
             scroll.y = 0.0;
+            session.reset_scroll = false;
         }
+        let count = session.current().map_or(0, |result| result.rows.len());
         if delta != 0.0 && cursor.cursor_over() && count > 0 {
             let height = node.size().y * node.inverse_scale_factor();
             scroll.y = (scroll.y + delta).clamp(
@@ -482,8 +517,5 @@ pub(super) fn scroll(
             );
             state.wheel_owned = true;
         }
-    }
-    if state.reset_scroll {
-        state.reset_scroll = false;
     }
 }

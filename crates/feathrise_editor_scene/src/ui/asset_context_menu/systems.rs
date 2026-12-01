@@ -65,7 +65,7 @@ pub(super) fn control_menu(
     mut project_copies: Option<ResMut<Messages<CopyProjectPath>>>,
     mut external: MessageWriter<crate::ui::external_files::OpenExternalFile>,
     mut project_external: Option<ResMut<Messages<crate::ui::external_files::OpenExternalProjectFile>>>,
-    mut search: Option<ResMut<crate::ui::asset_preview::AssetSearchState>>,
+    mut search: Option<ResMut<Messages<crate::ui::asset_preview::OpenAssetReferences>>>,
     mut favorites: Option<ResMut<Messages<crate::ui::asset_shortcuts::SetAssetFavorite>>>,
 ) {
     if context.managed_files.is_some() {
@@ -181,7 +181,9 @@ pub(super) fn control_menu(
                 && let Some(search) = search.as_deref_mut()
                 && let Some(documents) = context.documents.as_ref()
             {
-                search.request_references(target.path, documents.asset_root().to_path_buf()); // 冻结目标和根；鼠标释放、确认输入后才启动后台扫描。
+                search.write(crate::ui::asset_preview::OpenAssetReferences {
+                    path: target.path, root: documents.asset_root().to_path_buf(),
+                });
             }
         } else if mouse.just_pressed(MouseButton::Left)
             && !menu_hits.iter().any(|interaction| *interaction == UiInteraction::Pressed)

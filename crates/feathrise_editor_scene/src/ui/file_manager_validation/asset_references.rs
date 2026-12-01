@@ -1,14 +1,18 @@
-//! 在固定文件栏和同目录浮窗分别右键真实模型，核对原查询结果、承载窗口和 GPU 截图。
+//! 从固定文件栏和浮窗打开同一个中央引用标签，核对实际查询、布局和截图。
 
-use super::{FileRow, REFERENCE_PRESET, Run, SOURCE_ASSET, assets, click, evidence, visible};
+use super::{FileManagerState, FileRow, FileTaskButton, REFERENCE_PRESET, Run, SOURCE_ASSET, click, evidence, visible};
 use crate::{
     asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::SceneEditorAssetRow,
-    ui::{asset_preview::AssetSearchState, file_manager::browser::{BrowserAction, BrowserButton},
-        project_browser::{ProjectBrowserState, ProjectFileRow}},
+    ui::{
+        asset_preview::documents::{REFERENCES_TAB, ReferenceTabAction, ReferenceWorkspace},
+        project_browser::{ProjectBrowserState, ProjectFileRow},
+        vegetation_preset_editor::{PresetWorkspaceEditorHost, VegetationPresetEditorState},
+    },
 };
 use bevy::prelude::*;
-use feathrise_editor_documents_model::search::components::{SearchAction, SearchBody};
+use feathrise_editor_core::WorkspaceDomainState;
+use feathrise_editor_documents_model::search::components::{ReferencePanel, SearchBody};
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,8 +46,14 @@ pub(super) fn open(world: &mut World, run: &mut Run, window: Entity, id: u64, sa
     super::click_file_menu_item(world, run, window, row, "查看引用", None)
 }
 
-pub(super) fn verify(world: &mut World, run: &mut Run, id: u64, sample: ReferenceSample) -> Result<bool, String> {
-    let Some((hits, paths)) = world.resource::<AssetSearchState>().validation_result() else { return Ok(false); };
+pub(super) fn verify(world: &mut World, run: &mut Run, sample: ReferenceSample) -> Result<bool, String> {
+    let Some((ticket, hits, paths)) = world.resource::<ReferenceWorkspace>().validation_result(sample.target()) else { return Ok(false); };
+    let (step, name, previous) = match sample {
+        ReferenceSample::Fixed => ("fixed_asset_references", "files-fixed-asset-references.png", None),
+        ReferenceSample::Floating => ("floating_asset_references", "files-floating-asset-references.png", Some("fixed_asset_references")),
+        ReferenceSample::Unused => ("unused_asset_references", "files-unused-asset-references.png", Some("floating_asset_references")),
+    };
+    if previous.is_some_and(|step| run.steps[step]["ticket"].as_u64() == Some(ticket)) { return Ok(false); }
     let required: &[&str] = if sample == ReferenceSample::Unused { &[] }
         else { &[REFERENCE_PRESET, "scenes/引用场景甲/scene.glb", "scenes/引用场景乙/scene.glb"] };
     if hits != required.len() || paths.len() != required.len() || required.iter().any(|path| !paths.iter().any(|p| p == path)) {
@@ -51,27 +61,34 @@ pub(super) fn verify(world: &mut World, run: &mut Run, id: u64, sample: Referenc
     }
     let summary = format!("{hits} 处直接引用 · {} 个文件", paths.len());
     if visible(world, |text: &Text| text.contains(sample.target()) && text.contains(&summary)).is_none() { return Ok(false); }
-    if visible(world, |_: &SearchBody| true).is_none() || assets::inside::<SearchBody>(world, id) == (sample == ReferenceSample::Fixed) {
-        return Err("共享引用结果未显示在发起右键的文件栏".into());
+    let Some(panel) = visible(world, |_: &ReferencePanel| true) else { return Ok(false); };
+    if world.resource::<FileManagerState>().windows.iter().any(|window| !window.minimized) {
+        return Err("文件浮窗仍覆盖中央引用结果".into());
     }
-    let (step, name) = match sample {
-        ReferenceSample::Fixed => ("fixed_asset_references", "files-fixed-asset-references.png"),
-        ReferenceSample::Floating => ("floating_asset_references", "files-floating-asset-references.png"),
-        ReferenceSample::Unused => ("unused_asset_references", "files-unused-asset-references.png"),
-    };
+    if visible(world, |task: &FileTaskButton| Some(task.window) == run.source_window).is_none() {
+        return Ok(false);
+    }
+    if world.resource::<VegetationPresetEditorState>().active_tab != REFERENCES_TAB
+        || !world.get::<ChildOf>(panel).is_some_and(|parent| world.get::<PresetWorkspaceEditorHost>(parent.parent()).is_some())
+        || world.query::<&ReferenceTabAction>().iter(world).filter(|action| **action == ReferenceTabAction::Close).count() != 1
+        || visible(world, |_: &SearchBody| true) != Some(panel)
+    {
+        return Err("引用结果没有独占一个中央工作区标签".into());
+    }
     let Some(shot) = evidence::capture(world, &mut run.capture, &run.work.join(name))? else { return Ok(false); };
     run.screenshots.insert(name.into(), shot);
-    run.steps.insert(step.into(), json!({"target": sample.target(), "hits": hits, "files": paths, "screenshot": name}));
+    run.steps.insert(step.into(), json!({"target": sample.target(), "hits": hits, "files": paths,
+        "ticket": ticket, "workspace_tab": true, "file_window_minimized": true, "screenshot": name}));
     Ok(true)
 }
 
-pub(super) fn close(world: &mut World, run: &mut Run, window: Entity, id: u64, sample: ReferenceSample) -> bool {
-    if run.click.is_none() && !world.resource::<AssetSearchState>().is_open() { return true; }
-    if sample == ReferenceSample::Fixed {
-        // 同目录浮窗也有搜索按钮，关闭固定栏时必须命中实际固定工具。
-        let action = world.query_filtered::<(Entity, &SearchAction), Without<BrowserButton>>().iter(world)
-            .find(|(_, action)| **action == SearchAction::Toggle).map(|(entity, _)| entity);
-        click(world, &mut run.click, window, action);
-    } else { assets::tool(world, run, window, id, BrowserAction::Search); }
+pub(super) fn close(world: &mut World, run: &mut Run, window: Entity) -> bool {
+    if run.click.is_none() && !world.resource::<WorkspaceDomainState>().is_open(REFERENCES_TAB)
+        && visible(world, |_: &ReferencePanel| true).is_none()
+    {
+        return true;
+    }
+    let tab = visible(world, |action: &ReferenceTabAction| *action == ReferenceTabAction::Close);
+    click(world, &mut run.click, window, tab);
     false
 }

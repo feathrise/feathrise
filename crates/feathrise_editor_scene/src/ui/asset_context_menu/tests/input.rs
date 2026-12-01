@@ -92,7 +92,7 @@ fn favorite_menu_freezes_files_and_folders_and_rejects_stale_targets() {
 #[test]
 fn references_menu_freezes_file_and_hides_on_directories_and_stale_targets() {
     use super::super::components::AssetMenuReferencesButton;
-    use crate::ui::asset_preview::AssetSearchState;
+    use crate::ui::asset_preview::OpenAssetReferences;
     for directory in [false, true] {
         for stale in [false, true] {
             let mut test = fixture("gltf/中文 空格.glb");
@@ -106,8 +106,8 @@ fn references_menu_freezes_file_and_hides_on_directories_and_stale_targets() {
             test.app.world_mut().entity_mut(button).insert(feathrise_editor_ui::EditorButtonClick::triggered());
             test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
             step(&mut test.app);
-            step(&mut test.app);
-            assert_eq!(test.app.world().resource::<AssetSearchState>().requested_reference_target(),
+            let requests: Vec<_> = test.app.world_mut().resource_mut::<Messages<OpenAssetReferences>>().drain().collect();
+            assert_eq!(requests.first().map(|request| request.path.as_str()),
                 (!directory && !stale).then_some("gltf/中文 空格.glb"));
             assert!(test.app.world().resource::<CopiedPaths>().0.is_empty());
             assert!(test.app.world().resource::<Messages<crate::ui::external_files::OpenExternalFile>>().is_empty());

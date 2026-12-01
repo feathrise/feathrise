@@ -8,7 +8,7 @@ use bevy::{
     prelude::*,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_documents_model::search::components::{SearchAction, SearchBody, SearchResults};
+use feathrise_editor_documents_model::search::components::{ReferencePanel, SearchAction, SearchBody, SearchResults};
 use feathrise_editor_ui::EditorButtonClick;
 
 /// 固定栏点击相同服务的工具时取回表单；其它工具仍可与浮窗服务同时使用。
@@ -77,10 +77,10 @@ pub(super) fn mount(world: &mut World) {
             &ChildOf,
             Option<&ServiceOrigin>,
             Option<&SearchBody>,
-        ), Or<(
+        ), (Without<ReferencePanel>, Or<(
             With<SearchBody>,
             With<crate::ui::asset_shortcuts::ShortcutRoot>,
-        )>>()
+        )>)>()
         .iter(world)
         .map(|(entity, parent, origin, search)| {
             (
