@@ -132,7 +132,7 @@ pub(super) fn validate_static_import(binary: &Path, name: &str) -> Result<(), St
 }
 
 #[cfg(windows)]
-fn is_vc_runtime(lower: &str) -> bool {
+pub(super) fn is_vc_runtime(lower: &str) -> bool {
     // ucrtbase.dll 与 msvcrt.dll 由支持的 Windows 提供，版本化 VC DLL 和调试 UCRT 除外。
     lower == "ucrtbased.dll" || ["vcruntime", "msvcp", "msvcr", "concrt", "vccorlib", "vcomp", "vcamp", "mfc", "mfcm"]
         .iter()

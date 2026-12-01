@@ -1,6 +1,8 @@
 //! 工程导出包的后台文件事务：流式复制、逐文件摘要、来源复核和完整目录发布。
 
 mod files;
+#[cfg(windows)]
+mod icon;
 mod manifest;
 mod paths;
 mod player_data;
@@ -81,6 +83,8 @@ fn export_selected_bundle(
             _ => None,
         });
         let delivered = delivery::deliver(project, &plan, &stage.path, mode, baseline.or(previous_pak.as_ref()), embedding, control, progress)?;
+        #[cfg(windows)]
+        let delivered = icon::apply(delivered, &stage.path, control, progress)?;
         let marker = manifest::write(project, bundle, &delivered, &stage.path, control)?;
         let metadata_bytes = std::fs::metadata(stage.path.join(manifest::MARKER)).map_err(|error| error.to_string())?.len()
             + std::fs::metadata(stage.path.join(manifest::MANIFEST)).map_err(|error| error.to_string())?.len();

@@ -127,6 +127,75 @@ fn default_output_contains_complete_saved_runtime_without_source_or_author_data(
     assert!(receipt.bytes > 0 && receipt.warning.is_none());
 }
 
+#[cfg(all(windows, target_env = "msvc"))]
+#[test]
+fn exported_executable_uses_the_latest_saved_windows_icon() {
+    use crate::{project::metadata::{self, Edit, IconEdit}, project_export::types::ExportOptions};
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::UI::{Shell::ExtractIconExW, WindowsAndMessaging::DestroyIcon};
+
+    let fixture = Fixture::new();
+    let project = &fixture.project;
+    fs::write(project.root.join("src/main.rs"), "fn main() {}").unwrap();
+    fs::write(project.root.join("Cargo.lock"), "version=4\n[[package]]\nname='fixture_game'\nversion='0.1.0'\n").unwrap();
+    let options = ExportOptions { profile: feathrise_editor_core::ProjectBuildProfile::Debug, ..Default::default() };
+    let control = BuildControl::default();
+    let prepared = crate::native_play::prepare_export(project, &fixture.target, &options, None, &control).unwrap();
+    let original = prepared.distribution_bundle(&control).unwrap();
+    let original_bytes = fs::read(&original.executable).unwrap();
+    let runtime_manifest = original.directory.join("runtime-manifest.json");
+    let original_manifest = fs::read(&runtime_manifest).unwrap();
+
+    let set_icon = |filename: &str, bytes: &[u8]| {
+        let selected = fixture.root.join(filename);
+        fs::write(&selected, bytes).unwrap();
+        let before = metadata::read(project).unwrap();
+        let (_, saved) = metadata::save(project, &before, Edit {
+            name: project.name.clone(), description: before.metadata.description.clone(), icon: IconEdit::Import(selected),
+        }).unwrap();
+        metadata::saved_icon_path(project, &saved.metadata.icon.unwrap()).unwrap()
+    };
+    let export = || {
+        let (progress, _messages) = mpsc::sync_channel(32);
+        super::super::worker::run(project, &fixture.target, Path::new("output"), &options, &control, &progress)
+    };
+    let verify_icon = |receipt: &ExportReceipt, icon: &Path| {
+        assert_eq!(receipt.executable.file_name().unwrap(), "中文 工程.exe");
+        manifest::verify(&receipt.directory, project, &control, false).unwrap();
+        build_artifacts::validate_static_distribution(&receipt.executable, &[], &control).unwrap();
+        let path: Vec<_> = receipt.executable.as_os_str().encode_wide().chain([0]).collect();
+        // 外壳 API 从实际交付程序提取默认图标，测试全程不运行游戏或打开窗口。
+        let mut handle = ptr::null_mut();
+        let count = unsafe { ExtractIconExW(path.as_ptr(), 0, &mut handle, ptr::null_mut(), 1) };
+        if !handle.is_null() { unsafe { DestroyIcon(handle); } }
+        assert_eq!(count, 1, "Windows 外壳无法提取默认图标");
+        assert!(!handle.is_null());
+
+        let executable = fs::read(&receipt.executable).unwrap();
+        let decoded = feathrise_editor_scene::project_icon::decode(icon).unwrap();
+        let images = decoded.windows_icon_pngs().unwrap();
+        assert_eq!(images.iter().map(|(size, _)| *size).collect::<Vec<_>>(), [16, 32, 48, 256]);
+        for (_, png) in images { assert!(executable.windows(png.len()).any(|bytes| bytes == png)); }
+        executable
+    };
+
+    let first_icon = set_icon("初次.png", include_bytes!("../../../assets/icons/editor/tree_water.png"));
+    let first = export().unwrap();
+    let first_bytes = verify_icon(&first, &first_icon);
+    let second_icon = set_icon("换图.jpg", include_bytes!("../../../docs/media/still-water-editing.jpg"));
+    let second = export().unwrap();
+    assert_ne!(first_bytes, verify_icon(&second, &second_icon));
+    assert_eq!(fs::read(&first.executable).unwrap(), first_bytes);
+    assert_eq!(fs::read(&original.executable).unwrap(), original_bytes);
+    assert_eq!(fs::read(&runtime_manifest).unwrap(), original_manifest);
+
+    fs::write(second_icon, b"corrupt saved icon").unwrap();
+    let error = export().unwrap_err();
+    assert!(error.contains("无法读取已保存的工程图标"), "{error}");
+    assert_eq!(fs::read_dir(fixture.output()).unwrap().count(), 2, "失败时回收本次占号并保留两个已发布版本");
+    manifest::verify(&second.directory, project, &control, false).unwrap();
+}
+
 #[test]
 fn exported_project_name_conflict_preserves_previous_package_and_build_inputs() {
     let mut fixture = Fixture::new();

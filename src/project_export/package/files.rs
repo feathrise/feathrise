@@ -28,6 +28,8 @@ pub(super) struct Plan {
     pub source_identity: String,
     pub asset_mode: super::super::types::AssetMode,
     pub asset_manifest_sha256: Option<String>,
+    #[cfg(windows)]
+    pub saved_icon: Option<SourceFile>,
     names: BTreeMap<String, bool>,
 }
 
@@ -59,6 +61,8 @@ impl Plan {
         let mut plan = Self { files: BTreeMap::new(), directories: BTreeSet::new(), bytes: 0,
             runtime_manifest_sha256: bundle.manifest_sha256.clone(), executable: format!("{}.exe", paths::project_name(&project.name)).into(),
             profile: manifest.metadata["profile"].as_str().unwrap_or("unknown").to_owned(), source_identity, names: BTreeMap::new(),
+            #[cfg(windows)]
+            saved_icon: None,
             asset_mode: super::super::types::AssetMode::External, asset_manifest_sha256: None };
         for mut record in manifest.files {
             paths::relative(&record.path)?;
@@ -80,6 +84,8 @@ impl Plan {
         let mut plan = Self { files: BTreeMap::new(), directories: BTreeSet::new(), bytes: 0,
             runtime_manifest_sha256: String::new(), executable: PathBuf::new(), profile: String::new(),
             source_identity: String::new(), names: BTreeMap::new(),
+            #[cfg(windows)]
+            saved_icon: None,
             asset_mode: super::super::types::AssetMode::External, asset_manifest_sha256: None };
         plan.add_project_files(project, control)?;
         Ok(plan)
@@ -111,6 +117,8 @@ impl Plan {
             for directory in tree.directories { self.add_directory(relative.join(directory))?; }
             for file in tree.files { self.add_file(root.join(&file), relative.join(file), control)?; }
         }
+        #[cfg(windows)]
+        { self.saved_icon = super::icon::source(project, descriptor, self, control)?; }
         Ok(())
     }
 

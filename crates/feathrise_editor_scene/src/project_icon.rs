@@ -21,6 +21,33 @@ impl DecodedProjectIcon {
         };
         Image::from_dynamic(image, true, RenderAssetUsages::default())
     }
+
+    #[cfg(windows)]
+    pub fn windows_icon_pngs(&self) -> Result<Vec<(u16, Vec<u8>)>, String> {
+        use image::{ColorType, ImageEncoder, RgbaImage, codecs::png::PngEncoder, imageops};
+        const EDGE: u16 = 256;
+        let filter = imageops::FilterType::Lanczos3;
+        let edge = u32::from(EDGE);
+        // 大图沿用预览的缩略图算法，避免为超宽原图分配与原宽成比例的浮点缓冲。
+        let scaled = if self.image.width().max(self.image.height()) > edge {
+            self.image.thumbnail(edge, edge)
+        } else {
+            self.image.resize(edge, edge, filter)
+        };
+        [16, 32, 48, EDGE].into_iter().map(|size| {
+            let edge = u32::from(size);
+            // 先等比缩放内容再透明补边，避免保留边在下采样时混入图像边缘。
+            let content = scaled.resize(edge, edge, filter).into_rgba8();
+            let mut frame = RgbaImage::new(edge, edge);
+            let x = i64::from((edge - content.width()) / 2);
+            let y = i64::from((edge - content.height()) / 2);
+            imageops::replace(&mut frame, &content, x, y);
+            let mut png = Vec::new();
+            PngEncoder::new(&mut png).write_image(frame.as_raw(), edge, edge, ColorType::Rgba8.into())
+                .map_err(|error| format!("编码工程图标失败：{error}"))?;
+            Ok((size, png))
+        }).collect()
+    }
 }
 
 pub fn decode(path: &Path) -> Result<DecodedProjectIcon, String> {

@@ -57,6 +57,10 @@ pub(super) fn deliver(
 ) -> Result<Plan, String> {
     if mode == AssetMode::External { original.copy(directory, control, progress)?; return Ok(original.clone()); }
     let snapshot = Plan::project_files(project, control)?;
+    #[cfg(windows)]
+    if snapshot.saved_icon != original.saved_icon {
+        return Err("收集资产期间已保存的工程图标变化，请重新导出".into());
+    }
     let mut delivered = original.without_assets(project);
     delivered.copy(directory, control, progress)?;
     delivered.asset_mode = mode;
