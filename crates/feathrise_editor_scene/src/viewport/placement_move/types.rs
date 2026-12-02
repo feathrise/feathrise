@@ -4,44 +4,20 @@ use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord, TerrainId, TerrainObjectTransform};
 
 use super::super::modes::ViewportMode;
-use super::constants::ROTATION_SEGMENTS;
 use super::math::MoveCamera;
 use crate::authoring::buildings::BuildingEditTarget;
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MoveAxis;
 use feathrise_editor_animation_model::gizmo::MoveConstraint;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MovePlane {
-    Xy,
-    Xz,
-    Yz,
-}
+pub(crate) use feathrise_editor_animation_model::gizmo::MovePlane;
 
-impl MovePlane {
-    pub(super) const ALL: [Self; 3] = [Self::Xz, Self::Xy, Self::Yz];
-
-    pub(super) fn axes(self) -> [MoveAxis; 2] {
-        match self {
-            Self::Xy => [MoveAxis::X, MoveAxis::Y],
-            Self::Xz => [MoveAxis::X, MoveAxis::Z],
-            Self::Yz => [MoveAxis::Y, MoveAxis::Z],
-        }
-    }
-
-    pub(super) fn normal(self) -> MoveAxis {
-        match self {
-            Self::Xy => MoveAxis::Z,
-            Self::Xz => MoveAxis::Y,
-            Self::Yz => MoveAxis::X,
-        }
-    }
-
-    pub(super) fn move_handle(self) -> MoveHandle {
-        match self {
-            Self::Xy => MoveHandle::XyPlane,
-            Self::Xz => MoveHandle::XzPlane,
-            Self::Yz => MoveHandle::YzPlane,
+impl From<MovePlane> for MoveHandle {
+    fn from(plane: MovePlane) -> Self {
+        match plane {
+            MovePlane::Xy => Self::XyPlane,
+            MovePlane::Xz => Self::XzPlane,
+            MovePlane::Yz => Self::YzPlane,
         }
     }
 }
@@ -185,11 +161,6 @@ impl MoveDrag {
         }
         self.frame.as_transform().transform_point(self.preview.translation.into())
     }
-}
-
-pub(crate) struct RotationRing {
-    pub(crate) world: [Vec3; ROTATION_SEGMENTS + 1],
-    pub(crate) screen: [Vec2; ROTATION_SEGMENTS + 1], // 含闭合末点；绘制和拾取使用同一组固定顶点。
 }
 
 /// 松手后的建筑预览复用同一拖动快照，等待原校验槽成功采用或恢复作者位置。

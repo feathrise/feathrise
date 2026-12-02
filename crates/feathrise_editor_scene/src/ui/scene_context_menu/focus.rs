@@ -21,6 +21,7 @@ pub(crate) fn select_target(
     mut viewport_selection: Option<ResMut<EditorViewportSelectionState>>,
     mut placement: Option<ResMut<crate::viewport::SelectedPlacementViewportState>>,
     mut layers: crate::ui::scene_layers::LayerSelectionContext,
+    mut tree: crate::ui::asset_preview::gltf_tree::TreeInput,
     mut tree_selection: Option<ResMut<crate::ui::scene_layers::SceneLayerSelection>>,
 ) {
     let click = tree_selection.as_mut().and_then(|state| state.0.take());
@@ -51,6 +52,8 @@ pub(crate) fn select_target(
     else {
         return;
     };
+    if let SceneObjectKey::SourceGlbData { file, .. } = &target.key
+        && browser.as_deref().is_none_or(|state| !file.current(state)) { return; }
     if matches!(target.key, SceneObjectKey::Vegetation { cold: Some(_), .. }) {
         if request.as_ref().is_none_or(|request| request.action == SceneMenuAction::Focus) {
             let action = if request.is_some() { TreeVegetationAction::Focus } else { TreeVegetationAction::Select };
@@ -105,6 +108,13 @@ pub(crate) fn select_target(
                 candidates.selected = Some(LayerTarget::Placement(id.clone()));
             }
         }
+        SceneObjectKey::SourceGlbData { file, id, .. } => {
+            if let Some(browser) = browser.as_mut() {
+                browser.select_file_row(file, file.mesh_selection(false));
+                crate::ui::gltf_browser::present_scene_properties(browser, &session, &mut tree, &mut editor, None, false);
+            }
+            if let Some(candidates) = candidates.as_mut() { candidates.selected = Some(LayerTarget::Placement(id.clone())); }
+        }
         SceneObjectKey::Group { .. } => {
             if let Some(browser) = browser.as_mut() {
                 browser.selected_group = Some(target.name.clone()); // 聚焦组沿用普通树行选中的属性入口。
@@ -154,7 +164,7 @@ pub(crate) fn select_target(
         ) { return; } },
     }
     if author_layer_selected {
-        if request.is_none() && let Some((first, _)) = menu.bypass_change_detection().last_tree_click.as_mut()
+        if request.is_none() && let Some((super::types::TreeClickTarget::Scene(first), _)) = menu.bypass_change_detection().last_tree_click.as_mut()
             && first.object == target
         {
             first.object.revision = session.revision; // 首击换入自己的作者画布后才能续接同一对象的双击。
@@ -166,7 +176,7 @@ pub(crate) fn select_target(
     if request.as_ref().is_some_and(|request| request.action == SceneMenuAction::Focus) {
         use crate::types::EditorViewportFraming;
         let framing = match target.key {
-            SceneObjectKey::Placement { .. } => EditorViewportFraming::TreePlacement,
+            SceneObjectKey::Placement { .. } | SceneObjectKey::SourceGlbData { .. } => EditorViewportFraming::TreePlacement,
             SceneObjectKey::Group { .. } | SceneObjectKey::Terrain { .. }
                 | SceneObjectKey::Subscene { .. } => EditorViewportFraming::Selected,
             _ => return, // 其他类型沿用各领域的范围计算。

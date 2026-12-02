@@ -179,6 +179,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
         }
     }
     let mut appended = Vec::new();
+    let preserve_pose_bone = matches!(command, Command::Pose { .. } | Command::CapturePose { .. });
     if let Command::Pose { draft, time, .. } = command {
         let existing: HashSet<_> = original.channels.iter().filter_map(|channel| {
             Some((channel.node, PoseProperty::from_path(&channel.path)?))
@@ -199,6 +200,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
     Ok(Edit::Channels {
         clip,
         duration,
+        preserve_pose_bone,
         values: Arc::new(values),
         appended: appended.into(),
         first_appended: original.channels.len(),

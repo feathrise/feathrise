@@ -89,7 +89,6 @@ pub(super) fn handles(
             return;
         }
         let drag = state.drag.as_ref().unwrap();
-        let draft = session.draft.as_ref().unwrap();
         let position = node
             .and_then(|(c, _)| c.normalized)
             .and_then(|p| drag.camera.ray(p))
@@ -104,8 +103,6 @@ pub(super) fn handles(
                     } else {
                         0.
                     },
-                    Vec2::from_array(draft.manifest.world_min),
-                    Vec2::from_array(draft.manifest.world_max),
                 )
             });
         let Some(position) = position.filter(|p| p.abs().max_element() <= 100_000.) else {

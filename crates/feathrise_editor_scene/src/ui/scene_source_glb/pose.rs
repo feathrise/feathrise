@@ -1,6 +1,6 @@
 //! 属性面板在源 GLB、场景和世界坐标中查看与编辑同一节点的源变换。
 
-use super::{actions, owns_selection, properties, resolve_source_target};
+use super::{actions, properties, resolve_source_target};
 use super::spaces::{EditFrame, Frames, Space};
 use crate::{
     SceneEditorSystemSet,
@@ -123,8 +123,7 @@ impl Inspector {
             && object.current(editor, session)
             && self.requested_publication.is_some()
             && source_publication(object, browser, session) == self.requested_publication
-            && browser.selection.as_ref() == Some(mesh)
-            && browser.selected_placement_id.as_ref() == Some(&mesh.placement_id))
+            && browser.transform_source_node() == Some(mesh))
         .then_some(object)
     }
 
@@ -388,26 +387,34 @@ pub(super) fn mount_numeric(
     });
 }
 
-fn selected(
+/// 文件树与坐标面板只接收属于当前外部 GLB 摆放的 Scene0 源节点。
+pub(in crate::ui) fn selected_record<'a>(
     browser: &EditorGltfBrowserState,
     editor: &SceneEditorState,
-    session: &EditorAuthoringSession,
-) -> Option<SceneObjectTarget> {
-    if !editor.open || editor.scene_transition_in_progress || !owns_selection(browser) {
+    session: &'a EditorAuthoringSession,
+) -> Option<(usize, &'a feathrise_scene_content::ScenePlacementRecord)> {
+    if !editor.open || editor.scene_transition_in_progress {
         return None;
     }
-    let mesh = browser.selection.as_ref()?;
+    let mesh = browser.transform_source_node()?;
     let draft = session.draft.as_ref()?;
     let index =
         browser.placement_record_index(&mesh.placement_id, session.placement_structure_revision)?;
     let record = draft.placements.placements.get(index)?;
-    if !record.asset_target.is_scene0() || record.id != mesh.placement_id
+    if editor.selected_scene_id.as_ref() != Some(&draft.scene_id) || !record.asset_target.is_scene0()
+        || record.id != mesh.placement_id || !feathrise_editor_animation_model::media::is_glb(&record.asset_path)
         || record.asset_path == draft.placements_path()
     {
         return None;
     }
+    Some((index, record))
+}
+
+fn selected(browser: &EditorGltfBrowserState, editor: &SceneEditorState, session: &EditorAuthoringSession) -> Option<SceneObjectTarget> {
+    let (index, record) = selected_record(browser, editor, session)?;
+    let mesh = browser.selection.as_ref()?;
     Some(SceneObjectTarget {
-        scene_id: draft.scene_id.clone(),
+        scene_id: editor.selected_scene_id.clone()?,
         revision: session.revision,
         key: SceneObjectKey::Placement {
             index,

@@ -16,6 +16,11 @@ pub(crate) struct PlacementMoveState {
 }
 
 impl PlacementMoveState {
+    #[cfg(feature = "validation")]
+    pub(crate) fn active_or_hovered_handle(&self) -> Option<MoveHandle> {
+        self.drag.as_ref().map(|drag| drag.handle).or(self.hover)
+    }
+
     /// 右栏仅借用本笔光学属性预览；已保存记录与历史在释放前不变。
     pub(crate) fn light_preview(&self, scene: &feathrise_scene_content::SceneId, id: &str) -> Option<&feathrise_scene_content::ScenePlacementRecord> {
         self.drag.as_ref().filter(|drag| matches!(drag.handle, MoveHandle::Light(_)) && drag.valid

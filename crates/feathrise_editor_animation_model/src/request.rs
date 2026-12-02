@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 use super::{media::{AssetPreviewState, AssetPreviewWorkspace, AssetPreviewModelTarget}, resources::AnimationEditorState};
 
+#[path = "tree_selection.rs"]
+mod tree_selection;
+pub use tree_selection::{GlbNodeTransform, GlbTreeAction, GlbTreeProperties, GlbTreeRow, GlbTreeSelection, OpenTreeClip};
+
 /// 内容树片段可以拖到已打开的目标文件标签；只取原标签实际保存的工程相对路径。
 #[derive(Component)]
 pub struct GlbContentDropTarget(pub String);
@@ -87,9 +91,27 @@ pub struct SourceAnimationNode {
     pub mesh_index: Option<u32>,
 }
 
+/// 磁盘数组压缩后，同一数字可能指向另一个片段。冻结树行使用的编号方式及名称再开时间轴。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceAnimationClip {
+    Disk(usize),
+    Draft(usize),
+}
+
+impl SourceAnimationClip {
+    pub fn position(self, session: &super::resources::Session, name: &str) -> Option<usize> {
+        match self {
+            Self::Disk(index) => session.clip_from_source(index)
+                .filter(|_| session.document.disk_clip_name_matches(index, name)),
+            Self::Draft(id) => session.document.clip_position(id)
+                .filter(|&position| session.document.clips[position].name == name),
+        }
+    }
+}
+
 pub enum DirectoryAnimationAction {
     Preview(usize),
-    Edit { clip: Option<(usize, String)>, node: Option<SourceAnimationNode> },
+    Edit { clip: Option<(SourceAnimationClip, String)>, node: Option<SourceAnimationNode> },
     Create { node: Option<SourceAnimationNode> },
     EnterCreated { clip_index: usize, node: Option<SourceAnimationNode> },
 }

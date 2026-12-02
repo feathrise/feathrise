@@ -1,14 +1,12 @@
 //! 连续动作表与姿势工具栏：通道树复用固定控件池，不截断关键帧数据。
 
-use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, docking::{
-    BindModelButton, BindModelHome, BindModelStatus, InlinePropertyHost, PropertySection,
+    BindModelButton, BindModelHome, BindModelStatus, ClipEditButton, InlinePropertyHost, PlaybackControls, PropertySection,
 }};
 use feathrise_editor_core::{FONT_PATH, SceneEditorPresetWorkspaceScroll};
 use feathrise_editor_ui::{animation_timeline as timeline, colors};
 use bevy::{
-    asset::HandleTemplate,
     prelude::*,
     text::FontSourceTemplate,
     ui::{FocusPolicy, RelativeCursorPosition},
@@ -52,31 +50,20 @@ fn bind_status() -> impl Scene {
     bsn! { BindModelStatus @label("", AnimationLabel::Model) }
 }
 
-/// 动画编辑沿用场景视口左侧的图标和尺寸。轨道占用鼠标命中，避免按钮间隙选中骨骼或拖动画布。
+/// 姿势编辑为公共对象工具绑定当前动画会话，树、时间轴或视口选中的节点均走同一操作。
 pub fn pose_toolbar() -> impl Scene {
-    bsn! { AnimationPoseToolbar UiInteraction::default() ~{FocusPolicy::Block} ZIndex(25)
-        Node { display: Display::None, position_type: PositionType::Absolute,
-            left: px(8), top: px(8), width: px(36), flex_direction: FlexDirection::Column,
-            row_gap: px(2), padding: UiRect::all(px(2)), border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(2)) }
-        BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [@pose_icon("移动 (G)", "icons/editor/tool_move.png", AnimationAction::MovePose)--
-            @pose_icon("旋转 (R)", "icons/editor/tool_rotate.png", AnimationAction::RotatePose)]
-    }
-}
-
-fn pose_icon(label: &'static str, path: &'static str, action: AnimationAction) -> impl Scene {
-    let icon = HandleTemplate::Path(path.into());
-    let name = Name::new(label);
-    bsn! { InteractionButton ~{AnimationButton { action, binding: 0 }} ~{name} ~{FocusPolicy::Block}
-        Node { width: px(30), height: px(30), flex_shrink: 0.0,
-            align_items: AlignItems::Center, justify_content: JustifyContent::Center,
-            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)) }
-        BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [ImageNode { image: icon, color: colors::TEXT_PRIMARY }
-            Node { width: px(20), height: px(20), flex_shrink: 0.0 }
-            ~{FocusPolicy::Pass} Pickable::IGNORE]
-    }
+    use feathrise_editor_core::viewport::ViewportMode;
+    let rail = feathrise_editor_ui::viewport_tools::rail(|mode| {
+        let action = match mode {
+            ViewportMode::Select => AnimationAction::SelectPose,
+            ViewportMode::Move => AnimationAction::MovePose,
+            ViewportMode::Rotate => AnimationAction::RotatePose,
+            ViewportMode::Scale => AnimationAction::ScalePose,
+            _ => return None,
+        };
+        Some(Box::new(bsn! { ~{AnimationButton { action, binding: 0 }} }))
+    });
+    bsn! { @rail AnimationPoseToolbar }
 }
 
 fn playhead() -> impl Scene {
@@ -140,7 +127,7 @@ fn wrap_row() -> impl Scene {
 pub(super) fn mode_controls() -> impl Scene {
     bsn! { @wrap_row()
         Children [@button("新建动画", AnimationAction::CreateClip)--
-            @button("编辑动画", AnimationAction::ToggleEditing)]
+            ClipEditButton @button("编辑动画", AnimationAction::ToggleEditing)]
     }
 }
 
@@ -180,10 +167,10 @@ pub fn panel() -> impl Scene {
                     @button("重做", AnimationAction::Redo)-- @button("重载动作", AnimationAction::Reload)]
             --
                 AnimationWriteControls
-                @feathrise_editor_ui::context_help::help_button("动画编辑", "点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动，Ctrl+滚轮缩放，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。", FONT_PATH)
+                @feathrise_editor_ui::context_help::help_button("动画编辑", "选中骨骼后，按 G 移动、R 旋转或 S 缩放，拖动视口中的手柄调整姿势。拖中心圆向外等比放大，向内等比缩小。自动插帧在松开时记录，关闭后可继续摆姿势，再点击插入或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动通道，Ctrl+滚轮缩放时间轴，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格，Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定，保存写入当前动画GLB。外置GLTF只读。", FONT_PATH)
             ]
         --
-            Node { width: percent(100), min_width: px(0), align_items: AlignItems::Center,
+            PlaybackControls Node { width: percent(100), min_width: px(0), align_items: AlignItems::Center,
                 column_gap: px(3), row_gap: px(3), flex_wrap: FlexWrap::Wrap }
             Children [@button("首帧", AnimationAction::FirstFrame)--
                 @button("前帧", AnimationAction::PreviousFrame)-- @button("播放", AnimationAction::TogglePlayback)--

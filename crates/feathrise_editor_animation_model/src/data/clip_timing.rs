@@ -73,7 +73,7 @@ impl AnimationDocument {
         })
     }
 
-    pub(crate) fn clip_duration(&self, clip: &Clip) -> f32 {
+    pub fn clip_duration(&self, clip: &Clip) -> f32 {
         let hold = self
             .scene_duration_field(clip.source_index)
             .flatten()

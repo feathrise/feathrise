@@ -61,7 +61,7 @@ enum Step {
     EnterName, ConfirmName, VerifyRename, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
     FirstAnimationClick, SecondAnimationClick, SceneTimeline, CaptureOverview, AwaitOverviewCapture,
     PickOverviewPlacement, OverviewPlacementSelected, ExpandTimelineGroup, TimelineGroupExpanded,
-    Select, FoldSelected, UnfoldSelected, Properties, Length, Loop, PingPong, AutoPlay,
+    Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay,
     KeyOrigin, SeekLow, KeyLow, SeekPeak, MoveTool, BeginMove, Move, ReleaseMove, PositionTrack, KeyPosition,
     RotateTool, BeginTurn, Turn, ReleaseTurn, EditRotationProperty, RestoreRotationProperty,
     RotationTrack, KeyRotation, Undo, Redo, ScaleTrack, ScaleOrigin, KeyScaleOrigin, SeekScalePeak,
@@ -148,8 +148,13 @@ fn drive(world: &mut World) {
             Ok(false) => return,
             Ok(true) => run.report.clone(),
             Err(error) => {
+                let focused = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world)
+                    .ok().map(|window| window.focused);
+                let preview = world.get_resource::<crate::ui::asset_preview::AssetPreviewState>();
                 let mut failed = json!({"passed":false,"reopened":run.reopen,"placement_id":PLATFORM,
                     "phase":format!("{:?}",run.step),"timeline_step":format!("{:?}",run.timeline),
+                    "window_focused":focused,"preview_status":preview.map(|p| p.status.as_str()),
+                    "preview_visible":preview.map(|p| p.render_visible),
                     "ui_click":format!("{:?}",run.ui_click), "menu_click":format!("{:?}",run.menu_click),
                     "menu_observed":run.menu_observed,
                     "document_clip":world.resource::<EditorAuthoringSession>().draft.as_ref().and_then(|draft| draft.motion.active_clip_id()),
@@ -304,7 +309,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                     return Err("单击电梯片段时，已打开的门闩时间轴应继续保留".into());
                 }
             }
-            if click_button(world, run, Action::Open)? { run.step = VerifyPrimaryClip; }
+            let open = triggers::named_button(world, "打开时间轴");
+            if click(world, run, open)? { run.step = VerifyPrimaryClip; }
         }
         VerifyPrimaryClip => {
             if !timeline_without_placement(world)? || active_clip_name(world) != Some(CLIP_NAME) { return Ok(false); }
@@ -445,20 +451,35 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 }
             }
             let arrow = main_glb_arrow(world);
-            if click(world, run, arrow)? { run.step = Properties; }
+            if click(world, run, arrow)? { run.step = SelectedRowVisible; }
+        }
+        SelectedRowVisible => {
+            // 箭头消费松手并重新呈现电梯行后才移出左树，同帧移动会让这次实际点击失效。
+            let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
+            if visible_placement_row(world, &scene, PLATFORM).is_none() { return Ok(false); }
+            let (window, bounds) = world.query_filtered::<(Entity, &Window), With<PrimaryWindow>>()
+                .single(world).map_err(|error| error.to_string())?;
+            let away = bounds.physical_size().as_dvec2() * DVec2::new(0.71, 0.89);
+            move_cursor(world, window, away);
+            run.step = Properties;
         }
         Properties => {
             if !platform_selected(world) { return Ok(false); }
             if !current_scene_timeline(world) { return Err("选择立方体时应保留已打开的场景时间轴".into()); }
             if run.reopen && let Some(proof) = &mut run.scene_glb_tree {
                 let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
-                if visible_placement_row(world, &scene, PLATFORM).is_none() { return Ok(false); }
+                let Some((platform, _)) = visible_placement_row(world, &scene, PLATFORM) else { return Ok(false); };
+                let mut rows = world.query_filtered::<(Entity, &BackgroundColor, &ComputedNode, &InheritedVisibility), With<SceneEditorGltfBrowserRow>>();
+                let mut selected = rows.iter(world).filter_map(|(row, fill, node, v)|
+                    (visible(node, v) && fill.0 == crate::ui::theme::SELECT_BG).then_some(row));
+                if selected.next() != Some(platform) || selected.next().is_some() { return Ok(false); }
                 if !current_scene_timeline(world) || !at_frame(world, PEAK_FRAME) {
                     return Err("选择立方体并折叠展开时应保留已打开的场景时间轴和播放头".into());
                 }
                 if button(world, Action::TogglePlay).is_none() { return Ok(false); }
                 proof["playhead_retained_after_selection"] = json!(true);
                 proof["selection_retained_after_fold"] = json!(true);
+                proof["sole_highlight_after_fold"] = json!(PLATFORM_NAME);
             }
             let tab = sidebar(world, EditorSidebarTab::Right(EditorRightSidebarTab::Scene));
             if (world.resource::<SceneEditorSidebarState>().right == EditorRightSidebarTab::Scene && !click_pending(run))
@@ -672,7 +693,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     Ok(false)
 }
 
-fn request_screenshot(world: &mut World, output: PathBuf) {
+pub(crate) fn request_screenshot(world: &mut World, output: PathBuf) {
     world.spawn(Screenshot::primary_window()).observe(move |shot: On<ScreenshotCaptured>, mut commands: Commands| {
         let image = shot.image.clone(); let output = output.clone();
         commands.insert_resource(ImageWrite(IoTaskPool::get().spawn(async move {
@@ -681,7 +702,7 @@ fn request_screenshot(world: &mut World, output: PathBuf) {
     });
 }
 
-fn screenshot_result(world: &mut World) -> Option<Result<(), String>> {
+pub(crate) fn screenshot_result(world: &mut World) -> Option<Result<(), String>> {
     let result = check_ready(&mut world.get_resource_mut::<ImageWrite>()?.0)?;
     world.remove_resource::<ImageWrite>();
     Some(result)
@@ -866,6 +887,9 @@ fn inspect_main_glb_tree(world: &mut World, reopened: bool) -> Result<Option<Val
     let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
     let platform = visible_placement_row(world, &scene, PLATFORM).map(|(row, _)| row);
     let reference = visible_placement_row(world, &scene, REFERENCED_MODEL).map(|(row, _)| row);
+    let default_scene = world.query::<(Entity, &SceneEditorGltfBrowserRow, &ComputedNode, &InheritedVisibility)>()
+        .iter(world).find_map(|(row, _, node, v)| (visible(node, v)
+            && tree_label(world, row).is_some_and(|label| label.starts_with("场景 0"))).then_some(row));
     let proof = || {
         let (main, platform, reference) = (main?, platform?, reference?);
         let rows = [main, platform, reference];
@@ -873,32 +897,35 @@ fn inspect_main_glb_tree(world: &mut World, reopened: bool) -> Result<Option<Val
         let [Some(main_y), Some(platform_y), Some(reference_y)] = ys else {
             return None;
         };
-        // 主根与正文相差一级，正文中的立方体、动画和引用共用类型图标列。
+        // 动画和外部引用是文件的直属项，内嵌立方体保留源文件中 Scene 0 的节点层级。
         let root = tree_row_glyph(world, main)?;
+        let scene_glyph = tree_row_glyph(world, default_scene?)?;
         let cuboid = tree_row_glyph(world, platform)?;
-        let cuboid_indented = (tree_icon_offset(world, root, cuboid)? - 14.0).abs() < 1.1;
-        let aligned = |row| tree_icon_offset(world, cuboid, tree_row_glyph(world, row)?)
+        let indents = [tree_icon_offset(world, root, scene_glyph)?, tree_icon_offset(world, scene_glyph, cuboid)?];
+        let aligned = |row| tree_icon_offset(world, scene_glyph, tree_row_glyph(world, row)?)
             .map(|offset| offset.abs() < 1.1);
         let animation = |row| -> Option<(&str, bool)> {
             let y = ui_position(world, row)?.y;
             Some((tree_label(world, row)?, main_y < y && y < platform_y && aligned(row)?))
         };
         Some((main_y < platform_y && platform_y < reference_y,
-            cuboid_indented, aligned(reference)?, tree_label(world, main)?,
+            indents, tree_label(world, platform)?, aligned(reference)?, tree_label(world, main)?,
             if let Some(row) = animation_row_entity { Some(animation(row)?) } else { None },
             if let Some(row) = secondary { Some(animation(row)?) } else { None }))
     };
-    let Some((ordered, cuboid_indented, reference_icon_aligned, main_label, animation, secondary)) = proof() else {
+    let Some((ordered, indents, placement_label, reference_icon_aligned, main_label, animation, secondary)) = proof() else {
         return Ok(None);
     };
+    let cuboid_indented = placement_label == PLATFORM_NAME && indents.into_iter().all(|offset|
+        (offset - crate::ui::scene_sidebar::TREE_INDENT).abs() < 1.1);
     if !(ordered && cuboid_indented && reference_icon_aligned && main_label.contains("scene.glb")
         && animation.is_none_or(|(label, inside)| label == CLIP_NAME && inside)
         && secondary.is_none_or(|(label, inside)| label == SECOND_CLIP_NAME && inside))
     {
-        return Err(format!("主 GLB 树验证失败，顺序 {ordered}，立方体缩进 {cuboid_indented}，引用图标对齐 {reference_icon_aligned}，动画 {animation:?} 和 {secondary:?}"));
+        return Err(format!("主 GLB 树验证失败，顺序 {ordered}，摆放行 {placement_label}，逐级缩进 {indents:?}，引用图标对齐 {reference_icon_aligned}，动画 {animation:?} 和 {secondary:?}"));
     }
     Ok(Some(json!({"main_glb":main_label,"animation":animation.map(|(label, _)| label),"root_above_meshes":ordered,
-        "cuboid_indented_14_px":cuboid_indented,"animation_icon_aligned":animation.map(|(_, inside)| inside),
+        "cuboid_under_gltf_scene":cuboid_indented,"animation_icon_aligned":animation.map(|(_, inside)| inside),
         "secondary_animation":secondary.map(|(label, _)| label),"secondary_animation_icon_aligned":secondary.map(|(_, inside)| inside),
         "reference_icon_aligned":reference_icon_aligned})))
 }

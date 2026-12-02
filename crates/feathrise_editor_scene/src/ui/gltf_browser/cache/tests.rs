@@ -1,99 +1,110 @@
+//! 通过正式文件目录和完成票验证热更、失败回退与关闭时的选择生命周期。
 use std::collections::BTreeSet;
-
 use bevy::world_serialization::WorldAsset;
-
 use super::*;
 
 fn cached_asset(handle: Handle<WorldAsset>, revision: u64) -> CachedGltfAsset {
-    CachedGltfAsset {
-        handle,
-        animation_names: None,
-        meshes: vec![super::super::CachedGltfMesh {
-            node_path: vec!["旧节点".to_owned()],
-            mesh_name: "旧网格".to_owned(),
-            mesh_index: Some(1),
-            node_index: None,
-            valid: true,
-            ambiguous: false, empty_source_folder: false,
-            tree_depth: 1,
-        }],
-        active_ready: true,
-        phase: CachedGltfAssetPhase::Loading,
-        truncated: false,
-        content_revision: revision,
-    }
+    let mut asset = CachedGltfAsset::test_file("gltf/river.glb", serde_json::json!({"nodes":[{"name":"旧节点"}]}));
+    asset.handle = handle;
+    asset.phase = CachedGltfAssetPhase::Loading;
+    asset.content_revision = revision;
+    asset
 }
 
 #[test]
-fn stale_scene_build_result_never_replaces_active_cache() {
+fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
     let path = "gltf/river.glb".to_owned();
     let handle = Handle::<WorldAsset>::default();
     let mut state = EditorGltfBrowserState::default();
-    state
-        .assets
-        .insert(path.clone(), cached_asset(handle.clone(), 2)); // 热更已把缓存推进到修订2。
+    state.assets.insert(path.clone(), cached_asset(handle.clone(), 2));
     state.loading_asset_count = 1;
-    let build = BrowserSceneBuild::new(
-        path.clone(),
-        handle.id(),
-        1, // 修订1的分帧任务现在才完成。
-        &World::new(),
-    );
-
-    assert_eq!(
-        adopt_scene_build_result(&mut state, build).ok(),
-        Some(false)
-    );
-    let cached = &state.assets[&path];
-    assert_eq!(cached.content_revision, 2);
-    assert_eq!(cached.meshes[0].mesh_name, "旧网格"); // 过期空结果没有覆盖活动旧缓存。
-    assert!(cached.active_ready);
-    assert_eq!(state.retirement.generation_count(), 1); // 迟到草稿也进入有界退役而不是直接Drop。
-}
-
-#[test]
-fn successful_scene_publish_retires_completed_root_scratch_over_multiple_frames() {
-    let path = "gltf/wide.glb".to_owned();
-    let handle = Handle::<WorldAsset>::default();
-    let mut world = World::new();
-    for _ in 0..1_024 {
-        world.spawn_empty(); // 完成草稿保留大量根实体，即使没有网格也不能随发布整批Drop。
-    }
-    let mut build = BrowserSceneBuild::new(path.clone(), handle.id(), 1, &world);
-    while !advance_scene_build(&mut build, &world, |_| None) {}
-    let mut state = EditorGltfBrowserState::default();
-    state.assets.insert(path.clone(), cached_asset(handle, 1));
-    state.loading_asset_count = 1;
-
-    assert_eq!(adopt_scene_build_result(&mut state, build).ok(), Some(true));
-    assert!(state.assets[&path].meshes.is_empty()); // 新完整空结果已原子替换旧网格。
-    state.retirement.advance_frame();
-    assert!(!state.retirement.is_empty()); // 1024根受128元素预算约束，首帧不能清完。
-
-    let mut frames = 1usize;
-    while !state.retirement.is_empty() {
-        state.retirement.advance_frame();
-        frames += 1;
-    }
-    assert!(frames > 1);
-}
-
-#[test]
-fn closing_browser_drops_scene_build_and_strong_asset_cache() {
-    let path = "gltf/river.glb".to_owned();
-    let handle = Handle::<WorldAsset>::default();
-    let world = World::new();
-    let mut state = EditorGltfBrowserState::default();
-    state
-        .assets
-        .insert(path.clone(), cached_asset(handle.clone(), 1));
-    state.scene_build = Some(BrowserSceneBuild::new(path, handle.id(), 1, &world));
-
+    let original = state.assets[&path].file.clone().unwrap();
+    state.placement_asset_paths.insert("角色".into(), path.clone());
+    let selected = super::super::mounted::FileRow::at(&original, Some("角色".into()), 0, &state);
+    let replacement = CachedGltfAsset::test_file(&path, serde_json::json!({})).file.unwrap();
+    assert!(!file::adopt(&mut state, &path, handle.id(), 1, Ok(replacement.clone())));
+    assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &original));
+    assert!(file::adopt(&mut state, &path, handle.id(), 2, Err("坏文件".into())));
+    assert_eq!(state.assets[&path].phase, CachedGltfAssetPhase::Failed);
+    assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &original));
+    assert!(selected.current(&state), "失败时仍可从上一份完整目录检查所选行");
+    invalidate_cached_paths(&mut state, BTreeSet::from([path.clone()]));
+    assert!(file::adopt(&mut state, &path, handle.id(), 3, Ok(replacement.clone())));
+    assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &replacement));
+    assert!(!selected.current(&state), "成功换代后旧行号必须失效");
     release_browser_session(&mut state);
+    assert!(state.assets.is_empty() && state.loading_queue.is_empty());
+    assert!(!file::adopt(&mut state, &path, handle.id(), 3, Ok(original)));
+}
 
-    assert!(state.scene_build.is_none());
-    assert!(state.assets.is_empty()); // 唯一强Scene0句柄随缓存一起释放。
-    assert!(state.loading_queue.is_empty());
+#[test]
+fn mounted_source_rename_undo_keeps_its_node_but_a_disk_replacement_cannot_claim_the_old_selection() {
+    let path = "gltf/river.glb";
+    let file = |name, x| CachedGltfAsset::test_file(path, serde_json::json!({
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":name,"mesh":0,"translation":[x,0,0]}],
+        "meshes":[{"name":"水面","primitives":[{}]}]
+    }));
+    let renamed = file("草稿节点", 2).file.unwrap();
+    let mut state = EditorGltfBrowserState::default();
+    state.placement_asset_paths.insert("实例一".into(), path.into());
+    state.assets.insert(path.into(), file("磁盘节点", 1));
+    let row = super::super::mounted::FileRow::at(&renamed, Some("实例一".into()), renamed.index.node_row(0).unwrap(), &state);
+    assert!(row.reloaded(&state, false).is_none());
+    let undo = row.reloaded(&state, true).unwrap();
+    assert_eq!(undo.instance, row.instance);
+    assert_eq!(undo.file.index.properties(undo.raw).unwrap().name, "磁盘节点");
+    assert_eq!(undo.mesh_selection(false).unwrap().node_path, ["磁盘节点"]);
+    state.assets.insert(path.into(), file("磁盘节点", 3));
+    let updated = undo.reloaded(&state, false).unwrap();
+    assert!(matches!(updated.file.index.properties(updated.raw).unwrap().local,
+        Some(feathrise_editor_animation_model::request::GlbNodeTransform::Trs(pose)) if pose.translation.x == 3.0));
+}
+
+#[test]
+fn losing_a_file_row_revokes_transforms_and_keeps_only_existing_water_bindings() {
+    use super::super::{PlacementSignature, PlacementWaterBindingSignature, content::Kind, mounted::FileRow};
+    let path = "gltf/river.glb";
+    let id = "外部实例";
+    let old = CachedGltfAsset::test_file(path, serde_json::json!({
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":"河道","mesh":0}], "meshes":[{"name":"水面","primitives":[{}]}]
+    })).file.unwrap();
+    for water in [false, true] {
+        let mut state = EditorGltfBrowserState::default();
+        let raw = (0..old.index.len()).find(|&raw| matches!(old.index.get(raw).unwrap().kind, Kind::Mesh(_))).unwrap();
+        let old_row = FileRow::at(&old, Some(id.into()), raw, &state);
+        state.select_file_row(&old_row, old_row.mesh_selection(false));
+        let mesh = state.selection.as_ref().unwrap();
+        let binding = PlacementWaterBindingSignature { node_path: mesh.node_path.clone(), mesh_name: mesh.mesh_name.clone(),
+            mesh_index: mesh.mesh_index.unwrap(), kind: feathrise_scene_content::ScenePlacementWaterKind::Sloped };
+        state.placement_asset_paths.insert(id.into(), path.into());
+        state.placement_record_indices.insert(id.into(), 0);
+        state.signature.push(PlacementSignature { placement_id: id.into(), asset_path: path.into(), editor: Default::default(),
+            asset_target: Default::default(), water_bindings: if water { vec![binding] } else { Vec::new() } });
+        state.assets.insert(path.into(), CachedGltfAsset::test_file(path, serde_json::json!({})));
+        assert!(session::reload_file_selection(&mut state, false));
+        assert!(state.picked_file.is_none() && state.selected_placement_id.is_none());
+        assert_eq!(state.selection.as_ref().map(|mesh| mesh.orphaned_water_binding), water.then_some(true));
+        assert!(state.transform_placement_id().is_none() && state.transform_source_node().is_none());
+    }
+}
+
+#[test]
+fn opening_the_current_main_glb_reuses_its_loaded_directory() {
+    let root = std::path::Path::new("assets");
+    let path = "maps/test/scene.glb";
+    let file = CachedGltfAsset::test_file(root.join(path).to_str().unwrap(),
+        serde_json::json!({"nodes":[{"name":"角色"}],"scenes":[{"nodes":[0]}]})).file.unwrap();
+    let mut state = EditorGltfBrowserState::default();
+    state.main_glb_path = Some(path.into());
+    state.main_file = Some(super::super::main_file::MainFile::new(file.clone(), 0, &Default::default()));
+    let mut cached = cached_asset(Handle::default(), 1);
+    cached.file = None;
+    state.assets.insert(path.into(), cached);
+    state.loading_asset_count = 1;
+    enqueue_loading_path(&mut state, path);
+    assert!(process_loading_budget(&mut state, None, root));
+    assert!(std::sync::Arc::ptr_eq(&file.index, state.file_index(path).unwrap().unwrap()));
+    assert!(state.file_job.is_none());
 }
 
 #[test]

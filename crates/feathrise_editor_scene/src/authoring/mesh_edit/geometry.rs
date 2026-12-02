@@ -2,7 +2,7 @@
 
 pub(super) use super::mesh_geometry::*;
 pub(super) use super::transform_math::{
-    pick_transform_handle, rotated_record, rotation_delta, scale_factor, scaled_record,
+    pick_transform_handle, rotated_record, rotation_delta, scaled_record,
 };
 #[cfg(test)]
 use super::types::MeshElementKind;
@@ -198,58 +198,8 @@ pub(super) fn selection_center(vertices: &[Vec3], selected: &MeshSelection) -> O
     (count > 0).then(|| (sum / f64::from(count)).as_vec3())
 }
 
-pub(super) fn constraint_point(
-    camera: MoveCamera,
-    cursor: Vec2,
-    origin: Vec3,
-    constraint: MoveConstraint,
-) -> Option<Vec3> {
-    let ray = camera.ray(cursor)?;
-    if let Some(axis) = constraint.axis() {
-        let ad = axis.dot(*ray.direction);
-        let denominator = 1.0 - ad * ad;
-        if denominator <= 0.0001 {
-            return None;
-        } // 端视轴拒绝极端位移，切换视角后再开始移动。
-        let w = ray.origin - origin;
-        let scalar = (axis.dot(w) - ad * ray.direction.dot(w)) / denominator;
-        return scalar.is_finite().then_some(origin + axis * scalar);
-    }
-    let normal = *camera.ray(Vec2::ZERO)?.direction;
-    let denominator = ray.direction.dot(normal);
-    if denominator.abs() <= 0.0001 {
-        return None;
-    }
-    let distance = (origin - ray.origin).dot(normal) / denominator;
-    (distance.is_finite() && distance >= 0.0).then(|| ray.get_point(distance))
-}
-
-pub(super) fn snapped_delta(
-    origin: Vec3,
-    delta: Vec3,
-    constraint: MoveConstraint,
-    snap: feathrise_editor_core::EditorSnapSettings,
-    control: bool,
-) -> Vec3 {
-    if !snap.active(control) {
-        return delta;
-    }
-    let mut result = delta;
-    for i in 0..3 {
-        if constraint.axis().is_some_and(|axis| axis[i] == 0.0) {
-            continue;
-        }
-        let phase = if snap.mode == feathrise_editor_core::EditorSnapMode::Relative {
-            origin[i]
-        } else {
-            0.0
-        };
-        result[i] = ((origin[i] + delta[i] - phase) / snap.translation_meters).round()
-            * snap.translation_meters
-            + phase
-            - origin[i];
-    }
-    result
+pub(super) fn constraint_point(camera: MoveCamera, cursor: Vec2, origin: Vec3, constraint: MoveConstraint) -> Option<Vec3> {
+    feathrise_editor_animation_model::gizmo::constraint_point(*camera, cursor, origin, constraint)
 }
 
 /// 世界位移经根的逆旋转/逆缩放后写局部坐标，选边/面只移动其关联顶点。

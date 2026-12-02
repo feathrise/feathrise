@@ -74,7 +74,7 @@ pub(crate) fn sync_placement_transform_panel(
         editor.open
             && !session.saving
             && !editor.new_scene_dialog_open
-            && browser.selected_placement_id.as_deref() == Some(target.placement_id.as_str())
+            && browser.transform_placement_id() == Some(target.placement_id.as_str())
             && target.structure_revision == session.placement_structure_revision
             && target.authoring_revision == session.revision
             && session.draft.as_ref().is_some_and(|draft| {

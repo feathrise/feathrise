@@ -17,6 +17,15 @@ impl EditorSnapMode {
     pub fn label(self) -> &'static str {
         match self { Self::WorldGrid => "网格点", Self::Relative => "固定步长" }
     }
+
+    /// 所有受约束的轴共用当前相位；零步长保留连续位移。
+    pub fn coordinate(self, start: f32, value: f32, step: f32) -> Option<f32> {
+        let phase = if self == Self::Relative { start } else { 0.0 };
+        let value = if step.is_finite() && step > 0.0 {
+            phase + ((value - phase) / step).round() * step
+        } else { value };
+        value.is_finite().then_some(value)
+    }
 }
 
 /// 位模式冻结一笔落点的参数与基准；Ctrl松开不改写已经确认的后台查询。
@@ -39,10 +48,7 @@ impl EditorTranslationSnap {
     }
     pub fn axis(self, value: f32, axis: usize) -> Option<f32> {
         if !value.is_finite() || axis >= 3 { return None; }
-        if !self.active() { return Some(value); }
-        let origin = if self.mode == EditorSnapMode::Relative { self.origin()[axis] } else { 0.0 };
-        let result = origin + ((value - origin) / self.step()).round() * self.step();
-        result.is_finite().then_some(result)
+        self.mode.coordinate(self.origin()[axis], value, if self.active() { self.step() } else { 0.0 })
     }
     /// 地表点放只吸附水平坐标；Y须由当前同层真实地形重新核验。
     pub fn horizontal(self, point: [f32; 3]) -> Option<[f32; 3]> {

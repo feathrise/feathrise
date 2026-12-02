@@ -469,6 +469,7 @@ fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
         let channels = &session.document.clips[0].channels;
         assert_eq!(session.cursor, 1);
         assert!(session.pose.is_none());
+        assert_eq!((session.selected_node, session.channel), (Some(1), Some(1)));
         assert_eq!(channels[0].sample(0.5)[0], 9.0);
         assert_eq!(channels[1].sample(0.5)[2], 3.0);
         channels.clone()
@@ -476,10 +477,12 @@ fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
     apply(&mut app, Undo);
     let session = app.world().resource::<AnimationEditorState>().current().unwrap();
     assert_eq!(session.cursor, 0);
+    assert_eq!((session.selected_node, session.channel), (Some(1), Some(1)));
     assert_eq!(session.document.clips[0].channels, original);
     apply(&mut app, Redo);
     let session = app.world().resource::<AnimationEditorState>().current().unwrap();
     assert_eq!(session.cursor, 1);
+    assert_eq!((session.selected_node, session.channel), (Some(1), Some(1)));
     assert_eq!(session.document.clips[0].channels, edited);
 }
 
@@ -608,12 +611,18 @@ fn pose_toolbar_click_switches_tools_without_modifying_animation() {
     let (mut app, _, _) = app_context();
     app.add_systems(Update, control::input);
     let document = app.world().resource::<AnimationEditorState>().document_snapshot().unwrap();
-    for action in [AnimationAction::RotatePose, AnimationAction::MovePose] {
+    use super::types::PoseTool;
+    for (action, tool) in [
+        (AnimationAction::SelectPose, PoseTool::Select),
+        (AnimationAction::RotatePose, PoseTool::Rotate),
+        (AnimationAction::ScalePose, PoseTool::Scale),
+        (AnimationAction::MovePose, PoseTool::Move),
+    ] {
         let binding = app.world().resource::<AnimationEditorState>().revision;
         let button = app.world_mut().spawn((AnimationButton { action, binding }, EditorButtonClick::triggered())).id();
         app.update();
         let state = app.world().resource::<AnimationEditorState>();
-        assert!(state.pose_tool == if action == AnimationAction::MovePose { super::types::PoseTool::Move } else { super::types::PoseTool::Rotate });
+        assert_eq!(state.pose_tool, tool);
         assert!(state.pending.is_none());
         assert!(!state.current().unwrap().dirty());
         assert!(Arc::ptr_eq(&document, &state.document_snapshot().unwrap()));

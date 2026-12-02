@@ -128,7 +128,7 @@ pub(crate) fn apply_selected_placement_relocation(
         .as_ref()
         .expect("上方已确认资产吸附目标存在")
         .clone(); // 使用按钮按下或复制完成时冻结的身份，不依赖浏览树新签名发布时序。
-    if browser.selected_placement_id.as_deref() != Some(target.placement_id.as_str())
+    if browser.transform_placement_id() != Some(target.placement_id.as_str())
         || editor.selected_scene_id.as_ref() != Some(&target.scene_id)
         || session.draft.as_ref().is_none_or(|draft| draft.scene_id != target.scene_id)
         || target.structure_revision != session.placement_structure_revision

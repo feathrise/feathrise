@@ -273,7 +273,7 @@ fn write_model_surface_fixture(assets: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_sample_placements(assets: &Path) -> Result<feathrise_scene_content::ScenePlacementsAsset, String> {
+pub(super) fn read_sample_placements(assets: &Path) -> Result<feathrise_scene_content::ScenePlacementsAsset, String> {
     let file = assets.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_PLACEMENTS_FILE_NAME);
     serde_json::from_slice(&read_small(&file)?).map_err(|error| error.to_string())
 }

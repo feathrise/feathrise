@@ -27,6 +27,11 @@ impl AnimationDocument {
         self.source.original_clips.get(index).map(|clip| clip.source_index)
     }
 
+    /// 时间轴和源文件树的草稿选区都按稳定身份定位，可跨改名、删除及保存后的重排。
+    pub fn clip_position(&self, id: usize) -> Option<usize> {
+        self.clips.binary_search_by_key(&id, |clip| clip.source_index).ok()
+    }
+
     /// 已保存目录名称用于校验行身份，作者可能已改名或持有删除前的无名片段占位名称。
     pub fn disk_clip_name_matches(&self, index: usize, name: &str) -> bool {
         array(&self.source.json, "animations").get(index).is_some_and(|clip| {

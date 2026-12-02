@@ -17,16 +17,15 @@ use crate::{
         theme as colors,
         tooltips::{EditorTooltipTarget, TooltipAction},
     },
-    viewport::modes::{MODE_BUTTON_SIZE, MODE_ICON_SIZE, MODE_RAIL_WIDTH, ViewportMode, mode_icon_path},
+    viewport::modes::ViewportMode,
 };
 use bevy::{
-    asset::HandleTemplate,
     gltf::Gltf,
     prelude::*,
-    ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition},
+    ui::{InteractionDisabled, RelativeCursorPosition},
 };
 use feathrise_editor_ui::{
-    ButtonColors, InteractionButton, UiInteraction, localization::EditorLocale,
+    ButtonColors, UiInteraction, localization::EditorLocale,
 };
 use feathrise_editor_weights_model::WeightPanelScenes;
 pub(super) use feathrise_editor_weights_model::components::{Action, EditControls, Entry, Label};
@@ -53,42 +52,15 @@ pub(super) enum Field {
 }
 
 pub(in crate::ui::asset_preview) fn viewport_tools() -> impl Scene {
-    bsn! {
-        BoneToolRail RelativeCursorPosition::default() UiInteraction::default()
-        ~{FocusPolicy::Block} ZIndex(25)
-        Node {
-            display: Display::None,
-            position_type: PositionType::Absolute,
-            left: px(8), top: px(8), width: px(MODE_RAIL_WIDTH),
-            flex_direction: FlexDirection::Column, row_gap: px(2),
-            padding: UiRect::all(px(2)), border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(2)),
-        }
-        BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [
-            @mode_button(ViewportMode::Select, Action::Mode(Tool::Bone), TooltipAction::WeightSelect)--
-            @mode_button(ViewportMode::Edit, Action::Edit, TooltipAction::WeightEdit)
-        ]
-    }
-}
-
-fn mode_button(mode: ViewportMode, action: Action, tooltip: TooltipAction) -> impl Scene {
-    let icon = HandleTemplate::Path(mode_icon_path(mode).into());
-    bsn! {
-        InteractionButton ~{action} ~{NORMAL} ~{FocusPolicy::Block}
-        EditorTooltipTarget(tooltip)
-        Node {
-            width: px(MODE_BUTTON_SIZE), height: px(MODE_BUTTON_SIZE), flex_shrink: 0.0,
-            justify_content: JustifyContent::Center, align_items: AlignItems::Center,
-            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)),
-        }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [
-            ImageNode { image: icon, color: colors::TEXT_PRIMARY }
-            Node { width: px(MODE_ICON_SIZE), height: px(MODE_ICON_SIZE), flex_shrink: 0.0 }
-            ~{FocusPolicy::Pass} Pickable::IGNORE
-        ]
-    }
+    let rail = feathrise_editor_ui::viewport_tools::rail(|mode| {
+        let (action, tooltip) = match mode {
+            ViewportMode::Select => (Action::Mode(Tool::Bone), TooltipAction::WeightSelect),
+            ViewportMode::Edit => (Action::Edit, TooltipAction::WeightEdit),
+            _ => return None,
+        };
+        Some(Box::new(bsn! { ~{action} ~{NORMAL} EditorTooltipTarget(tooltip) }))
+    });
+    bsn! { @rail BoneToolRail }
 }
 
 /// 在原右栏页根合成布局，页签身份、滚轮命中和布局子树共用同一个实体。

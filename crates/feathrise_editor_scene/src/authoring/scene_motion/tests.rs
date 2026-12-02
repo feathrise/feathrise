@@ -107,7 +107,7 @@ fn deleting_saved_scene_motion_preserves_the_other_glb_animation() {
     motion.apply_clip_history(&removed, false).unwrap();
     let (saved, published) = motion.encode_glb(path, bytes.clone(), &placements, false).unwrap();
     assert_eq!(published.foreign_clip_count(), 1);
-    assert_eq!(published.foreign_clip_at(0), Some("保留片段"));
+    assert_eq!(published.foreign_clip_by_source(0), Some("保留片段"));
 
     let saved_glb = Glb::from_slice(&saved).unwrap();
     let original_glb = Glb::from_slice(&bytes).unwrap();
@@ -118,7 +118,7 @@ fn deleting_saved_scene_motion_preserves_the_other_glb_animation() {
     let reopened = SceneMotionDocument::from_glb(path, saved, &placements).unwrap();
     assert!(reopened.has_saved_animation());
     assert!(reopened.clip_name().is_none());
-    assert_eq!(reopened.foreign_clip_at(0), Some("保留片段"));
+    assert_eq!(reopened.foreign_clip_by_source(0), Some("保留片段"));
 }
 
 #[test]

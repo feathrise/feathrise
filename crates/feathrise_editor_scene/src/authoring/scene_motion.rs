@@ -176,6 +176,7 @@ fn degrees(rotation: Quat) -> [f32; 3] {
 
 mod document;
 pub(crate) use document::SceneMotionDocument;
+pub(crate) use document::SceneTreeClip;
 pub use document::SceneMotionClipChange;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -238,12 +239,32 @@ fn read_empty_clip(json: &Value, scene_id: &str) -> Option<EmptySceneAnimation> 
     (!empty.name.trim().is_empty() && duration.is_finite() && duration > 0.0).then_some(empty)
 }
 
-fn placement_nodes(glb: &AnimationDocument, ids: &HashSet<&str>) -> BTreeMap<usize, String> {
-    glb.nodes.iter().enumerate().filter_map(|(index, node)| {
-        let id = glb.node_extra(index, "feathrise_id").and_then(Value::as_str)
-            .map(str::to_owned).unwrap_or_else(|| format!("glb-{}", bytes_hash(node.name.as_bytes())));
-        ids.contains(id.as_str()).then_some((index, id))
-    }).collect()
+fn default_scene(json: &Value) -> usize {
+    json["scene"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+}
+
+fn placement_nodes(json: &Value, ids: &HashSet<&str>) -> BTreeMap<usize, String> {
+    let indices = |list: &Value| list.as_array().into_iter().flatten()
+        .filter_map(|i| usize::try_from(i.as_u64()?).ok()).collect::<Vec<_>>();
+    let mut pending = indices(&json["scenes"][default_scene(json)]["nodes"]);
+    let mut result = BTreeMap::new();
+    let mut seen = HashSet::new();
+    while let Some(index) = pending.pop() {
+        if !seen.insert(index) { continue; }
+        let node = &json["nodes"][index];
+        pending.extend(indices(&node["children"]));
+        let light = node["extensions"]["KHR_lights_punctual"]["light"].as_u64()
+            .and_then(|i| usize::try_from(i).ok()).and_then(|i| json["extensions"]["KHR_lights_punctual"]["lights"][i]["type"].as_str());
+        // SDK 只把默认场景中的具名网格、点/聚光灯或有显式身份的节点读成摆放。
+        // 同名空节点、骨骼以及其他场景中复用的节点仍保留原 GLB 身份。
+        let id = node["extras"]["feathrise_id"].as_str().map(str::to_owned).or_else(|| {
+            let name = node["name"].as_str().filter(|name| !name.is_empty())?;
+            (node["mesh"].is_u64() || matches!(light, Some("point" | "spot")))
+                .then(|| format!("glb-{}", bytes_hash(name.as_bytes())))
+        });
+        if let Some(id) = id.filter(|id| ids.contains(id.as_str())) { result.insert(index, id); }
+    }
+    result
 }
 
 fn owned_clip(glb: &AnimationDocument) -> Option<&Clip> {

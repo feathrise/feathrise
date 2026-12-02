@@ -9,7 +9,7 @@ use feathrise_scene_content::{
 };
 use serde_json::{Value, json};
 
-use super::{StartupScreenshot, click_control, pointer_context, request_screenshot, source_space_button, ui_visible};
+use super::{StartupScreenshot, click_control, named_button, pointer_context, request_screenshot, ui_visible};
 use crate::{
     authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState},
     standalone::validation_fixture::key_state,
@@ -334,17 +334,6 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         click(world, step, button, next)?;
     }
     Ok(None)
-}
-
-fn named_button(world: &mut World, label: &str) -> Option<Entity> {
-    if let Some(button) = source_space_button(world, label) { return Some(button); }
-    let candidate = world.query::<(Entity, &Text, &ComputedNode)>().iter(world)
-        .find_map(|(entity, text, node)| (text.0 == label && !node.is_empty()).then_some(entity))?;
-    let button = std::iter::successors(Some(candidate), |entity|
-        world.get::<ChildOf>(*entity).map(ChildOf::parent))
-        .find(|entity| world.get::<feathrise_editor_ui::EditorButtonClick>(*entity).is_some())?;
-    crate::standalone::validation_fixture::reveal_property_control(world, button).ok()?;
-    None
 }
 
 fn slider_pointer(world: &mut World, (label, ratio): (&str, f32)) -> Result<Option<(Entity, bevy::math::DVec2)>, String> {

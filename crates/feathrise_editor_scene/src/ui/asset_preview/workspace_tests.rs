@@ -699,7 +699,7 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
     let row = app
         .world_mut()
         .spawn((
-            AssetPreviewPrimitiveRow(0),
+            AssetPreviewSubAssetPanel,
             Node {
                 display: Display::None,
                 ..default()
@@ -739,6 +739,7 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
         app.update();
     }
     assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
+    interaction::inspect_primitive(app.world_mut(), path, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
     assert_eq!(app.world().get::<Node>(row).unwrap().display, Display::Flex);
     app.update();
     let kept_diagnostic = app
@@ -747,7 +748,7 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
         .status
         .contains("没有找到可显示的Mesh");
     app.world_mut().entity_mut(row).insert((
-        AssetPreviewAction::ShowPrimitive(0),
+        AssetPreviewAction::PreviewSelected,
         feathrise_editor_ui::EditorButtonClick::triggered(),
     ));
     app.update();

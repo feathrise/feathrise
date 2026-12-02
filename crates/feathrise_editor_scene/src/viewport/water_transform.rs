@@ -136,7 +136,7 @@ fn input(
                     let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
                     handle_translation_mode(drag.origin, point - drag.point, MoveHandle::Axis(MoveAxis::Y),
                         if drag.snap.active(control) { drag.snap.translation_meters } else { 0.0 },
-                        drag.snap.mode, Vec2::ZERO, Vec2::ZERO)
+                        drag.snap.mode)
                 }).map(|position| {
                     let up_y = drag.source.frame.transform_vector3(Vec3::Y).y;
                     (drag.scrub.before + (position.y - drag.origin.y) / up_y)

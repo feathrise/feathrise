@@ -187,8 +187,6 @@ fn input(
                                     0.0
                                 },
                                 drag.snap.mode,
-                                Vec2::splat(-1_000_000.0),
-                                Vec2::splat(1_000_000.0),
                             )
                             .map(|position| pose.translation = position.to_array())
                         }

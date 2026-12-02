@@ -2,6 +2,7 @@
 
 use feathrise_editor_ui::{UiInteraction, animation_timeline};
 use feathrise_editor_animation_model::{host::AnimationHost, media::{AssetPreviewWorkspace, AssetPreviewState}};
+use feathrise_editor_animation_model::request::GlbTreeSelection;
 use super::{components::*, context::AnimationContext, editing::Command, resources::*, types::*};
 use bevy::{
     prelude::*,
@@ -166,6 +167,7 @@ pub(super) fn input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
     mut state: ResMut<AnimationEditorState>,
+    mut tree: Option<ResMut<GlbTreeSelection>>,
     channels: Query<(&ComputedNode, &RelativeCursorPosition), With<AnimationChannels>>,
     tracks: Query<(
         Entity,
@@ -360,6 +362,9 @@ pub(super) fn input(
                 selection: s.selected.clone(),
                 delta: 0.0,
             };
+            if let Some(tree) = tree.as_deref_mut() {
+                tree.inspect_animation_node(&state);
+            }
         } else {
             kind = TimelineGestureKind::Box {
                 additive: if ctrl {

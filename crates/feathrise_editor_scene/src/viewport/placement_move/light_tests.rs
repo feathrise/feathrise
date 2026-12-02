@@ -19,6 +19,8 @@ fn fixture(spot: bool, inner: f32) -> (App, Entity, Entity) {
     app.world_mut().resource_mut::<SceneEditorState>().placement_transform_enabled = false;
     let mut view = app.world_mut().resource_mut::<SceneEditorViewportState>();
     view.yaw = 0.7; view.pitch = 0.32; view.extent = 30.0;
+    let size = view.render_size.as_vec2();
+    app.world_mut().entity_mut(node).insert((ComputedNode { size, ..default() }, UiGlobalTransform::from_translation(size * 0.5)));
     (app, root, node)
 }
 
@@ -88,4 +90,51 @@ fn local_light_default_zero_inner_cone_opens_by_dragging_the_axis() {
     pull(&mut app, node, LightHandle::Inner, 12.0);
     let angle = app.world().get::<SpotLight>(root).unwrap().inner_angle.to_degrees();
     assert!((angle - 12.0).abs() < 1.0, "零度内锥拖离轴线后得到 {angle}°");
+}
+
+#[test]
+fn local_light_spot_cones_pick_and_drag_at_window_pixel_positions_in_move_mode() {
+    if !crate::authoring::local_lights::AVAILABLE { return; }
+    let (mut app, root, node) = fixture(true, 8.0);
+    let position = Vec3::new(4.875, 5.5, 0.0);
+    let rotation = Quat::from_rotation_x(-45f32.to_radians());
+    {
+        let mut author = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let lamp = &mut author.draft.as_mut().unwrap().placements.placements[0];
+        lamp.translation = position.to_array();
+        lamp.scale = [1.0; 3];
+        crate::authoring::placement_pose::set_placement_rotation(lamp, rotation).unwrap();
+        lamp.asset_target = crate::authoring::local_lights::target(([1.0, 1.0, 0.5], 850.0,
+            Some(14.005), Some([8f32.to_radians(), 24f32.to_radians()]))).unwrap();
+    }
+    let size = UVec2::new(1122, 852);
+    let layout = ComputedNode { size: size.as_vec2(), inverse_scale_factor: 1.0 / 1.5, ..default() };
+    let transform = UiGlobalTransform::from_xy(918.0, 618.0);
+    app.world_mut().entity_mut(node).insert((layout, transform));
+    app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
+    app.world_mut().resource_mut::<SceneEditorState>().placement_transform_enabled = true;
+    let mut view = app.world_mut().resource_mut::<SceneEditorViewportState>();
+    view.center = position + rotation * Vec3::NEG_Z * 5.0;
+    view.extent = 35.0;
+    view.render_size = size;
+
+    // 系统窗口只接收整物理像素。以 Bevy 实际还原的相对位置检查悬停、按下和拖动。
+    let window_pixel = |point: Vec2| (transform * (layout.size() * point)).round();
+    for (handle, goal) in [(LightHandle::Inner, 15.0), (LightHandle::Outer, 32.0)] {
+        let (start, end) = validation_drag_points(app.world_mut(), handle, goal).unwrap();
+        let (start, end) = (window_pixel(start), window_pixel(end));
+        let start_cursor = layout.normalize_point(transform, start).unwrap();
+        let end_cursor = layout.normalize_point(transform, end).unwrap();
+        step(&mut app, node, start_cursor);
+        assert_eq!(app.world().resource::<PlacementMoveState>().hover, Some(MoveHandle::Light(handle)), "{handle:?} 起点 {start}");
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        step(&mut app, node, start_cursor);
+        assert_eq!(app.world().resource::<PlacementMoveState>().drag.as_ref().map(|d| d.handle), Some(MoveHandle::Light(handle)));
+        step(&mut app, node, end_cursor);
+        let value = component_value(&app, root, handle);
+        assert!((value - goal).abs() < 0.08, "{handle:?} 从 {start} 到 {end} 得到 {value}，目标 {goal}");
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        step(&mut app, node, end_cursor);
+        step(&mut app, node, end_cursor); // 公共输入门在松手后的静默帧归还上一笔手势。
+    }
 }

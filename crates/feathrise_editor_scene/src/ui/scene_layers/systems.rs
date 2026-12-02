@@ -37,7 +37,7 @@ pub(in crate::ui) fn input(
                 .0
                 .as_ref()
                 .filter(|target| !matches!(target.key, SceneObjectKey::Placement { .. }
-                    | SceneObjectKey::Group { .. } | SceneObjectKey::MainSceneAnimation(_)
+                    | SceneObjectKey::Group { .. } | SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::MainFileAnimation(_)
                     | SceneObjectKey::SourceGlbAnimation { .. })
                     && target.current(&editor, &context.session))
         {

@@ -329,8 +329,6 @@ impl SourceNodeDrag {
             self.handle,
             if snap.active() { snap.step() } else { 0.0 },
             snap.mode,
-            Vec2::ZERO,
-            Vec2::ZERO,
         )
     }
 }

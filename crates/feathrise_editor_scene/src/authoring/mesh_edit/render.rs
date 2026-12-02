@@ -4,7 +4,6 @@ use super::{
     geometry::{WorldMesh, selection_center},
     resources::MeshEditState,
     selection::MeshSelection,
-    transform_math::{move_arrows, rotation_rings, scale_handles},
     types::{MeshEditTool, MeshElementKind, MoveConstraint},
 };
 use crate::{
@@ -200,53 +199,8 @@ pub(super) fn draw_elements(
                 MoveConstraint::View => Color::srgb(0.78, 0.80, 0.84),
             }
         };
-        match tool {
-            MeshEditTool::Move => {
-                for arrow in move_arrows(camera, origin).into_iter().flatten() {
-                    let [start, tip, left, right] = arrow.world;
-                    let color = color(arrow.constraint);
-                    gizmos.line(start, tip, color);
-                    gizmos.line(tip, left, color);
-                    gizmos.line(tip, right, color);
-                }
-                if let Some(corners) = camera.screen_square(origin, 6.0) {
-                    for side in 0..4 {
-                        gizmos.line(
-                            corners[side],
-                            corners[(side + 1) % 4],
-                            color(MoveConstraint::View),
-                        );
-                    }
-                }
-            }
-            MeshEditTool::Rotate => {
-                for ring in rotation_rings(camera, origin).into_iter().flatten() {
-                    for segment in ring.world.windows(2) {
-                        gizmos.line(segment[0], segment[1], color(ring.constraint));
-                    }
-                }
-            }
-            MeshEditTool::Scale => {
-                for handle in scale_handles(camera, origin).into_iter().flatten() {
-                    let [start, tip, a, b, c, d] = handle.world;
-                    let color = color(handle.constraint);
-                    gizmos.line(start, tip, color);
-                    for (a, b) in [(a, b), (b, c), (c, d), (d, a)] {
-                        gizmos.line(a, b, color);
-                    }
-                }
-                if let Some(corners) = camera.screen_square(origin, 7.0) {
-                    for side in 0..4 {
-                        gizmos.line(
-                            corners[side],
-                            corners[(side + 1) % 4],
-                            color(MoveConstraint::View),
-                        );
-                    }
-                }
-            }
-            MeshEditTool::Select => {}
-        }
+        feathrise_editor_animation_model::gizmo::handle_segments(tool, *camera, origin,
+            |constraint, from, to| gizmos.line(from, to, color(constraint)));
     }
 }
 

@@ -44,7 +44,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub};
-use feathrise_editor_animation_model::gizmo::{MoveConstraint, rotation_delta};
+use feathrise_editor_animation_model::gizmo::{MoveConstraint, rotation_delta, snapped_rotation_delta};
 use feathrise_scene_content::ScenePlacementRecord;
 use feathrise_scene::DynamicClipmapGroundSurface;
 
@@ -192,8 +192,7 @@ pub(crate) fn selected_record<'a>(
     {
         return None;
     }
-    if crate::ui::scene_source_glb::owns_selection(browser) { return None; }
-    let id = browser.selected_placement_id.as_deref()?;
+    let id = browser.transform_placement_id()?;
     if candidates.selected.as_ref().is_some_and(
         |selected| !matches!(selected, LayerTarget::Placement(selected) if selected == id),
     ) || candidates.has_viewport_candidates() && candidates.selected.is_none()
@@ -310,7 +309,7 @@ pub(crate) fn handle_placement_move(
     if state.source_drag.is_some()
         || state.drag.is_none() && state.group.is_none() && state.pending_building.is_none()
             && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1)
-            && crate::ui::scene_source_glb::owns_selection(&context.browser)
+            && context.browser.transform_source_node().is_some()
     {
         worlds.p1().update(&mut state, &mut editor, &session, &context, &mouse, &mut keyboard,
             available, guard.blocked(), viewport.as_deref(), camera, node);
@@ -344,7 +343,7 @@ pub(crate) fn handle_placement_move(
             && session.terrain_revision == drag.terrain_revision
             && session.placement_structure_revision == drag.structure_revision
             && clipmap_controls_identity(&controls) == drag.building_controls
-            && context.browser.selected_placement_id.as_deref() == Some(drag.before.id.as_str())
+            && context.browser.transform_placement_id() == Some(drag.before.id.as_str())
             && editor.selected_scene_id.as_ref() == Some(&drag.scene_id);
         if current
             && context.validation.pending_for(
@@ -413,11 +412,6 @@ pub(crate) fn handle_placement_move(
         drag.translation_control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         let translation_snap = drag.translation_snap();
         let grid = if translation_snap.active() { translation_snap.step() } else { 0.0 };
-        let bounds = session
-            .draft
-            .as_ref()
-            .and_then(|draft| draft.manifest.world_bounds())
-            .expect("按下时已复核场景范围");
         let position = if moved && drag.handle.mode() == ViewportMode::Move {
             super::math::handle_translation_mode(
                 origin,
@@ -425,8 +419,6 @@ pub(crate) fn handle_placement_move(
                 drag.handle,
                 grid,
                 translation_snap.mode,
-                bounds.min,
-                bounds.max,
             )
         } else {
             Some(origin)
@@ -516,7 +508,7 @@ pub(crate) fn handle_placement_move(
                         .and_then(|(axis, angle)| {
                             // 保留原世界 Y 朝向的绝对吸附，其它轴吸附本笔拖动的转角。
                             let base = if constraint == MoveConstraint::Y { drag.before.yaw_degrees.to_radians() } else { 0.0 };
-                            let angle = if step > 0.0 { ((base + angle) / step).round() * step - base } else { angle };
+                            let angle = snapped_rotation_delta(angle, base, step);
                             set_placement_rotation(&mut drag.preview, Quat::from_axis_angle(axis, angle) * before)
                         })
                 } else {

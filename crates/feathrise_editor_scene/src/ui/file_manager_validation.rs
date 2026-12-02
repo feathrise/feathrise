@@ -1145,14 +1145,22 @@ pub(crate) fn drag(world: &mut World, pending: &mut Option<(Entity, DVec2, DVec2
         let Some(transform) = world.get::<UiGlobalTransform>(entity) else { return false; };
         *pending = Some((entity, transform.translation.as_dvec2(), destination, 0));
     }
-    let Some((_, origin, destination, frame)) = *pending else { return false; };
-    let position = if frame < 2 { origin } else { origin.lerp(destination, ((frame - 1) as f64 / 4.).min(1.)) };
-    move_cursor(world, window, position);
-    if frame == 1 { mouse(world, window, ButtonState::Pressed); }
-    if frame == 6 { mouse(world, window, ButtonState::Released); }
-    if frame >= 7 { *pending = None; return true; }
-    if let Some(value) = pending { value.3 += 1; }
+    let Some((_, origin, destination, frame)) = pending.as_mut() else { return false; };
+    if pointer_drag(world, window, *origin, *destination, frame) {
+        *pending = None;
+        return true;
+    }
     false
+}
+
+/// 控件中心和视口中的变换手柄共用窗口按、移、松序列；调用方只提供物理像素起止点。
+pub(crate) fn pointer_drag(world: &mut World, window: Entity, origin: DVec2, destination: DVec2, frame: &mut u8) -> bool {
+    let position = if *frame < 2 { origin } else { origin.lerp(destination, (f64::from(*frame - 1) / 4.).min(1.)) };
+    move_cursor(world, window, position);
+    if *frame == 1 { mouse(world, window, ButtonState::Pressed); }
+    if *frame == 6 { mouse(world, window, ButtonState::Released); }
+    *frame += 1;
+    *frame > 7
 }
 
 fn key(world: &mut World, window: Entity, code: KeyCode, logical: Key) {

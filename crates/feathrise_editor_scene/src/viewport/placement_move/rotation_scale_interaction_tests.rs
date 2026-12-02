@@ -5,7 +5,7 @@ use super::*;
 use crate::viewport::modes::ViewportMode;
 use crate::authoring::placement_pose::placement_rotation;
 use feathrise_editor_animation_model::gizmo::{MoveConstraint, rotation_rings};
-use super::super::{scale::{ScaleGizmo, UNIFORM_SCALE_RADIUS}, types::MovePlane};
+use super::super::{scale::{scale_gizmo, UNIFORM_SCALE_RADIUS}, types::MovePlane};
 
 fn prepare(app: &mut App, root: Entity, mode: ViewportMode, view: EditorView, orthographic: bool) {
     app.world_mut().resource_mut::<ViewportModeState>().mode = mode;
@@ -127,7 +127,7 @@ fn captured_move_rotation_and_scale_only_show_guides_while_held() {
             ),
             ViewportMode::Rotate => yaw_cursor(camera, origin, super::super::input::yaw_only(record), 0.),
             ViewportMode::Scale => {
-                let scale = ScaleGizmo::new(camera, origin, Mat3::IDENTITY, false).unwrap();
+                let scale = scale_gizmo(camera, origin, Mat3::IDENTITY, false).unwrap();
                 (camera.project(scale.axes[0].as_ref().unwrap().tip).unwrap(), MoveHandle::AxisScale(MoveAxis::X))
             }
             _ => unreachable!(),
@@ -185,7 +185,7 @@ fn scale_axis_plane_and_outer_ring_update_only_their_scale_components() {
         let camera = camera(&app);
         let before = draft_record(&app).clone();
         let origin = Vec3::from_array(before.translation);
-        let geometry = ScaleGizmo::new(camera, origin, Mat3::IDENTITY, false).unwrap();
+        let geometry = scale_gizmo(camera, origin, Mat3::IDENTITY, false).unwrap();
         let point = match handle {
             MoveHandle::AxisScale(_) => geometry.axes[MoveAxis::X.index()].as_ref().unwrap().tip,
             MoveHandle::PlaneScale(plane) => {
@@ -233,7 +233,7 @@ fn combined_shape_leaves_separate_movement_rotation_and_scale_hit_regions() {
     let record = draft_record(&app);
     let origin = Vec3::from_array(record.translation);
     let basis = Mat3::from_quat(placement_rotation(record));
-    let geometry = ScaleGizmo::new(camera, origin, basis, true).unwrap();
+    let geometry = scale_gizmo(camera, origin, basis, true).unwrap();
     assert!(geometry.outer.is_none());
     let length = camera.handle_length(origin).unwrap();
     let (rotate, handle) = if super::super::input::yaw_only(record) {

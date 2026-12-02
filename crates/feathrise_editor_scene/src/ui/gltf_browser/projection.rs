@@ -191,6 +191,11 @@ impl RootProjection {
                     break;
                 }
                 let embedded = placement.is_embedded_in(state.main_glb_path.as_deref());
+                if embedded && group.is_empty() && state.main_file.as_ref().is_some_and(|file|
+                    file.raw_for_placement(&placement.placement_id).is_some()) {
+                    self.cursor += 1;
+                    continue;
+                }
                 if group.is_empty() {
                     self.push_root(embedded, RootToken::Placement { index, depth: 0 });
                 } else {

@@ -26,6 +26,7 @@ use {
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton},
     },
     bevy::window::PrimaryWindow,
+    feathrise_editor_animation_model::data::{ContentItem, ContentKind},
 };
 use serde_json::{Value, json};
 #[cfg(feature = "validation")]
@@ -189,6 +190,9 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 }
                 Phase::PickClip => {
                     if !bridge::input_ready(world) || !world.resource::<SceneEditorSidebarState>().assets_browser_visible() { return Ok(()); }
+                    // 生产目录会拒收失焦时的选片事件，窗口实际获得焦点后再发出本次输入。
+                    if !world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>().single(world)
+                        .is_ok_and(|window| window.focused) { return Ok(()); }
                     // 与普通文件列表的动作行提交同一入口，打开文件本身仍然只提供预览。
                     record_action(world, &mut state, "PickProjectClip");
                     world.write_message(PickProjectAnimationClip { asset_path: ANIMATION.into(), clip_index: 0, target: None });
@@ -606,6 +610,30 @@ fn click_property_button(world: &mut World, state: &mut Fixture, name: &str, but
         return Ok(false);
     }
     click_window_button(world,state,name,|_|Some(button))
+}
+
+/// 组合、材质与时间轴专项均从当前 GLB 的公共左树选资源，命中名称才会选中该行。
+#[cfg(feature = "validation")]
+fn tree_item(world: &mut World, kind: ContentKind, id: usize) -> Option<Entity> {
+    let path = world.resource::<AnimationEditorState>().source()?.to_owned();
+    crate::standalone::glb_tree_validation::visible_item(world, &path, ContentItem { kind, id })
+}
+
+#[cfg(feature = "validation")]
+fn click_tree_item(world: &mut World, fixture: &mut Fixture, kind: ContentKind, id: usize) -> Result<bool, String> {
+    let Some(path) = world.resource::<AnimationEditorState>().source().map(std::path::Path::to_owned) else { return Ok(false); };
+    let position = if let Some((point, _)) = fixture.click { point } else {
+        // 新建片段会换代文件目录。先等公共行池与当前目录一致，不能在旧绑定上按下新对象。
+        if !crate::ui::asset_preview::gltf_tree::validation_tree_settled(world, &path) { return Ok(false); }
+        let point = tree_item(world, kind, id).and_then(|row| crate::standalone::glb_tree_validation::caption_point(world, row));
+        let Some(point) = point else { return Ok(false) };
+        record_action(world, fixture, &format!("SelectTree{kind:?}{id}"));
+        point
+    };
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    if !pointer_click(world, &mut fixture.click, window, position, MouseButton::Left) { return Ok(false); }
+    let tree = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+    Ok(tree.path.as_deref() == Some(&path) && tree.item == Some(ContentItem { kind, id }) && tree.properties.is_some())
 }
 
 /// 标签可能被横向裁剪，先用原窗口滚轮移入视区，再执行拖放或关闭。

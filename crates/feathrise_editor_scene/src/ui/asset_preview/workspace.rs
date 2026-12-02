@@ -477,30 +477,12 @@ pub(super) fn restore_navigation(
         && model.target != entry.target
     {
         if model.catalog.phase == AssetPreviewCatalogPhase::Ready {
-            let start = entry.restore_cursor.min(model.catalog.choices.len()); // 热更新缩短目录也不能让恢复游标越界。
-            let end = start.saturating_add(64).min(model.catalog.choices.len());
-            let found = model.catalog.choices[start..end]
-                .iter()
-                .position(|choice| choice.id == id)
-                .map(|offset| start + offset);
-            entry.restore_cursor = end;
-            if let Some(index) = found {
-                model.catalog.page = index / super::subassets::PRIMITIVES_PER_PAGE;
-                if let Err(error) = super::interaction::show_primitive(
-                    index % super::subassets::PRIMITIVES_PER_PAGE,
-                    &mut commands,
-                    &server,
-                    &mut state,
-                    &mut navigation,
-                    &mut roots,
-                ) {
-                    state.status = error;
-                    entry.target = AssetPreviewModelTarget::Scene0;
-                    entry.framed = false;
-                }
-            } else if end == model.catalog.choices.len() {
+            if let Err(error) = super::interaction::show_primitive(
+                id, &mut commands, &server, &mut state, &mut navigation, &mut roots,
+            ) {
+                state.status = error;
                 entry.target = AssetPreviewModelTarget::Scene0;
-                entry.framed = false; // 源文件删掉旧目标后重新取景，保留当前标签的参考网格偏好。
+                entry.framed = false;
             }
         } else if model.catalog.phase == AssetPreviewCatalogPhase::Failed {
             entry.target = AssetPreviewModelTarget::Scene0;

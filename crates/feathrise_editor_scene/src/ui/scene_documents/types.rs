@@ -67,8 +67,9 @@ impl SceneDocumentUi {
             portal: editor.selected_current_portal_id.clone(),
             portal_target: editor.portal_target.clone(),
             building_preset: editor.building_selected_preset_id.clone(),
-            placement: browser.selected_placement_id.clone(),
-            mesh: browser.selection.clone(),
+            // 切回场景时只恢复曾明确选中的可操作对象，文件数据行的所属实例不能变成新的视口选择。
+            placement: browser.transform_placement_id().map(str::to_owned),
+            mesh: if browser.selected_file_item() { browser.transform_source_node().cloned() } else { browser.selection.clone() },
             subscene: None,
         }
     }

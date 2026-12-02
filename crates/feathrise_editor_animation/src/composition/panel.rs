@@ -1,4 +1,4 @@
-//! 当前文件的 GLB 内容目录，按页投影有限行。剪贴板持有明确来源的草稿快照。
+//! 所选 GLB 资源的编辑操作。浏览和多选始终发生在公共场景树，剪贴板冻结确切来源。
 
 use super::super::{
     context::AnimationContext,
@@ -16,6 +16,7 @@ use bevy::{
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
     media::{AssetPreviewState, AssetPreviewWorkspace},
+    request::{GlbTreeRow, GlbTreeSelection},
 };
 use feathrise_editor_core::{EditorTextInput, FONT_PATH, SceneEditorSystemSet};
 use feathrise_editor_ui::{
@@ -34,23 +35,16 @@ use output::export;
 pub(crate) use view::scene;
 use view::sync;
 
-const ROWS: usize = 6;
 #[derive(Component, Clone, Copy, Default)]
 struct Body;
 #[derive(Component, Clone, Copy, Default)]
 struct Output;
 #[derive(Component, Clone, Copy, Default)]
 struct OutputName;
-#[derive(Component, Clone, Copy, Default)]
-struct RowText(usize);
 
 #[derive(Clone, Copy, Component, PartialEq, Eq)]
 enum Button {
-    Open,
-    Kind(ContentKind),
-    Row(usize),
-    Previous,
-    Next,
+    OpenClip,
     Copy,
     Paste,
     Adapt,
@@ -84,11 +78,7 @@ struct CopyInfo {
 
 #[derive(Resource, Default)]
 pub(super) struct State {
-    open: bool,
-    kind: ContentKind,
-    page: usize,
-    spans: Vec<ContentSpan>,
-    anchor: Option<usize>,
+    selection_revision: Option<u64>,
     shown: Option<Arc<AnimationDocument>>,
     path: Option<PathBuf>,
     root: PathBuf,
@@ -110,7 +100,7 @@ pub(super) struct State {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<State>()
+    app.init_resource::<State>().init_resource::<GlbTreeSelection>()
         .add_systems(
             Update,
             input
@@ -128,18 +118,15 @@ pub(crate) fn install(app: &mut App) {
     material_preview::install(app);
 }
 
-fn selected(spans: &[ContentSpan], kind: ContentKind, i: usize) -> bool {
-    spans
-        .iter()
-        .any(|s| s.kind == kind && (s.first..=s.last).contains(&i))
-}
-
 #[cfg(feature = "validation")]
 pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity> {
+    if action == "open-clip" {
+        return world.query_filtered::<(Entity, &ComputedNode, &InheritedVisibility),
+            With<feathrise_editor_animation_model::request::OpenTreeClip>>()
+            .iter(world).find_map(|(entity, node, visible)|
+                (visible.get() && node.size().min_element() > 1.).then_some(entity));
+    }
     let button = match action {
-        "open" => Button::Open,
-        "first" => Button::Row(0),
-        "second" => Button::Row(1),
         "copy" => Button::Copy,
         "paste" => Button::Paste,
         "export" => Button::Export,
@@ -147,8 +134,6 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         "slots" => Button::Slots,
         "slot-first" => Button::Slot(0),
         "slot-second" => Button::Slot(1),
-        "objects" => Button::Kind(ContentKind::Node),
-        "materials" => Button::Kind(ContentKind::Material),
         "slot-undo" => Button::Undo,
         "slot-redo" => Button::Redo,
         "slot-save" => Button::Save,
@@ -163,53 +148,14 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
 }
 
 impl State {
-    fn select(&mut self, row: usize, ctrl: bool, shift: bool) {
-        let kind = self.kind;
-        let anchor = if shift {
-            self.anchor.unwrap_or(row)
-        } else {
-            row
-        };
-        if !ctrl {
-            self.spans.clear();
-        }
-        if ctrl && !shift && selected(&self.spans, kind, row) {
-            let mut split = Vec::new();
-            self.spans.retain(|s| {
-                if s.kind != kind || row < s.first || row > s.last {
-                    return true;
-                }
-                if s.first < row {
-                    split.push(ContentSpan {
-                        last: row - 1,
-                        ..*s
-                    });
-                }
-                if s.last > row {
-                    split.push(ContentSpan {
-                        first: row + 1,
-                        ..*s
-                    });
-                }
-                false
-            });
-            self.spans.extend(split);
-        } else {
-            self.spans.push(ContentSpan {
-                kind,
-                first: anchor.min(row),
-                last: anchor.max(row),
-            });
-        }
-        self.anchor = Some(anchor);
-    }
-    pub(super) fn freeze(&self) -> Option<Copied> {
-        if self.spans.is_empty() || self.spans.iter().any(|s| s.kind != ContentKind::Animation) {
+    fn freeze(&self, selection: &GlbTreeSelection) -> Option<Copied> {
+        let spans = selection.document_spans(self.path.as_deref()?, self.shown.as_deref()?);
+        if spans.is_empty() || spans.iter().any(|s| s.kind != ContentKind::Animation) {
             return None;
         }
         Some(Copied {
             document: self.shown.clone()?,
-            spans: self.spans.clone().into(),
+            spans: spans.into(),
             root: self.root.clone(),
             origin: self.path.clone()?,
         })
@@ -239,7 +185,7 @@ fn copy_info(copied: &Copied, draft: bool) -> CopyInfo {
     CopyInfo { names, count, source, draft }
 }
 
-fn preview_content(
+fn open_clip(
     state: &mut AnimationEditorState,
     path: &Path,
     document: &Arc<AnimationDocument>,
@@ -257,20 +203,16 @@ fn preview_content(
     if session.source_changed {
         return Err("动作源已更新，请先处理当前草稿");
     }
-    let duration = session.metadata.durations.get(row).copied().unwrap_or(0.0);
     let name = session.document.clips[row].name.clone();
     // 行号对应当前草稿中的片段位置，不是可能因删除而变化的磁盘动画序号。
     state.stop_rig_preview();
     state.sessions.get_mut(path).expect("已核对当前动画会话").select_clip(row);
     state.weight_rest = None;
-    state.playing = duration > 0.0;
-    // 在同一来源的编辑态切片段仍保留保存权限；只读预览不会隐式进入编辑态。
+    state.playing = false;
     state.select_current_clip();
-    state.status = if state.playing {
-        format!("已选择「{name}」，开始播放")
-    } else {
-        "该动画没有可播放时长".into()
-    };
+    // 双击进入所选片段的时间轴，单击只切换属性；已有播放头和编辑片段由原会话持有。
+    if !document.read_only { state.enter_animation_edit(); }
+    state.status = format!("已打开「{name}」时间轴");
     Ok(())
 }
 
@@ -306,6 +248,8 @@ fn input(
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
     buttons: Query<(&Button, &EditorButtonClick), Changed<EditorButtonClick>>,
+    mut selection: ResMut<GlbTreeSelection>,
+    tree_rows: Query<(&GlbTreeRow, &RelativeCursorPosition, &InheritedVisibility)>,
     body: Query<&RelativeCursorPosition, With<Body>>,
     mut fields: Query<(Entity, &mut EditableText), With<OutputName>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -314,7 +258,6 @@ fn input(
         let c = contexts.p0();
         (
             c.available(&preview, &media)
-                && media.active(c.host.tab)
                 && !c.host.weights_own_viewport
                 && !c.guard.blocked()
                 && !c.host.scene_dragging
@@ -352,29 +295,34 @@ fn input(
         }
         return;
     }
+    let tree_bound = selection.path.as_deref() == Some(path.as_path());
+    let item = selection.item.filter(|_| tree_bound);
+    let updated = panel.selection_revision != Some(selection.revision);
+    let open = updated && tree_bound && selection.open;
+    if updated {
+        panel.selection_revision = Some(selection.revision);
+        panel.show_feedback = false;
+        if let Some(item) = item.filter(|i| i.kind == ContentKind::Node) {
+            panel.slot_node = (doc.material_slot_count(item.id) > 0).then_some(item.id);
+            panel.slot_page = 0;
+            panel.active_slot = None;
+        }
+        if !item.is_some_and(|i| i.kind == ContentKind::Node && panel.slot_node.is_some()) {
+            panel.slots_open = false;
+        }
+        panel.export = false;
+    }
     let keys = keys.as_deref();
     let ctrl = keys.is_some_and(|k| k.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
-    let shift = keys.is_some_and(|k| k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
-    let mut action = buttons
-        .iter()
-        .find(|(_, c)| c.is_clicked())
-        .map(|(b, _)| *b);
-    if action.is_none() && panel.open && !focused && ctrl && body.iter().any(|b| b.cursor_over()) {
-        if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyC)) {
-            action = Some(Button::Copy);
-        }
-        if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyV)) {
-            action = Some(Button::Paste);
-        }
-        if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyA)) && doc.content_count(panel.kind) > 0
-        {
-            let kind = panel.kind;
-            panel.spans.retain(|s| s.kind != kind);
-            panel.spans.push(ContentSpan {
-                kind,
-                first: 0,
-                last: doc.content_count(kind) - 1,
-            });
+    let mut action = buttons.iter().find(|(_, c)| c.is_clicked()).map(|(b, _)| *b);
+    if open { action = Some(Button::OpenClip); }
+    let hovering = || body.iter().any(|b| b.cursor_over()) || tree_rows.iter().any(|(row,c,v)|
+        row.path == path && c.cursor_over() && v.get());
+    if action.is_none() && !focused && ctrl && hovering() {
+        if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyC)) { action = Some(Button::Copy); }
+        if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyV)) { action = Some(Button::Paste); }
+        if let Some(item) = item && keys.is_some_and(|k| k.just_pressed(KeyCode::KeyA)) {
+            selection.all_of_kind(&doc, item.kind);
         }
     }
     let Some(action) = action else {
@@ -393,41 +341,20 @@ fn input(
         panel.show_feedback = true;
     }
     match action {
-        Button::Open => panel.open = !panel.open,
-        Button::Kind(kind) => {
-            panel.kind = kind;
-            panel.page = 0;
-            panel.anchor = None;
-        }
-        Button::Row(i) => {
-            let row = panel.page * ROWS + i;
-            if row < doc.content_count(panel.kind) {
-                panel.select(row, ctrl, shift);
-                if panel.kind == ContentKind::Animation && !ctrl && !shift {
-                    panel.show_feedback = true;
-                    if let Err(error) = preview_content(&mut state, &path, &doc, row) {
-                        state.status = error.into();
-                    }
-                }
-                if panel.slots_open && panel.kind == ContentKind::Node {
-                    panel.slot_node = (doc.material_slot_count(row) > 0).then_some(row);
-                    panel.slot_page = 0;
-                    panel.active_slot = None;
-                }
+        Button::OpenClip => {
+            let row = item.filter(|i| i.kind == ContentKind::Animation)
+                .and_then(|i| doc.clip_position(i.id));
+            if let Some(row) = row && let Err(error) = open_clip(&mut state, &path, &doc, row) {
+                state.status = error.into();
             }
         }
         Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save =>
             material::action(action, &doc, &mut panel, &mut state),
-        Button::Previous => panel.page = panel.page.saturating_sub(1),
-        Button::Next => {
-            panel.page =
-                (panel.page + 1).min(doc.content_count(panel.kind).saturating_sub(1) / ROWS)
-        }
         Button::Copy if state.current().is_some_and(|session| session.pose.is_some())
             || state.sessions.get(&path).is_some_and(|session| session.pose.is_some()) => {
                 state.status = "请先插入或还原临时姿势".into();
             }
-        Button::Copy => match panel.freeze() {
+        Button::Copy => match panel.freeze(&selection) {
             Some(copied) => {
                 panel.copied_info = Some(copy_info(&copied, state.sessions.get(&path).is_some_and(|session| session.dirty())));
                 panel.copied = Some(copied);
@@ -447,7 +374,7 @@ fn input(
             }
         }
         Button::Export => {
-            if panel.spans.is_empty() {
+            if selection.document_spans(&path, &doc).is_empty() {
                 state.status = "请先选择要另存的 GLB 内容".into();
             } else if let Ok((entity, mut edit)) = fields.single_mut() {
                 let relative = path.strip_prefix(&panel.root).unwrap_or(path.as_path());
@@ -478,7 +405,7 @@ fn input(
             }
             let name = edit.value().to_string();
             let root = panel.root.clone();
-            let spans = panel.spans.clone();
+            let spans = selection.document_spans(&path, &doc);
             let overwrite = state
                 .export_overwrite
                 .take()
@@ -534,19 +461,22 @@ mod tests {
             clip.source_index = i;
             document.clips.push(clip);
         }
-        let mut panel = State {
+        let panel = State {
             shown: Some(Arc::new(document)),
             path: Some(path),
             root,
             ..default()
         };
-        panel.select(0, false, false);
-        panel.select(5, true, true); // Ctrl+Shift 包含已选的第 1 行。
-        panel.select(7, true, false);
-        let frozen = panel.freeze().expect("动画选区可复制");
-        panel.kind = ContentKind::Node;
-        panel.select(0, true, false);
-        assert!(panel.freeze().is_none(), "跨类别选区不能当成整组动画复制");
+        let mut selection = GlbTreeSelection::default();
+        let source = panel.path.clone().unwrap();
+        let select = |selection: &mut GlbTreeSelection, kind, id, ctrl, shift| selection.select(
+            source.clone(), Some(crate::data::ContentItem { kind, id }), ctrl, shift, false);
+        select(&mut selection, ContentKind::Animation, 0, false, false);
+        select(&mut selection, ContentKind::Animation, 5, true, true); // Ctrl+Shift 包含已选的第 1 行。
+        select(&mut selection, ContentKind::Animation, 7, true, false);
+        let frozen = panel.freeze(&selection).expect("动画选区可复制");
+        select(&mut selection, ContentKind::Node, 0, true, false);
+        assert!(panel.freeze(&selection).is_none(), "跨类别选区不能当成整组动画复制");
         let info = copy_info(&frozen, true);
         assert_eq!(info.count, 7);
         assert_eq!(info.names.len(), 6);
@@ -557,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn content_preview_uses_current_row_and_preserves_editing_and_pose() {
+    fn double_clicked_clip_opens_its_timeline_and_preserves_pending_pose() {
         let path = PathBuf::from("assets/来源.glb");
         let mut document = test_document();
         document.clips[1].source_index = 17; // 会话稳定 ID 不等于当前显示行号。
@@ -567,20 +497,20 @@ mod tests {
         state.sessions.insert(path.clone(), session);
         assert!(state.select_current_clip());
         assert!(state.enter_animation_edit());
-        preview_content(&mut state, &path, &document, 1).expect("播放第二个显示行");
+        open_clip(&mut state, &path, &document, 1).expect("播放第二个显示行");
         assert_eq!(state.active_clip(), 1);
-        assert!(state.playing);
+        assert!(!state.playing);
         assert!(state.editable());
         assert!(state.can_edit_selected());
         state.playing = false;
         state.current_mut().unwrap().set_pose(0, Transform::from_xyz(1.0, 0.0, 0.0), PoseProperty::Translation);
-        assert!(preview_content(&mut state, &path, &document, 0).unwrap_err().contains("临时姿势"));
+        assert!(open_clip(&mut state, &path, &document, 0).unwrap_err().contains("临时姿势"));
         assert_eq!(state.active_clip(), 1);
         assert!(state.current().unwrap().pose.is_some());
         assert!(!state.playing);
         state.current_mut().unwrap().pose = None;
         state.current_mut().unwrap().source_changed = true;
-        assert!(preview_content(&mut state, &path, &document, 0).unwrap_err().contains("已更新"));
+        assert!(open_clip(&mut state, &path, &document, 0).unwrap_err().contains("已更新"));
         assert_eq!(state.active_clip(), 1);
     }
 }

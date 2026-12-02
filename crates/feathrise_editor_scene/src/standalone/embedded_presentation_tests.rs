@@ -403,20 +403,9 @@ fn embedded_play_real_browser_cache_preserves_selection_expansion_and_index_unti
     use crate::ui::gltf_browser::{
         EditorGltfBrowserEntryKind, EditorGltfMeshSelection, refresh_gltf_browser_cache,
     };
-    use bevy::{
-        asset::{
-            AssetApp, AssetLoader, AssetPlugin, LoadContext,
-            io::{
-                AssetSourceBuilder, AssetSourceId, Reader,
-                memory::{Dir, MemoryAssetReader},
-            },
-        },
-        world_serialization::WorldAsset,
-    };
-    use std::{
-        path::Path,
-        time::{Duration, Instant},
-    };
+    use bevy::{asset::{AssetApp, AssetLoader, AssetPlugin, LoadContext, io::Reader}, world_serialization::WorldAsset};
+    use crate::ui::asset_preview::DocumentState;
+    use std::time::{Duration, Instant};
 
     #[derive(TypePath)]
     struct BrowserSceneFixtureLoader;
@@ -424,56 +413,31 @@ fn embedded_play_real_browser_cache_preserves_selection_expansion_and_index_unti
         type Asset = WorldAsset;
         type Settings = ();
         type Error = std::io::Error;
-        async fn load(
-            &self,
-            _reader: &mut dyn Reader,
-            _: &(),
-            context: &mut LoadContext<'_>,
-        ) -> Result<WorldAsset, Self::Error> {
-            // 真正交给AssetServer加载的最小Scene0；稳定节点/网格身份由原缓存DFS自行验证。
-            let mesh = context.add_labeled_asset("Mesh0/Primitive0", Mesh::from(Cuboid::default()));
-            let mut world = World::new();
-            let root = world.spawn(Name::new("Scene0")).id();
-            let node = world
-                .spawn((Name::new("original-node"), ChildOf(root)))
-                .id();
-            world.spawn((
-                ChildOf(node),
-                Mesh3d(mesh),
-                bevy::gltf::GltfMeshName("original-mesh".into()),
-            ));
-            context.add_labeled_asset("Scene0", WorldAsset::new(world));
+        async fn load(&self, _: &mut dyn Reader, _: &(), context: &mut LoadContext<'_>) -> Result<WorldAsset, Self::Error> {
+            // Scene0 仅用于后台热更身份，浏览必须解码同一文件的 glTF 原始目录。
+            context.add_labeled_asset("Scene0", WorldAsset::new(World::new()));
             Ok(WorldAsset::new(World::new()))
         }
-        fn extensions(&self) -> &[&str] {
-            &["scene_fixture"]
-        }
+        fn extensions(&self) -> &[&str] { &["gltf"] }
     }
 
     let (mut app, root, camera, _) = fixture();
-    let directory = Dir::default();
-    directory.insert_asset_text(
-        Path::new("fixture.scene_fixture"),
-        "owned browser scene fixture",
-    );
-    app.register_asset_source(
-        AssetSourceId::Default,
-        AssetSourceBuilder::new(move || {
-            Box::new(MemoryAssetReader {
-                root: directory.clone(),
-            })
-        }),
-    )
-    .add_plugins((MinimalPlugins, AssetPlugin::default()))
-    .init_asset::<WorldAsset>()
-    .init_asset::<Mesh>()
-    .register_asset_loader(BrowserSceneFixtureLoader)
-    .add_systems(Update, refresh_gltf_browser_cache.after(sync_editor_shell));
+    let directory = std::env::temp_dir().join(format!("feathrise-tree-play-{}", bevy::asset::uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("fixture.gltf");
+    std::fs::write(&file, br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"name":"original-node","mesh":0}],"meshes":[{"name":"original-mesh","primitives":[]}]}"#).unwrap();
+    let mut documents = DocumentState::default();
+    documents.set_asset_root_for_tests(directory.clone());
+    app.insert_resource(documents)
+        .add_plugins((MinimalPlugins, AssetPlugin { file_path: directory.to_str().unwrap().into(), ..default() }))
+        .init_asset::<WorldAsset>()
+        .register_asset_loader(BrowserSceneFixtureLoader)
+        .add_systems(Update, refresh_gltf_browser_cache.after(sync_editor_shell));
     let mut record = match &app.world().resource::<EditorAuthoringSession>().undo[0] {
         EditorCommand::PlacementAdded(record) => record.clone(),
         _ => unreachable!(),
     };
-    record.asset_path = "fixture.scene_fixture".into();
+    record.asset_path = "fixture.gltf".into();
     app.world_mut()
         .resource_mut::<EditorAuthoringSession>()
         .draft
@@ -490,7 +454,7 @@ fn embedded_play_real_browser_cache_preserves_selection_expansion_and_index_unti
         node_path: vec!["original-node".into()],
         mesh_name: "original-mesh".into(),
         mesh_index: Some(0),
-        node_index: None,
+        node_index: Some(0),
         valid: true,
         orphaned_water_binding: false, empty_source_folder: false,
     };
@@ -507,7 +471,7 @@ fn embedded_play_real_browser_cache_preserves_selection_expansion_and_index_unti
         app.update();
         let browser = app.world().resource::<EditorGltfBrowserState>();
         if browser.entries.iter().any(|entry| {
-            matches!(entry.kind, EditorGltfBrowserEntryKind::Mesh)
+            matches!(entry.kind, EditorGltfBrowserEntryKind::FileContent(_))
                 && entry.selection.as_ref() == Some(&mesh)
         }) {
             break;
@@ -569,4 +533,6 @@ fn embedded_play_real_browser_cache_preserves_selection_expansion_and_index_unti
     assert!(browser.selected_placement_id.is_none() && browser.selection.is_none());
     assert!(browser.entries.is_empty());
     assert_eq!(browser.placement_record_index("selection-kept", 0), None);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(directory).unwrap();
 }

@@ -258,13 +258,13 @@ fn adopt(
     // 新文件发布或已有文件加载完成后，沿用普通摆放的预览、保存和撤销。
     let preview = spawn_placement_preview(commands, assets, &placement.destination.scene, &record);
     session.draft.as_mut().expect("已核对的场景草稿").placements.placements.push(record.clone());
-    session.placement_previews.insert(id, preview);
+    session.placement_previews.insert(id.clone(), preview);
     let mut retired = std::mem::take(&mut session.redo);
     session.push_bounded_history_retiring(EditorCommand::PlacementAdded(record), &mut retired);
     retirement.push(retired);
     session.mark_placement_structure_changed(editor);
-    browser.collapsed_main_glb = None; // 在折叠后的树空白处建模时，也显示新摆放。
-    if let Some(group) = placement.destination.group { browser.expanded_groups.insert(group); }
+    browser.reveal_created(super::super::entries::CreatedItem::Placement(id), placement.destination.group.as_deref(),
+        session.placement_structure_revision);
 }
 
 #[cfg(test)]

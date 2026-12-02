@@ -7,7 +7,7 @@ pub mod localization;
 pub mod context_help; // 所有分库共用隐藏帮助正文，由根工作台的唯一浮层显露。
 pub mod button_input; // 普通按钮统一在原按钮内松开时执行，真实Interaction仅用于视觉与拖动。
 pub mod data_table;
-pub use button_input::{EditorButtonClick, EditorButtonInput, EditorButtonInputPlugin, update_editor_button_clicks};
+pub use button_input::{EditorButtonClick, EditorButtonInput, EditorButtonInputPlugin, UiPointerHit, update_editor_button_clicks};
 pub mod feedback; // 跨分库反馈统一交给外壳底栏，不在参数正文中重复占位。
 pub use feedback::PanelStatusText;
 mod dialog;
@@ -19,6 +19,7 @@ pub mod helpers;
 pub use feathrise_ui_widgets::types;
 pub mod widgets;
 pub mod workspace_tabs; // 预设分库共用原有中央标签布局与互斥命中区。
+pub mod viewport_tools;
 use bevy::prelude::*;
 pub use feathrise_ui_widgets::UiWidgetsSystemSet as EditorUiSystemSet;
 pub use feathrise_ui_widgets::InteractionButton;

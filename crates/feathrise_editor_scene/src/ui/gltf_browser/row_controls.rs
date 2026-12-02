@@ -196,6 +196,8 @@ pub(crate) fn sync(
             ),
             (_, Some(EditorGltfBrowserEntryKind::Group { collapsed, expandable: true, .. })) =>
                 (Some(*collapsed), published_index(&browser, &session, row).map(BranchTarget::Entry)),
+            (_, Some(EditorGltfBrowserEntryKind::FileContent(file))) if file.collapsed.is_some() =>
+                (file.collapsed, published_index(&browser, &session, row).map(BranchTarget::Entry)),
             (_, Some(EditorGltfBrowserEntryKind::Placement { collapsed, expandable: true, placement_id, .. })) => {
                 let target = browser.placement_asset_paths.contains_key(placement_id)
                     .then(|| published_index(&browser, &session, row)).flatten().map(BranchTarget::Entry);

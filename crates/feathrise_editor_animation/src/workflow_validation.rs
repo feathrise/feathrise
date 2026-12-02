@@ -3,7 +3,7 @@
 mod types;
 pub use types::*;
 
-use super::{components::*, data::AnimationDocument, resources::AnimationEditorState, types::PoseTool};
+use super::{components::*, data::AnimationDocument, resources::AnimationEditorState};
 use feathrise_editor_animation_model::{host::{AnimationHost, SceneEditorNumericScrubMouseGuard}, media::{AssetPreviewCanvas, AssetPreviewContent, AssetPreviewPhase, AssetPreviewState}};
 use feathrise_editor_core::EditorTextInputGuard;
 use bevy::{mesh::VertexAttributeValues, prelude::*};
@@ -160,8 +160,11 @@ fn animation_action(command: AnimationCommand) -> AnimationAction {
         AnimationCommand::ToggleEditing => AnimationAction::ToggleEditing,
         AnimationCommand::NextClip => AnimationAction::NextClip,
         AnimationCommand::TogglePlayback => AnimationAction::TogglePlayback,
+        AnimationCommand::SelectPose => AnimationAction::SelectPose,
         AnimationCommand::MovePose => AnimationAction::MovePose,
         AnimationCommand::RotatePose => AnimationAction::RotatePose,
+        AnimationCommand::ScalePose => AnimationAction::ScalePose,
+        AnimationCommand::ResetPose => AnimationAction::ResetPose,
         AnimationCommand::CreateClip => AnimationAction::CreateClip,
         AnimationCommand::ToggleAutoKey => AnimationAction::ToggleAutoKey,
         AnimationCommand::CycleInterpolation => AnimationAction::CycleInterpolation,
@@ -204,7 +207,7 @@ pub fn original_button_state(world: &mut World, command: AnimationCommand) -> Op
         .query::<(Entity, &AnimationButton, &Node, &ComputedNode, &InheritedVisibility, Has<bevy::ui::InteractionDisabled>)>()
         .iter(world)
         .find_map(|(entity, button, node, layout, visibility, disabled)| {
-            if matches!(action, AnimationAction::MovePose | AnimationAction::RotatePose) {
+            if action.pose_tool().is_some() {
                 let parent = world.get::<ChildOf>(entity)?.parent();
                 world.get::<AnimationPoseToolbar>(parent)?;
             }
@@ -422,7 +425,7 @@ pub fn diagnostic_value(world: &mut World) -> Value {
         .and_then(|focus| focus.get());
     json!({
         "source":animation.source(),"visible":animation.visible(),"busy":animation.busy(),"revision":animation.revision,
-        "pose_tool":match animation.pose_tool { PoseTool::Move => "Move", PoseTool::Rotate => "Rotate" },
+        "pose_tool":format!("{:?}", animation.pose_tool),
         "status":animation.status,"clip":session.map(|session|session.clip),"channel":session.and_then(|session|session.channel),
         "key":session.and_then(|session|session.key),"position":session.map(|session|session.position),"cursor":session.map(|session|session.cursor),
         "pending":animation.pending.is_some(),"work":animation.work.as_ref().map(|work|json!({"path":work.path,"saving":work.saving})),

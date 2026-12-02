@@ -1,6 +1,7 @@
 //! 编辑器普通按钮的释放点击协议；共享三态投影负责现代拾取的按压反馈及连续拖动。
 
 mod components;
+mod pointer_hit;
 mod resources;
 mod systems;
 #[cfg(test)]
@@ -8,6 +9,7 @@ mod tests;
 
 use crate::InteractionButton;
 pub use components::EditorButtonClick;
+pub use pointer_hit::UiPointerHit;
 pub use systems::{EditorButtonInput, update_editor_button_clicks};
 
 use bevy::{input::InputSystems, prelude::*, ui::UiSystems};

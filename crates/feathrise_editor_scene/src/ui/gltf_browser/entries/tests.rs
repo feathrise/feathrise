@@ -1,8 +1,7 @@
-use bevy::prelude::Handle;
 use feathrise_scene_content::ScenePlacementAssetTarget;
 
 use super::*;
-use crate::ui::gltf_browser::{CachedGltfAsset, CachedGltfMesh, PlacementSignature};
+use crate::ui::gltf_browser::{CachedGltfAsset, PlacementSignature};
 
 fn placement_signature(index: usize) -> PlacementSignature {
     PlacementSignature {
@@ -12,6 +11,35 @@ fn placement_signature(index: usize) -> PlacementSignature {
         asset_target: Default::default(), // 展开预算夹具全部使用历史Scene0。
         water_bindings: Vec::new(),
     }
+}
+
+#[test]
+fn new_placement_reveals_its_published_row_once_after_a_budgeted_build() {
+    use bevy::{ecs::system::RunSystemOnce, math::Affine2, prelude::*};
+    use super::super::SceneEditorGltfBrowserRow;
+    let mut browser = EditorGltfBrowserState { signature: (0..600).map(placement_signature).collect(), ..Default::default() };
+    browser.reveal_created(CreatedItem::Placement("instance-582".into()), None, 0);
+    request_visible_entries_rebuild(&mut browser);
+    assert!(!advance_visible_entries_build(&mut browser));
+    assert!(browser.created_row.as_ref().unwrap().index.is_none());
+    while !advance_visible_entries_build(&mut browser) {}
+    assert_eq!(browser.created_row.as_ref().unwrap().index, Some(582));
+    let revision = browser.published_entries_revision;
+    let mut world = World::new();
+    world.insert_resource(browser);
+    let geometry = |y, height| (ComputedNode { size: Vec2::new(200., height), content_size: Vec2::splat(800.),
+        inverse_scale_factor: 0.5, ..default() }, UiGlobalTransform::from(Affine2::from_translation(Vec2::new(100., y))));
+    let view = world.spawn((crate::ui::scene_inspector::InspectorTree, ScrollPosition::default(), geometry(100., 200.))).id();
+    let slot = world.spawn((SceneEditorGltfBrowserRow { slot: 6, entry_index: Some(582), entries_revision: revision - 1,
+        main_glb: None }, geometry(260., 40.))).id();
+    world.run_system_once(super::super::organize::reveal_created_row).unwrap();
+    assert_eq!(world.get::<ScrollPosition>(view).unwrap().y, 0.);
+    world.get_mut::<SceneEditorGltfBrowserRow>(slot).unwrap().entries_revision = revision;
+    world.run_system_once(super::super::organize::reveal_created_row).unwrap();
+    assert_eq!(world.get::<ScrollPosition>(view).unwrap().y, 40.);
+    world.get_mut::<ScrollPosition>(view).unwrap().y = 11.;
+    world.run_system_once(super::super::organize::reveal_created_row).unwrap();
+    assert_eq!(world.get::<ScrollPosition>(view).unwrap().y, 11.);
 }
 
 #[test]
@@ -67,40 +95,80 @@ fn main_glb_prefix_preserves_original_group_membership() {
     ));
 }
 
+/// 用真节点和网格构造深路径或宽树，覆盖编辑器实际读取的 glTF 索引。
+fn mesh_document(paths: impl IntoIterator<Item = Vec<String>>) -> serde_json::Value {
+    use serde_json::json;
+    let mut nodes = Vec::new();
+    let mut meshes = Vec::new();
+    let mut roots = Vec::new();
+    for path in paths {
+        roots.push(nodes.len());
+        let mut names = path.into_iter().peekable();
+        while let Some(name) = names.next() {
+            if names.peek().is_some() {
+                nodes.push(json!({"name":name,"children":[nodes.len()+1]}));
+            } else {
+                nodes.push(json!({"name":name,"mesh":meshes.len()}));
+                meshes.push(json!({"name":format!("mesh-{}",meshes.len()),"primitives":[]}));
+            }
+        }
+    }
+    json!({"scenes":[{"nodes":roots}],"nodes":nodes,"meshes":meshes})
+}
+
 #[test]
-fn expanded_reference_lists_original_clip_indices_between_glb_root_and_mesh() {
-    let placement = placement_signature(0);
-    let path = placement.asset_path.clone();
-    let id = placement.placement_id.clone();
-    let mut state = EditorGltfBrowserState { signature: vec![placement], ..Default::default() };
-    state.expanded_placements.insert(id);
-    // 同名动作保持两个原序号，因此双击同名片段也能进入正确轨道。
-    let names: std::sync::Arc<[String]> = vec!["往返".into(), "往返".into()].into();
-    state.assets.insert(path, CachedGltfAsset {
-        handle: Handle::default(), animation_names: Some(std::sync::Arc::downgrade(&names)),
-        meshes: vec![CachedGltfMesh {
-            node_path: vec!["偏移节点".into(), "平台".into()], mesh_name: "平台网格".into(), mesh_index: Some(0),
-            node_index: Some(1), valid: true, ambiguous: false, empty_source_folder: false, tree_depth: 1,
-        }],
-        active_ready: true, phase: CachedGltfAssetPhase::Ready, truncated: false, content_revision: 1,
-    });
+fn standalone_and_two_placements_show_the_same_content_and_fold_independently() {
+    use crate::ui::gltf_browser::content::{Kind, Tree};
+    use serde_json::json;
+    use std::sync::atomic::AtomicBool;
+    let first = placement_signature(0);
+    let path = first.asset_path.clone();
+    let mut second = placement_signature(1);
+    second.asset_path = path.clone();
+    let asset = CachedGltfAsset::test_file(&path, json!({
+        "animations":[{"name":"往返"},{"name":"往返"}],
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":"角色","children":[1],"mesh":0,"skin":0},{"name":"Hips"}],
+        "skins":[{"joints":[1]}], "meshes":[{"name":"身体","primitives":[{}]}],
+        "materials":[{"name":"布料"}], "textures":[{}], "images":[{}], "cameras":[{}]
+    }));
+    let file = asset.file.as_ref().unwrap().clone();
+    let mut standalone = Tree::new(file.index.clone(), &AtomicBool::new(false)).unwrap();
+    let mut state = EditorGltfBrowserState { signature: vec![first, second], ..Default::default() };
+    state.expanded_placements.extend(["instance-0".into(), "instance-1".into()]);
+    state.assets.insert(path, asset);
     request_visible_entries_rebuild(&mut state);
     assert!(advance_visible_entries_build(&mut state));
-    assert_eq!(state.entries.len(), 4);
-    assert!(matches!(state.entries[0].kind, EditorGltfBrowserEntryKind::Placement { glb: true, .. }));
-    for clip_index in 0..2 {
-        assert!(matches!(state.entries[clip_index + 1].kind,
-            EditorGltfBrowserEntryKind::SourceAnimation { clip_index: index, .. } if index == clip_index));
-        assert_eq!(state.entries[clip_index + 1].display_name, "往返");
+    let shown = |state: &EditorGltfBrowserState, id: &str| -> Vec<usize> {
+        state.entries.iter().filter_map(|entry| match &entry.kind {
+            EditorGltfBrowserEntryKind::FileContent(row) if row.instance.as_deref() == Some(id) => {
+                assert!(std::sync::Arc::ptr_eq(&row.file, &file));
+                assert_eq!(entry.depth, file.index.get(row.raw).unwrap().depth + 1);
+                Some(row.raw)
+            }
+            _ => None,
+        }).collect()
+    };
+    let visible = |tree: &Tree| (0..tree.visible_len()).map(|i| tree.visible_at(i).unwrap()).collect::<Vec<_>>();
+    assert_eq!(shown(&state, "instance-0"), visible(&standalone));
+    assert_eq!(shown(&state, "instance-1"), visible(&standalone));
+    for clip in 0..2 {
+        let row = file.index.get(clip).unwrap();
+        assert_eq!((row.kind, row.index, row.name.as_str()), (Kind::Animation, clip, "往返"));
     }
-    assert!(matches!(state.entries[3].kind, EditorGltfBrowserEntryKind::Mesh));
-    assert_eq!(state.entries[3].depth, state.entries[0].depth + 1);
-    assert_eq!(state.entries[3].selection.as_ref().unwrap().node_path, ["偏移节点", "平台"]);
+    assert!(visible(&standalone).iter().any(|&i| file.index.get(i).unwrap().kind == Kind::Joint));
+    let index = state.entries.iter().position(|entry| matches!(&entry.kind, EditorGltfBrowserEntryKind::FileContent(row)
+        if row.instance.as_deref() == Some("instance-0") && row.file.index.get(row.raw).unwrap().kind == Kind::Scene)).unwrap();
+    state.toggle_tree_branch(index);
+    assert!(advance_visible_entries_build(&mut state));
+    assert_eq!(shown(&state, "instance-1"), visible(&standalone));
+    standalone.toggle(2);
+    assert_eq!(shown(&state, "instance-0"), visible(&standalone));
+    assert_ne!(shown(&state, "instance-0"), shown(&state, "instance-1"));
 }
 
 fn mesh_entry(index: usize) -> EditorGltfBrowserEntry {
     EditorGltfBrowserEntry {
-        kind: EditorGltfBrowserEntryKind::Mesh, // 旧公开行携带完整稳定选择。
+        kind: EditorGltfBrowserEntryKind::MissingWaterBinding, // 旧绑定行携带完整稳定路径。
         display_name: format!("旧河流网格-{index}"), // 每行独立拥有显示字符串。
         depth: 5,                               // 视觉缩进不影响退役路径深度。
         selection: Some(EditorGltfMeshSelection {
@@ -203,7 +271,6 @@ fn collapsed_roots_beyond_the_old_limit_are_built_over_multiple_updates() {
 
     assert_eq!(frames, 33); // 最后一帧发布第8193条根行及完整树。
     assert_eq!(state.entries.len(), count);
-    assert!(!state.truncated);
     assert!(matches!(
         &state.entries[count - 1].kind,
         EditorGltfBrowserEntryKind::Placement { placement_id, .. }
@@ -240,26 +307,8 @@ fn primitive_placement_is_a_labeled_non_expandable_root() {
         ..Default::default()
     };
     state.expanded_placements.insert("leaf-1".to_owned()); // 旧Scene0展开偏好不得让子资产生成完整树。
-    state.assets.insert(
-        asset_path,
-        CachedGltfAsset {
-            handle: Handle::default(),
-            animation_names: None,
-            meshes: vec![CachedGltfMesh {
-                node_path: vec!["完整场景对象".to_owned()],
-                mesh_name: "不应显示".to_owned(),
-                mesh_index: Some(99),
-                node_index: None,
-                valid: true,
-                ambiguous: false, empty_source_folder: false,
-                tree_depth: 1,
-            }],
-            phase: CachedGltfAssetPhase::Ready,
-            active_ready: true,
-            truncated: false,
-            content_revision: 1,
-        },
-    );
+    let file = CachedGltfAsset::test_file(&asset_path, mesh_document([vec!["完整场景对象".into()]]));
+    state.assets.insert(asset_path, file);
 
     request_visible_entries_rebuild(&mut state);
     while state.entries_build.is_some() {
@@ -330,26 +379,8 @@ fn placement_beyond_the_old_limit_can_expand_and_publish_a_selectable_mesh() {
     let placement_id = "instance-8192".to_owned();
     let asset_path = "gltf/8192.glb".to_owned();
     state.expanded_placements.insert(placement_id.clone());
-    state.assets.insert(
-        asset_path,
-        CachedGltfAsset {
-            handle: Handle::default(),
-            animation_names: None,
-            meshes: vec![CachedGltfMesh {
-                node_path: vec!["RiverObject".to_owned()],
-                mesh_name: "RiverMesh".to_owned(),
-                mesh_index: Some(7),
-                node_index: None,
-                valid: true,
-                ambiguous: false, empty_source_folder: false,
-                tree_depth: 1,
-            }],
-            phase: CachedGltfAssetPhase::Ready,
-            active_ready: true,
-            truncated: false,
-            content_revision: 1,
-        },
-    );
+    let file = CachedGltfAsset::test_file(&asset_path, mesh_document([vec!["RiverObject".into()]]));
+    state.assets.insert(asset_path, file);
 
     request_visible_entries_rebuild(&mut state);
     let mut frames = 0usize;
@@ -366,8 +397,7 @@ fn placement_beyond_the_old_limit_can_expand_and_publish_a_selectable_mesh() {
         .find(|selection| selection.placement_id == placement_id)
         .expect("第8193个摆放的网格必须可选");
     assert_eq!(selection.node_path, ["RiverObject"]);
-    assert_eq!(selection.mesh_name, "RiverMesh");
-    assert!(!state.truncated);
+    assert_eq!(selection.mesh_name, "mesh-0");
 }
 
 #[test]
@@ -397,28 +427,8 @@ fn one_large_ready_asset_obeys_the_per_update_row_budget() {
     state
         .expanded_placements
         .insert("large-instance".to_owned());
-    state.assets.insert(
-        asset_path,
-        CachedGltfAsset {
-            handle: Handle::default(),
-            animation_names: None,
-            meshes: (0..mesh_count)
-                .map(|index| CachedGltfMesh {
-                    node_path: vec![format!("node-{index}")],
-                    mesh_name: format!("mesh-{index}"),
-                    mesh_index: Some(index as u32),
-                    node_index: None,
-                    valid: true,
-                    ambiguous: false, empty_source_folder: false,
-                    tree_depth: 1,
-                })
-                .collect(),
-            phase: CachedGltfAssetPhase::Ready,
-            active_ready: true,
-            truncated: false,
-            content_revision: 1,
-        },
-    );
+    let file = CachedGltfAsset::test_file(&asset_path, mesh_document((0..mesh_count).map(|index| vec![format!("node-{index}")])));
+    state.assets.insert(asset_path, file);
 
     request_visible_entries_rebuild(&mut state);
     let mut previous_rows = 0usize;
@@ -439,7 +449,7 @@ fn one_large_ready_asset_obeys_the_per_update_row_budget() {
     }
 
     assert!(frames > 1); // 展开一个大GLB也不允许同步重组全部网格行。
-    assert_eq!(state.entries.len(), 1 + mesh_count);
+    assert_eq!(state.entries.len(), 2 + mesh_count * 2); // 摆放根、场景、每个节点与它的网格。
 }
 
 fn ready_state_with_mesh_paths(paths: Vec<Vec<String>>) -> EditorGltfBrowserState {
@@ -467,49 +477,31 @@ fn ready_state_with_mesh_paths(paths: Vec<Vec<String>>) -> EditorGltfBrowserStat
     state
         .expanded_placements
         .insert("budget-instance".to_owned()); // 显式请求网格子行。
-    state.assets.insert(
-        asset_path,
-        CachedGltfAsset {
-            handle: Handle::default(), // 纯测试无需真实AssetServer。
-            animation_names: None,
-            meshes: paths
-                .into_iter()
-                .enumerate()
-                .map(|(index, node_path)| CachedGltfMesh {
-                    node_path,                          // 调用方控制路径深度与字符串量。
-                    mesh_name: format!("mesh-{index}"), // 每行独立名称。
-                    mesh_index: Some(index as u32),     // 稳定诊断索引。
-                    node_index: None,
-                    valid: true,                        // 全部允许选择。
-                    ambiguous: false, empty_source_folder: false,                   // 测试资产身份唯一。
-                    tree_depth: 1,
-                })
-                .collect(),
-            phase: CachedGltfAssetPhase::Ready, // 网格缓存已经完整采用。
-            active_ready: true,                 // 当前树允许读取缓存。
-            truncated: false,                   // 不触发其他硬上限。
-            content_revision: 1,                // 单一稳定内容代次。
-        },
-    );
+    let file = CachedGltfAsset::test_file(&asset_path, mesh_document(paths));
+    state.assets.insert(asset_path, file);
     state
 }
 
 #[test]
-fn deep_mesh_rows_obey_path_segment_budget() {
-    let deep_path = (0..64).map(|depth| format!("n{depth}")).collect::<Vec<_>>(); // 每网格路径复制近似256段。
-    let mut state = ready_state_with_mesh_paths(vec![deep_path; 16]); // 行数预算本可在一帧处理全部。
-    request_visible_entries_rebuild(&mut state);
-    assert!(!advance_visible_entries_build(&mut state));
-    let build = state.entries_build.as_ref().expect("深路径仍有后续行");
-    assert_eq!(build.entries.len(), 3); // 一个根加两个网格恰好耗尽512路径段预算。
-}
-
-#[test]
-fn long_mesh_rows_obey_string_byte_budget() {
-    let long_path = (0..16).map(|_| "水".repeat(256)).collect::<Vec<_>>(); // 每路径约12KiB UTF-8字节。
-    let mut state = ready_state_with_mesh_paths(vec![long_path; 8]); // 路径段额度不会先耗尽。
-    request_visible_entries_rebuild(&mut state);
-    assert!(!advance_visible_entries_build(&mut state));
-    let build = state.entries_build.as_ref().expect("长字符串仍有后续行");
-    assert_eq!(build.entries.len(), 3); // 一个根加两个约60KiB网格，第三条受128KiB预算留到下帧。
+fn deep_and_long_mesh_rows_obey_path_and_string_budgets() {
+    for (depth, segment, count) in [(64, "骨".to_owned(), 18), (16, "水".repeat(256), 18)] {
+        let paths = (0..count).map(|i| {
+            let mut path = vec![segment.clone(); depth];
+            path[0].push_str(&i.to_string());
+            path
+        }).collect();
+        let mut state = ready_state_with_mesh_paths(paths);
+        request_visible_entries_rebuild(&mut state);
+        let mut previous = 0;
+        while state.entries_build.is_some() {
+            advance_visible_entries_build(&mut state);
+            let next = state.entries_build.as_ref().map_or(state.entries.as_slice(), |build| build.entries.as_slice());
+            let added = &next[previous..];
+            let segments = added.iter().filter_map(|e| e.selection.as_ref()).map(|s| s.node_path.len()).sum::<usize>();
+            let bytes = added.iter().filter_map(|e| e.selection.as_ref()).map(|s| path_string_bytes(&s.node_path) + s.mesh_name.len()).sum::<usize>();
+            assert!(segments <= MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME && bytes <= MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME);
+            previous = next.len();
+        }
+        assert_eq!(previous, 2 + count * (depth + 1));
+    }
 }

@@ -34,15 +34,21 @@ pub(in crate::ui::gltf_browser) fn take_browser_session_generation(
             .and_then(|sweep| sweep.after_path), // 热更游标不跨关闭会话。
     );
     generation.string_set(std::mem::take(&mut state.pending_asset_invalidations));
-    generation.scene_build(state.scene_build.take());
     generation.string_set(std::mem::take(&mut state.expanded_placements));
     generation.string_set(std::mem::take(&mut state.expanded_groups));
     generation.entries_build(state.entries_build.take());
     generation.string(state.observation.draft_scene_id.take()); // 场景身份不跨F12会话。
     generation.string(state.main_glb_path.take());
+    if let Some(job) = &state.file_job { job.cancel(); } // 直至后台完成仍占同一槽，连续关闭重开不会叠加解析。
+    state.standalone_path = None;
+    state.clip_target = None;
+    if let Some(picked) = state.picked_file.take() { state.retirement.release_file(picked.file); }
+    state.set_main_file(None);
+    if !state.file_folds.is_empty() { state.retirement.retire(std::mem::take(&mut state.file_folds)); }
+    if !state.source_glb_edits.0.is_empty() { state.retirement.retire(std::mem::take(&mut state.source_glb_edits)); }
 
-    state.truncated = false; // 旧场景截断诊断立即清除。
     state.collapsed_main_glb = None;
+    state.created_row = None;
     state.selected_main_row = None;
     state.main_glb_entry_count = 0;
     state.initialized = false; // 退役完成后下一次开启重新观察权威草稿。
@@ -51,7 +57,6 @@ pub(in crate::ui::gltf_browser) fn take_browser_session_generation(
     state.source_placement_count = 0; // 公开摘要立即变为空会话。
     state.loading_asset_count = 0; // 生命周期计数与活动assets同时清零。
     state.failed_asset_count = 0; // 旧失败摘要不跨会话。
-    state.truncated_asset_count = 0; // 旧World上限诊断不跨会话。
     state.entries_revision = 0; // 新会话重新建立自身行修订链。
     state.published_entries_revision = 0;
     generation // 调用方放入专用关闭槽，不能直接Drop。

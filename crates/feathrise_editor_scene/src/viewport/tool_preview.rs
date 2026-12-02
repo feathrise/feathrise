@@ -109,6 +109,18 @@ fn draw(
             AuthorTool::Transform(handle @ TransformPreview::Scale { cube: false, .. }) if let Some(camera) = camera => {
                 foreground::draw_scale_center(&mut foreground, camera, handle);
             }
+            AuthorTool::Transform(TransformPreview::Rotate { origin, radius, yaw_degrees, before_yaw_degrees, color })
+                if let Some(camera) = camera => {
+                // 建筑、地形的水平朝向使用同一旋转环，额外两条射线标记当前和按下前朝向。
+                use feathrise_editor_animation_model::gizmo::{MoveConstraint, RotationRing};
+                let origin = Vec3::from_array(*origin);
+                let Some(ring) = RotationRing::new(*camera, origin, MoveConstraint::Y, *radius, 0.0) else { continue; };
+                let color = Color::from(LinearRgba::from_f32_array(*color));
+                for edge in ring.world.windows(2) { transforms.line(edge[0], edge[1], color); }
+                let tip = |degrees: f32| origin + Quat::from_rotation_y(degrees.to_radians()) * Vec3::X * *radius;
+                if let Some(yaw) = yaw_degrees { transforms.arrow(origin, tip(*yaw), color).with_tip_length(*radius * 0.12); }
+                if let Some(yaw) = before_yaw_degrees { transforms.line(origin, tip(*yaw), Color::srgba(0.745, 0.529, 0.243, 0.45)); }
+            }
             AuthorTool::Transform(handle) => draw_transform(&mut transforms, handle),
         }
     }

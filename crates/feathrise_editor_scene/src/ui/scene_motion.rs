@@ -274,7 +274,7 @@ impl Context<'_> {
     fn record<'a>(&self, editor: &SceneEditorState, session: &'a EditorAuthoringSession) -> Option<(&'a SceneId, &'a ScenePlacementRecord)> {
         let scene = self.scene(editor, session)?;
         if self.selection.members.len() > 1 || self.browser.selection.is_some() { return None; }
-        let id = self.browser.selected_placement_id.as_deref()?;
+        let id = self.browser.transform_placement_id()?;
         let record = self.placement(session, id)?;
         Self::can_target(record).then_some((scene, record))
     }

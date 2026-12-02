@@ -10,6 +10,8 @@ use crate::ui::asset_context_menu::helpers::copy_asset_text_status;
 use crate::ui::asset_preview::types::{AssetPreviewFileKind, preview_file_kind};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::theme as colors;
+use crate::ui::gltf_browser::EditorGltfBrowserState;
+use feathrise_editor_animation_model::{data::ContentKind, request::{GlbTreeAction, GlbTreeSelection, OpenTreeClip}};
 
 /// 失败只有同修订完成证据才有效；刷新期不把保留的旧条目冒充新目录就绪。
 pub(super) fn directory_feedback(catalog: &EditorAssetCatalog) -> (&str, bool) {
@@ -57,10 +59,85 @@ pub(super) fn kind_label(path: &str) -> String {
     }
 }
 
+fn shows_scene_item(sidebar: &SceneEditorSidebarState, browser: Option<&EditorGltfBrowserState>) -> bool {
+    sidebar.right == EditorRightSidebarTab::Scene && browser.is_some_and(EditorGltfBrowserState::selected_file_item)
+}
+
+/// 场景的可编辑网格仍有实例变换，来源字段借到同一滚动正文，两种入口始终只有一套字段实体。
+pub(super) fn mount_item_summary(
+    mut commands: Commands,
+    sidebar: Res<SceneEditorSidebarState>,
+    browser: Option<Res<EditorGltfBrowserState>>,
+    summary: Query<(Entity, &ChildOf), With<AssetItemSummary>>,
+    home: Query<Entity, With<AssetSummaryHome>>,
+    scene: Query<Entity, With<crate::ui::scene_inspector::InspectorBody>>,
+) {
+    let Ok((summary, parent)) = summary.single() else { return };
+    let target = if shows_scene_item(&sidebar, browser.as_deref()) {
+        scene.single().ok()
+    } else { home.single().ok() };
+    if let Some(target) = target && target != parent.parent() {
+        commands.entity(target).insert_child(0, summary);
+    }
+}
+
+/// 属性按钮与左树双击共用片段打开入口，场景动作保留冻结的实例或场景草稿身份。
+pub(in crate::ui::asset_preview) fn open_tree_clip(
+    buttons: Query<(&OpenTreeClip, &feathrise_editor_ui::EditorButtonClick), Changed<feathrise_editor_ui::EditorButtonClick>>,
+    editor: Res<SceneEditorState>,
+    sidebar: Res<SceneEditorSidebarState>,
+    guard: Res<SceneEditorNumericScrubMouseGuard>,
+    documents: Res<super::super::DocumentState>,
+    media: Res<super::super::AssetPreviewWorkspace>,
+    workspace: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    browser: Option<Res<EditorGltfBrowserState>>,
+    session: Res<crate::authoring::EditorAuthoringSession>,
+    mut tree: ResMut<GlbTreeSelection>,
+    mut scene_opens: MessageWriter<crate::ui::scene_motion::OpenSceneAnimation>,
+) {
+    if !editor.open || editor.close_requested || editor.pending_scene_transition.is_some()
+        || guard.blocked() || sidebar.right != EditorRightSidebarTab::Assets
+        || !buttons.iter().any(|(bound, click)| click.is_clicked() && bound.0 == tree.revision)
+    { return; }
+    let Some(path) = editor.selected_asset.as_deref() else { return };
+    if tree.properties_for(documents.asset_root(), path).is_none() { return; }
+    if media.active(workspace.active_tab) {
+        if media.expanded.as_ref().is_some_and(|tab| tab.path == path)
+            && tree.item.is_some_and(|item| item.kind == ContentKind::Animation) {
+            tree.open = true;
+            tree.revision = tree.revision.wrapping_add(1);
+        }
+    } else if let Some(target) = browser.as_ref().and_then(|browser| browser.selected_tree_clip())
+        .filter(|target| target.current(&editor, &session)) {
+        scene_opens.write(crate::ui::scene_motion::OpenSceneAnimation(target.clone()));
+    }
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn validation_item_fields(world: &mut World) -> Vec<String> {
+    let Ok(summary) = world.query_filtered::<Entity, With<AssetItemSummary>>().single(world) else { return Vec::new() };
+    let mut text = Vec::new();
+    let mut pending = vec![summary];
+    while let Some(entity) = pending.pop() {
+        if let (Some(value), Some(node), Some(visible)) =
+            (world.get::<Text>(entity), world.get::<ComputedNode>(entity), world.get::<InheritedVisibility>(entity))
+            && visible.get() && node.size().min_element() > 0. && !value.is_empty() {
+            text.push(value.0.clone());
+        }
+        if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter().rev()); }
+    }
+    text
+}
+
 pub(super) fn sync_sidebar(
     editor: Res<SceneEditorState>,
     catalog: Res<EditorAssetCatalog>,
     sidebar: Res<SceneEditorSidebarState>,
+    documents: Option<Res<super::super::DocumentState>>,
+    tree: Option<Res<GlbTreeSelection>>,
+    browser: Option<Res<EditorGltfBrowserState>>,
+    mut commands: Commands,
+    fields_host: Query<Entity, With<AssetItemFields>>,
     mut previous: Local<SidebarObservation>,
     mut buttons: Query<(
         &mut AssetSidebarCopyPath,
@@ -71,11 +148,13 @@ pub(super) fn sync_sidebar(
     )>,
     mut texts: Query<
         (&AssetSidebarText, &mut Text, &mut TextColor, &mut Node),
-        Without<AssetSidebarPathRow>,
+        (Without<AssetSidebarPathRow>, Without<AssetFileProperties>),
     >,
-    mut path_rows: Query<&mut Node, (With<AssetSidebarPathRow>, Without<AssetSidebarText>)>,
+    mut path_rows: Query<&mut Node, (With<AssetSidebarPathRow>, Without<AssetSidebarText>, Without<AssetFileProperties>)>,
+    mut file_properties: Query<&mut Node, With<AssetFileProperties>>,
 ) {
-    if !editor.open || (!sidebar.assets_browser_visible() && sidebar.right != EditorRightSidebarTab::Assets) {
+    if !editor.open || (!sidebar.assets_browser_visible() && sidebar.right != EditorRightSidebarTab::Assets
+        && !shows_scene_item(&sidebar, browser.as_deref())) {
         return; // 隐藏页不构造显示字符串，再次显示时从当前输入一次同步。
     }
     let Ok((mut button, interaction, mut background, mut border, click)) = buttons.single_mut() else {
@@ -104,7 +183,11 @@ pub(super) fn sync_sidebar(
         || previous.applied != catalog.applied_revision
         || previous.count != catalog.entries.len()
         || previous.feedback != catalog.feedback;
-    let selection_changed = !previous.initialized || previous.selected.as_deref() != selected;
+    let tree_revision = tree.as_ref().map_or(0, |tree| tree.revision);
+    let item = tree.as_ref().zip(documents.as_ref()).zip(selected)
+        .and_then(|((tree, documents), path)| tree.properties_for(documents.asset_root(), path));
+    let selection_changed = !previous.initialized || previous.selected.as_deref() != selected
+        || previous.tree_revision != tree_revision || previous.showing_item != item.is_some();
     let copy_changed = !previous.initialized || previous.copied != button.feedback;
     if !directory_changed && !selection_changed && !copy_changed {
         return; // 其他工具的底栏、预览旋转或文档逐字编辑不能重写静态文件信息。
@@ -128,8 +211,9 @@ pub(super) fn sync_sidebar(
     for (field, mut text, mut text_color, mut node) in &mut texts {
         let wanted = match field.0 {
             SidebarField::DirectoryFeedback if directory_changed => directory,
-            SidebarField::Name if selection_changed => name,
-            SidebarField::Kind if selection_changed => &kind,
+            SidebarField::Name if selection_changed => item.map_or(name, |item| item.name.as_str()),
+            SidebarField::Kind if selection_changed => item.map_or(kind.as_str(), |item| item.kind),
+            SidebarField::Section if selection_changed => item.map_or("", |item| item.section),
             SidebarField::Path if selection_changed => &path,
             SidebarField::CopyFeedback if copy_changed => &button.feedback,
             _ => continue,
@@ -143,16 +227,33 @@ pub(super) fn sync_sidebar(
             SidebarField::Name => colors::TEXT_PRIMARY,
             SidebarField::CopyFeedback => colors::TEXT_ACCENT,
             SidebarField::Path => colors::TEXT_VALUE,
+            SidebarField::Section => colors::TEXT_ACCENT,
         };
         text_color.set_if_neq(TextColor(color));
         let hidden =
-            matches!(field.0, SidebarField::Kind | SidebarField::CopyFeedback) && wanted.is_empty();
+            matches!(field.0, SidebarField::Kind | SidebarField::Section | SidebarField::CopyFeedback) && wanted.is_empty();
         let display = if hidden { Display::None } else { Display::Flex };
         if node.display != display {
             node.display = display;
         }
     }
     if selection_changed {
+        if let Ok(host) = fields_host.single() {
+            commands.entity(host).despawn_children();
+            if let Some(item) = item {
+                if item.local.is_some() {
+                    for field in [LocalField::Position, LocalField::Rotation, LocalField::Scale, LocalField::Matrix] {
+                        commands.spawn_scene(super::scene::property_row(field.label(), "", Some(field))).insert(ChildOf(host));
+                    }
+                }
+                for (label, value) in &item.fields {
+                    commands.spawn_scene(super::scene::property_row(label, value, None)).insert(ChildOf(host));
+                }
+                if item.action == Some(GlbTreeAction::OpenClip) {
+                    commands.spawn_scene(super::scene::open_clip(tree_revision)).insert(ChildOf(host));
+                }
+            }
+        }
         for mut node in &mut path_rows {
             let display = if selected.is_some() {
                 Display::Flex
@@ -163,6 +264,12 @@ pub(super) fn sync_sidebar(
                 node.display = display;
             }
         }
+        if let Ok(mut node) = file_properties.single_mut() {
+            let display = if item.is_some() { Display::None } else { Display::Flex };
+            if node.display != display { node.display = display; }
+        }
+        previous.tree_revision = tree_revision;
+        previous.showing_item = item.is_some();
         previous.selected = editor.selected_asset.clone();
     }
     if directory_changed {
@@ -178,12 +285,72 @@ pub(super) fn sync_sidebar(
     previous.initialized = true;
 }
 
+/// 播放或拖骨时原位刷新当前节点的四个字段槽，不重建属性实体或重新采样整个骨架。
+pub(super) fn sync_local_transform(
+    editor: Res<SceneEditorState>,
+    sidebar: Res<SceneEditorSidebarState>,
+    browser: Option<Res<EditorGltfBrowserState>>,
+    documents: Option<Res<super::super::DocumentState>>,
+    tree: Option<Res<GlbTreeSelection>>,
+    animation: Option<Res<feathrise_editor_animation_model::resources::AnimationEditorState>>,
+    runtime: Option<Res<feathrise_editor_animation_model::preview::PreviewRuntime>>,
+    media: Option<Res<super::super::AssetPreviewWorkspace>>,
+    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    mut previous: Local<Option<(u64, bool, feathrise_editor_animation_model::request::GlbNodeTransform)>>,
+    mut values: Query<(&ItemValue, &ChildOf, &mut Text), Without<AssetSidebarText>>,
+    mut headings: Query<(&AssetSidebarText, &mut Text), Without<ItemValue>>,
+    mut rows: Query<&mut Node>,
+) {
+    use feathrise_editor_animation_model::{media::central_glb, request::GlbNodeTransform};
+    if !editor.open || sidebar.right != EditorRightSidebarTab::Assets && !shows_scene_item(&sidebar, browser.as_deref()) {
+        *previous = None; return;
+    }
+    let target = tree.as_deref().zip(documents.as_deref()).zip(editor.selected_asset.as_deref())
+        .and_then(|((tree, documents), file)| Some((tree, file, tree.properties_for(documents.asset_root(), file)?.local?)));
+    let Some((tree, file, rest)) = target else { *previous = None; return; };
+    let live = (|| {
+        let animation = animation.as_deref()?;
+        let node = tree.item.filter(|item| item.kind == ContentKind::Node)?.id;
+        if central_glb(media.as_deref()?, workspace.as_deref()?.active_tab) != Some(file)
+            || !animation.visible() || animation.weight_rest_active() || animation.source() != tree.path.as_deref() {
+            return None;
+        }
+        let session = animation.current()?;
+        // 草稿是当前帧的作者输入；其他骨骼从前台已发布缓冲读取，后台候选与其他片段均不能泄入。
+        if let Some(draft) = session.pose.as_ref().and_then(|draft| draft.get(node)) { return Some(draft.transform); }
+        let runtime = runtime.as_deref()?;
+        if runtime.identity.as_ref().is_none_or(|id| tree.path.as_ref() != Some(&id.path) || id.revision != animation.source_revision())
+            || animation.embedded_motion && runtime.in_place_hidden_scene.is_none() { return None; }
+        let pose = runtime.published_pose.as_ref()?;
+        pose.matches_session(session).then(|| pose.local.get(node).copied()).flatten()
+    })();
+    let value = live.map_or(rest, GlbNodeTransform::Trs);
+    let snapshot = (tree.revision, live.is_some(), value);
+    if *previous == Some(snapshot) { return; }
+    *previous = Some(snapshot);
+    for (ItemValue(field), parent, mut text) in &mut values {
+        let Some(field) = field else { continue; };
+        let content = field.text(value);
+        if let Ok(mut row) = rows.get_mut(parent.parent()) {
+            let display = if content.is_some() { Display::Flex } else { Display::None };
+            if row.display != display { row.display = display; }
+        }
+        let content = content.unwrap_or_default();
+        if text.as_str() != content { text.0 = content; }
+    }
+    let heading = if live.is_some() { "局部变换 · 当前姿势" } else { "局部变换 · 静置" };
+    for (field, mut text) in &mut headings {
+        if field.0 == SidebarField::Section && text.as_str() != heading { text.0 = heading.into(); }
+    }
+}
+
 /// 与右键菜单共用真实剪贴板结果；旧按下被消费而不复制当前新绑定的文件。
 pub(super) fn copy_selected_path(
     mut buttons: Query<(&feathrise_editor_ui::EditorButtonClick, &mut AssetSidebarCopyPath), Changed<feathrise_editor_ui::EditorButtonClick>>,
     mut editor: ResMut<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
+    scene_tree: Option<Res<EditorGltfBrowserState>>,
     mut clipboard: Option<ResMut<Clipboard>>,
     documents: Option<Res<super::super::DocumentState>>,
     windows: Query<&Window>,
@@ -200,7 +367,7 @@ pub(super) fn copy_selected_path(
         || editor.close_requested
         || editor.pending_scene_transition.is_some()
         || editor.new_scene_dialog_open
-        || sidebar.right != EditorRightSidebarTab::Assets
+        || (sidebar.right != EditorRightSidebarTab::Assets && !shows_scene_item(&sidebar, scene_tree.as_deref()))
         || guard.blocked()
         || windows.iter().any(|window| !window.focused)
         || text.is_some_and(|guard| guard.block_shortcuts)

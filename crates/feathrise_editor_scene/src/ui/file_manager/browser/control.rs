@@ -485,6 +485,7 @@ pub(super) fn select(
     workspace: Res<VegetationPresetEditorState>,
     mut visits: MessageWriter<AssetVisited>,
     mut reference: RigReferenceInput,
+    mut tree: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
 ) {
     let revealed = browsers.revealed.take();
     if files.suspended || files.prompt.is_some() || files.menu.is_some() {
@@ -530,6 +531,7 @@ pub(super) fn select(
         return;
     }
     editor.selected_asset = Some(path.to_owned());
+    if let Some(tree) = tree.as_deref_mut() { tree.clear(); }
     sidebar.reveal_asset_properties();
     layout.inspector_visible = true;
     focus.browse(workspace.active_tab);

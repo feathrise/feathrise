@@ -1,8 +1,6 @@
-use bevy::prelude::Handle;
-
 use super::super::entries::{advance_visible_entries_build, request_visible_entries_rebuild};
 use super::super::{
-    CachedGltfAssetPhase, EditorGltfBrowserEntryKind, PlacementSignature,
+    EditorGltfBrowserEntryKind, PlacementSignature,
     PlacementWaterBindingSignature,
 };
 use super::*; // 锁定稳定标签、显式命名规则和失效绑定组合行为。
@@ -132,18 +130,8 @@ fn missing_water_binding_stays_visible_and_clearable_after_ready_reexport() {
         source_placement_count: 1, // 状态摘要显示一个真实实例。
         ..Default::default()       // 其余UI分页与折叠状态使用空默认值。
     };
-    state.assets.insert(
-        asset_path,
-        super::super::CachedGltfAsset {
-            handle: Handle::default(),          // 纯测试不加载真实WorldAsset。
-            animation_names: None,
-            meshes: Vec::new(),                 // 重导后的Ready GLB已经没有旧目标。
-            phase: CachedGltfAssetPhase::Ready, // 只有Ready才能确认目标确实消失。
-            active_ready: true,                 // 空网格表属于完整采用结果。
-            truncated: false,                   // 空结果不是预算截断。
-            content_revision: 1,                // 纯测试使用首个稳定内容修订。
-        },
-    );
+    let file = super::super::CachedGltfAsset::test_file(&asset_path, serde_json::json!({}));
+    state.assets.insert(asset_path, file);
     state.expanded_placements.insert("river-1".to_owned()); // 只有展开实例才发布Ready网格和失效绑定子行。
     finish_entries_build(&mut state); // 合并当前Scene0与作者绑定生成诊断行。
     assert_eq!(state.entries.len(), 2); // 实例根之后必须保留一条失效绑定。

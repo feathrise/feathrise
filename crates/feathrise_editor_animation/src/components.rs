@@ -54,8 +54,10 @@ pub enum AnimationAction {
     ZoomOut,
     PreviousBone,
     NextBone,
+    SelectPose,
     MovePose,
     RotatePose,
+    ScalePose,
     InsertPose,
     ToggleAutoKey,
     ResetPose,
@@ -63,6 +65,19 @@ pub enum AnimationAction {
     UnbindModel,
     CopyKeys,
     PasteKeys,
+}
+
+impl AnimationAction {
+    pub(super) fn pose_tool(self) -> Option<super::types::PoseTool> {
+        use super::types::PoseTool;
+        Some(match self {
+            Self::SelectPose => PoseTool::Select,
+            Self::MovePose => PoseTool::Move,
+            Self::RotatePose => PoseTool::Rotate,
+            Self::ScalePose => PoseTool::Scale,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Component, Clone, Copy, Default)]

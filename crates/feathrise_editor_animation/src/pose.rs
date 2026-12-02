@@ -2,10 +2,13 @@
 
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_animation_model::{host::AnimationHost, media::*};
+use feathrise_editor_animation_model::request::GlbTreeSelection;
 use super::{context::AnimationContext, preview::{Pose, PreviewRuntime}, resources::*, skeleton, types::*};
 use feathrise_editor_core::SceneEditorSystemSet;
-use feathrise_editor_animation_model::{assembly::AnimationSystems, gizmo::{GizmoCamera, MeshEditTool, MoveConstraint, self as gizmo}};
-use gizmo::{move_arrows, pick_transform_handle, rotation_delta, rotation_rings};
+use feathrise_editor_animation_model::{assembly::AnimationSystems, gizmo::{GizmoCamera, MoveConstraint, self as gizmo}};
+use gizmo::{pick_transform_handle, TransformDelta};
+#[cfg(test)]
+use gizmo::move_arrows;
 use bevy::{
     camera::{Projection, visibility::RenderLayers},
     ecs::system::SystemParam,
@@ -143,11 +146,13 @@ pub(super) fn input(
     context: AnimationContext,
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
+    navigation: Option<Res<AssetPreviewNavigation>>,
     documents: Res<AnimationHost>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     mut state: ResMut<AnimationEditorState>,
     mut interaction: ResMut<PoseInputState>,
+    mut selection: ResMut<GlbTreeSelection>,
     runtime: Res<PreviewRuntime>,
     targets: RigPoseTargets,
     canvases: Query<
@@ -162,24 +167,22 @@ pub(super) fn input(
         && !context.host.weights_own_viewport
         && context.available(&preview, &media)
         && context.source_matches(&state, &preview, &media, documents.asset_root());
-    if !available && let Some((_, revision, _)) = &mut interaction.pick {
-        *revision = None;
+    if !available && let Some(pick) = &mut interaction.pick {
+        pick.revisions = None;
     }
     if let Some(result) = interaction
         .pick
         .as_mut()
-        .and_then(|(_, _, task)| check_ready(task))
+        .and_then(|pick| check_ready(&mut pick.task))
     {
-        let (source, revision, _) = interaction.pick.take().unwrap();
+        let pick = interaction.pick.take().unwrap();
         if available
-            && state.source() == Some(source.as_path())
-            && Some(state.revision) == revision
+            && state.source() == Some(pick.source.as_path())
+            && pick.revisions == Some((state.revision, selection.revision))
             && let Some(node) = result
         {
-            if let Some(s) = state.current_mut() {
-                s.select_node(node);
-            }
-            state.changed();
+            state.select_pose_node(node);
+            selection.inspect_animation_node(&state);
         }
     }
     let escape = keys
@@ -208,56 +211,33 @@ pub(super) fn input(
         }
         let (_, at, _) = camera.unwrap();
         let mut value = gesture.before;
-        match gesture.tool {
-            PoseTool::Move => {
-                let axis = gesture
-                    .constraint
-                    .axis()
-                    .unwrap_or_else(|| *gesture.camera.ray(Vec2::ZERO).unwrap().direction);
-                if gesture.constraint == MoveConstraint::View {
-                    let plane = |cursor| {
-                        let ray = gesture.camera.ray(cursor)?;
-                        let den = ray.direction.dot(axis);
-                        (den.abs() > 1e-5)
-                            .then(|| ray.get_point((gesture.origin - ray.origin).dot(axis) / den))
-                    };
-                    if let (Some(a), Some(b)) = (plane(gesture.start), plane(at)) {
-                        value.translation += gesture.parent.inverse().transform_vector3(b - a);
-                    }
-                } else if let (Some(a), Some(b)) = (
-                    gesture.camera.project(gesture.origin),
-                    gesture.camera.project(gesture.origin + axis),
-                ) {
-                    let direction = (b - a) * gesture.camera.size;
-                    if direction.length_squared() > 1e-6 {
-                        let distance = ((at - gesture.start) * gesture.camera.size).dot(direction)
-                            / direction.length_squared();
-                        value.translation +=
-                            gesture.parent.inverse().transform_vector3(axis * distance);
-                    }
+        let control = keys.as_ref().is_some_and(|keys|
+            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+        if let Ok(delta) = gizmo::drag_delta(
+            gesture.tool, gesture.camera, gesture.start, at, gesture.origin,
+            gesture.constraint, gesture.snapping, control,
+        ) {
+            match delta {
+                TransformDelta::Move(delta) => {
+                    let local_delta = gesture.parent.inverse().transform_vector3(delta);
+                    // 父级缩放为零时世界位移无法逆算为局部坐标，不能写入非有限关键帧。
+                    if local_delta.is_finite() { value.translation += local_delta; }
                 }
-            }
-            PoseTool::Rotate => {
-                if let Ok((axis, radians)) = rotation_delta(
-                    gesture.camera,
-                    gesture.start,
-                    at,
-                    gesture.origin,
-                    gesture.constraint,
-                ) {
-                    let (_, parent, _) = gesture.parent.to_scale_rotation_translation();
-                    value.rotation = (parent.inverse()
-                        * Quat::from_axis_angle(axis, radians)
-                        * parent
-                        * gesture.before.rotation)
-                        .normalize();
+                TransformDelta::Scale(factor) => {
+                    let affected = gesture.constraint.axis().unwrap_or(Vec3::ONE);
+                    value.scale *= Vec3::ONE + affected * (factor - 1.0);
+                }
+                TransformDelta::Rotate { axis, radians } => {
+                    if radians != 0.0 {
+                        let (_, parent, _) = gesture.parent.to_scale_rotation_translation();
+                        let rotated = parent.inverse() * Quat::from_axis_angle(axis, radians)
+                            * parent * gesture.before.rotation;
+                        if rotated.is_finite() { value.rotation = rotated.normalize(); }
+                    }
                 }
             }
         }
-        let property = match gesture.tool {
-            PoseTool::Move => PoseProperty::Translation,
-            PoseTool::Rotate => PoseProperty::Rotation,
-        };
+        let Some(property) = PoseProperty::for_tool(gesture.tool) else { return };
         if let Some(s) = state.current_mut() {
             let changed = if value == gesture.before {
                 let changed = s.pose != gesture.previous;
@@ -330,6 +310,8 @@ pub(super) fn input(
                 KeyCode::KeyR,
                 super::components::AnimationAction::RotatePose,
             ))
+        } else if keys.just_pressed(KeyCode::KeyS) {
+            Some((KeyCode::KeyS, super::components::AnimationAction::ScalePose))
         } else {
             None
         };
@@ -361,11 +343,7 @@ pub(super) fn input(
     if let Some(node) = s.selected_node.filter(|&node| s.document.can_animate_node(node))
         && let Some((origin, parent)) = targets.frame(&state, &runtime, pose, node)
     {
-        let tool = if state.pose_tool == PoseTool::Move {
-            MeshEditTool::Move
-        } else {
-            MeshEditTool::Rotate
-        };
+        let tool = state.pose_tool;
         if state.editable()
             && let Some(constraint) = pick_transform_handle(tool, camera, origin, at)
         {
@@ -377,6 +355,7 @@ pub(super) fn input(
                 node,
                 before: pose.local[node],
                 previous: s.pose.clone(),
+                snapping: navigation.as_ref().map_or_else(Default::default, |nav| nav.snapping),
                 parent,
                 origin,
                 start: at,
@@ -401,13 +380,12 @@ pub(super) fn input(
     state.seek(pose.time);
     let pose = pose.clone();
     let source = state.source().expect("已验证当前动画源").to_owned();
-    let revision = state.revision;
     // 全骨架拾取移至唯一后台槽；大骨架不在点击帧遍历，迟到结果按源与修订拒绝。
-    interaction.pick = Some((
+    interaction.pick = Some(PosePick {
         source,
-        Some(revision),
-        AsyncComputeTaskPool::get().spawn(async move { skeleton::pick(&pose, view, at) }),
-    ));
+        revisions: Some((state.revision, selection.revision)),
+        task: AsyncComputeTaskPool::get().spawn(async move { skeleton::pick(&pose, view, at) }),
+    });
     state.playing = false;
     state.pose_mouse_owned = true;
 }
@@ -464,7 +442,7 @@ fn draw(
     ) else {
         return;
     };
-    // 青色选中关节由骨架统一绘制，此处仅保留位移和旋转的交互手柄。
+    // 青色选中关节由骨架绘制，当前工具的交互手柄沿用公共几何。
     let active = interaction
         .gesture
         .as_ref()
@@ -476,16 +454,7 @@ fn draw(
         && !state.busy()
     {
         cursor.normalized.and_then(|at| {
-            pick_transform_handle(
-                if state.pose_tool == PoseTool::Move {
-                    MeshEditTool::Move
-                } else {
-                    MeshEditTool::Rotate
-                },
-                camera,
-                origin,
-                at,
-            )
+            pick_transform_handle(state.pose_tool, camera, origin, at)
         })
     } else {
         None
@@ -505,38 +474,23 @@ fn draw(
             None
         }
     };
-    if state.pose_tool == PoseTool::Move {
-        for arrow in move_arrows(camera, origin).into_iter().flatten() {
-            let [a, b, c, d] = arrow.world;
-            for (a, b) in [(a, b), (b, c), (b, d)] {
-                if let Some(color) = feedback(arrow.constraint) {
-                    highlight.line(a, b, color);
-                } else {
-                    gizmos.line(a, b, color(arrow.constraint));
-                }
-            }
-        }
-    } else {
-        for ring in rotation_rings(camera, origin).into_iter().flatten() {
-            for points in ring.world.windows(2) {
-                if let Some(color) = feedback(ring.constraint) {
-                    highlight.line(points[0], points[1], color);
-                } else {
-                    gizmos.line(points[0], points[1], color(ring.constraint));
-                }
-            }
-        }
-    }
+    gizmo::handle_segments(state.pose_tool, camera, origin, |axis, a, b| {
+        if let Some(color) = feedback(axis) { highlight.line(a, b, color); }
+        else { gizmos.line(a, b, color(axis)); }
+    });
 }
 
 #[cfg(any(test, feature = "validation"))]
 pub fn animation_overlay_submitted(world: &World) -> bool {
+    skeleton::submitted(world) || animation_handles_submitted(world)
+}
+
+/// 只读取姿势手柄和它的悬停高亮；常驻的骨架轮廓不能证明当前节点仍可操作。
+#[cfg(any(test, feature = "validation"))]
+pub fn animation_handles_submitted(world: &World) -> bool {
     use bevy::gizmos::GizmoHandles;
     use std::any::TypeId;
 
-    if skeleton::submitted(world) {
-        return true;
-    }
     let (Some(handles), Some(assets)) = (world.get_resource::<GizmoHandles>(), world.get_resource::<Assets<GizmoAsset>>())
     else { return false };
     [TypeId::of::<AnimationGizmos>(), TypeId::of::<AnimationHighlightGizmos>()]
@@ -576,6 +530,7 @@ mod tests {
     fn fixture(auto_key: bool) -> (App, Entity, Vec2) {
         let (mut app, _, _) = super::super::editor_tests::app_context();
         app.init_resource::<PoseInputState>()
+            .init_resource::<GlbTreeSelection>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Update, input);
         let document = app
@@ -831,12 +786,21 @@ mod tests {
         click_published_move_handle(&mut app, canvas);
         assert!(app.world().resource::<PoseInputState>().gesture.is_none());
 
+        select_joint_on_canvas(&mut app, canvas, 1);
+        let state = app.world().resource::<AnimationEditorState>();
+        assert_eq!(state.current().unwrap().selected_node, Some(1));
+        assert_eq!(app.world().resource::<GlbTreeSelection>().pending_node(state.source().unwrap()), Some(1));
+        assert!(state.pending.is_none() && !state.current().unwrap().dirty());
+    }
+
+    fn select_joint_on_canvas(app: &mut App, canvas: Entity, node: usize) {
         let camera = app.world_mut().query_filtered::<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>()
             .single(app.world()).unwrap();
         let camera = GizmoCamera::from_projection(camera.0, camera.1, Vec2::splat(400.), 1.).unwrap();
+        let selected = app.world().resource::<AnimationEditorState>().current().unwrap().selected_node;
         let mut runtime = app.world_mut().resource_mut::<PreviewRuntime>();
-        let target = runtime.published_pose.as_ref().unwrap().world[1].transform_point3(Vec3::ZERO);
-        runtime.published_skeleton_view = Some(super::super::preview::SkeletonView { camera, selected: Some(0) });
+        let target = runtime.published_pose.as_ref().unwrap().world[node].transform_point3(Vec3::ZERO);
+        runtime.published_skeleton_view = Some(super::super::preview::SkeletonView { camera, selected });
         drop(runtime);
         app.world_mut().get_mut::<RelativeCursorPosition>(canvas).unwrap().normalized = camera.project(target);
         let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
@@ -850,9 +814,21 @@ mod tests {
             app.update();
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn cleared_tree_pose_rejects_the_old_handle_and_canvas_can_reselect_the_same_joint() {
+        let (mut app, canvas, _) = fixture(true);
+        app.world_mut().resource_mut::<AnimationEditorState>().clear_pose_node();
+        click_published_move_handle(&mut app, canvas);
+        assert!(app.world().resource::<PoseInputState>().gesture.is_none());
+        assert!(!app.world().resource::<AnimationEditorState>().current().unwrap().dirty());
+        select_joint_on_canvas(&mut app, canvas, 0);
         let state = app.world().resource::<AnimationEditorState>();
-        assert_eq!(state.current().unwrap().selected_node, Some(1));
-        assert!(state.pending.is_none() && !state.current().unwrap().dirty());
+        assert_eq!(state.current().unwrap().selected_node, Some(0));
+        assert_eq!(app.world().resource::<GlbTreeSelection>().pending_node(state.source().unwrap()), Some(0));
+        click_published_move_handle(&mut app, canvas);
+        assert!(app.world().resource::<PoseInputState>().gesture.is_some());
     }
 
     #[test]

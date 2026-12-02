@@ -1,12 +1,13 @@
 //! 真实窗口沿当前可见的光域边界按下、移动、松手，核对临时组件、数值输入以及单笔历史。
 
 use super::*;
-use crate::{components::SceneEditorViewport, viewport::placement_move::{LightHandle, PlacementMoveState, validation_drag_points}};
+use crate::{components::SceneEditorViewport, viewport::placement_move::{LightHandle, MoveHandle, PlacementMoveState, validation_drag_points}};
 use feathrise_scene_content::ScenePlacementRecord;
 
 #[derive(Resource)]
 struct Stroke {
     window: Entity,
+    start: Vec2,
     end: Vec2,
     before: ScenePlacementRecord,
 }
@@ -32,7 +33,7 @@ pub(super) fn frame(world: &mut World, spot: bool) -> Result<(), String> {
 fn points(world: &mut World, handle: LightHandle, goal: f32) -> Option<(Vec2, Vec2)> {
     let (start, end) = validation_drag_points(world, handle, goal)?;
     let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorViewport>>().single(world).ok()?;
-    let physical = |p| transform.translation + node.size() * p;
+    let physical = |p: Vec2| *transform * (node.size() * p);
     Some((physical(start), physical(end)))
 }
 
@@ -63,30 +64,47 @@ pub(super) fn advance(world: &mut World, spot: bool, index: usize, phase: u8, re
         let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|_| "光域手柄缺少主窗口")?;
         let (start, end) = points(world, handle, goal).ok_or_else(|| format!("当前取景未找到可拖的 {handle:?} 光域边界"))?;
         let before = selected(world)?.clone();
-        world.insert_resource(Stroke { window, end, before });
+        world.insert_resource(Stroke { window, start, end, before });
         move_cursor(world, window, start.as_dvec2());
         return Ok(next);
     }
     let stroke = world.resource::<Stroke>();
-    let (window, end) = (stroke.window, stroke.end);
+    let (window, start, end) = (stroke.window, stroke.start, stroke.end);
     let id = stroke.before.id.clone();
     let before = handle.value(&stroke.before).ok_or("拖动前缺少光学值")?;
     let session = world.resource::<EditorAuthoringSession>();
     match phase {
-        1 => mouse(world, window, ButtonState::Pressed),
+        1 => {
+            // 系统窗口会异步回报物理光标。等前景实际高亮目标边界，再向同一点发送按下。
+            let hovered = world.resource::<PlacementMoveState>().active_or_hovered_handle();
+            move_cursor(world, window, start.as_dvec2());
+            if hovered != Some(MoveHandle::Light(handle)) { return Ok(Step::Handles(index, phase)); }
+            mouse(world, window, ButtonState::Pressed);
+        }
         2 => {
             let scene = &session.draft.as_ref().unwrap().scene_id;
-            if world.resource::<PlacementMoveState>().light_preview(scene, &id).is_none() {
-                return Err(format!("按下可见的 {handle:?} 时未获得鼠标：{}", world.resource::<SceneEditorState>().status));
+            let movement = world.resource::<PlacementMoveState>();
+            let hovered = movement.active_or_hovered_handle();
+            if movement.light_preview(scene, &id).is_none() || hovered != Some(MoveHandle::Light(handle)) {
+                let cursor = world.get::<Window>(window).and_then(Window::physical_cursor_position);
+                return Err(format!("按下 {handle:?} 时未获得鼠标，目标 {start}，窗口 {cursor:?}，悬停 {hovered:?}，{}", world.resource::<SceneEditorState>().status));
             }
             move_cursor(world, window, end.as_dvec2());
         }
         3 => {
             let scene = &session.draft.as_ref().unwrap().scene_id;
-            let preview = world.resource::<PlacementMoveState>().light_preview(scene, &id).and_then(|r| handle.value(r));
-            if session.revision != *revision || selected(world)? != &stroke.before || !preview.is_some_and(|v| (v - goal).abs() < 0.08) {
-                return Err(format!("{handle:?} 拖动中的草稿、修订或光域预览不符，目标 {goal}，实际 {preview:?}"));
+            if session.revision != *revision || selected(world)? != &stroke.before {
+                return Err(format!("{handle:?} 拖动期间提前改写了作者草稿或修订"));
             }
+            let movement = world.resource::<PlacementMoveState>();
+            let preview = movement.light_preview(scene, &id).and_then(|record| handle.value(record));
+            if !movement.owns_mouse() || movement.active_or_hovered_handle() != Some(MoveHandle::Light(handle)) || preview.is_none() {
+                return Err(format!("{id} 的 {handle:?} 在松手前丢失了鼠标或临时光域"));
+            }
+            let cursor = world.get::<Window>(window).and_then(Window::physical_cursor_position);
+            // 终点同样经过原生回报，保持这一物理像素，等本笔预览、数值框与实际灯光都消费这次移动。
+            move_cursor(world, window, end.as_dvec2());
+            if cursor != Some(end.round()) || !preview.is_some_and(|v| (v - goal).abs() < 0.08) { return Ok(Step::Handles(index, phase)); }
             if !input_shows(world, handle, goal) || !scene_light_shows(world, &id, handle, goal) { return Ok(Step::Handles(index, phase)); }
             if !spot && index == 0 {
                 key(world, KeyCode::Escape, Key::Escape, None)?;
@@ -105,9 +123,10 @@ pub(super) fn advance(world: &mut World, spot: bool, index: usize, phase: u8, re
             if phase == 6 {
                 *revision = applied;
                 world.remove_resource::<Stroke>();
-                // 让截图呈现三种光域本色，鼠标留在画布上会高亮刚拖过的边界。
+                if spot && index < 2 { return Ok(Step::Handles(index + 1, 0)); }
+                // 只在所有拖动完成后移出画布，让截图呈现三种光域本色。
                 move_cursor(world, window, Vec2::splat(4.0).as_dvec2());
-                return Ok(if spot && index < 2 { Step::Handles(index + 1, 0) } else { Step::WaitRenderer });
+                return Ok(Step::WaitRenderer);
             }
             let action = if phase == 4 { crate::types::EditorAction::Undo } else { crate::types::EditorAction::Redo };
             // 手柄在松手后的静默帧才归还输入。真实历史按钮恢复可用后，再消费这次修订与点击。

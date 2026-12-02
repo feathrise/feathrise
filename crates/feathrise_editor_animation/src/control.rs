@@ -3,6 +3,7 @@
 use feathrise_editor_animation_model::{
     host::AnimationHost,
     media::{AssetPreviewWorkspace, AssetPreviewState},
+    request::GlbTreeSelection,
 };
 use super::{components::*, context::AnimationContext, data::{Channel, Keyframe}, preview::PreviewRuntime, resources::*, types::PoseProperty};
 use bevy::prelude::*;
@@ -18,6 +19,7 @@ pub(super) fn input(
     mut commits: MessageReader<NumericInputCommitted>,
     runtime: Option<Res<PreviewRuntime>>,
     mut state: ResMut<AnimationEditorState>,
+    mut selection: Option<ResMut<GlbTreeSelection>>,
     buttons: Query<(&AnimationButton, &EditorButtonClick), Changed<EditorButtonClick>>,
     channels: Query<(&AnimationChannelButton, &EditorButtonClick, Has<feathrise_editor_ui::animation_timeline::ChannelDisclosure>), Changed<EditorButtonClick>>,
     fields: Query<&AnimationNumericInput>,
@@ -167,6 +169,11 @@ pub(super) fn input(
                 }
             } else {
                 action(&mut state, button.action);
+                if matches!(button.action, AnimationAction::PreviousBone | AnimationAction::NextBone)
+                    && let Some(selection) = selection.as_deref_mut()
+                {
+                    selection.inspect_animation_node(&state);
+                }
             }
             state.mouse_owned = true;
             break;
@@ -176,11 +183,15 @@ pub(super) fn input(
         if !click.is_clicked() || button.binding != state.revision {
             continue;
         }
+        let tool = state.pose_tool;
         if let Some(node) = button.group
             && let Some(session) = state.current_mut()
         {
             if disclosure { session.toggle_group(node); }
-            else { session.select_channel_row(node, None); }
+            else {
+                session.select_channel_row(node, None);
+                session.select_tool_channel(tool);
+            }
             state.changed();
             state.mouse_owned = true;
         } else if !disclosure && let Some(index) = button.index
@@ -190,6 +201,9 @@ pub(super) fn input(
             session.select_channel_row(node, Some(index));
             state.changed();
             state.mouse_owned = true;
+        }
+        if !disclosure && let Some(selection) = selection.as_deref_mut() {
+            selection.inspect_animation_node(&state);
         }
         break;
     }
@@ -262,7 +276,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
     if matches!(
         action,
         Save | Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
-            | MovePose | RotatePose | ToggleAutoKey | ResetPose
+            | SelectPose | MovePose | RotatePose | ScalePose | ToggleAutoKey | ResetPose
     ) && !state.editable()
     {
         return;
@@ -335,6 +349,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             super::timeline::zoom(state, if action == ZoomIn { 1.0 } else { -1.0 }, 0.5);
         }
         PreviousBone | NextBone => {
+            let tool = state.pose_tool;
             if let Some(s) = state.current_mut() {
                 let bones = &s.metadata.bones[s.clip];
                 if !bones.is_empty() {
@@ -348,28 +363,17 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                         (i + 1) % bones.len()
                     };
                     s.select_node(bones[i]);
+                    s.select_tool_channel(tool);
                 }
             }
             state.changed();
         }
-        MovePose | RotatePose => {
-            state.pose_tool = if action == MovePose {
-                super::types::PoseTool::Move
-            } else {
-                super::types::PoseTool::Rotate
-            };
-            // 数值区跟随工具显示同一骨骼的位置/旋转通道，切工具不修改姿势或新增历史。
-            if let Some(s) = state.current_mut()
-                && let Some(indices) = s.selected_node
-                    .and_then(|node| s.metadata.channels_by_node[s.clip].get(&node))
-            {
-                let path = if action == MovePose { "translation" } else { "rotation" };
-                if let Some(&channel) = indices.iter()
-                    .find(|&&i| s.document.clips[s.clip].channels[i].path == path)
-                {
-                    s.channel = Some(channel);
-                    s.key = None;
-                }
+        SelectPose | MovePose | RotatePose | ScalePose => {
+            let tool = action.pose_tool().unwrap();
+            state.pose_tool = tool;
+            // 切换工具仅定位对应通道；手柄松开后由原姿势事务提交历史。
+            if let Some(session) = state.current_mut() {
+                session.select_tool_channel(tool);
             }
             state.changed();
         }

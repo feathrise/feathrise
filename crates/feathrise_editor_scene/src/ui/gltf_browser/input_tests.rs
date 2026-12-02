@@ -81,8 +81,13 @@ fn placement_arrows_and_icons_expand_while_names_select() {
             .chain().in_set(crate::SceneEditorSystemSet::Presentation));
     for _ in 0..5 { app.update(); }
 
-    let row_at = |app: &mut App, index| {
+    let row_at = |app: &mut App, group| {
         let world = app.world_mut();
+        let index = world.resource::<EditorGltfBrowserState>().entries.iter().position(|entry| match &entry.kind {
+            EditorGltfBrowserEntryKind::Group { name, .. } => group && name == "摆放组",
+            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => !group && placement_id == "主模型",
+            _ => false,
+        }).unwrap();
         world.query::<(Entity, &SceneEditorGltfBrowserRow)>().iter(world)
             .find_map(|(entity, row)| (row.entry_index == Some(index)).then_some(entity)).unwrap()
     };
@@ -132,8 +137,8 @@ fn placement_arrows_and_icons_expand_while_names_select() {
         glyph
     };
     let revision = app.world().resource::<EditorGltfBrowserState>().published_entries_revision;
-    let model = row_at(&mut app, 0);
-    let group = row_at(&mut app, 1);
+    let model = row_at(&mut app, false);
+    let group = row_at(&mut app, true);
     let model_icon = type_icon(&app, model, "icons/editor/tree_glb.png");
     click_name(&mut app, model);
     assert_eq!(app.world().resource::<EditorGltfBrowserState>().selected_placement_id.as_deref(), Some("主模型"));
@@ -147,7 +152,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
     }
     branch_arrow(&app, model, "icons/editor/tree_expand.png");
     click(&mut app, window, model_icon, MouseButton::Left);
-    let group = row_at(&mut app, 1);
+    let group = row_at(&mut app, true);
     let group_arrow = branch_arrow(&app, group, "icons/editor/tree_expand.png");
     click(&mut app, window, group_arrow, MouseButton::Left);
     {
@@ -178,7 +183,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
     assert_eq!(app.world().get::<Node>(main_glb).unwrap().display, Display::Flex);
     click(&mut app, window, root_arrow, MouseButton::Left);
     assert_eq!(app.world().get::<Node>(contents).unwrap().display, Display::Flex);
-    let model = row_at(&mut app, 0);
+    let model = row_at(&mut app, false);
     click_name(&mut app, model);
     let state = app.world().resource::<EditorGltfBrowserState>();
     assert!(state.selected_main_row.is_none());
@@ -199,21 +204,22 @@ fn placement_arrows_and_icons_expand_while_names_select() {
             .find_map(|(entity, row)| (row.main_glb == Some(MainSceneGlbRow::ReadOnlyAnimation(0))).then_some(entity)).unwrap()
     };
     let slot = |row| app.world().get::<SceneEditorGltfBrowserRow>(row).unwrap().slot;
-    assert!(slot(first) < slot(second) && slot(second) < slot(read_only) && slot(read_only) < slot(model));
+    assert!(slot(read_only) < slot(first) && slot(first) < slot(second) && slot(second) < slot(model));
     assert_eq!(app.world().get::<Text>(row_name(&app, read_only)).unwrap().as_str(), "导入动画");
-    assert!(app.world().get::<SceneObjectRow>(read_only).is_some_and(|target| target.0.is_none()),
-        "只读片段没有右键编辑目标");
+    assert!(matches!(app.world().get::<SceneObjectRow>(read_only).unwrap().0.as_ref().unwrap().key,
+        SceneObjectKey::MainFileAnimation(0)), "只读片段仍可双击进入文件时间轴");
     let animation_icon = type_icon(&app, first, "icons/editor/tree_file.png");
     click(&mut app, window, animation_icon, MouseButton::Left);
     let state = app.world().resource::<EditorGltfBrowserState>();
     assert_eq!(state.selected_scene_animation(&scene), Some(first_clip.as_str()));
     assert_eq!(state.selected_placement_id.as_deref(), Some("主模型"), "选择动画仍保留原视口姿势目标");
+    assert_eq!(state.transform_placement_id(), Some("主模型"));
     let motion = &app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().motion;
     assert_eq!(motion.active_clip_id(), Some(second_clip.as_str()), "单击只选树行，保留正在编辑的片段");
     click_name(&mut app, second);
     assert_eq!(app.world().resource::<EditorGltfBrowserState>().selected_scene_animation(&scene), Some(second_clip.as_str()));
     click_name(&mut app, read_only);
-    assert_eq!(app.world().resource::<EditorGltfBrowserState>().selected_scene_animation(&scene), Some(second_clip.as_str()));
+    assert!(app.world().resource::<EditorGltfBrowserState>().selected_scene_animation(&scene).is_none());
     click_name(&mut app, model);
     assert!(app.world().resource::<EditorGltfBrowserState>().selected_main_row.is_none());
     let session = app.world().resource::<EditorAuthoringSession>();
@@ -223,6 +229,11 @@ fn placement_arrows_and_icons_expand_while_names_select() {
 
 #[test]
 fn scene_tree_click_switches_root_and_mesh_rows_without_changing_the_viewport_tool() {
+    use crate::ui::sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState};
+    let path = crate::authoring::workspace_asset_root().join("gltf/test.glb");
+    let file = super::super::CachedGltfAsset::test_file(path.to_str().unwrap(),
+        serde_json::json!({"nodes":[{"name":"对象"}],"scenes":[{"nodes":[0]}]})).file.unwrap();
+    let row = super::super::mounted::FileRow::at(&file, Some("asset-b".into()), 1, &Default::default());
     for (mode, kind) in [
         (ViewportMode::Move, EditorGltfBrowserEntryKind::Placement {
             placement_id: "asset-b".into(),
@@ -230,7 +241,7 @@ fn scene_tree_click_switches_root_and_mesh_rows_without_changing_the_viewport_to
             expandable: false,
             glb: true,
         }),
-        (ViewportMode::Rotate, EditorGltfBrowserEntryKind::Mesh),
+        (ViewportMode::Rotate, EditorGltfBrowserEntryKind::FileContent(row)),
         (ViewportMode::Scale, EditorGltfBrowserEntryKind::MissingWaterBinding),
     ] {
         let mut editor = SceneEditorState { open: true, ..default() };
@@ -247,7 +258,9 @@ fn scene_tree_click_switches_root_and_mesh_rows_without_changing_the_viewport_to
             .init_resource::<SelectedPlacementViewportState>()
             .init_resource::<EditorViewportSelectionState>()
             .init_resource::<LayerCandidateState>()
+            .init_resource::<SceneEditorSidebarState>()
             .add_systems(Update, handle_gltf_browser_input);
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::SceneTree;
         app.world_mut().resource_mut::<LayerCandidateState>().selected = Some(LayerTarget::Placement("asset-a".into()));
         let old_mesh = mesh("asset-a");
         {
@@ -293,10 +306,166 @@ fn scene_tree_click_switches_root_and_mesh_rows_without_changing_the_viewport_to
         assert_eq!(state.selected_placement_id.as_deref(), Some("asset-b"));
         let expected_mesh = (!matches!(kind, EditorGltfBrowserEntryKind::Placement { .. })).then(|| mesh("asset-b"));
         assert_eq!(state.selection, expected_mesh);
+        let right = if matches!(kind, EditorGltfBrowserEntryKind::FileContent(_)) { EditorRightSidebarTab::Assets } else { EditorRightSidebarTab::Scene };
+        assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, right);
         assert_eq!(app.world().resource::<ViewportModeState>().mode, mode);
         let editor = app.world().resource::<SceneEditorState>();
         assert!(editor.placement_transform_enabled);
         assert!(!editor.dirty);
+    }
+}
+
+#[test]
+fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_nodes() {
+    use super::super::{CachedGltfAsset, content::Kind, main_file::MainFile, mounted::FileRow};
+    use crate::ui::sidebars::{EditorNavigatorTab, EditorRightSidebarTab::{Assets, Scene}, SceneEditorSidebarState};
+    use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_animation_model::request::GlbTreeSelection;
+
+    let (mut app, _, viewport_node) = crate::viewport::placement_move::interaction_tests::app();
+    let camera = crate::viewport::placement_move::interaction_tests::camera(&app);
+    let origin = Vec3::from_array(crate::viewport::placement_move::interaction_tests::record().translation);
+    let cursor = camera.project(origin + Vec3::X * camera.handle_length(origin).unwrap() * 0.65).unwrap();
+    let world = app.world_mut();
+    world.get_mut::<bevy::ui::RelativeCursorPosition>(viewport_node).unwrap().normalized = Some(cursor);
+    world.init_resource::<SelectedPlacementViewportState>();
+    world.init_resource::<EditorViewportSelectionState>();
+    world.init_resource::<GlbTreeSelection>();
+    world.init_resource::<crate::ui::scene_context_menu::SceneContextMenuState>();
+    world.init_resource::<crate::viewport::multi_select::PlacementSelectionSet>();
+    world.init_resource::<SceneEditorSidebarState>();
+    world.resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::SceneTree;
+    let source_path = "gltf/source.glb";
+    let (main_path, placement) = {
+        let mut session = world.resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.placement_glb_hash = Some("主场景".into());
+        let mut source = crate::viewport::placement_move::interaction_tests::record();
+        source.id = "引用实例".into();
+        source.asset_path = source_path.into();
+        draft.placements.placements.push(source);
+        (draft.placements_path(), draft.placements.placements[0].id.clone())
+    };
+    let root = crate::authoring::workspace_asset_root();
+    let load = |relative: &str| CachedGltfAsset::test_file(root.join(relative).to_str().unwrap(), serde_json::json!({
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":"对象","mesh":0,"children":[1,2,3,4,5]},
+            {"name":"子节点","mesh":1},{"name":"作者文件夹","extras":{"feathrise_folder":true}},
+            {"name":"普通空节点"},{"name":"带网格的骨骼","mesh":0},{"name":"无网格的骨骼"}],
+        "meshes":[{"name":"身体","primitives":[{}]},{"name":"配件","primitives":[{}]}], "skins":[{"joints":[4,5]}],
+        "animations":[{"name":"行走"}], "materials":[{"name":"蓝布"}]
+    }));
+    let main = load(&main_path).file.unwrap();
+    let source_asset = load(source_path);
+    let source = source_asset.file.clone().unwrap();
+    {
+        let revision = world.resource::<EditorAuthoringSession>().placement_structure_revision;
+        let mut state = world.resource_mut::<EditorGltfBrowserState>();
+        state.main_file = Some(MainFile::new(main.clone(), 0, &[(0, placement.clone())].into()));
+        state.placement_asset_paths.insert("引用实例".into(), source_path.into());
+        state.select_indexed_test_placement("引用实例", 1, revision);
+        state.assets.insert(source_path.into(), source_asset);
+    }
+    let mut rows = Vec::new();
+    let mut viewport_mesh = None;
+    for (instance, kind, index, right) in [
+        (None, Kind::Node, 0, Scene), (None, Kind::Mesh(1), 0, Assets),
+        (None, Kind::Primitive { mesh: 0 }, 0, Assets), (None, Kind::Node, 1, Assets),
+        (Some("引用实例"), Kind::Node, 0, Scene), (Some("引用实例"), Kind::Node, 2, Scene),
+        (Some("引用实例"), Kind::Node, 3, Assets), (Some("引用实例"), Kind::Joint, 4, Assets),
+        (Some("引用实例"), Kind::Joint, 5, Assets), (Some("引用实例"), Kind::Animation, 0, Assets),
+        (Some("引用实例"), Kind::Material, 0, Assets),
+        (Some("引用实例"), Kind::Mesh(1), 0, Assets),
+        (Some("引用实例"), Kind::Primitive { mesh: 0 }, 0, Assets),
+    ] {
+        let (file, relative) = if instance.is_some() { (&source, source_path) } else { (&main, main_path.as_str()) };
+        let raw = (0..file.index.len()).find(|&raw| file.index.get(raw).is_some_and(|row| row.kind == kind && row.index == index)).unwrap();
+        let mut state = world.resource_mut::<EditorGltfBrowserState>();
+        let row = FileRow::at(file, instance.map(str::to_owned), raw, &state);
+        let selection = row.mesh_selection(false);
+        let slot = state.entries.len();
+        state.entries.push(EditorGltfBrowserEntry { kind: EditorGltfBrowserEntryKind::FileContent(row),
+            display_name: String::new(), depth: 0, selection: selection.clone() });
+        if instance.is_none() { state.main_glb_entry_count += 1; }
+        let entity = world.spawn((EditorButtonClick::triggered(), UiInteraction::None, Node::default(), BackgroundColor::default(),
+            BorderColor::default(), SceneEditorGltfBrowserRow { slot, entry_index: Some(slot), entries_revision: 0, main_glb: None })).id();
+        world.spawn(ChildOf(entity));
+        world.run_system_once(handle_gltf_browser_input).unwrap();
+        world.entity_mut(entity).remove::<EditorButtonClick>();
+        assert_eq!(world.resource::<SceneEditorSidebarState>().right, right, "{instance:?} {kind:?}");
+        let state = world.resource::<EditorGltfBrowserState>();
+        assert_eq!(state.selected_placement_id.as_deref(), Some(instance.unwrap_or(&placement)));
+        assert_eq!(state.selection, selection);
+        if instance.is_some() {
+            match (kind, index) {
+                (Kind::Node, 2) => assert!(state.selection.as_ref().unwrap().is_source_folder()),
+                (Kind::Node, 3) | (Kind::Joint, 5) | (Kind::Animation | Kind::Material, _) => assert!(state.selection.is_none()),
+                _ => assert!(state.selection.as_ref().is_some_and(|mesh| mesh.valid && mesh.mesh_index == Some(0))),
+            }
+        }
+        let inspection = world.resource::<GlbTreeSelection>();
+        let properties = inspection.properties_for(&root, relative).unwrap();
+        let expected = file.index.properties(raw).unwrap();
+        assert_eq!(inspection.item, file.index.get(raw).unwrap().content_item());
+        assert_eq!((&properties.name, properties.kind, properties.section, &properties.fields, properties.local, properties.action),
+            (&expected.name, expected.kind, expected.section, &expected.fields, expected.local, expected.action));
+        // 属性、视口工具和已聚焦的数值框复核同一作者对象，文件内容仍保留自己的所有者与水面绑定。
+        let editor = world.resource::<SceneEditorState>();
+        let session = world.resource::<EditorAuthoringSession>();
+        let placement_editable = instance.is_none() && kind == Kind::Node && index == 0;
+        let source_editable = instance.is_some() && right == Scene;
+        let viewport_target = crate::viewport::placement_move::selected_record(editor, session, state,
+            world.resource::<LayerCandidateState>(), world.resource::<crate::resources::SceneEditorViewportState>());
+        assert_eq!(viewport_target.map(|(_, record)| record.id.as_str()), placement_editable.then_some(placement.as_str()), "{instance:?} {kind:?}");
+        assert_eq!(crate::ui::placement_transform::selected_target(state, session).is_some(), placement_editable);
+        assert_eq!(crate::ui::scene_source_glb::selected_record(state, editor, session).is_some(), source_editable);
+        if instance.is_some() && selection.is_some() {
+            use crate::ui::scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow};
+            world.run_system_once(super::super::bind_scene_menu_rows).unwrap();
+            let target = world.get::<SceneObjectRow>(entity).unwrap().0.as_ref().unwrap();
+            assert_eq!(target.allows(SceneMenuAction::RenameSourceNode), source_editable);
+            assert!(target.allows(SceneMenuAction::RevealGlb));
+            if !source_editable {
+                assert!(matches!(target.key, SceneObjectKey::SourceGlbData { .. }));
+                assert!(target.allows(SceneMenuAction::EditSourceGlbAnimation) && target.allows(SceneMenuAction::Focus));
+                assert!(!target.allows(SceneMenuAction::Delete) && !target.allows(SceneMenuAction::NewSourceFolder));
+                let target = target.clone();
+                world.resource_mut::<crate::ui::scene_context_menu::SceneContextMenuState>().ready =
+                    Some(crate::ui::scene_context_menu::SceneObjectRequest { target, action: SceneMenuAction::Focus, name: String::new() });
+                world.resource_mut::<EditorGltfBrowserState>().clear_viewport_selection();
+                world.resource_mut::<GlbTreeSelection>().clear();
+                world.run_system_once(crate::ui::scene_context_menu::select_target_for_tests).unwrap();
+                let focused = world.resource::<EditorGltfBrowserState>();
+                assert!(focused.transform_source_node().is_none() && focused.transform_placement_id().is_none());
+                assert_eq!(world.resource::<GlbTreeSelection>().properties.as_ref().unwrap().kind, expected.kind);
+                assert_eq!(world.resource::<SceneEditorSidebarState>().right, Assets);
+            }
+        }
+        if right == Assets {
+            world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            world.run_system_once(crate::viewport::placement_move::handle_placement_move).unwrap();
+            assert!(!world.resource::<PlacementMoveState>().owns_mouse(), "浏览 {kind:?} 时不能接住所属摆放的移动轴");
+            world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+            assert!(world.resource::<EditorAuthoringSession>().undo.is_empty());
+        }
+        world.resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
+        world.run_system_once(crate::viewport::multi_select::advance_multi_selection).unwrap();
+        assert_eq!(world.resource::<crate::viewport::multi_select::PlacementSelectionSet>().members.len(),
+            usize::from(placement_editable), "Shift 追加只继承明确选中的完整摆放 {instance:?} {kind:?}");
+        world.resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
+        let reference_mesh = instance.is_some() && matches!(kind, Kind::Mesh(_));
+        if reference_mesh { viewport_mesh = selection; }
+        rows.push((entity, instance.is_none() && kind == Kind::Node && index == 0, reference_mesh));
+    }
+    // 视口与时间轴只交接摆放或网格身份；行池须只给具体目标着色。
+    for hit_mesh in [false, true] {
+        let mut state = world.resource_mut::<EditorGltfBrowserState>();
+        if hit_mesh { state.select_mesh_from_viewport(viewport_mesh.clone().unwrap()); }
+        else { state.select_primitive_placement_from_viewport(placement.clone()); }
+        world.run_system_once(sync_gltf_browser_rows).unwrap();
+        for &(entity, main_placement, reference_mesh) in &rows {
+            let selected = if hit_mesh { reference_mesh } else { main_placement };
+            assert_eq!(world.get::<BackgroundColor>(entity).unwrap().0, tree_row_colors(selected, false, UiInteraction::None).0);
+        }
     }
 }
 

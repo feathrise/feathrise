@@ -428,7 +428,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
                 arrow.world[0].lerp(arrow.world[1], 0.65)
             } else if tool == MeshEditTool::Scale {
                 let handle=super::transform_math::scale_handles(camera,origin)[0].take().unwrap();
-                handle.world[2].lerp(handle.world[3],0.5) // 采缩放轴端真实方帽，不把移动箭头像素当作缩放验收。
+                handle.cap[0].lerp(handle.cap[1],0.5) // 采缩放轴端真实方帽，不把移动箭头像素当作缩放验收。
             } else {
                 let ring = super::transform_math::rotation_rings(camera, origin)[3]
                     .take()

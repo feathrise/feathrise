@@ -2,7 +2,7 @@
 //!
 //! 【功能设计】资产选择只建立预览，不创建场景摆放或预设引用；文本文档只有显式保存才写盘。图片直接交给UI；
 //! Scene0在独立渲染层中加载，并按固定后代预算计算完整包围盒后自动取景；
-//! GLB/GLTF子列表按固定元数据预算枚举，单primitive使用原材质并以固定顶点预算兜底取景。
+//! GLB/GLTF 的子项来自左侧公共文件树，右侧呈现当前项。单图元沿用原材质并按顶点预算兜底取景。
 //! 图片导航保留独立二维适配；模型的相机和输入由公共视口实例管理。
 
 use bevy::camera::visibility::VisibilitySystems; // Scene0取景必须等待Bevy补齐Mesh Aabb。
@@ -22,7 +22,7 @@ pub(crate) mod rigging; // 静态人形 GLB 的本地绑骨、关节点和独立
 pub(crate) mod weights; // 已蒙皮 GLB 的独立权重草稿与预览。
 pub(crate) mod components; // 图片/模型中央标签与原位挂载入口。
 mod focus; // 浏览文件与预设展示显式切换，同一相机不会被活动草稿持续占用。
-mod interaction; // Scene0/primitive选择、分页和显式完整引用复制。
+mod interaction; // 对选中场景或图元执行预览并复制完整引用。
 mod loading; // 图片与Scene0选择、异步状态和离屏视图生命周期。
 pub(crate) mod compatible_texture; // UI与缩略图PBR共用的二维采样契约和后台数值可视化。
 mod messages;
@@ -34,8 +34,10 @@ mod navigation; // 二维图片的鼠标手势与视图应用。
 mod presentation; // 仅按预览状态变更原位更新固定UI节点。
 pub(crate) mod resources; // 独立导航状态不触发资产重新加载或扫描。
 mod scene; // 固定标题、画布、占位与状态文本。
-mod sidebar; // 目录与所选资源留在侧栏，唯一预览面板仍可原位迁移。
-mod subasset_presentation; // 五槽子资产行池、分页、引用及选中态同步。
+pub(crate) mod sidebar; // 目录与所选资源留在侧栏，唯一预览面板仍可原位迁移。
+#[cfg(feature = "validation")]
+pub(crate) use sidebar::validation_item_fields;
+mod subasset_presentation; // 同步选中场景或图元的预览操作与引用。
 mod subassets; // 根元数据有界枚举、热更新失效和单primitive加载。
 pub(crate) mod types; // 预览状态、阶段和专用marker。
 mod view_math; // 二维图片数学与公共三维取景的缩略图适配。
@@ -106,6 +108,11 @@ pub(crate) fn install(app: &mut App) {
     tab_menu::install(app);
     sidebar::install(app);
     sidebar::install_details(app);
+    app.add_systems(Update, sidebar::open_tree_clip
+        .before(feathrise_editor_animation_model::assembly::AnimationSystems::Input)
+        .before(crate::ui::scene_context_menu::SceneMenuDispatch)
+        .run_if(crate::scene_browser_general_input_available)
+        .in_set(SceneEditorSystemSet::Input));
     app.init_resource::<types::AssetPreviewState>()
         .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
         .add_message::<OpenAssetPreview>()
@@ -120,7 +127,7 @@ pub(crate) fn install(app: &mut App) {
             Update, // 共享 UI 控件已完成本帧专业数值输入，随后才判定新的预览手势。
             (
                 workspace::actions, // 先完成中央来源切换，再判定子资产和画布输入。
-                interaction::handle_asset_preview_actions, // 子列表按钮先切目标并冻结本次引用身份。
+                interaction::handle_asset_preview_actions, // 属性动作只使用当前树项绑定的目标与引用。
                 navigation::control_asset_preview,         // 仅处理二维图片手势；三维来源由公共视口处理。
             )
                 .chain() // 同帧primitive选择不能被旧模型导航继续应用。
@@ -155,7 +162,7 @@ pub(crate) fn install(app: &mut App) {
             (
                 presentation::sync_asset_preview_presentation, // 保留原有加载与失败表现。
                 presentation::sync_asset_preview_controls,     // 独立回显缩放倍率、按钮与手势说明。
-                subasset_presentation::sync_asset_preview_subassets, // 原位更新固定五槽、页码和完整引用。
+                subasset_presentation::sync_asset_preview_subassets, // 原位更新所选目标的引用及适用操作。
                 mounting::mount_asset_preview_panel,
                 workspace::sync_presentation, // 固定入口和多个文件标签同步，不创建第二套预览。
             )

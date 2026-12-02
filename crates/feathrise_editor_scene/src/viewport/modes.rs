@@ -15,7 +15,6 @@ pub(crate) use mesh_edit_ui::validation_mesh_button;
 pub(crate) use ui::ControlsRoot as ViewportControlsRoot; // 手柄按本帧真实控件矩形阻止初次按下穿透。
 pub(crate) use ui::{GlobalModeToolbar as ViewportModeMenuRoot, ModeToolsRoot as ViewportModeToolsRoot};
 pub(crate) use ui::global_mode_toolbar;
-pub(crate) use ui::{MODE_BUTTON_SIZE, MODE_ICON_SIZE, MODE_RAIL_WIDTH, mode_icon_path};
 pub(crate) use ui::controls_visible;
 #[cfg(any(test, feature = "validation"))]
 pub(crate) fn validation_press_select(world: &mut World) -> Result<Entity, String> {
@@ -40,26 +39,7 @@ pub fn install_snapshot_controls(app: &mut App) {
         .add_systems(Update, (ui::setup, ui::style, mesh_edit_ui::style).chain());
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ViewportMode {
-    #[default]
-    Select, // 默认只选择作者层，绝不落笔。
-    Move, // 选中对象沿世界轴或平面移动。
-    Rotate, // 普通网格使用三轴圆环和视图圆环，建筑保持原方向档位。
-    Scale, // 按轴、平面或等比缩放。
-    Transform, // 同时提供三类手柄。按下时冻结命中的单个约束。
-    Edit, // 显式进入后恢复当前模块最近工具。
-}
-
-impl ViewportMode {
-    pub fn transforms_placement(self) -> bool {
-        matches!(self, Self::Move | Self::Rotate | Self::Scale | Self::Transform)
-    }
-
-    pub(crate) fn accepts_transform(self, handle_mode: Self) -> bool {
-        self == handle_mode || self == Self::Transform && handle_mode.transforms_placement()
-    }
-}
+pub use feathrise_editor_core::viewport::ViewportMode;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelectionFilter {

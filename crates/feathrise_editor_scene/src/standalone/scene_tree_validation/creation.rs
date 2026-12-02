@@ -59,19 +59,27 @@ impl Case {
             Self::SourceFolder | Self::RemoveGlb => model_row(world),
             Self::NewSourceCuboid => scene_row(world, MODEL, false),
             Self::DeleteGlbFile => named_model_row(world, DELETED_GLB),
-            Self::RemoveSourceFolder => world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)| {
-                let target = row.0.as_ref()?;
-                matches!(&target.key, SceneObjectKey::Placement { mesh: Some(mesh), .. } if mesh.is_source_folder()
-                    && mesh.node_path.last().is_some_and(|name| name == SOURCE_FOLDER) && ui_visible(world, entity))
-                    .then_some(entity)
-            }),
+            Self::RemoveSourceFolder => {
+                let id = world.resource::<EditorAuthoringSession>().draft.as_ref()?.placements.placements.iter()
+                    .find(|record| record.editor.name == ROOT_GLB)?.id.clone();
+                let is_folder = |mesh: &crate::ui::gltf_browser::EditorGltfMeshSelection| mesh.is_source_folder()
+                    && mesh.node_path.last().is_some_and(|name| name == SOURCE_FOLDER);
+                tree_object_row(world, |target, slot, browser| {
+                    matches!(&target.key, SceneObjectKey::Placement { id: owner, mesh: Some(mesh), .. } if owner == &id && is_folder(mesh))
+                        && slot.mounted_row(browser, &id).is_some_and(|(file, raw)|
+                            file.get(raw).is_some_and(|row| row.kind == Kind::Node && row.name == SOURCE_FOLDER))
+                }, |entry| entry.selection.as_ref().is_some_and(|mesh| mesh.placement_id == id && is_folder(mesh)))
+            },
             Self::RemoveEmptyFolder => folder_row(world, CREATED_CHILD),
             Self::RemoveCube => scene_row(world, cube, false),
             Self::NewMotion | Self::NewMainPlane | Self::NewMainCuboid | Self::NewPointLight | Self::NewSpotLight => main_scene_row(world),
-            Self::RemoveMotion => world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)| {
-                (matches!(row.0.as_ref()?.key, SceneObjectKey::MainSceneAnimation(_)) && ui_visible(world, entity))
-                    .then_some(entity)
-            }),
+            Self::RemoveMotion => {
+                let row = world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)|
+                    matches!(row.0.as_ref()?.key, SceneObjectKey::MainSceneAnimation(_)).then_some(entity));
+                if let Some(row) = row { return reveal_tree_entity(world, row); }
+                world.query_filtered::<&mut ScrollPosition, With<SceneEditorGltfBrowserList>>().single_mut(world).ok()?.y = 0.;
+                None
+            }
         }
     }
 }
@@ -96,11 +104,9 @@ fn model_row(world: &mut World) -> Option<Entity> {
 }
 
 fn named_model_row(world: &mut World, name: &str) -> Option<Entity> {
-    world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)| {
-        let target = row.0.as_ref()?;
-        (target.name == name && matches!(target.key, SceneObjectKey::Placement { mesh: None, .. })
-            && ui_visible(world, entity)).then_some(entity)
-    })
+    let id = world.resource::<EditorAuthoringSession>().draft.as_ref()?.placements.placements.iter()
+        .find(|record| record.editor.name == name)?.id.clone();
+    scene_row(world, &id, false)
 }
 
 fn panel_rect(world: &World, panel: Entity) -> Option<Rect> {
@@ -137,22 +143,15 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 if contents.display != Display::None { return Err("创建前应通过文件图标收起主 GLB".into()); }
                 if !layout.is_empty() { return Ok(false); }
             }
-            let Some(node) = case.node(world, cube) else { return Ok(false); };
+            let Some(row) = case.node(world, cube) else { return Ok(false); };
             // 文件图标左键开合，右键仍应打开所属 GLB 的菜单。
             let node = if matches!(case, NewMotion | NewSourceCuboid) {
-                let Some(icon) = tree_row_glyph(world, node) else { return Ok(false); };
+                let Some(icon) = tree_row_glyph(world, row) else { return Ok(false); };
                 icon
-            } else { node };
-            let (window, mut position) = pointer_context(world, node)?;
-            if root_case {
-                // 先找真实滚动视口，再点其末尾留白，避免借用任何对象行。
-                position.y += f64::from(world.get::<ComputedNode>(node).ok_or("场景树尚未布局")?.size().y) * 0.5 - 14.0;
-            }
-            let mut click = Some((position, frame));
-            if right_click(world, &mut click, window, position) {
-                if matches!(case, NewMotion | NewMainPlane | NewMainCuboid | NewSourceCuboid | NewPointLight | NewSpotLight) { Stage::OpenCreation(case, 0, None) }
-                else { Stage::Action(case) }
-            } else { Stage::Menu(case, click.unwrap().1) }
+            } else { row };
+            if let Some(next) = right_click_tree(world, (!root_case).then_some(row), node, frame)? { Stage::Menu(case, next) }
+            else if matches!(case, NewMotion | NewMainPlane | NewMainCuboid | NewSourceCuboid | NewPointLight | NewSpotLight) { Stage::OpenCreation(case, 0, None) }
+            else { Stage::Action(case) }
         }
         Stage::OpenCreation(case, frame, before) => {
             let Some(button) = visible_action_for_validation(world, SceneMenuAction::NewGlbContent) else { return Ok(false); };
@@ -243,7 +242,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
             let draft = session.draft.as_ref().ok_or("缺少场景草稿")?;
             let source = format!("{}/models/{ROOT_GLB}.glb", draft.folder.trim_end_matches('/'));
             let source_folder_exists = || draft.source_glb_edits.version(&source).is_some_and(|version|
-                version.nodes.iter().any(|node| node.folder && node.path.last().is_some_and(|name| name == SOURCE_FOLDER)));
+                version.file.meshes.iter().any(|node| node.mesh_index.is_none() && node.node_path.last().is_some_and(|name| name == SOURCE_FOLDER)));
             let model_exists = |name, group| draft.placements.placements.iter().any(|item|
                 item.editor.name == name && item.editor.group == group && item.asset_target.is_scene0());
             let expected = match case {
@@ -322,13 +321,25 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
             } else { Stage::Light(case, input) }
         }
         Stage::RootVisible(case) => {
-            // 创建后等真实树行布局可见，期间不向主 GLB 图标补发任何输入。
+            // 用户在收起的主文件下创建根级对象，验收只读发布行、根级深度及真实裁切结果。
+            let mut rows = world.query::<(Entity, &SceneEditorGltfBrowserRow, &SceneObjectRow)>();
+            let browser = world.resource::<EditorGltfBrowserState>();
+            let draft = world.resource::<EditorAuthoringSession>().draft.as_ref().ok_or("新建根行验收缺少活动草稿")?;
+            let visible = rows.iter(world).any(|(entity, slot, object)| {
+                let Some(entry) = slot.bound_entry(browser).and_then(|i| browser.entries.get(i)) else { return false; };
+                let Some(target) = &object.0 else { return false; };
+                entry.depth == 0 && match (&target.key, case) {
+                    (SceneObjectKey::PlacementFolder { .. } | SceneObjectKey::Group { .. }, RootFolder) => target.name == ROOT_FOLDER,
+                    (SceneObjectKey::Placement { id, index, mesh: None }, RootGlb) =>
+                        draft.placements.placements.get(*index).is_some_and(|r| &r.id == id && r.editor.name == ROOT_GLB),
+                    _ => false,
+                } && ui_visible(world, entity)
+            });
+            if !visible { return Ok(false); }
             if case == RootFolder {
-                if folder_row(world, ROOT_FOLDER).is_none() { return Ok(false); }
                 if choose_glb_only() { Stage::Menu(ChooseGlb, 0) }
                 else { Stage::CollapseMain(RootGlb, 0) }
             } else {
-                if model_row(world).is_none() { return Ok(false); }
                 Stage::Menu(NestedGlb, 0)
             }
         }
@@ -359,21 +370,21 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 .map_or(Stage::Applied(ChooseGlb), Stage::ConfirmFile)
         }
         Stage::MoveMesh(frame) => {
-            let Some(source) = scene_row(world, MODEL, true) else { return Ok(false); };
-            let Some(target) = named_model_row(world, NESTED_GLB) else { return Ok(false); };
-            if frame == 0 {
-                let target = world.get::<SceneObjectRow>(target).and_then(|row| row.0.as_ref());
+            let point = if frame < 2 { scene_row(world, MODEL, true) } else { named_model_row(world, NESTED_GLB) };
+            let Some(point) = point else { return Ok(false); };
+            if frame == 2 {
+                let target = world.get::<SceneObjectRow>(point).and_then(|row| row.0.as_ref());
                 let Some(SceneObjectKey::Placement { id, .. }) = target.map(|target| &target.key) else { return Ok(false); };
                 if !branch_collapsed(world, id)? { return Err("网格拖放应以折叠的空 GLB 为目标".into()); }
             }
-            drag_tree_rows(world, source, target, frame)?.map_or(Stage::MeshMoved, Stage::MoveMesh)
+            drag_tree_rows(world, point, frame)?.map_or(Stage::MeshMoved, Stage::MoveMesh)
         }
         Stage::MeshMoved | Stage::MeshRestored => {
             let session = world.resource::<EditorAuthoringSession>();
             if session.revision == *revision { return Ok(false); }
             let draft = session.draft.as_ref().ok_or("跨 GLB 拖放缺少场景草稿")?;
             let contains_mesh = |path| draft.source_glb_edits.version(path).is_some_and(|version|
-                version.nodes.iter().any(|node| node.mesh_name == MESH && node.path.last().is_some_and(|name| name == RENAMED_NODE)));
+                version.file.meshes.iter().any(|node| node.mesh_name == MESH && node.node_path.last().is_some_and(|name| name == RENAMED_NODE)));
             let target = format!("{}/models/{NESTED_GLB}.glb", draft.folder.trim_end_matches('/'));
             let moved = *stage == Stage::MeshMoved;
             if session.revision != revision.wrapping_add(1) || contains_mesh(ASSET_PATH) == moved
@@ -420,7 +431,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 RemoveGlb => draft.placements.placements.iter().any(|item| item.editor.name == ROOT_GLB && item.editor.group.is_empty()),
                 RemoveCube => draft.placements.placements.iter().any(|item| item.id == cube && item.asset_target.is_builtin()),
                 NewSourceCuboid => draft.source_glb_edits.version(ASSET_PATH).is_none_or(|version|
-                    !version.nodes.iter().any(|node| node.mesh.is_some() && node.mesh_name.starts_with("立方体"))),
+                    !version.file.meshes.iter().any(|node| node.mesh_index.is_some() && node.mesh_name.starts_with("立方体"))),
                 _ => false,
             };
             if !restored || session.revision != revision.wrapping_add(1) {

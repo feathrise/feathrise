@@ -15,8 +15,11 @@ pub(crate) enum SceneObjectKey {
     PlacementFolder { empty: bool },
     MainSceneGlb,
     MainSceneAnimation(String), // 显示名可重复，菜单以主场景片段的稳定 ID 定位。
+    MainFileAnimation(usize), // 主场景原文件的普通 glTF 片段，用真实源序号打开预览时间轴。
     AuthorCategory(crate::ui::scene_layers::AuthorLayerCategory),
-    SourceGlbAnimation { index: usize, id: String, clip_index: usize },
+    SourceGlbAnimation { index: usize, id: String, clip: feathrise_editor_animation_model::request::SourceAnimationClip },
+    /// 网格数据、图元或关节持有确切来源，以便聚焦或打开源动画时保留原行。
+    SourceGlbData { index: usize, id: String, file: crate::ui::gltf_browser::mounted::FileRow },
     Placement {
         index: usize,
         id: String,
@@ -226,7 +229,10 @@ impl SceneObjectTarget {
             SceneObjectKey::MainSceneGlb => draft.placement_glb_hash.is_some(),
             SceneObjectKey::MainSceneAnimation(id) => draft.placement_glb_hash.is_some()
                 && draft.motion.clip_name_for(id).is_some(),
-            SceneObjectKey::Placement { index, id, .. } | SceneObjectKey::SourceGlbAnimation { index, id, .. } => draft
+            SceneObjectKey::MainFileAnimation(source) => draft.placement_glb_hash.is_some()
+                && draft.motion.foreign_clip_by_source(*source) == Some(self.name.as_str()),
+            SceneObjectKey::Placement { index, id, .. } | SceneObjectKey::SourceGlbAnimation { index, id, .. }
+            | SceneObjectKey::SourceGlbData { index, id, .. } => draft
                 .placements
                 .placements
                 .get(*index)
@@ -335,7 +341,8 @@ impl SceneObjectTarget {
     }
 
     pub(crate) fn glb_path<'a>(&self, session: &'a EditorAuthoringSession) -> Option<&'a str> {
-        let (SceneObjectKey::Placement { index, id, .. } | SceneObjectKey::SourceGlbAnimation { index, id, .. }) = &self.key else {
+        let (SceneObjectKey::Placement { index, id, .. } | SceneObjectKey::SourceGlbAnimation { index, id, .. }
+            | SceneObjectKey::SourceGlbData { index, id, .. }) = &self.key else {
             return None;
         };
         let draft = session.draft.as_ref().filter(|draft| draft.scene_id == self.scene_id)?;
@@ -363,6 +370,11 @@ impl SceneObjectTarget {
     }
 
     fn supports(&self, action: SceneMenuAction) -> bool {
+        if let SceneObjectKey::SourceGlbData { file, .. } = &self.key {
+            return matches!(action, SceneMenuAction::Focus | SceneMenuAction::RevealGlb)
+                || action.is_source_animation() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
+        }
+        if matches!(self.key, SceneObjectKey::MainFileAnimation(_)) { return false; }
         if action.is_local_light() {
             return crate::authoring::local_lights::AVAILABLE && matches!(self.key, SceneObjectKey::MainSceneGlb);
         }
@@ -476,10 +488,17 @@ impl SceneObjectTarget {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct MenuTarget {
     pub row: Entity,
     pub object: SceneObjectTarget,
+}
+
+/// 共用同一套真实双击门。GLB 内容需同时核对虚行和文件代次，不能借用场景对象身份。
+#[derive(PartialEq)]
+pub(super) enum TreeClickTarget {
+    Scene(MenuTarget),
+    Asset { row: Entity, binding: (u64, usize), source: feathrise_editor_animation_model::request::GlbTreeRow },
 }
 
 #[derive(Clone)]
