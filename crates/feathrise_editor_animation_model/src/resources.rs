@@ -17,8 +17,14 @@ use feathrise_editor_core::animation_timeline::TreeState;
 #[derive(Resource, Default)]
 pub struct PoseInputState {
     pub gesture: Option<PoseGesture>,
-    /// 工具退出后只撤销修订票据，任务实际结束前仍占住唯一拾取槽。
-    pub pick: Option<(PathBuf, Option<u64>, Task<Option<usize>>)>,
+    pub pick: Option<PosePick>,
+}
+
+pub struct PosePick {
+    pub source: PathBuf,
+    /// 工具退出后只撤销修订票据；树上另选了内容也要丢弃迟到的骨骼命中。
+    pub revisions: Option<(u64, u64)>,
+    pub task: Task<Option<usize>>,
 }
 
 /// 历史只保存被编辑的关键帧，避免每次修改都保留整个动作文件。
@@ -46,6 +52,8 @@ pub enum Edit {
         clip: usize,
         values: Arc<Vec<(usize, Vec<Keyframe>, Vec<Keyframe>)>>,
         duration: Option<ClipDurationChange>,
+        /// 整组姿势的首条轨道由文件顺序决定；插帧、撤销和重做都保留作者正在操作的骨骼。
+        preserve_pose_bone: bool,
         /// 新增的通道始终追加在现有末端，随本组姿势一起撤销。
         appended: Arc<[Channel]>,
         first_appended: usize,
@@ -119,7 +127,7 @@ impl Edit {
                 }
                 Ok(None)
             }
-            Self::Channels { clip, values, appended, first_appended, duration } => {
+            Self::Channels { clip, values, appended, first_appended, duration, .. } => {
                 let clip = doc.clips.get_mut(*clip).ok_or("动作已改变")?;
                 if !appended.is_empty() && if forward {
                     clip.channels.len() != *first_appended
@@ -317,6 +325,17 @@ impl Session {
         self.locate_node(node);
     }
 
+    /// 优先定位工具对应的 TRS 通道。缺轨时数字框沿用本骨骼已选通道，手柄仍可摆姿势并首次建轨。
+    pub fn select_tool_channel(&mut self, tool: PoseTool) {
+        let Some(path) = PoseProperty::for_tool(tool).map(PoseProperty::path) else { return; };
+        if let Some(indices) = self.selected_node.and_then(|node| self.metadata.channels_by_node.get(self.clip)?.get(&node))
+            && let Some(channel) = indices.iter().copied().find(|&i| self.document.clips[self.clip].channels[i].path == path)
+        {
+            self.channel = Some(channel);
+            self.key = None;
+        }
+    }
+
     /// 通道区点名称只变更编辑目标。只有从视口或属性栏定位时才展开并滚动到该骨骼。
     pub fn select_channel_row(&mut self, node: usize, channel: Option<usize>) {
         if node >= self.document.nodes.len() {
@@ -367,7 +386,7 @@ impl Session {
     pub fn clip_from_source(&self, index: usize) -> Option<usize> {
         // 删除并保存会压缩磁盘数组。目录仍传磁盘序号，再由会话映射到稳定片段。
         let id = self.document.clip_id_from_disk_index(index)?;
-        self.document.clips.binary_search_by_key(&id, |clip| clip.source_index).ok()
+        self.document.clip_position(id)
     }
     pub fn new(document: AnimationDocument) -> Self {
         let metadata = Metadata::new(&document);
@@ -812,6 +831,25 @@ impl AnimationEditorState {
     }
     pub fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1).max(1);
+    }
+
+    pub fn select_pose_node(&mut self, node: usize) {
+        let tool = self.pose_tool;
+        if let Some(session) = self.current_mut() {
+            session.select_node(node);
+            session.select_tool_channel(tool);
+            self.changed();
+        }
+    }
+
+    /// 查看无变换的数据行时释放手柄和轨道输入，同一帧已积累的各骨骼姿势仍可插入或还原。
+    pub fn clear_pose_node(&mut self) {
+        let Some(session) = self.current_mut() else { return; };
+        if session.selected_node.take().is_none() { return; }
+        session.channel = None;
+        session.key = None;
+        session.selected.0.clear();
+        self.changed();
     }
     pub fn seek(&mut self, position: f32) {
         if !position.is_finite() {

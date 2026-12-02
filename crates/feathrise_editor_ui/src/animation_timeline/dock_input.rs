@@ -2,9 +2,8 @@
 
 use bevy::{
     camera::RenderTarget,
-    picking::{Pickable, pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput}},
+    picking::pointer::{PointerAction, PointerButton, PointerId, PointerInput},
     prelude::*,
-    ui::{CalculatedClip, UiStack},
     window::PrimaryWindow,
 };
 use feathrise_editor_core::{SceneEditorNumericScrubMouseGuard, animation_timeline::DockLayout};
@@ -35,41 +34,6 @@ impl Plugin for TimelineDockInputPlugin {
     }
 }
 
-type Nodes<'w, 's> = Query<'w, 's, (
-    &'static ComputedNode, &'static UiGlobalTransform, &'static InheritedVisibility,
-    &'static ComputedUiTargetCamera, Option<&'static CalculatedClip>, Option<&'static Pickable>,
-)>;
-
-/// 与 UI 拾取使用相同相机、物理坐标、裁剪和 Pickable；不能以帧末 hover 代替按下命中。
-fn hit(location: &Location, stack: Option<&UiStack>, nodes: &Nodes,
-    cameras: &Query<(&Camera, &RenderTarget)>, primary: Option<Entity>,
-    splitters: &Query<(Entity, &DockTarget, &ChildOf), With<DockSplitter>>,
-) -> Option<Entity> {
-    let pick_at = |entity| {
-        let (node, transform, visible, target, clip, pickable) = nodes.get(entity).ok()?;
-        if node.is_empty() || !visible.get() { return None; }
-        let camera = target.get().and_then(|id| cameras.get(id).ok())?;
-        if !camera.0.is_active || camera.1.normalize(primary).as_ref() != Some(&location.target) { return None; }
-        let mut point = location.position * camera.0.target_scaling_factor().unwrap_or(1.0);
-        if let Some(viewport) = camera.0.physical_viewport_rect() {
-            if !viewport.as_rect().contains(point) { return None; }
-            point -= viewport.min.as_vec2();
-        }
-        if !point.is_finite() || !node.contains_point(*transform, point)
-            || clip.is_some_and(|clip| !clip.contains_point(point)) { return None; }
-        Some((pickable.is_none_or(|pick| pick.is_hoverable), pickable.is_none_or(|pick| pick.should_block_lower)))
-    };
-    // 普通点击只检查两个分隔条；确实命中时才遍历 UI 栈检查遮挡。
-    if !splitters.iter().any(|(entity, target, _)| target.can_start && target.owner.is_some()
-        && pick_at(entity).is_some_and(|(hoverable, _)| hoverable)) { return None; }
-    for &entity in stack?.uinodes.iter().rev() {
-        let Some((hoverable, blocking)) = pick_at(entity) else { continue; };
-        if hoverable && splitters.contains(entity) { return Some(entity); }
-        if blocking { return None; }
-    }
-    None
-}
-
 fn input(
     mut events: MessageReader<PointerInput>,
     mut pointer: ResMut<TimelineDockPointer>,
@@ -79,9 +43,7 @@ fn input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     numeric: Option<Res<crate::ActiveNumericInputScrub>>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
-    stack: Option<Res<UiStack>>,
-    nodes: Nodes,
-    cameras: Query<(&Camera, &RenderTarget)>,
+    hit: crate::UiPointerHit,
     splitters: Query<(Entity, &DockTarget, &ChildOf), With<DockSplitter>>,
     docks: Query<&ComputedNode, With<Dock>>,
 ) {
@@ -94,7 +56,7 @@ fn input(
                 target.owner == Some(capture.owner) && target.revision == capture.revision
                     && parent.parent() == capture.dock && target.available.is_finite() && target.available > 0.0
             })
-            && nodes.get(capture.splitter).is_ok_and(|(node, _, visible, ..)| !node.is_empty() && visible.get())
+            && hit.has_visible_layout(capture.splitter)
             && docks.get(capture.dock).is_ok_and(|dock| !dock.is_empty() && dock.inverse_scale_factor() == capture.scale)
     };
     if pointer.capture.is_some_and(|capture| canceled || !valid(capture)) {
@@ -124,7 +86,9 @@ fn input(
                 .all(|button| !mouse.pressed(button) && !mouse.just_released(button)))
             && matches!(event.action, PointerAction::Press(PointerButton::Primary))
             && let Some((window_id, window)) = window
-            && let Some(splitter) = hit(&event.location, stack.as_deref(), &nodes, &cameras, Some(window_id), &splitters)
+            // 普通点击只检查两个分隔条，落在候选区域内才沿 UI 栈核对遮挡。
+            && splitters.iter().any(|(entity, target, _)| target.can_start && target.owner.is_some() && hit.contains(&event.location, entity))
+            && let Some(splitter) = hit.target_at(&event.location, |entity| splitters.contains(entity))
             && let Ok((_, target, parent)) = splitters.get(splitter)
             && target.can_start && target.available.is_finite() && target.available > 0.0
             && let Some(owner) = target.owner

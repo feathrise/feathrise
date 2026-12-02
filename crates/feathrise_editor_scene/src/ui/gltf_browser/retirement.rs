@@ -10,10 +10,9 @@ use bevy::asset::AssetId; // Scene0反向索引使用类型化资产ID。
 use bevy::world_serialization::WorldAsset; // 退役强句柄缓存的资产类型。
 
 use super::entries::BrowserEntriesBuild; // 未发布行草稿拥有深选择路径。
-use super::scene_build::BrowserSceneBuild; // Scene0 DFS草稿拥有路径链、网格和去重键。
 use super::signature::BrowserSignatureBuild; // 摆放签名草稿拥有完整水绑定身份。
 use super::{
-    BrowserAssetDemandTransition, BrowserLoadingTicket, CachedGltfAsset, CachedGltfMesh,
+    BrowserAssetDemandTransition, BrowserLoadingTicket, CachedGltfAsset,
     EditorGltfBrowserEntry, EditorGltfMeshSelection, PlacementSignature,
 }; // 活动资源中的所有大型拥有型容器都由本模块接管。
 
@@ -91,20 +90,14 @@ impl RetiredAssets {
         if self.current.is_none() {
             self.current = self.remaining.pop_first(); // 一次只把一个缓存移出树。
         }
-        let Some((path, cached)) = self.current.as_mut() else {
+        let Some((path, _)) = self.current.as_mut() else {
             return BrowserRetirementStep::Complete; // 所有缓存和网格均已清空。
         };
-        if let Some(mesh) = cached.meshes.last() {
-            if !budget.try_charge_cached_mesh(mesh) {
-                return BrowserRetirementStep::Blocked;
-            }
-            cached.meshes.pop(); // 深路径受上方路径段/字节预算保护。
-            return BrowserRetirementStep::Progressed;
-        }
         if !budget.try_charge_string(path) {
             return BrowserRetirementStep::Blocked;
         }
-        self.current = None; // 空网格Vec、强句柄和单路径在一个固定元素额度内释放。
+        let (_, cached) = self.current.take().unwrap();
+        if let Some(file) = cached.file { budget.release_file(file); }
         BrowserRetirementStep::Progressed
     }
 }
@@ -115,9 +108,7 @@ enum BrowserRetiredWork {
     Signatures(RetiredSignatures),        // 活动签名按记录/绑定两层释放。
     SignatureBuild(BrowserSignatureBuild), // 取消的结构草稿自行按内部游标释放。
     EntriesBuild(BrowserEntriesBuild),    // 取消或迟到的可见行草稿。
-    SceneBuild(BrowserSceneBuild),        // 取消的World DFS、Arc路径链与去重表。
     Assets(RetiredAssets),                // 全缓存关闭按资产/网格两层释放。
-    CachedMeshes(Vec<CachedGltfMesh>),    // 单资产原子热更替换下来的旧网格表。
     Selection(Option<EditorGltfMeshSelection>), // F12关闭时立即撤下但分帧释放其路径。
     StringSet(BTreeSet<String>),          // 展开ID、重复ID、待需求路径和失效路径。
     StringUsizeTree(BTreeMap<String, usize>), // 路径需求计数及旧代过渡表。
@@ -144,31 +135,11 @@ enum BrowserRetiredWork {
 impl BrowserRetiredWork {
     fn advance(&mut self, budget: &mut BrowserRetirementBudget) -> BrowserRetirementStep {
         match self {
-            Self::Entries(entries) => {
-                let Some(entry) = entries.last() else {
-                    return BrowserRetirementStep::Complete;
-                };
-                if !budget.try_charge_entry(entry) {
-                    return BrowserRetirementStep::Blocked;
-                }
-                entries.pop(); // 一条公开行的全部深字段一起在已计费预算内释放。
-                BrowserRetirementStep::Progressed
-            }
+            Self::Entries(entries) => budget.release_entry(entries),
             Self::Signatures(signatures) => signatures.advance(budget),
             Self::SignatureBuild(build) => build.retirement_step(budget),
             Self::EntriesBuild(build) => build.retirement_step(budget),
-            Self::SceneBuild(build) => build.retirement_step(budget),
             Self::Assets(assets) => assets.advance(budget),
-            Self::CachedMeshes(meshes) => {
-                let Some(mesh) = meshes.last() else {
-                    return BrowserRetirementStep::Complete;
-                };
-                if !budget.try_charge_cached_mesh(mesh) {
-                    return BrowserRetirementStep::Blocked;
-                }
-                meshes.pop(); // 一次只释放一个完整稳定网格身份。
-                BrowserRetirementStep::Progressed
-            }
             Self::Selection(selection) => {
                 let Some(current) = selection.as_ref() else {
                     return BrowserRetirementStep::Complete;
@@ -320,12 +291,6 @@ impl BrowserRetiredGeneration {
         }
     }
 
-    pub(super) fn scene_build(&mut self, value: Option<BrowserSceneBuild>) {
-        if let Some(value) = value {
-            self.work.push_back(BrowserRetiredWork::SceneBuild(value));
-        }
-    }
-
     pub(super) fn assets(&mut self, values: BTreeMap<String, CachedGltfAsset>) {
         let nonempty = !values.is_empty();
         self.push(
@@ -339,11 +304,6 @@ impl BrowserRetiredGeneration {
             .push_back(BrowserRetiredWork::Assets(RetiredAssets::single(
                 path, cached,
             ))); // 单路径同样复用逐网格预算。
-    }
-
-    pub(super) fn cached_meshes(&mut self, values: Vec<CachedGltfMesh>) {
-        let nonempty = !values.is_empty();
-        self.push(BrowserRetiredWork::CachedMeshes(values), nonempty);
     }
 
     pub(super) fn selection(&mut self, value: Option<EditorGltfMeshSelection>) {

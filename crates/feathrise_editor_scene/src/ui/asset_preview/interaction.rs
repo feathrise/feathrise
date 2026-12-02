@@ -1,12 +1,10 @@
-//! 资产预览子列表、分页和复制按钮交互；只改变临时预览会话，不写作者数据。
+//! 场景树当前图元的预览与引用操作；只改变临时预览会话，不写作者数据。
 
 use bevy::clipboard::Clipboard; // 显式复制按钮复用项目唯一系统剪贴板资源。
 use bevy::prelude::*; // Interaction、Commands、AssetServer和ECS资源。
 
 use super::resources::AssetPreviewNavigation; // 切换目标时恢复新对象的完整取景。
 use super::subassets::{
-    // 引用文字与固定分页容量只维护一份规则。
-    PRIMITIVES_PER_PAGE, // 行槽到真实候选下标的换算基准。
     material_reference,  // 原材质/std完整引用。
     primitive_reference, // MeshN/PrimitiveN完整引用。
     scene_reference,     // 明确Scene0而非整个多Scene文件。
@@ -16,21 +14,32 @@ use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 
 use crate::ui::asset_context_menu::helpers::copy_asset_text_status; // 与右键路径菜单共用真实剪贴板反馈。
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}; // 隐藏资产页不接收旧按钮动作。
 
-/// 当前目标的主引用；单体与完整Scene0都显式带Bevy标签。
-pub(super) fn primary_reference(state: &AssetPreviewState) -> Option<String> {
-    let source = state.selected_path.as_deref()?; // 文件身份来自当前F12选择。
-    let model = state.model.as_ref()?; // 图片和数据没有GLTF子资产引用。
-    Some(match model.target {
-        AssetPreviewModelTarget::Scene0 => scene_reference(source), // 默认完整场景明确为Scene0。
-        AssetPreviewModelTarget::Primitive(id) => primitive_reference(source, id), // 作者明确选择的网格片段。
-    }) // 返回一个短引用供UI与剪贴板共用。
+/// 树选择只更新属性；只有作者显式点击预览按钮才会切换画布目标。
+pub(super) fn inspected_target(
+    selection: Option<&feathrise_editor_animation_model::request::GlbTreeSelection>,
+    documents: Option<&super::DocumentState>,
+    path: &str,
+    state: &AssetPreviewState,
+) -> Option<(AssetPreviewModelTarget, Option<usize>)> {
+    match selection.zip(documents).and_then(|(tree, doc)| tree.properties_for(doc.asset_root(), path)) {
+        Some(item) => match item.action? {
+            feathrise_editor_animation_model::request::GlbTreeAction::Preview(target, material) => Some((target, material)),
+            feathrise_editor_animation_model::request::GlbTreeAction::OpenClip => None,
+        },
+        None => (state.external_preview.is_none() && state.model.is_some()
+            && state.selected_path.as_deref() == Some(path)).then_some((AssetPreviewModelTarget::Scene0, None)),
+    }
 }
 
-/// 当前单体的原关联材质引用；Scene0没有唯一材质可复制。
-pub(super) fn selected_material_reference(state: &AssetPreviewState) -> Option<String> {
-    let source = state.selected_path.as_deref()?; // 与主引用使用同一文件身份。
-    let choice = state.model.as_ref()?.selected_primitive?; // 只有单体选择冻结材质编号。
-    Some(material_reference(source, choice.material)) // None严格映射DefaultMaterial/std。
+pub(super) fn primary_reference(source: &str, target: AssetPreviewModelTarget) -> String {
+    match target {
+        AssetPreviewModelTarget::Scene0 => scene_reference(source),
+        AssetPreviewModelTarget::Primitive(id) => primitive_reference(source, id),
+    }
+}
+
+pub(super) fn selected_material_reference(path: &str, target: AssetPreviewModelTarget, material: Option<usize>) -> Option<String> {
+    matches!(target, AssetPreviewModelTarget::Primitive(_)).then(|| material_reference(path, material))
 }
 
 /// 切回Scene0时优先复用同代缓存范围，否则从已经Ready的根重新有界扫描。
@@ -98,9 +107,9 @@ fn show_scene0(
     Ok(()) // 切换只影响预览会话。
 }
 
-/// 当前页固定槽位映射到完整候选，并登记一个带代号的单体加载请求。
+/// 树与标签恢复共用真实图元身份；加载请求绑定当前源文件代次。
 pub(super) fn show_primitive(
-    slot: usize,                             // UI固定五槽中的相对位置。
+    id: AssetPreviewPrimitiveId,
     commands: &mut Commands,                 // 回收上一个单体实体。
     server: &AssetServer,                    // 只登记精确Mesh与StandardMaterial异步句柄。
     state: &mut AssetPreviewState,           // 当前目录、页码和显示阶段。
@@ -119,16 +128,8 @@ pub(super) fn show_primitive(
         if model.catalog.phase != AssetPreviewCatalogPhase::Ready {
             return Err("GLTF子资产仍在加载或枚举，请稍候".to_owned()); // 半套候选不可选。
         }
-        let index = model
-            .catalog
-            .page
-            .saturating_mul(PRIMITIVES_PER_PAGE)
-            .saturating_add(slot); // 固定槽位只按当前页解释。
-        let choice = *model
-            .catalog
-            .choices
-            .get(index)
-            .ok_or_else(|| "该primitive行已经失效，请重新选择".to_owned())?;
+        let choice = model.catalog.primitive(id)
+            .ok_or_else(|| "所选图元已从当前源文件移除".to_owned())?;
         (choice, model.generation, model.primitive_root) // 所有在途结果冻结同一代。
     };
     if choice.requires_skinning {
@@ -199,11 +200,12 @@ pub(super) fn handle_asset_preview_actions(
     mut scene_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 完整根显隐。
     central: (
         Option<ResMut<super::AssetPreviewWorkspace>>,
-        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+        Option<ResMut<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     ),
     documents: Option<Res<super::DocumentState>>,
+    selection: Option<Res<feathrise_editor_animation_model::request::GlbTreeSelection>>,
 ) {
-    let (mut media, workspace) = central;
+    let (mut media, mut workspace) = central;
     // 中央子模型操作与画布使用同一文件身份，不依赖隐藏的资产页。
     let in_center = media.as_ref().zip(workspace.as_ref()).is_some_and(|(media, workspace)| {
         media.active(workspace.active_tab)
@@ -220,7 +222,6 @@ pub(super) fn handle_asset_preview_actions(
         || editor.close_requested
         || editor.pending_scene_transition.is_some()
         || (!in_center && sidebar.right != EditorRightSidebarTab::Assets)
-        || (!in_center && editor.selected_asset != state.selected_path)
         || (restoring && !catalog_ready_after_failure)
         || guard.blocked()
         || state.external_preview.is_some()
@@ -229,56 +230,40 @@ pub(super) fn handle_asset_preview_actions(
     {
         return; // 关闭、切换场景、换页或其他鼠标所有者优先。
     }
+    let Some(path) = editor.selected_asset.as_deref() else { return };
+    let Some((target, material)) = inspected_target(selection.as_deref(), documents.as_deref(), path, &state) else { return };
     for (interaction, action) in &buttons {
         if !interaction.is_clicked() {
             continue; // 悬停与按住只由表现系统改变颜色。
         }
         if matches!(action, AssetPreviewAction::CopyPrimaryReference | AssetPreviewAction::CopyMaterialReference)
-            && state.selected_path.as_deref().is_some_and(|path|
-                documents.as_ref().is_some_and(|documents| documents.file_change_pending(path)))
+            && documents.as_ref().is_some_and(|documents| documents.file_change_pending(path))
         {
             continue; // 整理回执采用前，旧地址可能已从磁盘移除。
         }
         let result = match *action {
-            AssetPreviewAction::ShowScene0 => {
-                show_scene0(&mut commands, &mut state, &mut navigation, &mut scene_roots)
+            AssetPreviewAction::PreviewSelected if state.selected_path.as_deref() != Some(path) => {
+                let (Some(media), Some(workspace)) = (media.as_deref_mut(), workspace.as_deref_mut()) else { return };
+                if let Err(error) = super::workspace::expand(media, workspace, path, &state, &navigation) {
+                    editor.status = error;
+                } else if let Some(entry) = media.expanded.as_mut() {
+                    entry.target = target;
+                    entry.framed = false;
+                }
+                return;
             }
-            AssetPreviewAction::ShowPrimitive(slot) => show_primitive(
-                slot,
-                &mut commands,
-                &server,
-                &mut state,
-                &mut navigation,
-                &mut scene_roots,
-            ),
-            AssetPreviewAction::PreviousPrimitivePage => {
-                let model = state
-                    .model
-                    .as_mut()
-                    .ok_or_else(|| "当前没有GLTF子资产目录".to_owned());
-                model.map(|model| {
-                    model.catalog.page = model.catalog.page.saturating_sub(1); // 首组保持零。
-                })
-            }
-            AssetPreviewAction::NextPrimitivePage => {
-                let model = state
-                    .model
-                    .as_mut()
-                    .ok_or_else(|| "当前没有GLTF子资产目录".to_owned());
-                model.map(|model| {
-                    let last = model.catalog.choices.len().saturating_sub(1) / PRIMITIVES_PER_PAGE; // 零项也安全保持首组。
-                    model.catalog.page = model.catalog.page.saturating_add(1).min(last); // 不越过真实末页。
-                })
-            }
-            AssetPreviewAction::CopyPrimaryReference => primary_reference(&state)
-                .ok_or_else(|| "当前没有可复制的Scene0或primitive引用".to_owned())
-                .and_then(|reference| {
+            AssetPreviewAction::PreviewSelected => match target {
+                AssetPreviewModelTarget::Scene0 => show_scene0(&mut commands, &mut state, &mut navigation, &mut scene_roots),
+                AssetPreviewModelTarget::Primitive(id) => show_primitive(id, &mut commands, &server, &mut state, &mut navigation, &mut scene_roots),
+            },
+            AssetPreviewAction::CopyPrimaryReference => (|| {
+                    let reference = primary_reference(path, target);
                     let Some(clipboard) = clipboard.as_mut() else {
                         return Err("系统剪贴板尚未就绪，请稍后重试".to_owned()); // 不伪报复制成功。
                     };
                     let description = if matches!(
-                        state.model.as_ref().map(|model| model.target),
-                        Some(AssetPreviewModelTarget::Scene0)
+                        target,
+                        AssetPreviewModelTarget::Scene0
                     ) {
                         "Scene0引用" // 完整场景按钮的精确语义。
                     } else {
@@ -289,8 +274,8 @@ pub(super) fn handle_asset_preview_actions(
                     });
                     state.status = status.clone(); // 画布下方与全局底栏同步真实结果。
                     Ok(())
-                }),
-            AssetPreviewAction::CopyMaterialReference => selected_material_reference(&state)
+                })(),
+            AssetPreviewAction::CopyMaterialReference => selected_material_reference(path, target, material)
                 .ok_or_else(|| "当前Scene0没有唯一材质；请先选择一个primitive".to_owned())
                 .and_then(|reference| {
                     let Some(clipboard) = clipboard.as_mut() else {
@@ -309,7 +294,7 @@ pub(super) fn handle_asset_preview_actions(
         if let Err(error) = result {
             state.status = error; // 失败不切换目标、不重试剪贴板。
         } else if restoring
-            && matches!(action, AssetPreviewAction::ShowScene0 | AssetPreviewAction::ShowPrimitive(_))
+            && matches!(action, AssetPreviewAction::PreviewSelected)
             && let Some(media) = media.as_mut()
         {
             // 已采用的手动目标优先于失败的恢复请求，等待原加载链完成后按新目标取景。
@@ -323,3 +308,5 @@ pub(super) fn handle_asset_preview_actions(
 #[cfg(test)] // 引用生成与按钮目标切换回归不访问系统剪贴板。
 #[path = "interaction_tests.rs"] // 测试夹具保持生产文件低于模块拆分阈值。
 mod tests; // 覆盖Scene0/primitive完整引用和分页边界。
+#[cfg(test)]
+pub(super) use tests::inspect_primitive;

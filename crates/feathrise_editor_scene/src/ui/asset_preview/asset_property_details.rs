@@ -1,6 +1,7 @@
 //! 中央标签固定期间的独立文件属性。只读取所选文件目录信息，不创建第二个预览。
 
-use super::super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::data};
+use super::super::{AssetPreviewState, DocumentState};
+use crate::ui::gltf_browser::content as data;
 use crate::{
     SceneEditorSystemSet,
     resources::{EditorAssetCatalog, SceneEditorLayoutState, SceneEditorState},
@@ -8,7 +9,6 @@ use crate::{
         scene::FONT_PATH,
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         theme as colors,
-        vegetation_preset_editor::VegetationPresetEditorState,
     },
 };
 use bevy::{
@@ -122,16 +122,16 @@ fn update(
     sidebar: Res<SceneEditorSidebarState>,
     layout: Option<Res<SceneEditorLayoutState>>,
     documents: Res<DocumentState>,
-    media: Res<AssetPreviewWorkspace>,
-    workspace: Res<VegetationPresetEditorState>,
+    tree: Option<Res<feathrise_editor_animation_model::request::GlbTreeSelection>>,
     preview: Res<AssetPreviewState>,
     catalog: Res<EditorAssetCatalog>,
     hosted: Option<Res<crate::workbench::WorkbenchModel>>,
 ) {
     let root = documents.asset_root();
-    let wanted = editor.selected_asset.as_deref().filter(|_| {
+    let wanted = editor.selected_asset.as_deref().filter(|path| {
         editor.open && !editor.close_requested && editor.pending_scene_transition.is_none()
-            && media.active(workspace.active_tab) && !root.as_os_str().is_empty()
+            && !root.as_os_str().is_empty()
+            && tree.as_ref().is_none_or(|tree| tree.properties_for(root, path).is_none())
     }).map(|path| {
         let model = if preview.selected_path.as_deref() == Some(path) && preview.external_preview.is_none() {
             // 纯动作的蒙皮可能没有网格引用，加载器不生成对应句柄。其属性按文件头计数。
@@ -195,14 +195,7 @@ fn read_header(key: &FileKey, cancel: &AtomicBool) -> Result<(u64, Result<Header
     };
     // 当前画布已持有模型目录；只为没有预览句柄的其他模型读取其 JSON，不加载网格和贴图。
     let header = match extension.as_str() {
-        "glb" if key.model.is_none() => data::read_json_file(&mut file, cancel).map(Header::Model),
-        "gltf" if key.model.is_none() => {
-            if before.len() > data::MAX_JSON as u64 {
-                Err("glTF JSON 超过 16 MiB 读取预算".into())
-            } else {
-                read(data::MAX_JSON as u64, Header::Model)
-            }
-        }
+        "glb" | "gltf" if key.model.is_none() => data::read_json_file(&mut file, cancel).map(Header::Model),
         "png" => read(IMAGE_HEADER_LIMIT, |bytes| Header::Image(bytes, image::ImageFormat::Png)),
         "jpg" | "jpeg" => read(IMAGE_HEADER_LIMIT, |bytes| Header::Image(bytes, image::ImageFormat::Jpeg)),
         "ktx2" => read(80, Header::Ktx2),

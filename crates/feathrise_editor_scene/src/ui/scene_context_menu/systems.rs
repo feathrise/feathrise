@@ -12,13 +12,14 @@ use crate::{
     ui::scene_motion::OpenSceneAnimation,
     ui::{asset_preview::{AssetPreviewState, tree_eyes::AssetTreeEyes, gltf_tree::{Slot as AssetSlot, TreeView}},
         gltf_browser::{EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneTreeContents,
-            TreeEyePress, tree_branches::{BranchCommand, BranchSubject}}, scene_inspector::InspectorTree},
+            TreeEyePress, current_row_target, tree_branches::{BranchCommand, BranchSubject}}, scene_inspector::InspectorTree},
 };
 use bevy::{
     ecs::query::QueryFilter,
     ecs::system::SystemParam,
     input::mouse::MouseWheel,
     input_focus::{FocusCause, InputFocus},
+    picking::pointer::{PointerButton, PointerInput},
     prelude::*,
     text::EditableText,
     time::Real,
@@ -61,11 +62,11 @@ pub(crate) struct MenuContext<'w, 's> {
     water_stroke: Option<Res<'w, crate::authoring::WaterBrushStroke>>,
     water_network: Option<Res<'w, crate::authoring::WaterNetworkEditState>>,
     vegetation_stroke: Option<Res<'w, crate::authoring::VegetationBrushStroke>>,
-    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    windows: Query<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
     pub(super) roots:
         Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<SceneEditorRoot>>,
     tree: Query<'w, 's, (Entity, &'static ComputedNode, &'static RelativeCursorPosition), With<InspectorTree>>,
-    tree_content: Query<'w, 's, (&'static ComputedNode, &'static RelativeCursorPosition), With<SceneTreeContents>>,
+    tree_content: Query<'w, 's, (Entity, &'static ComputedNode, &'static RelativeCursorPosition), With<SceneTreeContents>>,
     glb_rows: Query<'w, 's, &'static SceneEditorGltfBrowserRow>,
 }
 
@@ -108,7 +109,7 @@ impl MenuContext<'_, '_> {
             && self.water_stroke.as_ref().is_none_or(|state| !state.active)
             && self.water_network.as_ref().is_none_or(|state| !state.dragging())
             && self.vegetation_stroke.as_ref().is_none_or(|state| !state.active)
-            && self.windows.single().is_ok_and(|window| window.focused)
+            && self.windows.single().is_ok_and(|(_, window)| window.focused)
     }
 
     fn composing(&self) -> bool {
@@ -117,10 +118,10 @@ impl MenuContext<'_, '_> {
             .is_some_and(|state| state.block_shortcuts)
     }
 
-    fn blank_tree_target(&self, editor: &SceneEditorState) -> Option<MenuTarget> {
+    fn blank_tree_target(&self, editor: &SceneEditorState, over: impl Fn(Entity, &RelativeCursorPosition) -> bool) -> Option<MenuTarget> {
         let (row, layout, cursor) = self.tree.single().ok()?;
-        if layout.is_empty() || !cursor.cursor_over()
-            || self.tree_content.iter().any(|(layout, cursor)| !layout.is_empty() && cursor.cursor_over())
+        if layout.is_empty() || !over(row, cursor)
+            || self.tree_content.iter().any(|(entity, layout, cursor)| !layout.is_empty() && over(entity, cursor))
         {
             return None; // 行内按钮和分类标题也占用正文，只有正文之外是空白。
         }
@@ -136,6 +137,14 @@ impl MenuContext<'_, '_> {
 
 pub(super) type MenuRows = (Entity, &'static SceneObjectRow, Option<&'static AssetSlot>, &'static Node, &'static UiInteraction);
 
+#[derive(SystemParam)]
+pub(super) struct SceneTreePress<'w, 's> {
+    input: MessageReader<'w, 's, PointerInput>,
+    hit: feathrise_editor_ui::UiPointerHit<'w, 's>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    controls: Query<'w, 's, Has<bevy::ui::InteractionDisabled>, With<UiInteraction>>,
+}
+
 pub(super) fn valid_target<F: QueryFilter>(
     target: &MenuTarget,
     editor: &SceneEditorState,
@@ -147,12 +156,13 @@ pub(super) fn valid_target<F: QueryFilter>(
             && (if selected.is_some() { context.asset.menu_row(*binding) } else { context.asset.menu_branch(*binding) })
             && rows.get(*row).is_ok_and(|(_, _, slot, node, _)| node.display != Display::None
                 && slot.and_then(slot_identity) == Some(*binding)),
-        MenuTarget::Author { .. } | MenuTarget::Batch { .. } => {
-            let SceneMenuRow { row, object } = target.source().unwrap();
-            context.enabled(editor) && object.current(editor, &context.session)
-                && (rows.get(*row).is_ok_and(|(_, row, _, node, _)| {
-                    node.display != Display::None && row.0.as_ref() == Some(object)
+        MenuTarget::Author { source, .. } | MenuTarget::Batch { source, .. } => {
+            let SceneMenuRow { row, object } = source;
+            context.enabled(editor)
+                && (rows.get(*row).is_ok_and(|(entity, row, _, node, _)| {
+                    current_row_target(row, node, context.glb_rows.get(entity).ok(), context.browser.as_deref(), editor, &context.session) == Some(object)
                 }) || matches!(object.key, SceneObjectKey::PlacementTreeRoot)
+                    && object.current(editor, &context.session)
                     && context.tree.get(*row).is_ok_and(|(_, layout, _)| !layout.is_empty()))
         }
     }
@@ -162,6 +172,7 @@ fn slot_identity(slot: &AssetSlot) -> Option<(u64, usize)> { slot.bound.map(|(re
 
 pub(super) fn control_menu(
     context: MenuContext,
+    mut press: SceneTreePress,
     mut editor: ResMut<SceneEditorState>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
@@ -179,6 +190,8 @@ pub(super) fn control_menu(
     mut menu: ResMut<SceneContextMenuState>,
     (eye, asset_eyes, preview): (Option<Res<TreeEyePress>>, Option<Res<AssetTreeEyes>>, Option<Res<AssetPreviewState>>),
 ) {
+    let window = context.windows.single().ok();
+    let origin = crate::ui::gltf_browser::tree_press_location(&mut press.input, PointerButton::Secondary, window.map(|(id, _)| id));
     let had_menu = menu.target.is_some();
     menu.bypass_change_detection().captured_this_frame = had_menu;
     if !had_menu && !mouse.just_pressed(MouseButton::Right) {
@@ -329,45 +342,58 @@ pub(super) fn control_menu(
     {
         return;
     }
-    let target = if context.asset_enabled(&editor) {
-        rows.iter().find_map(|(entity, _, slot, node, interaction)| {
-            if node.display == Display::None || *interaction != UiInteraction::Hovered { return None; }
+    let Some((_, window)) = window else { return; };
+    let is_asset = context.asset_enabled(&editor);
+    let bound = |(entity, row, slot, node, _): (Entity, &SceneObjectRow, Option<&AssetSlot>, &Node, &UiInteraction)| {
+        if node.display == Display::None { return None; }
+        if is_asset {
             let binding = slot.and_then(slot_identity).filter(|binding| context.asset.menu_row(*binding))?;
             let selected = context.asset.multi_selection().filter(|selected| {
                 selected.binary_search(&binding.1).is_ok() && asset_eyes.as_deref().zip(preview.as_deref())
                     .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
             });
             let branch = context.asset.menu_branch(binding);
-            (selected.is_some() || branch).then_some(MenuTarget::Asset { row: entity, binding, branch, selected })
-        })
-    } else {
-        rows.iter().find_map(|(entity, row, _, node, interaction)| {
-            if node.display == Display::None || *interaction != UiInteraction::Hovered { return None; }
-            let object = row.0.as_ref().filter(|target| target.current(&editor, &context.session))?;
-            let source = SceneMenuRow { row: entity, object: object.clone() };
-            // 多选冻结整批编辑目标，分支命令仍只使用这次右击的树行。
-            let branch = context.browser.as_ref().zip(context.glb_rows.get(entity).ok())
-                .is_some_and(|(browser, row)| browser.can_branch_menu(row, &context.session));
-            if let (Some(selection), Some(browser)) = (context.multi.as_deref(), context.browser.as_deref())
-                && let Some(target) = super::batch::target_from_selection(object, selection, browser, &context.session)
-            {
-                return Some(MenuTarget::Batch { source, branch, target });
-            }
-            Some(MenuTarget::Author { source, branch })
-        }).or_else(|| context.blank_tree_target(&editor))
+            return (selected.is_some() || branch).then_some(MenuTarget::Asset { row: entity, binding, branch, selected });
+        }
+        let glyph = context.glb_rows.get(entity).ok();
+        let browser = context.browser.as_deref();
+        let object = current_row_target(row, node, glyph, browser, &editor, &context.session)?;
+        let source = SceneMenuRow { row: entity, object: object.clone() };
+        // 多选冻结整批编辑目标，分支命令仍只使用这次右击的树行。
+        let branch = browser.zip(glyph).is_some_and(|(browser, glyph)| browser.can_branch_menu(glyph, &context.session));
+        if let (Some(selection), Some(browser)) = (context.multi.as_deref(), browser)
+            && let Some(target) = super::batch::target_from_selection(object, selection, browser, &context.session)
+        {
+            return Some(MenuTarget::Batch { source, branch, target });
+        }
+        Some(MenuTarget::Author { source, branch })
     };
+    let target = if let Some(origin) = &origin {
+        // 真实按下与后续移动可能同帧到达。两种标签都按原按下点检查裁剪、遮挡并定位菜单。
+        let tree = context.tree.single().ok().map(|(entity, _, _)| entity);
+        let within = tree.is_some_and(|tree| press.hit.contains(origin, tree))
+            || rows.iter().any(|(entity, row, slot, _, _)| (row.0.is_some() || slot.and_then(slot_identity).is_some()) && press.hit.contains(origin, entity));
+        if !within { return; }
+        let owner = |entity| {
+            if Some(entity) == tree { return Some(entity); }
+            // 文字命中归到最近交互控件，独立的眼睛和锁仍占用自己的区域。
+            let control = std::iter::once(entity).chain(press.parents.iter_ancestors(entity)).find(|&e| press.controls.contains(e))?;
+            (rows.contains(control) && press.controls.get(control).is_ok_and(|disabled| !disabled)).then_some(control)
+        };
+        let Some(entity) = press.hit.target_at(origin, |e| owner(e).is_some()).and_then(owner) else { return; };
+        if Some(entity) == tree && !is_asset {
+            context.blank_tree_target(&editor, |e, _| press.hit.contains(origin, e))
+        } else { rows.get(entity).ok().and_then(bound) }
+    } else {
+        rows.iter().filter(|row| *row.4 == UiInteraction::Hovered).find_map(bound)
+            .or_else(|| if is_asset { None } else { context.blank_tree_target(&editor, |_, cursor| cursor.cursor_over()) })
+    };
+    let cursor = origin.as_ref().map(|press| press.position * window.scale_factor()).or_else(|| window.physical_cursor_position());
+    let Some(cursor) = cursor else { return; };
     let Some(target) = target else { return; };
     if target.source().is_some_and(|source| matches!(source.object.key, SceneObjectKey::AuthorCategory(_))) {
         return; // 固定分类的操作由它的三个行内按钮提供。
     }
-    let Some(cursor) = context
-        .windows
-        .single()
-        .ok()
-        .and_then(Window::physical_cursor_position)
-    else {
-        return;
-    };
     let Ok((root, transform)) = context.roots.single() else {
         return;
     };
@@ -388,14 +414,15 @@ pub(super) fn control_menu(
 
 /// 双击只认两次共用按钮系统已验收的同一行释放；空白或子按钮不会产出行点击。
 pub(super) fn queue_tree_double_click(
-    context: MenuContext,
+    mut contexts: ParamSet<(MenuContext, crate::ui::asset_preview::gltf_tree::TreeInput)>,
     editor: Res<SceneEditorState>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time<Real>>,
     mut scroll: MessageReader<MouseWheel>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
-    mut rows: Query<(Entity, &SceneObjectRow, &Node, &mut EditorButtonClick), Changed<EditorButtonClick>>,
+    mut rows: Query<(Entity, &SceneObjectRow, &Node, &mut EditorButtonClick,
+        Option<&crate::ui::asset_preview::gltf_tree::Slot>, Option<&feathrise_editor_animation_model::request::GlbTreeRow>), Changed<EditorButtonClick>>,
     mut menu: ResMut<SceneContextMenuState>,
     mut animation: MessageWriter<OpenSceneAnimation>,
 ) {
@@ -405,8 +432,11 @@ pub(super) fn queue_tree_double_click(
         return;
     }
     let other_buttons = [MouseButton::Right, MouseButton::Middle];
+    let context = contexts.p0();
+    let central_glb = context.asset.path().is_some();
+    let enabled = if central_glb { context.asset_enabled(&editor) } else { context.enabled(&editor) };
     let interrupted = scrolled || guard.blocked() || menu.owns_mouse() || context.composing()
-        || !context.enabled(&editor)
+        || !enabled
         || mouse.any_pressed(other_buttons) || other_buttons.into_iter().any(|button| mouse.just_released(button))
         || keyboard.any_just_pressed([KeyCode::Escape, KeyCode::F12])
         || keyboard.any_pressed([
@@ -429,27 +459,33 @@ pub(super) fn queue_tree_double_click(
         return;
     }
     let previous = menu.bypass_change_detection().last_tree_click.take();
-    let Some((row, object, mut click)) = rows.iter_mut().find_map(|(row, binding, node, click)| {
-        let object = binding.0.as_ref()?;
-        (click.is_clicked() && node.display != Display::None
-            && object.current(&editor, &context.session)
-            && (matches!(object.key, SceneObjectKey::MainSceneAnimation(_)) || object.allows(SceneMenuAction::Focus)
-                || (matches!(object.key, SceneObjectKey::SourceGlbAnimation { .. })
-                    && object.allows(SceneMenuAction::EditSourceGlbAnimation))))
-            .then_some((row, object, click))
+    let Some((target, mut click, slot)) = rows.iter_mut().find_map(|(row, binding, node, click, slot, source)| {
+        if !click.is_clicked() || node.display == Display::None { return None; }
+        if central_glb {
+            let source = source.filter(|s| s.item.kind == feathrise_editor_animation_model::data::ContentKind::Animation)?;
+            let (rev, raw, _, _) = slot?.bound?;
+            return Some((TreeClickTarget::Asset { row, binding: (rev, raw), source: source.clone() }, click, slot));
+        }
+        let object = current_row_target(binding, node, context.glb_rows.get(row).ok(), context.browser.as_deref(), &editor, &context.session)?;
+        (matches!(object.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::MainFileAnimation(_))
+            || object.allows(SceneMenuAction::Focus) || (matches!(object.key, SceneObjectKey::SourceGlbAnimation { .. })
+                    && object.allows(SceneMenuAction::EditSourceGlbAnimation)))
+            .then(|| (TreeClickTarget::Scene(SceneMenuRow { row, object: object.clone() }), click, slot))
     }) else { return; };
-    let target = SceneMenuRow { row, object: object.clone() };
-    if previous.is_some_and(|(first, then)| first.row == row && first.object == *object
+    if previous.is_some_and(|(first, then)| first == target
         && (0.0..=TREE_DOUBLE_CLICK_SECONDS).contains(&(seconds - then))) {
         click.invalidate(); // 双击接管第二次释放，避免同一释放同时触发单击选择。
-        if matches!(object.key, SceneObjectKey::MainSceneAnimation(_)) {
-            animation.write(OpenSceneAnimation(object.clone()));
-        } else {
-            let action = if matches!(object.key, SceneObjectKey::SourceGlbAnimation { .. }) {
-                SceneMenuAction::EditSourceGlbAnimation
-            } else { SceneMenuAction::Focus };
-            menu.queued = Some((MenuTarget::Author { source: target, branch: false }, action, String::new()));
-            menu.tree_focus_queued = true;
+        match target {
+            TreeClickTarget::Asset { source, .. } => {
+                if let Some(slot) = slot { contexts.p1().open_clip(slot, &source); }
+            }
+            TreeClickTarget::Scene(source) if matches!(source.object.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::MainFileAnimation(_) | SceneObjectKey::SourceGlbAnimation { .. }) => {
+                animation.write(OpenSceneAnimation(source.object));
+            }
+            TreeClickTarget::Scene(source) => {
+                menu.queued = Some((MenuTarget::Author { source, branch: false }, SceneMenuAction::Focus, String::new()));
+                menu.tree_focus_queued = true;
+            }
         }
     } else {
         menu.bypass_change_detection().last_tree_click = Some((target, seconds));

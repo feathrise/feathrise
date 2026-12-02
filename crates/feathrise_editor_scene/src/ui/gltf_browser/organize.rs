@@ -22,9 +22,9 @@ use crate::{
 };
 use bevy::{
     camera::NormalizedRenderTarget,
-    picking::pointer::{PointerAction, PointerButton, PointerId, PointerInput},
+    picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
     prelude::*,
-    ui::{CalculatedClip, ComputedUiTargetCamera, RelativeCursorPosition},
+    ui::RelativeCursorPosition,
     window::PrimaryWindow,
 };
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction, localization::EditorLocale};
@@ -83,7 +83,28 @@ pub(crate) fn install(app: &mut App) {
                 .after(super::sync_gltf_browser_rows)
                 .before(super::sync_gltf_row_toggles)
                 .in_set(SceneEditorSystemSet::Presentation),
-        );
+        )
+        .add_systems(PostUpdate, reveal_created_row
+            .after(bevy::ui::UiSystems::PostLayout).after(bevy::transform::TransformSystems::Propagate));
+}
+
+/// 内层行池已绑定新行后，再在外层场景树中露出它；热更、展开和后续手动滚动不再追踪。
+pub(super) fn reveal_created_row(
+    mut browser: ResMut<EditorGltfBrowserState>,
+    mut tree: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<crate::ui::scene_inspector::InspectorTree>>,
+    rows: Query<(&SceneEditorGltfBrowserRow, &ComputedNode, &UiGlobalTransform)>,
+) {
+    let Some(created) = &browser.created_row else { return };
+    if browser.outside_scene_tab {
+        browser.created_row = None;
+        return;
+    }
+    let Some(index) = created.index else { return };
+    let Ok((view, transform, mut scroll)) = tree.single_mut() else { return };
+    let Some((_, row, at)) = rows.iter().find(|(slot, row, _)| !row.is_empty() && slot.bound_entry(&browser) == Some(index)) else { return };
+    if view.is_empty() { return; }
+    crate::ui::list_layout::scroll_item_into_view(view, transform, crate::ui::list_layout::physical_rect(row, at), &mut scroll);
+    browser.created_row = None;
 }
 
 pub(super) fn sync_root_row(
@@ -212,31 +233,17 @@ type Rows<'w, 's> = Query<
     )>,
 >;
 
-type Captions<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static ChildOf,
-        &'static ComputedNode,
-        &'static UiGlobalTransform,
-        Option<&'static CalculatedClip>,
-        &'static InheritedVisibility,
-        &'static ComputedUiTargetCamera,
-    ),
-    With<GltfRowCaption>,
->;
-
-fn current_row_target<'a>(
+pub(crate) fn current_row_target<'a>(
     row: &'a SceneObjectRow,
     node: &Node,
     glyph: Option<&SceneEditorGltfBrowserRow>,
-    browser: &EditorGltfBrowserState,
+    browser: Option<&EditorGltfBrowserState>,
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
 ) -> Option<&'a SceneObjectTarget> {
     if node.display == Display::None
         || glyph.is_some_and(|glyph| {
-            glyph.entries_revision != browser.published_entries_revision && glyph.main_glb.is_none()
+            glyph.main_glb.is_none() && browser.is_none_or(|state| glyph.entries_revision != state.published_entries_revision)
         })
     {
         return None;
@@ -246,19 +253,11 @@ fn current_row_target<'a>(
         .filter(|target| target.current(editor, session))
 }
 
-fn caption_at(origin: Vec2, captions: &Captions, cameras: &Query<&Camera>) -> Option<Entity> {
-    captions
-        .iter()
-        .find_map(|(parent, node, transform, clip, visible, camera)| {
-            if !visible.get() || node.size().min_element() <= 0.0 {
-                return None;
-            }
-            let viewport = cameras.get(camera.get()?).ok()?.physical_viewport_rect()?;
-            let point = origin - viewport.min.as_vec2();
-            (node.contains_point(*transform, point)
-                && clip.is_none_or(|clip| clip.contains_point(point)))
-            .then(|| parent.parent())
-        })
+/// 取主窗口有序消息中的按下点；同帧随后移动可改变窗口位置与悬停行。
+pub(crate) fn tree_press_location(input: &mut MessageReader<PointerInput>, button: PointerButton, window: Option<Entity>) -> Option<Location> {
+    input.read().filter(|input| input.pointer_id == PointerId::Mouse && matches!(input.action, PointerAction::Press(actual) if actual == button)
+        && matches!(&input.location.target, NormalizedRenderTarget::Window(target) if Some(target.entity()) == window))
+        .last().map(|input| input.location.clone())
 }
 
 fn folder(key: &SceneObjectKey) -> bool {
@@ -330,8 +329,8 @@ fn capture(
     keyboard: Res<ButtonInput<KeyCode>>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
     rows: Rows,
-    captions: Captions,
-    cameras: Query<&Camera>,
+    captions: Query<(Entity, &ChildOf), With<GltfRowCaption>>,
+    hit: feathrise_editor_ui::UiPointerHit,
     mut pointer: MessageReader<PointerInput>,
     mut drag: ResMut<PlacementTreeDrag>,
 ) {
@@ -342,12 +341,7 @@ fn capture(
     }
     let window = windows.single().ok();
     let position = window.and_then(|(_, window)| window.physical_cursor_position());
-    let pressed_at = pointer.read().filter_map(|input| {
-        let (entity, window) = window?;
-        (input.pointer_id == PointerId::Mouse && matches!(input.action, PointerAction::Press(PointerButton::Primary))
-            && matches!(&input.location.target, NormalizedRenderTarget::Window(target) if target.entity() == entity))
-            .then(|| input.location.position * window.scale_factor())
-    }).last();
+    let press = tree_press_location(&mut pointer, PointerButton::Primary, window.map(|(id, _)| id));
     let ready = context.enabled(&editor)
         && !context.session.source_glb_busy
         && !menu.owns_mouse()
@@ -356,7 +350,7 @@ fn capture(
         && browser.signature_build.is_none()
         && browser.entries_build.is_none();
     let target_for = |(_, row, _, _, node, glyph)| {
-        current_row_target(row, node, glyph, &browser, &editor, &context.session)
+        current_row_target(row, node, glyph, Some(&browser), &editor, &context.session)
     };
     let hovered = || {
         rows.iter()
@@ -375,12 +369,13 @@ fn capture(
         && mouse.just_pressed(MouseButton::Left)
         && let Some(position) = position
     {
-        let moved = pressed_at
-            .filter(|origin| crate::scene_browser::drag_threshold_reached(*origin, position));
-        let source = if let Some(origin) = moved {
+        let moved = press.as_ref().zip(window).map(|(press, (_, window))| (press, press.position * window.scale_factor()))
+            .filter(|(_, origin)| crate::scene_browser::drag_threshold_reached(*origin, position));
+        let source = if let Some((press, origin)) = moved {
             // 同一帧可能已经移动甚至松开。拾取三态只反映终点，按下坐标仍保留在有序鼠标消息中。
             // 仅命中源行图标与名称区域，避开同一行右侧的三个快捷按钮。
-            caption_at(origin, &captions, &cameras)
+            captions.iter().find_map(|(caption, parent)| hit.covers(press, caption).then_some(parent.parent()))
+                .filter(|row| hit.target_at(press, |entity| entity == *row).is_some())
                 .and_then(|entity| rows.get(entity).ok())
                 .and_then(|row| target_for(row).map(|target| (origin, row.0, target)))
         } else {
@@ -512,8 +507,7 @@ fn apply(
     let parent = folder(&request.target.key).then_some(request.target.name.as_str());
     match create_folder(&mut objects, &mut session, &mut editor, name, parent) {
         Ok(()) => {
-            browser.collapsed_main_glb = None; // 从折叠后的树空白处新建时，也直接显示结果。
-            if let Some(parent) = parent { browser.expanded_groups.insert(parent.to_owned()); }
+            browser.reveal_created(super::entries::CreatedItem::Folder(name.to_owned()), parent, session.placement_structure_revision);
             editor.status = format!("已新建文件夹「{name}」");
         }
         Err(error) => editor.status = error,

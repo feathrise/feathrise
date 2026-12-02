@@ -38,7 +38,10 @@ pub(super) fn synchronize_signature_build(
         retired.signature_build(state.signature_build.take()); // 取消草稿逐记录/索引清理。
         retired.entries_build(state.entries_build.take()); // 旧行草稿逐条清理。
         if scene_changed {
+            state.picked_file = None;
+            if !state.file_folds.is_empty() { state.retirement.retire(std::mem::take(&mut state.file_folds)); }
             state.collapsed_main_glb = None;
+            state.created_row = None;
             state.selected_main_row = None;
             retired.string_set(std::mem::take(&mut state.expanded_placements)); // 展开偏好不跨场景且不整批clear。
             retired.string_set(std::mem::take(&mut state.expanded_groups));
@@ -116,6 +119,7 @@ pub(super) fn synchronize_signature_build(
     state.main_glb_path = session.draft.as_ref()
         .filter(|draft| draft.placement_glb_hash.is_some())
         .map(|draft| draft.placements_path());
+    state.set_main_file(session.draft.as_ref().and_then(|draft| draft.motion.main_file()));
     state.placement_group_names = std::mem::take(&mut build.placement_group_names);
     state.object_folders = session.draft.as_ref()
         .map(|draft| std::sync::Arc::downgrade(&draft.object_folders)).unwrap_or_default();

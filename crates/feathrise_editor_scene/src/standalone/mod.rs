@@ -20,6 +20,10 @@ mod messages;
 mod navigation;
 #[cfg(feature = "validation")]
 mod pose_group_validation;
+#[cfg(feature = "validation")]
+mod glb_tree_validation;
+#[cfg(feature = "validation")]
+pub use glb_tree_validation::install as install_glb_tree_validation;
 pub(crate) mod project_close;
 mod resources;
 mod saved_play;

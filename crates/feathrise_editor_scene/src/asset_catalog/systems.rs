@@ -98,6 +98,7 @@ pub(crate) fn poll_asset_scan(
     mut preview_focus: Option<ResMut<crate::ui::asset_preview::AssetPreviewFocus>>, // 成功定位与点击文件具有相同预览意图。
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, // 只记录当前标签，不读取作者内容。
     mut visits: Option<ResMut<Messages<crate::ui::asset_shortcuts::AssetVisited>>>,
+    mut tree: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
 ) {
     expire_asset_reveal(&mut catalog, &editor, &sidebar); // 任务未完成也必须及时失效关闭或手动导航意图。
     let Some(task) = catalog.task.as_mut() else {
@@ -124,6 +125,7 @@ pub(crate) fn poll_asset_scan(
             }
         } // 只记录真正成功采用的访问，缺失、取消和迟到结果不能进入历史。
         if revealed {
+            if let Some(tree) = tree.as_deref_mut() { tree.clear(); }
             sidebar.reveal_asset_properties(); // 文件身份完整采用后才切换右侧属性，目录或失败不抢属性。
             if let (Some(focus), Some(workspace)) = (preview_focus.as_mut(), workspace.as_ref()) {
                 focus.browse(workspace.active_tab); // 同路径定位也明确取回右侧预览；失败或过期结果绝不抢面板。
@@ -148,6 +150,7 @@ pub(crate) fn handle_asset_row_clicks(
     mut visits: Option<ResMut<Messages<crate::ui::asset_shortcuts::AssetVisited>>>,
     hosted: Option<Res<crate::workbench::WorkbenchModel>>,
     mut reference: crate::ui::asset_preview::rigging::RigReferenceInput,
+    mut tree: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
 ) {
     if numeric_scrub_mouse.blocked() || !editor.open || editor.close_requested
         || hosted.as_ref().is_some_and(|model| !model.visible || model.modal || model.busy || model.asset_root.is_none())
@@ -191,6 +194,7 @@ pub(crate) fn handle_asset_row_clicks(
             continue;
         }
         editor.selected_asset = Some(entry.asset_path.clone());
+        if let Some(tree) = tree.as_deref_mut() { tree.clear(); }
         if let Some(sidebar) = sidebar.as_mut() {
             sidebar.reveal_asset_properties(); // 单击文件更新右侧属性；不改变工具、场景选择或目录滚动。
         }

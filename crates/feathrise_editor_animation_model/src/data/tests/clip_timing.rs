@@ -145,6 +145,7 @@ fn scale_accounts_for_scene_hold_and_restores_original_glb_timing_after_save() {
     let edit = Edit::Channels {
         clip: 0,
         duration: Some(duration),
+        preserve_pose_bone: false,
         values: Arc::new(values),
         first_appended: source.channels.len(),
         appended: Arc::from([]),

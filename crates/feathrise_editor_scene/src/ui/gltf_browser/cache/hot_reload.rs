@@ -34,8 +34,10 @@ pub(super) fn collect_invalidated_paths(
             let Some(event) = events.next() else {
                 break;
             };
-            if !matches!(event, AssetEvent::Unused { .. })
-                && let Some(path) = state.asset_paths_by_id.get(&event_asset_id(event))
+            if let Some(path) = state.asset_paths_by_id.get(&event_asset_id(event))
+                && (matches!(event, AssetEvent::Modified { .. } | AssetEvent::Removed { .. })
+                    || matches!(event, AssetEvent::Added { .. } | AssetEvent::LoadedWithDependencies { .. })
+                        && state.assets.get(path).is_some_and(|cached| cached.phase == super::CachedGltfAssetPhase::Failed))
             {
                 invalidated.insert(path.clone()); // 单条事件直接走O(1)反向索引。
             }
@@ -45,10 +47,7 @@ pub(super) fn collect_invalidated_paths(
     if overflowed {
         scene_events.clear(); // 丢弃的尾部由下方全缓存渐进失效覆盖。
         state.hot_reload_sweep = Some(BrowserHotReloadSweep::default());
-        if let Some(path) = state
-            .scene_build
-            .as_ref()
-            .map(|build| build.asset_path.clone())
+        if let Some(path) = state.file_job.as_ref().map(|job| job.path.clone())
         {
             if !invalidated.contains(&path) && invalidated.len() >= MAX_GLTF_ASSET_EVENTS_PER_FRAME
             {

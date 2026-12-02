@@ -209,9 +209,8 @@ pub(super) fn advance_directory_pick(
     let (clip, node, edit) = match pick.action {
         DirectoryAnimationAction::Preview(index) => (session.clip_from_source(index), None, false),
         DirectoryAnimationAction::Edit { clip, node } => {
-            let target = if let Some((index, name)) = clip {
-                let Some(position) = session.clip_from_source(index)
-                    .filter(|_| session.document.disk_clip_name_matches(index, &name)) else {
+            let target = if let Some((source, name)) = clip {
+                let Some(position) = source.position(session, &name) else {
                         state.status = "源 GLB 动画列表已变化，请在场景树重新选择".into();
                         return;
                     };

@@ -44,7 +44,7 @@ impl DocumentState {
     pub(crate) fn asset_root(&self) -> &std::path::Path { &self.root }
 
     #[cfg(test)]
-    pub(in super::super) fn set_asset_root_for_tests(&mut self, root: std::path::PathBuf) { self.root = root; }
+    pub(crate) fn set_asset_root_for_tests(&mut self, root: std::path::PathBuf) { self.root = root; }
 
     /// 外部打开只提示磁盘版本；不把未保存草稿隐式提交到外部工具。
     pub(crate) fn has_unsaved_draft(&self, path: &str) -> bool {

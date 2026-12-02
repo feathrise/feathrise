@@ -13,21 +13,8 @@ use crate::ui::theme as colors; // 沿用编辑器当前中性灰主题与弱分
 use crate::ui::scene::FONT_PATH;
 
 const COMPACT_BUTTON_WIDTH: f32 = 40.0; // 两字标签在12px字体下保留边距，统一收紧筛选和批量按钮。
-pub(crate) const MODE_BUTTON_SIZE: f32 = 30.0;
-pub(crate) const MODE_ICON_SIZE: f32 = 20.0;
-pub(crate) const MODE_RAIL_WIDTH: f32 = MODE_BUTTON_SIZE + 6.0; // 两侧各2px内边距与1px弱边。
-
-/// 模型和地图视口复用同一组工具图标，各自绑定自己的选择和编辑动作。
-pub(crate) fn mode_icon_path(mode: ViewportMode) -> &'static str {
-    match mode {
-        ViewportMode::Select => "icons/editor/tool_select.png",
-        ViewportMode::Move => "icons/editor/tool_move.png",
-        ViewportMode::Rotate => "icons/editor/tool_rotate.png",
-        ViewportMode::Scale => "icons/editor/tool_scale.png",
-        ViewportMode::Transform => "icons/editor/tool_transform.png",
-        ViewportMode::Edit => "icons/editor/tool_edit.png",
-    }
-}
+#[cfg(test)]
+use feathrise_editor_ui::viewport_tools::{MODE_BUTTON_SIZE, MODE_RAIL_WIDTH};
 
 fn preferred_controls_width(mode: ViewportMode) -> f32 {
     let content = match mode {
@@ -62,7 +49,7 @@ fn mesh_tool(mode: ViewportMode) -> Option<MeshEditTool> {
 
 #[derive(Component, Clone, Default)]
 pub(crate) struct GlobalModeToolbar;
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 pub(crate) struct ModeToolsRoot; // 独立于空间笔刷的ControlsRoot宿主，避免重复创建作者输入树。
 #[derive(Component)]
 pub(super) struct ContextControls;
@@ -82,37 +69,13 @@ pub(crate) fn global_mode_toolbar() -> impl Scene {
                 TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap() Pickable::IGNORE]] }
 }
 
-fn spawn_mode_tools(parent: &mut ChildSpawnerCommands, assets: &AssetServer) {
-    parent.spawn((
-        ModeToolsRoot, UiInteraction::default(), RelativeCursorPosition::default(), FocusPolicy::Block,
-        Node {
-            position_type: PositionType::Absolute, left: px(8), top: px(8), width: px(MODE_RAIL_WIDTH),
-            flex_direction: FlexDirection::Column, row_gap: px(2), padding: UiRect::all(px(2)),
-            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)), ..default()
-        },
-        BackgroundColor(colors::PANEL_BG_STRONG), BorderColor::all(colors::COPPER_BORDER_WEAK), ZIndex(25),
-    )).with_children(|rail| {
-        for (mode, label) in [
-            (ViewportMode::Select, "选择"), (ViewportMode::Move, "移动"),
-            (ViewportMode::Rotate, "旋转"), (ViewportMode::Scale, "缩放"),
-            (ViewportMode::Transform, "变换"), (ViewportMode::Edit, "编辑"),
-        ] {
-            rail.spawn((
-                InteractionButton, ModeButton::Mode(mode), Name::new(label), FocusPolicy::Block,
-                crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::ViewportMode(mode)),
-                Node {
-                    width: px(MODE_BUTTON_SIZE), height: px(MODE_BUTTON_SIZE), flex_shrink: 0.0,
-                    border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)),
-                    align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default()
-                },
-                BackgroundColor(colors::SLOT_BG), BorderColor::all(colors::COPPER_BORDER_WEAK),
-            )).with_child((
-                ImageNode { image: assets.load(mode_icon_path(mode)), color: colors::TEXT_PRIMARY, ..default() },
-                Node { width: px(MODE_ICON_SIZE), height: px(MODE_ICON_SIZE), flex_shrink: 0.0, ..default() },
-                FocusPolicy::Pass, Pickable::IGNORE, // 透明轮廓由现有主题着色，图标本身不截获父按钮动作。
-            ));
-        }
+fn mode_tools() -> impl Scene {
+    let rail = feathrise_editor_ui::viewport_tools::rail(|mode| {
+        let action = ModeButton::Mode(mode);
+        let tooltip = crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::ViewportMode(mode));
+        Some(Box::new(bsn! { ~{action} ~{tooltip} }))
     });
+    bsn! { @rail ModeToolsRoot }
 }
 
 #[derive(Component, Clone, Default)]
@@ -134,7 +97,7 @@ pub(super) fn setup(
     for viewport in &viewports {
         let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH); // 显式中文字体避免空白按钮。
         commands.entity(viewport).with_children(|parent| {
-            spawn_mode_tools(parent, &assets); // 只挂在三维视口，文档/预设正文沿用原互斥显隐而不被遮挡。
+            parent.commands().spawn_scene(mode_tools()).insert(ChildOf(viewport));
             super::mesh_edit_ui::spawn(parent, &font);
             let mut controls = parent.spawn((
                     ControlsRoot,                      // 根区域统一占用指针。

@@ -111,6 +111,7 @@ pub(super) fn install(app: &mut App) {
 
     install_input_boundary(app);
     app.add_message::<PreviewRigAnimation>()
+        .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()
         .add_systems(Update, source_scene::open
             .after(crate::ui::scene_context_menu::SceneMenuDispatch)
             .after(super::workspace::actions)

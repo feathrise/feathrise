@@ -577,8 +577,8 @@ fn prepare_placements_write<'a>(
     let (glb, motion) = if draft.motion.dirty || placements_changed && draft.motion.clip_count() != 0 {
         let (glb, saved) = draft.motion.encode_glb(&path, glb, &draft.placements, placements_changed)?;
         (glb, Some(saved))
-    } else if placements_changed && draft.motion.has_saved_animation() {
-        let saved = draft.motion.refresh_foreign_clips(&glb)?;
+    } else if placements_changed {
+        let saved = draft.motion.refresh_file(&path, &glb, &draft.placements)?;
         (glb, Some(saved))
     } else { (glb, None) };
     let glb = if folders_changed {

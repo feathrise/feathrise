@@ -39,75 +39,6 @@ fn preview_button(label: &str, action: AssetPreviewAction, width: f32) -> impl S
     }
 }
 
-/// “完整场景”是固定首项，不占用primitive五槽行池。
-fn scene_row() -> impl Scene {
-    bsn! {
-        InteractionButton // 使用真实Interaction边沿切回Scene0。
-        AssetPreviewSceneRow // 表现系统按当前目标维持选中底色。
-        ~{AssetPreviewAction::ShowScene0} // 只修改临时预览目标。
-        Node {
-            width: percent(100), // 完整填满300px右栏可用宽度。
-            height: px(20), // 与资产列表紧凑行高一致。
-            min_width: px(0), // 长文件状态不撑宽侧栏。
-            flex_shrink: 0.0, // 当前真实行不会被压成零高。
-            align_items: AlignItems::Center, // 标签垂直居中。
-            padding: UiRect::horizontal(px(5)), // 保留小型点击留白。
-            border: UiRect::all(px(1)), // 铜色细边表达可选择项。
-            border_radius: BorderRadius::all(px(3)), // 与F12其他行按钮一致。
-        }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) // 默认暗墨底。
-        BorderColor::all(colors::COPPER_BORDER_WEAK) // 非活动时弱铜边。
-        Children [
-            Text("完整场景 · Scene0") @feathrise_editor_ui::localization::label_scene("完整场景 · Scene0") // 明确默认项不是文件内全部Scene。
-            ~{FocusPolicy::Pass} // 字形点击仍交给父按钮。
-            TextFont {
-                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 项目统一中文字体。
-                font_size: px(ui_metrics::FONT_CONTROL), // 与资产行正文一致。
-            }
-            TextColor(colors::TEXT_PRIMARY) // 米白正文。
-            TextLayout::no_wrap() // 右栏内单行裁切，不增高行池。
-        ]
-    }
-}
-
-/// 一个固定primitive槽；翻页只改文字和真实下标绑定，不增删实体。
-fn primitive_row(slot: usize) -> impl Scene {
-    bsn! {
-        InteractionButton // 每槽始终使用同一个Bevy实体。
-        ~{AssetPreviewPrimitiveRow(slot)} // 当前页相对槽位。
-        ~{AssetPreviewAction::ShowPrimitive(slot)} // 输入系统再映射完整候选下标。
-        Node {
-            display: Display::None, // 候选完整Ready且该槽有真实项时才进入布局。
-            width: percent(100), // 五槽共用同一行宽。
-            height: px(20), // 固定紧凑行高。
-            min_width: px(0), // Blender长名称只能裁切。
-            flex_shrink: 0.0, // 已绑定行保持可点击高度。
-            align_items: AlignItems::Center, // 文字与铜边垂直居中。
-            padding: UiRect::horizontal(px(5)), // 与Scene0首项一致。
-            overflow: Overflow::clip_x(), // 不让长名称扩大侧栏。
-            border: UiRect::all(px(1)), // 当前选中态强化此边框。
-            border_radius: BorderRadius::all(px(3)), // 水墨铜木统一圆角。
-        }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) // 未选中暗墨底。
-        BorderColor::all(colors::COPPER_BORDER_WEAK) // 未选中弱铜边。
-        Children [
-            ~{AssetPreviewPrimitiveRowText(slot)} // 不依赖Children顺序更新标签。
-            Text("Mesh?/Primitive?") // 首帧占位永远保持隐藏。
-            ~{FocusPolicy::Pass} // 鼠标命中归父按钮。
-            TextFont {
-                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 支持Blender中文网格名。
-                font_size: px(8.8), // 五槽文字在窄栏保持清晰。
-            }
-            TextColor(colors::TEXT_PRIMARY) // 普通候选米白色。
-            TextLayout::no_wrap() // 固定单行池不因名称换行增高。
-            Node {
-                min_width: px(0), // 允许长文本被父行裁切。
-                overflow: Overflow::clip_x(), // 不遮挡侧栏滚动区域。
-            }
-        ]
-    }
-}
-
 /// 当前引用文字和复制按钮共用紧凑横行；具体marker由调用位置声明。
 fn reference_copy_button(label: &str, action: AssetPreviewAction) -> impl Scene {
     bsn! {
@@ -115,12 +46,12 @@ fn reference_copy_button(label: &str, action: AssetPreviewAction) -> impl Scene 
         ~{action} // 主引用与材质引用使用不同动作。
         Node {
             width: px(62), // 固定短按钮把主要宽度留给完整引用。
-            height: px(26), // 引用动作统一普通按钮高度，五槽候选仍保持20px。
+            height: px(26),
             flex_shrink: 0.0, // 引用再长也保留复制入口。
             align_items: AlignItems::Center, // 文字垂直居中。
             justify_content: JustifyContent::Center, // 动作标签水平居中。
             border: UiRect::all(px(1)), // 弱铜边按钮。
-            border_radius: BorderRadius::all(px(3)), // 与子列表统一。
+            border_radius: BorderRadius::all(px(3)),
         }
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) // 暗墨底。
         BorderColor::all(colors::COPPER_BORDER_WEAK) // 默认弱铜边。
@@ -132,34 +63,6 @@ fn reference_copy_button(label: &str, action: AssetPreviewAction) -> impl Scene 
                 font_size: px(8.6), // 紧凑动作字号。
             }
             TextColor(colors::TEXT_PRIMARY) // 米白动作文字。
-        ]
-    }
-}
-
-/// 子资产分页按钮不属于模型缩放工具，使用动作枚举直接维护悬停与边界态。
-fn subasset_page_button(label: &str, action: AssetPreviewAction) -> impl Scene {
-    bsn! {
-        InteractionButton // 真实Interaction只在当前固定分页行内产生。
-        ~{action} // Previous与Next由输入系统安全钳制页码。
-        Node {
-            width: px(62), // 两侧按钮为中间页码保留空间。
-            height: px(26), // 分页动作与复制按钮一致，不改变primitive行池高度。
-            flex_shrink: 0.0, // 页码变化不改变按钮宽度。
-            align_items: AlignItems::Center, // 文字垂直居中。
-            justify_content: JustifyContent::Center, // 动作标签水平居中。
-            border: UiRect::all(px(1)), // 弱铜边。
-            border_radius: BorderRadius::all(px(3)), // 统一圆角。
-        }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) // 暗墨底。
-        BorderColor::all(colors::COPPER_BORDER_WEAK) // 普通边界色。
-        Children [
-            Text(label) @feathrise_editor_ui::localization::label_scene(label) // 上一组或下一组。
-            ~{FocusPolicy::Pass} // 点击字形归父按钮。
-            TextFont {
-                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 项目中文字体。
-                font_size: px(8.6), // 紧凑分页字号。
-            }
-            TextColor(colors::TEXT_PRIMARY) // 米白动作色。
         ]
     }
 }
@@ -227,77 +130,23 @@ fn preview_chrome() -> impl Scene {
                     --
                     @super::rigging::scene::launch()
                 ]
-            --
 
-                AssetPreviewSubAssetPanel // 只有GLB/GLTF显示的固定子资产区。
-                Node {
-                    display: Display::None, // 图片和数据文件不占额外高度。
-                    width: percent(100), // 与画布同宽。
-                    flex_shrink: 0.0, // 列表、分页和引用不得被压没。
-                    flex_direction: FlexDirection::Column, // Scene0、五槽与引用纵向排列。
-                    row_gap: px(2), // 保持F12紧凑密度。
-                    padding: UiRect::all(px(3)), // 与外框留一层暗墨间距。
-                    border: UiRect::all(px(1)), // 独立弱铜边分区。
-                    border_radius: BorderRadius::all(px(3)), // 统一圆角。
-                }
-                BackgroundColor(colors::PANEL_BG_STRONG) // 强化暗墨底区分模型画布。
-                BorderColor::all(colors::COPPER_BORDER_WEAK) // 低对比铜边。
-                Children [
+        ]
+    }
+}
 
-                        AssetPreviewSubAssetSummaryText // 只显示Ready后的Scene与primitive真实数量。
-                        Text("") // 枚举进度另交底栏，初始不伪造属性数量。
-                        TextFont {
-                            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 支持中文诊断。
-                            font_size: px(8.6), // 次级摘要字号。
-                        }
-                        TextColor(colors::TEXT_MUTED) // 弱文字不抢画布焦点。
-                        Node {
-                            display: Display::None, // 完整目录采用后才显示真实属性。
-                            width: percent(100), // 长诊断在右栏自然换行。
-                            flex_shrink: 0.0, // 保持可读高度。
-                        }
-                    --
-
+/// 预览和复制始终作用于左树当前场景或图元；属性里没有可切换到其他对象的行。
+pub(super) fn subasset_properties() -> impl Scene {
+    bsn! {
+        AssetPreviewSubAssetPanel
+        Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: px(3) }
+        Children [
+            @reference_copy_button("预览所选", AssetPreviewAction::PreviewSelected)--
                         AssetPreviewSubAssetStatusText crate::ui::status_bar::PanelStatusText("模型目录") feathrise_editor_ui::feedback::GlobalPanelStatus
                         Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
                         TextColor(colors::TEXT_MUTED) Node { display: Display::None }
                     --
-                    @scene_row()-- // 固定默认Scene0入口。
-                    @primitive_row(0)-- // 第一槽。
-                    @primitive_row(1)-- // 第二槽。
-                    @primitive_row(2)-- // 第三槽。
-                    @primitive_row(3)-- // 第四槽。
-                    @primitive_row(4)-- // 第五槽。
-
-                        AssetPreviewSubAssetPagination // 多于五个primitive时显示固定分页行。
-                        Node {
-                            display: Display::None, // 单页不占高度。
-                            width: percent(100), // 三项在右栏横向排列。
-                            height: px(26), // 保留五槽候选20px，分页工具单独26px。
-                            flex_shrink: 0.0, // 不挤压操作入口。
-                            align_items: AlignItems::Center, // 页码与按钮同一基线。
-                            column_gap: px(3), // 紧凑间距。
-                        }
-                        Children [
-                            @subasset_page_button("上一组", AssetPreviewAction::PreviousPrimitivePage)-- // 首组点击保持零页。
-
-                                AssetPreviewPageText // 当前页码原位更新。
-                                Text("1/1") // 仅分页显示时进入布局。
-                                TextFont {
-                                    font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 数字仍使用项目字体。
-                                    font_size: px(8.6), // 次级信息字号。
-                                }
-                                TextColor(colors::TEXT_VALUE) // 浅绿值色。
-                                Node {
-                                    flex_grow: 1.0, // 居中占据剩余宽度。
-                                    min_width: px(0), // 极窄布局可收缩。
-                                }
-                                TextLayout::justify(Justify::Center) // 页码水平居中。
-                            --
-                            @subasset_page_button("下一组", AssetPreviewAction::NextPrimitivePage) // 末组点击保持末页。
-                        ]
-                    --
-
                         Node {
                             width: percent(100), // 主引用与复制按钮同行。
                             min_height: px(26), // 长路径允许自然增高但不低于复制按钮。
@@ -351,7 +200,6 @@ fn preview_chrome() -> impl Scene {
                             @reference_copy_button("复制材质", AssetPreviewAction::CopyMaterialReference) // 精确复制/std引用。
                         ]
 
-                ]
         ]
     }
 }

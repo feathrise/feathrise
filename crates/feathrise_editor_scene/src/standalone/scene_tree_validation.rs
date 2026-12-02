@@ -10,9 +10,9 @@ use crate::{
         external_files::platform_path,
         file_manager::{FileManagerState, FileRow},
         file_manager_validation::{mouse, move_cursor, pointer_click, right_click},
-        gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, PlacementTreeDrag,
-            SceneEditorGltfBrowserRowText, SceneTreeRootRow},
-        scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow, press_action_for_validation,
+        gltf_browser::{content::Kind, EditorGltfBrowserEntry, EditorGltfBrowserEntryKind, EditorGltfBrowserState, PlacementTreeDrag,
+            SceneEditorGltfBrowserList, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText, SceneTreeRootRow},
+        scene_context_menu::{SceneMenuAction, SceneObjectKey, SceneObjectRow, SceneObjectTarget, press_action_for_validation,
             visible_action_for_validation, visible_rename_controls_for_validation},
         scene_objects,
         scene_source_glb::{source_name_input_for_validation, source_position_field_for_validation},
@@ -82,7 +82,7 @@ pub(super) enum Step {
     SelectRoot { press: u8, frame: u8, before: [u32; 4] },
     RootFocused([u32; 4]),
     ExpandRoot(u8),
-    SelectMesh,
+    SelectMesh(u8),
     Verify,
     SourceSpace { index: usize, frame: u8 },
     VerifySourceSpace(usize),
@@ -304,7 +304,7 @@ pub(super) fn advance(
             }
         }
         Step::CubeProperties if selected == Some(cube) => {
-            if source_space_button(world, "应用").is_some() {
+            if named_button(world, "应用").is_some() {
                 request_screenshot(world, CUBE_PROPERTIES_SCREENSHOT)?;
                 *step = Step::CubePropertiesScreenshot;
             }
@@ -349,16 +349,15 @@ pub(super) fn advance(
             }
             if properties_show_path(world) && let Some(row) = scene_row(world, MODEL, false) {
                 let arrow = row_arrow(world, row)?;
-                *step = click_control(world, arrow, frame)?.map_or(Step::SelectMesh, Step::ExpandRoot);
+                *step = click_control(world, arrow, frame)?.map_or(Step::SelectMesh(0), Step::ExpandRoot);
             }
         }
-        Step::SelectMesh => {
+        Step::SelectMesh(frame) => {
             if selected != Some(MODEL) {
                 return Err("点击 GLB 展开箭头改变了名称选择".into());
             }
-            if let Some(row) = click_row(world, MODEL, true) {
-                *pulse = Some(row);
-                *step = Step::Verify;
+            if let Some(row) = scene_row(world, MODEL, true) && let Some(name) = row_name(world, row) {
+                *step = click_control(world, name, frame)?.map_or(Step::Verify, Step::SelectMesh);
             }
         }
         Step::Verify => {
@@ -372,14 +371,14 @@ pub(super) fn advance(
                 *step = if startup_enabled() {
                     let Some((_, active)) = source_position_field_for_validation(world) else { return Ok(None); };
                     if active != SOURCE_SPACES[0] { return Err("源网格默认坐标应为源 GLB".into()); }
-                    let Some(model) = scene_row(world, MODEL, false) else { return Ok(None); };
-                    let Some(mesh) = scene_row(world, MODEL, true) else { return Ok(None); };
-                    let Some(model_icon) = row_icon(world, model, GLB_ICON) else { return Ok(None); };
-                    let Some(mesh_icon) = row_icon(world, mesh, "icons/editor/tree_mesh.png") else { return Ok(None); };
-                    // 夹具经过一个不显示的变换节点，真实层级只增加一个可见缩进。
-                    let Some(offset) = tree_icon_offset(world, model_icon, mesh_icon) else { return Ok(None); };
-                    if (offset - 14.0).abs() >= 1.1 {
-                        return Err(format!("GLB 直属网格应缩进 14 个逻辑像素，实际为 {offset}"));
+                    if !source_hierarchy_visible(world)? { return Ok(None); }
+                    if world.resource::<crate::ui::sidebars::SceneEditorSidebarState>().right
+                        != crate::ui::sidebars::EditorRightSidebarTab::Scene {
+                        return Err("单击外部 GLB 源对象节点应显示场景坐标编辑栏".into());
+                    }
+                    let fields = crate::ui::asset_preview::validation_item_fields(world);
+                    if !fields.iter().any(|value| value == "CoordinateParent") || !fields.iter().any(|value| value == "Mesh0") {
+                        return Ok(None); // 公共摘要与坐标控件须同时呈现同一源对象。
                     }
                     Step::SourceSpace { index: 0, frame: 0 }
                 } else {
@@ -388,7 +387,7 @@ pub(super) fn advance(
             }
         }
         Step::SourceSpace { index, frame } => {
-            if let Some(button) = source_space_button(world, SOURCE_SPACES[index]) {
+            if let Some(button) = named_button(world, SOURCE_SPACES[index]) {
                 *step = click_control(world, button, frame)?.map_or(Step::VerifySourceSpace(index),
                     |frame| Step::SourceSpace { index, frame });
             }
@@ -429,17 +428,20 @@ pub(super) fn advance(
                 {
                     return Err("一次世界 X 提交应形成一笔源 GLB 编辑".into());
                 }
+                let pick = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+                if !matches!(pick.properties.as_ref().and_then(|p| p.local), Some(feathrise_editor_animation_model::request::GlbNodeTransform::Trs(pose))
+                    if (pose.translation.x - 1.25).abs() < 0.0001) { return Ok(None); }
                 *revision = session.revision;
                 *step = Step::OpenMeshApply(0);
             }
         }
         Step::OpenMeshApply(frame) => {
-            if let Some(button) = source_space_button(world, "应用") {
+            if let Some(button) = named_button(world, "应用") {
                 *step = click_control(world, button, frame)?.map_or(Step::ApplyMeshScale(0), Step::OpenMeshApply);
             }
         }
         Step::ApplyMeshScale(frame) => {
-            if let Some(button) = source_space_button(world, "缩放") {
+            if let Some(button) = named_button(world, "缩放") {
                 // 原点击在松手后的更新立即收起菜单，从释放请求起就等待业务回执。
                 *step = click_control(world, button, frame)?.filter(|frame| *frame < 3)
                     .map_or(Step::MeshScaleApplied, Step::ApplyMeshScale);
@@ -449,6 +451,8 @@ pub(super) fn advance(
             if session.revision != revision.wrapping_add(1)
                 || !matches!(session.undo.last(), Some(EditorCommand::SourceGlbsChanged { .. }))
             { return Err("应用和改名各应形成一笔源 GLB 编辑".into()); }
+            if *step == Step::MeshRenamed && !world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>()
+                .properties.as_ref().is_some_and(|properties| properties.name == RENAMED_NODE) { return Ok(None); }
             *revision = session.revision;
             *step = if *step == Step::MeshScaleApplied { Step::RenameMesh(0) } else { Step::DragPreview(0) };
         }
@@ -558,11 +562,7 @@ pub(super) fn advance(
         }
         Step::ChildFolderMenu(frame) => {
             let Some(row) = folder_row(world, RENAMED_FOLDER) else { return Ok(None); };
-            let (window, position) = pointer_context(world, row)?;
-            let mut pending = Some((position, frame));
-            *step = if right_click(world, &mut pending, window, position) {
-                Step::ChildFolderAction(0)
-            } else { Step::ChildFolderMenu(pending.unwrap().1) };
+            *step = right_click_tree(world, Some(row), row, frame)?.map_or(Step::ChildFolderAction(0), Step::ChildFolderMenu);
         }
         Step::ChildFolderAction(frame) => {
             if let Some(button) = visible_action_for_validation(world, SceneMenuAction::NewPlacementFolder)
@@ -603,13 +603,13 @@ pub(super) fn advance(
             *step = Step::ChosenGlb(frame);
         }
         Step::DragFolder { drop, frame } => {
-            let Some(source) = folder_row(world, RENAMED_FOLDER) else { return Ok(None); };
-            let target = match drop.parent() {
-                Some(name) => folder_row(world, name),
-                None => main_scene_row(world),
+            let point = match (frame, drop.parent()) {
+                (0 | 1, _) => folder_row(world, RENAMED_FOLDER),
+                (_, Some(name)) => folder_row(world, name),
+                (_, None) => main_scene_row(world),
             };
-            let Some(target) = target else { return Ok(None); };
-            *step = drag_tree_rows(world, source, target, frame)?
+            let Some(point) = point else { return Ok(None); };
+            *step = drag_tree_rows(world, point, frame)?
                 .map_or(Step::FolderDropped(drop), |frame| Step::DragFolder { drop, frame });
         }
         Step::FolderDropped(drop) => {
@@ -666,16 +666,7 @@ pub(super) fn advance(
         }
         Step::OpenMenu(frame) => {
             let Some(row) = scene_row(world, MODEL, true) else { return Ok(None); };
-            let position = world.get::<UiGlobalTransform>(row).ok_or("网格树行尚未布局")?.translation.as_dvec2();
-            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world)
-                .map_err(|_| "没有场景树验收窗口")?;
-            let mut pending = Some((position, frame));
-            // 经原窗口事件右击子网格，原菜单仍须确认冻结身份和实际悬停。
-            *step = if right_click(world, &mut pending, window, position) {
-                Step::ChooseLocate
-            } else {
-                Step::OpenMenu(pending.unwrap().1)
-            };
+            *step = right_click_tree(world, Some(row), row, frame)?.map_or(Step::ChooseLocate, Step::OpenMenu);
         }
         Step::ChooseLocate => {
             if let Some(button) = press_action_for_validation(world, SceneMenuAction::RevealGlb) {
@@ -841,14 +832,19 @@ fn request_screenshot(world: &mut World, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn source_space_button(world: &mut World, label: &str) -> Option<Entity> {
-    world.query::<(Entity, &Text)>().iter(world).filter(|(_, text)| text.0 == label)
-        .find_map(|(entity, _)| {
-            std::iter::successors(Some(entity), |entity| world.get::<ChildOf>(*entity).map(ChildOf::parent))
-                .find(|entity| world.get::<EditorButtonClick>(*entity).is_some()
-                    && world.get::<bevy::ui::InteractionDisabled>(*entity).is_none()
-                    && ui_visible(world, *entity))
-        })
+fn named_button(world: &mut World, label: &str) -> Option<Entity> {
+    let mut clipped = None;
+    for (entity, text, layout) in world.query::<(Entity, &Text, &ComputedNode)>().iter(world) {
+        if text.0 != label || layout.is_empty() { continue; }
+        let Some(button) = std::iter::successors(Some(entity), |entity| world.get::<ChildOf>(*entity).map(ChildOf::parent))
+            .find(|entity| world.get::<EditorButtonClick>(*entity).is_some()) else { continue; };
+        if world.get::<bevy::ui::InteractionDisabled>(button).is_some() { continue; }
+        if ui_visible(world, button) { return Some(button); }
+        clipped.get_or_insert(button);
+    }
+    // 公共 GLB 摘要位于属性前方。先将实际控件滚入可点区域，再由下一帧读取布局和点击。
+    super::reveal_property_control(world, clipped?).ok()?;
+    None
 }
 
 fn row_has_icon(world: &World, row: Entity, path: &str) -> bool {
@@ -880,12 +876,8 @@ fn branch_collapsed(world: &World, branch: &str) -> Result<bool, String> {
 }
 
 fn folder_row(world: &mut World, name: &str) -> Option<Entity> {
-    world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)| {
-        let target = row.0.as_ref()?;
-        (matches!(target.key, SceneObjectKey::Group { .. } | SceneObjectKey::PlacementFolder { .. })
-            && target.name == name && ui_visible(world, entity))
-            .then_some(entity)
-    })
+    tree_object_row(world, |target, _, _| matches!(target.key, SceneObjectKey::Group { .. } | SceneObjectKey::PlacementFolder { .. })
+        && target.name == name, |entry| matches!(&entry.kind, EditorGltfBrowserEntryKind::Group { name: group, .. } if group == name))
 }
 
 fn folder_rows_reparented(world: &World, drop: FolderDrop) -> bool {
@@ -910,11 +902,11 @@ fn row_name(world: &World, row: Entity) -> Option<Entity> {
         .find(|&child| world.get::<SceneEditorGltfBrowserRowText>(child).is_some() && ui_visible(world, child))
 }
 
-fn drag_tree_rows(world: &mut World, source: Entity, target: Entity, frame: u8) -> Result<Option<u8>, String> {
-    let (window, position) = pointer_context(world, if frame < 2 { source } else { target })?;
+fn drag_tree_rows(world: &mut World, point: Entity, frame: u8) -> Result<Option<u8>, String> {
+    let (window, position) = pointer_context(world, point)?;
     move_cursor(world, window, position);
     if frame == 1 {
-        if world.get::<feathrise_editor_ui::UiInteraction>(source) != Some(&feathrise_editor_ui::UiInteraction::Hovered) {
+        if world.get::<feathrise_editor_ui::UiInteraction>(point) != Some(&feathrise_editor_ui::UiInteraction::Hovered) {
             return Ok(Some(frame));
         }
         mouse(world, window, bevy::input::ButtonState::Pressed);
@@ -922,10 +914,10 @@ fn drag_tree_rows(world: &mut World, source: Entity, target: Entity, frame: u8) 
     if frame == 3 {
         let (fill, border) = crate::ui::scene_sidebar::tree_row_colors(false, true, feathrise_editor_ui::UiInteraction::None);
         // 普通悬停也会变色，等实际拖放状态采用该落点后再松开。
-        if !world.resource::<PlacementTreeDrag>().highlights(target)
+        if !world.resource::<PlacementTreeDrag>().highlights(point)
             || !drag_preview_visible(world)
-            || world.get::<BackgroundColor>(target).map(|color| color.0) != Some(fill)
-            || world.get::<BorderColor>(target) != Some(&border)
+            || world.get::<BackgroundColor>(point).map(|color| color.0) != Some(fill)
+            || world.get::<BorderColor>(point) != Some(&border)
         { return Ok(Some(frame)); }
         mouse(world, window, bevy::input::ButtonState::Released);
         return Ok(None);
@@ -946,8 +938,43 @@ fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<
     Ok(pending.map(|(_, next)| next))
 }
 
+#[derive(Resource)]
+struct TreeRightPress { position: bevy::math::DVec2, target: Option<(Entity, SceneObjectTarget)> }
+
+/// 从可见名称、图标或树空白处发送真实右键；菜单必须冻结鼠标按下时所指的那条行。
+fn right_click_tree(world: &mut World, row: Option<Entity>, hit: Entity, frame: u8) -> Result<Option<u8>, String> {
+    let (window, mut position) = pointer_context(world, hit)?;
+    if row.is_none() {
+        position.y += f64::from(world.get::<ComputedNode>(hit).ok_or("场景树尚未布局")?.size().y) * 0.5 - 14.0;
+    }
+    if frame == 1 {
+        let cursor = world.get::<Window>(window).and_then(Window::physical_cursor_position);
+        if cursor.map(Vec2::round) != Some(position.round().as_vec2()) || row.is_some_and(|entity|
+            world.get::<feathrise_editor_ui::UiInteraction>(entity) != Some(&feathrise_editor_ui::UiInteraction::Hovered)
+            || !world.get::<bevy::ui::RelativeCursorPosition>(entity).is_some_and(|cursor| cursor.cursor_over())) {
+            move_cursor(world, window, position);
+            return Ok(Some(frame)); // 滚动/展开会复用行；等真实窗口和两种命中都落到当前布局。
+        }
+        let target = row.map(|entity| world.get::<SceneObjectRow>(entity).and_then(|row| row.0.clone())
+            .map(|target| (entity, target)).ok_or("场景树右键按下时缺少目标行身份")).transpose()?;
+        world.insert_resource(TreeRightPress { position, target });
+    } else if frame > 1 {
+        position = world.resource::<TreeRightPress>().position;
+    }
+    let mut click = Some((position, frame));
+    if !right_click(world, &mut click, window, position) { return Ok(click.map(|(_, frame)| frame)); }
+    if let Some((entity, expected)) = world.remove_resource::<TreeRightPress>().and_then(|press| press.target) {
+        let frozen = world.resource::<crate::ui::scene_context_menu::SceneContextMenuState>().frozen_row();
+        if frozen != Some((entity, &expected)) {
+            return Err(format!("场景树右键 {position:?} 按下 {entity:?} {:?}，菜单冻结 {:?}",
+                expected.key, frozen.map(|(e, v)| (e, &v.key))));
+        }
+    }
+    Ok(None)
+}
+
 fn press_rename(world: &mut World, input: Entity, name: &str, frame: u8) -> Result<bool, String> {
-    let Some(button) = source_space_button(world, "确认名称") else { return Ok(false); };
+    let Some(button) = named_button(world, "确认名称") else { return Ok(false); };
     if frame == 0 { set_test_name(world, input, name)?; }
     click_control(world, button, frame)?;
     Ok(true)
@@ -981,18 +1008,111 @@ fn camera_pose(world: &World) -> [u32; 4] {
 }
 
 fn scene_row(world: &mut World, placement: &str, child: bool) -> Option<Entity> {
-    world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)| {
-        let target = row.0.as_ref()?;
-        matches!(&target.key, SceneObjectKey::Placement { id, mesh, .. }
-            if id == placement && mesh.is_some() == child && ui_visible(world, entity)
-                && mesh.as_ref().is_none_or(|mesh| mesh.mesh_name == MESH)).then_some(entity)
+    tree_object_row(world, |target, slot, browser| matches_placement_row(target, slot, browser, placement, child), |entry| {
+        if child { entry.selection.as_ref().is_some_and(|mesh| mesh.placement_id == placement && mesh.mesh_name == MESH) }
+        else { matches!(&entry.kind, EditorGltfBrowserEntryKind::Placement { placement_id, .. } if placement_id == placement) }
     })
 }
 
+fn matches_placement_row(target: &SceneObjectTarget, slot: &SceneEditorGltfBrowserRow,
+    browser: &EditorGltfBrowserState, placement: &str, child: bool,
+) -> bool {
+    matches!(&target.key, SceneObjectKey::Placement { id, mesh, .. }
+        if id == placement && mesh.is_some() == child && mesh.as_ref().is_none_or(|mesh| mesh.mesh_name == MESH)
+            && (!child || slot.mounted_row(browser, placement).and_then(|(index, raw)| index.get(raw))
+                .is_some_and(|row| row.kind == Kind::Node)))
+}
+
+/// 跟随与查找完成后，只观察已经滚入视区的真实行；验收不能替生产定位滚动。
+fn visible_scene_row(world: &mut World, placement: &str, child: bool) -> Option<Entity> {
+    let mut rows = world.query::<(Entity, &SceneObjectRow, &SceneEditorGltfBrowserRow)>();
+    let browser = world.resource::<EditorGltfBrowserState>();
+    rows.iter(world).find_map(|(entity, object, slot)|
+        (matches_placement_row(object.0.as_ref()?, slot, browser, placement, child) && ui_visible(world, entity))
+            .then_some(entity))
+}
+
+/// 树的可见区包含外层工具列表和内层虚拟行池。滚到当前已发布的目标，再点击其真实实体。
+fn tree_object_row(world: &mut World,
+    matches: impl Fn(&SceneObjectTarget, &SceneEditorGltfBrowserRow, &EditorGltfBrowserState) -> bool,
+    seek: impl Fn(&EditorGltfBrowserEntry) -> bool,
+) -> Option<Entity> {
+    let mut rows = world.query::<(Entity, &SceneObjectRow, &SceneEditorGltfBrowserRow, &Node)>();
+    let browser = world.resource::<EditorGltfBrowserState>();
+    let mut leading = None;
+    let pitch = crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH;
+    let target = rows.iter(world).find_map(|(entity, object, slot, node)| {
+        let index = slot.bound_entry(browser)?;
+        if let Val::Px(top) = node.top { leading = Some(top - index as f32 * pitch); }
+        matches(object.0.as_ref()?, slot, browser).then_some(entity)
+    });
+    let Some(target) = target else {
+        let index = browser.entries.iter().position(seek)?;
+        let top = leading? + index as f32 * pitch;
+        let mut lists = world.query_filtered::<(&ComputedNode, &mut ScrollPosition), With<SceneEditorGltfBrowserList>>();
+        let (view, mut scroll) = lists.single_mut(world).ok()?;
+        scroll.y = (top - view.size().y * view.inverse_scale_factor() * 0.5).max(0.);
+        return None;
+    };
+    reveal_tree_entity(world, target)
+}
+
+fn reveal_tree_entity(world: &mut World, target: Entity) -> Option<Entity> {
+    if ui_visible(world, target) { return Some(target); }
+    let y = world.get::<UiGlobalTransform>(target)?.translation.y;
+    let mut ancestor = target;
+    while let Some(parent) = world.get::<ChildOf>(ancestor) {
+        ancestor = parent.parent();
+        if world.get::<Node>(ancestor).is_none_or(|node| node.overflow.y != OverflowAxis::Scroll) { continue; }
+        let view = world.get::<ComputedNode>(ancestor)?;
+        let center = world.get::<UiGlobalTransform>(ancestor)?.translation.y;
+        let offset = y - center;
+        if offset.abs() > view.size().y * 0.5 {
+            let delta = offset * view.inverse_scale_factor();
+            world.get_mut::<ScrollPosition>(ancestor)?.y += delta;
+            break;
+        }
+    }
+    None
+}
+
+/// 沿实际 GLB 目录验证摆放、Scene0、变换父级、对象节点和网格数据行的图标逐级缩进。
+fn source_hierarchy_visible(world: &mut World) -> Result<bool, String> {
+    let Some(model) = scene_row(world, MODEL, false) else { return Ok(false); };
+    let Some(node) = scene_row(world, MODEL, true) else { return Ok(false); };
+    let mut slots = world.query::<(Entity, &SceneEditorGltfBrowserRow)>();
+    let browser = world.resource::<EditorGltfBrowserState>();
+    let Some((index, owner)) = world.get::<SceneEditorGltfBrowserRow>(node).and_then(|slot| slot.mounted_row(browser, MODEL))
+        else { return Ok(false); };
+    if index.parent(owner).and_then(|raw| index.get(raw)).is_none_or(|row| row.kind != Kind::Node || row.name != "CoordinateParent") {
+        return Err("源对象节点缺少夹具中的变换父级".into());
+    }
+    let mesh = (owner + 1..index.subtree_end(owner).unwrap()).find(|&raw| index.parent(raw) == Some(owner)
+        && index.get(raw).is_some_and(|row| matches!(row.kind, Kind::Mesh(_)) && row.name == MESH))
+        .ok_or("源对象下缺少夹具网格数据行")?;
+    let icons = std::iter::successors(Some(mesh), |&raw| index.parent(raw)).map(|raw| {
+        let (entity, _) = slots.iter(world).find(|(entity, slot)| slot.mounted_row(browser, MODEL)
+            .is_some_and(|(_, bound)| bound == raw) && ui_visible(world, *entity))?;
+        row_icon(world, entity, index.get(raw)?.kind.icon(false))
+    }).chain([row_icon(world, model, GLB_ICON)]);
+    let mut child = None;
+    for parent in icons {
+        let Some(parent) = parent else { return Ok(false); };
+        if let Some(child) = child {
+            let Some(offset) = tree_icon_offset(world, parent, child) else { return Ok(false); };
+            if (offset - crate::ui::scene_sidebar::TREE_INDENT).abs() >= 1.1 {
+                return Err(format!("源 GLB 相邻父子行应缩进 14 个逻辑像素，实际为 {offset}"));
+            }
+        }
+        child = Some(parent);
+    }
+    Ok(true)
+}
+
 fn main_scene_row(world: &mut World) -> Option<Entity> {
-    world.query_filtered::<(Entity, &SceneObjectRow), With<SceneTreeRootRow>>().iter(world).find_map(|(entity, row)| {
-        (matches!(row.0.as_ref()?.key, SceneObjectKey::MainSceneGlb) && ui_visible(world, entity)).then_some(entity)
-    })
+    let row = world.query_filtered::<(Entity, &SceneObjectRow), With<SceneTreeRootRow>>().iter(world).find_map(|(entity, row)|
+        matches!(row.0.as_ref()?.key, SceneObjectKey::MainSceneGlb).then_some(entity))?;
+    reveal_tree_entity(world, row)
 }
 
 fn file_window_shows_source(world: &mut World) -> Result<bool, String> {

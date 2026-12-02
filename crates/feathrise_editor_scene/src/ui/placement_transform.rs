@@ -611,8 +611,7 @@ pub(super) fn selected_target(
     browser: &crate::ui::gltf_browser::EditorGltfBrowserState, // 当前场景树完整实例选择。
     session: &crate::authoring::EditorAuthoringSession,        // 当前草稿与结构修订。
 ) -> Option<PlacementTransformTarget> {
-    if crate::ui::scene_source_glb::owns_selection(browser) { return None; }
-    let placement_id = browser.selected_placement_id.as_ref()?; // 根或子网格必须已经发布完整实例选择。
+    let placement_id = browser.transform_placement_id()?;
     let record_index =
         browser.placement_record_index(placement_id, session.placement_structure_revision)?; // 在途旧签名拒绝提供下标。
     let draft = session.draft.as_ref()?; // 没有权威草稿时不能编辑运行时根。
@@ -620,10 +619,10 @@ pub(super) fn selected_target(
         .placements
         .placements
         .get(record_index)
-        .filter(|record| record.id == *placement_id && record.editor.selectable() && !record.terrain_patch.as_ref().is_some_and(|p| p.sculpted_volume))?; // 保护对象只能从管理入口恢复，自动体积源仍由地形工具维护。
+        .filter(|record| record.id == placement_id && record.editor.selectable() && !record.terrain_patch.as_ref().is_some_and(|p| p.sculpted_volume))?; // 保护对象只能从管理入口恢复，自动体积源仍由地形工具维护。
     Some(PlacementTransformTarget {
         scene_id: draft.scene_id.clone(),       // 冻结当前场景身份。
-        placement_id: placement_id.clone(), // 单次边沿拥有短稳定ID。
+        placement_id: placement_id.to_owned(), // 单次边沿拥有短稳定ID。
         record_index,                       // 后续Changed不扫描Vec。
         structure_revision: session.placement_structure_revision, // 结构变化立即失败关闭。
         authoring_revision: session.revision, // 字符输入只接受同一作者修订。

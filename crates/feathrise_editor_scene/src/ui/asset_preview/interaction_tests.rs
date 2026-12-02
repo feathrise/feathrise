@@ -7,6 +7,24 @@ use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}; // �
 use bevy::asset::AssetPlugin; // 提供生产AssetServer但不启动窗口或渲染器。
 use bevy::world_serialization::WorldAsset; // 构造最小Scene0内容句柄。
 
+/// 这些回归隔离预览操作；所选目标沿用生产文件索引对图元行的属性和身份解析。
+pub(in crate::ui::asset_preview) fn inspect_primitive(world: &mut World, path: &str, id: AssetPreviewPrimitiveId) {
+    use crate::ui::gltf_browser::content::{self, Kind};
+    use feathrise_editor_animation_model::request::GlbTreeSelection;
+    let mut meshes = vec![serde_json::json!({}); id.mesh + 1];
+    meshes[id.mesh] = serde_json::json!({"primitives": vec![serde_json::json!({}); id.primitive + 1]});
+    let json = serde_json::to_vec(&serde_json::json!({"meshes": meshes})).unwrap();
+    let index = content::decode(&json, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let raw = (0..index.len()).find(|&raw| index.get(raw).is_some_and(|row|
+        matches!(row.kind, Kind::Primitive { mesh } if mesh == id.mesh) && row.index == id.primitive)).unwrap();
+    world.init_resource::<crate::ui::asset_preview::DocumentState>();
+    let path = world.resource::<crate::ui::asset_preview::DocumentState>().asset_root().join(path);
+    world.init_resource::<GlbTreeSelection>();
+    let mut tree = world.resource_mut::<GlbTreeSelection>();
+    tree.select(path, index.get(raw).unwrap().content_item(), false, false, false);
+    tree.properties = index.properties(raw);
+}
+
 /// 创建一个默认Scene0模型预览会话。
 fn state() -> AssetPreviewState {
     AssetPreviewState {
@@ -25,10 +43,10 @@ fn state() -> AssetPreviewState {
 fn scene_and_primitive_references_are_complete() {
     let mut state = state(); // 初始完整Scene0。
     assert_eq!(
-        primary_reference(&state).as_deref(),
-        Some("models/tree.glb#Scene0")
+        primary_reference("models/tree.glb", AssetPreviewModelTarget::Scene0),
+        "models/tree.glb#Scene0"
     ); // 多Scene文件也只声明当前第零Scene。
-    assert!(selected_material_reference(&state).is_none()); // Scene0没有唯一材质可复制。
+    assert!(selected_material_reference("models/tree.glb", AssetPreviewModelTarget::Scene0, None).is_none());
     let choice = AssetPreviewPrimitiveChoice {
         id: AssetPreviewPrimitiveId {
             mesh: 2,      // 真实Mesh编号。
@@ -38,14 +56,15 @@ fn scene_and_primitive_references_are_complete() {
         requires_skinning: false, // 静态引用仍可成为当前单体。
     };
     let model = state.model.as_mut().unwrap(); // 当前唯一模型会话。
-    model.target = AssetPreviewModelTarget::Primitive(choice.id); // 模拟作者明确选择。
-    model.selected_primitive = Some(choice); // 冻结材质身份。
+    model.catalog.phase = AssetPreviewCatalogPhase::Ready;
+    model.catalog.choices.push(choice);
+    let target = AssetPreviewModelTarget::Primitive(choice.id);
     assert_eq!(
-        primary_reference(&state).as_deref(),
-        Some("models/tree.glb#Mesh2/Primitive1")
+        primary_reference("models/tree.glb", target),
+        "models/tree.glb#Mesh2/Primitive1"
     ); // 主引用精确到单体。
     assert_eq!(
-        selected_material_reference(&state).as_deref(),
+        selected_material_reference("models/tree.glb", target, choice.material).as_deref(),
         Some("models/tree.glb#Material3/std")
     ); // 材质引用使用Bevy 0.19 StandardMaterial标签。
 }
@@ -62,10 +81,10 @@ fn missing_explicit_material_uses_default_material_reference() {
         requires_skinning: false, // 默认材质与是否蒙皮相互独立。
     };
     let model = state.model.as_mut().unwrap(); // 当前唯一模型会话。
-    model.target = AssetPreviewModelTarget::Primitive(choice.id); // 切成单体。
-    model.selected_primitive = Some(choice); // 保留默认材质事实。
+    model.catalog.phase = AssetPreviewCatalogPhase::Ready;
+    model.catalog.choices.push(choice);
     assert_eq!(
-        selected_material_reference(&state).as_deref(),
+        selected_material_reference("models/tree.glb", AssetPreviewModelTarget::Primitive(choice.id), choice.material).as_deref(),
         Some("models/tree.glb#DefaultMaterial/std")
     ); // 不猜Material0。
 }
@@ -112,8 +131,9 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
     let mut sidebar = SceneEditorSidebarState::default(); // 默认页签状态。
     sidebar.right = EditorRightSidebarTab::Assets; // 显示真实资产页。
     app.insert_resource(sidebar); // 输入资格完整。
+    inspect_primitive(app.world_mut(), "models/tree.glb", choice.id);
     app.world_mut().spawn((
-        AssetPreviewAction::ShowPrimitive(0), // 点击当前页第一固定槽。
+        AssetPreviewAction::PreviewSelected,
         feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed,                 // 本帧按下边沿。
     ));
     app.finish(); // 完成AssetPlugin加载器注册。
@@ -154,8 +174,9 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
             *phase = AssetPreviewPhase::Ready; // 模拟单体显示完成。
         }
     }
+    app.world_mut().resource_mut::<feathrise_editor_animation_model::request::GlbTreeSelection>().clear();
     app.world_mut().spawn((
-        AssetPreviewAction::ShowScene0, // 作者明确切回完整场景。
+        AssetPreviewAction::PreviewSelected, // 文件主体的预览恢复完整场景。
         feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed,           // 新按钮实体提供独立Changed边沿。
     ));
     app.update(); // 执行Scene0恢复并回收单体。
@@ -222,9 +243,10 @@ fn skinned_primitive_selection_is_rejected_before_scene0_is_hidden() {
     let mut sidebar = SceneEditorSidebarState::default(); // 建立右栏会话。
     sidebar.right = EditorRightSidebarTab::Assets; // 只有资产页接受子资产点击。
     app.insert_resource(sidebar); // 发布输入资格。
+    inspect_primitive(app.world_mut(), "models/tree.glb", choice.id);
     app.world_mut().spawn((
         // 生成一次真实Pressed边沿。
-        AssetPreviewAction::ShowPrimitive(0), // 点击当前页第一行蒙皮primitive。
+        AssetPreviewAction::PreviewSelected,
         feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed,                 // 本帧触发生产动作处理。
     )); // UI实体本身不携带任何资产数据。
     app.finish(); // 完成AssetPlugin加载器注册。

@@ -64,7 +64,7 @@ fn vertical_plane_drag_moves_two_axes_and_preserves_the_unselected_axis() {
         let grab = corners[0].lerp(corners[2], 0.5);
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
         step(&mut app, node, camera.project(grab).unwrap());
-        assert_eq!(app.world().resource::<PlacementMoveState>().drag.as_ref().map(|drag| drag.handle), Some(plane.move_handle()));
+        assert_eq!(app.world().resource::<PlacementMoveState>().drag.as_ref().map(|drag| drag.handle), Some(MoveHandle::from(plane)));
         let target = camera.project(grab + delta).unwrap();
         step(&mut app, node, target);
         assert_eq!(draft_record(&app), &before);

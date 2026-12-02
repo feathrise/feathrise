@@ -30,7 +30,8 @@ pub(super) fn target_from_selection(
     target: &SceneObjectTarget, selection: &PlacementSelectionSet,
     browser: &EditorGltfBrowserState, session: &EditorAuthoringSession,
 ) -> Option<BatchTarget> {
-    let SceneObjectKey::Placement { id, .. } = &target.key else { return None; };
+    // 选集保存的是完整摆放。源文件内的节点即使属于已选摆放，也有自己的菜单。
+    let SceneObjectKey::Placement { id, mesh: None, .. } = &target.key else { return None; };
     if selection.members.len() < 2 || !selection.ready_for(session) || !selection.contains(id)
         || !browser.placement_index_ready(session.placement_structure_revision)
     { return None; }

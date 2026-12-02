@@ -8,11 +8,11 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         asset_preview::{
-            AssetPreviewState, AssetTreeEyes, AssetViewportTreeSelection, OpenAssetPreview,
-            gltf_tree::{Branch, Slot, TreeView},
+            AssetPreviewState, AssetTreeEyes, AssetViewportTreeSelection, DocumentState, OpenAssetPreview,
+            gltf_tree::{Branch, Slot, TreeView, validation_file_index},
             types::{AssetPreviewCamera, AssetPreviewCanvas},
         },
-        gltf_browser::SceneTreeRootRow,
+        gltf_browser::{SceneTreeRootRow, content::Kind},
         scene_sidebar::{TreeRowToggle, TreeToggleControl},
         sidebars::SceneEditorSidebarState,
     },
@@ -104,7 +104,8 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                 let (live, index, offset, _) = slot.bound?;
                 (live == revision && raw == index && ui_visible(world, entity)).then_some(offset)
             });
-            if !visible.is_some_and(|offset| world.run_system_cached_with(selected_row, (raw, offset, MESH)).unwrap_or(false)) {
+            if !matches!(source_kind(world, raw), Some(Kind::Mesh(_)))
+                || !visible.is_some_and(|offset| world.run_system_cached_with(selected_row, (raw, offset, MESH)).unwrap_or(false)) {
                 return Ok(None);
             }
             Step::EyeAction { case: 0, frame: 0 }
@@ -168,8 +169,8 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                 let (current, raw, offset, _) = slot.bound?;
                 (current == revision && ui_visible(world, entity)).then_some((raw, offset))
             }).collect();
-            if !rows.into_iter().any(|(raw, offset)| world.run_system_cached_with(selected_row,
-                (raw, offset, SEARCH_NODE)).unwrap_or(false)) { return Ok(None); }
+            if !rows.into_iter().any(|(raw, offset)| source_kind(world, raw) == Some(Kind::Node)
+                && world.run_system_cached_with(selected_row, (raw, offset, SEARCH_NODE)).unwrap_or(false)) { return Ok(None); }
             let raw = world.resource::<AssetViewportTreeSelection>().raw;
             // 恢复原场景标签，后续保存仍使用场景作者入口。
             crate::standalone::viewport_projection::return_from_central_glb(world);
@@ -179,6 +180,12 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         }
     };
     Ok(None)
+}
+
+/// 同名的节点、网格或图元沿用公共行池；用当前文件的目录确认实际选中类型。
+fn source_kind(world: &World, raw: usize) -> Option<Kind> {
+    let path = world.resource::<DocumentState>().asset_root().join(ASSET_PATH);
+    Some(validation_file_index(world, &path)?.get(raw)?.kind)
 }
 
 fn current_tree(tree: TreeView) -> Option<(bool, u64)> {

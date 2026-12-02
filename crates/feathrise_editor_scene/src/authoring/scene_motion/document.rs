@@ -3,6 +3,12 @@
 use super::*;
 use bevy::gltf::gltf::binary::Glb;
 use feathrise_editor_animation_model::data::new_scene_clip_id;
+use crate::ui::gltf_browser::{main_file::MainFile, mounted::MountedFile};
+
+#[path = "clip_directory.rs"]
+mod directory;
+use directory::ClipDirectory;
+pub(crate) use directory::SceneTreeClip;
 
 const CLIP_ID: &str = "feathrise_clip_id";
 const DRAFTS: &str = "feathrise_scene_animation_drafts";
@@ -56,7 +62,8 @@ pub struct SceneMotionClipChange {
 pub(crate) struct SceneMotionDocument {
     clips: Vec<SceneClip>,
     active: Option<usize>,
-    foreign_names: Arc<[String]>,
+    directory: ClipDirectory,
+    file: Option<Arc<MainFile>>,
     /// 已读取的文件提供索引和再绑定依据，删除草稿仍须移除对应的原片段。
     original: Arc<BTreeMap<String, EditableClip>>,
     has_saved_animation: bool,
@@ -72,13 +79,15 @@ impl SceneMotionDocument {
         bytes: Vec<u8>,
         placements: &ScenePlacementsAsset,
     ) -> Result<Self, String> {
+        let file = MountedFile::from_bytes(path, &bytes)?;
         let glb = AnimationDocument::from_glb_bytes(path, bytes)?;
         let ids = placements
             .placements
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        let nodes = placement_nodes(&glb, &ids);
+        let (scene, nodes) = glb.inspect_glb(|json, _| (default_scene(json), placement_nodes(json, &ids)));
+        let file = MainFile::new(file, scene, &nodes);
         let mut clips = Vec::new();
         let mut original = BTreeMap::new();
         let owned: Vec<_> = glb
@@ -97,11 +106,6 @@ impl SceneMotionDocument {
             owned
         };
         let editable_slots: HashSet<_> = candidates.iter().map(|clip| clip.source_index).collect();
-        let foreign_names = glb.inspect_glb(|json, _| {
-            foreign_names(&json["animations"], |index, _| {
-                editable_slots.contains(&index)
-            })
-        });
         for clip in candidates {
             let index = clip.source_index;
             let id = glb
@@ -162,11 +166,13 @@ impl SceneMotionDocument {
             clips.push(item);
         }
         let active = (!clips.is_empty()).then_some(0);
-        let has_saved_animation = !editable_slots.is_empty() || !foreign_names.is_empty();
+        let directory = ClipDirectory::from_file(&file, &original, &clips);
+        let has_saved_animation = !editable_slots.is_empty() || directory.foreign_count() != 0;
         Ok(Self {
             clips,
             active,
-            foreign_names,
+            file: Some(file),
+            directory,
             original: Arc::new(original),
             has_saved_animation,
             available: true,
@@ -185,14 +191,40 @@ impl SceneMotionDocument {
         self.clips.len()
     }
     pub(crate) fn foreign_clip_count(&self) -> usize {
-        self.foreign_names.len()
+        self.directory.foreign_count()
     }
-    pub(crate) fn foreign_clip_at(&self, index: usize) -> Option<&str> {
-        self.foreign_names.get(index).map(String::as_str)
+    pub(crate) fn foreign_clip_by_source(&self, source: usize) -> Option<&str> {
+        self.directory.foreign_by_source(source)
+    }
+    pub(crate) fn main_file(&self) -> Option<&Arc<MainFile>> { self.file.as_ref() }
+    pub(crate) fn tree_clip_count(&self) -> usize { self.directory.len() }
+    pub(crate) fn tree_clip_at(&self, visible: usize) -> Option<SceneTreeClip<'_>> {
+        self.directory.at(visible, &self.clips)
     }
     pub(crate) fn clip_at(&self, index: usize) -> Option<(&str, &str)> {
         let clip = self.clips.get(index)?;
         Some((&clip.id, &clip.name))
+    }
+
+    /// 已保存片段沿用文件目录字段；场景改帧或尚未落盘时从当前作者轨道读取身份和时长。
+    pub(crate) fn tree_clip_properties(&self, index: usize) -> Option<(Option<usize>, feathrise_editor_animation_model::request::GlbTreeProperties)> {
+        use feathrise_editor_animation_model::request::GlbTreeProperties;
+        let clip = self.clips.get(index)?;
+        let source = self.original.get(&clip.id).map(|original| original.source_index);
+        let duration = format!("{:.3} 秒", clip.timing.duration_seconds);
+        let mut properties = source.filter(|_| !clip.keys_changed)
+            .and_then(|raw| self.file.as_ref()?.clip_properties(raw))
+            .unwrap_or_else(|| GlbTreeProperties {
+                name: clip.name.clone(), kind: "动画片段", section: "片段属性", local: None,
+                fields: vec![("时长", String::new()), ("摆放轨道", format!("{} 条", clip.tracks.len())),
+                    ("片段 ID", clip.id.clone())], action: Some(feathrise_editor_animation_model::request::GlbTreeAction::OpenClip),
+            });
+        properties.name.clone_from(&clip.name);
+        if let Some((_, time)) = properties.fields.iter_mut().find(|(key, _)| *key == "时长") { *time = duration; }
+        Some((source, properties))
+    }
+    pub(crate) fn tree_properties_for(&self, id: &str) -> Option<(Option<usize>, feathrise_editor_animation_model::request::GlbTreeProperties)> {
+        self.tree_clip_properties(self.index(id)?)
     }
     pub(crate) fn clips(&self) -> impl Iterator<Item = (&str, &str)> {
         self.clips
@@ -347,6 +379,7 @@ impl SceneMotionDocument {
     fn add(&mut self, clip: SceneClip) -> SceneMotionClipChange {
         let index = self.clips.len();
         self.clips.push(clip.clone());
+        self.directory.inserted(index, None);
         self.active = Some(index);
         self.dirty = true;
         SceneMotionClipChange {
@@ -419,6 +452,7 @@ impl SceneMotionDocument {
         })
     }
     fn remove_at(&mut self, index: usize) -> SceneClip {
+        self.directory.removed(index);
         self.active = self.active.and_then(|active| {
             if active == index {
                 None
@@ -442,6 +476,7 @@ impl SceneMotionDocument {
                 *active += usize::from(*active >= change.index);
             }
             self.clips.insert(change.index, change.clip.clone());
+            self.directory.inserted(change.index, self.original.get(&change.clip.id).map(|clip| clip.source_index));
             self.active = self.active.or(Some(change.index));
             self.dirty = true;
         } else {
@@ -465,7 +500,7 @@ impl SceneMotionDocument {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        let nodes = placement_nodes(&glb, &ids);
+        let (scene, nodes) = glb.inspect_glb(|json, _| (default_scene(json), placement_nodes(json, &ids)));
         let target_nodes: BTreeMap<_, _> = nodes
             .iter()
             .map(|(&node, id)| (id.as_str(), node))
@@ -594,11 +629,6 @@ impl SceneMotionDocument {
                 if saved.has_saved_animation {
                     root.insert("animations".into(), Value::Array(animations));
                 }
-                saved.foreign_names = root.get("animations").map_or_else(Arc::default, |entries| {
-                    foreign_names(entries, |_, entry| {
-                        entry["extras"][OWNER].as_bool() == Some(true)
-                    })
-                });
 
                 for (node, collider) in colliders {
                     if let Some(extras) = json["nodes"][node]["extras"].as_object_mut() {
@@ -647,16 +677,22 @@ impl SceneMotionDocument {
                 Ok(())
             },
         )?;
+        let file = MainFile::new(MountedFile::from_bytes(path, &bytes)?, scene, &nodes);
+        saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
+        saved.file = Some(file);
         Ok((bytes, saved))
     }
 
-    /// 没有作者片段时，删除摆放仍可能让只读动画失去所有通道。
-    pub(crate) fn refresh_foreign_clips(&self, bytes: &[u8]) -> Result<Self, String> {
+    /// 即使文件没有动画，保存后的节点、网格及灯光目录也必须与实际写出的 GLB 同步。
+    pub(crate) fn refresh_file(&self, path: &Path, bytes: &[u8], placements: &ScenePlacementsAsset) -> Result<Self, String> {
         let glb = Glb::from_slice(bytes).map_err(|error| error.to_string())?;
         let json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
         let mut saved = self.clone();
-        saved.foreign_names = foreign_names(&json["animations"], |_, _| false);
-        saved.has_saved_animation = !saved.foreign_names.is_empty();
+        let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
+        let file = MainFile::new(MountedFile::from_bytes(path, bytes)?, default_scene(&json), &placement_nodes(&json, &ids));
+        saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
+        saved.has_saved_animation = file.animation_names().next().is_some();
+        saved.file = Some(file);
         Ok(saved)
     }
 
@@ -689,22 +725,6 @@ impl SceneMotionDocument {
             })
             .collect()
     }
-}
-
-fn foreign_names(animations: &Value, editable: impl Fn(usize, &Value) -> bool) -> Arc<[String]> {
-    animations
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter(|(index, entry)| !editable(*index, entry))
-        .map(|(index, entry)| {
-            entry["name"]
-                .as_str()
-                .filter(|name| !name.trim().is_empty())
-                .map_or_else(|| format!("动画 {}", index + 1), str::to_owned)
-        })
-        .collect()
 }
 
 fn valid_text(text: &str) -> bool {

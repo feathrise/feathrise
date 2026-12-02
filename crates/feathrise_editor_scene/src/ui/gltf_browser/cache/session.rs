@@ -18,7 +18,6 @@ use crate::resources::SceneEditorState; // F12关闭时立即撤下公开浏览�
 fn has_live_browser_session(state: &EditorGltfBrowserState) -> bool {
     state.initialized
         || state.signature_build.is_some()
-        || state.scene_build.is_some()
         || state.entries_build.is_some()
         || !state.assets.is_empty()
         || !state.entries.is_empty()
@@ -45,8 +44,10 @@ fn sync_selection_validation_demand(session: &EditorAuthoringSession, state: &mu
     let scene = session.draft.as_ref().map(|draft| draft.scene_id.as_str());
     let same_scene = scene.is_some() && scene == state.observation.draft_scene_id.as_deref();
     if same_scene && !state.placement_index_ready(session.placement_structure_revision) { return; }
-    let path = state.selection.as_ref().filter(|_| same_scene).and_then(|selection| {
-        let index = state.placement_record_indices.get(&selection.placement_id)?;
+    let instance = state.picked_file.as_ref().and_then(|row| row.instance.as_ref())
+        .or_else(|| state.selection.as_ref().map(|selection| &selection.placement_id));
+    let path = instance.filter(|_| same_scene).and_then(|instance| {
+        let index = state.placement_record_indices.get(instance)?;
         let placement = state.signature.get(*index)?;
         placement.asset_target.is_scene0().then_some(&placement.asset_path)
     });
@@ -58,18 +59,41 @@ fn sync_selection_validation_demand(session: &EditorAuthoringSession, state: &mu
     if let Some(path) = next { state.asset_demand_changes.insert(path); }
 }
 
+/// 文件换代时同时核对公共属性、网格绑定及视口归属，失踪的只读行不能回退成一次摆放点击。
+pub(super) fn reload_file_selection(state: &mut EditorGltfBrowserState, released_source_pick: bool) -> bool {
+    let Some(old) = state.picked_file.as_ref().filter(|row| !row.current(state)) else { return false };
+    let next = old.reloaded(state, released_source_pick);
+    if let Some(row) = &next {
+        state.selection = row.mesh_selection(row.instance.as_ref().is_some_and(|id| state.duplicate_placement_ids.contains(id)));
+    } else {
+        state.selected_placement_id = None;
+        state.selection = state.selection.take().and_then(|mesh| {
+            let placement = state.signature.get(*state.placement_record_indices.get(&mesh.placement_id)?)?;
+            if !placement.owns_water_binding(&mesh) { return None; }
+            super::super::helpers::revalidate_selection(state, mesh, &state.duplicate_placement_ids)
+        });
+    }
+    state.picked_file = next;
+    state.clip_target = None;
+    true
+}
+
 /// 草稿结构、展开需求、相关Scene0事件或有界加载队列驱动浏览缓存更新。
 pub(crate) fn refresh_gltf_browser_cache(
     session: Res<EditorAuthoringSession>, // 数值拖动Changed只做O(1)观察。
     editor: Res<SceneEditorState>,          // F12关闭时立即撤下浏览公开状态。
     standalone: Option<Res<crate::standalone::StandaloneEditorMode>>,
     asset_server: Res<AssetServer>,       // 建立强Scene0句柄并解析Mesh子资产标签。
-    world_assets: Res<Assets<WorldAsset>>, // 完整加载后只读一个`WorldAsset.world`。
     mut scene_events: feathrise_scene_core::residency::ResidentAssetEventReader<WorldAsset>, // 热更事件按固定预算消费。
     mut state: ResMut<EditorGltfBrowserState>, // 活动树与最多两代退役数据。
     objects: Option<Res<crate::ui::scene_objects::SceneObjectState>>,
+    animation: Option<Res<crate::ui::asset_preview::AnimationEditorState>>,
+    documents: Option<Res<crate::ui::asset_preview::DocumentState>>,
+    mut selection: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
+    mut commands: Commands,
 ) {
     state.retirement.advance_frame(); // 无论F12开关状态，每帧只推进一次固定析构预算。
+    state.retirement.flush(&mut commands);
 
     // 嵌入试玩只隐藏作者呈现，仍属于同一作者会话；选择、展开和稳定索引不得因此退役。
     // 隐藏期间仍按原固定预算维护热更/签名，真正关闭或退出场景继续走原退役路径。
@@ -78,6 +102,7 @@ pub(crate) fn refresh_gltf_browser_cache(
         if has_live_browser_session(&state) {
             release_browser_session(&mut state); // 对外状态同帧为空，大容器进入预留关闭槽。
         }
+        super::file::poll(&mut state, animation.as_deref());
         return;
     }
 
@@ -90,19 +115,56 @@ pub(crate) fn refresh_gltf_browser_cache(
         return; // 上次关闭尚未清完时不启动新会话，反复开关也不会生成第三退役代。
     }
 
+    let previous = state.picked_file.as_ref().map(|row| row.file.clone());
     let invalidated = collect_invalidated_paths(&mut scene_events, &mut state);
     let mut entries_changed = invalidate_cached_paths(&mut state, invalidated);
+    if let Some(draft) = session.draft.as_ref()
+        && state.observation.draft_scene_id.as_deref() == Some(draft.scene_id.as_str())
+        && state.set_main_file(draft.motion.main_file())
+    {
+        if let Some(path) = state.main_glb_path.clone().filter(|path| state.assets.contains_key(path)) {
+            invalidate_cached_paths(&mut state, std::collections::BTreeSet::from([path]));
+        }
+        entries_changed = true; // 仅更新主 GLB 内容的保存不会改变摆放签名。
+    }
     let source_edits = session.draft.as_ref().map(|draft| &draft.source_glb_edits);
-    if source_edits.is_some_and(|edits| state.source_glb_edits.verify_current(edits).is_err()) {
-        state.source_glb_edits = source_edits.unwrap().clone();
+    let mut released_source_pick = false;
+    if source_edits.map_or(!state.source_glb_edits.0.is_empty(), |edits| state.source_glb_edits.verify_current(edits).is_err()) {
+        let previous = std::mem::replace(&mut state.source_glb_edits, source_edits.cloned().unwrap_or_default());
+        released_source_pick = state.picked_file.as_ref().is_some_and(|row| row.instance.as_ref()
+            .and_then(|id| state.placement_asset_paths.get(id)).and_then(|path| previous.version(path))
+            .is_some_and(|version| std::sync::Arc::ptr_eq(&version.file, &row.file)));
+        if !previous.0.is_empty() { state.retirement.retire(previous); }
         entries_changed = true; // 未保存节点层级与文件更改原子显示。
     }
     sync_selection_validation_demand(&session, &mut state);
     entries_changed |= process_asset_demand_budget(&mut state, &asset_server);
-    entries_changed |= process_loading_budget(&mut state, &asset_server, &world_assets);
+    let root = documents.as_ref().map(|doc| doc.asset_root()).filter(|path| !path.as_os_str().is_empty())
+        .map(std::borrow::Cow::Borrowed).unwrap_or_else(|| std::borrow::Cow::Owned(crate::authoring::workspace_asset_root()));
+    if let Some(path) = state.standalone_path.as_ref()
+        && let Some(cached) = state.assets.get(path)
+        && cached.phase != super::CachedGltfAssetPhase::Loading
+        && !cached.draft_matches(animation.as_ref().and_then(|state| state.sessions.get(&root.join(path))).map(|s| &s.document))
+    {
+        let invalidated = std::collections::BTreeSet::from([path.clone()]);
+        entries_changed |= invalidate_cached_paths(&mut state, invalidated);
+    }
+    entries_changed |= process_loading_budget(&mut state, animation.as_deref(), &root);
     if entries_changed {
         request_visible_entries_rebuild(&mut state); // 同一Update只递增一次行修订。
     }
     synchronize_signature_build(&session, session.is_changed(), &mut state, objects.as_deref()); // 完成时会自行请求新结构行树。
     advance_visible_entries_build(&mut state); // 稳定时O(1)，在途时受操作、行、路径和字符四重预算。
+    if reload_file_selection(&mut state, released_source_pick) && !state.outside_scene_tab
+        && let Some(row) = &state.picked_file
+        && let Some(pick) = selection.as_mut().filter(|pick| pick.path.as_ref() == Some(&row.file.path))
+    {
+        row.file.index.refresh_properties(Some(row.raw), pick);
+    }
+    if state.picked_file.is_none() && !state.outside_scene_tab && let Some(file) = &previous
+        && let Some(selection) = selection.as_mut().filter(|selection| selection.path.as_ref() == Some(&file.path))
+    {
+        selection.clear(); // 文件已换代，不把旧行号的属性或打开按钮留给同位置的新对象。
+    }
+    if let Some(previous) = previous { state.retirement.release_file(previous); }
 }

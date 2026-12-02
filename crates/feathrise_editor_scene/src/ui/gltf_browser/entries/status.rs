@@ -13,8 +13,7 @@ pub(super) fn idle_status(state: &EditorGltfBrowserState) -> String {
     let loading = state.loading_asset_count; // 生命周期切换时O(1)维护，不为状态摘要扫描全部缓存。
     let failed = state.failed_asset_count; // 失败数直接提示作者检查GLB。
     if state.assets.is_empty() {
-        return format!("场景对象{}{}", state.source_placement_count,
-            if state.truncated { " · 部分网格路径不可引用" } else { "" });
+        return format!("场景对象{}", state.source_placement_count);
     } // 内置网格没有外部文件加载门，不显示虚假的GLB 0/0状态；仅使用已维护的O(1)计数。
     let ready = state
         .assets
@@ -22,7 +21,7 @@ pub(super) fn idle_status(state: &EditorGltfBrowserState) -> String {
         .saturating_sub(loading)
         .saturating_sub(failed); // 生命周期枚举只有三态。
     format!(
-        "场景对象{} · 展开{} · GLB {ready}/{}就绪{}{}{}",
+        "场景对象{} · 展开{} · GLB {ready}/{}就绪{}{}",
         state.source_placement_count,
         state.expanded_placements.len(),
         state.assets.len(),
@@ -35,11 +34,6 @@ pub(super) fn idle_status(state: &EditorGltfBrowserState) -> String {
             format!(" · {failed}失败")
         } else {
             String::new()
-        },
-        if state.truncated {
-            " · 部分网格路径不可引用"
-        } else {
-            ""
         },
     ) // 全部字段都是稳定帧O(1)维护的计数，不扫描签名、缓存或可见行。
 }

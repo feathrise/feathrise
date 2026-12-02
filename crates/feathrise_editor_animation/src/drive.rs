@@ -224,6 +224,7 @@ pub(super) fn drive(
                         let mut channels_changed = false;
                         let document = Arc::new(document);
                         let fps = state.fps;
+                        let tool = state.pose_tool;
                         let retired = if let Some(session) = state.sessions.get_mut(&work.path) {
                             let previous = std::mem::replace(&mut session.document, document);
                             let previous_metadata = metadata.map(|next| std::mem::replace(&mut session.metadata, next));
@@ -235,6 +236,8 @@ pub(super) fn drive(
                                 _ => None,
                             };
                             let renamed_clip = matches!(applied_edit, Some(Edit::RenameClip { .. }));
+                            let pose_bone = session.selected_node.filter(|_| session.clip == target.0
+                                && matches!(applied_edit, Some(Edit::Channels { preserve_pose_bone: true, .. })));
                             let resized = match applied_edit {
                                 Some(Edit::Channels { duration: Some(change), .. }) => Some(if matches!(action, PendingAction::Undo) {
                                     (change.after, change.before)
@@ -275,6 +278,15 @@ pub(super) fn drive(
                                 session.select_clip(target.0);
                             } else if let Some((from, to)) = resized {
                                 super::timeline::rescale_view(session, from, to, fps);
+                            } else if let Some(node) = pose_bone {
+                                let channel = session.channel.filter(|&i| session.document.clips[session.clip].channels
+                                    .get(i).is_some_and(|track| track.node == node));
+                                session.select_channel_row(node, channel);
+                                if channels_changed {
+                                    session.select_tool_channel(tool);
+                                    session.locate_node(node);
+                                }
+                                session.position = session.position.min(session.metadata.durations[session.clip]);
                             } else if !renamed_clip && !material {
                                 let channels = &session.document.clips[target.0].channels;
                                 let clip_changed = session.clip != target.0;

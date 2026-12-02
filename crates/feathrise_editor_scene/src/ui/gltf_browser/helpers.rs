@@ -64,6 +64,12 @@ fn same_selection_identity(
         && left.mesh_name == right.mesh_name // mesh_index只是当前导出的诊断值，Blender重导出后变化也应继承选中态。
 }
 
+impl super::PlacementSignature {
+    pub(super) fn owns_water_binding(&self, selection: &EditorGltfMeshSelection) -> bool {
+        self.water_bindings.iter().any(|binding| binding.node_path == selection.node_path && binding.mesh_name == selection.mesh_name)
+    }
+}
+
 /// 在缓存或草稿改变后重新校验现有选择，不借助当前折叠可见行。
 pub(super) fn revalidate_selection(
     state: &EditorGltfBrowserState, // 读取完整签名和唯一Scene0缓存。
@@ -82,35 +88,26 @@ pub(super) fn revalidate_selection(
         && let Some(index) = selection.node_index
     {
         // 本地事务保留节点索引，可以续接本次确知的改名；外部热更仍要按完整路径复核。
-        let node = version.node(index)?;
-        selection.node_path.clone_from(&node.path);
+        let node = version.file.node_binding(index)?;
+        selection.node_path.clone_from(&node.node_path);
         selection.mesh_name.clone_from(&node.mesh_name);
-        selection.mesh_index = node.mesh;
-        selection.empty_source_folder = node.empty_folder;
-        selection.valid = !node.folder && stable_mesh_reference(&node.path, &node.mesh_name, node.mesh, true)
-            && !duplicate_ids.contains(&selection.placement_id);
+        selection.mesh_index = node.mesh_index;
+        selection.empty_source_folder = node.empty_source_folder;
+        selection.valid = node.valid && !duplicate_ids.contains(&selection.placement_id);
         return Some(selection);
     }
     let cached = state.assets.get(&placement.asset_path); // 加载期允许保留身份但必须无效。
     let refreshed_mesh = cached
-        .filter(|cached| cached.active_ready)
-        .and_then(|cached| {
-            cached.meshes.iter().find(|mesh| {
-                mesh.node_path == selection.node_path && mesh.mesh_name == selection.mesh_name
-            })
-        }); // 最终身份只使用摆放ID、节点路径与网格名，不把易漂移索引当主键。
+        .and_then(|cached| cached.file.as_ref()?.find_mesh(&selection.node_path, &selection.mesh_name)); // 最终身份只使用摆放ID、节点路径与网格名，不把易漂移索引当主键。
     if let Some(mesh) = refreshed_mesh {
         selection.mesh_index = mesh.mesh_index; // 热更后只刷新当前导出的诊断值；稳定身份匹配已经在上方完成。
         selection.node_index = mesh.node_index;
         selection.empty_source_folder = mesh.empty_source_folder;
         selection.valid = mesh.valid && !duplicate_ids.contains(&selection.placement_id);
         selection.orphaned_water_binding = false; // 当前Ready GLB重新命中后不再显示失效绑定诊断。
-    } else if cached.is_some_and(|cached| cached.active_ready) {
+    } else if cached.is_some_and(|cached| cached.file.is_some()) {
         selection.empty_source_folder = false;
-        let binding_exists = placement.water_bindings.iter().any(|binding| {
-            binding.node_path == selection.node_path && binding.mesh_name == selection.mesh_name
-        }); // 只有作者数据仍持有相同身份时才需要保留可清除的失效选择。
-        if !binding_exists {
+        if !placement.owns_water_binding(&selection) {
             return None; // 普通网格从Ready GLB消失且没有作者绑定时清除旧选择，避免悬空操作。
         }
         selection.valid = false; // 失效绑定不得继续改类别或参数。

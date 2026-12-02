@@ -41,7 +41,7 @@ pub use docking::{ProjectClipProperties, project_clip_properties, properties_pan
 #[cfg(feature = "validation")]
 pub use preview::{RigAnimationProbe, rig_animation_diagnostic, rig_animation_probe};
 #[cfg(feature = "validation")]
-pub use pose::animation_overlay_submitted;
+pub use pose::{animation_handles_submitted, animation_overlay_submitted};
 #[cfg(feature = "validation")]
 pub use request::{active_project_clip, rig_animation_identity};
 #[cfg(feature = "validation")]

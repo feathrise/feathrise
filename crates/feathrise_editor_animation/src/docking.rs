@@ -19,6 +19,15 @@ pub struct InlineAnimationHost;
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct AnimationPropertiesHost;
 
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct FileModes;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ClipEditButton;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct PlaybackControls;
+
 /// 三组原位归还小预览。编辑和运输控件始终留在时间轴面板。
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PropertySection {
@@ -47,7 +56,7 @@ pub fn properties_host() -> impl Scene {
         AnimationPropertiesHost
         Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
             flex_direction: FlexDirection::Column, row_gap: px(3) }
-        Children [@super::scene::mode_controls()-- @super::composition::scene()]
+        Children [FileModes @super::scene::mode_controls()-- @super::composition::scene()]
     }
 }
 
@@ -63,6 +72,7 @@ pub fn binding_properties_host() -> impl Scene {
 pub(super) struct Context<'w> {
     media: Option<Res<'w, AssetPreviewWorkspace>>,
     host: Option<Res<'w, AnimationHost>>,
+    selection: Option<Res<'w, feathrise_editor_animation_model::request::GlbTreeSelection>>,
 }
 
 impl Context<'_> {
@@ -77,6 +87,11 @@ impl Context<'_> {
 
     pub(super) fn weights_own_viewport(&self) -> bool {
         self.host.as_ref().is_some_and(|host| host.weights_own_viewport)
+    }
+
+    fn inspecting_item(&self, host: &AnimationHost) -> bool {
+        host.selected_asset.as_deref().zip(self.selection.as_ref())
+            .is_some_and(|(path, tree)| tree.properties_for(&host.asset_root, path).is_some())
     }
 }
 
@@ -101,6 +116,12 @@ pub(super) fn sync(
     binding_home: Query<Entity, With<BindModelHome>>,
     mut binding_button: Query<(Entity, &ChildOf, Option<&mut EditorButtonClick>), With<BindModelButton>>,
     binding_status: Query<(Entity, &ChildOf), With<BindModelStatus>>,
+    modes: (
+        Query<(Entity, &mut Node), (With<FileModes>, Without<AnimationPropertiesHost>, Without<InlineAnimationHost>,
+            Without<InlinePropertyHost>, Without<BindModelPropertiesHost>)>,
+        Query<Entity, With<PlaybackControls>>,
+        Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipEditButton>, Without<BindModelButton>)>,
+    ),
 ) {
     let (Ok((properties, mut host)), Ok((inline, mut home))) =
         (properties.single_mut(), inline.single_mut())
@@ -108,6 +129,19 @@ pub(super) fn sync(
         return;
     };
     let glb = context.central_glb();
+    let item = context.inspecting_item(&editor);
+    let (mut file_modes, playback, mut edit) = modes;
+    if let Ok((file, mut node)) = file_modes.single_mut() {
+        let display = if item { Display::None } else { Display::Flex };
+        if node.display != display { node.display = display; }
+        // 时间轴选骨后，作者仍须能编辑或退出当前片段。借用同一个按钮，文件新建入口继续属于文件。
+        let target = if item { playback.single().ok() } else { Some(file) };
+        if let Some(target) = target && let Ok((button, parent, mut click)) = edit.single_mut()
+            && target != parent.parent() {
+            click.invalidate();
+            commands.entity(target).insert_child(if item { 0 } else { 1 }, button);
+        }
+    }
     // 模式按钮必须在无片段时也可见。实际片段属性仍由各段跟随动画会话显隐。
     let display = if glb.is_some_and(|path| editor.selected_asset.as_deref() == Some(path)) {
         Display::Flex
@@ -123,16 +157,23 @@ pub(super) fn sync(
         home.display = inline_display;
     }
     let mut inline_targets = [None; 3];
+    // 文件有绑定和新建操作。时间轴的活动骨骼与播放片段只在轨道内导航；
+    // 唯有用外部动作预览当前模型时，来源片段的播放参数属于该模型的预览属性。
+    let attached = |section| docked && !item && match section {
+        PropertySection::Binding => true,
+        PropertySection::Clips => state.in_place_rig_preview(),
+        PropertySection::Pose => false,
+    };
     for (entity, marker, mut node) in &mut homes {
         inline_targets[marker.0 as usize] = Some(entity);
-        let display = if docked { Display::None } else { Display::Flex };
+        let display = if attached(marker.0) { Display::None } else { Display::Flex };
         if node.display != display {
             node.display = display;
         }
     }
     // 明确右侧小组顺序，换宿主只改父子关系，不重建按钮或关键帧槽。
     for section in [PropertySection::Clips, PropertySection::Binding, PropertySection::Pose] {
-        let target = if docked { Some(properties) } else { inline_targets[section as usize] };
+        let target = if attached(section) { Some(properties) } else { inline_targets[section as usize] };
         if let Some(target) = target
             && let Some((entity, _, parent)) = sections.iter().find(|(_, group, _)| **group == section)
             && parent.parent() != target
@@ -151,7 +192,7 @@ pub(super) fn sync(
     else {
         return;
     };
-    let borrowed = state.visible() && !state.in_place_rig_preview()
+    let borrowed = !item && state.visible() && !state.in_place_rig_preview()
         && glb.zip(editor.selected_asset.as_deref()).is_some_and(|(source, selected)| {
         source != selected
             && std::path::Path::new(selected).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
@@ -277,7 +318,7 @@ mod tests {
         app.update();
         let world = app.world_mut();
         assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), timeline);
-        assert_eq!(world.get::<ChildOf>(clips).unwrap().parent(), properties);
+        assert_eq!(world.get::<ChildOf>(clips).unwrap().parent(), clips_home);
         assert_eq!(world.get::<ChildOf>(button).unwrap().parent(), home);
         world.resource_mut::<AnimationHost>().selected_asset = Some("角色.GLB".into());
         world.entity_mut(button).insert(EditorButtonClick::triggered());

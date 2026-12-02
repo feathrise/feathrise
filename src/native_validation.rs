@@ -107,6 +107,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let scene_tree_glb = scene_tree_mode.as_deref().is_some_and(is_scene_tree_glb_mode);
     let animation_edit = std::env::var(ANIMATION_EDIT_VALIDATION).as_deref() == Ok("1");
     let animation_workspaces = std::env::var(animation_workspaces::ENABLE).as_deref() == Ok("1");
+    let glb_tree_pose = animation_workspaces && std::env::var(animation_workspaces::GLB_TREE_POSE).as_deref() == Ok("1");
     let motion_triggers = animation_workspaces && std::env::var("FEATHRISE_MOTION_TRIGGER_VALIDATION").as_deref() == Ok("1");
     let wall_line = animation_workspaces && std::env::var("FEATHRISE_WALL_LINE_VALIDATION").as_deref() == Ok("1");
     let shared_timeline = animation_workspaces && !wall_line && !motion_triggers
@@ -359,7 +360,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let after = protected_files(&repository)?;
     let unchanged = before == after;
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
-    let scope = if wall_line { "wall_line_authoring_and_reopen" }
+    let scope = if glb_tree_pose { "glb_tree_inspector_and_viewport_pose_reopen" }
+        else if wall_line { "wall_line_authoring_and_reopen" }
         else if motion_triggers { "scene_motion_trigger_authoring_and_reopen" }
         else if shared_timeline { "shared_timeline_scene_authoring_save_and_reopen" }
         else if animation_workspaces { "animation_workspaces_edit_reopen_and_gameplay" }
@@ -377,7 +379,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
         "resident_mode_comparison_included":!animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
-        "excluded_scope":if wall_line || motion_triggers { "independent game, packaged export, physical input" }
+        "excluded_scope":if glb_tree_pose || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
@@ -399,7 +401,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if control.cleanup_failed() {
         return Err("验收进程收口未确认".into());
     }
-    let label = if wall_line { "沿线围墙铺设、撤销和保存重开验收完成" }
+    let label = if glb_tree_pose { "GLB 双入口树、属性与骨骼姿势保存重开验收完成" }
+        else if wall_line { "沿线围墙铺设、撤销和保存重开验收完成" }
         else if motion_triggers { "动画触发区域绘制、保存与重开验收完成" }
         else if shared_timeline { "共用时间轴场景编辑、保存与重开验收完成" }
         else if animation_workspaces { "双动画工作区保存、重开与游戏验收完成" }

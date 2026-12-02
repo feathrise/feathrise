@@ -56,12 +56,7 @@ impl KeySelection {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum PoseTool {
-    #[default]
-    Move,
-    Rotate,
-}
+pub use crate::gizmo::MeshEditTool as PoseTool;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum PoseProperty {
@@ -71,6 +66,15 @@ pub enum PoseProperty {
 }
 
 impl PoseProperty {
+    pub fn for_tool(tool: PoseTool) -> Option<Self> {
+        match tool {
+            PoseTool::Select => None,
+            PoseTool::Move => Some(Self::Translation),
+            PoseTool::Rotate => Some(Self::Rotation),
+            PoseTool::Scale => Some(Self::Scale),
+        }
+    }
+
     pub const ALL: [Self; 3] = [Self::Translation, Self::Rotation, Self::Scale];
 
     pub fn from_path(path: &str) -> Option<Self> {
@@ -177,6 +181,7 @@ pub struct PoseGesture {
     pub origin: Vec3,
     pub start: Vec2,
     pub camera: crate::gizmo::GizmoCamera,
+    pub snapping: feathrise_editor_core::EditorSnapSettings,
     pub constraint: crate::gizmo::MoveConstraint,
     pub tool: PoseTool,
 }

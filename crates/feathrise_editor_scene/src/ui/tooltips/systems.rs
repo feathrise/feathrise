@@ -215,7 +215,7 @@ pub(super) fn sync_tooltip(
         let found = children.iter_descendants(entity).find_map(|child| {
             let (text, layout, node, transform, clip) = names.get(child).ok()?;
             // 使用实际布局与裁剪的物理像素，窄栏或界面倍率变化后不猜字符串宽度。
-            let bounds = crate::ui::sidebars::physical_rect(node, transform);
+            let bounds = crate::ui::list_layout::physical_rect(node, transform);
             let width = clip.map_or(bounds.width(), |clip| feathrise_editor_ui::clipped_ui_bounds(clip, bounds).map_or(0., |rect| rect.width()));
             (!text.is_empty() && (details.is_some() || layout.size.x > width + 1.0)).then_some(text.as_str())
         });

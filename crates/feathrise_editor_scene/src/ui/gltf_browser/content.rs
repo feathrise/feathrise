@@ -1,0 +1,905 @@
+//! 文件自身的 GLB 目录。场景中的模型引用和独立标签都从此处取得行、资源身份和层级。
+
+use serde::Deserialize;
+use feathrise_editor_animation_model::data::{AnimationDocument, ContentItem, ContentKind};
+use feathrise_editor_animation_model::request::SourceAnimationClip;
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
+    fs::File,
+    io::{Read, Seek},
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
+};
+
+mod presentation;
+mod properties;
+pub(crate) use presentation::localized;
+pub(crate) use properties::NodeInfo;
+
+/// 树行按可见列生成标题；详情、检索和源绑定保留完整原名。
+const CAPTION_CHARS: usize = 192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Animation,
+    Scene,
+    Node,
+    Joint,
+    Mesh(usize),
+    Primitive { mesh: usize },
+    Skin(usize),
+    Material,
+    Texture,
+    Image,
+    Camera,
+    Resources(ContentKind),
+    LooseNodes,
+    LooseAssets,
+}
+
+pub(crate) struct Row {
+    pub kind: Kind,
+    pub index: usize,
+    pub name: String,
+    pub depth: usize,
+}
+
+impl Row {
+    /// 组合操作继续使用原作者数据的标识；同名资源、跨场景重复出现的节点均不靠名称匹配。
+    pub(crate) fn content_item(&self) -> Option<ContentItem> {
+        let kind = match self.kind {
+            Kind::Animation => ContentKind::Animation,
+            Kind::Node | Kind::Joint => ContentKind::Node,
+            Kind::Skin(_) => ContentKind::Skin,
+            Kind::Material => ContentKind::Material,
+            Kind::Texture => ContentKind::Texture,
+            Kind::Image => ContentKind::Image,
+            Kind::Camera => ContentKind::Camera,
+            _ => return None,
+        };
+        Some(ContentItem { kind, id: self.index })
+    }
+}
+
+/// 不可变的深度优先文件索引。子树结束和直接父级在后台建立，展开或选择时不必反向扫整份模型。
+pub(crate) struct Index {
+    rows: Vec<Row>,
+    ends: Vec<usize>,
+    parents: Vec<usize>,
+    node_rows: Vec<usize>,
+    mesh_rows: HashMap<usize, usize>,
+    scene_zero: Range<usize>,
+    default_folds: Vec<usize>,
+    long_names: HashMap<usize, Option<String>>,
+    details: properties::Details,
+}
+
+impl Index {
+    pub(crate) fn new(rows: Vec<Row>, cancel: &AtomicBool) -> Result<Self, String> {
+        let mut ends = vec![rows.len(); rows.len()];
+        let mut parents = Vec::with_capacity(rows.len());
+        let mut node_rows = Vec::new();
+        let mut mesh_rows = HashMap::new();
+        let mut scene_zero_start = None;
+        let mut default_folds = Vec::new();
+        let mut long_names = HashMap::new();
+        let mut ancestors: Vec<usize> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            active(cancel)?;
+            while ancestors.last().is_some_and(|&parent| rows[parent].depth >= row.depth) {
+                ends[ancestors.pop().unwrap()] = index;
+            }
+            if row.kind == Kind::Scene && row.index == 0 { scene_zero_start = Some(index); }
+            if matches!(row.kind, Kind::Mesh(_)) { mesh_rows.entry(row.index).or_insert(index); }
+            if matches!(row.kind, Kind::Resources(_)) { default_folds.push(index); }
+            if row.name.chars().nth(CAPTION_CHARS).is_some() {
+                // 标题只需首段，完整长名的小写搜索文本在后台建立，纯小写名称继续借用原串。
+                let folded = row.name.to_lowercase();
+                long_names.insert(index, (folded != row.name).then_some(folded));
+            }
+            parents.push(ancestors.last().copied().unwrap_or(usize::MAX));
+            ancestors.push(index);
+            // 一个节点可出现在多个 glTF 场景；画布选骨优先定位第一个场景里的那一行。
+            if matches!(row.kind, Kind::Node | Kind::Joint) {
+                if node_rows.len() <= row.index { node_rows.resize(row.index + 1, usize::MAX); }
+                if node_rows[row.index] == usize::MAX { node_rows[row.index] = index; }
+            }
+        }
+        let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
+        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, default_folds, long_names, details: Default::default() })
+    }
+
+    pub(crate) fn scene_zero(&self) -> Range<usize> { self.scene_zero.clone() }
+    pub(crate) fn is_scene_zero_row(&self, raw: usize) -> bool { self.scene_zero.contains(&raw) }
+    pub(crate) fn scene_mesh_row(&self, node: usize) -> Option<usize> {
+        // 公共目录总将节点挂载的网格列在其首个子行。仅 Scene0 实例拥有对应的画布对象。
+        let owner = self.node_row(node)?;
+        let raw = owner + 1;
+        (self.is_scene_zero_row(raw) && matches!(self.get(raw)?.kind, Kind::Mesh(_))
+            && self.parent(raw) == Some(owner)).then_some(raw)
+    }
+    pub(crate) fn mesh_row(&self, mesh: usize) -> Option<usize> { self.mesh_rows.get(&mesh).copied() }
+
+    pub(crate) fn search_label(&self, raw: usize, locale: feathrise_editor_ui::localization::EditorLocale) -> Option<String> {
+        Some(self.get(raw)?.label(locale).0)
+    }
+    pub(crate) fn full_name(&self, raw: usize) -> Option<&str> {
+        let name = &self.get(raw)?.name;
+        (!name.is_empty()).then_some(name)
+    }
+    pub(crate) fn extended_search_name(&self, raw: usize) -> Option<&str> {
+        Some(self.long_names.get(&raw)?.as_deref().unwrap_or(&self.get(raw)?.name))
+    }
+    pub(crate) fn search_path(&self, raw: usize) -> Option<String> { self.ancestor_path(raw, true) }
+    pub(crate) fn full_path(&self, raw: usize) -> Option<String> { self.ancestor_path(raw, false) }
+
+    fn ancestor_path(&self, raw: usize, caption: bool) -> Option<String> {
+        self.get(raw)?;
+        let mut ancestors = Vec::new();
+        let mut next = self.parent(raw);
+        while let Some(parent) = next {
+            let row = self.get(parent)?;
+            if !row.name.is_empty() { ancestors.push(row); }
+            next = self.parent(parent);
+        }
+        let mut path = String::new();
+        for row in ancestors.into_iter().rev() {
+            if !path.is_empty() { path.push_str(" / "); }
+            if caption { path.extend(row.caption()); } else { path.push_str(&row.name); }
+        }
+        Some(path)
+    }
+
+    pub(crate) fn len(&self) -> usize { self.rows.len() }
+    pub(crate) fn is_empty(&self) -> bool { self.rows.is_empty() }
+    pub(crate) fn get(&self, raw: usize) -> Option<&Row> { self.rows.get(raw) }
+    pub(crate) fn source_clip(&self, raw: usize) -> Option<(SourceAnimationClip, &Row)> {
+        let row = self.get(raw).filter(|row| row.kind == Kind::Animation)?;
+        let origin = if self.details.draft_clips { SourceAnimationClip::Draft(row.index) } else { SourceAnimationClip::Disk(row.index) };
+        Some((origin, row))
+    }
+    pub(crate) fn parent(&self, raw: usize) -> Option<usize> {
+        self.parents.get(raw).copied().filter(|&parent| parent != usize::MAX)
+    }
+    pub(crate) fn subtree_end(&self, raw: usize) -> Option<usize> { self.ends.get(raw).copied() }
+    pub(crate) fn has_children(&self, raw: usize) -> bool { self.subtree_end(raw).is_some_and(|end| end > raw + 1) }
+    pub(crate) fn default_collapsed(&self, raw: usize) -> bool {
+        self.get(raw).is_some_and(|row| matches!(row.kind, Kind::Resources(_)))
+    }
+    pub(crate) fn node_info(&self, node: usize) -> Option<&NodeInfo> { self.details.nodes.get(node) }
+    pub(crate) fn node_row(&self, node: usize) -> Option<usize> {
+        self.node_rows.get(node).copied().filter(|&raw| raw != usize::MAX)
+    }
+    /// 磁盘与动画会话的片段数可能不同。按稳定资源号和原名复核，不能把旧行号交给新对象。
+    pub(crate) fn reloaded_row(&self, previous: &Self, raw: Option<usize>, item: Option<ContentItem>) -> Option<usize> {
+        let indexed = |index: &Self| {
+            let item = item?;
+            match item.kind {
+                ContentKind::Node => index.node_row(item.id),
+                ContentKind::Animation => index.rows[..index.details.clips.len()]
+                    .binary_search_by_key(&item.id, |row| row.index).ok(),
+                _ => None,
+            }
+        };
+        let raw = raw.filter(|&raw| previous.get(raw).is_some_and(|row| row.content_item() == item))
+            .or_else(|| indexed(previous))?;
+        let old = previous.get(raw)?;
+        let same = |&next: &usize| self.get(next).is_some_and(|new| new.index == old.index
+            && new.kind == old.kind && new.name == old.name && self.owner_node(next) == previous.owner_node(raw));
+        // 动画总在文件最前面；几何、材质及图元常常只因新建或删除动作而整体换行。
+        let shifted = raw.checked_sub(previous.details.clips.len()).map(|offset| self.details.clips.len() + offset);
+        shifted.filter(same).or_else(|| indexed(self).filter(same))
+    }
+    pub(crate) fn owner_node(&self, mut raw: usize) -> Option<usize> {
+        // 节点自身、节点的网格/蒙皮，或网格下的图元；每条路径最多向上两次。
+        loop {
+            match self.get(raw)?.kind {
+                Kind::Node | Kind::Joint => return Some(self.rows[raw].index),
+                Kind::Mesh(_) | Kind::Skin(_) | Kind::Primitive { .. } => raw = self.parent(raw)?,
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// 只记录相对文件默认值的改动。主场景、摆放和文件标签各有一份偏好，共用开合规则。
+#[derive(Default)]
+pub(crate) struct Folds {
+    /// 整个摆放“展开分支”适用于尚未载入的目录；只有逐行开合依赖具体文件版本。
+    pub(super) expanded: bool,
+    toggled: BTreeSet<usize>,
+}
+
+impl Folds {
+    pub(super) fn has_overrides(&self) -> bool { !self.toggled.is_empty() }
+    pub(super) fn with_baseline(expanded: bool) -> Self { Self { expanded, ..Self::default() } }
+}
+
+impl Index {
+    pub(crate) fn branch(&self, raw: usize, folds: Option<&Folds>) -> Option<bool> {
+        self.has_children(raw).then(|| (self.default_collapsed(raw) && !folds.is_some_and(|f| f.expanded))
+            ^ folds.is_some_and(|f| f.toggled.contains(&raw)))
+    }
+
+    pub(crate) fn toggle(&self, raw: usize, folds: &mut Folds) -> Option<bool> {
+        let previous = self.branch(raw, Some(folds))?;
+        if !folds.toggled.remove(&raw) { folds.toggled.insert(raw); }
+        Some(!previous)
+    }
+}
+
+/// 右键分支操作只走已折叠的行或目标祖先及其兄弟边界；工作量按已有的行构建预算分帧。
+pub(crate) enum BranchEdit {
+    Expand { start: usize, end: usize },
+    CollapseOther { cursor: usize, keep: usize },
+}
+
+impl BranchEdit {
+    pub(crate) fn advance(&mut self, tree: &mut Tree) -> (bool, bool) {
+        let mut changed = false;
+        for _ in 0..super::MAX_GLTF_ENTRY_ROWS_PER_FRAME {
+            match self {
+                Self::Expand { start, end } => {
+                    let range = *start..*end;
+                    let defaults = tree.default_folds.iter().copied().filter(|raw| range.contains(raw) && tree.is_collapsed(*raw));
+                    let explicit = tree.folds.toggled.range(range.clone()).copied().find(|&raw| tree.is_collapsed(raw));
+                    let Some(raw) = defaults.chain(explicit).min() else { return (true, changed); };
+                    changed |= tree.toggle(raw);
+                    *start = raw + 1;
+                }
+                Self::CollapseOther { cursor, keep } => {
+                    let raw = *cursor;
+                    let Some(end) = tree.subtree_end(raw) else { return (true, changed); };
+                    if raw < *keep && *keep < end {
+                        if tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
+                        *cursor += 1;
+                    } else {
+                        if raw != *keep && tree.has_children(raw) && !tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
+                        *cursor = end;
+                    }
+                }
+            }
+        }
+        (false, changed)
+    }
+}
+
+/// 独立文件上的可见序号用区间树定位，单次开合不全量重排；场景组合按预算投影同一目录。
+pub(crate) struct Tree {
+    index: Arc<Index>,
+    folds: Folds,
+    size: usize,
+    cover: Vec<usize>,
+    visible: Vec<usize>,
+}
+
+impl std::ops::Deref for Tree {
+    type Target = Index;
+    fn deref(&self) -> &Index { &self.index }
+}
+
+impl Tree {
+    pub(crate) fn new(index: Arc<Index>, cancel: &AtomicBool) -> Result<Self, String> {
+        let len = index.len();
+        let size = len.max(1).next_power_of_two();
+        let mut visible = vec![0; size * 2];
+        visible[size..size + len].fill(1);
+        for index in (1..size).rev() {
+            visible[index] = visible[index * 2] + visible[index * 2 + 1];
+        }
+        active(cancel)?;
+        let mut tree = Self { index: Arc::clone(&index), folds: Folds::default(), size, cover: vec![0; size * 2], visible };
+        for &raw in &index.default_folds {
+            active(cancel)?;
+            if index.has_children(raw) {
+                tree.set_hidden(1, 0, tree.size, raw + 1, tree.ends[raw], true);
+            }
+        }
+        Ok(tree)
+    }
+
+    pub(crate) fn visible_len(&self) -> usize { self.visible[1] }
+    pub(crate) fn is_collapsed(&self, index: usize) -> bool { self.index.branch(index, Some(&self.folds)) == Some(true) }
+
+    pub(crate) fn start_branch_edit(&self, raw: usize, expand: bool) -> Option<BranchEdit> {
+        if raw == usize::MAX {
+            return (expand && !self.is_empty()).then_some(BranchEdit::Expand { start: 0, end: self.len() });
+        }
+        self.has_children(raw).then(|| if expand {
+            BranchEdit::Expand { start: raw, end: self.ends[raw] }
+        } else { BranchEdit::CollapseOther { cursor: 0, keep: raw } })
+    }
+
+    pub(crate) fn reveal(&mut self, raw: usize) -> Option<usize> {
+        self.get(raw)?;
+        let mut parent = self.parent(raw);
+        while let Some(next) = parent {
+            if self.is_collapsed(next) { self.toggle(next); }
+            parent = self.parent(next);
+        }
+        self.visible_position(raw)
+    }
+
+    pub(crate) fn visible_position(&self, raw: usize) -> Option<usize> {
+        self.get(raw)?;
+        let mut offset = 0;
+        let mut node = self.size + raw;
+        loop {
+            if self.cover[node] > 0 { return None; }
+            if node == 1 { return Some(offset); }
+            if node % 2 == 1 { offset += self.visible[node - 1]; }
+            node /= 2;
+        }
+    }
+
+    pub(crate) fn visible_at(&self, mut offset: usize) -> Option<usize> {
+        if offset >= self.visible_len() { return None; }
+        let mut node = 1;
+        while node < self.size {
+            let left = node * 2;
+            if offset < self.visible[left] {
+                node = left;
+            } else {
+                offset -= self.visible[left];
+                node = left + 1;
+            }
+        }
+        Some(node - self.size)
+    }
+
+    pub(crate) fn toggle(&mut self, index: usize) -> bool {
+        let Some(hide) = self.index.toggle(index, &mut self.folds) else { return false };
+        self.set_hidden(1, 0, self.size, index + 1, self.ends[index], hide);
+        true
+    }
+
+    fn set_hidden(&mut self, node: usize, start: usize, end: usize, from: usize, to: usize, hide: bool) {
+        if to <= start || end <= from { return; }
+        if from <= start && end <= to {
+            if hide { self.cover[node] += 1; } else { self.cover[node] -= 1; }
+        } else {
+            let mid = (start + end) / 2;
+            self.set_hidden(node * 2, start, mid, from, to, hide);
+            self.set_hidden(node * 2 + 1, mid, end, from, to, hide);
+        }
+        self.visible[node] = if self.cover[node] > 0 { 0 } else if end - start == 1 {
+            usize::from(start < self.rows.len())
+        } else {
+            self.visible[node * 2] + self.visible[node * 2 + 1]
+        };
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Document {
+    animations: Vec<Animation>,
+    accessors: Vec<Accessor>,
+    scenes: Vec<Scene>,
+    nodes: Vec<Node>,
+    meshes: Vec<Mesh>,
+    skins: Vec<Skin>,
+    materials: Vec<Resource>,
+    textures: Vec<Resource>,
+    images: Vec<Resource>,
+    cameras: Vec<Resource>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Resource {
+    name: String,
+    #[serde(flatten)]
+    detail: properties::ResourceDetail,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Animation {
+    name: String,
+    channels: Vec<Channel>,
+    samplers: Vec<Sampler>,
+}
+
+#[derive(Deserialize)]
+struct Sampler { input: usize }
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Channel { target: ChannelTarget }
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ChannelTarget { node: Option<usize> }
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Accessor { max: Vec<f32> }
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Scene {
+    name: String,
+    nodes: Vec<usize>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Node {
+    name: Option<String>,
+    children: Vec<usize>,
+    mesh: Option<usize>,
+    skin: Option<usize>,
+    extras: serde_json::Value,
+    #[serde(flatten)]
+    pose: properties::Pose,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Mesh {
+    name: String,
+    primitives: Vec<properties::Primitive>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Skin {
+    name: String,
+    joints: Vec<usize>,
+}
+
+fn active(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消 GLB 结构读取".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn read_json(
+    root: &Path,
+    relative: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    active(cancel)?;
+    read_json_file(&mut open_asset(root, relative)?, cancel)
+}
+
+/// 调用方各自校验文件代次，只共用读盘与构建流程。IO 只读取文件前的 JSON，解析留给计算池。
+pub(crate) async fn load(
+    root: PathBuf, relative: String, draft: Option<Arc<AnimationDocument>>, cancel: Arc<AtomicBool>,
+) -> Result<Arc<Index>, String> {
+    use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool};
+    let reading = cancel.clone();
+    let bytes = IoTaskPool::get().spawn(async move { read_json(&root, &relative, &reading) }).await?;
+    AsyncComputeTaskPool::get().spawn(async move {
+        decode_with_draft(&bytes, draft.as_deref(), &cancel).map(Arc::new)
+    }).await
+}
+
+/// 树和右侧属性使用同一只读路径门，文件符号链接也须留在工程资产根内。
+pub(crate) fn open_asset(root: &Path, relative: &str) -> Result<File, String> {
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let path = feathrise_editor_assets::files::safe_asset_path(&root, relative)?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !path.starts_with(&root) || !path.is_file() {
+        return Err("文件不属于当前工程资产目录".into());
+    }
+    File::open(path).map_err(|error| error.to_string())
+}
+
+pub(crate) fn read_json_file(file: &mut File, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    active(cancel)?;
+    let before = file.metadata().map_err(|error| error.to_string())?;
+    let mut header = [0; 20];
+    let length = if before.len() >= 4 {
+        file.read_exact(&mut header[..4]).map_err(|error| error.to_string())?;
+        if &header[..4] == b"glTF" {
+            file.read_exact(&mut header[4..]).map_err(|error| error.to_string())?;
+            let word = |at| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+            let length = u64::from(word(12));
+            if word(4) != 2 || u64::from(word(8)) != before.len() || &header[16..] != b"JSON"
+                || length == 0 || 20 + length > before.len() {
+                return Err("GLB 2.0 文件头或 JSON 块长度无效".into());
+            }
+            length
+        } else {
+            // 文本 glTF 的整个文件就是目录。两种容器共用解析、取消和文件版本校验。
+            file.rewind().map_err(|error| error.to_string())?;
+            before.len()
+        }
+    } else { before.len() };
+    let length = usize::try_from(length).map_err(|_| "glTF 目录超过当前平台可寻址范围")?;
+    // GLB 只读取 JSON，独立网格、贴图和动画二进制仍由原资源加载器持有。
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(|error| format!("无法分配 GLB 目录读取缓冲：{error}"))?;
+    bytes.resize(length, 0);
+    for chunk in bytes.chunks_mut(64 * 1024) {
+        active(cancel)?;
+        file.read_exact(chunk).map_err(|error| error.to_string())?;
+    }
+    let after = file.metadata().map_err(|error| error.to_string())?;
+    if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
+        return Err("GLB 已改变，等待预览重新加载".into());
+    }
+    Ok(bytes)
+}
+
+struct Build<'a> {
+    document: Document,
+    rows: Vec<Row>,
+    parented: Vec<bool>,
+    joints: Vec<bool>,
+    visited: Vec<usize>,
+    meshes: Vec<bool>,
+    skins: Vec<bool>,
+    cancel: &'a AtomicBool,
+}
+
+impl Build<'_> {
+    fn push(
+        rows: &mut Vec<Row>,
+        kind: Kind,
+        index: usize,
+        name: &str,
+        depth: usize,
+    ) {
+        // 保留原名参与骨骼映射与选区身份；单行显示的处理只在可见行生成标签时进行。
+        rows.push(Row {
+            kind,
+            index,
+            name: name.to_owned(),
+            depth,
+        });
+    }
+
+    fn mesh(rows: &mut Vec<Row>, mesh: usize, item: &Mesh, depth: usize, cancel: &AtomicBool) -> Result<(), String> {
+        Self::push(rows, Kind::Mesh(item.primitives.len()), mesh, &item.name, depth);
+        for primitive in 0..item.primitives.len() {
+            active(cancel)?;
+            Self::push(rows, Kind::Primitive { mesh }, primitive, "", depth + 1);
+        }
+        Ok(())
+    }
+
+    fn walk(&mut self, roots: Vec<usize>, depth: usize, epoch: usize) -> Result<(), String> {
+        let mut pending: Vec<_> = roots
+            .into_iter()
+            .rev()
+            .map(|index| (index, depth))
+            .collect();
+        while let Some((index, depth)) = pending.pop() {
+            active(self.cancel)?;
+            let node = self
+                .document
+                .nodes
+                .get(index)
+                .ok_or("GLB 场景引用了无效节点")?;
+            if self.visited[index] == epoch {
+                return Err("GLB 场景包含循环或重复的节点引用".into());
+            }
+            self.visited[index] = epoch;
+            let kind = if self.joints[index] {
+                Kind::Joint
+            } else {
+                Kind::Node
+            };
+            Self::push(&mut self.rows, kind, index, node.name.as_deref().unwrap_or_default(), depth);
+            if let Some(mesh) = node.mesh {
+                let item = self
+                    .document
+                    .meshes
+                    .get(mesh)
+                    .ok_or("GLB 节点引用了无效网格")?;
+                Self::mesh(&mut self.rows, mesh, item, depth + 1, self.cancel)?;
+                self.meshes[mesh] = true;
+            }
+            if let Some(skin) = node.skin {
+                let item = self
+                    .document
+                    .skins
+                    .get(skin)
+                    .ok_or("GLB 节点引用了无效蒙皮")?;
+                Self::push(
+                    &mut self.rows,
+                    Kind::Skin(item.joints.len()),
+                    skin,
+                    &item.name,
+                    depth + 1,
+                );
+                self.skins[skin] = true;
+            }
+            pending.extend(node.children.iter().rev().map(|&child| (child, depth + 1)));
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, draft: Option<&AnimationDocument>) -> Result<Index, String> {
+        for (index, node) in self.document.nodes.iter().enumerate() {
+            active(self.cancel)?;
+            for &child in &node.children {
+                let flag = self
+                    .parented
+                    .get_mut(child)
+                    .ok_or("GLB 包含无效子节点引用")?;
+                if child == index || std::mem::replace(flag, true) {
+                    return Err("GLB 节点的父级关系无效".into());
+                }
+            }
+        }
+        for skin in &self.document.skins {
+            active(self.cancel)?;
+            for &joint in &skin.joints {
+                *self.joints.get_mut(joint).ok_or("GLB 蒙皮引用了无效关节")? = true;
+            }
+        }
+        // 动画为文件直属行，维持 GLB 原顺序与下标，和普通场景根下的片段次序相同。
+        let mut clips = Vec::new();
+        if let Some(draft) = draft {
+            for clip in &draft.clips {
+                active(self.cancel)?;
+                Self::push(&mut self.rows, Kind::Animation, clip.source_index, &clip.name, 0);
+                let targets = clip.channels.iter().map(|channel| channel.node).collect::<HashSet<_>>().len();
+                clips.push((clip.channels.len(), targets, Some(draft.clip_duration(clip))));
+            }
+        } else {
+            for (index, animation) in self.document.animations.iter().enumerate() {
+                active(self.cancel)?;
+                Self::push(&mut self.rows, Kind::Animation, index, &animation.name, 0);
+                // 只在后台遍历采样器。缺少时间上界时保留未知，不从帧率猜片段时长。
+                let duration = animation.samplers.iter().try_fold(0.0_f32, |max, sampler|
+                    self.document.accessors.get(sampler.input)?.max.first().copied()
+                        .filter(|value| value.is_finite()).map(|value| max.max(value)));
+                let targets = animation.channels.iter().filter_map(|channel| channel.target.node).collect::<HashSet<_>>().len();
+                clips.push((animation.channels.len(), targets, duration.filter(|_| !animation.samplers.is_empty())));
+            }
+        }
+        let scene_count = self.document.scenes.len();
+        for index in 0..scene_count {
+            active(self.cancel)?;
+            let scene = &mut self.document.scenes[index];
+            Self::push(&mut self.rows, Kind::Scene, index, &scene.name, 0);
+            let roots = std::mem::take(&mut scene.nodes);
+            self.walk(roots, 1, index + 1)?;
+        }
+        let loose: Vec<_> = self
+            .parented
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &parented)| {
+                (!parented && self.visited[index] == 0).then_some(index)
+            })
+            .collect();
+        if !loose.is_empty() {
+            Self::push(&mut self.rows, Kind::LooseNodes, 0, "", 0);
+            self.walk(loose, 1, scene_count + 1)?;
+        }
+        if self.visited.contains(&0) {
+            return Err("GLB 包含无法从父级访问的节点".into());
+        }
+        if self.meshes.contains(&false) || self.skins.contains(&false) {
+            Self::push(&mut self.rows, Kind::LooseAssets, 0, "", 0);
+            for (index, item) in self.document.meshes.iter().enumerate() {
+                active(self.cancel)?;
+                if !self.meshes[index] {
+                    Self::mesh(&mut self.rows, index, item, 1, self.cancel)?;
+                }
+            }
+            for (index, item) in self.document.skins.iter().enumerate() {
+                active(self.cancel)?;
+                if !self.skins[index] {
+                    Self::push(
+                        &mut self.rows,
+                        Kind::Skin(item.joints.len()),
+                        index,
+                        &item.name,
+                        1,
+                    );
+                }
+            }
+        }
+        for (kind, item_kind, items) in [
+            (ContentKind::Material, Kind::Material, &self.document.materials),
+            (ContentKind::Texture, Kind::Texture, &self.document.textures),
+            (ContentKind::Image, Kind::Image, &self.document.images),
+            (ContentKind::Camera, Kind::Camera, &self.document.cameras),
+        ] {
+            if items.is_empty() { continue; }
+            Self::push(&mut self.rows, Kind::Resources(kind), 0, "", 0);
+            for (index, item) in items.iter().enumerate() {
+                active(self.cancel)?;
+                Self::push(&mut self.rows, item_kind, index, &item.name, 1);
+            }
+        }
+        let mut index = Index::new(self.rows, self.cancel)?;
+        // 名称和层级已经在目录里，属性快照只保留单击需要的元数据，不保留源 JSON、模型或图像。
+        index.details = properties::Details {
+            clips, draft_clips: draft.is_some(),
+            nodes: self.document.nodes.into_iter().map(|node| NodeInfo {
+                name: node.name, mesh: node.mesh, skin: node.skin, pose: node.pose,
+                placement_id: node.extras.get("feathrise_id").and_then(serde_json::Value::as_str).map(str::to_owned),
+                folder: node.extras.get("feathrise_folder").and_then(serde_json::Value::as_bool) == Some(true),
+            }).collect(),
+            primitives: self.document.meshes.into_iter().map(|mesh| mesh.primitives).collect(),
+            materials: self.document.materials.into_iter().map(|resource| resource.detail).collect(),
+            textures: self.document.textures.into_iter().map(|resource| resource.detail).collect(),
+            images: self.document.images.into_iter().map(|resource| resource.detail).collect(),
+            cameras: self.document.cameras.into_iter().map(|resource| resource.detail).collect(),
+        };
+        Ok(index)
+    }
+}
+
+pub(crate) fn decode(bytes: &[u8], cancel: &AtomicBool) -> Result<Index, String> {
+    decode_with_draft(bytes, None, cancel)
+}
+
+/// 显式编辑会话的未保存片段使用稳定 source_index，文件中的几何和其余内容仍按 glTF 原下标。
+pub(crate) fn decode_with_draft(bytes: &[u8], draft: Option<&AnimationDocument>, cancel: &AtomicBool) -> Result<Index, String> {
+    active(cancel)?;
+    let document: Document =
+        serde_json::from_slice(bytes).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
+    let nodes = document.nodes.len();
+    Build {
+        rows: Vec::new(),
+        parented: vec![false; nodes],
+        joints: vec![false; nodes],
+        visited: vec![0; nodes],
+        meshes: vec![false; document.meshes.len()],
+        skins: vec![false; document.skins.len()],
+        document,
+        cancel,
+    }
+    .finish(draft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_edits_preserve_the_target_subtree_and_its_ancestors() {
+        let rows = [0, 1, 2, 1, 2, 0, 1].into_iter().enumerate()
+            .map(|(index, depth)| Row { kind: Kind::Node, index, depth, name: String::new() }).collect();
+        let cancel = AtomicBool::new(false);
+        let mut tree = Tree::new(Arc::new(Index::new(rows, &cancel).unwrap()), &cancel).unwrap();
+        tree.toggle(0);
+        tree.toggle(1);
+        let mut isolate = tree.start_branch_edit(3, false).unwrap();
+        assert_eq!(isolate.advance(&mut tree), (true, true));
+        assert_eq!((0..tree.visible_len()).filter_map(|index| tree.visible_at(index)).collect::<Vec<_>>(), [0, 1, 3, 4, 5]);
+
+        let mut expand = tree.start_branch_edit(0, true).unwrap();
+        assert_eq!(expand.advance(&mut tree), (true, true));
+        assert_eq!((0..tree.visible_len()).filter_map(|index| tree.visible_at(index)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        assert!(tree.is_collapsed(5), "展开只改变目标分支和其后代");
+    }
+
+    #[test]
+    fn viewport_selects_the_scene_zero_instance_of_a_shared_mesh() {
+        let cancel = AtomicBool::new(false);
+        let rows = decode(br#"{
+            "scenes":[{"nodes":[0,1]},{"nodes":[2]}],
+            "nodes":[{"mesh":0},{"mesh":0},{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]
+        }"#, &cancel).unwrap();
+        let tree = Tree::new(Arc::new(rows), &cancel).unwrap();
+        assert_eq!(tree.scene_mesh_row(0), Some(2));
+        assert_eq!(tree.scene_mesh_row(1), Some(5));
+        assert_eq!(tree.scene_mesh_row(2), None);
+        assert_eq!(tree.mesh_row(0), Some(2)); // 独立图元没有所属节点，定位到首个对应网格。
+    }
+
+    #[test]
+    fn nested_folds_preserve_child_state_and_visible_order() {
+        let cancel = AtomicBool::new(false);
+        let rows = decode(br#"{
+            "scenes":[{"nodes":[0,3]}],
+            "nodes":[{"children":[1]},{"children":[2]},{},{}]
+        }"#, &cancel).unwrap();
+        let mut tree = Tree::new(Arc::new(rows), &cancel).unwrap();
+        let visible = |tree: &Tree| (0..tree.visible_len()).map(|index| tree.visible_at(index).unwrap()).collect::<Vec<_>>();
+        assert_eq!(visible(&tree), [0, 1, 2, 3, 4]);
+        assert!(tree.toggle(2));
+        assert_eq!(visible(&tree), [0, 1, 2, 4]);
+        assert!(tree.toggle(1));
+        assert_eq!(visible(&tree), [0, 1, 4]);
+        assert!(tree.toggle(1));
+        assert_eq!(visible(&tree), [0, 1, 2, 4]);
+        assert!(tree.toggle(2));
+        assert_eq!(visible(&tree), [0, 1, 2, 3, 4]);
+        assert!(!tree.toggle(3));
+        assert_eq!(tree.visible_at(5), None);
+    }
+
+    #[test]
+    fn shows_real_scene_nodes_meshes_and_unattached_skin() {
+        let index = decode(
+            br#"{
+            "scenes":[{"name":"Main","nodes":[1]}],
+            "nodes":[{"name":"Joint"}, {"name":"Root","children":[0],"mesh":0}],
+            "meshes":[{"name":"Body","primitives":[{"attributes":{"POSITION":0}}]}],
+            "skins":[{"joints":[0]}]
+        }"#,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let rows = &index.rows;
+        assert_eq!(rows.len(), 7);
+        assert_eq!(
+            rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 2, 0, 1]
+        );
+        assert!(matches!(rows[0].kind, Kind::Scene));
+        assert_eq!(rows[0].name, "Main");
+        assert_eq!(rows[1].name, "Root");
+        assert!(matches!(rows[2].kind, Kind::Mesh(1)));
+        assert!(matches!(rows[3].kind, Kind::Primitive { mesh: 0 }));
+        assert_eq!(index.owner_node(3), Some(1));
+        assert!(matches!(rows[4].kind, Kind::Joint));
+        assert!(matches!(rows[6].kind, Kind::Skin(1)));
+    }
+
+    #[test]
+    fn both_instances_use_source_indices_and_have_independent_folds() {
+        let cancel = AtomicBool::new(false);
+        let index = Arc::new(decode(br#"{
+            "animations":[{"name":"turn","channels":[{"target":{"node":0}},{"target":{"node":0}}],"samplers":[{"input":0}]},{"name":"turn"}],
+            "accessors":[{"max":[0.067]}],
+            "scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"extras":{"feathrise_id":"lift","feathrise_folder":true}}],
+            "meshes":[{"primitives":[{"material":0},{}]}],"materials":[{"name":"silk","doubleSided":true}],
+            "textures":[{"source":0}],"images":[{"mimeType":"image/png","bufferView":4}],"cameras":[{"type":"perspective"}]
+        }"#, &cancel).unwrap());
+        assert!(matches!(index.get(0).unwrap().kind, Kind::Animation));
+        assert_eq!(index.get(1).unwrap().content_item(), Some(ContentItem { kind: ContentKind::Animation, id: 1 }));
+        assert_eq!(index.parent(1), None);
+        assert_eq!(index.parent(5), Some(4));
+        let clip = index.properties(0).unwrap();
+        assert!(clip.fields.contains(&("时长", "0.067 秒".into())));
+        assert!(clip.fields.contains(&("通道", "2 条".into())));
+        assert!(clip.fields.contains(&("目标节点", "1 个".into())));
+        assert!(index.properties(5).unwrap().fields.contains(&("材质", "Material0".into())));
+        assert!(index.properties(6).unwrap().fields.contains(&("材质", "默认材质".into())));
+        for (raw, kind) in [(8, ContentKind::Material), (10, ContentKind::Texture), (12, ContentKind::Image), (14, ContentKind::Camera)] {
+            assert_eq!(index.get(raw).unwrap().content_item(), Some(ContentItem { kind, id: 0 }));
+            assert!(index.default_collapsed(index.parent(raw).unwrap()));
+        }
+        let node = index.node_info(0).unwrap();
+        assert!(node.name.is_none() && node.folder && node.placement_id.as_deref() == Some("lift"));
+        let mut model = Tree::new(index.clone(), &cancel).unwrap();
+        let reference = Tree::new(index, &cancel).unwrap();
+        assert!(model.toggle(7));
+        assert_eq!(model.visible_len(), reference.visible_len() + 1);
+        assert!(!model.is_collapsed(7) && reference.is_collapsed(7));
+    }
+
+    #[test]
+    fn disk_to_draft_preserves_the_same_clip_and_resource_after_a_previous_clip_is_deleted() {
+        let cancel = AtomicBool::new(false);
+        let bytes = br#"{"animations":[{"name":"turn"},{"name":"turn"}],"materials":[{"name":"silk"}]}"#;
+        let disk = decode(bytes, &cancel).unwrap();
+        let mut document = feathrise_editor_animation_model::data::tests::test_document();
+        document.clips.truncate(1);
+        document.clips[0].source_index = 1;
+        document.clips[0].name = "turn".into();
+        let draft = decode_with_draft(bytes, Some(&document), &cancel).unwrap();
+        let clip = |id| Some(ContentItem { kind: ContentKind::Animation, id });
+        assert_eq!(draft.reloaded_row(&disk, Some(0), clip(0)), None);
+        assert_eq!(draft.reloaded_row(&disk, None, clip(1)), Some(0));
+        let material = Some(ContentItem { kind: ContentKind::Material, id: 0 });
+        assert_eq!(draft.reloaded_row(&disk, Some(3), material), Some(2));
+    }
+
+    #[test]
+    fn rejects_bad_indices_and_cycles_and_honors_cancellation() {
+        for bytes in [
+            br#"{"scenes":[{"nodes":[1]}],"nodes":[{}]}"#.as_slice(),
+            br#"{"nodes":[{"children":[1]},{"children":[0]}]}"#.as_slice(),
+        ] {
+            assert!(decode(bytes, &AtomicBool::new(false)).is_err());
+        }
+        assert!(decode(b"{}", &AtomicBool::new(true)).is_err());
+    }
+}

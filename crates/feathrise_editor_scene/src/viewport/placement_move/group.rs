@@ -23,7 +23,7 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use feathrise_scene::DynamicClipmapGroundSurface;
-use feathrise_editor_animation_model::gizmo::rotation_delta;
+use feathrise_editor_animation_model::gizmo::{rotation_delta, snapped_rotation_delta};
 
 pub(super) fn handle_group(
     state: &mut PlacementMoveState,
@@ -239,8 +239,6 @@ pub(super) fn handle_group(
                 drag.handle,
                 step,
                 drag.snapping.mode,
-                drag.bounds.min,
-                drag.bounds.max,
             )
         } else {
             Some(drag.origin)
@@ -250,11 +248,7 @@ pub(super) fn handle_group(
             state.group = Some(drag);
             return true;
         };
-        let mut delta = position - drag.origin;
-        // 整组统一裁切位移，禁止各对象单独贴边导致相对间距改变。
-        delta.x = delta.x.clamp(drag.delta_min.x, drag.delta_max.x);
-        delta.z = delta.z.clamp(drag.delta_min.z, drag.delta_max.z);
-        drag.delta = delta;
+        drag.delta = position - drag.origin; // 组内所有对象共用吸附后的位移，保留相对间距。
         let valid = match drag.handle {
             MoveHandle::RotationY if moved => super::rotation::rotation_yaw(
                 0.0, drag.origin, drag.start_point, point,
@@ -263,8 +257,8 @@ pub(super) fn handle_group(
             MoveHandle::AnimationRotation(constraint) if moved => rotation_delta(
                 *drag.camera, drag.start_cursor, normalized, drag.origin, constraint,
             ).map(|(axis, angle)| {
-                let step = drag.snapping.rotation_degrees.to_radians();
-                let angle = if snapping && step > 0.0 { (angle / step).round() * step } else { angle };
+                let step = if snapping { drag.snapping.rotation_degrees.to_radians() } else { 0.0 };
+                let angle = snapped_rotation_delta(angle, 0.0, step);
                 drag.rotation = Quat::from_axis_angle(axis, angle);
             }).is_ok(),
             handle if moved && handle.mode() == ViewportMode::Scale => {
@@ -302,7 +296,7 @@ pub(super) fn handle_group(
             }
         }
         if mouse.just_released(MouseButton::Left) {
-            if delta.length_squared() <= 1.0e-10
+            if drag.delta.length_squared() <= 1.0e-10
                 && Vec3::new(drag.rotation.x, drag.rotation.y, drag.rotation.z).length_squared() <= 1.0e-12
                 && drag.factor.abs_diff_eq(Vec3::ONE, 1.0e-6)
             {
@@ -366,14 +360,8 @@ pub(super) fn handle_group(
         editor.status = "上一项整组后台任务仍在回收，请稍候".into();
         return true;
     }
-    let (Some(point), Some(bounds)) = (
-        camera
-            .ray(normalized)
-            .and_then(|ray| handle_point(ray, selection.center, handle)),
-        draft.manifest.world_bounds(),
-    ) else {
-        return true;
-    };
+    if draft.manifest.world_bounds().is_none() { return true; }
+    let Some(point) = camera.ray(normalized).and_then(|ray| handle_point(ray, selection.center, handle)) else { return true; };
     state.group = Some(GroupDrag {
         scene_id: draft.scene_id.clone(),
         author_revision: session.revision,
@@ -391,9 +379,6 @@ pub(super) fn handle_group(
         handle,
         viewport_mode: context.mode.mode,
         snapping: context.preferences.as_ref().map_or_else(Default::default, |settings| settings.editor_snapping.sanitized()),
-        bounds,
-        delta_min: Vec3::splat(f32::NEG_INFINITY),
-        delta_max: Vec3::splat(f32::INFINITY),
         delta: Vec3::ZERO,
         rotation: Quat::IDENTITY,
         factor: Vec3::ONE,

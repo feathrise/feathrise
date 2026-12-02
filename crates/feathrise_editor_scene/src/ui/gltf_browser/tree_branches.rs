@@ -63,6 +63,7 @@ impl AuthorEdit {
     fn advance(&mut self, browser: &mut EditorGltfBrowserState, folders: &PlacementFolders) -> bool {
         if self.expand && let Scope::Placement { id, .. } = &self.scope {
             self.changed |= browser.set_placement_expanded(id, true);
+            self.changed |= browser.expand_file(Some(id.clone()));
             return true;
         }
         // 沿用场景树现有记录预算与 Scene0 需求；文件夹合拢时只遍历打开的分支。
@@ -103,6 +104,7 @@ impl AuthorEdit {
                     if record.asset_target.is_scene0() {
                         let id = record.placement_id.clone();
                         self.changed |= browser.set_placement_expanded(&id, true);
+                        self.changed |= browser.expand_file(Some(id));
                     }
                 }
                 Phase::CollapsePlacements(cursor) => {
@@ -118,9 +120,12 @@ impl AuthorEdit {
         false
     }
 
-    fn finish(self, browser: &mut EditorGltfBrowserState, completed: bool) {
+    fn finish(mut self, browser: &mut EditorGltfBrowserState, completed: bool) {
         // 主场景根承载整个树。收起其它分支时只改兄弟分支，所选对象的根和祖先仍可见。
-        if completed && matches!(self.scope, Scope::Root) { browser.collapsed_main_glb = None; }
+        if completed && matches!(self.scope, Scope::Root) {
+            browser.collapsed_main_glb = None;
+            self.changed |= browser.expand_file(None);
+        }
         if self.changed { request_visible_entries_rebuild(browser); }
     }
 }

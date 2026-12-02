@@ -2,7 +2,7 @@
 
 use super::{
     math::{
-        MoveCamera, axis_coordinate, axis_scalar, handle_point, handle_translation, plane_corners,
+        MoveCamera, axis_scalar, handle_point, handle_translation, plane_corners,
     },
     types::{MoveAxis, MoveHandle},
 };
@@ -158,12 +158,46 @@ fn end_on_axis_is_hidden_and_buildings_have_no_vertical_handle() {
 }
 
 #[test]
-fn grid_rounds_world_coordinate_then_clamps_without_touching_other_axes() {
-    assert_eq!(axis_coordinate(0.25, 2.36, 1.0, -10.0, 10.0), Some(3.0));
-    assert_eq!(axis_coordinate(-0.25, -2.36, 1.0, -10.0, 10.0), Some(-3.0));
-    assert_eq!(axis_coordinate(0.25, 2.36, 0.0, -10.0, 10.0), Some(2.61));
-    assert_eq!(axis_coordinate(0.0, 20.0, 1.0, -3.2, 3.2), Some(3.2));
-    assert_eq!(axis_coordinate(0.0, f32::NAN, 1.0, -3.2, 3.2), None);
+fn placements_and_asset_elements_pick_the_same_arrows_and_apply_the_same_frozen_snap() {
+    use feathrise_editor_animation_model::gizmo::{self, MeshEditTool, MoveConstraint, TransformDelta};
+    use feathrise_editor_core::{EditorSnapMode, EditorSnapSettings};
+    use crate::viewport::modes::ViewportMode;
+    let origin = Vec3::new(0.23, 1.2, -0.31);
+    for orthographic in [false, true] {
+        let camera = camera(EditorView::Front, orthographic, UVec2::new(1100, 640), 0.75);
+        let size = camera.size * camera.inverse_scale;
+        let arrow = gizmo::move_arrows(*camera, origin)[0].take().unwrap();
+        let [start, tip, left, right] = arrow.screen;
+        let placement = |cursor| super::input::pick_placement_handle(
+            ViewportMode::Move, camera, origin, Mat3::IDENTITY, cursor, false, false, true);
+        for point in [start.lerp(tip, 0.65), tip, left, right] {
+            assert_eq!(placement(point / size), Some(MoveHandle::Axis(MoveAxis::X)));
+            assert_eq!(gizmo::pick_transform_handle(MeshEditTool::Move, *camera, origin, point / size), Some(MoveConstraint::X));
+        }
+        let start = start.lerp(tip, 0.65) / size;
+        let grabbed = handle_point(camera.ray(start).unwrap(), origin, MoveHandle::Axis(MoveAxis::X)).unwrap();
+        let end = camera.project(grabbed + Vec3::X * 0.6).unwrap();
+        let point = handle_point(camera.ray(end).unwrap(), origin, MoveHandle::Axis(MoveAxis::X)).unwrap();
+        for mode in [EditorSnapMode::Relative, EditorSnapMode::WorldGrid] {
+            let snap = EditorSnapSettings { enabled: true, mode, translation_meters: 0.5, ..default() };
+            let TransformDelta::Move(delta) = gizmo::drag_delta(MeshEditTool::Move, *camera, start, end, origin,
+                MoveConstraint::X, snap, false).unwrap() else { unreachable!() };
+            let position = super::math::handle_translation_mode(origin, point - grabbed,
+                MoveHandle::Axis(MoveAxis::X), snap.translation_meters, mode).unwrap();
+            assert!(position.abs_diff_eq(origin + delta, 1e-6));
+        }
+    }
+}
+
+#[test]
+fn grid_rounds_only_the_constrained_world_axis_without_clipping_the_placement() {
+    let position = |x, dx, step| handle_translation(Vec3::new(x, 0.25, -0.33), Vec3::splat(dx),
+        MoveHandle::Axis(MoveAxis::X), step);
+    assert_eq!(position(0.25, 2.36, 1.0), Some(Vec3::new(3.0, 0.25, -0.33)));
+    assert_eq!(position(-0.25, -2.36, 1.0), Some(Vec3::new(-3.0, 0.25, -0.33)));
+    assert_eq!(position(0.25, 2.36, 0.0), Some(Vec3::new(2.61, 0.25, -0.33)));
+    assert_eq!(position(0.0, 20.0, 1.0), Some(Vec3::new(20.0, 0.25, -0.33)));
+    assert_eq!(position(0.0, f32::NAN, 1.0), None);
     assert!(axis_scalar(Ray3d::new(Vec3::ZERO, Dir3::X), Vec3::ZERO, MoveAxis::X).is_none());
 }
 
@@ -203,8 +237,6 @@ fn plane_pick_and_grab_offset_use_actual_projection_across_sizes_and_dpi() {
                         current - start,
                         MoveHandle::XzPlane,
                         0.0,
-                        Vec2::splat(-1000.0),
-                        Vec2::splat(1000.0),
                     )
                     .unwrap();
                     assert!(
@@ -259,8 +291,6 @@ fn plane_grid_applies_to_both_coordinates_without_container_clipping() {
         Vec3::new(2.36, 100.0, -2.36),
         MoveHandle::XzPlane,
         1.0,
-        Vec2::splat(-10.0),
-        Vec2::splat(10.0),
     )
     .unwrap();
     assert_eq!(position, Vec3::new(3.0, 17.5, -3.0));
@@ -269,8 +299,6 @@ fn plane_grid_applies_to_both_coordinates_without_container_clipping() {
         Vec3::new(20.0, 0.0, -20.0),
         MoveHandle::XzPlane,
         1.0,
-        Vec2::splat(-3.2),
-        Vec2::splat(3.2),
     )
     .unwrap();
     assert_eq!(moved, Vec3::new(23.0, 17.5, -23.0));
@@ -280,8 +308,6 @@ fn plane_grid_applies_to_both_coordinates_without_container_clipping() {
             Vec3::new(f32::NAN, 0.0, 0.0),
             MoveHandle::XzPlane,
             0.0,
-            Vec2::splat(-10.0),
-            Vec2::splat(10.0)
         )
         .is_none()
     );

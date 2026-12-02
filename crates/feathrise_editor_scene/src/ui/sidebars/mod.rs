@@ -19,7 +19,6 @@ mod state; // 页签、折叠帮助和上下文容器的轻量marker与会话状
 mod systems; // 页签输入、工具跟随、显隐和水墨铜木交互样式。
 
 pub(crate) use asset_reveal::sync_asset_reveal_scroll;
-pub(in crate::ui) use asset_reveal::{physical_rect, visible_delta};
 pub(crate) use left::left_sidebar; // 主三栏Scene只依赖稳定左栏构造入口。
 pub(crate) use left::tool_module_bar; // 顶部模块栏与左右导航共用同一套会话页签。
 #[cfg(test)]

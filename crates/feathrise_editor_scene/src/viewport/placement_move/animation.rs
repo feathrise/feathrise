@@ -1,7 +1,7 @@
 //! 复用视口的轴和旋转环操作场景动画当前帧，释放时仅采用临时姿势。
 
 use bevy::prelude::*;
-use feathrise_editor_animation_model::gizmo::{MeshEditTool, rotation_delta, pick_transform_handle};
+use feathrise_editor_animation_model::gizmo::{MeshEditTool, rotation_delta, pick_transform_handle, snapped_rotation_delta};
 use feathrise_scene_content::SceneId;
 
 use crate::ui::scene_motion::{SceneAnimationFramePose, Workbench};
@@ -52,7 +52,7 @@ impl AnimationDrag {
         self.angle += angle_difference(raw_angle - self.raw_angle);
         self.raw_angle = raw_angle;
         let step = step_degrees.to_radians();
-        let angle = if step > 0.0 { (self.angle / step).round() * step } else { self.angle };
+        let angle = snapped_rotation_delta(self.angle, 0.0, step);
         if angle.abs() <= f32::EPSILON {
             self.pose.rotation_degrees = self.before.rotation_degrees;
             return Ok(());
@@ -149,10 +149,10 @@ pub(crate) fn validation_animation_drag_points(
             })
         }
         ViewportMode::Scale | ViewportMode::Transform => {
-            use super::scale::{ScaleGizmo, pick_scale_handle};
+            use super::scale::{scale_gizmo, pick_scale_handle};
             let combined = mode == ViewportMode::Transform;
             let basis = Mat3::from_quat(pose.rotation());
-            let tip = ScaleGizmo::new(camera, origin, basis, combined)?.axes[MoveAxis::X.index()].as_ref()?.tip;
+            let tip = scale_gizmo(camera, origin, basis, combined)?.axes[MoveAxis::X.index()].as_ref()?.tip;
             let from = camera.project(tip)?;
             let logical_size = camera.size * camera.inverse_scale;
             let direction = ((from - camera.project(origin)?) * logical_size).try_normalize()?;

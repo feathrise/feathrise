@@ -8,7 +8,7 @@ use super::{
     math::{MoveCamera, move_plane_corners},
     resources::PlacementMoveState,
     rotation::rotation_ring,
-    scale::{ScaleGizmo, UNIFORM_SCALE_RADIUS, frame_scale_basis},
+    scale::{scale_gizmo, UNIFORM_SCALE_RADIUS, frame_scale_basis},
     types::{MoveAxis, MoveHandle, MovePlane},
 };
 use crate::authoring::EditorAuthoringSession;
@@ -25,7 +25,7 @@ use bevy::{prelude::*, ui::RelativeCursorPosition};
 use feathrise_author_tools::{AuthorTool, TransformPreview};
 use crate::viewport::tool_preview::{AuthorToolFrame, foreground::{Canvas, Foreground}};
 use crate::standalone::embedded_snapshot::EmbeddedSnapshotState;
-use feathrise_editor_animation_model::gizmo::{MoveConstraint, rotation_rings};
+use feathrise_editor_animation_model::gizmo::{self, MeshEditTool, MoveConstraint};
 
 pub(crate) fn draw_placement_move(
     editor: Res<SceneEditorState>,
@@ -76,7 +76,7 @@ pub(crate) fn draw_placement_move(
         }
         return; // 多选始终绘制共同中心手柄，不借用单体选择。
     }
-    if crate::ui::scene_source_glb::owns_selection(&browser) {
+    if browser.transform_source_node().is_some() {
         if local && mode.mode.accepts_transform(ViewportMode::Move)
             && let Some(display) = state.source_display.as_ref().filter(|display| display.current(&browser, session.revision))
         {
@@ -201,7 +201,7 @@ impl PlacementGizmo {
             for plane in [MovePlane::Xy, MovePlane::Yz] {
                 let corners = move_plane_corners(self.origin, length, plane);
                 if let Some(points) = self.camera.project_quad(corners) {
-                    canvas.plane(points, transform_axis_color(plane.normal(), self.active == Some(plane.move_handle())));
+                    canvas.plane(points, transform_axis_color(plane.normal(), self.active == Some(MoveHandle::from(plane))));
                 }
             }
         }
@@ -218,22 +218,20 @@ impl PlacementGizmo {
             }
             return;
         }
-        for ring in rotation_rings(*self.camera, self.origin).into_iter().flatten() {
-            let active = self.active == Some(MoveHandle::AnimationRotation(ring.constraint));
-            let color = match ring.constraint {
+        gizmo::handle_segments(MeshEditTool::Rotate, *self.camera, self.origin, |constraint, a, b| {
+            let active = self.active == Some(MoveHandle::AnimationRotation(constraint));
+            let color = match constraint {
                 MoveConstraint::X => transform_axis_color(MoveAxis::X, active),
                 MoveConstraint::Y => transform_axis_color(MoveAxis::Y, active),
                 MoveConstraint::Z => transform_axis_color(MoveAxis::Z, active),
                 MoveConstraint::View => handle_color(Color::WHITE, active),
             };
-            for segment in ring.world.windows(2) {
-                canvas.world_line(self.camera, segment[0], segment[1], 3., color);
-            }
-        }
+            canvas.world_line(self.camera, a, b, 3., color);
+        });
     }
 
     fn publish_scale_center(&self, tools: &mut AuthorToolFrame) {
-        if let Some(corners) = self.camera.screen_square(self.origin, UNIFORM_SCALE_RADIUS)
+        if let Some(corners) = feathrise_editor_animation_model::gizmo::scale::center_frame(*self.camera, self.origin)
             && let Some(preview) = screen_scale_preview(self.origin, corners, self.tint(MoveHandle::UniformScale, Color::WHITE))
         {
             tools.push(AuthorTool::Transform(preview));
@@ -241,24 +239,25 @@ impl PlacementGizmo {
     }
 
     fn draw_scale(&self, combined: bool, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
-        self.publish_scale_center(tools);
-        if !self.local { return; }
-        let Some(geometry) = ScaleGizmo::new(self.camera, self.origin, self.basis, combined) else { return; };
-        if let Some(ring) = geometry.outer {
-            let color = self.tint(MoveHandle::UniformScale, Color::WHITE);
-            for segment in ring.windows(2) { canvas.world_line(self.camera, segment[0], segment[1], 2., color); }
-        }
-        for (axis, shape) in MoveAxis::ALL.into_iter().zip(geometry.axes) {
-            let Some(shape) = shape else { continue; };
-            let color = transform_axis_color(axis, self.active == Some(MoveHandle::AxisScale(axis)));
-            if !combined { canvas.world_line(self.camera, self.origin, shape.tip, 2., color); }
-            if let Some(corners) = canvas.quad_points(self.camera, shape.cap) { canvas.quad(corners, color); }
-        }
-        for (plane, shape) in MovePlane::ALL.into_iter().zip(geometry.planes) {
-            if let Some(points) = shape.and_then(|corners| self.camera.project_quad(corners)) {
-                canvas.plane(points, transform_axis_color(plane.normal(), self.active == Some(MoveHandle::PlaneScale(plane))));
+        if !self.local { self.publish_scale_center(tools); return; }
+        use feathrise_editor_animation_model::gizmo::scale::{ScaleShape, ScaleTarget};
+        let Some(geometry) = scale_gizmo(self.camera, self.origin, self.basis, combined) else { return; };
+        geometry.shapes(|target, shape| {
+            let active = self.active == Some(MoveHandle::from(target));
+            let color = match target {
+                ScaleTarget::Axis(axis) => transform_axis_color(axis, active),
+                ScaleTarget::Plane(plane) => transform_axis_color(plane.normal(), active),
+                ScaleTarget::Uniform => self.tint(MoveHandle::UniformScale, Color::WHITE),
+            };
+            match shape {
+                ScaleShape::Center => self.publish_scale_center(tools),
+                ScaleShape::Line(a, b) => canvas.world_line(self.camera, a, b, 2., color),
+                ScaleShape::Quad(corners) => if let Some(points) = canvas.quad_points(self.camera, corners) {
+                    if matches!(target, ScaleTarget::Plane(_)) { canvas.plane(points, color); }
+                    else { canvas.quad(points, color); }
+                },
             }
-        }
+        });
     }
 }
 

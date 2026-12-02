@@ -4,10 +4,10 @@ use super::*;
 use bevy::{
     app::{HierarchyPropagatePlugin, PropagateSet},
     camera::{RenderTarget, RenderTargetInfo},
-    ecs::message::MessageUpdateSystems,
+    ecs::{message::MessageUpdateSystems, system::RunSystemOnce},
     input::{ButtonState, InputPlugin, InputSystems, keyboard::{Key, KeyboardInput}, mouse::MouseButtonInput},
-    picking::input::mouse_pick_events,
-    ui::{UiStack, update::propagate_ui_target_cameras},
+    picking::{Pickable, input::mouse_pick_events, pointer::Location},
+    ui::{CalculatedClip, UiStack, update::propagate_ui_target_cameras},
     window::{CursorMoved, WindowEvent, WindowRef},
 };
 
@@ -108,7 +108,12 @@ fn pressing_outside_then_moving_inside_never_captures() {
 
 #[test]
 fn topmost_blocker_prevents_drag_but_ignored_decoration_does_not() {
-    for (pickable, expected) in [(Pickable::default(), 280.), (Pickable::IGNORE, 310.)] {
+    for (pickable, expected) in [
+        (Pickable::default(), 280.), (Pickable::IGNORE, 310.),
+        // 场景树展开箭头可自己悬停并让所属行接收右键；不可悬停的遮罩也可以拦住下面的控件。
+        (Pickable { should_block_lower: false, is_hoverable: true }, 310.),
+        (Pickable { should_block_lower: true, is_hoverable: false }, 280.),
+    ] {
         let mut f = Fixture::new(1);
         f.app.world_mut().entity_mut(f.overlay).insert(pickable);
         f.cursor(150., 100.);
@@ -119,6 +124,23 @@ fn topmost_blocker_prevents_drag_but_ignored_decoration_does_not() {
         assert_eq!(f.height(), expected);
         assert_eq!(f.owner(), None);
     }
+}
+
+#[test]
+fn ignored_decoration_limits_the_caption_area_without_claiming_the_row() {
+    let mut f = Fixture::new(1);
+    let (overlay, splitter) = (f.overlay, f.splitter);
+    let target = RenderTarget::Window(WindowRef::Entity(f.window)).normalize(Some(f.window)).unwrap();
+    let clip = CalculatedClip::default().with_rect(Rect::new(140., 97., 160., 103.), &UiGlobalTransform::default());
+    f.app.world_mut().entity_mut(overlay).insert(clip);
+    f.app.world_mut().run_system_once(move |hit: crate::UiPointerHit| {
+        for (x, covered) in [(150., true), (180., false)] {
+            let origin = Location { target: target.clone(), position: Vec2::new(x, 100.) };
+            assert_eq!(hit.covers(&origin, overlay), covered);
+            assert!(!hit.contains(&origin, overlay));
+            assert_eq!(hit.target_at(&origin, |_| true), Some(splitter));
+        }
+    }).unwrap();
 }
 
 #[test]

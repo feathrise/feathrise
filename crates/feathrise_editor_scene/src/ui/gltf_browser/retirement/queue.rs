@@ -13,9 +13,27 @@ const MAX_NORMAL_RETIREMENT_GENERATIONS: usize = 1;
 #[derive(Default)]
 pub(in crate::ui::gltf_browser) struct BrowserRetirement {
     generations: VecDeque<BrowserRetiredGeneration>, // 前代清空后才处理后代，内存峰值确定有界。
+    background: Vec<Box<dyn Send + Sync>>,
 }
 
 impl BrowserRetirement {
+    pub(in crate::ui::gltf_browser) fn retire<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.background.push(Box::new(value));
+    }
+
+    pub(in crate::ui::gltf_browser) fn release_file(&mut self, file: std::sync::Arc<super::super::mounted::MountedFile>) {
+        if let Some(file) = std::sync::Arc::into_inner(file) { self.retire(file); }
+    }
+
+    /// 文件目录、折叠表和作者草稿随规模增长，沿用编辑器的唯一后台析构任务。
+    pub(in crate::ui::gltf_browser) fn flush(&mut self, commands: &mut bevy::prelude::Commands) {
+        if self.background.is_empty() { return; }
+        let batch = std::mem::take(&mut self.background);
+        commands.queue(move |world: &mut bevy::prelude::World| {
+            world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(batch);
+        });
+    }
+
     pub(in crate::ui::gltf_browser) fn can_enqueue_normal(&self) -> bool {
         self.generations.len() < MAX_NORMAL_RETIREMENT_GENERATIONS // 第二槽始终留给关闭。
     }
@@ -64,6 +82,7 @@ impl BrowserRetirement {
                 BrowserRetirementStep::Blocked => break,       // 任一预算耗尽后立即让出本帧。
             }
         }
+        if !budget.files.is_empty() { self.retire(budget.files); }
     }
 
     pub(in crate::ui::gltf_browser) fn is_empty(&self) -> bool {

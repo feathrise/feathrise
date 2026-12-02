@@ -9,12 +9,16 @@ use bevy::{
 };
 use feathrise_scene_content::ScenePlacementRecord;
 
-use feathrise_editor_animation_model::gizmo::{self, RotationRing, MoveArrow, ScaleHandle};
+use feathrise_editor_animation_model::gizmo;
+#[cfg(test)]
+use feathrise_editor_animation_model::gizmo::{RotationRing, MoveArrow, ScaleHandle};
 
+#[cfg(test)]
 pub(super) fn scale_handles(camera: MoveCamera, origin: Vec3) -> [Option<ScaleHandle>; 3] {
     gizmo::scale_handles(*camera, origin)
 }
 
+#[cfg(test)]
 pub(super) fn scale_factor(
     camera: MoveCamera,
     start: Vec2,
@@ -27,10 +31,12 @@ pub(super) fn scale_factor(
     gizmo::scale_factor(*camera, start, current, origin, constraint, snapping, control)
 }
 
+#[cfg(test)]
 pub(crate) fn move_arrows(camera: MoveCamera, origin: Vec3) -> [Option<MoveArrow>; 3] {
     gizmo::move_arrows(*camera, origin)
 }
 
+#[cfg(test)]
 pub(crate) fn rotation_rings(camera: MoveCamera, origin: Vec3) -> [Option<RotationRing>; 4] {
     gizmo::rotation_rings(*camera, origin)
 }
@@ -313,7 +319,7 @@ mod tests {
         let handles = scale_handles(camera, Vec3::ZERO);
         assert!(handles[2].is_none());
         let handle = handles[0].as_ref().unwrap();
-        let tip = handle.screen[1] / (camera.size * camera.inverse_scale);
+        let tip = handle.screen_tip / (camera.size * camera.inverse_scale);
         assert_eq!(
             pick_transform_handle(MeshEditTool::Scale, camera, Vec3::ZERO, tip),
             Some(MoveConstraint::X)

@@ -62,7 +62,10 @@ pub(crate) fn sync_scene_inspector(
         .map_or(0, |state| state.members.len());
     let management = !animation && author_category.is_none() && matches!(target, None | Some(LayerTarget::Placement(_)))
         && (multi_count > 1 || browser.selected_group.is_some());
-    let section = if management { Some(InspectorSection::ObjectManagement) } else { section_for(target) };
+    let placement_selected = browser.transform_placement_id().is_some();
+    let section = if management { Some(InspectorSection::ObjectManagement) }
+        else if !placement_selected && matches!(target, Some(LayerTarget::Placement(_))) { None }
+        else { section_for(target) };
     let indexed_record = draft.and_then(|draft| {
         if animation || author_category.is_some() || management
             || target.is_some_and(|target| !matches!(target, LayerTarget::Placement(_))) { return None; }
@@ -76,11 +79,13 @@ pub(crate) fn sync_scene_inspector(
             .map(|record| (index, record))
     }); // 复用结构签名的O(1)下标，禁止为一个概览扫描8192条记录。
     let record_index = indexed_record.map(|(index, _)| index);
+    let file_item = browser.selected_file_item();
     let draft_scene_id = session.draft.as_ref().map(|draft| &draft.scene_id);
     let relocation_armed = transform.relocation_armed();
     let unchanged = previous.as_ref().is_some_and(|old| {
         old.target.as_ref() == target && old.multi_count == multi_count && old.group == browser.selected_group
-            && old.main_glb == main_glb && old.animation == animation && old.author_category == author_category
+            && old.main_glb == main_glb && old.file_item == file_item && old.placement_selected == placement_selected
+            && old.animation == animation && old.author_category == author_category
             && old.scene_id.as_ref() == editor.selected_scene_id.as_ref()
             && old.draft_scene_id.as_ref() == draft_scene_id
             && old.revision == session.revision
@@ -100,7 +105,8 @@ pub(crate) fn sync_scene_inspector(
         old.target.as_ref() != target || old.scene_id != editor.selected_scene_id
             || old.placement_id != browser.selected_placement_id || old.group != browser.selected_group
             || old.multi_count != multi_count || old.main_glb != main_glb || old.animation != animation
-            || old.author_category != author_category
+            || old.author_category != author_category || old.file_item != file_item || old.placement_selected != placement_selected
+            || old.mesh != browser.selection
     });
     if changed_selection {
         // 新对象从属性标题开始阅读；数值回显、后台反馈与分隔拖动不打断当前滚动位置。
@@ -109,7 +115,7 @@ pub(crate) fn sync_scene_inspector(
         }
     }
     *previous = Some(SceneInspectorObservation {
-        target: target.cloned(), multi_count, group: browser.selected_group.clone(), main_glb, animation, author_category,
+        target: target.cloned(), multi_count, group: browser.selected_group.clone(), main_glb, file_item, placement_selected, animation, author_category,
         scene_id: editor.selected_scene_id.clone(),
         draft_scene_id: draft_scene_id.cloned(),
         revision: session.revision,
@@ -123,13 +129,11 @@ pub(crate) fn sync_scene_inspector(
         relocation_armed,
     }); // 只在真实身份/状态边沿拥有短快照，不复制摆放记录、水绑定或场景树。
     let record = indexed_record.map(|(_, record)| record);
-    let source_node_selected = crate::ui::scene_source_glb::owns_selection(&browser);
     for (kind, mut node) in &mut sections {
         let visible = draft.is_some() && (section == Some(*kind)
             || (*kind == InspectorSection::PlacementControls && record.is_some())
             || (matches!(kind, InspectorSection::ObjectManagement | InspectorSection::ObjectName)
-                && !animation && (record.is_some() || browser.selected_group.is_some())))
-            && !(source_node_selected && matches!(kind, InspectorSection::ObjectManagement | InspectorSection::ObjectName));
+                && !animation && ((placement_selected && record.is_some()) || browser.selected_group.is_some())));
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
@@ -278,6 +282,8 @@ pub(crate) fn sync_scene_inspector(
     }
     let (name, hint) = if section == Some(InspectorSection::Terrain) {
         (String::new(), String::new()) // 网格自身已给出真实名称、来源与常用属性，避免重复“所选网格”和固定教程。
+    } else if file_item {
+        (String::new(), hint) // 场景树已将该文件行的唯一属性标题挂在同一正文开头。
     } else { (name, hint) };
     for (marker, mut text, mut node) in &mut texts {
         let value = match marker.0 {

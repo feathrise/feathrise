@@ -25,6 +25,7 @@ pub(crate) fn bind_scene_menu_rows(
                         let (_, name) = draft.motion.clip_at(*index).filter(|(current, _)| *current == id)?;
                         (SceneObjectKey::MainSceneAnimation(id.clone()), name)
                     }
+                    MainSceneGlbRow::ReadOnlyAnimation(source) => (SceneObjectKey::MainFileAnimation(*source), draft.motion.foreign_clip_by_source(*source)?),
                     _ => return None,
                 };
                 return Some(SceneObjectTarget {
@@ -34,23 +35,28 @@ pub(crate) fn bind_scene_menu_rows(
                     name: name.into(),
                     hidden: false,
                     locked: false,
-                    copyable: true,
+                    copyable: matches!(main_row, MainSceneGlbRow::Animation { .. }),
                 });
             }
             if browser.signature_build.is_some() || browser.entries_build.is_some() {
                 return None;
             }
-            let index = row.entry_index.filter(|_| row.entries_revision == browser.published_entries_revision)?;
+            let index = row.bound_entry(&browser)?;
             let entry = browser.entries.get(index)?;
             let draft = draft?;
-            if let EditorGltfBrowserEntryKind::SourceAnimation { placement_id, clip_index } = &entry.kind {
+            let clip = match &entry.kind {
+                EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().zip(file.file.index.source_clip(file.raw)),
+                _ => None,
+            };
+            if let Some((placement_id, (clip, source))) = clip {
                 let index = browser.placement_record_index(placement_id, session.placement_structure_revision)?;
                 let record = draft.placements.placements.get(index).filter(|record| &record.id == placement_id)?;
                 let metadata = crate::ui::scene_objects::effective_metadata(objects.as_deref(), &session, record);
                 return Some(SceneObjectTarget {
                     scene_id: draft.scene_id.clone(), revision: session.revision,
-                    key: SceneObjectKey::SourceGlbAnimation { index, id: record.id.clone(), clip_index: *clip_index },
-                    name: entry.display_name.clone(), hidden: metadata.hidden, locked: metadata.locked, copyable: false,
+                    key: SceneObjectKey::SourceGlbAnimation { index, id: record.id.clone(), clip },
+                    name: if source.name.trim().is_empty() { format!("动画 {}", source.index + 1) } else { source.name.clone() },
+                    hidden: metadata.hidden, locked: metadata.locked, copyable: false,
                 });
             }
             if let EditorGltfBrowserEntryKind::Group { name, first_member, expandable, .. } = &entry.kind {
@@ -80,14 +86,17 @@ pub(crate) fn bind_scene_menu_rows(
                     copyable: false,
                 });
             }
-            let (id, mesh) = match &entry.kind {
-                EditorGltfBrowserEntryKind::Placement { placement_id, .. } => (placement_id, None),
-                EditorGltfBrowserEntryKind::Mesh => {
+            let (id, mesh, data) = match &entry.kind {
+                EditorGltfBrowserEntryKind::Placement { placement_id, .. } => (placement_id.as_str(), None, None),
+                EditorGltfBrowserEntryKind::FileContent(file) if file.instance.is_none() => {
+                    (file.main_placement_id(&browser)?, None, None)
+                }
+                EditorGltfBrowserEntryKind::FileContent(file) => {
                     let mesh = entry
                         .selection
                         .as_ref()
                         .filter(|mesh| (mesh.valid || mesh.node_index.is_some()) && !mesh.orphaned_water_binding)?;
-                    (&mesh.placement_id, Some(mesh.clone()))
+                    (mesh.placement_id.as_str(), Some(mesh), file.author_node().is_none().then_some(file))
                 }
                 _ => return None,
             };
@@ -96,15 +105,15 @@ pub(crate) fn bind_scene_menu_rows(
                 .placements
                 .placements
                 .get(index)
-                .filter(|record| record.id == *id)?;
+                .filter(|record| record.id == id)?;
             let metadata = crate::ui::scene_objects::effective_metadata(objects.as_deref(), &session, record);
             Some(SceneObjectTarget {
                 scene_id: draft.scene_id.clone(),
                 revision: session.revision,
-                key: SceneObjectKey::Placement {
-                    index,
-                    id: id.clone(),
-                    mesh,
+                key: if let Some(file) = data {
+                    SceneObjectKey::SourceGlbData { index, id: id.to_owned(), file: file.clone() }
+                } else {
+                    SceneObjectKey::Placement { index, id: id.to_owned(), mesh: mesh.cloned() }
                 },
                 name: metadata.name.clone(),
                 hidden: metadata.hidden,

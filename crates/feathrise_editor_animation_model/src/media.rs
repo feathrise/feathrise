@@ -61,37 +61,13 @@ pub struct AssetPreviewZoomText;
 #[derive(Component, Clone, Copy, Default)] // 帮助文字不参与鼠标捕获。
 pub struct AssetPreviewNavigationHint;
 
-/// GLB/GLTF才显示的固定子资产选择区；图片与数据文件完全退出布局。
+/// GLB/GLTF所选场景或图元的引用操作区；图片与数据文件完全退出布局。
 #[derive(Component, Clone, Copy, Default)]
 pub struct AssetPreviewSubAssetPanel;
-
-/// Scene数量、primitive总数和固定预算枚举进度摘要。
-#[derive(Component, Clone, Copy, Default)]
-pub struct AssetPreviewSubAssetSummaryText;
 
 /// 子资产目录尚未Ready时的进度或失败，仅由公共底栏展示。
 #[derive(Component, Clone, Copy, Default)]
 pub struct AssetPreviewSubAssetStatusText;
-
-/// 固定“完整场景 · Scene0”按钮，永远不随primitive数量增删实体。
-#[derive(Component, Clone, Copy, Default)]
-pub struct AssetPreviewSceneRow;
-
-/// 五槽primitive行池中的相对槽位；翻页只原位改写绑定。
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AssetPreviewPrimitiveRow(pub usize);
-
-/// primitive行内文字与按钮分开标记，避免依赖Children顺序查找。
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AssetPreviewPrimitiveRowText(pub usize);
-
-/// 多页时整体显示的固定分页行。
-#[derive(Component, Clone, Copy, Default)]
-pub struct AssetPreviewSubAssetPagination;
-
-/// 当前primitive页码；列表总量不是产品硬上限。
-#[derive(Component, Clone, Copy, Default)]
-pub struct AssetPreviewPageText;
 
 /// 当前完整场景或primitive的主引用文字。
 #[derive(Component, Clone, Copy, Default)]
@@ -112,10 +88,7 @@ pub enum AssetPreviewAction {
     #[default] // 默认仅恢复视图，不产生放大或作者数据副作用。
     Reset, // 清除临时观察偏移并恢复完整取景。
     ZoomIn,  // 放大当前图片或模型。
-    ShowScene0, // 切回当前GLB的完整Scene0预览。
-    ShowPrimitive(usize), // 选择当前页固定槽位绑定的真实primitive。
-    PreviousPrimitivePage, // 只改变子资产页，不切换当前预览。
-    NextPrimitivePage, // 只改变子资产页，不切换当前预览。
+    PreviewSelected, // 显式预览左树当前选择的 Scene0 或精确图元。
     CopyPrimaryReference, // 复制Scene0或当前primitive的完整Bevy引用。
     CopyMaterialReference, // 复制当前primitive原关联材质的/std引用。
 }
@@ -269,7 +242,7 @@ pub struct AssetPreviewCatalogCursor {
     pub primitive: usize, // 当前网格内部primitive项。
 }
 
-/// 当前文件的完整子资产目录；候选总量不限制，UI只使用固定五槽分页。
+/// 当前文件的完整子资产目录；按 glTF 原始 mesh、primitive 编号排序供树选区精确查询。
 #[derive(Debug)]
 pub struct AssetPreviewModelCatalog {
     pub gltf: Handle<Gltf>, // 强句柄保证枚举和作者选择期间根元数据存活。
@@ -278,12 +251,18 @@ pub struct AssetPreviewModelCatalog {
     pub material_indices: HashMap<AssetId<GltfMaterial>, usize>, // primitive关联材质O(1)映射到MaterialN。
     pub mesh_ids: HashSet<AssetId<GltfMesh>>, // 热更事件只使当前GLTF真实网格失效。
     pub choices: Vec<AssetPreviewPrimitiveChoice>, // 完整候选采用后只读。
-    pub page: usize,                          // 当前五槽页，从零开始。
     pub scene_count: usize, // 明确告诉作者Scene0不是多Scene文件的全部内容。
     pub status: String,     // 子列表自己的加载或失败诊断，不覆盖画布状态。
 }
 
 impl AssetPreviewModelCatalog {
+    /// 加载器按原始 mesh/primitive 顺序枚举；查一个图元不用在界面线程遍历整个文件。
+    pub fn primitive(&self, id: AssetPreviewPrimitiveId) -> Option<AssetPreviewPrimitiveChoice> {
+        let index = self.choices.binary_search_by_key(&(id.mesh, id.primitive),
+            |choice| (choice.id.mesh, choice.id.primitive)).ok()?;
+        self.choices.get(index).copied()
+    }
+
     /// 新文件从真实根加载开始，绝不沿用上一个GLB的候选或页码。
     pub fn new(gltf: Handle<Gltf>) -> Self {
         Self {
@@ -293,7 +272,6 @@ impl AssetPreviewModelCatalog {
             material_indices: HashMap::new(),             // 真实元数据到达前没有猜测索引。
             mesh_ids: HashSet::new(), // 每次首次访问一个真实GltfMesh时增量登记。
             choices: Vec::new(),      // 候选按实际primitive数量增长，不预设产品上限。
-            page: 0,                  // 新文件默认显示第一组。
             scene_count: 0,           // 完成根读取后一次发布真实数量。
             status: "正在加载GLTF子资产目录".to_owned(), // 与Scene0画布加载并行说明。
         }
@@ -343,7 +321,7 @@ pub struct AssetPreviewModelSession {
     pub hot_reload_armed: bool, // 首次Scene与目录完整后再监听Modified，避免把同源标签补载误判为热更。
     pub target: AssetPreviewModelTarget, // 默认Scene0或作者明确选择的primitive。
     pub selected_primitive: Option<AssetPreviewPrimitiveChoice>, // 当前单体的材质身份保持O(1)可复制。
-    pub catalog: AssetPreviewModelCatalog,                       // 完整候选和独立分页状态。
+    pub catalog: AssetPreviewModelCatalog,                       // 完整候选与真实材质关联。
     pub primitive_load: Option<AssetPreviewPrimitiveLoad>, // 同时最多一个单体加载/扫描。
     pub primitive_root: Option<Entity>,                    // 同时最多一个单体渲染实体。
     pub scene_ready: bool, // WorldInstanceReady到达后才允许扫描或切回Scene0。

@@ -3,6 +3,28 @@
 use bevy::camera::{CameraProjection, OrthographicProjection, Projection, ScalingMode};
 use bevy::prelude::*;
 
+/// 各视口实例保存各自模式；对象、骨骼与网格元素从同一工具集合绑定允许的操作。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewportMode {
+    #[default]
+    Select,
+    Move,
+    Rotate,
+    Scale,
+    Transform,
+    Edit,
+}
+
+impl ViewportMode {
+    pub fn transforms_placement(self) -> bool {
+        matches!(self, Self::Move | Self::Rotate | Self::Scale | Self::Transform)
+    }
+
+    pub fn accepts_transform(self, handle_mode: Self) -> bool {
+        self == handle_mode || self == Self::Transform && handle_mode.transforms_placement()
+    }
+}
+
 /// 方向和投影互相独立；自由方向仍可使用正交投影。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditorView {

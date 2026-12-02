@@ -1,6 +1,6 @@
 //! 单个临时菜单与至多一个明确操作；不持有整图或另建保存状态。
 
-use super::types::{MenuTarget, SceneMenuAction, SceneMenuRow, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
+use super::types::{MenuTarget, SceneMenuAction, SceneObjectKey, SceneObjectRequest, SceneObjectTarget, TreeClickTarget};
 use bevy::prelude::*;
 
 #[derive(Resource, Default)]
@@ -14,7 +14,7 @@ pub struct SceneContextMenuState {
     pub(super) captured_this_frame: bool,
     /// 关闭点击先等待原鼠标静默门，随后只发布一帧，不能在其他场景补执行。
     pub(super) queued: Option<(MenuTarget, SceneMenuAction, String)>,
-    pub(super) last_tree_click: Option<(SceneMenuRow, f64)>,
+    pub(super) last_tree_click: Option<(TreeClickTarget, f64)>,
     pub(super) tree_focus_queued: bool,
     pub(crate) ready: Option<SceneObjectRequest>,
     pub(super) batch_ready: Option<(super::batch::BatchTarget, SceneMenuAction, String)>,
@@ -32,6 +32,11 @@ pub struct DomainSceneRequest<'a> {
 }
 
 impl SceneContextMenuState {
+    #[cfg(any(test, feature = "validation"))]
+    pub(crate) fn frozen_row(&self) -> Option<(Entity, &SceneObjectTarget)> {
+        self.target.as_ref()?.source().map(|source| (source.row, &source.object))
+    }
+
     pub(super) fn shows_action(
         &self, target: &MenuTarget, action: SceneMenuAction,
         session: &crate::authoring::EditorAuthoringSession, in_creation_panel: bool,
@@ -47,7 +52,7 @@ impl SceneContextMenuState {
                     index: old_index, terrain: old_terrain, id: old_id, output: old_output, cold: Some(_),
                 } if (old_index, old_terrain, old_id, old_output) == (index, terrain, id, output))
         };
-        if let Some((first, _)) = self.last_tree_click.as_mut() && pending(&first.object) {
+        if let Some((TreeClickTarget::Scene(first), _)) = self.last_tree_click.as_mut() && pending(&first.object) {
             first.object = target.clone();
         }
         // 画布若恰在第二次释放和静默门之间完成，只续接同一行的聚焦，不解冻其他命令。

@@ -12,6 +12,27 @@ pub(crate) const SCENE_OBJECT_ROW_PITCH: f32 = 27.0;
 pub(crate) const SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT: f32 =
     (SCENE_OBJECT_LIST_ROWS - 2) as f32 * SCENE_OBJECT_ROW_PITCH - 3.0;
 
+/// 列表视口和行的实际矩形使用相同的物理像素坐标。
+pub(crate) fn physical_rect(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
+    Rect::from_center_size(transform.translation, node.size())
+}
+
+/// 露出完整目标所需的最小纵向位移，超高行优先露出顶部。
+pub(crate) fn visible_delta(viewport: Rect, item: Rect) -> f32 {
+    if item.min.y < viewport.min.y || item.height() > viewport.height() {
+        item.min.y - viewport.min.y
+    } else {
+        (item.max.y - viewport.max.y).max(0.)
+    }
+}
+
+pub(crate) fn scroll_item_into_view(view: &ComputedNode, position: &UiGlobalTransform, item: Rect, scroll: &mut ScrollPosition) {
+    let scale = view.inverse_scale_factor();
+    let delta = visible_delta(physical_rect(view, position), item) * scale;
+    let maximum = (view.content_size().y - view.size().y).max(0.) * scale;
+    scroll.y = (scroll.y + delta).clamp(0., maximum);
+}
+
 /// 只按数量与滚动位置计算可见窗口，不复制或遍历完整作者集合。
 pub(crate) fn fit_scene_object_list(
     count: usize, reset: bool, reveal: Option<usize>,

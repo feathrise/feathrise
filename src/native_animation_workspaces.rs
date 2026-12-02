@@ -2,6 +2,8 @@
 
 #[path = "native_wall_line_validation.rs"]
 mod wall_line;
+#[path = "native_glb_tree_validation.rs"]
+mod tree_pose;
 
 use super::{author_window_command, fixture, read_author_screenshot, tail};
 use crate::{
@@ -21,6 +23,8 @@ const OUTPUT: &str = "FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR";
 const GAME_SDK: &str = "FEATHRISE_ANIMATION_WORKSPACES_SDK";
 const GAME_DIR: &str = "FEATHRISE_ANIMATION_WORKSPACES_GAME_DIR";
 pub(super) const SHARED_TIMELINE: &str = "FEATHRISE_SHARED_TIMELINE_VALIDATION";
+pub(super) const GLB_TREE_POSE: &str = "FEATHRISE_GLB_TREE_POSE_VALIDATION";
+const TREE_ASSET: &str = "scene/tree-character.glb";
 const OWNER: &str = ".animation-workspaces-owner.json";
 const SCENE: &str = "M1-SAMPLE";
 const HERO: &str = "roles/nested/hero.glb";
@@ -45,15 +49,14 @@ pub(crate) fn install(
     use feathrise_editor_scene::standalone::{
         install_pose_group_validation, install_scene_motion_validation,
     };
+    let model = if std::env::var(GLB_TREE_POSE).as_deref() == Ok("1") { TREE_ASSET } else { HERO };
     match output.file_name().and_then(|name| name.to_str()) {
-        Some("pose-author") => install_pose_group_validation(
-            app,
-            output,
-            project.context.asset_roots[0].clone(),
-            false,
+        Some("glb-tree") => feathrise_editor_scene::standalone::install_glb_tree_validation(
+            app, output, project.context.asset_roots[0].join(TREE_ASSET),
         ),
-        Some("pose-reopen") => {
-            install_pose_group_validation(app, output, project.context.asset_roots[0].clone(), true)
+        Some(stage @ ("pose-author" | "pose-reopen")) => {
+            let reopen = stage == "pose-reopen";
+            install_pose_group_validation(app, output, project.context.asset_roots[0].clone(), model, reopen)
         }
         Some("scene-author") => install_scene_motion_validation(app, output, false),
         Some("scene-reopen") => install_scene_motion_validation(app, output, true),
@@ -83,8 +86,18 @@ pub(super) fn run(
     let project = project::open(&root)?;
     let assets = &project.context.asset_roots[0];
     crate::project_browser_validation::fixture::prepare(assets)?;
-    seed_elevator(assets, shared_timeline_only)?;
     write_json(&work.join(OWNER), &owner(&project))?;
+    let tree_pose = std::env::var(GLB_TREE_POSE).as_deref() == Ok("1");
+    let tree_baseline = if tree_pose {
+        let baseline = tree_pose::prepare(assets)?;
+        editor_stage(&project, work, target, control, "glb-tree", "glb-tree", steps)?;
+        let sha = verify_preview_source(&assets.join(TREE_ASSET), &baseline.model)?;
+        steps.push(json!({"stage":"source_tree_model_unchanged","sha256":sha,"passed":true}));
+        Some(baseline)
+    } else {
+        seed_elevator(assets, shared_timeline_only)?;
+        None
+    };
     // 预览设置只属于会话；保留独占动作文件原字节供作者及重开进程结束后逐字节核对。
     let preview_source = if shared_timeline_only {
         Some(fs::read(assets.join("motions.glb")).map_err(|error| error.to_string())?)
@@ -124,15 +137,22 @@ pub(super) fn run(
         let current = editor_stage(
             &project, work, target, control, "pose-reopen", "pose-group", steps,
         )?;
-        if pose["asset"] != HERO
+        let model = if tree_pose { TREE_ASSET } else { HERO };
+        if pose["asset"] != model
             || pose["bones"] != 2
             || pose["history_cursor"] != 2
+            || pose["viewport_pick_and_drag"] != true
             || current["reopened"] != true
-            || ["asset", "bones", "time", "hips_translation", "arm_rotation"]
+            || ["asset", "clip", "clip_name", "bones", "time", "hips_translation", "arm_rotation"]
                 .into_iter()
                 .any(|field| pose[field] != current[field])
         {
             return Err("同帧姿势保存前后缺少两根骨骼及单次历史证据".into());
+        }
+        if let Some(baseline) = tree_baseline {
+            let disk = tree_pose::verify(assets, &baseline, &pose)?;
+            steps.push(json!({"stage":"saved_character_glb","passed":true,"disk":disk}));
+            return Ok(());
         }
         Some(pose)
     };
@@ -245,6 +265,9 @@ fn editor_stage(
     command
         .env_remove("NEW_EDITOR_NATIVE_SMOKE_DIR")
         .env(OUTPUT, &directory);
+    if evidence == "pose-group" && std::env::var(GLB_TREE_POSE).as_deref() == Ok("1") {
+        command.env(GLB_TREE_POSE, "1");
+    }
     if evidence == "scene-motion" && std::env::var("FEATHRISE_MOTION_TRIGGER_VALIDATION").as_deref() == Ok("1") {
         command.env("FEATHRISE_MOTION_TRIGGER_VALIDATION", "1");
     }

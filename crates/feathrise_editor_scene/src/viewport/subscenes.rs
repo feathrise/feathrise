@@ -82,8 +82,8 @@ fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthori
                         rotation_yaw(pose.yaw_degrees, origin, drag.point, point, if snap { drag.snap.rotation_degrees } else { 0.0 })
                             .map(|yaw| { pose.yaw_degrees = yaw; })
                     } else {
-                        handle_translation(origin, point - drag.point, drag.handle, if snap { drag.snap.translation_meters } else { 0.0 },
-                            Vec2::splat(-1_000_000.0), Vec2::splat(1_000_000.0)).map(|position| { pose.translation = position.to_array(); })
+                        handle_translation(origin, point - drag.point, drag.handle, if snap { drag.snap.translation_meters } else { 0.0 })
+                            .map(|position| { pose.translation = position.to_array(); })
                     };
                     drag.valid = valid.is_some();
                     if drag.valid {

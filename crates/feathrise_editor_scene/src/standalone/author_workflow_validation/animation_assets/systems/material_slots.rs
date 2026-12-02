@@ -16,10 +16,10 @@ enum Step {
     #[default]
     Open,
     CreateClip,
-    Contents,
+    Tree,
     Slots,
-    Object,
     Primitive,
+    Materials,
     Drag,
     Preview,
     DraftImage,
@@ -61,8 +61,13 @@ pub(super) fn diagnostic(world: &mut World) -> Value {
     let button = bridge::composition_button(world,"slot-redo").map(|e| {
         json!({"entity":format!("{e:?}"),"visible":crate::standalone::validation_fixture::ui_visible(world,e)})
     });
+    let slots = bridge::composition_button(world, "slots")
+        .map(|e| crate::standalone::validation_fixture::ui_visible(world, e));
+    let fields = crate::ui::asset_preview::validation_item_fields(world);
+    let tree = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
     let session = world.resource::<AnimationEditorState>().current();
-    json!({"stage":stage,"visible_materials":colors,"redo_button":button,
+    json!({"stage":stage,"visible_materials":colors,"redo_button":button,"slots_visible":slots,
+        "tree_path":tree.path,"tree_item":tree.item.map(|item| format!("{:?}{}", item.kind, item.id)),"fields":fields,
         "source_changed":session.map(|s|s.source_changed),"disk_conflict":session.map(|s|s.external_change_confirmed),
         "dirty":session.map(|s|s.dirty()),"clips":session.map(|s|s.document.clips.len())})
 }
@@ -107,21 +112,42 @@ fn step(
         Step::CreateClip
             if click_animation_button(world, fixture, bridge::AnimationCommand::CreateClip)? =>
         {
-            probe.step = Step::Contents
+            probe.step = Step::Tree
         }
-        Step::Contents if ready && count == Some(2) && cursor == Some(1) => {
-            if (fixture.click.is_none() && bridge::composition_button(world, "slots").is_some())
-                || click(world, fixture, "open")?
-            {
+        Step::Tree if ready && count == Some(2) && cursor == Some(1) => {
+            if crate::standalone::validation_fixture::open_scene_tree(world)?
+                && click_tree_item(world, fixture, ContentKind::Node, 0)? {
                 probe.step = Step::Slots;
             }
         }
-        Step::Slots if click(world, fixture, "slots")? => probe.step = Step::Object,
-        Step::Object if click(world, fixture, "first")? => probe.step = Step::Primitive,
-        Step::Primitive if click(world, fixture, "slot-first")? => probe.step = Step::Drag,
+        Step::Slots if click(world, fixture, "slots")? => probe.step = Step::Primitive,
+        Step::Primitive if click(world, fixture, "slot-first")? => probe.step = Step::Materials,
+        Step::Materials => {
+            if tree_item(world, ContentKind::Material, 1).is_some() && fixture.click.is_none() {
+                probe.step = Step::Drag;
+            } else {
+                // 材质分组默认折叠，点分组自身的箭头，保留右侧原部件的材质槽。
+                use crate::ui::gltf_browser::SceneEditorGltfBrowserRowText;
+                let group = world.query_filtered::<(Entity, &Text), With<SceneEditorGltfBrowserRowText>>()
+                    .iter(world).find_map(|(entity, label)| {
+                        if label.as_str() != "材质" && label.as_str() != "Materials" { return None; }
+                        let caption = world.get::<ChildOf>(entity)?.parent();
+                        let row = world.get::<ChildOf>(caption)?.parent();
+                        crate::standalone::scene_format_validation::tree_branch_arrow(world, row)
+                    });
+                click_window_button(world, fixture, "ExpandMaterials", |_| group)?;
+            }
+        }
         Step::Drag => {
+            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+            if probe.drag.is_some() {
+                if crate::ui::file_manager_validation::drag(world, &mut probe.drag, window, None, Default::default()) {
+                    probe.step = Step::Preview;
+                }
+                return Ok(false);
+            }
             let (Some(from), Some(to)) = (
-                bridge::composition_button(world, "second"),
+                tree_item(world, ContentKind::Material, 1),
                 bridge::composition_button(world, "slot-first"),
             ) else {
                 return Ok(false);
@@ -130,27 +156,13 @@ fn step(
                 crate::standalone::validation_fixture::reveal_property_control(world, to)?;
                 return Ok(false);
             }
-            if !crate::standalone::validation_fixture::ui_visible(world, from) {
-                crate::standalone::validation_fixture::reveal_property_control(world, from)?;
-                return Ok(false);
-            }
             let point = world
                 .get::<UiGlobalTransform>(to)
                 .unwrap()
                 .translation
                 .as_dvec2();
-            let window = world
-                .query_filtered::<Entity, With<PrimaryWindow>>()
-                .single(world)
-                .map_err(|e| e.to_string())?;
-            if crate::ui::file_manager_validation::drag(
-                world,
-                &mut probe.drag,
-                window,
-                Some(from),
-                point,
-            ) {
-                probe.step = Step::Preview;
+            if let Some(origin) = crate::standalone::glb_tree_validation::caption_point(world, from) {
+                probe.drag = Some((from, origin, point, 0));
             }
         }
         Step::Preview

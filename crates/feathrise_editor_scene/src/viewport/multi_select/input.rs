@@ -152,12 +152,11 @@ pub(crate) fn publish_primary(
     browser: &mut EditorGltfBrowserState,
     candidates: &mut LayerCandidateState,
 ) {
-    browser.selection = None;
-    browser.selected_placement_id = if selection.members.len() == 1 {
-        Some(selection.members[0].id.clone())
+    if let [member] = selection.members.as_slice() {
+        browser.select_primitive_placement_from_viewport(member.id.clone());
     } else {
-        None
-    };
+        browser.clear_viewport_selection();
+    }
     candidates.selected = selection
         .members
         .last()
@@ -217,6 +216,7 @@ pub(crate) fn advance_multi_selection(
         if let Some(id) = browser
             .selected_placement_id
             .as_ref()
+            .filter(|_| !browser.selected_file_item() || browser.transform_placement_id().is_some())
         {
             if let Some((index, record)) = browser
                 .placement_record_index(id, session.placement_structure_revision)
@@ -254,13 +254,14 @@ pub(crate) fn advance_multi_selection(
                     );
                 }
             }
-        } else if browser.selected_placement_id.is_none()
-            && candidates
+        } else if browser.selected_file_item() || (browser.selected_placement_id.is_none() && candidates
                 .selected
                 .as_ref()
-                .is_some_and(|target| !matches!(target, LayerTarget::Placement(_)))
+                .is_some_and(|target| !matches!(target, LayerTarget::Placement(_))))
         {
-            selection.clear(); // 复制/其他作者入口的正式选择变化同样同步选集，不能保留隐藏的旧整组。
+            if !selection.members.is_empty() || selection.ready || selection.refresh.is_some() {
+                selection.clear(); // 文件子行只保留所属实例，不能借 Shift 追加把它升为整件摆放。
+            }
         }
     }
     if selection

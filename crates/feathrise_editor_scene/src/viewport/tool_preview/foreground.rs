@@ -121,15 +121,11 @@ impl Canvas<'_> {
 }
 
 pub(super) fn draw_scale_center(foreground: &mut Foreground, camera: MoveCamera, handle: &TransformPreview) {
-    let TransformPreview::Scale { origin, right, half_size, color, .. } = *handle else { return; };
-    let origin = Vec3::from_array(origin);
+    let TransformPreview::Scale { origin, right, up, half_size, color, .. } = *handle else { return; };
     let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
-    let Some(center) = canvas.point(camera, origin) else { return; };
-    let Some(edge) = canvas.point(camera, origin + Vec3::from_array(right) * half_size) else { return; };
-    let radius = edge.distance(center);
     let tint = LinearRgba::from_f32_array(color).into();
-    let rim = |i| center + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 32.0) * radius;
-    for i in 0..32 { canvas.line(rim(i), rim(i + 1), 2.0, tint); }
+    feathrise_editor_animation_model::gizmo::scale::center_segments(origin.into(), Vec3::from_array(right) * half_size,
+        Vec3::from_array(up) * half_size, |a, b| canvas.world_line(camera, a, b, 2., tint));
 }
 
 pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle: &TransformPreview) {
@@ -143,13 +139,12 @@ pub(super) fn draw_move(foreground: &mut Foreground, camera: MoveCamera, handle:
     for axis in MoveAxis::ALL {
         let bit = 1 << axis.index();
         if axes & bit == 0 { continue; }
-        let Some((start, tip)) = camera.axis_segment(origin, axis, length) else { continue; };
-        let Some(base) = canvas.point(camera, origin + axis.direction() * (length * 0.8)) else { continue; };
+        let Some(arrow) = feathrise_editor_animation_model::gizmo::MoveArrow::new(*camera, origin, axis, length) else { continue; };
+        let [start, tip, left, right] = arrow.screen;
         let tint = if active_axes & bit != 0 { active } else { LinearRgba::from_f32_array(axis_colors[axis.index()]).into() };
-        // 实心锥头的屏幕轮廓。尖端沿用原拾取端点，轴杆只画到锥底。
-        let side = (tip - start).perp().normalize() * 4.;
-        canvas.line(start, base, 2., tint);
-        canvas.triangle([tip, base + side, base - side], tint);
+        // 填色与动画、网格的线框共享箭翼和轴段，工程 3D 仍通过同一语义包读取姿态。
+        canvas.line(start, (left + right) * 0.5, 2., tint);
+        canvas.triangle([tip, left, right], tint);
     }
     if plane && let Some(corners) = camera.project_quad(plane_corners(origin, length)) {
         let tint = if plane_active { active } else { LinearRgba::from_f32_array(plane_color).into() };

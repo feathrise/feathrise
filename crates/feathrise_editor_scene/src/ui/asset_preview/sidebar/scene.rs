@@ -13,7 +13,7 @@ use crate::components::{
     SceneEditorAssetList, SceneEditorAssetListTitle,
     SceneEditorLeftPanelScroll, SceneEditorRightPanelScroll,
 };
-use crate::ui::scene::{FONT_PATH, section_title};
+use crate::ui::scene::FONT_PATH;
 use crate::ui::sidebars::{
     EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarHelp, EditorSidebarTab,
     SceneEditorSidebarPage, sidebar_help_body, sidebar_help_button,
@@ -28,13 +28,16 @@ use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
 fn field(field: SidebarField, initial: &str) -> impl Scene {
     let feedback = matches!(field, SidebarField::DirectoryFeedback | SidebarField::CopyFeedback)
         .then(|| bsn! { ~{crate::ui::status_bar::PanelStatusText("资产目录")} feathrise_editor_ui::feedback::GlobalPanelStatus });
+    // 右上角问号占 18 像素，标题在其左侧留出 4 像素间距后按完整字符换行。
+    let padding = if field == SidebarField::Name { UiRect::right(px(22)) } else { UiRect::ZERO };
     (bsn! {
         ~{AssetSidebarText(field)}
         Text(initial) ~{FocusPolicy::Pass}
-        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+            font_size: px(if field == SidebarField::Name { ui_metrics::FONT_CONTROL + 2.0 } else { ui_metrics::FONT_CONTROL }) }
         TextLayout { linebreak: LineBreak::AnyCharacter }
         TextColor(colors::TEXT_VALUE)
-        Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
+        Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, padding: padding }
     }, feedback)
 }
 
@@ -50,6 +53,32 @@ fn copy_button() -> impl Scene {
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_PRIMARY)
         ]
+    }
+}
+
+pub(super) fn property_row(label: &'static str, value: &str, local: Option<LocalField>) -> impl Scene + use<> {
+    bsn! { Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+            align_items: AlignItems::Start, column_gap: px(8), padding: UiRect::vertical(px(3)) }
+        Children [
+            Text(label) @feathrise_editor_ui::localization::label_scene(label) Pickable::IGNORE
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+            TextColor(colors::TEXT_MUTED) Node { width: percent(30), min_width: px(0) }--
+            ~{ItemValue(local)} Text(value) Pickable::IGNORE TextLayout { linebreak: LineBreak::AnyCharacter }
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+            TextColor(colors::TEXT_VALUE) Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }
+        ]
+    }
+}
+
+pub(super) fn open_clip(revision: u64) -> impl Scene + use<> {
+    bsn! {
+        InteractionButton ~{feathrise_editor_animation_model::request::OpenTreeClip(revision)}
+        Node { min_height: px(26), align_self: AlignSelf::Start, align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(6)), border: px(1), border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Children [Text("打开时间轴") @feathrise_editor_ui::localization::label_scene("打开时间轴") Pickable::IGNORE
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                font_size: px(ui_metrics::FONT_CONTROL) } TextColor(colors::TEXT_PRIMARY)]
     }
 }
 
@@ -127,7 +156,34 @@ fn assets_view(scenes: &feathrise_editor_documents_model::DocumentScenes) -> imp
     }
 }
 
-/// 文件属性与唯一预览留在右侧“属性”正文；不复制目录行池、文档输入或预览相机。
+/// 文件及所选内部对象共用此区。场景里需要显示实例变换时，整个实体移入场景检查器。
+fn item_summary() -> impl Scene {
+    bsn! {
+        AssetItemSummary Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: px(4) }
+        Children [
+            @field(SidebarField::Name, "尚未选择文件")--
+            @field(SidebarField::Kind, "")--
+            @field(SidebarField::Section, "")--
+            AssetItemFields Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column }--
+            AssetSidebarPathRow
+            Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
+                align_items: AlignItems::Center, column_gap: px(6) }
+            Children [
+                ~{AssetSidebarText(SidebarField::Path)} Text("") ~{FocusPolicy::Pass}
+                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                    font_size: px(ui_metrics::FONT_CONTROL) }
+                TextLayout { linebreak: LineBreak::AnyCharacter } TextColor(colors::TEXT_VALUE)
+                Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }--
+                @copy_button()
+            ]--
+            @field(SidebarField::CopyFeedback, "")
+        ]
+    }
+}
+
+/// 文件属性与唯一预览留在右侧“属性”正文。
 pub(crate) fn asset_properties_page(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &feathrise_editor_weights_model::WeightPanelScenes,
@@ -143,31 +199,19 @@ pub(crate) fn asset_properties_page(
             min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
             padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
         Children [
-            @section_title("资产属性")--
-            @field(SidebarField::Name, "尚未选择文件")--
-            @field(SidebarField::Kind, "")--
-
-                AssetSidebarPathRow
-                Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
-                    align_items: AlignItems::Center, column_gap: px(6) }
-                Children [
-
-                        ~{AssetSidebarText(SidebarField::Path)}
-                        Text("") ~{FocusPolicy::Pass}
-                        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
-                        TextLayout { linebreak: LineBreak::AnyCharacter } TextColor(colors::TEXT_VALUE)
-                        Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }
-                    --
-                    @copy_button()
-                ]
-            --
-            @field(SidebarField::CopyFeedback, "")--
-            @bind_model--
-            @super::details::panel()--
-            @super::super::asset_preview_panel(scenes, animation_scenes)--
-            @super::super::asset_preview_sidebar_launch(scenes)--
-            @super::super::rigging::scene::motion_properties_host()--
-            @weight_entry--
+            AssetSummaryHome Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
+            Children [@item_summary()]--
+            AssetFileProperties Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column, row_gap: px(4) }
+            Children [
+                @bind_model--
+                @super::details::panel()--
+                @super::super::asset_preview_panel(scenes, animation_scenes)--
+                @super::super::asset_preview_sidebar_launch(scenes)--
+                @super::super::rigging::scene::motion_properties_host()--
+                @weight_entry
+            ]--
+            @super::super::scene::subasset_properties()--
             @animation_properties--
             @sidebar_help_button(EditorSidebarHelp::Assets)--
             @sidebar_help_body(EditorSidebarHelp::Assets,

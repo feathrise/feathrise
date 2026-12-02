@@ -1,6 +1,6 @@
 //! Shift 连选走已发布的树顺序，经过原有摆放选集发布共享的世界锚点。
 
-use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, MAX_GLTF_ENTRY_ROWS_PER_FRAME};
+use super::{EditorGltfBrowserState, MAX_GLTF_ENTRY_ROWS_PER_FRAME};
 use crate::{SceneEditorSystemSet, authoring::EditorAuthoringSession, resources::SceneEditorState,
     ui::sidebars::SceneEditorSidebarState, viewport::{LayerCandidateState, SelectedPlacementViewportState,
         multi_select::{MAX_SELECTED, PlacementSelectionSet, SelectedMember, publish_primary}}};
@@ -102,12 +102,9 @@ fn advance(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, 
         let index = work.cursor;
         work.cursor += 1;
         let entry = &browser.entries[index];
-        let root = match &entry.kind {
-            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => Some(placement_id),
-            _ => None,
-        };
+        let root = entry.placement_id(&browser);
         if work.end.is_none() {
-            if root.or_else(|| entry.selection.as_ref().map(|mesh| &mesh.placement_id)) == Some(&anchor.id) {
+            if root == Some(anchor.id.as_str()) {
                 // 展开修订换代后重新发现同一个锚点，不能用旧行槽或附加组名猜测。
                 work.anchor_row = Some(index);
                 work.cursor = index.min(work.endpoint);
@@ -116,23 +113,20 @@ fn advance(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, 
             }
             continue;
         }
-        let endpoint_mesh = entry.selection.as_ref().filter(|_| {
-            work.anchor_row == Some(index) || index == work.endpoint
-        });
-        let Some(id) = root.or_else(|| endpoint_mesh.map(|mesh| &mesh.placement_id)) else { continue; };
+        let Some(id) = root else { continue; };
         let Some(record_index) = browser.placement_record_index(id, session.placement_structure_revision) else { continue; };
-        let Some(record) = draft.placements.placements.get(record_index).filter(|record| &record.id == id
+        let Some(record) = draft.placements.placements.get(record_index).filter(|record| record.id == id
             && record.building_preset_id.is_none()
             && !crate::authoring::placement_pose::is_automatic_volume(record))
         else { continue; };
-        if work.members.last().is_some_and(|member| &member.id == id) { continue; }
+        if work.members.last().is_some_and(|member| member.id == id) { continue; }
         if work.members.len() == MAX_SELECTED {
             browser.status = format!("多选最多{MAX_SELECTED}个普通资产，请缩小选择范围");
             range.pending = None;
             return;
         }
         let Ok(position) = crate::authoring::placement_pose::placement_record_world_position(draft, record) else { continue; };
-        work.members.push(SelectedMember { id: id.clone(), index: record_index, position });
+        work.members.push(SelectedMember { id: id.to_owned(), index: record_index, position });
     }
     if work.end == Some(work.cursor) {
         selection.publish_from_tree(std::mem::take(&mut work.members), &session, objects.as_deref());

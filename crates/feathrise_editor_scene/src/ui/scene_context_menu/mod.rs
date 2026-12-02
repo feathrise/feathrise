@@ -159,6 +159,7 @@ pub struct SceneMenuDispatch;
 fn install_controls(app: &mut App) {
     app.init_resource::<SceneContextMenuState>()
         .add_message::<super::gltf_browser::tree_branches::BranchCommand>()
+        .add_message::<bevy::picking::pointer::PointerInput>()
         .add_message::<bevy::input::mouse::MouseWheel>()
         .add_message::<super::scene_motion::OpenSceneAnimation>()
         .add_systems(

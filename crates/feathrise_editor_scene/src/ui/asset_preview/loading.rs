@@ -51,6 +51,8 @@ pub(super) fn sync_asset_preview_selection(
         Res<SceneEditorSidebarState>,
         Option<Res<crate::resources::SceneEditorLayoutState>>,
         Option<Res<super::AssetPreviewWorkspace>>,
+        Option<Res<super::DocumentState>>,
+        Option<Res<feathrise_editor_animation_model::request::GlbTreeSelection>>,
     ),
     mut state: ResMut<AssetPreviewState>,
     mut navigation: ResMut<AssetPreviewNavigation>, // 导航不随UI重排清零，只随当前文件身份重置。
@@ -72,7 +74,7 @@ pub(super) fn sync_asset_preview_selection(
     controller: Option<Res<super::documents::animation_controller::ControllerPreviewRequest>>,
     mut controller_host: Local<Option<Entity>>,
 ) {
-    let (sidebar, layout, media) = sidebar_layout;
+    let (sidebar, layout, media, documents, tree) = sidebar_layout;
     let (preview_canvas, center_hosts, controller_hosts) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
@@ -95,7 +97,9 @@ pub(super) fn sync_asset_preview_selection(
     } else if preview_active {
         external.model_path.clone()
     } else if editor.open {
-        editor.selected_asset.clone().filter(|path| path != crate::authoring::basic_shapes::CUBOID_SELECTION)
+        // 场景已显示这个实例，单击其树内资源只读共享目录；显式预览才激活中央文件画布。
+        editor.selected_asset.as_ref().filter(|path| path.as_str() != crate::authoring::basic_shapes::CUBOID_SELECTION
+            && tree.as_ref().zip(documents.as_ref()).is_none_or(|(tree, doc)| tree.properties_for(doc.asset_root(), path).is_none())).cloned()
     } else {
         None
     };

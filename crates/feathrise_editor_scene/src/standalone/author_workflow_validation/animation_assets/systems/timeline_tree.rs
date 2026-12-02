@@ -26,9 +26,8 @@ enum Step {
     Expanded,
     SelectTrack,
     TrackSelected,
-    OpenRoleContents,
+    OpenRoleTree,
     PickRoleClip,
-    CloseRoleContents,
     EnterRoleEditing,
     FirstEditedFrame,
     CaptureEditSelection,
@@ -217,7 +216,6 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let joints = session.document.skin_preview_topology();
         let selected_name = selected_node.and_then(|index| session.document.nodes.get(index)).map(|node| node.name.clone());
         let editable = author.editable();
-        let can_edit = author.can_edit_selected();
         let surface = session.document.nodes.iter().position(|node| node.name == "FixtureSurface");
         let Some(ui) = controls(world) else { return Ok(false); };
         let Some(playback) = center(world, ui.playback) else { return Ok(false); };
@@ -353,25 +351,16 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if selected_node != Some(check.node) || selected_channel != Some(*channel)
                     || count != check.count || position != check.held_position
                 { return Err(format!("属性名称没有选中对应骨骼和通道：{selected_node:?}/{selected_channel:?}，时间 {position}")); }
-                check.step = if check.edit_pass { Step::CaptureEditSelection } else { Step::OpenRoleContents };
+                check.step = if check.edit_pass { Step::CaptureEditSelection } else { Step::OpenRoleTree };
             }
-            Step::OpenRoleContents => {
-                let button = bridge::composition_button(world, "open");
-                if click_property_button(world, fixture, "TimelineOpenRoleContents", button)? { check.step = Step::PickRoleClip; }
+            Step::OpenRoleTree => {
+                if crate::standalone::validation_fixture::open_scene_tree(world)? { check.step = Step::PickRoleClip; }
             }
             Step::PickRoleClip => {
-                // 通过原 GLB 内容行选中角色自己的动作，保留原蒙皮与内嵌片段的直接预览。
-                let button = bridge::composition_button(world, "first");
-                if click_property_button(world, fixture, "TimelinePickRoleClip", button)? { check.step = Step::CloseRoleContents; }
-            }
-            Step::CloseRoleContents => {
-                if !can_edit { return Ok(false); }
-                let button = bridge::composition_button(world, "open");
-                if click_property_button(world, fixture, "TimelineCloseRoleContents", button)? { check.step = Step::EnterRoleEditing; }
+                if click_tree_item(world, fixture, ContentKind::Animation, 0)? { check.step = Step::EnterRoleEditing; }
             }
             Step::EnterRoleEditing => {
-                if !can_edit && fixture.click.is_none() { return Ok(false); }
-                let button = bridge::original_button(world, bridge::AnimationCommand::ToggleEditing);
+                let button = bridge::composition_button(world, "open-clip");
                 if click_property_button(world, fixture, "TimelineEnterRoleEditing", button)? {
                     check.step = Step::FirstEditedFrame;
                 }

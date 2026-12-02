@@ -154,6 +154,7 @@ fn reveal_scroll_does_not_override_a_later_file_selection() {
 
 #[test] // 窄矮窗口也只调整目标不可见的那一段。
 fn reveal_scroll_moves_by_the_minimum_visible_delta() {
+    use crate::ui::list_layout::visible_delta;
     let viewport = Rect::new(0.0, 100.0, 300.0, 300.0); // 200像素高的资产页视口。
     assert_eq!(
         visible_delta(viewport, Rect::new(0.0, 120.0, 280.0, 140.0)),

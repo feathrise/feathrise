@@ -43,6 +43,8 @@ fn button_label(
         AnimationAction::ZoomOut => "－".into(),
         AnimationAction::PreviousBone => "上骨骼".into(),
         AnimationAction::NextBone => "下骨骼".into(),
+        AnimationAction::SelectPose => "选择".into(),
+        AnimationAction::ScalePose => "缩放 S".into(),
         AnimationAction::MovePose => "移动 G".into(),
         AnimationAction::RotatePose => "旋转 R".into(),
         AnimationAction::InsertPose if view.pose_bones > 0 => format!("插入姿势（{} 骨）", view.pose_bones),
@@ -136,6 +138,8 @@ fn enabled(
         AnimationAction::CopyKeys => writing_ui && !view.selected.0.is_empty(),
         AnimationAction::PasteKeys
         | AnimationAction::InsertPose
+        | AnimationAction::SelectPose
+        | AnimationAction::ScalePose
         | AnimationAction::MovePose
         | AnimationAction::RotatePose => author,
         AnimationAction::ToggleAutoKey => writing_ui,
@@ -426,10 +430,7 @@ pub(super) fn sync(
             || (marker.action == AnimationAction::ToggleLoop && view.looping)
             || (marker.action == AnimationAction::ToggleAutoKey && view.auto_key)
             || (marker.action == AnimationAction::ToggleEditing && (writing_ui || state.can_edit_selected()))
-            || (marker.action == AnimationAction::MovePose
-                && view.pose_tool == super::types::PoseTool::Move)
-            || (marker.action == AnimationAction::RotatePose
-                && view.pose_tool == super::types::PoseTool::Rotate);
+            || marker.action.pose_tool() == Some(view.pose_tool);
         color.set_if_neq(background(interaction, enabled, selected));
     }
     for (entity, mut marker, interaction, mut color, disclosure, disabled, click) in &mut channels {

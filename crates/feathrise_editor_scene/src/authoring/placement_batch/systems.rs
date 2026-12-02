@@ -402,7 +402,7 @@ pub(crate) fn handle_placement_batch(
         }
         return;
     }
-    if crate::ui::scene_source_glb::owns_selection(&context.browser) {
+    if context.browser.selected_placement_id.is_some() && context.browser.transform_placement_id().is_none() {
         editor.status = "请先选择 GLB 本体再操作整个摆放".into();
         return;
     }

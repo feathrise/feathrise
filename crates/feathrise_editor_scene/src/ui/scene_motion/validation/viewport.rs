@@ -271,7 +271,7 @@ impl InputCheck {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-enum SwitchStep { #[default] Side, SideReady, Center, CenterReady, Done }
+enum SwitchStep { #[default] FileProperties, Side, SideReady, Center, CenterReady, Done }
 
 #[derive(Debug, Default)]
 pub(super) struct Switch { step: SwitchStep, asset: Option<(Entity, Entity)>, scene: Option<(Entity, Entity)>, saved: Option<ViewportView>, scene_view: Option<ViewportView> }
@@ -280,6 +280,11 @@ impl Switch {
     pub(super) fn advance(&mut self, world: &mut World, run: &mut Run) -> Result<bool, String> {
         use self::SwitchStep::*;
         match self.step {
+            FileProperties => {
+                // 前一步已聚焦动画节点。缩放预览是文件操作，先从同一棵树切回文件属性。
+                let row = crate::ui::asset_preview::gltf_tree::validation_root(world);
+                if click(world, run, row)? { self.step = Side; }
+            }
             Side => {
                 if self.asset.is_none() {
                     self.asset = instance(world, ViewportHost::Asset);

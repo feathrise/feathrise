@@ -1,4 +1,4 @@
-//! 窗口复用同一组内容行，文件和选择变化时才刷新可见资源。
+//! 右栏展示当前树选区的可用操作、剪贴板与回执。文件内部目录只在左侧绘制。
 
 use super::*;
 
@@ -11,18 +11,18 @@ fn label(value: &'static str) -> impl Scene {
     bsn! { Text(value) @label_scene(value) Pickable::IGNORE TextColor(colors::TEXT_PRIMARY)
     TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) } }
 }
+
+/// 动作剪贴板属于文件或动画片段。选中骨骼、材质等对象期间保留剪贴板，但让右栏只呈现该对象。
+fn clip_context(selection: &GlbTreeSelection, path: Option<&Path>) -> bool {
+    selection.path.as_deref() != path || selection.properties.is_none()
+        || selection.item.is_some_and(|item| item.kind == ContentKind::Animation)
+}
 pub(super) fn button(action: Button, value: &'static str) -> impl Scene {
     bsn! { InteractionButton ~{action}
     Node { min_height: px(24), padding: UiRect::horizontal(px(5)), align_items: AlignItems::Center,
         border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(2)) }
     BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
     Children [@label(value)] }
-}
-fn row(i: usize) -> impl Scene {
-    bsn! { InteractionButton ~{Button::Row(i)} Node { width: percent(100), height: px(23), padding: UiRect::horizontal(px(4)),
-        overflow: Overflow::clip(), align_items: AlignItems::Center } BackgroundColor(colors::SLOT_BG)
-    Children [~{RowText(i)} Text("") TextLayout::no_wrap() Pickable::IGNORE TextColor(colors::TEXT_PRIMARY)
-        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }] }
 }
 pub(super) fn wrap() -> Node {
     Node {
@@ -35,18 +35,12 @@ pub(super) fn wrap() -> Node {
 }
 
 pub(crate) fn scene() -> impl Scene {
-    use ContentKind as K;
     bsn! { Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(2) }
-    Children [@button(Button::Open, "GLB 内容")--
+    Children [
         Body RelativeCursorPosition::default() Node { display: Display::None, width: percent(100), min_width: px(0),
                 flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
-            ~{wrap()} Children [@button(Button::Kind(K::Animation), "动画")-- @button(Button::Kind(K::Node), "对象")--
-                @button(Button::Kind(K::Skin), "骨架")-- @button(Button::Kind(K::Material), "材质")-- @button(Button::Kind(K::Texture), "纹理")--
-                @button(Button::Kind(K::Image), "图像")-- @button(Button::Kind(K::Camera), "相机")]--
-            @row(0)-- @row(1)-- @row(2)-- @row(3)-- @row(4)-- @row(5)--
-            ~{wrap()} Children [@button(Button::Previous, "上一页")-- @button(Button::Next, "下一页")--
-                @button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
+            ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
                 @button(Button::Export, "所选另存为…")-- @button(Button::Slots, "替换材质槽")]--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
                 TextColor(colors::TEXT_PRIMARY) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
@@ -74,7 +68,7 @@ pub(super) fn sync(
         &mut BackgroundColor,
         &mut EditorButtonClick,
     )>,
-    mut labels: Query<(&RowText, &mut Text)>,
+    selection: Res<GlbTreeSelection>,
 ) {
     let current = state
         .active
@@ -96,13 +90,10 @@ pub(super) fn sync(
             panel.slot_page = 0;
             panel.active_slot = None;
             panel.slot_drag = None;
-            if panel.slots_open { panel.kind = ContentKind::Node; }
+            panel.slots_open = false;
         }
         panel.path.clone_from(&state.active);
         panel.shown = current.cloned();
-        panel.page = 0;
-        panel.spans.clear();
-        panel.anchor = None;
         panel.export = false;
         panel.exporting = false;
     }
@@ -137,35 +128,29 @@ pub(super) fn sync(
     let controls = state.current().filter(|_| panel.slots_open).map_or((false,false,false), |s|
         (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
     if panel.slot_controls != controls { panel.slot_controls = controls; }
-    if !panel.is_changed() && !refreshed {
+    if !panel.is_changed() && !refreshed && !selection.is_changed() {
         return;
     }
     let display = |show| if show { Display::Flex } else { Display::None };
+    let bound = selection.path == panel.path;
+    let item = selection.item.filter(|_| bound);
+    let can_paste = clip_context(&selection, panel.path.as_deref()) && panel.copied.is_some() && state.can_create_clip();
+    let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
     for mut n in &mut body {
-        n.display = display(panel.open && current.is_some());
+        n.display = display(current.is_some() && (item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
     }
     for mut n in &mut out {
         n.display = display(panel.export);
     }
-    let count = current.map_or(0, |d| d.content_count(panel.kind));
     for (button, mut node, mut color, mut click) in &mut buttons {
         let (show, active) = match *button {
-            Button::Row(i) => (
-                panel.page * ROWS + i < count,
-                selected(&panel.spans, panel.kind, panel.page * ROWS + i),
-            ),
-            Button::Kind(kind) => (
-                current.is_some_and(|d| d.content_count(kind) > 0),
-                kind == panel.kind,
-            ),
-            Button::Previous => (panel.page > 0, false),
-            Button::Next => ((panel.page + 1) * ROWS < count, false),
-            Button::Copy => (panel.kind == ContentKind::Animation, false),
-            Button::Paste | Button::Adapt => (panel.copied.is_some(), false),
-            Button::Open => (current.is_some_and(|d| !d.read_only), panel.open),
+            Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
+            Button::Copy => (can_export && selection.only_animations(), false),
+            Button::Export => (can_export, false),
+            Button::Paste | Button::Adapt => (can_paste, false),
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
-            Button::Slots => (current.is_some_and(|d| d.can_replace_material()), panel.slots_open),
+            Button::Slots => (item.is_some_and(|i| i.kind == ContentKind::Node && current.is_some_and(|d| d.can_replace_material() && d.material_slot_count(i.id) > 0)), panel.slots_open),
             Button::Slot(i) => {
                 let slot = panel.slot_page * material::SLOTS + i;
                 (current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n)),
@@ -182,25 +167,7 @@ pub(super) fn sync(
             click.invalidate();
         }
         node.display = display(show);
-        color.0 = if active {
-            if matches!(*button, Button::Row(_)) { colors::SELECT_BG } else { colors::PANEL_BG_STRONG }
-        } else {
-            colors::SLOT_BG
-        };
-    }
-    for (slot, mut text) in &mut labels {
-        let i = panel.page * ROWS + slot.0;
-        let value = current
-            .and_then(|d| d.content_at(panel.kind, i))
-            .map_or_else(String::new, |(_, name)| {
-                let marker = if selected(&panel.spans, panel.kind, i) { "✓ " } else { "  " };
-                // 剪贴板冻结文档后仍可换选；只给同一份来源快照的已复制行加独立标识。
-                let copied = panel.copied.as_ref().is_some_and(|copied|
-                    current.is_some_and(|doc| Arc::ptr_eq(doc, &copied.document))
-                        && selected(&copied.spans, panel.kind, i));
-                format!("{marker}{} · {name}{}", i + 1, if copied { " ●" } else { "" })
-            });
-        text.set_if_neq(Text::new(value));
+        color.0 = if active { colors::PANEL_BG_STRONG } else { colors::SLOT_BG };
     }
 }
 
@@ -208,16 +175,17 @@ pub(super) fn sync(
 pub(super) fn feedback(
     panel: Res<State>,
     state: Res<AnimationEditorState>,
+    selection: Res<GlbTreeSelection>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut lines: Query<(&mut Text, &mut Node), (With<Feedback>, Without<ClipboardInfo>)>,
     mut clipboard: Query<(&mut Text, &mut Node), (With<ClipboardInfo>, Without<Feedback>)>,
 ) {
-    if !panel.is_changed() && !state.is_changed() && !locale.as_ref().is_some_and(|l| l.is_changed()) {
+    if !panel.is_changed() && !state.is_changed() && !selection.is_changed() && !locale.as_ref().is_some_and(|l| l.is_changed()) {
         return;
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (mut text, mut node) in &mut clipboard {
-        let info = panel.copied_info.as_ref().filter(|_| panel.open);
+        let info = panel.copied_info.as_ref().filter(|_| clip_context(&selection, panel.path.as_deref()));
         node.display = if info.is_some() { Display::Flex } else { Display::None };
         if let Some(info) = info {
             let mut names = info.names.join("、");
@@ -231,7 +199,7 @@ pub(super) fn feedback(
         }
     }
     for (mut text, mut node) in &mut lines {
-        let visible = panel.open && panel.show_feedback && !state.status.is_empty();
+        let visible = panel.show_feedback && !state.status.is_empty();
         let display = if visible {
             Display::Flex
         } else {

@@ -1,4 +1,4 @@
-//! 同文件对象是替换范围，图元行是放下目标。切到材质分类时保留该对象。
+//! 所选对象的图元材质槽。直接从左树拖动同一文件内的材质到目标槽，保持原对象的编辑归属。
 
 use super::view::{button, wrap};
 use super::*;
@@ -40,17 +40,9 @@ pub(super) fn action(
     match action {
         Button::Slots => {
             panel.slots_open = !panel.slots_open;
-            if panel.slots_open {
-                panel.kind = ContentKind::Node;
-                panel.page = 0;
-                panel.anchor = None;
-            }
         }
         Button::Slot(i) => {
             panel.active_slot = Some(panel.slot_page * SLOTS + i);
-            panel.kind = ContentKind::Material;
-            panel.page = 0;
-            panel.anchor = None;
         }
         Button::SlotsPrevious => panel.slot_page = panel.slot_page.saturating_sub(1),
         Button::SlotsNext => {
@@ -167,7 +159,7 @@ pub(super) fn sync(
                             None => "拖到图元材质槽后松开",
                         }
                     } else {
-                        "点击图元，从材质列表拖入槽"
+                        "从左侧场景树拖入材质"
                     };
                     format!("{name} · {}", locale.editor_label(tip))
                 },

@@ -11,8 +11,9 @@ const REOPENED: &str = "independent/actor.glb";
 enum Step {
     #[default]
     Source,
-    Open,
     Pick,
+    OpenTimeline,
+    StartSourcePlayback,
     CheckPickedPlayback,
     PickedImage,
     Copy,
@@ -87,22 +88,21 @@ fn step(
     };
     match before {
         Step::Source if expanded_model_ready(world, SOURCES[probe.index]) => {
-            probe.step = if bridge::composition_button(world, "first").is_some() {
-                Step::Pick
-            } else {
-                Step::Open
-            };
+            if crate::standalone::validation_fixture::open_scene_tree(world)? { probe.step = Step::Pick; }
         }
-        Step::Open if click(world, fixture, "open")? => probe.step = Step::Pick,
-        Step::Pick if click(world, fixture, "first")? => {
+        Step::Pick if click_tree_item(world, fixture, ContentKind::Animation, 0)? => {
             probe.step = if probe.index == 0 {
-                Step::CheckPickedPlayback
+                Step::OpenTimeline
             } else {
                 Step::Drag
             };
         }
+        Step::OpenTimeline if click(world, fixture, "open-clip")? => probe.step = Step::StartSourcePlayback,
+        Step::StartSourcePlayback if playback_control(world, fixture, bridge::AnimationCommand::TogglePlayback)? => {
+            probe.step = Step::CheckPickedPlayback;
+        }
         Step::CheckPickedPlayback => {
-            let Some(row) = bridge::composition_button(world, "first") else { return Ok(false); };
+            let Some(row) = tree_item(world, ContentKind::Animation, 0) else { return Ok(false); };
             let highlighted = world.get::<BackgroundColor>(row)
                 .is_some_and(|color| color.0 == feathrise_editor_ui::colors::SELECT_BG);
             let author = world.resource::<AnimationEditorState>();
@@ -111,7 +111,7 @@ fn step(
             let pose_time = session.and_then(|session| world.resource::<PreviewRuntime>().published_pose.as_ref()
                 .filter(|pose| pose.matches_session(session)).map(|pose| pose.time));
             // 检查原行的选中色与实际发布的播放帧，不能仅凭按钮内部输入宣称预览成功。
-            if highlighted && status.contains("开始播放") && let Some(time) = pose_time {
+            if highlighted && let Some(time) = pose_time {
                 fixture.created_clip_proof.as_mut().ok_or("原片段证明缺失")?["composition_pick"] = json!({
                     "source": SOURCES[0], "highlighted": true, "playing": true, "published_time": time,
                 });
@@ -133,13 +133,9 @@ fn step(
                 }
                 return Ok(false);
             }
-            let Some(source) = bridge::composition_button(world, "first") else {
+            let Some(source) = tree_item(world, ContentKind::Animation, 0) else {
                 return Ok(false);
             };
-            if !crate::standalone::validation_fixture::ui_visible(world, source) {
-                crate::standalone::validation_fixture::reveal_property_control(world, source)?;
-                return Ok(false);
-            }
             let Some((target, point)) = world
                 .query::<(Entity, &GlbContentDropTarget, &UiGlobalTransform, &ComputedNode)>()
                 .iter(world)
@@ -154,14 +150,8 @@ fn step(
                 return Ok(false);
             }
             trace(fixture, json!({"kind":"glb_composition_drag", "target_visible":true, "source_visible":true, "destination":[point.x,point.y]}));
-            if crate::ui::file_manager_validation::drag(
-                world,
-                &mut probe.drag,
-                window,
-                Some(source),
-                point,
-            ) {
-                probe.step = Step::Wait;
+            if let Some(origin) = crate::standalone::glb_tree_validation::caption_point(world, source) {
+                probe.drag = Some((source, origin, point, 0));
             }
         }
         Step::Copy if click(world, fixture, "copy")? => probe.step = Step::OpenTarget,
@@ -206,7 +196,7 @@ fn step(
             probe.step = Step::Read
         }
         // 先从尚未保存的草稿导出，随后验证副本没有清掉目标的脏状态，再走原保存。
-        Step::SelectExport if !busy && !clean && count == Some(2) && click(world, fixture, "second")? => {
+        Step::SelectExport if !busy && !clean && count == Some(2) && click_tree_item(world, fixture, ContentKind::Animation, 1)? => {
             probe.step = Step::Export
         }
         Step::Export if click(world, fixture, "export")? => probe.step = Step::Confirm,

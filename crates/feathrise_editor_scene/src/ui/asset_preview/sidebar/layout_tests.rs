@@ -127,6 +127,7 @@ fn page() -> (App, Entity) {
             sync_dynamic_list_layouts,
             sync_asset_rows,
             sync_sidebar,
+            sync_local_transform,
             sync_asset_preview_presentation,
             sync_asset_preview_controls,
             sync_asset_preview_subassets,
@@ -223,7 +224,144 @@ fn settle(app: &mut App) {
 }
 
 #[test]
-fn original_file_primitive_and_native_document_entities_remain_unique() {
+fn selected_glb_item_replaces_file_properties_and_restores_root() {
+    use crate::ui::{asset_preview::DocumentState, gltf_browser::content::{decode, Kind}};
+    use crate::ui::sidebars::{EditorSidebarHelp, SceneEditorSidebarHelpButton};
+    use feathrise_editor_animation_model::request::{GlbTreeSelection, OpenTreeClip};
+    let (mut app, host) = page();
+    app.add_systems(PostUpdate, bevy::ui::widget::text_system.after(ui_layout_system));
+    app.world_mut().get_mut::<Node>(host).unwrap().width = px(265);
+    app.world_mut().resource_mut::<UiScale>().0 = 1.5;
+    app.init_resource::<DocumentState>().init_resource::<GlbTreeSelection>();
+    let world = app.world_mut();
+    let selected = world.resource::<SceneEditorState>().selected_asset.clone().unwrap();
+    let path = world.resource::<DocumentState>().asset_root().join(&selected);
+    let fields = world.query_filtered::<Entity, With<AssetItemFields>>().single(world).unwrap();
+    let file = world.query_filtered::<Entity, With<AssetFileProperties>>().single(world).unwrap();
+    let index = decode(br#"{
+        "animations":[{"name":"Walk","channels":[{"target":{"node":1}}],"samplers":[{"input":0}]}],
+        "accessors":[{"max":[2]}],"scenes":[{"nodes":[0]}],
+        "nodes":[{"name":"Root","children":[1],"mesh":0},{"name":"Hand","translation":[1,2,3]}],
+        "skins":[{"joints":[1]}],"meshes":[{"name":"ShenZhaoxue_Mixamo_Rigged_Body_Mesh","primitives":[{"material":0}]}],
+        "materials":[{"name":"Bronze","doubleSided":true}],"textures":[{"name":"Albedo","source":0}],
+        "images":[{"name":"Pixels","mimeType":"image/png"}]
+    }"#, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    // 相邻选择使用不同的独有字段，核对真正挂到右栏的文字和按钮，能发现旧对象行没有被移除。
+    let mut last_value = None;
+    for (kind, name, section, unique) in [
+        (Kind::Animation, "Walk", "片段属性", "2.000 秒"),
+        (Kind::Joint, "Hand", "局部变换 · 静置", "1.000   2.000   3.000"),
+        (Kind::Mesh(1), "ShenZhaoxue_Mixamo_Rigged_Body_Mesh", "网格属性", "Mesh0"),
+        (Kind::Primitive { mesh: 0 }, "图元 0", "图元属性", "Mesh0/Primitive0"),
+        (Kind::Material, "Bronze", "材质属性", "OPAQUE"),
+        (Kind::Texture, "Albedo", "纹理属性", "Texture0"),
+        (Kind::Image, "Pixels", "图像属性", "image/png"),
+    ] {
+        let raw = (0..index.len()).find(|&raw| index.get(raw).is_some_and(|row| row.kind == kind)).unwrap();
+        let mut tree = app.world_mut().resource_mut::<GlbTreeSelection>();
+        tree.select(path.clone(), index.get(raw).unwrap().content_item(), false, false, false);
+        tree.properties = index.properties(raw);
+        app.update();
+        assert_eq!(field_text(&mut app, SidebarField::Name), name);
+        assert_eq!(field_text(&mut app, SidebarField::Section), section);
+        let world = app.world_mut();
+        if kind == Kind::Mesh(1) {
+            let (help, _, help_position) = world.query::<(&ComputedNode, &SceneEditorSidebarHelpButton, &UiGlobalTransform)>()
+                .iter(world).find(|(_, button, _)| button.0 == EditorSidebarHelp::Assets).unwrap();
+            let help_bounds = Rect::from_center_size(help_position.translation, help.size());
+            let (node, _, position, layout) = world.query::<(&ComputedNode, &AssetSidebarText, &UiGlobalTransform, &bevy::text::TextLayoutInfo)>()
+                .iter(world).find(|(_, field, _, _)| field.0 == SidebarField::Name).unwrap();
+            assert!(help_bounds.width() > 0.0 && help_bounds.height() > 0.0);
+            assert_eq!(layout.glyphs.len(), name.chars().count());
+            assert!(layout.glyphs.last().unwrap().line_index > 0, "真实网格名在常用栏宽必须换行");
+            // 逐字核对实际渲染四边形。文本字符串完整仍可能有一个字母被问号盖住。
+            for glyph in &layout.glyphs {
+                let extent = node.content_box().min + glyph.position + glyph.atlas_info.rect.size() * 0.5;
+                let bottom_right = position.affine().transform_point2(extent);
+                assert!(bottom_right.x <= help_bounds.min.x + 1.0);
+                assert!(bottom_right.y <= position.translation.y + node.size().y * 0.5 + 1.0);
+            }
+        }
+        assert_eq!(world.get::<Node>(file).unwrap().display, Display::None);
+        let texts = world.query::<&Children>().query(world).iter_descendants(fields)
+            .filter_map(|e| world.get::<Text>(e).map(|text| text.as_str())).collect::<Vec<_>>();
+        assert!(texts.contains(&unique), "{name} 缺少字段值 {unique}：{texts:?}");
+        assert!(last_value.is_none_or(|value| !texts.contains(&value)), "{name} 留下了上一项字段");
+        assert_eq!(world.query::<&OpenTreeClip>().iter(world).count(), usize::from(kind == Kind::Animation));
+        last_value = Some(unique);
+    }
+    app.world_mut().resource_mut::<GlbTreeSelection>().clear();
+    app.update();
+    assert_eq!(field_text(&mut app, SidebarField::Name), selected.rsplit('/').next().unwrap());
+    assert_eq!(field_text(&mut app, SidebarField::Kind), "模型 · GLB");
+    assert_eq!(field_text(&mut app, SidebarField::Path), format!("assets/{selected}"));
+    assert!(field_text(&mut app, SidebarField::Section).is_empty());
+    assert_eq!(app.world().get::<Node>(file).unwrap().display, Display::Flex);
+    assert!(app.world().get::<Children>(fields).is_none_or(|c| c.is_empty()));
+}
+
+#[test]
+fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
+    use crate::ui::{asset_preview::DocumentState, gltf_browser::content::decode, vegetation_preset_editor::VegetationPresetEditorState};
+    use feathrise_editor_animation_model::{
+        data::tests::test_document, media::{AssetPreviewWorkspace, ExpandedAssetPreview},
+        preview::{Pose, PreviewRuntime, SourceIdentity}, request::GlbTreeSelection,
+        resources::{AnimationEditorState, Session}, types::PoseProperty,
+    };
+    use feathrise_editor_core::PresetWorkspaceTab;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let (mut app, _) = page();
+    app.init_resource::<DocumentState>().init_resource::<GlbTreeSelection>().init_resource::<VegetationPresetEditorState>();
+    let world = app.world_mut();
+    let file = world.resource::<SceneEditorState>().selected_asset.clone().unwrap();
+    let path = world.resource::<DocumentState>().asset_root().join(&file);
+    let index = decode(br#"{"scenes":[{"nodes":[0]}],"nodes":[{"name":"Hip","translation":[1,2,3]}],"skins":[{"joints":[0]}]}"#, &AtomicBool::new(false)).unwrap();
+    let row = index.node_row(0).unwrap();
+    let mut tree = world.resource_mut::<GlbTreeSelection>();
+    tree.select(path.clone(), index.get(row).unwrap().content_item(), false, false, false);
+    tree.properties = index.properties(row);
+    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    world.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
+        id: 1, path: file, return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+        snapping: default(), framed: true, target: default(), audio_position: 0., restore_cursor: 0,
+    }), ..default() });
+    let session = Session::new(test_document());
+    let document = Arc::downgrade(&session.document);
+    let mut animation = AnimationEditorState::default();
+    animation.active = Some(path.clone());
+    animation.visible = true;
+    let source = SourceIdentity { path: path.clone(), revision: animation.source_revision(), scene: Entity::PLACEHOLDER };
+    animation.sessions.insert(path, session);
+    world.insert_resource(animation);
+    world.insert_resource(PreviewRuntime { published_pose: Some(Arc::new(Pose {
+        document, clip: 0, draft: None, time: 0.5, local: vec![Transform::from_xyz(0.25, 0., 0.)],
+        model_local: None, world: vec![], skeleton: Arc::from([]),
+        bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
+    })), identity: Some(source), ..default() });
+    app.update();
+    let position = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<(Entity, &ItemValue, &Text)>().iter(world).find_map(|(id, field, text)|
+            matches!(field.0, Some(LocalField::Position)).then(|| (id, text.0.clone()))).unwrap()
+    };
+    let (entity, value) = position(&mut app);
+    assert_eq!(value, "0.250   0.000   0.000");
+    assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 当前姿势");
+    app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap()
+        .set_pose(0, Transform::from_xyz(0.75, 2., 0.), PoseProperty::Translation);
+    app.update();
+    assert_eq!(position(&mut app), (entity, "0.750   2.000   0.000".into()), "拖动尚未插帧，复用原字段立即显示草稿");
+    let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+    let session = animation.current_mut().unwrap();
+    session.pose = None;
+    session.select_clip(1);
+    app.update();
+    assert_eq!(position(&mut app), (entity, "1.000   2.000   3.000".into()), "前一片段的旧姿势不能占用新片段属性");
+    assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 静置");
+}
+
+#[test]
+fn selected_item_fields_preview_and_native_document_entities_remain_unique() {
     let (mut app, _) = page();
     let world = app.world_mut();
     assert_eq!(
@@ -242,15 +380,16 @@ fn original_file_primitive_and_native_document_entities_remain_unique() {
     );
     assert_eq!(
         world
-            .query_filtered::<Entity, With<AssetPreviewPrimitiveRow>>()
+            .query_filtered::<Entity, With<AssetItemFields>>()
             .iter(world)
             .count(),
-        5
+        1
     );
     assert_eq!(
         world
-            .query_filtered::<Entity, With<AssetPreviewSceneRow>>()
+            .query::<&AssetPreviewAction>()
             .iter(world)
+            .filter(|action| matches!(action, AssetPreviewAction::PreviewSelected))
             .count(),
         1
     );
@@ -344,8 +483,8 @@ fn both_modes_fit_real_cjk_font_at_four_widths_scales_and_dpi_without_rebuilding
         .query_filtered::<Entity, With<SceneEditorAssetRow>>()
         .iter(world)
         .collect();
-    let primitives: Vec<_> = world
-        .query_filtered::<Entity, With<AssetPreviewPrimitiveRow>>()
+    let item_hosts: Vec<_> = world
+        .query_filtered::<Entity, With<AssetItemFields>>()
         .iter(world)
         .collect();
     let source = world
@@ -391,7 +530,7 @@ fn both_modes_fit_real_cjk_font_at_four_widths_scales_and_dpi_without_rebuilding
                     assert!(rows.iter().all(|entity| world.get::<SceneEditorAssetRow>(*entity).is_some()),
                         "窗口与模式变化可以扩池，不能重建原行实体");
                     let current_rows = world.query_filtered::<Entity, With<SceneEditorAssetRow>>().iter(world).collect::<Vec<_>>();
-                    for entity in current_rows.iter().chain(primitives.iter()) {
+                    for entity in current_rows.iter().chain(item_hosts.iter()) {
                         let node = world.get::<Node>(*entity).unwrap();
                         if node.display == Display::None {
                             continue;

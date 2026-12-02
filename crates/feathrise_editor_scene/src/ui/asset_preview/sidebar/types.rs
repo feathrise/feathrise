@@ -8,6 +8,7 @@ pub(super) enum SidebarField {
     DirectoryFeedback,
     Name,
     Kind,
+    Section,
     Path,
     CopyFeedback,
 }
@@ -21,5 +22,7 @@ pub(super) struct SidebarObservation {
     pub(super) count: usize,
     pub(super) feedback: Option<AssetCatalogFeedback>,
     pub(super) selected: Option<String>,
+    pub(super) tree_revision: u64,
+    pub(super) showing_item: bool,
     pub(super) copied: String,
 }

@@ -3,10 +3,12 @@
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_animation_model::request::GlbTreeRow;
 use bevy::prelude::*; // ECS系统参数、UI组件和字体。
 use crate::ui::theme as colors; // 固定行池复用全屏编辑器水墨铜边配色。
 
 use crate::authoring::{EditorAuthoringSession, EditorSceneDraft};
+use crate::authoring::scene_motion::SceneTreeClip;
 use crate::resources::{
     EditorViewportSelectionState, SceneEditorNumericScrubMouseGuard, SceneEditorState,
 }; // 场景树点击同时结束查看工具中的植被整层选择。
@@ -56,6 +58,45 @@ fn scene_tree_viewport_height(tree: &Query<&ComputedNode, With<InspectorTree>>) 
     let node = tree.single().ok()?;
     let height = node.size().y * node.inverse_scale_factor();
     (height.is_finite() && height > 0.0).then_some(height)
+}
+
+/// 选择行或回到场景都使用该场景保存的文件、实例和作者片段，统一决定属性页归属。
+pub(crate) fn present_scene_properties(
+    state: &EditorGltfBrowserState, session: &EditorAuthoringSession, input: &mut TreeInput,
+    editor: &mut SceneEditorState, sidebar: Option<&mut crate::ui::sidebars::SceneEditorSidebarState>,
+    with_modifiers: bool,
+) {
+    let draft = main_glb_draft(editor, session);
+    let (relative, file, item, properties, scene_fields) = if let Some(file) = &state.picked_file {
+        let Some(row) = file.file.index.get(file.raw) else { return };
+        let relative = match &file.instance {
+            Some(id) => state.placement_asset_paths.get(id).cloned(),
+            None => draft.map(EditorSceneDraft::placements_path),
+        };
+        let Some(relative) = relative else { return; };
+        // 网格的数据行和骨骼可以指向同一个源节点；只有节点本身挂载源坐标与改名控件。
+        let scene_fields = state.transform_placement_id().is_some()
+            || crate::ui::scene_source_glb::selected_record(state, editor, session)
+                .is_some_and(|(_, record)| record.asset_path == relative);
+        (relative, &file.file, row.content_item(), file.file.index.properties(file.raw), scene_fields)
+    } else if let Some((scene, selected)) = &state.selected_main_row
+        && let Some(draft) = draft.filter(|draft| &draft.scene_id == scene) && let Some(main) = draft.motion.main_file()
+    {
+        let (item, properties) = match selected {
+            MainSceneSelection::File => (None, None),
+            MainSceneSelection::Animation(id) => {
+                let Some((raw, properties)) = draft.motion.tree_properties_for(id) else { return };
+                (raw.and_then(|raw| main.file.index.get(raw)?.content_item()), Some(properties))
+            }
+            MainSceneSelection::AuthorCategory(_) => return,
+        };
+        (draft.placements_path(), &main.file, item, properties, false)
+    } else { return; };
+    editor.selected_asset = Some(relative);
+    input.inspect_content(file.path.clone(), item, properties, with_modifiers);
+    if let Some(sidebar) = sidebar {
+        if scene_fields { sidebar.reveal_scene_properties(); } else { sidebar.reveal_asset_properties(); }
+    }
 }
 
 /// 可见行池只随视口尺寸调整，展开模型继续复用现有行实体。
@@ -147,7 +188,8 @@ pub(crate) fn handle_gltf_browser_input(
     mut editor: ResMut<SceneEditorState>,
     numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 数值拖动和弦期间丢弃点击。
     session: Res<EditorAuthoringSession>, // 当前草稿提供不可跨场景复用的SceneId。
-    rows: Query<(Ref<EditorButtonClick>, &SceneEditorGltfBrowserRow, Option<&AssetSlot>, Has<SceneTreeRootRow>)>,
+    rows: Query<(Ref<EditorButtonClick>, &SceneEditorGltfBrowserRow, Option<&AssetSlot>, Has<SceneTreeRootRow>,
+        Option<&crate::ui::scene_context_menu::SceneObjectRow>)>,
     expanders: Query<(&EditorButtonClick, &ChildOf, &PlacementTreeExpander, Option<&AssetBranch>), Changed<EditorButtonClick>>,
     movement: Option<Res<PlacementMoveState>>,
     mut state: ResMut<EditorGltfBrowserState>, // 只修改树的折叠和选择。
@@ -162,6 +204,11 @@ pub(crate) fn handle_gltf_browser_input(
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     mut asset: TreeInput,
 ) {
+    let outside_scene = workspace.as_ref().is_some_and(|state| state.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene);
+    if state.outside_scene_tab != outside_scene {
+        state.outside_scene_tab = outside_scene;
+        if !outside_scene { present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), false); }
+    }
     if let Some((scene, MainSceneSelection::Animation(id))) = &state.selected_main_row
         && session.draft.as_ref().is_some_and(|draft| &draft.scene_id == scene && draft.motion.clip_name_for(id).is_none())
     {
@@ -185,7 +232,7 @@ pub(crate) fn handle_gltf_browser_input(
             asset.toggle(branch);
             return;
         }
-        if let Some((_, _, slot, root)) = search_row.or_else(|| rows.iter().find(|(click, ..)| click.is_changed() && click.is_clicked())) {
+        if let Some((_, _, slot, root, _)) = search_row.or_else(|| rows.iter().find(|(click, ..)| click.is_changed() && click.is_clicked())) {
             if root {
                 if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) { asset.select_root(slot, &mut editor, sidebar); }
             } else if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) {
@@ -194,9 +241,9 @@ pub(crate) fn handle_gltf_browser_input(
         }
         return;
     }
-    if workspace.as_ref().is_some_and(|state| state.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene) { return; }
+    if outside_scene { return; }
     if let Some((_, parent, expander, _)) = expanders.iter().find(|(click, ..)| click.is_clicked()) {
-        if let Ok((_, row, _, _)) = rows.get(parent.parent())
+        if let Ok((_, row, ..)) = rows.get(parent.parent())
             && let Some(target) = expander.target(&editor, &state, &session, row)
         {
             match target {
@@ -209,21 +256,21 @@ pub(crate) fn handle_gltf_browser_input(
         }
         return; // 箭头释放不会改派给名称行。
     }
-    let Some(row) = search_row.map(|(_, row, ..)| row).or_else(|| rows.iter().find_map(|(interaction, row, _, _)| {
-        (interaction.is_changed() && interaction.is_clicked() && row.entries_revision == state.published_entries_revision)
-            .then_some(row)
-    })) else { return; }; // 点击只采用上一呈现阶段发布的树行身份。
+    let Some((_, row, _, _, object)) = search_row.or_else(|| rows.iter().find(|(click, row, ..)|
+        click.is_changed() && click.is_clicked() && row.entries_revision == state.published_entries_revision))
+    else { return; }; // 点击只采用上一呈现阶段发布的树行身份。
+    let object = object.and_then(|row| row.0.as_ref());
     if let Some(range) = range.as_mut() { range.cancel(); }
     if row.main_glb == Some(MainSceneGlbRow::File) {
         let Some(draft) = main_glb_draft(&editor, &session) else { return; };
         state.clear_viewport_selection();
         // 文件行只选中主 GLB，摆放或地形的旧目标不得继续接收属性操作。
         state.selected_main_row = Some((draft.scene_id.clone(), MainSceneSelection::File));
+        present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), true);
         viewport_selection.clear_vegetation_selection();
         candidates.clear_for_scene_tree();
         selected_viewport.clear_click_sequence();
         if let Some(selection) = multi_selection.as_mut() { selection.clear(); }
-        if let Some(sidebar) = sidebar.as_mut() { sidebar.reveal_scene_properties(); }
         return;
     }
     if let Some(MainSceneGlbRow::Animation { index, id }) = &row.main_glb {
@@ -231,13 +278,30 @@ pub(crate) fn handle_gltf_browser_input(
             && draft.motion.clip_at(*index).is_some_and(|(current, _)| current == id)
         {
             // 动画行选中后可经原菜单改名。保留视口姿势目标，双击仍由原时间轴入口处理。
+            if state.picked_file.is_some() && state.transform_placement_id().is_none() && state.transform_source_node().is_none() {
+                state.clear_viewport_selection(); // 刚浏览的文件数据行没有姿势目标可以移交给场景片段。
+            }
             state.selected_main_row = Some((draft.scene_id.clone(), MainSceneSelection::Animation(id.clone())));
             state.selected_group = None;
-            if let Some(sidebar) = sidebar.as_mut() { sidebar.reveal_scene_properties(); }
+            state.picked_file = None;
+            state.clip_target = object.cloned();
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), true);
         }
         return;
     }
-    if row.main_glb.is_some() { return; } // 只读动画和空提示没有可选作者对象。
+    if let Some(MainSceneGlbRow::ReadOnlyAnimation(raw)) = row.main_glb {
+        if let Some(draft) = main_glb_draft(&editor, &session)
+            && let Some(main) = draft.motion.main_file()
+            && main.file.index.get(raw).is_some_and(|row| row.kind == super::content::Kind::Animation)
+        {
+            state.picked_file = Some(super::mounted::FileRow::at(&main.file, None, raw, &state));
+            state.selected_main_row = None;
+            state.clip_target = object.cloned();
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(), true);
+        }
+        return;
+    }
+    if row.main_glb.is_some() { return; }
     let Some(entry_index) = row.entry_index else { return; };
     if state.signature_build.is_some() || state.entries_build.is_some() {
         state.status = "场景树正在更新，请完成后再选择或展开".to_owned();
@@ -246,14 +310,12 @@ pub(crate) fn handle_gltf_browser_input(
     let Some(entry) = state.entries.get(entry_index).cloned() else {
         return; // 热更错帧后的旧行索引不猜测目标。
     };
-    if matches!(entry.kind, EditorGltfBrowserEntryKind::SourceAnimation { .. }) {
-        return; // 源文件片段由自己的动画标签处理。
-    }
-    if let Some(sidebar) = sidebar.as_mut() {
+    if !matches!(entry.kind, EditorGltfBrowserEntryKind::FileContent(_)) && let Some(sidebar) = sidebar.as_mut() {
         sidebar.reveal_scene_properties(); // 左树选择后立即显示全高属性，保留导航和工具记忆。
     }
     viewport_selection.clear_vegetation_selection(); // 明确选择场景对象时隐藏旧植被覆盖。
     state.selected_main_row = None;
+    state.picked_file = None;
     if let EditorGltfBrowserEntryKind::Group { name, .. } = &entry.kind {
         state.selected_group = Some(name.clone());
         state.selected_placement_id = None; state.selection = None;
@@ -264,10 +326,7 @@ pub(crate) fn handle_gltf_browser_input(
     state.selected_group = None;
     if let Some(selection) = multi_selection.as_mut() {
         let additive = modifiers.toggle;
-        let id = match &entry.kind {
-            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => Some(placement_id.as_str()),
-            _ => entry.selection.as_ref().map(|selection| selection.placement_id.as_str()),
-        };
+        let id = entry.placement_id(&state);
         if let Some((index, record)) = id.and_then(|id| state.placement_record_index(id, session.placement_structure_revision))
             .and_then(|index| session.draft.as_ref()?.placements.placements.get(index).map(|record| (index, record))) {
             if record.building_preset_id.is_none() {
@@ -302,11 +361,19 @@ pub(crate) fn handle_gltf_browser_input(
                 }
             } else if additive && !selection.members.is_empty() { state.status = "建筑继续使用单栋或院落选择，不能加入普通资产多选".into(); return; }
             else { selection.clear(); }
-        } else if !additive { selection.clear(); }
+        } else if !additive || matches!(entry.kind, EditorGltfBrowserEntryKind::FileContent(_)) { selection.clear(); }
     }
     match entry.kind {
-        EditorGltfBrowserEntryKind::Group { .. } | EditorGltfBrowserEntryKind::SourceAnimation { .. } =>
-            unreachable!("目录与动画已由上方消费"),
+        EditorGltfBrowserEntryKind::FileContent(file) => {
+            let Some(row) = file.file.index.get(file.raw) else { return };
+            candidates.clear_for_scene_tree();
+            selected_viewport.clear_click_sequence();
+            state.select_file_row(&file, entry.selection);
+            state.clip_target = object.filter(|_| row.kind == super::content::Kind::Animation).cloned();
+            present_scene_properties(&state, &session, &mut asset, &mut editor, sidebar.as_deref_mut(),
+                modifiers.toggle || modifiers.range);
+        }
+        EditorGltfBrowserEntryKind::Group { .. } => unreachable!("组行已由上方消费"),
         EditorGltfBrowserEntryKind::Placement { placement_id, .. } => {
             selected_viewport.clear_click_sequence(); // 明确选择新的树行时取消旧定位请求。
             if !state.placement_asset_paths.contains_key(&placement_id) {
@@ -327,7 +394,7 @@ pub(crate) fn handle_gltf_browser_input(
                 format!("已选场景对象 · {placement_id}")
             };
         }
-        EditorGltfBrowserEntryKind::Mesh | EditorGltfBrowserEntryKind::MissingWaterBinding => {
+        EditorGltfBrowserEntryKind::MissingWaterBinding => {
             candidates.clear_for_scene_tree(); // 同一个网格再次点击也应切回精确网格查看。
             let selection = entry.selection; // 共用聚焦入口只接手已确认的双击，普通树行点击只选择。
             state.selected_placement_id = selection
@@ -345,12 +412,12 @@ pub(crate) fn sync_gltf_browser_rows(
     session: Res<EditorAuthoringSession>,
     state: Res<EditorGltfBrowserState>, // 公开扁平条目与当前选择。
     view: (Option<Res<PlacementTreeDrag>>, Option<Res<feathrise_editor_ui::localization::EditorLocale>>, TreeView,
-        Option<Res<super::TreeReveal>>),
+        Option<Res<super::TreeReveal>>, Commands),
     multi_selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     asset_server: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
     tree: Query<&ComputedNode, With<InspectorTree>>,
-    mut presented_scope: Local<Option<(bool, Option<feathrise_scene_content::SceneId>, u64, u64, usize, f32)>>,
+    mut presented_scope: Local<Option<(bool, Option<feathrise_scene_content::SceneId>, u64, u64, usize, f32, feathrise_editor_ui::localization::EditorLocale)>>,
     mut glyphs: Query<&mut ImageNode, With<crate::components::SceneEditorGltfBrowserRowGlyph>>,
     mut guides: Query<(&mut UiTransform, &mut Visibility), With<GltfRowGuide>>,
     captions: Query<&Children, With<GltfRowCaption>>,
@@ -410,7 +477,7 @@ pub(crate) fn sync_gltf_browser_rows(
         }
         return; // 隐藏UI无需重复写文本和样式。
     }
-    let (drag, locale, asset, reveal) = view;
+    let (drag, locale, asset, reveal, mut commands) = view;
     let asset_active = asset.path().is_some();
     let main_glb = (!asset_active).then(|| main_glb_draft(&editor, &session)).flatten();
     let motion = main_glb.map(|draft| &draft.motion);
@@ -420,26 +487,29 @@ pub(crate) fn sync_gltf_browser_rows(
     });
     let empty_hint = usize::from(state.main_glb_entry_count == 0);
     // 主文件在独立根行，滚动列表从动画和内嵌网格开始，再列引用与文件夹。
-    let main_rows = motion.map_or(0, |motion| (motion.clip_count() + motion.foreign_clip_count()).max(empty_hint));
+    let main_rows = motion.map_or(0, |motion| motion.tree_clip_count().max(empty_hint));
     let total_rows = if asset_active { asset.len() } else { main_rows.saturating_add(state.entries.len()) };
     let locale = locale.as_deref().copied().unwrap_or_default();
     let scroll_revision = if asset_active { asset.scroll_revision() } else { 0 };
     let revision = if asset_active { asset.revision() } else { state.published_entries_revision };
-    let scene_changed = presented_scope.as_ref().is_none_or(|(was_asset, scene, _, scroll, _, _)|
+    let locale_changed = presented_scope.as_ref().is_some_and(|previous| previous.6 != locale);
+    let scene_changed = presented_scope.as_ref().is_none_or(|(was_asset, scene, _, scroll, ..)|
         *was_asset != asset_active || if asset_active { *scroll != scroll_revision } else { scene != &editor.selected_scene_id });
     let height = scene_tree_viewport_height(&tree)
-        .or_else(|| presented_scope.as_ref().map(|(_, _, _, _, _, height)| *height))
+        .or_else(|| presented_scope.as_ref().map(|previous| previous.5))
         .unwrap_or(SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT);
-    let scope = (asset_active, editor.selected_scene_id.clone(), revision, scroll_revision, total_rows, height);
+    let scope = (asset_active, editor.selected_scene_id.clone(), revision, scroll_revision, total_rows, height, locale);
     let scope_changed = presented_scope.as_ref() != Some(&scope);
     *presented_scope = Some(scope);
     let mut start = 0;
     if let (Ok((mut viewport, mut scroll)), Ok(mut content)) = (layouts.0.single_mut(), layouts.1.single_mut()) {
-        let reveal_index = reveal.as_ref().and_then(|reveal| {
-            if asset_active { reveal.inner_index() } else { reveal.scene_inner_index(main_rows) }
-        });
+        let reveal_index = state.created_row.as_ref().and_then(|created| created.index)
+            .filter(|_| !asset_active).map(|index| main_rows + index).or_else(|| {
+                let reveal = reveal.as_ref()?;
+                if asset_active { reveal.inner_index() } else { reveal.scene_inner_index(main_rows) }
+            });
         if scope_changed || viewport.is_added() || scroll.is_changed() || reveal_index.is_some() {
-            // 换场景回到顶部，展开、折叠及热更新只钳制既有滚动位置。
+            // 新建对象、视口跟随和查找共用同一个可见窗口，其余更新只钳制原滚动位置。
             let mut position = (*scroll).clone();
             fit_scene_object_list_in_height(total_rows, height, scene_changed, reveal_index,
                 &mut viewport, &mut content, &mut position);
@@ -452,16 +522,17 @@ pub(crate) fn sync_gltf_browser_rows(
     for (entity, interaction, mut click, mut row, mut asset_slot, mut node, mut background, mut border, children) in &mut rows {
         let tree_index = start.saturating_add(row.slot);
         let asset_row = asset_active.then(|| asset.row(tree_index)).flatten();
-        let animation = motion.and_then(|motion| motion.clip_at(tree_index));
-        let read_only = motion.and_then(|motion| {
-            let index = tree_index.checked_sub(motion.clip_count())?;
-            Some((index, motion.foreign_clip_at(index)?))
-        });
+        let clip = motion.and_then(|motion| motion.tree_clip_at(tree_index));
+        let (animation, read_only, clip_source) = match clip {
+            Some(SceneTreeClip::Editable { author_index, id, name, source }) => (Some((author_index, id, name)), None, source),
+            Some(SceneTreeClip::ReadOnly { source, name }) => (None, Some((source, name)), Some(source)),
+            None => (None, None, None),
+        };
         let empty = tree_index < main_rows && animation.is_none() && read_only.is_none();
         // 只读当前可见槽，ID 仅在换绑时复制。
         let same_main_row = match (&row.main_glb, animation, read_only, empty) {
-            (Some(MainSceneGlbRow::Animation { index, id: previous }), Some((id, _)), _, _) =>
-                *index == tree_index && previous == id,
+            (Some(MainSceneGlbRow::Animation { index, id: previous }), Some((author, id, _)), _, _) =>
+                *index == author && previous == id,
             (Some(MainSceneGlbRow::ReadOnlyAnimation(previous)), _, Some((index, _)), _) =>
                 *previous == index,
             (Some(MainSceneGlbRow::Empty), None, None, true) | (None, None, None, false) => true,
@@ -470,7 +541,7 @@ pub(crate) fn sync_gltf_browser_rows(
         let binding = (!asset_active).then(|| tree_index.checked_sub(main_rows)).flatten()
             .filter(|&index| index < state.entries.len());
         let asset_binding = asset_row.as_ref().map(|item| (revision, item.raw, tree_index, locale));
-        let rebound = scene_changed || row.entries_revision != revision
+        let rebound = scene_changed || locale_changed || row.entries_revision != revision
             || row.entry_index != binding || !same_main_row
             || asset_slot.as_ref().is_some_and(|slot| slot.bound != asset_binding);
         if rebound {
@@ -478,53 +549,77 @@ pub(crate) fn sync_gltf_browser_rows(
                 click.invalidate();
             }
             row.entry_index = binding;
-            row.main_glb = animation.map(|(id, _)| MainSceneGlbRow::Animation { index: tree_index, id: id.to_owned() })
+            row.main_glb = animation.map(|(index, id, _)| MainSceneGlbRow::Animation { index, id: id.to_owned() })
                 .or_else(|| read_only.map(|(index, _)| MainSceneGlbRow::ReadOnlyAnimation(index)))
                 .or_else(|| empty.then_some(MainSceneGlbRow::Empty));
             row.entries_revision = revision;
             if let Some(slot) = asset_slot.as_deref_mut() { slot.bound = asset_binding; }
         }
         let placement = binding.and_then(|index| state.entries.get(index));
-        let asset_label = if rebound { asset_row.as_ref().and_then(|row| asset.label(row.raw, locale)) } else { None };
+        let source = placement.and_then(|entry| match &entry.kind {
+            EditorGltfBrowserEntryKind::FileContent(file) => Some(file), _ => None,
+        });
+        let source_row = source.and_then(|file| file.file.index.get(file.raw));
+        let clip_row = clip_source.and_then(|raw| motion?.main_file()?.file.index.get(raw));
+        if rebound {
+            let bound = asset_row.as_ref().and_then(|row| asset.content_row(row.raw)).or_else(||
+                Some(GlbTreeRow { path: source?.file.path.clone(), item: source_row?.content_item()? })).or_else(|| {
+                    let main = motion?.main_file()?;
+                    Some(GlbTreeRow { path: main.file.path.clone(), item: clip_row?.content_item()? })
+                });
+            if let Some(bound) = bound { commands.entity(entity).insert(bound); }
+            else { commands.entity(entity).remove::<GlbTreeRow>(); }
+        }
+        let asset_label = rebound.then(|| asset_row.as_ref().and_then(|row| asset.label(row.raw, locale))
+            .or_else(|| source_row.or(clip_row.filter(|_| read_only.is_some())).map(|row| row.label(locale)))).flatten();
+        let clip_kind = super::content::Kind::Animation;
         let (depth, name, prefix, base_color, icon, selected) = if let Some(item) = asset_row.as_ref() {
-            (item.depth, asset_label.as_ref().map_or("", |(title, _)| title.as_str()), "", colors::TEXT_PRIMARY, item.icon, item.selected)
+            (item.depth, asset_label.as_ref().map_or("", |(title, _)| title.as_str()), "", item.color, item.icon, item.selected)
         } else if asset_active {
             node.display = Display::None;
             continue;
-        } else if let Some((id, name)) = animation {
-            (0, name, "", colors::TEXT_PRIMARY, "icons/editor/tree_file.png", selected_animation == Some(id))
-        } else if let Some((_, name)) = read_only {
-            (0, name, "", colors::TEXT_MUTED, "icons/editor/tree_file.png", false)
+        } else if let Some((_, id, name)) = animation {
+            (0, name, "", clip_kind.color(), clip_kind.icon(false), selected_animation == Some(id))
+        } else if let Some((raw, name)) = read_only {
+            let selected = state.picked_file.as_ref().is_some_and(|file| file.instance.is_none() && file.raw == raw);
+            let label = asset_label.as_ref().map_or(name, |(name, _)| name.as_str());
+            (0, label, "", clip_kind.color(), clip_kind.icon(false), selected)
         } else if empty {
             (0, locale.text("label.main-scene-no-animations"), "", colors::TEXT_MUTED, "icons/editor/tree_file.png", false)
         } else if let Some(entry) = placement {
+            let placement_selected = |id: &str| state.picked_file.is_none() && state.selection.is_none()
+                && (state.selected_placement_id.as_deref() == Some(id) || multi_selection.as_ref().is_some_and(|selection| selection.contains(id)));
             let selected = selected_animation.is_none() && match &entry.kind {
                 EditorGltfBrowserEntryKind::Group { name, .. } => state.selected_group.as_ref() == Some(name),
-                EditorGltfBrowserEntryKind::Placement { placement_id, .. } =>
-                    state.selection.is_none() && (state.selected_placement_id.as_ref() == Some(placement_id)
-                        || multi_selection.as_ref().is_some_and(|selection| selection.contains(placement_id))),
-                EditorGltfBrowserEntryKind::Mesh | EditorGltfBrowserEntryKind::MissingWaterBinding =>
+                EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_selected(placement_id),
+                EditorGltfBrowserEntryKind::MissingWaterBinding =>
                     selection_matches(state.selection.as_ref(), entry.selection.as_ref()),
-                EditorGltfBrowserEntryKind::SourceAnimation { .. } => false,
+                EditorGltfBrowserEntryKind::FileContent(file) => if let Some(picked) = &state.picked_file {
+                    picked.instance == file.instance && std::sync::Arc::ptr_eq(&picked.file, &file.file)
+                        && source_row.and_then(|row| row.content_item()).and_then(|item| asset.content_selected(&file.file.path, item))
+                            .unwrap_or(picked.raw == file.raw)
+                } else if let Some(id) = file.main_placement_id(&state) {
+                    placement_selected(id)
+                } else {
+                    let selected = selection_matches(state.selection.as_ref(), entry.selection.as_ref());
+                    selected && if asset.follows_selection() {
+                        file.source_mesh().and_then(|binding| binding.node_index)
+                            .and_then(|node| file.file.viewport_node_row(node)) == Some(file.raw)
+                    } else { matches!(source_row.map(|r| r.kind), Some(super::content::Kind::Mesh(_))) }
+                },
             };
             let (prefix, base_color, icon) = match &entry.kind {
                 EditorGltfBrowserEntryKind::Group { collapsed, .. } => ("", colors::TEXT_PRIMARY,
                     if *collapsed { "icons/editor/tree_folder.png" } else { "icons/editor/tree_root.png" }),
                 EditorGltfBrowserEntryKind::Placement { glb, .. } => ("", colors::TEXT_ACCENT,
                     if *glb { asset_icons::GLB } else { "icons/editor/tree_mesh.png" }),
-                EditorGltfBrowserEntryKind::Mesh if entry.selection.as_ref().is_some_and(|mesh| mesh.is_source_folder()) =>
-                    ("", colors::TEXT_PRIMARY, "icons/editor/tree_folder.png"),
-                EditorGltfBrowserEntryKind::Mesh => {
-                    let (prefix, color) = if entry.selection.as_ref().is_some_and(|selection| selection.valid) {
-                        ("", colors::TEXT_PRIMARY)
-                    } else { ("!", colors::TEXT_MUTED) };
-                    (prefix, color, "icons/editor/tree_mesh.png")
-                }
                 EditorGltfBrowserEntryKind::MissingWaterBinding => ("×", colors::DANGER_TEXT, "icons/editor/tree_mesh.png"),
-                EditorGltfBrowserEntryKind::SourceAnimation { .. } => ("", colors::TEXT_PRIMARY, "icons/editor/tree_file.png"),
+                EditorGltfBrowserEntryKind::FileContent(file) => ("", source_row.unwrap().kind.color(),
+                    source_row.unwrap().kind.icon(file.collapsed == Some(true))),
             };
             // 文件夹和 GLB 共享真实的可见层级，直属网格和动画也占下一档。
-            (entry.depth, entry.display_name.as_str(), prefix, base_color, icon, selected)
+            let name = asset_label.as_ref().map_or(entry.display_name.as_str(), |(label, _)| label.as_str());
+            (entry.depth, name, prefix, base_color, icon, selected)
         } else {
             node.display = Display::None; // 实体池保留但不参与布局。
             continue;
@@ -540,7 +635,7 @@ pub(crate) fn sync_gltf_browser_rows(
                 if transform.translation != translation { transform.translation = translation; }
             }
         }
-        let interaction = if empty || read_only.is_some() || drag.as_ref().is_some_and(|drag| drag.owns_mouse()) {
+        let interaction = if empty || drag.as_ref().is_some_and(|drag| drag.owns_mouse()) {
             UiInteraction::None
         } else { *interaction };
         // 行池同帧滚动换绑时，不把上一行的有效落点高亮借给新条目。
@@ -560,7 +655,7 @@ pub(crate) fn sync_gltf_browser_rows(
                 if image.color != tint { image.color = tint; }
             }
             if let Ok((mut text, mut color)) = row_texts.get_mut(child) {
-                if asset_active && !rebound {
+                if (asset_active || source.is_some() || read_only.is_some()) && !rebound {
                     // 已绑定的 GLB 行沿用名称，避免在每帧重新分配格式化字符串。
                 } else if prefix.is_empty() && text.as_str() != name {
                     name.clone_into(&mut **text);
@@ -608,7 +703,7 @@ pub(crate) fn sync_gltf_browser_rows(
     );
     for (mut text, mut node) in &mut status_texts {
         let visible = !state.initialized || !state.draft_available || state.source_placement_count > 0
-            || state.truncated || state.loading_asset_count > 0 || state.failed_asset_count > 0;
+            || state.loading_asset_count > 0 || state.failed_asset_count > 0;
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         **text = format!("{}{selection_hint}", state.status);

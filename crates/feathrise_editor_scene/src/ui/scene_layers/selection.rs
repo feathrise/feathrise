@@ -48,7 +48,8 @@ impl LayerSelectionContext<'_> {
     /// 跨类别选择同时淘汰旧角色拾取和水域定位，避免迟到结果抢回属性或镜头。
     pub(crate) fn finish_selection(&mut self, key: &SceneObjectKey) {
         if let Some(sidebar) = self.sidebar.as_mut() {
-            sidebar.reveal_scene_properties();
+            if matches!(key, SceneObjectKey::SourceGlbData { .. }) { sidebar.reveal_asset_properties(); }
+            else { sidebar.reveal_scene_properties(); }
         } // 左树选择/右键命令只揭示属性，不重置顶部模块或左侧导航。
         let external = matches!(
             key,

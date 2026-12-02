@@ -19,7 +19,6 @@ use super::resources::AssetPreviewNavigation; // 热更必须清除旧几何的�
 use super::types::*; // 当前模型会话、目录游标和单体加载状态。
 use crate::components::SceneEditorOwnedEntity; // 编辑器关闭审计可统一识别临时单体实体。
 
-pub(super) const PRIMITIVES_PER_PAGE: usize = 5; // 固定五槽行池兼顾300px右栏与预览画布高度。
 const CATALOG_WORK_PER_FRAME: usize = 64; // 材质索引、空网格和primitive共享同一元数据预算。
 const PRIMITIVE_VERTICES_PER_FRAME: usize = 16_384; // Scene0外孤立primitive也不会单帧遍历任意大网格。
 const HOT_RELOAD_EVENTS_PER_FRAME: usize = 128; // 超出事件预算时保守整代失效，不延迟重放旧编号。
@@ -175,7 +174,6 @@ pub(super) fn advance_model_catalog(
         }
         Ok(true) => {
             model.catalog.phase = AssetPreviewCatalogPhase::Ready; // 完整列表一次对UI可见。
-            model.catalog.page = 0; // 第一组与新目录同时发布。
             model.catalog.status = format!(
                 "Scene共{}个 · 默认预览Scene0 · primitive共{}个",
                 model.catalog.scene_count,

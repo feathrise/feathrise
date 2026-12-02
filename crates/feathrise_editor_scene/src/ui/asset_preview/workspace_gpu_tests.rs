@@ -187,6 +187,9 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     let sidebar_frame = app.world().get::<ChildOf>(panel).unwrap().parent();
     assert!(app.world().get::<AssetPreviewSidebarFrame>(sidebar_frame).is_some());
     app.world_mut().entity_mut(sidebar_frame).insert(ChildOf(sidebar));
+    app.world_mut().run_system_once::<_, (), _>(super::scene::subasset_properties.spawn()).unwrap();
+    let subassets = app.world_mut().query_filtered::<Entity, With<AssetPreviewSubAssetPanel>>().single(app.world()).unwrap();
+    app.world_mut().entity_mut(subassets).insert(ChildOf(sidebar));
     app.world_mut()
         .run_system_once::<_, (), _>((|| workspace::sidebar_launch(&feathrise_editor_documents::scenes())).spawn())
         .unwrap();
@@ -323,9 +326,10 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     assert_eq!(dimensions.y, viewport_size.y.round() as u32);
     snapshot(&mut app, target.clone(), "asset-browser-central-model.png", bright);
     // 中央子模型入口沿用原函数和原材质；之后把唯一视图借给另一文件，验证完整恢复链。
+    super::interaction::inspect_primitive(app.world_mut(), MODEL_GLTF, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
     let button = app
         .world_mut()
-        .spawn((feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed, AssetPreviewAction::ShowPrimitive(0)))
+        .spawn((feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed, AssetPreviewAction::PreviewSelected))
         .id();
     app.world_mut()
         .run_system_once(super::interaction::handle_asset_preview_actions)
@@ -426,20 +430,21 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     let empty_scene = state.scene_root().unwrap();
     assert!(world.resource::<AssetPreviewWorkspace>().restore_view);
     assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), central);
-    let first_row = {
+    super::interaction::inspect_primitive(app.world_mut(), EMPTY_SCENE_GLB, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
+    frames(&mut app, 2);
+    let preview_button = {
         let world = app.world_mut();
-        let mut rows = world.query::<(Entity, &AssetPreviewPrimitiveRow, &Node, &ComputedNode)>();
-        let (row, _, node, computed) = rows.iter(world).find(|(_, slot, ..)| slot.0 == 0).unwrap();
-        assert_eq!(node.display, Display::Flex);
+        let (button, _, computed) = world.query::<(Entity, &AssetPreviewAction, &ComputedNode)>()
+            .iter(world).find(|(_, action, _)| matches!(action, AssetPreviewAction::PreviewSelected)).unwrap();
         assert!(!computed.is_empty());
         let mut parents = world.query::<&ChildOf>();
-        assert!(parents.query(world).iter_ancestors(row).any(|parent| parent == sidebar_frame));
-        row
+        assert!(parents.query(world).iter_ancestors(button).any(|parent| parent == subassets));
+        button
     };
-    // 离屏测试注入共享按钮的释放脉冲，由已安装的生产输入系统选择右栏当前槽位。
-    app.world_mut().entity_mut(first_row).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    // 共享按钮的释放沿用原材质与网格加载链；右栏只持有树中选中的这个图元。
+    app.world_mut().entity_mut(preview_button).insert(feathrise_editor_ui::EditorButtonClick::triggered());
     frames(&mut app, 1);
-    app.world_mut().entity_mut(first_row).insert(feathrise_editor_ui::EditorButtonClick::default());
+    app.world_mut().entity_mut(preview_button).insert(feathrise_editor_ui::EditorButtonClick::default());
     wait_ready(&mut app, true);
     wait_animation_document(&mut app, &root.join(EMPTY_SCENE_GLB));
     let world = app.world();

@@ -14,6 +14,8 @@ fn drop_onto_file(
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     mut panel: ResMut<State>,
     mut state: ResMut<AnimationEditorState>,
+    selection: Res<GlbTreeSelection>,
+    rows: Query<(&GlbTreeRow, &RelativeCursorPosition, &InheritedVisibility, &ComputedNode)>,
     buttons: Query<(
         &Button,
         &RelativeCursorPosition,
@@ -34,10 +36,8 @@ fn drop_onto_file(
         Button::Slot(row) if c.cursor_over() && v.get() && !n.is_empty() => Some(*row), _ => None,
     });
     if !context.available(&preview, &media)
-        || !media.active(context.host.tab)
         || context.host.weights_own_viewport
         || context.guard.blocked()
-        || !panel.open
         || state.busy()
     {
         if panel.drag.is_some() {
@@ -46,42 +46,25 @@ fn drop_onto_file(
         if panel.slot_drag.is_some() { panel.slot_drag = None; panel.slot_hover = None; }
         return;
     }
-    if mouse.just_pressed(MouseButton::Left) && (panel.kind == ContentKind::Animation || panel.slots_open && panel.kind == ContentKind::Material) {
-        let Some(row) = buttons
-            .iter()
-            .find_map(|(b, cursor, visibility, node)| match b {
-                Button::Row(i) if cursor.cursor_over() && visibility.get() && !node.is_empty() => {
-                    Some(panel.page * ROWS + i)
-                }
-                _ => None,
-            })
-        else {
-            return;
-        };
-        if panel.kind == ContentKind::Material {
-            panel.slot_drag = panel.shown.as_ref().map(|doc| (Arc::downgrade(doc), row));
+    if mouse.just_pressed(MouseButton::Left) {
+        let Some((row, _, _, _)) = rows.iter().find(|(r,c,v,n)|
+            c.cursor_over() && v.get() && !n.is_empty() && panel.path.as_deref() == Some(r.path.as_path())) else { return; };
+        if panel.slots_open && row.item.kind == ContentKind::Material {
+            panel.slot_drag = panel.shown.as_ref().map(|doc| (Arc::downgrade(doc), row.item.id));
             return;
         }
-        // 普通或 Ctrl 单击仍由行按钮处理。拖未选中的行时仅冻结它，不提前改写多选。
-        let source = if selected(&panel.spans, panel.kind, row) {
-            panel.freeze()
-        } else {
-            panel
-                .shown
-                .clone()
-                .zip(panel.path.clone())
-                .map(|(document, origin)| Copied {
-                    document,
-                    origin,
-                    root: panel.root.clone(),
-                    spans: Arc::from([ContentSpan {
-                        kind: panel.kind,
-                        first: row,
-                        last: row,
-                    }]),
+        if row.item.kind == ContentKind::Animation {
+            // 鼠标按下便冻结真实左树行；拖未选中的片段不会先改写作者已选的其他片段。
+            panel.drag = if selection.contains(&row.path, row.item) {
+                panel.freeze(&selection)
+            } else {
+                panel.shown.as_ref().and_then(|doc| {
+                    let index = doc.clip_position(row.item.id)?;
+                    Some(Copied { document: doc.clone(), origin: row.path.clone(), root: panel.root.clone(),
+                        spans: Arc::from([ContentSpan { kind: ContentKind::Animation, first: index, last: index }]) })
                 })
-        };
-        panel.drag = source;
+            };
+        }
     }
     if panel.slot_drag.is_some() && mouse.pressed(MouseButton::Left) {
         let hit = hovered_slot();

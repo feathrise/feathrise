@@ -2,6 +2,7 @@
 
 use super::{geometry::*, topology_ops, types::*};
 use bevy::prelude::*;
+use feathrise_editor_animation_model::gizmo::{drag_delta, scale::{self, ScaleGesture}, TransformDelta};
 use feathrise_scene_content::ScenePlacementRecord;
 
 pub(super) fn operation_label(movement: &ElementMove) -> &'static str {
@@ -114,27 +115,15 @@ pub(super) fn pointer_preview(
     if movement.topology.is_some() {
         return topology_preview(movement, mesh, kind, cursor, control);
     }
-    match movement.tool {
-        MeshEditTool::Scale => {
-            let factor = scale_factor(camera, start, cursor, origin, constraint, snapping, control)?;
-            scaled_record(before, selected, origin, constraint, factor)
-        }
-        MeshEditTool::Rotate => {
-            let (axis, mut radians) = rotation_delta(camera, start, cursor, origin, constraint)?;
-            // 元素没有独立欧拉角；围绕选区中心对相对角度吸附。
-            if snapping.active(control) {
-                let step = snapping.rotation_degrees.to_radians();
-                radians = (radians / step).round() * step;
-            }
-            rotated_record(before, selected, origin, axis, radians)
-        }
-        _ => {
-            let start = constraint_point(camera, start, origin, constraint);
-            let point = constraint_point(camera, cursor, origin, constraint);
-            let (start, point) = start.zip(point).ok_or("当前视角与约束轴平行，请取消后调整视角")?;
-            translated_record(before, selected, snapped_delta(
-                origin, point - start, constraint, snapping, control,
-            ))
-        }
+    if movement.tool == MeshEditTool::Scale && !movement.dragging {
+        let step = if snapping.active(control) { snapping.scale_factor } else { 0.0 };
+        let factor = scale::drag_factor(*camera, origin, Mat3::IDENTITY, start, cursor, ScaleGesture::ScreenDelta(constraint), step,
+            (0.0001, 10000.0)).ok_or("当前视角或缩放倍率无效")?;
+        return scaled_record(before, selected, origin, constraint, factor);
+    }
+    match drag_delta(movement.tool, *camera, start, cursor, origin, constraint, snapping, control)? {
+        TransformDelta::Move(delta) => translated_record(before, selected, delta),
+        TransformDelta::Rotate { axis, radians } => rotated_record(before, selected, origin, axis, radians),
+        TransformDelta::Scale(factor) => scaled_record(before, selected, origin, constraint, factor),
     }
 }

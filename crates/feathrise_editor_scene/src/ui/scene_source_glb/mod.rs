@@ -24,7 +24,7 @@ mod properties;
 mod spaces; // 源 GLB、所在场景和世界坐标的矩阵换算与引用核对。
 mod actions;
 pub(crate) use pose::Inspector as SourceNodeInspector;
-pub(super) use pose::panel;
+pub(super) use pose::{panel, selected_record};
 #[cfg(feature = "validation")]
 pub(crate) use pose::source_position_field_for_validation;
 #[cfg(feature = "validation")]
@@ -64,14 +64,6 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(Update, advance.in_set(SceneEditorSystemSet::Tasks));
     pose::install(app);
     actions::install(app);
-}
-
-pub(crate) fn owns_selection(browser: &crate::ui::gltf_browser::EditorGltfBrowserState) -> bool {
-    browser.selection.as_ref().is_some_and(|node| {
-        node.node_index.is_some()
-            && !node.orphaned_water_binding
-            && browser.selected_placement_id.as_ref() == Some(&node.placement_id)
-    })
 }
 
 fn target(

@@ -153,3 +153,46 @@ fn uniform_scaling_keeps_original_ratios_and_clamps_one_common_factor() {
     assert!(scale(start, Vec2::ZERO, [0.0, 1.0, 1.0], 0.0).is_none());
     assert!(scale(start, Vec2::splat(f32::NAN), before, 0.0).is_none());
 }
+
+#[test]
+fn combined_local_axis_cap_can_drag_when_the_shorter_axis_is_hidden() {
+    let camera = camera(EditorView::Front, true, UVec2::new(960, 540), 1.);
+    let origin = Vec3::ZERO;
+    let basis = Mat3::from_rotation_y(80_f32.to_radians());
+    let axis = MoveAxis::X;
+    assert!(scale_gizmo(camera, origin, basis, false).unwrap().axes[axis.index()].is_none());
+    let gizmo = scale_gizmo(camera, origin, basis, true).unwrap();
+    let start = camera.project(gizmo.axes[axis.index()].as_ref().unwrap().tip).unwrap();
+    let handle = pick_scale_handle(camera, origin, basis, start, true).unwrap();
+    assert_eq!(handle, MoveHandle::AxisScale(axis));
+    let pixels = camera.size * camera.inverse_scale;
+    let direction = ((start - camera.project(origin).unwrap()) * pixels).normalize();
+    let factor = scale_drag_factor(camera, origin, basis, start, start + direction * 40. / pixels, handle, 0., (0.01, 100.)).unwrap();
+    assert!(factor > 1.);
+}
+
+#[test]
+fn placement_and_element_scale_hit_the_same_caps_and_radial_center() {
+    use feathrise_editor_animation_model::gizmo::{self, MeshEditTool, MoveConstraint};
+    let origin = Vec3::new(3., 1., -2.);
+    let snapping = feathrise_editor_core::EditorSnapSettings { enabled: false, ..default() };
+    for orthographic in [true, false] {
+        let camera = camera(EditorView::Perspective, orthographic, UVec2::new(930, 580), 0.67);
+        let placement = scale_gizmo(camera, origin, Mat3::IDENTITY, false).unwrap();
+        let element = gizmo::scale_handles(*camera, origin);
+        for (axis, constraint) in MoveAxis::ALL.into_iter().zip([MoveConstraint::X, MoveConstraint::Y, MoveConstraint::Z]) {
+            let pair = placement.axes[axis.index()].as_ref().zip(element[axis.index()].as_ref()).unwrap();
+            assert_eq!(pair.0.cap, pair.1.cap);
+            let at = camera.project(pair.0.tip).unwrap();
+            assert_eq!(pick_scale_handle(camera, origin, Mat3::IDENTITY, at, false), Some(MoveHandle::AxisScale(axis)));
+            assert_eq!(gizmo::pick_transform_handle(MeshEditTool::Scale, *camera, origin, at), Some(constraint));
+        }
+        let start = camera.project(origin).unwrap();
+        assert_eq!(pick_scale_handle(camera, origin, Mat3::IDENTITY, start, false), Some(MoveHandle::UniformScale));
+        assert_eq!(gizmo::pick_transform_handle(MeshEditTool::Scale, *camera, origin, start), Some(MoveConstraint::View));
+        let end = start + Vec2::Y * UNIFORM_SCALE_RADIUS / (camera.size * camera.inverse_scale);
+        let placement = scale_drag_factor(camera, origin, Mat3::IDENTITY, start, end, MoveHandle::UniformScale, 0., (0.0001, 10000.)).unwrap();
+        let element = gizmo::scale_factor(*camera, start, end, origin, MoveConstraint::View, snapping, false).unwrap();
+        assert!((placement - 2.).abs() < 0.001 && (element - placement).abs() < 0.001);
+    }
+}

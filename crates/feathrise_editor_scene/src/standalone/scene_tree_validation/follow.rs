@@ -1,7 +1,7 @@
 //! 独占实窗验收：从真实 3D 拾取反向展开并滚动场景树，再从原查找入口定位同一场景的对象。
 
 use super::{ASSET_PATH, GROUP, MESH, MODEL, StartupScreenshot, branch_collapsed, click_control,
-    pointer_context, request_screenshot, scene_row, ui_visible};
+    pointer_context, request_screenshot, scene_row, ui_visible, visible_scene_row};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     components::SceneEditorViewport,
@@ -169,7 +169,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
                     };
                 return Ok(None);
             }
-            let visible_mesh = scene_row(world, placement, true).is_some();
+            let visible_mesh = visible_scene_row(world, placement, true).is_some();
             if pass == 1 {
                 if !visible_mesh { return Ok(None); }
                 if branch_collapsed(world, PARENT)? || branch_collapsed(world, NESTED)?
@@ -182,7 +182,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
                 if visible_mesh || !branch_collapsed(world, branch)? {
                     return Err("开关关闭时，3D 拾取仍展开了所选模型的场景树分支".into());
                 }
-                if pass == 2 && (scene_row(world, OTHER, false).is_some() || scroll_y(world)? <= 0.0) {
+                if pass == 2 && (visible_scene_row(world, OTHER, false).is_some() || scroll_y(world)? <= 0.0) {
                     return Err("再次关闭后，视口选中其他组的对象仍改动了场景树".into());
                 }
                 if stable < 8 { Step::VerifyPick { pass, attempt, elapsed: 0, stable: stable + 1 } }
@@ -246,7 +246,14 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
             Step::VerifySearchResult
         }
         Step::VerifySearchResult => {
-            if named(world, RESULT).is_none() { return Ok(None); }
+            // QXZ 只命名了一个外部摆放，主 scene.glb 中保存引用的占位节点不能再发布第二个结果。
+            let mut slots = world.query::<(Entity, &Name, &Children)>();
+            let mut visible = slots.iter(world).filter(|(entity, name, _)| name.as_str() == RESULT && ui_visible(world, *entity));
+            let Some((_, _, labels)) = visible.next() else { return Ok(None); };
+            let path = labels.get(1).and_then(|&label| world.get::<Text>(label));
+            if visible.next().is_some() || path.is_none_or(|path| path.0 != ASSET_PATH) {
+                return Err("查找 QXZ 应恰好显示实际摆放的 scene/probe.glb 一项".into());
+            }
             request_screenshot(world, SEARCH_SCREENSHOT)?;
             Step::SearchScreenshot
         }
@@ -260,7 +267,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
             if frame == 2 { Step::LocateResult } else { next.map_or(Step::LocateResult, Step::ChooseResult) }
         }
         Step::LocateResult => {
-            if named(world, DIALOG).is_some() || scene_row(world, MODEL, false).is_none() { return Ok(None); }
+            if named(world, DIALOG).is_some() || visible_scene_row(world, MODEL, false).is_none() { return Ok(None); }
             if enabled(world) { return Err("直接查找误开启了自动跟随".into()); }
             // 定位完成后才把真实树行选择送入下一输入帧。
             if world.resource::<EditorGltfBrowserState>().selected_placement_id.as_deref() != Some(MODEL) { return Ok(None); }

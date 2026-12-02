@@ -107,6 +107,7 @@ fn fixture() -> Fixture {
     let object = target(&session);
     let mut app = App::new();
     app.add_plugins(feathrise_editor_ui::EditorButtonInputPlugin)
+        .add_message::<bevy::picking::pointer::PointerInput>()
         .insert_resource(session)
         .insert_resource(SceneEditorState {
             open: true,
@@ -260,6 +261,83 @@ fn step(app: &mut App) {
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .clear();
+}
+
+#[test]
+fn right_press_on_source_folder_then_move_to_whole_instance_keeps_the_pressed_row_and_anchor() {
+    use bevy::{app::{HierarchyPropagatePlugin, PropagateSet}, camera::RenderTarget, ecs::message::MessageUpdateSystems,
+        input::{ButtonState, InputPlugin, mouse::MouseButtonInput}, picking::input::mouse_pick_events,
+        ui::{CalculatedClip, UiStack, update::propagate_ui_target_cameras}, window::{CursorMoved, WindowEvent, WindowRef}};
+    let Fixture { mut app, row: whole, window, .. } = fixture();
+    app.add_plugins((InputPlugin, HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate)))
+        .add_message::<WindowEvent>().init_resource::<UiScale>()
+        .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras))
+        .add_systems(PostUpdate, propagate_ui_target_cameras).add_systems(First, mouse_pick_events.after(MessageUpdateSystems));
+    let camera = app.world_mut().spawn((Camera::default(), RenderTarget::Window(WindowRef::Entity(window)))).id();
+    let start = Vec2::new(185., 140.);
+    let end = Vec2::new(35., 100.);
+    let layout = |center: Vec2| (Node::default(), UiTargetCamera(camera), InheritedVisibility::VISIBLE,
+        ComputedNode { size: Vec2::new(360., 24.), inverse_scale_factor: 1., ..default() }, UiGlobalTransform::from_xy(180., center.y));
+    app.world_mut().entity_mut(whole).insert(layout(end));
+    let mut selected = crate::viewport::multi_select::PlacementSelectionSet::default();
+    let mut browser = crate::ui::gltf_browser::EditorGltfBrowserState::default();
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    let records = &mut session.draft.as_mut().unwrap().placements.placements;
+    let mut second = records[0].clone();
+    second.id.push_str("-second");
+    records.push(second);
+    let members = records.iter().enumerate().map(|(index, record)| crate::viewport::multi_select::SelectedMember {
+        id: record.id.clone(), index, position: Vec3::ZERO,
+    }).collect();
+    selected.publish_from_tree(members, &session, None);
+    let mut object = target(&session);
+    browser.select_indexed_test_placement(&selected.members[0].id, 0, session.placement_structure_revision);
+    assert!(super::batch::target_from_selection(&object, &selected, &browser, &session).is_some());
+    app.insert_resource(selected).insert_resource(browser);
+    if let SceneObjectKey::Placement { id, mesh, .. } = &mut object.key {
+        *mesh = Some(crate::ui::gltf_browser::EditorGltfMeshSelection { placement_id: id.clone(), node_index: Some(0),
+            node_path: vec!["验收源节点".into()], mesh_name: String::new(), mesh_index: None, valid: false,
+            orphaned_water_binding: false, empty_source_folder: true });
+    }
+    let folder = app.world_mut().spawn((layout(start), SceneObjectRow(Some(object.clone())), UiInteraction::None)).id();
+    let overlay = app.world_mut().spawn(layout(start)).id();
+    let blank = Vec2::new(185., 212.);
+    let tree = app.world_mut().spawn((layout(blank), crate::ui::scene_inspector::InspectorTree, RelativeCursorPosition::default())).id();
+    app.insert_resource(UiStack { partition: vec![0..4], uinodes: vec![tree, whole, folder, overlay] });
+    step(&mut app);
+    let click = |app: &mut App, origin| {
+        let world = app.world_mut();
+        let event = MouseButtonInput { window, button: MouseButton::Right, state: ButtonState::Pressed };
+        world.write_message(WindowEvent::CursorMoved(CursorMoved { window, position: origin, delta: None }));
+        world.write_message(WindowEvent::MouseButtonInput(event));
+        world.write_message(event);
+        world.write_message(WindowEvent::CursorMoved(CursorMoved { window, position: end, delta: None }));
+        world.get_mut::<Window>(window).unwrap().set_cursor_position(Some(end));
+        step(app);
+        let event = MouseButtonInput { state: ButtonState::Released, ..event };
+        app.world_mut().write_message(WindowEvent::MouseButtonInput(event));
+        app.world_mut().write_message(event);
+        step(app);
+    };
+    click(&mut app, start);
+    assert!(app.world().resource::<SceneContextMenuState>().target.is_none(), "同点上层控件会拦住源文件夹");
+    app.world_mut().entity_mut(overlay).insert(Pickable::IGNORE);
+    app.world_mut().entity_mut(folder).insert(CalculatedClip::default().with_rect(
+        Rect::from_corners(Vec2::ZERO, Vec2::splat(20.)), &UiGlobalTransform::default()));
+    click(&mut app, start);
+    assert!(app.world().resource::<SceneContextMenuState>().target.is_none(), "滚动区裁剪掉的源文件夹不可命中");
+    app.world_mut().entity_mut(folder).remove::<CalculatedClip>();
+    click(&mut app, start);
+    let menu = app.world().resource::<SceneContextMenuState>();
+    assert_eq!(menu.frozen_row(), Some((folder, &object)));
+    assert!(matches!(menu.target, Some(MenuTarget::Author { .. })), "源文件夹保留自己的菜单，整摆放选集仍属于父行");
+    assert_eq!(menu.anchor, start);
+    click(&mut app, blank); // 已打开菜单时再次右键只关闭。
+    step(&mut app); // 关闭后的松开与静默帧先归还鼠标。
+    click(&mut app, blank);
+    let menu = app.world().resource::<SceneContextMenuState>();
+    assert!(menu.frozen_row().is_some_and(|(row, object)| row == tree && object.key == SceneObjectKey::PlacementTreeRoot));
+    assert_eq!(menu.anchor, blank);
 }
 
 fn open(fixture: &mut Fixture) {

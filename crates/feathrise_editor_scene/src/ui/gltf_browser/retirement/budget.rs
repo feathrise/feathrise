@@ -1,6 +1,6 @@
 //! GLB浏览器旧代清理共享的元素、路径段和字符串三维帧预算。
 
-use super::super::{CachedGltfMesh, EditorGltfBrowserEntry, EditorGltfBrowserEntryKind}; // 行和网格使用相同深路径成本模型。
+use super::super::{EditorGltfBrowserEntry, EditorGltfBrowserEntryKind}; // 行和网格使用相同深路径成本模型。
 
 /// 每帧最多释放的逻辑元素数；容器壳在清空后才O(1)析构。
 const MAX_RETIREMENT_ELEMENTS_PER_FRAME: usize = 128;
@@ -11,6 +11,7 @@ const MAX_RETIREMENT_STRING_BYTES_PER_FRAME: usize = 32 * 1024;
 
 /// 一帧共享的三维退役预算。
 pub(in crate::ui::gltf_browser) struct BrowserRetirementBudget {
+    pub(super) files: Vec<super::super::mounted::MountedFile>,
     elements_left: usize,      // 所有Vec/Map/Set条目共享逻辑元素额度。
     path_segments_left: usize, // 深节点路径另有段数额度。
     string_bytes_left: usize,  // 拥有型String容量按当前长度近似计费。
@@ -19,6 +20,7 @@ pub(in crate::ui::gltf_browser) struct BrowserRetirementBudget {
 impl Default for BrowserRetirementBudget {
     fn default() -> Self {
         Self {
+            files: Vec::new(),
             elements_left: MAX_RETIREMENT_ELEMENTS_PER_FRAME, // 每个Update重新取得固定元素额度。
             path_segments_left: MAX_RETIREMENT_PATH_SEGMENTS_PER_FRAME, // 深路径不能借元素额度隐藏成本。
             string_bytes_left: MAX_RETIREMENT_STRING_BYTES_PER_FRAME, // 名称密集资产同样分帧释放。
@@ -75,14 +77,15 @@ impl BrowserRetirementBudget {
     }
 
     /// 一条公开行同时计入显示文本、类型ID和可选稳定选择中的全部拥有字符串。
-    pub(super) fn try_charge_entry(&mut self, entry: &EditorGltfBrowserEntry) -> bool {
+    fn try_charge_entry(&mut self, entry: &EditorGltfBrowserEntry) -> bool {
         let mut bytes = entry.display_name.len(); // 行显示文本始终拥有一份完整副本。
         let mut segments = 0usize; // 根行没有节点路径，网格行至多公共64段。
-        if let EditorGltfBrowserEntryKind::Placement { placement_id, .. }
-            | EditorGltfBrowserEntryKind::SourceAnimation { placement_id, .. } = &entry.kind
-        {
-            bytes = bytes.saturating_add(placement_id.len()); // 根点击身份是第二份拥有字符串。
-        }
+        bytes = bytes.saturating_add(match &entry.kind {
+            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_id.len(),
+            EditorGltfBrowserEntryKind::Group { name, .. } => name.len(),
+            EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().map_or(0, String::len),
+            EditorGltfBrowserEntryKind::MissingWaterBinding => 0,
+        });
         if let Some(selection) = &entry.selection {
             bytes = bytes
                 .saturating_add(selection.placement_id.len())
@@ -93,9 +96,16 @@ impl BrowserRetirementBudget {
         self.try_charge(1, segments, bytes) // 一次只在预算足够时pop整条行。
     }
 
-    /// Scene0缓存网格使用相同的稳定路径成本模型。
-    pub(super) fn try_charge_cached_mesh(&mut self, mesh: &CachedGltfMesh) -> bool {
-        self.try_charge_mesh_identity(&mesh.node_path, &mesh.mesh_name) // 索引与布尔字段为固定小成本。
+    pub(in crate::ui::gltf_browser) fn release_entry(&mut self, entries: &mut Vec<EditorGltfBrowserEntry>) -> BrowserRetirementStep {
+        let Some(entry) = entries.last() else { return BrowserRetirementStep::Complete; };
+        if !self.try_charge_entry(entry) { return BrowserRetirementStep::Blocked; }
+        if let EditorGltfBrowserEntryKind::FileContent(row) = entries.pop().unwrap().kind { self.release_file(row.file); }
+        BrowserRetirementStep::Progressed
+    }
+
+    pub(super) fn release_file(&mut self, file: std::sync::Arc<super::super::mounted::MountedFile>) {
+        // 一个文件可同时被多棵树持有；最后一份所有权交给公共后台析构，不在该行释放时扫描整份目录。
+        if let Some(file) = std::sync::Arc::into_inner(file) { self.files.push(file); }
     }
 }
 

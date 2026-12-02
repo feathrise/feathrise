@@ -16,33 +16,18 @@ mod mesh_properties;
 mod primitive;
 pub(crate) use mesh_properties::{SourceMeshHeight, SourceMeshProperties};
 
-#[derive(Clone)]
-pub(crate) struct SourceGlbNode {
-    pub(crate) index: usize,
-    pub(crate) path: Vec<String>,
-    pub(crate) mesh: Option<u32>,
-    pub(crate) mesh_name: String,
-    pub(crate) folder: bool,
-    pub(crate) empty_folder: bool,
-    pub(crate) tree_depth: usize,
-}
 
 #[derive(Clone)]
 pub(crate) struct SourceGlbVersion {
     pub(crate) original_hash: String,
     content_hash: String,
     pub(crate) bytes: Arc<Vec<u8>>,
-    pub(crate) nodes: Arc<[SourceGlbNode]>,
-    node_slots: BTreeMap<usize, usize>,
+    pub(crate) file: Arc<crate::ui::gltf_browser::mounted::MountedFile>,
     // None 表示几何或父级已烘焙，保存前沿用上一套一致的视口模型。
     original_node_poses: Arc<BTreeMap<usize, Option<Transform>>>,
 }
 
 impl SourceGlbVersion {
-    pub(crate) fn node(&self, index: usize) -> Option<&SourceGlbNode> {
-        self.nodes.get(*self.node_slots.get(&index)?)
-    }
-
     pub(crate) fn original_node_pose(&self, index: usize) -> Option<Transform> {
         self.original_node_poses.get(&index).copied().flatten()
     }
@@ -105,10 +90,7 @@ impl<'a> SourceGlbSave<'a> {
 
 pub(crate) fn source_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let path = super::files::safe_asset_path(root, relative)?;
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
-    {
+    if !feathrise_editor_animation_model::media::is_glb(relative) {
         return Err("场景树源编辑需要项目内的 GLB 文件".into());
     }
     // 受摆放协议管理的主场景 GLB 由场景保存器生成，直接写文件会丢失摆放身份。
@@ -251,20 +233,14 @@ pub(crate) fn edit(
         let bytes = document.encode()?;
         if bytes != *base {
             changed_bytes = changed_bytes.saturating_add(bytes.capacity());
-            let nodes = outline(&document)?;
-            let node_slots = nodes
-                .iter()
-                .enumerate()
-                .map(|(slot, node)| (node.index, slot))
-                .collect();
+            let file = crate::ui::gltf_browser::mounted::MountedFile::from_bytes(&root.join(&path), &bytes)?;
             next.insert(
                 path,
                 SourceGlbVersion {
+                    file,
                     original_hash,
                     content_hash: bytes_hash(&bytes),
                     bytes: Arc::new(bytes),
-                    nodes,
-                    node_slots,
                     original_node_poses,
                 },
             );
@@ -370,51 +346,6 @@ pub(crate) fn edit(
     Ok((changed_bytes > 0).then(|| (SourceGlbEdits(Arc::new(next)), changed_bytes)))
 }
 
-fn outline(document: &GlbStructure) -> Result<Arc<[SourceGlbNode]>, String> {
-    let mut result = Vec::new();
-    let mut pending = document
-        .children(GlbParent::Scene(0))?
-        .into_iter()
-        .rev()
-        .map(|node| (node, Vec::new(), 0))
-        .collect::<Vec<_>>();
-    let mut seen = std::collections::HashSet::new();
-    while let Some((node, mut path, mut tree_depth)) = pending.pop() {
-        if !seen.insert(node.index) {
-            return Err("源 GLB 树包含重复或循环节点".into());
-        }
-        path.push(node.name);
-        let mesh = node
-            .mesh
-            .map(u32::try_from)
-            .transpose()
-            .map_err(|_| "GLB 网格索引越界")?;
-        if node.folder || mesh.is_some() {
-            // 只给可见网格和文件夹加一级。path 仍完整记录普通变换节点以便写回源文件。
-            tree_depth += 1;
-            let mesh_name = node
-                .mesh
-                .map(|index| document.mesh_name(index))
-                .transpose()?
-                .flatten()
-                .unwrap_or_default()
-                .to_owned();
-            result.push(SourceGlbNode {
-                index: node.index,
-                path: path.clone(),
-                mesh,
-                mesh_name,
-                folder: node.folder,
-                empty_folder: node.folder && node.mesh.is_none() && node.children.is_empty(),
-                tree_depth,
-            });
-        }
-        for child in node.children.into_iter().rev() {
-            pending.push((document.node(child)?, path.clone(), tree_depth));
-        }
-    }
-    Ok(result.into())
-}
 
 pub(crate) fn verify_source_hash(path: &Path, expected: &str) -> Result<(), String> {
     if file_hash(path)? != expected {

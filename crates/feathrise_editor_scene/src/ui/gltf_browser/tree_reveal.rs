@@ -1,10 +1,10 @@
 //! 场景树的跟随与查找共用一次性定位。先展开真实祖先，再让原行池和滚动区域采用同一个稳定目标。
 
-use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, EditorGltfMeshSelection, SceneTreePanel,
-    entries::request_visible_entries_rebuild};
-use crate::{SceneEditorSystemSet, authoring::EditorAuthoringSession, components::SceneEditorLeftPanelScroll,
+use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, EditorGltfMeshSelection, SceneEditorGltfBrowserRow,
+    SceneTreePanel, entries::request_visible_entries_rebuild, mounted::FileRow};
+use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, scene_motion::SceneTreeClip}, components::SceneEditorLeftPanelScroll,
     resources::SceneEditorState, ui::{asset_preview::{AssetViewportTreeSelection, gltf_tree::{Slot, TreeState, TreeView}}, scene_context_menu::{SceneObjectKey, SceneObjectRow},
-        sidebars::SceneEditorSidebarState}, viewport::content_selection::{LayerCandidateState, LayerTarget}};
+        list_layout::{physical_rect, scroll_item_into_view}, sidebars::SceneEditorSidebarState}, viewport::content_selection::{LayerCandidateState, LayerTarget}};
 use bevy::prelude::*;
 use feathrise_editor_ui::button_input::EditorButtonClick;
 use feathrise_scene_content::SceneId;
@@ -14,7 +14,8 @@ pub(crate) enum TreeTarget {
     Placement { id: String, mesh: Option<EditorGltfMeshSelection> },
     Folder(String),
     Object(SceneObjectKey),
-    MainAnimation { id: String, index: usize },
+    MainAnimation { key: SceneObjectKey, index: usize },
+    Mounted(FileRow),
     Asset { path: String, revision: u64, raw: usize },
 }
 
@@ -25,9 +26,33 @@ impl TreeTarget {
                 id == found && matches_mesh(mesh.as_ref(), actual.as_ref()),
             (Self::Folder(name), SceneObjectKey::PlacementFolder { .. } | SceneObjectKey::Group { .. }) => name == &row.name,
             (Self::Object(key), actual) => matches_object(key, actual),
-            (Self::MainAnimation { id, .. }, SceneObjectKey::MainSceneAnimation(actual)) => id == actual,
+            (Self::MainAnimation { key, .. }, actual) => key == actual,
             _ => false,
         }
+    }
+}
+
+pub(super) fn main_clip(clip: SceneTreeClip<'_>) -> (SceneObjectKey, &str) {
+    match clip {
+        SceneTreeClip::Editable { id, name, .. } => (SceneObjectKey::MainSceneAnimation(id.into()), name),
+        SceneTreeClip::ReadOnly { source, name } => (SceneObjectKey::MainFileAnimation(source), name),
+    }
+}
+
+/// 先核对实例和文件代次，再核对原行号，折叠状态本身不是资源身份。
+fn same_file_row(wanted: &FileRow, actual: &FileRow) -> bool {
+    std::sync::Arc::ptr_eq(&wanted.file, &actual.file) && wanted.instance == actual.instance && wanted.raw == actual.raw
+}
+
+fn matches_entry(target: &TreeTarget, kind: &EditorGltfBrowserEntryKind, browser: &EditorGltfBrowserState) -> bool {
+    match (target, kind) {
+        (TreeTarget::Folder(name), EditorGltfBrowserEntryKind::Group { name: actual, .. }) => name == actual,
+        (TreeTarget::Placement { id, mesh: None }, EditorGltfBrowserEntryKind::Placement { placement_id, .. }) => id == placement_id,
+        (TreeTarget::Placement { id, mesh: None }, EditorGltfBrowserEntryKind::FileContent(file)) => file.main_placement_id(browser) == Some(id),
+        (TreeTarget::Mounted(wanted), EditorGltfBrowserEntryKind::FileContent(actual)) => same_file_row(wanted, actual),
+        // 移入作者文件夹的内嵌节点由摆放行承担；其余后代仍是同一份主 GLB 的文件行。
+        (TreeTarget::Mounted(wanted), EditorGltfBrowserEntryKind::Placement { placement_id, .. }) => wanted.main_placement_id(browser) == Some(placement_id),
+        _ => false,
     }
 }
 
@@ -63,7 +88,7 @@ struct Pending {
     ancestors: Option<Ancestor>,
 }
 
-enum Ancestor { Start, Folder(String) }
+enum Ancestor { Start, File(usize), Placement, Folder(String) }
 
 #[derive(Resource, Default)]
 pub(crate) struct TreeReveal {
@@ -174,13 +199,28 @@ fn prepare(
         else { reveal.pending = None; return; };
     if browser.collapsed_main_glb.as_ref() == Some(scene) { browser.collapsed_main_glb = None; }
     if matches!(request.target, TreeTarget::Object(_)) { return; }
-    if let TreeTarget::MainAnimation { id, index } = &request.target {
-        request.inner = session.draft.as_ref().and_then(|draft| draft.motion.clip_at(*index))
-            .filter(|(live, _)| *live == id).map(|_| *index);
+    if let TreeTarget::MainAnimation { key, index } = &request.target {
+        request.inner = session.draft.as_ref().and_then(|draft| draft.motion.tree_clip_at(*index))
+            .filter(|clip| match (clip, key) {
+                (SceneTreeClip::Editable { id, .. }, SceneObjectKey::MainSceneAnimation(wanted)) => *id == wanted,
+                (SceneTreeClip::ReadOnly { source, .. }, SceneObjectKey::MainFileAnimation(wanted)) => source == wanted,
+                _ => false,
+            }).map(|_| *index);
         if request.inner.is_none() { reveal.pending = None; }
         return;
     }
     if !browser.document_selection_ready(scene) { return; }
+    if let TreeTarget::Placement { id, mesh } = &request.target
+        && let Some(file) = placement_file_row(&browser, id, mesh.as_ref()) {
+        request.target = TreeTarget::Mounted(file);
+        request.ancestors = Some(Ancestor::Start);
+        request.cursor = 0;
+        request.inner = None;
+    }
+    if let TreeTarget::Mounted(file) = &request.target && !file.current(&browser) {
+        reveal.pending = None;
+        return;
+    }
     if open_ancestors(&mut browser, request) { request_visible_entries_rebuild(&mut browser); }
     if request.ancestors.is_some() { return; }
     if browser.entries_build.is_some() { return; }
@@ -193,20 +233,13 @@ fn prepare(
     // 只在一次定位未完成时访问发布投影，远处目标沿用行树的操作预算，不依赖当前可见槽位。
     let end = (request.cursor + super::MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME).min(browser.entries.len());
     for (offset, entry) in browser.entries[request.cursor..end].iter().enumerate() {
-        let matched = match (&request.target, &entry.kind) {
-            (TreeTarget::Folder(name), EditorGltfBrowserEntryKind::Group { name: actual, .. }) => name == actual,
-            (TreeTarget::Placement { id, mesh: None }, EditorGltfBrowserEntryKind::Placement { placement_id, .. }) => id == placement_id,
-            (TreeTarget::Placement { id, mesh: Some(mesh) }, EditorGltfBrowserEntryKind::Mesh) => entry.selection.as_ref()
-                .is_some_and(|actual| &actual.placement_id == id && matches_mesh(Some(mesh), Some(actual))),
-            _ => false,
-        };
-        if matched { request.inner = Some(request.cursor + offset); return; }
+        if matches_entry(&request.target, &entry.kind, &browser) { request.inner = Some(request.cursor + offset); return; }
     }
     request.cursor = end;
     if end == browser.entries.len() {
         if let TreeTarget::Placement { id, mesh: mesh @ Some(_) } = &mut request.target {
             let loading = browser.placement_asset_paths.get(id).and_then(|path| browser.assets.get(path))
-                .is_none_or(|asset| asset.phase == super::CachedGltfAssetPhase::Loading && !asset.active_ready);
+                .is_none_or(|asset| asset.phase == super::CachedGltfAssetPhase::Loading && asset.file.is_none());
             if loading && browser.expanded_placements.contains(id) { return; }
             // 资源已就绪但没有该网格行时，保留正式选中目标并滚到所属实例。
             *mesh = None;
@@ -215,37 +248,70 @@ fn prepare(
     }
 }
 
+fn placement_file_row(browser: &EditorGltfBrowserState, id: &str, mesh: Option<&EditorGltfMeshSelection>) -> Option<FileRow> {
+    let record = browser.signature.get(*browser.placement_record_indices.get(id)?)?;
+    if record.is_embedded_in(browser.main_glb_path.as_deref()) {
+        let main = browser.main_file.as_ref()?;
+        return Some(FileRow::at(&main.file, None, main.raw_for_placement(id)?, browser));
+    }
+    let mesh = mesh?;
+    let file = browser.mounted_file(&record.asset_path)?;
+    let binding = if let Some(node) = mesh.node_index { file.node_binding(node) }
+        else { file.find_mesh(&mesh.node_path, &mesh.mesh_name) }?;
+    if binding.node_path != mesh.node_path || binding.mesh_name != mesh.mesh_name { return None; }
+    let node = binding.node_index?;
+    let raw = file.viewport_node_row(node)?;
+    Some(FileRow::at(file, Some(id.to_owned()), raw, browser))
+}
+
 fn open_ancestors(browser: &mut EditorGltfBrowserState, request: &mut Pending) -> bool {
     let folders = browser.object_folders.upgrade();
     let mut changed = false;
-    let next = match request.ancestors.take() {
-        Some(Ancestor::Start) => match &request.target {
-            TreeTarget::Placement { id, mesh } => {
-                let Some(record) = browser.placement_record_indices.get(id).and_then(|index| browser.signature.get(*index)) else { return false; };
-                let expand = mesh.is_some() && record.asset_target.is_scene0();
-                let group = record.editor.group.clone();
-                changed = expand && browser.set_placement_expanded(id, true);
-                Some(group)
-            }
-            TreeTarget::Folder(name) => folders.as_deref().and_then(|folders| folders.parent(name)).map(str::to_owned),
-            _ => None,
-        },
-        Some(Ancestor::Folder(name)) => Some(name),
-        None => return false,
-    };
-    let mut folder = next.as_deref();
     for _ in 0..super::MAX_GLTF_ENTRY_ROWS_PER_FRAME {
-        let Some(name) = folder.filter(|name| !name.is_empty()) else { return changed; };
-        changed |= browser.expanded_groups.insert(name.to_owned());
-        folder = folders.as_deref().and_then(|folders| folders.parent(name));
+        let Some(next) = request.ancestors.take() else { break; };
+        request.ancestors = match next {
+            Ancestor::Start => Some(match &request.target {
+                TreeTarget::Mounted(row) => row.file.index.parent(row.raw).map_or(Ancestor::Placement, Ancestor::File),
+                _ => Ancestor::Placement,
+            }),
+            Ancestor::File(raw) => {
+                let TreeTarget::Mounted(row) = &request.target else { break; };
+                changed |= browser.set_file_branch(row, raw, false);
+                Some(row.file.index.parent(raw).map_or(Ancestor::Placement, Ancestor::File))
+            }
+            Ancestor::Placement => {
+                let placement = match &request.target {
+                    TreeTarget::Placement { id, mesh } => Some((id.as_str(), mesh.is_some())),
+                    TreeTarget::Mounted(row) => row.instance.as_deref().map(|id| (id, true)).or_else(|| {
+                        let main = browser.main_file.as_ref()?;
+                        let id = main.owner(row.raw)?;
+                        Some((id, main.placement_at(row.raw).is_none()))
+                    }),
+                    _ => None,
+                };
+                if let Some((id, expand)) = placement {
+                    let id = id.to_owned();
+                    let Some(record) = browser.placement_record_indices.get(&id).and_then(|i| browser.signature.get(*i)) else { break; };
+                    let group = record.editor.group.clone();
+                    if expand { changed |= browser.set_placement_expanded(&id, true); }
+                    (!group.is_empty()).then_some(Ancestor::Folder(group))
+                } else if let TreeTarget::Folder(name) = &request.target {
+                    folders.as_ref().and_then(|folders| folders.parent(name)).map(|parent| Ancestor::Folder(parent.into()))
+                } else { None }
+            }
+            Ancestor::Folder(name) => {
+                changed |= browser.expanded_groups.insert(name.clone());
+                folders.as_ref().and_then(|folders| folders.parent(&name)).map(|parent| Ancestor::Folder(parent.into()))
+            }
+        };
     }
-    request.ancestors = folder.map(|name| Ancestor::Folder(name.to_owned()));
     changed
 }
 
 fn finish(
     mut reveal: ResMut<TreeReveal>,
-    rows: Query<(Entity, Option<&SceneObjectRow>, Option<&Slot>, &Node, &ComputedNode, &UiGlobalTransform), Or<(With<SceneObjectRow>, With<Slot>)>>,
+    browser: Res<EditorGltfBrowserState>,
+    rows: Query<(Entity, Option<&SceneObjectRow>, Option<&Slot>, Option<&SceneEditorGltfBrowserRow>, &Node, &ComputedNode, &UiGlobalTransform), Or<(With<SceneObjectRow>, With<Slot>)>>,
     parents: Query<&ChildOf>,
     mut scrolls: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<SceneEditorLeftPanelScroll>>,
     panel: Query<Entity, With<SceneTreePanel>>,
@@ -253,31 +319,31 @@ fn finish(
     let Some(request) = reveal.pending.as_ref() else { return; };
     if !matches!(request.target, TreeTarget::Object(_)) && request.inner.is_none() { return; }
     let Ok(panel) = panel.single() else { return; };
-    let Some((entity, _, _, _, row, transform)) = rows.iter().find(|(entity, row, slot, node, computed, _)|
-        node.display != Display::None && computed.size().y > 0.0 && matches_binding(&request.target, request.scene.as_ref(), *row, *slot)
+    let Some((entity, _, _, _, _, row, transform)) = rows.iter().find(|(entity, row, slot, binding, node, computed, _)|
+        node.display != Display::None && computed.size().y > 0.0 && matches_binding(&request.target, request.scene.as_ref(), *row, *slot, *binding, &browser)
         && parents.iter_ancestors(*entity).any(|parent| parent == panel)) else { return; };
     if let Some(scroll) = parents.iter_ancestors(entity).find(|entity| scrolls.contains(*entity))
         && let Ok((viewport, viewport_transform, mut scroll)) = scrolls.get_mut(scroll)
     {
         if viewport.size().y <= 0.0 { return; }
-        let viewport_rect = crate::ui::sidebars::physical_rect(viewport, viewport_transform);
-        let delta = crate::ui::sidebars::visible_delta(viewport_rect, crate::ui::sidebars::physical_rect(row, transform));
-        let max = (viewport.content_size().y - viewport.size().y).max(0.0) * viewport.inverse_scale_factor();
-        scroll.y = (scroll.y + delta * viewport.inverse_scale_factor()).clamp(0.0, max);
+        scroll_item_into_view(viewport, viewport_transform, physical_rect(row, transform), &mut scroll);
     }
     let request = reveal.pending.take().expect("已核对当前定位");
-    if request.viewport_ticket.is_none() { reveal.activation = Some((entity, request.scene, request.target)); }
+    // 独立视口命中的网格也经原行选择发布属性，及时释放上一根骨骼的可写目标。
+    if request.viewport_ticket.is_none() || matches!(request.target, TreeTarget::Asset { .. }) {
+        reveal.activation = Some((entity, request.scene, request.target));
+    }
 }
 
 fn activate_result(mut reveal: ResMut<TreeReveal>, editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>,
-    asset: TreeView, mut rows: Query<(Option<&SceneObjectRow>, Option<&Slot>, &mut EditorButtonClick), Or<(With<SceneObjectRow>, With<Slot>)>>) {
+    asset: TreeView, browser: Res<EditorGltfBrowserState>, mut rows: Query<(Option<&SceneObjectRow>, Option<&Slot>, Option<&SceneEditorGltfBrowserRow>, &mut EditorButtonClick), Or<(With<SceneObjectRow>, With<Slot>)>>) {
     reveal.search_click = None;
     let Some((entity, scene, target)) = reveal.activation.take() else { return; };
     let current = if let TreeTarget::Asset { path, revision, .. } = &target {
         asset.path() == Some(path.as_str()) && asset.revision() == *revision
     } else { asset.path().is_none() && editor.selected_scene_id.as_ref() == scene.as_ref() };
-    if current && sidebar.scene_tree_visible() && let Ok((row, slot, mut click)) = rows.get_mut(entity)
-        && matches_binding(&target, scene.as_ref(), row, slot)
+    if current && sidebar.scene_tree_visible() && let Ok((row, slot, binding, mut click)) = rows.get_mut(entity)
+        && matches_binding(&target, scene.as_ref(), row, slot, binding, &browser)
     {
         // 查找沿用正文选择入口。只标记本帧的目标行，当前修饰键属于其他输入手势。
         reveal.search_click = Some(entity);
@@ -285,9 +351,17 @@ fn activate_result(mut reveal: ResMut<TreeReveal>, editor: Res<SceneEditorState>
     }
 }
 
-fn matches_binding(target: &TreeTarget, scene: Option<&SceneId>, row: Option<&SceneObjectRow>, slot: Option<&Slot>) -> bool {
+fn matches_binding(target: &TreeTarget, scene: Option<&SceneId>, row: Option<&SceneObjectRow>, slot: Option<&Slot>,
+    binding: Option<&SceneEditorGltfBrowserRow>, browser: &EditorGltfBrowserState) -> bool {
     if let TreeTarget::Asset { revision, raw, .. } = target {
         return slot.and_then(|slot| slot.bound).is_some_and(|(live, index, ..)| live == *revision && index == *raw);
     }
+    if let TreeTarget::Mounted(file) = target {
+        return file.current(browser) && binding.and_then(|slot| slot.bound_entry(browser)).and_then(|i| browser.entries.get(i))
+            .is_some_and(|entry| matches_entry(target, &entry.kind, browser));
+    }
     row.and_then(|row| row.0.as_ref()).is_some_and(|row| Some(&row.scene_id) == scene && target.matches_row(row))
 }
+
+#[cfg(test)]
+mod tests;

@@ -341,6 +341,7 @@ fn zero_clip_material_edit_handles_save_conflicts_and_undo_before_first_save() {
 
 #[test]
 fn clip_management_round_trips_raw_records_and_reindexes_disk_selection() {
+    use crate::request::SourceAnimationClip;
     use crate::resources::{Edit, Session};
 
     let directory = TemporaryDirectory::new();
@@ -385,6 +386,10 @@ fn clip_management_round_trips_raw_records_and_reindexes_disk_selection() {
     assert_eq!(session.document.clips[session.clip_from_source(0).unwrap()].source_index, 1);
     assert_eq!(session.document.clips[session.clip_from_source(1).unwrap()].source_index, 2);
     assert_eq!(session.clip_from_source(2), None);
+    // 同一个数字可表示两个不同的片段，场景树冻结来源后按原意选中，过期的名字不能串选。
+    assert_eq!(SourceAnimationClip::Disk(1).position(&session, "挥剑 副本"), Some(1));
+    assert_eq!(SourceAnimationClip::Draft(1).position(&session, "收势"), Some(0));
+    assert_eq!(SourceAnimationClip::Draft(1).position(&session, "待机"), None);
 
     // 保存后仍可将已从磁盘清除的原片段及未识别通道恢复。
     delete.apply(&mut saved, false).unwrap();
@@ -438,6 +443,7 @@ fn appended_pose_track_can_be_undone_and_saved_without_moving_original_channels(
     let change = Edit::Channels {
         clip: 0,
         duration: None,
+        preserve_pose_bone: true,
         values: Arc::new(vec![(0, original.channels[0].keys.clone(), translation.keys)]),
         appended: appended.into(),
         first_appended: original.channels.len(),

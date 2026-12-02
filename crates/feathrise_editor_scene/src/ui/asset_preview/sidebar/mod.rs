@@ -9,13 +9,16 @@ mod types;
 
 pub(crate) use scene::{asset_properties_page, assets_page};
 pub(super) use details::install as install_details;
+pub(super) use systems::open_tree_clip;
 #[cfg(feature = "validation")]
 pub(crate) use details::validation_text as validation_details_text;
+#[cfg(feature = "validation")]
+pub(crate) use systems::validation_item_fields;
 
 #[cfg(test)]
 pub(crate) fn install_snapshot_presentation(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;
-    app.add_systems(bevy::prelude::Update, systems::sync_sidebar
+    app.add_systems(bevy::prelude::Update, (systems::sync_sidebar, systems::sync_local_transform).chain()
         .after(crate::ui::rows::sync_asset_rows).after(crate::ui::rows::sync_dynamic_list_layouts));
 }
 
@@ -34,7 +37,7 @@ pub(super) fn install(app: &mut bevy::prelude::App) {
     )
     .add_systems(
         Update,
-        systems::sync_sidebar
+        (systems::mount_item_summary, (systems::sync_sidebar, systems::sync_local_transform).chain())
             .after(crate::ui::rows::sync_asset_rows)
             .after(crate::ui::rows::sync_dynamic_list_layouts)
             .in_set(SceneEditorSystemSet::Presentation),

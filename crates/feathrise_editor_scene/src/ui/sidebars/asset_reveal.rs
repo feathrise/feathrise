@@ -3,6 +3,7 @@
 use super::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarPage, SceneEditorSidebarState}; // 只操作左栏资产目录，不移动右侧属性滚动。
 use crate::components::{SceneEditorAssetRow, SceneEditorAssetList}; // 固定行池的全目录索引。
 use crate::resources::{EditorAssetCatalog, SceneEditorState}; // 已原子采用的定位事实。
+use crate::ui::list_layout::{physical_rect, scroll_item_into_view};
 use bevy::prelude::*; // 最终布局坐标、滚动位置和轻量修订缓存。 // 采用与显示共用十二行容量。
 
 /// 定位成功后最小幅度滚动至高亮行；普通选择、失败、切页或手动滚动均不会被追着重置。
@@ -58,7 +59,6 @@ pub(crate) fn sync_asset_reveal_scroll(
     if page_node.display == Display::None || page.size().y <= 0.0 {
         return; // 下一次真实有效布局再收口，不能用隐藏页零尺寸计算。
     }
-    let viewport = physical_rect(page, page_transform); // 布局坐标与行坐标同为物理像素。
     let item = if let Ok((list, transform)) = lists.single() {
         if list.size().x <= 0.0 { return; }
         let thumbnails = settings.as_ref().is_some_and(|settings| settings.asset_browser_view_mode == feathrise_editor_core::AssetBrowserViewMode::Thumbnails);
@@ -76,26 +76,8 @@ pub(crate) fn sync_asset_reveal_scroll(
         if row_node.display == Display::None || row.size().y <= 0. { return; }
         physical_rect(row, transform) // 兼容只挂实际单行的旧布局夹具；正式虚拟列表不等待远处行绑定。
     };
-    let delta = visible_delta(viewport, item) * page.inverse_scale_factor(); // 最后一步才转回ScrollPosition逻辑单位，避免全屏倍率错位。
-    let maximum = (page.content_size().y - page.size().y).max(0.0) * page.inverse_scale_factor(); // 真实滚动范围，不假设固定窗口高。
-    scroll.y = (scroll.y + delta).clamp(0.0, maximum); // 只做必要纵向修正，不改变水平位置或预览视角。
+    scroll_item_into_view(page, page_transform, item, &mut scroll);
     *consumed = Some(identity); // 完成后立即释放自动滚动控制。
-}
-
-/// 布局与可见区域使用同一物理坐标，不额外乘UI倍率。
-pub(in crate::ui) fn physical_rect(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
-    Rect::from_center_size(transform.affine().translation, node.size()) // 右栏没有额外旋转，与实际命中矩形相同。
-}
-
-/// 返回让目标完整可见所需的最小滚动；超高目标优先露出顶部。
-pub(in crate::ui) fn visible_delta(viewport: Rect, item: Rect) -> f32 {
-    if item.min.y < viewport.min.y || item.height() > viewport.height() {
-        item.min.y - viewport.min.y // 目标在上方时向上滚，不把预览一起拉回目录最顶端。
-    } else if item.max.y > viewport.max.y {
-        item.max.y - viewport.max.y // 低高度窗口中，最后一行也能自动露出。
-    } else {
-        0.0 // 已可见时完全不扰动当前滚动位置。
-    }
 }
 
 #[cfg(test)]

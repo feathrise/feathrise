@@ -2,7 +2,7 @@
 
 use super::{
     AuthoringBaseline, COMPANION, FAR, NESTED, PARENT, SceneEditorGltfBrowserList,
-    branch_collapsed, click_control, key_state, mesh_point, pointer_click, pointer_context,
+    branch_collapsed, click_control, key_state, mesh_point, pointer_context,
     request_screenshot, scene_row, screenshot_ready, window, window_event,
 };
 use crate::{
@@ -41,11 +41,13 @@ pub(in crate::standalone::validation_fixture) enum Step {
     CaptureMenu,
     MenuCaptured,
     Action(SceneMenuAction, u8),
+    Released(SceneMenuAction, Entity),
     Branch(SceneMenuAction),
+    ExpandedSibling,
     Pick(usize, u8),
     Picked(usize),
     Folder(u8),
-    Changed(SceneMenuAction),
+    Changed(SceneMenuAction, u8),
     History { redo: bool, frame: u8 },
     HistoryApplied { redo: bool },
 }
@@ -54,7 +56,7 @@ impl Step {
     pub(super) fn expects_edit(self) -> bool {
         matches!(
             self,
-            Self::Changed(_) | Self::History { frame: 2, .. } | Self::HistoryApplied { .. }
+            Self::Released(_, _) | Self::Changed(_, _) | Self::History { frame: 2, .. } | Self::HistoryApplied { .. }
         )
     }
 }
@@ -104,16 +106,13 @@ pub(super) fn advance(
             let Some(row) = row else {
                 return Ok(false);
             };
-            let (window, point) = pointer_context(world, row)?;
-            let mut pending = Some((point, frame));
-            if pointer_click(world, &mut pending, window, point, MouseButton::Right) {
-                if action == BatchHide {
-                    Step::CaptureMenu
-                } else {
-                    Step::Action(action, 0)
-                }
+            // 展开完整 GLB 后槽位会换绑，使用和其他树菜单相同的悬停确认与实际右键。
+            if let Some(next) = super::super::right_click_tree(world, Some(row), row, frame)? {
+                Step::Menu(action, next)
+            } else if action == BatchHide {
+                Step::CaptureMenu
             } else {
-                Step::Menu(action, pending.unwrap().1)
+                Step::Action(action, 0)
             }
         }
         Step::CaptureMenu => {
@@ -142,16 +141,31 @@ pub(super) fn advance(
             let Some(button) = visible_action_for_validation(world, action) else {
                 return Ok(false);
             };
+            if frame == 1 {
+                let (window, point) = pointer_context(world, button)?;
+                let cursor = world.get::<Window>(window).and_then(Window::physical_cursor_position);
+                if cursor.map(Vec2::round) != Some(point.round().as_vec2())
+                    || world.get::<feathrise_editor_ui::UiInteraction>(button) != Some(&feathrise_editor_ui::UiInteraction::Hovered)
+                {
+                    // 右键菜单依据可见项目重新布局，等待按钮真实采用 hover 后再按下。
+                    move_cursor(world, window, point);
+                    return Ok(false);
+                }
+            }
             click_control(world, button, frame)?;
-            // 菜单在松手帧关闭，后续只等待树投影、名称框或真实作者回执。
-            if frame < 2 {
-                Step::Action(action, frame + 1)
-            } else if matches!(action, ExpandDescendants | CollapseOtherBranches) {
+            if frame < 2 { Step::Action(action, frame + 1) } else { Step::Released(action, button) }
+        }
+        Step::Released(action, button) => {
+            // 松手后菜单可能已隐藏。读取原实体的正式点击回执才能继续验证作者事务。
+            if !world.get::<feathrise_editor_ui::EditorButtonClick>(button).is_some_and(|click| click.is_clicked()) {
+                return Err(format!("场景树菜单 {action:?} 未收到原按钮的完整按下与松开"));
+            }
+            if matches!(action, ExpandDescendants | CollapseOtherBranches) {
                 Step::Branch(action)
             } else if action == BatchMoveFolder {
                 Step::Folder(0)
             } else {
-                Step::Changed(action)
+                Step::Changed(action, 0)
             }
         }
         Step::Branch(action) => {
@@ -161,15 +175,24 @@ pub(super) fn advance(
                 .any(|id| branch_collapsed(world, id).ok() != Some(false))
                 || branch_collapsed(world, COMPANION).ok() != Some(sibling_collapsed)
                 || scene_row(world, FAR, true).is_none()
-                || scene_row(world, COMPANION, true).is_some() == sibling_collapsed
+                || sibling_collapsed && world.resource::<EditorGltfBrowserState>().entries.iter().any(|entry|
+                    matches!(entry.kind, EditorGltfBrowserEntryKind::FileContent(_))
+                        && entry.selection.as_ref().is_some_and(|mesh| mesh.placement_id == COMPANION))
             {
                 return Ok(false);
             }
             if sibling_collapsed {
                 Step::Pick(0, 0)
             } else {
-                Step::Menu(CollapseOtherBranches, 0)
+                Step::ExpandedSibling
             }
+        }
+        Step::ExpandedSibling => {
+            // 两份 GLB 的完整内容可超过一屏，分别滚到各自真实子行，核对展开能访问两份模型。
+            if scene_row(world, COMPANION, true).is_none() {
+                return Ok(false);
+            }
+            Step::Menu(CollapseOtherBranches, 0)
         }
         Step::Pick(index, frame) => {
             let (id, modifier, _) = PICKS[index];
@@ -232,12 +255,12 @@ pub(super) fn advance(
                 click_control(world, confirm, frame - 1)?;
             }
             if frame == 3 {
-                Step::Changed(BatchMoveFolder)
+                Step::Changed(BatchMoveFolder, 0)
             } else {
                 Step::Folder(frame + 1)
             }
         }
-        Step::Changed(action) => {
+        Step::Changed(action, observed) => {
             let hidden = action == BatchHide;
             let locked = action == BatchLock;
             let group = if action == BatchMoveFolder {
@@ -245,16 +268,20 @@ pub(super) fn advance(
             } else {
                 NESTED
             };
-            if !members_match(
-                world.resource::<EditorAuthoringSession>(),
-                group,
-                hidden,
-                locked,
-            ) || !selection_matches(world, 2)
-                || !MEMBERS
-                    .into_iter()
-                    .all(|id| mesh_point(world, id).is_some() != hidden)
-            {
+            let metadata = members_match(world.resource::<EditorAuthoringSession>(), group, hidden, locked);
+            let selection = selection_matches(world, 2);
+            let visible = MEMBERS.map(|id| mesh_point(world, id).is_some());
+            if !metadata || !selection || visible != [!hidden; 2] {
+                if observed == 60 {
+                    // 只记录一次未采用的状态，仍等正式命令与渲染传播；诊断帧数不限制验收时长。
+                    let session = world.resource::<EditorAuthoringSession>();
+                    let states: Vec<_> = session.draft.iter().flat_map(|draft| &draft.placements.placements)
+                        .filter(|record| MEMBERS.contains(&record.id.as_str()))
+                        .map(|record| (&record.id, &record.editor.group, record.editor.hidden, record.editor.locked)).collect();
+                    warn!("场景树批量 {action:?} 后仍等待：作者 {states:?}，选集匹配 {selection}，实体可见 {visible:?}，修订 {revision} → {}，历史 {}",
+                        session.revision, session.undo.len());
+                }
+                *step = Step::Changed(action, observed.saturating_add(1));
                 return Ok(false);
             }
             verify_edit(world, revision, action, None)?;
