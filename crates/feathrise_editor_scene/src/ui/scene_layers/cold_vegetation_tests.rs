@@ -55,6 +55,7 @@ fn run_case(root: &Path, action: FirstAction) {
         .init_resource::<SceneLayerSelection>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<VegetationBrushStroke>()
+        .init_resource::<super::inventory::LayerInventory>()
         .configure_sets(Update, (SceneEditorSystemSet::Input, SceneEditorSystemSet::Tasks, SceneEditorSystemSet::Presentation).chain())
         .add_systems(Update, (systems::input, select_target_for_tests, handle_scene_menu).chain().in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, (systems::sync, systems::sync_vegetation_toggles).chain().in_set(SceneEditorSystemSet::Presentation));

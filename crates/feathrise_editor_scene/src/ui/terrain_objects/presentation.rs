@@ -273,17 +273,23 @@ pub(super) fn sync(
     scrub: Res<ActiveNumericInputScrub>,
     mut values: MessageWriter<NumericInputSetValue>,
     mut ui: PanelPresentation,
-    mut visibility: ResMut<feathrise_scene::TerrainObjectEditorVisibility>,
     gate: super::names::NamePanelGate,
     stitches:Option<feathrise_scene::TerrainObjectStitchStatus>,
     mut list_identity: Local<Option<(Option<feathrise_scene_content::SceneId>, Option<feathrise_scene_content::TerrainId>, usize)>>,
     mut lod_identity: Local<[Option<(Option<feathrise_scene_content::SceneId>, Option<feathrise_scene_content::TerrainId>, usize, usize, bool)>; 2]>,
     mut lod_focus: Local<Option<bool>>,
+    tree_reveal: Option<Res<crate::ui::gltf_browser::TreeReveal>>,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
     let map = session.draft.as_ref().map(|draft| draft.scene_id.clone());
     if state.scene_id != map {
-        state.scene_id = map.clone();
+        let previous = std::mem::replace(&mut state.scene_id, map.clone());
+        // 根眼与图层眼睛按场景保留，地形也随切换移交整份树行及视口快照。
+        let old = (std::mem::take(&mut state.hidden), std::mem::take(&mut editor.terrain_hidden));
+        if let Some(previous) = previous && (!old.0.is_empty() || !old.1.is_empty()) {
+            state.scene_eyes.insert(previous, old);
+        }
+        (state.hidden, editor.terrain_hidden) = map.as_ref().and_then(|map| state.scene_eyes.remove(map)).unwrap_or_default();
         state.selected = None;
         state.selected_index = None;
         state.list_start = 0;
@@ -291,15 +297,7 @@ pub(super) fn sync(
         state.observed_revision = None;
         state.brush_history = None;
         state.locked.clear();
-        state.hidden.clear();
         editor.terrain_locked.clear();
-        editor.terrain_hidden = Default::default();
-        visibility.scene_id = map;
-        visibility.hidden.clear();
-    }
-    let visibility_map = if editor.open { state.scene_id.clone() } else { None };
-    if visibility.scene_id != visibility_map {
-        visibility.scene_id = visibility_map;
     }
     if state.observed_revision != Some(session.revision) {
         state.observed_revision = Some(session.revision);
@@ -322,9 +320,13 @@ pub(super) fn sync(
     }
     let identity = (state.scene_id.clone(), state.selected.clone(), objects.len());
     let reset = list_identity.as_ref().is_none_or(|old| old.0 != identity.0);
-    let reveal = (list_identity.as_ref() != Some(&identity)).then_some(state.selected_index).flatten();
+    let requested = tree_reveal.as_ref().and_then(|reveal| {
+        let (scene, crate::ui::scene_context_menu::SceneObjectKey::Terrain { index, id }) = reveal.object()? else { return None; };
+        (state.scene_id.as_ref() == Some(scene) && objects.get(*index).is_some_and(|object| &object.id == id)).then_some(*index)
+    });
+    let reveal = requested.or_else(|| (list_identity.as_ref() != Some(&identity)).then_some(state.selected_index).flatten());
     if let (Ok((mut viewport, mut scroll)), Ok(mut content)) = (ui.list_viewport.single_mut(), ui.list_content.single_mut()) {
-        if list_identity.as_ref() != Some(&identity) || scroll.is_changed() {
+        if requested.is_some() || list_identity.as_ref() != Some(&identity) || scroll.is_changed() {
             // 稳定帧不重写布局，滚动与结构变化只更新固定可见窗口。
             let start = crate::ui::list_layout::fit_scene_object_list(
                 objects.len(), reset, reveal, &mut viewport, &mut content, &mut scroll);

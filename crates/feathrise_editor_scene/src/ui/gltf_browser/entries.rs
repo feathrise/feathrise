@@ -127,7 +127,7 @@ fn advance_to_next_placement(build: &mut BrowserEntriesBuild) {
 
 /// 可见行除了操作和行数，还必须显式限制深路径遍历及字符串复制量。
 #[derive(Default)]
-struct EntryBuildFrameBudget {
+pub(super) struct EntryBuildFrameBudget {
     path_segments: usize, // 本帧已经遍历/复制的节点路径段近似数。
     string_bytes: usize,  // 本帧已经复制或释放的UTF-8字符串字节近似数。
     charged_any: bool,    // 单个合法大项可独占新鲜帧，避免预算永久饿死。
@@ -135,7 +135,7 @@ struct EntryBuildFrameBudget {
 
 impl EntryBuildFrameBudget {
     /// 预算足够时原子计费；不足时调用方保持当前stage与索引供下一帧继续。
-    fn try_charge(&mut self, path_segments: usize, string_bytes: usize) -> bool {
+    pub(super) fn try_charge(&mut self, path_segments: usize, string_bytes: usize) -> bool {
         let next_segments = self.path_segments.saturating_add(path_segments);
         let next_bytes = self.string_bytes.saturating_add(string_bytes);
         if next_segments > MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME
@@ -157,7 +157,7 @@ impl EntryBuildFrameBudget {
 }
 
 /// 计算一个稳定路径当前拥有字符串的字节近似量，段数由调用方按复制份数计费。
-fn path_string_bytes(path: &[String]) -> usize {
+pub(super) fn path_string_bytes(path: &[String]) -> usize {
     path.iter().map(String::len).sum::<usize>() // 正式Scene缓存总长另受4096字符硬门。
 }
 
@@ -236,10 +236,11 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             break; // 已处理全部活动签名。
         };
         let (source_index, group_depth) = match token {
-            super::projection::RootToken::Group { name, count, collapsed, expandable, first_member, depth } => {
+            super::projection::RootToken::Group { name, count, collapsed, expandable, first_member, depth, toggles } => {
                 build.entries.push(EditorGltfBrowserEntry {
                     kind: EditorGltfBrowserEntryKind::Group {
-                        name: name.clone(), count: *count, collapsed: *collapsed, expandable: *expandable, first_member: *first_member,
+                        name: name.clone(), count: *count, collapsed: *collapsed, expandable: *expandable,
+                        first_member: *first_member, toggles: *toggles,
                     },
                     display_name: format!("{name}（{count}项）"),
                     depth: *depth, selection: None,
@@ -370,21 +371,11 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             }
             BrowserEntryBuildStage::Mesh(mesh_index) => {
                 operations += 1; // 即使缓存阶段已变化也计入一步。
-                let mesh = if let Some(version) = state.source_glb_edits.version(&placement.asset_path) {
-                    version.nodes.get(mesh_index).map(|node| {
-                        let valid = !node.folder && super::helpers::stable_mesh_reference(
-                            &node.path, &node.mesh_name, node.mesh, true);
-                        (node.path.as_slice(), node.mesh_name.as_str(), node.mesh, Some(node.index), valid, false, node.empty_folder, node.tree_depth)
-                    })
-                } else {
-                    state.assets.get(&placement.asset_path).filter(|cache| cache.active_ready)
-                        .and_then(|cache| cache.meshes.get(mesh_index)).map(|mesh|
-                            (mesh.node_path.as_slice(), mesh.mesh_name.as_str(), mesh.mesh_index, mesh.node_index, mesh.valid, mesh.ambiguous, mesh.empty_source_folder, mesh.tree_depth))
-                };
-                let Some((node_path, mesh_label, mesh_slot, node_index, mesh_valid, ambiguous, empty_source_folder, tree_depth)) = mesh else {
+                let Some(mesh) = cached_mesh_row(state, &placement.asset_path, mesh_index) else {
                     build.stage = BrowserEntryBuildStage::MissingWaterBinding; // 索引中只剩真正失效的作者绑定。
                     continue;
                 };
+                let (node_path, mesh_label) = (mesh.node_path, mesh.mesh_name);
                 let path_bytes = path_string_bytes(node_path); // 行复制和路径查找使用同一个预算。
                 let row_segments = node_path.len().saturating_mul(4);
                 let row_bytes = path_bytes
@@ -399,20 +390,8 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                 let binding = build
                     .unmatched_water_bindings
                     .remove(&(node_path.to_vec(), mesh_label.to_owned()));
-                let valid = mesh_valid
-                    && !state
-                        .duplicate_placement_ids
-                        .contains(&placement.placement_id); // 重复ID无法稳定回写。
-                let selection = EditorGltfMeshSelection {
-                    placement_id: placement.placement_id.clone(), // 绑定当前实例而非共享路径。
-                    node_path: node_path.to_vec(),                // 保存完整 Blender 对象层级。
-                    mesh_name: mesh_label.to_owned(),
-                    mesh_index: mesh_slot,
-                    node_index,
-                    valid,                       // 显式名称与唯一实例ID稳定后才允许写回作者数据。
-                    orphaned_water_binding: false, // 当前行来自真实Ready网格。
-                    empty_source_folder,
-                };
+                let selection = mesh.selection(state, &placement.placement_id);
+                let valid = selection.valid;
                 let path = if node_path.is_empty() {
                     "[缺少节点路径]".to_owned() // 占位只供诊断。
                 } else {
@@ -423,7 +402,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                 } else {
                     mesh_label
                 };
-                let binding_hint = if ambiguous {
+                let binding_hint = if mesh.ambiguous {
                     " · 路径/网格名歧义，请在Blender重命名对象".to_owned()
                 } else {
                     match (binding, valid) {
@@ -440,7 +419,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                     display_name: if selection.is_source_folder() {
                         node_path.last().cloned().unwrap_or(path)
                     } else { format!("{path} · {mesh_name}{binding_hint}") },
-                    depth: group_depth + tree_depth.min(5), // 只按实际显示的父行缩进。
+                    depth: group_depth + mesh.tree_depth.min(5), // 只按实际显示的父行缩进。
                     selection: Some(selection),              // 无效网格也能选中查看诊断。
                 });
                 build.stage = BrowserEntryBuildStage::Mesh(mesh_index.saturating_add(1)); // 下一帧预算继续同一实例。
@@ -533,6 +512,55 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
         state.entries_build = Some(build); // 保存完整游标供下一Update继续。
     }
     false // 本帧尚未发布新活动树。
+}
+
+/// 树行与跨折叠分支的查找借用同一份已加载网格元数据，保留当前源编辑的优先级。
+pub(super) struct CachedMeshRow<'a> {
+    pub(super) node_path: &'a [String],
+    pub(super) mesh_name: &'a str,
+    mesh_index: Option<u32>,
+    node_index: Option<usize>,
+    pub(super) valid: bool,
+    ambiguous: bool,
+    empty_source_folder: bool,
+    tree_depth: usize,
+}
+
+impl CachedMeshRow<'_> {
+    pub(super) fn is_source_folder(&self) -> bool {
+        self.node_index.is_some() && self.mesh_index.is_none() && self.mesh_name.is_empty()
+    }
+
+    pub(super) fn selection(&self, state: &EditorGltfBrowserState, id: &str) -> EditorGltfMeshSelection {
+        EditorGltfMeshSelection {
+            placement_id: id.to_owned(),
+            node_path: self.node_path.to_vec(),
+            mesh_name: self.mesh_name.to_owned(),
+            mesh_index: self.mesh_index,
+            node_index: self.node_index,
+            valid: self.valid && !state.duplicate_placement_ids.contains(id),
+            orphaned_water_binding: false,
+            empty_source_folder: self.empty_source_folder,
+        }
+    }
+}
+
+pub(super) fn cached_mesh_row<'a>(state: &'a EditorGltfBrowserState, path: &str, index: usize) -> Option<CachedMeshRow<'a>> {
+    if let Some(version) = state.source_glb_edits.version(path) {
+        let node = version.nodes.get(index)?;
+        return Some(CachedMeshRow {
+            node_path: &node.path, mesh_name: &node.mesh_name, mesh_index: node.mesh,
+            node_index: Some(node.index), valid: !node.folder && super::helpers::stable_mesh_reference(&node.path, &node.mesh_name, node.mesh, true),
+            ambiguous: false, empty_source_folder: node.empty_folder, tree_depth: node.tree_depth,
+        });
+    }
+    let cache = state.assets.get(path).filter(|cache| cache.active_ready)?;
+    let mesh = cache.meshes.get(index)?;
+    Some(CachedMeshRow {
+        node_path: &mesh.node_path, mesh_name: &mesh.mesh_name, mesh_index: mesh.mesh_index,
+        node_index: mesh.node_index, valid: mesh.valid, ambiguous: mesh.ambiguous,
+        empty_source_folder: mesh.empty_source_folder, tree_depth: mesh.tree_depth,
+    })
 }
 
 #[cfg(test)]

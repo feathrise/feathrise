@@ -6,7 +6,8 @@ use crate::{
     types::EditorAction,
     ui::{
         scene_context_menu::{MenuContext, SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRow},
-        scene_layers::{VegetationCatalogAssets, VegetationRowToggle, request_cold_vegetation, vegetation_source},
+        scene_layers::{LayerCategoryVisibility, SceneLayerEyeTarget, SceneLayerEyesRequest,
+            VegetationCatalogAssets, VegetationRowToggle, request_cold_vegetation, vegetation_source},
         scene_sidebar::TreeRowToggle,
         terrain_objects::TerrainObjectsEditorState,
         water_feature_list::WaterSourceSelectionGuard,
@@ -36,7 +37,9 @@ pub(in crate::ui) fn input(
     rows: Query<&SceneObjectRow>,
     catalog: VegetationCatalogAssets,
     candidates: Option<Res<LayerCandidateState>>,
+    eyes: (Option<Res<LayerCategoryVisibility>>, Option<ResMut<SceneLayerEyesRequest>>),
 ) {
+    let (category_eyes, mut scene_eyes) = eyes;
     if stroke.active || guard.blocked() { return; }
     let button = buttons.iter().find(|(click, ..)| click.is_clicked());
     let inline = if let Some((_, toggle, parent)) = button
@@ -110,6 +113,12 @@ pub(in crate::ui) fn input(
         let draft = session.draft.as_ref().unwrap();
         let LayerAction::Authoring(action) = action else {
             // 眼睛是编辑器状态，按冻结来源更新即可，不抢走当前画布和选中对象。
+            if category_eyes.as_deref().is_some_and(|eyes| eyes.root_hides(&target.scene_id, true))
+                && let Some(eyes) = scene_eyes.as_deref_mut()
+            {
+                eyes.0 = Some((target.clone(), SceneLayerEyeTarget::ShowMember));
+                return;
+            }
             let hidden = editor.vegetation_visibility.toggle(&target.scene_id, terrain.as_ref(), id);
             editor.status = format!("植被图层“{}”已在编辑器{}",
                 target.name, if hidden { "隐藏" } else { "显示" });

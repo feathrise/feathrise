@@ -60,7 +60,6 @@ fn scene_context_menu_terrain_uses_original_name_delete_and_session_protection_p
     use crate::ui::scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
     for action in [SceneMenuAction::Rename, SceneMenuAction::Delete, SceneMenuAction::Visibility, SceneMenuAction::Lock] {
         let mut app = app(); select_first(&mut app);
-        app.init_resource::<feathrise_scene::TerrainObjectEditorVisibility>();
         let session = app.world().resource::<EditorAuthoringSession>();
         let object = &session.draft.as_ref().unwrap().manifest.terrains.as_ref().unwrap()[0];
         let id = object.id.clone();
@@ -85,7 +84,6 @@ fn scene_context_menu_terrain_uses_original_name_delete_and_session_protection_p
             SceneMenuAction::Visibility => {
                 assert!(app.world().resource::<TerrainObjectsEditorState>().hidden.contains(&id));
                 assert!(app.world().resource::<SceneEditorState>().terrain_hidden.contains(&id));
-                assert!(app.world().resource::<feathrise_scene::TerrainObjectEditorVisibility>().hidden.contains(&id));
                 assert!(session.undo.is_empty());
             }
             SceneMenuAction::Lock => {
@@ -711,8 +709,7 @@ fn locked_object_rejects_all_property_transactions_and_late_results() {
 fn editor_visibility_changes_only_session_state_and_keeps_persistent_participation() {
     let mut app = app();
     select_first(&mut app);
-    app.init_resource::<feathrise_scene::TerrainObjectEditorVisibility>()
-        .add_systems(Update, systems::input);
+    app.add_systems(Update, systems::input);
     let id = TerrainId::parse("terrain-a").unwrap();
     app.world_mut().spawn((
         feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed,
@@ -729,12 +726,6 @@ fn editor_visibility_changes_only_session_state_and_keeps_persistent_participati
         app.world()
             .resource::<SceneEditorState>()
             .terrain_hidden
-            .contains(&id)
-    );
-    assert!(
-        app.world()
-            .resource::<feathrise_scene::TerrainObjectEditorVisibility>()
-            .hidden
             .contains(&id)
     );
     let session = app.world().resource::<EditorAuthoringSession>();
@@ -754,54 +745,33 @@ fn editor_visibility_changes_only_session_state_and_keeps_persistent_participati
 }
 
 #[test]
-fn closing_f12_restores_game_visibility_and_reopening_restores_the_editor_hidden_set() {
+fn reopening_and_returning_to_a_scene_restore_its_hidden_set() {
     use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputSetValue};
     let mut app = app();
     select_first(&mut app);
     app.init_resource::<ActiveNumericInput>()
         .init_resource::<ActiveNumericInputScrub>()
-        .init_resource::<feathrise_scene::TerrainObjectEditorVisibility>()
         .add_message::<NumericInputSetValue>()
         .add_systems(Update, systems::sync);
     let id = TerrainId::parse("terrain-a").unwrap();
-    app.world_mut()
-        .resource_mut::<TerrainObjectsEditorState>()
-        .hidden
-        .insert(id.clone());
-    app.world_mut()
-        .resource_mut::<feathrise_scene::TerrainObjectEditorVisibility>()
-        .hidden
-        .insert(id.clone());
-    app.update();
-    let map = app
-        .world()
-        .resource::<EditorAuthoringSession>()
-        .draft
-        .as_ref()
-        .unwrap()
-        .scene_id
-        .clone();
-    assert_eq!(
-        app.world()
-            .resource::<feathrise_scene::TerrainObjectEditorVisibility>()
-            .scene_id
-            .as_ref(),
-        Some(&map)
-    );
-    app.world_mut().resource_mut::<SceneEditorState>().open = false;
-    app.update();
-    let visibility = app
-        .world()
-        .resource::<feathrise_scene::TerrainObjectEditorVisibility>();
-    assert!(visibility.scene_id.is_none());
-    assert!(visibility.hidden.contains(&id));
-    app.world_mut().resource_mut::<SceneEditorState>().open = true;
-    app.update();
-    let visibility = app
-        .world()
-        .resource::<feathrise_scene::TerrainObjectEditorVisibility>();
-    assert_eq!(visibility.scene_id.as_ref(), Some(&map));
-    assert!(visibility.hidden.contains(&id));
+    app.world_mut().resource_scope(|world, mut terrain: Mut<TerrainObjectsEditorState>| {
+        systems::set_hidden(&mut world.resource_mut::<SceneEditorState>(), &mut terrain, &id, true);
+    });
+    for open in [true, false, true] {
+        app.world_mut().resource_mut::<SceneEditorState>().open = open;
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().terrain_hidden.contains(&id));
+        assert!(app.world().resource::<TerrainObjectsEditorState>().hidden.contains(&id));
+    }
+    let original = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+    for (scene, hidden) in [(SceneId::parse("MAP-terrain-eyes-other").unwrap(), false), (original, true)] {
+        let world = app.world_mut();
+        world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().scene_id = scene.clone();
+        world.resource_mut::<SceneEditorState>().selected_scene_id = Some(scene);
+        app.update();
+        assert_eq!(app.world().resource::<TerrainObjectsEditorState>().hidden.contains(&id), hidden);
+        assert_eq!(app.world().resource::<SceneEditorState>().terrain_hidden.contains(&id), hidden);
+    }
     assert!(
         app.world()
             .resource::<EditorAuthoringSession>()
@@ -820,7 +790,6 @@ fn locked_numeric_fields_are_disabled_and_name_binding_cannot_commit_to_another_
     select_first(&mut app);
     app.init_resource::<ActiveNumericInput>()
         .init_resource::<ActiveNumericInputScrub>()
-        .init_resource::<feathrise_scene::TerrainObjectEditorVisibility>()
         .add_message::<NumericInputSetValue>()
         .init_resource::<resources::NameInputBinding>()
         .add_systems(Update, (systems::sync, names::input).chain());

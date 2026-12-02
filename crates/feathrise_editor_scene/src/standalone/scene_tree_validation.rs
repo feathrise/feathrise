@@ -36,6 +36,8 @@ mod creation;
 pub(super) mod chosen_glb;
 #[path = "scene_tree_validation/environment.rs"]
 mod environment;
+#[path = "scene_tree_validation/follow.rs"]
+mod follow;
 #[path = "scene_tree_validation/lights.rs"]
 mod lights;
 #[path = "scene_tree_validation/still_water.rs"]
@@ -68,6 +70,7 @@ struct StartupScreenshot(Task<Result<(), String>>);
 pub(super) enum Step {
     Open,
     Environment(environment::Step),
+    Follow(follow::Step),
     StartupTreeReady,
     StartupScreenshot,
     StillWater(still_water::Step),
@@ -143,6 +146,10 @@ fn lights_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("lights")
 }
 
+fn follow_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow")
+}
+
 pub(super) fn choose_glb_only() -> bool {
     matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("glb" | "skinned-glb"))
 }
@@ -173,6 +180,9 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     preflight(paths.project_root(), &scene).ok()?;
     if environment::enabled() {
         return Some(json!({"reopened_environment": environment::reopened(world, &scene)?}));
+    }
+    if follow_only() {
+        return follow::reopened(world);
     }
     if lights_only() { return Some(json!({"reopened_local_lights": lights::rendered(world)?})); }
     let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
@@ -215,9 +225,10 @@ pub(super) fn advance(
     pulse: &mut Option<Entity>,
 ) -> Result<Option<Value>, String> {
     let session = world.resource::<EditorAuthoringSession>();
-    if session.revision != *revision && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
+    if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
+        && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_)
-        | Step::Environment(_))
+        | Step::Environment(_) | Step::Follow(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -236,6 +247,8 @@ pub(super) fn advance(
                     Step::CreateLights(creation::begin_lights())
                 } else if choose_glb_only() {
                     Step::CreateObjects(creation::begin())
+                } else if follow_only() {
+                    Step::Follow(follow::begin(world, revision))
                 } else { Step::StartupTreeReady };
             }
         }
@@ -244,6 +257,11 @@ pub(super) fn advance(
             *revision = world.resource::<EditorAuthoringSession>().revision;
             *step = Step::Environment(current);
             return Ok(proof);
+        }
+        Step::Follow(mut current) => {
+            let proof = follow::advance(world, &mut current, revision)?;
+            *step = Step::Follow(current);
+            return Ok(proof.map(|proof| json!({"startup":{"follow":proof}})));
         }
         Step::StartupTreeReady => {
             if !startup_enabled() {

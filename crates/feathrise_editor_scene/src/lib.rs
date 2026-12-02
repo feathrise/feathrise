@@ -811,6 +811,7 @@ impl Plugin for SceneEditorPlugin {
         ui::tooltips::install(app); // 单一提示浮层只读当前按钮状态，不改变布局、鼠标所有权或作者事务。
         ui::status_bar::install(app); // 底栏分区与完整诊断只消费真实回执，展开不改变中央视口尺寸。
         ui::context_help::install(app); // 操作说明只在唯一帮助浮层展开，不挤占作者面板或点透场景。
+        ui::sidebars::scene_tree_search::install(app); // 顶部按钮和 Ctrl+F 共用一个查找窗口。
         ui::vegetation_preset_editor::install(app); // 预设全局写入与GLTF检查按编辑器既有Input/Tasks/Presentation阶段接入。
         authoring::boundary::objects::install(app); // 空气墙独立对象管理。
         // 原游戏的角色、装备和技能作者域由游戏应用安装，不混入普通场景作者插件。
@@ -852,6 +853,7 @@ impl Plugin for SceneEditorPlugin {
         ui::asset_context_menu::install(app); // 复制、外部编辑和文件夹入口共用鼠标门。
         ui::scene_context_menu::install(app); // 对象菜单与中文重命名复用原作者事务及静默释放门。
         ui::gltf_browser::install_organization(app);
+        ui::gltf_browser::install_tree_navigation(app);
         ui::scene_layers::install(app); // 四组固定行池展示场景里已有的水域、植被与角色。
         ui::asset_shortcuts::install(app); // 收藏/最近访问复用目录定位，个人记录在后台原子保存。
         editor_monitor::install_editor_scene_monitor(app); // 独立F4面板读取上方已初始化作者与预览资源，不改变F3职责。

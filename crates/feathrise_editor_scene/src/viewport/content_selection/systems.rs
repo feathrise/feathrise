@@ -82,12 +82,22 @@ pub(crate) struct ViewportContentSelectionQueries<'w, 's> {
 }
 
 impl ViewportContentSelectionQueries<'_, '_> {
+    fn water_surface_visible(&self, draft: &crate::authoring::EditorSceneDraft,
+        terrain: Option<&feathrise_scene_content::TerrainId>, surface: &PaintedWaterSurface) -> bool {
+        let eyes = self.layer_categories.as_deref();
+        if surface.kind == feathrise_scene::WaterSurfaceKind::Still {
+            layer_categories::water_layer_visible(draft, eyes, terrain, &surface.layer_id)
+        } else {
+            // CPU 范围拾取可以早于 PostUpdate 的渲染根遮罩，须直接读取当前眼睛状态。
+            !eyes.is_some_and(|eyes| eyes.still_only(&draft.scene_id))
+        }
+    }
+
     /// GLB作者面在父域创建且没有owner，只能由同源完整Ready授权；普通正式面仍核对活动实例。
     fn water_source_frame(&self, entity: Entity, session: &EditorAuthoringSession,
         terrain: Option<&feathrise_scene_content::TerrainId>) -> Option<Mat4> {
         let draft = session.draft.as_ref()?;
-        if self.water_surfaces.get(entity).is_ok_and(|(_, surface, ..)| surface.kind == feathrise_scene::WaterSurfaceKind::Still
-            && !layer_categories::water_layer_visible(draft, self.layer_categories.as_deref(), terrain, &surface.layer_id)) {
+        if self.water_surfaces.get(entity).is_ok_and(|(_, surface, ..)| !self.water_surface_visible(draft, terrain, surface)) {
             return None; // 正式水面可能从隐藏父根继承可见性，CPU拾取也核对同一水层覆盖。
         }
         if self.author_water_previews.contains(entity) {
@@ -289,9 +299,14 @@ pub(crate) fn select_editor_viewport_content(
     let filter = queries.modes.selection_filter(&editor); // 只在允许选择时沿用用户的类别筛选。
     let water_visible = layer_categories::preview_visible(draft, queries.layer_categories.as_deref(), false);
     let vegetation_visible = layer_categories::preview_visible(draft, queries.layer_categories.as_deref(), true);
+    let subscenes_hidden = queries.layer_categories.as_deref().is_some_and(|eyes| eyes.subscenes_hidden(&scene_id));
     let mesh_hits = {
         let filter = |entity| {
-            (editor.tool == EditorTool::Inspect && !queries.clipmap_meshes.contains(entity) && !queries.gpu_meshes.contains(entity) && queries.owners.get(entity).ok().and_then(|owner| queries.subscene_roots.get(owner.0).ok()).is_some_and(|instance| instance.path.root_scene_id == scene_id && queries.subscene_active.contains(instance.batch)))
+            (!subscenes_hidden && editor.tool == EditorTool::Inspect && !queries.clipmap_meshes.contains(entity)
+                && !queries.gpu_meshes.contains(entity)
+                && queries.owners.get(entity).ok().and_then(|owner| queries.subscene_roots.get(owner.0).ok())
+                    .is_some_and(|instance| !instance.path.instances.is_empty() && instance.path.root_scene_id == scene_id
+                        && queries.subscene_active.contains(instance.batch)))
                 || (vegetation_visible && queries.owners.get(entity).is_err() && queries.vegetation_meshes.get(entity).is_ok())
                 || is_placement_mesh_candidate(
                     entity,
@@ -315,7 +330,6 @@ pub(crate) fn select_editor_viewport_content(
     let water_hit = water_visible.then(|| nearest_water_surface_hit(
         ray, &scene_id, &queries.water_surfaces, queries.clipmap_ground.snapshot.as_ref(),
         |entity, surface| {
-            if surface.kind != feathrise_scene::WaterSurfaceKind::Still { return true; }
             let terrain = if queries.author_water_previews.contains(entity) {
                 queries.water_preview.as_deref().and_then(|preview| preview.replacement_source.as_ref())
                     .and_then(|source| source.terrain_id.as_ref())
@@ -323,7 +337,7 @@ pub(crate) fn select_editor_viewport_content(
                 queries.owners.get(entity).ok().and_then(|owner| queries.subscene_roots.get(owner.0).ok())
                     .and_then(|source| source.path.terrain_id.as_ref())
             };
-            layer_categories::water_layer_visible(draft, queries.layer_categories.as_deref(), terrain, &surface.layer_id)
+            queries.water_surface_visible(draft, terrain, surface)
         },
     )).flatten() // GLB读有限Aabb，Clipmap读水位平面、R8与同代真实水深。
     .map(|hit| (hit.entity, hit.point, hit.distance)); // 与普通Mesh命中统一成同一小型比较值。
@@ -432,8 +446,9 @@ pub(crate) fn select_editor_viewport_content(
                     &mut viewport_selection,
                     &mut selected_water,
                     &mut sidebars,
+                    &mut queries.layer_candidates,
+                    draft.terrain_documents.active.as_ref().map(|active| &active.definition.id),
                 ) {
-                    queries.layer_candidates.clear(); // 对象接管后取消旧作者候选及迟到结果。
                     return; // 最近可见水面选择完整作者对象并消费同一次左键。
                 }
             }
@@ -468,6 +483,8 @@ pub(crate) fn select_editor_viewport_content(
                     &mut sidebars,
                 );
                 queries.layer_candidates.clear(); // 摆放物与作者层保持单选。
+                queries.layer_candidates.record_viewport_tree_selection(&scene_id, None,
+                    browser.selected_placement_id.as_ref().map(|id| super::LayerTarget::Placement(id.clone())), None);
                 return; // 最近可见Scene0或直接子资产都优先于其下方地形密度。
             }
         }
@@ -487,7 +504,7 @@ pub(crate) fn select_editor_viewport_content(
                     continue; // 禁止穿过地形选中背面资产。
                 }
                 if let Some(instance) = queries.owners.get(*entity).ok().and_then(|owner| queries.subscene_roots.get(owner.0).ok()) {
-                    if queries.subscene_active.contains(instance.batch) && instance.path.root_scene_id == scene_id {
+                    if !subscenes_hidden && queries.subscene_active.contains(instance.batch) && instance.path.root_scene_id == scene_id {
                         if let Some(id) = instance.path.instances.first() {
                             if let Some(reference) = draft.manifest.subscenes.iter().find(|reference| &reference.id == id) {
                                 placement_candidates.push(super::layers::LayerCandidate { author_index: None, target: super::layers::LayerTarget::Subscene(id.to_string()), label: format!("子场景 · {}", reference.label), rank: 0, distance: *distance });
@@ -607,8 +624,15 @@ pub(crate) fn select_editor_viewport_content(
         &mut sidebars,
         mesh_profile_requests.as_deref_mut(),
     ) {
+        let index = editor.selected_vegetation_layer;
+        let target = (viewport_selection.selected_vegetation_scene_id.as_ref() == Some(&scene_id)).then(||
+            draft.vegetation.as_ref()?.authoring.as_ref()?.layers.get(index)
+                .map(|layer| super::LayerTarget::Vegetation(layer.id.clone()))).flatten();
+        queries.layer_candidates.record_viewport_tree_selection(&scene_id,
+            draft.terrain_documents.active.as_ref().map(|active| &active.definition.id), target, Some(index));
         return; // 有效或可诊断植被命中均完整消费点击。
     }
+    queries.layer_candidates.viewport_tree_selection = None;
     browser.clear_viewport_selection(); // 空白处点击清除整实例与精确网格单选。
     selected_viewport.clear_click_sequence(); // 后续对象双击必须重新从首次点击开始。
     viewport_selection.clear_vegetation_selection(); // 隐藏“查看”工具的旧整层密度覆盖。

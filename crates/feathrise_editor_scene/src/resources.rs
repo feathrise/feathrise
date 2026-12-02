@@ -408,6 +408,17 @@ pub(crate) struct VegetationEditorVisibility {
 impl VegetationEditorVisibility {
     pub(crate) fn revision(&self) -> u64 { self.revision }
 
+    pub(crate) fn replace_scene(
+        &mut self,
+        scene: &SceneId,
+        masks: BTreeMap<Option<feathrise_scene_content::TerrainId>, Arc<BTreeSet<String>>>,
+    ) -> Option<BTreeMap<Option<feathrise_scene_content::TerrainId>, Arc<BTreeSet<String>>>> {
+        if masks.is_empty() && !self.hidden.contains_key(scene) { return None; }
+        self.revision = self.revision.wrapping_add(1);
+        if masks.is_empty() { self.hidden.remove(scene) }
+        else { self.hidden.insert(scene.clone(), masks) }
+    }
+
     pub(crate) fn canvases(
         &self,
         scene: &SceneId,

@@ -128,7 +128,9 @@ pub(super) fn sync_root_row(
             click.invalidate(); // 固定行换场景或文件格式时丢弃上一行的按压。
         }
         if let Some(path) = asset_path {
-            object.0 = None; // 未登记文件不得携带任何已登记场景的右键操作身份。
+            if object.0.is_some() {
+                object.0 = None; // 换为普通文件时才清除场景身份，稳定帧保留根行悬停缓存。
+            }
             let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
             if let Some(caption) = children.iter().find_map(|child| captions.get(child).ok()) {
                 for child in caption.iter() {

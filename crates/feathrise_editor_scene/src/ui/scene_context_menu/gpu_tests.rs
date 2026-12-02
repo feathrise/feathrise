@@ -206,7 +206,7 @@ fn scene_context_menu_gpu_snapshot() {
     frames(&mut app, &font, 30);
     {
         let mut menu = app.world_mut().resource_mut::<SceneContextMenuState>();
-        menu.target = Some(MenuTarget { row, object });
+        menu.target = Some(MenuTarget::author(row, object));
         menu.anchor = Vec2::new(1280.0 / 1.7 - 2.0, 720.0 / 1.7 - 2.0);
     }
     frames(&mut app, &font, 5);

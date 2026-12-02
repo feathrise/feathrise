@@ -2,7 +2,7 @@
 use super::types::Pending;
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneTerrainObject, TerrainId};
-use std::sync::Arc;
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use super::components::MeshPropertySection;
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -43,6 +43,9 @@ pub(super) struct NameInputBinding {
     pub pending_focus: Option<(Entity, SceneId, TerrainId)>,
     pub observed_name: String,
 }
+
+type TerrainEyeSnapshot = (BTreeSet<TerrainId>, Arc<BTreeSet<TerrainId>>);
+
 #[derive(Resource)]
 pub(crate) struct TerrainObjectsEditorState {
     pub scene_id: Option<SceneId>,
@@ -83,7 +86,8 @@ pub(crate) struct TerrainObjectsEditorState {
     pub(super) brush_history: Option<(u64, usize)>,
     pub locked: std::collections::BTreeSet<TerrainId>,
     /// 编辑器显隐仅影响查看与拾取，与持久 enabled 的场景参与状态分开。
-    pub hidden: std::collections::BTreeSet<TerrainId>,
+    pub hidden: BTreeSet<TerrainId>,
+    pub(super) scene_eyes: BTreeMap<SceneId, TerrainEyeSnapshot>,
 }
 impl Default for TerrainObjectsEditorState {
     fn default() -> Self {
@@ -120,6 +124,7 @@ impl Default for TerrainObjectsEditorState {
             brush_history: None,
             locked: Default::default(),
             hidden: Default::default(),
+            scene_eyes: Default::default(),
         }
     }
 }

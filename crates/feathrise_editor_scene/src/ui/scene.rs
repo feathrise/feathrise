@@ -333,6 +333,7 @@ pub(crate) fn scene_editor_scene(
             @super::editor_settings::settings_panel(build_optimization)--
             @super::scene_loading::scene_loading_input_blocker()--
             @super::scene_switch_dialog::scene_switch_dialog()--
+            @super::sidebars::scene_tree_search::popup()--
             @super::tooltips::tooltip_popup()--
             @super::status_bar::popup()--
             @super::context_help::popup()

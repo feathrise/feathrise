@@ -10,7 +10,7 @@ use super::components::*;
 use super::helpers::{tooltip_copy, tooltip_position, tooltip_title, unavailable_reason};
 use super::resources::EditorTooltipState;
 use super::types::TooltipAction;
-use crate::authoring::TerrainExternalChangeState;
+use crate::authoring::{EditorAuthoringSession, TerrainExternalChangeState};
 use crate::components::{
     SceneEditorActionButton, SceneEditorLayoutButton, SceneEditorRoot, SceneEditorSettingsButton,
 };
@@ -20,6 +20,7 @@ use crate::resources::{
 };
 use crate::types::{EditorAction, EditorSettingsAction};
 use crate::ui::action_availability::EditorActionInputs;
+use crate::ui::{asset_preview::gltf_tree::{Slot, TreeView}, scene_context_menu::{SceneObjectKey, SceneObjectRow}};
 
 const HOVER_DELAY_SECONDS: f64 = 0.35;
 
@@ -66,6 +67,8 @@ pub(super) struct TooltipContext<'w> {
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
     launch: Option<Res<'w, feathrise_editor_core::ProjectLaunchSettings>>,
     interruption: Option<Res<'w, feathrise_editor_core::ProjectLaunchInterruption>>,
+    authoring: Option<Res<'w, EditorAuthoringSession>>,
+    asset_tree: TreeView<'w>,
 }
 
 impl TooltipContext<'_> {
@@ -99,6 +102,43 @@ impl TooltipContext<'_> {
         self.availability
             .snapshot(&self.editor, self.viewport.as_deref())
     }
+
+    fn scene_tree_details(
+        &self, row: Option<&SceneObjectRow>, slot: Option<&Slot>,
+    ) -> Option<(Option<String>, String)> {
+        // 使用已呈现行的稳定绑定，文件名相同或行池已换绑时仍能取到正确来源。
+        if let Some(path) = self.asset_tree.path() {
+            let (_, raw, ..) = slot?.bound.filter(|(revision, ..)| *revision == self.asset_tree.revision())?;
+            let name = self.asset_tree.state().and_then(|tree| tree.full_name(raw)).map(str::to_owned);
+            let source = match self.asset_tree.state().and_then(|tree| tree.full_path(raw)) {
+                Some(parent) if !parent.is_empty() => format!("{path}\n{parent}"),
+                _ => path.to_owned(),
+            };
+            return Some((name, source));
+        }
+        let session = self.authoring.as_deref()?;
+        let target = row?.0.as_ref().filter(|target| {
+            matches!(&target.key, SceneObjectKey::MainSceneGlb | SceneObjectKey::MainSceneAnimation(_)
+                | SceneObjectKey::Placement { .. } | SceneObjectKey::SourceGlbAnimation { .. })
+                && target.current(&self.editor, session)
+        })?;
+        let draft = session.draft.as_ref()?;
+        let (index, mesh) = match &target.key {
+            SceneObjectKey::MainSceneGlb | SceneObjectKey::MainSceneAnimation(_) =>
+                return Some((None, draft.placements_path())),
+            SceneObjectKey::Placement { index, mesh, .. } => (*index, mesh.as_ref()),
+            SceneObjectKey::SourceGlbAnimation { index, .. } => (*index, None),
+            _ => return None,
+        };
+        let record = draft.placements.placements.get(index)?;
+        if record.asset_target.is_builtin() || record.asset_path.is_empty() { return None; }
+        let path = record.asset_path.as_str();
+        let source = match mesh {
+            Some(mesh) if !mesh.node_path.is_empty() => format!("{path}\n{}", mesh.node_path.join(" / ")),
+            _ => path.to_owned(),
+        };
+        Some((None, source))
+    }
 }
 
 pub(super) fn sync_tooltip(
@@ -114,9 +154,14 @@ pub(super) fn sync_tooltip(
         &ComputedNode,
         &InheritedVisibility,
     )>,
+    children: Query<&Children>,
+    (parents, tree_roots, tree_rows): (Query<&ChildOf>, Query<(), With<crate::ui::gltf_browser::SceneTreeRootRow>>,
+        Query<(Option<Ref<SceneObjectRow>>, Option<Ref<Slot>>), Or<(With<SceneObjectRow>, With<Slot>)>>),
+    names: Query<(&Text, &bevy::text::TextLayoutInfo, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>),
+        (With<SceneTreeName>, Without<TooltipElement>)>,
     mut state: ResMut<EditorTooltipState>,
     mut popups: Query<(&mut Node, &mut Visibility), (With<TooltipPopup>, With<TooltipElement>)>,
-    mut texts: Query<(&TooltipText, &mut Text, &mut Node), Without<TooltipPopup>>,
+    mut texts: Query<(&TooltipText, &mut Text, &mut Node), (With<TooltipElement>, Without<TooltipPopup>)>,
 ) {
     let Ok((mut popup, mut visibility)) = popups.single_mut() else {
         return;
@@ -134,15 +179,14 @@ pub(super) fn sync_tooltip(
             .into_iter()
             .any(|button| mouse.pressed(button) || mouse.just_released(button));
     // Interaction来自正式命中系统，尊重前方遮罩与工具条裁切；禁用按钮也可提供只读悬停说明。
-    let hovered = (!suppressed)
-        .then(|| {
-            targets.iter().find(|(_, _, interaction, node, visible)| {
-                **interaction == UiInteraction::Hovered
-                    && visible.get()
-                    && node.size().min_element() > 0.0
-            })
-        })
-        .flatten();
+    let mut row = None;
+    let control = (!suppressed).then(|| targets.iter().find(|target| {
+        let (_, action, interaction, node, visible) = *target;
+        if *interaction != UiInteraction::Hovered || !visible.get() || node.size().min_element() <= 0. { return false; }
+        // 箭头和行尾按钮有自己的说明；仅在正文命中时回退到行名提示。
+        if action.0 == TooltipAction::SceneTreeName { row = Some(*target); false } else { true }
+    })).flatten();
+    let hovered = control.or(row);
     let target = hovered.map(|(entity, ..)| entity);
     if state.target != target {
         state.target = target;
@@ -152,7 +196,7 @@ pub(super) fn sync_tooltip(
             popup.display = Display::None;
         }
     }
-    let Some((_, target, ..)) = hovered.filter(|_| now - state.since >= HOVER_DELAY_SECONDS) else {
+    let Some((entity, target, ..)) = hovered.filter(|_| now - state.since >= HOVER_DELAY_SECONDS) else {
         if popup.display != Display::None {
             popup.display = Display::None;
         }
@@ -160,8 +204,38 @@ pub(super) fn sync_tooltip(
         return;
     };
     let first_show = popup.display != Display::Flex;
+    let name = if target.0 == TooltipAction::SceneTreeName {
+        let (row, slot) = tree_rows.get(entity).unwrap_or_default();
+        if first_show || row.as_ref().is_some_and(|row| row.is_changed())
+            || slot.as_ref().is_some_and(|slot| slot.is_changed())
+        {
+            state.tree_details = context.scene_tree_details(row.as_deref(), slot.as_deref());
+        }
+        let details = state.tree_details.as_ref();
+        let found = children.iter_descendants(entity).find_map(|child| {
+            let (text, layout, node, transform, clip) = names.get(child).ok()?;
+            // 使用实际布局与裁剪的物理像素，窄栏或界面倍率变化后不猜字符串宽度。
+            let bounds = crate::ui::sidebars::physical_rect(node, transform);
+            let width = clip.map_or(bounds.width(), |clip| feathrise_editor_ui::clipped_ui_bounds(clip, bounds).map_or(0., |rect| rect.width()));
+            (!text.is_empty() && (details.is_some() || layout.size.x > width + 1.0)).then_some(text.as_str())
+        });
+        if found.is_none() {
+            if popup.display != Display::None { popup.display = Display::None; }
+            visibility.set_if_neq(Visibility::Hidden);
+            return;
+        }
+        found.map(|name| match details {
+            Some((full_name, source)) => (full_name.as_deref().unwrap_or(name), Some(source.as_str())),
+            None => (name, None),
+        })
+    } else { None };
     let availability = context.availability();
     let mut copy = tooltip_copy(target.0, context.mesh_edit.as_ref().is_some_and(|state| state.active()));
+    if target.0 == TooltipAction::SceneTreeVisibility
+        && parents.get(entity).is_ok_and(|parent| tree_roots.contains(parent.parent()))
+    {
+        copy.description = "左键切换当前树的整体显示。右键恢复全部显示。";
+    }
     if let TooltipAction::Editor(action) = target.0 && availability.uses_document_context(action) {
         match action {
             EditorAction::Undo => copy.description = "撤销当前状态机文档的上一次确认修改。",
@@ -208,7 +282,7 @@ pub(super) fn sync_tooltip(
     let reason = unavailable_reason(target.0, &availability);
     let language_changed = locale.as_ref().is_some_and(|locale| locale.is_changed());
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let description = locale.editor_label(copy.description);
+    let (description, source) = name.unwrap_or_else(|| (locale.editor_label(copy.description), None));
     let title = (first_show || language_changed || state.title != Some(copy.title)
         || context.settings.is_changed() || context.mesh_edit.as_ref().is_some_and(|state| state.is_changed())
         || context.launch.as_ref().is_some_and(|launch| launch.is_changed())
@@ -224,7 +298,11 @@ pub(super) fn sync_tooltip(
                 }
             }
             TooltipText::Description => {
-                if text.as_str() != description {
+                if let Some(source) = source {
+                    if text.as_str().strip_prefix(description).and_then(|rest| rest.strip_prefix('\n')) != Some(source) {
+                        **text = format!("{description}\n{source}");
+                    }
+                } else if text.as_str() != description {
                     **text = description.to_owned();
                 }
             }

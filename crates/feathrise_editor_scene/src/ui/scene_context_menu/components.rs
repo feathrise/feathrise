@@ -19,6 +19,8 @@ pub(super) struct NewGlbPopupItem;
 #[derive(Component)]
 pub(super) struct RenamePanel;
 #[derive(Component)]
+pub(super) struct RenameLabel;
+#[derive(Component)]
 pub(super) struct RenameInput;
 #[derive(Component)]
 pub(super) struct RenameField;

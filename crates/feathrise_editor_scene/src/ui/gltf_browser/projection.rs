@@ -1,6 +1,7 @@
 //! 场景文件夹的渐进投影。折叠分支仍计算完整的成员摘要。
 
-use super::EditorGltfBrowserState;
+use super::{EditorGltfBrowserState, GroupToggleSummary};
+use crate::authoring::placement_participation;
 use std::collections::BTreeMap;
 
 pub(super) enum RootToken {
@@ -9,6 +10,7 @@ pub(super) enum RootToken {
         first_member: Option<usize>,
         depth: usize,
         count: usize,
+        toggles: GroupToggleSummary,
         collapsed: bool,
         expandable: bool,
     },
@@ -112,6 +114,9 @@ mod tests {
     #[test]
     fn nested_folders_keep_their_members_and_fold_as_a_branch() {
         let mut state = state(3);
+        let first = Arc::make_mut(&mut state.signature[0].editor);
+        first.hidden = true;
+        first.locked = true;
         let mut folders = Arc::new(PlacementFolders::default());
         for (child, parent) in [("村口", "街区"), ("街区", "城镇")] {
             let edit = folders.prepare_move(child, Some(parent)).unwrap().unwrap();
@@ -123,7 +128,8 @@ mod tests {
         assert!(projection.advance(&state));
         for (depth, expected) in ["城镇", "街区", "村口"].into_iter().enumerate() {
             assert!(matches!(projection.root(depth), Some(RootToken::Group {
-                name, count: 3, first_member: Some(0), depth: actual, ..
+                name, count: 3, first_member: Some(0), depth: actual,
+                toggles: GroupToggleSummary { visible: 2, locked: 1, .. }, ..
             }) if name == expected && *actual == depth));
         }
         assert!(projection.root(3).is_none());
@@ -138,6 +144,7 @@ mod tests {
 struct GroupMembers {
     all_embedded: bool,
     indices: Vec<usize>,
+    toggles: GroupToggleSummary,
 }
 
 struct FolderVisit {
@@ -149,6 +156,7 @@ struct FolderVisit {
     indices: std::vec::IntoIter<usize>,
     first_member: Option<usize>,
     count: usize,
+    toggles: GroupToggleSummary,
 }
 
 #[derive(Default)]
@@ -197,10 +205,14 @@ impl RootProjection {
                     let members = self.groups.entry(parent.to_owned()).or_default().entry(group.clone()).or_insert_with(|| GroupMembers {
                         all_embedded: embedded,
                         indices: Vec::new(),
+                        toggles: GroupToggleSummary::default(),
                     });
                     // 跨来源仍用同一个逻辑组，保持原组命令的成员范围。
                     members.all_embedded &= embedded;
                     members.indices.push(index);
+                    members.toggles.visible += usize::from(!placement.editor.hidden);
+                    members.toggles.locked += usize::from(placement.editor.locked);
+                    members.toggles.participating += usize::from(placement_participation::participates(&placement.editor));
                 }
                 self.cursor += 1;
             }
@@ -215,7 +227,7 @@ impl RootProjection {
                 // 显式登记的分支属于场景归类层，即使没有直属模型。
                 let parent = folders.parent(name).unwrap_or_default();
                 self.groups.entry(parent.to_owned()).or_default().entry(name.to_owned()).or_insert_with(|| GroupMembers {
-                    all_embedded: false, indices: Vec::new(),
+                    all_embedded: false, indices: Vec::new(), toggles: GroupToggleSummary::default(),
                 }).all_embedded = false;
                 self.folder_cursor = Some(name.to_owned());
             }
@@ -235,12 +247,13 @@ impl RootProjection {
                 let expandable = !members.indices.is_empty()
                     || self.groups.get(&name).is_some_and(|children| !children.is_empty());
                 let row = visible.then(|| self.push_root(embedded, RootToken::Group {
-                    name: name.clone(), depth, collapsed, expandable, first_member: None, count: 0,
+                    name: name.clone(), depth, collapsed, expandable, first_member: None,
+                    count: 0, toggles: GroupToggleSummary::default(),
                 }));
                 self.current.push(FolderVisit {
                     name, row, depth, embedded, expanded: visible && !collapsed,
                     first_member: members.indices.first().copied(), count: members.indices.len(),
-                    indices: members.indices.into_iter(),
+                    indices: members.indices.into_iter(), toggles: members.toggles,
                 });
                 continue;
             }
@@ -267,15 +280,19 @@ impl RootProjection {
         // 每条父级边只汇总一次，折叠后的 GLB 仍参与祖先计数和整夹操作。
         if let Some(parent) = self.current.last_mut() {
             parent.count += folder.count;
+            parent.toggles.visible += folder.toggles.visible;
+            parent.toggles.locked += folder.toggles.locked;
+            parent.toggles.participating += folder.toggles.participating;
             if let Some(first) = folder.first_member {
                 parent.first_member = Some(parent.first_member.map_or(first, |old| old.min(first)));
             }
         }
         if let Some(row) = folder.row {
             let roots = if folder.embedded { &mut self.main_roots } else { &mut self.roots };
-            if let RootToken::Group { count, first_member, .. } = &mut roots[row] {
+            if let RootToken::Group { count, first_member, toggles, .. } = &mut roots[row] {
                 *count = folder.count;
                 *first_member = folder.first_member;
+                *toggles = folder.toggles;
             }
         }
     }

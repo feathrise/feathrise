@@ -8,7 +8,7 @@ use crate::{
 };
 use crate::game_authoring::scene_interaction::{SceneInteractionState, DomainItemKind};
 
-pub(super) fn object(
+pub(in crate::ui) fn object(
     session: &EditorAuthoringSession,
     inventory: &LayerInventory,
     assets: Option<&VegetationCatalogAssets<'_>>,
@@ -43,7 +43,11 @@ pub(super) fn object(
                 crate::authoring::layer_categories::water_layer_state(draft, terrain_id, id)
             } else { (true, false) };
             let hidden = !category_enabled || !enabled || visibility.1.is_some_and(|visibility|
-                visibility.hidden(&draft.scene_id, false) || kind == StillWater && visibility.water_hidden(&draft.scene_id, terrain_id, id));
+                visibility.hidden(&draft.scene_id, false) || if kind == StillWater {
+                    visibility.water_hidden(&draft.scene_id, terrain_id, id)
+                } else {
+                    visibility.still_only(&draft.scene_id)
+                });
             (
                 SceneObjectKey::Water {
                     kind,
@@ -78,7 +82,9 @@ pub(super) fn object(
                     },
                     item.label.clone(),
                     label(&item.label),
-                    visibility.0.hidden_in(&draft.scene_id, terrain_id)
+                    // 根眼全隐后，单项「显示」菜单与眼睛都走同一条恢复入口。
+                    visibility.1.is_some_and(|eyes| eyes.root_hides(&draft.scene_id, true))
+                        || visibility.0.hidden_in(&draft.scene_id, terrain_id)
                         .is_some_and(|hidden| hidden.contains(&item.id)),
                     item.locked,
                 )

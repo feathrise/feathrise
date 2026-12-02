@@ -36,7 +36,9 @@ fn caption(label: &str) -> impl Scene {
     Node { width: percent(100), min_width: px(0) } }
 }
 fn row(index: usize) -> impl Scene {
-    bsn! { InteractionButton Row(index) Node { display: Display::None, position_type: PositionType::Absolute, width: percent(100), height: px(24),
+    bsn! { InteractionButton Row(index)
+    ~{crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::SceneTreeName)}
+    Node { display: Display::None, position_type: PositionType::Absolute, width: percent(100), height: px(24),
     align_items: AlignItems::Center, padding: UiRect { left: tree_row_icon_left(0, TREE_ICON_SIZE), right: px(4), ..UiRect::ZERO }, flex_shrink: 0.0,
     column_gap: px(TREE_BRANCH_GAP), border: px(0), border_radius: BorderRadius::all(px(2)) }
     BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
@@ -44,7 +46,7 @@ fn row(index: usize) -> impl Scene {
     Children [@crate::ui::scene::tree_icon("icons/editor/tree_mesh.png") RowGlyph(index)--
         Node { margin: UiRect::left(px(TREE_CAPTION_GAP - TREE_BRANCH_GAP)),
             flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_x() }
-        Children [RowText(index) Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+        Children [RowText(index) crate::ui::tooltips::SceneTreeName Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_VALUE) TextLayout::no_wrap()
             Node { width: percent(100), min_width: px(0) } Pickable::IGNORE]--
         RowKind(index) Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }

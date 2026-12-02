@@ -81,6 +81,7 @@ pub(crate) fn spawn_gltf_browser_rows(
             let row = commands.spawn((
                 ChildOf(container),
                 InteractionButton,
+                crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::SceneTreeName),
                 bevy::ui::RelativeCursorPosition::default(),
                 SceneEditorGltfBrowserRow { slot, entry_index: None, entries_revision: 0, main_glb: None },
                 AssetSlot::default(),
@@ -120,6 +121,7 @@ pub(crate) fn spawn_gltf_browser_rows(
             commands.spawn((
                 ChildOf(caption),
                 SceneEditorGltfBrowserRowText,
+                crate::ui::tooltips::SceneTreeName,
                 Text::new(""),
                 TextFont {
                     font: font.clone().into(),
@@ -152,7 +154,8 @@ pub(crate) fn handle_gltf_browser_input(
     mut selected_viewport: ResMut<SelectedPlacementViewportState>,
     mut viewport_selection: ResMut<EditorViewportSelectionState>, // 实际条目点击与植被整层保持单选语义。
     mut candidates: ResMut<crate::viewport::content_selection::LayerCandidateState>, // 显式场景树点击退出视口整实例选择。
-    keyboard: Option<Res<ButtonInput<KeyCode>>>,
+    (keyboard, mut range, objects, reveal): (Option<Res<ButtonInput<KeyCode>>>, Option<ResMut<super::tree_range::TreeRange>>,
+        Option<Res<crate::ui::scene_objects::SceneObjectState>>, Option<Res<super::TreeReveal>>),
     mut multi_selection: Option<ResMut<crate::viewport::multi_select::PlacementSelectionSet>>,
     mut sidebar: Option<ResMut<crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<crate::resources::SceneEditorLayoutState>>,
@@ -170,17 +173,23 @@ pub(crate) fn handle_gltf_browser_input(
         || layout.as_ref().is_some_and(|state| !state.content_shown()) {
         return; // 系统持续推进Changed tick；隐藏或所有权帧保持选择且不延迟点击。
     }
-    if asset.active() {
+    let asset_active = asset.active();
+    let search_row = reveal.as_ref().and_then(|reveal| rows.get(reveal.search_click()?).ok())
+        .filter(|(click, row, ..)| click.is_changed() && click.is_clicked()
+            && (asset_active || row.entries_revision == state.published_entries_revision));
+    let modifiers = if search_row.is_some() { super::TreeModifiers::default() }
+        else { super::TreeModifiers::read(keyboard.as_deref()) };
+    if asset_active {
         if !asset.allowed(&editor) { return; }
         if let Some((_, _, _, Some(branch))) = expanders.iter().find(|(click, ..)| click.is_clicked()) {
             asset.toggle(branch);
             return;
         }
-        if let Some((_, _, slot, root)) = rows.iter().find(|(click, ..)| click.is_changed() && click.is_clicked()) {
+        if let Some((_, _, slot, root)) = search_row.or_else(|| rows.iter().find(|(click, ..)| click.is_changed() && click.is_clicked())) {
             if root {
                 if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) { asset.select_root(slot, &mut editor, sidebar); }
             } else if let (Some(slot), Some(sidebar)) = (slot, sidebar.as_mut()) {
-                asset.select(slot, &mut editor, sidebar);
+                asset.select(slot, &mut editor, sidebar, modifiers);
             }
         }
         return;
@@ -200,10 +209,11 @@ pub(crate) fn handle_gltf_browser_input(
         }
         return; // 箭头释放不会改派给名称行。
     }
-    let Some(row) = rows.iter().find_map(|(interaction, row, _, _)| {
+    let Some(row) = search_row.map(|(_, row, ..)| row).or_else(|| rows.iter().find_map(|(interaction, row, _, _)| {
         (interaction.is_changed() && interaction.is_clicked() && row.entries_revision == state.published_entries_revision)
             .then_some(row)
-    }) else { return; }; // 点击只采用上一呈现阶段发布的树行身份。
+    })) else { return; }; // 点击只采用上一呈现阶段发布的树行身份。
+    if let Some(range) = range.as_mut() { range.cancel(); }
     if row.main_glb == Some(MainSceneGlbRow::File) {
         let Some(draft) = main_glb_draft(&editor, &session) else { return; };
         state.clear_viewport_selection();
@@ -253,14 +263,22 @@ pub(crate) fn handle_gltf_browser_input(
     }
     state.selected_group = None;
     if let Some(selection) = multi_selection.as_mut() {
-        let additive = keyboard.as_ref().is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+        let additive = modifiers.toggle;
         let id = match &entry.kind {
             EditorGltfBrowserEntryKind::Placement { placement_id, .. } => Some(placement_id.as_str()),
             _ => entry.selection.as_ref().map(|selection| selection.placement_id.as_str()),
         };
         if let Some((index, record)) = id.and_then(|id| state.placement_record_index(id, session.placement_structure_revision))
             .and_then(|index| session.draft.as_ref()?.placements.placements.get(index).map(|record| (index, record))) {
-            if record.building_preset_id.is_none() && record.editor.selectable() {
+            if record.building_preset_id.is_none() {
+                if let Some(range) = range.as_mut() {
+                    if modifiers.range && range.request(state.published_entries_revision, entry_index, selection, &session) {
+                        candidates.clear_for_scene_tree();
+                        selected_viewport.clear_click_sequence();
+                        return;
+                    }
+                    range.anchor(&session.draft.as_ref().unwrap().scene_id, &record.id, entry_index, state.published_entries_revision);
+                }
                 let position = match crate::authoring::placement_pose::placement_record_world_position(session.draft.as_ref().unwrap(), record) {
                     Ok(position) => position,
                     Err(error) => {
@@ -272,9 +290,12 @@ pub(crate) fn handle_gltf_browser_input(
                     }
                 };
                 let member = crate::viewport::multi_select::SelectedMember { id: record.id.clone(), index, position };
-                if let Err(error) = selection.click(member, additive, &session) { state.status = error; return; }
+                if let Err(error) = selection.click_from_tree(member, additive, &session, objects.as_deref()) {
+                    state.status = error;
+                    return;
+                }
                 if additive {
-                    candidates.freeze_selection();
+                    candidates.clear_for_scene_tree();
                     crate::viewport::multi_select::publish_primary(selection, &mut state, &mut candidates);
                     selected_viewport.clear_click_sequence();
                     state.status = format!("已选择{}个场景对象", selection.members.len()); return;
@@ -323,7 +344,8 @@ pub(crate) fn sync_gltf_browser_rows(
     editor: Res<SceneEditorState>,        // 编辑器打开时才刷新可见行。
     session: Res<EditorAuthoringSession>,
     state: Res<EditorGltfBrowserState>, // 公开扁平条目与当前选择。
-    view: (Option<Res<PlacementTreeDrag>>, Option<Res<feathrise_editor_ui::localization::EditorLocale>>, TreeView),
+    view: (Option<Res<PlacementTreeDrag>>, Option<Res<feathrise_editor_ui::localization::EditorLocale>>, TreeView,
+        Option<Res<super::TreeReveal>>),
     multi_selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     asset_server: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
@@ -388,7 +410,7 @@ pub(crate) fn sync_gltf_browser_rows(
         }
         return; // 隐藏UI无需重复写文本和样式。
     }
-    let (drag, locale, asset) = view;
+    let (drag, locale, asset, reveal) = view;
     let asset_active = asset.path().is_some();
     let main_glb = (!asset_active).then(|| main_glb_draft(&editor, &session)).flatten();
     let motion = main_glb.map(|draft| &draft.motion);
@@ -413,10 +435,13 @@ pub(crate) fn sync_gltf_browser_rows(
     *presented_scope = Some(scope);
     let mut start = 0;
     if let (Ok((mut viewport, mut scroll)), Ok(mut content)) = (layouts.0.single_mut(), layouts.1.single_mut()) {
-        if scope_changed || viewport.is_added() || scroll.is_changed() {
+        let reveal_index = reveal.as_ref().and_then(|reveal| {
+            if asset_active { reveal.inner_index() } else { reveal.scene_inner_index(main_rows) }
+        });
+        if scope_changed || viewport.is_added() || scroll.is_changed() || reveal_index.is_some() {
             // 换场景回到顶部，展开、折叠及热更新只钳制既有滚动位置。
             let mut position = (*scroll).clone();
-            fit_scene_object_list_in_height(total_rows, height, scene_changed, None,
+            fit_scene_object_list_in_height(total_rows, height, scene_changed, reveal_index,
                 &mut viewport, &mut content, &mut position);
             if scroll.0 != position.0 {
                 *scroll = position;

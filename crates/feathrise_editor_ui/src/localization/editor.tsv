@@ -933,12 +933,31 @@ project.save.done	保存成功	Saved
 project.save.failed	保存失败	Save Failed
 project.save.pending	正在保存…	Saving…
 tooltip.controls.branch	展开 / 收起	Expand / Collapse
+tooltip.controls.tree_follow	跟随视口选择	Follow Viewport Selection
+tooltip.controls.tree_follow_help	开启后，在三维视口选中对象时展开其所在分支并定位到对应树行。	Reveal objects in the tree when selected in the 3D viewport.
+tooltip.controls.tree_search	查找场景对象	Find Scene Objects
+tooltip.controls.tree_search_help	按名称查找当前场景中的对象，选择结果可定位到树行。	Find objects by name and reveal the chosen result in the tree.
+tooltip.controls.tree_full_name	完整名称	Full Name
+scene.tree.search_hint	输入对象名称或 GLB 文件名	Enter an object or GLB file name
+scene.tree.search_pending	正在查找…	Searching…
+scene.tree.search_empty	未找到匹配对象	No matching objects
+scene.tree.branch_expand	展开全部子级	Expand All Descendants
+scene.tree.branch_collapse_others	收起其他分支	Collapse Other Branches
+scene.tree.batch_show	显示所选	Show Selected
+scene.tree.batch_hide	隐藏所选	Hide Selected
+scene.tree.batch_lock	锁定所选	Lock Selected
+scene.tree.batch_unlock	解锁所选	Unlock Selected
+scene.tree.batch_move	移动到文件夹…	Move to Folder…
+scene.tree.batch_move_prompt	移动到文件夹（留空移到根目录）	Folder (leave empty for root)
+scene.tree.batch_missing_folder	找不到目标文件夹，请检查名称	Folder not found. Check its name.
 tooltip.controls.branch_help	点击箭头或图标展开或收起，点击名称选中。	Click the arrow or icon to expand or collapse. Click the name to select.
 tooltip.controls.include	参与场景	Include in Scene
 tooltip.controls.visibility	编辑器显示	Editor Visibility
 tooltip.controls.lock	锁定 / 解锁	Lock / Unlock
 tooltip.controls.include_help	勾选表示参与场景；点击切换。会写入场景，可撤销；锁定时需先解锁。	Toggle inclusion in the saved scene. The change is undoable. Unlock the object first if it is locked.
-tooltip.controls.visibility_help	眼睛表示显示，划线表示隐藏；只影响编辑器显示，保留场景参与状态和碰撞。	Toggle visibility in the editor. Scene inclusion and collision are separate.
+tooltip.controls.visibility_help	左键切换显示。右键只显示该对象或分支。	Left-click to toggle visibility. Right-click to isolate this object or branch.
+tooltip.controls.tree_visibility_root_help	左键切换当前树的整体显示。右键恢复全部显示。	Left-click to toggle visibility for this tree. Right-click to show everything.
+tooltip.controls.tree_visibility_mixed_help	左键显示文件夹内所有对象。右键只显示此分支。	Left-click to show all objects in this folder. Right-click to isolate this branch.
 tooltip.controls.lock_help	闭锁时禁止修改网格，仍可选中查看；再次点击解锁。	Lock the mesh against editing. Locked meshes can still be selected and inspected.
 tooltip.controls.top	从上方观察当前场景，保留当前位置与投影模式。	View the current scene from above, keeping the current position and projection.
 tooltip.controls.front	切换到前方观察方向，不修改场景或所选对象。	Switch to the front view of the current scene.

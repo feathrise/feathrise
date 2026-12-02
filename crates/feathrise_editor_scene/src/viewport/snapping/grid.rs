@@ -138,15 +138,16 @@ pub(crate) fn draw_grid(
             && !transform.relocation_armed()
         {
             (None, false)
-        } else if selection.members.len() > 1 && selection.ready_for(&session) {
-            (Some(selection.center), false)
+        } else if selection.members.len() > 1 {
+            (selection.ready_for_viewport(&session).then_some(selection.center), false)
         } else {
             browser
                 .selected_placement_id
                 .as_deref()
                 .and_then(|id| browser.placement_record_index(id, session.placement_structure_revision))
                 .and_then(|index| draft.placements.placements.get(index))
-                .filter(|record| browser.selected_placement_id.as_deref() == Some(record.id.as_str()))
+                .filter(|record| record.editor.selectable()
+                    && browser.selected_placement_id.as_deref() == Some(record.id.as_str()))
                 .map(|record| (Some(Vec3::from_array(record.translation)), record.building_preset_id.is_some()))
                 .unwrap_or((None, false))
         };

@@ -114,7 +114,7 @@ pub(crate) fn poll_layer_candidates(
     mut locked_scene: Local<Option<feathrise_scene_content::SceneId>>, // confirm_terrain没有候选身份时，也不能把primary选中项带到另一场景。
     mut vegetation_visibility_revision: Local<u64>,
     category_visibility: Option<Res<LayerCategoryVisibility>>,
-    mut previous_category_visibility: Local<Option<([bool; 2], u64)>>,
+    mut previous_category_visibility: Local<Option<([bool; 2], u64, bool)>>,
     multi_selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     subscenes: super::subscenes::PickInputs,
     mut terrains: Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
@@ -126,14 +126,16 @@ pub(crate) fn poll_layer_candidates(
     let visible_categories = session.draft.as_ref().map_or([true; 2], |draft| {
         [false, true].map(|vegetation| layer_categories::preview_visible(draft, category_visibility.as_deref(), vegetation))
     });
-    let visible_state = (visible_categories, category_visibility.as_deref().map_or(0, LayerCategoryVisibility::water_revision));
+    let subscenes_hidden = session.draft.as_ref().is_some_and(|draft|
+        category_visibility.as_deref().is_some_and(|eyes| eyes.subscenes_hidden(&draft.scene_id)));
+    let visible_state = (visible_categories, category_visibility.as_deref().map_or(0, LayerCategoryVisibility::water_revision), subscenes_hidden);
     let category_changed = previous_category_visibility.replace(visible_state).is_some_and(|old| old != visible_state);
     if *vegetation_visibility_revision != visible_revision || category_changed {
         *vegetation_visibility_revision = visible_revision;
         state.freeze_selection();
         state.candidates.clear();
         state.ui_revision = state.ui_revision.wrapping_add(1);
-    } // 撤销旧命中票据，保留正式的场景树选择。
+    } // 眼睛变化立即撤销尚未确认的水域、植被与子场景命中，保留正式的场景树选择。
     let ready = state.task.as_mut().and_then(check_ready); // 关闭也回收完成任务。
     let ready_identity = ready.as_ref().and_then(|_| state.task_identity.take());
     if ready.is_some() {
@@ -290,7 +292,9 @@ pub(crate) fn poll_layer_candidates(
     if key != request.identity {
         return;
     } // 等待期间切换场景/换代的点击失败关闭。
-    if matches!(filter, SelectionFilter::All | SelectionFilter::Placements) && !subscenes.capture(&key.scene_id, &mut request.subscenes) {
+    // Clipmap 后台命中不走 Bevy 的可见性过滤，隐藏时不采集子场景来源。
+    if !subscenes_hidden && matches!(filter, SelectionFilter::All | SelectionFilter::Placements)
+        && !subscenes.capture(&key.scene_id, &mut request.subscenes) {
         state.request = Some(request); return;
     }
     let draft = session.draft.as_ref().expect("身份已校验草稿"); // 与key来自同一借用。

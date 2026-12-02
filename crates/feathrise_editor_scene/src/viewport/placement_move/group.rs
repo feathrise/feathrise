@@ -75,7 +75,7 @@ pub(super) fn handle_group(
                 .terrain_content
                 .is_none_or(|old| terrain_content == Some(old))
             && selection.as_ref().is_some_and(|selection| {
-                selection.revision == drag.selection_revision && selection.ready_for(session)
+                selection.revision == drag.selection_revision && selection.ready_for_viewport(session)
             })
             && session
                 .draft
@@ -190,7 +190,7 @@ pub(super) fn handle_group(
                             for member in &mut members {
                                 member.position = drag.transformed_position(member.position);
                             }
-                            selection.publish(members, session);
+                            selection.republish(members, session, None);
                         }
                         drag.delta = Vec3::ZERO; // 选择缓存已原子更新，标记和手柄不再重复叠加预览位移。
                         drag.rotation = Quat::IDENTITY;
@@ -336,7 +336,7 @@ pub(super) fn handle_group(
     if !context.mode.mode.transforms_placement() {
         return true;
     }
-    if !available || !selection.ready_for(session) || state.owns_mouse || context.pointer_over_ui()
+    if !available || !selection.ready_for_viewport(session) || state.owns_mouse || context.pointer_over_ui()
     {
         return true;
     }

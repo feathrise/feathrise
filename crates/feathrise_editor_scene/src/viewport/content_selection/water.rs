@@ -275,10 +275,14 @@ pub(super) fn select_water_surface(
     viewport_selection: &mut EditorViewportSelectionState,
     selected_water: &mut SelectedWaterViewportState,
     sidebars: &mut SceneEditorSidebarState,
+    candidates: &mut super::LayerCandidateState,
+    terrain: Option<&feathrise_scene_content::TerrainId>,
 ) -> bool {
     if &surface.scene_id != scene_id {
         return false; // 跨场景残留水面不能改变当前草稿选择。
     }
+    candidates.clear(); // 水面吸取接管后取消旧作者候选与迟到结果。
+    candidates.viewport_tree_selection = None;
     let kind = water_feature_kind(surface.kind); // 统一marker类别是唯一映射来源。
     if let Err(error) = activate_water_feature(editor, water, kind, &surface.layer_id) {
         editor.status = format!("视口命中的水域对象已变化：{error}"); // 热更边界不任选同类数组项。
@@ -290,6 +294,13 @@ pub(super) fn select_water_surface(
     selected_placement.clear_click_sequence(); // 旧摆放点击不能跨水域选择组成双击。
     viewport_selection.clear_vegetation_selection(); // 水域精确覆盖接管植被整层密度覆盖。
     sidebars.reveal_scene_properties();
+    let index = match kind {
+        WaterAuthoringFeatureKind::StillWater => editor.selected_water_layer,
+        WaterAuthoringFeatureKind::River => editor.selected_water_river,
+        WaterAuthoringFeatureKind::Waterfall => editor.selected_waterfall,
+    };
+    candidates.record_viewport_tree_selection(scene_id, terrain,
+        Some(LayerTarget::Water(kind, surface.layer_id.clone())), Some(index));
 
     let (kind_name, label) = selected_water_label(water, editor, kind); // 激活后按真实数组索引取得作者名称。
     editor.status = format!("已从视口吸取{kind_name}：{label}；本次Ctrl+左键未修改作者数据");

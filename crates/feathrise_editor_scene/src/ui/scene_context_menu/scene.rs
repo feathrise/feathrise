@@ -3,8 +3,8 @@
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{
-    components::*, resources::SceneContextMenuState, systems::{MenuContext, valid_target},
-    types::{SceneMenuAction, SceneObjectTarget},
+    components::*, resources::SceneContextMenuState, systems::{MenuContext, MenuRows, valid_target},
+    types::{SceneMenuAction, MenuTarget},
 };
 use crate::{authoring::EditorAuthoringSession, components::SceneEditorRoot, resources::SceneEditorState,
     ui::{asset_context_menu::helpers::sized_menu_rect, menu_style::{self, PANEL_BORDER, PANEL_INSET, ROW_HEIGHT}, theme as colors}};
@@ -43,10 +43,9 @@ fn spawn_actions(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, creatio
 }
 
 fn available_actions<'a>(
-    target: &'a SceneObjectTarget, session: &'a EditorAuthoringSession, creation: bool,
+    target: &'a MenuTarget, session: &'a EditorAuthoringSession, creation: bool,
 ) -> impl Iterator<Item = SceneMenuAction> + 'a {
-    SceneMenuAction::panel_actions(creation).filter(move |action|
-        action.is_creation_child(target) == creation && target.menu_has(*action, session))
+    SceneMenuAction::panel_actions(creation).filter(move |action| target.shows(*action, session, creation))
 }
 
 /// 子菜单与主菜单相邻一个边框像素。窄窗口优先留给父菜单更多命中面积。
@@ -116,7 +115,7 @@ pub(super) fn setup(
                                     },
                                 ))
                                 .with_children(|rename| {
-                                    label(rename, &font, "名称", colors::TEXT_PRIMARY);
+                                    rename.spawn((RenameLabel, menu_style::label(Text::new("名称"), &font, colors::TEXT_PRIMARY)));
                                     rename
                                         .spawn((
                                             InteractionButton,
@@ -185,7 +184,7 @@ pub(super) fn sync(
     editor: Res<SceneEditorState>,
     mut menu: ResMut<SceneContextMenuState>,
     rows: Query<
-        (Entity, &SceneObjectRow, &Node, &UiInteraction),
+        MenuRows,
         (
             Without<Backdrop>,
             Without<Popup>,
@@ -244,10 +243,9 @@ pub(super) fn sync(
         ),
     >,
     mut focus: ResMut<bevy::input_focus::InputFocus>,
-    inputs: Query<Entity, With<RenameInput>>,
+    (inputs, rename_label): (Query<Entity, With<RenameInput>>, Query<Entity, With<RenameLabel>>),
 ) {
-    let valid = context.enabled(&editor)
-        && menu.target.as_ref().is_some_and(|target| valid_target(target, &editor, &context, &rows));
+    let valid = menu.target.as_ref().is_some_and(|target| valid_target(target, &editor, &context, &rows));
     if !valid && menu.target.is_some() {
         menu.target = None;
         menu.renaming = false;
@@ -257,7 +255,7 @@ pub(super) fn sync(
         }
     }
     let reset_scroll = std::mem::take(&mut menu.bypass_change_detection().reset_scroll);
-    let target = menu.target.as_ref().map(|target| &target.object);
+    let target = menu.target.as_ref();
     let locale = locale.as_deref().copied().unwrap_or_default();
     let count = target.map_or(0, |target| available_actions(target, &context.session, false).count());
     let desired = if menu.renaming {
@@ -285,7 +283,7 @@ pub(super) fn sync(
             .then(|| (creation_submenu_rect(main, viewport, top, Vec2::new(CREATION_WIDTH, height)), height))
     });
     if menu.creating && creation.is_none() { menu.creating = false; }
-    let target = menu.target.as_ref().map(|target| &target.object);
+    let target = menu.target.as_ref();
     for (mut node, backdrop, side, scroll) in &mut panels {
         let rect = if side { creation.map(|(rect, _)| rect) } else { valid.then_some(main) };
         let display = if rect.is_some() { Display::Flex } else { Display::None };
@@ -317,6 +315,12 @@ pub(super) fn sync(
         if node.display != display {
             node.display = display;
         }
+    }
+    if menu.renaming && let Ok(entity) = rename_label.single() && let Ok(mut text) = texts.get_mut(entity) {
+        let label = locale.editor_label(if menu.name_action == Some(SceneMenuAction::BatchMoveFolder) {
+            "移动到文件夹（留空移到根目录）"
+        } else { "名称" });
+        if text.0 != label { text.0 = label.into(); }
     }
     for (entity, action, interaction, mut node, mut background, mut border, children, disabled, side) in
         &mut items
@@ -353,7 +357,7 @@ pub(super) fn sync(
         border.set_if_neq(outline);
         for child in children {
             if let Ok(mut text) = texts.get_mut(*child) {
-                let label = target.map_or("", |target| locale.editor_label(action.0.label(target)));
+                let label = target.map_or("", |target| locale.editor_label(action.0.label(target.source().map(|source| &source.object))));
                 if text.0 != label {
                     text.0 = label.into();
                 }

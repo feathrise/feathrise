@@ -10,7 +10,8 @@ use crate::authoring::placement_participation;
 use crate::authoring::{EditorAuthoringSession, EditorCommand};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::{
-    gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, PlacementTreeToggle, SceneEditorGltfBrowserRow},
+    gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, PlacementTreeToggle, SceneEditorGltfBrowserRow, TreeEyePress},
+    scene_layers::SceneLayerEyesRequest,
     scene_sidebar::TreeRowToggle,
 };
 use crate::viewport::content_selection::LayerCandidateState;
@@ -53,21 +54,28 @@ pub(super) fn advance_management(
     {
         return Err("对象世界姿态已变化，已取消选择文件夹成员".into());
     }
-    let total = match &pending.targets {
-        ObjectTargets::Indices(indices) => indices.len(),
-        ObjectTargets::Group(_) => draft.placements.placements.len(),
-    };
+    let total = pending.targets.len(draft.placements.placements.len());
     let end = (pending.cursor + METADATA_PER_FRAME).min(total);
     while pending.cursor < end {
-        let index = match &pending.targets {
-            ObjectTargets::Indices(indices) => indices[pending.cursor],
-            ObjectTargets::Group(_) => pending.cursor,
+        let (index, expected) = match &pending.targets {
+            ObjectTargets::Indices(indices) => (indices[pending.cursor], None),
+            ObjectTargets::Frozen(members) => {
+                let (index, id) = &members[pending.cursor];
+                (*index, Some(id.as_str()))
+            }
+            ObjectTargets::Group(_) | ObjectTargets::All | ObjectTargets::Isolate { .. } => (pending.cursor, None),
         };
         let record = draft
             .placements
             .placements
             .get(index)
             .ok_or("管理对象下标已经失效")?;
+        if let Some(expected) = expected {
+            if record.id != expected { return Err("批量操作的对象已变化，请重新选择".into()); }
+            if matches!(pending.action, ObjectAction::AssignGroup | ObjectAction::Ungroup) && record.editor.locked {
+                return Err("请先解锁对象，再批量移动到文件夹".into());
+            }
+        }
         pending.cursor += 1;
         if pending.action == ObjectAction::RenameFolder && record.editor.group == pending.name {
             return Err("已存在同名文件夹".into());
@@ -106,6 +114,17 @@ pub(super) fn advance_management(
             pending.flag = !current_flag(pending.action, record);
             pending.flag_set = true; // 目录以首个成员冻结共同目标，后续帧和成员不能各自反转。
         }
+        let hidden = match &mut pending.targets {
+            ObjectTargets::Isolate { target, matched } => {
+                let keep = match target {
+                    IsolationTarget::Placement(selected) => index == *selected,
+                    IsolationTarget::Folder(group) => draft.object_folders.contains_member(group, &record.editor.group),
+                };
+                *matched |= keep;
+                !keep
+            }
+            _ => pending.flag,
+        };
         let mut next = record.editor.as_ref().clone();
         match pending.action {
             ObjectAction::Rename => next.name = pending.name.clone(),
@@ -113,7 +132,7 @@ pub(super) fn advance_management(
             ObjectAction::AssignGroup => next.group = pending.group.clone(),
             ObjectAction::Ungroup => next.group.clear(),
             ObjectAction::ToggleParticipation => placement_participation::set_participation(&mut next, pending.flag)?,
-            ObjectAction::ToggleHidden => next.hidden = pending.flag,
+            ObjectAction::ToggleHidden => next.hidden = hidden,
             ObjectAction::ToggleLocked => next.locked = pending.flag,
             _ => return Err("无效的对象管理动作".into()),
         }
@@ -155,12 +174,12 @@ pub(super) fn adopt_management(
     {
         return Err("作者版本已经变化，未应用任何对象管理数据".into());
     }
-    let total = match &pending.targets {
-        ObjectTargets::Indices(indices) => indices.len(),
-        ObjectTargets::Group(_) => draft.placements.placements.len(),
-    };
+    let total = pending.targets.len(draft.placements.placements.len());
     if pending.cursor != total {
         return Err("场景对象尚未收集完成，未应用任何管理数据".into());
+    }
+    if matches!(pending.targets, ObjectTargets::Isolate { matched: false, .. }) {
+        return Err("要单独显示的对象或文件夹已变化".into());
     }
     let count = pending.changes.len();
     let folder = match &pending.targets {
@@ -304,6 +323,7 @@ pub(super) fn handle_objects(
     ),
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     tree: (Query<&SceneEditorGltfBrowserRow>, Query<(&Node, Option<&ChildOf>)>),
+    (mut tree_eye, mut layer_eyes): (Option<ResMut<TreeEyePress>>, Option<ResMut<SceneLayerEyesRequest>>),
     mut previews: ParticipationPreviews,
 ) {
     let (mouse, moving, batch) = guards;
@@ -354,7 +374,9 @@ pub(super) fn handle_objects(
                 }
                 Ok(true) => {
                     let protects_objects = match pending.action {
-                        ObjectAction::ToggleHidden | ObjectAction::ToggleLocked => pending.flag,
+                        // 树多选保留身份，才能在相同选集上再次显示或解锁。视口的旧选择照常取消。
+                        ObjectAction::ToggleHidden | ObjectAction::ToggleLocked =>
+                            pending.flag && !selection.is_tree_selection(),
                         ObjectAction::ToggleParticipation => !pending.flag,
                         _ => false,
                     };
@@ -362,6 +384,15 @@ pub(super) fn handle_objects(
                         .any(|member| pending.metadata.contains_key(&member.id));
                     match adopt_management(&mut pending, &mut session, &mut editor) {
                         Ok((count, retired, metadata)) => {
+                            // 摆放完整采用后才刷新根眼并发布图层动作；没有摆放差额时图层仍须更新。
+                            if let Some(update) = pending.tree_eye.take() {
+                                if let Some(eye) = tree_eye.as_deref_mut() {
+                                    eye.set_suppressed(&update.target.scene_id, update.suppressed);
+                                }
+                                if let Some(layers) = layer_eyes.as_deref_mut() {
+                                    layers.0 = Some((update.target, update.layer));
+                                }
+                            }
                             state.publish_metadata(&session, metadata);
                             if count != 0 {
                                 state.write_metadata(&mut session, &browser, Some((&mut previews, &mut preview_budget)));
@@ -506,11 +537,23 @@ pub(super) fn handle_objects(
     let direct = buttons.2.iter().find_map(|(entity, click, button, parent)| {
         if !click.is_clicked() || !crate::viewport::modes::controls_visible(entity, &tree.1) { return None; }
         let row = tree.0.get(parent.parent()).ok()?;
-        let targets = match button.target(&browser, &session, row)? {
-            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => ObjectTargets::Indices(vec![
-                browser.placement_record_index(placement_id, session.placement_structure_revision)?,
-            ]),
-            EditorGltfBrowserEntryKind::Group { name, .. } => ObjectTargets::Group(name.clone()),
+        let (targets, desired_flag) = match button.target(&browser, &session, row)? {
+            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => (
+                ObjectTargets::Indices(vec![
+                    browser.placement_record_index(placement_id, session.placement_structure_revision)?,
+                ]),
+                None,
+            ),
+            EditorGltfBrowserEntryKind::Group { name, count, toggles, .. } => {
+                // 使用行上已发布的整组状态，混合值的切换方向不受第一个成员影响。
+                let desired_flag = match button.kind {
+                    TreeRowToggle::Participation if toggles.locked > 0 => return None,
+                    TreeRowToggle::Participation => toggles.participating < *count,
+                    TreeRowToggle::Visibility => toggles.visible == *count,
+                    TreeRowToggle::Lock => toggles.locked < *count,
+                };
+                (ObjectTargets::Group(name.clone()), Some(desired_flag))
+            }
             _ => return None,
         };
         let action = match button.kind {
@@ -518,10 +561,10 @@ pub(super) fn handle_objects(
             TreeRowToggle::Visibility => ObjectAction::ToggleHidden,
             TreeRowToggle::Lock => ObjectAction::ToggleLocked,
         };
-        Some((action, Some(targets)))
+        Some((action, Some(targets), desired_flag))
     });
-    let Some((mut action, direct_targets)) = direct.or_else(|| buttons.0.iter().find_map(|(interaction, button)| {
-        interaction.is_clicked().then_some((button.0, None))
+    let Some((mut action, direct_targets, desired_flag)) = direct.or_else(|| buttons.0.iter().find_map(|(interaction, button)| {
+        interaction.is_clicked().then_some((button.0, None, None))
     })) else {
         return;
     };
@@ -584,6 +627,7 @@ pub(super) fn handle_objects(
             ObjectTargets::Indices(indices) => {
                 draft.placements.placements[indices[0]].editor.group.clone()
             }
+            _ => return, // 由树菜单排队的冻结选集和全场显隐不进入属性按钮的选组流程。
         };
         if group.is_empty() {
             editor.status = "当前对象尚未放入文件夹".into();
@@ -600,9 +644,9 @@ pub(super) fn handle_objects(
             .get(indices[0])
             .map(|record| current_flag(action, record))
             .unwrap_or(false),
-        ObjectTargets::Group(_) => false,
+        _ => false,
     };
-    let flag_set = matches!(targets, ObjectTargets::Indices(_));
+    let flag_set = desired_flag.is_some() || matches!(targets, ObjectTargets::Indices(_));
     state.pending = Some(PendingManagement {
         scene_id: draft.scene_id.clone(),
         document: session.placement_deletions.identity(),
@@ -612,9 +656,10 @@ pub(super) fn handle_objects(
         derived_pose_revision: session.placement_derived_pose_revision,
         targets,
         action,
+        tree_eye: None,
         name: state.name.trim().to_string(),
         group: state.group.trim().to_string(),
-        flag: !flag,
+        flag: desired_flag.unwrap_or(!flag),
         cursor: 0,
         flag_set,
         changes: Vec::new(),

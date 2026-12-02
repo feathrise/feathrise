@@ -44,8 +44,8 @@ impl Destination {
         let Some(group) = self.group.as_deref() else { return Some(true); };
         if let Some(id) = self.folder_id { return Some(draft.object_folders.id_for(group) == Some(id)); }
         // 旧场景的隐式文件夹由已发布摆放索引判断，索引换代时等待完整结果。
-        (browser.document_selection_ready(&self.scene) && browser.placement_index_ready(revision))
-            .then(|| browser.placement_group_names.contains(group))
+        if !browser.document_selection_ready(&self.scene) { return None; }
+        browser.indexed_placement_group(group, revision)
     }
 }
 

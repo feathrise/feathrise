@@ -1,5 +1,6 @@
 //! 场景树右键菜单和双击操作共用冻结的树行身份，作者操作由各自入口处理。
 
+mod batch;
 mod components;
 mod focus;
 mod resources;
@@ -109,10 +110,7 @@ fn queue_visible_scene_action(
     if menu.queued.is_some() {
         return Ok(false);
     }
-    menu.queued = Some((
-        types::MenuTarget { row, object: target.clone() },
-        types::SceneObjectRequest { target, action, name: String::new() },
-    ));
+    menu.queued = Some((types::MenuTarget::author(row, target), action, String::new()));
     Ok(true)
 }
 
@@ -149,17 +147,7 @@ pub fn queue_domain_action_for_validation(
     if menu.queued.is_some() {
         return Ok(false);
     }
-    menu.queued = Some((
-        types::MenuTarget {
-            row,
-            object: target.clone(),
-        },
-        types::SceneObjectRequest {
-            target,
-            action,
-            name: name.into(),
-        },
-    ));
+    menu.queued = Some((types::MenuTarget::author(row, target), action, name.into()));
     Ok(true)
 }
 
@@ -170,12 +158,14 @@ pub struct SceneMenuDispatch;
 
 fn install_controls(app: &mut App) {
     app.init_resource::<SceneContextMenuState>()
+        .add_message::<super::gltf_browser::tree_branches::BranchCommand>()
         .add_message::<bevy::input::mouse::MouseWheel>()
         .add_message::<super::scene_motion::OpenSceneAnimation>()
         .add_systems(
             Update,
             systems::control_menu
                 .after(super::asset_context_menu::AssetMenuInput)
+                .after(super::gltf_browser::TreeEyeInput)
                 .before(
                     super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
                 )
@@ -223,7 +213,7 @@ pub(crate) fn install(app: &mut App) {
     install_controls(app);
     app.add_systems(
         Update,
-        (systems::send_blender_action, systems::reveal_glb_file, systems::queue_main_glb_shape)
+        (systems::send_blender_action, systems::reveal_glb_file, systems::queue_main_glb_shape, batch::dispatch)
             .after(focus::select_target)
             .in_set(SceneMenuDispatch)
             .in_set(crate::SceneEditorSystemSet::Input),

@@ -25,6 +25,7 @@ fn validation_terrain_focus_dispatch_replaces_a_previous_model_selection() {
         .insert_resource(browser).init_resource::<SceneContextMenuState>()
         .init_resource::<TerrainObjectsEditorState>().init_resource::<LayerCandidateState>()
         .init_resource::<ButtonInput<MouseButton>>().init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<crate::ui::gltf_browser::tree_branches::BranchCommand>()
         .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>();
     app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     app.world_mut().spawn((super::super::SceneObjectRow(Some(target)), Node::default(), feathrise_editor_ui::UiInteraction::None));

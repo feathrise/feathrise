@@ -53,6 +53,21 @@ pub(crate) fn selected<'a>(
     (Some(&object.id) == state.selected.as_ref()).then_some(object)
 }
 
+pub(super) fn set_hidden(editor: &mut SceneEditorState, state: &mut TerrainObjectsEditorState,
+    id: &feathrise_scene_content::TerrainId, hidden: bool) {
+    // 行眼睛和右键共用同一显隐入口，视口绘制与拾取读取同一快照。
+    let viewport_hidden = std::sync::Arc::make_mut(&mut editor.terrain_hidden);
+    if hidden {
+        state.hidden.insert(id.clone());
+        viewport_hidden.insert(id.clone());
+        editor.status = "已隐藏编辑器网格；场景参与状态和碰撞保持有效".into();
+    } else {
+        state.hidden.remove(id);
+        viewport_hidden.remove(id);
+        editor.status = "已恢复网格在编辑器中的显示".into();
+    }
+}
+
 pub(crate) fn start(
     session: &mut EditorAuthoringSession,
     editor: &mut SceneEditorState,
@@ -151,7 +166,6 @@ pub(super) fn input(
     mut state: ResMut<TerrainObjectsEditorState>,
     buttons: Query<(&EditorButtonClick, &ActionButton, Option<&RowAction>, Option<&LodRowBinding>, Option<&LodActionBinding>), Changed<EditorButtonClick>>,
     mut candidates: ResMut<crate::viewport::LayerCandidateState>,
-    mut visibility: ResMut<feathrise_scene::TerrainObjectEditorVisibility>,
     sidebar: Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
     gate: PanelWorkspaceGate,
 ) {
@@ -252,16 +266,8 @@ pub(super) fn input(
             Action::Visible => {
                 if let Some(object) = selected(&session, &state) {
                     let id = object.id.clone();
-                    if state.hidden.remove(&id) {
-                        std::sync::Arc::make_mut(&mut editor.terrain_hidden).remove(&id);
-                        visibility.hidden.remove(&id);
-                        editor.status = "已恢复网格在编辑器中的显示".into();
-                    } else {
-                        state.hidden.insert(id.clone());
-                        std::sync::Arc::make_mut(&mut editor.terrain_hidden).insert(id.clone());
-                        visibility.hidden.insert(id);
-                        editor.status = "已隐藏编辑器网格；场景参与状态和碰撞保持有效".into();
-                    }
+                    let hidden = !state.hidden.contains(&id);
+                    set_hidden(&mut editor, &mut state, &id, hidden);
                 }
                 None
             }

@@ -5,12 +5,13 @@ use crate::{
     authoring::{EditorAuthoringSession, placement_deletion::PlacementDeletionIdentity, placement_participation},
     resources::SceneEditorState,
     ui::{
-        scene_objects::{SceneObjectState, effective_metadata, effective_participation},
+        scene_objects::{SceneObjectState, effective_metadata},
         scene_sidebar::{
             TreeRowToggle, load_tree_branch_images, load_tree_toggle_images, sync_tree_branch_icon, sync_tree_toggle_icon,
             tree_branch_fill, tree_toggle_colors,
         },
         tooltips::{EditorTooltipTarget, TooltipAction},
+        theme as colors,
     },
 };
 use bevy::{prelude::*, ui::InteractionDisabled};
@@ -70,10 +71,11 @@ fn published_index(
     row.entry_index
 }
 
-#[derive(Component)]
+#[derive(Clone, Component)]
 pub(crate) struct PlacementTreeToggle {
     pub(crate) kind: TreeRowToggle,
     binding: Option<RowBinding>,
+    asset_binding: Option<(u64, usize)>,
 }
 
 /// 独立小箭头复用虚拟行的释放身份校验。
@@ -97,7 +99,7 @@ impl PlacementTreeExpander {
 
 impl PlacementTreeToggle {
     pub(super) fn new(kind: TreeRowToggle) -> Self {
-        Self { kind, binding: None }
+        Self { kind, binding: None, asset_binding: None }
     }
 
     pub(crate) fn target<'a>(
@@ -110,20 +112,12 @@ impl PlacementTreeToggle {
     }
 }
 
-fn representative<'a>(
+fn placement<'a>(
     browser: &EditorGltfBrowserState, session: &'a EditorAuthoringSession, kind: &EditorGltfBrowserEntryKind,
 ) -> Option<&'a ScenePlacementRecord> {
-    let (index, id) = match kind {
-        EditorGltfBrowserEntryKind::Placement { placement_id, .. } => (
-            browser.placement_record_index(placement_id, session.placement_structure_revision)?,
-            placement_id.as_str(),
-        ),
-        EditorGltfBrowserEntryKind::Group { first_member: Some(index), .. } => (
-            *index, browser.signature.get(*index)?.placement_id.as_str(),
-        ),
-        _ => return None,
-    };
-    session.draft.as_ref()?.placements.placements.get(index).filter(|record| record.id == id)
+    let EditorGltfBrowserEntryKind::Placement { placement_id, .. } = kind else { return None; };
+    let index = browser.placement_record_index(placement_id, session.placement_structure_revision)?;
+    session.draft.as_ref()?.placements.placements.get(index).filter(|record| &record.id == placement_id)
 }
 
 pub(crate) fn sync(
@@ -133,14 +127,16 @@ pub(crate) fn sync(
     session: Res<EditorAuthoringSession>,
     objects: Res<SceneObjectState>,
     server: Res<AssetServer>,
-    asset: crate::ui::asset_preview::gltf_tree::TreeView,
+    (asset, preview, asset_eyes, root_eyes): (crate::ui::asset_preview::gltf_tree::TreeView,
+        Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
+        Option<Res<crate::ui::asset_preview::tree_eyes::AssetTreeEyes>>, Option<Res<super::TreeEyePress>>),
     mut images: Local<Option<[Handle<Image>; 6]>>,
     mut arrow_images: Local<Option<[Handle<Image>; 2]>>,
     rows: Query<(&SceneEditorGltfBrowserRow, Option<&crate::ui::asset_preview::gltf_tree::Slot>, Has<super::SceneTreeRootRow>)>,
     mut buttons: Query<(
         Entity, &ChildOf, &Children, &mut PlacementTreeToggle, &mut Node,
         Option<&mut EditorButtonClick>, &UiInteraction, Has<InteractionDisabled>,
-        &mut BackgroundColor, &mut BorderColor,
+        &mut BackgroundColor, &mut BorderColor, Option<&mut EditorTooltipTarget>,
     ), Without<PlacementTreeExpander>>,
     mut expanders: Query<(
         Entity, &ChildOf, &Children, &mut PlacementTreeExpander, Option<&mut EditorButtonClick>,
@@ -154,31 +150,76 @@ pub(crate) fn sync(
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
         && editor.scene_switch_confirmation.is_none() && !session.saving && objects.accepts_commands()
         && session.draft.as_ref().is_some_and(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
-    for (entity, parent, children, mut toggle, mut node, mut click, interaction, disabled, mut fill, mut border) in &mut buttons {
-        let Ok((row, _, _)) = rows.get(parent.parent()) else { continue; };
+    for (entity, parent, children, mut toggle, mut node, mut click, interaction, disabled, mut fill, mut border, tooltip) in &mut buttons {
+        let Ok((row, slot, root)) = rows.get(parent.parent()) else { continue; };
         let kind = row.entry_index.and_then(|index| browser.entries.get(index)).map(|entry| &entry.kind);
-        let show = asset.path().is_none() && matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. }));
+        let asset_open = asset.path().is_some();
+        let asset_state = if asset_open && toggle.kind == TreeRowToggle::Visibility {
+            asset_eyes.as_deref().zip(preview.as_deref()).and_then(|(eyes, preview)| {
+                let (revision, raw, ..) = slot?.bound?;
+                if revision != asset.revision() { return None; }
+                if root { eyes.root_state(&asset, preview) }
+                else { eyes.row_state(&asset, preview, raw).map(|visible| (visible, false)) }
+            })
+        } else { None };
+        let scene_root = (!asset_open && root && toggle.kind == TreeRowToggle::Visibility)
+            .then(|| session.draft.as_ref()).flatten();
+        let show = if asset_open { root && toggle.kind == TreeRowToggle::Visibility || asset_state.is_some() }
+            else { scene_root.is_some() || matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. })) };
         let display = if show { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
-        let record = kind.and_then(|kind| representative(&browser, &session, kind));
-        let index = if show && ready && record.is_some() { published_index(&browser, &session, row) } else { None };
-        RowBinding::sync(&mut toggle.binding, &session, row, index.map(BranchTarget::Entry), click.as_deref_mut());
+        let record = kind.and_then(|kind| placement(&browser, &session, kind));
         let metadata = record.map(|record| effective_metadata(Some(&objects), &session, record));
-        let available = index.is_some() && (toggle.kind != TreeRowToggle::Participation
-            || placement_participation::available() && metadata.is_some_and(|metadata| !metadata.locked));
+        let (active, mixed, locked) = match kind {
+            _ if asset_open => asset_state.map_or((false, false, false), |(active, mixed)| (active, mixed, false)),
+            _ if scene_root.is_some() => {
+                let hidden = scene_root.zip(root_eyes.as_deref()).is_some_and(|(draft, eyes)| eyes.suppressed(&draft.scene_id));
+                (!hidden, false, false)
+            }
+            Some(EditorGltfBrowserEntryKind::Group { count, toggles, .. }) => {
+                let on = match toggle.kind {
+                    TreeRowToggle::Participation => toggles.participating,
+                    TreeRowToggle::Visibility => toggles.visible,
+                    TreeRowToggle::Lock => toggles.locked,
+                };
+                (on > 0, on > 0 && on < *count, toggles.locked > 0)
+            }
+            _ => (metadata.is_some_and(|metadata| match toggle.kind {
+                TreeRowToggle::Participation => placement_participation::participates(metadata),
+                TreeRowToggle::Visibility => !metadata.hidden,
+                TreeRowToggle::Lock => metadata.locked,
+            }), false, metadata.is_some_and(|metadata| metadata.locked)),
+        };
+        let target = if show && ready && !asset_open {
+            if scene_root.is_some() { Some(BranchTarget::MainGlb) }
+            else if record.is_some() || matches!(kind, Some(EditorGltfBrowserEntryKind::Group { .. })) {
+                published_index(&browser, &session, row).map(BranchTarget::Entry)
+            } else { None }
+        } else { None };
+        RowBinding::sync(&mut toggle.binding, &session, row, target, click.as_deref_mut());
+        let asset_binding = asset_state.and_then(|_| slot?.bound.map(|(rev, raw, ..)| (rev, raw)));
+        if toggle.asset_binding != asset_binding {
+            toggle.asset_binding = asset_binding;
+            if let Some(mut click) = click { click.invalidate(); }
+        }
+        let available = asset_binding.is_some() || target.is_some()
+            && (toggle.kind != TreeRowToggle::Participation || placement_participation::available() && !locked);
         if available == disabled {
             let mut entity = commands.entity(entity);
             if available { entity.remove::<InteractionDisabled>(); }
             else { entity.insert(InteractionDisabled); }
         }
-        let active = match toggle.kind {
-            TreeRowToggle::Participation => record.is_some_and(|record| effective_participation(Some(&objects), &session, record)),
-            TreeRowToggle::Visibility => metadata.is_some_and(|metadata| !metadata.hidden),
-            TreeRowToggle::Lock => metadata.is_some_and(|metadata| metadata.locked),
-        };
-        let (color, outline) = tree_toggle_colors(available, active, *interaction);
+        // 下划线与提示共同区分混合状态，仍保留每个开关对应的图标。
+        let edge = UiRect::bottom(px(if mixed { 2 } else { 0 }));
+        if node.border != edge { node.border = edge; }
+        let (color, mut outline) = tree_toggle_colors(available, active && !mixed, *interaction);
+        if mixed { outline = BorderColor::all(colors::TEXT_ACCENT); }
         fill.set_if_neq(color);
         border.set_if_neq(outline);
+        if let Some(mut tooltip) = tooltip {
+            let action = if mixed { TooltipAction::SceneTreeMixed(toggle.kind) } else { toggle.kind.tooltip() };
+            if tooltip.0 != action { tooltip.0 = action; }
+        }
         if let Some(icon) = children.first() && let Ok(mut image) = icons.get_mut(*icon) {
             sync_tree_toggle_icon(toggle.kind, active, images, &mut image);
         }

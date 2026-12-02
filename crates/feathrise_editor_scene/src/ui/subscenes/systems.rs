@@ -202,18 +202,23 @@ pub(super) fn sync(mut commands: Commands, editor: Res<SceneEditorState>, sessio
         Query<&mut Node, (With<ListContent>, Without<ListViewport>)>),
     mut branches: Query<&mut Node, (With<SceneBranch>, Without<Row>, Without<ListViewport>, Without<ListContent>)>,
     identities: (Local<Option<(Option<feathrise_scene_content::SceneId>, u64, usize)>>,
-        Local<Option<(Option<feathrise_scene_content::SceneId>, Option<SceneInstanceId>, usize)>>)) {
-    let (mut presented_scope, mut list_identity) = identities;
+        Local<Option<(Option<feathrise_scene_content::SceneId>, Option<SceneInstanceId>, usize)>>,
+        Option<Res<crate::ui::gltf_browser::TreeReveal>>)) {
+    let (mut presented_scope, mut list_identity, tree_reveal) = identities;
     let scene_id = session.draft.as_ref().map(|draft| draft.scene_id.clone());
     if state.scene_id != scene_id { state.scene_id = scene_id; state.selected = None; state.list_start = 0; }
     let references = transform.as_ref().and_then(|state| state.preview(&session)).map(|value| value.as_ref()).or_else(|| session.draft.as_ref().map(|draft| draft.manifest.subscenes.as_ref())).unwrap_or(&[]);
     let identity = (state.scene_id.clone(), state.selected.clone(), references.len());
     let reset = list_identity.as_ref().is_none_or(|old| old.0 != identity.0);
     // 只有正式选择变化才定位；滚动查看其他行不会被旧选中项拉回。
-    let reveal = (list_identity.as_ref() != Some(&identity)).then(|| state.selected.as_ref()
-        .and_then(|id| references.iter().position(|record| &record.id == id))).flatten();
+    let requested = tree_reveal.as_ref().and_then(|reveal| {
+        let (scene, crate::ui::scene_context_menu::SceneObjectKey::Subscene { index, id }) = reveal.object()? else { return None; };
+        (state.scene_id.as_ref() == Some(scene) && references.get(*index).is_some_and(|record| &record.id == id)).then_some(*index)
+    });
+    let reveal = requested.or_else(|| (list_identity.as_ref() != Some(&identity)).then(|| state.selected.as_ref()
+        .and_then(|id| references.iter().position(|record| &record.id == id))).flatten());
     if let (Ok((mut viewport, mut scroll)), Ok(mut content)) = (lists.0.single_mut(), lists.1.single_mut()) {
-        if list_identity.as_ref() != Some(&identity) || scroll.is_changed() {
+        if requested.is_some() || list_identity.as_ref() != Some(&identity) || scroll.is_changed() {
             // 稳定帧不重写布局，滚动与结构变化只更新固定可见窗口。
             let start = crate::ui::list_layout::fit_scene_object_list(
                 references.len(), reset, reveal, &mut viewport, &mut content, &mut scroll);

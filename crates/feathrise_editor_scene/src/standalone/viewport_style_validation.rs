@@ -20,10 +20,12 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 use feathrise_scene::{
-    ScenePlacementInstance, ScenePlacementPrimitiveVisual, TerrainObjectInstance,
+    DynamicSceneTerrainPrimitive, ScenePlacementInstance, ScenePlacementPrimitiveVisual, SubsceneActive,
+    SubsceneInstance,
     author_view::{GridView, ShadingView},
 };
 use feathrise_scene_content::{EditableMeshGeometry, ScenePlacementRecord, TerrainId};
+use feathrise_scene_core::residency::{SceneInstanceDetached, SceneInstanceOwner};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -527,8 +529,19 @@ fn select_fixture_object(world: &mut World, record: &ScenePlacementRecord) -> bo
 }
 
 fn ground_is_hidden(world: &mut World, ground: &TerrainId, hidden: bool) -> bool {
-    world.resource::<SceneEditorState>().terrain_hidden.contains(ground) == hidden
-        && world.query::<(&TerrainObjectInstance, &Visibility)>().iter(world).any(|(instance, visibility)| {
-            &instance.definition.id == ground && (*visibility == Visibility::Hidden) == hidden
-        })
+    let editor = world.resource::<SceneEditorState>();
+    if editor.terrain_hidden.contains(ground) != hidden { return false; }
+    let map = editor.selected_scene_id.clone();
+    // 地形实例容器还承载水域和植被，验收实际地形网格的传播显隐。
+    let mut draws = world.query_filtered::<(&SceneInstanceOwner, &InheritedVisibility),
+        (With<DynamicSceneTerrainPrimitive>, Without<SceneInstanceDetached>)>();
+    let mut visible = None;
+    for (owner, draw) in draws.iter(world) {
+        let Some(instance) = world.get::<SubsceneInstance>(owner.0) else { continue; };
+        if Some(&instance.path.root_scene_id) == map.as_ref() && instance.path.instances.is_empty()
+            && instance.path.terrain_id.as_ref() == Some(ground) && world.get::<SubsceneActive>(instance.batch).is_some() {
+            visible = Some(visible.unwrap_or(false) || draw.get());
+        }
+    }
+    visible == Some(!hidden)
 }

@@ -36,7 +36,7 @@ const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
 
 fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -48,7 +48,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || mode == "environment")
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -648,6 +648,9 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     if is_scene_tree_glb_mode(mode) {
         return run_scene_tree_glb(&root, work, target, control, steps, mode);
     }
+    if mode == "follow" {
+        return run_scene_tree_follow(&root, work, target, control, steps);
+    }
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(&root, target, &output, control, mode)?;
     let proof = &observed["author_save"];
@@ -893,6 +896,72 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     }
     let screenshot = read_author_screenshot(&output.join("native-editor.png"))?;
     steps.push(json!({"stage":"saved_source_node_reopened_in_original_editor","passed":true,"report":reopened,"screenshot":screenshot}));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>) -> Result<(), String> {
+    use feathrise_scene_content::read_scene_placements;
+
+    const BATCH_MEMBERS: [&str; 2] = ["scene-tree-group-0", "scene-tree-group-2"];
+    const BATCH_GROUP: &str = "定位父文件夹";
+    let assets = root.join("assets");
+    let relative = fixture::MODEL_SURFACE_SOURCE;
+    let scene = assets.join(relative);
+    let source = assets.join("scene/probe.glb");
+    let original = fs::read(&source).map_err(|error| error.to_string())?;
+    let before = fs::read(&scene).map_err(|error| error.to_string())?;
+    let output = work.join("editor-1");
+    let (_, observed) = save_scene_tree(root, target, &output, control, "follow")?;
+    let proof = &observed["author_save"]["scene_tree"]["startup"]["follow"];
+    if ["off_did_not_expand", "parents_expanded_and_scrolled", "off_preserved_scroll",
+        "magnifier_opened", "ctrl_f_opened_same_dialog"].into_iter().any(|key| proof[key] != true)
+        || proof["search_revealed_placement"] != "sample-model"
+        || proof["asset"]["disabled_kept_collapsed"] != true || proof["asset"]["mesh_selected"] != "ProjectAssetQuad"
+    { return Err(format!("场景树跟随与查找缺少原窗口回执：{proof}")); }
+    let eyes = &proof["scene_root_eye"];
+    if ["hide_all", "individual_show", "right_eye_isolate", "restore_all"]
+        .into_iter().any(|key| eyes[key] != true)
+    { return Err(format!("场景树全隐、复显或独显缺少原窗口回执：{eyes}")); }
+    if proof["asset"]["scene0_eye"] != true || proof["asset"]["search_selected_node"] != "CoordinateParent" {
+        return Err(format!("普通 GLB 缺少公共树查找、眼睛或正式网格显隐回执：{}", proof["asset"]));
+    }
+    let management = &proof["management"];
+    if ["expanded_descendants", "collapsed_other_branches", "ctrl_toggle_and_shift_range", "undo_and_redo"]
+        .into_iter().any(|key| management[key] != true)
+        || management["batch_transactions"] != 5 || management["batch_group"] != BATCH_GROUP
+        || management["batch_members"] != json!(BATCH_MEMBERS)
+    { return Err(format!("场景树分支操作或批量管理缺少原窗口回执：{management}")); }
+    let saved = fs::read(&scene).map_err(|error| error.to_string())?;
+    let before = read_scene_placements(&before, relative)?;
+    let after = read_scene_placements(&saved, relative)?;
+    // 预计只保存两份摆放的目标归属，逐条回读正式 GLB 验证其它记录和字段。
+    let expected = before.placements.iter().cloned().map(|mut record| {
+        if BATCH_MEMBERS.contains(&record.id.as_str()) {
+            std::sync::Arc::make_mut(&mut record.editor).group = BATCH_GROUP.to_owned();
+        }
+        record
+    });
+    if after.placements.len() != before.placements.len() + 1
+        || expected.into_iter().any(|record| !after.placements.contains(&record))
+        || fs::read(&source).map_err(|error| error.to_string())? != original
+    { return Err("实窗保存结果缺少批量归属，或意外改动了既有摆放及源 GLB".into()); }
+    let follow = read_author_screenshot(&output.join("scene-tree-follow.png"))?;
+    let search = read_author_screenshot(&output.join("scene-tree-search.png"))?;
+    let asset = read_author_screenshot(&output.join("scene-tree-asset-follow.png"))?;
+    let batch = read_author_screenshot(&output.join("scene-tree-batch-menu.png"))?;
+    steps.push(json!({"stage":"scene_tree_follow_and_search_in_original_editor","passed":true,
+        "report":observed,"follow_screenshot":follow,"search_screenshot":search,
+        "asset_follow_screenshot":asset,"batch_menu_screenshot":batch}));
+
+    let reopened = reopen_tree(root, target, &work.join("editor-2"), control, Some("follow"))?;
+    let proof = &reopened["current_author_document"]["reopened_source_node"];
+    if proof["follow_off"] != true || proof["nested_parent"] != BATCH_GROUP
+        || proof["batch_group"] != BATCH_GROUP || proof["batch_members"] != json!(BATCH_MEMBERS)
+        || reopened["author_save_requested"] != false
+        || fs::read(&scene).map_err(|error| error.to_string())? != saved
+    { return Err(format!("重开后定位开关、文件夹层级或批量移动的网格状态不符：{proof}")); }
+    steps.push(json!({"stage":"reopen_scene_tree_follow_fixture","passed":true,"report":reopened}));
     Ok(())
 }
 

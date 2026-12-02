@@ -19,6 +19,21 @@ pub(crate) use scene_menu::bind_scene_menu_rows;
 pub(crate) use row_controls::{PlacementTreeExpander, PlacementTreeToggle, sync as sync_gltf_row_toggles};
 mod projection; // 逻辑组的有界根投影，不改变真实实例层级。
 mod row_controls; // 摆放与逻辑组共享固定行池的箭头和三种开关。
+mod tree_reveal; // 视口跟随与对象查找共用祖先展开和滚动。
+mod tree_search;
+mod tree_range;
+pub(crate) mod tree_branches;
+mod tree_visibility;
+pub(crate) use tree_visibility::{SceneTreeEyeUpdate, TreeEyeInput, TreeEyePress};
+pub(crate) use tree_range::TreeModifiers;
+pub(crate) use tree_reveal::{TreeReveal, matches_object};
+pub(crate) fn install_tree_navigation(app: &mut App) {
+    tree_reveal::install(app);
+    tree_search::install(app);
+    tree_range::install(app);
+    tree_branches::install(app);
+    tree_visibility::install(app);
+}
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque}; // 路径缓存、展开需求与有界加载队列。
 
@@ -105,7 +120,10 @@ impl EditorGltfMeshSelection {
 /// 一条固定行可显示的场景树节点类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EditorGltfBrowserEntryKind {
-    Group { name: String, collapsed: bool, expandable: bool, count: usize, first_member: Option<usize> },
+    Group {
+        name: String, collapsed: bool, expandable: bool, count: usize, first_member: Option<usize>,
+        toggles: GroupToggleSummary,
+    },
     /// 一个已摆放GLB实例根，有子网格时由独立箭头展开或收起。
     Placement {
         /// 草稿中的稳定实例ID。
@@ -123,6 +141,14 @@ pub(crate) enum EditorGltfBrowserEntryKind {
     SourceAnimation { placement_id: String, clip_index: usize },
     /// 作者数据仍有水体语义、但当前Ready GLB已删除或改名的稳定网格身份。
     MissingWaterBinding,
+}
+
+/// 已发布文件夹中各开关打开的成员数，含折叠的后代。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GroupToggleSummary {
+    pub(crate) visible: usize,
+    pub(crate) locked: usize,
+    pub(crate) participating: usize,
 }
 
 /// 右栏对crate其余作者功能公开的一条扁平场景树记录。
@@ -384,7 +410,7 @@ impl EditorGltfBrowserState {
         valid // 调用方据此显示可编辑或重复ID失败诊断。
     }
 
-    /// 视口或标签恢复只同步网格选择；树的展开状态属于作者显式操作。
+    /// 同步网格选择；只有已开启跟随的视口确认会另外提交一次树定位。
     pub(crate) fn select_mesh_from_viewport(
         &mut self,
         mut selection: EditorGltfMeshSelection,
@@ -409,22 +435,29 @@ impl EditorGltfBrowserState {
                 if !self.expanded_groups.remove(name) { self.expanded_groups.insert(name.clone()); }
             }
             EditorGltfBrowserEntryKind::Placement { placement_id, expandable: true, .. } => {
-                let Some(path) = self.placement_asset_paths.get(placement_id) else { return; };
-                if self.expanded_placements.remove(placement_id) {
-                    if let Some(count) = self.asset_demand_counts.get_mut(path) {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 { self.asset_demand_counts.remove(path); }
-                    }
-                } else {
-                    self.expanded_placements.insert(placement_id.clone());
-                    let count = self.asset_demand_counts.entry(path.clone()).or_default();
-                    *count = count.saturating_add(1); // 同一文件的展开实例共享原Scene0强句柄。
-                }
-                self.asset_demand_changes.insert(path.clone()); // Tasks按原固定路径预算收拢需求。
+                let id = placement_id.clone();
+                if !self.set_placement_expanded(&id, !self.expanded_placements.contains(&id)) { return; }
             }
             _ => return,
         }
         entries::request_visible_entries_rebuild(self);
+    }
+
+    /// 手动开合及按目标展开必须登记同一条 Scene0 需求，调用方成批变更后再请求投影。
+    fn set_placement_expanded(&mut self, id: &str, expanded: bool) -> bool {
+        let Some(path) = self.placement_asset_paths.get(id) else { return false; };
+        if expanded {
+            if !self.expanded_placements.insert(id.to_owned()) { return false; }
+            *self.asset_demand_counts.entry(path.clone()).or_default() += 1;
+        } else {
+            if !self.expanded_placements.remove(id) { return false; }
+            if let Some(count) = self.asset_demand_counts.get_mut(path) {
+                *count = count.saturating_sub(1);
+                if *count == 0 { self.asset_demand_counts.remove(path); }
+            }
+        }
+        self.asset_demand_changes.insert(path.clone());
+        true
     }
 
     pub(crate) fn is_main_glb_selected(&self, scene: &feathrise_scene_content::SceneId) -> bool {
@@ -463,6 +496,11 @@ impl EditorGltfBrowserState {
     /// 返回当前完整结构代次中的唯一作者记录下标；在途签名尚未发布时拒绝旧索引。
     pub(crate) fn placement_index_ready(&self, revision: u64) -> bool {
         self.observation.placement_structure_revision == revision && self.signature_build.is_none()
+    }
+
+    /// 旧场景的隐式组也能作为目标文件夹，使用已发布的索引避免同步扫描摆放。
+    pub(crate) fn indexed_placement_group(&self, name: &str, revision: u64) -> Option<bool> {
+        self.placement_index_ready(revision).then(|| self.placement_group_names.contains(name))
     }
 
     pub(crate) fn placement_record_index(

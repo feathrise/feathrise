@@ -114,6 +114,7 @@ fn fixture() -> Fixture {
             ..default()
         })
         .init_resource::<SceneContextMenuState>()
+        .add_message::<crate::ui::gltf_browser::tree_branches::BranchCommand>()
         .init_resource::<InputFocus>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<ButtonInput<KeyCode>>()
@@ -468,6 +469,8 @@ fn scene_menu_freezes_right_clicked_object_and_waits_for_the_whole_mouse_release
         .target
         .as_ref()
         .unwrap()
+        .source()
+        .unwrap()
         .object
         .clone();
     choose(&mut test, SceneMenuAction::Copy);
@@ -781,7 +784,7 @@ fn glb_creation_submenu_opens_on_hover_and_dispatches_with_the_frozen_row() {
     hover(&mut test.app, None);
     assert_eq!(test.app.world().get::<Node>(side).unwrap().display, Display::Flex);
     assert_eq!(test.app.world().get::<Node>(side).unwrap().top, px(initial_top - 20.));
-    let target = test.app.world().resource::<SceneContextMenuState>().target.as_ref().unwrap().object.clone();
+    let target = test.app.world().resource::<SceneContextMenuState>().target.as_ref().unwrap().source().unwrap().object.clone();
     choose(&mut test, SceneMenuAction::NewGlbPlane);
     test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
     step(&mut test.app);

@@ -681,7 +681,8 @@ fn multi_rectangle_selects_both_origins_and_shift_click_toggle_does_not_dirty_sc
     app.world_mut()
         .resource_scope(|world, mut selection: Mut<PlacementSelectionSet>| {
             selection
-                .click(member, true, world.resource::<EditorAuthoringSession>())
+                .click(member, true, world.resource::<EditorAuthoringSession>(),
+                    world.get_resource::<crate::ui::scene_objects::SceneObjectState>())
                 .unwrap();
         });
     assert_eq!(

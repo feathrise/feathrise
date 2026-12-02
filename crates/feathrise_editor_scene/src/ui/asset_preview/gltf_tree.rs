@@ -18,6 +18,7 @@ use bevy::{
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use feathrise_editor_animation_model::types::SkeletonMapping;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -59,6 +60,20 @@ struct Work {
     task: Task<Option<Rows>>,
 }
 
+enum SelectionEdit {
+    Range { start: usize },
+    Remove { index: usize },
+    Insert { index: usize },
+}
+
+struct PendingSelection {
+    revision: u64,
+    target: usize,
+    edit: SelectionEdit,
+    count: usize,
+    rows: Vec<usize>,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct TreeState {
     last_central_glb: Option<u64>,
@@ -68,10 +83,145 @@ pub(crate) struct TreeState {
     revision: u64,
     scroll_revision: u64,
     selected_row: Option<usize>,
+    selected_rows: Arc<Vec<usize>>,
+    selection_anchor: Option<usize>,
+    pending_selection: Option<PendingSelection>,
+    queued_toggles: VecDeque<usize>,
     root_collapsed: bool,
+    branch_edit: Option<data::BranchEdit>,
 }
 
 impl TreeState {
+    /// 资产行的名称与父路径来自完整结构，包括被折叠隐藏的行。
+    pub(crate) fn search_len(&self) -> Option<usize> { Some(self.result()?.as_ref().ok()?.len()) }
+
+    pub(crate) fn search_failed(&self) -> bool { self.result().is_some_and(Result::is_err) }
+
+    pub(crate) fn search_label(&self, raw: usize, locale: EditorLocale) -> Option<String> {
+        self.result()?.as_ref().ok()?.get(raw).map(|row| label(row, locale).0)
+    }
+
+    pub(crate) fn full_name(&self, raw: usize) -> Option<&str> {
+        let name = self.result()?.as_ref().ok()?.get(raw)?.name.source();
+        (!name.is_empty()).then_some(name)
+    }
+
+    pub(crate) fn extended_search_name(&self, raw: usize) -> Option<&str> {
+        self.result()?.as_ref().ok()?.get(raw)?.name.extended_search()
+    }
+
+    pub(crate) fn search_path(&self, raw: usize) -> Option<String> {
+        self.ancestor_path(raw, data::Name::caption)
+    }
+
+    pub(crate) fn full_path(&self, raw: usize) -> Option<String> {
+        self.ancestor_path(raw, data::Name::source)
+    }
+
+    fn ancestor_path(&self, raw: usize, name: fn(&data::Name) -> &str) -> Option<String> {
+        let tree = self.result()?.as_ref().ok()?;
+        tree.get(raw)?;
+        let mut parts = Vec::new();
+        let mut ancestor = tree.parent(raw);
+        while let Some(parent) = ancestor {
+            let name = name(&tree.get(parent)?.name);
+            if !name.is_empty() { parts.push(name); }
+            ancestor = tree.parent(parent);
+        }
+        parts.reverse();
+        Some(parts.join(" / "))
+    }
+
+    pub(crate) fn reveal_raw(&mut self, revision: u64, raw: usize, select: bool) -> Option<usize> {
+        if self.revision != revision { return None; }
+        let visible = self.result_mut()?.as_mut().ok()?.reveal(raw)?;
+        self.branch_edit = None;
+        self.root_collapsed = false;
+        if select { self.select_rows(raw, visible, crate::ui::gltf_browser::TreeModifiers::default()); }
+        self.revision = self.revision.wrapping_add(1);
+        Some(visible)
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected_row = None;
+        self.selected_rows = Arc::default();
+        self.selection_anchor = None;
+        self.pending_selection = None;
+        self.queued_toggles.clear();
+    }
+
+    fn select_rows(&mut self, raw: usize, visible: usize, modifiers: crate::ui::gltf_browser::TreeModifiers) {
+        self.discard_stale_selection();
+        if modifiers.range
+            && let Some(tree) = self.result().and_then(|result| result.as_ref().ok())
+            && let Some(anchor) = self.selection_anchor.and_then(|anchor| tree.visible_position(anchor))
+        {
+            let (start, end) = (anchor.min(visible), anchor.max(visible));
+            let count = end - start + 1;
+            self.queued_toggles.clear();
+            self.pending_selection = Some(PendingSelection {
+                revision: self.revision, target: raw, edit: SelectionEdit::Range { start },
+                count, rows: Vec::with_capacity(count),
+            });
+            self.advance_selection();
+        } else if modifiers.toggle {
+            self.selection_anchor = Some(raw);
+            self.queued_toggles.push_back(raw);
+            if self.pending_selection.is_none() { self.advance_selection(); }
+        } else {
+            self.pending_selection = None;
+            self.queued_toggles.clear();
+            self.selected_row = Some(raw);
+            self.selected_rows = Arc::new(vec![raw]);
+            self.selection_anchor = Some(raw);
+        }
+    }
+
+    fn discard_stale_selection(&mut self) {
+        if self.pending_selection.as_ref().is_some_and(|work| work.revision != self.revision) {
+            self.pending_selection = None;
+            self.queued_toggles.clear();
+        }
+    }
+
+    fn advance_selection(&mut self) {
+        self.discard_stale_selection();
+        let Some(mut work) = self.pending_selection.take().or_else(|| {
+            let target = self.queued_toggles.pop_front()?;
+            let (edit, count) = match self.selected_rows.binary_search(&target) {
+                Ok(index) => (SelectionEdit::Remove { index }, self.selected_rows.len() - 1),
+                Err(index) => (SelectionEdit::Insert { index }, self.selected_rows.len() + 1),
+            };
+            Some(PendingSelection { revision: self.revision, target, edit, count, rows: Vec::with_capacity(count) })
+        }) else { return; };
+        let Some(Ok(tree)) = self.result() else { return; };
+        // 只收集当前展开后真正可见的行。树顺序始终按原始索引递增，整组选完后一次发布。
+        let start = work.rows.len();
+        let budget = match work.edit {
+            SelectionEdit::Range { .. } => crate::ui::gltf_browser::MAX_GLTF_ENTRY_ROWS_PER_FRAME,
+            // Ctrl 只复制紧凑的原行序号，不遍历层级，使用现有字节拷贝预算。
+            _ => crate::ui::gltf_browser::MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME / std::mem::size_of::<usize>(),
+        };
+        let end = (start + budget).min(work.count);
+        for cursor in start..end {
+            let raw = match work.edit {
+                SelectionEdit::Range { start } => tree.visible_at(start + cursor),
+                SelectionEdit::Remove { index } => self.selected_rows.get(cursor + usize::from(cursor >= index)).copied(),
+                SelectionEdit::Insert { index } if cursor == index => Some(work.target),
+                SelectionEdit::Insert { index } => self.selected_rows.get(cursor - usize::from(cursor > index)).copied(),
+            };
+            let Some(raw) = raw else { return; };
+            work.rows.push(raw);
+        }
+        if end != work.count {
+            self.pending_selection = Some(work);
+            return;
+        }
+        self.selected_row = work.rows.binary_search(&work.target).ok().map(|_| work.target)
+            .or_else(|| work.rows.last().copied());
+        self.selected_rows = Arc::new(work.rows);
+    }
+
     fn result(&self) -> Option<&Rows> {
         let (source, rows) = self.complete.as_ref()?;
         (Some(&*source) == self.selected.as_ref()).then_some(rows)
@@ -112,7 +262,7 @@ impl TreeState {
     pub(crate) fn mapped_focus_node(&self, mapping: &SkeletonMapping) -> Option<usize> {
         let row = self.result()?.as_ref().ok()?.get(self.selected_row?)?;
         matches!(row.kind, data::Kind::Node | data::Kind::Joint)
-            .then(|| mapping.names.get(&row.name).copied()).flatten()
+            .then(|| mapping.names.get(row.name.source()).copied()).flatten()
     }
 }
 
@@ -157,7 +307,7 @@ fn weight_pick(row: &data::Row) -> Option<super::weights::TreePick> {
     }
 }
 
-fn current_source(
+pub(super) fn current_source(
     state: &TreeState, documents: &DocumentState, media: &AssetPreviewWorkspace,
     preview: &AssetPreviewState, workspace: &VegetationPresetEditorState,
 ) -> bool {
@@ -166,6 +316,18 @@ fn current_source(
     state.last_central_glb == media.expanded.as_ref().map(|entry| entry.id)
         && preview.selected_path.as_deref() == Some(path)
         && state.selected.as_ref().map(Source::key) == Some((documents.asset_root(), path, model.generation))
+}
+
+/// 用已采用树的后台索引查找真实网格，绑定当前资源和虚拟树版本。
+impl TreeState {
+    pub(super) fn viewport_mesh_row(&self, target: super::model_selection::MeshTarget) -> Option<(u64, usize)> {
+        let tree = self.result()?.as_ref().ok()?;
+        let raw = match target {
+            super::model_selection::MeshTarget::SceneNode(node) => tree.scene_mesh_row(node)?,
+            super::model_selection::MeshTarget::Primitive(mesh) => tree.mesh_row(mesh)?,
+        };
+        Some((self.revision, raw))
+    }
 }
 
 pub(super) fn weight_row_input(
@@ -206,7 +368,7 @@ impl AnimationBoneRows<'_> {
         }
         match self {
             Self::Direct => Some(row.index),
-            Self::Mapped(mapping) => mapping.names.get(&row.name).copied(),
+            Self::Mapped(mapping) => mapping.names.get(row.name.source()).copied(),
         }
     }
 }
@@ -315,8 +477,9 @@ fn update(
         });
         state.revision = state.revision.wrapping_add(1);
         state.scroll_revision = state.scroll_revision.wrapping_add(1);
-        state.selected_row = None;
+        state.clear_selection();
         state.root_collapsed = false;
+        state.branch_edit = None;
     }
 
     let mut stale = None;
@@ -332,12 +495,15 @@ fn update(
             state.complete = work.source.zip(result);
             state.revision = state.revision.wrapping_add(1);
             state.scroll_revision = state.scroll_revision.wrapping_add(1);
-            state.selected_row = None;
+            state.clear_selection();
         } else {
             stale = result;
         }
     }
     if state.complete.as_ref().map(|(source, _)| source.key()) == wanted && stale.is_none() {
+        if state.pending_selection.is_some() || !state.queued_toggles.is_empty() {
+            state.advance_selection();
+        }
         return;
     }
     let previous = state.complete.take();
@@ -421,13 +587,14 @@ fn label(row: &data::Row, locale: EditorLocale) -> (String, Color) {
             true,
         ),
     };
-    if !row.name.is_empty() {
+    let name = row.name.caption();
+    if !name.is_empty() {
         if matches!(row.kind, Node) {
-            title.clone_from(&row.name);
+            title.clear();
         } else {
             title.push_str(" · ");
-            title.push_str(&row.name);
         }
+        title.push_str(name);
     }
     if let Some((count, zh, en)) = count {
         use std::fmt::Write;
@@ -459,6 +626,9 @@ pub(crate) struct TreeView<'w> {
     state: Option<Res<'w, TreeState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
     workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    preview: Option<Res<'w, AssetPreviewState>>,
+    documents: Option<Res<'w, DocumentState>>,
+    hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     weights: Option<Res<'w, super::weights::WeightEditor>>,
     animation: Option<Res<'w, super::animation::AnimationEditorState>>,
@@ -477,9 +647,79 @@ impl TreeView<'_> {
         central_glb(self.media.as_deref()?, self.workspace.as_ref()?.active_tab)
     }
     pub(crate) fn state(&self) -> Option<&TreeState> { self.state.as_deref() }
+
+    pub(crate) fn menu_active(&self, editor: &SceneEditorState) -> bool {
+        let (Some(state), Some(documents), Some(media), Some(preview), Some(workspace)) = (
+            self.state(), self.documents.as_deref(), self.media.as_deref(), self.preview.as_deref(), self.workspace.as_deref(),
+        ) else { return false; };
+        tree_input_allowed(editor, self.hosted.as_deref()) && current_source(state, documents, media, preview, workspace)
+    }
+
+    pub(crate) fn menu_branch(&self, (revision, raw): (u64, usize)) -> bool {
+        self.state().is_some_and(|state| state.revision == revision && state.branch_edit.is_none()
+            && state.result().and_then(|result| result.as_ref().ok()).is_some_and(|tree|
+                if raw == usize::MAX { !tree.is_empty() } else { tree.has_children(raw) }))
+    }
+
+    pub(crate) fn menu_row(&self, (revision, raw): (u64, usize)) -> bool {
+        self.state().is_some_and(|state| state.revision == revision && state.branch_edit.is_none()
+            && state.result().and_then(|result| result.as_ref().ok()).is_some_and(|tree|
+                raw == usize::MAX || tree.get(raw).is_some()))
+    }
     pub(crate) fn revision(&self) -> u64 { self.state().map_or(0, |state| state.revision) }
     pub(crate) fn scroll_revision(&self) -> u64 { self.state().map_or(0, |state| state.scroll_revision) }
     pub(crate) fn collapsed(&self) -> bool { self.state().is_some_and(|state| state.root_collapsed) }
+
+    pub(crate) fn multi_selection(&self) -> Option<Arc<Vec<usize>>> {
+        let state = self.state()?;
+        (state.pending_selection.is_none() && state.queued_toggles.is_empty() && state.selected_rows.len() > 1)
+            .then(|| Arc::clone(&state.selected_rows))
+    }
+
+    /// 眼睛只控制普通 GLB 画布，绑骨、修权和接管预览的动画继续管理各自实体。
+    pub(super) fn eye_source(&self) -> Option<u64> {
+        let state = self.state()?;
+        let sidebar = self.sidebar.as_ref()?;
+        if matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging)
+            || sidebar.right == EditorRightSidebarTab::Assets && self.animation.as_ref().is_some_and(|animation|
+                animation_rows(state, animation, self.binding.as_deref()).is_some())
+        {
+            return None;
+        }
+        state.result()?.as_ref().ok()?;
+        current_source(state, self.documents.as_deref()?, self.media.as_deref()?,
+            self.preview.as_deref()?, self.workspace.as_deref()?).then_some(state.scroll_revision)
+    }
+
+    pub(crate) fn eye_node(&self, raw: usize) -> Option<(usize, usize)> {
+        let tree = self.state()?.result()?.as_ref().ok()?;
+        if !tree.is_scene_zero_row(raw) { return None; }
+        let row = tree.get(raw)?;
+        // 网格和挂载它的节点使用同一个真实渲染目标。
+        let node = match row.kind {
+            data::Kind::Mesh(_) => tree.parent(raw)?,
+            _ => raw,
+        };
+        let row = tree.get(node)?;
+        matches!(row.kind, data::Kind::Node | data::Kind::Joint).then_some((node, row.index))
+    }
+
+    pub(super) fn selection_eye_nodes<'a>(&'a self, rows: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
+        let tree = self.state().and_then(TreeState::result).and_then(|result| result.as_ref().ok());
+        // 选集按原始行号升序，Scene0 是首段。未装入预览的其他场景无需遍历。
+        rows.iter().copied()
+            .take_while(move |&raw| tree.is_some_and(|tree| tree.is_scene_zero_row(raw)))
+            .filter_map(|raw| self.eye_node(raw).map(|(_, node)| node))
+    }
+
+    pub(crate) fn eye_ancestors(&self, raw: usize) -> impl Iterator<Item = usize> + '_ {
+        let tree = self.state().and_then(TreeState::result).and_then(|result| result.as_ref().ok());
+        std::iter::successors(tree.map(|_| raw), move |&raw| tree?.parent(raw))
+            .filter_map(move |raw| {
+                let row = tree?.get(raw)?;
+                matches!(row.kind, data::Kind::Node | data::Kind::Joint).then_some(row.index)
+            })
+    }
     pub(crate) fn root_selected(&self, editor: &SceneEditorState) -> bool {
         self.path().is_some_and(|path| editor.selected_asset.as_deref() == Some(path))
             && self.state().is_some_and(|state| state.selected_row.is_none())
@@ -510,7 +750,7 @@ impl TreeView<'_> {
         let animation_rows = animation.and_then(|animation| animation_rows(state, animation, self.binding.as_deref()));
         let active = animation.and_then(|animation| animation.current()).and_then(|session| session.selected_node);
         let selected = selected || animation_rows.as_ref().and_then(|rows| rows.node(row)).is_some_and(|node| Some(node) == active)
-            || (!weights_active && animation_rows.is_none() && state.selected_row == Some(raw));
+            || (!weights_active && animation_rows.is_none() && state.selected_rows.binary_search(&raw).is_ok());
         Some(VisibleRow { raw, depth: row.depth, selected, icon: icon(row, tree.is_collapsed(raw)) })
     }
     pub(crate) fn label(&self, raw: usize, locale: EditorLocale) -> Option<(String, Color)> {
@@ -537,15 +777,19 @@ pub(crate) struct TreeInput<'w> {
     hosted: Option<Res<'w, crate::workbench::WorkbenchModel>>,
 }
 
+fn tree_input_allowed(editor: &SceneEditorState, host: Option<&crate::workbench::WorkbenchModel>) -> bool {
+    editor.open && !editor.close_requested && !editor.new_scene_dialog_open
+        && editor.scene_switch_confirmation.is_none() && editor.pending_scene_transition.is_none()
+        && host.is_none_or(|host| host.visible && !host.modal && !host.busy)
+}
+
 impl TreeInput<'_> {
     pub(crate) fn active(&self) -> bool {
         self.media.as_deref().zip(self.workspace.as_ref()).is_some_and(|(media, workspace)|
             central_glb(media, workspace.active_tab).is_some())
     }
     pub(crate) fn allowed(&self, editor: &SceneEditorState) -> bool {
-        editor.open && !editor.close_requested && !editor.new_scene_dialog_open
-            && editor.scene_switch_confirmation.is_none() && editor.pending_scene_transition.is_none()
-            && self.hosted.as_ref().is_none_or(|host| host.visible && !host.modal && !host.busy)
+        tree_input_allowed(editor, self.hosted.as_deref())
     }
     fn current(&self) -> bool {
         let Some((state, media, workspace, preview, documents)) = self.state.as_deref()
@@ -561,16 +805,20 @@ impl TreeInput<'_> {
         if state.last_central_glb != self.media.as_ref().and_then(|media| media.expanded.as_ref().map(|entry| entry.id)) { return; }
         if !slot.bound.is_some_and(|(revision, raw, _, _)| revision == state.revision && raw == usize::MAX) { return; }
         if editor.selected_asset.as_deref() != Some(path) { editor.selected_asset = Some(path.to_owned()); }
-        state.selected_row = None;
+        state.clear_selection();
         sidebar.reveal_asset_properties();
     }
-    pub(crate) fn select(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState) {
+    pub(crate) fn select(&mut self, slot: &Slot, editor: &mut SceneEditorState, sidebar: &mut SceneEditorSidebarState,
+        modifiers: crate::ui::gltf_browser::TreeModifiers) {
         if !self.current() { return; }
         let Some(state) = self.state.as_mut() else { return; };
-        if let Some((revision, index, _, _)) = slot.bound && revision == state.revision
+        if let Some((revision, index, visible, _)) = slot.bound && revision == state.revision
             && state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.get(index)).is_some()
         {
-            state.selected_row = Some(index);
+            let modifiers = if sidebar.right == EditorRightSidebarTab::Weights {
+                crate::ui::gltf_browser::TreeModifiers::default()
+            } else { modifiers };
+            state.select_rows(index, visible, modifiers);
             // 调权的树行同时选择骨骼、网格或蒙皮；其他页面应回到该 GLB 的资产属性。
             if sidebar.right != EditorRightSidebarTab::Weights && let Some(source) = state.selected.as_ref() {
                 if editor.selected_asset.as_deref() != Some(source.path.as_str()) { editor.selected_asset = Some(source.path.clone()); }
@@ -585,7 +833,26 @@ impl TreeInput<'_> {
         if revision != state.revision { return; }
         if index == usize::MAX { state.root_collapsed = !state.root_collapsed; }
         else if !state.result_mut().and_then(|result| result.as_mut().ok()).is_some_and(|tree| tree.toggle(index)) { return; }
+        state.branch_edit = None;
         state.revision = state.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn queue_branch_edit(&mut self, (revision, index): (u64, usize), expand: bool) {
+        if !self.current() { return; }
+        let Some(state) = self.state.as_mut().filter(|state| state.revision == revision) else { return; };
+        let Some(tree) = state.result().and_then(|result| result.as_ref().ok()) else { return; };
+        state.branch_edit = tree.start_branch_edit(index, expand);
+    }
+
+    pub(crate) fn advance_branch_edit(&mut self) {
+        if !self.current() { return; }
+        let Some(state) = self.state.as_mut().filter(|state| state.branch_edit.is_some()) else { return; };
+        let Some(mut edit) = state.branch_edit.take() else { return; };
+        let Some(tree) = state.result_mut().and_then(|result| result.as_mut().ok()) else { return; };
+        let (done, changed) = edit.advance(tree);
+        if changed || state.root_collapsed { state.revision = state.revision.wrapping_add(1); }
+        state.root_collapsed = false;
+        if !done { state.branch_edit = Some(edit); }
     }
 }
 
@@ -681,7 +948,7 @@ mod focus_tests {
     #[test]
     fn focus_target_rejects_stale_generation_and_maps_mesh_rows_to_their_node() {
         let source = Source { root: PathBuf::from("project"), path: "model.glb".into(), generation: 3 };
-        let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
+        let row = |kind, index, depth| data::Row { kind, index, name: default(), depth };
         let rows = data::Tree::new(vec![
             row(data::Kind::Scene, 0, 0), row(data::Kind::Node, 7, 1),
             row(data::Kind::Mesh(2), 4, 2), row(data::Kind::Skin(1), 0, 2),
@@ -704,7 +971,7 @@ mod focus_tests {
 
     #[test]
     fn animation_only_nodes_can_be_selected_from_the_scene_tree() {
-        let row = data::Row { kind: data::Kind::Node, index: 6, name: "RightArm".into(), depth: 2 };
+        let row = data::Row { kind: data::Kind::Node, index: 6, name: data::Name::new("RightArm".into()), depth: 2 };
         assert_eq!(AnimationBoneRows::Direct.node(&row), Some(6));
     }
 }
@@ -733,12 +1000,83 @@ mod selection_tests {
     }
 
     #[test]
+    fn glb_eye_ignores_shared_nodes_in_unmounted_scenes() {
+        let cancel = AtomicBool::new(false);
+        let rows = data::decode(br#"{
+            "scenes":[{"nodes":[0]},{"nodes":[0]}],
+            "nodes":[{"mesh":0}], "meshes":[{"primitives":[{}]}]
+        }"#, &cancel).unwrap();
+        let tree = data::Tree::new(rows, &cancel).unwrap();
+        let source = Source { root: PathBuf::from("project"), path: "model.glb".into(), generation: 1 };
+        let mut world = World::new();
+        world.insert_resource(TreeState { selected: Some(source.clone()), complete: Some((source, Ok(tree))), ..default() });
+        let mut params = bevy::ecs::system::SystemState::<TreeView>::new(&mut world);
+        let view = params.get(&world).unwrap();
+        assert_eq!(view.eye_node(1), Some((1, 0)));
+        assert_eq!(view.eye_node(2), Some((1, 0)));
+        assert_eq!(view.eye_node(4), None);
+        assert_eq!(view.eye_node(5), None);
+        assert!(view.selection_eye_nodes(&[4, 5]).next().is_none());
+        assert!(view.selection_eye_nodes(&[0, 2, 4, 5]).eq([0]));
+    }
+
+    #[test]
+    fn glb_tree_keeps_full_names_and_ancestor_paths_for_details() {
+        let long_name = format!("{}MixedSuffix", "长".repeat(200));
+        let json = serde_json::json!({ "scenes": [{ "nodes": [0] }], "nodes": [
+            { "name": long_name.as_str(), "children": [1] }, { "name": "目标" },
+        ] });
+        let cancel = AtomicBool::new(false);
+        let rows = data::decode(&serde_json::to_vec(&json).unwrap(), &cancel).unwrap();
+        let tree = data::Tree::new(rows, &cancel).unwrap();
+        let source = Source { root: PathBuf::from("project"), path: "model.glb".into(), generation: 1 };
+        let state = TreeState { selected: Some(source.clone()), complete: Some((source, Ok(tree))), ..default() };
+        assert_eq!(state.full_name(1), Some(long_name.as_str()));
+        assert_eq!(state.full_path(2).as_deref(), Some(long_name.as_str()));
+        assert!(state.extended_search_name(1).unwrap().ends_with("mixedsuffix"));
+        assert_eq!(state.search_label(1, EditorLocale::default()).unwrap(), "长".repeat(192));
+    }
+
+    #[test]
+    fn glb_range_selects_visible_rows_and_keeps_queued_ctrl_toggles() {
+        use crate::ui::gltf_browser::{MAX_GLTF_ENTRY_ROWS_PER_FRAME, MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME, TreeModifiers};
+
+        let count = MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME / std::mem::size_of::<usize>() + 32;
+        let rows = (0..count).map(|index| data::Row {
+            kind: if index == 0 { data::Kind::Scene } else { data::Kind::Node },
+            index, name: default(), depth: if index == 2 { 2 } else { usize::from(index != 0) },
+        }).collect();
+        let mut tree = data::Tree::new(rows, &AtomicBool::new(false)).unwrap();
+        assert!(tree.toggle(1));
+        let source = Source { root: PathBuf::from("project"), path: "model.glb".into(), generation: 1 };
+        let mut state = TreeState { selected: Some(source.clone()), complete: Some((source, Ok(tree))), ..default() };
+        state.select_rows(1, 1, TreeModifiers::default());
+        state.select_rows(count - 2, count - 3, TreeModifiers { range: true, ..default() });
+        assert_eq!(state.selected_rows.as_slice(), &[1]);
+        for _ in 0..count.div_ceil(MAX_GLTF_ENTRY_ROWS_PER_FRAME) { state.advance_selection(); }
+        assert_eq!(state.selected_rows.len(), count - 3);
+        assert_eq!(state.selected_row, Some(count - 2));
+        assert!(state.selected_rows.binary_search(&2).is_err(), "折叠的行不在连选范围内");
+
+        let frozen = state.selected_rows.clone();
+        let ctrl = TreeModifiers { toggle: true, ..default() };
+        state.select_rows(1, 1, ctrl);
+        state.select_rows(count - 1, count - 2, ctrl);
+        state.select_rows(3, 2, ctrl);
+        for _ in 0..6 { state.advance_selection(); }
+        assert!(state.pending_selection.is_none() && state.queued_toggles.is_empty());
+        assert_eq!(state.selected_rows.first(), Some(&4));
+        assert_eq!(state.selected_rows.last(), Some(&(count - 1)));
+        assert_eq!(frozen.first(), Some(&1), "右键菜单冻结的旧选集保持原样");
+    }
+
+    #[test]
     fn glb_tree_selection_restores_matching_properties_and_preserves_weight_and_animation_picks() {
         let path = "models/A.glb";
         let documents = DocumentState::default();
         let root = documents.asset_root().to_owned();
         let source = Source { root: root.clone(), path: path.into(), generation: 7 };
-        let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
+        let row = |kind, index, depth| data::Row { kind, index, name: default(), depth };
         let rows = data::Tree::new(vec![
             row(data::Kind::Scene, 0, 0), row(data::Kind::Node, 0, 1),
             row(data::Kind::Mesh(1), 0, 2), row(data::Kind::Skin(1), 0, 2),
