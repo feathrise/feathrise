@@ -44,6 +44,8 @@ impl MainFile {
     pub(super) fn placement_hidden(&self, id: &str) -> bool { self.by_id.get(id) == Some(&None) }
     /// 只有代表摆放本身的节点能执行整摆放命令；其网格和图元仍有自己的文件属性。
     pub(super) fn placement_at(&self, raw: usize) -> Option<&str> { self.by_raw.get(&raw).map(AsRef::as_ref) }
+    pub(crate) fn path(&self) -> &std::path::Path { &self.file.path }
+
     pub(crate) fn clip_properties(&self, raw: usize) -> Option<feathrise_editor_animation_model::request::GlbTreeProperties> {
         self.file.index.properties(raw)
     }
@@ -87,11 +89,11 @@ pub(super) enum MainStep { Row(usize), Skipped, Done }
 
 impl MainRows {
     /// 每次只消费一行或跳过一个已知子树，复用外层每帧的操作预算。
-    pub(super) fn step(&mut self, main: &MainFile, collapsed: impl FnOnce(usize) -> bool, relocate: impl FnOnce(&str) -> bool) -> MainStep {
+    pub(super) fn step(&mut self, main: &MainFile, compact: bool, collapsed: impl FnOnce(usize) -> bool, relocate: impl FnOnce(&str) -> bool) -> MainStep {
         if self.raw >= self.end { return MainStep::Done; }
         let raw = self.raw;
-        let Some(depth) = main.file.index.tree_depth(raw) else {
-            self.raw = main.file.index.tree_next(raw);
+        let Some(depth) = main.file.index.view_depth(raw, compact) else {
+            self.raw = main.file.index.view_next(raw, compact);
             return MainStep::Skipped;
         };
         // 无组的内嵌摆放仍是文件中原位置的节点；显式移入场景文件夹的摆放才转交场景编排。

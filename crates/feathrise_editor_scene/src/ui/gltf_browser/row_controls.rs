@@ -112,16 +112,18 @@ impl PlacementTreeToggle {
     }
 }
 
-fn placement<'a>(
+/// 图标状态和释放共用同一摆放身份，草稿与接管后的对象都走原管理事务。
+pub(crate) fn placement_toggle_record<'a>(
     browser: &EditorGltfBrowserState, session: &'a EditorAuthoringSession, kind: &EditorGltfBrowserEntryKind,
-) -> Option<&'a ScenePlacementRecord> {
+) -> Option<(usize, &'a ScenePlacementRecord)> {
     let placement_id = match kind {
         EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_id.as_str(),
         EditorGltfBrowserEntryKind::FileContent(row) if row.builtin.is_some() => row.main_placement_id(browser)?,
         _ => return None,
     };
     let index = browser.placement_record_index(placement_id, session.placement_structure_revision)?;
-    session.draft.as_ref()?.placements.placements.get(index).filter(|record| record.id == placement_id)
+    let record = session.draft.as_ref()?.placements.placements.get(index)?;
+    (record.id == placement_id).then_some((index, record))
 }
 
 pub(crate) fn sync(
@@ -168,7 +170,7 @@ pub(crate) fn sync(
         } else { None };
         let scene_root = (!asset_open && root && toggle.kind == TreeRowToggle::Visibility)
             .then(|| session.draft.as_ref()).flatten();
-        let record = kind.and_then(|kind| placement(&browser, &session, kind));
+        let record = kind.and_then(|kind| placement_toggle_record(&browser, &session, kind)).map(|(_, record)| record);
         let show = if asset_open { root && toggle.kind == TreeRowToggle::Visibility || asset_state.is_some() }
             else { scene_root.is_some() || record.is_some()
                 || matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. })) };

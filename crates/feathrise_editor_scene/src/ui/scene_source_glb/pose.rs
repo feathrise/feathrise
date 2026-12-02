@@ -59,7 +59,7 @@ impl Control {
 }
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct AdoptNodeSnapshot;
+pub(in crate::ui) struct AdoptNodeSnapshot;
 
 type NodeRead = (Transform, Mat4, SourceMeshProperties, Option<feathrise_editor_animation_model::data::MeshGeometry>, String);
 
@@ -102,6 +102,14 @@ impl Inspector {
     ) -> Option<(&SceneObjectTarget, Transform, &str)> {
         let target = self.editable_target(browser, editor, session)?;
         is_mesh(target).then_some((target, self.pose?, self.content_hash.as_deref()?))
+    }
+
+    /// 引用坐标系可能只支持位置，此时仍需保留源节点的静置旋转和缩放。
+    pub(in crate::ui) fn displays_full_transform(
+        &self, browser: &EditorGltfBrowserState, editor: &SceneEditorState, session: &EditorAuthoringSession,
+    ) -> bool {
+        self.selected_pose(browser, editor, session)
+            .is_some_and(|(_, pose, _)| self.frame.and_then(|frame| frame.pose(pose)).is_some())
     }
 
     pub(super) fn editable_target(

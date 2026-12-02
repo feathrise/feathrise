@@ -50,6 +50,7 @@ struct HostInputs<'w, 's> {
     sidebar: Res<'w, SceneEditorSidebarState>,
     workspace: Res<'w, VegetationPresetEditorState>,
     documents: Res<'w, DocumentState>,
+    shared_commands: Option<Res<'w, Messages<super::documents::RequestDocumentCommand>>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     settings: Option<Res<'w, SceneEditorSettingsState>>,
@@ -71,6 +72,7 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
             .clone_from(&source.editor.selected_asset);
     }
     host.tab = source.workspace.active_tab;
+    host.shared_document_commands = source.shared_commands.is_some();
     host.open = source.editor.open;
     host.closing = source.editor.close_requested;
     host.switching_scene = source.editor.pending_scene_transition.is_some()

@@ -335,9 +335,12 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.phase = Phase::EditModeScreenshot;
                 }
                 Phase::EditModeScreenshot => {
-                    if !bridge::input_ready(world) || !mode_captured(world)? { return Ok(()); }
-                    state.pulse = Some(command(world, &mut state, bridge::AnimationCommand::Undo)?);
-                    state.phase = Phase::UndoInsertion;
+                    if mode_captured(world)? { state.phase = Phase::ClickUndoInsertion; }
+                }
+                Phase::ClickUndoInsertion => {
+                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Undo)? {
+                        state.phase = Phase::UndoInsertion;
+                    }
                 }
                 Phase::UndoInsertion => {
                     let identity = bridge::KeyIdentity { key: 1, ..identity.unwrap() };
@@ -360,15 +363,19 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     if probe.cursor==before.cursor{return Ok(());}
                     let mut expected=before.key.clone();expected.value[0]+=0.25;
                     if probe.cursor!=before.cursor+1||probe.history_len!=before.history_len+1||!probe.dirty||probe.key!=expected{return Err("原动画数值提交没有形成精确一笔历史".into());}
-                    if !bridge::input_ready(world){return Ok(());}
-                    state.edited=Some(probe);state.pulse=Some(command(world,&mut state,bridge::AnimationCommand::Undo)?);state.phase=Phase::Undo;
+                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Undo)? {
+                        state.edited = Some(probe);
+                        state.phase = Phase::Undo;
+                    }
                 }
                 Phase::Undo=>{
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
                     let before=state.before.as_ref().unwrap();if probe.cursor!=before.cursor{return Ok(());}
                     if probe.key!=before.key||probe.dirty||probe.history_len!=before.history_len+1{return Err("原动画撤销未恢复完整关键帧及保存点".into());}
-                    if !bridge::input_ready(world){return Ok(());}
-                    state.undone=Some(probe);state.pulse=Some(command(world,&mut state,bridge::AnimationCommand::Redo)?);state.phase=Phase::Redo;
+                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Redo)? {
+                        state.undone = Some(probe);
+                        state.phase = Phase::Redo;
+                    }
                 }
                 Phase::Redo=>{
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
@@ -378,12 +385,17 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.redone=Some(probe);state.animation_event_baseline=state.events.animation;
                     if cfg!(feature="validation") && std::env::var("FEATHRISE_CURVE_VALIDATION").as_deref() == Ok("1") {
                         state.phase=Phase::Curve;
-                    } else { state.pulse=Some(command(world,&mut state,bridge::AnimationCommand::Save)?);state.phase=Phase::Save; }
+                    } else { state.phase = Phase::ClickSave; }
                 }
                 #[cfg(feature = "validation")]
                 Phase::Curve => if curve::advance(world,&mut state,&source,identity.unwrap())? {
-                    state.pulse=Some(command(world,&mut state,bridge::AnimationCommand::Save)?);state.phase=Phase::Save;
+                    state.phase = Phase::ClickSave;
                 },
+                Phase::ClickSave => {
+                    if click_animation_button(world, &mut state, bridge::AnimationCommand::Save)? {
+                        state.phase = Phase::Save;
+                    }
+                }
                 Phase::Save=>{
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
                     if let Some(Err(error))=probe.save_receipt.as_ref(){return Err(format!("原动画保存失败：{error}"));}
@@ -409,6 +421,13 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     let Some(document) = author.active_document() else { return Ok(()); };
                     if !document.clips.is_empty() || !author.can_create_clip() || author.editable() || author.can_edit_selected() {
                         return Err("打开零动画 GLB 应可新建动画，并保持只读".into());
+                    }
+                    state.phase = Phase::OpenCreateClipMenu;
+                }
+                Phase::OpenCreateClipMenu => {
+                    #[cfg(feature = "validation")]
+                    if !click_create_animation_menu(world, &mut state)? {
+                        return Ok(());
                     }
                     state.phase = Phase::ClickCreateClip;
                 }
@@ -553,7 +572,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     }
                     state.report=Some(json!({
                         "passed":true,"source_asset_root":paths.assets,"animation_path":ANIMATION,"stage_and_action_trace":state.trace,
-                        "animation":{"input":"Bevy WindowEvent clicks on original mode, pose tools and key insert buttons; original hidden-action pulses and numeric commit contract","before":state.before,"edited":state.edited,"undone":state.undone,"redone":state.redone,"saved":state.saved,"disk_key":state.disk_key,"sha256_before":state.disk_before,"sha256_after":state.disk_after,"modified_events_before_save":state.animation_event_baseline,"modified_events_after_save":state.events.animation,
+                        "animation":{"input":"Bevy WindowEvent clicks on the mode, pose tools, key insert and global save/undo/redo buttons; original hidden-action pulses and numeric commit contract","before":state.before,"edited":state.edited,"undone":state.undone,"redone":state.redone,"saved":state.saved,"disk_key":state.disk_key,"sha256_before":state.disk_before,"sha256_after":state.disk_after,"modified_events_before_save":state.animation_event_baseline,"modified_events_after_save":state.events.animation,
                             "edit_gate":{"opened_read_only":true,"selected_read_only":true,"read_only_insert_rejected":true,"entered_edit_mode":true,"inserted_key":true,"insert_time":state.insert_time},
                             "pose_toolbar":{"hidden_in_preview":true,"rotate_selected":true,"move_selected":true,"history_unchanged":true,"hidden_after_exit":true}},
                         "created_clip":state.created_clip_proof, "curve_tangent":state.curve_edit,
@@ -576,8 +595,26 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
 }
 
 #[cfg(feature = "validation")]
+fn click_create_animation_menu(world: &mut World, state: &mut Fixture) -> Result<bool, String> {
+    click_window_button(world, state, "ClickAnimationMore", crate::ui::asset_preview::rigging_validation::viewport_more_button)
+}
+
+#[cfg(feature = "validation")]
 fn click_animation_button(world: &mut World, state: &mut Fixture, action: bridge::AnimationCommand) -> Result<bool, String> {
-    click_window_button(world, state, &format!("Click{action:?}"), |world| bridge::original_button(world, action))
+    use crate::types::EditorAction;
+    let global = match action {
+        bridge::AnimationCommand::Save => Some(EditorAction::Save),
+        bridge::AnimationCommand::Undo => Some(EditorAction::Undo),
+        bridge::AnimationCommand::Redo => Some(EditorAction::Redo),
+        _ => None,
+    };
+    click_window_button(world, state, &format!("Click{action:?}"), |world| {
+        if let Some(action) = global {
+            crate::standalone::scene_format_validation::action_button(world, action)
+        } else {
+            bridge::original_button(world, action)
+        }
+    })
 }
 
 #[cfg(feature = "validation")]

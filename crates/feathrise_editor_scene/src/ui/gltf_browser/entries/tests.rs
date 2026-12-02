@@ -171,7 +171,8 @@ fn standalone_and_two_placements_show_the_same_content_and_fold_independently() 
 
 #[test]
 fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change() {
-    use super::super::{main_file::MainFile, mounted::BuiltinPart};
+    use super::super::{main_file::MainFile, mounted::BuiltinPart, placement_toggle_record};
+    use crate::authoring::{EditorAuthoringSession, test_heightfield_draft};
     use serde_json::json;
 
     let path = "scenes/test/scene.glb";
@@ -200,6 +201,39 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
     let mesh = BuiltinPart::Mesh;
     let primitive = BuiltinPart::Primitive;
     let id = "instance-0";
+    let compact_roundtrip = |state: &mut EditorGltfBrowserState| {
+        state.compact_tree = true;
+        request_visible_entries_rebuild(state);
+        publish(state);
+        assert_eq!(part(state, id, mesh), None);
+        assert_eq!(part(state, id, primitive), None);
+        let owner = |id| {
+            let entry = part(state, id, object).unwrap();
+            let EditorGltfBrowserEntryKind::FileContent(row) = &state.entries[entry].kind else { unreachable!() };
+            row
+        };
+        let selected = state.picked_file.as_ref().unwrap();
+        assert_eq!(selected.builtin.as_ref().map(|(owner, part)| (owner.as_str(), *part)), Some((id, primitive)));
+        assert_eq!(owner(id).collapsed, None);
+        assert!(selected.compact_selects_owner(owner(id)));
+        assert!(!selected.compact_selects_owner(owner("instance-1")));
+
+        state.compact_tree = false;
+        request_visible_entries_rebuild(state);
+        publish(state);
+        assert_eq!(part(state, id, mesh), Some(1));
+        assert_eq!(part(state, id, primitive), Some(2));
+    };
+    let mut scene = test_heightfield_draft(vec![0; 121].into());
+    let mut record = crate::viewport::placement_move::interaction_tests::record();
+    record.id = id.into();
+    record.asset_path.clear();
+    record.asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    scene.placements.placements.push(record);
+    let session = EditorAuthoringSession { draft: Some(scene), ..Default::default() };
+    let toggle_record = |state: &EditorGltfBrowserState, raw: usize| {
+        placement_toggle_record(state, &session, &state.entries[raw].kind).map(|(index, _)| index)
+    };
     request_visible_entries_rebuild(&mut state);
     publish(&mut state);
     assert_eq!(state.entries.len(), 3);
@@ -212,11 +246,14 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
     state.toggle_tree_branch(1);
     publish(&mut state);
     assert_eq!(part(&state, id, primitive), Some(2));
+    assert_eq!([toggle_record(&state, 0), toggle_record(&state, 1), toggle_record(&state, 2)], [Some(0), None, None]);
+    let old_object = state.entries[0].kind.clone();
     let EditorGltfBrowserEntryKind::FileContent(picked) = &state.entries[2].kind else { unreachable!() };
     let picked = picked.clone();
     assert!(picked.content_item().is_none());
     assert!(picked.properties(&state).unwrap().action.is_none());
     state.select_file_row(&picked, None);
+    compact_roundtrip(&mut state);
 
     // 两个相同立方体共用资源网格 1。跨版本必须按摆放 ID 接回图元，而非取第一个同编号的网格。
     let file = CachedGltfAsset::test_file(path, json!({
@@ -226,6 +263,7 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
     })).file.unwrap();
     let saved = MainFile::new(file, &[(0, "instance-2".into()), (1, id.into()), (2, "instance-1".into())].into());
     assert!(state.set_main_file(Some(&saved)));
+    assert!(placement_toggle_record(&state, &session, &old_object).is_none());
     let rebound = picked.reloaded(&state, false).unwrap();
     assert_eq!(rebound.builtin, picked.builtin);
     assert_eq!(rebound.file.index.get(rebound.raw).unwrap().kind, super::super::content::Kind::Primitive { mesh: 1 });
@@ -235,6 +273,8 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
     publish(&mut state);
     assert_eq!(part(&state, id, object), Some(0));
     assert_eq!(part(&state, "instance-1", mesh), None);
+    // 保存后仍由对象行操作同一摆放；资源子行不能切换整个对象的作者状态。
+    assert_eq!([toggle_record(&state, 0), toggle_record(&state, 1), toggle_record(&state, 2)], [Some(0), None, None]);
     let rows = &state.entries[..3];
     assert_eq!(rows.iter().map(|entry| (entry.depth, entry.display_name.as_str())).collect::<Vec<_>>(),
         [(0, "instance-0"), (1, "网格 (1 图元)"), (2, "图元 0")]);
@@ -242,6 +282,7 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
         && entry.placement_id(&state) != Some("instance-2")));
     let EditorGltfBrowserEntryKind::FileContent(published) = &rows[2].kind else { unreachable!() };
     assert!(published.same_row(state.picked_file.as_ref().unwrap()));
+    compact_roundtrip(&mut state);
 }
 
 fn mesh_entry(index: usize) -> EditorGltfBrowserEntry {

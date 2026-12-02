@@ -40,7 +40,14 @@ pub(super) fn install(app: &mut bevy::prelude::App) {
     )
     .add_systems(
         Update,
-        (systems::mount_item_summary, (systems::sync_sidebar, systems::sync_glb_inspector, systems::sync_local_transform).chain())
+        (systems::mount_item_summary, (
+            systems::sync_sidebar,
+            systems::sync_glb_inspector,
+            systems::sync_local_transform
+                .after(crate::ui::scene_inspector::sync_scene_inspector)
+                .after(crate::ui::placement_transform::sync_placement_transform_panel)
+                .after(crate::ui::scene_source_glb::AdoptNodeSnapshot),
+        ).chain())
             .after(crate::ui::rows::sync_asset_rows)
             .after(crate::ui::rows::sync_dynamic_list_layouts)
             .in_set(SceneEditorSystemSet::Presentation),

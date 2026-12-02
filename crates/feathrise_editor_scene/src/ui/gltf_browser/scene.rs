@@ -83,18 +83,7 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
                 @crate::ui::subscenes::panel()
             ]--
 
-                SceneEditorGltfBrowserList SceneObjectListScroll
-                bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
-                Node {
-                    display: Display::None, width: percent(100), min_width: px(0),
-                    height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y(),
-                }
-                // 内容层为完整树留出滚动范围，可见行由固定实体池渲染。
-                Children [
-                    SceneEditorGltfBrowserListContent
-                    Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0 }
-                ]
-            --
+            @super::scrollbar::scroll_pane(false, gltf_tree_list())--
 
                 SceneEditorGltfBrowserStatusText
                 ~{crate::ui::status_bar::PanelStatusText("场景资产")} feathrise_editor_ui::feedback::GlobalPanelStatus
@@ -114,6 +103,21 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
                     padding: UiRect::all(px(3)), // 摘要高度只由真实文字与内边距决定。
                 }
 
+        ]
+    }
+}
+
+fn gltf_tree_list() -> impl Scene {
+    bsn! {
+        SceneEditorGltfBrowserList SceneObjectListScroll
+        bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
+        Node { display: Display::None, width: percent(100), min_width: px(0),
+            height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y() }
+        // 内容层为完整树留出滚动范围，可见行由固定实体池渲染。
+        Children [
+            // 行间引导线可以穿过间距，末行装饰不能扩大滚动范围。
+            SceneEditorGltfBrowserListContent
+            Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0, overflow: Overflow::clip_y() }
         ]
     }
 }

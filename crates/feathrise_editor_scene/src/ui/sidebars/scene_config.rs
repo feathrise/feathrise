@@ -12,6 +12,7 @@ use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
 pub(crate) enum SceneConfigAction {
     Toggle,
     ToggleFollow,
+    ToggleCompact,
     Select(SceneConfigPage),
 }
 
@@ -93,6 +94,11 @@ pub(crate) fn handle_scene_config_input(
                     sidebar.scene_tree_follow_selection = !sidebar.scene_tree_follow_selection;
                 }
             }
+            SceneConfigAction::ToggleCompact => {
+                if scene_tree_tools_available(&editor, &authoring, media.as_deref(), workspace.as_deref(), launch.as_deref()) {
+                    sidebar.scene_tree_compact = !sidebar.scene_tree_compact;
+                }
+            }
             SceneConfigAction::Select(page) if sidebar.scene_config_expanded &&
                 (current_glb(media.as_deref(), workspace.as_deref()).is_some() || current_scene_config_id(&editor, &authoring).is_some()) => {
                 // 选择只改属性来源。保留选中的对象、顶部工具和中央页面。
@@ -160,6 +166,7 @@ pub(crate) fn sync_scene_config_presentation(
             SceneConfigAction::Select(item) => BackgroundColor(super::sidebar_tab_background(*interaction, page == Some(*item))),
             SceneConfigAction::Toggle => BackgroundColor(super::sidebar_tab_background(*interaction, false)),
             SceneConfigAction::ToggleFollow => BackgroundColor(super::sidebar_tab_background(*interaction, sidebar.scene_tree_follow_selection)),
+            SceneConfigAction::ToggleCompact => BackgroundColor(super::sidebar_tab_background(*interaction, sidebar.scene_tree_compact)),
         };
         fill.set_if_neq(color);
     }
@@ -217,7 +224,9 @@ pub(crate) fn navigation() -> impl Scene {
                         ~{SceneConfigAction::ToggleFollow}--
                     @tree_tool_button("查找场景对象", TooltipAction::SceneTreeSearch, crate::ui::scene::tree_icon("icons/editor/tool_search.png"))
                         ~{feathrise_editor_ui::ButtonColors::new(colors::PANEL_BG_STRONG, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)}
-                        super::scene_tree_search::OpenSceneTreeSearch
+                        super::scene_tree_search::OpenSceneTreeSearch--
+                    @tree_tool_button("精简显示", TooltipAction::SceneTreeCompact, compact_icon())
+                        ~{SceneConfigAction::ToggleCompact}
                 ]
             ]--
 
@@ -242,6 +251,20 @@ fn tree_tool_button(label: &'static str, tooltip: TooltipAction, icon: impl Scen
         BackgroundColor(colors::PANEL_BG_STRONG)
         Children [@icon]
     }
+}
+
+fn compact_icon() -> impl Scene {
+    // 递减的细线对应逐级过滤，沿用头部工具的逻辑尺寸和主题色。
+    bsn! {
+        Node { width: px(14), height: px(14), flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center, justify_content: JustifyContent::Center, row_gap: px(3) }
+        Pickable::IGNORE
+        Children [@compact_line(14.)-- @compact_line(10.)-- @compact_line(6.)]
+    }
+}
+
+fn compact_line(width: f32) -> impl Scene {
+    bsn! { Node { width: px(width), height: px(1) } BackgroundColor(colors::TEXT_PRIMARY) Pickable::IGNORE }
 }
 
 fn follow_icon() -> impl Scene {

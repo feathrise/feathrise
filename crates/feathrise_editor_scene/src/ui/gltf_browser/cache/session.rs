@@ -87,6 +87,7 @@ pub(crate) fn refresh_gltf_browser_cache(
     mut scene_events: feathrise_scene_core::residency::ResidentAssetEventReader<WorldAsset>, // 热更事件按固定预算消费。
     mut state: ResMut<EditorGltfBrowserState>, // 活动树与最多两代退役数据。
     objects: Option<Res<crate::ui::scene_objects::SceneObjectState>>,
+    sidebar: Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
     animation: Option<Res<crate::ui::asset_preview::AnimationEditorState>>,
     documents: Option<Res<crate::ui::asset_preview::DocumentState>>,
     mut selection: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
@@ -118,6 +119,10 @@ pub(crate) fn refresh_gltf_browser_cache(
     let previous = state.picked_file.as_ref().map(|row| row.file.clone());
     let invalidated = collect_invalidated_paths(&mut scene_events, &mut state);
     let mut entries_changed = invalidate_cached_paths(&mut state, invalidated);
+    if let Some(sidebar) = sidebar && state.compact_tree != sidebar.scene_tree_compact {
+        state.compact_tree = sidebar.scene_tree_compact;
+        entries_changed = true;
+    }
     if let Some(draft) = session.draft.as_ref()
         && state.observation.draft_scene_id.as_deref() == Some(draft.scene_id.as_str())
         && state.set_main_file(draft.motion.main_file())

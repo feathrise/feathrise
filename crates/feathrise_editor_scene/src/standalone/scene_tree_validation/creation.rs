@@ -449,7 +449,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
         Stage::MotionLayout => {
             let Some(row) = RemoveMotion.node(world, cube) else { return Ok(false); };
             let Some(cube) = scene_row(world, cube, false) else { return Ok(false); };
-            let Some(animation_icon) = row_icon(world, row, "icons/editor/tree_file.png") else { return Ok(false); };
+            let Some(animation_icon) = row_icon(world, row, "icons/editor/tree_animation.png") else { return Ok(false); };
             let Some(cube_icon) = row_icon(world, cube, "icons/editor/tree_mesh.png") else { return Ok(false); };
             let x = |entity| world.get::<UiGlobalTransform>(entity).unwrap().translation.x;
             if (x(animation_icon) - x(cube_icon)).abs() >= 1.1 {

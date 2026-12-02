@@ -135,7 +135,7 @@ pub(crate) struct TreeState {
     queued_toggles: VecDeque<usize>,
     pose_pick: Option<u64>, // 仅左树主动点击触发姿势选中，后台工作完成后仍须核对同一次文件选区。
     root_collapsed: bool,
-    branch_edit: Option<data::BranchEdit>,
+    branch_edit: Option<(data::BranchEdit, bool)>,
 }
 
 impl TreeState {
@@ -414,8 +414,7 @@ impl TreeState {
             super::model_selection::MeshTarget::SceneNode(node) => tree.scene_mesh_row(node)?,
             super::model_selection::MeshTarget::Primitive(mesh) => tree.mesh_row(mesh)?,
         };
-        tree.tree_depth(raw)?;
-        Some((self.revision, raw))
+        Some((self.revision, tree.view_target(raw, tree.compact())?))
     }
 }
 
@@ -616,6 +615,12 @@ fn update(
             world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(obsolete);
         });
     }
+    if let Some((_, Ok(tree))) = state.complete.as_mut() && tree.set_compact(sidebar.scene_tree_compact) {
+        // 显示序号已经改变，旧行池事件和未完成的范围选区不能换绑到新行。
+        state.revision = state.revision.wrapping_add(1);
+        state.queued_toggles.clear();
+        state.branch_edit = None;
+    }
     if state.result().is_some() && (state.pending_selection.is_some() || !state.queued_toggles.is_empty()) {
         state.advance_selection();
     }
@@ -737,6 +742,7 @@ impl TreeView<'_> {
             .then_some((source, rows))
     }
     pub(crate) fn revision(&self) -> u64 { self.state().map_or(0, |state| state.revision) }
+    pub(crate) fn compact(&self) -> bool { self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree_compact) }
     pub(crate) fn scroll_revision(&self) -> u64 { self.state().map_or(0, |state| state.scroll_revision) }
     pub(crate) fn collapsed(&self) -> bool { self.state().is_some_and(|state| state.root_collapsed) }
 
@@ -825,8 +831,11 @@ impl TreeView<'_> {
                 .is_some_and(|selection| selection.contains(&pick)))
         } else if let Some(selection) = self.selection.as_ref().filter(|s| s.path.as_ref() == Some(&source.absolute)) {
             state.row_selected(raw, row, selection, &source.absolute)
+                || tree.compact() && selection.properties.is_some() && state.selected_row.is_some_and(|selected|
+                    selected != raw && tree.view_target(selected, true) == Some(raw))
         } else { false }; // 动画会话的默认操作节点不构成树选择，显式选骨才通过 GlbTreeSelection 高亮。
-        Some(VisibleRow { raw, depth: tree.tree_depth(raw)?, selected, icon: row.kind.icon(tree.is_collapsed(raw)), color: row.kind.color() })
+        let icon = tree.row_icon(row, tree.has_children(raw) && !tree.is_collapsed(raw));
+        Some(VisibleRow { raw, depth: tree.tree_depth(raw)?, selected, icon, color: row.kind.color() })
     }
     pub(crate) fn label(&self, raw: usize, locale: EditorLocale) -> Option<(String, Color)> {
         let row = self.displayed()?.1.as_ref().ok()?.get(raw)?;
@@ -970,22 +979,24 @@ impl TreeInput<'_> {
         state.revision = state.revision.wrapping_add(1);
     }
 
-    pub(crate) fn queue_branch_edit(&mut self, (revision, index): (u64, usize), expand: bool) {
+    pub(crate) fn queue_branch_edit(&mut self, (revision, index): (u64, usize), operation: data::BranchOperation) {
         if !self.current() { return; }
         let Some(state) = self.state.as_mut().filter(|state| state.revision == revision) else { return; };
         let Some(tree) = state.result().and_then(|result| result.as_ref().ok()) else { return; };
-        state.branch_edit = tree.start_branch_edit(index, expand);
+        let collapse_root = index == usize::MAX && operation == data::BranchOperation::CollapseAll;
+        state.branch_edit = tree.start_branch_edit(index, operation).map(|edit| (edit, collapse_root));
     }
 
     pub(crate) fn advance_branch_edit(&mut self) {
         if !self.current() { return; }
         let Some(state) = self.state.as_mut().filter(|state| state.branch_edit.is_some()) else { return; };
-        let Some(mut edit) = state.branch_edit.take() else { return; };
+        let Some((mut edit, collapse_root)) = state.branch_edit.take() else { return; };
         let Some(tree) = state.result_mut().and_then(|result| result.as_mut().ok()) else { return; };
         let (done, changed) = edit.advance(tree);
-        if changed || state.root_collapsed { state.revision = state.revision.wrapping_add(1); }
-        state.root_collapsed = false;
-        if !done { state.branch_edit = Some(edit); }
+        let next_root = if collapse_root && !done { state.root_collapsed } else { collapse_root };
+        if changed || state.root_collapsed != next_root { state.revision = state.revision.wrapping_add(1); }
+        state.root_collapsed = next_root;
+        if !done { state.branch_edit = Some((edit, collapse_root)); }
     }
 }
 

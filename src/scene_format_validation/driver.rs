@@ -540,6 +540,10 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 }
             }
         }
+        Step::Close if plan.reopen && plan.cube_probe.is_some() => {
+            // 重开后点击行控件会留下夹具草稿，从原确认框放弃以保留已核对的文件。
+            plan.pressed = close::finish_fixture(world)?;
+        }
         Step::Close => {
             plan.pressed = click_text(world, "退出编辑器");
         }

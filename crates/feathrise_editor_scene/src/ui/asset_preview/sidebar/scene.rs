@@ -212,7 +212,13 @@ fn item_summary() -> impl Scene {
             flex_direction: FlexDirection::Column, row_gap: px(4) }
         Children [
             Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
-            Children [@field(SidebarField::Name, "尚未选择文件")-- @inspector_toggle(GlbInspectorToggle::More)-- @inspector_menu()]--
+            Children [
+                crate::ui::scene_motion::ClipNameHeading
+                Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
+                Children [@field(SidebarField::Name, "尚未选择文件")]--
+                @crate::ui::scene_motion::clip_name_row()--
+                @inspector_toggle(GlbInspectorToggle::More)-- @inspector_menu()
+            ]--
             @field(SidebarField::Kind, "")--
             @field(SidebarField::Section, "")--
             AssetItemFields Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,

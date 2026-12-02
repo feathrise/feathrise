@@ -44,6 +44,8 @@ pub(in crate::standalone::validation_fixture) enum Step {
     Released(SceneMenuAction, Entity),
     Branch(SceneMenuAction),
     ExpandedSibling,
+    ReopenBranch(u8),
+    ReopenedBranch,
     Pick(usize, u8),
     Picked(usize),
     Folder(u8),
@@ -76,7 +78,7 @@ pub(super) fn advance(
     revision: &mut u64,
 ) -> Result<bool, String> {
     use SceneMenuAction::{
-        BatchHide, BatchLock, BatchMoveFolder, BatchShow, BatchUnlock, CollapseOtherBranches,
+        BatchHide, BatchLock, BatchMoveFolder, BatchShow, BatchUnlock, CollapseDescendants, CollapseOtherBranches,
         ExpandDescendants,
     };
 
@@ -122,7 +124,7 @@ pub(super) fn advance(
             if !super::super::ui_visible(world, button) {
                 return Ok(false);
             }
-            if [ExpandDescendants, CollapseOtherBranches]
+            if [ExpandDescendants, CollapseDescendants, CollapseOtherBranches]
                 .into_iter()
                 .any(|action| visible_action_for_validation(world, action).is_none())
             {
@@ -160,7 +162,7 @@ pub(super) fn advance(
             if !world.get::<feathrise_editor_ui::EditorButtonClick>(button).is_some_and(|click| click.is_clicked()) {
                 return Err(format!("场景树菜单 {action:?} 未收到原按钮的完整按下与松开"));
             }
-            if matches!(action, ExpandDescendants | CollapseOtherBranches) {
+            if matches!(action, ExpandDescendants | CollapseDescendants | CollapseOtherBranches) {
                 Step::Branch(action)
             } else if action == BatchMoveFolder {
                 Step::Folder(0)
@@ -168,13 +170,21 @@ pub(super) fn advance(
                 Step::Changed(action, 0)
             }
         }
+        Step::Branch(CollapseDescendants) => {
+            if branch_collapsed(world, FAR) != Ok(true) || branch_collapsed(world, COMPANION) != Ok(false)
+                || !placement_descendant_depths(world).is_some_and(|mut depths| depths.next().is_none())
+            {
+                return Ok(false);
+            }
+            Step::ReopenBranch(0)
+        }
         Step::Branch(action) => {
             let sibling_collapsed = action == CollapseOtherBranches;
             if [PARENT, NESTED, FAR]
                 .into_iter()
                 .any(|id| branch_collapsed(world, id).ok() != Some(false))
                 || branch_collapsed(world, COMPANION).ok() != Some(sibling_collapsed)
-                || scene_row(world, FAR, true).is_none()
+                || (if sibling_collapsed { scene_row(world, FAR, false) } else { scene_row(world, FAR, true) }).is_none()
                 || sibling_collapsed && world.resource::<EditorGltfBrowserState>().entries.iter().any(|entry|
                     matches!(entry.kind, EditorGltfBrowserEntryKind::FileContent(_))
                         && entry.selection.as_ref().is_some_and(|mesh| mesh.placement_id == COMPANION))
@@ -190,6 +200,23 @@ pub(super) fn advance(
         Step::ExpandedSibling => {
             // 两份 GLB 的完整内容可超过一屏，分别滚到各自真实子行，核对展开能访问两份模型。
             if scene_row(world, COMPANION, true).is_none() {
+                return Ok(false);
+            }
+            if !placement_descendant_depths(world).is_some_and(|mut depths| depths.any(|depth| depth > 1)) {
+                return Ok(false);
+            }
+            Step::Menu(CollapseDescendants, 0)
+        }
+        Step::ReopenBranch(frame) => {
+            let Some(row) = scene_row(world, FAR, false) else { return Ok(false); };
+            let arrow = super::super::row_arrow(world, row)?;
+            click_control(world, arrow, frame)?.map_or(Step::ReopenedBranch, Step::ReopenBranch)
+        }
+        Step::ReopenedBranch => {
+            if branch_collapsed(world, FAR) != Ok(false) || branch_collapsed(world, COMPANION) != Ok(false)
+                || !placement_descendant_depths(world).is_some_and(|mut depths| depths.next() == Some(1)
+                    && depths.all(|depth| depth == 1))
+            {
                 return Ok(false);
             }
             Step::Menu(CollapseOtherBranches, 0)
@@ -361,6 +388,15 @@ pub(super) fn advance(
         }
     };
     Ok(false)
+}
+
+/// 直接检查重新发布的真实树。已折叠子树只留摆放根，手动重开只显示直属资源行。
+fn placement_descendant_depths(world: &World) -> Option<impl Iterator<Item = usize> + '_> {
+    let rows = &world.resource::<EditorGltfBrowserState>().entries;
+    let index = rows.iter().position(|entry| matches!(&entry.kind,
+        EditorGltfBrowserEntryKind::Placement { placement_id, .. } if placement_id == FAR))?;
+    let root = rows[index].depth;
+    Some(rows[index + 1..].iter().take_while(move |entry| entry.depth > root).map(move |entry| entry.depth - root))
 }
 
 fn scroll_to_parent(world: &mut World) -> Result<(), String> {

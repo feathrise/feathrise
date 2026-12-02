@@ -103,12 +103,17 @@ impl LayerCategoryVisibility {
 
 /// 分类折叠属于场景树界面会话，画布和作者修订换代不会重置。
 #[derive(Resource, Default)]
-pub(super) struct LayerTreeFolds {
+pub(in crate::ui) struct LayerTreeFolds {
     scene: Option<feathrise_scene_content::SceneId>,
     closed: [bool; 4],
 }
 
 impl LayerTreeFolds {
+    pub(in crate::ui) fn set_all(&mut self, scene: &feathrise_scene_content::SceneId, collapsed: bool) {
+        self.scene = Some(scene.clone());
+        self.closed.fill(collapsed);
+    }
+
     pub fn collapsed(&self, scene: &feathrise_scene_content::SceneId, list: super::types::LayerList) -> bool {
         self.scene.as_ref() == Some(scene) && self.closed[list as usize]
     }

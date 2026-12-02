@@ -17,6 +17,7 @@ mod types;
 pub(crate) use resources::{LayerCategoryVisibility, SceneLayerSelection, WaterLayerEyes};
 pub(crate) use eyes::{SceneLayerEyeTarget, SceneLayerEyesRequest};
 pub(in crate::ui) use runtime_eyes::DrawRoots;
+pub(in crate::ui) use resources::LayerTreeFolds;
 pub(crate) use types::AuthorLayerCategory;
 pub(crate) use reveal::tree_key;
 pub(in crate::ui) use components::VegetationRowToggle;

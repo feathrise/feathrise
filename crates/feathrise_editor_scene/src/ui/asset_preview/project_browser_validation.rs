@@ -829,7 +829,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if key.cursor != 1 || !key.dirty || key.key.time != time || key.actual_clip != PROJECT_MOTION_KEY.clip {
                 return Err("相同标签中的插帧未落到选中的工程动作片段与当前帧".into());
             }
-            if !click_animation(world, run, window, AnimationCommand::Save) { return Ok(None); }
+            if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::Save) {
+                return Ok(None);
+            }
             Stage::ReadSavedProjectMotion
         }
         Stage::ReadSavedProjectMotion => {

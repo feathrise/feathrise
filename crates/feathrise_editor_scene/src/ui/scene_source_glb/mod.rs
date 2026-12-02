@@ -24,7 +24,7 @@ mod properties;
 mod spaces; // 源 GLB、所在场景和世界坐标的矩阵换算与引用核对。
 mod actions;
 pub(crate) use pose::Inspector as SourceNodeInspector;
-pub(super) use pose::{panel, selected_record};
+pub(super) use pose::{AdoptNodeSnapshot, panel, selected_record};
 #[cfg(feature = "validation")]
 pub(crate) use pose::source_position_field_for_validation;
 #[cfg(feature = "validation")]

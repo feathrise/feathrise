@@ -4,10 +4,12 @@ use super::validation_fixture::ui_visible;
 use crate::{
     asset_catalog::{EditorAssetCatalog, request_asset_reveal},
     resources::SceneEditorState,
+    types::EditorAction,
     ui::{
         asset_preview::{
             AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, OpenAssetPreview, gltf_tree, validation_item_fields,
             animation::workflow_validation as bridge,
+            rigging_validation::viewport_more_button,
         },
         file_manager_validation::{pointer_click, pointer_drag},
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
@@ -47,6 +49,7 @@ const ARM_DEGREES_X: f32 = 35.0;
 enum Phase {
     Reveal,
     Open,
+    OpenCreateMenu,
     Create,
     Enter,
     Seek,
@@ -221,7 +224,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                     probe.phase = if probe.reopen {
                         Phase::Reopen
                     } else {
-                        Phase::Create
+                        Phase::OpenCreateMenu
                     };
                 }
             } else if world
@@ -234,6 +237,15 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             {
                 world.write_message(OpenAssetPreview { path: probe.model.into() });
             }
+        }
+        Phase::OpenCreateMenu => {
+            // 文件属性把唯一的新建动画按钮放在「⋯」中，先完成真实菜单点击。
+            let clicked = if let Some((position, _)) = probe.click {
+                click_at(world, probe, position)?
+            } else if let Some(button) = viewport_more_button(world) {
+                click_entity(world, probe, button)?
+            } else { false };
+            if clicked { probe.phase = Phase::Create; }
         }
         Phase::Create => {
             // 文件可自带片段；只在本轮通过真实按钮追加的新片段上插帧。
@@ -412,7 +424,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             if (!probe.tracks.as_ref().unwrap().has_pair(world) || history_cursor(world) != Some(2)) && probe.click.is_none() {
                 return Ok(false);
             }
-            if click_action(world, probe, Action::Undo)? {
+            if click_global_action(world, probe, EditorAction::Undo)? {
                 probe.phase = Phase::Redo;
             }
         }
@@ -424,7 +436,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             {
                 return Ok(false);
             }
-            if click_action(world, probe, Action::Redo)? {
+            if click_global_action(world, probe, EditorAction::Redo)? {
                 probe.phase = Phase::Save;
             }
         }
@@ -432,7 +444,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             if (!probe.tracks.as_ref().unwrap().has_pair(world) || history_cursor(world) != Some(2)) && probe.click.is_none() {
                 return Ok(false);
             }
-            if click_action(world, probe, Action::Save)? {
+            if click_global_action(world, probe, EditorAction::Save)? {
                 probe.phase = Phase::Receipt;
             }
         }
@@ -452,6 +464,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                 return Err("保存后仍有草稿或关键帧已失效".into());
             }
             probe.report = pair_report(world, probe)?;
+            probe.report["used_global_history_buttons"] = json!(true);
             probe.phase = Phase::Capture;
         }
         Phase::Reopen => {
@@ -678,6 +691,15 @@ fn click_action(world: &mut World, probe: &mut Probe, action: Action) -> Result<
     let Some(entity) = bridge::original_button(world, action) else {
         return Ok(false);
     };
+    click_entity(world, probe, entity)
+}
+
+/// 面板专用操作仍走时间轴，作者历史通过真实顶栏按钮发起。
+fn click_global_action(world: &mut World, probe: &mut Probe, action: EditorAction) -> Result<bool, String> {
+    if let Some((position, _)) = probe.click {
+        return click_at(world, probe, position);
+    }
+    let Some(entity) = super::scene_format_validation::action_button(world, action) else { return Ok(false); };
     click_entity(world, probe, entity)
 }
 

@@ -188,7 +188,7 @@ fn append_main_step(state: &EditorGltfBrowserState, cursor: &mut MainRows, depth
     let Some(main) = &state.main_file else { return Some(true) };
     let mut next = *cursor;
     let mut row = None;
-    let step = next.step(main, |raw| {
+    let step = next.step(main, state.compact_tree, |raw| {
         let file = FileRow::at(&main.file, None, raw, state);
         let collapsed = file.collapsed == Some(true);
         row = Some(file);
@@ -220,8 +220,9 @@ fn main_file_entry(state: &EditorGltfBrowserState, row: FileRow, depth: usize, b
 fn draft_geometry_entry(state: &EditorGltfBrowserState, main: &super::main_file::MainFile, id: &str,
     raw: usize, depth: usize, budget: &mut EntryBuildFrameBudget) -> Option<(EditorGltfBrowserEntry, usize)> {
     let row = FileRow::draft_builtin(main, id, raw, state);
-    let next = row.next();
-    let depth = depth + main.draft_geometry.index.get(raw)?.depth;
+    let index = &main.draft_geometry.index;
+    let next = if state.compact_tree && !index.view_has_children(raw, true) { index.subtree_end(raw)? } else { row.next() };
+    let depth = depth + index.view_depth(raw, state.compact_tree)?;
     Some((main_file_entry(state, row, depth, budget)?, next))
 }
 
@@ -363,7 +364,8 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                     } else { build.stage = BrowserEntryBuildStage::DraftGeometry(0); }
                     continue;
                 }
-                let expandable = native.map_or_else(|| placement.asset_target.is_scene0(), |(main, raw)| main.file.index.has_children(raw));
+                let expandable = native.map_or_else(|| placement.asset_target.is_scene0(),
+                    |(main, raw)| main.file.index.view_has_children(raw, state.compact_tree));
                 let builtin = placement.asset_target.is_builtin();
                 let source_name = if matches!(placement.asset_target, feathrise_scene_content::ScenePlacementAssetTarget::EditableCuboid { .. } | feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { .. }) {
                     "网格 · 编辑网格"
@@ -470,8 +472,8 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                     build.stage = BrowserEntryBuildStage::MissingWaterBinding;
                     continue;
                 };
-                let Some(depth) = file.index.tree_depth(raw) else {
-                    build.stage = BrowserEntryBuildStage::FileContent(file.index.tree_next(raw));
+                let Some(depth) = file.index.view_depth(raw, state.compact_tree) else {
+                    build.stage = BrowserEntryBuildStage::FileContent(file.index.view_next(raw, state.compact_tree));
                     continue;
                 };
                 let item = super::mounted::FileRow::at(file, Some(placement.placement_id.clone()), raw, state);

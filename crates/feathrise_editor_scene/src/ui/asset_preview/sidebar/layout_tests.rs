@@ -224,6 +224,55 @@ fn settle(app: &mut App) {
 }
 
 #[test]
+fn only_current_visible_placement_controls_replace_read_only_transform() {
+    use crate::ui::{asset_preview::DocumentState, gltf_browser::content::decode,
+        placement_transform::SceneEditorPlacementTransformPanel, scene_inspector::InspectorSection};
+    use feathrise_editor_animation_model::request::GlbTreeSelection;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let (mut app, _) = page();
+    app.init_resource::<DocumentState>()
+        .init_resource::<crate::ui::gltf_browser::EditorGltfBrowserState>()
+        .init_resource::<GlbTreeSelection>();
+    let world = app.world_mut();
+    let path = world.resource::<DocumentState>().asset_root()
+        .join(world.resource::<SceneEditorState>().selected_asset.as_ref().unwrap());
+    let index = Arc::new(decode(br#"{"scenes":[{"nodes":[0,1]}],"nodes":[
+        {"name":"Cube","mesh":0,"translation":[1,2,3],"extras":{"feathrise_placement_id":"placement"}},
+        {"name":"Bone","translation":[4,5,6]}],"meshes":[{"primitives":[{}]}],"skins":[{"joints":[1]}]}"#,
+        &AtomicBool::new(false)).unwrap());
+    world.resource_scope(|world, mut tree: Mut<GlbTreeSelection>| {
+        world.resource_mut::<crate::ui::gltf_browser::EditorGltfBrowserState>()
+            .select_test_main_node(path.clone(), index.clone(), &mut tree);
+    });
+    world.resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Scene;
+    let section = world.spawn((InspectorSection::PlacementControls, Node::default())).id();
+    world.spawn((SceneEditorPlacementTransformPanel, Node::default(), ChildOf(section)));
+    app.update();
+    assert_eq!(field_text(&mut app, SidebarField::Section), "");
+    let world = app.world_mut();
+    assert!(world.query::<(&ItemValue, &ChildOf)>().iter(world).filter(|(value, _)| value.0.is_some())
+        .all(|(_, parent)| world.get::<Node>(parent.parent()).unwrap().display == Display::None));
+    assert!(world.query::<&Text>().iter(world).any(|text| text.as_str() == "网格"));
+
+    app.world_mut().get_mut::<Node>(section).unwrap().display = Display::None;
+    app.update();
+    assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 静置");
+
+    // 同一个文件里另一个节点的属性仍需显示，即使场景旧编辑面板本帧仍可见。
+    let world = app.world_mut();
+    world.get_mut::<Node>(section).unwrap().display = Display::Flex;
+    let raw = index.node_row(1).unwrap();
+    let mut tree = world.resource_mut::<GlbTreeSelection>();
+    tree.select(path, index.get(raw).unwrap().content_item(), false, false, false);
+    tree.properties = index.properties(raw);
+    app.update();
+    assert_eq!(field_text(&mut app, SidebarField::Section), "局部变换 · 静置");
+    let world = app.world_mut();
+    assert!(world.query::<&Text>().iter(world).any(|text| text.as_str() == "4.000   5.000   6.000"));
+}
+
+#[test]
 fn selected_glb_item_replaces_file_properties_and_restores_root() {
     use crate::ui::{asset_preview::DocumentState, gltf_browser::content::{decode, Kind}};
     use crate::ui::sidebars::{EditorSidebarHelp, SceneEditorSidebarHelpButton};

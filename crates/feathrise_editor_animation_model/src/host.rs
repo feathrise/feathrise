@@ -14,6 +14,8 @@ pub struct AnimationHost {
     pub closing: bool,
     pub switching_scene: bool,
     pub modal_open: bool,
+    /// 宿主顶栏已安装文档命令，时间轴的文件快捷键应交给同一个写入门。
+    pub shared_document_commands: bool,
     pub sidebar_assets_visible: bool,
     /// 权重页使用当前蒙皮的骨架及选骨，时间轴仍归动画编辑器。
     pub weights_own_viewport: bool,

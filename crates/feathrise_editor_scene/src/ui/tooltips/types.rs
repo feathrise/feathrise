@@ -16,6 +16,7 @@ pub(crate) enum TooltipAction {
     SceneTreeBranch,
     SceneTreeFollow,
     SceneTreeSearch,
+    SceneTreeCompact,
     SceneTreeName,
     SceneTreeParticipation,
     SceneTreeVisibility,

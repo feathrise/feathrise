@@ -28,6 +28,7 @@ enum Phase {
     SwitchWire,
     ExpandMainGlb,
     BeforeSave,
+    Controls(u8),
     ExpandCubeObject,
     ExpandCubeMesh,
     SelectCubePrimitive,
@@ -78,11 +79,12 @@ impl Probe {
         // 碰撞配置占用中央标签时场景相机会暂停；全局表单应能独立运行。
         if super::collision_probe() && !self.collision.advance(world, &record, self.reopen.is_some(), pulse, directory, proof)? { return Ok(false); }
         if !viewport_ready { return Ok(false); }
+        let testing_controls = matches!(self.phase, Phase::Controls(_));
         if record.asset_target != ScenePlacementAssetTarget::DEFAULT_CUBOID
             || record.translation != [0.0; 3]
-            || record.editor.hidden
-            || self.record.as_ref().is_some_and(|old| old != &record)
-            || self.reopen.as_ref().is_some_and(|saved| saved.record != record)
+            || !testing_controls && (record.editor.hidden
+                || self.record.as_ref().is_some_and(|old| old != &record)
+                || self.reopen.as_ref().is_some_and(|saved| saved.record != record))
         {
             return Err("作者记录不再是已冻结的未细分普通立方体".into());
         }
@@ -137,7 +139,37 @@ impl Probe {
                     && self.capture(world, &record, directory, BEFORE, proof)?
                 {
                     proof["before"] = state.details;
+                    self.phase = Phase::Controls(0);
+                }
+            }
+            Phase::Controls(step) => {
+                let baseline = self.record.as_ref().ok_or("还没有立方体作者记录")?;
+                let mut expected = author::placement_flags(baseline);
+                let index = usize::from(step / 2);
+                if step % 2 == 1 { expected[index] = !expected[index]; }
+                if author::placement_flags(&record) != expected { return Ok(false); }
+                if step == 6 {
+                    if &record != baseline { return Err("恢复行按钮状态后改变了立方体的其他记录".into()); }
+                    let evidence = json!({"participation": true, "visibility": true, "lock": true, "restored": expected});
+                    if self.reopen.is_some() {
+                        proof["saved_cube_controls"] = evidence;
+                        return Ok(true);
+                    }
+                    proof["draft_cube_controls"] = evidence;
                     self.phase = Phase::ExpandCubeObject;
+                    return Ok(false);
+                }
+                if step == 0 && self.reopen.is_some() {
+                    let Some(fields) = author::object_transform_fields(world)? else { return Ok(false); };
+                    proof["object_has_single_transform_editor"] = json!(fields);
+                }
+                let Some(tree) = author::tree_view(world, scene, &record.id)? else { return Ok(false); };
+                let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else {
+                    return Ok(false);
+                };
+                // 每次通过真实控件按下与松开，再观察原作者记录，确认正反操作都生效。
+                if click_entity(world, &mut self.tree_click, window, tree.controls[index], MouseButton::Left) {
+                    self.phase = Phase::Controls(step + 1);
                 }
             }
             Phase::ExpandCubeObject | Phase::ExpandCubeMesh | Phase::SelectCubePrimitive => {
@@ -229,8 +261,10 @@ impl Probe {
                 }
             }
             Phase::TreeFocus => {
-                if self.tree_focus.advance(world, scene, &record, &mut proof["tree_focus"])? {
-                    return self.capture(world, &record, directory, TREE_FOCUSED, proof);
+                if self.tree_focus.advance(world, scene, &record, &mut proof["tree_focus"])?
+                    && self.capture(world, &record, directory, TREE_FOCUSED, proof)?
+                {
+                    self.phase = Phase::Controls(0);
                 }
             }
         }

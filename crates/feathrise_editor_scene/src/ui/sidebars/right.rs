@@ -103,6 +103,8 @@ pub(crate) fn right_sidebar(
 
                 ]
             --
+            crate::viewport::content_selection::LayerCandidateSlot
+                Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }--
             @scene_page()--
             @super::left::tools_page()--
             @super::super::asset_preview::rigging::scene::sidebar_page()--

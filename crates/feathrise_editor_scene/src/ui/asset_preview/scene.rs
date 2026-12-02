@@ -14,7 +14,7 @@ use crate::ui::scene::FONT_PATH; // 与资产列表共享同一字体。
 fn preview_button(label: &str, action: AssetPreviewAction, width: f32) -> impl Scene {
     bsn! {
         InteractionButton // 使用Bevy标准点击状态。
-        AssetPreviewNavigationButton // 只让导航表现系统维护这三个按钮。
+        AssetPreviewNavigationButton // 由公共导航系统维护按钮状态。
         ~{action} // BSN动态组件值显式走Template，不把动作误认成Scene。
         Node {
             width: px(width), // 固定短按钮不挤压画布宽度。
@@ -41,6 +41,8 @@ fn preview_button(label: &str, action: AssetPreviewAction, width: f32) -> impl S
 
 /// 侧栏和中央工具栏共用原缩放操作，宿主只决定这一组的布局与显隐。
 pub(in crate::ui) fn preview_navigation_controls(sidebar: bool) -> impl Scene {
+    // 中央视口已有「查看全图」，小预览仍由这里提供完整取景入口。
+    let sidebar_reset = sidebar.then(|| preview_button("重置视图", AssetPreviewAction::Reset, 70.0));
     let node = Node {
         display: if sidebar { Display::Flex } else { Display::None },
         min_width: px(0), height: px(26), align_items: AlignItems::Center, column_gap: px(3),
@@ -52,7 +54,7 @@ pub(in crate::ui) fn preview_navigation_controls(sidebar: bool) -> impl Scene {
         ~{node}
         Children [
             @preview_button("-", AssetPreviewAction::ZoomOut, 28.0)--
-            @preview_button("重置视图", AssetPreviewAction::Reset, 70.0)--
+            @sidebar_reset--
             @preview_button("+", AssetPreviewAction::ZoomIn, 28.0)--
             AssetPreviewZoomText
             Text("100%") // 相对完整取景，不表示源图像素比例。

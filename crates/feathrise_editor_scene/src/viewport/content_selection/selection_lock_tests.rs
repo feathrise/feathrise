@@ -402,6 +402,7 @@ fn selection_lock_discards_real_worker_results_even_after_returning_to_select() 
 fn selection_lock_hides_candidate_ui_and_restores_it_without_rebuilding() {
     let mut app = app();
     app.init_asset::<Font>()
+        .init_asset::<Image>()
         .add_systems(Update, super::super::layer_ui::sync_layer_candidate_ui);
     let slot = app
         .world_mut()
@@ -446,6 +447,60 @@ fn selection_lock_hides_candidate_ui_and_restores_it_without_rebuilding() {
             Some(LayerTarget::Placement("asset-a".into()))
         );
     }
+}
+
+#[test]
+fn property_disclosure_collapses_without_rebuilding_or_replacing_the_confirmed_selection() {
+    use super::super::layer_ui::{CandidateAction, LayerCandidateRows, LayerCandidateSlot, layer_candidate_interactions, sync_layer_candidate_ui};
+    use crate::components::SceneEditorPane;
+    use crate::types::EditorPane;
+    use crate::ui::sidebars::{self, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarPage};
+    use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+
+    let mut app = app();
+    app.add_plugins(bevy::scene::ScenePlugin)
+        .init_asset::<Font>()
+        .init_asset::<Image>()
+        .add_systems(Startup, (sidebars::test_right_sidebar.spawn(), sidebars::scene_tree_page.spawn()))
+        .add_systems(Update, (layer_candidate_interactions, sync_layer_candidate_ui).chain());
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().reveal_asset_properties();
+    app.update();
+    let world = app.world_mut();
+    let host = world.query_filtered::<Entity, With<LayerCandidateSlot>>().single(world).unwrap();
+    let pane = world.get::<ChildOf>(host).unwrap().parent();
+    assert_eq!(world.get::<SceneEditorPane>(pane).unwrap().0, EditorPane::Inspector);
+    let children = world.get::<Children>(pane).unwrap();
+    let at = children.iter().position(|child| child == host).unwrap();
+    assert!(children.iter().skip(at + 1).any(|child| world.get::<SceneEditorSidebarPage>(child)
+        .is_some_and(|page| page.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Assets))));
+    let body = world.query_filtered::<Entity, With<LayerCandidateRows>>().single(world).unwrap();
+    let mut buttons = world.query::<(Entity, &CandidateAction)>();
+    let toggle = buttons.iter(world).find_map(|(id, action)| (*action == CandidateAction::Toggle).then_some(id)).unwrap();
+    let row = buttons.iter(world).find_map(|(id, action)| (*action == CandidateAction::Select(1)).then_some(id)).unwrap();
+    assert_eq!(world.get::<Node>(host).unwrap().display, Display::Flex);
+    assert_eq!(world.get::<Node>(body).unwrap().display, Display::Flex);
+    assert!(world.get::<Children>(toggle).unwrap().iter().any(|child|
+        world.get::<Text>(child).is_some_and(|text| text.as_str() == "重叠对象（2）")));
+
+    *world.get_mut::<UiInteraction>(row).unwrap() = UiInteraction::Hovered;
+    app.update();
+    assert_eq!(app.world().resource::<LayerCandidateState>().hover, Some(LayerTarget::Placement("asset-b".into())));
+    app.world_mut().entity_mut(toggle).insert(EditorButtonClick::triggered());
+    app.update();
+    assert_eq!(app.world().get::<Node>(body).unwrap().display, Display::None);
+    assert!(app.world().resource::<LayerCandidateState>().hover.is_none());
+
+    app.world_mut().entity_mut(row).insert(EditorButtonClick::triggered());
+    app.update();
+    let state = app.world().resource::<LayerCandidateState>();
+    assert_eq!(state.selected, Some(LayerTarget::Placement("asset-a".into())));
+    assert!(state.apply.is_none());
+    assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Assets);
+
+    app.world_mut().entity_mut(toggle).insert(EditorButtonClick::triggered());
+    app.update();
+    assert_eq!(app.world().get::<Node>(body).unwrap().display, Display::Flex);
+    assert!(app.world().get::<CandidateAction>(row) == Some(&CandidateAction::Select(1)));
 }
 
 #[test]

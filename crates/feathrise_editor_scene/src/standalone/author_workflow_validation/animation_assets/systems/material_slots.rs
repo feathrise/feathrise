@@ -15,6 +15,7 @@ const NEW: [u8; 4] = [1, 0, 0, 0];
 enum Step {
     #[default]
     Open,
+    OpenCreateMenu,
     CreateClip,
     Tree,
     Slots,
@@ -107,8 +108,9 @@ fn step(
         Step::Open
             if expanded_model_ready(world, FILE) && ready && colors(world, FILE) == Some(OLD) =>
         {
-            probe.step = Step::CreateClip;
+            probe.step = Step::OpenCreateMenu;
         }
+        Step::OpenCreateMenu if click_create_animation_menu(world, fixture)? => probe.step = Step::CreateClip,
         Step::CreateClip
             if click_animation_button(world, fixture, bridge::AnimationCommand::CreateClip)? =>
         {

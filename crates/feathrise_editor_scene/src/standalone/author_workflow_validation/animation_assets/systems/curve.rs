@@ -127,9 +127,10 @@ pub(super) fn advance(
                         before.key, probe.key
                     ));
                 }
-                check.after = Some((probe, midpoint));
-                state.pulse = Some(command(world, state, bridge::AnimationCommand::Undo)?);
-                check.step = Step::Undo;
+                if click_animation_button(world, state, bridge::AnimationCommand::Undo)? {
+                    check.after = Some((probe, midpoint));
+                    check.step = Step::Undo;
+                }
             }
             Step::Undo | Step::Redo => {
                 let undo = matches!(check.step, Step::Undo);
@@ -146,8 +147,9 @@ pub(super) fn advance(
                     return Err("撤销或重做未恢复完整曲线及中间采样".into());
                 }
                 if undo {
-                    state.pulse = Some(command(world, state, bridge::AnimationCommand::Redo)?);
-                    check.step = Step::Redo;
+                    if click_animation_button(world, state, bridge::AnimationCommand::Redo)? {
+                        check.step = Step::Redo;
+                    }
                 } else {
                     let (before, initial_sample) = check.before.as_ref().unwrap();
                     trace(state, json!({"curve_handle_drag": {

@@ -140,6 +140,7 @@ fn fixture() -> (App, Entity) {
         ..default()
     })
     .init_asset::<Font>()
+    .init_asset::<Image>()
     .init_asset::<Mesh>()
     .init_resource::<ButtonInput<KeyCode>>()
     .init_resource::<CourtyardUiState>()

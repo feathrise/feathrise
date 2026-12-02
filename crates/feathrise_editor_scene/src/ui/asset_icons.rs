@@ -4,6 +4,7 @@ use bevy::prelude::Color;
 use std::path::Path;
 
 pub(super) const GLB: &str = "icons/editor/tree_glb.png";
+pub(super) const MESH: &str = "icons/editor/tree_mesh.png";
 
 pub(super) fn tint(icon: &str, fallback: Color) -> Color {
     // GLB 底色和字样已画在文件角标里，保留两者的对比度。
@@ -14,9 +15,13 @@ pub(super) fn is_glb(path: impl AsRef<Path>) -> bool {
     path.as_ref().extension().is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
 }
 
+pub(super) fn folder(expanded: bool) -> &'static str {
+    if expanded { "icons/editor/tree_root.png" } else { "icons/editor/tree_folder.png" }
+}
+
 pub(super) fn file_row(path: impl AsRef<Path>, directory: bool) -> &'static str {
     if directory {
-        "icons/editor/tree_folder.png"
+        folder(false)
     } else if is_glb(path) {
         GLB
     } else {

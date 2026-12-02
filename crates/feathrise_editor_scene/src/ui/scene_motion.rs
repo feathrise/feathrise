@@ -2,6 +2,7 @@
 
 mod controls;
 mod input;
+mod name;
 mod overview;
 mod preview;
 mod tree;
@@ -22,6 +23,7 @@ use crate::{
 };
 
 pub(super) use controls::{entry, workbench};
+pub(in crate::ui) use name::{ClipNameHeading, clip_name_row};
 const FPS: f64 = 30.0;
 
 /// 动画选中身份独立于工作台仍需使用的摆放姿势目标。
@@ -250,7 +252,7 @@ struct Context<'w> {
 /// IME 标志只覆盖组合输入，普通文本焦点也应独占快捷键。
 #[derive(SystemParam)]
 struct TextFocus<'w, 's> {
-    focus: Option<Res<'w, bevy::input_focus::InputFocus>>,
+    focus: Option<ResMut<'w, bevy::input_focus::InputFocus>>,
     fields: Query<'w, 's, (), Or<(With<feathrise_editor_core::EditorTextInput>, With<bevy::text::EditableText>)>>,
 }
 
@@ -330,4 +332,5 @@ pub(crate) fn install(app: &mut App) {
             .run_if(crate::scene_browser_general_input_available)
             .in_set(SceneEditorSystemSet::Input));
     controls::install(app);
+    name::install(app);
 }

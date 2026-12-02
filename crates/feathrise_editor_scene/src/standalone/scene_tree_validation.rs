@@ -1093,7 +1093,7 @@ fn source_hierarchy_visible(world: &mut World) -> Result<bool, String> {
     let icons = std::iter::successors(Some(mesh), |&raw| index.parent(raw)).map(|raw| {
         let (entity, _) = slots.iter(world).find(|(entity, slot)| slot.mounted_row(browser, MODEL)
             .is_some_and(|(_, bound)| bound == raw) && ui_visible(world, *entity))?;
-        row_icon(world, entity, index.get(raw)?.kind.icon(false))
+        row_icon(world, entity, index.row_icon(index.get(raw)?, raw != mesh))
     }).chain([row_icon(world, model, GLB_ICON)]);
     let mut child = None;
     for parent in icons {

@@ -22,7 +22,7 @@ pub(crate) use layer_apply::{apply_layer_candidate, sync_sidebar_layer_selection
 pub(crate) use layer_query::poll_layer_candidates; // 在射线请求之后启动和轮询。
 pub(crate) use layer_ui::{
     LayerCandidateSlot, LayerCandidatePopup, layer_candidate_interactions, sync_layer_candidate_ui,
-}; // 场景页挂载候选卡片。
+}; // 属性页挂载候选卡片。
 pub use layers::LayerCandidateState;
 pub(crate) use layers::{LayerTarget, ViewportTreeSelection}; // 场景树复用作者选择目标及视口来源。
 

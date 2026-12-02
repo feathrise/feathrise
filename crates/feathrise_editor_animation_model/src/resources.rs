@@ -613,6 +613,8 @@ pub struct AnimationEditorState {
     pub model_generation: Option<(PathBuf, u64)>,
     pub gesture: Option<TimelineGesture>,
     pub clipboard: Option<Arc<super::types::Clipboard>>,
+    /// 本帧由时间轴接收的快捷键及动作源代，供宿主沿顶栏文档命令分派。
+    pub timeline_document_command: Option<(u64, feathrise_editor_core::EditorShortcutAction)>,
     pub auto_key: bool,
     /// 权重通道上当前编辑的形态键下标。
     pub morph_component: usize,
@@ -658,6 +660,7 @@ impl Default for AnimationEditorState {
             model_generation: None,
             gesture: None,
             clipboard: None,
+            timeline_document_command: None,
             auto_key: true,
             morph_component: 0,
             pose_tool: PoseTool::Move,

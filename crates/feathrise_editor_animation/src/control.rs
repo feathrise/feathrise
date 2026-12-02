@@ -346,10 +346,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
     // 临时姿势尚未进入曲线历史；其他曲线事务采用时会清姿势，必须先要求明确插入或还原。
     if state.current().is_some_and(|s| s.pose.is_some()) {
         if action == Undo {
-            if let Some(s) = state.current_mut() {
-                s.pose = None;
-            }
-            state.changed();
+            state.revert_temporary_pose();
             return;
         }
         if matches!(

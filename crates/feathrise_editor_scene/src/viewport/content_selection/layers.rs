@@ -105,6 +105,8 @@ pub struct LayerCandidateState {
     pub(super) pixel: Option<Vec2>,           // 最近有效点击，用于同点轮选。
     pub(super) index: usize,                  // 当前候选序号。
     pub(super) page: usize,                   // 重叠很多层时固定八行分页。
+    pub(super) collapsed: bool,               // 当前地图上下文内保留用户的展开偏好。
+    pub(super) panel_scene: Option<SceneId>,
     pub(super) ticket: u64,                   // 取消/新请求都递增。
     pub(super) ui_revision: u64,              // 只在列表内容变化时重建固定小树。
     pub(super) applied_ui_revision: u64,      // 显示侧签名缓存。

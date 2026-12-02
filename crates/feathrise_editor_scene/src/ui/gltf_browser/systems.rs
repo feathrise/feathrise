@@ -579,14 +579,14 @@ pub(crate) fn sync_gltf_browser_rows(
             node.display = Display::None;
             continue;
         } else if let Some((_, id, name)) = animation {
-            (0, name, "", clip_kind.color(), clip_kind.icon(false), selected_animation == Some(id))
+            (0, name, "", clip_kind.color(), clip_kind.icon(), selected_animation == Some(id))
         } else if let Some((raw, name)) = read_only {
             let selected = state.picked_file.as_ref().is_some_and(|file|
                 file.builtin.is_none() && file.instance.is_none() && file.raw == raw);
             let label = asset_label.as_ref().map_or(name, |(name, _)| name.as_str());
-            (0, label, "", clip_kind.color(), clip_kind.icon(false), selected)
+            (0, label, "", clip_kind.color(), clip_kind.icon(), selected)
         } else if empty {
-            (0, locale.text("label.main-scene-no-animations"), "", colors::TEXT_MUTED, "icons/editor/tree_file.png", false)
+            (0, locale.text("label.main-scene-no-animations"), "", colors::TEXT_MUTED, clip_kind.icon(), false)
         } else if let Some(entry) = placement {
             let placement_selected = |id: &str| state.picked_file.is_none() && state.selection.is_none()
                 && (state.selected_placement_id.as_deref() == Some(id) || multi_selection.as_ref().is_some_and(|selection| selection.contains(id)));
@@ -596,7 +596,9 @@ pub(crate) fn sync_gltf_browser_rows(
                 EditorGltfBrowserEntryKind::MissingWaterBinding =>
                     selection_matches(state.selection.as_ref(), entry.selection.as_ref()),
                 EditorGltfBrowserEntryKind::FileContent(file) => if let Some(picked) = &state.picked_file {
-                    if file.builtin.is_some() || picked.builtin.is_some() {
+                    if state.compact_tree && picked.compact_selects_owner(file) {
+                        true
+                    } else if file.builtin.is_some() || picked.builtin.is_some() {
                         picked.same_row(file)
                     } else {
                         picked.instance == file.instance && std::sync::Arc::ptr_eq(&picked.file, &file.file)
@@ -607,20 +609,19 @@ pub(crate) fn sync_gltf_browser_rows(
                     placement_selected(id)
                 } else {
                     let selected = selection_matches(state.selection.as_ref(), entry.selection.as_ref());
-                    selected && if asset.follows_selection() {
+                    selected && if asset.follows_selection() || state.compact_tree {
                         file.source_mesh().and_then(|binding| binding.node_index)
-                            .and_then(|node| file.file.viewport_node_row(node)) == Some(file.raw)
+                            .and_then(|node| file.file.viewport_node_row(node, state.compact_tree)) == Some(file.raw)
                     } else { matches!(source_row.map(|r| r.kind), Some(super::content::Kind::Mesh(_))) }
                 },
             };
             let (prefix, base_color, icon) = match &entry.kind {
-                EditorGltfBrowserEntryKind::Group { collapsed, .. } => ("", colors::TEXT_PRIMARY,
-                    if *collapsed { "icons/editor/tree_folder.png" } else { "icons/editor/tree_root.png" }),
+                EditorGltfBrowserEntryKind::Group { collapsed, .. } => ("", colors::TEXT_PRIMARY, asset_icons::folder(!*collapsed)),
                 EditorGltfBrowserEntryKind::Placement { glb, .. } => ("", colors::TEXT_ACCENT,
-                    if *glb { asset_icons::GLB } else { "icons/editor/tree_mesh.png" }),
-                EditorGltfBrowserEntryKind::MissingWaterBinding => ("×", colors::DANGER_TEXT, "icons/editor/tree_mesh.png"),
+                    if *glb { asset_icons::GLB } else { asset_icons::MESH }),
+                EditorGltfBrowserEntryKind::MissingWaterBinding => ("×", colors::DANGER_TEXT, "icons/editor/tool_missing_assets.png"),
                 EditorGltfBrowserEntryKind::FileContent(file) => ("", source_row.unwrap().kind.color(),
-                    source_row.unwrap().kind.icon(file.collapsed == Some(true))),
+                    file.file.index.row_icon(source_row.unwrap(), file.collapsed == Some(false))),
             };
             // 文件夹和 GLB 共享真实的可见层级，直属网格和动画也占下一档。
             let name = asset_label.as_ref().map_or(entry.display_name.as_str(), |(label, _)| label.as_str());

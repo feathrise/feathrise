@@ -173,29 +173,7 @@ pub(crate) fn scene_tree_page() -> impl Scene {
                 @super::scene_config::navigation()--
                 @crate::ui::gltf_browser::scene_tree_root_row()--
                 // 根行固定在滚动区上方，正文统一缩进，滚到深处仍可拖回根级。
-                crate::ui::scene_inspector::InspectorTree
-                SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
-                Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_shrink: 0.0,
-                    flex_basis: px(crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH), flex_direction: FlexDirection::Column,
-                    padding: UiRect::left(px(crate::ui::scene_sidebar::TREE_CONTENT_INSET)), overflow: Overflow::scroll_y() }
-                Children [
-                    // 主 GLB 的箭头开合下一档的场景内容，工具入口位于子树之外。
-                    crate::ui::gltf_browser::SceneTreeContents
-                    RelativeCursorPosition::default()
-                    Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column, row_gap: px(3) }
-                    Children [
-                        crate::ui::gltf_browser::SceneOnlyTreeContent
-                        Node { width: percent(100), flex_direction: FlexDirection::Column }
-                        Children [@crate::ui::terrain_objects::scene_list_panel()]--
-                        @crate::ui::gltf_browser::gltf_browser_panel()--
-                        crate::ui::gltf_browser::SceneOnlyTreeContent
-                        Node { width: percent(100), flex_direction: FlexDirection::Column }
-                        Children [@crate::standalone::embedded_scene_tree::panel()--
-                        crate::viewport::content_selection::LayerCandidateSlot
-                            Node { display: Display::None, width: percent(100), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
-                        ]
-                    ]
-                ]
+                @crate::ui::gltf_browser::scrollbar::scroll_pane(true, scene_tree_body())
             ]
         --
             SceneEditorSceneContext SceneEditorSceneContextHint
@@ -203,6 +181,31 @@ pub(crate) fn scene_tree_page() -> impl Scene {
             Children [Text("当前正在编辑预设，切回场景标签查看场景树。") @feathrise_editor_ui::localization::label_scene("当前正在编辑预设，切回场景标签查看场景树。")
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
                 TextColor(colors::TEXT_MUTED) TextLayout { linebreak: LineBreak::AnyCharacter }]
+        ]
+    }
+}
+
+fn scene_tree_body() -> impl Scene {
+    bsn! {
+        crate::ui::scene_inspector::InspectorTree
+        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::left(px(crate::ui::scene_sidebar::TREE_CONTENT_INSET)), overflow: Overflow::scroll_y() }
+        Children [
+            // 主 GLB 的箭头开合下一档的场景内容，工具入口位于子树之外。
+            crate::ui::gltf_browser::SceneTreeContents
+            RelativeCursorPosition::default()
+            Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column, row_gap: px(3) }
+            Children [
+                crate::ui::gltf_browser::SceneOnlyTreeContent
+                Node { width: percent(100), flex_direction: FlexDirection::Column }
+                Children [@crate::ui::terrain_objects::scene_list_panel()]--
+                @crate::ui::gltf_browser::gltf_browser_panel()--
+                crate::ui::gltf_browser::SceneOnlyTreeContent
+                Node { width: percent(100), flex_direction: FlexDirection::Column }
+                Children [@crate::standalone::embedded_scene_tree::panel()]
+            ]
         ]
     }
 }

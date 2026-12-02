@@ -8,7 +8,8 @@ use bevy::{
     prelude::*,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::{EditorKeyBinding, animation_timeline::{ROW_HEIGHT, Viewport, viewport_capacity}};
+use feathrise_editor_core::{EditorKeyBinding, EditorKeyBindings, EditorSettings, EditorShortcutAction,
+    animation_timeline::{ROW_HEIGHT, Viewport, viewport_capacity}};
 
 fn viewport(session: &Session) -> Viewport {
     Viewport { start: session.window_start, span: session.window_span,
@@ -166,6 +167,7 @@ pub(super) fn input(
     documents: Res<AnimationHost>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
+    settings: Option<Res<EditorSettings>>,
     mut state: ResMut<AnimationEditorState>,
     mut tree: Option<ResMut<GlbTreeSelection>>,
     channels: Query<(&ComputedNode, &RelativeCursorPosition), With<AnimationChannels>>,
@@ -177,6 +179,9 @@ pub(super) fn input(
         &UiInteraction,
     )>,
 ) {
+    if state.timeline_document_command.is_some() {
+        state.timeline_document_command = None;
+    }
     let available = state.visible()
         && !state.weight_rest_active()
         && context.available(&preview, &media)
@@ -291,11 +296,25 @@ pub(super) fn input(
     if hovered.is_none() && channel_view.is_none() { return; }
     // 只消费已声明的完整和弦，Alt/Super及多余修饰键仍归原焦点所有；鼠标点击仍可自然切焦。
     let shortcut = (!context.text_input_focused()).then(|| keyboard.as_ref()).flatten().and_then(|keys| {
+        use EditorShortcutAction::{Redo, Save, Undo};
+        let defaults = EditorKeyBindings::default();
+        let bindings = settings.as_ref().map_or(&defaults, |settings| &settings.editor_keybindings);
+        for (shortcut, action) in [(Save, AnimationAction::Save), (Undo, AnimationAction::Undo), (Redo, AnimationAction::Redo)] {
+            if shortcut == Save && !context.host.shared_document_commands { continue; }
+            if let Some(binding) = bindings.get(shortcut).filter(|binding| binding.just_pressed(keys)) {
+                return Some((binding.key, action));
+            }
+        }
+        // 继续识别时间轴原有的重做键，同时让显式配置优先。
+        let redo = EditorKeyBinding { key: KeyCode::KeyZ, control: true, shift: true, alt: false };
+        if redo.just_pressed(keys) && bindings.get(Redo) == defaults.get(Redo)
+            && EditorShortcutAction::ALL.into_iter().all(|action| bindings.get(action) != Some(redo))
+        {
+            return Some((redo.key, AnimationAction::Redo));
+        }
         [
             (KeyCode::KeyC, true, false, AnimationAction::CopyKeys),
             (KeyCode::KeyV, true, false, AnimationAction::PasteKeys),
-            (KeyCode::KeyZ, true, false, AnimationAction::Undo),
-            (KeyCode::KeyZ, true, true, AnimationAction::Redo),
             (KeyCode::Delete, false, false, AnimationAction::DeleteKey),
             (KeyCode::Space, false, false, AnimationAction::TogglePlayback),
         ].into_iter().find_map(|(key, control, shift, action)| {
@@ -306,6 +325,18 @@ pub(super) fn input(
         // 同屏场景稍后仍读取键盘；时间轴受理后消费该边沿，空历史或只读拒绝也不能转成场景命令。
         if let Some(keys) = keyboard.as_mut() {
             keys.clear_just_pressed(key);
+        }
+        if context.host.shared_document_commands {
+            let command = match action {
+                AnimationAction::Save => Some(EditorShortcutAction::Save),
+                AnimationAction::Undo => Some(EditorShortcutAction::Undo),
+                AnimationAction::Redo => Some(EditorShortcutAction::Redo),
+                _ => None,
+            };
+            if let Some(command) = command {
+                state.timeline_document_command = Some((state.source_revision(), command));
+                return;
+            }
         }
         if !busy && (editable || matches!(
             action, AnimationAction::TogglePlayback | AnimationAction::FitTimeline | AnimationAction::CopyKeys

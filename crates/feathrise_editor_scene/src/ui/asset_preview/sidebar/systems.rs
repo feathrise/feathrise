@@ -5,6 +5,7 @@ use bevy::clipboard::Clipboard;
 use bevy::prelude::*;
 
 use super::{components::*, types::*};
+use crate::authoring::EditorAuthoringSession;
 use crate::resources::{EditorAssetCatalog, SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::asset_context_menu::helpers::copy_asset_text_status;
 use crate::ui::asset_preview::types::{AssetPreviewFileKind, preview_file_kind};
@@ -12,6 +13,8 @@ use crate::ui::scene_sidebar::{load_tree_branch_images, sync_tree_branch_icon};
 use crate::ui::sidebars::{EditorRightSidebarTab, EditorSidebarHelp, SceneEditorSidebarHelpButton, SceneEditorSidebarState};
 use crate::ui::theme as colors;
 use crate::ui::gltf_browser::EditorGltfBrowserState;
+use crate::ui::{placement_transform::SceneEditorPlacementTransformPanel, scene_inspector::InspectorSection,
+    scene_source_glb::SourceNodeInspector};
 use feathrise_editor_animation_model::{data::ContentKind, request::{GlbTreeAction, GlbTreeSelection, OpenTreeClip}};
 
 /// 失败只有同修订完成证据才有效；刷新期不把保留的旧条目冒充新目录就绪。
@@ -210,9 +213,14 @@ pub(in crate::ui::asset_preview) fn open_tree_clip(
             tree.open = true;
             tree.revision = tree.revision.wrapping_add(1);
         }
-    } else if let Some(target) = browser.as_ref().and_then(|browser| browser.selected_tree_clip())
-        .filter(|target| target.current(&editor, &session)) {
-        scene_opens.write(crate::ui::scene_motion::OpenSceneAnimation(target.clone()));
+    } else if let Some(mut target) = browser.as_ref().and_then(|browser| browser.selected_tree_clip()).cloned() {
+        // 作者片段使用稳定 ID。属性改名或撤销后仍能打开当前所选片段，外部文件仍须通过原冻结版本。
+        if matches!(target.key, crate::ui::scene_context_menu::SceneObjectKey::MainSceneAnimation(_)) {
+            target.revision = session.revision;
+        }
+        if target.current(&editor, &session) {
+            scene_opens.write(crate::ui::scene_motion::OpenSceneAnimation(target));
+        }
     }
 }
 
@@ -409,10 +417,16 @@ pub(super) fn sync_local_transform(
     runtime: Option<Res<feathrise_editor_animation_model::preview::PreviewRuntime>>,
     media: Option<Res<super::super::AssetPreviewWorkspace>>,
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
-    mut previous: Local<Option<(u64, bool, feathrise_editor_animation_model::request::GlbNodeTransform)>>,
+    source: (Option<Res<EditorAuthoringSession>>, Option<Res<SourceNodeInspector>>),
+    mut previous: Local<Option<(u64, bool, bool, feathrise_editor_animation_model::request::GlbNodeTransform)>>,
+    added: Query<(), Added<ItemValue>>,
     mut values: Query<(&ItemValue, &ChildOf, &mut Text), Without<AssetSidebarText>>,
-    mut headings: Query<(&AssetSidebarText, &mut Text), Without<ItemValue>>,
-    mut rows: Query<&mut Node>,
+    mut headings: Query<(Entity, &AssetSidebarText, &mut Text), Without<ItemValue>>,
+    mut layout: ParamSet<(
+        Query<(&InspectorSection, &Node)>,
+        Query<&Node, With<SceneEditorPlacementTransformPanel>>,
+        Query<&mut Node>,
+    )>,
 ) {
     use feathrise_editor_animation_model::{media::central_glb, request::GlbNodeTransform};
     if !editor.open || sidebar.right != EditorRightSidebarTab::Assets && !shows_scene_item(&sidebar, browser.as_deref()) {
@@ -421,7 +435,18 @@ pub(super) fn sync_local_transform(
     let target = tree.as_deref().zip(documents.as_deref()).zip(editor.selected_asset.as_deref())
         .and_then(|((tree, documents), file)| Some((tree, file, tree.properties_for(documents.asset_root(), file)?.local?)));
     let Some((tree, file, rest)) = target else { *previous = None; return; };
-    let live = (|| {
+    // 文件项和下方控件必须同时指向本次选择。独立 GLB、骨骼和未就绪的源节点仍显示自身变换。
+    let editable = browser.as_deref().is_some_and(|browser| {
+        shows_scene_item(&sidebar, Some(browser))
+            && tree.path.as_deref().is_some_and(|path| browser.is_current_file_item(path, tree.item))
+            && layout.p0().iter().any(|(section, node)|
+                *section == InspectorSection::PlacementControls && node.display != Display::None)
+            && (browser.transform_placement_id().is_some()
+                && layout.p1().single().is_ok_and(|node| node.display != Display::None)
+                || source.0.as_deref().zip(source.1.as_deref())
+                    .is_some_and(|(session, node)| node.displays_full_transform(browser, &editor, session)))
+    });
+    let live = (!editable).then(|| {
         let animation = animation.as_deref()?;
         let node = tree.item.filter(|item| item.kind == ContentKind::Node)?.id;
         if central_glb(media.as_deref()?, workspace.as_deref()?.active_tab) != Some(file)
@@ -436,24 +461,30 @@ pub(super) fn sync_local_transform(
             || animation.embedded_motion && runtime.in_place_hidden_scene.is_none() { return None; }
         let pose = runtime.published_pose.as_ref()?;
         pose.matches_session(session).then(|| pose.local.get(node).copied()).flatten()
-    })();
+    }).flatten();
     let value = live.map_or(rest, GlbNodeTransform::Trs);
-    let snapshot = (tree.revision, live.is_some(), value);
-    if *previous == Some(snapshot) { return; }
+    let snapshot = (tree.revision, editable, live.is_some(), value);
+    if *previous == Some(snapshot) && added.is_empty() { return; }
     *previous = Some(snapshot);
+    let mut nodes = layout.p2();
     for (ItemValue(field), parent, mut text) in &mut values {
         let Some(field) = field else { continue; };
-        let content = field.text(value);
-        if let Ok(mut row) = rows.get_mut(parent.parent()) {
+        let content = (!editable).then(|| field.text(value)).flatten();
+        if let Ok(mut row) = nodes.get_mut(parent.parent()) {
             let display = if content.is_some() { Display::Flex } else { Display::None };
             if row.display != display { row.display = display; }
         }
         let content = content.unwrap_or_default();
         if text.as_str() != content { text.0 = content; }
     }
-    let heading = if live.is_some() { "局部变换 · 当前姿势" } else { "局部变换 · 静置" };
-    for (field, mut text) in &mut headings {
-        if field.0 == SidebarField::Section && text.as_str() != heading { text.0 = heading.into(); }
+    let heading = if editable { "" } else if live.is_some() { "局部变换 · 当前姿势" } else { "局部变换 · 静置" };
+    for (entity, field, mut text) in &mut headings {
+        if field.0 != SidebarField::Section { continue; }
+        if text.as_str() != heading { text.0 = heading.into(); }
+        if let Ok(mut node) = nodes.get_mut(entity) {
+            let display = if editable { Display::None } else { Display::Flex };
+            if node.display != display { node.display = display; }
+        }
     }
 }
 

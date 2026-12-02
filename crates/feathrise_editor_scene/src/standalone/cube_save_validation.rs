@@ -2,11 +2,16 @@
 
 use super::{action_button, require_owned, tree_branch_arrow, tree_icon_offset, tree_row_glyph, ui_visible, visible_placement_row};
 use crate::{
-    authoring::{EditorAuthoringSession, mesh_edit::MeshEditState},
+    authoring::{EditorAuthoringSession, mesh_edit::MeshEditState, placement_participation},
     components::{EditorPlacedAsset, SceneEditorViewport},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
     types::EditorAction,
-    ui::gltf_browser::{EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
+    ui::{
+        asset_preview::validation_item_fields,
+        gltf_browser::{EditorGltfBrowserState, PlacementTreeToggle, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
+        placement_transform::SceneEditorPlacementTransformPanel,
+        scene_sidebar::TreeRowToggle,
+    },
     viewport::shading,
 };
 use bevy::{camera::primitives::Aabb, prelude::*};
@@ -21,6 +26,7 @@ pub fn draft_record(world: &World, scene: &SceneId) -> Option<ScenePlacementReco
 }
 
 pub struct CubeTreeView {
+    pub controls: [Option<Entity>; 3],
     pub object_arrow: Entity,
     pub mesh: Option<Entity>,
     pub mesh_arrow: Option<Entity>,
@@ -52,8 +58,15 @@ pub fn tree_view(world: &mut World, scene: &SceneId, placement: &str) -> Result<
         (Some(mesh), Some(primitive)) => tree_labels(world, [object, mesh, primitive])?,
         _ => None,
     };
+    let controls = TreeRowToggle::ALL.map(|kind| {
+        world.get::<Children>(object)?.iter().find(|&entity| {
+            world.get::<PlacementTreeToggle>(entity).is_some_and(|toggle| toggle.kind == kind)
+                && world.get::<bevy::ui::InteractionDisabled>(entity).is_none()
+                && ui_visible(world, entity)
+        })
+    });
     Ok(Some(CubeTreeView {
-        object_arrow, mesh, primitive, mesh_arrow: mesh.and_then(|row| tree_branch_arrow(world, row)),
+        controls, object_arrow, mesh, primitive, mesh_arrow: mesh.and_then(|row| tree_branch_arrow(world, row)),
         selected_primitive: browser.builtin_geometry_selected(placement) == Some("primitive"),
         published: browser.builtin_geometry_published(placement), labels,
     }))
@@ -72,6 +85,13 @@ fn tree_labels(world: &World, rows: [Entity; 3]) -> Result<Option<[String; 3]>, 
     {
         return Err("立方体的对象、网格和图元应逐级缩进".into());
     }
+    let expected_icons = ["tool_transform.png", "tree_mesh.png", "tree_primitive.png"];
+    for (entity, expected) in icons.into_iter().zip(expected_icons) {
+        let Some(path) = world.get::<ImageNode>(entity).and_then(|image| image.image.path()) else { return Ok(None); };
+        if path.path().file_name().and_then(|name| name.to_str()) != Some(expected) {
+            return Err(format!("立方体树的类型图标应是 {expected}，实际为 {}", path.path().display()));
+        }
+    }
     let [Some(object), Some(mesh), Some(primitive)] = icons.map(|icon| {
         let caption = world.get::<ChildOf>(icon)?.parent();
         let label = world.get::<Children>(caption)?.iter().find(|&entity|
@@ -82,6 +102,25 @@ fn tree_labels(world: &World, rows: [Entity; 3]) -> Result<Option<[String; 3]>, 
         return Err(format!("普通立方体应有一个网格与一个图元，实际为 {mesh} / {primitive}"));
     }
     Ok(Some([object, mesh, primitive]))
+}
+
+pub fn placement_flags(record: &ScenePlacementRecord) -> [bool; 3] {
+    [placement_participation::participates(&record.editor), !record.editor.hidden, record.editor.locked]
+}
+
+pub fn object_transform_fields(world: &mut World) -> Result<Option<Vec<String>>, String> {
+    require_owned(world)?;
+    let fields = validation_item_fields(world);
+    if !fields.iter().any(|text| text == "对象")
+        || !world.query_filtered::<Entity, With<SceneEditorPlacementTransformPanel>>()
+            .iter(world).any(|entity| ui_visible(world, entity))
+    {
+        return Ok(None);
+    }
+    if fields.iter().any(|text| matches!(text.as_str(), "位置" | "旋转 XYZW" | "缩放") || text.starts_with("局部变换")) {
+        return Err("下方已有可用变换编辑区，属性摘要仍显示重复局部变换".into());
+    }
+    Ok(Some(fields))
 }
 
 pub fn press_save(world: &mut World) -> Result<Option<Entity>, String> {

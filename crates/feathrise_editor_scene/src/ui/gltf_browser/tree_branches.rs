@@ -1,10 +1,12 @@
 //! 公共树右键沿用箭头的展开状态；各数据源分别核对文档及已呈现的树行身份。
 
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, MainSceneGlbRow,
-    MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, entries::request_visible_entries_rebuild};
+    MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, content::{BranchOperation, FoldBaseline},
+    entries::request_visible_entries_rebuild};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, placement_folders::PlacementFolders},
     resources::SceneEditorState, ui::{asset_preview::gltf_tree::TreeInput,
-        scene_context_menu::{SceneObjectKey, SceneObjectTarget}, vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}}};
+        scene_context_menu::{SceneObjectKey, SceneObjectTarget}, scene_layers::LayerTreeFolds,
+        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}}};
 use bevy::prelude::*;
 use std::{collections::BTreeSet, ops::Bound::{Excluded, Unbounded}};
 
@@ -16,7 +18,7 @@ pub(crate) enum BranchSubject {
 #[derive(Message)]
 pub(crate) struct BranchCommand {
     pub(crate) subject: BranchSubject,
-    pub(crate) expand: bool,
+    pub(crate) operation: BranchOperation,
 }
 
 impl EditorGltfBrowserState {
@@ -36,20 +38,20 @@ impl EditorGltfBrowserState {
 
 enum Scope { Root, Folder(String), Placement { id: String, parent: String } }
 
-enum Phase { Folders(Option<String>), ExpandPlacements(usize), CollapsePlacements(Option<String>), Done }
+enum Phase { Folders(Option<String>), SetPlacements(usize), CollapseOtherPlacements(Option<String>), Done }
 
 struct AuthorEdit {
     target: SceneObjectTarget,
-    expand: bool,
+    operation: BranchOperation,
     scope: Scope,
     phase: Phase,
     changed: bool,
 }
 
 impl AuthorEdit {
-    fn new(target: SceneObjectTarget, expand: bool, session: &EditorAuthoringSession) -> Option<Self> {
+    fn new(target: SceneObjectTarget, operation: BranchOperation, session: &EditorAuthoringSession) -> Option<Self> {
         let scope = match &target.key {
-            SceneObjectKey::MainSceneGlb if expand => Scope::Root,
+            SceneObjectKey::MainSceneGlb if operation != BranchOperation::CollapseOthers => Scope::Root,
             SceneObjectKey::PlacementFolder { .. } | SceneObjectKey::Group { .. } => Scope::Folder(target.name.clone()),
             SceneObjectKey::Placement { index, id, mesh: None } => {
                 let record = session.draft.as_ref()?.placements.placements.get(*index)?;
@@ -57,20 +59,23 @@ impl AuthorEdit {
             }
             _ => return None,
         };
-        Some(Self { target, expand, scope, phase: Phase::Folders(None), changed: false })
+        Some(Self { target, operation, scope, phase: Phase::Folders(None), changed: false })
     }
 
     fn advance(&mut self, browser: &mut EditorGltfBrowserState, folders: &PlacementFolders) -> bool {
-        if self.expand && let Scope::Placement { id, .. } = &self.scope {
-            self.changed |= browser.set_placement_expanded(id, true);
-            self.changed |= browser.expand_file(Some(id.clone()));
+        let expand = self.operation == BranchOperation::ExpandAll;
+        let collapse = self.operation == BranchOperation::CollapseAll;
+        let baseline = if expand { FoldBaseline::Expanded } else { FoldBaseline::Collapsed };
+        if (expand || collapse) && let Scope::Placement { id, .. } = &self.scope {
+            self.changed |= browser.set_placement_expanded(id, expand);
+            self.changed |= browser.set_file_baseline(Some(id.clone()), baseline);
             return true;
         }
         // 沿用场景树现有记录预算与 Scene0 需求；文件夹合拢时只遍历打开的分支。
         for _ in 0..MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME {
             match &mut self.phase {
                 Phase::Folders(cursor) => {
-                    if self.expand {
+                    if expand {
                         if cursor.is_none() && let Scope::Folder(anchor) = &self.scope {
                             self.changed |= browser.expanded_groups.insert(anchor.clone());
                         }
@@ -83,34 +88,38 @@ impl AuthorEdit {
                             }
                             continue;
                         }
-                        self.phase = Phase::ExpandPlacements(0);
+                        self.phase = Phase::SetPlacements(0);
                     } else if let Some(name) = next_name(&browser.expanded_groups, cursor.as_deref()) {
                         let keep = match &self.scope {
-                            Scope::Root => true,
+                            Scope::Root => !collapse,
+                            Scope::Folder(anchor) if collapse => name == *anchor || !folders.contains_member(anchor, &name),
                             Scope::Folder(anchor) => folders.contains_member(anchor, &name) || folders.contains_member(&name, anchor),
                             Scope::Placement { parent, .. } => folders.contains_member(&name, parent),
                         };
                         if !keep { self.changed |= browser.expanded_groups.remove(&name); }
                         *cursor = Some(name);
-                    } else { self.phase = Phase::CollapsePlacements(None); }
+                    } else {
+                        self.phase = if collapse { Phase::SetPlacements(0) } else { Phase::CollapseOtherPlacements(None) };
+                    }
                 }
-                Phase::ExpandPlacements(cursor) => {
+                Phase::SetPlacements(cursor) => {
                     let Some(record) = browser.signature.get(*cursor) else { self.phase = Phase::Done; continue; };
                     *cursor += 1;
                     if !matches_scope(&self.scope, &record.editor.group, &record.placement_id, folders)
                         || browser.placement_hidden_in_tree(&record.placement_id) { continue; }
-                    if matches!(self.scope, Scope::Root) && !record.editor.group.is_empty() && !browser.expanded_groups.contains(&record.editor.group) {
+                    if expand && matches!(self.scope, Scope::Root) && !record.editor.group.is_empty() && !browser.expanded_groups.contains(&record.editor.group) {
                         self.changed |= browser.expanded_groups.insert(record.editor.group.clone());
                     }
                     if record.asset_target.is_scene0() {
                         let id = record.placement_id.clone();
-                        self.changed |= browser.set_placement_expanded(&id, true);
-                        self.changed |= browser.expand_file(Some(id));
-                    } else if browser.main_file.is_some() && browser.builtin_placement(&record.placement_id).is_some() {
-                        self.changed |= browser.expand_builtin(record.placement_id.clone());
+                        self.changed |= browser.set_placement_expanded(&id, expand);
+                        self.changed |= browser.set_file_baseline(Some(id), baseline);
+                    } else if browser.builtin_placement(&record.placement_id).is_some() {
+                        let id = record.placement_id.clone();
+                        self.changed |= browser.set_builtin_expanded(&id, expand);
                     }
                 }
-                Phase::CollapsePlacements(cursor) => {
+                Phase::CollapseOtherPlacements(cursor) => {
                     let Some(id) = next_name(&browser.expanded_placements, cursor.as_deref()) else { self.phase = Phase::Done; continue; };
                     let keep = browser.placement_record_indices.get(&id).and_then(|index| browser.signature.get(*index))
                         .is_some_and(|record| matches_scope(&self.scope, &record.editor.group, &record.placement_id, folders));
@@ -123,11 +132,19 @@ impl AuthorEdit {
         false
     }
 
-    fn finish(mut self, browser: &mut EditorGltfBrowserState, completed: bool) {
-        // 主场景根承载整个树。收起其它分支时只改兄弟分支，所选对象的根和祖先仍可见。
-        if completed && matches!(self.scope, Scope::Root) {
-            browser.collapsed_main_glb = None;
-            self.changed |= browser.expand_file(None);
+    fn finish(mut self, browser: &mut EditorGltfBrowserState, layers: Option<&mut LayerTreeFolds>, completed: bool) {
+        if completed {
+            let collapse = self.operation == BranchOperation::CollapseAll;
+            match &self.scope {
+                Scope::Root => {
+                    // 主根最后改变。重新打开主根时，分类和对象的各自展开偏好已经全部写入。
+                    browser.collapsed_main_glb = collapse.then(|| self.target.scene_id.clone());
+                    self.changed |= browser.set_file_baseline(None, if collapse { FoldBaseline::Collapsed } else { FoldBaseline::Expanded });
+                    if let Some(layers) = layers { layers.set_all(&self.target.scene_id, collapse); }
+                }
+                Scope::Folder(name) if collapse => self.changed |= browser.expanded_groups.remove(name),
+                _ => {}
+            }
         }
         if self.changed { request_visible_entries_rebuild(browser); }
     }
@@ -152,15 +169,16 @@ pub(super) fn install(app: &mut App) {
 fn advance(
     editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, mut browser: ResMut<EditorGltfBrowserState>,
     workspace: Option<Res<VegetationPresetEditorState>>, mut asset: TreeInput,
+    mut layers: Option<ResMut<LayerTreeFolds>>,
     mut requests: MessageReader<BranchCommand>, mut pending: Local<Option<AuthorEdit>>,
 ) {
     let author_tab = workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Scene);
     if let Some(request) = requests.read().last() {
         match &request.subject {
-            BranchSubject::Asset(binding) => asset.queue_branch_edit(*binding, request.expand),
+            BranchSubject::Asset(binding) => asset.queue_branch_edit(*binding, request.operation),
             BranchSubject::Author(object) if author_tab && object.current(&editor, &session) => {
-                if let Some(old) = pending.take() { old.finish(&mut browser, false); }
-                *pending = AuthorEdit::new(object.clone(), request.expand, &session);
+                if let Some(old) = pending.take() { old.finish(&mut browser, None, false); }
+                *pending = AuthorEdit::new(object.clone(), request.operation, &session);
             }
             _ => {}
         }
@@ -168,7 +186,7 @@ fn advance(
     asset.advance_branch_edit();
     let Some(mut edit) = pending.take() else { return; };
     if !edit.target.current(&editor, &session) {
-        edit.finish(&mut browser, false);
+        edit.finish(&mut browser, None, false);
         return;
     }
     if !author_tab || !browser.placement_index_ready(session.placement_structure_revision) {
@@ -176,6 +194,6 @@ fn advance(
         return;
     }
     let Some(draft) = session.draft.as_ref() else { return; };
-    if edit.advance(&mut browser, &draft.object_folders) { edit.finish(&mut browser, true); }
+    if edit.advance(&mut browser, &draft.object_folders) { edit.finish(&mut browser, layers.as_deref_mut(), true); }
     else { *pending = Some(edit); }
 }

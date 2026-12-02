@@ -1,7 +1,7 @@
 //! 中央界面与动画状态机共用文档保存和历史；各入口保留原有输入及文件身份校验。
 
 use super::{components::SharedDocumentTarget, resources::DocumentState, types::{SourceKey, UiDocumentCommandStatus}, ui_layout::UiLayouts};
-use super::super::{AnimationEditorState, AssetPreviewWorkspace, gltf_tree};
+use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, gltf_tree};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
@@ -9,7 +9,10 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use super::animation_controller::Studio;
 use crate::resources::SceneEditorState;
 use feathrise_editor_ui::EditorButtonClick;
-use feathrise_editor_animation_model::{data::AnimationDocument, resources::{PendingAction, Session}};
+use feathrise_editor_animation_model::{
+    data::AnimationDocument, host::AnimationHost, media::AssetPreviewContent,
+    resources::{PendingAction, Session},
+};
 use std::{path::Path, sync::{Arc, Weak}};
 
 impl DocumentState {
@@ -54,23 +57,24 @@ impl SharedDocumentTarget {
 /// 在所有按钮接收端之前换绑身份，防止旧按下在另一标签上松开后执行。
 pub(super) fn bind(
     mut commands: Commands,
-    documents: Res<DocumentState>,
-    workspace: Option<Res<VegetationPresetEditorState>>,
+    documents: DocumentCommands,
     mut buttons: Query<(Entity, &SceneEditorActionButton, &mut EditorButtonClick, Option<&mut SharedDocumentTarget>)>,
 ) {
-    let target = if workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
-        documents.ui_layout_target()
-    } else { None };
+    let target = documents.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document)
+        .then(|| documents.documents.as_deref()?.ui_layout_target()).flatten();
+    let glb = documents.glb().zip(documents.animation.as_deref())
+        .map(|((tab, _, _), animation)| (tab, animation.source_revision()));
     for (entity, action, mut click, binding) in &mut buttons {
         if !matches!(action.0, EditorAction::Save | EditorAction::Undo | EditorAction::Redo) { continue; }
         if let Some(mut binding) = binding {
-            if binding.0 != target {
+            if binding.0 != target || binding.1 != glb {
                 click.invalidate();
                 binding.0 = target.clone();
+                binding.1 = glb;
             }
         } else {
-            if target.is_some() { click.invalidate(); }
-            commands.entity(entity).insert(SharedDocumentTarget(target.clone()));
+            if target.is_some() || glb.is_some() { click.invalidate(); }
+            commands.entity(entity).insert(SharedDocumentTarget(target.clone(), glb));
         }
     }
 }
@@ -102,28 +106,48 @@ pub(in crate::ui) struct RequestDocumentCommand {
 
 enum CommandTarget {
     Text { key: SourceKey, revision: u64 },
-    Glb { tab: u64, document: Weak<AnimationDocument> },
+    Glb { tab: Option<u64>, source_revision: u64, document: Weak<AnimationDocument> },
 }
 
-fn structure_status<'a>(
-    documents: &DocumentState, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab,
-    animation: &'a AnimationEditorState, sidebar: Option<&SceneEditorSidebarState>,
-) -> Option<(u64, &'a Session, UiDocumentCommandStatus)> {
+fn glb_status<'a>(
+    documents: &DocumentState, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState,
+    animation: &'a AnimationEditorState, sidebar: Option<&SceneEditorSidebarState>, host: Option<&AnimationHost>,
+) -> Option<(Option<u64>, &'a Session, UiDocumentCommandStatus)> {
     if sidebar.is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights) { return None; }
-    let relative = gltf_tree::central_glb(media, tab)?;
+    let central = gltf_tree::central_glb(media, tab);
     let source = animation.author_path()?;
-    if source.strip_prefix(documents.asset_root()).ok()? != Path::new(relative) { return None; }
     let session = animation.sessions.get(source)?;
-    let dirty = session.structure_action(&PendingAction::Save);
-    let undo = session.structure_action(&PendingAction::Undo);
-    let redo = session.structure_action(&PendingAction::Redo);
-    if !(dirty || undo || redo) { return None; }
+    let relative = source.strip_prefix(documents.asset_root()).ok()?;
+    let geometry = central.is_some_and(|path| Path::new(path) == relative);
+    // 工程动作与角色预览同屏时，顶栏写入经过原请求复验的动作源文件。
+    let author_source = if let Some(rig) = &animation.rig_preview {
+        rig.request.matches(preview, media, tab, documents.asset_root())
+    } else {
+        matches!(preview.content, AssetPreviewContent::Model { .. }) && preview.external_preview.is_none()
+            && preview.selected_path.as_deref().is_some_and(|path| Path::new(path) == relative
+                && (central == Some(path) || (tab == PresetWorkspaceTab::Scene
+                    // 单独运行的侧栏时间轴在悬停时处理自身历史，离开后由场景接收快捷键。
+                    && host.is_some_and(|host| host.shared_document_commands && host.sidebar_assets_visible
+                        && host.selected_asset.as_deref() == Some(path)))))
+    };
+    let pose = session.pose.is_some();
+    let author = author_source && animation.editable();
+    let pending_save = author_source && !session.document.read_only && session.saved_cursor != Some(session.cursor);
+    let (dirty, undo, redo) = if author {
+        (session.dirty() && !pose, session.cursor > 0 || pose, session.cursor < session.history.len() && !pose)
+    } else if geometry {
+        (pending_save || session.structure_action(&PendingAction::Save), session.structure_action(&PendingAction::Undo),
+            session.structure_action(&PendingAction::Redo))
+    } else { (pending_save, false, false) };
+    if !author && !(dirty || undo || redo) { return None; }
     let busy = animation.busy() || documents.file_writes.blocks(source);
     let blocked = if busy { Some("GLB 文件操作尚未完成") }
-        else if session.pose.is_some() { Some("请先插入或还原当前临时姿势") }
-        else if session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
+        else if animation.owns_mouse() { Some("请先结束当前动画操作") }
+        else if !author && pose { Some("请先插入或还原当前临时姿势") }
+        else if !author && session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
         else { None };
-    Some((media.expanded.as_ref()?.id, session, UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked }))
+    Some((central.and_then(|_| media.expanded.as_ref().map(|tab| tab.id)), session,
+        UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked }))
 }
 
 /// 全局控件只读当前作者会话，未安装文档插件的场景仍使用原场景命令。
@@ -136,7 +160,9 @@ pub(crate) struct DocumentCommands<'w> {
     text_guard: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
     animation: Option<Res<'w, AnimationEditorState>>,
     media: Option<Res<'w, AssetPreviewWorkspace>>,
+    preview: Option<Res<'w, AssetPreviewState>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
+    host: Option<Res<'w, AnimationHost>>,
 }
 
 impl DocumentCommands<'_> {
@@ -146,7 +172,7 @@ impl DocumentCommands<'_> {
             status(documents, self.studio.as_deref())
                 .or_else(|| documents.ui_layout_command_status(self.layouts.as_deref()))?
         } else {
-            self.structure()?.2
+            self.glb()?.2
         };
         if self.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts) {
             status.blocked = Some("请先确认中文输入或等待粘贴完成");
@@ -161,18 +187,19 @@ impl DocumentCommands<'_> {
     pub(in crate::ui) fn request(&self, action: EditorAction) -> Option<RequestDocumentCommand> {
         if !matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
             || self.status()?.reason(action).is_some() { return None; }
-        if let Some((tab, session, _)) = self.structure() {
+        if let Some((tab, session, _)) = self.glb() {
             return Some(RequestDocumentCommand { action,
-                target: CommandTarget::Glb { tab, document: Arc::downgrade(&session.document) } });
+                target: CommandTarget::Glb { tab, source_revision: self.animation.as_ref()?.source_revision(),
+                    document: Arc::downgrade(&session.document) } });
         }
         // 原生界面已经通过绑定了文件身份的原输入端接收命令，不能再次排队执行。
         let doc = current(self.documents.as_deref()?)?;
         Some(RequestDocumentCommand { action, target: CommandTarget::Text { key: doc.source_key(), revision: doc.revision } })
     }
 
-    fn structure(&self) -> Option<(u64, &Session, UiDocumentCommandStatus)> {
-        structure_status(self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
-            self.animation.as_deref()?, self.sidebar.as_deref())
+    fn glb(&self) -> Option<(Option<u64>, &Session, UiDocumentCommandStatus)> {
+        glb_status(self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
+            self.preview.as_deref()?, self.animation.as_deref()?, self.sidebar.as_deref(), self.host.as_deref())
     }
 }
 
@@ -183,21 +210,26 @@ fn receive(
     editor: Res<SceneEditorState>,
     workspace: Option<Res<VegetationPresetEditorState>>,
     media: Option<Res<AssetPreviewWorkspace>>,
+    preview: Option<Res<AssetPreviewState>>,
     sidebar: Option<Res<SceneEditorSidebarState>>,
+    host: Option<Res<AnimationHost>>,
     mut animation: Option<ResMut<AnimationEditorState>>,
 ) {
     for request in requests.read() {
         if !editor.open || editor.close_requested { continue; }
         let (key, revision) = match &request.target {
             CommandTarget::Text { key, revision } => (key, *revision),
-            CommandTarget::Glb { tab, document } => {
-                if let (Some(media), Some(workspace), Some(animation)) =
-                    (media.as_deref(), workspace.as_deref(), animation.as_deref_mut())
-                    && let Some((active_tab, session, status)) = structure_status(
-                        &documents, media, workspace.active_tab, animation, sidebar.as_deref())
+            CommandTarget::Glb { tab, source_revision, document } => {
+                if let (Some(media), Some(workspace), Some(preview), Some(animation)) =
+                    (media.as_deref(), workspace.as_deref(), preview.as_deref(), animation.as_deref_mut())
+                    && let Some((active_tab, session, status)) = glb_status(
+                        &documents, media, workspace.active_tab, preview, animation, sidebar.as_deref(), host.as_deref())
                     && active_tab == *tab && Arc::as_ptr(&session.document) == document.as_ptr()
+                    && animation.source_revision() == *source_revision
                     && status.reason(request.action).is_none()
                 {
+                    // 原动画撤销先还原临时姿势；此时不能移动已提交动作的历史游标。
+                    if request.action == EditorAction::Undo && animation.revert_temporary_pose() { continue; }
                     animation.pending = match request.action {
                         EditorAction::Save => Some(PendingAction::Save),
                         EditorAction::Undo => Some(PendingAction::Undo),
@@ -235,6 +267,98 @@ pub(super) fn install(app: &mut App) {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn glb_header_history_stays_with_active_author_source() {
+        use feathrise_editor_animation_model::{
+            data::tests::test_document,
+            media::{AssetPreviewModelSession, AssetPreviewPhase, ExpandedAssetPreview},
+            request::{PreviewRigAnimation, RigPreviewRequest},
+            resources::Edit,
+        };
+        for rigged in [false, true] {
+            let fixture = super::super::tests::Fixture::new();
+            let model = "model.glb";
+            let motion = if rigged { "motion.glb" } else { model };
+            let source = fixture.root.join(motion);
+            let mut session = Session::new(test_document());
+            session.history.push(Edit::Interpolation { clip: 0, channel: 0, before: "STEP".into(), after: "LINEAR".into() });
+            session.cursor = 1;
+            let mut animation = AnimationEditorState::default();
+            animation.active = Some(fixture.root.join(model));
+            animation.sessions.insert(source.clone(), session);
+            if rigged {
+                animation.rig_preview = Some(RigPreviewRequest { ticket: 1, source: source.clone(), ready: true, failed: false,
+                    request: PreviewRigAnimation { model_path: model.into(), animation_path: motion.into(), clip_index: 0,
+                        host_path: model.into(), host_generation: 7, host_tab: 42, asset_root: fixture.root.clone(), recheck_source: false } });
+            }
+            assert!(animation.select_current_clip() && animation.enter_animation_edit());
+            let mut app = crate::ui::action_availability::test_editor_app(true);
+            app.insert_resource(DocumentState { root: fixture.root.clone(), ..default() })
+                .insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 42, path: model.into(),
+                    return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
+                    framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), ..default() })
+                .insert_resource(AssetPreviewState { selected_path: Some(model.into()),
+                    content: AssetPreviewContent::Model { handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready },
+                    model: Some(AssetPreviewModelSession::new(7, default())), ..default() })
+                .insert_resource(animation)
+                .add_systems(Update, bind.before(crate::ui::actions::handle_editor_action_buttons));
+            app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+            install(&mut app);
+            let undo = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Undo), EditorButtonClick::default())).id();
+            let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default())).id();
+            app.update();
+            app.world_mut().entity_mut(undo).insert(EditorButtonClick::triggered());
+            app.update();
+            {
+                let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+                assert!(matches!(animation.pending.take(), Some(PendingAction::Undo)));
+                assert_eq!(animation.author_path(), Some(source.as_path()));
+                animation.timeline_document_command = Some((animation.source_revision(), feathrise_editor_core::EditorShortcutAction::Undo));
+            }
+            // 工程动作的源与画布文件可以不同，时间轴交回的命令仍受源文件写锁约束。
+            app.world_mut().resource_mut::<DocumentState>().file_writes.add(1, 1,
+                feathrise_editor_project_browser_model::file_operations::FileSources::from(vec![source.clone()]));
+            app.update();
+            assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+            app.world_mut().resource_mut::<DocumentState>().file_writes = default();
+            {
+                let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+                animation.timeline_document_command = None;
+                animation.current_mut().unwrap().cursor = 0;
+            }
+            let press = |app: &mut App, key| {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(KeyCode::ControlLeft);
+                keys.press(key);
+                drop(keys);
+                app.update();
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            };
+            press(&mut app, KeyCode::KeyY);
+            {
+                let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+                assert!(matches!(animation.pending.take(), Some(PendingAction::Redo)));
+                animation.current_mut().unwrap().cursor = 1;
+                animation.exit_animation_edit();
+            }
+            press(&mut app, KeyCode::KeyS);
+            assert!(matches!(app.world_mut().resource_mut::<AnimationEditorState>().pending.take(), Some(PendingAction::Save)));
+
+            // 同一标签重新采用动作源时，已经发出的命令和仍在按钮上的旧点击都失效。
+            let stale = app.world_mut().run_system_once(|commands: DocumentCommands| commands.request(EditorAction::Save))
+                .unwrap().unwrap();
+            app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+            app.world_mut().resource_mut::<AnimationEditorState>().source_revision += 1;
+            app.world_mut().write_message(stale);
+            app.update();
+            assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+            assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+            let editor = app.world().resource::<SceneEditorState>();
+            assert!(!editor.save_requested && !editor.undo_requested && !editor.redo_requested);
+        }
+    }
 
     #[test]
     fn central_controller_shortcut_precedes_the_visible_domain_tool() {

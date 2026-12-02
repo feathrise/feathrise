@@ -1,7 +1,7 @@
 //! 独立 GLB 的网格与形态键真实编辑、保存回执和模型重载证据。
 
 use super::{Run, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, project_row, visible};
-use super::super::{morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool}, types::{AssetPreviewCamera, AssetPreviewCanvas}};
+use super::super::{morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool}, types::{AssetPreviewAction, AssetPreviewCamera, AssetPreviewCanvas}};
 use crate::{
     authoring::mesh_edit::MeshElementKind,
     standalone::validation_fixture::key_state,
@@ -151,6 +151,13 @@ pub(super) fn advance(
             let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None); };
             if path != PATH || !rows.iter().any(|row| row == ORIGINAL_NODE) { return Ok(None); }
             if rows.iter().any(|row| row == CUBE) { return Err("网格验收夹具已经含有立方体".into()); }
+            if [AssetPreviewAction::ZoomOut, AssetPreviewAction::ZoomIn].into_iter()
+                .any(|expected| visible(world, |action: &AssetPreviewAction| *action == expected).is_none())
+            { return Ok(None); }
+            if visible(world, |action: &AssetPreviewAction| *action == AssetPreviewAction::Reset).is_some() {
+                return Err("中央 GLB 预览仍显示重置视图".into());
+            }
+            run.steps.insert("standalone_glb_viewport_zoom".into(), json!({"zoom_out":true,"zoom_in":true,"reset_visible":false}));
             let Some(root) = gltf_tree::validation_root(world) else { return Ok(None); };
             let position = world.get::<UiGlobalTransform>(root).ok_or("独立 GLB 根缺少窗口坐标")?.translation.as_dvec2();
             if let Some((cursor, 2)) = run.author.pointer.as_mut() {

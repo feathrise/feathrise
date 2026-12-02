@@ -38,6 +38,12 @@ pub(crate) enum Kind {
     LooseAssets,
 }
 
+impl Kind {
+    fn is_tree_detail(self) -> bool {
+        !matches!(self, Self::Animation | Self::Scene | Self::Node | Self::Joint | Self::LooseNodes)
+    }
+}
+
 pub(crate) struct Row {
     pub kind: Kind,
     pub index: usize,
@@ -72,6 +78,7 @@ pub(crate) struct Index {
     scene_zero: Range<usize>,
     scenes: Range<usize>,
     default_folds: Vec<usize>,
+    compact_branches: Vec<bool>,
     long_names: HashMap<usize, Option<String>>,
     details: properties::Details,
 }
@@ -97,6 +104,7 @@ impl Index {
         let mut scene_zero_start = None;
         let mut scenes = None;
         let mut default_folds = Vec::new();
+        let mut compact_branches = vec![false; rows.len()];
         let mut long_names = HashMap::new();
         let mut ancestors: Vec<usize> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
@@ -117,6 +125,9 @@ impl Index {
                 long_names.insert(index, (folded != row.name).then_some(folded));
             }
             parents.push(ancestors.last().copied().unwrap_or(usize::MAX));
+            if !row.kind.is_tree_detail() && let Some(&parent) = ancestors.last() {
+                compact_branches[parent] = true;
+            }
             ancestors.push(index);
             // 一个节点可出现在多个 glTF 场景；画布选骨优先定位第一个场景里的那一行。
             if matches!(row.kind, Kind::Node | Kind::Joint) {
@@ -126,7 +137,8 @@ impl Index {
         }
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
-        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, scenes, default_folds, long_names, details: Default::default() })
+        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, scenes, default_folds, compact_branches,
+            long_names, details: Default::default() })
     }
 
     pub(crate) fn scene_zero(&self) -> Range<usize> { self.scene_zero.clone() }
@@ -142,6 +154,30 @@ impl Index {
         if self.scenes.contains(&raw) && !self.scene_zero.contains(&raw) {
             if raw < self.scene_zero.start { self.scene_zero.start } else { self.scenes.end }
         } else { raw + 1 }
+    }
+
+    /// 精简模式只筛选文件明细。对象及关节留在原层级，原始资源编号供作者操作继续使用。
+    pub(crate) fn view_depth(&self, raw: usize, compact: bool) -> Option<usize> {
+        if compact && self.get(raw)?.kind.is_tree_detail() { return None; }
+        self.tree_depth(raw)
+    }
+
+    pub(crate) fn view_next(&self, raw: usize, compact: bool) -> usize {
+        if compact && self.get(raw).is_some_and(|row| row.kind.is_tree_detail()) {
+            // 网格及资源类别的后代都是明细，可以随父行整个跳过。
+            return self.ends[raw];
+        }
+        self.tree_next(raw)
+    }
+
+    pub(crate) fn view_has_children(&self, raw: usize, compact: bool) -> bool {
+        if compact { self.compact_branches.get(raw) == Some(&true) } else { self.has_children(raw) }
+    }
+
+    pub(crate) fn view_target(&self, raw: usize, compact: bool) -> Option<usize> {
+        if self.view_depth(raw, compact).is_some() { return Some(raw); }
+        if !compact || self.tree_depth(raw).is_none() { return None; }
+        self.node_row(self.owner_node(raw)?).filter(|&owner| self.view_depth(owner, compact).is_some())
     }
     pub(crate) fn is_scene_zero_row(&self, raw: usize) -> bool { self.scene_zero.contains(&raw) }
     pub(crate) fn scene_mesh_row(&self, node: usize) -> Option<usize> {
@@ -184,7 +220,6 @@ impl Index {
     }
 
     pub(crate) fn len(&self) -> usize { self.rows.len() }
-    pub(crate) fn is_empty(&self) -> bool { self.rows.is_empty() }
     pub(crate) fn get(&self, raw: usize) -> Option<&Row> { self.rows.get(raw) }
     pub(crate) fn source_clip(&self, raw: usize) -> Option<(SourceAnimationClip, &Row)> {
         let row = self.get(raw).filter(|row| row.kind == Kind::Animation)?;
@@ -200,6 +235,9 @@ impl Index {
         self.get(raw).is_some_and(|row| matches!(row.kind, Kind::Resources(_)))
     }
     pub(crate) fn node_info(&self, node: usize) -> Option<&NodeInfo> { self.details.nodes.get(node) }
+    pub(super) fn is_source_folder(&self, node: usize) -> bool {
+        self.node_info(node).is_some_and(|node| node.folder && node.mesh.is_none())
+    }
     pub(crate) fn node_row(&self, node: usize) -> Option<usize> {
         self.node_rows.get(node).copied().filter(|&raw| raw != usize::MAX)
     }
@@ -238,20 +276,36 @@ impl Index {
 /// 只记录相对文件默认值的改动。主场景、摆放和文件标签各有一份偏好，共用开合规则。
 #[derive(Default)]
 pub(crate) struct Folds {
-    /// 整个摆放“展开分支”适用于尚未载入的目录；只有逐行开合依赖具体文件版本。
-    pub(super) expanded: bool,
+    /// 批量的文件级偏好适用于尚未载入的目录；只有逐行开合依赖具体版本。
+    pub(super) baseline: FoldBaseline,
     toggled: BTreeSet<usize>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum FoldBaseline {
+    #[default]
+    Default,
+    Expanded,
+    Collapsed,
 }
 
 impl Folds {
     pub(super) fn has_overrides(&self) -> bool { !self.toggled.is_empty() }
-    pub(super) fn with_baseline(expanded: bool) -> Self { Self { expanded, ..Self::default() } }
+    pub(super) fn with_baseline(baseline: FoldBaseline) -> Self { Self { baseline, ..Self::default() } }
 }
 
 impl Index {
+    pub(super) fn branch_at_baseline(&self, raw: usize, baseline: FoldBaseline) -> Option<bool> {
+        self.has_children(raw).then(|| match baseline {
+            FoldBaseline::Default => self.default_collapsed(raw),
+            FoldBaseline::Expanded => false,
+            FoldBaseline::Collapsed => true,
+        })
+    }
+
     pub(crate) fn branch(&self, raw: usize, folds: Option<&Folds>) -> Option<bool> {
-        self.has_children(raw).then(|| (self.default_collapsed(raw) && !folds.is_some_and(|f| f.expanded))
-            ^ folds.is_some_and(|f| f.toggled.contains(&raw)))
+        self.branch_at_baseline(raw, folds.map_or(FoldBaseline::Default, |folds| folds.baseline))
+            .map(|collapsed| collapsed ^ folds.is_some_and(|folds| folds.toggled.contains(&raw)))
     }
 
     pub(crate) fn toggle(&self, raw: usize, folds: &mut Folds) -> Option<bool> {
@@ -261,9 +315,13 @@ impl Index {
     }
 }
 
-/// 右键分支操作只走已折叠的行或目标祖先及其兄弟边界；工作量按已有的行构建预算分帧。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BranchOperation { ExpandAll, CollapseAll, CollapseOthers }
+
+/// 右键分支操作按已有的行构建预算分帧，折叠全部只访问目标范围中的可用行。
 pub(crate) enum BranchEdit {
     Expand { start: usize, end: usize },
+    Collapse { cursor: usize, end: usize, root: Option<usize> },
     CollapseOther { cursor: usize, keep: usize },
 }
 
@@ -275,10 +333,23 @@ impl BranchEdit {
                 Self::Expand { start, end } => {
                     let range = *start..*end;
                     let defaults = tree.default_folds.iter().copied().filter(|raw| range.contains(raw) && tree.is_collapsed(*raw));
-                    let explicit = tree.folds.toggled.range(range.clone()).copied().find(|&raw| tree.is_collapsed(raw));
+                    // 精简显示可能隐藏许多已折叠行，每次只从索引取一个候选并计入本帧预算。
+                    let explicit = tree.folds.toggled.range(range.clone()).next().copied();
                     let Some(raw) = defaults.chain(explicit).min() else { return (true, changed); };
-                    changed |= tree.toggle(raw);
+                    if tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
                     *start = raw + 1;
+                }
+                Self::Collapse { cursor, end, root } => {
+                    let raw = *cursor;
+                    if raw >= *end {
+                        // 目标最后折叠，重新打开这一行时，后代的状态已写完。
+                        changed |= root.is_some_and(|raw| !tree.is_collapsed(raw) && tree.toggle(raw));
+                        return (true, changed);
+                    }
+                    if tree.tree_depth(raw).is_some() && tree.has_children(raw) && !tree.is_collapsed(raw) {
+                        changed |= tree.toggle(raw);
+                    }
+                    *cursor = tree.tree_next(raw);
                 }
                 Self::CollapseOther { cursor, keep } => {
                     let raw = *cursor;
@@ -305,9 +376,10 @@ impl BranchEdit {
 pub(crate) struct Tree {
     index: Arc<Index>,
     folds: Folds,
+    compact: bool,
     size: usize,
     cover: Vec<usize>,
-    visible: Vec<usize>,
+    visible: Vec<[usize; 2]>,
 }
 
 impl std::ops::Deref for Tree {
@@ -319,13 +391,19 @@ impl Tree {
     pub(crate) fn new(index: Arc<Index>, cancel: &AtomicBool) -> Result<Self, String> {
         let len = index.len();
         let size = len.max(1).next_power_of_two();
-        let mut visible = vec![0; size * 2];
-        visible[size..size + len].fill(1);
+        // 两种显示共用折叠覆盖区间。切换只选另一列计数，不复制整棵目录。
+        let mut visible = vec![[0; 2]; size * 2];
+        for (slot, row) in visible[size..size + len].iter_mut().zip(&index.rows) {
+            active(cancel)?;
+            *slot = [1, usize::from(!row.kind.is_tree_detail())];
+        }
         for index in (1..size).rev() {
-            visible[index] = visible[index * 2] + visible[index * 2 + 1];
+            visible[index] = [visible[index * 2][0] + visible[index * 2 + 1][0],
+                visible[index * 2][1] + visible[index * 2 + 1][1]];
         }
         active(cancel)?;
-        let mut tree = Self { index: Arc::clone(&index), folds: Folds::default(), size, cover: vec![0; size * 2], visible };
+        let mut tree = Self { index: Arc::clone(&index), folds: Folds::default(), compact: false,
+            size, cover: vec![0; size * 2], visible };
         // 隐藏区间永远不随用户开合。独立 GLB 保留现有区间树，无需重排/复制原始目录。
         if !index.scenes.is_empty() {
             if index.scene_zero.is_empty() {
@@ -346,18 +424,27 @@ impl Tree {
         Ok(tree)
     }
 
-    pub(crate) fn visible_len(&self) -> usize { self.visible[1] }
+    pub(crate) fn set_compact(&mut self, compact: bool) -> bool {
+        std::mem::replace(&mut self.compact, compact) != compact
+    }
+    pub(crate) fn compact(&self) -> bool { self.compact }
+    pub(crate) fn tree_depth(&self, raw: usize) -> Option<usize> { self.index.view_depth(raw, self.compact) }
+    fn tree_next(&self, raw: usize) -> usize { self.index.view_next(raw, self.compact) }
+    pub(crate) fn has_children(&self, raw: usize) -> bool { self.index.view_has_children(raw, self.compact) }
+    pub(crate) fn visible_len(&self) -> usize { self.visible[1][usize::from(self.compact)] }
     pub(crate) fn is_collapsed(&self, index: usize) -> bool {
-        self.tree_depth(index).is_some() && self.index.branch(index, Some(&self.folds)) == Some(true)
+        self.has_children(index) && self.tree_depth(index).is_some() && self.index.branch(index, Some(&self.folds)) == Some(true)
     }
 
-    pub(crate) fn start_branch_edit(&self, raw: usize, expand: bool) -> Option<BranchEdit> {
-        if raw == usize::MAX {
-            return (expand && !self.is_empty()).then_some(BranchEdit::Expand { start: 0, end: self.len() });
+    pub(crate) fn start_branch_edit(&self, raw: usize, operation: BranchOperation) -> Option<BranchEdit> {
+        let root = (raw != usize::MAX).then_some(raw);
+        if root.is_some_and(|raw| self.tree_depth(raw).is_none() || !self.has_children(raw)) { return None; }
+        let end = root.map_or_else(|| self.len(), |raw| self.ends[raw]);
+        match operation {
+            BranchOperation::ExpandAll => Some(BranchEdit::Expand { start: root.unwrap_or(0), end }),
+            BranchOperation::CollapseAll => Some(BranchEdit::Collapse { cursor: root.map_or(0, |raw| raw + 1), end, root }),
+            BranchOperation::CollapseOthers => root.map(|keep| BranchEdit::CollapseOther { cursor: 0, keep }),
         }
-        (self.tree_depth(raw).is_some() && self.has_children(raw)).then(|| if expand {
-            BranchEdit::Expand { start: raw, end: self.ends[raw] }
-        } else { BranchEdit::CollapseOther { cursor: 0, keep: raw } })
     }
 
     pub(crate) fn reveal(&mut self, raw: usize) -> Option<usize> {
@@ -371,26 +458,28 @@ impl Tree {
     }
 
     pub(crate) fn visible_position(&self, raw: usize) -> Option<usize> {
-        self.get(raw)?;
+        self.tree_depth(raw)?;
+        let column = usize::from(self.compact);
         let mut offset = 0;
         let mut node = self.size + raw;
         loop {
             if self.cover[node] > 0 { return None; }
             if node == 1 { return Some(offset); }
-            if node % 2 == 1 { offset += self.visible[node - 1]; }
+            if node % 2 == 1 { offset += self.visible[node - 1][column]; }
             node /= 2;
         }
     }
 
     pub(crate) fn visible_at(&self, mut offset: usize) -> Option<usize> {
         if offset >= self.visible_len() { return None; }
+        let column = usize::from(self.compact);
         let mut node = 1;
         while node < self.size {
             let left = node * 2;
-            if offset < self.visible[left] {
+            if offset < self.visible[left][column] {
                 node = left;
             } else {
-                offset -= self.visible[left];
+                offset -= self.visible[left][column];
                 node = left + 1;
             }
         }
@@ -398,7 +487,7 @@ impl Tree {
     }
 
     pub(crate) fn toggle(&mut self, index: usize) -> bool {
-        if self.tree_depth(index).is_none() { return false; }
+        if self.tree_depth(index).is_none() || !self.has_children(index) { return false; }
         let Some(hide) = self.index.toggle(index, &mut self.folds) else { return false };
         self.set_hidden(1, 0, self.size, index + 1, self.ends[index], hide);
         true
@@ -413,10 +502,11 @@ impl Tree {
             self.set_hidden(node * 2, start, mid, from, to, hide);
             self.set_hidden(node * 2 + 1, mid, end, from, to, hide);
         }
-        self.visible[node] = if self.cover[node] > 0 { 0 } else if end - start == 1 {
-            usize::from(start < self.rows.len())
+        self.visible[node] = if self.cover[node] > 0 { [0; 2] } else if end - start == 1 {
+            self.rows.get(start).map_or([0; 2], |row| [1, usize::from(!row.kind.is_tree_detail())])
         } else {
-            self.visible[node * 2] + self.visible[node * 2 + 1]
+            [self.visible[node * 2][0] + self.visible[node * 2 + 1][0],
+                self.visible[node * 2][1] + self.visible[node * 2 + 1][1]]
         };
     }
 }
@@ -830,14 +920,33 @@ mod tests {
         let mut tree = Tree::new(Arc::new(Index::new(rows, &cancel).unwrap()), &cancel).unwrap();
         tree.toggle(0);
         tree.toggle(1);
-        let mut isolate = tree.start_branch_edit(3, false).unwrap();
+        let mut isolate = tree.start_branch_edit(3, BranchOperation::CollapseOthers).unwrap();
         assert_eq!(isolate.advance(&mut tree), (true, true));
         assert_eq!((0..tree.visible_len()).filter_map(|index| tree.visible_at(index)).collect::<Vec<_>>(), [0, 1, 3, 4, 5]);
 
-        let mut expand = tree.start_branch_edit(0, true).unwrap();
+        let mut expand = tree.start_branch_edit(0, BranchOperation::ExpandAll).unwrap();
         assert_eq!(expand.advance(&mut tree), (true, true));
         assert_eq!((0..tree.visible_len()).filter_map(|index| tree.visible_at(index)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
         assert!(tree.is_collapsed(5), "展开只改变目标分支和其后代");
+    }
+
+    #[test]
+    fn collapse_all_retains_siblings_and_keeps_descendants_closed_after_reopening() {
+        let rows = [0, 1, 2, 1, 2, 0, 1].into_iter().enumerate()
+            .map(|(index, depth)| Row { kind: Kind::Node, index, depth, name: String::new() }).collect();
+        let cancel = AtomicBool::new(false);
+        let mut tree = Tree::new(Arc::new(Index::new(rows, &cancel).unwrap()), &cancel).unwrap();
+        assert_eq!(tree.start_branch_edit(0, BranchOperation::CollapseAll).unwrap().advance(&mut tree), (true, true));
+        let visible = |tree: &Tree| (0..tree.visible_len()).filter_map(|i| tree.visible_at(i)).collect::<Vec<_>>();
+        assert_eq!(visible(&tree), [0, 5, 6]);
+        assert!(tree.toggle(0));
+        assert_eq!(visible(&tree), [0, 1, 3, 5, 6]);
+        assert!(tree.is_collapsed(1) && tree.is_collapsed(3));
+
+        // 独立 GLB 文件根不占源文件的行号；它的命令仍重置每个直属分支。
+        assert_eq!(tree.start_branch_edit(usize::MAX, BranchOperation::CollapseAll).unwrap().advance(&mut tree), (true, true));
+        assert_eq!(visible(&tree), [0, 5]);
+        assert!(tree.start_branch_edit(usize::MAX, BranchOperation::CollapseOthers).is_none());
     }
 
     #[test]
@@ -900,6 +1009,50 @@ mod tests {
     }
 
     #[test]
+    fn compact_tree_keeps_objects_and_restores_hidden_folds() {
+        let cancel = AtomicBool::new(false);
+        let index = Arc::new(decode(br#"{
+            "scenes":[{"nodes":[0,2]},{"nodes":[3]}],
+            "nodes":[{"name":"Owner","children":[1],"mesh":0,"skin":0},{"name":"Joint"},
+                {"name":"Leaf","mesh":0},{"name":"OtherScene"},{"name":"LooseNode"}],
+            "meshes":[{"primitives":[{},{}]},{"primitives":[{}]}],"skins":[{"joints":[1]}],
+            "animations":[{"name":"Walk"}],"materials":[{}],"textures":[{}],"cameras":[{}],"images":[{}]
+        }"#, &cancel).unwrap());
+        let owner = index.node_row(0).unwrap();
+        let joint = index.node_row(1).unwrap();
+        let leaf = index.node_row(2).unwrap();
+        let loose = index.node_row(4).unwrap();
+        let mesh = index.scene_mesh_row(0).unwrap();
+        let primitive = mesh + 1;
+        let materials = index.rows.iter().position(|row| row.kind == Kind::Resources(ContentKind::Material)).unwrap();
+        let shown = |tree: &Tree| (0..tree.visible_len()).map(|i| tree.visible_at(i).unwrap()).collect::<Vec<_>>();
+        let mut tree = Tree::new(Arc::clone(&index), &cancel).unwrap();
+        assert!(tree.toggle(mesh));
+        assert!(tree.toggle(materials));
+        let full = shown(&tree);
+
+        assert!(tree.set_compact(true));
+        let compact = shown(&tree);
+        assert!(compact.iter().all(|&raw| !index.rows[raw].kind.is_tree_detail()));
+        assert_eq!(compact, [0, owner, joint, leaf, index.parent(loose).unwrap(), loose]);
+        assert!(tree.has_children(owner));
+        assert!(!tree.has_children(leaf));
+        assert_eq!(index.view_target(primitive, true), Some(owner));
+        assert_eq!(index.view_target(materials, true), None);
+        assert_eq!(tree.visible_position(joint), Some(2));
+        assert_eq!(tree.visible_position(primitive), None);
+        assert!(tree.toggle(owner));
+        assert_eq!(tree.visible_position(joint), None);
+        assert!(tree.toggle(owner));
+
+        assert!(tree.set_compact(false));
+        assert_eq!(shown(&tree), full);
+        assert!(tree.visible_position(mesh).is_some());
+        assert!(tree.visible_position(primitive).is_none());
+        assert!(tree.visible_position(materials + 1).is_some());
+    }
+
+    #[test]
     fn shows_real_scene_nodes_meshes_and_unattached_skin() {
         let index = decode(
             br#"{
@@ -925,6 +1078,37 @@ mod tests {
         assert_eq!(index.owner_node(3), Some(1));
         assert!(matches!(rows[4].kind, Kind::Joint));
         assert!(matches!(rows[6].kind, Kind::Skin(1)));
+        for (row, expected) in [(2, "tree_mesh"), (3, "tree_primitive"), (4, "tree_joint"), (6, "tree_skin")] {
+            assert_eq!(index.row_icon(&rows[row], false), format!("icons/editor/{expected}.png"));
+        }
+    }
+
+    #[test]
+    fn only_authored_tree_folders_change_type_icons_when_expanded() {
+        let index = decode(br#"{
+            "scenes":[{"nodes":[0]}],
+            "nodes":[{"children":[1],"extras":{"feathrise_folder":true}}, {}, {}],
+            "meshes":[{"primitives":[{}]}],
+            "materials":[{}],"textures":[{}],"images":[{}],"cameras":[{}]
+        }"#, &AtomicBool::new(false)).unwrap();
+        let folder = index.node_row(0).and_then(|raw| index.get(raw)).unwrap();
+        assert_eq!(index.row_icon(folder, false), "icons/editor/tree_folder.png");
+        assert_eq!(index.row_icon(folder, true), "icons/editor/tree_root.png");
+        let node = index.node_row(1).and_then(|raw| index.get(raw)).unwrap();
+        assert_eq!(index.row_icon(node, true), "icons/editor/tool_transform.png");
+        for (kind, expected) in [
+            (Kind::LooseNodes, "tree_loose_nodes"),
+            (Kind::LooseAssets, "tree_loose_assets"),
+            (Kind::Resources(ContentKind::Material), "tree_material"),
+            (Kind::Resources(ContentKind::Texture), "tree_texture"),
+            (Kind::Resources(ContentKind::Image), "tree_image"),
+            (Kind::Resources(ContentKind::Camera), "tree_camera"),
+        ] {
+            let row = index.rows.iter().find(|row| row.kind == kind).unwrap();
+            let expected = format!("icons/editor/{expected}.png");
+            assert_eq!(index.row_icon(row, false), expected);
+            assert_eq!(index.row_icon(row, true), expected);
+        }
     }
 
     #[test]

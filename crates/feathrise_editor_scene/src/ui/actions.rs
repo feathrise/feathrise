@@ -414,8 +414,13 @@ pub(crate) fn handle_editor_shortcuts(
             return;
         } // 文本输入、确认、切换场景等待和回收任务期间都不登记迟到的保存或编辑快捷键。
         let (radius_min, radius_max) = brush_radius_bounds(&editor);
+        let timeline_command = viewport_input.animation.as_deref().and_then(|animation| {
+            animation.timeline_document_command.filter(|(revision, _)| *revision == animation.source_revision())
+                .map(|(_, command)| command)
+        });
         for action in EditorShortcutAction::ALL {
-            if !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
+            let timeline_owns_action = timeline_command == Some(action);
+            if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
             if let Some(command) = EditorActionAvailability::shortcut_action(action) {
                 let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
                 if availability.uses_document_context(command) {
@@ -424,6 +429,7 @@ pub(crate) fn handle_editor_shortcuts(
                     }
                     continue; // 中央文档拥有保存与历史，不能回落到旁边的工具或场景。
                 }
+                if timeline_owns_action { continue; } // 只读或暂无作者来源的时间轴不能改动旁边的场景。
             }
             if matches!(action, EditorShortcutAction::FocusSelected | EditorShortcutAction::FrameScene) {
                 if viewport_input.blocked()

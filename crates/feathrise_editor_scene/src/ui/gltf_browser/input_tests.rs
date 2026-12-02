@@ -208,7 +208,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
     assert_eq!(app.world().get::<Text>(row_name(&app, read_only)).unwrap().as_str(), "导入动画");
     assert!(matches!(app.world().get::<SceneObjectRow>(read_only).unwrap().0.as_ref().unwrap().key,
         SceneObjectKey::MainFileAnimation(0)), "只读片段仍可双击进入文件时间轴");
-    let animation_icon = type_icon(&app, first, "icons/editor/tree_file.png");
+    let animation_icon = type_icon(&app, first, "icons/editor/tree_animation.png");
     click(&mut app, window, animation_icon, MouseButton::Left);
     let state = app.world().resource::<EditorGltfBrowserState>();
     assert_eq!(state.selected_scene_animation(&scene), Some(first_clip.as_str()));

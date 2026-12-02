@@ -948,11 +948,14 @@ tooltip.controls.tree_follow	跟随视口选择	Follow Viewport Selection
 tooltip.controls.tree_follow_help	开启后，在三维视口选中对象时展开其所在分支并定位到对应树行。	Reveal objects in the tree when selected in the 3D viewport.
 tooltip.controls.tree_search	查找场景对象	Find Scene Objects
 tooltip.controls.tree_search_help	按名称查找当前场景中的对象，选择结果可定位到树行。	Find objects by name and reveal the chosen result in the tree.
+tooltip.controls.tree_compact	精简显示	Compact View
+tooltip.controls.tree_compact_help	隐藏网格、图元、材质等 GLB 文件明细。关闭后恢复完整目录和展开状态。	Hide GLB details such as meshes, primitives, and materials. Turn off to restore the full tree and its expansion state.
 tooltip.controls.tree_full_name	完整名称	Full Name
 scene.tree.search_hint	输入对象名称或 GLB 文件名	Enter an object or GLB file name
 scene.tree.search_pending	正在查找…	Searching…
 scene.tree.search_empty	未找到匹配对象	No matching objects
-scene.tree.branch_expand	展开全部子级	Expand All Descendants
+scene.tree.branch_expand	全部展开	Expand All
+scene.tree.branch_collapse	全部折叠	Collapse All
 scene.tree.branch_collapse_others	收起其他分支	Collapse Other Branches
 scene.tree.batch_show	显示所选	Show Selected
 scene.tree.batch_hide	隐藏所选	Hide Selected

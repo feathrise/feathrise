@@ -539,18 +539,21 @@ pub(super) fn dispatch(
         return;
     }
     let (target, action, name) = menu.queued.take().unwrap();
-    let expand = action == SceneMenuAction::ExpandDescendants;
+    menu.tree_focus_queued = false;
+    if let Some(operation) = action.branch_operation() {
+        let subject = match target {
+            MenuTarget::Author { source, branch: true } | MenuTarget::Batch { source, branch: true, .. } =>
+                BranchSubject::Author(source.object),
+            MenuTarget::Asset { binding, branch: true, .. } => BranchSubject::Asset(binding),
+            _ => return,
+        };
+        branch_actions.write(BranchCommand { subject, operation });
+        return;
+    }
     match target {
-        MenuTarget::Author { source, branch: true }
-        | MenuTarget::Batch { source, branch: true, .. } if action.is_branch() => {
-            branch_actions.write(BranchCommand { subject: BranchSubject::Author(source.object), expand });
-        }
         MenuTarget::Author { source, .. } => menu.ready = Some(SceneObjectRequest { target: source.object, action, name }),
         MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
             menu.batch_ready = Some((target, action, name));
-        }
-        MenuTarget::Asset { binding, .. } if action.is_branch() => {
-            branch_actions.write(BranchCommand { subject: BranchSubject::Asset(binding), expand });
         }
         MenuTarget::Asset { file: Some(file), .. } if action == SceneMenuAction::NewSourceGlbAnimation || action.is_glb_shape() => {
             menu.asset_ready = Some((file, action));
@@ -560,7 +563,6 @@ pub(super) fn dispatch(
         }
         MenuTarget::Batch { .. } | MenuTarget::Asset { .. } => {}
     }
-    menu.tree_focus_queued = false;
 }
 
 /// 主 GLB 的网格仍经作者摆放命令创建，由同一次场景保存写入主文件。

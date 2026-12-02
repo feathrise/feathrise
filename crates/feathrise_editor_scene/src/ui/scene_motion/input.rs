@@ -97,6 +97,7 @@ pub(super) fn input(
     mut numeric_mouse: ResMut<SceneEditorNumericScrubMouseGuard>,
     bounds: Res<SelectedPlacementViewportState>,
     mut timeline: TimelineInput,
+    mut names: name::NameInput,
     mut view: ResMut<tree::SceneTimeline>,
     mut clipboard: ResMut<Clipboard>,
 ) {
@@ -128,6 +129,16 @@ pub(super) fn input(
         && request.target.current(&editor, &session) && request.target.allows(request.action));
     let create = menu_action.is_some_and(|request| request.action == SceneMenuAction::NewSceneAnimation)
         || (click == Some(Add) && workbench.scene.as_ref() == Some(scene));
+    let property_name = if can_click && !menu.owns_mouse()
+        && !timeline.text.as_ref().is_some_and(|text| text.block_shortcuts)
+    {
+        names.read(&context, &editor, &session, timeline.keyboard.as_deref_mut(), timeline.focus.focus.as_deref_mut())
+    } else { None };
+    let rename = property_name.as_ref().map(|(id, name)| (id.as_str(), name.as_str())).or_else(|| {
+        let request = menu_action.filter(|request| request.action == SceneMenuAction::Rename)?;
+        let SceneObjectKey::MainSceneAnimation(id) = &request.target.key else { return None; };
+        (request.name != request.target.name).then_some((id.as_str(), request.name.as_str()))
+    });
     let duration_edit = if let Some(clip_id) = motion.active_clip_id()
         .filter(|id| workbench.scene.as_ref() == Some(scene) && workbench.clip_id.as_deref() == Some(*id))
     {
@@ -175,12 +186,12 @@ pub(super) fn input(
             workbench.open(&draft.scene_id, Some(&id));
             "已新建场景动画"
         }))
+    } else if let Some((id, name)) = rename {
+        Some(session.rename_scene_motion_clip(id, name).map(|()| "已改动画名称"))
     } else if let Some(request) = menu_action
         && let SceneObjectKey::MainSceneAnimation(id) = &request.target.key
     {
         match request.action {
-            SceneMenuAction::Rename if request.name != request.target.name =>
-                Some(session.rename_scene_motion_clip(id, &request.name).map(|()| "已改动画名称")),
             SceneMenuAction::Copy => {
                 let active = session.draft.as_ref().and_then(|draft| draft.motion.active_clip_id()).map(str::to_owned);
                 Some(session.duplicate_scene_motion_clip(id).map(|_| {

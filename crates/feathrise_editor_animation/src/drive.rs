@@ -512,10 +512,13 @@ pub(super) fn drive(
 }
 
 fn launch(state: &mut AnimationEditorState, action: PendingAction, asset_root: &Path) {
-    // 任务采用前再核对当前权限。工程关闭保存走独立入口，仍可保存停放草稿。
+    // 任务采用前再核对当前权限。活动 GLB 退出编辑后，顶栏仍能保存已提交的草稿。
     let material = state.current().is_some_and(|s| s.material_action(&action));
     let structure = state.current().is_some_and(|s| s.structure_action(&action));
-    if !state.editable() && !material && !structure && !matches!(&action,
+    let save_draft = matches!(&action, PendingAction::Save) && state.current().is_some_and(|session| {
+        !session.document.read_only && session.pose.is_none() && session.dirty()
+    });
+    if !state.editable() && !material && !structure && !save_draft && !matches!(&action,
         PendingAction::Reload
             | PendingAction::Command(super::editing::Command::Copy { .. } | super::editing::Command::CreateClip
                 | super::editing::Command::ImportClips { .. })

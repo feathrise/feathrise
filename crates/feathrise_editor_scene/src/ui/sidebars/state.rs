@@ -152,6 +152,7 @@ pub struct SceneEditorSidebarState {
     pub inspector: EditorInspectorTarget, // 切换工具后返回属性，恢复最后一次显式检查来源。
     pub(crate) scene_config_expanded: bool,
     pub(crate) scene_tree_follow_selection: bool, // 会话内的视口到树导航偏好。
+    pub(crate) scene_tree_compact: bool, // 地图与独立 GLB 共用的会话显示偏好。
     scene_config_page: SceneConfigPage,
     pub observed_tool: EditorTool,    // 仅工具真正变化时执行一次自动定位。
     /// 新建/编辑场景弹框打开前的左栏页；关闭弹框时恢复，避免模态期间误切到地形。
@@ -170,6 +171,7 @@ impl Default for SceneEditorSidebarState {
             inspector: EditorInspectorTarget::Scene,
             scene_config_expanded: false,
             scene_tree_follow_selection: false,
+            scene_tree_compact: false,
             scene_config_page: SceneConfigPage::Preview,
             observed_tool: EditorTool::Inspect,  // 默认查看工具不把首次左页自动改成地形。
             tab_before_new_scene_dialog: None,     // 无弹框时不保留恢复目标。

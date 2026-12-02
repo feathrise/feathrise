@@ -164,8 +164,7 @@ pub fn panel() -> impl Scene {
                 @super::clip_management::scene()
             --
                 ~{AnimationWriteControls::History} @wrap_row()
-                Children [@button("保存", AnimationAction::Save)-- @button("撤销", AnimationAction::Undo)--
-                    @button("重做", AnimationAction::Redo)-- @button("重载动作", AnimationAction::Reload)]
+                Children [@button("重载动作", AnimationAction::Reload)]
             --
                 AnimationWriteControls
                 @feathrise_editor_ui::context_help::help_button("动画编辑", "选中骨骼后，按 G 移动、R 旋转或 S 缩放，拖动视口中的手柄调整姿势。拖中心圆向外等比放大，向内等比缩小。自动插帧在松开时记录，关闭后可继续摆姿势，再点击插入或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动通道，Ctrl+滚轮缩放时间轴，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格，Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定，保存写入当前动画GLB。外置GLTF只读。", FONT_PATH)

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneInstanceId, TerrainId};
 
-use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::EditorGltfMeshSelection};
+use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::{EditorGltfMeshSelection, content::BranchOperation}};
 use crate::{
     authoring::{EditorAuthoringSession, blender_mesh},
     resources::SceneEditorState,
@@ -107,12 +107,14 @@ pub enum SceneMenuAction {
     BatchLock,
     BatchUnlock,
     BatchMoveFolder,
+    CollapseDescendants,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 31] = [
+    pub(super) const ALL: [Self; 32] = [
         Self::Focus,
         Self::ExpandDescendants,
+        Self::CollapseDescendants,
         Self::CollapseOtherBranches,
         Self::RevealGlb,
         Self::NewGlbContent,
@@ -145,7 +147,16 @@ impl SceneMenuAction {
     ];
 
     pub(super) fn is_branch(self) -> bool {
-        matches!(self, Self::ExpandDescendants | Self::CollapseOtherBranches)
+        self.branch_operation().is_some()
+    }
+
+    pub(super) fn branch_operation(self) -> Option<BranchOperation> {
+        match self {
+            Self::ExpandDescendants => Some(BranchOperation::ExpandAll),
+            Self::CollapseDescendants => Some(BranchOperation::CollapseAll),
+            Self::CollapseOtherBranches => Some(BranchOperation::CollapseOthers),
+            _ => None,
+        }
     }
 
     pub(super) fn is_batch(self) -> bool {
@@ -187,7 +198,8 @@ impl SceneMenuAction {
     pub(super) fn label(self, target: Option<&SceneObjectTarget>, creation: bool) -> &'static str {
         match self {
             Self::Focus => "聚焦到对象",
-            Self::ExpandDescendants => "展开全部子级",
+            Self::ExpandDescendants => "全部展开",
+            Self::CollapseDescendants => "全部折叠",
             Self::CollapseOtherBranches => "收起其他分支",
             Self::BatchShow => "显示所选",
             Self::BatchHide => "隐藏所选",
@@ -489,7 +501,7 @@ impl SceneObjectTarget {
     pub(crate) fn allows(&self, action: SceneMenuAction) -> bool {
         self.supports(action)
             && match action {
-                SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseOtherBranches
+                SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock
@@ -563,7 +575,7 @@ impl MenuTarget {
         match self {
             Self::Author { source, branch } | Self::Batch { source, branch, .. } if action.is_branch() =>
                 *branch && !creation
-                    && (source.object.key != SceneObjectKey::MainSceneGlb || action == SceneMenuAction::ExpandDescendants),
+                    && (source.object.key != SceneObjectKey::MainSceneGlb || action != SceneMenuAction::CollapseOtherBranches),
             Self::Author { source, .. } => action.is_creation_child(&source.object) == creation
                 && source.object.menu_has(action, session),
             Self::Batch { .. } => !creation && action.is_batch(),
@@ -572,7 +584,7 @@ impl MenuTarget {
                 SceneMenuAction::NewSourceGlbAnimation | SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane =>
                     file.is_some() && creation,
                 action if action.is_branch() => !creation
-                    && *branch && (binding.1 != usize::MAX || action == SceneMenuAction::ExpandDescendants),
+                    && *branch && (binding.1 != usize::MAX || action != SceneMenuAction::CollapseOtherBranches),
                 SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.is_some(),
                 _ => false,
             },

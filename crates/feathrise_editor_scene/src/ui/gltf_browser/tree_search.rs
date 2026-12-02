@@ -16,7 +16,7 @@ use std::{collections::VecDeque, ops::Bound::{Excluded, Unbounded}, sync::Arc};
 #[derive(PartialEq, Eq)]
 enum Scope {
     Scene(SceneId, u64, u64, u64),
-    Asset(String, u64),
+    Asset(String, u64, bool),
 }
 
 #[derive(Default)]
@@ -176,8 +176,8 @@ impl Search {
                     self.next_stage(Stage::Files(Some(slot.map_or(0, |i| i + 1))));
                     return Step::Continue;
                 };
-                if file.index.tree_depth(raw).is_none() {
-                    self.index = file.index.tree_next(raw);
+                if file.index.view_depth(raw, browser.compact_tree).is_none() {
+                    self.index = file.index.view_next(raw, browser.compact_tree);
                     return Step::Continue;
                 }
                 if instance.is_none() && row.kind == Kind::Animation {
@@ -255,7 +255,8 @@ fn advance(
         if let Some(old) = active.take() { retired.push_back(old); }
         return;
     }
-    let scope = view.path().map(|path| Scope::Asset(path.to_owned(), view.revision())).or_else(|| {
+    // 查询使用本帧的显示设置，旧结果在虚拟树采用新行序前就失效。
+    let scope = view.path().map(|path| Scope::Asset(path.to_owned(), view.revision(), view.compact())).or_else(|| {
         let draft = session.draft.as_ref().filter(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id))?;
         Some(Scope::Scene(draft.scene_id.clone(), session.revision, browser.entries_revision, inventory.generation()))
     });
@@ -281,8 +282,8 @@ fn advance(
     if search.published { return; }
     let mut frame = SearchFrame::new(locale.as_deref().copied().unwrap_or_default());
     let done = match &search.scope {
-        Scope::Asset(path, revision) => {
-            let (path, revision) = (path.clone(), *revision);
+        Scope::Asset(path, revision, compact) => {
+            let (path, revision, compact) = (path.clone(), *revision, *compact);
             if !matches!(search.stage, Stage::AssetRows) {
                 search.next_stage(Stage::AssetRows);
                 let name = std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path);
@@ -300,8 +301,8 @@ fn advance(
             for _ in 0..budget {
                 let raw = search.index;
                 if raw >= count { break; }
-                if index.tree_depth(raw).is_none() {
-                    search.index = index.tree_next(raw);
+                if index.view_depth(raw, compact).is_none() {
+                    search.index = index.view_next(raw, compact);
                     continue;
                 }
                 let Some((name, matched)) = search.match_file_row(index, raw, &mut frame) else { break; };
@@ -363,7 +364,7 @@ mod tests {
 
     #[test]
     fn long_asset_name_search_resumes_at_unicode_boundaries() {
-        let mut search = Search::new(0, Scope::Asset("model.glb".into(), 0), "丁戊".into());
+        let mut search = Search::new(0, Scope::Asset("model.glb".into(), 0, false), "丁戊".into());
         search.next_stage(Stage::AssetRows);
         let name = "甲乙丙丁戊己";
         assert_eq!(search.matches_extended_name(name, &mut 7), None);

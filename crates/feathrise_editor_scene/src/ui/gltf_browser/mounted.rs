@@ -56,7 +56,7 @@ impl MountedFile {
                     let Some(node) = file.index.owner_node(raw) else { continue };
                     (node, u32::try_from(row.index).ok(), row.name.clone())
                 }
-                Kind::Node | Kind::Joint if file.index.node_info(row.index).is_some_and(|n| n.folder && n.mesh.is_none()) =>
+                Kind::Node | Kind::Joint if file.index.is_source_folder(row.index) =>
                     (row.index, None, String::new()),
                 _ => continue,
             };
@@ -105,9 +105,9 @@ impl MountedFile {
     }
 
     /// 场景视口跟随与行池高亮共用同一落点。普通源对象可编辑，骨骼上的网格只检查数据。
-    pub(super) fn viewport_node_row(&self, node: usize) -> Option<usize> {
+    pub(super) fn viewport_node_row(&self, node: usize, compact: bool) -> Option<usize> {
         let owner = self.index.node_row(node).filter(|&raw| self.index.is_scene_zero_row(raw))?;
-        if self.index.get(owner)?.kind == Kind::Node { Some(owner) } else { self.index.scene_mesh_row(node) }
+        if compact || self.index.get(owner)?.kind == Kind::Node { Some(owner) } else { self.index.scene_mesh_row(node) }
     }
 
     pub(super) fn find_mesh(&self, path: &[String], name: &str) -> Option<&CachedGltfMesh> {
@@ -143,6 +143,13 @@ impl FileRow {
     pub(super) fn same_row(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.file, &other.file) && self.instance == other.instance && self.raw == other.raw
             && self.builtin == other.builtin
+    }
+
+    /// 隐藏的网格/图元保留属性选择，精简树只把高亮移到同一实例的所属节点。
+    pub(super) fn compact_selects_owner(&self, other: &Self) -> bool {
+        self.raw != other.raw && self.instance == other.instance && Arc::ptr_eq(&self.file, &other.file)
+            && self.builtin.as_ref().map(|(id, _)| id) == other.builtin.as_ref().map(|(id, _)| id)
+            && self.file.index.view_target(self.raw, true) == Some(other.raw)
     }
 
     /// 主文件的原生行只有在当前版本中直接代表摆放时，才能把操作交给整个实例。
@@ -209,9 +216,9 @@ impl FileRow {
         let preference = state.file_folds.get(&instance);
         let collapsed = match preference {
             Some((version, folds)) if version.as_ptr() == Arc::as_ptr(file) => file.index.branch(raw, Some(folds)),
-            Some((_, folds)) if folds.expanded => file.index.has_children(raw).then_some(false),
+            Some((_, folds)) => file.index.branch_at_baseline(raw, folds.baseline),
             _ => file.index.branch(raw, None),
-        };
+        }.filter(|_| file.index.view_has_children(raw, state.compact_tree));
         Self { file: file.clone(), instance, raw, collapsed, builtin: None, draft_builtin: false }
     }
 
@@ -223,7 +230,7 @@ impl FileRow {
     fn builtin(file: &Arc<MountedFile>, id: &str, part: BuiltinPart, raw: usize,
         draft_builtin: bool, state: &super::EditorGltfBrowserState) -> Self {
         let preference = state.builtin_folds.get(id);
-        let collapsed = file.index.has_children(raw).then(|| preference.is_none_or(|folds|
+        let collapsed = file.index.view_has_children(raw, state.compact_tree).then(|| preference.is_none_or(|folds|
             !folds[part.slot()]));
         Self { file: file.clone(), instance: None, raw, collapsed, builtin: Some((id.to_owned(), part)), draft_builtin }
     }
@@ -290,6 +297,21 @@ impl FileRow {
 }
 
 impl super::EditorGltfBrowserState {
+    pub(in crate::ui) fn is_current_file_item(&self, path: &Path, item: Option<feathrise_editor_animation_model::data::ContentItem>) -> bool {
+        self.picked_file.as_ref().is_some_and(|row|
+            row.file.path.as_path() == path && row.content_item() == item && row.current(self))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_test_main_node(&mut self, path: PathBuf, index: Arc<Index>, tree: &mut feathrise_editor_animation_model::request::GlbTreeSelection) {
+        let file = MountedFile::new(path.clone(), index);
+        self.main_file = Some(super::main_file::MainFile::new(file.clone(), &[(0, "placement".into())].into()));
+        let row = FileRow::at(&file, None, file.index.node_row(0).unwrap(), self);
+        self.select_file_row(&row, None);
+        tree.select(path, row.content_item(), false, false, false);
+        tree.properties = row.properties(self);
+    }
+
     /// 单击或显式聚焦同一文件行时，保留所属实例和精确资源身份。
     pub(crate) fn select_file_row(&mut self, row: &FileRow, mesh: Option<EditorGltfMeshSelection>) {
         self.selected_placement_id = row.owner(self).map(str::to_owned);

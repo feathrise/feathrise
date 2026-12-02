@@ -6,10 +6,11 @@ mod timeline;
 pub use triggers::{prepare_unbound_clip, read_saved_trigger_regions};
 
 use bevy::{
-    app::AppExit, input::{ButtonState, mouse::MouseButtonInput}, input_focus::InputFocus, math::DVec2, prelude::*,
+    app::AppExit, input::{ButtonState, keyboard::Key, mouse::MouseButtonInput},
+    input_focus::InputFocus, math::DVec2, prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::{IoTaskPool, Task, futures::check_ready}, text::{EditableText, TextEdit},
-    ui::{InteractionDisabled, RelativeCursorPosition, UiGlobalTransform}, window::PrimaryWindow,
+    ui::{InteractionDisabled, RelativeCursorPosition, UiGlobalTransform}, window::{Ime, PrimaryWindow},
 };
 use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_editor_animation_model::data::AnimationDocument;
@@ -58,7 +59,8 @@ const END_SCALE_X: f32 = 1.25;
 #[derive(Debug, Clone, Copy)]
 enum Step {
     Enter, Tree, MainGlbExpanded, NewAnimationMenu, OpenCreation, NewAnimation, SelectAnimationForRename, RenameMenu, RenameAnimation,
-    EnterName, ConfirmName, VerifyRename, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
+    EnterName, ConfirmName, FocusPropertyName, EnterPropertyName, CommitPropertyName, ReleasePropertyEnter,
+    VerifyRename, CloseRenamedClip, OpenRenamedClip, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
     FirstAnimationClick, SecondAnimationClick, SceneTimeline, CaptureOverview, AwaitOverviewCapture,
     PickOverviewPlacement, OverviewPlacementSelected, ExpandTimelineGroup, TimelineGroupExpanded,
     Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay,
@@ -85,6 +87,7 @@ struct Run {
     drag_end: Vec2,
     save_before: u64,
     clip_to_rename: &'static str,
+    clip_rename_id: Option<String>,
     scene_glb_tree: Option<Value>,
     property_pose_verified: bool,
     timeline: timeline::Check,
@@ -112,7 +115,7 @@ pub fn install(app: &mut App, directory: PathBuf, reopen: bool) {
     app.insert_resource(Run {
         directory, reopen, started: Instant::now(), step: Step::Enter, click: None, ui_click: None,
         menu_click: None, menu_observed: None,
-        drag_end: Vec2::ZERO, save_before: 0, clip_to_rename: CLIP_NAME,
+        drag_end: Vec2::ZERO, save_before: 0, clip_to_rename: CLIP_NAME, clip_rename_id: None,
         scene_glb_tree: None, property_pose_verified: false, timeline: default(), timeline_proof: None,
         triggers: default(), walls: default(), wall_baseline: None,
         report: Value::Null,
@@ -219,13 +222,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         SelectAnimationForRename => {
             if !click_pending(run) {
                 let active = world.resource::<EditorAuthoringSession>().draft.as_ref()
-                    .and_then(|draft| draft.motion.active_clip_id());
-                if active.is_none() || world.resource::<Workbench>().clip_id.as_deref() != active
+                    .and_then(|draft| draft.motion.active_clip_id()).map(str::to_owned);
+                if active.is_none() || world.resource::<Workbench>().clip_id != active
                     || !timeline_without_placement(world)? || button(world, Action::Close).is_none()
                 { return Ok(false); }
+                run.clip_rename_id = active;
             }
             let row = active_animation_row(world);
-            if click(world, run, row)? { run.step = RenameMenu; }
+            if click(world, run, row)? {
+                run.step = if run.clip_to_rename == SECOND_CLIP_NAME { FocusPropertyName } else { RenameMenu };
+            }
         }
         RenameMenu => {
             let row = active_animation_row(world);
@@ -262,6 +268,32 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
             if click(world, run, controls.map(|(_, confirm)| confirm))? { run.step = VerifyRename; }
         }
+        FocusPropertyName => {
+            let input = property_name_field(world);
+            if click(world, run, input)? { run.step = EnterPropertyName; }
+        }
+        EnterPropertyName => {
+            let Some(input) = property_name_field(world) else { return Ok(false); };
+            if world.resource::<InputFocus>().get() != Some(input) { return Ok(false); }
+            world.get_mut::<EditableText>(input).ok_or("属性名称缺少公共编辑组件")?.queue_edit(TextEdit::SelectAll);
+            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
+            crate::standalone::validation_fixture::window_event(world, Ime::Commit {
+                window, value: run.clip_to_rename.to_owned(),
+            });
+            run.step = CommitPropertyName;
+        }
+        CommitPropertyName => {
+            let Some(input) = property_name_field(world) else { return Ok(false); };
+            if world.resource::<InputFocus>().get() != Some(input)
+                || world.get::<EditableText>(input).is_none_or(|text| text.value().to_string() != run.clip_to_rename)
+            { return Ok(false); }
+            property_enter(world, ButtonState::Pressed)?;
+            run.step = ReleasePropertyEnter;
+        }
+        ReleasePropertyEnter => {
+            property_enter(world, ButtonState::Released)?;
+            run.step = VerifyRename;
+        }
         VerifyRename => {
             if !timeline_without_placement(world)? { return Ok(false); }
             let row = active_animation_row(world);
@@ -276,12 +308,32 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                     run.clip_to_rename = SECOND_CLIP_NAME;
                     run.step = NewAnimationMenu;
                 } else {
-                    run.step = SecondLength;
+                    if active_clip_name(world) != Some(SECOND_CLIP_NAME)
+                        || clip_id(world, SECOND_CLIP_NAME) != run.clip_rename_id.as_deref()
+                        || world.resource::<Workbench>().clip_id != run.clip_rename_id
+                    {
+                        return Err("属性改名必须保留原片段 ID 和已打开的时间轴".into());
+                    }
+                    if let Some(proof) = &mut run.scene_glb_tree {
+                        proof["renamed_in_properties_with_enter"] = json!(true);
+                    }
+                    run.step = CloseRenamedClip;
                 }
             }
         }
+        CloseRenamedClip => {
+            if click_button(world, run, Action::Close)? { run.step = OpenRenamedClip; }
+        }
+        OpenRenamedClip => {
+            if !click_pending(run) && world.resource::<Workbench>().scene.is_some() { return Ok(false); }
+            let open = triggers::named_button(world, "打开时间轴");
+            if click(world, run, open)? { run.step = SecondLength; }
+        }
         SecondLength => {
             if timeline_without_placement(world)? && commit(world, SceneMotionField::EndFrame, SECOND_DURATION * super::FPS as f32) {
+                if let Some(proof) = &mut run.scene_glb_tree {
+                    proof["renamed_clip_reopened_from_same_properties"] = json!(true);
+                }
                 run.step = PlayEmpty;
             }
         }
@@ -337,8 +389,13 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 }
                 if !first {
                     if !row.is_some_and(|row| tree_animation_selected(world, row)) { return Ok(false); }
+                    let field = property_name_field(world);
+                    if !field.and_then(|id| world.get::<EditableText>(id))
+                        .is_some_and(|text| text.value().to_string() == CLIP_NAME)
+                    { return Ok(false); }
                     if let Some(proof) = &mut run.scene_glb_tree {
                         proof["single_click_selected_with_timeline_closed"] = json!(true);
+                        proof["reloaded_clip_name_in_properties"] = json!(CLIP_NAME);
                     }
                 }
             }
@@ -1029,6 +1086,20 @@ fn sidebar(world: &mut World, tab: EditorSidebarTab) -> Option<Entity> {
 fn click_button(world: &mut World, run: &mut Run, action: SceneMotionButton) -> Result<bool, String> {
     let entity = button(world, action);
     click(world, run, entity)
+}
+
+fn property_name_field(world: &mut World) -> Option<Entity> {
+    world.query_filtered::<(Entity, &ComputedNode, &InheritedVisibility),
+        (With<super::name::NameField>, Without<InteractionDisabled>)>()
+        .iter(world).find_map(|(entity, node, visible)| {
+            (visible.get() && node.size().min_element() > 0.0).then_some(entity)
+        })
+}
+
+fn property_enter(world: &mut World, state: ButtonState) -> Result<(), String> {
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
+    crate::standalone::validation_fixture::key_state(world, window, KeyCode::Enter, Key::Enter, state);
+    Ok(())
 }
 
 fn click(world: &mut World, run: &mut Run, entity: Option<Entity>) -> Result<bool, String> {

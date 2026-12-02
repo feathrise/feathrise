@@ -148,17 +148,19 @@ fn prepare(
             {
                 reveal.request(None, TreeTarget::Asset { path: pick.path.clone(), revision: pick.tree_revision, raw: pick.raw }, asset_revision);
             }
-            let same_path = reveal.pending.as_ref().is_some_and(|request| matches!(&request.target,
-                TreeTarget::Asset { path: wanted, .. } if wanted == path));
-            (same_path, view.revision())
+            let available = reveal.pending.as_ref().is_some_and(|request| matches!(&request.target,
+                TreeTarget::Asset { path: wanted, raw, .. } if wanted == path && (*raw == usize::MAX
+                    || view.state().and_then(TreeState::search_index)
+                        .and_then(|index| index.view_depth(*raw, view.compact())).is_some())));
+            (available, view.revision())
         })
     };
     seen.1 = asset_revision;
-    if let Some((same_path, live_revision)) = asset_scope {
+    if let Some((available, live_revision)) = asset_scope {
         seen.0 = current;
         let Some(request) = reveal.pending.as_mut() else { return; };
         let TreeTarget::Asset { revision, raw, .. } = &mut request.target else { reveal.pending = None; return; };
-        if !same_path || *revision != live_revision || request.viewport_ticket.is_some() && !sidebar.scene_tree_follow_selection {
+        if !available || *revision != live_revision || request.viewport_ticket.is_some() && !sidebar.scene_tree_follow_selection {
             reveal.pending = None; return;
         }
         if *raw == usize::MAX { request.inner = Some(0); }
@@ -192,6 +194,12 @@ fn prepare(
     let Some(request) = reveal.pending.as_mut() else { return; };
     let Some(scene) = request.scene.as_ref().filter(|scene| Some(*scene) == editor.selected_scene_id.as_ref())
         else { reveal.pending = None; return; };
+    if let TreeTarget::Mounted(file) = &request.target
+        && file.file.index.view_depth(file.raw, browser.compact_tree).is_none()
+    {
+        reveal.pending = None; // 精简后旧查找结果不再展开祖先，也不把选择交给行池。
+        return;
+    }
     if browser.collapsed_main_glb.as_ref() == Some(scene) { browser.collapsed_main_glb = None; }
     if matches!(request.target, TreeTarget::Object(_)) { return; }
     if let TreeTarget::MainAnimation { key, index } = &request.target {
@@ -260,7 +268,7 @@ fn placement_file_row(browser: &EditorGltfBrowserState, id: &str, mesh: Option<&
         else { file.find_mesh(&mesh.node_path, &mesh.mesh_name) }?;
     if binding.node_path != mesh.node_path || binding.mesh_name != mesh.mesh_name { return None; }
     let node = binding.node_index?;
-    let raw = file.viewport_node_row(node)?;
+    let raw = file.viewport_node_row(node, browser.compact_tree)?;
     Some(FileRow::at(file, Some(id.to_owned()), raw, browser))
 }
 

@@ -125,6 +125,46 @@ fn timeline_undo_consumes_the_edge_before_scene_dispatch_and_releases_on_leave()
 }
 
 #[test]
+fn timeline_history_follows_configured_shortcuts_and_keeps_legacy_redo() {
+    let (mut app, _) = fixture(false, true);
+    app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().cursor = 0;
+    for keys in [vec![KeyCode::ControlLeft, KeyCode::KeyY], vec![KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyZ]] {
+        press(&mut app, &keys);
+        assert!(matches!(app.world_mut().resource_mut::<AnimationEditorState>().pending.take(), Some(PendingAction::Redo)));
+        assert!(!app.world().resource::<SceneEditorState>().redo_requested);
+    }
+    app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().cursor = 1;
+    app.world_mut().resource_mut::<EditorSettings>().editor_keybindings.assign(
+        EditorShortcutAction::Undo, Some(EditorKeyBinding::plain(KeyCode::KeyT)),
+    ).unwrap();
+    press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyZ]);
+    assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+    press(&mut app, &[KeyCode::KeyT]);
+    assert!(matches!(app.world().resource::<AnimationEditorState>().pending, Some(PendingAction::Undo)));
+    assert!(!app.world().resource::<SceneEditorState>().undo_requested);
+}
+
+#[test]
+fn timeline_host_hands_history_to_the_global_document_queue() {
+    use crate::ui::asset_preview::documents::RequestDocumentCommand;
+    let (mut app, _) = fixture(false, true);
+    app.add_message::<RequestDocumentCommand>();
+    press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyZ]);
+    assert_eq!(app.world().resource::<Messages<RequestDocumentCommand>>().len(), 1);
+    assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+    assert!(!app.world().resource::<SceneEditorState>().undo_requested);
+
+    app.world_mut().resource_mut::<Messages<RequestDocumentCommand>>().clear();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    std::sync::Arc::make_mut(&mut state.current_mut().unwrap().document).read_only = true;
+    drop(state);
+    press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyZ]);
+    assert!(app.world().resource::<Messages<RequestDocumentCommand>>().is_empty());
+    assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+    assert!(!app.world().resource::<SceneEditorState>().undo_requested);
+}
+
+#[test]
 fn timeline_home_fits_animation_without_framing_the_scene_until_pointer_leaves() {
     let (mut app, track) = fixture(false, false);
     for reopened in [false, true] {

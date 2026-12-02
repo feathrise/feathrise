@@ -11,6 +11,13 @@ pub struct AnimationEditMode {
 }
 
 impl AnimationEditorState {
+    /// 撤销先还原临时姿势，已提交的关键帧历史保持原游标。
+    pub fn revert_temporary_pose(&mut self) -> bool {
+        let reverted = self.current_mut().is_some_and(|session| session.pose.take().is_some());
+        if reverted { self.changed(); }
+        reverted
+    }
+
     pub fn sync_animation_scope(&mut self, tab: PresetWorkspaceTab, open: bool, weights: bool) {
         let switched = self.edit_mode.tab.replace(tab).is_some_and(|old| old != tab);
         if switched || !open {

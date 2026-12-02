@@ -25,6 +25,7 @@ use crate::{
         gltf_browser::{EditorGltfBrowserState, PlacementTreeExpander},
         scene_context_menu::{SceneObjectKey, SceneObjectRow},
         scene_inspector::InspectorTree,
+        sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarPage},
     },
 };
 
@@ -309,9 +310,12 @@ pub fn empty_terrain_placement_tree_labels(
     let Some((_, tree)) = visible_placement_row(world, scene, placement) else {
         return Ok(None);
     };
-    let parent = world.get::<ChildOf>(tree).ok_or("场景树缺少左栏宿主")?.parent();
-    // 场景配置和主 GLB 根行位于对象滚动区外，与该树共用左栏宿主。
-    Ok(Some(visible_labels_in(world, parent)))
+    // 场景配置和主 GLB 根行与树正文共用左栏页，滚动条的包裹节点只属于正文。
+    let tab = EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree);
+    let page = ui_ancestors(world, tree).find(|&entity| {
+        world.get::<SceneEditorSidebarPage>(entity).is_some_and(|page| page.0 == tab)
+    }).ok_or("场景树缺少左栏宿主")?;
+    Ok(Some(visible_labels_in(world, page)))
 }
 
 /// 场景显示控件搬到属性栏后，仍在无地形场景验证同一套原生按钮。

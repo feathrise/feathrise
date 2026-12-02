@@ -10,7 +10,7 @@ use crate::authoring::placement_participation;
 use crate::authoring::{EditorAuthoringSession, EditorCommand};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::{
-    gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, PlacementTreeToggle, SceneEditorGltfBrowserRow, TreeEyePress},
+    gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, PlacementTreeToggle, SceneEditorGltfBrowserRow, TreeEyePress, placement_toggle_record},
     scene_layers::SceneLayerEyesRequest,
     scene_sidebar::TreeRowToggle,
 };
@@ -538,12 +538,6 @@ pub(super) fn handle_objects(
         if !click.is_clicked() || !crate::viewport::modes::controls_visible(entity, &tree.1) { return None; }
         let row = tree.0.get(parent.parent()).ok()?;
         let (targets, desired_flag) = match button.target(&browser, &session, row)? {
-            EditorGltfBrowserEntryKind::Placement { placement_id, .. } => (
-                ObjectTargets::Indices(vec![
-                    browser.placement_record_index(placement_id, session.placement_structure_revision)?,
-                ]),
-                None,
-            ),
             EditorGltfBrowserEntryKind::Group { name, count, toggles, .. } => {
                 // 使用行上已发布的整组状态，混合值的切换方向不受第一个成员影响。
                 let desired_flag = match button.kind {
@@ -554,7 +548,7 @@ pub(super) fn handle_objects(
                 };
                 (ObjectTargets::Group(name.clone()), Some(desired_flag))
             }
-            _ => return None,
+            kind => (ObjectTargets::Indices(vec![placement_toggle_record(&browser, &session, kind)?.0]), None),
         };
         let action = match button.kind {
             TreeRowToggle::Participation => ObjectAction::ToggleParticipation,

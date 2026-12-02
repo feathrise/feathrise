@@ -216,9 +216,19 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
 
 #[test]
 fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
+    use bevy::ui_widgets::{Scrollbar, ScrollbarPlugin, ScrollbarThumb};
+
     for count in [0, 1, 8, 24] {
         let (mut app, _) = page(count);
+        crate::ui::gltf_browser::scrollbar::install(&mut app);
+        app.add_plugins(ScrollbarPlugin);
         let tree = set_tree_height(&mut app, 160.0);
+        let world = app.world_mut();
+        let list_entity = world.query_filtered::<Entity, With<SceneEditorGltfBrowserList>>().single(world).unwrap();
+        // 轻量布局夹具没有相机可见性传播，标记真实渲染时可见的两层视口。
+        for viewport in [tree, list_entity] {
+            world.entity_mut(viewport).insert(InheritedVisibility::VISIBLE);
+        }
         settle(&mut app);
         let world = app.world_mut();
         let tree_layout = world.get::<ComputedNode>(tree).unwrap();
@@ -232,15 +242,15 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
                 .count(),
             pool_capacity(tree_height, 1, SCENE_OBJECT_ROW_PITCH)
         );
-        let list_entity = world
-            .query_filtered::<Entity, With<SceneEditorGltfBrowserList>>()
-            .single(world)
-            .unwrap();
+        let track = world.query::<(Entity, &Scrollbar)>().iter(world)
+            .find_map(|(entity, scrollbar)| (scrollbar.target == list_entity).then_some(entity)).unwrap();
         let list = world.get::<Node>(list_entity).unwrap();
         let content_height = (count as f32 * SCENE_OBJECT_ROW_PITCH - 3.0).max(0.0);
         let visible_height = content_height.min(tree_height);
         assert_eq!(list.height, px(visible_height));
         assert_eq!(list.overflow.y, OverflowAxis::Scroll);
+        assert_eq!(world.get::<Node>(track).unwrap().display == Display::Flex, content_height > visible_height,
+            "{count} 行，内容高 {content_height}，视区高 {visible_height}");
         assert_eq!(
             list.display,
             if count == 0 {
@@ -258,6 +268,10 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
         assert_eq!(scroll.overflow.y, OverflowAxis::Scroll);
         assert_eq!(scroll.min_height, px(0));
         if count == 24 {
+            let thumb = world.get::<Children>(track).unwrap().iter()
+                .find(|&child| world.get::<ScrollbarThumb>(child).is_some()).unwrap();
+            assert!(world.get::<ComputedNode>(thumb).unwrap().size().y > 0.0);
+            assert!(world.get::<ComputedNode>(thumb).unwrap().size().y < visible_height);
             let end = content_height - visible_height;
             world.get_mut::<ScrollPosition>(list_entity).unwrap().y = end + SCENE_OBJECT_ROW_PITCH;
             settle(&mut app);
@@ -281,6 +295,12 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
                 .single(world).unwrap();
             assert!(entries.size().y > 0.0 && entries.content_size().y > entries.size().y);
             assert!(world.get::<ComputedNode>(tree).unwrap().size().y >= SCENE_OBJECT_ROW_PITCH);
+
+            set_tree_height(&mut app, 1440.0);
+            settle(&mut app);
+            let world = app.world();
+            assert_eq!(world.get::<Node>(track).unwrap().display, Display::None);
+            assert_eq!(world.get::<ScrollPosition>(list_entity).unwrap().y, 0.0);
         }
     }
 }

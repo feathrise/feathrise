@@ -12,6 +12,7 @@ mod helpers; // Scene0遍历、稳定引用校验和可见行组合保持为无�
 mod retirement; // 旧活动树、签名、Scene草稿与资产缓存按固定预算分帧析构。
 mod scene; // 右栏上半区的BSN静态外壳。
 pub(crate) use scene::{SceneOnlyTreeContent, SceneTreeContents, SceneTreePanel, SceneTreeRootRow, scene_tree_root_row};
+pub(crate) mod scrollbar;
 mod signature; // 全部摆放结构签名按每帧记录预算渐进生成。
 mod systems; // 固定行池、连续滚动、展开点击与样式同步系统。
 mod scene_menu; // 已呈现行的稳定对象身份供右键菜单使用。
@@ -19,7 +20,7 @@ mod organize; // 外层文件夹、摆放拖放以及内部节点跨源拖放的
 pub(crate) use organize::{current_row_target, tree_press_location};
 pub(crate) use organize::{PlacementTreeDrag, install as install_organization};
 pub(crate) use scene_menu::bind_scene_menu_rows;
-pub(crate) use row_controls::{PlacementTreeExpander, PlacementTreeToggle, sync as sync_gltf_row_toggles};
+pub(crate) use row_controls::{PlacementTreeExpander, PlacementTreeToggle, placement_toggle_record, sync as sync_gltf_row_toggles};
 mod projection; // 逻辑组的有界根投影，不改变真实实例层级。
 mod row_controls; // 摆放与逻辑组共享固定行池的箭头和三种开关。
 mod tree_reveal; // 视口跟随与对象查找共用祖先展开和滚动。
@@ -36,6 +37,7 @@ pub(crate) fn install_tree_navigation(app: &mut App) {
     tree_range::install(app);
     tree_branches::install(app);
     tree_visibility::install(app);
+    scrollbar::install(app);
 }
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque}; // 路径缓存、展开需求与有界加载队列。
@@ -329,6 +331,8 @@ pub(crate) struct EditorGltfBrowserState {
     pub(crate) selected_group: Option<String>,
     /// 当前展开状态的完整扁平树，行池按滚动位置取其窗口。
     pub(crate) entries: Vec<EditorGltfBrowserEntry>,
+    /// 地图行构建采用同一会话偏好，切换时只重新投影可见行。
+    pub(super) compact_tree: bool,
     /// 与活动签名一起采用的主 GLB 文件路径。
     main_glb_path: Option<String>,
     /// 完整扁平树的内嵌分支前缀。行索引仍用于原摆放和分组操作。
@@ -515,7 +519,7 @@ impl EditorGltfBrowserState {
         if !version.ptr_eq(&current) {
             *version = current;
             if folds.has_overrides() {
-                let baseline = content::Folds::with_baseline(folds.expanded);
+                let baseline = content::Folds::with_baseline(folds.baseline);
                 self.retirement.retire(std::mem::replace(folds, baseline));
             }
         }
@@ -524,16 +528,17 @@ impl EditorGltfBrowserState {
         true
     }
 
-    fn expand_file(&mut self, instance: Option<String>) -> bool {
+    fn set_file_baseline(&mut self, instance: Option<String>, baseline: content::FoldBaseline) -> bool {
         let (_, folds) = self.file_folds.entry(instance).or_default();
-        if folds.expanded && !folds.has_overrides() { return false; }
-        let old = std::mem::replace(folds, content::Folds::with_baseline(true));
+        if folds.baseline == baseline && !folds.has_overrides() { return false; }
+        let old = std::mem::replace(folds, content::Folds::with_baseline(baseline));
         if old.has_overrides() { self.retirement.retire(old); }
         true
     }
 
-    fn expand_builtin(&mut self, id: String) -> bool {
-        self.builtin_folds.insert(id, [true; 2]) != Some([true; 2])
+    fn set_builtin_expanded(&mut self, id: &str, expanded: bool) -> bool {
+        if expanded { self.builtin_folds.insert(id.to_owned(), [true; 2]) != Some([true; 2]) }
+        else { self.builtin_folds.remove(id).is_some_and(|folds| folds.into_iter().any(|open| open)) }
     }
 
     #[cfg(feature = "validation")]
