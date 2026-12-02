@@ -6,6 +6,7 @@ mod resources;
 pub(crate) mod types;
 mod ui;
 pub(crate) use components::ViewShadingRoot;
+#[cfg(any(test, feature = "validation"))]
 pub(crate) use components::ShadingHost;
 pub(crate) use resources::AssetPreviewShadingState;
 pub(crate) use ui::Pointer;

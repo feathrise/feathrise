@@ -54,8 +54,10 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
 pub(crate) use cache::refresh_gltf_browser_cache; // Tasks阶段只处理展开需求和固定加载预算。
 pub(crate) use helpers::{mesh_index_from_primitive_label, stable_mesh_reference}; // 视口点击复用Scene0稳定网格身份规则。
 pub(crate) use systems::{
-    handle_gltf_browser_input, spawn_gltf_browser_rows, sync_gltf_browser_rows, GltfRowCaption,
+    handle_gltf_browser_input, spawn_gltf_browser_rows, sync_gltf_browser_rows,
 }; // lib.rs按Input与Presentation阶段显式注册。
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use systems::GltfRowCaption;
 
 /// 每帧最多逐条检查的WorldAsset事件；超出时保守失效全部当前需求并O(1)清空其余reader。
 pub(super) const MAX_GLTF_ASSET_EVENTS_PER_FRAME: usize = 256;

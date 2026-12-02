@@ -10,7 +10,7 @@ use crate::{
     components::SceneEditorRoot,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::scene_motion::OpenSceneAnimation,
-    ui::{asset_preview::{AssetPreviewState, AssetTreeEyes, gltf_tree::{Slot as AssetSlot, TreeView}},
+    ui::{asset_preview::{AssetPreviewState, tree_eyes::AssetTreeEyes, gltf_tree::{Slot as AssetSlot, TreeView}},
         gltf_browser::{EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneTreeContents,
             TreeEyePress, tree_branches::{BranchCommand, BranchSubject}}, scene_inspector::InspectorTree},
 };
