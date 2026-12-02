@@ -24,7 +24,10 @@ pub(crate) fn start_global_environment_save(
     surface_stroke: Option<Res<SurfaceBrushStroke>>, // 若场景正在补画，保留顶部请求等待形成完整联合脏状态。
     sparse_terrain: Option<Res<crate::authoring::SparseTerrainAuthoringState>>,
     simulation: Option<Res<crate::world_environment_controls::SimulationInputState>>,
+    scene_motion: Option<Res<crate::ui::scene_motion::Workbench>>,
 ) {
+    // 首次插键尚在后台时场景可能仍是干净的，保留保存意图直到联合草稿可冻结。
+    if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if editor.save_requested && simulation.as_ref().is_some_and(|input| input.busy()) {
         editor.status = "环境滑块尚未松手；松手后自动继续保存".into();
         return; // 保留请求，不能冻结尚未正式提交的全局参数。

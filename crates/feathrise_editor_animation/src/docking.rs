@@ -29,8 +29,7 @@ pub(super) struct ClipCreateButton;
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct ClipEditButton;
 
-#[derive(Component, Clone, Copy, Default)]
-pub(super) struct PlaybackControls;
+use feathrise_editor_ui::animation_timeline::panel::{Host, Playbar};
 
 /// 三组原位归还小预览。编辑和运输控件始终留在时间轴面板。
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +136,7 @@ pub(super) fn sync(
     modes: (
         Query<(Entity, &mut Node), (With<FileModes>, Without<AnimationPropertiesHost>, Without<InlineAnimationHost>,
             Without<InlinePropertyHost>, Without<BindModelPropertiesHost>)>,
-        Query<Entity, With<PlaybackControls>>,
+        Query<(Entity, &Host), With<Playbar>>,
         Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipEditButton>, Without<BindModelButton>, Without<ClipCreateButton>)>,
         Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipCreateButton>, Without<BindModelButton>)>,
         Query<Entity, With<AnimationCreateClipMenu>>,
@@ -163,7 +162,7 @@ pub(super) fn sync(
         let display = if show_modes { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         // 时间轴选骨后，仍可借同一个按钮编辑或退出当前片段。
-        let target = if item { playback.single().ok() } else { Some(file) };
+        let target = if item { playback.iter().find_map(|(entity, host)| (*host == Host::Glb).then_some(entity)) } else { Some(file) };
         if let Some(target) = target && let Ok((button, parent, mut click)) = edit.single_mut()
             && target != parent.parent() {
             click.invalidate();
@@ -205,6 +204,12 @@ pub(super) fn sync(
             && parent.parent() != target
         {
             commands.entity(entity).insert(ChildOf(target));
+            if section == PropertySection::Clips {
+                let in_properties = target == properties;
+                commands.entity(entity).entry::<Node>().and_modify(move |mut node| {
+                    node.grid_template_columns = super::scene::clip_columns(in_properties);
+                });
+            }
         }
     }
     if let Ok((entity, parent)) = panel.single() {

@@ -24,7 +24,7 @@ pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
         input
-            .after(super::timeline::input)
+            .after(super::timeline::apply)
             .in_set(AnimationSystems::Input)
             .in_set(SceneEditorSystemSet::Input),
     );
@@ -269,7 +269,7 @@ pub(super) fn input(
     if !available
         || state.busy()
         || interaction.pick.is_some()
-        || state.gesture.is_some()
+        || state.timeline_held
         || context.guard.blocked()
         || context.numeric.as_ref().is_some_and(|n| n.entity.is_some())
         || context

@@ -51,7 +51,7 @@ pub(super) fn drive(
         state.active = desired;
         state.playing = false;
         state.drag = None;
-        state.gesture = None;
+        state.timeline_held = false;
         state.pending = None;
         state.failed = None;
         state.status.clear();
@@ -99,7 +99,7 @@ pub(super) fn drive(
     if !state.visible || host.geometry_owns_viewport {
         state.playing = false;
         state.drag = None;
-        state.gesture = None;
+        state.timeline_held = false;
     }
 
     // 不丢弃旧任务句柄：即使切换文件，旧工作真正结束前仍占唯一并发槽。

@@ -64,7 +64,7 @@ impl ExternalFileAuthors<'_> {
         if self.animation.as_ref().is_some_and(|state| {
             state.sessions.iter().any(|(path, session)| session.dirty() && sources.overlaps(path))
                 || state.work.as_ref().is_some_and(|work| sources.overlaps(&work.path))
-                || (state.pending.is_some() || state.drag.is_some() || state.gesture.is_some() || state.pose_mouse_owned)
+                || (state.pending.is_some() || state.drag.is_some() || state.timeline_held || state.pose_mouse_owned)
                     && state.active.as_ref().is_some_and(|path| sources.overlaps(path))
         }) {
             return Some("选中文件包含未保存动画或动画任务的源文件，请先保存或等待任务完成".into());

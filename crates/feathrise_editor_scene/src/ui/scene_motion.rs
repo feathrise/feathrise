@@ -2,6 +2,7 @@
 
 mod controls;
 mod input;
+mod keys;
 mod overview;
 mod preview;
 mod tree;
@@ -22,7 +23,7 @@ use crate::{
 };
 
 pub(super) use controls::{entry, workbench};
-const FPS: f64 = 30.0;
+const FPS: u32 = 30;
 
 /// 动画选中身份独立于工作台仍需使用的摆放姿势目标。
 pub(super) fn selected_clip_name<'a>(browser: &EditorGltfBrowserState, draft: &'a EditorSceneDraft) -> Option<&'a str> {
@@ -32,10 +33,11 @@ pub(super) fn selected_clip_name<'a>(browser: &EditorGltfBrowserState, draft: &'
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneMotionButton {
-    Open, CopyId, Close, Add, First, PreviousFrame, TogglePlay, NextFrame, Last, CyclePlayback, Seek,
-    SelectPosition, SelectRotation, SelectScale, InsertKey, DeleteKey, ResetPose, ToggleAutoPlay,
-    ChooseObject,
-    Fit, ZoomIn, ZoomOut,
+    Open, CopyId, Close, Add, ResetPose, ToggleAutoPlay,
+    #[cfg(feature = "validation")] First, #[cfg(feature = "validation")] TogglePlay,
+    #[cfg(feature = "validation")] CyclePlayback, #[cfg(feature = "validation")] InsertKey,
+    #[cfg(feature = "validation")] Fit, #[cfg(feature = "validation")] SelectPosition,
+    #[cfg(feature = "validation")] SelectRotation, #[cfg(feature = "validation")] SelectScale,
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,13 +51,7 @@ pub(super) struct OpenSceneAnimation(pub(super) super::scene_context_menu::Scene
 enum Channel { Position, Rotation, Scale }
 
 impl Channel {
-    fn select_button(self) -> SceneMotionButton {
-        match self {
-            Self::Position => SceneMotionButton::SelectPosition,
-            Self::Rotation => SceneMotionButton::SelectRotation,
-            Self::Scale => SceneMotionButton::SelectScale,
-        }
-    }
+    const ALL: [Self; 3] = [Self::Position, Self::Rotation, Self::Scale];
 
     fn index(self) -> usize {
         match self { Self::Position => 0, Self::Rotation => 1, Self::Scale => 2 }
@@ -69,9 +65,6 @@ impl Channel {
         match self { Self::Position => &mut track.position, Self::Rotation => &mut track.rotation, Self::Scale => &mut track.scale }
     }
 }
-
-#[derive(Clone, Copy, PartialEq)]
-struct SelectedKey { channel: Channel, time: f32 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct Target {
@@ -121,8 +114,16 @@ impl Default for KeyingTracks {
     fn default() -> Self { Self([true, true, false]) }
 }
 
+/// 帧率只决定帧的显示与吸附。倍率只影响此工作台的预览时钟，两项均不写入场景 GLB。
+struct PreviewClock { fps: u32, speed: f32 }
+
+impl Default for PreviewClock {
+    fn default() -> Self { Self { fps: FPS, speed: 1.0 } }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct Workbench {
+    clock: PreviewClock,
     scene: Option<SceneId>,
     clip_id: Option<String>,
     target: Option<Target>,
@@ -136,12 +137,16 @@ pub(crate) struct Workbench {
     sampled: Option<SceneAnimationFramePose>,
     draft: PoseDraft,
     keying_tracks: KeyingTracks,
-    selected_key: Option<SelectedKey>,
-    ruler_capture: Option<Entity>,
+    keys: keys::Selection,
+    selection_revision: Option<u64>,
+    clipboard: Option<keys::Clipboard>,
+    pending_keys: Option<keys::Pending>,
     wheel_owned: bool,
 }
 
 impl Workbench {
+    pub(crate) fn editing_keys(&self) -> bool { self.pending_keys.is_some() }
+
     pub(crate) fn owns_wheel(&self) -> bool { self.wheel_owned }
 
     pub(crate) fn owns(&self, scene: &SceneId, id: &str) -> bool {
@@ -192,7 +197,7 @@ impl Workbench {
         true
     }
 
-    fn seek(&mut self, seconds: f64, duration: f32, key: Option<SelectedKey>) {
+    fn seek(&mut self, seconds: f64, duration: f32) {
         let seconds = seconds.clamp(0.0, f64::from(duration));
         // 取另一帧时清除尚未插入的姿势，已写入的通道只由历史修改。
         if self.seconds != seconds || self.playing {
@@ -201,7 +206,6 @@ impl Workbench {
         }
         self.seconds = seconds;
         self.elapsed = seconds;
-        self.selected_key = key;
         self.playing = false;
     }
 
@@ -210,8 +214,6 @@ impl Workbench {
         self.target = target;
         self.sampled = None;
         self.draft = PoseDraft::default();
-        self.selected_key = None;
-        self.ruler_capture = None;
     }
 
     fn open(&mut self, scene: &SceneId, clip_id: Option<&str>) {
@@ -229,7 +231,8 @@ impl Workbench {
         self.seconds = 0.0;
         self.elapsed = 0.0;
         self.playing = false;
-        self.ruler_capture = None;
+        self.keys = Default::default();
+        self.selection_revision = None;
         self.keying_tracks = KeyingTracks::default();
         // 关窗后由预览归还实际渲染根，以免覆盖新一代摆放。
     }
@@ -305,22 +308,19 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<feathrise_editor_core::animation_timeline::DockLayout>()
         .init_resource::<bevy::clipboard::Clipboard>()
         .add_systems(PostUpdate, tree::publish_dock_target.after(bevy::ui::UiSystems::PostLayout))
-        .add_systems(Update, tree::prepare_view_input
+        .add_systems(Update, (keys::finish, tree::build, controls::project).chain()
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
             .in_set(SceneEditorSystemSet::Input))
-        .add_systems(Update, tree::apply_view_input
-            .after(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
-            .before(super::systems::scroll_editor_side_panels)
-            .before(input::input)
-            .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply)
-            .in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, tree::select
+            .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply)
             .after(super::scene_layers::read_tree_selection)
             .after(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .before(super::scene_context_menu::SceneMenuDispatch)
             .run_if(crate::scene_browser_general_input_available)
             .in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, input::input
+            .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply)
+            .before(super::systems::scroll_editor_side_panels)
             .after(super::scene_context_menu::SceneMenuDispatch)
             // 点插帧会使右栏数值框失焦。先接收同一帧的提交，再采样姿势。
             .after(crate::ui::placement_transform::handle_placement_transform_numeric_input)

@@ -343,13 +343,13 @@ fn real_animation_timeline_blocks_mesh_shortcuts_on_first_press_and_release() {
         assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked(),
             "空闲网格会话已走完真实静默帧，不应伪造公共门来制造交互路径");
         let before = current(&app).clone();
-        crate::ui::asset_preview::animation::tests::install_timeline_input_for_tests(&mut app);
+        let lane = crate::ui::asset_preview::animation::tests::install_timeline_input_for_tests(&mut app);
         assert_eq!(app.world().resource::<VegetationPresetEditorState>().active_tab, PresetWorkspaceTab::Scene,
             "右侧动画属性与中央场景页可同时可见");
         app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(node).unwrap().cursor_over = false;
 
         // 正式动画系统先处理真实轨道按下；同帧Tab不能进入网格，已有会话中的G也不能开始移动。
-        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        feathrise_editor_animation::test_support::pointer_button(&mut app, lane, true);
         press(&mut app, if already_editing { KeyCode::KeyG } else { KeyCode::Tab });
         fixture::step(&mut app, node, Vec2::ZERO);
         assert!(app.world().resource::<AnimationEditorState>().owns_mouse());
@@ -357,7 +357,7 @@ fn real_animation_timeline_blocks_mesh_shortcuts_on_first_press_and_release() {
         assert!(!app.world().resource::<MeshEditState>().moving());
         assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
 
-        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        feathrise_editor_animation::test_support::pointer_button(&mut app, lane, false);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         fixture::step(&mut app, node, Vec2::ZERO);

@@ -24,7 +24,7 @@ use bevy::{
     math::DVec2,
     prelude::*,
     text::{EditableText, TextLayoutInfo},
-    window::{Ime, PrimaryWindow},
+    window::{Ime, PrimaryWindow, WindowFocused},
 };
 use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, FileOperationService, FileSources};
 use feathrise_editor_ui::UiInteraction;
@@ -146,9 +146,14 @@ fn hold_pointer(world: &mut World) {
     move_cursor(world, window, destination);
 }
 
-pub(crate) fn fixture_focus(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
-    // 内部窗口事件只通过生产焦点门；该设置不声称取得操作系统前台或实体键鼠证据。
-    if let Ok(mut window) = windows.single_mut() { window.focused = true; }
+pub(crate) fn fixture_focus(world: &mut World) {
+    let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
+    let Ok((entity, mut window)) = windows.single_mut(world) else { return; };
+    if !window.focused {
+        // 内部键鼠走正式焦点门。恢复夹具窗口状态时与窗口后端一样同时投递两种焦点事件。
+        window.focused = true;
+        window_event(world, WindowFocused { window: entity, focused: true });
+    }
 }
 
 fn drive(world: &mut World) {

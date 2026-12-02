@@ -47,6 +47,7 @@ const ARM_DEGREES_X: f32 = 35.0;
 enum Phase {
     Reveal,
     Open,
+    CreateMenu,
     Create,
     Enter,
     Seek,
@@ -84,7 +85,6 @@ struct Probe {
     started: Instant,
     click: Option<(DVec2, u8)>,
     drag: Option<(DVec2, DVec2, u8)>,
-    pulse: Option<Entity>,
     initial_clips: Option<usize>,
     tracks: Option<Tracks>,
     arm_scale_factor: f32,
@@ -122,7 +122,6 @@ pub fn install(app: &mut App, output: PathBuf, assets: PathBuf, model: &'static 
         started: Instant::now(),
         click: None,
         drag: None,
-        pulse: None,
         initial_clips: None,
         tracks: None,
         arm_scale_factor: 1.0,
@@ -136,9 +135,6 @@ pub fn install(app: &mut App, output: PathBuf, assets: PathBuf, model: &'static 
 
 fn drive(world: &mut World) {
     world.resource_scope(|world, mut probe: Mut<Probe>| {
-        if let Some(pulse) = probe.pulse.take() {
-            let _ = world.despawn(pulse);
-        }
         let result = if probe.started.elapsed() > Duration::from_secs(120) {
             Err(format!(
                 "姿势组验收超时于 {:?}，目标时间 {}，已发布 {:?}，树已就绪 {}，右栏 {:?}：{}",
@@ -153,13 +149,25 @@ fn drive(world: &mut World) {
         match result {
             Ok(false) => {}
             Ok(true) => finish(world, &probe, probe.report.clone()),
-            Err(error) => finish(
-                world,
-                &probe,
-                json!({
-                    "passed":false,"phase":format!("{:?}",probe.phase),"error":error
-                }),
-            ),
+            Err(error) => {
+                // 报告区分「尚未写入目标姿势」和「目标按钮被滚动视区裁剪」，保留原验收条件。
+                let action = match probe.phase {
+                    Phase::Undo => Some(Action::Undo),
+                    Phase::Redo => Some(Action::Redo),
+                    Phase::Save => Some(Action::Save),
+                    _ => None,
+                };
+                let button = action.and_then(|action| bridge::original_button_state(world, action))
+                    .map(|(entity, enabled)| json!({"enabled":enabled,"center_visible":ui_visible(world,entity)}));
+                let pair = probe.tracks.as_ref().and_then(|tracks| {
+                    let (hips, arm) = tracks.keys(world).ok()?;
+                    Some(json!({"hips_times":hips.iter().map(|key| key.time).collect::<Vec<_>>(),
+                        "arm_times":arm.iter().map(|key| key.time).collect::<Vec<_>>(),
+                        "matches_expected":tracks.has_pair(world)}))
+                });
+                finish(world, &probe, json!({"passed":false,"phase":format!("{:?}",probe.phase),
+                    "error":error,"history_button":button,"pose_keys":pair}));
+            }
         }
     });
 }
@@ -221,7 +229,7 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                     probe.phase = if probe.reopen {
                         Phase::Reopen
                     } else {
-                        Phase::Create
+                        Phase::CreateMenu
                     };
                 }
             } else if world
@@ -233,6 +241,17 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                     == EditorRightSidebarTab::Assets
             {
                 world.write_message(OpenAssetPreview { path: probe.model.into() });
+            }
+        }
+        Phase::CreateMenu => {
+            // 中央 GLB 的文件属性把唯一的「新建动画」收进更多菜单，先走与作者相同的展开操作。
+            if probe.click.is_none() && bridge::original_button(world, Action::CreateClip).is_some() {
+                probe.phase = Phase::Create;
+            } else if (probe.click.is_some() || bridge::input_ready(world))
+                && let Some(button) = crate::ui::asset_preview::rigging_validation::viewport_more_button(world)
+                && click_entity(world, probe, button)?
+            {
+                probe.phase = Phase::Create;
             }
         }
         Phase::Create => {
@@ -283,14 +302,14 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                 return Ok(false);
             }
             let tracks = probe.tracks.as_ref().unwrap();
-            probe.pulse = Some(bridge::select_channel(
+            bridge::select_channel(
                 world,
                 KeyIdentity {
                     clip: tracks.clip,
                     channel: tracks.arm_channel,
                     key: 0,
                 },
-            )?);
+            )?;
             probe.phase = Phase::SetArm;
         }
         Phase::SetArm => {

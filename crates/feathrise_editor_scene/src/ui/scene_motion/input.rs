@@ -4,9 +4,13 @@ use bevy::{clipboard::Clipboard, ui::{InteractionDisabled, RelativeCursorPositio
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_ui::{
     ActiveNumericInput, EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted,
-    NumericInputDisabled, NumericValue, animation_timeline,
+    NumericInputDisabled, NumericValue,
 };
 use super::*;
+use std::sync::Arc;
+use feathrise_editor_animation_model::types::KeySelection;
+use feathrise_editor_ui::animation_timeline::panel::{Action, Command, Host, PanelInput, PanelState, step_to_key};
+
 use crate::{
     authoring::{AuthoringRetirement, EditorCommand, scene_motion::{DEFAULT_SCENE_ANIMATION_NAME, SceneMotionPlayback, SceneMotionTiming}},
     components::SceneEditorViewport,
@@ -17,64 +21,31 @@ use crate::{
 
 #[derive(SystemParam)]
 pub(super) struct TimelineInput<'w, 's> {
-    mouse: Res<'w, ButtonInput<MouseButton>>,
     keyboard: Option<ResMut<'w, ButtonInput<KeyCode>>>,
     text: Option<Res<'w, EditorTextInputGuard>>,
     numeric: Option<Res<'w, ActiveNumericInput>>,
     focus: TextFocus<'w, 's>,
     viewport: Query<'w, 's, &'static RelativeCursorPosition, With<SceneEditorViewport>>,
-    timeline: Query<'w, 's, (&'static RelativeCursorPosition, &'static InheritedVisibility), With<controls::TimelineHitArea>>,
-    lanes: Query<'w, 's, (Entity, &'static controls::Lane, &'static RelativeCursorPosition, &'static ComputedNode, &'static InheritedVisibility)>,
+    panels: Query<'w, 's, (&'static Host, &'static PanelState)>,
+    input: MessageReader<'w, 's, PanelInput>,
 }
 
 impl TimelineInput<'_, '_> {
-    fn shortcut(&mut self) -> Option<SceneMotionButton> {
-        if self.text.as_ref().is_some_and(|text| text.block_shortcuts)
-            || self.numeric.as_ref().is_some_and(|input| input.entity.is_some())
-            || self.focus.active()
-        { return None; }
-        // 标题也属于时间轴。点选轨道后可以在原处按 I，无需把指针移进格线。
-        let over_timeline = self.timeline.iter().any(|(cursor, visible)| visible.get() && cursor.cursor_over());
-        let over_viewport = self.viewport.iter().any(RelativeCursorPosition::cursor_over);
-        let keyboard = self.keyboard.as_mut()?;
-        let (key, action, _) = [
-            (KeyCode::KeyI, SceneMotionButton::InsertKey, over_timeline || over_viewport),
-            (KeyCode::Space, SceneMotionButton::TogglePlay, over_timeline),
-            (KeyCode::Delete, SceneMotionButton::DeleteKey, over_timeline),
-        ].into_iter().find(|&(key, _, over)| over
-            && EditorKeyBinding { key, control: false, shift: false, alt: false }.just_pressed(keyboard))?;
-        keyboard.clear_just_pressed(key);
-        Some(action)
-    }
-
-    fn scrub(&self, workbench: &mut Workbench, duration: f32, track: Option<&SceneMotionTrack>, view: &tree::SceneTimeline) {
-        if !self.mouse.pressed(MouseButton::Left) && !self.mouse.just_released(MouseButton::Left) {
-            workbench.ruler_capture = None;
-        }
-        let Some((entity, lane, cursor, node, _)) = workbench.ruler_capture
-            .and_then(|entity| self.lanes.get(entity).ok())
-            .or_else(|| self.mouse.just_pressed(MouseButton::Left).then(|| self.lanes.iter().find(
-                |(_, _, cursor, node, visible)| visible.get() && node.size().x > 1.0 && cursor.cursor_over())).flatten())
-        else { return; };
-        let Some(at) = cursor.normalized else { return; };
-        let time = animation_timeline::cursor_time(view.viewport.start, view.viewport.span, at.x);
-        let channel = lane.0.and_then(|slot| view.row(slot)).and_then(|(node, channel, _)| {
-            (view.placement(node) == workbench.target.as_ref().map(|target| target.placement_id.as_str())).then_some(channel).flatten()
-        });
-        let hit = channel.zip(track).and_then(|(channel, track)| {
-            let keys = channel.keys(track);
-            let index = animation_timeline::nearest_key(keys, time, 8.0 / node.size().x * view.viewport.span, |key| key.time)?;
-            Some(SelectedKey { channel, time: keys[index].time })
-        });
-        if lane.0.is_none() {
-            workbench.ruler_capture = self.mouse.pressed(MouseButton::Left).then_some(entity);
-        }
-        let seconds = hit.map_or_else(|| snap_time(f64::from(time)), |key| f64::from(key.time));
-        workbench.seek(seconds, duration, hit);
+    fn insert_in_viewport(&mut self) -> bool {
+        if self.text.as_ref().is_some_and(|t| t.block_shortcuts) || self.numeric.as_ref().is_some_and(|n| n.entity.is_some())
+            || self.focus.active() || !self.viewport.iter().any(RelativeCursorPosition::cursor_over) { return false; }
+        let Some(keys) = self.keyboard.as_mut() else { return false; };
+        let binding = EditorKeyBinding { key: KeyCode::KeyI, control: false, shift: false, alt: false };
+        if !binding.just_pressed(keys) { return false; }
+        keys.clear_just_pressed(KeyCode::KeyI);
+        true
     }
 }
 
-fn snap_time(seconds: f64) -> f64 { (seconds * FPS).round() / FPS }
+fn select_single(state: &mut Workbench, placement: &str, channel: Channel, time: f32, retirement: &mut AuthoringRetirement) {
+    let selection = [(placement.to_owned(), KeySelection::single(channel.index(), time))].into();
+    retirement.push(std::mem::replace(&mut state.keys, Arc::new(selection)));
+}
 
 fn new_track(target: &Target, timing: SceneMotionTiming, collider: Option<crate::authoring::scene_motion::SceneMotionCollider>) -> SceneMotionTrack {
     SceneMotionTrack {
@@ -93,23 +64,25 @@ pub(super) fn input(
     mut tree_opens: MessageReader<OpenSceneAnimation>,
     menu: Res<SceneContextMenuState>,
     fields: Query<(&SceneMotionField, &controls::FieldTarget), Without<NumericInputDisabled>>,
-    clicks: Query<(&SceneMotionButton, &EditorButtonClick), (Changed<EditorButtonClick>, Without<InteractionDisabled>, Without<tree::Row>)>,
-    mut numeric_mouse: ResMut<SceneEditorNumericScrubMouseGuard>,
+    clicks: Query<(&SceneMotionButton, &EditorButtonClick), (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
+    numeric_mouse: Res<SceneEditorNumericScrubMouseGuard>,
     bounds: Res<SelectedPlacementViewportState>,
     mut timeline: TimelineInput,
     mut view: ResMut<tree::SceneTimeline>,
     mut clipboard: ResMut<Clipboard>,
 ) {
+    let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Scene).map(|(_, state)| state);
+    workbench.wheel_owned = panel.is_some_and(|p| p.wheel_owned);
     if !context.can_edit(&editor, &session) {
         edits.clear();
         tree_opens.clear();
-        if workbench.ruler_capture.take().is_some() { numeric_mouse.advance(true, false, false); }
+        timeline.input.clear();
         return;
     }
     let Some(scene) = context.scene(&editor, &session) else {
         edits.clear();
         tree_opens.clear();
-        if workbench.ruler_capture.take().is_some() { numeric_mouse.advance(true, false, false); }
+        timeline.input.clear();
         return;
     };
     let draft = session.draft.as_ref().expect("已核对当前场景");
@@ -131,6 +104,7 @@ pub(super) fn input(
     let duration_edit = if let Some(clip_id) = motion.active_clip_id()
         .filter(|id| workbench.scene.as_ref() == Some(scene) && workbench.clip_id.as_deref() == Some(*id))
     {
+        let fps = f64::from(workbench.clock.fps);
         let before = motion.timing();
         let mut after = before;
         // 先处理失焦已提交的字段，再切换工作台；旧字段始终属于原片段。
@@ -142,9 +116,9 @@ pub(super) fn input(
             let NumericValue::F32(value) = edit.value else { continue; };
             if !value.is_finite() { continue; }
             match field {
-                SceneMotionField::Frame => workbench.seek(snap_time(f64::from(value) / FPS), after.duration_seconds, None),
+                SceneMotionField::Frame => workbench.seek(f64::from(value).round() / fps, after.duration_seconds),
                 SceneMotionField::EndFrame => {
-                    let duration = snap_time(f64::from(value.max(1.0)) / FPS) as f32;
+                    let duration = (f64::from(value.max(1.0)).round() / fps) as f32;
                     let last = motion.tracks().flat_map(|track| [track.position.last(), track.rotation.last(), track.scale.last()].into_iter().flatten())
                         .map(|key| key.time).fold(0.0, f32::max);
                     if duration < last {
@@ -153,7 +127,7 @@ pub(super) fn input(
                     }
                     after.duration_seconds = duration;
                     let seconds = workbench.seconds;
-                    workbench.seek(seconds, duration, None);
+                    workbench.seek(seconds, duration);
                 }
             }
         }
@@ -247,109 +221,125 @@ pub(super) fn input(
         workbench.select_track(*channel, *additive);
         view.pending_channel = None;
     }
-    let current = target.as_ref().and_then(|target| motion.get(&target.placement_id));
     let timing_before = motion.timing();
     let mut timing = timing_before;
-    let action = click.or_else(|| can_click.then(|| timeline.shortcut()).flatten());
-    let captured = workbench.ruler_capture.is_some();
-    if can_click || captured {
-        timeline.scrub(&mut workbench, timing.duration_seconds, current, &view);
-        if captured || workbench.ruler_capture.is_some() { numeric_mouse.advance(true, false, false); }
-    }
-    if action.is_none() { return; }
-
-    let mut replacement = None;
-    if let Some(action) = action {
-        let seconds = workbench.seconds;
-        let duration = timing.duration_seconds;
-        match action {
-            Fit => view.viewport.fit(duration, FPS as u32),
-            ZoomIn => view.viewport.zoom(duration, FPS as u32, 1.0, 0.5),
-            ZoomOut => view.viewport.zoom(duration, FPS as u32, -1.0, 0.5),
-            First => workbench.seek(0.0, duration, None),
-            PreviousFrame => workbench.seek(snap_time(seconds - 1.0 / FPS), duration, None),
-            NextFrame => workbench.seek(snap_time(seconds + 1.0 / FPS), duration, None),
-            Last => workbench.seek(f64::from(duration), duration, None),
-            TogglePlay if workbench.playing => workbench.seek(snap_time(seconds), duration, None),
-            TogglePlay => {
-                if seconds >= f64::from(duration) { workbench.seek(0.0, duration, None); }
-                workbench.draft = PoseDraft::default();
-                workbench.elapsed = workbench.seconds;
-                workbench.playing = true;
+    let duration = timing.duration_seconds;
+    if click == Some(ResetPose) { workbench.draft = PoseDraft::default(); }
+    if click == Some(ToggleAutoPlay) { timing.auto_play = !timing.auto_play; }
+    let mut insert = can_click && !workbench.editing_keys() && timeline.insert_in_viewport();
+    let current = target.as_ref().and_then(|t| motion.get(&t.placement_id));
+    for event in timeline.input.read() {
+        if !view.accepts(event, &session) { continue; }
+        match &event.command {
+            Command::SetViewport(viewport) => view.viewport = *viewport,
+            Command::SetFps(fps) => {
+                workbench.clock.fps = (*fps).max(1);
+                view.viewport.sanitize(duration, workbench.clock.fps);
             }
-            CyclePlayback => {
-                timing.playback = match timing.playback {
-                    SceneMotionPlayback::Once => SceneMotionPlayback::Loop,
-                    SceneMotionPlayback::Loop => SceneMotionPlayback::PingPong,
-                    SceneMotionPlayback::PingPong => SceneMotionPlayback::Once,
-                };
-                workbench.seek(seconds, duration, None);
+            Command::SetSpeed(speed) => workbench.clock.speed = *speed,
+            Command::SelectRow { .. } => {} // 正式对象选择在场景树派发前消费。
+            _ if workbench.editing_keys() => {}
+            Command::Seek(time) => workbench.seek(f64::from(*time), duration),
+            Command::PickKey { row, index, time, additive } => {
+                let Some((record, Some(channel))) = tree::record_for_row(&context, &session, *row) else { continue; };
+                let Some(key) = motion.get(&record.id).and_then(|track| channel.keys(track).get(*index)) else { continue; };
+                if key.time != *time { continue; }
+                let chosen = workbench.keys.get(&record.id).is_some_and(|s| s.contains(channel.index(), key.time));
+                if *additive {
+                    let selection = Arc::make_mut(&mut workbench.keys);
+                    let entry = selection.entry(record.id.clone()).or_default();
+                    entry.toggle(channel.index(), key.time);
+                    if entry.0.is_empty() { selection.remove(&record.id); }
+                } else if !chosen {
+                    select_single(&mut workbench, &record.id, channel, key.time, &mut retirement);
+                }
+                workbench.seek(f64::from(key.time), duration);
             }
-            ToggleAutoPlay => timing.auto_play = !timing.auto_play,
-            InsertKey if !workbench.playing && workbench.has_keying_tracks() => {
-                let Some((target, record)) = target.as_ref().zip(selected) else { return; };
-                let Some(pose) = workbench.pose_for(record, scene) else { return; };
-                let mut track = if let Some(current) = current { current.clone() } else {
-                    let Some(collider) = preview::initial_collision(record, scene, &bounds) else { return; };
-                    new_track(target, timing, collider)
-                };
-                let time = seconds as f32;
-                for (channel, value) in [(Channel::Position, pose.translation), (Channel::Rotation, pose.rotation_degrees), (Channel::Scale, pose.scale)] {
-                    if workbench.keys_channel(channel) {
-                        SceneMotionTrack::insert_key(channel.keys_mut(&mut track), SceneMotionKey { time, value });
-                        match channel {
-                            Channel::Position => workbench.draft.position = None,
-                            Channel::Rotation => workbench.draft.rotation = None,
-                            Channel::Scale => workbench.draft.scale = None,
+            Command::SelectRange { rows, start, end, additive } => {
+                if !additive { retirement.push(std::mem::take(&mut workbench.keys)); }
+                let selection = Arc::make_mut(&mut workbench.keys);
+                for row in rows {
+                    let Some((record, Some(channel))) = tree::record_for_row(&context, &session, *row) else { continue; };
+                    let Some(track) = motion.get(&record.id) else { continue; };
+                    let keys = channel.keys(track);
+                    let first = keys.partition_point(|key| key.time < *start);
+                    if keys.get(first).is_some_and(|key| key.time <= *end) {
+                        selection.entry(record.id.clone()).or_default().0.push((channel.index(), *start, *end));
+                    }
+                }
+            }
+            Command::MoveKeys(delta) if !workbench.playing && *delta != 0.0 => {
+                keys::start(&mut workbench, &session, keys::Operation::Move(*delta));
+            }
+            Command::MoveKeys(_) => {}
+            Command::Action(action) => match action {
+                Action::Play => {
+                    let seconds = workbench.seconds;
+                    if workbench.playing {
+                        let fps = f64::from(workbench.clock.fps);
+                        workbench.seek((seconds * fps).round() / fps, duration);
+                    }
+                    else {
+                        if seconds >= f64::from(duration) { workbench.seek(0.0, duration); }
+                        workbench.draft = PoseDraft::default();
+                        workbench.elapsed = workbench.seconds;
+                        workbench.playing = true;
+                    }
+                }
+                Action::PlaybackMode => {
+                    timing.playback = match timing.playback { SceneMotionPlayback::Once => SceneMotionPlayback::Loop,
+                        SceneMotionPlayback::Loop => SceneMotionPlayback::PingPong, SceneMotionPlayback::PingPong => SceneMotionPlayback::Once };
+                    let seconds = workbench.seconds;
+                    workbench.seek(seconds, duration);
+                }
+                Action::PreviousKey | Action::NextKey => {
+                    if let Some(track) = current {
+                        let channels = Channel::ALL.into_iter().filter(|c| workbench.keys_channel(*c))
+                            .map(|c| (c, c.keys(track)));
+                        if let Some((channel, _, time)) = step_to_key(*action == Action::NextKey, workbench.seconds as f32,
+                            &mut view.viewport, channels, |key| key.time)
+                        {
+                            select_single(&mut workbench, &track.placement_id, channel, time, &mut retirement);
+                            workbench.seek(f64::from(time), duration);
                         }
-                        workbench.selected_key = Some(SelectedKey { channel, time });
                     }
                 }
-                replacement = Some(track);
-            }
-            DeleteKey if !workbench.playing => {
-                if let Some((key, mut track)) = workbench.selected_key.take().zip(current.cloned()) {
-                    let keys = key.channel.keys_mut(&mut track);
-                    if let Ok(index) = keys.binary_search_by(|entry| entry.time.total_cmp(&key.time)) {
-                        keys.remove(index);
-                        replacement = Some(track);
+                Action::InsertKey => insert = true,
+                Action::Copy => keys::start(&mut workbench, &session, keys::Operation::Copy),
+                Action::DeleteKeys => keys::start(&mut workbench, &session, keys::Operation::Delete),
+                Action::Paste => {
+                    if let Some(copy) = &workbench.clipboard && Arc::ptr_eq(&copy.source, &motion.source) {
+                        let op = keys::Operation::Paste { keys: copy.keys.clone(), time: workbench.seconds as f32 };
+                        keys::start(&mut workbench, &session, op);
                     }
                 }
+                Action::Undo => editor.undo_requested = true,
+                Action::Redo => editor.redo_requested = true,
+                _ => {}
             }
-            ResetPose => workbench.draft = PoseDraft::default(),
-            _ => {}
         }
     }
-
-    let track_change = replacement.filter(|replacement| current != Some(replacement))
-        .map(|replacement| (current.cloned(), replacement));
-    if track_change.is_none() && timing == timing_before { return; }
-    if let Some((_, replacement)) = &track_change && let Err(reason) = replacement.validate() {
-        editor.status = reason;
-        return;
+    if insert && !workbench.playing && workbench.has_keying_tracks()
+        && let Some((target, record)) = target.as_ref().zip(selected)
+        && let Some(pose) = workbench.pose_for(record, scene)
+    {
+        let collider = match current {
+            Some(track) => track.collider,
+            None => { let Some(collider) = preview::initial_collision(record, scene, &bounds) else { return; }; collider }
+        };
+        let values = [pose.translation, pose.rotation_degrees, pose.scale];
+        let op = keys::Operation::Insert {
+            base: new_track(target, timing, collider), time: workbench.seconds as f32,
+            values: Channel::ALL.map(|c| workbench.keys_channel(c).then_some(values[c.index()])),
+        };
+        keys::start(&mut workbench, &session, op);
     }
-    let clip_id = clip_id.to_owned();
-    let session = &mut *session;
-    let draft = session.draft.as_mut().expect("已核对当前场景");
     if timing != timing_before {
-        draft.motion.set_timing(timing);
-        session.undo.push(EditorCommand::SceneMotionTimingChanged { clip_id: clip_id.clone(), before: timing_before, after: timing });
+        let clip_id = clip_id.to_owned();
+        session.draft.as_mut().unwrap().motion.set_timing(timing);
+        session.undo.push(EditorCommand::SceneMotionTimingChanged { clip_id, before: timing_before, after: timing });
+        retirement.push(std::mem::take(&mut session.redo));
+        session.mark_changed(&mut editor);
+        editor.status = "场景动画已修改".into();
     }
-    if let Some((before, mut track)) = track_change {
-        track.duration_seconds = timing.duration_seconds;
-        track.playback = timing.playback;
-        let id = track.placement_id.clone();
-        let after = (!track.is_empty()).then_some(track);
-        draft.motion.replace(&id, after.clone());
-        session.undo.push(EditorCommand::SceneMotionChanged { clip_id, placement_id: id, before, after });
-    }
-    retirement.push(std::mem::take(&mut session.redo));
-    session.mark_changed(&mut editor);
-    editor.status = match action {
-        Some(InsertKey) => "已为所选轨道插入关键帧",
-        Some(DeleteKey) => "已删除所选关键帧",
-        Some(ToggleAutoPlay) if timing.auto_play => "启动时自动播放场景动画",
-        Some(ToggleAutoPlay) => "场景动画已设为手动播放",
-        _ => "场景动画已修改",
-    }.into();
 }

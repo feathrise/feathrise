@@ -37,6 +37,14 @@ impl UiPointerHit<'_, '_> {
         self.nodes.get(entity).is_ok_and(|(node, _, visible, ..)| !node.is_empty() && visible.get())
     }
 
+    /// 已捕获的轨道可以拖出边缘。沿用按下命中的相机与坐标变换，保留超出节点的坐标。
+    pub(crate) fn normalized(&self, location: &Location, entity: Entity) -> Option<Vec2> {
+        let (node, transform, visible, target, ..) = self.nodes.get(entity).ok()?;
+        if !visible.get() || node.is_empty() { return None; }
+        let point = self.viewport_point(location, target, self.primary.single().ok(), false)?;
+        node.normalize_point(*transform, point)
+    }
+
     /// 沿实际 UI 栈由前往后查找。忽略装饰可穿透，阻挡输入的控件截住其后的目标。
     pub fn target_at(&self, location: &Location, accepts: impl Fn(Entity) -> bool) -> Option<Entity> {
         let primary = self.primary.single().ok();
@@ -51,6 +59,13 @@ impl UiPointerHit<'_, '_> {
     fn pick_at(&self, location: &Location, entity: Entity, primary: Option<Entity>) -> Option<Pickable> {
         let (node, transform, visible, target, clip, pickable) = self.nodes.get(entity).ok()?;
         if node.is_empty() || !visible.get() { return None; }
+        let point = self.viewport_point(location, target, primary, true)?;
+        if !node.contains_point(*transform, point)
+            || clip.is_some_and(|clip| !clip.contains_point(point)) { return None; }
+        Some(pickable.copied().unwrap_or_default())
+    }
+
+    fn viewport_point(&self, location: &Location, target: &ComputedUiTargetCamera, primary: Option<Entity>, clip_to_viewport: bool) -> Option<Vec2> {
         let (camera, render_target) = self.cameras.get(target.get()?).ok()?;
         if !camera.is_active || render_target.normalize(primary).as_ref() != Some(&location.target) {
             return None;
@@ -58,11 +73,9 @@ impl UiPointerHit<'_, '_> {
         // Location 属于目标窗口；UI 布局使用目标相机视口内的物理像素。
         let mut point = location.position * camera.target_scaling_factor().unwrap_or(1.0);
         if let Some(viewport) = camera.physical_viewport_rect() {
-            if !viewport.as_rect().contains(point) { return None; }
+            if clip_to_viewport && !viewport.as_rect().contains(point) { return None; }
             point -= viewport.min.as_vec2();
         }
-        if !point.is_finite() || !node.contains_point(*transform, point)
-            || clip.is_some_and(|clip| !clip.contains_point(point)) { return None; }
-        Some(pickable.copied().unwrap_or_default())
+        point.is_finite().then_some(point)
     }
 }

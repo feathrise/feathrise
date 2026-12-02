@@ -60,7 +60,7 @@ pub(super) fn advance(
                 if probe.key_selected && state.click.is_none() {
                     check.step = Step::Toggle;
                 } else {
-                    click_animation_button(world, state, bridge::AnimationCommand::NextKey)?;
+                    click_animation_button(world, state, toward_key(&probe))?;
                 }
             }
             Step::Toggle => {
@@ -128,7 +128,7 @@ pub(super) fn advance(
                     ));
                 }
                 check.after = Some((probe, midpoint));
-                state.pulse = Some(command(world, state, bridge::AnimationCommand::Undo)?);
+                state.pulse = command(world, state, bridge::AnimationCommand::Undo)?;
                 check.step = Step::Undo;
             }
             Step::Undo | Step::Redo => {
@@ -146,7 +146,7 @@ pub(super) fn advance(
                     return Err("撤销或重做未恢复完整曲线及中间采样".into());
                 }
                 if undo {
-                    state.pulse = Some(command(world, state, bridge::AnimationCommand::Redo)?);
+                    state.pulse = command(world, state, bridge::AnimationCommand::Redo)?;
                     check.step = Step::Redo;
                 } else {
                     let (before, initial_sample) = check.before.as_ref().unwrap();

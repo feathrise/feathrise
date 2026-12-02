@@ -1,0 +1,223 @@
+//! 场景摆放和 GLB 骨骼共用的完整动画面板。宿主提供当前页的轨道视图，接收带片段身份的编辑命令。
+
+mod input;
+mod layout;
+mod presentation;
+#[cfg(test)]
+mod tests;
+pub use layout::panel;
+
+use bevy::prelude::*;
+use feathrise_editor_core::animation_timeline::Viewport;
+use std::{ops::Range, sync::Arc};
+
+/// 相同面板可挂在场景工作区和模型工作区。选区、历史和保存目标都属于各自的文档。
+#[derive(Component, Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Host { Scene, Glb }
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RowId { Group(usize), Track(usize) }
+
+/// 原轨道的有序只读视图。二分命中访问真实键；分配给显示的菱形只与视口宽度有关。
+pub trait PanelKeys: Send + Sync + 'static {
+    fn len(&self) -> usize;
+    fn time(&self, index: usize) -> f32;
+    fn selected(&self, index: usize) -> bool;
+
+    fn is_empty(&self) -> bool { self.len() == 0 }
+
+    fn partition(&self, time: f32, inclusive: bool) -> usize {
+        let (mut left, mut right) = (0, self.len());
+        while left < right {
+            let mid = left + (right - left) / 2;
+            let value = self.time(mid);
+            if value < time || (inclusive && value == time) { left = mid + 1; }
+            else { right = mid; }
+        }
+        left
+    }
+
+    fn visible(&self, start: f32, end: f32) -> Range<usize> {
+        self.partition(start, false)..self.partition(end, true)
+    }
+
+    fn nearest(&self, time: f32, tolerance: f32) -> Option<usize> {
+        let right = self.partition(time, false);
+        let distance = |index| (self.time(index) - time).abs();
+        [right.checked_sub(1), (right < self.len()).then_some(right)].into_iter().flatten()
+            .filter(|&index| distance(index) <= tolerance)
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+    }
+}
+
+/// 在宿主选中的完整轨道上定位相邻键。场景可同时选中多个变换通道，折叠和翻页都不改变结果。
+pub fn step_to_key<'a, Id, T: 'a>(
+    forward: bool, position: f32, viewport: &mut Viewport,
+    tracks: impl IntoIterator<Item = (Id, &'a [T])>, time_of: impl Fn(&T) -> f32,
+) -> Option<(Id, usize, f32)> {
+    let target = tracks.into_iter().filter_map(|(id, keys)| {
+        let index = if forward { keys.partition_point(|key| time_of(key) <= position) }
+            else { keys.partition_point(|key| time_of(key) < position).checked_sub(1)? };
+        Some((id, index, time_of(keys.get(index)?)))
+    }).min_by(|a, b| if forward { a.2.total_cmp(&b.2) } else { b.2.total_cmp(&a.2) })?;
+    if !(viewport.start..=viewport.start + viewport.span).contains(&target.2) {
+        viewport.start = (target.2 - viewport.span * 0.5).max(0.0);
+    }
+    Some(target)
+}
+
+#[derive(Clone)]
+pub struct PanelRow {
+    pub id: RowId,
+    pub label: String,
+    pub expanded: Option<bool>,
+    pub selected: bool,
+    /// 锁定的对象仍可展开查看，名称和轨道不参与选中及批量修改。
+    pub selectable: bool,
+    pub keys: Option<Arc<dyn PanelKeys>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Action {
+    First, PreviousFrame, Play, NextFrame, Last, PlaybackMode, Fps, Speed,
+    PreviousPage, NextPage, Fit, ZoomIn, ZoomOut, PreviousKey, NextKey,
+    InsertKey, DeleteKeys, Copy, Paste, Undo, Redo,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Action(Action),
+    Seek(f32),
+    SetFps(u32),
+    SetSpeed(f32),
+    SelectRow { row: RowId, disclosure: bool, additive: bool },
+    PickKey { row: RowId, index: usize, time: f32, additive: bool },
+    SelectRange { rows: Vec<RowId>, start: f32, end: f32, additive: bool },
+    MoveKeys(f32),
+    SetViewport(Viewport),
+}
+
+#[derive(Message, Clone, Debug)]
+pub struct PanelInput {
+    pub host: Host,
+    pub identity: u64,
+    pub command: Command,
+}
+
+/// 只投影可见行和能力；播放头与文档历史仍由宿主采用命令后更新。
+#[derive(Component, Clone)]
+#[require(DragPreview)]
+pub struct PanelState {
+    pub identity: Option<u64>,
+    pub viewport: Viewport,
+    pub row_count: usize,
+    pub rows: Vec<PanelRow>,
+    pub position: f32,
+    pub duration: f32,
+    pub fps: u32,
+    pub speed: f32,
+    pub playing: bool,
+    pub playback_mode: &'static str,
+    pub can_start: bool,
+    pub can_seek: bool,
+    pub editable: bool,
+    pub allow_shortcuts: bool,
+    pub controls: Vec<(Action, bool)>,
+    pub mouse_owned: bool,
+    pub wheel_owned: bool,
+    pub held: bool,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        Self { identity: None, viewport: Viewport::new(0.0, 30), row_count: 0, rows: Vec::new(),
+            position: 0.0, duration: 0.0, fps: 30, speed: 1.0, playing: false, playback_mode: "单次",
+            can_start: false, can_seek: true, editable: false, allow_shortcuts: false, controls: Vec::new(),
+            mouse_owned: false, wheel_owned: false, held: false }
+    }
+}
+
+impl PanelState {
+    pub fn enabled(&self, action: Action) -> bool {
+        self.controls.iter().any(|&(id, enabled)| id == action && enabled)
+    }
+
+    /// 逐帧、翻页及缩放都以当前实例的播放头和视区为准，宿主只采用计算好的目标。
+    fn action_command(&self, action: Action) -> Option<Command> {
+        use Action::*;
+        if !self.enabled(action) { return None; }
+        match action {
+            Fps => Some(Command::SetFps(if self.fps == 30 { 60 } else { 30 })),
+            Speed => Some(Command::SetSpeed(if self.speed < 0.75 { 1.0 } else if self.speed < 1.5 { 2.0 } else { 0.5 })),
+            First | PreviousFrame | NextFrame | Last => {
+                if !self.can_seek { return None; }
+                let fps = self.fps.max(1) as f32;
+                let seconds = match action {
+                    First => 0.0,
+                    Last => self.duration,
+                    PreviousFrame => ((self.position * fps).round() - 1.0).max(0.0) / fps,
+                    _ => ((self.position * fps).round() + 1.0) / fps,
+                };
+                Some(Command::Seek(seconds))
+            }
+            PreviousPage | NextPage | Fit | ZoomIn | ZoomOut => {
+                let mut view = self.viewport;
+                match action {
+                    PreviousPage => view.page = view.page.saturating_sub(view.page_size),
+                    NextPage => view.page = view.page.saturating_add(view.page_size),
+                    Fit => view.fit(self.duration, self.fps),
+                    _ => view.zoom(self.duration, self.fps, if action == ZoomIn { 1.0 } else { -1.0 }, 0.5),
+                }
+                view.clamp_page(self.row_count);
+                Some(Command::SetViewport(view))
+            }
+            _ => Some(Command::Action(action)),
+        }
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+#[require(Target)]
+pub struct Button(pub Action);
+#[derive(Component, Clone, Copy, Default)]
+pub struct Playbar;
+#[derive(Component, Clone, Copy)]
+#[require(Target)]
+pub struct Lane(pub Option<usize>);
+#[derive(Component, Clone, Copy)]
+pub struct Row(pub usize);
+#[derive(Component, Clone, Copy)]
+#[require(Target)]
+pub struct RowButton {
+    pub slot: usize,
+    pub row: Option<RowId>,
+    pub disclosure: bool,
+}
+#[derive(Component, Clone, Copy)]
+pub struct Marker {
+    pub row: usize,
+    pub slot: usize,
+    pub index: Option<usize>,
+    pub time: Option<f32>,
+}
+
+/// 控件复用实体时记录上一次实际呈现的身份，松手后可据此拒绝已改绑的旧操作。
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Target { identity: Option<u64>, row: Option<RowId> }
+
+#[derive(Component, Default)]
+struct DragPreview { delta: f32, area: Option<(usize, usize, f32, f32)>, holding: bool }
+
+pub(super) fn install(app: &mut App) {
+    use feathrise_editor_core::SceneEditorSystemSet;
+    use super::TimelineViewInputSet;
+
+    app.add_message::<PanelInput>()
+        .add_systems(Update, presentation::prepare_navigation
+            .before(super::view_input::input).in_set(TimelineViewInputSet::Input))
+        .add_systems(Update, (presentation::adopt_navigation, input::interact).chain()
+            .after(super::view_input::input).in_set(TimelineViewInputSet::Input)
+            .in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, (presentation::layout_rows, presentation::controls, presentation::labels,
+            presentation::lanes, presentation::markers).after(TimelineViewInputSet::Apply));
+}

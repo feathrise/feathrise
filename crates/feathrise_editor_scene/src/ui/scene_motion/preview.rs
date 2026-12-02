@@ -150,7 +150,8 @@ pub(super) fn apply(
 
     if motion_ready && workbench.playing {
         // 离屏编辑器暂停玩法时钟，作者播放沿用角色时间线的真实帧钟。
-        workbench.elapsed += time.delta_secs_f64();
+        let speed = f64::from(workbench.clock.speed);
+        workbench.elapsed += time.delta_secs_f64() * speed;
         let timing = motion.timing();
         workbench.seconds = timing.playback.time(workbench.elapsed, timing.duration_seconds);
         if timing.playback == SceneMotionPlayback::Once && workbench.seconds >= f64::from(timing.duration_seconds) {
@@ -178,7 +179,6 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{Channel, SelectedKey};
     use std::{path::Path, time::Duration};
     use bevy::ecs::system::RunSystemOnce;
     use feathrise_editor_core::PresetWorkspaceTab;
@@ -207,7 +207,7 @@ mod tests {
         workbench.seconds = 1.0;
         workbench.elapsed = 1.0;
         workbench.draft.position = Some([7.0, 8.0, 9.0]);
-        workbench.selected_key = Some(SelectedKey { channel: Channel::Position, time: 0.5 });
+        std::sync::Arc::make_mut(&mut workbench.keys).insert(record.id.clone(), feathrise_editor_animation_model::types::KeySelection::single(0, 0.5));
         workbench.keying_tracks.0 = [false, false, true];
 
         let mut app = App::new();
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(workbench.seconds, 1.0);
         assert_eq!(workbench.elapsed, 1.0);
         assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
-        assert!(workbench.selected_key == Some(SelectedKey { channel: Channel::Position, time: 0.5 }));
+        assert!(workbench.keys.get("move-test").is_some_and(|keys| keys.contains(0, 0.5)));
         assert_eq!(workbench.keying_tracks.0, [false, false, true]);
         assert!(workbench.previews.is_empty() && workbench.pose.is_none());
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
@@ -255,7 +255,10 @@ mod tests {
         assert_eq!(app.world().resource::<Workbench>().draft.position, Some([7.0, 8.0, 9.0]));
 
         // 工作页隐藏期间真实时钟仍前进，但场景片段只在重新可见后继续播放。
-        app.world_mut().resource_mut::<Workbench>().playing = true;
+        let mut state = app.world_mut().resource_mut::<Workbench>();
+        state.playing = true;
+        state.clock.speed = 2.0;
+        state.clock.fps = 60;
         app.world_mut().resource_mut::<crate::workbench::WorkbenchHostPageState>().active = true;
         app.world_mut().run_system_once(apply).unwrap();
         assert_eq!(app.world().resource::<Workbench>().elapsed, 1.0);
@@ -263,8 +266,9 @@ mod tests {
         app.world_mut().resource_mut::<crate::workbench::WorkbenchHostPageState>().active = false;
         app.world_mut().run_system_once(apply).unwrap();
         let workbench = app.world().resource::<Workbench>();
-        assert!(workbench.playing && (workbench.seconds - 1.1).abs() < 0.0001);
-        assert!(workbench.selected_key == Some(SelectedKey { channel: Channel::Position, time: 0.5 }));
+        assert!(workbench.playing && (workbench.seconds - 1.2).abs() < 0.0001);
+        assert_eq!((workbench.clock.fps, workbench.clock.speed), (60, 2.0));
+        assert!(workbench.keys.get("move-test").is_some_and(|keys| keys.contains(0, 0.5)));
     }
 
     #[test]
@@ -288,7 +292,7 @@ mod tests {
             let workbench = app.world().resource::<Workbench>();
             assert!(workbench.scene.is_none() && workbench.clip_id.is_none() && workbench.target.is_none(), "失效情况 {case}");
             assert_eq!(workbench.seconds, 0.0, "失效情况 {case}");
-            assert!(workbench.selected_key.is_none() && workbench.draft.position.is_none());
+            assert!(workbench.keys.is_empty() && workbench.draft.position.is_none());
             assert!(workbench.previews.is_empty() && workbench.pose.is_none());
             assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO, "失效情况 {case}");
         }

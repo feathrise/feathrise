@@ -72,7 +72,6 @@ impl Plugin for AnimationEditorPlugin {
                     scene::setup_numeric_inputs,
                     docking::sync,
                     timeline_dock::sync,
-                    timeline::sync_channels,
                     presentation::sync,
                     clip_management::sync,
                 )
@@ -98,14 +97,13 @@ fn install_controls(app: &mut App) {
             .before(AnimationSystems::Input))
         .configure_sets(Update, feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Input
             .after(control::input).after(clip_management::input))
-        .add_systems(Update, timeline::prepare_view_input
+        .add_systems(Update, timeline::prepare
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
             .in_set(SceneEditorSystemSet::Input))
         .add_systems(
             Update,
             (control::input, clip_management::input,
-                timeline::apply_view_input.in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply),
-                timeline::input)
+                timeline::apply.in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Apply))
                 .chain()
                 .in_set(AnimationSystems::Input)
                 .in_set(SceneEditorSystemSet::Input),

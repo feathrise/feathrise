@@ -25,7 +25,7 @@ use crate::{
         scene_format_validation::{action_button, tree_branch_arrow, tree_icon_offset, tree_row_glyph, visible_placement_row}},
     types::{EditorAction, EditorView},
     ui::{
-        file_manager_validation::{click as click_hovered, move_cursor, pointer_click},
+        file_manager_validation::{click as click_hovered, fixture_focus, move_cursor, pointer_click},
         gltf_browser::{EditorGltfBrowserState, MainSceneGlbRow,
             SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
         placement_transform::PlacementTransformField,
@@ -60,7 +60,7 @@ enum Step {
     Enter, Tree, MainGlbExpanded, NewAnimationMenu, OpenCreation, NewAnimation, SelectAnimationForRename, RenameMenu, RenameAnimation,
     EnterName, ConfirmName, VerifyRename, SecondLength, PlayEmpty, SelectPrimaryClip, SwitchPrimaryClip, VerifyPrimaryClip,
     FirstAnimationClick, SecondAnimationClick, SceneTimeline, CaptureOverview, AwaitOverviewCapture,
-    PickOverviewPlacement, OverviewPlacementSelected, ExpandTimelineGroup, TimelineGroupExpanded,
+    PickOverviewPlacement, OverviewPlacementSelected, CollapseTimelineGroup, ExpandTimelineGroup, TimelineGroupExpanded,
     Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay,
     KeyOrigin, SeekLow, KeyLow, SeekPeak, MoveTool, BeginMove, Move, ReleaseMove, PositionTrack, KeyPosition,
     RotateTool, BeginTurn, Turn, ReleaseTurn, EditRotationProperty, RestoreRotationProperty,
@@ -86,6 +86,7 @@ struct Run {
     save_before: u64,
     clip_to_rename: &'static str,
     scene_glb_tree: Option<Value>,
+    checked_tracks: usize,
     property_pose_verified: bool,
     timeline: timeline::Check,
     timeline_proof: Option<Value>,
@@ -113,10 +114,11 @@ pub fn install(app: &mut App, directory: PathBuf, reopen: bool) {
         directory, reopen, started: Instant::now(), step: Step::Enter, click: None, ui_click: None,
         menu_click: None, menu_observed: None,
         drag_end: Vec2::ZERO, save_before: 0, clip_to_rename: CLIP_NAME,
-        scene_glb_tree: None, property_pose_verified: false, timeline: default(), timeline_proof: None,
+        scene_glb_tree: None, checked_tracks: 0, property_pose_verified: false, timeline: default(), timeline_proof: None,
         triggers: default(), walls: default(), wall_baseline: None,
         report: Value::Null,
     }).init_resource::<Pointer>()
+        .add_systems(PreUpdate, fixture_focus.before(bevy::ui::UiSystems::Focus))
         .add_systems(Update, inject_pointer.after(EditorUiSystemSet::NumericInput).before(SceneEditorSystemSet::Input))
         .add_systems(Last, drive);
 }
@@ -349,15 +351,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         SceneTimeline => {
             if !timeline_without_placement(world)? { return Ok(false); }
-            let Some((row, expanded)) = super::tree::row_for_validation(world, PLATFORM, None) else {
-                return Ok(false);
-            };
-            if !expanded || !contains_text(world, row, PLATFORM_NAME)
-                || key_counts(world) != (3, 3) || scale_key_count(world) != 2
-                || [(Channel::Position, 3), (Channel::Rotation, 3), (Channel::Scale, 2)].into_iter()
-                    .any(|(channel, expected)| super::tree::row_for_validation(world, PLATFORM, Some(channel))
-                        .is_none_or(|(row, _)| visible_key_markers(world, row) != expected))
-            {
+            if !check_track_rows(world, run, true)? { return Ok(false); }
+            let Some((row, expanded)) = timeline::reveal_row(world, PLATFORM, None)? else { return Ok(false); };
+            if !expanded || !contains_text(world, row, PLATFORM_NAME) || key_counts(world) != (3, 3) || scale_key_count(world) != 2 {
                 return Ok(false);
             }
             if button(world, Action::TogglePlay).is_some() && commit(world, SceneMotionField::Frame, PEAK_FRAME) {
@@ -366,6 +362,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                     proof["timeline_group_name"] = json!(PLATFORM_NAME);
                     proof["timeline_track_keys"] = json!([3, 3, 2]);
                 }
+                run.checked_tracks = 0;
                 run.step = CaptureOverview;
             }
         }
@@ -406,18 +403,22 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             {
                 return Err("从时间轴对象组选择对象应保留当前片段和第 105 帧".into());
             }
-            if super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| expanded) { return Ok(false); }
-            run.step = ExpandTimelineGroup;
+            if super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| !expanded) { return Ok(false); }
+            run.step = CollapseTimelineGroup;
+        }
+        CollapseTimelineGroup => {
+            let row = super::tree::disclosure_for_validation(world, PLATFORM).map(|(entity, _)| entity);
+            if click(world, run, row)? { run.step = ExpandTimelineGroup; }
         }
         ExpandTimelineGroup => {
-            let row = super::tree::row_for_validation(world, PLATFORM, None).map(|(entity, _)| entity);
+            if !click_pending(run) && super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| expanded) { return Ok(false); }
+            let row = super::tree::disclosure_for_validation(world, PLATFORM).map(|(entity, _)| entity);
             if click(world, run, row)? { run.step = TimelineGroupExpanded; }
         }
         TimelineGroupExpanded => {
-            if super::tree::row_for_validation(world, PLATFORM, None).is_none_or(|(_, expanded)| !expanded)
-                || [Channel::Position, Channel::Rotation, Channel::Scale].into_iter()
-                    .any(|channel| super::tree::row_for_validation(world, PLATFORM, Some(channel)).is_none())
-            { return Ok(false); }
+            if !check_track_rows(world, run, false)? || timeline::reveal_row(world, PLATFORM, None)?.is_none_or(|(_, expanded)| !expanded) {
+                return Ok(false);
+            }
             if !platform_selected(world) || !current_scene_timeline(world) || !at_frame(world, PEAK_FRAME) {
                 return Err("折叠和展开对象组应保留场景选择、片段及播放头".into());
             }
@@ -599,7 +600,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         ScaleTrack => if key_counts(world) == (3,3) && click_button(world, run, Action::SelectScale)? { run.step = ScaleOrigin; },
         ScaleOrigin => if world.resource::<Workbench>().keys_channel(Channel::Scale)
-            && click_button(world, run, Action::First)? { run.step = KeyScaleOrigin; },
+            && timeline::reveal_row(world, PLATFORM, None)?.is_some() && click_button(world, run, Action::First)? { run.step = KeyScaleOrigin; },
         KeyScaleOrigin => if at_frame(world, 0.0) && click_button(world, run, Action::InsertKey)? { run.step = SeekScalePeak; },
         SeekScalePeak => if scale_key_count(world) == 1 && commit(world, SceneMotionField::Frame, PEAK_FRAME) { run.step = ScaleTool; },
         ScaleTool => if at_frame(world, PEAK_FRAME) {
@@ -747,7 +748,8 @@ fn clip_id<'a>(world: &'a World, name: &str) -> Option<&'a str> {
 }
 
 fn at_frame(world: &World, frame: f32) -> bool {
-    (world.resource::<Workbench>().frame_time() * 30.0 - f64::from(frame)).abs() < 0.015
+    let workbench = world.resource::<Workbench>();
+    (workbench.frame_time() * f64::from(workbench.clock.fps) - f64::from(frame)).abs() < 0.015
 }
 
 fn preview_transform(world: &World) -> Option<&GlobalTransform> {
@@ -862,11 +864,22 @@ fn contains_text(world: &World, entity: Entity, expected: &str) -> bool {
     })
 }
 
+/// 窗口只需容纳一行即可检查真实绑定和菱形，遍历完成后由调用方滚回对象组。
+fn check_track_rows(world: &mut World, run: &mut Run, markers: bool) -> Result<bool, String> {
+    let Some(&(channel, expected)) = [(Channel::Position, 3), (Channel::Rotation, 3), (Channel::Scale, 2)].get(run.checked_tracks) else {
+        return Ok(true);
+    };
+    if let Some((row, _)) = timeline::reveal_row(world, PLATFORM, Some(channel))?
+        && (!markers || visible_key_markers(world, row) == expected) { run.checked_tracks += 1; }
+    Ok(false)
+}
+
 fn visible_key_markers(world: &mut World, caption: Entity) -> usize {
     // 轨道名称和标记共用可见行槽位。按实际标记的显示状态核对，避免依赖标题的父子层数。
-    let Some(slot) = world.get::<super::tree::Row>(caption).map(|row| row.slot) else { return 0; };
-    world.query::<(&super::controls::Marker, &Node, &InheritedVisibility)>().iter(world)
-        .filter(|(marker, node, visibility)| marker.row == slot && node.display != Display::None && visibility.get()).count()
+    use feathrise_editor_ui::animation_timeline::panel::{Host, Marker, RowButton};
+    let Some(slot) = world.get::<RowButton>(caption).map(|row| row.slot) else { return 0; };
+    world.query::<(&Host, &Marker, &Node, &InheritedVisibility)>().iter(world)
+        .filter(|(host, marker, node, visibility)| **host == Host::Scene && marker.index.is_some() && marker.row == slot && node.display != Display::None && visibility.get()).count()
 }
 
 fn tree_animation_selected(world: &World, row: Entity) -> bool {
@@ -1000,7 +1013,29 @@ fn visible(node: &ComputedNode, visibility: &InheritedVisibility) -> bool {
     visibility.get() && node.size().min_element() > 2.0
 }
 
+fn track_channel(action: SceneMotionButton) -> Option<Channel> {
+    match action {
+        SceneMotionButton::SelectPosition => Some(Channel::Position), SceneMotionButton::SelectRotation => Some(Channel::Rotation),
+        SceneMotionButton::SelectScale => Some(Channel::Scale), _ => None,
+    }
+}
+
 pub fn button(world: &mut World, action: SceneMotionButton) -> Option<Entity> {
+    if let Some(channel) = track_channel(action) {
+        let id = world.get_resource::<Workbench>()?.target.as_ref()?.placement_id.clone();
+        return super::tree::row_for_validation(world, &id, Some(channel)).map(|(entity, _)| entity);
+    }
+    use feathrise_editor_ui::animation_timeline::panel::{Action, Button, Host};
+    let shared = match action {
+        SceneMotionButton::First => Some(Action::First), SceneMotionButton::Fit => Some(Action::Fit),
+        SceneMotionButton::TogglePlay => Some(Action::Play), SceneMotionButton::CyclePlayback => Some(Action::PlaybackMode),
+        SceneMotionButton::InsertKey => Some(Action::InsertKey),
+        _ => None,
+    };
+    if let Some(action) = shared {
+        return world.query_filtered::<(Entity, &Host, &Button, &ComputedNode, &InheritedVisibility), Without<InteractionDisabled>>()
+            .iter(world).find_map(|(entity, host, button, node, v)| (*host == Host::Scene && button.0 == action && visible(node, v)).then_some(entity));
+    }
     world.query_filtered::<(Entity, &SceneMotionButton, &ComputedNode, &InheritedVisibility), Without<InteractionDisabled>>()
         .iter(world).find_map(|(entity, button, node, v)| (*button == action && visible(node, v)).then_some(entity))
 }
@@ -1027,7 +1062,10 @@ fn sidebar(world: &mut World, tab: EditorSidebarTab) -> Option<Entity> {
 }
 
 fn click_button(world: &mut World, run: &mut Run, action: SceneMotionButton) -> Result<bool, String> {
-    let entity = button(world, action);
+    let entity = if let Some(channel) = track_channel(action) {
+        let Some(id) = world.resource::<Workbench>().target.as_ref().map(|t| t.placement_id.clone()) else { return Ok(false); };
+        timeline::reveal_row(world, &id, Some(channel))?.map(|(entity, _)| entity)
+    } else { button(world, action) };
     click(world, run, entity)
 }
 

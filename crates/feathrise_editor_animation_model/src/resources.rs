@@ -1,7 +1,7 @@
 //! 动画草稿、轻量关键帧历史和单任务背压；完整文档的复制与修改均在后台完成。
 
 use super::{
-    constants::{CHANNEL_SLOTS, KEY_SLOTS},
+    constants::CHANNEL_SLOTS,
     data::*,
     types::*,
 };
@@ -611,7 +611,8 @@ pub struct AnimationEditorState {
     pub wheel_owned: bool,
     pub drag: Option<(Entity, PathBuf, u64)>,
     pub model_generation: Option<(PathBuf, u64)>,
-    pub gesture: Option<TimelineGesture>,
+    /// 公共时间轴在按住期间持有输入；关闭、文件整理和姿势手柄共用这个发布状态。
+    pub timeline_held: bool,
     pub clipboard: Option<Arc<super::types::Clipboard>>,
     pub auto_key: bool,
     /// 权重通道上当前编辑的形态键下标。
@@ -656,7 +657,7 @@ impl Default for AnimationEditorState {
             wheel_owned: false,
             drag: None,
             model_generation: None,
-            gesture: None,
+            timeline_held: false,
             clipboard: None,
             auto_key: true,
             morph_component: 0,
@@ -682,7 +683,7 @@ impl AnimationEditorState {
 
     /// 动画源会话可在切换资产后继续留存；只读全部会话与原任务槽。
     pub fn exit_blocker(&self) -> Option<&'static str> {
-        if self.busy() || self.drag.is_some() || self.gesture.is_some() || self.pose_mouse_owned {
+        if self.busy() || self.drag.is_some() || self.timeline_held || self.pose_mouse_owned {
             return Some("动画保存、编辑或手势尚未完成");
         }
         self.sessions.values().any(|session| session.dirty())
@@ -767,7 +768,7 @@ impl AnimationEditorState {
         self.playing = false;
         self.weight_rest = None;
         self.drag = None;
-        self.gesture = None;
+        self.timeline_held = false;
         self.pending = None;
         self.status.clear();
         self.model_status.clear();
@@ -841,7 +842,7 @@ impl AnimationEditorState {
         self.editing_animation()
     }
     pub fn owns_mouse(&self) -> bool {
-        self.mouse_owned || self.drag.is_some() || self.gesture.is_some() || self.pose_mouse_owned
+        self.mouse_owned || self.drag.is_some() || self.timeline_held || self.pose_mouse_owned
     }
     pub fn owns_wheel(&self) -> bool {
         self.visible && (self.wheel_owned || self.owns_mouse())
@@ -930,13 +931,12 @@ impl AnimationEditorState {
             );
         }
     }
-    /// 行数跟随视口、每行64个显示槽；二分定位时间窗口，密集曲线按桶显示。
+    /// 片段和姿势属性只提供作者字段，轨道与关键帧由公共面板读取当前文档。
     pub fn view(&self) -> AnimationView {
         let mut view = AnimationView {
             visible: self.visible,
             binding: self.revision,
             status: self.status.clone(),
-            playing: self.playing,
             looping: self.looping,
             fps: self.fps,
             speed: self.speed,
@@ -966,13 +966,7 @@ impl AnimationEditorState {
         view.can_redo = session.cursor < session.history.len();
         view.clip_index = session.clip;
         view.clip_count = session.document.clips.len();
-        view.page = session.page;
-        view.page_size = session.page_size;
-        view.position = session.position;
         view.selected_channel = session.channel;
-        view.selected_key = session.key;
-        view.start = session.window_start;
-        view.span = session.window_span;
         view.bone_name = session
             .selected_node
             .and_then(|i| session.document.nodes.get(i))
@@ -980,72 +974,12 @@ impl AnimationEditorState {
         view.pose_dirty = session.pose.is_some();
         view.pose_bones = session.pose.as_ref().map_or(0, PoseDraft::len);
         view.model_path = self.preview_model_path().map(str::to_owned);
-        view.selected = session.selected.clone();
-        if let Some(gesture) = &self.gesture {
-            match &gesture.kind {
-                TimelineGestureKind::Move { delta, .. } => view.move_delta = *delta,
-                TimelineGestureKind::Box {
-                    end_row, end_time, ..
-                } => view.box_selection = Some((gesture.row, *end_row, gesture.time, *end_time)),
-                _ => {}
-            }
-        }
         let Some(clip) = session.document.clips.get(session.clip) else {
             return view;
         };
         view.clip_name = clip.name.clone();
         view.clip_source_index = clip.source_index;
         view.duration = session.metadata.durations[session.clip];
-        let rows = session.visible_tree_rows();
-        view.channel_count = clip.channels.len();
-        view.tree_count = session.tree_len();
-        view.rows = rows
-            .into_iter()
-            .map(|row| {
-                let index = match row {
-                    ChannelTreeRow::Group { node, expanded } => return AnimationChannelView {
-                        index: None,
-                        group: Some((node, expanded)),
-                        has_children: session.metadata.channels_by_node[session.clip].contains_key(&node),
-                        name: session.document.nodes.get(node).map_or_else(String::new, |n| n.name.clone()),
-                        path: String::new(),
-                        selected: session.selected_node == Some(node),
-                        keys: Vec::new(),
-                    },
-                    ChannelTreeRow::Channel(index) => index,
-                };
-                let channel = &clip.channels[index];
-                let first = channel.keys.partition_point(|k| k.time < view.start);
-                let last = channel
-                    .keys
-                    .partition_point(|k| k.time <= view.start + view.span);
-                let count = last - first;
-                let stride = count.div_ceil(KEY_SLOTS).max(1);
-                AnimationChannelView {
-                    index: Some(index),
-                    group: None,
-                    has_children: false,
-                    name: channel.node_name.clone(),
-                    path: channel.path.clone(),
-                    selected: session.channel == Some(index),
-                    keys: channel
-                        .keys
-                        .iter()
-                        .enumerate()
-                        .skip(first)
-                        .take(count)
-                        .step_by(stride)
-                        .take(KEY_SLOTS)
-                        .map(|(key_index, key)| AnimationKeyView {
-                            index: key_index,
-                            time: key.time,
-                            selected: session.selected.contains(index, key.time),
-                            clustered: stride > 1,
-                        })
-                        .collect(),
-                }
-            })
-            .collect();
         if let Some(channel) = session.channel.and_then(|i| clip.channels.get(i)) {
             view.interpolation = channel.interpolation.clone();
             view.key_time = session

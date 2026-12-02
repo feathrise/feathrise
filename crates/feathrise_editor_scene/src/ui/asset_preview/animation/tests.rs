@@ -12,12 +12,12 @@ use crate::{
     },
 };
 use bevy::{input::mouse::MouseWheel, prelude::*};
-use feathrise_editor_animation::test_support::AnimationTrack;
+use feathrise_editor_animation::test_support::spawn_timeline_track;
 use feathrise_editor_animation_model::{
     data::tests::test_document,
     resources::{AnimationEditorState, Session},
 };
-use feathrise_editor_ui::{NumericInputCommitted, UiInteraction};
+use feathrise_editor_ui::{NumericInputCommitted};
 use std::path::PathBuf;
 
 pub(super) fn install_controls(app: &mut App) {
@@ -95,7 +95,6 @@ pub(crate) fn install_timeline_input_for_tests(app: &mut App) -> Entity {
     state.visible = true;
     state.sessions.insert(source, Session::new(test_document()));
     assert!(state.select_current_clip() && state.enter_animation_edit());
-    let binding = state.revision;
     app.insert_resource(state)
         .insert_resource(AssetPreviewState {
             selected_path: Some(path.into()),
@@ -107,18 +106,7 @@ pub(crate) fn install_timeline_input_for_tests(app: &mut App) -> Entity {
             ..default()
         });
     install_controls(app);
-    app.world_mut()
-        .spawn((
-            AnimationTrack { binding, row: None },
-            ComputedNode {
-                size: Vec2::new(200.0, 20.0),
-                ..default()
-            },
-            bevy::ui::RelativeCursorPosition {
-                cursor_over: true,
-                normalized: Some(Vec2::ZERO),
-            },
-            UiInteraction::Hovered,
-        ))
-        .id()
+    let lane = spawn_timeline_track(app, None, Vec2::ZERO);
+    app.update();
+    lane
 }

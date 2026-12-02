@@ -1,8 +1,8 @@
 //! 动画时间轴与场景同屏时，真实输入、公共鼠标门及场景快捷键分派的所有权回归。
 
 use feathrise_editor_ui::UiInteraction;
-use bevy::{prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_animation::test_support::{copy, spawn_timeline_track, timeline_input_type};
+use bevy::prelude::*;
+use feathrise_editor_animation::test_support::{copy, set_track_hover, spawn_timeline_track, timeline_input_type};
 use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, Edit, PendingAction}, types::KeySelection,
 };
@@ -87,7 +87,7 @@ fn fixture(read_only: bool, history: bool) -> (App, Entity) {
             session.cursor = 1;
         }
     }
-    let track = spawn_timeline_track(app.world_mut(), None, Vec2::ZERO);
+    let track = spawn_timeline_track(&mut app, None, Vec2::ZERO);
     (app, track)
 }
 
@@ -102,7 +102,7 @@ fn press(app: &mut App, keys: &[KeyCode]) {
 }
 
 fn leave_timeline(app: &mut App, track: Entity) {
-    app.world_mut().get_mut::<RelativeCursorPosition>(track).unwrap().cursor_over = false;
+    set_track_hover(app, track, false);
     *app.world_mut().get_mut::<UiInteraction>(track).unwrap() = UiInteraction::None;
 }
 
@@ -283,7 +283,7 @@ fn batch_fixture() -> (App, Entity) {
         std::thread::yield_now();
     }
     assert!(app.world().resource::<SceneEditorState>().status.contains("已复制 1 个对象"));
-    app.world_mut().get_mut::<RelativeCursorPosition>(track).unwrap().cursor_over = true;
+    set_track_hover(&mut app, track, true);
     *app.world_mut().get_mut::<UiInteraction>(track).unwrap() = UiInteraction::Hovered;
     (app, track)
 }

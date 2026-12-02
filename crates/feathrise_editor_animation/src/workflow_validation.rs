@@ -11,6 +11,7 @@ use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted,
     NumericValue,
 };
+use feathrise_editor_ui::animation_timeline::panel::{self, Action, Host, PanelInput, PanelState, RowId};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -38,14 +39,12 @@ pub fn timeline_ruler(world: &mut World) -> Option<(Entity, f32)> {
     let session = state.current()?;
     let fps = state.fps as f32;
     let midpoint = ((session.window_start + session.window_span * 0.5) * fps).round() / fps;
-    let binding = state.revision;
     // 返回真实可见帧尺。验收随后仍通过窗口事件定位并读取已发布姿态。
     world
-        .query::<(Entity, &AnimationTrack, &ComputedNode, &InheritedVisibility)>()
+        .query::<(Entity, &Host, &panel::Lane, &ComputedNode, &InheritedVisibility)>()
         .iter(world)
-        .find_map(|(entity, track, node, visibility)| {
-            (track.row.is_none()
-                && track.binding == binding
+        .find_map(|(entity, host, track, node, visibility)| {
+            (*host == Host::Glb && track.0.is_none()
                 && node.size().min_element() > 1.0
                 && visibility.get())
                 .then_some((entity, midpoint))
@@ -137,45 +136,45 @@ pub fn draft_bone_count(world: &World) -> usize {
         .map_or(0, |draft| draft.len())
 }
 
-pub fn select_channel(world: &mut World, identity: KeyIdentity) -> Result<Entity, String> {
-    if !enabled() {
-        return Err("动画有限验收未启用".into());
+pub fn select_channel(world: &mut World, key: KeyIdentity) -> Result<(), String> {
+    if !enabled() { return Err("动画有限验收未启用".into()); }
+    let session = world.resource::<AnimationEditorState>().current().ok_or("动作未加载")?;
+    if key.clip != session.clip || key.channel >= session.document.clips[session.clip].channels.len() {
+        return Err("通道不属于当前片段".into());
     }
-    let binding = world.resource::<AnimationEditorState>().revision;
-    Ok(world
-        .spawn((
-            AnimationChannelButton {
-                slot: 0,
-                binding,
-                index: Some(identity.channel),
-                group: None,
-            },
-            EditorButtonClick::triggered(),
-        ))
-        .id())
+    let identity = world.query::<(&Host, &PanelState)>().iter(world)
+        .find_map(|(host, state)| (*host == Host::Glb && state.can_start).then_some(state.identity).flatten())
+        .ok_or("GLB 时间轴尚未接收输入")?;
+    world.write_message(PanelInput { host: Host::Glb, identity,
+        command: panel::Command::SelectRow { row: RowId::Track(key.channel), disclosure: false, additive: false } });
+    Ok(())
 }
 
-fn animation_action(command: AnimationCommand) -> AnimationAction {
+enum Control { Glb(AnimationAction), Timeline(Action) }
+
+fn animation_action(command: AnimationCommand) -> Control {
+    use Control::{Glb, Timeline};
     match command {
-        AnimationCommand::ToggleEditing => AnimationAction::ToggleEditing,
-        AnimationCommand::NextClip => AnimationAction::NextClip,
-        AnimationCommand::TogglePlayback => AnimationAction::TogglePlayback,
-        AnimationCommand::SelectPose => AnimationAction::SelectPose,
-        AnimationCommand::MovePose => AnimationAction::MovePose,
-        AnimationCommand::RotatePose => AnimationAction::RotatePose,
-        AnimationCommand::ScalePose => AnimationAction::ScalePose,
-        AnimationCommand::ResetPose => AnimationAction::ResetPose,
-        AnimationCommand::CreateClip => AnimationAction::CreateClip,
-        AnimationCommand::ToggleAutoKey => AnimationAction::ToggleAutoKey,
-        AnimationCommand::CycleInterpolation => AnimationAction::CycleInterpolation,
-        AnimationCommand::InsertPose => AnimationAction::InsertPose,
-        AnimationCommand::InsertKey => AnimationAction::InsertKey,
-        AnimationCommand::FirstFrame => AnimationAction::FirstFrame,
-        AnimationCommand::NextFrame => AnimationAction::NextFrame,
-        AnimationCommand::NextKey => AnimationAction::NextKey,
-        AnimationCommand::Undo => AnimationAction::Undo,
-        AnimationCommand::Redo => AnimationAction::Redo,
-        AnimationCommand::Save => AnimationAction::Save,
+        AnimationCommand::ToggleEditing => Glb(AnimationAction::ToggleEditing),
+        AnimationCommand::NextClip => Glb(AnimationAction::NextClip),
+        AnimationCommand::TogglePlayback => Timeline(Action::Play),
+        AnimationCommand::SelectPose => Glb(AnimationAction::SelectPose),
+        AnimationCommand::MovePose => Glb(AnimationAction::MovePose),
+        AnimationCommand::RotatePose => Glb(AnimationAction::RotatePose),
+        AnimationCommand::ScalePose => Glb(AnimationAction::ScalePose),
+        AnimationCommand::ResetPose => Glb(AnimationAction::ResetPose),
+        AnimationCommand::CreateClip => Glb(AnimationAction::CreateClip),
+        AnimationCommand::ToggleAutoKey => Glb(AnimationAction::ToggleAutoKey),
+        AnimationCommand::CycleInterpolation => Glb(AnimationAction::CycleInterpolation),
+        AnimationCommand::InsertPose => Glb(AnimationAction::InsertPose),
+        AnimationCommand::InsertKey => Timeline(Action::InsertKey),
+        AnimationCommand::FirstFrame => Timeline(Action::First),
+        AnimationCommand::NextFrame => Timeline(Action::NextFrame),
+        AnimationCommand::PreviousKey => Timeline(Action::PreviousKey),
+        AnimationCommand::NextKey => Timeline(Action::NextKey),
+        AnimationCommand::Undo => Glb(AnimationAction::Undo),
+        AnimationCommand::Redo => Glb(AnimationAction::Redo),
+        AnimationCommand::Save => Glb(AnimationAction::Save),
     }
 }
 
@@ -202,7 +201,16 @@ pub fn original_duplicate_button(world: &mut World) -> Option<Entity> {
 #[cfg(feature = "validation")]
 pub fn original_button_state(world: &mut World, command: AnimationCommand) -> Option<(Entity, bool)> {
     let binding = world.resource::<AnimationEditorState>().revision;
-    let action = animation_action(command);
+    let action = match animation_action(command) {
+        Control::Glb(action) => action,
+        Control::Timeline(common) => {
+            return world.query::<(Entity, &Host, &panel::Button, &Node, &ComputedNode, &InheritedVisibility, Has<bevy::ui::InteractionDisabled>)>()
+                .iter(world).find_map(|(entity, host, button, node, layout, visible, disabled)| {
+                    (*host == Host::Glb && button.0 == common && node.display != Display::None
+                        && layout.size().min_element() > 1.0 && visible.get()).then_some((entity, !disabled))
+                });
+        }
+    };
     world
         .query::<(Entity, &AnimationButton, &Node, &ComputedNode, &InheritedVisibility, Has<bevy::ui::InteractionDisabled>)>()
         .iter(world)
@@ -230,18 +238,27 @@ pub fn pose_toolbar_visible(world: &mut World) -> Result<bool, String> {
     Ok(node.display != Display::None)
 }
 
-pub fn command(world: &mut World, command: AnimationCommand) -> Result<Entity, String> {
+pub fn command(world: &mut World, command: AnimationCommand) -> Result<Option<Entity>, String> {
     if !enabled() {
         return Err("动画有限验收未启用".into());
     }
     let binding = world.resource::<AnimationEditorState>().revision;
-    let action = animation_action(command);
-    Ok(world
+    let action = match animation_action(command) {
+        Control::Glb(action) => action,
+        Control::Timeline(common) => {
+            let entity = world.query::<(Entity, &Host, &panel::Button)>().iter(world)
+                .find_map(|(id, host, button)| (*host == Host::Glb && button.0 == common).then_some(id))
+                .ok_or("GLB 公共时间轴按钮尚未生成")?;
+            world.entity_mut(entity).insert(EditorButtonClick::triggered());
+            return Ok(None);
+        }
+    };
+    Ok(Some(world
         .spawn((
             AnimationButton { action, binding },
             EditorButtonClick::triggered(),
         ))
-        .id())
+        .id()))
 }
 
 pub fn commit_x(world: &mut World, value: f32) -> Result<(), String> {
