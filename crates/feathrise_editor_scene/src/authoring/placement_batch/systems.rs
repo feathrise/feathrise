@@ -409,8 +409,12 @@ pub(crate) fn handle_placement_batch(
     let Some(draft) = session.draft.as_ref() else {
         return;
     };
-    if !selection.members.is_empty() && !selection.ready_for(&session) {
-        editor.status = "多选对象索引正在更新，请稍后再操作".into();
+    if !selection.members.is_empty() && !selection.ready_for_viewport(&session) {
+        editor.status = if selection.ready_for(&session) {
+            "请先显示、解锁所选对象，再复制或删除".into()
+        } else {
+            "多选对象索引正在更新，请稍后再操作".into()
+        };
         return;
     }
     let members = if !selection.members.is_empty() {

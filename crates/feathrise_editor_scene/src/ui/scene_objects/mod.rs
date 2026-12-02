@@ -11,7 +11,10 @@ mod scene_menu;
 mod visibility;
 
 pub(crate) use resources::SceneObjectState;
-pub(crate) use scene_menu::{create_folder, move_folder, remove_empty_folder, queue_group_drop};
+pub(crate) use scene_menu::{
+    PlacementBatchAction, PlacementVisibilityAction, create_folder, move_folder, remove_empty_folder,
+    queue_group_drop, queue_placement_batch, queue_scene_placement_visibility,
+};
 pub(crate) use metadata::{effective_metadata, effective_participation};
 pub(crate) use types::PlacementVisibilityIntent;
 pub(crate) use scene::properties_panel;

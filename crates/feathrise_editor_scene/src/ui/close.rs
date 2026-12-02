@@ -36,6 +36,7 @@ use super::actions::set_ime_enabled; // 与新建弹框共用唯一IME开关实�
 pub(crate) struct AuthoringCloseGate<'w, 's> {
     objects: Option<Res<'w, super::scene_objects::SceneObjectState>>,
     object_visibility: Option<Res<'w, super::scene_objects::ObjectVisibilityState>>,
+    layer_draws: Option<Res<'w, super::scene_layers::DrawRoots>>,
     commands: Commands<'w, 's>, // 回到真实玩法才归还启动模式；空世界关闭保留无菜单窗口上下文。
     world: crate::resources::SceneEditorWorldSession<'w>, // 所有关闭来源在最终采用前再次验证真实进图状态。
     active_scene: Option<Res<'w, feathrise_scene_content::ActiveDynamicScene>>, // 正式目标身份，不从诊断猜测。
@@ -164,7 +165,8 @@ pub(crate) fn finish_scene_editor_close(
         return;
     }
     if close_gate.objects.as_ref().is_some_and(|state| state.busy())
-        || !super::scene_objects::visibility_restored(close_gate.object_visibility.as_deref()) {
+        || !super::scene_objects::visibility_restored(close_gate.object_visibility.as_deref())
+        || close_gate.layer_draws.as_ref().is_some_and(|draws| !draws.restored()) {
         editor.status = "正在恢复编辑器隐藏对象；完成后自动关闭编辑器".into();
         return; // 未恢复完整显示前保持原关闭门，空图和没有隐藏对象时直接通过。
     }

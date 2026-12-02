@@ -1,6 +1,6 @@
 //! 单个临时菜单与至多一个明确操作；不持有整图或另建保存状态。
 
-use super::types::{MenuTarget, SceneMenuAction, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
+use super::types::{MenuTarget, SceneMenuAction, SceneMenuRow, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
 use bevy::prelude::*;
 
 #[derive(Resource, Default)]
@@ -13,10 +13,12 @@ pub struct SceneContextMenuState {
     pub(super) name_action: Option<SceneMenuAction>,
     pub(super) captured_this_frame: bool,
     /// 关闭点击先等待原鼠标静默门，随后只发布一帧，不能在其他场景补执行。
-    pub(super) queued: Option<(MenuTarget, SceneObjectRequest)>,
-    pub(super) last_tree_click: Option<(MenuTarget, f64)>,
+    pub(super) queued: Option<(MenuTarget, SceneMenuAction, String)>,
+    pub(super) last_tree_click: Option<(SceneMenuRow, f64)>,
     pub(super) tree_focus_queued: bool,
     pub(crate) ready: Option<SceneObjectRequest>,
+    pub(super) batch_ready: Option<(super::batch::BatchTarget, SceneMenuAction, String)>,
+    pub(crate) asset_batch_ready: Option<((u64, usize), std::sync::Arc<Vec<usize>>, SceneMenuAction)>,
 }
 
 /// 实际外部作者只收到自己那一行的已校验命令，不依赖普通场景各类完整对象格式。
@@ -31,11 +33,10 @@ pub struct DomainSceneRequest<'a> {
 
 impl SceneContextMenuState {
     pub(super) fn shows_action(
-        &self, target: &SceneObjectTarget, action: SceneMenuAction,
+        &self, target: &MenuTarget, action: SceneMenuAction,
         session: &crate::authoring::EditorAuthoringSession, in_creation_panel: bool,
     ) -> bool {
-        in_creation_panel == action.is_creation_child(target)
-            && (!in_creation_panel || self.creating) && target.menu_has(action, session)
+        (!in_creation_panel || self.creating) && target.shows(action, session, in_creation_panel)
     }
 
     pub(crate) fn rebind_loaded_vegetation(&mut self, target: &SceneObjectTarget, revision: u64) {
@@ -50,11 +51,10 @@ impl SceneContextMenuState {
             first.object = target.clone();
         }
         // 画布若恰在第二次释放和静默门之间完成，只续接同一行的聚焦，不解冻其他命令。
-        if let Some((row, request)) = self.queued.as_mut() && self.tree_focus_queued
-            && request.action == SceneMenuAction::Focus && pending(&row.object) && request.target == row.object
+        if let Some((MenuTarget::Author { source, .. }, SceneMenuAction::Focus, _)) = self.queued.as_mut()
+            && self.tree_focus_queued && pending(&source.object)
         {
-            row.object = target.clone();
-            request.target = target.clone();
+            source.object = target.clone();
         }
     }
 
@@ -69,6 +69,6 @@ impl SceneContextMenuState {
 
     /// 后台采用若推进作者修订，须等菜单编辑与已冻结的点击分派完成。
     pub(crate) fn has_pending_interaction(&self) -> bool {
-        self.owns_mouse() || self.queued.is_some() || self.ready.is_some()
+        self.owns_mouse() || self.queued.is_some() || self.ready.is_some() || self.batch_ready.is_some() || self.asset_batch_ready.is_some()
     }
 }

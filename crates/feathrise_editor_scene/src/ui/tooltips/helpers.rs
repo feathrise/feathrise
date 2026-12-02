@@ -119,15 +119,38 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
         TooltipAction::SceneTreeBranch => (
             "展开 / 收起", "点击箭头或图标展开或收起，点击名称选中。", None, None,
         ),
+        TooltipAction::SceneTreeFollow => (
+            "跟随视口选择", "开启后，在三维视口选中对象时展开其所在分支并定位到对应树行。", None, None,
+        ),
+        TooltipAction::SceneTreeSearch => (
+            "查找场景对象", "按名称查找当前场景中的对象，选择结果可定位到树行。", None, Some("Ctrl+F"),
+        ),
+        TooltipAction::SceneTreeName => ("完整名称", "", None, None),
         TooltipAction::SceneTreeParticipation => (
             "参与场景", "勾选表示参与场景；点击切换。会写入场景，可撤销；锁定时需先解锁。", None, None,
         ),
         TooltipAction::SceneTreeVisibility => (
-            "编辑器显示", "眼睛表示显示，划线表示隐藏；只影响编辑器显示，保留场景参与状态和碰撞。", None, None,
+            "编辑器显示", "左键切换显示。右键只显示该对象或分支。", None, None,
         ),
         TooltipAction::SceneTreeLock => (
             "锁定 / 解锁", "闭锁时禁止修改对象，仍可选中查看；再次点击解锁。", None, None,
         ),
+        TooltipAction::SceneTreeMixed(toggle) => {
+            use crate::ui::scene_sidebar::TreeRowToggle;
+            match toggle {
+                TreeRowToggle::Participation => ("部分参与场景", "点击启用文件夹内所有对象。锁定的对象需要先解锁。", None, None),
+                TreeRowToggle::Visibility => ("部分对象可见", "左键显示文件夹内所有对象。右键只显示此分支。", None, None),
+                TreeRowToggle::Lock => ("部分对象已锁定", "点击锁定文件夹内所有对象。", None, None),
+            }
+        }
+        TooltipAction::SceneTreeInherited(toggle) => {
+            use crate::ui::scene_sidebar::TreeRowToggle;
+            match toggle {
+                TreeRowToggle::Participation => ("上级分类已停用", "成员参与状态由上级分类暂停，成员的设置会保留。", None, None),
+                TreeRowToggle::Visibility => ("上级分类已隐藏", "显示上级分类后，成员按各自的眼睛状态恢复显示。", None, None),
+                TreeRowToggle::Lock => ("上级分类已锁定", "请先解锁上级分类，再编辑此成员。", None, None),
+            }
+        }
         TooltipAction::WeightSelect => (
             "选骨骼", "点击骨段或菱形起点，选中要调权的骨骼。", None, None,
         ),

@@ -13,6 +13,6 @@ pub(crate) use presentation::{
     MultiSelectionBadge, MultiSelectionRectangle, draw_multi_selection, setup_multi_selection_ui, sync_multi_selection_ui,
 };
 pub(crate) use resources::{PlacementSelectionSet, SelectedMember};
-pub(super) const MAX_SELECTED: usize = feathrise_scene_content::MAX_COURTYARD_MEMBERS_PER_PRESET;
+pub(crate) const MAX_SELECTED: usize = feathrise_scene_content::MAX_COURTYARD_MEMBERS_PER_PRESET;
 pub(super) const CAPTURE_BUDGET: usize = 128; // 与已有院落框选一致，只分帧读取作者原点。
 pub(super) const REFRESH_BUDGET: usize = 16; // 结构或作者换代时局部复核已选集合，不扫描场景。

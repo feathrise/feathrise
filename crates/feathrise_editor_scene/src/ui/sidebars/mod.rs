@@ -14,10 +14,12 @@ mod asset_reveal; // 定位成功后一次性把高亮文件滚入当前资产�
 mod left; // 左侧双导航、顶部模块条与复用的工具表单。
 mod right; // 全高工具、属性、资产与环境页，以及原唯一预设预览。
 mod scene_config; // 场景配置树行与场景级属性共用程序路由。
+pub(crate) mod scene_tree_search; // 图标和快捷键共用同一个查找浮窗及结果绑定。
 mod state; // 页签、折叠帮助和上下文容器的轻量marker与会话状态。
 mod systems; // 页签输入、工具跟随、显隐和水墨铜木交互样式。
 
 pub(crate) use asset_reveal::sync_asset_reveal_scroll;
+pub(in crate::ui) use asset_reveal::{physical_rect, visible_delta};
 pub(crate) use left::left_sidebar; // 主三栏Scene只依赖稳定左栏构造入口。
 pub(crate) use left::tool_module_bar; // 顶部模块栏与左右导航共用同一套会话页签。
 #[cfg(test)]

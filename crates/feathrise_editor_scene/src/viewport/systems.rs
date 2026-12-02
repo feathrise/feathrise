@@ -200,13 +200,16 @@ pub(crate) fn sync_editor_viewport_camera(
         editor.brush_terrain_id = None;
         return; // 静水随后由水位平面发布；普通绘制不等待网格LOD或启动地形射线任务。
     }
-    if !lod.ready() {
+    let legacy_hidden = !editor.terrain_hidden.is_empty()
+        && session.draft.as_ref().is_some_and(|draft| draft.manifest.terrains.is_none())
+        && editor.terrain_hidden.contains(&feathrise_scene_content::TerrainId::legacy());
+    if !lod.ready() || legacy_hidden {
         editor.cursor_world = None;
         editor.cursor_triangle = None;
         editor.brush_cursor_world = None;
         editor.brush_cursor_triangle = None;
         editor.brush_terrain_id = None;
-        return; // 相机仍可导航；分批恢复期间不产生任何旧LOD三角身份或延迟点击。
+        return; // 隐藏的旧主地形和等待恢复的 LOD 均不能遮挡或进入拾取。
     }
     let ray = cursor
         .single()

@@ -18,6 +18,7 @@ fn row(list: LayerList, slot: usize) -> impl Scene {
     let left = tree_row_icon_left(usize::from(in_section), TREE_ICON_SIZE);
     let (right, gap) = if in_section { (4, 3.0) } else { (20, TREE_CAPTION_GAP) };
     bsn! { InteractionButton Row { list, slot } crate::ui::scene_context_menu::SceneObjectRow(None)
+        ~{crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::SceneTreeName)}
         Node { display: Display::None, position_type: PositionType::Absolute, width: percent(100),
             height: px(24), min_width: px(0), flex_shrink: 0.0, align_items: AlignItems::Center,
             padding: UiRect { left, right: px(right), ..UiRect::ZERO },
@@ -39,7 +40,7 @@ fn row_label() -> impl Scene {
     // 长名称只在文字区内裁切，尾部三个图标继续可用。
     bsn! { RowLabel Pickable::IGNORE
         Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_x() }
-        Children [Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+        Children [crate::ui::tooltips::SceneTreeName Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap() Pickable::IGNORE
             Node { width: percent(100), min_width: px(0) }] }
 }

@@ -138,6 +138,51 @@ fn static_patch_selection_browser_sync_uses_world_origin_instead_of_source_local
 }
 
 #[test]
+fn tree_selection_keeps_hidden_and_locked_members_for_management() {
+    let (mut app, _, position) = patch_app();
+    let (first, second, structure) = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let records = &mut session.draft.as_mut().unwrap().placements.placements;
+        let first = SelectedMember { id: records[0].id.clone(), index: 0, position };
+        let mut record = records[0].clone();
+        record.id = "hidden-tree-selection".into();
+        std::sync::Arc::make_mut(&mut record.editor).hidden = true;
+        let second = SelectedMember { id: record.id.clone(), index: 1, position };
+        records.push(record);
+        (first, second, session.placement_structure_revision)
+    };
+    {
+        let mut browser = app.world_mut().resource_mut::<EditorGltfBrowserState>();
+        browser.select_indexed_test_placement(&second.id, second.index, structure);
+        browser.selected_placement_id = None;
+    }
+    app.world_mut().resource_scope(|world, mut selection: Mut<PlacementSelectionSet>| {
+        let session = world.resource::<EditorAuthoringSession>();
+        assert!(selection.click(second.clone(), false, session, None).is_err());
+        selection.click_from_tree(first.clone(), false, session, None).unwrap();
+        selection.click_from_tree(second.clone(), true, session, None).unwrap();
+        assert!(selection.ready_for(session));
+        assert!(!selection.ready_for_viewport(session));
+    });
+    for locked in [true, false] {
+        {
+            let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+            let records = &mut session.draft.as_mut().unwrap().placements.placements;
+            std::sync::Arc::make_mut(&mut records[0].editor).locked = locked;
+            std::sync::Arc::make_mut(&mut records[1].editor).hidden = locked;
+            session.revision += 1;
+            session.scene_objects_revision += 1;
+        }
+        app.world_mut().run_system_once(advance_multi_selection).unwrap();
+        let selection = app.world().resource::<PlacementSelectionSet>();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert!(selection.ready_for(session));
+        assert!(selection.contains(&first.id) && selection.contains(&second.id));
+        assert_eq!(selection.ready_for_viewport(session), !locked);
+    }
+}
+
+#[test]
 fn static_patch_selection_additive_rectangle_does_not_certify_old_anchors_during_bounded_refresh() {
     let (mut app, node, old_world) = patch_app();
     let target_world = old_world + Vec3::new(-4.0, 2.0, 0.0);

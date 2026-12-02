@@ -7,7 +7,7 @@ use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
-        gltf_browser::EditorGltfBrowserState,
+        gltf_browser::{EditorGltfBrowserState, TreeReveal, matches_object},
         list_layout,
         scene_sidebar::{load_tree_branch_images, sync_tree_branch_icon, tree_branch_fill, tree_row_colors},
         scene_context_menu::{SceneContextMenuState, SceneObjectKey, SceneObjectRow, SceneObjectTarget},
@@ -83,7 +83,7 @@ pub(super) fn sync(
     selection: (Option<Res<LayerCandidateState>>, Option<Res<EditorGltfBrowserState>>),
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     assets: VegetationCatalogAssets,
-    presentation: (Option<Res<LayerTreeFolds>>, Option<Res<LayerCategoryVisibility>>),
+    presentation: (Option<ResMut<LayerTreeFolds>>, Option<Res<LayerCategoryVisibility>>, Option<Res<TreeReveal>>),
     mut sections: Query<(&Section, &mut Node), (Without<List>, Without<Content>, Without<Row>)>,
     mut lists: Query<
         (&List, &Children, &mut Node, &mut ScrollPosition),
@@ -108,16 +108,28 @@ pub(super) fn sync(
     mut texts: Query<(&mut Text, Option<&Title>)>,
     labels: Query<&Children, With<RowLabel>>,
     mut previous: Local<[Option<(feathrise_scene_content::SceneId, usize)>; 4]>,
-    mut inventory: Local<LayerInventory>,
+    mut inventory: ResMut<LayerInventory>,
 ) {
     let (candidates, browser) = selection;
-    let (folds, visibility) = presentation;
+    let (mut folds, visibility, reveal) = presentation;
     let draft = session.draft.as_ref().filter(|draft| {
         editor.open
             && editor.selected_scene_id.as_ref() == Some(&draft.scene_id)
             && !editor.scene_transition_in_progress
     });
     if let Some(draft) = draft { inventory.sync(&session, draft, Some(&assets)); }
+    let reveal = draft.and_then(|draft| {
+        let (scene, key) = reveal.as_ref()?.object()?;
+        if scene != &draft.scene_id { return None; }
+        let (list, index) = super::reveal::layer_row(key, draft, &inventory)?;
+        let (row, _) = rows::object(&session, &inventory, Some(&assets), list, index, domain.as_deref(),
+            (&editor.vegetation_visibility, visibility.as_deref()))?;
+        if !matches_object(key, &row.key) { return None; } // 作者修订变化时不滚到占用旧下标的另一层。
+        if let Some(folds) = folds.as_mut().filter(|folds| folds.collapsed(scene, list)) {
+            folds.toggle(scene, list);
+        }
+        Some((list, index))
+    });
     let collapsed = |list| draft.is_some_and(|draft|
         folds.as_ref().is_some_and(|folds| folds.collapsed(&draft.scene_id, list)));
     for (section, mut node) in &mut sections {
@@ -173,14 +185,15 @@ pub(super) fn sync(
         let identity = draft.map(|draft| (draft.scene_id.clone(), count));
         let reset = previous[ordinal].as_ref().map(|old| &old.0)
             != identity.as_ref().map(|current| &current.0);
-        if previous[ordinal] != identity || scroll.is_changed() || count > 0 && viewport.display == Display::None {
+        let reveal = reveal.filter(|(target, _)| *target == list.0).map(|(_, index)| index);
+        if reveal.is_some() || previous[ordinal] != identity || scroll.is_changed() || count > 0 && viewport.display == Display::None {
             if let Some(child) = children.first()
                 && let Ok(mut content) = contents.get_mut(*child)
             {
                 list_layout::fit_scene_object_list(
                     count,
                     reset,
-                    None,
+                    reveal,
                     &mut viewport,
                     &mut content,
                     &mut scroll,
@@ -242,50 +255,58 @@ pub(super) fn sync_vegetation_toggles(
     mut buttons: Query<(
         Entity, Option<&VegetationRowToggle>, Option<&StillWaterRowToggle>, &ChildOf, &Children, &UiInteraction,
         Option<&mut EditorButtonClick>, &mut Node, &mut BackgroundColor, &mut BorderColor,
-        Has<bevy::ui::InteractionDisabled>,
+        Has<bevy::ui::InteractionDisabled>, Option<&mut crate::ui::tooltips::EditorTooltipTarget>,
     ), Or<(With<VegetationRowToggle>, With<StillWaterRowToggle>)>>,
     mut icons: Query<&mut ImageNode>,
 ) {
+    use crate::authoring::layer_categories;
     use crate::ui::scene_sidebar::{TreeRowToggle, load_tree_toggle_images, sync_tree_toggle_icon, tree_toggle_colors};
+    use crate::ui::tooltips::TooltipAction;
     use bevy::ui::InteractionDisabled;
     if images.is_none() && let Some(server) = server.as_deref() {
         *images = Some(load_tree_toggle_images(server));
     }
-    for (entity, vegetation, water, parent, children, interaction, click, mut node, mut background, mut border, disabled) in &mut buttons {
+    for (entity, vegetation, water, parent, children, interaction, click, mut node, mut background, mut border, disabled, tooltip) in &mut buttons {
         let Ok(row) = rows.get(parent.parent()) else { continue };
         if row.is_changed() && let Some(mut click) = click { click.invalidate(); }
         let Some(toggle) = vegetation.map(|item| item.0).or_else(|| water.map(|item| item.0)) else { continue };
         let item = row.0.as_ref().and_then(|target| {
             let draft = session.draft.as_ref()?;
-            if let Some((terrain, id)) = still_water_target(draft, &target.key) {
-                use crate::authoring::layer_categories;
+            let vegetation = vegetation.is_some();
+            let (group_enabled, group_locked) = layer_categories::category_state(draft, vegetation);
+            let group_hidden = visibility.as_deref().is_some_and(|visibility| visibility.hidden(&target.scene_id, vegetation));
+            let (enabled, visible, locked, idle) = if let Some((terrain, id)) = still_water_target(draft, &target.key) {
                 let (enabled, locked) = layer_categories::water_layer_state(draft, terrain, id);
-                let group_locked = layer_categories::category_state(draft, false).1;
                 let visible = !visibility.as_deref().is_some_and(|visibility| visibility.water_hidden(&target.scene_id, terrain, id));
-                let available = layer_categories::water_layer_supported(draft) && !session.water_preset_delete_pending
-                    && (toggle == TreeRowToggle::Visibility || !group_locked)
-                    && (toggle != TreeRowToggle::Participation || !locked);
-                return Some((enabled, visible, locked, available));
-            }
-            let SceneObjectKey::Vegetation { index, id, output: false, .. } = &target.key else { return None };
-            let authoring = assets.row_definition(draft, &target.key)?.authoring.as_ref()?;
-            let layer = authoring.layers.get(*index).filter(|layer| layer.id == *id)?;
-            let available = !session.model_vegetation_busy && !session.vegetation_cross_busy
-                && (toggle != TreeRowToggle::Participation || !layer.locked);
-            Some((layer.enabled, !target.hidden, layer.locked, available))
+                (enabled, visible, locked, layer_categories::water_layer_supported(draft) && !session.water_preset_delete_pending)
+            } else {
+                let SceneObjectKey::Vegetation { index, id, output: false, .. } = &target.key else { return None };
+                let authoring = assets.row_definition(draft, &target.key)?.authoring.as_ref()?;
+                let layer = authoring.layers.get(*index).filter(|layer| layer.id == *id)?;
+                (layer.enabled, !target.hidden, layer.locked, !session.model_vegetation_busy && !session.vegetation_cross_busy)
+            };
+            // 分类覆盖改变有效图标和悬停说明，保留各成员自己的设置。
+            let (effective, inherited, available) = match toggle {
+                TreeRowToggle::Participation => (enabled && group_enabled, !group_enabled, !locked && !group_locked),
+                TreeRowToggle::Visibility => (visible && !group_hidden, group_hidden, true),
+                TreeRowToggle::Lock => (locked || group_locked, group_locked, !group_locked),
+            };
+            Some((effective, inherited, idle && available))
         });
         let display = if item.is_some() { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
-        let available = !session.saving && item.is_some_and(|(_, _, _, available)| available);
+        let available = !session.saving && item.is_some_and(|(_, _, available)| available);
         if available == disabled {
             if available { commands.entity(entity).remove::<InteractionDisabled>(); }
             else { commands.entity(entity).insert(InteractionDisabled); }
         }
-        let active = item.is_some_and(|(enabled, visible, locked, _)| match toggle {
-            TreeRowToggle::Participation => enabled,
-            TreeRowToggle::Visibility => visible,
-            TreeRowToggle::Lock => locked,
-        });
+        let active = item.is_some_and(|(effective, _, _)| effective);
+        if let Some(mut tooltip) = tooltip {
+            let action = if item.is_some_and(|(_, inherited, _)| inherited) {
+                TooltipAction::SceneTreeInherited(toggle)
+            } else { toggle.tooltip() };
+            if tooltip.0 != action { tooltip.0 = action; }
+        }
         let (fill, outline) = tree_toggle_colors(available, active, *interaction);
         background.set_if_neq(fill);
         border.set_if_neq(outline);
@@ -315,6 +336,7 @@ pub(super) fn toggle_still_water(
     rows: Query<&SceneObjectRow, With<Row>>,
     buttons: Query<(&EditorButtonClick, &StillWaterRowToggle, &ChildOf), (Changed<EditorButtonClick>, Without<bevy::ui::InteractionDisabled>)>,
     mut visibility: ResMut<LayerCategoryVisibility>,
+    mut eyes: Option<ResMut<super::SceneLayerEyesRequest>>,
 ) {
     use crate::authoring::{EditorCommand, layer_categories};
     use crate::ui::scene_sidebar::TreeRowToggle;
@@ -329,6 +351,10 @@ pub(super) fn toggle_still_water(
     let before = layer_categories::water_layer_state(draft, terrain, id);
     let after = match toggle {
         TreeRowToggle::Visibility => {
+            if visibility.root_hides(&target.scene_id, false) && let Some(eyes) = eyes.as_deref_mut() {
+                eyes.0 = Some((target.clone(), super::SceneLayerEyeTarget::ShowMember));
+                return;
+            }
             let hidden = visibility.water_hidden(&target.scene_id, terrain, id);
             visibility.set_water_hidden(&target.scene_id, terrain, id, !hidden);
             return;

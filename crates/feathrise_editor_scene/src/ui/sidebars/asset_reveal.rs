@@ -83,12 +83,12 @@ pub(crate) fn sync_asset_reveal_scroll(
 }
 
 /// 布局与可见区域使用同一物理坐标，不额外乘UI倍率。
-fn physical_rect(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
+pub(in crate::ui) fn physical_rect(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
     Rect::from_center_size(transform.affine().translation, node.size()) // 右栏没有额外旋转，与实际命中矩形相同。
 }
 
 /// 返回让目标完整可见所需的最小滚动；超高目标优先露出顶部。
-fn visible_delta(viewport: Rect, item: Rect) -> f32 {
+pub(in crate::ui) fn visible_delta(viewport: Rect, item: Rect) -> f32 {
     if item.min.y < viewport.min.y || item.height() > viewport.height() {
         item.min.y - viewport.min.y // 目标在上方时向上滚，不把预览一起拉回目录最顶端。
     } else if item.max.y > viewport.max.y {

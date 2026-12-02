@@ -1,9 +1,10 @@
 //! 场景树按场景根及地形清单顺序索引已载入画布，只缓存各来源的行数区间。
 
 use super::catalog::{PrivateVegetationCatalog, VegetationCatalogAssets, parked_vegetation};
-use bevy::asset::AssetId;
+use bevy::{asset::AssetId, prelude::Resource};
 use crate::authoring::{EditorAuthoringSession, EditorSceneDraft, terrain_documents::{root_vegetation, root_water}};
 use feathrise_scene_content::{SceneId, SceneTerrainObject, SceneVegetationAsset, TerrainId};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 struct SourceEnd {
@@ -15,6 +16,7 @@ struct SourceEnd {
 struct Sources {
     water: Vec<SourceEnd>,
     vegetation: Vec<SourceEnd>,
+    terrain_indices: BTreeMap<TerrainId, usize>,
 }
 
 impl Sources {
@@ -22,6 +24,7 @@ impl Sources {
         vegetation: Option<&SceneVegetationAsset>) {
         let terrain = terrain_index.map(|index| &draft.manifest.terrains.as_ref().unwrap()[index]);
         let id = terrain.map(|terrain| &terrain.id);
+        if let Some((id, index)) = id.zip(terrain_index) { self.terrain_indices.insert(id.clone(), index); }
         let append = |ends: &mut Vec<SourceEnd>, count| {
             if count > 0 {
                 let end = ends.last().map_or(0, |last| last.end) + count;
@@ -72,16 +75,19 @@ struct Build {
     next: usize,
 }
 
-#[derive(Default)]
-pub(super) struct LayerInventory {
+#[derive(Resource, Default)]
+pub(in crate::ui) struct LayerInventory {
     scene: Option<SceneId>,
     identity: Option<Identity>,
     published: Sources,
     build: Option<Build>,
     catalog: PrivateVegetationCatalog,
+    generation: u64,
 }
 
 impl LayerInventory {
+    pub(in crate::ui) fn generation(&self) -> u64 { self.generation }
+
     /// 只按作者数据修订换代，逐帧处理来源元数据。换画布期间沿用上一完整区间，行身份按来源重新核对。
     pub(super) fn sync(&mut self, session: &EditorAuthoringSession, draft: &EditorSceneDraft,
         assets: Option<&VegetationCatalogAssets>) {
@@ -118,6 +124,7 @@ impl LayerInventory {
         build.next = end;
         if end == source_count {
             self.published = self.build.take().unwrap().sources;
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
@@ -136,6 +143,18 @@ impl LayerInventory {
         let index = sources.partition_point(|source| source.end <= flat_index);
         Some((sources.get(index)?.terrain_index,
             flat_index - index.checked_sub(1).map_or(0, |prev| sources[prev].end)))
+    }
+
+    /// 用已发布的来源索引反查一行，定位时不扫描其他网格或作者层。
+    pub(super) fn flat_index(&self, water: bool, terrain: Option<&TerrainId>, index: usize) -> Option<usize> {
+        let terrain_index = match terrain {
+            Some(id) => Some(*self.published.terrain_indices.get(id)?),
+            None => None,
+        };
+        let sources = self.sources(water);
+        let source = sources.binary_search_by_key(&terrain_index, |entry| entry.terrain_index).ok()?;
+        let start = source.checked_sub(1).map_or(0, |previous| sources[previous].end);
+        (index < sources[source].end - start).then_some(start + index)
     }
 
     fn sources(&self, water: bool) -> &[SourceEnd] {

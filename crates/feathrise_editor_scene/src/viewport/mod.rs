@@ -59,7 +59,7 @@ pub(crate) use brush_cursor::{
     scene_editor_brush_display_hit,
     scene_editor_brush_follows_cursor,
 };
-pub(crate) use content_selection::select_editor_viewport_content; // 相机光标落点发布后执行一次点击边沿拾取。
+pub(crate) use content_selection::{ViewportTreeSelection, select_editor_viewport_content}; // 发布真实视口选择供场景树定位。
 pub use content_selection::LayerCandidateState;
 pub(crate) use content_selection::LayerTarget; // 普通作者层选择与各模块高亮只在场景内部流转。
 pub(crate) use content_selection::{

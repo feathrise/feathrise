@@ -6,12 +6,17 @@ use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction, m
 
 use super::{EditorRightSidebarTab, EditorSidebarTab, SceneConfigPage, SceneEditorSidebarPage, SceneEditorSidebarState, FONT_PATH};
 use crate::ui::scene_sidebar::{TREE_BRANCH_GAP, TREE_ICON_SIZE, load_tree_branch_images, sync_tree_branch_icon, tree_branch_button, tree_branch_fill, tree_row_icon_left};
+use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
 
 #[derive(Clone, Copy, Component)]
 pub(crate) enum SceneConfigAction {
     Toggle,
+    ToggleFollow,
     Select(SceneConfigPage),
 }
+
+#[derive(Clone, Component, Default)]
+pub(crate) struct SceneTreeActionBar;
 
 #[derive(Clone, Component, Default)]
 pub(crate) struct SceneConfigArrow;
@@ -39,7 +44,7 @@ pub(crate) struct SceneConfigUnregistered;
 #[derive(Clone, Component, Default)]
 pub(crate) struct SceneConfigWaiting;
 
-fn current_glb<'a>(
+pub(super) fn current_glb<'a>(
     media: Option<&'a crate::ui::asset_preview::AssetPreviewWorkspace>,
     workspace: Option<&crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
 ) -> Option<&'a str> {
@@ -52,12 +57,25 @@ pub(crate) fn current_scene_config_id<'a>(editor: &SceneEditorState, authoring: 
         && editor.selected_scene_id.as_ref() == Some(&draft.scene_id)).then_some(&draft.scene_id)
 }
 
+pub(super) fn scene_tree_tools_available(
+    editor: &SceneEditorState, authoring: &EditorAuthoringSession,
+    media: Option<&crate::ui::asset_preview::AssetPreviewWorkspace>,
+    workspace: Option<&crate::ui::vegetation_preset_editor::VegetationPresetEditorState>,
+    launch: Option<&feathrise_editor_core::ProjectLaunchSettings>,
+) -> bool {
+    // 单个 GLB 也使用同一棵树；工程 3D 的只读快照不属于作者选择。
+    current_glb(media, workspace).is_some() || (launch.is_none_or(|launch| !launch.preview)
+        && workspace.is_none_or(|workspace| workspace.active_tab == feathrise_editor_core::PresetWorkspaceTab::Scene)
+        && current_scene_config_id(editor, authoring).is_some())
+}
+
 pub(crate) fn handle_scene_config_input(
     editor: Res<SceneEditorState>,
     authoring: Res<EditorAuthoringSession>,
     gate: crate::ui::terrain_objects::PanelWorkspaceGate,
     media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    launch: Option<Res<feathrise_editor_core::ProjectLaunchSettings>>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     clicks: Query<(&SceneConfigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
 ) {
@@ -70,6 +88,11 @@ pub(crate) fn handle_scene_config_input(
     if let Some((action, _)) = clicks.iter().find(|(_, click)| click.is_clicked()) {
         match action {
             SceneConfigAction::Toggle => sidebar.scene_config_expanded = !sidebar.scene_config_expanded,
+            SceneConfigAction::ToggleFollow => {
+                if scene_tree_tools_available(&editor, &authoring, media.as_deref(), workspace.as_deref(), launch.as_deref()) {
+                    sidebar.scene_tree_follow_selection = !sidebar.scene_tree_follow_selection;
+                }
+            }
             SceneConfigAction::Select(page) if sidebar.scene_config_expanded &&
                 (current_glb(media.as_deref(), workspace.as_deref()).is_some() || current_scene_config_id(&editor, &authoring).is_some()) => {
                 // 选择只改属性来源。保留选中的对象、顶部工具和中央页面。
@@ -86,9 +109,11 @@ pub(crate) fn sync_scene_config_presentation(
     sidebar: Res<SceneEditorSidebarState>,
     media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    launch: Option<Res<feathrise_editor_core::ProjectLaunchSettings>>,
     server: Option<Res<AssetServer>>,
     mut images: Local<Option<[Handle<Image>; 2]>>,
     mut regions: Query<(&SceneConfigRegion, &mut Node)>,
+    mut toolbars: Query<&mut Node, (With<SceneTreeActionBar>, Without<SceneConfigRegion>, Without<ScenePreviewSource>, Without<SceneConfigUnregistered>, Without<SceneConfigWaiting>)>,
     mut buttons: Query<(&SceneConfigAction, &UiInteraction, &mut BackgroundColor, Has<SceneConfigArrow>)>,
     arrows: Query<&Children, With<SceneConfigArrow>>,
     mut icons: Query<&mut ImageNode>,
@@ -101,6 +126,11 @@ pub(crate) fn sync_scene_config_presentation(
     let ready = glb.is_none() && current_scene_config_id(&editor, &authoring).is_some();
     let page = sidebar.scene_config_page();
     let expanded = sidebar.scene_config_expanded;
+    let tools = scene_tree_tools_available(&editor, &authoring, media.as_deref(), workspace.as_deref(), launch.as_deref());
+    for mut node in &mut toolbars {
+        let display = if tools { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
     for (region, mut node) in &mut regions {
         let shown = match region {
             SceneConfigRegion::Entries => expanded,
@@ -129,6 +159,7 @@ pub(crate) fn sync_scene_config_presentation(
             SceneConfigAction::Select(_) if !ready && glb.is_none() => BackgroundColor(colors::SLOT_BG),
             SceneConfigAction::Select(item) => BackgroundColor(super::sidebar_tab_background(*interaction, page == Some(*item))),
             SceneConfigAction::Toggle => BackgroundColor(super::sidebar_tab_background(*interaction, false)),
+            SceneConfigAction::ToggleFollow => BackgroundColor(super::sidebar_tab_background(*interaction, sidebar.scene_tree_follow_selection)),
         };
         fill.set_if_neq(color);
     }
@@ -170,10 +201,25 @@ pub(crate) fn navigation() -> impl Scene {
     bsn! {
         Node { width: percent(100), min_width: px(0), min_height: px(24), flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
-            InteractionButton ~{Name::new("场景配置")} ~{SceneConfigAction::Toggle}
             ~{crate::ui::scene_sidebar::tree_section_header()}
             BackgroundColor(colors::PANEL_BG_STRONG)
-            Children [@tree_branch_button() SceneConfigArrow ~{SceneConfigAction::Toggle}-- @caption("场景配置")]--
+            Children [
+                // 配置标题和工具是并列命中区，点击定位或查找不会展开设置。
+                InteractionButton ~{Name::new("场景配置")} ~{SceneConfigAction::Toggle}
+                Node { min_width: px(0), height: percent(100), flex_grow: 1., align_items: AlignItems::Center,
+                    column_gap: px(TREE_BRANCH_GAP), border_radius: BorderRadius::all(px(2)) }
+                BackgroundColor(colors::PANEL_BG_STRONG)
+                Children [@tree_branch_button() SceneConfigArrow ~{SceneConfigAction::Toggle}-- @caption("场景配置")]--
+                SceneTreeActionBar
+                Node { display: Display::None, flex_shrink: 0., column_gap: px(2), align_items: AlignItems::Center }
+                Children [
+                    @tree_tool_button("跟随视口选择", TooltipAction::SceneTreeFollow, follow_icon())
+                        ~{SceneConfigAction::ToggleFollow}--
+                    @tree_tool_button("查找场景对象", TooltipAction::SceneTreeSearch, crate::ui::scene::tree_icon("icons/editor/tool_search.png"))
+                        ~{feathrise_editor_ui::ButtonColors::new(colors::PANEL_BG_STRONG, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)}
+                        super::scene_tree_search::OpenSceneTreeSearch
+                ]
+            ]--
 
             ~{SceneConfigRegion::Entries} SceneConfigEntries bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
             // 矮窗口只压缩这三项的滚动区，主场景根和对象列表仍可浏览。
@@ -184,6 +230,32 @@ pub(crate) fn navigation() -> impl Scene {
                 @entry("场景变量", SceneConfigPage::Variables)--
                 @entry("场景触发", SceneConfigPage::Triggers)
             ]
+        ]
+    }
+}
+
+fn tree_tool_button(label: &'static str, tooltip: TooltipAction, icon: impl Scene) -> impl Scene {
+    bsn! {
+        InteractionButton ~{Name::new(label)} EditorTooltipTarget(tooltip)
+        Node { width: px(20), height: px(21), align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+            flex_shrink: 0., border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(colors::PANEL_BG_STRONG)
+        Children [@icon]
+    }
+}
+
+fn follow_icon() -> impl Scene {
+    // 矢量准星沿用主题前景色，在不同界面倍率下保持清晰的命中和选中反馈。
+    bsn! {
+        Node { width: px(14), height: px(14), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+        Pickable::IGNORE
+        Children [
+            Node { position_type: PositionType::Absolute, width: px(10), height: px(10), border: px(1), border_radius: BorderRadius::all(px(5)) }
+            BorderColor::all(colors::TEXT_PRIMARY) Pickable::IGNORE--
+            Node { position_type: PositionType::Absolute, width: px(14), height: px(1) }
+            BackgroundColor(colors::TEXT_PRIMARY) Pickable::IGNORE--
+            Node { position_type: PositionType::Absolute, width: px(1), height: px(14) }
+            BackgroundColor(colors::TEXT_PRIMARY) Pickable::IGNORE
         ]
     }
 }

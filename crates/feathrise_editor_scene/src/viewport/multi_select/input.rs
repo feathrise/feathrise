@@ -8,6 +8,7 @@ use crate::authoring::placement_pose::{is_automatic_volume, placement_record_wor
 use crate::components::SceneEditorViewport;
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
+use crate::ui::scene_objects::{SceneObjectState, effective_metadata};
 use crate::viewport::placement_move::{MoveCamera, MoveInputContext, PlacementMoveState};
 use crate::viewport::{
     LayerCandidateState, LayerTarget,
@@ -180,6 +181,7 @@ pub(crate) fn advance_multi_selection(
     )>,
     move_state: Res<PlacementMoveState>,
     standalone: Option<Res<crate::standalone::StandaloneEditorMode>>,
+    objects: Option<Res<SceneObjectState>>,
 ) {
     let input_available = ui.p0().selection_available(&editor) && !session.saving;
     let (mut browser, mut candidates) = ui.p1();
@@ -225,7 +227,8 @@ pub(crate) fn advance_multi_selection(
                         .get(index)
                         .map(|record| (index, record))
                 })
-                .filter(|(_, record)| record.id == *id && record.editor.selectable())
+                .filter(|(_, record)| record.id == *id
+                    && effective_metadata(objects.as_deref(), &session, record).selectable())
             {
                 if record.building_preset_id.is_some() || is_automatic_volume(record) {
                     if !selection.members.is_empty() || selection.ready || selection.refresh.is_some() {
@@ -295,7 +298,9 @@ pub(crate) fn advance_multi_selection(
             .iter()
             .enumerate()
         {
-            if record.building_preset_id.is_some() || !record.editor.selectable() || is_automatic_volume(record) {
+            if record.building_preset_id.is_some() || is_automatic_volume(record)
+                || !effective_metadata(objects.as_deref(), &session, record).selectable()
+            {
                 continue;
             }
             // 三维地形的作者平移属于源空间；框选与世界手柄必须共享同一实际原点。
@@ -327,7 +332,7 @@ pub(crate) fn advance_multi_selection(
                 return; // 旧选集可能仍在16项/帧复核；拒绝追加，保持原刷新游标及完整采用边界。
             }
             let mut members = if scan.gesture.additive {
-                selection.members.as_ref().clone()
+                selection.viewport_members(&session, objects.as_deref())
             } else {
                 Vec::new()
             };
@@ -342,6 +347,8 @@ pub(crate) fn advance_multi_selection(
             }
             selection.publish(members, &session);
             publish_primary(&selection, &mut browser, &mut candidates);
+            let primary = candidates.selected.clone();
+            candidates.record_viewport_tree_selection(&draft.scene_id, None, primary, None);
             editor.status = format!(
                 "已选择{}个普通资产；切到移动模式可整组拖动",
                 selection.members.len()
@@ -387,7 +394,8 @@ pub(crate) fn advance_multi_selection(
             .placements
             .placements
             .get(index)
-            .filter(|record| record.id == member.id && record.editor.selectable()
+            .filter(|record| record.id == member.id
+                && (selection.is_tree_selection() || effective_metadata(objects.as_deref(), &session, record).selectable())
                 && record.building_preset_id.is_none() && !is_automatic_volume(record))
         {
             let position = match placement_record_world_position(draft, record) {
@@ -403,7 +411,7 @@ pub(crate) fn advance_multi_selection(
     }
     refresh.cursor = end;
     if end == selection.members.len() {
-        selection.publish(refresh.members, &session);
+        selection.republish(refresh.members, &session, objects.as_deref());
         // 结构历史可能把多选缩为单项；恢复其完整实例目标，但同ID已选子网格仍保留精确身份。
         let primary_matches = selection.members.len() == 1
             && browser.selected_placement_id.as_deref() == Some(selection.members[0].id.as_str());

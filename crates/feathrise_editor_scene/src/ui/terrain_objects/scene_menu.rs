@@ -49,7 +49,6 @@ pub(super) fn input(
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,
-    mut visibility: ResMut<feathrise_scene::TerrainObjectEditorVisibility>,
 ) {
     let Some(request) = menu.as_ref().and_then(|menu| menu.ready.as_ref()) else {
         return;
@@ -76,23 +75,7 @@ pub(super) fn input(
             &mut state,
             Mutation::Remove(id.clone()),
         ),
-        SceneMenuAction::Visibility => {
-            if request.target.hidden {
-                state.hidden.remove(id);
-                std::sync::Arc::make_mut(&mut editor.terrain_hidden).remove(id);
-                visibility.hidden.remove(id);
-            } else {
-                state.hidden.insert(id.clone());
-                std::sync::Arc::make_mut(&mut editor.terrain_hidden).insert(id.clone());
-                visibility.hidden.insert(id.clone());
-            }
-            editor.status = if request.target.hidden {
-                "已恢复网格在编辑器中的显示"
-            } else {
-                "已隐藏编辑器网格；场景参与状态和碰撞保持有效"
-            }
-            .into();
-        }
+        SceneMenuAction::Visibility => systems::set_hidden(&mut editor, &mut state, id, !request.target.hidden),
         SceneMenuAction::Lock => {
             if request.target.locked {
                 state.locked.remove(id);

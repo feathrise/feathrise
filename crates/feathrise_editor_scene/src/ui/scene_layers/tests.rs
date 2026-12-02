@@ -18,7 +18,8 @@ fn test_object(session: &EditorAuthoringSession, list: types::LayerList, index: 
 
 
 pub(crate) fn install_snapshot_sync(app: &mut App) {
-    app.add_systems(Update, (systems::sync, systems::sync_vegetation_toggles).chain());
+    app.init_resource::<inventory::LayerInventory>()
+        .add_systems(Update, (systems::sync, systems::sync_vegetation_toggles).chain());
 }
 
 #[test]
@@ -74,6 +75,27 @@ fn water_category_controls_keep_editor_visibility_separate_from_saved_participat
     draft.manifest = reopened;
     assert_eq!(layer_categories::category_state(&draft, false), (false, false));
     assert_eq!(layer_categories::category_state(&draft, true), (true, false));
+}
+
+#[test]
+fn hidden_subscene_eyes_cancel_unconfirmed_viewport_picking() {
+    use crate::viewport::{LayerCandidateState, modes::ViewportModeState};
+    let draft = crate::authoring::test_heightfield_draft(std::sync::Arc::new(vec![0; 121]));
+    let scene = draft.scene_id.clone();
+    let mut app = App::new();
+    app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
+        .insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() })
+        .init_resource::<LayerCategoryVisibility>()
+        .init_resource::<LayerCandidateState>()
+        .init_resource::<ViewportModeState>()
+        .init_resource::<SceneInteractionState>()
+        .add_systems(Update, crate::viewport::poll_layer_candidates);
+    app.update();
+    let ticket = app.world().resource::<LayerCandidateState>().selection_ticket();
+    app.world_mut().resource_mut::<LayerCategoryVisibility>().set_subscenes_hidden(&scene, true);
+    app.update();
+    assert_ne!(app.world().resource::<LayerCandidateState>().selection_ticket(), ticket,
+        "子场景显隐变化必须作废上一张仍可能回传的 CPU 拾取票据");
 }
 
 /// 保存回归通过正式树行解析器取当前快照，避免只检查底层水槽而漏掉UI再次丢项。
@@ -227,6 +249,7 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
     app.init_asset::<Image>()
         .init_resource::<crate::ui::scene_objects::SceneObjectState>()
         .init_resource::<resources::LayerTreeFolds>()
+        .init_resource::<inventory::LayerInventory>()
         .add_systems(Update, (systems::sync, systems::sync_section_arrows, systems::sync_vegetation_toggles).chain())
         .add_systems(Update, sync_gltf_row_toggles.after(sync_gltf_browser_rows));
     settle(&mut app);
@@ -343,6 +366,7 @@ fn scene_layers_fold_scroll_and_same_id_vegetation_stay_with_their_source() {
         .init_resource::<resources::LayerTreeFolds>()
         .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
         .init_resource::<crate::authoring::VegetationBrushStroke>()
+        .init_resource::<inventory::LayerInventory>()
         .add_systems(Update, (systems::input, select_target_for_tests, systems::fold_sections, systems::sync,
             systems::sync_vegetation_toggles, systems::sync_section_arrows, systems::sync_category_toggles).chain());
     let window = app.world_mut().spawn((Window { focused: true, ..default() }, PrimaryWindow)).id();
@@ -856,7 +880,7 @@ fn scene_layers_domain_focus_adopts_complete_bounds_and_rejects_late_camera_chan
 fn scene_a_scene_tree_contains_water_vegetation_and_domain_and_scrolls_to_last_source() {
     let (mut app, _) = crate::ui::scene_inspector::tests::page(0);
     load_author_layers_fixture(&mut app);
-    app.add_systems(Update, systems::sync);
+    app.init_resource::<inventory::LayerInventory>().add_systems(Update, systems::sync);
     crate::ui::scene_inspector::tests::settle(&mut app);
     let world = app.world_mut();
     let bindings: Vec<_> = world

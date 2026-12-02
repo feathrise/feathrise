@@ -10,7 +10,9 @@ use crate::{
     components::SceneEditorRoot,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::scene_motion::OpenSceneAnimation,
-    ui::{gltf_browser::SceneTreeContents, scene_inspector::InspectorTree},
+    ui::{asset_preview::{AssetPreviewState, tree_eyes::AssetTreeEyes, gltf_tree::{Slot as AssetSlot, TreeView}},
+        gltf_browser::{EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneTreeContents,
+            TreeEyePress, tree_branches::{BranchCommand, BranchSubject}}, scene_inspector::InspectorTree},
 };
 use bevy::{
     ecs::query::QueryFilter,
@@ -46,6 +48,9 @@ pub(crate) struct MenuContext<'w, 's> {
     movement: Option<Res<'w, crate::viewport::placement_move::PlacementMoveState>>,
     subscene_move: Option<Res<'w, crate::viewport::subscenes::SubsceneTransformState>>,
     multi: Option<Res<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
+    browser: Option<Res<'w, EditorGltfBrowserState>>,
+    asset: TreeView<'w>,
+    search: Option<Res<'w, crate::ui::sidebars::scene_tree_search::SceneTreeSearchUi>>,
     batch: Option<Res<'w, crate::authoring::placement_batch::PlacementBatchState>>,
     objects: Option<Res<'w, crate::ui::scene_objects::SceneObjectState>>,
     courtyards: Option<Res<'w, crate::authoring::courtyards::CourtyardAuthoringState>>,
@@ -61,15 +66,25 @@ pub(crate) struct MenuContext<'w, 's> {
         Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<SceneEditorRoot>>,
     tree: Query<'w, 's, (Entity, &'static ComputedNode, &'static RelativeCursorPosition), With<InspectorTree>>,
     tree_content: Query<'w, 's, (&'static ComputedNode, &'static RelativeCursorPosition), With<SceneTreeContents>>,
+    glb_rows: Query<'w, 's, &'static SceneEditorGltfBrowserRow>,
 }
 
 impl MenuContext<'_, '_> {
     pub(crate) fn enabled(&self, editor: &SceneEditorState) -> bool {
+        self.base_enabled(editor)
+            && self.workspace.as_ref().is_none_or(|state| state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+    }
+
+    pub(crate) fn asset_enabled(&self, editor: &SceneEditorState) -> bool {
+        self.base_enabled(editor) && self.asset.menu_active(editor)
+    }
+
+    fn base_enabled(&self, editor: &SceneEditorState) -> bool {
         editor.open && !editor.close_requested && !editor.new_scene_dialog_open
             && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none()
             && editor.scene_switch_confirmation.is_none() && !editor.save_requested && !self.session.saving
             && self.sidebars.as_ref().is_none_or(|state| state.scene_tree_visible())
-            && self.workspace.as_ref().is_none_or(|state| state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+            && self.search.as_ref().is_none_or(|state| !state.is_open())
             && self.settings.as_ref().is_none_or(|state| !state.open && !state.owns_mouse_this_frame)
             && self.folders.as_ref().is_none_or(|state| state.dialog.is_none())
             && self.deletion.as_ref().is_none_or(|state| !state.busy())
@@ -115,22 +130,35 @@ impl MenuContext<'_, '_> {
             key: SceneObjectKey::PlacementTreeRoot, name: String::new(),
             hidden: false, locked: false, copyable: false,
         };
-        object.current(editor, &self.session).then_some(MenuTarget { row, object })
+        object.current(editor, &self.session).then_some(MenuTarget::author(row, object))
     }
 }
+
+pub(super) type MenuRows = (Entity, &'static SceneObjectRow, Option<&'static AssetSlot>, &'static Node, &'static UiInteraction);
 
 pub(super) fn valid_target<F: QueryFilter>(
     target: &MenuTarget,
     editor: &SceneEditorState,
     context: &MenuContext,
-    rows: &Query<(Entity, &SceneObjectRow, &Node, &UiInteraction), F>,
+    rows: &Query<MenuRows, F>,
 ) -> bool {
-    target.object.current(editor, &context.session)
-        && (rows.get(target.row).is_ok_and(|(_, row, node, _)| {
-            node.display != Display::None && row.0.as_ref() == Some(&target.object)
-        }) || matches!(target.object.key, SceneObjectKey::PlacementTreeRoot)
-            && context.tree.get(target.row).is_ok_and(|(_, layout, _)| !layout.is_empty()))
+    match target {
+        MenuTarget::Asset { row, binding, selected, .. } => context.asset_enabled(editor)
+            && (if selected.is_some() { context.asset.menu_row(*binding) } else { context.asset.menu_branch(*binding) })
+            && rows.get(*row).is_ok_and(|(_, _, slot, node, _)| node.display != Display::None
+                && slot.and_then(slot_identity) == Some(*binding)),
+        MenuTarget::Author { .. } | MenuTarget::Batch { .. } => {
+            let SceneMenuRow { row, object } = target.source().unwrap();
+            context.enabled(editor) && object.current(editor, &context.session)
+                && (rows.get(*row).is_ok_and(|(_, row, _, node, _)| {
+                    node.display != Display::None && row.0.as_ref() == Some(object)
+                }) || matches!(object.key, SceneObjectKey::PlacementTreeRoot)
+                    && context.tree.get(*row).is_ok_and(|(_, layout, _)| !layout.is_empty()))
+        }
+    }
 }
+
+fn slot_identity(slot: &AssetSlot) -> Option<(u64, usize)> { slot.bound.map(|(revision, raw, _, _)| (revision, raw)) }
 
 pub(super) fn control_menu(
     context: MenuContext,
@@ -138,7 +166,7 @@ pub(super) fn control_menu(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
-    rows: Query<(Entity, &SceneObjectRow, &Node, &UiInteraction)>,
+    rows: Query<MenuRows>,
     actions: Query<(&MenuButton, &UiInteraction, Ref<EditorButtonClick>, &Node, Has<NewGlbPopupItem>)>,
     panels: Query<(&Node, &RelativeCursorPosition, Has<NewGlbPopup>), Or<(With<Popup>, With<NewGlbPopup>)>>,
     rename_buttons: Query<
@@ -149,6 +177,7 @@ pub(super) fn control_menu(
     mut inputs: Query<(Entity, &mut EditableText), With<RenameInput>>,
     mut focus: ResMut<InputFocus>,
     mut menu: ResMut<SceneContextMenuState>,
+    (eye, asset_eyes, preview): (Option<Res<TreeEyePress>>, Option<Res<AssetTreeEyes>>, Option<Res<AssetPreviewState>>),
 ) {
     let had_menu = menu.target.is_some();
     menu.bypass_change_detection().captured_this_frame = had_menu;
@@ -156,7 +185,7 @@ pub(super) fn control_menu(
         return;
     }
     let escape = keyboard.just_pressed(KeyCode::Escape) && !(menu.renaming && context.composing());
-    let close = !context.enabled(&editor)
+    let close = !(context.enabled(&editor) || context.asset_enabled(&editor))
         || keyboard.just_pressed(KeyCode::F12)
         || had_menu
             && (escape
@@ -213,23 +242,19 @@ pub(super) fn control_menu(
             {
                 let name = input.value().to_string().trim().to_owned();
                 let action = menu.name_action.unwrap_or(SceneMenuAction::Rename);
-                if name.is_empty() && action != SceneMenuAction::Rename {
+                if name.is_empty() && !matches!(action, SceneMenuAction::Rename | SceneMenuAction::BatchMoveFolder) {
                     editor.status = "名称不能为空".into();
                     return;
                 }
-                if let Err(error) = menu.target.as_ref().unwrap().object.validate_name(&name) {
+                if action != SceneMenuAction::BatchMoveFolder
+                    && let Some(source) = menu.target.as_ref().and_then(MenuTarget::source)
+                    && let Err(error) = source.object.validate_name(&name)
+                {
                     editor.status = error.into();
                     return;
                 }
                 let target = menu.target.take().unwrap();
-                menu.queued = Some((
-                    target.clone(),
-                    SceneObjectRequest {
-                        target: target.object,
-                        action,
-                        name,
-                    },
-                ));
+                menu.queued = Some((target, action, name));
                 menu.renaming = false;
                 focus.clear();
                 keyboard.clear_just_pressed(KeyCode::Enter);
@@ -241,7 +266,7 @@ pub(super) fn control_menu(
             (!side && node.display != Display::None && *interaction != UiInteraction::None).then_some(button.0)
         });
         if let Some(action) = hovered_main {
-            let target = &menu.target.as_ref().unwrap().object;
+            let target = menu.target.as_ref().unwrap();
             let open = action == SceneMenuAction::NewGlbContent && target.allows(action)
                 && menu.shows_action(target, action, &context.session, false);
             if menu.creating != open { menu.creating = open; }
@@ -250,7 +275,7 @@ pub(super) fn control_menu(
         let action = actions.iter().find_map(|(button, _, click, node, side)| {
             let action = button.0;
             (node.display != Display::None && click.is_changed() && click.is_clicked()
-                && target.object.allows(action) && menu.shows_action(&target.object, action, &context.session, side))
+                && target.allows(action) && menu.shows_action(target, action, &context.session, side))
                 .then_some(action)
         });
         if let Some(action) = action {
@@ -260,14 +285,11 @@ pub(super) fn control_menu(
                 if !menu.creating { menu.creating = true; }
             } else if action.requests_name() {
                 if let Ok((entity, mut input)) = inputs.single_mut() {
-                    let initial = match action {
-                        SceneMenuAction::Rename => target.object.name.as_str(),
-                        SceneMenuAction::RenameSourceNode => match &target.object.key {
-                            SceneObjectKey::Placement { mesh: Some(mesh), .. } => {
-                                mesh.node_path.last().map_or("", String::as_str)
-                            }
-                            _ => "",
-                        },
+                    let initial = match (action, target.source().map(|source| &source.object)) {
+                        (SceneMenuAction::Rename, Some(object)) => object.name.as_str(),
+                        (SceneMenuAction::RenameSourceNode, Some(SceneObjectTarget {
+                            key: SceneObjectKey::Placement { mesh: Some(mesh), .. }, ..
+                        })) => mesh.node_path.last().map_or("", String::as_str),
                         _ => "",
                     };
                     set_name(&mut input, initial);
@@ -279,14 +301,7 @@ pub(super) fn control_menu(
                 }
             } else {
                 let target = menu.target.take().unwrap();
-                menu.queued = Some((
-                    target.clone(),
-                    SceneObjectRequest {
-                        target: target.object,
-                        action,
-                        name: String::new(),
-                    },
-                ));
+                menu.queued = Some((target, action, String::new()));
                 menu.creating = false;
                 focus.clear();
             }
@@ -305,6 +320,7 @@ pub(super) fn control_menu(
     }
     if guard.blocked()
         || context.composing()
+        || eye.as_ref().is_some_and(|press| press.captured())
         || menu.queued.is_some()
         || mouse.any_pressed([MouseButton::Left, MouseButton::Middle])
         || [MouseButton::Left, MouseButton::Middle]
@@ -313,16 +329,35 @@ pub(super) fn control_menu(
     {
         return;
     }
-    let Some(target) = rows.iter().find_map(|(entity, row, node, interaction)| {
-        (node.display != Display::None && *interaction == UiInteraction::Hovered)
-            .then_some(row.0.as_ref())
-            .flatten()
-            .filter(|target| target.current(&editor, &context.session)) // 隐藏/换绑中的旧槽不能遮住另一条有效悬停行。
-            .map(|target| MenuTarget { row: entity, object: target.clone() })
-    }).or_else(|| context.blank_tree_target(&editor)) else {
-        return;
+    let target = if context.asset_enabled(&editor) {
+        rows.iter().find_map(|(entity, _, slot, node, interaction)| {
+            if node.display == Display::None || *interaction != UiInteraction::Hovered { return None; }
+            let binding = slot.and_then(slot_identity).filter(|binding| context.asset.menu_row(*binding))?;
+            let selected = context.asset.multi_selection().filter(|selected| {
+                selected.binary_search(&binding.1).is_ok() && asset_eyes.as_deref().zip(preview.as_deref())
+                    .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
+            });
+            let branch = context.asset.menu_branch(binding);
+            (selected.is_some() || branch).then_some(MenuTarget::Asset { row: entity, binding, branch, selected })
+        })
+    } else {
+        rows.iter().find_map(|(entity, row, _, node, interaction)| {
+            if node.display == Display::None || *interaction != UiInteraction::Hovered { return None; }
+            let object = row.0.as_ref().filter(|target| target.current(&editor, &context.session))?;
+            let source = SceneMenuRow { row: entity, object: object.clone() };
+            // 多选冻结整批编辑目标，分支命令仍只使用这次右击的树行。
+            let branch = context.browser.as_ref().zip(context.glb_rows.get(entity).ok())
+                .is_some_and(|(browser, row)| browser.can_branch_menu(row, &context.session));
+            if let (Some(selection), Some(browser)) = (context.multi.as_deref(), context.browser.as_deref())
+                && let Some(target) = super::batch::target_from_selection(object, selection, browser, &context.session)
+            {
+                return Some(MenuTarget::Batch { source, branch, target });
+            }
+            Some(MenuTarget::Author { source, branch })
+        }).or_else(|| context.blank_tree_target(&editor))
     };
-    if matches!(target.object.key, SceneObjectKey::AuthorCategory(_)) {
+    let Some(target) = target else { return; };
+    if target.source().is_some_and(|source| matches!(source.object.key, SceneObjectKey::AuthorCategory(_))) {
         return; // 固定分类的操作由它的三个行内按钮提供。
     }
     let Some(cursor) = context
@@ -403,7 +438,7 @@ pub(super) fn queue_tree_double_click(
                     && object.allows(SceneMenuAction::EditSourceGlbAnimation))))
             .then_some((row, object, click))
     }) else { return; };
-    let target = MenuTarget { row, object: object.clone() };
+    let target = SceneMenuRow { row, object: object.clone() };
     if previous.is_some_and(|(first, then)| first.row == row && first.object == *object
         && (0.0..=TREE_DOUBLE_CLICK_SECONDS).contains(&(seconds - then))) {
         click.invalidate(); // 双击接管第二次释放，避免同一释放同时触发单击选择。
@@ -413,7 +448,7 @@ pub(super) fn queue_tree_double_click(
             let action = if matches!(object.key, SceneObjectKey::SourceGlbAnimation { .. }) {
                 SceneMenuAction::EditSourceGlbAnimation
             } else { SceneMenuAction::Focus };
-            menu.queued = Some((target, SceneObjectRequest { target: object.clone(), action, name: String::new() }));
+            menu.queued = Some((MenuTarget::Author { source: target, branch: false }, action, String::new()));
             menu.tree_focus_queued = true;
         }
     } else {
@@ -434,17 +469,19 @@ pub(super) fn dispatch(
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
-    rows: Query<(Entity, &SceneObjectRow, &Node, &UiInteraction)>,
+    rows: Query<MenuRows>,
     mut menu: ResMut<SceneContextMenuState>,
+    mut branch_actions: MessageWriter<BranchCommand>,
 ) {
     if menu.ready.is_some() {
         menu.ready = None;
     }
-    let Some((target, _)) = menu.queued.as_ref() else {
+    if menu.batch_ready.is_some() { menu.batch_ready = None; }
+    if menu.asset_batch_ready.is_some() { menu.asset_batch_ready = None; }
+    let Some((target, _, _)) = menu.queued.as_ref() else {
         return;
     };
-    if !context.enabled(&editor)
-        || !valid_target(target, &editor, &context, &rows)
+    if !valid_target(target, &editor, &context, &rows)
         || keyboard.any_just_pressed([KeyCode::Escape, KeyCode::F12])
         || mouse.any_just_pressed([MouseButton::Right, MouseButton::Middle])
     {
@@ -461,7 +498,25 @@ pub(super) fn dispatch(
     {
         return;
     }
-    menu.ready = menu.queued.take().map(|(_, request)| request);
+    let (target, action, name) = menu.queued.take().unwrap();
+    let expand = action == SceneMenuAction::ExpandDescendants;
+    match target {
+        MenuTarget::Author { source, branch: true }
+        | MenuTarget::Batch { source, branch: true, .. } if action.is_branch() => {
+            branch_actions.write(BranchCommand { subject: BranchSubject::Author(source.object), expand });
+        }
+        MenuTarget::Author { source, .. } => menu.ready = Some(SceneObjectRequest { target: source.object, action, name }),
+        MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
+            menu.batch_ready = Some((target, action, name));
+        }
+        MenuTarget::Asset { binding, .. } if action.is_branch() => {
+            branch_actions.write(BranchCommand { subject: BranchSubject::Asset(binding), expand });
+        }
+        MenuTarget::Asset { binding, selected: Some(selected), .. } => {
+            menu.asset_batch_ready = Some((binding, selected, action));
+        }
+        MenuTarget::Batch { .. } | MenuTarget::Asset { .. } => {}
+    }
     menu.tree_focus_queued = false;
 }
 

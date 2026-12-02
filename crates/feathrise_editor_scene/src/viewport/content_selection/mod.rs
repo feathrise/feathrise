@@ -24,7 +24,7 @@ pub(crate) use layer_ui::{
     LayerCandidateSlot, LayerCandidatePopup, layer_candidate_interactions, sync_layer_candidate_ui,
 }; // 场景页挂载候选卡片。
 pub use layers::LayerCandidateState;
-pub(crate) use layers::LayerTarget; // 普通场景各类内部选择身份不属于外部作者合同。
+pub(crate) use layers::{LayerTarget, ViewportTreeSelection}; // 场景树复用作者选择目标及视口来源。
 
 pub(crate) use systems::select_editor_viewport_content; // 插件在相机发布本帧光标落点后执行选择。
 

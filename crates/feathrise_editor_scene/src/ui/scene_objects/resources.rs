@@ -2,6 +2,7 @@
 
 use super::components::ObjectAction;
 use crate::authoring::SceneObjectChange;
+use crate::ui::gltf_browser::SceneTreeEyeUpdate;
 use crate::viewport::multi_select::SelectedMember;
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
@@ -9,7 +10,25 @@ use super::metadata::{MetadataBatch, MetadataHistory, PendingMetadataWrite};
 
 pub(super) enum ObjectTargets {
     Indices(Vec<usize>),
+    Frozen(Vec<(usize, String)>),
     Group(String),
+    All,
+    Isolate { target: IsolationTarget, matched: bool },
+}
+
+pub(super) enum IsolationTarget {
+    Placement(usize),
+    Folder(String),
+}
+
+impl ObjectTargets {
+    pub(super) fn len(&self, scene_count: usize) -> usize {
+        match self {
+            Self::Indices(indices) => indices.len(),
+            Self::Frozen(members) => members.len(),
+            Self::Group(_) | Self::All | Self::Isolate { .. } => scene_count,
+        }
+    }
 }
 
 pub(super) struct PendingManagement {
@@ -22,6 +41,7 @@ pub(super) struct PendingManagement {
     pub derived_pose_revision: u64,
     pub targets: ObjectTargets,
     pub action: ObjectAction,
+    pub tree_eye: Option<SceneTreeEyeUpdate>,
     pub name: String,
     pub group: String,
     pub flag: bool,

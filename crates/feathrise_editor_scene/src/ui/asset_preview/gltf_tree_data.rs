@@ -2,16 +2,55 @@
 
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashMap},
     fs::File,
     io::Read,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 
 pub(in super::super) const MAX_JSON: usize = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 65_536;
 const MAX_DEPTH: usize = 128;
+const CAPTION_CHARS: usize = 192;
+
+#[derive(Clone, Default)]
+pub(super) struct Name(Option<Arc<NameText>>);
+
+struct NameText {
+    source: String,
+    caption_end: usize,
+    lowercase: Option<String>,
+}
+
+impl Name {
+    pub(super) fn new(mut source: String) -> Self {
+        source.retain(|character| !character.is_control());
+        if source.is_empty() { return Self::default(); }
+        let caption_end = source.char_indices().nth(CAPTION_CHARS).map_or(source.len(), |(end, _)| end);
+        // 真实名称只保存一份。行标题保留原有排版预算，多场景引用共享完整名称和查找文本。
+        let lowercase = (caption_end < source.len()).then(|| source.to_lowercase())
+            .filter(|lowercase| lowercase != &source);
+        Self(Some(Arc::new(NameText { source, caption_end, lowercase })))
+    }
+
+    pub(super) fn source(&self) -> &str { self.0.as_ref().map_or("", |name| &name.source) }
+
+    pub(super) fn caption(&self) -> &str {
+        self.0.as_ref().map_or("", |name| &name.source[..name.caption_end])
+    }
+
+    pub(super) fn extended_search(&self) -> Option<&str> {
+        let name = self.0.as_ref()?;
+        (name.caption_end < name.source.len()).then_some(name.lowercase.as_deref().unwrap_or(&name.source))
+    }
+}
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::new)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -27,15 +66,18 @@ pub(super) enum Kind {
 pub(super) struct Row {
     pub kind: Kind,
     pub index: usize,
-    pub name: String,
+    pub name: Name,
     pub depth: usize,
 }
 
 /// 展开状态只更新受影响的区间，虚拟行按可见序号定位，不在交互帧遍历整个 GLB。
 pub(super) struct Tree {
     rows: Vec<Row>,
+    parents: Vec<Option<usize>>,
     ends: Vec<usize>,
-    collapsed: HashSet<usize>,
+    scene_mesh_rows: HashMap<usize, usize>,
+    mesh_rows: HashMap<usize, usize>,
+    collapsed: BTreeSet<usize>,
     size: usize,
     cover: Vec<usize>,
     visible: Vec<usize>,
@@ -44,11 +86,29 @@ pub(super) struct Tree {
 impl Tree {
     pub(super) fn new(rows: Vec<Row>, cancel: &AtomicBool) -> Result<Self, String> {
         let mut ends = vec![rows.len(); rows.len()];
+        let mut parents = Vec::with_capacity(rows.len());
         let mut ancestors: Vec<usize> = Vec::new();
+        let mut scene_mesh_rows = HashMap::new();
+        let mut mesh_rows = HashMap::new();
+        let mut scene_zero = false;
         for (index, row) in rows.iter().enumerate() {
             active(cancel)?;
             while ancestors.last().is_some_and(|&parent| rows[parent].depth >= row.depth) {
                 ends[ancestors.pop().unwrap()] = index;
+            }
+            let parent = ancestors.last().copied();
+            parents.push(parent);
+            if row.depth == 0 {
+                scene_zero = matches!(row.kind, Kind::Scene) && row.index == 0;
+            }
+            if matches!(row.kind, Kind::Mesh(_)) {
+                mesh_rows.entry(row.index).or_insert(index);
+                if scene_zero && let Some(node) = parent.map(|parent| &rows[parent])
+                    && matches!(node.kind, Kind::Node | Kind::Joint)
+                {
+                    // 同一个网格可以被不同节点实例引用，Scene0 点击按实际父节点分别定位。
+                    scene_mesh_rows.insert(node.index, index);
+                }
             }
             ancestors.push(index);
         }
@@ -59,16 +119,27 @@ impl Tree {
             visible[index] = visible[index * 2] + visible[index * 2 + 1];
         }
         active(cancel)?;
-        Ok(Self { rows, ends, collapsed: HashSet::new(), size, cover: vec![0; size * 2], visible })
+        Ok(Self { rows, parents, ends, scene_mesh_rows, mesh_rows,
+            collapsed: BTreeSet::new(), size, cover: vec![0; size * 2], visible })
     }
 
     pub(super) fn is_empty(&self) -> bool { self.rows.is_empty() }
     pub(super) fn get(&self, index: usize) -> Option<&Row> { self.rows.get(index) }
+    pub(super) fn len(&self) -> usize { self.rows.len() }
+    pub(super) fn parent(&self, index: usize) -> Option<usize> { self.parents.get(index).copied().flatten() }
     pub(super) fn visible_len(&self) -> usize { self.visible[1] }
     pub(super) fn has_children(&self, index: usize) -> bool {
         self.ends.get(index).is_some_and(|&end| end > index + 1)
     }
     pub(super) fn is_collapsed(&self, index: usize) -> bool { self.collapsed.contains(&index) }
+    pub(super) fn scene_mesh_row(&self, node: usize) -> Option<usize> { self.scene_mesh_rows.get(&node).copied() }
+    pub(super) fn mesh_row(&self, mesh: usize) -> Option<usize> { self.mesh_rows.get(&mesh).copied() }
+
+    pub(super) fn is_scene_zero_row(&self, raw: usize) -> bool {
+        // 同一节点可出现在多个场景中。眼睛只对应当前已实例化的 Scene0 分支。
+        self.rows.first().is_some_and(|row| matches!(row.kind, Kind::Scene) && row.index == 0)
+            && raw < self.ends[0]
+    }
 
     pub(super) fn visible_at(&self, mut offset: usize) -> Option<usize> {
         if offset >= self.visible_len() { return None; }
@@ -92,6 +163,40 @@ impl Tree {
         true
     }
 
+    pub(super) fn start_branch_edit(&self, raw: usize, expand: bool) -> Option<BranchEdit> {
+        if raw == usize::MAX {
+            return (expand && !self.is_empty()).then_some(BranchEdit::Expand { start: 0, end: self.len() });
+        }
+        self.has_children(raw).then(|| if expand {
+            BranchEdit::Expand { start: raw, end: self.ends[raw] }
+        } else {
+            BranchEdit::CollapseOther { cursor: 0, keep: raw }
+        })
+    }
+
+    /// 展开目标的稳定父链并计算可见序号，沿用原区间树，跳过无关分支。
+    pub(super) fn reveal(&mut self, raw: usize) -> Option<usize> {
+        self.rows.get(raw)?;
+        let mut ancestor = self.parent(raw);
+        while let Some(parent) = ancestor {
+            if self.is_collapsed(parent) { self.toggle(parent); }
+            ancestor = self.parent(parent);
+        }
+        self.visible_position(raw)
+    }
+
+    pub(super) fn visible_position(&self, raw: usize) -> Option<usize> {
+        self.rows.get(raw)?;
+        let mut offset = 0;
+        let mut node = self.size + raw;
+        loop {
+            if self.cover[node] > 0 { return None; }
+            if node == 1 { return Some(offset); }
+            if node % 2 == 1 { offset += self.visible[node - 1]; }
+            node /= 2;
+        }
+    }
+
     fn set_hidden(&mut self, node: usize, start: usize, end: usize, from: usize, to: usize, hide: bool) {
         if to <= start || end <= from { return; }
         if from <= start && end <= to {
@@ -109,6 +214,39 @@ impl Tree {
     }
 }
 
+pub(super) enum BranchEdit {
+    Expand { start: usize, end: usize },
+    CollapseOther { cursor: usize, keep: usize },
+}
+
+impl BranchEdit {
+    pub(super) fn advance(&mut self, tree: &mut Tree) -> (bool, bool) {
+        let mut changed = false;
+        for _ in 0..crate::ui::gltf_browser::MAX_GLTF_SCENE_MESH_ROWS_PER_FRAME {
+            match self {
+                Self::Expand { start, end } => {
+                    let Some(raw) = tree.collapsed.range(*start..*end).next().copied() else { return (true, changed); };
+                    changed |= tree.toggle(raw);
+                    *start = raw + 1;
+                }
+                Self::CollapseOther { cursor, keep } => {
+                    let raw = *cursor;
+                    let Some(&end) = tree.ends.get(raw) else { return (true, changed); };
+                    // 只走保留节点的祖先与各级兄弟边界，整棵无关子树直接略过。
+                    if raw < *keep && *keep < end {
+                        if tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
+                        *cursor += 1;
+                    } else {
+                        if raw != *keep && tree.has_children(raw) && !tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
+                        *cursor = end;
+                    }
+                }
+            }
+        }
+        (false, changed)
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Document {
@@ -121,14 +259,14 @@ struct Document {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Scene {
-    name: String,
+    name: Name,
     nodes: Vec<usize>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Node {
-    name: String,
+    name: Name,
     children: Vec<usize>,
     mesh: Option<usize>,
     skin: Option<usize>,
@@ -137,14 +275,14 @@ struct Node {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Mesh {
-    name: String,
+    name: Name,
     primitives: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Skin {
-    name: String,
+    name: Name,
     joints: Vec<usize>,
 }
 
@@ -223,22 +361,16 @@ impl Build<'_> {
         rows: &mut Vec<Row>,
         kind: Kind,
         index: usize,
-        name: &str,
+        name: &Name,
         depth: usize,
     ) -> Result<(), String> {
         if rows.len() == MAX_ROWS || depth > MAX_DEPTH {
             return Err("GLB 结构超过 65536 行或 128 层的查看预算".into());
         }
-        // 名称保持原有 Unicode。去掉控制符并限制显示长度，防止单行占满侧栏布局。
-        let name = name
-            .chars()
-            .filter(|character| !character.is_control())
-            .take(192)
-            .collect();
         rows.push(Row {
             kind,
             index,
-            name,
+            name: name.clone(),
             depth,
         });
         Ok(())
@@ -338,14 +470,14 @@ impl Build<'_> {
             })
             .collect();
         if !loose.is_empty() {
-            Self::push(&mut self.rows, Kind::LooseNodes, 0, "", 0)?;
+            Self::push(&mut self.rows, Kind::LooseNodes, 0, &Name::default(), 0)?;
             self.walk(loose, 1, scene_count + 1)?;
         }
         if self.visited.contains(&0) {
             return Err("GLB 包含无法从父级访问的节点".into());
         }
         if self.meshes.contains(&false) || self.skins.contains(&false) {
-            Self::push(&mut self.rows, Kind::LooseAssets, 0, "", 0)?;
+            Self::push(&mut self.rows, Kind::LooseAssets, 0, &Name::default(), 0)?;
             for (index, item) in self.document.meshes.iter().enumerate() {
                 active(self.cancel)?;
                 if !self.meshes[index] {
@@ -409,6 +541,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn branch_edits_preserve_the_target_subtree_and_its_ancestors() {
+        let rows = [0, 1, 2, 1, 2, 0, 1].into_iter().enumerate()
+            .map(|(index, depth)| Row { kind: Kind::Node, index, depth, name: Name::default() }).collect();
+        let mut tree = Tree::new(rows, &AtomicBool::new(false)).unwrap();
+        tree.toggle(0);
+        tree.toggle(1);
+        let mut isolate = tree.start_branch_edit(3, false).unwrap();
+        assert_eq!(isolate.advance(&mut tree), (true, true));
+        assert_eq!((0..tree.visible_len()).filter_map(|index| tree.visible_at(index)).collect::<Vec<_>>(), [0, 1, 3, 4, 5]);
+
+        let mut expand = tree.start_branch_edit(0, true).unwrap();
+        assert_eq!(expand.advance(&mut tree), (true, true));
+        assert_eq!((0..tree.visible_len()).filter_map(|index| tree.visible_at(index)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        assert!(tree.is_collapsed(5), "展开只改变目标分支和其后代");
+    }
+
+    #[test]
     fn nested_folds_preserve_child_state_and_visible_order() {
         let cancel = AtomicBool::new(false);
         let rows = decode(br#"{
@@ -448,11 +597,26 @@ mod tests {
             [0, 1, 2, 2, 0, 1]
         );
         assert!(matches!(rows[0].kind, Kind::Scene));
-        assert_eq!(rows[0].name, "Main");
-        assert_eq!(rows[1].name, "Root");
+        assert_eq!(rows[0].name.source(), "Main");
+        assert_eq!(rows[1].name.source(), "Root");
         assert!(matches!(rows[2].kind, Kind::Mesh(1)));
         assert!(matches!(rows[3].kind, Kind::Joint));
         assert!(matches!(rows[5].kind, Kind::Skin(1)));
+    }
+
+    #[test]
+    fn viewport_selects_the_scene_zero_instance_of_a_shared_mesh() {
+        let cancel = AtomicBool::new(false);
+        let rows = decode(br#"{
+            "scenes":[{"nodes":[0,1]},{"nodes":[2]}],
+            "nodes":[{"mesh":0},{"mesh":0},{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]
+        }"#, &cancel).unwrap();
+        let tree = Tree::new(rows, &cancel).unwrap();
+        assert_eq!(tree.scene_mesh_row(0), Some(2));
+        assert_eq!(tree.scene_mesh_row(1), Some(4));
+        assert_eq!(tree.scene_mesh_row(2), None);
+        assert_eq!(tree.mesh_row(0), Some(2)); // 独立图元没有所属节点，定位到首个对应网格。
     }
 
     #[test]

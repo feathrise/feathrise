@@ -199,13 +199,14 @@ pub(crate) fn apply_layer_candidate(
     mut modes: ResMut<ViewportModeState>,
     mut multi_selection: Option<ResMut<crate::viewport::multi_select::PlacementSelectionSet>>,
     mut subscenes: Option<ResMut<crate::ui::subscenes::SubsceneEditorState>>,
-    water_source: (
+    sources: (
         Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
         Option<ResMut<crate::authoring::terrain_documents::TerrainDocumentTask>>,
         crate::ui::water_feature_list::WaterSourceSelectionGuard,
+        Option<Res<crate::ui::scene_objects::SceneObjectState>>,
     ), // 来源切换作为一个SystemParam组合，保持Bevy的16项系统参数预算。
 ) {
-    let (mut terrains, mut documents, mut source_guard) = water_source;
+    let (mut terrains, mut documents, mut source_guard, objects) = sources;
     // 与贴地推进同属Tasks但不是同一串行链；poll之后、apply之前的派生换代也须撤销旧空命中。
     state.invalidate_derived_pose(&session, domain.observed_generation, modes.selection_filter(&editor));
     if editor.suppress_world_pick_this_frame {
@@ -246,6 +247,7 @@ pub(crate) fn apply_layer_candidate(
         state.selected = None;
         state.selected_placement_hit = None;
         state.confirmed_viewport_selection = false;
+        state.viewport_tree_selection = None;
         editor.selected_current_portal_id = None; // 空命中同步取消玩法选择。
         boundary.clear_drag();
         portal.clear_click_sequence();
@@ -266,7 +268,7 @@ pub(crate) fn apply_layer_candidate(
         editor.status = "候选姿态已变化，请重新点击视口".into();
         return; // 所有候选行都依赖点击姿态，普通资产也不能绕过画布类型门确认旧命中。
     }
-    let author_index = if let Some(index) = candidate_index {
+    let mut author_index = if let Some(index) = candidate_index {
         let Some(candidate) = state.candidates.get(index).filter(|candidate| candidate.target == target) else { return; };
         candidate.author_index
     } else { state.selected_author_index };
@@ -308,6 +310,7 @@ pub(crate) fn apply_layer_candidate(
             state.continue_candidate_source(&session);
         }
     } // 同批候选只在完整资格核验后恢复其原槽；失败不能先改正式行、作者下标或画布。
+    let root_water = matches!(&target, LayerTarget::RootWater(..));
     if let LayerTarget::RootWater(kind, id) = &target {
         target = LayerTarget::Water(*kind, id.clone());
     }
@@ -322,7 +325,8 @@ pub(crate) fn apply_layer_candidate(
     if let LayerTarget::Placement(id) = &target {
         let allowed = browser.placement_record_index(id, session.placement_structure_revision)
             .and_then(|index| draft.placements.placements.get(index))
-            .is_some_and(|record| record.id == *id && record.editor.selectable());
+            .is_some_and(|record| record.id == *id
+                && crate::ui::scene_objects::effective_metadata(objects.as_deref(), &session, record).selectable());
         if !allowed { editor.status = "目标已隐藏、锁定或失效；请在场景树管理保护状态".into(); return; }
     }
     if let Some(selection) = multi_selection.as_mut() {
@@ -349,11 +353,18 @@ pub(crate) fn apply_layer_candidate(
                     let member = crate::viewport::multi_select::SelectedMember { id: id.clone(), index,
                         position };
                     let removing = state.additive && selection.contains(id);
-                    if let Err(error) = selection.click(member, state.additive, &session) { editor.status = error; return; }
+                    if let Err(error) = selection.click(member, state.additive, &session, objects.as_deref()) {
+                        editor.status = error;
+                        return;
+                    }
                     if selection.members.len() != 1 || removing {
                         state.selected_placement_hit = None;
                         state.confirmed_viewport_selection = false;
                         crate::viewport::multi_select::publish_primary(selection, &mut browser, &mut state);
+                        if candidate_index.is_some() {
+                            let primary = state.selected.clone();
+                            state.record_viewport_tree_selection(&draft.scene_id, None, primary, None);
+                        }
                         placement.clear_click_sequence();
                         sidebars.reveal_scene_properties(); // 增减选集也发布对象属性意图，残留资产选择不能夺回右栏。
                         editor.status = format!("已选择{}个普通资产；移动模式可整组拖动", selection.members.len()); return;
@@ -379,7 +390,8 @@ pub(crate) fn apply_layer_candidate(
             valid
         }
         LayerTarget::Subscene(id) => {
-            if let Some(record) = draft.manifest.subscenes.iter().find(|record| record.id.as_str() == id) {
+            if let Some((index, record)) = draft.manifest.subscenes.iter().enumerate().find(|(_, record)| record.id.as_str() == id) {
+                author_index = Some(index);
                 if let Some(subscenes) = subscenes.as_mut() { subscenes.scene_id = Some(draft.scene_id.clone()); subscenes.selected = Some(record.id.clone()); }
                 sidebars.reveal_scene_properties(); editor.status = format!("已选择子场景“{}”；整体移动或旋转，内部内容打开源场景编辑", record.label); true
             } else { false }
@@ -512,6 +524,7 @@ pub(crate) fn apply_layer_candidate(
         LayerTarget::Domain(id) => {
             // 角色自身负责隐藏、锁定与索引校验。
             if session.draft.as_ref().is_some_and(|draft| domain.snapshot_for(draft).is_some()) && domain.select_layer(id) {
+                author_index = domain.selection_info(DomainItemKind::Layer, id).and_then(|info| info.layer_index);
                 editor.status = domain.status.clone();
                 true
             } else {
@@ -549,6 +562,13 @@ pub(crate) fn apply_layer_candidate(
             boundary.clear_drag();
         } // 旧边界拖动身份同步释放。
         let canvas_terrain = draft.terrain_documents.active.as_ref().map(|active| active.definition.id.clone());
+        if candidate_index.is_some() {
+            // 根水和各私有画布可有同名作者层，定位要带上实际来源。
+            let terrain = if !root_water && matches!(&target, LayerTarget::Water(..) | LayerTarget::Vegetation(_) | LayerTarget::Surface(_)) {
+                canvas_terrain.as_ref()
+            } else { None };
+            state.record_viewport_tree_selection(&draft.scene_id, terrain, Some(target.clone()), author_index);
+        }
         if let LayerTarget::Boundary(id) = &target {
             session.selected_boundary_path = Some((draft.scene_id.clone(), id.clone())); // 记忆稳定路径，Inspect/松手清理拖动不丢正式选择。
         }

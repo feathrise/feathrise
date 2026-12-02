@@ -87,10 +87,12 @@ pub(crate) fn sync_multi_selection_ui(
         let shown = editor.open && selection.members.len() > 1;
         node.display = if shown { Display::Flex } else { Display::None };
         if shown && selection.is_changed() {
-            **text = format!(
-                "已选 {} 个普通资产 · W/E/R 整组变换 · Ctrl+C/V 跨场景复制粘贴 · Ctrl+D 复制 · Delete 删除",
-                selection.members.len()
-            );
+            let actions = if selection.viewport_eligible() {
+                "W/E/R 整组变换 · Ctrl+C/V 跨场景复制粘贴 · Ctrl+D 复制 · Delete 删除"
+            } else {
+                "可在场景树中批量管理"
+            };
+            **text = format!("已选 {} 个普通资产 · {actions}", selection.members.len());
         }
     }
 }
@@ -103,7 +105,9 @@ pub(crate) fn draw_multi_selection(
     nodes: Query<&ComputedNode, With<SceneEditorViewport>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
 ) {
-    if !editor.open || selection.members.len() < 2 || editor.selected_scene_id != selection.scene_id {
+    if !editor.open || selection.members.len() < 2 || !selection.viewport_eligible()
+        || editor.selected_scene_id != selection.scene_id
+    {
         return;
     }
     let (Some(viewport), Ok(node)) = (viewport, nodes.single()) else {

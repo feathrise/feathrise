@@ -97,11 +97,20 @@ pub enum SceneMenuAction {
     NewGlbPlane,
     NewPointLight,
     NewSpotLight,
+    ExpandDescendants,
+    CollapseOtherBranches,
+    BatchShow,
+    BatchHide,
+    BatchLock,
+    BatchUnlock,
+    BatchMoveFolder,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 24] = [
+    pub(super) const ALL: [Self; 31] = [
         Self::Focus,
+        Self::ExpandDescendants,
+        Self::CollapseOtherBranches,
         Self::RevealGlb,
         Self::NewGlbContent,
         Self::NewSceneAnimation,
@@ -125,7 +134,20 @@ impl SceneMenuAction {
         Self::DeleteSourceFolder,
         Self::Visibility,
         Self::Lock,
+        Self::BatchShow,
+        Self::BatchHide,
+        Self::BatchLock,
+        Self::BatchUnlock,
+        Self::BatchMoveFolder,
     ];
+
+    pub(super) fn is_branch(self) -> bool {
+        matches!(self, Self::ExpandDescendants | Self::CollapseOtherBranches)
+    }
+
+    pub(super) fn is_batch(self) -> bool {
+        matches!(self, Self::BatchShow | Self::BatchHide | Self::BatchLock | Self::BatchUnlock | Self::BatchMoveFolder)
+    }
 
     pub(super) fn is_blender(self) -> bool {
         self == Self::EditInBlender
@@ -156,20 +178,27 @@ impl SceneMenuAction {
     }
 
     pub(super) fn requests_name(self) -> bool {
-        matches!(self, Self::Rename | Self::RenameSourceNode | Self::NewPlacementFolder | Self::NewEmptyGlb | Self::NewSourceFolder)
+        matches!(self, Self::Rename | Self::RenameSourceNode | Self::NewPlacementFolder | Self::NewEmptyGlb | Self::NewSourceFolder | Self::BatchMoveFolder)
     }
 
-    pub(super) fn label(self, target: &SceneObjectTarget) -> &'static str {
+    pub(super) fn label(self, target: Option<&SceneObjectTarget>) -> &'static str {
         match self {
             Self::Focus => "聚焦到对象",
+            Self::ExpandDescendants => "展开全部子级",
+            Self::CollapseOtherBranches => "收起其他分支",
+            Self::BatchShow => "显示所选",
+            Self::BatchHide => "隐藏所选",
+            Self::BatchLock => "锁定所选",
+            Self::BatchUnlock => "解锁所选",
+            Self::BatchMoveFolder => "移动到文件夹…",
             Self::Rename | Self::RenameSourceNode => "重命名",
-            Self::Copy if !matches!(target.key, SceneObjectKey::Placement { .. }) => "复制副本",
+            Self::Copy if target.is_none_or(|target| !matches!(target.key, SceneObjectKey::Placement { .. })) => "复制副本",
             Self::Copy => "复制",
             Self::Delete | Self::DeleteSourceFolder | Self::DeleteGlbFile => "删除",
             Self::RemoveGlb => "移除",
-            Self::Visibility if target.hidden => "显示",
+            Self::Visibility if target.is_some_and(|target| target.hidden) => "显示",
             Self::Visibility => "隐藏",
-            Self::Lock if target.locked => "解锁",
+            Self::Lock if target.is_some_and(|target| target.locked) => "解锁",
             Self::Lock => "锁定",
             Self::EditInBlender => "在 Blender 编辑",
             Self::RevealGlb => "定位 GLB 文件",
@@ -180,7 +209,7 @@ impl SceneMenuAction {
             Self::NewPointLight => "点光源",
             Self::NewSpotLight => "聚光灯",
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
-            Self::NewSourceGlbAnimation if self.is_creation_child(target) => "动画",
+            Self::NewSourceGlbAnimation if target.is_some_and(|target| self.is_creation_child(target)) => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
             Self::NewPlacementFolder | Self::NewSourceFolder => "新建文件夹",
             Self::NewEmptyGlb => "新建空 GLB",
@@ -363,6 +392,7 @@ impl SceneObjectTarget {
     }
 
     fn supports(&self, action: SceneMenuAction) -> bool {
+        if action.is_branch() || action.is_batch() { return false; }
         if action.is_local_light() {
             return crate::authoring::local_lights::AVAILABLE && matches!(self.key, SceneObjectKey::MainSceneGlb);
         }
@@ -447,6 +477,9 @@ impl SceneObjectTarget {
     pub(crate) fn allows(&self, action: SceneMenuAction) -> bool {
         self.supports(action)
             && match action {
+                SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseOtherBranches
+                | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
+                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
@@ -477,9 +510,53 @@ impl SceneObjectTarget {
 }
 
 #[derive(Clone)]
-pub(super) struct MenuTarget {
+pub(super) struct SceneMenuRow {
     pub row: Entity,
     pub object: SceneObjectTarget,
+}
+
+#[derive(Clone)]
+pub(super) enum MenuTarget {
+    Author { source: SceneMenuRow, branch: bool },
+    Batch { source: SceneMenuRow, branch: bool, target: super::batch::BatchTarget },
+    Asset { row: Entity, binding: (u64, usize), branch: bool, selected: Option<std::sync::Arc<Vec<usize>>> },
+}
+
+impl MenuTarget {
+    pub(super) fn author(row: Entity, object: SceneObjectTarget) -> Self {
+        Self::Author { source: SceneMenuRow { row, object }, branch: false }
+    }
+
+    pub(super) fn source(&self) -> Option<&SceneMenuRow> {
+        match self {
+            Self::Author { source, .. } | Self::Batch { source, .. } => Some(source),
+            Self::Asset { .. } => None,
+        }
+    }
+
+    pub(super) fn shows(&self, action: SceneMenuAction, session: &EditorAuthoringSession, creation: bool) -> bool {
+        match self {
+            Self::Author { source, branch } | Self::Batch { source, branch, .. } if action.is_branch() =>
+                *branch && !creation
+                    && (source.object.key != SceneObjectKey::MainSceneGlb || action == SceneMenuAction::ExpandDescendants),
+            Self::Author { source, .. } => action.is_creation_child(&source.object) == creation
+                && source.object.menu_has(action, session),
+            Self::Batch { .. } => !creation && action.is_batch(),
+            Self::Asset { binding, branch, selected, .. } => !creation
+                && if action.is_branch() {
+                    *branch && (binding.1 != usize::MAX || action == SceneMenuAction::ExpandDescendants)
+                } else {
+                    selected.is_some() && matches!(action, SceneMenuAction::BatchShow | SceneMenuAction::BatchHide)
+                },
+        }
+    }
+
+    pub(super) fn allows(&self, action: SceneMenuAction) -> bool {
+        match self {
+            Self::Author { source, .. } if !action.is_branch() => source.object.allows(action),
+            _ => true, // 菜单项展示已按目标类型判定；分支仅修改当前视图。
+        }
+    }
 }
 
 #[derive(Clone)]

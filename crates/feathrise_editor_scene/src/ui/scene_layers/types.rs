@@ -19,7 +19,7 @@ pub(super) struct PendingFocus {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum LayerList {
+pub(in crate::ui) enum LayerList {
     #[default]
     Water,
     Vegetation,
@@ -68,7 +68,7 @@ impl LayerList {
         }
     }
 
-    pub(super) fn count(self, draft: &EditorSceneDraft, inventory: &LayerInventory, domain: Option<&crate::game_authoring::scene_interaction::SceneInteractionState>) -> usize {
+    pub(in crate::ui) fn count(self, draft: &EditorSceneDraft, inventory: &LayerInventory, domain: Option<&crate::game_authoring::scene_interaction::SceneInteractionState>) -> usize {
         match self {
             Self::Water => inventory.count(true),
             Self::Vegetation => inventory.count(false),

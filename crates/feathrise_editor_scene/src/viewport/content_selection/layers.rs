@@ -2,7 +2,7 @@
 
 use super::super::modes::SelectionFilter;
 use bevy::{prelude::*, tasks::Task}; // 会话数据与非阻塞任务句柄。
-use feathrise_scene_content::SceneId; // 防止跨场景同名层串选。 // 与视口筛选按钮共用唯一类型。
+use feathrise_scene_content::{SceneId, TerrainId}; // 防止跨场景、同名作者层串选。
 
 #[derive(Clone, Debug, PartialEq, Eq)] // 作者ID而非预设ID构成单选身份。
 pub(crate) enum LayerTarget {
@@ -16,6 +16,15 @@ pub(crate) enum LayerTarget {
     Domain(String),  // 角色作者层。
     Water(crate::types::WaterAuthoringFeatureKind, String), // 水域类别与稳定作者ID共同构成身份。
     RootWater(crate::types::WaterAuthoringFeatureKind, String), // 根水候选始终冻结根来源；正式采用恢复根槽后转为原Water身份。
+}
+
+/// 仅由视口确认选择发布，由场景树消费同一正式对象与作者来源。
+pub(crate) struct ViewportTreeSelection {
+    pub revision: u64,
+    pub scene_id: SceneId,
+    pub terrain: Option<TerrainId>,
+    pub target: LayerTarget,
+    pub author_index: Option<usize>,
 }
 
 #[derive(Clone, Debug)] // 完整后台候选不会携带ECS借用。
@@ -78,6 +87,8 @@ pub struct LayerCandidateState {
     pub(super) confirmed_viewport_selection: bool, // 正式来源独立于临时列表；派生失效后整实例选择不能降为场景树叶片。
     pub(crate) selected: Option<LayerTarget>, // 正式选中的作者层。
     pub(crate) selection_revision: u64, // 明确点击确认才递增，区分同一对象再次选择与稳定帧/悬停。
+    pub(super) viewport_tree_selection: Option<ViewportTreeSelection>,
+    pub(super) viewport_tree_revision: u64,
     pub(crate) hover: Option<LayerTarget>,    // 候选悬停仅覆盖视觉，不改正式选择。
     pub(crate) pointer_over_ui: bool,         // 点击候选控件不穿透视口。
     pub(crate) selected_author_index: Option<usize>, // 与正式选中ID一同发布。
@@ -103,6 +114,20 @@ pub struct LayerCandidateState {
 }
 
 impl LayerCandidateState {
+    pub(crate) fn viewport_tree_selection(&self) -> Option<&ViewportTreeSelection> {
+        self.viewport_tree_selection.as_ref()
+    }
+
+    /// 保留最后一次真实选择；悬停、属性刷新和树直选都不会产生定位票据。
+    pub(in crate::viewport) fn record_viewport_tree_selection(
+        &mut self, scene_id: &SceneId, terrain: Option<&TerrainId>, target: Option<LayerTarget>, author_index: Option<usize>,
+    ) {
+        self.viewport_tree_revision = self.viewport_tree_revision.wrapping_add(1);
+        self.viewport_tree_selection = target.map(|target| ViewportTreeSelection {
+            revision: self.viewport_tree_revision, scene_id: scene_id.clone(), terrain: terrain.cloned(), target, author_index,
+        });
+    }
+
     /// 实际外部消费者只需要判断所选类别，不开放普通场景候选、网格和水域内部格式。
     pub fn is_domain_selected(&self) -> bool { matches!(self.selected, Some(LayerTarget::Domain(_))) }
     /// 视口水位预览只续接自己的数值修订，真实换选票据保持不变，迟到候选仍由旧修订拒收。
@@ -177,7 +202,7 @@ impl LayerCandidateState {
     /// 场景树直选作者对象时同步完整身份，旧视口查询不得覆盖新的属性目标。
     pub(crate) fn confirm_tree_author(&mut self, target: LayerTarget, index: Option<usize>,
         session: &crate::authoring::EditorAuthoringSession, generation: u64, filter: SelectionFilter) {
-        self.clear();
+        self.clear_for_scene_tree();
         let Some(draft) = session.draft.as_ref() else { return; };
         self.identity = Some(Identity { scene_id: draft.scene_id.clone(), revision: session.revision,
             placement_derived_pose_revision: session.placement_derived_pose_revision,
@@ -204,7 +229,7 @@ impl LayerCandidateState {
         self.canvas_terrain = draft.terrain_documents.active.as_ref().map(|active| active.definition.id.clone());
     } // 列表、原来源、命中点、精确资产命中和分页均属于原点击，不能随换槽被clear抹掉。
     pub(crate) fn confirm_terrain(&mut self, id: &feathrise_scene_content::TerrainId, index: usize) {
-        self.clear(); self.selected = Some(LayerTarget::TerrainObject(id.as_str().to_owned()));
+        self.clear_for_scene_tree(); self.selected = Some(LayerTarget::TerrainObject(id.as_str().to_owned()));
         self.selected_author_index = Some(index); self.selection_revision = self.selection_revision.wrapping_add(1);
     }
     /// 画布载入换代只淘汰未确认点击与旧候选，保留同一正式网格；后台载入不是新的选择确认。
@@ -281,7 +306,7 @@ impl LayerCandidateState {
     }
     pub(crate) fn confirm_subscene(&mut self, id: &feathrise_scene_content::SceneInstanceId,
         session: &crate::authoring::EditorAuthoringSession, generation: u64, filter: SelectionFilter) {
-        self.clear(); // 目录点击也换票据，迟到的空白点击不能取消刚确认的子场景。
+        self.clear_for_scene_tree(); // 目录点击也换票据，迟到的空白点击不能取消刚确认的子场景。
         let Some(draft) = session.draft.as_ref().filter(|draft| draft.manifest.subscenes.iter().any(|record| &record.id == id)) else { return; };
         self.identity = Some(Identity { scene_id: draft.scene_id.clone(), revision: session.revision,
             placement_derived_pose_revision: session.placement_derived_pose_revision,
@@ -306,6 +331,7 @@ impl LayerCandidateState {
         self.has_viewport_candidates() || self.confirmed_viewport_selection
     }
     pub(crate) fn clear_for_scene_tree(&mut self) {
+        self.viewport_tree_selection = None; // 树明确换选立即接管，不让一条尚未滚动的视口请求迟到。
         self.clear(); // 明确的场景树点击即使身份相同也接管选择。
     }
     pub(crate) fn selection_ticket(&self) -> u64 { self.ticket }

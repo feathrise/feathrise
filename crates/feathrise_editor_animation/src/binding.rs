@@ -77,10 +77,8 @@ impl GltfExtensionHandler for RecordEmbeddedNodes {
     }
 
     fn on_gltf_node(&mut self, _: &mut LoadContext<'_>, node: &gltf::Node, entity: &mut EntityWorldMut) {
-        if self.index_model_nodes {
-            // 同名节点在 GLB 内合法。加载时记录原索引，预览可精确匹配而不用按名字猜测。
-            entity.insert(EmbeddedNodeIndex(node.index()));
-        }
+        // 普通预览定位、显隐和动画共用原节点索引。同名节点可以各自操作。
+        entity.insert(EmbeddedNodeIndex(node.index()));
     }
 
     fn on_scene_completed(&mut self, _: &mut LoadContext<'_>, scene: &gltf::Scene, root: Entity, world: &mut World) {

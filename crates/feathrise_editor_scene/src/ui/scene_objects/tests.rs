@@ -39,6 +39,7 @@ fn pending(
         derived_pose_revision: session.placement_derived_pose_revision,
         targets,
         action,
+        tree_eye: None,
         name: "村口路灯".into(),
         group: "村口".into(),
         flag: true,
@@ -172,6 +173,86 @@ fn apply_management(request: &mut PendingManagement, session: &mut EditorAuthori
     let browser = EditorGltfBrowserState::default();
     state.publish_metadata(session, batch);
     while state.busy() { state.write_metadata(session, &browser, None); }
+}
+
+#[test]
+fn placement_batch_rejects_stale_tail_before_any_member_is_changed() {
+    use super::{PlacementBatchAction, queue_placement_batch};
+
+    let count = super::metadata::METADATA_PER_FRAME + 1;
+    let mut session = session(count, "");
+    let mut members = (0..count).map(|index| (index, format!("object-{index}"))).collect::<Vec<_>>();
+    members.last_mut().unwrap().1 = "已失效".into();
+    let mut state = SceneObjectState::default();
+    let browser = EditorGltfBrowserState::default();
+    assert!(queue_placement_batch(&mut state, &session, &browser, &members,
+        PlacementBatchAction::MoveFolder("目标".into())).is_err());
+    assert!(state.pending.is_none(), "输入不存在的文件夹不会创建隐式分组");
+    Arc::make_mut(&mut session.draft.as_mut().unwrap().object_folders).insert("目标".into());
+    queue_placement_batch(&mut state, &session, &browser, &members, PlacementBatchAction::MoveFolder("目标".into())).unwrap();
+    let request = state.pending.as_mut().unwrap();
+    assert!(!advance_management(request, &session).unwrap());
+    assert!(advance_management(request, &session).is_err());
+    let records = &session.draft.as_ref().unwrap().placements.placements;
+    assert!(records.iter().all(|record| record.editor.group.is_empty()));
+    assert!(session.undo.is_empty());
+}
+
+#[test]
+fn scene_placement_visibility_isolates_real_selection_then_shows_all() {
+    use super::{PlacementVisibilityAction, queue_scene_placement_visibility};
+
+    let mut session = session(3, "");
+    Arc::make_mut(&mut session.draft.as_mut().unwrap().placements.placements[1].editor).hidden = true;
+    let mut editor = SceneEditorState { open: true, selected_scene_id: Some(session.draft.as_ref().unwrap().scene_id.clone()), ..default() };
+    for (action, expected) in [
+        (PlacementVisibilityAction::IsolatePlacement { index: 1, id: "object-1".into() }, [true, false, true]),
+        (PlacementVisibilityAction::All(false), [false; 3]),
+    ] {
+        let mut state = SceneObjectState::default();
+        queue_scene_placement_visibility(&mut state, &session, action, None).unwrap();
+        let request = state.pending.as_mut().unwrap();
+        assert!(advance_management(request, &session).unwrap());
+        apply_management(request, &mut session, &mut editor);
+        let records = &session.draft.as_ref().unwrap().placements.placements;
+        assert_eq!(records.iter().map(|record| record.editor.hidden).collect::<Vec<_>>(), expected);
+    }
+    assert_eq!(session.undo.len(), 2);
+}
+
+#[test]
+fn whole_scene_eye_updates_layers_only_when_placement_management_adopts() {
+    use super::{PlacementVisibilityAction, queue_scene_placement_visibility};
+    use crate::ui::{
+        gltf_browser::{SceneTreeEyeUpdate, TreeEyePress},
+        scene_context_menu::{SceneObjectKey, SceneObjectTarget},
+        scene_layers::{SceneLayerEyeTarget, SceneLayerEyesRequest},
+    };
+
+    for stale in [false, true] {
+        let mut app = app(0, "");
+        app.init_resource::<TreeEyePress>().init_resource::<SceneLayerEyesRequest>();
+        app.world_mut().resource_scope(|world, session: Mut<EditorAuthoringSession>| {
+            let target = SceneObjectTarget {
+                scene_id: session.draft.as_ref().unwrap().scene_id.clone(),
+                revision: session.revision,
+                key: SceneObjectKey::PlacementTreeRoot,
+                name: "主场景".into(),
+                hidden: false,
+                locked: false,
+                copyable: false,
+            };
+            let update = SceneTreeEyeUpdate { target, layer: SceneLayerEyeTarget::All(true), suppressed: true };
+            let mut state = world.resource_mut::<SceneObjectState>();
+            queue_scene_placement_visibility(&mut state, &session, PlacementVisibilityAction::All(true), Some(update)).unwrap();
+        });
+        assert!(app.world().resource::<SceneLayerEyesRequest>().0.is_none());
+        if stale { app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1; }
+        app.update();
+        let eyes = &app.world().resource::<SceneLayerEyesRequest>().0;
+        assert_eq!(matches!(eyes, Some((_, SceneLayerEyeTarget::All(true)))), !stale);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    }
 }
 
 #[test]

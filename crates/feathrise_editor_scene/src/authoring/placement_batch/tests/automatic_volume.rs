@@ -186,7 +186,7 @@ fn automatic_volume_click_and_shift_click_keep_the_previous_ordinary_selection()
         select_rectangle(&mut app, node, &volume);
         let result = app.world_mut().resource_scope(|world, mut selection: Mut<PlacementSelectionSet>| {
             selection.click(SelectedMember { id: volume.id.clone(), index: 1, position: volume.translation.into() },
-                additive, world.resource::<EditorAuthoringSession>())
+                additive, world.resource::<EditorAuthoringSession>(), None)
         });
         assert!(result.is_err(), "真实候选收编接口同样拒绝自动层，不能借普通单击或Shift追加恢复编辑资格");
         let selection = app.world().resource::<PlacementSelectionSet>();

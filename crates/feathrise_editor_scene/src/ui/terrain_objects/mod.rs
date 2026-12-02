@@ -109,7 +109,6 @@ pub(crate) fn install(app: &mut bevy::prelude::App) {
             .before(crate::viewport::select_editor_viewport_content)
             .in_set(crate::SceneEditorSystemSet::Cursor))
         .init_resource::<resources::NameInputBinding>()
-        .init_resource::<feathrise_scene::TerrainObjectEditorVisibility>()
         .init_resource::<bevy::input_focus::InputFocus>()
         .add_message::<feathrise_editor_ui::NumericInputSetValue>()
         .add_systems(Update, scene_menu::input.after(crate::ui::scene_context_menu::SceneMenuDispatch)

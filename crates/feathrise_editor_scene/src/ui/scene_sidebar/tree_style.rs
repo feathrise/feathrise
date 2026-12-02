@@ -129,18 +129,25 @@ pub(crate) enum TreeRowToggle {
     Lock,
 }
 
+#[derive(Component, Clone, Copy)]
+pub(crate) struct TreeToggleControl(pub TreeRowToggle);
+
 impl TreeRowToggle {
     pub(crate) const ALL: [Self; 3] = [Self::Participation, Self::Visibility, Self::Lock];
+
+    pub(crate) fn tooltip(self) -> TooltipAction {
+        match self {
+            Self::Participation => TooltipAction::SceneTreeParticipation,
+            Self::Visibility => TooltipAction::SceneTreeVisibility,
+            Self::Lock => TooltipAction::SceneTreeLock,
+        }
+    }
 }
 
 /// 场景树各对象共用固定按钮尺寸、提示和图标，由各列表绑定自己的作者目标。
 pub(crate) fn tree_toggle_button(toggle: TreeRowToggle) -> impl Scene {
-    let tooltip = match toggle {
-        TreeRowToggle::Participation => TooltipAction::SceneTreeParticipation,
-        TreeRowToggle::Visibility => TooltipAction::SceneTreeVisibility,
-        TreeRowToggle::Lock => TooltipAction::SceneTreeLock,
-    };
-    bsn! { InteractionButton EditorTooltipTarget(tooltip)
+    let tooltip = toggle.tooltip();
+    bsn! { InteractionButton EditorTooltipTarget(tooltip) ~{TreeToggleControl(toggle)}
         Node { width: px(18), height: px(21), flex_shrink: 0.0, border: px(0),
             border_radius: BorderRadius::all(px(3)), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK) }

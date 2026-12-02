@@ -17,7 +17,9 @@ use crate::ui::scene_context_menu::SceneObjectRow;
 use crate::ui::scene::FONT_PATH; // 复用主编辑器字体常量。
 use crate::ui::scene_sidebar::{
     TREE_BRANCH_GAP, TREE_CAPTION_GAP, TREE_ICON_SIZE, TREE_ROOT_BORDER, tree_object_branch_button, tree_root_row_left,
+    TreeRowToggle, tree_toggle_button, tree_toggle_icon,
 };
+use super::PlacementTreeToggle;
 
 #[derive(Component, Clone, Default)]
 pub(crate) struct SceneTreeRootRow;
@@ -39,6 +41,7 @@ pub(super) fn gltf_row_icon() -> impl Scene {
 pub(crate) fn scene_tree_root_row() -> impl Scene {
     let row = SceneEditorGltfBrowserRow { slot: 0, entry_index: None, entries_revision: 0, main_glb: None };
     bsn! { SceneTreeRootRow ~{Name::new("主场景根")} InteractionButton SceneObjectRow::default() bevy::ui::RelativeCursorPosition::default()
+        ~{crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::SceneTreeName)}
         ~{row} crate::ui::asset_preview::gltf_tree::Slot::default()
         Node { display: Display::None, width: percent(100), min_width: px(0), height: px(25), flex_shrink: 0.0,
             padding: UiRect { left: tree_root_row_left(), right: px(5), ..UiRect::ZERO }, align_items: AlignItems::Center, column_gap: px(TREE_BRANCH_GAP),
@@ -50,10 +53,14 @@ pub(crate) fn scene_tree_root_row() -> impl Scene {
             Node { align_items: AlignItems::Center, column_gap: px(TREE_CAPTION_GAP), flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }
             Children [
                 @gltf_row_icon()--
-                SceneEditorGltfBrowserRowText Text("") Pickable::IGNORE TextLayout::no_wrap()
+                SceneEditorGltfBrowserRowText crate::ui::tooltips::SceneTreeName Text("") Pickable::IGNORE TextLayout::no_wrap()
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
                 TextColor(colors::TEXT_ACCENT) Node { min_width: px(0), overflow: Overflow::clip_x() }
-            ]
+            ]--
+            @tree_toggle_button(TreeRowToggle::Visibility) ~{PlacementTreeToggle::new(TreeRowToggle::Visibility)}
+                ~{Name::new("主场景显示")} bevy::ui::InteractionDisabled
+                Children [@tree_toggle_icon()]--
+            Node { width: px(18), height: px(21), flex_shrink: 0.0 } Pickable::IGNORE
         ]
     }
 }

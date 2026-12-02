@@ -30,6 +30,10 @@ mod opening; // 列表和缩略图双击都按路径打开/激活多文件标签
 pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，共用整篇草稿和显式受检保存。
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
 mod model; // 模型专层隔离、固定预算包围盒扫描和自适应取景。
+pub(in crate::ui) mod tree_eyes;
+#[cfg(feature = "validation")]
+pub(crate) use tree_eyes::AssetTreeEyes;
+mod model_selection; // 普通 GLB 的真实网格命中接入公共树定位。
 mod navigation; // 二维图片的鼠标手势与视图应用。
 mod presentation; // 仅按预览状态变更原位更新固定UI节点。
 pub(crate) mod resources; // 独立导航状态不触发资产重新加载或扫描。
@@ -61,6 +65,7 @@ pub(crate) use sidebar::{asset_properties_page, assets_page};
 #[cfg(test)]
 pub(crate) use sidebar::install_snapshot_presentation;
 pub(crate) use types::AssetPreviewState; // 摆放工具只读取当前预览的Scene0或primitive稳定目标。
+pub(crate) use model_selection::AssetViewportTreeSelection;
 pub(crate) use documents::DocumentState; // 文字编辑独占本页快捷键，格式识别由资产目录统一维护。
 pub(crate) use documents::OpenProjectDocument;
 pub(crate) use documents::DocumentMinimapState; // 中央小场景与世界编辑共用鼠标及滚轮所有权。
@@ -103,6 +108,7 @@ pub(crate) fn install(app: &mut App) {
     weights::install(app);
     documents::install(app);
     gltf_tree::install(app);
+    model_selection::install(app);
     tab_menu::install(app);
     sidebar::install(app);
     sidebar::install_details(app);

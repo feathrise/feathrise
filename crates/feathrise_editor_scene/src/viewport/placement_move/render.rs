@@ -63,7 +63,7 @@ pub(crate) fn draw_placement_move(
     let pointer = relative.normalized.map(|point| point * size);
     let mut canvas = foreground.canvas(size);
     if let Some(selection) = multi_selection.as_ref().filter(|selection| selection.members.len() > 1) {
-        if selection.ready_for(&session) || state.group.is_some() {
+        if selection.ready_for_viewport(&session) || state.group.is_some() {
             PlacementGizmo {
                 camera, origin: selection.center + state.group_delta(), basis: Mat3::IDENTITY,
                 active: state.group.as_ref().map(|group| group.handle).or(state.hover),

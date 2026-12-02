@@ -13,6 +13,9 @@ pub(crate) type WaterLayerEyes = Arc<BTreeMap<Option<TerrainId>, BTreeSet<String
 #[derive(Resource, Default)]
 pub(crate) struct LayerCategoryVisibility {
     categories: HashMap<SceneId, [bool; 2]>,
+    from_root: HashMap<SceneId, [bool; 2]>,
+    still_only: BTreeSet<SceneId>,
+    hidden_subscenes: BTreeSet<SceneId>,
     water: HashMap<SceneId, WaterLayerEyes>,
     water_revision: u64,
 }
@@ -26,6 +29,53 @@ impl LayerCategoryVisibility {
         let flags = self.categories.entry(scene.clone()).or_default();
         flags[usize::from(vegetation)] ^= true;
         if *flags == [false; 2] { self.categories.remove(scene); }
+        self.clear_root_flag(scene, vegetation);
+    }
+
+    pub(super) fn set_categories(&mut self, scene: &SceneId, hidden: [bool; 2]) {
+        if hidden == [false; 2] {
+            self.categories.remove(scene);
+            self.from_root.remove(scene);
+        } else {
+            self.categories.insert(scene.clone(), hidden);
+            self.from_root.insert(scene.clone(), hidden);
+        }
+    }
+
+    pub(crate) fn root_hides(&self, scene: &SceneId, vegetation: bool) -> bool {
+        self.from_root.get(scene).is_some_and(|flags| flags[usize::from(vegetation)])
+    }
+
+    fn clear_root_flag(&mut self, scene: &SceneId, vegetation: bool) {
+        if let Some(flags) = self.from_root.get_mut(scene) {
+            flags[usize::from(vegetation)] = false;
+            if *flags == [false; 2] { self.from_root.remove(scene); }
+        }
+    }
+
+    pub(super) fn reveal_root_member(&mut self, scene: &SceneId, vegetation: bool) {
+        if self.root_hides(scene, vegetation) { self.toggle(scene, vegetation); }
+    }
+
+    pub(super) fn set_still_only(&mut self, scene: &SceneId, only: bool) {
+        let changed = if only { self.still_only.insert(scene.clone()) } else { self.still_only.remove(scene) };
+        if changed { self.water_revision = self.water_revision.wrapping_add(1); }
+    }
+
+    pub(crate) fn still_only(&self, scene: &SceneId) -> bool { self.still_only.contains(scene) }
+
+    pub(super) fn set_subscenes_hidden(&mut self, scene: &SceneId, hidden: bool) {
+        if hidden { self.hidden_subscenes.insert(scene.clone()); }
+        else { self.hidden_subscenes.remove(scene); }
+    }
+
+    pub(crate) fn subscenes_hidden(&self, scene: &SceneId) -> bool { self.hidden_subscenes.contains(scene) }
+
+    pub(super) fn replace_water_eyes(&mut self, scene: &SceneId, eyes: WaterLayerEyes) -> Option<WaterLayerEyes> {
+        if eyes.is_empty() && !self.water.contains_key(scene) { return None; }
+        self.water_revision = self.water_revision.wrapping_add(1);
+        if eyes.is_empty() { self.water.remove(scene) }
+        else { self.water.insert(scene.clone(), eyes) }
     }
 
     pub(crate) fn water_hidden(&self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str) -> bool {

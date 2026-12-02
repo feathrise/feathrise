@@ -393,6 +393,8 @@ fn scene_layers_real_pointer_selects_and_focuses_water_vegetation_and_domain() {
             .target
             .as_ref()
             .unwrap()
+            .source()
+            .unwrap()
             .object;
         assert_eq!(
             app.world().get::<SceneObjectRow>(row).unwrap().0.as_ref(),

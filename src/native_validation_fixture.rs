@@ -280,6 +280,7 @@ fn read_sample_placements(assets: &Path) -> Result<feathrise_scene_content::Scen
 
 /// 两个同源 GLB 分开放置，原树的组定位必须取到成员之间的范围中心。
 fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(), String> {
+    let follow = std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow");
     let mut placements = read_sample_placements(assets)?;
     let source = placements.placements.iter_mut().find(|record| record.id == "sample-model")
         .ok_or("场景树夹具缺少样例 GLB")?;
@@ -288,14 +289,18 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         source.translation[0] = 5.0;
         source.building_preset_id = None;
     }
+    if follow { std::sync::Arc::make_mut(&mut source.editor).name = "QXZ 查找样例".into(); }
     let source = source.clone();
-    for (index, x) in [24.0, 36.0].into_iter().enumerate() {
+    // 跟随专项在同一子文件夹保留两个不同位置的成员，后续真实测试范围选取和整笔移动。
+    for (index, x) in [24.0, 36.0, 48.0].into_iter().take(if follow { 3 } else { 2 }).enumerate() {
         let mut member = source.clone();
         member.id = format!("scene-tree-group-{index}");
         member.translation = [x, 2.0, 12.0];
         member.height_mode = feathrise_scene_content::ScenePlacementHeightMode::FixedHeight;
         member.building_preset_id = None; // 本组使用普通 GLB，无需示例建筑的五点地基。
-        std::sync::Arc::make_mut(&mut member.editor).group = "验收组".to_owned();
+        let editor = std::sync::Arc::make_mut(&mut member.editor);
+        editor.group = if follow && index != 1 { "定位子文件夹" } else { "验收组" }.into();
+        if follow { editor.name = format!("验收定位对象 {index}"); }
         placements.placements.push(member);
     }
     write_sample_scene_glb(assets, &placements, None)?;
@@ -305,7 +310,15 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         let bytes = read_small(&path)?;
         let mut glb = bevy::gltf::gltf::Glb::from_slice(&bytes).map_err(|error| error.to_string())?;
         let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
-        document["extras"]["feathrise_object_folders"] = json!(["验收目标"]);
+        if follow {
+            // 空文件夹让目标位于首屏下方，避免为验收占用多余的渲染实体。
+            let mut folders = (0..48).map(|i| format!("{i:02}-定位验收填充")).collect::<Vec<_>>();
+            folders.extend(["定位父文件夹".into(), "定位子文件夹".into()]);
+            document["extras"]["feathrise_object_folders"] = json!(folders);
+            document["extras"]["feathrise_object_folder_parents"] = json!({"定位子文件夹":"定位父文件夹"});
+        } else {
+            document["extras"]["feathrise_object_folders"] = json!(["验收目标"]);
+        }
         glb.json = std::borrow::Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
         fs::write(path, glb.to_vec().map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
     }
