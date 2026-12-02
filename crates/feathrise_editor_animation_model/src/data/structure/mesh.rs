@@ -20,6 +20,23 @@ pub struct MeshGeometry {
 }
 
 impl GlbStructure {
+    /// 独立 GLB 的形态键选择使用原图元的局部坐标和三角拓扑。
+    pub fn primitive_geometry(&self, node: usize, primitive: usize) -> Result<(Vec<Vec3>, Vec<u32>), String> {
+        let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
+        let primitive = object_at(object_at(&self.json, "meshes", mesh)?, "primitives", primitive)?;
+        if primitive.pointer("/extensions/KHR_draco_mesh_compression").is_some() {
+            return Err("当前图元的 Draco 压缩几何无法用于形态键选择".into());
+        }
+        let position = index_field(&primitive["attributes"], "POSITION")?;
+        let accessor = object_at(&self.json, "accessors", position)?;
+        self.buffer_view(accessor)?;
+        let positions = read_accessor(&self.json, std::slice::from_ref(&self.binary), position, 3)?
+            .chunks_exact(3).map(Vec3::from_slice).collect::<Vec<_>>();
+        let mode = primitive.get("mode").map(index_value).transpose()?.unwrap_or(4);
+        let indices = self.triangle_indices(primitive, positions.len(), mode as u64)?;
+        Ok((positions, indices))
+    }
+
     /// 直接读取访问器元数据，不为显示属性解码整份网格。
     pub fn mesh_geometry(&self, index: usize) -> Option<MeshGeometry> {
         let mesh = self.node(index).ok()?.mesh?;
@@ -174,7 +191,11 @@ impl GlbStructure {
                 *accessor = json!(replacement);
             }
             if mirrored && let mode @ 4..=6 = primitive["mode"].as_u64().unwrap_or(4) {
-                let indices = self.triangle_indices(primitive, vertex_count, mode)?;
+                // 镜像消去节点行列式的负号，同时翻转绕序和切线手性以保留剔除与法线贴图。
+                let mut indices = self.triangle_indices(primitive, vertex_count, mode)?;
+                for triangle in indices.chunks_exact_mut(3) {
+                    triangle.swap(1, 2);
+                }
                 primitive["indices"] = json!(append_indices(&mut draft, &mut binary, &indices)?);
                 primitive["mode"] = json!(4);
             }
@@ -274,26 +295,22 @@ impl GlbStructure {
         if indices.iter().any(|&index| index as usize >= vertices) || indices.len() < 3 {
             return Err("GLB 三角索引越界或不完整".into());
         }
-        // 镜像消去节点行列式的负号，同时翻转绕序和切线手性以保留剔除与法线贴图。
         Ok(match mode {
-            4 if indices.len() % 3 == 0 => indices
-                .chunks_exact(3)
-                .flat_map(|i| [i[0], i[2], i[1]])
-                .collect(),
+            4 if indices.len() % 3 == 0 => indices,
             5 => indices
                 .windows(3)
                 .enumerate()
                 .flat_map(|(step, i)| {
                     if step % 2 == 0 {
-                        [i[0], i[2], i[1]]
+                        [i[0], i[1], i[2]]
                     } else {
-                        [i[1], i[2], i[0]]
+                        [i[1], i[0], i[2]]
                     }
                 })
                 .collect(),
             6 => indices[1..]
                 .windows(2)
-                .flat_map(|i| [indices[0], i[1], i[0]])
+                .flat_map(|i| [indices[0], i[0], i[1]])
                 .collect(),
             _ => return Err("GLB 三角索引数量不完整".into()),
         })

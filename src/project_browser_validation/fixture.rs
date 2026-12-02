@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 pub(super) const MOTIONS: &str = "motions.glb";
 pub(super) const STATIC: &str = "roles/nested/static.glb";
 pub(super) const HERO: &str = "roles/nested/hero.glb";
+pub(super) const AUTHOR: &str = "roles/nested/z-author.glb";
 const FILES: &[&str] = &[MOTIONS, STATIC, HERO, "swatch.png", "beep.wav", "sample.avi"];
 const MODEL_JOINTS: usize = 49;
 const MOTION_NODES: usize = 66;
@@ -16,8 +17,8 @@ pub(crate) fn prepare(assets: &Path) -> Result<BTreeMap<String, String>, String>
         fs::create_dir_all(assets.join(folder)).map_err(|error| error.to_string())?;
     }
     for (path, bytes) in [
-        (HERO, model(true)),
-        (STATIC, model(false)),
+        (HERO, model(true, false)),
+        (STATIC, model(false, false)),
         (MOTIONS, motions()),
         ("swatch.png", include_bytes!("../../tests/fixtures/scene/albedo.png").to_vec()),
         ("beep.wav", wave()),
@@ -33,6 +34,13 @@ pub(crate) fn fingerprints(assets: &Path) -> Result<BTreeMap<String, String>, St
         let bytes = fs::read(assets.join(name)).map_err(|error| error.to_string())?;
         Ok(((*name).into(), sha256(&bytes)))
     }).collect()
+}
+
+/// 只有工程目录专项会编辑这个副本，复用通用夹具的其他入口仍看到原目录。
+pub(super) fn prepare_author(assets: &Path) -> Result<String, String> {
+    let bytes = model(false, true);
+    write_new(&assets.join(AUTHOR), &bytes)?;
+    Ok(sha256(&bytes))
 }
 
 // 对应现有 Mixamo 重定向的最小核心骨骼，角色与纯动作共享父链及静止轴向。
@@ -67,12 +75,16 @@ fn skeleton(node_count: usize) -> Vec<Value> {
     nodes
 }
 
-fn model(skinned: bool) -> Vec<u8> {
+fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     // 两个四边形分别随躯干和手臂关节，抬臂动作能在实际截图中留下轮廓变化。
-    let torso = [
+    let mut torso = [
         [-0.23_f32, 0.70, 0.0], [0.23, 0.70, 0.0], [0.23, 1.46, 0.0],
         [-0.23, 0.70, 0.0], [0.23, 1.46, 0.0], [-0.23, 1.46, 0.0],
     ];
+    // 作者夹具第一张三角以双面材质背面朝向初始镜头，验收显示与拾取使用同一范围。
+    if reverse_first_triangle {
+        torso.swap(1, 2);
+    }
     let arm = [
         [0.23_f32, 1.28, 0.0], [0.79, 1.28, 0.0], [0.79, 1.42, 0.0],
         [0.23, 1.28, 0.0], [0.79, 1.42, 0.0], [0.23, 1.42, 0.0],
@@ -82,7 +94,7 @@ fn model(skinned: bool) -> Vec<u8> {
     glb.accessors[position]["min"] = json!([-0.23, 0.70, 0.0]);
     glb.accessors[position]["max"] = json!([0.79, 1.46, 0.0]);
     let mut attributes = json!({"POSITION":position});
-    let (nodes, roots) = if skinned {
+    let (nodes, scenes) = if skinned {
         let joints = glb.accessor(
             (0..12).flat_map(|vertex| [if vertex < 6 { 0_u8 } else { 3 }, 0, 0, 0]),
             5121, 12, "VEC4",
@@ -104,12 +116,16 @@ fn model(skinned: bool) -> Vec<u8> {
         glb.document["skins"] = json!([{
             "joints":(0..MODEL_JOINTS).collect::<Vec<_>>(),"inverseBindMatrices":inverse_bind,"skeleton":0
         }]);
-        (nodes, vec![0, MODEL_JOINTS])
+        // 默认场景指向只含空节点的 Scene1，检验编辑器仍打开 Scene0 的角色。
+        let alternate_root = nodes.len();
+        nodes.push(json!({"name":"OnlyHeroScene1"}));
+        (nodes, json!([{"nodes":[0, MODEL_JOINTS]}, {"nodes":[alternate_root]}]))
     } else {
-        (vec![json!({"name":"StaticMesh","mesh":0})], vec![0])
+        (vec![json!({"name":"StaticMesh","mesh":0})], json!([{"nodes":[0]}]))
     };
     glb.document["nodes"] = json!(nodes);
-    glb.document["scenes"] = json!([{"nodes":roots}]);
+    glb.document["scenes"] = scenes;
+    glb.document["scene"] = json!(usize::from(skinned));
     glb.document["meshes"] = json!([{"primitives":[{"attributes":attributes,"material":0}]}]);
     glb.document["materials"] = json!([{"doubleSided":true,"pbrMetallicRoughness":{
         "baseColorFactor":[0.82,0.31,0.08,1.0],"metallicFactor":0.0,"roughnessFactor":0.8
@@ -130,6 +146,7 @@ fn motions() -> Vec<u8> {
     });
     glb.document["nodes"] = json!(skeleton(MOTION_NODES));
     glb.document["scenes"] = json!([{"nodes":[0]}]);
+    glb.document["scene"] = json!(0);
     glb.document["animations"] = json!(clips);
     glb.finish()
 }
@@ -159,7 +176,6 @@ impl Glb {
 
     fn finish(mut self) -> Vec<u8> {
         self.document["asset"] = json!({"version":"2.0","generator":"Feathrise 工程目录验收"});
-        self.document["scene"] = json!(0);
         self.document["buffers"] = json!([{"byteLength":self.binary.len()}]);
         self.document["bufferViews"] = json!(self.views);
         self.document["accessors"] = json!(self.accessors);

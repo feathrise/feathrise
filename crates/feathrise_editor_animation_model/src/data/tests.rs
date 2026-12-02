@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod clip_timing;
+#[cfg(test)]
+mod morph;
 
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK},

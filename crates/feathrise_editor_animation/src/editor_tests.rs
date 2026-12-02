@@ -350,10 +350,10 @@ fn insert_key_keeps_the_exact_playhead_at_both_display_rates() {
     }
 }
 
-fn commit_numeric_value(app: &mut App, axis: usize, value: f32) {
+fn commit_numeric_value(app: &mut App, field: AnimationNumericField, value: f32) {
     let binding = app.world().resource::<AnimationEditorState>().revision();
     let entity = app.world_mut().spawn(AnimationNumericInput {
-        field: AnimationNumericField::Value(axis),
+        field,
         binding,
     }).id();
     app.world_mut().write_message(NumericInputCommitted {
@@ -365,6 +365,113 @@ fn commit_numeric_value(app: &mut App, axis: usize, value: f32) {
         edited: true,
     });
     run_until_idle(app);
+}
+
+#[test]
+fn morph_track_button_adds_and_selects_the_same_source_draft_channel() {
+    use feathrise_editor_animation_model::{data::{ContentKind, tests::test_scene}, request::GlbTreeSelection};
+    use serde_json::json;
+
+    let (mut app, alpha, beta) = app_context();
+    app.add_systems(Update, (control::input, drive::drive).chain());
+    let mut document = test_scene(&json!({
+        "asset": {"version": "2.0"},
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"name": "共用网格", "mesh": 0}, {"name": "表情", "mesh": 0, "weights": [0.75, -0.25]}],
+        "meshes": [{"weights": [0.25, 0.5], "primitives": [{
+            "attributes": {"POSITION": 0}, "targets": [{"POSITION": 0}, {"POSITION": 0}]
+        }]}],
+        "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]}]
+    }));
+    let (other, _) = document.content_at(ContentKind::Node, 0).unwrap();
+    let (node, _) = document.content_at(ContentKind::Node, 1).unwrap();
+    let clip = document.create_clip().unwrap();
+    let original = clip.channels.clone();
+    document.clips.push(clip);
+    app.world_mut().resource_mut::<AnimationEditorState>().sessions.insert(alpha.clone(), Session::new(document));
+
+    let mut selection = GlbTreeSelection::default();
+    let state = app.world().resource::<AnimationEditorState>();
+    selection.select(alpha.clone(), Some(other), false, false, false);
+    let old_target = control::morph_track_target(state, Some(&selection)).unwrap();
+    selection.select(alpha.clone(), Some(node), false, false, false);
+    let current_target = control::morph_track_target(state, Some(&selection)).unwrap();
+    app.insert_resource(selection);
+
+    // 两个节点共用同一网格。切换选区后，旧按钮释放不能给任一节点添加轨道。
+    for target in [old_target, current_target] {
+        let binding = app.world().resource::<AnimationEditorState>().revision();
+        app.world_mut().spawn((AnimationButton { action: AnimationAction::CreateMorphTrack, binding },
+            MorphTrackTarget(Some(target)), EditorButtonClick::triggered()));
+        run_until_idle(&mut app);
+        assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().dirty(), target == current_target);
+    }
+
+    let state = app.world().resource::<AnimationEditorState>();
+    assert_eq!(state.source(), Some(alpha.as_path()));
+    assert!(!state.sessions[&beta].dirty());
+    let session = state.current().unwrap();
+    assert_eq!(session.selected_node, Some(node.id));
+    assert_eq!(session.channel, Some(original.len()));
+    let channels = &session.document.clips[0].channels;
+    assert_eq!(&channels[..original.len()], original.as_slice());
+    assert_eq!(channels.len(), original.len() + 1);
+    let added = &channels[original.len()];
+    assert_eq!((added.node, added.path.as_str()), (node.id, "weights"));
+    assert_eq!(added.keys[0].value, [0.75, -0.25]);
+
+    queue(&mut app, PendingAction::Undo);
+    let session = app.world().resource::<AnimationEditorState>().current().unwrap();
+    assert_eq!(session.document.clips[0].channels, original);
+    assert!(!session.dirty());
+}
+
+#[test]
+fn morph_numeric_input_edits_a_fifth_weight_and_preserves_other_values_and_tangents() {
+    let (mut app, alpha, _) = app_context();
+    app.add_systems(Update, (control::input, drive::drive).chain());
+    let mut document = cubic_document();
+    let channel = &mut document.clips[0].channels[0];
+    channel.path = "weights".into();
+    for key in &mut channel.keys {
+        key.value.extend([0.75, -0.25]);
+        key.in_tangent.extend([0.15, 0.25]);
+        key.out_tangent.extend([-0.15, -0.25]);
+    }
+    let original = channel.clone();
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.sessions.insert(alpha, Session::new(document));
+        state.current_mut().unwrap().select_channel_row(original.node, Some(0));
+        for _ in 0..4 {
+            control::action(&mut state, AnimationAction::NextMorphTarget);
+        }
+        control::action(&mut state, AnimationAction::ToggleAutoKey);
+        state.seek(0.5);
+    }
+    commit_numeric_value(&mut app, AnimationNumericField::MorphWeight, 0.4);
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        assert_eq!(state.current().unwrap().document.clips[0].channels[0], original);
+        state.seek(1.0);
+    }
+    commit_numeric_value(&mut app, AnimationNumericField::MorphWeight, 0.4);
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let edited = &state.current().unwrap().document.clips[0].channels[0].keys[1];
+        let mut expected = original.keys[1].clone();
+        expected.value[4] = 0.4;
+        assert_eq!(*edited, expected);
+        state.seek(0.5);
+        control::action(&mut state, AnimationAction::ToggleAutoKey);
+    }
+    commit_numeric_value(&mut app, AnimationNumericField::MorphWeight, 0.6);
+    let state = app.world().resource::<AnimationEditorState>();
+    let inserted = &state.current().unwrap().document.clips[0].channels[0].keys[1];
+    let mut expected = original.sample(0.5);
+    expected[4] = 0.6;
+    assert_eq!(inserted.time, 0.5);
+    assert_eq!(inserted.value, expected);
 }
 
 #[test]
@@ -385,7 +492,7 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
         state.sessions.insert(alpha, Session::new(document));
         state.seek(0.5);
     }
-    commit_numeric_value(&mut app, 0, 9.0);
+    commit_numeric_value(&mut app, AnimationNumericField::Value(0), 9.0);
     let edited = {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.current().unwrap();
@@ -411,7 +518,7 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
         state.seek(1.0);
         control::action(&mut state, AnimationAction::ToggleAutoKey);
     }
-    commit_numeric_value(&mut app, 0, 11.0);
+    commit_numeric_value(&mut app, AnimationNumericField::Value(0), 11.0);
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.current().unwrap();
@@ -420,7 +527,7 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
         assert_eq!(session.cursor, 1);
         control::action(&mut state, AnimationAction::ToggleAutoKey);
     }
-    commit_numeric_value(&mut app, 1, 14.0);
+    commit_numeric_value(&mut app, AnimationNumericField::Value(1), 14.0);
     let state = app.world().resource::<AnimationEditorState>();
     let session = state.current().unwrap();
     let channels = &session.document.clips[0].channels;
@@ -442,9 +549,9 @@ fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
         control::action(&mut state, ToggleAutoKey);
         state.active_document().unwrap().clips[0].channels.clone()
     };
-    commit_numeric_value(&mut app, 0, 9.0);
+    commit_numeric_value(&mut app, AnimationNumericField::Value(0), 9.0);
     control::action(&mut app.world_mut().resource_mut::<AnimationEditorState>(), NextBone);
-    commit_numeric_value(&mut app, 2, 3.0);
+    commit_numeric_value(&mut app, AnimationNumericField::Value(2), 3.0);
     let apply = |app: &mut App, action| {
         control::action(&mut app.world_mut().resource_mut::<AnimationEditorState>(), action);
         run_until_idle(app);
@@ -508,7 +615,7 @@ fn numeric_rotation_keeps_cubic_samples_in_the_original_hemisphere() {
             state.auto_key = auto_key;
             state.seek(0.5);
         }
-        commit_numeric_value(&mut app, 2, 1.0);
+        commit_numeric_value(&mut app, AnimationNumericField::Value(2), 1.0);
         if !auto_key {
             let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
             assert!(state.current().unwrap().pose.is_some());

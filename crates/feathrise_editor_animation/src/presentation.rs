@@ -1,10 +1,11 @@
 //! 固定动作表只投影有界快照；更新身份时取消旧点击和数字缓冲，防止跨动作误写。
 
 use feathrise_editor_ui::{UiInteraction, animation_timeline};
-use feathrise_editor_animation_model::media::AssetPreviewSubAssetPanel;
+use feathrise_editor_animation_model::{media::AssetPreviewSubAssetPanel, request::GlbTreeSelection};
 use super::{
     components::*,
-    docking::PropertySection,
+    control::{morph_selection, morph_track_target},
+    docking::{BindModelButton, PropertySection},
     resources::AnimationEditorState,
     types::AnimationView,
 };
@@ -33,6 +34,9 @@ fn button_label(
 ) -> String {
     match action {
         AnimationAction::CreateClip => locale.text("animation.mode.create").into(),
+        AnimationAction::CreateMorphTrack => locale.editor_label("添加形态键轨道").into(),
+        AnimationAction::PreviousMorphTarget => locale.editor_label("上一个").into(),
+        AnimationAction::NextMorphTarget => locale.editor_label("下一个").into(),
         AnimationAction::ToggleEditing => locale.text(if editing {
             "animation.mode.exit"
         } else {
@@ -137,6 +141,9 @@ fn enabled(
         }
         AnimationAction::CopyKeys => writing_ui && !view.selected.0.is_empty(),
         AnimationAction::PasteKeys
+        | AnimationAction::CreateMorphTrack
+        | AnimationAction::PreviousMorphTarget
+        | AnimationAction::NextMorphTarget
         | AnimationAction::InsertPose
         | AnimationAction::SelectPose
         | AnimationAction::ScalePose
@@ -190,6 +197,7 @@ pub(super) fn sync(
                 Option<&AnimationWriteControls>,
                 Has<AnimationDirectSourceControls>,
                 Option<&PropertySection>,
+                Has<BindModelButton>,
             ),
             Or<(
                 With<AnimationPanel>,
@@ -222,6 +230,7 @@ pub(super) fn sync(
             &mut BackgroundColor,
             Has<InteractionDisabled>,
             Option<&mut EditorButtonClick>,
+            Option<&mut MorphTrackTarget>,
         ),
         Without<AnimationKeyButton>,
     >,
@@ -256,6 +265,7 @@ pub(super) fn sync(
     >,
     mut labels: Query<(&AnimationLabel, &mut Text)>,
     locale: Option<Res<EditorLocale>>,
+    selection: Option<Res<GlbTreeSelection>>,
     active: Res<ActiveNumericInput>,
     mut active_scrub: ResMut<ActiveNumericInputScrub>,
     mut inputs: Query<(
@@ -286,9 +296,13 @@ pub(super) fn sync(
     let in_place = state.in_place_rig_preview();
     let editing = state.editing_animation();
     let writing_ui = editing && !dock.weights_own_viewport();
-    let ready = view.visible && !view.busy && view.clip_count > 0;
+    let geometry_owns_viewport = dock.geometry_owns_viewport();
+    let ready = view.visible && !geometry_owns_viewport && !view.busy && view.clip_count > 0;
     let clip_ui = view.visible && view.clip_count > 0;
-    for (mut node, panel, toolbar, row, playhead, numeric, tick, subassets, write, direct, property)
+    let morph = morph_selection(&state);
+    let morph_track = morph_track_target(&state, selection.as_deref());
+    let binding_candidate = expanded_glb && dock.binding_candidate(&state);
+    for (mut node, panel, toolbar, row, playhead, numeric, tick, subassets, write, direct, property, bind_model)
         in &mut nodes.p0()
     {
         if panel.is_some() || toolbar.is_some() || write.is_some() || direct || property.is_some() {
@@ -296,11 +310,19 @@ pub(super) fn sync(
             let shown = if panel.is_some() {
                 view.visible || editing
             } else if let Some(write) = write {
-                writing_ui && (clip_ui || matches!(write, AnimationWriteControls::History))
+                writing_ui && match write {
+                    AnimationWriteControls::Clip => clip_ui,
+                    AnimationWriteControls::History => true,
+                    AnimationWriteControls::MorphTrack => clip_ui && morph_track.is_some(),
+                    AnimationWriteControls::MorphValues => clip_ui && morph.is_some(),
+                }
             } else if toolbar.is_some() {
                 writing_ui && clip_ui
             } else if direct {
-                clip_ui && !in_place
+                clip_ui && !in_place && (!bind_model || !expanded_glb || binding_candidate)
+            } else if expanded_glb && property == Some(&PropertySection::Binding) {
+                // 默认内嵌动作没有独立绑定。只在实际绑定或工程动作预览时提供退出和状态。
+                view.visible && state.preview_model_path().is_some()
             } else {
                 clip_ui || (view.visible && in_place && property == Some(&PropertySection::Binding))
             };
@@ -328,6 +350,7 @@ pub(super) fn sync(
             }
         } else if let Some(slot) = numeric {
             let display = match slot.0 {
+                AnimationNumericField::Value(_) if morph.is_some() => Display::None,
                 AnimationNumericField::Value(axis) if axis >= view.key_values.len() && axis > 2 => {
                     Display::None
                 }
@@ -415,16 +438,27 @@ pub(super) fn sync(
             },
         );
     }
-    for (entity, mut marker, interaction, mut color, disabled, click) in &mut buttons {
-        if marker.binding != view.binding {
+    for (entity, mut marker, interaction, mut color, disabled, click, target) in &mut buttons {
+        let mut target_changed = false;
+        if let Some(mut target) = target && target.0 != morph_track {
+            target.0 = morph_track;
+            target_changed = true;
+        }
+        if marker.binding != view.binding || target_changed {
             if let Some(mut click) = click {
                 click.invalidate();
             }
             marker.binding = view.binding;
         }
-        let enabled = !state.weight_rest_active()
+        let enabled = !geometry_owns_viewport && !state.weight_rest_active()
             && ((in_place && marker.action == AnimationAction::UnbindModel)
-                || enabled(marker.action, &state, &view, writing_ui));
+                || enabled(marker.action, &state, &view, writing_ui))
+            && match marker.action {
+                AnimationAction::CreateMorphTrack => morph_track.is_some(),
+                AnimationAction::PreviousMorphTarget => morph.is_some_and(|morph| morph.index > 0),
+                AnimationAction::NextMorphTarget => morph.is_some_and(|morph| morph.index + 1 < morph.count),
+                _ => true,
+            };
         set_disabled(&mut commands, entity, enabled, disabled);
         let selected = (marker.action == AnimationAction::TogglePlayback && view.playing)
             || (marker.action == AnimationAction::ToggleLoop && view.looping)
@@ -518,6 +552,17 @@ pub(super) fn sync(
                     "在资产列表选角色，再绑定预览".into()
                 }
             }
+            AnimationLabel::MorphTarget => morph.map_or_else(String::new, |morph| {
+                let name = morph.name.unwrap_or_else(|| locale.editor_label("形态键"));
+                format!("{name} · {}/{}", morph.index + 1, morph.count)
+            }),
+            AnimationLabel::Hint if morph.is_some() => {
+                if morph.is_some_and(|morph| morph.editable_weight) {
+                    String::new()
+                } else {
+                    locale.editor_label("请移到已有关键帧，或开启自动插帧").into()
+                }
+            }
             AnimationLabel::Hint => "局部XYZ · 旋转单位为度 · 左键单击精确输入".into(),
             AnimationLabel::Status => {
                 let state = if view.busy {
@@ -544,7 +589,7 @@ pub(super) fn sync(
                     if row.group.is_some() {
                         row.name.clone()
                     } else {
-                        animation_timeline::channel_caption(&row.path)
+                        locale.editor_label(&animation_timeline::channel_caption(&row.path)).into()
                     }
                 })
                 .unwrap_or_default(),
@@ -561,12 +606,16 @@ pub(super) fn sync(
     for (entity, mut marker, current, disabled, config) in &mut inputs {
         let target = match marker.field {
             AnimationNumericField::Frame => view.key_time.map(|time| time * view.fps as f32),
+            AnimationNumericField::Value(_) if morph.is_some() => None,
             AnimationNumericField::Value(axis) => view.key_values.get(axis).copied(),
+            AnimationNumericField::MorphWeight => morph.and_then(|morph| view.key_values.get(morph.index).copied()),
         };
         let enabled = ready
             && writing_ui
             && view.editable
             && target.is_some()
+            && (marker.field != AnimationNumericField::MorphWeight
+                || morph.is_some_and(|morph| morph.editable_weight))
             && !(view.pose_dirty && marker.field == AnimationNumericField::Frame);
         if enabled == disabled {
             if enabled {
@@ -606,9 +655,9 @@ pub(super) fn sync(
         }
         let decimals = match marker.field {
             AnimationNumericField::Frame => 3,
-            AnimationNumericField::Value(_) => 5,
+            AnimationNumericField::Value(_) | AnimationNumericField::MorphWeight => 5,
         };
-        let target = round_to_decimals(target.unwrap_or(0.0), decimals);
+        let target = round_to_decimals(target.unwrap_or(0.0), decimals).clamp(f32::MIN, f32::MAX);
         if rebound || (!enabled && editing) || (!editing && current.0.as_f32() != Some(target)) {
             set_values.write(NumericInputSetValue {
                 entity,

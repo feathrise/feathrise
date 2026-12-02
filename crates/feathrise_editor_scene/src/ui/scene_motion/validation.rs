@@ -887,9 +887,12 @@ fn inspect_main_glb_tree(world: &mut World, reopened: bool) -> Result<Option<Val
     let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
     let platform = visible_placement_row(world, &scene, PLATFORM).map(|(row, _)| row);
     let reference = visible_placement_row(world, &scene, REFERENCED_MODEL).map(|(row, _)| row);
-    let default_scene = world.query::<(Entity, &SceneEditorGltfBrowserRow, &ComputedNode, &InheritedVisibility)>()
-        .iter(world).find_map(|(row, _, node, v)| (visible(node, v)
-            && tree_label(world, row).is_some_and(|label| label.starts_with("场景 0"))).then_some(row));
+    let scene_group_visible = world.query::<(Entity, &SceneEditorGltfBrowserRow, &ComputedNode, &InheritedVisibility)>()
+        .iter(world).any(|(row, _, node, v)| visible(node, v) && tree_label(world, row).is_some_and(|label| {
+            label.strip_prefix("场景 ").or_else(|| label.strip_prefix("Scene "))
+                .and_then(|suffix| suffix.split_whitespace().next())
+                .is_some_and(|number| number.parse::<usize>().is_ok())
+        }));
     let proof = || {
         let (main, platform, reference) = (main?, platform?, reference?);
         let rows = [main, platform, reference];
@@ -897,35 +900,35 @@ fn inspect_main_glb_tree(world: &mut World, reopened: bool) -> Result<Option<Val
         let [Some(main_y), Some(platform_y), Some(reference_y)] = ys else {
             return None;
         };
-        // 动画和外部引用是文件的直属项，内嵌立方体保留源文件中 Scene 0 的节点层级。
+        // 当前场景的根对象、动画和外部引用直接列在主文件下，核对可见图标而非内部索引。
         let root = tree_row_glyph(world, main)?;
-        let scene_glyph = tree_row_glyph(world, default_scene?)?;
         let cuboid = tree_row_glyph(world, platform)?;
-        let indents = [tree_icon_offset(world, root, scene_glyph)?, tree_icon_offset(world, scene_glyph, cuboid)?];
-        let aligned = |row| tree_icon_offset(world, scene_glyph, tree_row_glyph(world, row)?)
+        let indent = tree_icon_offset(world, root, cuboid)?;
+        let aligned = |row| tree_icon_offset(world, cuboid, tree_row_glyph(world, row)?)
             .map(|offset| offset.abs() < 1.1);
         let animation = |row| -> Option<(&str, bool)> {
             let y = ui_position(world, row)?.y;
             Some((tree_label(world, row)?, main_y < y && y < platform_y && aligned(row)?))
         };
         Some((main_y < platform_y && platform_y < reference_y,
-            indents, tree_label(world, platform)?, aligned(reference)?, tree_label(world, main)?,
+            indent, tree_label(world, platform)?, aligned(reference)?, tree_label(world, main)?,
             if let Some(row) = animation_row_entity { Some(animation(row)?) } else { None },
             if let Some(row) = secondary { Some(animation(row)?) } else { None }))
     };
-    let Some((ordered, indents, placement_label, reference_icon_aligned, main_label, animation, secondary)) = proof() else {
+    let Some((ordered, indent, placement_label, reference_icon_aligned, main_label, animation, secondary)) = proof() else {
         return Ok(None);
     };
-    let cuboid_indented = placement_label == PLATFORM_NAME && indents.into_iter().all(|offset|
-        (offset - crate::ui::scene_sidebar::TREE_INDENT).abs() < 1.1);
-    if !(ordered && cuboid_indented && reference_icon_aligned && main_label.contains("scene.glb")
+    let cuboid_indented = placement_label == PLATFORM_NAME
+        && (indent - crate::ui::scene_sidebar::TREE_INDENT).abs() < 1.1;
+    if !(ordered && cuboid_indented && !scene_group_visible && reference_icon_aligned && main_label.contains("scene.glb")
         && animation.is_none_or(|(label, inside)| label == CLIP_NAME && inside)
         && secondary.is_none_or(|(label, inside)| label == SECOND_CLIP_NAME && inside))
     {
-        return Err(format!("主 GLB 树验证失败，顺序 {ordered}，摆放行 {placement_label}，逐级缩进 {indents:?}，引用图标对齐 {reference_icon_aligned}，动画 {animation:?} 和 {secondary:?}"));
+        return Err(format!("主 GLB 树验证失败，顺序 {ordered}，摆放行 {placement_label}，缩进 {indent}，场景分组可见 {scene_group_visible}，引用图标对齐 {reference_icon_aligned}，动画 {animation:?} 和 {secondary:?}"));
     }
     Ok(Some(json!({"main_glb":main_label,"animation":animation.map(|(label, _)| label),"root_above_meshes":ordered,
-        "cuboid_under_gltf_scene":cuboid_indented,"animation_icon_aligned":animation.map(|(_, inside)| inside),
+        "cuboid_directly_under_main_glb":cuboid_indented,"scene_groups_hidden":!scene_group_visible,
+        "animation_icon_aligned":animation.map(|(_, inside)| inside),
         "secondary_animation":secondary.map(|(label, _)| label),"secondary_animation_icon_aligned":secondary.map(|(_, inside)| inside),
         "reference_icon_aligned":reference_icon_aligned})))
 }

@@ -54,6 +54,14 @@ impl AnimationContext<'_, '_> {
         preview: &AssetPreviewState,
         media: &AssetPreviewWorkspace,
     ) -> bool {
+        !self.host.geometry_owns_viewport && self.view_available(preview, media)
+    }
+
+    pub(super) fn view_available(
+        &self,
+        preview: &AssetPreviewState,
+        media: &AssetPreviewWorkspace,
+    ) -> bool {
         if !self.host.open
             || self.host.closing
             || self.host.switching_scene

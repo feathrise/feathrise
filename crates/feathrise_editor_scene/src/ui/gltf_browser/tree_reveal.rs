@@ -39,17 +39,12 @@ pub(super) fn main_clip(clip: SceneTreeClip<'_>) -> (SceneObjectKey, &str) {
     }
 }
 
-/// 先核对实例和文件代次，再核对原行号，折叠状态本身不是资源身份。
-fn same_file_row(wanted: &FileRow, actual: &FileRow) -> bool {
-    std::sync::Arc::ptr_eq(&wanted.file, &actual.file) && wanted.instance == actual.instance && wanted.raw == actual.raw
-}
-
 fn matches_entry(target: &TreeTarget, kind: &EditorGltfBrowserEntryKind, browser: &EditorGltfBrowserState) -> bool {
     match (target, kind) {
         (TreeTarget::Folder(name), EditorGltfBrowserEntryKind::Group { name: actual, .. }) => name == actual,
         (TreeTarget::Placement { id, mesh: None }, EditorGltfBrowserEntryKind::Placement { placement_id, .. }) => id == placement_id,
         (TreeTarget::Placement { id, mesh: None }, EditorGltfBrowserEntryKind::FileContent(file)) => file.main_placement_id(browser) == Some(id),
-        (TreeTarget::Mounted(wanted), EditorGltfBrowserEntryKind::FileContent(actual)) => same_file_row(wanted, actual),
+        (TreeTarget::Mounted(wanted), EditorGltfBrowserEntryKind::FileContent(actual)) => wanted.same_row(actual),
         // 移入作者文件夹的内嵌节点由摆放行承担；其余后代仍是同一份主 GLB 的文件行。
         (TreeTarget::Mounted(wanted), EditorGltfBrowserEntryKind::Placement { placement_id, .. }) => wanted.main_placement_id(browser) == Some(placement_id),
         _ => false,
@@ -252,7 +247,12 @@ fn placement_file_row(browser: &EditorGltfBrowserState, id: &str, mesh: Option<&
     let record = browser.signature.get(*browser.placement_record_indices.get(id)?)?;
     if record.is_embedded_in(browser.main_glb_path.as_deref()) {
         let main = browser.main_file.as_ref()?;
-        return Some(FileRow::at(&main.file, None, main.raw_for_placement(id)?, browser));
+        return if let Some(raw) = main.raw_for_placement(id) {
+            Some(FileRow::at(&main.file, None, raw, browser))
+        } else {
+            browser.builtin_placement(id)?;
+            Some(FileRow::draft_builtin(main, id, 0, browser))
+        };
     }
     let mesh = mesh?;
     let file = browser.mounted_file(&record.asset_path)?;
@@ -282,18 +282,16 @@ fn open_ancestors(browser: &mut EditorGltfBrowserState, request: &mut Pending) -
             Ancestor::Placement => {
                 let placement = match &request.target {
                     TreeTarget::Placement { id, mesh } => Some((id.as_str(), mesh.is_some())),
-                    TreeTarget::Mounted(row) => row.instance.as_deref().map(|id| (id, true)).or_else(|| {
-                        let main = browser.main_file.as_ref()?;
-                        let id = main.owner(row.raw)?;
-                        Some((id, main.placement_at(row.raw).is_none()))
-                    }),
+                    TreeTarget::Mounted(row) => row.owner(browser).map(|id| (id, row.main_placement_id(browser).is_none())),
                     _ => None,
                 };
                 if let Some((id, expand)) = placement {
                     let id = id.to_owned();
                     let Some(record) = browser.placement_record_indices.get(&id).and_then(|i| browser.signature.get(*i)) else { break; };
                     let group = record.editor.group.clone();
-                    if expand { changed |= browser.set_placement_expanded(&id, true); }
+                    if expand && browser.builtin_placement(&id).is_none() {
+                        changed |= browser.set_placement_expanded(&id, true);
+                    }
                     (!group.is_empty()).then_some(Ancestor::Folder(group))
                 } else if let TreeTarget::Folder(name) = &request.target {
                     folders.as_ref().and_then(|folders| folders.parent(name)).map(|parent| Ancestor::Folder(parent.into()))

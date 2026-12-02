@@ -9,6 +9,7 @@ use super::{
     timeline_dock::Body,
 };
 use feathrise_editor_animation_model::{
+    assembly::AnimationCreateClipMenu,
     host::AnimationHost,
     media::{AssetPreviewState, AssetPreviewWorkspace, central_glb},
 };
@@ -21,6 +22,9 @@ pub(super) struct AnimationPropertiesHost;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct FileModes;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct ClipCreateButton;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct ClipEditButton;
@@ -90,9 +94,22 @@ impl Context<'_> {
         self.host.as_ref().is_some_and(|host| host.weights_own_viewport)
     }
 
+    pub(super) fn geometry_owns_viewport(&self) -> bool {
+        self.host.as_ref().is_some_and(|host| host.geometry_owns_viewport)
+    }
+
     fn inspecting_item(&self, host: &AnimationHost) -> bool {
         host.selected_asset.as_deref().zip(self.selection.as_ref())
             .is_some_and(|(path, tree)| tree.properties_for(&host.asset_root, path).is_some())
+    }
+
+    pub(super) fn binding_candidate(&self, state: &AnimationEditorState) -> bool {
+        let Some(host) = self.host.as_deref() else { return false; };
+        state.visible() && !state.in_place_rig_preview() && !self.inspecting_item(host)
+            && self.central_glb().zip(host.selected_asset.as_deref()).is_some_and(|(source, selected)| {
+                source != selected
+                    && std::path::Path::new(selected).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
+            })
     }
 }
 
@@ -121,7 +138,9 @@ pub(super) fn sync(
         Query<(Entity, &mut Node), (With<FileModes>, Without<AnimationPropertiesHost>, Without<InlineAnimationHost>,
             Without<InlinePropertyHost>, Without<BindModelPropertiesHost>)>,
         Query<Entity, With<PlaybackControls>>,
-        Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipEditButton>, Without<BindModelButton>)>,
+        Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipEditButton>, Without<BindModelButton>, Without<ClipCreateButton>)>,
+        Query<(Entity, &ChildOf, &mut EditorButtonClick), (With<ClipCreateButton>, Without<BindModelButton>)>,
+        Query<Entity, With<AnimationCreateClipMenu>>,
     ),
 ) {
     let (Ok((properties, mut host)), Ok((inline, mut home))) =
@@ -131,24 +150,28 @@ pub(super) fn sync(
     };
     let glb = context.central_glb();
     let item = context.inspecting_item(&editor);
-    let (mut file_modes, playback, mut edit) = modes;
+    let same_file = glb.is_some_and(|path| editor.selected_asset.as_deref() == Some(path));
+    let (mut file_modes, playback, mut edit, mut create, menu) = modes;
     if let Ok((file, mut node)) = file_modes.single_mut() {
-        let display = if item { Display::None } else { Display::Flex };
+        let create_target = if same_file && !item { menu.single().unwrap_or(file) } else { file };
+        // 菜单只借唯一的新建按钮。换文件或查看子项时归还，同时作废旧的按下身份。
+        if let Ok((button, parent, mut click)) = create.single_mut() && create_target != parent.parent() {
+            click.invalidate();
+            commands.entity(create_target).insert_child(0, button);
+        }
+        let show_modes = !item && (create_target == file || state.can_edit_selected() || state.editing_animation());
+        let display = if show_modes { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
-        // 时间轴选骨后，作者仍须能编辑或退出当前片段。借用同一个按钮，文件新建入口继续属于文件。
+        // 时间轴选骨后，仍可借同一个按钮编辑或退出当前片段。
         let target = if item { playback.single().ok() } else { Some(file) };
         if let Some(target) = target && let Ok((button, parent, mut click)) = edit.single_mut()
             && target != parent.parent() {
             click.invalidate();
-            commands.entity(target).insert_child(if item { 0 } else { 1 }, button);
+            if item { commands.entity(target).insert_child(0, button); }
+            else { commands.entity(target).add_child(button); }
         }
     }
-    // 模式按钮必须在无片段时也可见。实际片段属性仍由各段跟随动画会话显隐。
-    let display = if glb.is_some_and(|path| editor.selected_asset.as_deref() == Some(path)) {
-        Display::Flex
-    } else {
-        Display::None
-    };
+    let display = if same_file { Display::Flex } else { Display::None };
     if host.display != display {
         host.display = display;
     }
@@ -195,11 +218,7 @@ pub(super) fn sync(
     else {
         return;
     };
-    let borrowed = !item && state.visible() && !state.in_place_rig_preview()
-        && glb.zip(editor.selected_asset.as_deref()).is_some_and(|(source, selected)| {
-        source != selected
-            && std::path::Path::new(selected).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
-    });
+    let borrowed = context.binding_candidate(&state);
     let display = if borrowed { Display::Flex } else { Display::None };
     if binding_host.display != display {
         binding_host.display = display;
@@ -309,6 +328,9 @@ mod tests {
         let inline = world.spawn((InlineAnimationHost, Node::default())).id();
         let timeline = world.spawn(Body).id();
         let properties = world.spawn((AnimationPropertiesHost, Node::default())).id();
+        let modes = world.spawn((FileModes, Node::default(), ChildOf(properties))).id();
+        let create = world.spawn((ClipCreateButton, ChildOf(modes), EditorButtonClick::triggered())).id();
+        let menu = world.spawn((AnimationCreateClipMenu, Node::default())).id();
         let binding_properties = world.spawn((BindModelPropertiesHost, Node::default())).id();
         let panel = world.spawn((AnimationPanel, ChildOf(inline))).id();
         let clips_home = world.spawn((InlinePropertyHost(PropertySection::Clips), Node::default(), ChildOf(panel))).id();
@@ -323,6 +345,13 @@ mod tests {
         assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), timeline);
         assert_eq!(world.get::<ChildOf>(clips).unwrap().parent(), clips_home);
         assert_eq!(world.get::<ChildOf>(button).unwrap().parent(), home);
+        assert_eq!(world.get::<ChildOf>(create).unwrap().parent(), menu);
+        assert!(!world.get::<EditorButtonClick>(create).unwrap().is_clicked());
+        assert_eq!(world.get::<Node>(modes).unwrap().display, Display::None);
+        assert!(world.resource_mut::<AnimationEditorState>().select_current_clip());
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.get::<Node>(modes).unwrap().display, Display::Flex);
         world.resource_mut::<AnimationHost>().selected_asset = Some("角色.GLB".into());
         world.entity_mut(button).insert(EditorButtonClick::triggered());
         app.update();
@@ -330,6 +359,7 @@ mod tests {
         assert_eq!(world.get::<ChildOf>(panel).unwrap().parent(), timeline);
         assert_eq!(world.get::<Node>(properties).unwrap().display, Display::None);
         assert_eq!(world.get::<Node>(binding_properties).unwrap().display, Display::Flex);
+        assert_eq!(world.get::<ChildOf>(create).unwrap().parent(), modes);
         assert_eq!(world.get::<ChildOf>(button).unwrap().parent(), binding_properties);
         assert_eq!(world.get::<ChildOf>(status).unwrap().parent(), binding_properties);
         assert!(!world.get::<EditorButtonClick>(button).unwrap().is_clicked());

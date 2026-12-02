@@ -81,6 +81,117 @@ fn manual_draft_applies_parent_and_child_together_before_hierarchy() {
 }
 
 #[test]
+fn embedded_morph_preview_applies_weights_to_the_candidate_bank_only() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::types::{BindingIdentity, ModelBank, SkeletonMapping};
+
+    let mut world = World::new();
+    let (front, back) = {
+        let weight = || MorphWeights::new(vec![0.0, 0.25], None).unwrap();
+        (world.spawn((Transform::IDENTITY, weight())).id(),
+            world.spawn((Transform::IDENTITY, weight())).id())
+    };
+    let document = Arc::new(super::super::data::tests::test_document());
+    let mut pose = prepare_pose(document, 0, 0.5);
+    // 新增的第三个目标尚在草稿里，旧模型仍可即时接收前两个权重。
+    pose.morph_weights.insert(0, vec![0.8, 0.4, 0.6]);
+    world.insert_resource(PreviewRuntime { pose: Some(Arc::new(pose)), applying: true, ..default() });
+    world.insert_resource(BindingState {
+        identity: Some(BindingIdentity {
+            source: PathBuf::from("fixture.glb"), revision: 1, request: 1,
+            model: "fixture.glb".into(), retarget: false, embedded_generation: Some(1),
+        }),
+        mapping: Some(SkeletonMapping { names: Default::default(), retarget: None, embedded_nodes: [0].into() }),
+        banks: [front, back].map(|entity| ModelBank { nodes: [(0, entity)].into(), ..default() }),
+        ..default()
+    });
+    world.run_system_once(|mut runtime: ResMut<PreviewRuntime>, binding: Res<BindingState>,
+        mut nodes: Query<(&mut Transform, Option<&mut MorphWeights>)>| {
+        assert!(apply_model_candidate(&mut runtime, &binding, &mut nodes, true));
+    }).unwrap();
+    assert_eq!(world.get::<MorphWeights>(front).unwrap().weights(), &[0.0, 0.25]);
+    assert_eq!(world.get::<MorphWeights>(back).unwrap().weights(), &[0.8, 0.4]);
+    assert_eq!(world.resource::<PreviewRuntime>().front, 1);
+}
+
+#[test]
+fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
+    use bevy::gltf::Gltf;
+    use crate::{resources::Session, types::{BindingIdentity, ModelBank, SkeletonMapping}};
+
+    for embedded in [true, false] {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Gltf>()
+            .init_resource::<AnimationHost>()
+            .add_systems(Update, drive);
+        // 注册空目录只为走 AssetServer 的已加载门槛；姿态实体由此用例直接提供。
+        let catalog = app.world().resource::<AssetServer>().add(Gltf {
+            scenes: Vec::new(), named_scenes: default(), default_scene: None,
+            meshes: Vec::new(), named_meshes: default(),
+            materials: Vec::new(), named_materials: default(),
+            nodes: Vec::new(), named_nodes: default(),
+            skins: Vec::new(), named_skins: default(),
+            animations: Vec::new(), named_animations: default(),
+            source: None,
+        });
+        let scene = app.world_mut().spawn(if embedded { Visibility::Hidden } else { Visibility::Inherited }).id();
+        let motion = app.world_mut().spawn(Visibility::Inherited).id();
+        let source = PathBuf::from("fixture.glb");
+        let mut editor = AnimationEditorState { active: Some(source.clone()), visible: true, ..default() };
+        editor.sessions.insert(source.clone(), Session::new(crate::data::tests::test_document()));
+        let pose = Arc::new(prepare_pose(editor.document_snapshot().unwrap(), 0, 0.0));
+        let request = (editor.revision(), editor.active_clip(), pose_request_time(&editor));
+        let identity = SourceIdentity { path: source.clone(), revision: editor.source_revision(), scene };
+        let mut model = AssetPreviewModelSession::new(1, catalog);
+        model.scene_mesh_count = 1;
+        app.insert_resource(editor)
+            .insert_resource(AssetPreviewState {
+                model: Some(model), render_visible: true,
+                content: AssetPreviewContent::Model {
+                    handle: Handle::default(), root: scene, phase: AssetPreviewPhase::Ready,
+                },
+                ..default()
+            })
+            .insert_resource(BindingState {
+                identity: Some(BindingIdentity {
+                    source, revision: 1, request: 1, model: "fixture.glb".into(),
+                    retarget: false, embedded_generation: embedded.then_some(1),
+                }),
+                active: true,
+                mapping: Some(SkeletonMapping { names: Default::default(), retarget: None, embedded_nodes: [0].into() }),
+                banks: [Some(motion), None].map(|root| ModelBank { root, scanned: true, ..default() }),
+                ..default()
+            })
+            .insert_resource(PreviewRuntime {
+                identity: Some(identity),
+                in_place_hidden_scene: embedded.then_some(scene),
+                applied: Some(request),
+                pose: Some(pose.clone()), published_pose: Some(pose.clone()),
+                published_bounds: Some(pose.bounds), complete: true,
+                ..default()
+            });
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(scene), Some(&Visibility::Hidden));
+
+        app.world_mut().resource_mut::<AnimationHost>().geometry_owns_viewport = true;
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(scene), Some(&Visibility::Inherited));
+        assert_eq!(app.world().get::<Visibility>(motion), Some(&Visibility::Hidden));
+        let binding = app.world().resource::<BindingState>();
+        assert!(binding.ready() && !binding.active);
+
+        app.world_mut().resource_mut::<AnimationHost>().geometry_owns_viewport = false;
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(scene), Some(&Visibility::Hidden));
+        assert_eq!(app.world().get::<Visibility>(motion), Some(&Visibility::Inherited));
+        assert!(app.world().resource::<BindingState>().active);
+        let runtime = app.world().resource::<PreviewRuntime>();
+        assert!(Arc::ptr_eq(runtime.published_pose.as_ref().unwrap(), &pose));
+    }
+}
+
+#[test]
 fn paused_seek_withdraws_the_old_candidate_before_publication() {
     use crate::resources::Session;
     use crate::types::PoseProperty;
@@ -147,12 +258,12 @@ fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
         mut runtime: ResMut<PreviewRuntime>,
         mut binding: ResMut<BindingState>,
         preview: Res<AssetPreviewState>,
-        mut transforms: Query<&mut Transform>,
+        mut transforms: Query<(&mut Transform, Option<&mut bevy::mesh::morph::MorphWeights>)>,
     ) {
         if runtime.applying
             && apply_model_candidate(&mut runtime, &binding, &mut transforms, true)
         {
-            publish_in_place_scene(&mut runtime, &mut binding, &preview, &mut commands);
+            publish_bound_scene(&mut runtime, &mut binding, &preview, true, &mut commands);
         }
     }
 

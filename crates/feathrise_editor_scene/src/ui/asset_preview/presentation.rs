@@ -154,7 +154,10 @@ pub(super) fn sync_asset_preview_presentation(
         if sidebar_frame.is_some() {
             // 侧栏保留标题和资源操作；公共视口借给中央后不再撑开侧栏。
             // 中央固定预览与右栏选择可以是不同文件；旧模型操作不能混入新文件属性。
-            let display = if selected && (!central || same_selection) { Display::Flex } else { Display::None };
+            // 独立 GLB 的文件标题和返回入口由属性栏统一显示，画布仍挂在原中央宿主。
+            let compact_model = media.as_ref().is_some_and(|media| super::sidebar::standalone_model_tab(media,
+                editor.as_ref().and_then(|editor| editor.selected_asset.as_deref())).is_some());
+            let display = if selected && !compact_model && (!central || same_selection) { Display::Flex } else { Display::None };
             let grow = if central || compact { 0.0 } else { 1.0 };
             let minimum = px(if central || compact { 0.0 } else { 220.0 });
             if node.display != display { node.display = display; }

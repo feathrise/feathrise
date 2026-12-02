@@ -14,6 +14,7 @@ use crate::components::{
     SceneEditorLeftPanelScroll, SceneEditorRightPanelScroll,
 };
 use crate::ui::scene::FONT_PATH;
+use crate::ui::scene_sidebar::TREE_DISCLOSURE_ICON_SIZE;
 use crate::ui::sidebars::{
     EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarHelp, EditorSidebarTab,
     SceneEditorSidebarPage, sidebar_help_body, sidebar_help_button,
@@ -24,6 +25,7 @@ use crate::ui::project_browser::{
     ProjectBrowserContent, ProjectBrowserView, asset_folder_path, parent_directory_row, refresh_button, toolbar_button,
 };
 use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
+use super::super::{components::AssetPreviewWorkspaceAction, types::AssetPreviewAction};
 
 fn field(field: SidebarField, initial: &str) -> impl Scene {
     let feedback = matches!(field, SidebarField::DirectoryFeedback | SidebarField::CopyFeedback)
@@ -52,6 +54,53 @@ fn copy_button() -> impl Scene {
             Text("复制路径") @feathrise_editor_ui::localization::label_scene("复制路径") ~{FocusPolicy::Pass} TextLayout::no_wrap()
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_PRIMARY)
+        ]
+    }
+}
+
+fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
+    let more = toggle == GlbInspectorToggle::More;
+    let label = if more { "⋯" } else { "文件信息" };
+    let node = if more {
+        Node { position_type: PositionType::Absolute, right: px(0), top: px(0), width: px(28),
+            height: px(24), justify_content: JustifyContent::Center, ..default() }
+    } else {
+        Node { min_height: px(24), column_gap: px(4), padding: UiRect::vertical(px(3)),
+            margin: UiRect::top(px(3)), border: UiRect::top(px(1)), ..default() }
+    };
+    let arrow = (!more).then(|| bsn! {
+        GlbInspectorFileInfoArrow ImageNode::default() Pickable::IGNORE
+        Node { width: px(TREE_DISCLOSURE_ICON_SIZE), height: px(TREE_DISCLOSURE_ICON_SIZE), flex_shrink: 0.0 }
+    });
+    bsn! {
+        InteractionButton ~{toggle}
+        ~{Node { display: Display::None, align_items: AlignItems::Center, ..node }}
+        ~{feathrise_editor_ui::ButtonColors::new(colors::BUTTON_DEV_SMALL_NORMAL, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)}
+        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
+        BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Children [
+            @arrow--
+            Text(label) @feathrise_editor_ui::localization::label_scene(label) ~{FocusPolicy::Pass}
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                font_size: px(if more { ui_metrics::FONT_CONTROL + 2. } else { ui_metrics::FONT_CONTROL }) }
+            TextColor(colors::TEXT_PRIMARY)
+        ]
+    }
+}
+
+fn inspector_menu() -> impl Scene {
+    use feathrise_editor_animation_model::assembly::AnimationCreateClipMenu;
+    bsn! {
+        // 和工作台其他弹出列表使用同一层级，让菜单覆盖标题分支之外的文件信息行。
+        ~{GlbInspectorGroup::More} GlobalZIndex(422)
+        Node { display: Display::None, position_type: PositionType::Absolute, right: px(0), top: px(27),
+            width: px(124), flex_direction: FlexDirection::Column, row_gap: px(2), padding: UiRect::all(px(3)),
+            border: px(1), border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Children [
+            AnimationCreateClipMenu Node { width: percent(100), flex_direction: FlexDirection::Column }--
+            @super::super::scene::reference_copy_button("复制场景引用", AssetPreviewAction::CopyPrimaryReference, true)--
+            @super::super::workspace::launch_button("返回侧栏", AssetPreviewWorkspaceAction::RestoreSidebar)
         ]
     }
 }
@@ -162,21 +211,29 @@ fn item_summary() -> impl Scene {
         AssetItemSummary Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
             flex_direction: FlexDirection::Column, row_gap: px(4) }
         Children [
-            @field(SidebarField::Name, "尚未选择文件")--
+            Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
+            Children [@field(SidebarField::Name, "尚未选择文件")-- @inspector_toggle(GlbInspectorToggle::More)-- @inspector_menu()]--
             @field(SidebarField::Kind, "")--
             @field(SidebarField::Section, "")--
             AssetItemFields Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column }--
-            AssetSidebarPathRow
-            Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
-                align_items: AlignItems::Center, column_gap: px(6) }
+            AssetFileInfoHome Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
             Children [
-                ~{AssetSidebarText(SidebarField::Path)} Text("") ~{FocusPolicy::Pass}
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                    font_size: px(ui_metrics::FONT_CONTROL) }
-                TextLayout { linebreak: LineBreak::AnyCharacter } TextColor(colors::TEXT_VALUE)
-                Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }--
-                @copy_button()
+                AssetFileInfoContent Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(4) }
+                Children [
+                    AssetSidebarPathRow
+                    Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
+                        align_items: AlignItems::Center, column_gap: px(6) }
+                    Children [
+                        ~{AssetSidebarText(SidebarField::Path)} Text("") ~{FocusPolicy::Pass}
+                        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                            font_size: px(ui_metrics::FONT_CONTROL) }
+                        TextLayout { linebreak: LineBreak::AnyCharacter } TextColor(colors::TEXT_VALUE)
+                        Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }--
+                        @copy_button()
+                    ]--
+                    @super::details::panel()
+                ]
             ]--
             @field(SidebarField::CopyFeedback, "")
         ]
@@ -201,15 +258,19 @@ pub(crate) fn asset_properties_page(
         Children [
             AssetSummaryHome Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
             Children [@item_summary()]--
+            @super::super::morph_author::panel()--
             AssetFileProperties Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column, row_gap: px(4) }
             Children [
                 @bind_model--
-                @super::details::panel()--
                 @super::super::asset_preview_panel(scenes, animation_scenes)--
                 @super::super::asset_preview_sidebar_launch(scenes)--
-                @super::super::rigging::scene::motion_properties_host()--
-                @weight_entry
+                @super::super::rigging::scene::launch()--
+                Node { width: percent(100), min_width: px(0), flex_wrap: FlexWrap::Wrap, column_gap: px(4), row_gap: px(4) }
+                Children [@super::super::rigging::scene::motion_properties_host()-- @weight_entry]--
+                @inspector_toggle(GlbInspectorToggle::FileInfo)--
+                ~{GlbInspectorGroup::FileInfo}
+                Node { display: Display::None, width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
             ]--
             @super::super::scene::subasset_properties()--
             @animation_properties--

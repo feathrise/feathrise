@@ -166,6 +166,10 @@ impl DirectClipMapping<'_> {
         let mapped = &mut self.mapped;
         let mut result = self.target.new_imported_clip(&clip.name);
         for channel in &clip.channels {
+            // 原直接映射只核对节点身份，不能由此确认两个网格的形态键索引含义相同。
+            if channel.path == "weights" {
+                return Err("此片段包含形态键权重，当前跨文件映射无法核对目标网格".into());
+            }
             let mut path = Vec::new();
             let mut ancestor = Some(channel.node);
             while let Some(index) = ancestor.filter(|i| !mapped.contains_key(i)) {

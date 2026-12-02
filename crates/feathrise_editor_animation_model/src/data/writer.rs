@@ -78,7 +78,7 @@ impl AnimationDocument {
             .map_or_else(Vec::new, |chunk| chunk.bytes.to_vec());
         let mut entries = Vec::new();
         for (clip, extras) in clips {
-            let mut encoded = encode_new_clip(&mut json, &mut binary, clip)?;
+            let mut encoded = encode_new_clip(self, &mut json, &mut binary, clip)?;
             encoded["extras"] = extras;
             entries.push(encoded);
         }
@@ -107,20 +107,36 @@ impl AnimationDocument {
         }
         let bytes =
             std::fs::read(&canonical).map_err(|error| format!("无法校验动画文件：{error}"))?;
-        Ok(bytes.as_slice() == self.source.bytes.as_ref())
+        Ok(bytes.as_slice() == self.disk_bytes().as_ref())
     }
 
     /// 保存后只换磁盘身份；LINEAR/STEP 暂未使用的三次切线继续留在作者草稿中供撤销恢复。
     pub fn save_rebased(&self, path: &Path) -> Result<Self, String> {
         // 回读核验复用实际写入的编码字节，避免再编码一遍完整 GLB。
         let expected = self.write_current(path)?;
-        let mut saved = Self::load(path)?;
+        let saved = Self::load(path)?;
         // 保存与重读之间也可能发生外部导出，不能把另一份文件当成本次草稿的版本基线。
         if saved.source.bytes.as_ref() != expected.as_slice() {
             return Err("动画保存后文件再次被外部修改，原草稿已保留，请重新载入后处理冲突".into());
         }
+        self.rebase(saved)
+    }
+
+    pub(super) fn rebase(&self, mut saved: Self) -> Result<Self, String> {
         saved.clips = self.clips.clone();
         saved.clips.sort_unstable_by_key(|clip| clip.source_index);
+        // 新形态目标会扩展所有共享网格的权重。同步作者曲线，保留未参与当前插值的切线和稳定通道索引。
+        for channel in saved.clips.iter_mut().flat_map(|clip| &mut clip.channels).filter(|channel| channel.path == "weights") {
+            let width = saved.source.morph_nodes.get(channel.node)
+                .and_then(Option::as_ref).map_or(0, |node| node.weights.len());
+            if width <= channel.dimensions() { continue; }
+            for key in &mut channel.keys {
+                key.value.resize(width, 0.0);
+                for tangent in [&mut key.in_tangent, &mut key.out_tangent] {
+                    if !tangent.is_empty() { tangent.resize(width, 0.0); }
+                }
+            }
+        }
         saved.preserved_channel_counts = self.preserved_channel_counts.clone();
         saved.materials = self.materials.clone();
         saved.materials.rebase();
@@ -155,7 +171,7 @@ impl AnimationDocument {
             }
             let current =
                 std::fs::read(&canonical).map_err(|error| format!("无法校验动画文件：{error}"))?;
-            if current.as_slice() != self.source.bytes.as_ref() {
+            if current.as_slice() != self.disk_bytes().as_ref() {
                 return Err("动画文件已被外部修改，保存已停止；请先保留草稿再重新载入".into());
             }
             if canonical
@@ -169,7 +185,7 @@ impl AnimationDocument {
             Ok(())
         };
         verify()?;
-        if bytes.as_slice() != self.source.bytes.as_ref() {
+        if bytes.as_slice() != self.disk_bytes().as_ref() {
             commit_prepared_writes_checked(
                 vec![PreparedWrite::borrowed(canonical.clone(), &bytes)],
                 |_, _| verify(),
@@ -206,7 +222,7 @@ impl AnimationDocument {
             let disk_index = self.disk_clip_index(index);
             changed |= disk_index != Some(position);
             let Some((original, source_animation)) = self.original_clip(index) else {
-                animations.push(encode_new_clip(&mut json, &mut binary, clip)?);
+                animations.push(encode_new_clip(self, &mut json, &mut binary, clip)?);
                 changed = true;
                 continue;
             };
@@ -260,7 +276,7 @@ impl AnimationDocument {
                 if previous == Some(channel) {
                     continue;
                 }
-                let (input, output) = append_channel_accessors(&mut json, &mut binary, channel)?;
+                let (input, output) = append_channel_accessors(self, &mut json, &mut binary, channel)?;
                 // 新轨道可复用刚撤销后的尾部索引；只有同一目标才带上原扩展字段。
                 let old_channel = previous.filter(|previous| previous.node == channel.node && previous.path == channel.path)
                     .and_then(|_| raw_channels.get(channel.source_index));
@@ -320,7 +336,7 @@ impl AnimationDocument {
     }
 }
 
-fn encode_new_clip(json: &mut Value, binary: &mut Vec<u8>, clip: &Clip) -> Result<Value, String> {
+fn encode_new_clip(document: &AnimationDocument, json: &mut Value, binary: &mut Vec<u8>, clip: &Clip) -> Result<Value, String> {
     if clip.channels.is_empty() {
         return Err("新动画至少需要一条通道".into());
     }
@@ -334,18 +350,30 @@ fn encode_new_clip(json: &mut Value, binary: &mut Vec<u8>, clip: &Clip) -> Resul
         {
             return Err("新动画通道身份或目标节点无效".into());
         }
-        let (input, output) = append_channel_accessors(json, binary, channel)?;
+        let (input, output) = append_channel_accessors(document, json, binary, channel)?;
         samplers.push(json!({"input": input, "output": output, "interpolation": channel.interpolation}));
         channels.push(json!({"sampler": index, "target": {"node": channel.node, "path": channel.path}}));
     }
     Ok(json!({"name": clip.name, "samplers": samplers, "channels": channels}))
 }
 
-fn append_channel_accessors(json: &mut Value, binary: &mut Vec<u8>, channel: &Channel) -> Result<(usize, usize), String> {
+fn append_channel_accessors(
+    document: &AnimationDocument, json: &mut Value, binary: &mut Vec<u8>, channel: &Channel,
+) -> Result<(usize, usize), String> {
     channel.validate()?;
     if channel.node >= array(json, "nodes").len() {
         return Err("通道目标节点已不存在".into());
     }
+    let output_dimensions = if channel.path == "weights" {
+        let weights = document.morph_weights(channel.node).ok_or("通道目标节点没有有效的形态键")?;
+        if channel.dimensions() != weights.len() {
+            return Err("权重通道维度与网格形态键数量不一致".into());
+        }
+        // 权重关键帧在 glTF 中是按目标索引排列的 SCALAR，三次模式依次写入切入、值和切出。
+        1
+    } else {
+        channel.dimensions()
+    };
     let times: Vec<f32> = channel.keys.iter().map(|key| key.time).collect();
     let input = append_accessor(json, binary, &times, 1, true)?;
     let mut values = Vec::new();
@@ -365,7 +393,7 @@ fn append_channel_accessors(json: &mut Value, binary: &mut Vec<u8>, channel: &Ch
             values.extend_from_slice(&key.out_tangent);
         }
     }
-    let output = append_accessor(json, binary, &values, channel.dimensions(), false)?;
+    let output = append_accessor(json, binary, &values, output_dimensions, false)?;
     Ok((input, output))
 }
 

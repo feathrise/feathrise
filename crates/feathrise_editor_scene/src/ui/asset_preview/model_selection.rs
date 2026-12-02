@@ -1,7 +1,7 @@
 //! 独立模型的场景树定位。复用公共视口相机和几何射线，只适配 GLB 网格的身份。
 
 use super::{
-    AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState},
+    AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState}, morph_author,
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
 };
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     viewport::{components::ViewportHost, placement_move::MoveCamera, shading},
 };
 use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
-use feathrise_editor_animation_model::types::EmbeddedNodeIndex;
+use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use feathrise_editor_ui::UiInteraction;
 
 /// 真实网格点击的最新结果，同一个网格连续点击也推进序号。
@@ -61,6 +61,7 @@ impl ViewportPointer<'_, '_> {
 pub(super) fn install(app: &mut App) {
     app.init_resource::<AssetViewportTreeSelection>().add_systems(Update, input
         .after(super::opening::open)
+        .after(morph_author::input)
         .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
         .in_set(SceneEditorSystemSet::Input));
 }
@@ -76,15 +77,16 @@ fn input(
     workspace: Res<VegetationPresetEditorState>,
     tree: Res<TreeState>,
     pointer: ViewportPointer,
-    parents: Query<&ChildOf, With<Mesh3d>>,
-    nodes: Query<&EmbeddedNodeIndex>,
+    meshes: Query<(&ChildOf, Option<&EmbeddedPrimitive>), With<Mesh3d>>,
+    nodes: Query<(&EmbeddedNodeIndex, &GlobalTransform)>,
     mut rays: MeshRayCast,
     mut selection: ResMut<AssetViewportTreeSelection>,
+    mut morph: ResMut<morph_author::Tool>,
 ) {
     if !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right) || mouse.pressed(MouseButton::Middle)
         || !editor.open || editor.close_requested || editor.new_scene_dialog_open || editor.suppress_world_pick_this_frame
-        || !sidebar.scene_tree_follow_selection || !sidebar.scene_tree_visible()
+        || (!morph.active() && (!sidebar.scene_tree_follow_selection || !sidebar.scene_tree_visible()))
         || matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging) || guard.blocked()
         || !preview.render_visible
         || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
@@ -96,8 +98,9 @@ fn input(
         (pointer.ray(), preview.model.as_ref(), preview.selected_path.as_deref()) else { return; };
     let hit_target = |entity| match model.target {
         AssetPreviewModelTarget::Scene0 => {
-            let parent = parents.get(entity).ok()?.parent();
-            let node = nodes.get(parent).ok()?.0;
+            let parent = meshes.get(entity).ok()?.0.parent();
+            let (indexed, _) = nodes.get(parent).ok()?;
+            let node = indexed.0;
             (model.scene_nodes.get(&node)?.entity == parent).then_some(MeshTarget::SceneNode(node))
         }
         AssetPreviewModelTarget::Primitive(target) =>
@@ -106,8 +109,18 @@ fn input(
     // 只允许当前模型真实网格进入相交。场景、参考网格和旧的隐藏模型不能遮挡本次点击。
     let accept = |entity| hit_target(entity).is_some();
     let settings = MeshRayCastSettings::default().with_filter(&accept);
-    let Some((entity, _)) = rays.cast_ray(ray, &settings).first() else { return; };
-    let Some((tree_revision, raw)) = hit_target(*entity).and_then(|target| tree.viewport_mesh_row(target)) else { return; };
+    let hit = rays.cast_ray(ray, &settings).first();
+    if morph.active() {
+        // 保持同一条射线和遮挡规则。先命中其他图元时不允许穿透选择当前图元。
+        morph.pick(hit.and_then(|(entity, hit)| {
+            let (parent, primitive) = meshes.get(*entity).ok()?;
+            let (node, matrix) = nodes.get(parent.parent()).ok()?;
+            Some((node.0, primitive?.index, matrix, hit))
+        }));
+        return;
+    }
+    let Some((tree_revision, raw)) = hit.and_then(|(entity, _)| hit_target(*entity))
+        .and_then(|target| tree.viewport_mesh_row(target)) else { return; };
     *selection = AssetViewportTreeSelection { path: path.to_owned(),
         revision: selection.revision.wrapping_add(1), tree_revision, raw };
 }

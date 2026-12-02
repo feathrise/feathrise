@@ -21,7 +21,7 @@ use crate::{
             gltf_tree,
             gltf_tree_validation,
             rigging::{RigAction, RigLandmarkDot, RiggingState},
-            sidebar::validation_details_text,
+            sidebar::{GlbInspectorGroup, GlbInspectorToggle, validation_details_text},
             types::{AssetPreviewCanvas, AssetPreviewModelViewport},
         },
         file_manager::{
@@ -86,6 +86,7 @@ enum Phase {
     RestoreShading,
     OpenShadingMenu,
     CloseShadingMenu,
+    OpenGlbMore,
     ReturnToMapTree,
     MapTreeRestored,
     Launch,
@@ -354,7 +355,7 @@ fn drive(world: &mut World) {
             Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
                 | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
                 | Phase::SelectWire | Phase::RestoreShading | Phase::OpenShadingMenu | Phase::CloseShadingMenu
-                | Phase::ReturnToMapTree | Phase::MapTreeRestored
+                | Phase::OpenGlbMore | Phase::ReturnToMapTree | Phase::MapTreeRestored
                 | Phase::Launch | Phase::Inspect | Phase::SwitchBackend | Phase::InspectBlender
                 | Phase::RejectReference | Phase::ChooseReference | Phase::ReferenceSelected
                 | Phase::Attributes | Phase::RestoreRigging | Phase::SideAxis | Phase::FrontAxis | Phase::FrontView
@@ -503,12 +504,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             {
                 return Ok(None);
             }
-            if path != SOURCE || !rows.iter().any(|row| row.starts_with("场景 0") || row.starts_with("Scene 0"))
+            if path != SOURCE || rows.iter().any(|row| row.starts_with("场景 0") || row.starts_with("Scene 0"))
                 || !rows.iter().any(|row| row.starts_with("网格 0") || row.starts_with("Mesh 0"))
                 || !world.query_filtered::<&Node, With<crate::ui::gltf_browser::SceneTreePanel>>()
                     .iter(world).any(|node| node.display == Display::Flex)
             {
-                return Err("左侧场景树未切换为当前 GLB 的场景和网格".into());
+                return Err("左侧场景树应直接展示当前 GLB 的节点和网格".into());
             }
             let region = motion_region(world);
             if run.capture.is_none() && region.is_none() {
@@ -580,11 +581,18 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !click_entity(world, run, window, button) {
                 return Ok(None);
             }
+            Phase::OpenGlbMore
+        }
+        Phase::OpenGlbMore => {
+            let button = run.click.map(|(entity, _)| entity).or_else(|| viewport_more_button(world));
+            if !click_entity(world, run, window, button) { return Ok(None); }
             Phase::ReturnToMapTree
         }
-        Phase::ReturnToMapTree if click_matching(world, run, window, |action: &AssetPreviewWorkspaceAction| {
-            *action == AssetPreviewWorkspaceAction::ToggleExpand
-        }) => Phase::MapTreeRestored,
+        Phase::ReturnToMapTree => {
+            let button = run.click.map(|(entity, _)| entity).or_else(|| viewport_restore_button(world));
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Phase::MapTreeRestored
+        }
         Phase::MapTreeRestored => {
             if gltf_tree_validation(world).is_some()
                 || !gltf_tree::validation_header(world).is_some_and(|(_, docked)| !docked)
@@ -631,7 +639,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         Phase::OpenMotionPicker => {
             if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(model)
                 || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
-                || (run.reopen && !file_counts_visible(world, 1, 0))
+                || (run.reopen && !glb_file_info_collapsed(world))
                 || !click(world, run, window, RigAction::ChooseProjectMotion)
             {
                 return Ok(None);
@@ -981,7 +989,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::PlayingModelRestored => {
             if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(model)
-                || !properties_panel_visible(world) || !file_counts_visible(world, 1, 0)
+                || !properties_panel_visible(world) || !glb_file_info_collapsed(world)
                 || timeline_dock_probe(world).is_none() || rig_animation_probe(world).is_none()
             {
                 return Ok(None);
@@ -1527,6 +1535,11 @@ fn file_counts_visible(world: &mut World, meshes: usize, clips: usize) -> bool {
     })
 }
 
+fn glb_file_info_collapsed(world: &mut World) -> bool {
+    visible_button::<GlbInspectorToggle, ()>(world, |toggle| *toggle == GlbInspectorToggle::FileInfo).is_some()
+        && visible_button::<GlbInspectorGroup, ()>(world, |group| *group == GlbInspectorGroup::FileInfo).is_none()
+}
+
 fn click_right_tab(
     world: &mut World,
     run: &mut Run,
@@ -1575,6 +1588,14 @@ pub(crate) fn viewport_expand_button(world: &mut World) -> Option<Entity> {
     visible_button::<AssetPreviewWorkspaceAction, ()>(world, |action| {
         *action == AssetPreviewWorkspaceAction::ToggleExpand
     })
+}
+
+pub(crate) fn viewport_more_button(world: &mut World) -> Option<Entity> {
+    visible_button::<GlbInspectorToggle, ()>(world, |toggle| *toggle == GlbInspectorToggle::More)
+}
+
+pub(crate) fn viewport_restore_button(world: &mut World) -> Option<Entity> {
+    visible_button::<AssetPreviewWorkspaceAction, ()>(world, |action| *action == AssetPreviewWorkspaceAction::RestoreSidebar)
 }
 
 fn visible_button<T: Component, F: QueryFilter>(

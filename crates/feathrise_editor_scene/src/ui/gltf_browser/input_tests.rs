@@ -360,7 +360,7 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
     {
         let revision = world.resource::<EditorAuthoringSession>().placement_structure_revision;
         let mut state = world.resource_mut::<EditorGltfBrowserState>();
-        state.main_file = Some(MainFile::new(main.clone(), 0, &[(0, placement.clone())].into()));
+        state.main_file = Some(MainFile::new(main.clone(), &[(0, placement.clone())].into()));
         state.placement_asset_paths.insert("引用实例".into(), source_path.into());
         state.select_indexed_test_placement(&placement, 0, revision);
         state.select_indexed_test_placement("引用实例", 1, revision);

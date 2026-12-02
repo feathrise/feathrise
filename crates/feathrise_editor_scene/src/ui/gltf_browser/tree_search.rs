@@ -97,7 +97,8 @@ impl Search {
             Stage::Placements => {
                 let Some(record) = browser.signature.get(self.index) else { self.next_stage(Stage::Folders(None)); return Step::Continue; };
                 let name = if record.editor.name.is_empty() { &record.placement_id } else { &record.editor.name };
-                if [name, &record.asset_path, &record.placement_id].iter().any(|value| self.matches(value)) {
+                if !browser.placement_hidden_in_tree(&record.placement_id)
+                    && [name, &record.asset_path, &record.placement_id].iter().any(|value| self.matches(value)) {
                     let path = if record.editor.group.is_empty() { record.asset_path.clone() }
                         else { format!("{} / {}", record.editor.group, record.asset_path) };
                     self.add(name.clone(), path, TreeTarget::Placement { id: record.placement_id.clone(), mesh: None });
@@ -163,6 +164,7 @@ impl Search {
                     let Some(record) = browser.signature.get(i) else { self.stage = Stage::Done; return Step::Finish; };
                     // 仅查询已采用的文件。查找不加载关闭的冷引用，同一文件的不同摆放仍各自定位。
                     let file = (record.asset_target.is_scene0() && !record.is_embedded_in(browser.main_glb_path.as_deref())
+                        && !browser.placement_hidden_in_tree(&record.placement_id)
                         && !browser.duplicate_placement_ids.contains(&record.placement_id))
                         .then(|| browser.mounted_file(&record.asset_path)).flatten();
                     (file, Some(&record.placement_id), record.asset_path.as_str())
@@ -174,6 +176,10 @@ impl Search {
                     self.next_stage(Stage::Files(Some(slot.map_or(0, |i| i + 1))));
                     return Step::Continue;
                 };
+                if file.index.tree_depth(raw).is_none() {
+                    self.index = file.index.tree_next(raw);
+                    return Step::Continue;
+                }
                 if instance.is_none() && row.kind == Kind::Animation {
                     // 主文件片段使用实际叠加了作者草稿的可见顺序。
                     self.index += 1;
@@ -291,8 +297,13 @@ fn advance(
                 return;
             };
             let count = index.len();
-            let end = (search.index + budget).min(count);
-            for raw in search.index..end {
+            for _ in 0..budget {
+                let raw = search.index;
+                if raw >= count { break; }
+                if index.tree_depth(raw).is_none() {
+                    search.index = index.tree_next(raw);
+                    continue;
+                }
                 let Some((name, matched)) = search.match_file_row(index, raw, &mut frame) else { break; };
                 if matched {
                     search.add(name, file_location(&path, index, raw), TreeTarget::Asset { path: path.clone(), revision, raw });

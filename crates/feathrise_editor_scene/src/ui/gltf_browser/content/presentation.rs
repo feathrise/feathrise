@@ -35,7 +35,7 @@ impl Kind {
 
 impl Row {
     pub(super) fn caption(&self) -> impl Iterator<Item = char> + '_ {
-        self.name.chars().filter(|value| !value.is_control()).take(super::CAPTION_CHARS)
+        caption(&self.name)
     }
 
     pub(crate) fn label(&self, locale: EditorLocale) -> (String, Color) {
@@ -82,4 +82,8 @@ impl Row {
         }
         (title, self.kind.color())
     }
+}
+
+pub(in crate::ui::gltf_browser) fn caption(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars().filter(|value| !value.is_control()).take(super::CAPTION_CHARS)
 }

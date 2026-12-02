@@ -2,6 +2,9 @@
 
 use bevy::prelude::*;
 
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AssetPreviewPrimaryReferenceRow;
+
 pub(crate) use feathrise_editor_animation_model::media::AssetPreviewCenterHost;
 /// 静留右侧属性的预览标题和资源操作，中央仅迁移公共视口。
 #[derive(Component, Clone, Default)]

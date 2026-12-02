@@ -39,13 +39,41 @@ fn preview_button(label: &str, action: AssetPreviewAction, width: f32) -> impl S
     }
 }
 
+/// 侧栏和中央工具栏共用原缩放操作，宿主只决定这一组的布局与显隐。
+pub(in crate::ui) fn preview_navigation_controls(sidebar: bool) -> impl Scene {
+    let node = Node {
+        display: if sidebar { Display::Flex } else { Display::None },
+        min_width: px(0), height: px(26), align_items: AlignItems::Center, column_gap: px(3),
+        flex_grow: if sidebar { 1.0 } else { 0.0 },
+        flex_shrink: if sidebar { 1.0 } else { 0.0 },
+        ..default()
+    };
+    bsn! {
+        ~{node}
+        Children [
+            @preview_button("-", AssetPreviewAction::ZoomOut, 28.0)--
+            @preview_button("重置视图", AssetPreviewAction::Reset, 70.0)--
+            @preview_button("+", AssetPreviewAction::ZoomIn, 28.0)--
+            AssetPreviewZoomText
+            Text("100%") // 相对完整取景，不表示源图像素比例。
+            TextFont {
+                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                font_size: px(ui_metrics::FONT_CONTROL),
+            }
+            TextColor(colors::TEXT_VALUE)
+            Node { flex_grow: 1.0, min_width: px(0), margin: UiRect::left(px(3)) }
+        ]
+    }
+}
+
 /// 当前引用文字和复制按钮共用紧凑横行；具体marker由调用位置声明。
-fn reference_copy_button(label: &str, action: AssetPreviewAction) -> impl Scene {
+pub(super) fn reference_copy_button(label: &str, action: AssetPreviewAction, in_menu: bool) -> impl Scene {
+    let width = if in_menu { percent(100) } else { px(62) };
     bsn! {
         InteractionButton // 只有显式Pressed才访问系统剪贴板。
         ~{action} // 主引用与材质引用使用不同动作。
         Node {
-            width: px(62), // 固定短按钮把主要宽度留给完整引用。
+            width: width, // 普通行保留完整引用，菜单项同宽排列。
             height: px(26),
             flex_shrink: 0.0, // 引用再长也保留复制入口。
             align_items: AlignItems::Center, // 文字垂直居中。
@@ -111,24 +139,7 @@ fn preview_chrome() -> impl Scene {
                     column_gap: px(3), // 延续现有工具间距。
                 }
                 Children [
-                    @preview_button("-", AssetPreviewAction::ZoomOut, 28.0)-- // 无滚轮设备也能缩小。
-                    @preview_button("重置视图", AssetPreviewAction::Reset, 70.0)-- // 一键回到完整取景。
-                    @preview_button("+", AssetPreviewAction::ZoomIn, 28.0)-- // 无滚轮设备也能放大。
-
-                        AssetPreviewZoomText // 导航变化时原位刷新倍率。
-                        Text("100%") // 表示相对完整取景的倍率，不冒充源图一比一像素。
-                        TextFont {
-                            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 与标题共用中文字体。
-                            font_size: px(ui_metrics::FONT_CONTROL), // 与缩放按钮一致。
-                        }
-                        TextColor(colors::TEXT_VALUE) // 工具值使用统一浅绿色。
-                        Node {
-                            flex_grow: 1.0, // 用剩余横向空间展示倍率。
-                            min_width: px(0), // 不因窗口缩小撑开右栏。
-                            margin: UiRect::left(px(3)), // 与放大按钮留少量间距。
-                        }
-                    --
-                    @super::rigging::scene::launch()
+                    @preview_navigation_controls(true)
                 ]
 
         ]
@@ -142,7 +153,7 @@ pub(super) fn subasset_properties() -> impl Scene {
         Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
             flex_direction: FlexDirection::Column, row_gap: px(3) }
         Children [
-            @reference_copy_button("预览所选", AssetPreviewAction::PreviewSelected)--
+            @reference_copy_button("预览所选", AssetPreviewAction::PreviewSelected, false)--
                         AssetPreviewSubAssetStatusText crate::ui::status_bar::PanelStatusText("模型目录") feathrise_editor_ui::feedback::GlobalPanelStatus
                         Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
                         TextColor(colors::TEXT_MUTED) Node { display: Display::None }
@@ -154,6 +165,7 @@ pub(super) fn subasset_properties() -> impl Scene {
                             align_items: AlignItems::Center, // 文字与按钮垂直居中。
                             column_gap: px(3), // 保持紧凑。
                         }
+                        super::components::AssetPreviewPrimaryReferenceRow
                         Children [
 
                                 AssetPreviewPrimaryReferenceText // Scene0或当前primitive完整引用。
@@ -169,7 +181,7 @@ pub(super) fn subasset_properties() -> impl Scene {
                                     min_width: px(0), // 允许路径换行。
                                 }
                             --
-                            @reference_copy_button("复制引用", AssetPreviewAction::CopyPrimaryReference) // 复制完整带#标签引用。
+                            @reference_copy_button("复制引用", AssetPreviewAction::CopyPrimaryReference, false) // 复制完整带#标签引用。
                         ]
                     --
 
@@ -197,7 +209,7 @@ pub(super) fn subasset_properties() -> impl Scene {
                                     min_width: px(0), // 长路径自然换行。
                                 }
                             --
-                            @reference_copy_button("复制材质", AssetPreviewAction::CopyMaterialReference) // 精确复制/std引用。
+                            @reference_copy_button("复制材质", AssetPreviewAction::CopyMaterialReference, false) // 精确复制/std引用。
                         ]
 
         ]

@@ -6,7 +6,10 @@ use crate::{
     resources::BindingState,
     types::{EmbeddedNodeIndex, EmbeddedPrimitive},
 };
-use bevy::{render::render_resource::Face, world_serialization::WorldInstanceReady};
+use bevy::{
+    picking::mesh_picking::ray_cast::RayCastBackfaces, render::render_resource::Face,
+    world_serialization::WorldInstanceReady,
+};
 use feathrise_editor_animation_model::host::AnimationHost;
 use std::collections::{BTreeMap, VecDeque, btree_map};
 
@@ -121,6 +124,7 @@ fn ready(event: On<WorldInstanceReady>, mut draw: ResMut<Draw>) {
 }
 
 fn preview(
+    mut commands: Commands,
     state: Res<AnimationEditorState>,
     panel: Res<State>,
     scene: Res<AssetPreviewState>,
@@ -214,7 +218,7 @@ fn preview(
     }
     draw.clean(|e, h| {
         if let Ok((_, _, _, mut mesh)) = meshes.get_mut(e) {
-            mesh.0 = h;
+            replace_material(&mut commands, assets, e, &mut mesh, h);
         }
     });
     if !draw.cleanup.is_empty() {
@@ -270,7 +274,7 @@ fn preview(
         };
         if desired == original {
             if let Some(h) = draw.original.remove(&entity) {
-                mesh.0 = h;
+                replace_material(&mut commands, assets, entity, &mut mesh, h);
             }
             continue;
         }
@@ -292,11 +296,32 @@ fn preview(
                 draw.handles.insert(key, handle.clone());
             }
         }
+        if assets.get(&handle).is_none() {
+            draw.pending.push_back(entity);
+            continue;
+        }
         draw.original
             .entry(entity)
             .or_insert_with(|| mesh.0.clone());
-        mesh.0 = handle;
+        replace_material(&mut commands, assets, entity, &mut mesh, handle);
     }
+}
+
+fn replace_material(
+    commands: &mut Commands,
+    assets: &Assets<StandardMaterial>,
+    entity: Entity,
+    mesh: &mut MeshMaterial3d<StandardMaterial>,
+    handle: Handle<StandardMaterial>,
+) {
+    // 替换、撤销和离开时都跟随真正绘制的材质，视口继续使用相同的最近命中规则。
+    let mut entity = commands.entity(entity);
+    if assets.get(&handle).is_some_and(|material| material.cull_mode.is_none()) {
+        entity.try_insert(RayCastBackfaces);
+    } else {
+        entity.try_remove::<RayCastBackfaces>();
+    }
+    mesh.0 = handle;
 }
 
 #[cfg(test)]

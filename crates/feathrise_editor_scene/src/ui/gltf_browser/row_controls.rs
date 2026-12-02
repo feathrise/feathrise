@@ -115,9 +115,13 @@ impl PlacementTreeToggle {
 fn placement<'a>(
     browser: &EditorGltfBrowserState, session: &'a EditorAuthoringSession, kind: &EditorGltfBrowserEntryKind,
 ) -> Option<&'a ScenePlacementRecord> {
-    let EditorGltfBrowserEntryKind::Placement { placement_id, .. } = kind else { return None; };
+    let placement_id = match kind {
+        EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_id.as_str(),
+        EditorGltfBrowserEntryKind::FileContent(row) if row.builtin.is_some() => row.main_placement_id(browser)?,
+        _ => return None,
+    };
     let index = browser.placement_record_index(placement_id, session.placement_structure_revision)?;
-    session.draft.as_ref()?.placements.placements.get(index).filter(|record| &record.id == placement_id)
+    session.draft.as_ref()?.placements.placements.get(index).filter(|record| record.id == placement_id)
 }
 
 pub(crate) fn sync(
@@ -164,11 +168,12 @@ pub(crate) fn sync(
         } else { None };
         let scene_root = (!asset_open && root && toggle.kind == TreeRowToggle::Visibility)
             .then(|| session.draft.as_ref()).flatten();
+        let record = kind.and_then(|kind| placement(&browser, &session, kind));
         let show = if asset_open { root && toggle.kind == TreeRowToggle::Visibility || asset_state.is_some() }
-            else { scene_root.is_some() || matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. })) };
+            else { scene_root.is_some() || record.is_some()
+                || matches!(kind, Some(EditorGltfBrowserEntryKind::Placement { .. } | EditorGltfBrowserEntryKind::Group { first_member: Some(_), .. })) };
         let display = if show { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
-        let record = kind.and_then(|kind| placement(&browser, &session, kind));
         let metadata = record.map(|record| effective_metadata(Some(&objects), &session, record));
         let (active, mixed, locked) = match kind {
             _ if asset_open => asset_state.map_or((false, false, false), |(active, mixed)| (active, mixed, false)),

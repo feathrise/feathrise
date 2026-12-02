@@ -335,7 +335,7 @@ fn selected_glb_bone_tracks_published_frames_and_uncommitted_pose_in_place() {
     world.insert_resource(animation);
     world.insert_resource(PreviewRuntime { published_pose: Some(Arc::new(Pose {
         document, clip: 0, draft: None, time: 0.5, local: vec![Transform::from_xyz(0.25, 0., 0.)],
-        model_local: None, world: vec![], skeleton: Arc::from([]),
+        morph_weights: Default::default(), model_local: None, world: vec![], skeleton: Arc::from([]),
         bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
     })), identity: Some(source), ..default() });
     app.update();

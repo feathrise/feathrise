@@ -26,7 +26,9 @@ pub(crate) use left::scene_tree_page; // 回归通过真实导航树验证选择
 pub(crate) use right::right_sidebar; // 主三栏Scene只依赖稳定右栏构造入口。
 pub(crate) use scene_config::{SceneConfigEntries, SceneConfigRulesHost, ScenePreviewSource, current_scene_config_id, handle_scene_config_input, sync_scene_config_presentation};
 #[cfg(any(test, feature = "validation"))]
-pub(crate) use scene_config::{SceneConfigAction, SceneConfigUnregistered};
+pub(crate) use scene_config::SceneConfigAction;
+#[cfg(feature = "validation")]
+pub(crate) use scene_config::SceneConfigUnregistered;
 #[cfg(test)]
 pub(crate) use scene_config::{SceneConfigArrow, navigation as scene_config_navigation};
 #[cfg(test)]

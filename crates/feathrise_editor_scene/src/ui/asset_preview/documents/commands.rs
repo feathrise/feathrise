@@ -1,12 +1,16 @@
 //! 中央界面与动画状态机共用文档保存和历史；各入口保留原有输入及文件身份校验。
 
-use super::{components::SharedDocumentTarget, resources::DocumentState, types::SourceKey, ui_layout::UiLayouts};
+use super::{components::SharedDocumentTarget, resources::DocumentState, types::{SourceKey, UiDocumentCommandStatus}, ui_layout::UiLayouts};
+use super::super::{AnimationEditorState, AssetPreviewWorkspace, gltf_tree};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
+use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use super::animation_controller::Studio;
 use crate::resources::SceneEditorState;
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_animation_model::{data::AnimationDocument, resources::{PendingAction, Session}};
+use std::{path::Path, sync::{Arc, Weak}};
 
 impl DocumentState {
     pub(crate) fn ui_layout_in_center(&self) -> bool {
@@ -93,8 +97,33 @@ fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::t
 #[derive(Message)]
 pub(in crate::ui) struct RequestDocumentCommand {
     action: EditorAction,
-    key: SourceKey,
-    revision: u64,
+    target: CommandTarget,
+}
+
+enum CommandTarget {
+    Text { key: SourceKey, revision: u64 },
+    Glb { tab: u64, document: Weak<AnimationDocument> },
+}
+
+fn structure_status<'a>(
+    documents: &DocumentState, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab,
+    animation: &'a AnimationEditorState, sidebar: Option<&SceneEditorSidebarState>,
+) -> Option<(u64, &'a Session, UiDocumentCommandStatus)> {
+    if sidebar.is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights) { return None; }
+    let relative = gltf_tree::central_glb(media, tab)?;
+    let source = animation.author_path()?;
+    if source.strip_prefix(documents.asset_root()).ok()? != Path::new(relative) { return None; }
+    let session = animation.sessions.get(source)?;
+    let dirty = session.structure_action(&PendingAction::Save);
+    let undo = session.structure_action(&PendingAction::Undo);
+    let redo = session.structure_action(&PendingAction::Redo);
+    if !(dirty || undo || redo) { return None; }
+    let busy = animation.busy() || documents.file_writes.blocks(source);
+    let blocked = if busy { Some("GLB 文件操作尚未完成") }
+        else if session.pose.is_some() { Some("请先插入或还原当前临时姿势") }
+        else if session.source_changed { Some("GLB 源文件已变化，请先处理磁盘更新") }
+        else { None };
+    Some((media.expanded.as_ref()?.id, session, UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked }))
 }
 
 /// 全局控件只读当前作者会话，未安装文档插件的场景仍使用原场景命令。
@@ -105,16 +134,20 @@ pub(crate) struct DocumentCommands<'w> {
     layouts: Option<Res<'w, UiLayouts>>,
     workspace: Option<Res<'w, VegetationPresetEditorState>>,
     text_guard: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
+    animation: Option<Res<'w, AnimationEditorState>>,
+    media: Option<Res<'w, AssetPreviewWorkspace>>,
+    sidebar: Option<Res<'w, SceneEditorSidebarState>>,
 }
 
 impl DocumentCommands<'_> {
     pub(in crate::ui) fn status(&self) -> Option<super::types::UiDocumentCommandStatus> {
-        if self.workspace.as_ref().is_some_and(|workspace| workspace.active_tab != PresetWorkspaceTab::Document) {
-            return None;
-        }
         let documents = self.documents.as_deref()?;
-        let mut status = status(documents, self.studio.as_deref())
-            .or_else(|| documents.ui_layout_command_status(self.layouts.as_deref()))?;
+        let mut status = if self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
+            status(documents, self.studio.as_deref())
+                .or_else(|| documents.ui_layout_command_status(self.layouts.as_deref()))?
+        } else {
+            self.structure()?.2
+        };
         if self.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts) {
             status.blocked = Some("请先确认中文输入或等待粘贴完成");
         }
@@ -128,9 +161,18 @@ impl DocumentCommands<'_> {
     pub(in crate::ui) fn request(&self, action: EditorAction) -> Option<RequestDocumentCommand> {
         if !matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
             || self.status()?.reason(action).is_some() { return None; }
+        if let Some((tab, session, _)) = self.structure() {
+            return Some(RequestDocumentCommand { action,
+                target: CommandTarget::Glb { tab, document: Arc::downgrade(&session.document) } });
+        }
         // 原生界面已经通过绑定了文件身份的原输入端接收命令，不能再次排队执行。
         let doc = current(self.documents.as_deref()?)?;
-        Some(RequestDocumentCommand { action, key: doc.source_key(), revision: doc.revision })
+        Some(RequestDocumentCommand { action, target: CommandTarget::Text { key: doc.source_key(), revision: doc.revision } })
+    }
+
+    fn structure(&self) -> Option<(u64, &Session, UiDocumentCommandStatus)> {
+        structure_status(self.documents.as_deref()?, self.media.as_deref()?, self.workspace.as_ref()?.active_tab,
+            self.animation.as_deref()?, self.sidebar.as_deref())
     }
 }
 
@@ -139,11 +181,35 @@ fn receive(
     mut documents: ResMut<DocumentState>,
     studio: Option<Res<Studio>>,
     editor: Res<SceneEditorState>,
+    workspace: Option<Res<VegetationPresetEditorState>>,
+    media: Option<Res<AssetPreviewWorkspace>>,
+    sidebar: Option<Res<SceneEditorSidebarState>>,
+    mut animation: Option<ResMut<AnimationEditorState>>,
 ) {
     for request in requests.read() {
-        if !editor.open || editor.close_requested
-            || status(&documents, studio.as_deref()).is_none_or(|status| status.reason(request.action).is_some())
-            || current(&documents).is_none_or(|doc| doc.source_key() != request.key || doc.revision != request.revision)
+        if !editor.open || editor.close_requested { continue; }
+        let (key, revision) = match &request.target {
+            CommandTarget::Text { key, revision } => (key, *revision),
+            CommandTarget::Glb { tab, document } => {
+                if let (Some(media), Some(workspace), Some(animation)) =
+                    (media.as_deref(), workspace.as_deref(), animation.as_deref_mut())
+                    && let Some((active_tab, session, status)) = structure_status(
+                        &documents, media, workspace.active_tab, animation, sidebar.as_deref())
+                    && active_tab == *tab && Arc::as_ptr(&session.document) == document.as_ptr()
+                    && status.reason(request.action).is_none()
+                {
+                    animation.pending = match request.action {
+                        EditorAction::Save => Some(PendingAction::Save),
+                        EditorAction::Undo => Some(PendingAction::Undo),
+                        EditorAction::Redo => Some(PendingAction::Redo),
+                        _ => None,
+                    };
+                }
+                continue;
+            }
+        };
+        if status(&documents, studio.as_deref()).is_none_or(|status| status.reason(request.action).is_some())
+            || current(&documents).is_none_or(|doc| &doc.source_key() != key || doc.revision != revision)
         { continue; }
         // 排队后切标签、确认另一笔编辑或打开弹框，都不能把旧命令写入新的作者现场。
         match request.action {

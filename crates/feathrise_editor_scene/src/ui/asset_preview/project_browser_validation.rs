@@ -1,14 +1,19 @@
 //! 目录筛选与动作选择真窗口验收。仅在通过宿主归属核对的自建工程启用。
 
 mod evidence;
+mod author;
 
 use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace,
     animation::{active_project_clip, project_clip_properties, rig_animation_identity, rig_animation_probe, workflow_validation},
+    components::AssetPreviewWorkspaceAction,
+    gltf_tree::{self, Branch, Slot},
+    gltf_tree_validation,
+    resources::AssetPreviewNavigation,
     rigging::RigAction,
     rigging_validation::{click_window_entity, fixture_focus, move_cursor, window_event},
-    sidebar::validation_details_text,
-    types::{AssetPreviewContent, AssetPreviewPhase},
+    sidebar::{GlbInspectorGroup, GlbInspectorToggle, validation_details_text},
+    types::{AssetPreviewAction, AssetPreviewContent, AssetPreviewPhase, AssetPreviewTitleText},
 };
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog, project_files::EditorProjectFileCatalog},
@@ -44,7 +49,8 @@ use bevy::{
     ui::{InteractionDisabled, UiGlobalTransform},
     window::{Ime, PrimaryWindow},
 };
-use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings};
+use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, viewport::ViewportView};
+use feathrise_editor_animation_model::assembly::AnimationCreateClipMenu;
 use feathrise_editor_documents_model::search::components::{SearchAction, SearchBody, SearchReferenceControls, SearchTextControls};
 use feathrise_editor_ui::{UiInteraction, context_help::ContextHelpButton, localization::EditorLocale};
 use workflow_validation::{AnimationCommand, KeyIdentity};
@@ -99,9 +105,13 @@ enum Stage {
     CloseNarrowMenu,
     LeaveAssetRoot,
     ShowSceneTree,
+    CollapseGlbSkeleton,
+    VerifyStandaloneGlbTree,
     CollapseDirectory,
-    OpenRigHelp,
-    ReadRigHelp,
+    OpenGlbFileInfo,
+    CloseGlbFileInfo,
+    OpenGlbMore,
+    CaptureGlbMore,
     ChooseAnimation,
     SelectPickerFile,
     CapturePicker,
@@ -142,6 +152,7 @@ enum Stage {
     EnableEditorFps,
     CloseFrameSettings,
     VerifyEditorFps,
+    GlbAuthor(author::Stage),
     Complete,
 }
 
@@ -150,6 +161,7 @@ struct Run {
     work: PathBuf,
     assets: PathBuf,
     original_motion: Vec<u8>,
+    author: author::Witness,
     replacement_size: u64,
     stage: Stage,
     started: Instant,
@@ -157,6 +169,7 @@ struct Run {
     click: Option<(Entity, bool)>,
     splitter_x: Option<DVec2>,
     tab: Option<(u64, usize)>,
+    inspector_view: Option<ViewportView>,
     picker: Option<u64>,
     playback: Option<PlaybackWitness>,
     motion_model_frame: Option<(u64, f32)>,
@@ -189,11 +202,16 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         return Err("动作验收夹具必须位于自有资产根".into());
     }
     let original_motion = fs::read(source).map_err(|error| error.to_string())?;
+    let author_source = assets.join(author::PATH);
+    if author_source.canonicalize().ok().as_ref() != Some(&author_source) {
+        return Err("网格验收夹具必须位于自有资产根".into());
+    }
+    let author = author::Witness::new(fs::read(author_source).map_err(|error| error.to_string())?);
     let replacement_size = fs::metadata(assets.join(STATIC)).map_err(|error| error.to_string())?.len();
     let now = Instant::now();
     app.insert_resource(Run {
-        work, assets, original_motion, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
-        click: None, splitter_x: None, tab: None, picker: None, playback: None,
+        work, assets, original_motion, author, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
+        click: None, splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
         capture: None, help_ready: None, replacement: None,
         replacement_revision: None, steps: Map::new(), screenshots: Map::new(),
@@ -354,12 +372,19 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if !world.get_resource::<AssetPreviewState>().is_some_and(|preview| {
                 matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
             }) { return Ok(None); }
-            let Some((_, enabled)) = workflow_validation::original_button_state(world, AnimationCommand::ToggleEditing)
-                else { return Ok(None); };
-            if enabled {
-                return Err("还未选择工程动作或新建动画，原编辑动画按钮已经可用".into());
+            if [GlbInspectorToggle::More, GlbInspectorToggle::FileInfo].into_iter()
+                .any(|target| visible(world, |control: &GlbInspectorToggle| *control == target).is_none())
+                || visible(world, |action: &RigAction| *action == RigAction::ChooseProjectMotion).is_none()
+            {
+                return Ok(None);
             }
-            run.steps.insert("hero_edit_disabled_before_choice".into(), json!(true));
+            if workflow_validation::original_button_state(world, AnimationCommand::ToggleEditing).is_some()
+                || visible(world, |_: &GlbInspectorGroup| true).is_some()
+                || visible(world, |_: &AssetPreviewTitleText| true).is_some()
+            {
+                return Err("打开 GLB 时，编辑入口、重复标题、文件详情和更多菜单应收起".into());
+            }
+            run.steps.insert("hero_edit_hidden_before_choice".into(), json!(true));
             run.tab = Some(tab);
             Stage::RestoreDirectory
         }
@@ -379,7 +404,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::FocusAssetFilter
         }
         Stage::FocusAssetFilter => {
-            if !asset_paths(world, "roles/nested").is_some_and(|paths| paths == [HERO, STATIC])
+            if !asset_paths(world, "roles/nested").is_some_and(|paths| paths == [HERO, STATIC, author::PATH])
                 || !click_filename_filter(world, run, window)
             {
                 return Ok(None);
@@ -413,7 +438,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::UpToRoles
         }
         Stage::UpToRoles => {
-            let Some(paths) = asset_paths(world, "roles/nested").filter(|paths| paths == &[HERO, STATIC]) else {
+            let Some(paths) = asset_paths(world, "roles/nested").filter(|paths| paths == &[HERO, STATIC, author::PATH]) else {
                 return Ok(None);
             };
             if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::AssetFolderUp) {
@@ -542,6 +567,36 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }) {
                 return Ok(None);
             }
+            Stage::CollapseGlbSkeleton
+        }
+        Stage::CollapseGlbSkeleton => {
+            let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None); };
+            if path != HERO || !rows.iter().any(|row| row.ends_with("mixamorig:Hips")) {
+                return Err(format!("独立 GLB 场景树未显示 Scene0 的角色根：{rows:?}"));
+            }
+            let Some(binding) = gltf_tree::validation_node_row(world, 0)
+                .and_then(|entity| world.get::<Slot>(entity)?.bound)
+                .map(|(revision, raw, ..)| (revision, raw))
+            else { return Ok(None); };
+            // 收起真实骨骼分支。如果另一个场景被错误展示，其空节点会出现在同一屏。
+            if !click(world, run, window, |branch: &Branch| branch.bound == Some(binding)) {
+                return Ok(None);
+            }
+            Stage::VerifyStandaloneGlbTree
+        }
+        Stage::VerifyStandaloneGlbTree => {
+            let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None); };
+            if rows.iter().any(|row| row.ends_with("mixamorig:Spine")) {
+                return Ok(None);
+            }
+            if path != HERO
+                || !rows.first().is_some_and(|row| row.ends_with("mixamorig:Hips"))
+                || !rows.iter().any(|row| row == "HeroMesh")
+                || rows.iter().any(|row| row.starts_with("场景 ") || row.starts_with("Scene ") || row == "OnlyHeroScene1")
+            {
+                return Err(format!("独立 GLB 场景树没有直接展示 Scene0 的角色节点：{rows:?}"));
+            }
+            run.steps.insert("standalone_glb_scene_zero_tree".into(), json!({"path":path,"visible_rows":rows}));
             Stage::CollapseDirectory
         }
         Stage::CollapseDirectory => {
@@ -550,36 +605,64 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             {
                 return Ok(None);
             }
-            Stage::OpenRigHelp
+            Stage::OpenGlbFileInfo
         }
-        Stage::OpenRigHelp => {
+        Stage::OpenGlbFileInfo => {
             if world.resource::<SceneEditorLayoutState>().content_shown() || !hero_properties_visible(world, run)
-                || !click(world, run, window, |button: &ContextHelpButton| button.0 == "工程动作")
+                || world.resource::<AssetPreviewState>().model_bounds.is_none()
+                || !click(world, run, window, |toggle: &GlbInspectorToggle| *toggle == GlbInspectorToggle::FileInfo)
             {
                 return Ok(None);
             }
-            Stage::ReadRigHelp
+            run.inspector_view = Some(world.resource::<AssetPreviewNavigation>().view);
+            Stage::CloseGlbFileInfo
         }
-        Stage::ReadRigHelp => {
-            let Some((copy, region, glyphs)) = ready_help(world, run) else { return Ok(None); };
-            if !["选择动画", "窗口", "片段", "当前模型"].iter().all(|&term| copy.contains(term)) {
-                return Err(format!("工程动作帮助缺少选择和播放说明：{copy}"));
+        Stage::CloseGlbFileInfo => {
+            glb_inspector_keeps_view(world, run)?;
+            if visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::FileInfo).is_none()
+                || !click(world, run, window, |toggle: &GlbInspectorToggle| *toggle == GlbInspectorToggle::FileInfo)
+            {
+                return Ok(None);
             }
-            run.steps.insert("project_motion_help".into(), json!(copy));
-            run.steps.insert("project_motion_help_glyphs".into(), json!(glyphs));
-            if !capture_with_text(world, run, "project-motion-help.png", Some(region))? { return Ok(None); }
-            key(world, window, KeyCode::Escape, Key::Escape, None);
+            Stage::OpenGlbMore
+        }
+        Stage::OpenGlbMore => {
+            glb_inspector_keeps_view(world, run)?;
+            if visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::FileInfo).is_some()
+                || !click(world, run, window, |toggle: &GlbInspectorToggle| *toggle == GlbInspectorToggle::More)
+            {
+                return Ok(None);
+            }
+            run.steps.insert("glb_file_information_toggled".into(), json!(true));
+            Stage::CaptureGlbMore
+        }
+        Stage::CaptureGlbMore => {
+            glb_inspector_keeps_view(world, run)?;
+            if visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::More).is_none()
+                || visible(world, |_: &AnimationCreateClipMenu| true).is_none()
+                || visible(world, |action: &AssetPreviewWorkspaceAction| *action == AssetPreviewWorkspaceAction::RestoreSidebar).is_none()
+                || visible(world, |action: &AssetPreviewAction| *action == AssetPreviewAction::CopyPrimaryReference).is_none()
+            {
+                return Ok(None);
+            }
+            if !run.screenshots.contains_key("glb-inspector-more.png") && !capture(world, run, "glb-inspector-more.png")? {
+                return Ok(None);
+            }
+            if !click(world, run, window, |toggle: &GlbInspectorToggle| *toggle == GlbInspectorToggle::More) {
+                return Ok(None);
+            }
             Stage::ChooseAnimation
         }
         Stage::ChooseAnimation => {
             // 用标题栏和场景树的正常操作收起左栏，从右侧模型属性实际点击入口。
-            if mounted_help(world).is_some()
-                || world.resource::<SceneEditorLayoutState>().content_shown()
-                || active_hero(world) != run.tab
+            glb_inspector_keeps_view(world, run)?;
+            if world.resource::<SceneEditorLayoutState>().content_shown()
+                || visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::More).is_some()
                 || !click(world, run, window, |action: &RigAction| *action == RigAction::ChooseProjectMotion)
             {
                 return Ok(None);
             }
+            run.steps.insert("glb_more_keeps_view".into(), json!(true));
             Stage::SelectPickerFile
         }
         Stage::SelectPickerFile => {
@@ -941,7 +1024,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 return Ok(None);
             }
             run.steps.insert("asset_parent_returns_project_root".into(), json!(true));
-            if cfg!(windows) { Stage::OpenFrameSettings } else { Stage::Complete }
+            if cfg!(windows) { Stage::OpenFrameSettings } else { Stage::GlbAuthor(author::Stage::Assets) }
         }
         Stage::OpenFrameSettings => {
             // 作者进程的独占偏好初次启动，先核对实际标题栏隐藏，再通过原标题栏按钮打开设置。
@@ -974,7 +1057,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(proof) = editor_fps_layout(world)? else { return Ok(None); };
             if !capture(world, run, "title-fps.png")? { return Ok(None); }
             run.steps.insert("editor_title_fps".into(), proof);
-            Stage::Complete
+            Stage::GlbAuthor(author::Stage::Assets)
+        }
+        Stage::GlbAuthor(stage) => {
+            let Some(next) = author::advance(world, run, window, stage)? else { return Ok(None); };
+            if next == author::Stage::Complete { Stage::Complete } else { Stage::GlbAuthor(next) }
         }
         Stage::Complete => return Ok(None),
     };
@@ -1101,6 +1188,16 @@ fn hero_properties_visible(world: &World, run: &Run) -> bool {
     active_hero(world) == run.tab
         && world.resource::<SceneEditorState>().selected_asset.as_deref() == Some(HERO)
         && world.resource::<SceneEditorSidebarState>().right == EditorRightSidebarTab::Assets
+}
+
+fn glb_inspector_keeps_view(world: &World, run: &Run) -> Result<(), String> {
+    let view = run.inspector_view.ok_or("缺少展开属性前的 GLB 取景快照")?;
+    let current = world.resource::<AssetPreviewNavigation>().view;
+    // 用显式相机参数验证视角保留，画布的像素尺寸由其他布局系统维护。
+    if !hero_properties_visible(world, run) || current != (ViewportView { render_size: current.render_size, ..view }) {
+        return Err("展开或收起 GLB 属性改变了原模型标签、选择或取景".into());
+    }
+    Ok(())
 }
 
 fn observe_motion(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {

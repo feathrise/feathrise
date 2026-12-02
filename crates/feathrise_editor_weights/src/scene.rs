@@ -52,8 +52,8 @@ fn row() -> impl Scene {
 pub(super) fn entry() -> impl Scene {
     bsn! {
         Entry
-        Node { display: Display::None, width: percent(100), flex_direction: FlexDirection::Column,
-            row_gap: px(3), flex_shrink: 0.0 }
+        Node { display: Display::None, max_width: percent(100), flex_direction: FlexDirection::Column,
+            row_gap: px(3), flex_shrink: 0.0 } // 模型操作并排；属性栏较窄时整项换行。
         Children [@button(Action::Open)--@label(Label::EntryNotice)]
     }
 }

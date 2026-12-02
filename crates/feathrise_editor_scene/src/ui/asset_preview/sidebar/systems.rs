@@ -8,7 +8,8 @@ use super::{components::*, types::*};
 use crate::resources::{EditorAssetCatalog, SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::asset_context_menu::helpers::copy_asset_text_status;
 use crate::ui::asset_preview::types::{AssetPreviewFileKind, preview_file_kind};
-use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
+use crate::ui::scene_sidebar::{load_tree_branch_images, sync_tree_branch_icon};
+use crate::ui::sidebars::{EditorRightSidebarTab, EditorSidebarHelp, SceneEditorSidebarHelpButton, SceneEditorSidebarState};
 use crate::ui::theme as colors;
 use crate::ui::gltf_browser::EditorGltfBrowserState;
 use feathrise_editor_animation_model::{data::ContentKind, request::{GlbTreeAction, GlbTreeSelection, OpenTreeClip}};
@@ -61,6 +62,108 @@ pub(super) fn kind_label(path: &str) -> String {
 
 fn shows_scene_item(sidebar: &SceneEditorSidebarState, browser: Option<&EditorGltfBrowserState>) -> bool {
     sidebar.right == EditorRightSidebarTab::Scene && browser.is_some_and(EditorGltfBrowserState::selected_file_item)
+}
+
+/// 中央视口和右栏可查看不同文件，紧凑布局只属于活动标签所打开的同一个文件。
+pub(in crate::ui::asset_preview) fn standalone_model_tab(media: &super::super::AssetPreviewWorkspace, selected: Option<&str>) -> Option<u64> {
+    let tab = media.expanded.as_ref()?;
+    (media.central_active && selected == Some(tab.path.as_str()) && crate::ui::asset_icons::is_glb(&tab.path))
+        .then_some(tab.id)
+}
+
+#[derive(Default)]
+pub(super) struct InspectorDisclosure {
+    tab: Option<u64>,
+    more: bool,
+    file_info: bool,
+}
+
+pub(super) fn sync_glb_inspector(
+    mut commands: Commands,
+    editor: Res<SceneEditorState>,
+    sidebar: Res<SceneEditorSidebarState>,
+    media: Option<Res<super::super::AssetPreviewWorkspace>>,
+    documents: Option<Res<super::super::DocumentState>>,
+    tree: Option<Res<GlbTreeSelection>>,
+    input: (Option<Res<ButtonInput<MouseButton>>>, Option<Res<ButtonInput<KeyCode>>>),
+    mut disclosure: Local<InspectorDisclosure>,
+    clicks: Query<(&GlbInspectorToggle, &feathrise_editor_ui::EditorButtonClick), Changed<feathrise_editor_ui::EditorButtonClick>>,
+    mut nodes: Query<(Entity, &mut Node, Option<&GlbInspectorToggle>, Option<&GlbInspectorGroup>,
+        Option<&SceneEditorSidebarHelpButton>, Option<&AssetSidebarText>),
+        Or<(With<GlbInspectorToggle>, With<GlbInspectorGroup>, With<SceneEditorSidebarHelpButton>, With<AssetSidebarText>)>>,
+    mut arrows: Query<&mut ImageNode, With<GlbInspectorFileInfoArrow>>,
+    mut icons: (Option<Res<AssetServer>>, Local<Option<[Handle<Image>; 2]>>),
+    info_home: Query<Entity, With<AssetFileInfoHome>>,
+    details: Query<(Entity, &ChildOf), With<AssetFileInfoContent>>,
+    path_row: Query<Entity, With<AssetSidebarPathRow>>,
+    mut copy: Query<(Entity, &ChildOf, &mut Node, &mut feathrise_editor_ui::EditorButtonClick),
+        (With<AssetSidebarCopyPath>, Without<GlbInspectorToggle>, Without<GlbInspectorGroup>,
+            Without<SceneEditorSidebarHelpButton>, Without<AssetSidebarText>)>,
+) {
+    let selected = editor.selected_asset.as_deref();
+    let file_selected = selected.is_some_and(|path| tree.as_ref().zip(documents.as_ref())
+        .is_none_or(|(tree, doc)| tree.properties_for(doc.asset_root(), path).is_none()));
+    let tab = if editor.open && sidebar.right == EditorRightSidebarTab::Assets && file_selected {
+        media.as_ref().and_then(|media| standalone_model_tab(media, selected))
+    } else { None };
+    let active = tab.is_some();
+    if disclosure.tab != tab {
+        *disclosure = InspectorDisclosure { tab, ..default() }; // 文件、标签或属性目标改变后关闭旧入口。
+    } else if active {
+        let mut toggled_more = false;
+        for (toggle, click) in &clicks {
+            if !click.is_clicked() { continue; }
+            match toggle {
+                GlbInspectorToggle::More => {
+                    disclosure.more = !disclosure.more;
+                    toggled_more = true;
+                }
+                GlbInspectorToggle::FileInfo => disclosure.file_info = !disclosure.file_info,
+            }
+        }
+        if !toggled_more && input.0.is_some_and(|mouse| mouse.just_released(MouseButton::Left))
+            || input.1.is_some_and(|keys| keys.just_pressed(KeyCode::Escape)) {
+            disclosure.more = false;
+        }
+    }
+    let (mut menu, mut info) = (None, None);
+    for (entity, mut node, toggle, group, help, field) in &mut nodes {
+        let shown = match (toggle, group) {
+            (Some(_), _) => active,
+            (_, Some(GlbInspectorGroup::More)) => { menu = Some(entity); active && disclosure.more }
+            (_, Some(GlbInspectorGroup::FileInfo)) => { info = Some(entity); active && disclosure.file_info }
+            _ if help.is_some_and(|help| help.0 == EditorSidebarHelp::Assets) => !active,
+            _ => {
+                if field.is_some_and(|field| field.0 == SidebarField::Name) {
+                    let padding = UiRect::right(px(if active { 32 } else { 22 }));
+                    if node.padding != padding { node.padding = padding; }
+                }
+                continue;
+            }
+        };
+        let display = if shown { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+    if active && let Some(server) = icons.0.as_deref() {
+        let images = icons.1.get_or_insert_with(|| load_tree_branch_images(server));
+        for mut arrow in &mut arrows {
+            sync_tree_branch_icon(!disclosure.file_info, true, images, &mut arrow);
+        }
+    }
+    if let Ok((entity, parent)) = details.single()
+        && let Some(target) = if active { info } else { info_home.single().ok() }
+        && target != parent.parent() {
+        commands.entity(entity).insert(ChildOf(target));
+    }
+    if let Ok((entity, parent, mut node, mut click)) = copy.single_mut()
+        && let Some(target) = if active { menu } else { path_row.single().ok() }
+        && target != parent.parent() {
+        // 同一复制按钮保留路径身份。移挂时取消旧按下，以免切换选项后复制另一文件。
+        click.invalidate();
+        node.width = if active { percent(100) } else { Val::Auto };
+        if active { commands.entity(target).insert_child(1, entity); }
+        else { commands.entity(entity).insert(ChildOf(target)); }
+    }
 }
 
 /// 场景的可编辑网格仍有实例变换，来源字段借到同一滚动正文，两种入口始终只有一套字段实体。
@@ -136,6 +239,8 @@ pub(super) fn sync_sidebar(
     documents: Option<Res<super::super::DocumentState>>,
     tree: Option<Res<GlbTreeSelection>>,
     browser: Option<Res<EditorGltfBrowserState>>,
+    model: (Option<Res<super::super::AssetPreviewWorkspace>>, Option<Res<super::super::AssetPreviewState>>,
+        Option<Res<Assets<bevy::gltf::Gltf>>>),
     mut commands: Commands,
     fields_host: Query<Entity, With<AssetItemFields>>,
     mut previous: Local<SidebarObservation>,
@@ -186,8 +291,15 @@ pub(super) fn sync_sidebar(
     let tree_revision = tree.as_ref().map_or(0, |tree| tree.revision);
     let item = tree.as_ref().zip(documents.as_ref()).zip(selected)
         .and_then(|((tree, documents), path)| tree.properties_for(documents.asset_root(), path));
+    let skinned_model = model.0.as_ref().is_some_and(|media| standalone_model_tab(media, selected).is_some())
+        && model.1.as_ref().zip(model.2.as_ref()).is_some_and(|(preview, gltfs)| {
+            preview.selected_path.as_deref() == selected && preview.external_preview.is_none()
+                && preview.model.as_ref().and_then(|model| gltfs.get(&model.catalog.gltf))
+                    .is_some_and(|gltf| !gltf.skins.is_empty() && !gltf.meshes.is_empty())
+        });
     let selection_changed = !previous.initialized || previous.selected.as_deref() != selected
-        || previous.tree_revision != tree_revision || previous.showing_item != item.is_some();
+        || previous.tree_revision != tree_revision || previous.showing_item != item.is_some()
+        || previous.skinned_model != skinned_model;
     let copy_changed = !previous.initialized || previous.copied != button.feedback;
     if !directory_changed && !selection_changed && !copy_changed {
         return; // 其他工具的底栏、预览旋转或文档逐字编辑不能重写静态文件信息。
@@ -197,7 +309,7 @@ pub(super) fn sync_sidebar(
         .map(|path| path.rsplit('/').next().unwrap_or(path))
         .unwrap_or("尚未选择文件");
     let kind = if selection_changed {
-        selected.map(kind_label).unwrap_or_default()
+        if skinned_model { "蒙皮模型".into() } else { selected.map(kind_label).unwrap_or_default() }
     } else {
         String::new()
     };
@@ -270,6 +382,7 @@ pub(super) fn sync_sidebar(
         }
         previous.tree_revision = tree_revision;
         previous.showing_item = item.is_some();
+        previous.skinned_model = skinned_model;
         previous.selected = editor.selected_asset.clone();
     }
     if directory_changed {

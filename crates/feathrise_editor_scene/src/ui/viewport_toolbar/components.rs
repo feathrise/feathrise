@@ -13,6 +13,9 @@ pub(crate) struct ViewportToolbarShell(pub crate::viewport::components::Viewport
 pub(in crate::ui) struct ViewportViewControls;
 
 #[derive(Component, Clone, Copy, Default)]
+pub(super) struct ViewportAssetZoomControls;
+
+#[derive(Component, Clone, Copy, Default)]
 pub(crate) struct ViewportBrushParameters; // 笔刷同步系统签名需要此可见性，仅控制同排参数显隐。
 
 #[derive(Component, Clone, Copy, Default)]

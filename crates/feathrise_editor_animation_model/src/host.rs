@@ -17,6 +17,8 @@ pub struct AnimationHost {
     pub sidebar_assets_visible: bool,
     /// 权重页使用当前蒙皮的骨架及选骨，时间轴仍归动画编辑器。
     pub weights_own_viewport: bool,
+    /// 形态工具需要原生网格及其顶点对应，暂时接管动画预览与输入。
+    pub geometry_owns_viewport: bool,
     pub shading_hovered: bool,
     pub layout_dragging: bool,
     pub scene_dragging: bool,

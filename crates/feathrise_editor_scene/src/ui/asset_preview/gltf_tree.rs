@@ -75,6 +75,29 @@ impl PartialEq for Source {
     }
 }
 
+/// 文件根菜单仍与触发它的标签、工程和实际模型实例绑定。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TreeItemBinding {
+    pub(crate) asset_root: PathBuf,
+    pub(crate) path: String,
+    pub(crate) tab: u64,
+    pub(crate) revision: u64,
+    pub(crate) generation: u64,
+}
+
+impl TreeItemBinding {
+    pub(crate) fn matches(
+        &self, asset_root: &Path, media: &AssetPreviewWorkspace, tab: PresetWorkspaceTab, preview: &AssetPreviewState,
+    ) -> bool {
+        self.asset_root.as_path() == asset_root
+            && central_glb(media, tab) == Some(self.path.as_str())
+            && media.expanded.as_ref().is_some_and(|entry| entry.id == self.tab)
+            && preview.selected_path.as_deref() == Some(self.path.as_str())
+            && preview.external_preview.is_none()
+            && preview.model.as_ref().is_some_and(|model| model.generation == self.generation)
+    }
+}
+
 type Rows = Result<data::Tree, String>;
 
 struct Work {
@@ -256,7 +279,7 @@ impl TreeState {
 pub(crate) enum FocusTarget { Scene, Node(usize) }
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct MeshSelectionGizmos;
+pub(super) struct MeshSelectionGizmos;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<TreeState>()
@@ -391,6 +414,7 @@ impl TreeState {
             super::model_selection::MeshTarget::SceneNode(node) => tree.scene_mesh_row(node)?,
             super::model_selection::MeshTarget::Primitive(mesh) => tree.mesh_row(mesh)?,
         };
+        tree.tree_depth(raw)?;
         Some((self.revision, raw))
     }
 }
@@ -548,7 +572,8 @@ fn update(
         {
             // 从磁盘切入编辑草稿，刚刚点击的动画、骨骼或材质仍归同一源项。只从新目录取本项属性。
             retained_row = old.index.as_ref().and_then(Weak::upgrade)
-                .and_then(|previous| index.reloaded_row(&previous, state.selected_row, pick.item));
+                .and_then(|previous| index.reloaded_row(&previous, state.selected_row, pick.item))
+                .filter(|&raw| index.tree_depth(raw).is_some());
             let pending = state.pose_pick == Some(pick.revision);
             index.refresh_properties(retained_row, pick);
             if pending { state.pose_pick = Some(pick.revision); }
@@ -643,16 +668,67 @@ impl TreeView<'_> {
         tree_input_allowed(editor, self.hosted.as_deref()) && current_source(state, documents, media, preview, workspace)
     }
 
+    pub(crate) fn freeze_file(&self) -> Option<TreeItemBinding> {
+        let state = self.state()?;
+        let source = state.selected.as_ref()?;
+        if !Path::new(&source.path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
+            || self.preview.as_ref()?.external_preview.is_some()
+        { return None; }
+        Some(TreeItemBinding {
+            asset_root: source.root.clone(),
+            path: source.path.clone(),
+            tab: state.last_central_glb?,
+            revision: state.revision,
+            generation: source.generation,
+        })
+    }
+
+    pub(crate) fn file_binding_matches(&self, binding: &TreeItemBinding) -> bool {
+        self.state().is_some_and(|state| {
+            state.revision == binding.revision && state.last_central_glb == Some(binding.tab)
+                && state.selected.as_ref().map(Source::key)
+                    == Some((binding.asset_root.as_path(), binding.path.as_str(), binding.generation))
+        }) && self.preview.as_ref().is_some_and(|preview| preview.external_preview.is_none())
+    }
+
+    /// 形态键属于网格。选区必须指向 Scene0 中实际实例化该网格的节点。
+    pub(super) fn morph_source(&self) -> Option<super::morph_author::Source> {
+        use super::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
+        use feathrise_editor_animation_model::media::AssetPreviewPrimitiveId;
+        let state = self.state()?;
+        let preview = self.preview.as_deref()?;
+        let model = preview.model.as_ref()?;
+        if !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+            || !preview.render_visible || model.target != AssetPreviewModelTarget::Scene0
+            || self.sidebar.as_ref()?.right != EditorRightSidebarTab::Assets
+            || state.selected_rows.len() != 1
+        { return None; }
+        let file = self.freeze_file()?;
+        if !file.matches(self.documents.as_ref()?.asset_root(), self.media.as_deref()?, self.workspace.as_ref()?.active_tab, preview) {
+            return None;
+        }
+        let raw = state.selected_row?;
+        let tree = state.result()?.as_ref().ok()?;
+        let row = tree.get(raw)?;
+        let data::Kind::Primitive { mesh } = row.kind else { return None; };
+        if !tree.is_triangle_list(mesh, row.index) { return None; }
+        let primitive = AssetPreviewPrimitiveId { mesh, primitive: row.index };
+        let node = tree.owner_node(raw)?;
+        model.catalog.primitive(primitive)?;
+        model.scene_nodes.get(&node)?;
+        Some(super::morph_author::Source { file, node, primitive })
+    }
+
     pub(crate) fn menu_branch(&self, (revision, raw): (u64, usize)) -> bool {
         self.state().is_some_and(|state| state.revision == revision && state.branch_edit.is_none()
             && state.result().and_then(|result| result.as_ref().ok()).is_some_and(|tree|
-                if raw == usize::MAX { !tree.is_empty() } else { tree.has_children(raw) }))
+                if raw == usize::MAX { tree.visible_len() > 0 } else { tree.tree_depth(raw).is_some() && tree.has_children(raw) }))
     }
 
     pub(crate) fn menu_row(&self, (revision, raw): (u64, usize)) -> bool {
         self.state().is_some_and(|state| state.revision == revision && state.branch_edit.is_none()
             && state.result().and_then(|result| result.as_ref().ok()).is_some_and(|tree|
-                raw == usize::MAX || tree.get(raw).is_some()))
+                raw == usize::MAX || tree.tree_depth(raw).is_some()))
     }
 
     fn displayed(&self) -> Option<(&Source, &Rows)> {
@@ -731,7 +807,7 @@ impl TreeView<'_> {
     pub(crate) fn status(&self, locale: EditorLocale) -> Option<String> {
         match self.displayed().map(|(_, result)| result) {
             Some(Err(error)) => Some(format!("{} · {error}", localized(locale, "无法读取 GLB 结构", "GLB tree unavailable"))),
-            Some(Ok(rows)) if rows.is_empty() => Some(localized(locale, "GLB 没有可显示的内容", "The GLB contains no items").into()),
+            Some(Ok(rows)) if rows.visible_len() == 0 => Some(localized(locale, "GLB 没有可显示的内容", "The GLB contains no items").into()),
             Some(Ok(_)) => None,
             None => Some(localized(locale, "正在读取 GLB 结构…", "Reading GLB structure…").into()),
         }
@@ -750,7 +826,7 @@ impl TreeView<'_> {
         } else if let Some(selection) = self.selection.as_ref().filter(|s| s.path.as_ref() == Some(&source.absolute)) {
             state.row_selected(raw, row, selection, &source.absolute)
         } else { false }; // 动画会话的默认操作节点不构成树选择，显式选骨才通过 GlbTreeSelection 高亮。
-        Some(VisibleRow { raw, depth: row.depth, selected, icon: row.kind.icon(tree.is_collapsed(raw)), color: row.kind.color() })
+        Some(VisibleRow { raw, depth: tree.tree_depth(raw)?, selected, icon: row.kind.icon(tree.is_collapsed(raw)), color: row.kind.color() })
     }
     pub(crate) fn label(&self, raw: usize, locale: EditorLocale) -> Option<(String, Color)> {
         let row = self.displayed()?.1.as_ref().ok()?.get(raw)?;
@@ -835,7 +911,7 @@ impl TreeInput<'_> {
         if !self.current() { return; }
         let Some(state) = self.state.as_mut() else { return; };
         let Some((_, index, visible, _)) = slot.bound.filter(|(revision, ..)| *revision == state.revision) else { return; };
-        if state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.get(index)).is_none() { return; }
+        if state.result().and_then(|result| result.as_ref().ok()).and_then(|tree| tree.tree_depth(index)).is_none() { return; }
         let modifiers = if sidebar.right == EditorRightSidebarTab::Weights { Default::default() } else { modifiers };
         state.select_rows(index, visible, modifiers);
         self.inspect_row(index, editor, sidebar, false, modifiers.toggle || modifiers.range);
@@ -1122,7 +1198,11 @@ mod selection_tests {
             "scenes":[{"nodes":[0]},{"nodes":[0]}],
             "nodes":[{"mesh":0}], "meshes":[{"primitives":[{}]}]
         }"#, &cancel).unwrap();
-        let tree = data::Tree::new(Arc::new(rows), &cancel).unwrap();
+        let mut tree = data::Tree::new(Arc::new(rows), &cancel).unwrap();
+        assert_eq!(tree.visible_len(), 4);
+        assert!((0..4).filter_map(|offset| tree.visible_at(offset)).eq([0, 2, 3, 4]));
+        assert_eq!((tree.tree_depth(2), tree.tree_depth(3)), (Some(0), Some(1)));
+        assert_eq!((tree.reveal(1), tree.reveal(6)), (None, None));
         let source = Source::new(Path::new("project"), "model.glb", 1, None);
         let mut world = World::new();
         world.insert_resource(TreeState { selected: Some(source.clone()), complete: Some((source, Ok(tree))), ..default() });
@@ -1167,8 +1247,8 @@ mod selection_tests {
         assert!(tree.toggle(1));
         let source = Source::new(Path::new("project"), "model.glb", 1, None);
         let mut state = TreeState { selected: Some(source.clone()), complete: Some((source, Ok(tree))), ..default() };
-        state.select_rows(1, 1, TreeModifiers::default());
-        state.select_rows(count - 2, count - 3, TreeModifiers { range: true, ..default() });
+        state.select_rows(1, 0, TreeModifiers::default());
+        state.select_rows(count - 2, count - 4, TreeModifiers { range: true, ..default() });
         assert_eq!(state.selected_rows.as_slice(), &[1]);
         for _ in 0..count.div_ceil(MAX_GLTF_ENTRY_ROWS_PER_FRAME) { state.advance_selection(); }
         assert_eq!(state.selected_rows.len(), count - 3);
@@ -1177,9 +1257,9 @@ mod selection_tests {
 
         let frozen = state.selected_rows.clone();
         let ctrl = TreeModifiers { toggle: true, ..default() };
-        state.select_rows(1, 1, ctrl);
-        state.select_rows(count - 1, count - 2, ctrl);
-        state.select_rows(3, 2, ctrl);
+        state.select_rows(1, 0, ctrl);
+        state.select_rows(count - 1, count - 3, ctrl);
+        state.select_rows(3, 1, ctrl);
         for _ in 0..6 { state.advance_selection(); }
         assert!(state.pending_selection.is_none() && state.queued_toggles.is_empty());
         assert_eq!(state.selected_rows.first(), Some(&4));
@@ -1260,7 +1340,7 @@ mod selection_tests {
             }).unwrap()
         };
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
-        assert_eq!(presented(&mut app), (5, true, 0), "动画会话虽有初始骨骼，树中只高亮正在检查的文件");
+        assert_eq!(presented(&mut app), (4, true, 0), "动画会话虽有初始骨骼，树中只高亮正在检查的文件");
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/B.glb".into());
         app.world_mut().resource_mut::<SceneEditorSidebarState>().reveal_asset_properties();
         click(&mut app, 5, 1);
@@ -1313,7 +1393,7 @@ mod selection_tests {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             app.update();
-            assert_eq!(presented(&mut app).0, 5, "新目录尚在后台时保留上一份完整的可见树");
+            assert_eq!(presented(&mut app).0, 4, "新目录尚在后台时保留上一份完整的可见树");
             let pick = app.world().resource::<GlbTreeSelection>();
             assert_eq!(pick.item, Some(ContentItem { kind: ContentKind::Node, id: 1 }));
             if app.world().resource::<TreeState>().result().is_some() && matches!(pick.properties.as_ref().and_then(|p| p.local),
@@ -1323,7 +1403,7 @@ mod selection_tests {
         }
         app.world_mut().resource_mut::<AssetPreviewState>().model = None;
         app.update();
-        assert_eq!(presented(&mut app), (5, false, 1));
+        assert_eq!(presented(&mut app), (4, false, 1));
         app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(8, Handle::default()));
         app.update();
         let rebound = app.world().resource::<TreeState>();
@@ -1334,7 +1414,7 @@ mod selection_tests {
         assert!(app.world().resource::<GlbTreeSelection>().item.is_none(), "相同行号的其他对象不能冒用先前的选择");
         app.world_mut().resource_mut::<AssetPreviewState>().model = None;
         app.update();
-        assert_eq!(presented(&mut app), (5, true, 0), "同一文件暂时卸下模型也保留目录与唯一文件高亮");
+        assert_eq!(presented(&mut app), (4, true, 0), "同一文件暂时卸下模型也保留目录与唯一文件高亮");
 
         let mut with_clip = document("不同骨骼", 0.0);
         with_clip["animations"] = serde_json::json!([{"name":"转身"}]);

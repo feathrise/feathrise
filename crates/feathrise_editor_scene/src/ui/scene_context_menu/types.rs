@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneInstanceId, TerrainId};
 
-use crate::ui::gltf_browser::EditorGltfMeshSelection;
+use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, gltf_browser::EditorGltfMeshSelection};
 use crate::{
     authoring::{EditorAuthoringSession, blender_mesh},
     resources::SceneEditorState,
@@ -184,7 +184,7 @@ impl SceneMenuAction {
         matches!(self, Self::Rename | Self::RenameSourceNode | Self::NewPlacementFolder | Self::NewEmptyGlb | Self::NewSourceFolder | Self::BatchMoveFolder)
     }
 
-    pub(super) fn label(self, target: Option<&SceneObjectTarget>) -> &'static str {
+    pub(super) fn label(self, target: Option<&SceneObjectTarget>, creation: bool) -> &'static str {
         match self {
             Self::Focus => "聚焦到对象",
             Self::ExpandDescendants => "展开全部子级",
@@ -212,7 +212,7 @@ impl SceneMenuAction {
             Self::NewPointLight => "点光源",
             Self::NewSpotLight => "聚光灯",
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
-            Self::NewSourceGlbAnimation if target.is_some_and(|target| self.is_creation_child(target)) => "动画",
+            Self::NewSourceGlbAnimation if creation => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
             Self::NewPlacementFolder | Self::NewSourceFolder => "新建文件夹",
             Self::NewEmptyGlb => "新建空 GLB",
@@ -538,7 +538,13 @@ pub(super) enum TreeClickTarget {
 pub(super) enum MenuTarget {
     Author { source: SceneMenuRow, branch: bool },
     Batch { source: SceneMenuRow, branch: bool, target: super::batch::BatchTarget },
-    Asset { row: Entity, binding: (u64, usize), branch: bool, selected: Option<std::sync::Arc<Vec<usize>>> },
+    Asset {
+        row: Entity,
+        binding: (u64, usize),
+        branch: bool,
+        selected: Option<std::sync::Arc<Vec<usize>>>,
+        file: Option<TreeItemBinding>,
+    },
 }
 
 impl MenuTarget {
@@ -561,12 +567,15 @@ impl MenuTarget {
             Self::Author { source, .. } => action.is_creation_child(&source.object) == creation
                 && source.object.menu_has(action, session),
             Self::Batch { .. } => !creation && action.is_batch(),
-            Self::Asset { binding, branch, selected, .. } => !creation
-                && if action.is_branch() {
-                    *branch && (binding.1 != usize::MAX || action == SceneMenuAction::ExpandDescendants)
-                } else {
-                    selected.is_some() && matches!(action, SceneMenuAction::BatchShow | SceneMenuAction::BatchHide)
-                },
+            Self::Asset { binding, branch, selected, file, .. } => match action {
+                SceneMenuAction::NewGlbContent => file.is_some() && !creation,
+                SceneMenuAction::NewSourceGlbAnimation | SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane =>
+                    file.is_some() && creation,
+                action if action.is_branch() => !creation
+                    && *branch && (binding.1 != usize::MAX || action == SceneMenuAction::ExpandDescendants),
+                SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.is_some(),
+                _ => false,
+            },
         }
     }
 

@@ -132,6 +132,7 @@ pub(super) fn install(app: &mut App) {
             receive_rig_animation
                 .after(super::workspace::actions)
                 .after(super::ProjectAnimationPickSet)
+                .after(super::morph_author::input)
                 .in_set(SceneEditorSystemSet::Input),
         )
         .add_systems(
@@ -179,6 +180,7 @@ fn install_input_boundary(app: &mut App) {
 pub(super) fn receive_rig_animation(
     mut requests: MessageReader<PreviewRigAnimation>,
     mut editor: ResMut<SceneEditorState>,
+    host: Res<AnimationHost>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     documents: Res<DocumentState>,
     preview: Res<AssetPreviewState>,
@@ -194,7 +196,8 @@ pub(super) fn receive_rig_animation(
     let root = documents.asset_root();
     // 文件窗已核验前景、行修订和本帧片段确认；该手势仍占总鼠标门，不能挡住它自己的业务接收。
     let file_pick = files.as_ref().is_some_and(|files| files.accepts_clip(&request.animation_path, request.clip_index));
-    if !editor.open
+    if host.geometry_owns_viewport
+        || !editor.open
         || editor.close_requested
         || editor.pending_scene_transition.is_some()
         || editor.new_scene_dialog_open

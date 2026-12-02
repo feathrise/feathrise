@@ -218,7 +218,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
     }
     app.update();
     apply_values(&mut app);
-    for (_, marker, value) in app
+    for (entity, marker, value) in app
         .world_mut()
         .query::<(Entity, &AnimationNumericInput, &NumericInputValue)>()
         .iter(app.world())
@@ -229,6 +229,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
             }
             AnimationNumericField::Value(3) => assert_eq!(value.0, NumericValue::F32(1.0)),
             AnimationNumericField::Value(_) => assert_eq!(value.0, NumericValue::F32(0.0)),
+            AnimationNumericField::MorphWeight => assert!(app.world().get::<NumericInputDisabled>(entity).is_some()),
         }
     }
 }

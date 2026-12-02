@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy::text::FontSourceTemplate;
 use bevy::ui::RelativeCursorPosition;
 
-use super::components::{ViewportToolbar, ViewportToolbarExpandButton, ViewportToolbarScroll, ViewportViewControls, ViewportToolbarShell};
+use super::components::{ViewportAssetZoomControls, ViewportToolbar, ViewportToolbarExpandButton, ViewportToolbarScroll, ViewportViewControls, ViewportToolbarShell};
 use crate::components::{SceneEditorActionButton, SceneEditorCustomActionStyle};
 use crate::types::EditorAction;
 use crate::ui::{brush_controls::brush_controls_panel, scene::FONT_PATH, theme as colors};
@@ -139,9 +139,16 @@ pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
         ViewportHost::Scene => Box::new(brush_controls_panel()),
         ViewportHost::Asset => Box::new(crate::ui::asset_preview::weights::parameter_toolbar()),
     };
-    let children: Vec<Box<dyn Scene>> = vec![
+    let mut children: Vec<Box<dyn Scene>> = vec![
         Box::new(view_controls), Box::new(crate::viewport::snapping::toolbar(host)), parameters,
     ];
+    if host == ViewportHost::Asset {
+        // 独立模型标签沿用公共工具栏的横滚和换行，重置继续恢复默认方向与完整取景。
+        children.insert(1, Box::new(bsn! {
+            ViewportAssetZoomControls
+            @crate::ui::asset_preview::preview_navigation_controls(false)
+        }));
+    }
     let controls = bsn! {
         ViewportToolbar
         Children [{children}]

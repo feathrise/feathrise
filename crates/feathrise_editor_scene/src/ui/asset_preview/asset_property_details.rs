@@ -92,6 +92,7 @@ struct Work {
 #[derive(Resource, Default)]
 struct State {
     visible: bool,
+    compact: bool,
     selected: Option<FileKey>,
     completed: Option<Outcome>,
     work: Option<Work>,
@@ -124,6 +125,7 @@ fn update(
     documents: Res<DocumentState>,
     tree: Option<Res<feathrise_editor_animation_model::request::GlbTreeSelection>>,
     preview: Res<AssetPreviewState>,
+    media: Option<Res<super::super::AssetPreviewWorkspace>>,
     catalog: Res<EditorAssetCatalog>,
     hosted: Option<Res<crate::workbench::WorkbenchModel>>,
 ) {
@@ -143,6 +145,8 @@ fn update(
     });
     state.visible = wanted.is_some() && sidebar.right == EditorRightSidebarTab::Assets
         && layout.is_none_or(|layout| layout.inspector_shown());
+    state.compact = media.as_ref().is_some_and(|media|
+        super::standalone_model_tab(media, editor.selected_asset.as_deref()).is_some());
     if state.selected.as_ref().map(FileKey::identity) != wanted {
         state.selected = wanted.map(|(root, path, project, refresh, model)| FileKey {
             root: root.to_owned(), path: path.to_owned(), project, refresh, model,
@@ -236,7 +240,7 @@ fn present(
     preview: Res<AssetPreviewState>,
     gltfs: Option<Res<Assets<Gltf>>>,
     locale: Option<Res<EditorLocale>>,
-    mut previous: Local<Option<(Entity, u64, EditorLocale, Option<ModelCounts>)>>,
+    mut previous: Local<Option<(Entity, u64, EditorLocale, Option<ModelCounts>, bool)>>,
     mut texts: Query<(Entity, &mut Node, &mut Text), With<DetailText>>,
 ) {
     let Ok((entity, mut node, mut text)) = texts.single_mut() else { return };
@@ -257,7 +261,7 @@ fn present(
             skins: gltf.skins.len(), clips: gltf.animations.len(),
         })
     });
-    let current = (entity, state.revision, locale, counts);
+    let current = (entity, state.revision, locale, counts, state.compact);
     if *previous == Some(current) { return; }
     *previous = Some(current);
     let zh = locale == EditorLocale::Chinese;
@@ -265,7 +269,12 @@ fn present(
         None => if zh { "正在读取文件属性…" } else { "Reading file properties…" }.to_owned(),
         Some(Err(error)) => format!("{} · {error}", if zh { "无法读取文件属性" } else { "File properties unavailable" }),
         Some(Ok(details)) => {
-            let mut value = format!("{} · {} B", if zh { "文件大小" } else { "File size" }, details.size);
+            let size = if state.compact && details.size >= 1024 * 1024 {
+                format!("{:.2} MiB", details.size as f64 / (1024. * 1024.))
+            } else if state.compact && details.size >= 1024 {
+                format!("{:.2} KiB", details.size as f64 / 1024.)
+            } else { format!("{} B", details.size) };
+            let mut value = format!("{} · {size}", if zh { "文件大小" } else { "File size" });
             let loaded = counts.map(FormatDetails::Model);
             match (details.format.as_ref(), loaded.as_ref()) {
                 (Err(error), _) => value.push_str(&format!("\n{} · {error}", if zh { "格式详情不可用" } else { "Format details unavailable" })),

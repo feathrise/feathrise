@@ -1,7 +1,7 @@
 //! 从当前 GLB 的静置姿态准备可插帧的动画草稿，沿用源节点和 GLB 片段索引。
 
 use super::types::*;
-use super::reader::array;
+use super::reader::{array, index_field};
 use crate::types::PoseProperty;
 use std::collections::HashSet;
 
@@ -18,26 +18,13 @@ impl AnimationDocument {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
-        let preserved = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
-        let source = self.original_clip(clip.source_index).map(|(_, animation)| animation);
-        let mut occupied: HashSet<_> = source.into_iter()
-            .flat_map(|animation| array(animation, "channels").iter().take(preserved))
-            .filter_map(|channel| {
-                let node = usize::try_from(channel["target"]["node"].as_u64()?).ok()?;
-                let property = PoseProperty::from_path(channel["target"]["path"].as_str()?)?;
-                Some((node, property))
-            })
-            .collect();
-        occupied.extend(clip.channels.iter().filter_map(|channel| {
-            Some((channel.node, PoseProperty::from_path(&channel.path)?))
-        }));
-        let start = preserved.max(clip.channels.last().map_or(0, |channel| channel.source_index + 1));
+        let (start, mut occupied) = self.occupied_targets(clip);
         targets.iter().enumerate().map(|(offset, &(index, property))| {
             if !self.can_animate_node(index) {
                 return Err("目标骨骼的变换不可写入动画".into());
             }
             let node = &self.nodes[index];
-            if !occupied.insert((index, property)) {
+            if !occupied.insert((index, property.path())) {
                 return Err(format!("{}的{}通道已存在或只读，整组姿势未插入", node.name, property.path()));
             }
             let value = match property {
@@ -55,6 +42,43 @@ impl AnimationDocument {
                 source_index: start + offset,
             })
         }).collect()
+    }
+
+    /// 新轨道从静置权重起步；同一节点的全部形态键共用一条标准 glTF 通道。
+    pub fn create_morph_track(&self, clip: &Clip, node: usize) -> Result<Channel, String> {
+        if !self.can_animate_node(node) {
+            return Err("当前节点无法写入动画通道".into());
+        }
+        let weights = self.morph_weights(node).ok_or("当前节点没有有效的形态键")?;
+        let (source_index, occupied) = self.occupied_targets(clip);
+        if occupied.contains(&(node, "weights")) {
+            return Err("当前节点已有形态键权重通道或原通道只读".into());
+        }
+        Ok(Channel {
+            node,
+            path: "weights".into(),
+            node_name: self.nodes[node].name.clone(),
+            interpolation: "LINEAR".into(),
+            keys: vec![Keyframe {
+                time: 0.0, value: weights.to_vec(), in_tangent: Vec::new(), out_tangent: Vec::new(),
+            }],
+            source_index,
+        })
+    }
+
+    fn occupied_targets<'a>(&'a self, clip: &'a Clip) -> (usize, HashSet<(usize, &'a str)>) {
+        let preserved = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
+        let source = self.original_clip(clip.source_index).map(|(_, animation)| animation);
+        let mut occupied: HashSet<_> = source.into_iter()
+            .flat_map(|animation| array(animation, "channels").iter().take(preserved))
+            .filter_map(|channel| {
+                let target = &channel["target"];
+                Some((index_field(target, "node").ok()?, target["path"].as_str()?))
+            })
+            .collect();
+        occupied.extend(clip.channels.iter().map(|channel| (channel.node, channel.path.as_str())));
+        let start = preserved.max(clip.channels.last().map_or(0, |channel| channel.source_index + 1));
+        (start, occupied)
     }
 
     /// 候选节点已在后台解析时确定，属性面板只读取常量时间的资格。

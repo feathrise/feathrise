@@ -17,6 +17,8 @@ pub(super) enum AnimationWriteControls {
     #[default]
     Clip,
     History, // 撤销唯一动作后仍可重做或保存。
+    MorphTrack,
+    MorphValues,
 }
 
 /// 动作来源的切换和模型绑定仍由当前原文件预览提供。
@@ -26,6 +28,9 @@ pub(super) struct AnimationDirectSourceControls;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimationAction {
     CreateClip,
+    CreateMorphTrack,
+    PreviousMorphTarget,
+    NextMorphTarget,
     ToggleEditing,
     PreviousClip,
     NextClip,
@@ -86,6 +91,10 @@ pub struct AnimationButton {
     pub binding: u64,
 }
 
+/// 添加轨道的按钮同时冻结场景树选区，防止换节点后的迟到点击写入错误对象。
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct MorphTrackTarget(pub Option<(u64, usize)>);
+
 #[derive(Component, Clone, Copy, Default)]
 pub struct AnimationTrack {
     pub binding: u64,
@@ -144,6 +153,7 @@ pub(super) enum AnimationLabel {
     Status,
     Bone,
     Model,
+    MorphTarget,
     Hint,
     Disclosure(usize),
     Channel(usize),
@@ -156,6 +166,7 @@ pub enum AnimationNumericField {
     #[default]
     Frame,
     Value(usize),
+    MorphWeight,
 }
 
 #[derive(Component, Clone, Copy, Default)]

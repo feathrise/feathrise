@@ -1,6 +1,7 @@
 //! 单个临时菜单与至多一个明确操作；不持有整图或另建保存状态。
 
 use super::types::{MenuTarget, SceneMenuAction, SceneObjectKey, SceneObjectRequest, SceneObjectTarget, TreeClickTarget};
+use crate::ui::asset_preview::gltf_tree::TreeItemBinding;
 use bevy::prelude::*;
 
 #[derive(Resource, Default)]
@@ -17,6 +18,8 @@ pub struct SceneContextMenuState {
     pub(super) last_tree_click: Option<(TreeClickTarget, f64)>,
     pub(super) tree_focus_queued: bool,
     pub(crate) ready: Option<SceneObjectRequest>,
+    /// 独立 GLB 与主场景共用菜单派发时机；文件作者在同一输入帧消费已核对的目标。
+    pub(crate) asset_ready: Option<(TreeItemBinding, SceneMenuAction)>,
     pub(super) batch_ready: Option<(super::batch::BatchTarget, SceneMenuAction, String)>,
     pub(crate) asset_batch_ready: Option<((u64, usize), std::sync::Arc<Vec<usize>>, SceneMenuAction)>,
 }
@@ -74,6 +77,7 @@ impl SceneContextMenuState {
 
     /// 后台采用若推进作者修订，须等菜单编辑与已冻结的点击分派完成。
     pub(crate) fn has_pending_interaction(&self) -> bool {
-        self.owns_mouse() || self.queued.is_some() || self.ready.is_some() || self.batch_ready.is_some() || self.asset_batch_ready.is_some()
+        self.owns_mouse() || self.queued.is_some() || self.ready.is_some() || self.asset_ready.is_some()
+            || self.batch_ready.is_some() || self.asset_batch_ready.is_some()
     }
 }

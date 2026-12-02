@@ -1,11 +1,12 @@
 //! 普通立方体保存验收只观察原草稿、正式接管实体和实际视口，不改任何落盘或热载结果。
 
-use super::{action_button, require_owned};
+use super::{action_button, require_owned, tree_branch_arrow, tree_icon_offset, tree_row_glyph, ui_visible, visible_placement_row};
 use crate::{
     authoring::{EditorAuthoringSession, mesh_edit::MeshEditState},
     components::{EditorPlacedAsset, SceneEditorViewport},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
     types::EditorAction,
+    ui::gltf_browser::{EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
     viewport::shading,
 };
 use bevy::{camera::primitives::Aabb, prelude::*};
@@ -17,6 +18,70 @@ pub fn draft_record(world: &World, scene: &SceneId) -> Option<ScenePlacementReco
     let draft = world.get_resource::<EditorAuthoringSession>()?.draft.as_ref()?;
     (draft.scene_id == *scene && draft.placements.placements.len() == 1)
         .then(|| draft.placements.placements[0].clone())
+}
+
+pub struct CubeTreeView {
+    pub object_arrow: Entity,
+    pub mesh: Option<Entity>,
+    pub mesh_arrow: Option<Entity>,
+    pub primitive: Option<Entity>,
+    pub selected_primitive: bool,
+    pub published: bool,
+    pub labels: Option<[String; 3]>,
+}
+
+/// 核对本轮摆放在正式树行池中的绑定和布局，宿主仍从原箭头和名称投递窗口事件。
+pub fn tree_view(world: &mut World, scene: &SceneId, placement: &str) -> Result<Option<CubeTreeView>, String> {
+    require_owned(world)?;
+    let Some((object, tree)) = visible_placement_row(world, scene, placement) else { return Ok(None); };
+    let Some(object_arrow) = tree_branch_arrow(world, object) else { return Ok(None); };
+    let mut rows = world.query::<(Entity, &SceneEditorGltfBrowserRow)>();
+    let browser = world.resource::<EditorGltfBrowserState>();
+    let mut mesh = None;
+    let mut primitive = None;
+    for (entity, row) in rows.iter(world) {
+        let Some(kind) = row.builtin_geometry(browser, placement) else { continue; };
+        if !ui_visible(world, entity) || !super::ui_ancestors(world, entity).any(|parent| parent == tree) { continue; }
+        match kind {
+            "mesh" => mesh = Some(entity),
+            "primitive" => primitive = Some(entity),
+            _ => {}
+        }
+    }
+    let labels = match (mesh, primitive) {
+        (Some(mesh), Some(primitive)) => tree_labels(world, [object, mesh, primitive])?,
+        _ => None,
+    };
+    Ok(Some(CubeTreeView {
+        object_arrow, mesh, primitive, mesh_arrow: mesh.and_then(|row| tree_branch_arrow(world, row)),
+        selected_primitive: browser.builtin_geometry_selected(placement) == Some("primitive"),
+        published: browser.builtin_geometry_published(placement), labels,
+    }))
+}
+
+fn tree_labels(world: &World, rows: [Entity; 3]) -> Result<Option<[String; 3]>, String> {
+    let [Some(object), Some(mesh), Some(primitive)] = rows.map(|row| tree_row_glyph(world, row)) else { return Ok(None); };
+    let icons = [object, mesh, primitive];
+    let [Some(mesh_depth), Some(primitive_depth)] = [tree_icon_offset(world, object, mesh), tree_icon_offset(world, mesh, primitive)]
+        else { return Ok(None); };
+    let [Some(object_y), Some(mesh_y), Some(primitive_y)] = icons.map(|entity|
+        world.get::<UiGlobalTransform>(entity).map(|transform| transform.translation.y)) else { return Ok(None); };
+    let indent = crate::ui::scene_sidebar::TREE_INDENT;
+    if !(object_y < mesh_y && mesh_y < primitive_y)
+        || [mesh_depth, primitive_depth].into_iter().any(|offset| (offset - indent).abs() > 1.0)
+    {
+        return Err("立方体的对象、网格和图元应逐级缩进".into());
+    }
+    let [Some(object), Some(mesh), Some(primitive)] = icons.map(|icon| {
+        let caption = world.get::<ChildOf>(icon)?.parent();
+        let label = world.get::<Children>(caption)?.iter().find(|&entity|
+            world.get::<SceneEditorGltfBrowserRowText>(entity).is_some())?;
+        Some(world.get::<Text>(label)?.0.clone())
+    }) else { return Ok(None); };
+    if !mesh.starts_with("网格") || !mesh.contains("1 图元") || primitive != "图元 0" {
+        return Err(format!("普通立方体应有一个网格与一个图元，实际为 {mesh} / {primitive}"));
+    }
+    Ok(Some([object, mesh, primitive]))
 }
 
 pub fn press_save(world: &mut World) -> Result<Option<Entity>, String> {

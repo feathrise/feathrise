@@ -152,8 +152,9 @@ pub(super) fn valid_target<F: QueryFilter>(
     rows: &Query<MenuRows, F>,
 ) -> bool {
     match target {
-        MenuTarget::Asset { row, binding, selected, .. } => context.asset_enabled(editor)
-            && (if selected.is_some() { context.asset.menu_row(*binding) } else { context.asset.menu_branch(*binding) })
+        MenuTarget::Asset { row, binding, selected, file, .. } => context.asset_enabled(editor)
+            && file.as_ref().is_none_or(|file| context.asset.file_binding_matches(file))
+            && (if selected.is_some() || file.is_some() { context.asset.menu_row(*binding) } else { context.asset.menu_branch(*binding) })
             && rows.get(*row).is_ok_and(|(_, _, slot, node, _)| node.display != Display::None
                 && slot.and_then(slot_identity) == Some(*binding)),
         MenuTarget::Author { source, .. } | MenuTarget::Batch { source, .. } => {
@@ -353,7 +354,9 @@ pub(super) fn control_menu(
                     .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
             });
             let branch = context.asset.menu_branch(binding);
-            return (selected.is_some() || branch).then_some(MenuTarget::Asset { row: entity, binding, branch, selected });
+            let file = if binding.1 == usize::MAX { context.asset.freeze_file() } else { None };
+            return (selected.is_some() || branch || file.is_some())
+                .then_some(MenuTarget::Asset { row: entity, binding, branch, selected, file });
         }
         let glyph = context.glb_rows.get(entity).ok();
         let browser = context.browser.as_deref();
@@ -512,6 +515,7 @@ pub(super) fn dispatch(
     if menu.ready.is_some() {
         menu.ready = None;
     }
+    if menu.asset_ready.is_some() { menu.asset_ready = None; }
     if menu.batch_ready.is_some() { menu.batch_ready = None; }
     if menu.asset_batch_ready.is_some() { menu.asset_batch_ready = None; }
     let Some((target, _, _)) = menu.queued.as_ref() else {
@@ -547,6 +551,9 @@ pub(super) fn dispatch(
         }
         MenuTarget::Asset { binding, .. } if action.is_branch() => {
             branch_actions.write(BranchCommand { subject: BranchSubject::Asset(binding), expand });
+        }
+        MenuTarget::Asset { file: Some(file), .. } if action == SceneMenuAction::NewSourceGlbAnimation || action.is_glb_shape() => {
+            menu.asset_ready = Some((file, action));
         }
         MenuTarget::Asset { binding, selected: Some(selected), .. } => {
             menu.asset_batch_ready = Some((binding, selected, action));

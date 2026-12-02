@@ -57,3 +57,19 @@ pub(super) struct AssetItemSummary;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct AssetSummaryHome;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui::asset_preview) enum GlbInspectorToggle { More, FileInfo }
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui::asset_preview) enum GlbInspectorGroup { More, FileInfo }
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct GlbInspectorFileInfoArrow;
+
+/// 详情和复制按钮由文件属性与独立 GLB 共用，切换布局时保留原绑定。
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AssetFileInfoHome;
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct AssetFileInfoContent;

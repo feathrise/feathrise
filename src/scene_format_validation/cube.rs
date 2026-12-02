@@ -28,6 +28,9 @@ enum Phase {
     SwitchWire,
     ExpandMainGlb,
     BeforeSave,
+    ExpandCubeObject,
+    ExpandCubeMesh,
+    SelectCubePrimitive,
     Save,
     AwaitAdoption,
     ReopenWire,
@@ -45,6 +48,7 @@ pub(super) struct Probe {
     save_before: u64,
     adopted_since: Option<Instant>,
     after_framed: bool,
+    tree_click: Option<(Entity, bool)>,
     tree_focus: TreeFocusProbe,
     collision: super::collisions::Probe,
 }
@@ -55,7 +59,7 @@ impl Probe {
             reopen, phase: Phase::Frame, record: None,
             pending: None, capture_attempt: 0, stable_frames: 0,
             rev_before: 0, save_before: 0, adopted_since: None, after_framed: false,
-            tree_focus: TreeFocusProbe::default(), collision: Default::default(),
+            tree_click: None, tree_focus: TreeFocusProbe::default(), collision: Default::default(),
         }
     }
 
@@ -115,7 +119,17 @@ impl Probe {
                 if scene_format_validation::main_glb_tree_arrow(world, scene)?.is_some()
                     && scene_format_validation::empty_terrain_placement_tree_labels(world, scene, &record.id)?.is_some()
                 {
-                    self.phase = if self.reopen.is_some() { Phase::ReopenWire } else { Phase::BeforeSave };
+                    if self.reopen.is_some() {
+                        let Some(tree) = author::tree_view(world, scene, &record.id)? else { return Ok(false); };
+                        if !tree.published { return Ok(false); }
+                        if tree.mesh.is_some() || tree.primitive.is_some() {
+                            return Err("重开后立方体应默认折叠网格与图元".into());
+                        }
+                        proof["cube_tree_reopened_default_fold"] = json!(true);
+                        self.phase = Phase::ReopenWire;
+                    } else {
+                        self.phase = Phase::BeforeSave;
+                    }
                 }
             }
             Phase::BeforeSave => {
@@ -123,10 +137,41 @@ impl Probe {
                     && self.capture(world, &record, directory, BEFORE, proof)?
                 {
                     proof["before"] = state.details;
-                    self.phase = Phase::Save;
+                    self.phase = Phase::ExpandCubeObject;
+                }
+            }
+            Phase::ExpandCubeObject | Phase::ExpandCubeMesh | Phase::SelectCubePrimitive => {
+                let Some(tree) = author::tree_view(world, scene, &record.id)? else { return Ok(false); };
+                let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else {
+                    return Ok(false);
+                };
+                let (target, next) = match self.phase {
+                    Phase::ExpandCubeObject => {
+                        if tree.mesh.is_some() || tree.primitive.is_some() {
+                            return Err("新建立方体应只显示折叠的对象行".into());
+                        }
+                        (Some(tree.object_arrow), Phase::ExpandCubeMesh)
+                    }
+                    Phase::ExpandCubeMesh => {
+                        if tree.primitive.is_some() {
+                            return Err("展开立方体对象时，网格应默认折叠图元".into());
+                        }
+                        (tree.mesh_arrow, Phase::SelectCubePrimitive)
+                    }
+                    _ => (tree.primitive, Phase::Save),
+                };
+                if click_entity(world, &mut self.tree_click, window, target, MouseButton::Left) {
+                    self.phase = next;
                 }
             }
             Phase::Save => {
+                if proof["cube_tree_before"].is_null() {
+                    let Some(tree) = author::tree_view(world, scene, &record.id)? else { return Ok(false); };
+                    let Some(labels) = tree.labels else { return Ok(false); };
+                    if !tree.selected_primitive || tree.published { return Ok(false); }
+                    proof["cube_tree_before"] = json!({"placement_id": record.id, "labels":labels,
+                        "selected":"primitive", "default_fold_checked":true});
+                }
                 self.rev_before = state.runtime_revision;
                 self.save_before = observed.save_sequence;
                 if let Some(entity) = author::press_save(world)? {
@@ -148,11 +193,21 @@ impl Probe {
                 // 等待新一版正式摆放，同步保存回执不等于渲染采用。失败时仍回读原相机的实际画面。
                 let adopted = state.runtime_ready && state.runtime_revision > self.rev_before
                     && state.placement_count == 1 && state.visible_formal && !state.visible_preview;
+                // 运行时接管和树的文件索引分别发布，等待实际行完成接管后再比较可见层级和选中图元。
+                let tree_adopted = if let Some(tree) = author::tree_view(world, scene, &record.id)? {
+                    proof["cube_tree_after"] = json!({"placement_id":record.id, "labels":tree.labels,
+                        "selected_primitive":tree.selected_primitive, "published":tree.published});
+                    tree.published && tree.selected_primitive
+                        && proof["cube_tree_after"]["labels"] == proof["cube_tree_before"]["labels"]
+                } else { false };
                 let clock = self.adopted_since.get_or_insert_with(Instant::now);
-                if adopted || clock.elapsed() >= Duration::from_secs(9) {
+                if adopted && tree_adopted || clock.elapsed() >= Duration::from_secs(9) {
                     if self.capture(world, &record, directory, AFTER, proof)? {
                         if !adopted {
                             return Err("原保存已完成，普通立方体未以同身份可见正式根接替作者预览".into());
+                        }
+                        if !tree_adopted {
+                            return Err("保存接管后的立方体树未保留网格标签、展开状态或选中的图元".into());
                         }
                         return Ok(true);
                     }

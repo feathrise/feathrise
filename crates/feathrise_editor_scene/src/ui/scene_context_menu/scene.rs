@@ -357,7 +357,9 @@ pub(super) fn sync(
         border.set_if_neq(outline);
         for child in children {
             if let Ok(mut text) = texts.get_mut(*child) {
-                let label = target.map_or("", |target| locale.editor_label(action.0.label(target.source().map(|source| &source.object))));
+                let label = target.map_or("", |target| {
+                    locale.editor_label(action.0.label(target.source().map(|source| &source.object), side))
+                });
                 if text.0 != label {
                     text.0 = label.into();
                 }

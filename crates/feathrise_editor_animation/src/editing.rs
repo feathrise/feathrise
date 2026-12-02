@@ -45,6 +45,19 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
     let clip = match &command {
         Command::ImportClips { source, rows, adapt } => return super::composition::import(document, source, rows, *adapt),
         Command::CreateClip => return document.create_clip().map(|clip| Edit::AppendClip(Arc::new(clip))),
+        Command::CreateMorphTrack { clip, node } => {
+            let original = document.clips.get(*clip).ok_or("动作已改变")?;
+            let channel = document.create_morph_track(original, *node)?;
+            // 轨道创建走普通通道历史，撤销后可重做，保存时保留源文件的其他动画。
+            return Ok(Edit::Channels {
+                clip: *clip,
+                duration: None,
+                preserve_pose_bone: false,
+                values: Default::default(),
+                appended: vec![channel].into(),
+                first_appended: original.channels.len(),
+            });
+        }
         Command::RenameClip { id, name } => {
             let clip = clip_position(*id)?;
             let before = document.clips[clip].name.clone();

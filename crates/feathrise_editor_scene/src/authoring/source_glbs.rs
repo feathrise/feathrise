@@ -15,6 +15,7 @@ pub(crate) mod deletion;
 mod mesh_properties;
 mod primitive;
 pub(crate) use mesh_properties::{SourceMeshHeight, SourceMeshProperties};
+pub(crate) use primitive::add as append_primitive;
 
 
 #[derive(Clone)]
@@ -271,7 +272,7 @@ pub(crate) fn edit(
                 return Err("请在有有效场景变换的完整 GLB 行新建网格".into());
             }
             let parent = source.parent(&document)?;
-            primitive::add(&mut document, parent, shape, local)?;
+            append_primitive(&mut document, parent, shape, local)?;
         }
         SourceGlbOperation::ApplyTransform { expected_hash, remaining } => {
             if expected_hash != content_hash { return Err("源 GLB 已改变，请重新选择要应用的变换".into()); }

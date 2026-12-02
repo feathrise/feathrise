@@ -29,11 +29,13 @@ mod messages;
 mod opening; // 列表和缩略图双击都按路径打开/激活多文件标签。
 pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，共用整篇草稿和显式受检保存。
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
+pub(crate) mod structure_edits; // 独立 GLB 按现有文档历史提交结构编辑。
 mod model; // 模型专层隔离、固定预算包围盒扫描和自适应取景。
 pub(in crate::ui) mod tree_eyes;
 #[cfg(feature = "validation")]
 pub(crate) use tree_eyes::AssetTreeEyes;
 mod model_selection; // 普通 GLB 的真实网格命中接入公共树定位。
+mod morph_author; // 静态图元的点、边、面偏移进入同一个 GLB 草稿。
 mod navigation; // 二维图片的鼠标手势与视图应用。
 mod presentation; // 仅按预览状态变更原位更新固定UI节点。
 pub(crate) mod resources; // 独立导航状态不触发资产重新加载或扫描。
@@ -63,6 +65,7 @@ pub(crate) use gltf_tree::validation_rows as gltf_tree_validation;
 pub(crate) use model::include_transformed_aabb; // 缩略图复用同一世界包围盒计算。
 pub(crate) use view_math::frame_thumbnail_camera; // 静态截图复用完整取景，不暴露交互会话。
 pub(crate) use scene::asset_preview_panel; // 右侧资产页只依赖一个稳定Scene入口。
+pub(in crate::ui) use scene::preview_navigation_controls; // 中央视口沿用原缩放与重置组件。
 pub(crate) use sidebar::{asset_properties_page, assets_page};
 #[cfg(test)]
 pub(crate) use sidebar::install_snapshot_presentation;
@@ -110,7 +113,9 @@ pub(crate) fn install(app: &mut App) {
     weights::install(app);
     documents::install(app);
     gltf_tree::install(app);
+    structure_edits::install(app);
     model_selection::install(app);
+    morph_author::install(app);
     tab_menu::install(app);
     sidebar::install(app);
     sidebar::install_details(app);

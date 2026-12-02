@@ -6,13 +6,13 @@ use feathrise_editor_core::viewport::ViewportView;
 use feathrise_editor_ui::UiInteraction;
 use crate::{
     components::SceneEditorActionButton,
-    ui::asset_preview::{AssetPreviewNavigation, rigging_validation::viewport_expand_button},
+    ui::asset_preview::{AssetPreviewNavigation, rigging_validation::{viewport_expand_button, viewport_more_button, viewport_restore_button}},
     viewport::{components::{ViewportCamera, ViewportCanvas, ViewportHost, ViewportSurface, ViewportWorkspace}, navigation::ViewportNavigationState},
     workbench::WorkbenchModel,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
-enum PreflightStep { #[default] Reveal, Open, Ready, Return, Returned, Done }
+enum PreflightStep { #[default] Reveal, Open, Ready, More, Return, Returned, Done }
 
 #[derive(Debug, Default)]
 pub(super) struct Preflight { step: PreflightStep }
@@ -55,10 +55,14 @@ impl Preflight {
                     || preview.selected_path.as_deref() != Some(MODEL) || preview.model_bounds.is_none()
                     || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
                     || instance(world, ViewportHost::Asset).is_none() { return Ok(false); }
-                self.step = Return;
+                self.step = More;
+            }
+            More => {
+                let button = viewport_more_button(world);
+                if click(world, run, button)? { self.step = Return; }
             }
             Return => {
-                let button = viewport_expand_button(world);
+                let button = viewport_restore_button(world);
                 if click(world, run, button)? { self.step = Returned; }
             }
             Returned => if !world.resource::<AssetPreviewWorkspace>().central_active { self.step = Done; },
@@ -271,7 +275,7 @@ impl InputCheck {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-enum SwitchStep { #[default] FileProperties, Side, SideReady, Center, CenterReady, Done }
+enum SwitchStep { #[default] FileProperties, More, Side, SideReady, Center, CenterReady, Done }
 
 #[derive(Debug, Default)]
 pub(super) struct Switch { step: SwitchStep, asset: Option<(Entity, Entity)>, scene: Option<(Entity, Entity)>, saved: Option<ViewportView>, scene_view: Option<ViewportView> }
@@ -283,9 +287,9 @@ impl Switch {
             FileProperties => {
                 // 前一步已聚焦动画节点。缩放预览是文件操作，先从同一棵树切回文件属性。
                 let row = crate::ui::asset_preview::gltf_tree::validation_root(world);
-                if click(world, run, row)? { self.step = Side; }
+                if click(world, run, row)? { self.step = More; }
             }
-            Side => {
+            More => {
                 if self.asset.is_none() {
                     self.asset = instance(world, ViewportHost::Asset);
                     self.scene = identity(world, ViewportHost::Scene);
@@ -293,7 +297,12 @@ impl Switch {
                     self.scene_view = view(world, ViewportHost::Scene);
                     if self.asset.is_none() || self.scene.is_none() || self.asset == self.scene { return Ok(false); }
                 }
-                let button = viewport_expand_button(world);
+                // 中央 GLB 从文件属性的更多菜单返回，侧栏仍用预览的原展开按钮重新开启。
+                let button = viewport_more_button(world);
+                if click(world, run, button)? { self.step = Side; }
+            }
+            Side => {
+                let button = viewport_restore_button(world);
                 if click(world, run, button)? { self.step = SideReady; }
             }
             SideReady => {

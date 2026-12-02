@@ -136,7 +136,7 @@ pub(super) fn saved_clip_file(
     Ok((bytes, proof))
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

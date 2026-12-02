@@ -166,6 +166,7 @@ pub(super) struct RootProjection {
     groups: BTreeMap<String, BTreeMap<String, GroupMembers>>, // 按直属父级归档，空键是根。
     current: Vec<FolderVisit>,
     main_roots: Vec<RootToken>,
+    pub(super) draft_geometry_roots: Vec<usize>,
     roots: Vec<RootToken>,
     captured: bool,
     folder_cursor: Option<String>,
@@ -198,11 +199,22 @@ impl RootProjection {
                 if bytes > 128 * 1024 && self.cursor > start {
                     break;
                 }
-                let embedded = placement.is_embedded_in(state.main_glb_path.as_deref());
-                if embedded && group.is_empty() && state.main_file.as_ref().is_some_and(|file|
-                    file.raw_for_placement(&placement.placement_id).is_some()) {
+                if state.placement_hidden_in_tree(&placement.placement_id) {
                     self.cursor += 1;
                     continue;
+                }
+                let embedded = placement.is_embedded_in(state.main_glb_path.as_deref());
+                if embedded && group.is_empty() && let Some(file) = state.main_file.as_ref() {
+                    if file.raw_for_placement(&placement.placement_id).is_some() {
+                        self.cursor += 1;
+                        continue;
+                    }
+                    if !file.file.index.scene_zero().is_empty() && state.builtin_placement(&placement.placement_id).is_some() {
+                        // 这些内置对象保存后会成为场景 0 的直属节点。草稿也挂在这个父级。
+                        self.draft_geometry_roots.push(index);
+                        self.cursor += 1;
+                        continue;
+                    }
                 }
                 if group.is_empty() {
                     self.push_root(embedded, RootToken::Placement { index, depth: 0 });

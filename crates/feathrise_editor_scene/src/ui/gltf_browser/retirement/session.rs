@@ -45,6 +45,7 @@ pub(in crate::ui::gltf_browser) fn take_browser_session_generation(
     if let Some(picked) = state.picked_file.take() { state.retirement.release_file(picked.file); }
     state.set_main_file(None);
     if !state.file_folds.is_empty() { state.retirement.retire(std::mem::take(&mut state.file_folds)); }
+    if !state.builtin_folds.is_empty() { state.retirement.retire(std::mem::take(&mut state.builtin_folds)); }
     if !state.source_glb_edits.0.is_empty() { state.retirement.retire(std::mem::take(&mut state.source_glb_edits)); }
 
     state.collapsed_main_glb = None;

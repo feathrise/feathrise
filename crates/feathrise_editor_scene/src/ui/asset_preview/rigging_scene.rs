@@ -89,12 +89,12 @@ pub(super) struct RigToolHost;
 pub(super) struct RigMotionHost;
 
 #[derive(Component, Clone, Copy, Default)]
-pub(super) struct RigMotionHelp;
+pub(super) struct RigPanelHeading;
 
 pub(in crate::ui::asset_preview) fn motion_properties_host() -> impl Scene {
     bsn! {
         RigMotionHost
-        Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0,
+        Node { display: Display::None, max_width: percent(100), min_width: px(0), flex_shrink: 0.0,
             flex_direction: FlexDirection::Column }
     }
 }
@@ -127,6 +127,7 @@ fn panel() -> impl Scene {
         BackgroundColor(colors::PANEL_BG_STRONG)
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
+            RigPanelHeading
             Node {
                 align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap,
                 column_gap: px(5), row_gap: px(3), min_width: px(0),
@@ -140,10 +141,7 @@ fn panel() -> impl Scene {
                 --
                 @fixed_button(RigAction::Retry, "重新检查", "rig.retry")--
                 @button(RigAction::Close)
-                Children [@label(RigText::Close, colors::TEXT_PRIMARY, true)]--
-                RigMotionHelp
-                Node { display: Display::None, width: px(18), height: px(18), flex_shrink: 0.0 }
-                Children [@crate::ui::context_help::help_button("工程动作", "点击「选择动画」打开活动文件选择窗口。单击文件只在窗口内选中候选，点击文件箭头展开片段列表。选中片段后点击「选择」，在当前模型上播放。点击「取消」或关闭窗口结束选择。")]
+                Children [@label(RigText::Close, colors::TEXT_PRIMARY, true)]
             ]
             --
             @label(RigText::Notice, colors::TEXT_VALUE, false)--

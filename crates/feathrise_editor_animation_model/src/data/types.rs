@@ -1,4 +1,4 @@
-//! 可编辑的 TRS 通道与共享源文件；源 JSON/BIN 只读共享，撤销不会复制模型二进制。
+//! 可编辑的节点变换和形态权重通道；源 JSON/BIN 只读共享，撤销不会复制模型二进制。
 
 use serde_json::Value;
 use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::Arc};
@@ -21,6 +21,8 @@ pub struct AnimationDocument {
     /// 仅显式时长编辑会覆盖场景片段的运行时长；撤销后可恢复原字段（含原本缺省）。
     pub(super) scene_durations: BTreeMap<usize, Option<Value>>,
     pub(super) materials: super::material_slots::MaterialDraft,
+    /// 结构草稿会生成新的 JSON/BIN；冲突核验始终沿用上次读取或实际保存的磁盘字节。
+    pub(super) structure_disk: Option<Arc<[u8]>>,
     pub(super) source: Arc<Source>,
 }
 
@@ -90,6 +92,7 @@ pub(super) struct Source {
     pub buffers: Vec<Arc<[u8]>>,
     pub chunks: Vec<Chunk>,
     pub original_clips: Vec<Clip>,
+    pub morph_nodes: Vec<Option<super::morph::MorphNode>>,
     pub preview_joints: Arc<[PreviewJoint]>,
     pub animation_nodes: Vec<usize>,
 }

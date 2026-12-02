@@ -12,13 +12,13 @@ use super::{
         animation::{AnimationEditorState, PreviewRigAnimation}, workspace},
     context::{Candidate, Context},
     resources::*,
-    scene::{RigMotionHelp, RigMotionHost, RigToolHost},
+    scene::{RigMotionHost, RigPanelHeading, RigToolHost},
     types::*,
 };
 use crate::{
     resources::{EditorAssetCatalog, EditorTextInputGuard, SceneEditorLayoutState, SceneEditorState},
     ui::{file_manager::{FileManagerState, OpenAnimationPicker, ProjectMotionTarget},
-        project_browser::ProjectBrowserState,
+        project_browser::ProjectBrowserState, theme as colors,
         sidebars::{EditorNavigatorTab, EditorRightSidebarTab, SceneEditorSidebarState},
         vegetation_preset_editor::VegetationPresetEditorState},
 };
@@ -509,9 +509,10 @@ pub(super) fn present(
             Option<&RigAction>,
             Has<RigPanel>,
             Has<RigMarkerTools>,
-            Has<RigMotionHelp>,
+            Has<RigPanelHeading>,
+            Option<&mut BackgroundColor>,
         ),
-        (Or<(With<RigAction>, With<RigPanel>, With<RigMarkerTools>, With<RigMotionHelp>)>, Without<RigText>),
+        (Or<(With<RigAction>, With<RigPanel>, With<RigMarkerTools>, With<RigPanelHeading>)>, Without<RigText>),
     >,
     mut labels: Query<(&RigText, &mut Text, &mut Node)>,
 ) {
@@ -521,16 +522,25 @@ pub(super) fn present(
     let motion_page = context.central() && candidate.is_some_and(|source| has_project_motion(source, session));
     let has_motion = candidate.is_some_and(|source| has_project_motion(source, session));
     let busy = state.work.is_some();
-    for (mut node, action, panel, marker_tools, motion_help) in &mut nodes {
+    for (mut node, action, panel, marker_tools, heading, background) in &mut nodes {
         let show = if panel {
+            // 工程动作入口直接进入属性首屏；绑骨专页继续使用完整控制面板。
+            let padding = if motion_page { UiRect::ZERO } else { UiRect::all(px(6)) };
+            let border = if motion_page { UiRect::ZERO } else { UiRect::all(px(1)) };
+            if node.padding != padding { node.padding = padding; }
+            if node.border != border { node.border = border; }
+            if let Some(mut background) = background {
+                background.set_if_neq(BackgroundColor(if motion_page { Color::NONE } else { colors::PANEL_BG_STRONG }));
+            }
             motion_page || session.is_some()
+        } else if heading {
+            !motion_page
         } else if marker_tools {
             session.is_some_and(|session| session.draft.is_some())
         } else if action == Some(&RigAction::Launch) {
             !context.preview.sidebar_model_tools_hidden && candidate.is_some()
                 && (has_motion || !busy) && !(motion_page && context.motion_properties_shown())
-        } else if motion_help || action == Some(&RigAction::ChooseProjectMotion) {
-            // 共用面板在绑骨页时只显示绑骨控制，问号随工程动作入口出现。
+        } else if action == Some(&RigAction::ChooseProjectMotion) {
             motion_page
         } else if action == Some(&RigAction::Close) {
             session.is_some() && !motion_page
@@ -572,7 +582,7 @@ pub(super) fn present(
                 )
                 .to_owned(),
             (RigText::Title, _) => locale
-                .text(if motion_page { "rig.motion.title" } else { "rig.title" })
+                .text("rig.title")
                 .to_owned(),
             (RigText::Close, _) => locale
                 .text(if busy {

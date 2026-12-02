@@ -6,6 +6,7 @@ mod composition;
 mod creation;
 mod curves;
 mod material_slots;
+mod morph;
 mod reader;
 mod structure;
 mod types;

@@ -144,7 +144,7 @@ fn standalone_and_two_placements_show_the_same_content_and_fold_independently() 
         state.entries.iter().filter_map(|entry| match &entry.kind {
             EditorGltfBrowserEntryKind::FileContent(row) if row.instance.as_deref() == Some(id) => {
                 assert!(std::sync::Arc::ptr_eq(&row.file, &file));
-                assert_eq!(entry.depth, file.index.get(row.raw).unwrap().depth + 1);
+                assert_eq!(entry.depth, file.index.tree_depth(row.raw).unwrap() + 1);
                 Some(row.raw)
             }
             _ => None,
@@ -158,14 +158,90 @@ fn standalone_and_two_placements_show_the_same_content_and_fold_independently() 
         assert_eq!((row.kind, row.index, row.name.as_str()), (Kind::Animation, clip, "往返"));
     }
     assert!(visible(&standalone).iter().any(|&i| file.index.get(i).unwrap().kind == Kind::Joint));
+    let raw = file.index.node_row(0).unwrap();
     let index = state.entries.iter().position(|entry| matches!(&entry.kind, EditorGltfBrowserEntryKind::FileContent(row)
-        if row.instance.as_deref() == Some("instance-0") && row.file.index.get(row.raw).unwrap().kind == Kind::Scene)).unwrap();
+        if row.instance.as_deref() == Some("instance-0") && row.raw == raw)).unwrap();
     state.toggle_tree_branch(index);
     assert!(advance_visible_entries_build(&mut state));
     assert_eq!(shown(&state, "instance-1"), visible(&standalone));
-    standalone.toggle(2);
+    standalone.toggle(raw);
     assert_eq!(shown(&state, "instance-0"), visible(&standalone));
     assert_ne!(shown(&state, "instance-0"), shown(&state, "instance-1"));
+}
+
+#[test]
+fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change() {
+    use super::super::{main_file::MainFile, mounted::BuiltinPart};
+    use serde_json::json;
+
+    let path = "scenes/test/scene.glb";
+    let draft = CachedGltfAsset::test_file(path, json!({"scenes":[{"nodes":[]}]})).file.unwrap();
+    let mut signature = (0..3).map(placement_signature).collect::<Vec<_>>();
+    for placement in &mut signature {
+        placement.asset_path.clear();
+        placement.asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    }
+    let mut state = EditorGltfBrowserState {
+        main_glb_path: Some(path.into()),
+        main_file: Some(MainFile::new(draft, &Default::default())),
+        placement_record_indices: signature.iter().enumerate().map(|(i, entry)| (entry.placement_id.clone(), i)).collect(),
+        signature,
+        ..Default::default()
+    };
+    let publish = |state: &mut EditorGltfBrowserState| {
+        state.retirement.advance_frame();
+        assert!(advance_visible_entries_build(state));
+    };
+    let part = |state: &EditorGltfBrowserState, id: &str, part| {
+        state.entries.iter().position(|entry| matches!(&entry.kind, EditorGltfBrowserEntryKind::FileContent(file)
+            if file.builtin.as_ref().is_some_and(|(owner, role)| owner == id && *role == part)))
+    };
+    let object = BuiltinPart::Object;
+    let mesh = BuiltinPart::Mesh;
+    let primitive = BuiltinPart::Primitive;
+    let id = "instance-0";
+    request_visible_entries_rebuild(&mut state);
+    publish(&mut state);
+    assert_eq!(state.entries.len(), 3);
+    assert_eq!(part(&state, id, object), Some(0));
+
+    state.toggle_tree_branch(0);
+    publish(&mut state);
+    assert_eq!(part(&state, id, mesh), Some(1));
+    assert_eq!(part(&state, id, primitive), None);
+    state.toggle_tree_branch(1);
+    publish(&mut state);
+    assert_eq!(part(&state, id, primitive), Some(2));
+    let EditorGltfBrowserEntryKind::FileContent(picked) = &state.entries[2].kind else { unreachable!() };
+    let picked = picked.clone();
+    assert!(picked.content_item().is_none());
+    assert!(picked.properties(&state).unwrap().action.is_none());
+    state.select_file_row(&picked, None);
+
+    // 两个相同立方体共用资源网格 1。跨版本必须按摆放 ID 接回图元，而非取第一个同编号的网格。
+    let file = CachedGltfAsset::test_file(path, json!({
+        "scene":1, "scenes":[{"nodes":[1,2]},{"nodes":[0,1,2]}],
+        "nodes":[{"name":"OtherSceneOnly"},{"name":"instance-0","mesh":1},{"name":"instance-1","mesh":1}],
+        "meshes":[{"primitives":[{}]},{"primitives":[{}]}]
+    })).file.unwrap();
+    let saved = MainFile::new(file, &[(0, "instance-2".into()), (1, id.into()), (2, "instance-1".into())].into());
+    assert!(state.set_main_file(Some(&saved)));
+    let rebound = picked.reloaded(&state, false).unwrap();
+    assert_eq!(rebound.builtin, picked.builtin);
+    assert_eq!(rebound.file.index.get(rebound.raw).unwrap().kind, super::super::content::Kind::Primitive { mesh: 1 });
+    assert!(rebound.properties(&state).unwrap().action.is_some());
+    state.select_file_row(&rebound, None);
+    request_visible_entries_rebuild(&mut state);
+    publish(&mut state);
+    assert_eq!(part(&state, id, object), Some(0));
+    assert_eq!(part(&state, "instance-1", mesh), None);
+    let rows = &state.entries[..3];
+    assert_eq!(rows.iter().map(|entry| (entry.depth, entry.display_name.as_str())).collect::<Vec<_>>(),
+        [(0, "instance-0"), (1, "网格 (1 图元)"), (2, "图元 0")]);
+    assert!(state.entries.iter().all(|entry| !entry.display_name.contains("OtherSceneOnly")
+        && entry.placement_id(&state) != Some("instance-2")));
+    let EditorGltfBrowserEntryKind::FileContent(published) = &rows[2].kind else { unreachable!() };
+    assert!(published.same_row(state.picked_file.as_ref().unwrap()));
 }
 
 fn mesh_entry(index: usize) -> EditorGltfBrowserEntry {
@@ -451,7 +527,7 @@ fn one_large_ready_asset_obeys_the_per_update_row_budget() {
     }
 
     assert!(frames > 1); // 展开一个大GLB也不允许同步重组全部网格行。
-    assert_eq!(state.entries.len(), 2 + mesh_count * 2); // 摆放根、场景、每个节点与它的网格。
+    assert_eq!(state.entries.len(), 1 + mesh_count * 2); // 摆放根下直接列出 Scene0 的节点和网格。
 }
 
 fn ready_state_with_mesh_paths(paths: Vec<Vec<String>>) -> EditorGltfBrowserState {
@@ -504,6 +580,6 @@ fn deep_and_long_mesh_rows_obey_path_and_string_budgets() {
             assert!(segments <= MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME && bytes <= MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME);
             previous = next.len();
         }
-        assert_eq!(previous, 2 + count * (depth + 1));
+        assert_eq!(previous, 1 + count * (depth + 1)); // 摆放根、完整节点路径与每条路径末端的网格。
     }
 }

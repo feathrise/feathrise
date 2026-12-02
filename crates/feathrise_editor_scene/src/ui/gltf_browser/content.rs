@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 
-mod presentation;
+pub(super) mod presentation;
 mod properties;
 pub(crate) use presentation::localized;
 pub(crate) use properties::NodeInfo;
@@ -70,18 +70,32 @@ pub(crate) struct Index {
     node_rows: Vec<usize>,
     mesh_rows: HashMap<usize, usize>,
     scene_zero: Range<usize>,
+    scenes: Range<usize>,
     default_folds: Vec<usize>,
     long_names: HashMap<usize, Option<String>>,
     details: properties::Details,
 }
 
 impl Index {
+    /// 草稿网格沿用正式目录的节点、网格和图元结构。数字只在这份模板内寻址。
+    pub(super) fn builtin_geometry() -> Self {
+        let cancel = AtomicBool::new(false);
+        let mut rows = Vec::new();
+        Build::push(&mut rows, Kind::Node, 0, "", 0);
+        let mesh = Mesh { name: String::new(), primitives: vec![properties::Primitive::default()] };
+        Build::mesh(&mut rows, 0, &mesh, 1, &cancel).expect("固定的内置网格目录有效");
+        let mut index = Self::new(rows, &cancel).expect("固定的内置网格目录有效");
+        index.details.primitives.push(mesh.primitives);
+        index
+    }
+
     pub(crate) fn new(rows: Vec<Row>, cancel: &AtomicBool) -> Result<Self, String> {
         let mut ends = vec![rows.len(); rows.len()];
         let mut parents = Vec::with_capacity(rows.len());
         let mut node_rows = Vec::new();
         let mut mesh_rows = HashMap::new();
         let mut scene_zero_start = None;
+        let mut scenes = None;
         let mut default_folds = Vec::new();
         let mut long_names = HashMap::new();
         let mut ancestors: Vec<usize> = Vec::new();
@@ -90,7 +104,11 @@ impl Index {
             while ancestors.last().is_some_and(|&parent| rows[parent].depth >= row.depth) {
                 ends[ancestors.pop().unwrap()] = index;
             }
-            if row.kind == Kind::Scene && row.index == 0 { scene_zero_start = Some(index); }
+            if row.kind == Kind::Scene {
+                // 公共目录把各 glTF 场景集中排在动画之后，原始索引继续用于源文件操作。
+                scenes = Some((scenes.map_or(index, |(first, _)| first), index));
+                if row.index == 0 { scene_zero_start = Some(index); }
+            }
             if matches!(row.kind, Kind::Mesh(_)) { mesh_rows.entry(row.index).or_insert(index); }
             if matches!(row.kind, Kind::Resources(_)) { default_folds.push(index); }
             if row.name.chars().nth(CAPTION_CHARS).is_some() {
@@ -107,10 +125,24 @@ impl Index {
             }
         }
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
-        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, default_folds, long_names, details: Default::default() })
+        let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
+        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, scenes, default_folds, long_names, details: Default::default() })
     }
 
     pub(crate) fn scene_zero(&self) -> Range<usize> { self.scene_zero.clone() }
+    /// 场景树统一显示 Scene0 的根节点和公共资源，省略场景容器与其他场景。
+    pub(crate) fn tree_depth(&self, raw: usize) -> Option<usize> {
+        let row = self.get(raw)?;
+        if self.scene_zero.contains(&raw) { return row.depth.checked_sub(1); }
+        (!self.scenes.contains(&raw)).then_some(row.depth)
+    }
+
+    /// 在被隐藏的目录区间只前进到下一段，避免逐项扫描其他 glTF 场景。
+    pub(crate) fn tree_next(&self, raw: usize) -> usize {
+        if self.scenes.contains(&raw) && !self.scene_zero.contains(&raw) {
+            if raw < self.scene_zero.start { self.scene_zero.start } else { self.scenes.end }
+        } else { raw + 1 }
+    }
     pub(crate) fn is_scene_zero_row(&self, raw: usize) -> bool { self.scene_zero.contains(&raw) }
     pub(crate) fn scene_mesh_row(&self, node: usize) -> Option<usize> {
         // 公共目录总将节点挂载的网格列在其首个子行。仅 Scene0 实例拥有对应的画布对象。
@@ -140,7 +172,7 @@ impl Index {
         let mut next = self.parent(raw);
         while let Some(parent) = next {
             let row = self.get(parent)?;
-            if !row.name.is_empty() { ancestors.push(row); }
+            if !row.name.is_empty() && (!caption || self.tree_depth(parent).is_some()) { ancestors.push(row); }
             next = self.parent(parent);
         }
         let mut path = String::new();
@@ -251,6 +283,10 @@ impl BranchEdit {
                 Self::CollapseOther { cursor, keep } => {
                     let raw = *cursor;
                     let Some(end) = tree.subtree_end(raw) else { return (true, changed); };
+                    if tree.tree_depth(raw).is_none() {
+                        *cursor = tree.tree_next(raw);
+                        continue;
+                    }
                     if raw < *keep && *keep < end {
                         if tree.is_collapsed(raw) { changed |= tree.toggle(raw); }
                         *cursor += 1;
@@ -290,6 +326,17 @@ impl Tree {
         }
         active(cancel)?;
         let mut tree = Self { index: Arc::clone(&index), folds: Folds::default(), size, cover: vec![0; size * 2], visible };
+        // 隐藏区间永远不随用户开合。独立 GLB 保留现有区间树，无需重排/复制原始目录。
+        if !index.scenes.is_empty() {
+            if index.scene_zero.is_empty() {
+                tree.set_hidden(1, 0, size, index.scenes.start, index.scenes.end, true);
+            } else {
+                tree.set_hidden(1, 0, size, index.scenes.start, index.scene_zero.start + 1, true);
+                if index.scene_zero.end < index.scenes.end {
+                    tree.set_hidden(1, 0, size, index.scene_zero.end, index.scenes.end, true);
+                }
+            }
+        }
         for &raw in &index.default_folds {
             active(cancel)?;
             if index.has_children(raw) {
@@ -300,19 +347,21 @@ impl Tree {
     }
 
     pub(crate) fn visible_len(&self) -> usize { self.visible[1] }
-    pub(crate) fn is_collapsed(&self, index: usize) -> bool { self.index.branch(index, Some(&self.folds)) == Some(true) }
+    pub(crate) fn is_collapsed(&self, index: usize) -> bool {
+        self.tree_depth(index).is_some() && self.index.branch(index, Some(&self.folds)) == Some(true)
+    }
 
     pub(crate) fn start_branch_edit(&self, raw: usize, expand: bool) -> Option<BranchEdit> {
         if raw == usize::MAX {
             return (expand && !self.is_empty()).then_some(BranchEdit::Expand { start: 0, end: self.len() });
         }
-        self.has_children(raw).then(|| if expand {
+        (self.tree_depth(raw).is_some() && self.has_children(raw)).then(|| if expand {
             BranchEdit::Expand { start: raw, end: self.ends[raw] }
         } else { BranchEdit::CollapseOther { cursor: 0, keep: raw } })
     }
 
     pub(crate) fn reveal(&mut self, raw: usize) -> Option<usize> {
-        self.get(raw)?;
+        self.tree_depth(raw)?;
         let mut parent = self.parent(raw);
         while let Some(next) = parent {
             if self.is_collapsed(next) { self.toggle(next); }
@@ -349,6 +398,7 @@ impl Tree {
     }
 
     pub(crate) fn toggle(&mut self, index: usize) -> bool {
+        if self.tree_depth(index).is_none() { return false; }
         let Some(hide) = self.index.toggle(index, &mut self.folds) else { return false };
         self.set_hidden(1, 0, self.size, index + 1, self.ends[index], hide);
         true
@@ -471,6 +521,15 @@ pub(crate) async fn load(
     root: PathBuf, relative: String, draft: Option<Arc<AnimationDocument>>, cancel: Arc<AtomicBool>,
 ) -> Result<Arc<Index>, String> {
     use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool};
+    if let Some(draft) = draft.as_ref().filter(|draft| draft.has_structure_draft()).cloned() {
+        return AsyncComputeTaskPool::get().spawn(async move {
+            draft.inspect_glb(|json, _| {
+                active(&cancel)?;
+                let document = Document::deserialize(json).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
+                build_index(document, Some(&draft), &cancel).map(Arc::new)
+            })
+        }).await;
+    }
     let reading = cancel.clone();
     let bytes = IoTaskPool::get().spawn(async move { read_json(&root, &relative, &reading) }).await?;
     AsyncComputeTaskPool::get().spawn(async move {
@@ -741,6 +800,10 @@ pub(crate) fn decode_with_draft(bytes: &[u8], draft: Option<&AnimationDocument>,
     active(cancel)?;
     let document: Document =
         serde_json::from_slice(bytes).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
+    build_index(document, draft, cancel)
+}
+
+fn build_index(document: Document, draft: Option<&AnimationDocument>, cancel: &AtomicBool) -> Result<Index, String> {
     let nodes = document.nodes.len();
     Build {
         rows: Vec::new(),
@@ -801,17 +864,39 @@ mod tests {
         }"#, &cancel).unwrap();
         let mut tree = Tree::new(Arc::new(rows), &cancel).unwrap();
         let visible = |tree: &Tree| (0..tree.visible_len()).map(|index| tree.visible_at(index).unwrap()).collect::<Vec<_>>();
-        assert_eq!(visible(&tree), [0, 1, 2, 3, 4]);
+        assert_eq!(visible(&tree), [1, 2, 3, 4]);
         assert!(tree.toggle(2));
-        assert_eq!(visible(&tree), [0, 1, 2, 4]);
+        assert_eq!(visible(&tree), [1, 2, 4]);
         assert!(tree.toggle(1));
-        assert_eq!(visible(&tree), [0, 1, 4]);
+        assert_eq!(visible(&tree), [1, 4]);
         assert!(tree.toggle(1));
-        assert_eq!(visible(&tree), [0, 1, 2, 4]);
+        assert_eq!(visible(&tree), [1, 2, 4]);
         assert!(tree.toggle(2));
-        assert_eq!(visible(&tree), [0, 1, 2, 3, 4]);
+        assert_eq!(visible(&tree), [1, 2, 3, 4]);
         assert!(!tree.toggle(3));
         assert_eq!(tree.visible_at(5), None);
+    }
+
+    #[test]
+    fn single_scene_tree_keeps_raw_indices_and_hides_other_scenes() {
+        let cancel = AtomicBool::new(false);
+        let index = decode(br#"{
+            "scene":1,"scenes":[{"name":"Main","nodes":[0]},{"name":"Other","nodes":[2]}],
+            "nodes":[{"name":"Root","children":[1]},{"name":"Child"},{"name":"OtherRoot"},{"name":"Loose"}],
+            "animations":[{"name":"Walk"}],"materials":[{"name":"Unused"}]
+        }"#, &cancel).unwrap();
+        let mut tree = Tree::new(Arc::new(index), &cancel).unwrap();
+        let shown = (0..tree.visible_len()).map(|i| tree.visible_at(i).unwrap()).collect::<Vec<_>>();
+        assert_eq!(shown, [0, 2, 3, 6, 7, 8]);
+        assert_eq!(tree.tree_depth(2), Some(0));
+        assert_eq!(tree.tree_depth(3), Some(1));
+        assert_eq!(tree.search_path(3).as_deref(), Some("Root"));
+        assert_eq!(tree.full_path(3).as_deref(), Some("Main / Root"));
+        assert_eq!(tree.tree_next(4), 6);
+        assert_eq!(tree.reveal(5), None);
+        assert_eq!(tree.get(5).unwrap().name, "OtherRoot");
+        assert!(tree.toggle(2));
+        assert_eq!(tree.reveal(3), Some(2));
     }
 
     #[test]
@@ -840,6 +925,18 @@ mod tests {
         assert_eq!(index.owner_node(3), Some(1));
         assert!(matches!(rows[4].kind, Kind::Joint));
         assert!(matches!(rows[6].kind, Kind::Skin(1)));
+    }
+
+    #[test]
+    fn shape_key_picking_requires_triangle_list_primitives() {
+        let index = decode(br#"{
+            "meshes":[{"primitives":[{}, {"mode":4}, {"mode":1}, {"mode":5}]}]
+        }"#, &AtomicBool::new(false)).unwrap();
+        assert!(index.is_triangle_list(0, 0));
+        assert!(index.is_triangle_list(0, 1));
+        assert!(!index.is_triangle_list(0, 2));
+        assert!(!index.is_triangle_list(0, 3));
+        assert!(!index.is_triangle_list(0, 4));
     }
 
     #[test]

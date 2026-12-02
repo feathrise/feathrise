@@ -19,6 +19,8 @@ pub struct Pose {
     pub draft: Option<PoseDraft>,
     pub time: f32,
     pub local: Vec<Transform>,
+    /// 源节点的形态键权重与 TRS 同帧发布，预览不改写模型顶点。
+    pub morph_weights: std::collections::HashMap<usize, Vec<f32>>,
     /// 只保存已匹配的目标关节变换，以源节点索引定位容器中的实体。
     pub model_local: Option<Vec<(usize, Transform)>>,
     pub world: Vec<Mat4>,

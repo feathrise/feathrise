@@ -7,7 +7,7 @@ use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneEditorLayoutState, SceneEditorState},
     ui::{
-        scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey},
+        scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget},
         sidebars::SceneEditorSidebarState,
         vegetation_preset_editor::VegetationPresetEditorState,
     },
@@ -45,31 +45,20 @@ pub(super) fn open(
             && request.target.current(&editor, &session)
             && request.target.allows(request.action)
     });
-    let Some((target, menu_action)) = clicked.map(|target| (target, SceneMenuAction::EditSourceGlbAnimation))
-        .or_else(|| request.map(|request| (&request.target, request.action))) else { return; };
     if session.saving || editor.close_requested || documents.asset_root().as_os_str().is_empty() {
         return;
     }
-    let (path, action) = if let SceneObjectKey::MainFileAnimation(source) = target.key {
-        let Some(draft) = &session.draft else { return };
-        // 普通文件片段继续从源 GLB 的时间轴浏览。主场景的可写片段仍通过其作者事务保存。
-        (Cow::Owned(draft.placements_path()), DirectoryAnimationAction::Preview(source))
+    let (path, action) = if let Some((file, _)) = menu.asset_ready.as_ref()
+        .filter(|(_, action)| *action == SceneMenuAction::NewSourceGlbAnimation)
+    {
+        if !file.matches(documents.asset_root(), &media, workspaces.active_tab, &preview) { return; }
+        // 独立文件根和场景里的引用根都交给同一动画草稿事务。
+        (Cow::Borrowed(file.path.as_str()), DirectoryAnimationAction::Create { node: None })
     } else {
-        let Some(path) = target.source_animation_path(&session) else { return };
-        let (mesh, clip) = match &target.key {
-            SceneObjectKey::Placement { mesh, .. } => (mesh.as_ref().map(|mesh| (mesh.node_index, &mesh.node_path, mesh.mesh_index)), None),
-            SceneObjectKey::SourceGlbData { file, .. } => (file.source_mesh().map(|mesh| (mesh.node_index, &mesh.node_path, mesh.mesh_index)), None),
-            SceneObjectKey::SourceGlbAnimation { clip, .. } => (None, Some((*clip, target.name.clone()))),
-            _ => return,
-        };
-        let node = if let Some((index, path, mesh_index)) = mesh {
-            let Some(index) = index else { return };
-            Some(SourceAnimationNode { index, path: path.clone(), mesh_index })
-        } else { None };
-        let action = if menu_action == SceneMenuAction::NewSourceGlbAnimation {
-            DirectoryAnimationAction::Create { node }
-        } else { DirectoryAnimationAction::Edit { clip, node } };
-        (Cow::Borrowed(path), action)
+        let Some((target, menu_action)) = clicked.map(|target| (target, SceneMenuAction::EditSourceGlbAnimation))
+            .or_else(|| request.map(|request| (&request.target, request.action))) else { return; };
+        let Some(animation) = scene_animation_target(target, menu_action, &session) else { return; };
+        animation
     };
     if session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.version(&path).is_some()) {
         editor.status = "请先保存源 GLB 的结构改动，再编辑动画".into();
@@ -101,4 +90,28 @@ pub(super) fn open(
     if let Some(layout) = layout.as_mut() {
         layout.inspector_visible = true;
     }
+}
+
+fn scene_animation_target<'a>(
+    target: &'a SceneObjectTarget, menu_action: SceneMenuAction, session: &'a EditorAuthoringSession,
+) -> Option<(Cow<'a, str>, DirectoryAnimationAction)> {
+    if let SceneObjectKey::MainFileAnimation(source) = target.key {
+        let draft = session.draft.as_ref()?;
+        // 普通片段从源 GLB 的时间轴浏览。主场景的可写片段沿用其作者保存事务。
+        return Some((Cow::Owned(draft.placements_path()), DirectoryAnimationAction::Preview(source)));
+    }
+    let path = target.source_animation_path(session)?;
+    let (mesh, clip) = match &target.key {
+        SceneObjectKey::Placement { mesh, .. } => (mesh.as_ref().map(|mesh| (mesh.node_index, &mesh.node_path, mesh.mesh_index)), None),
+        SceneObjectKey::SourceGlbData { file, .. } => (file.source_mesh().map(|mesh| (mesh.node_index, &mesh.node_path, mesh.mesh_index)), None),
+        SceneObjectKey::SourceGlbAnimation { clip, .. } => (None, Some((*clip, target.name.clone()))),
+        _ => return None,
+    };
+    let node = if let Some((index, path, mesh_index)) = mesh {
+        Some(SourceAnimationNode { index: index?, path: path.clone(), mesh_index })
+    } else { None };
+    let action = if menu_action == SceneMenuAction::NewSourceGlbAnimation {
+        DirectoryAnimationAction::Create { node }
+    } else { DirectoryAnimationAction::Edit { clip, node } };
+    Some((Cow::Borrowed(path), action))
 }

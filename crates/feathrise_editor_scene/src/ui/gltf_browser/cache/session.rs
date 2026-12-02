@@ -159,7 +159,12 @@ pub(crate) fn refresh_gltf_browser_cache(
         && let Some(row) = &state.picked_file
         && let Some(pick) = selection.as_mut().filter(|pick| pick.path.as_ref() == Some(&row.file.path))
     {
-        row.file.index.refresh_properties(Some(row.raw), pick);
+        if row.builtin.is_some() {
+            // 选择随摆放交接，目录编号和源操作只在真实 GLB 采用后更新。
+            pick.item = row.content_item();
+            pick.properties = row.properties(&state);
+            pick.revision = pick.revision.wrapping_add(1);
+        } else { row.file.index.refresh_properties(Some(row.raw), pick); }
     }
     if state.picked_file.is_none() && !state.outside_scene_tab && let Some(file) = &previous
         && let Some(selection) = selection.as_mut().filter(|selection| selection.path.as_ref() == Some(&file.path))

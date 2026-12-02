@@ -5,7 +5,7 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewWorkspace, AssetPreviewState},
     request::GlbTreeSelection,
 };
-use super::{components::*, context::AnimationContext, data::{Channel, Keyframe}, preview::PreviewRuntime, resources::*, types::PoseProperty};
+use super::{components::*, context::AnimationContext, data::{Channel, ContentKind, Keyframe}, preview::PreviewRuntime, resources::*, types::PoseProperty};
 use bevy::prelude::*;
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
@@ -20,7 +20,7 @@ pub(super) fn input(
     runtime: Option<Res<PreviewRuntime>>,
     mut state: ResMut<AnimationEditorState>,
     mut selection: Option<ResMut<GlbTreeSelection>>,
-    buttons: Query<(&AnimationButton, &EditorButtonClick), Changed<EditorButtonClick>>,
+    buttons: Query<(&AnimationButton, &EditorButtonClick, Option<&MorphTrackTarget>), Changed<EditorButtonClick>>,
     channels: Query<(&AnimationChannelButton, &EditorButtonClick, Has<feathrise_editor_ui::animation_timeline::ChannelDisclosure>), Changed<EditorButtonClick>>,
     fields: Query<&AnimationNumericInput>,
 ) {
@@ -120,7 +120,7 @@ pub(super) fn input(
     {
         return;
     }
-    if state.in_place_rig_preview() && buttons.iter().any(|(button, click)| {
+    if state.in_place_rig_preview() && buttons.iter().any(|(button, click, _)| {
         button.action == AnimationAction::UnbindModel
             && click.is_clicked() && button.binding == state.revision
     }) {
@@ -132,7 +132,7 @@ pub(super) fn input(
     if state.busy() {
         return;
     }
-    for (button, click) in &buttons {
+    for (button, click, target) in &buttons {
         if click.is_clicked() && button.binding == state.revision {
             if matches!(
                 button.action, AnimationAction::CreateClip | AnimationAction::ToggleEditing
@@ -147,7 +147,19 @@ pub(super) fn input(
                 // 后台采样可能落后于播放头。留在当前标签编辑用户实际看到的帧。
                 state.seek(time);
             }
-            if button.action == AnimationAction::BindSelectedModel {
+            if button.action == AnimationAction::CreateMorphTrack {
+                let Some((_, node)) = morph_track_target(&state, selection.as_deref())
+                    .filter(|candidate| target.is_some_and(|target| target.0 == Some(*candidate)))
+                else {
+                    continue;
+                };
+                if !state.editable() {
+                    continue;
+                }
+                let clip = state.active_clip();
+                state.playing = false;
+                state.pending = Some(PendingAction::Command(super::editing::Command::CreateMorphTrack { clip, node }));
+            } else if button.action == AnimationAction::BindSelectedModel {
                 if state.in_place_rig_preview() {
                     continue;
                 }
@@ -214,6 +226,46 @@ fn key_at(channel: &Channel, time: f32) -> Option<&Keyframe> {
     channel.keys.get(index).filter(|key| key.time == time)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MorphSelection<'a> {
+    pub index: usize,
+    pub count: usize,
+    pub name: Option<&'a str>,
+    pub editable_weight: bool,
+}
+
+pub(super) fn morph_selection(state: &AnimationEditorState) -> Option<MorphSelection<'_>> {
+    let session = state.current()?;
+    let channel = session.document.clips.get(session.clip)?.channels.get(session.channel?)?;
+    if channel.path != "weights" || channel.dimensions() == 0 {
+        return None;
+    }
+    let count = channel.dimensions();
+    let index = state.morph_component.min(count - 1);
+    let name = session.document.morph_target_name(channel.node, index);
+    Some(MorphSelection {
+        index, count, name,
+        editable_weight: session.pose.is_none() && (state.auto_key || key_at(channel, session.position).is_some()),
+    })
+}
+
+pub(super) fn morph_track_target(state: &AnimationEditorState, selection: Option<&GlbTreeSelection>) -> Option<(u64, usize)> {
+    let selection = selection?;
+    let item = selection.item.filter(|item| item.kind == ContentKind::Node)?;
+    if state.in_place_rig_preview() || !selection.contains(state.source()?, item) {
+        return None;
+    }
+    let session = state.current().filter(|session| session.pose.is_none())?;
+    let clip = session.document.clips.get(session.clip)?;
+    session.document.morph_weights(item.id)?;
+    if !session.document.can_animate_node(item.id) {
+        return None;
+    }
+    let exists = session.metadata.channels_by_node.get(session.clip)?.get(&item.id)
+        .is_some_and(|indices| indices.iter().any(|&index| clip.channels[index].path == "weights"));
+    (!exists).then_some((selection.revision, item.id))
+}
+
 fn rotation_with_angle(rotation: Quat, axis: usize, degrees: f32) -> Option<Quat> {
     let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
     let mut angles = [x, y, z];
@@ -239,9 +291,14 @@ fn numeric_edit(
     if !session.document.can_animate_node(channel.node) {
         return None;
     }
+    let morph = match field {
+        AnimationNumericField::MorphWeight => Some(morph_selection(state).filter(|morph| morph.editable_weight)?),
+        AnimationNumericField::Value(_) if channel.path == "weights" => return None,
+        _ => None,
+    };
     let before = match field {
         AnimationNumericField::Frame => Some(channel.keys.get(session.key?)?.clone()),
-        AnimationNumericField::Value(_) => key_at(channel, session.position).cloned(),
+        AnimationNumericField::Value(_) | AnimationNumericField::MorphWeight => key_at(channel, session.position).cloned(),
     };
     let mut after = before.clone().unwrap_or_else(|| Keyframe {
         time: session.position,
@@ -256,6 +313,10 @@ fn numeric_edit(
             after.value = rotation_with_angle(rotation, index, value)?.to_array().to_vec();
         }
         AnimationNumericField::Value(index) => *after.value.get_mut(index)? = value,
+        AnimationNumericField::MorphWeight => {
+            // 已有键保留三次切线；新键沿用播放头处的整组采样，只改所选分量。
+            *after.value.get_mut(morph?.index)? = value;
+        }
     }
     (before.as_ref() != Some(&after)).then_some(Edit::Key {
         clip: session.clip,
@@ -277,6 +338,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         action,
         Save | Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
             | SelectPose | MovePose | RotatePose | ScalePose | ToggleAutoKey | ResetPose
+            | PreviousMorphTarget | NextMorphTarget
     ) && !state.editable()
     {
         return;
@@ -322,6 +384,20 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         s.metadata.durations.get(s.clip).copied().unwrap_or(0.0)
     });
     match action {
+        CreateMorphTrack => {} // 需要被冻结的场景树选区，由 input 核对后提交。
+        PreviousMorphTarget | NextMorphTarget => {
+            if let Some(morph) = morph_selection(state) {
+                let index = if action == PreviousMorphTarget {
+                    morph.index.saturating_sub(1)
+                } else {
+                    (morph.index + 1).min(morph.count - 1)
+                };
+                if index != morph.index {
+                    state.morph_component = index;
+                    state.changed();
+                }
+            }
+        }
         CreateClip => {
             if !state.busy() && state.can_create_clip() {
                 // 在当前 GLB 建立草稿并选中新片段。之后仍由明确的编辑按钮授予曲线写权限。

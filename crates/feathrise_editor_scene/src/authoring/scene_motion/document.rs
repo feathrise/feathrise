@@ -86,8 +86,8 @@ impl SceneMotionDocument {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        let (scene, nodes) = glb.inspect_glb(|json, _| (default_scene(json), placement_nodes(json, &ids)));
-        let file = MainFile::new(file, scene, &nodes);
+        let nodes = glb.inspect_glb(|json, _| placement_nodes(json, &ids));
+        let file = MainFile::new(file, &nodes);
         let mut clips = Vec::new();
         let mut original = BTreeMap::new();
         let owned: Vec<_> = glb
@@ -500,7 +500,7 @@ impl SceneMotionDocument {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        let (scene, nodes) = glb.inspect_glb(|json, _| (default_scene(json), placement_nodes(json, &ids)));
+        let nodes = glb.inspect_glb(|json, _| placement_nodes(json, &ids));
         let target_nodes: BTreeMap<_, _> = nodes
             .iter()
             .map(|(&node, id)| (id.as_str(), node))
@@ -677,7 +677,7 @@ impl SceneMotionDocument {
                 Ok(())
             },
         )?;
-        let file = MainFile::new(MountedFile::from_bytes(path, &bytes)?, scene, &nodes);
+        let file = MainFile::new(MountedFile::from_bytes(path, &bytes)?, &nodes);
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.file = Some(file);
         Ok((bytes, saved))
@@ -689,7 +689,7 @@ impl SceneMotionDocument {
         let json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
         let mut saved = self.clone();
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
-        let file = MainFile::new(MountedFile::from_bytes(path, bytes)?, default_scene(&json), &placement_nodes(&json, &ids));
+        let file = MainFile::new(MountedFile::from_bytes(path, bytes)?, &placement_nodes(&json, &ids));
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.has_saved_animation = file.animation_names().next().is_some();
         saved.file = Some(file);

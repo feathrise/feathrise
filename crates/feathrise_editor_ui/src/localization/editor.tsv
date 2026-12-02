@@ -176,6 +176,17 @@ label.full-scene-scene0	完整场景 · Scene0	Full Scene · Scene0
 label.asset-preview	资产预览	Asset Preview
 label.select-an-item-to-delete	等待删除目标	Select an item to delete
 label.copy-path	复制路径	Copy Path
+label.copy-scene-reference	复制场景引用	Copy Scene Reference
+label.file-information	文件信息	File Information
+label.new-morph-target	新建形态键	New Shape Key
+label.morph-target	形态键	Shape Key
+label.morph-weight	权重	Weight
+label.add-morph-track	添加形态键轨道	Add Shape Key Track
+label.morph-weight-keyframe	请移到已有关键帧，或开启自动插帧	Move to an existing keyframe or enable auto-key.
+label.morph-local-offset	模型局部偏移	Model-local Offset
+label.apply-morph-target	应用形态键	Apply Shape Key
+label.pick-morph-element	在模型上选取基础网格的点、边或面	Pick a vertex, edge, or face on the base mesh
+label.adjust-morph-offset	调整局部偏移后应用	Set the local offset and apply
 label.project-waiting-for-catalog	工程 · 等待目录	Project · Waiting for catalog
 label.switching-scenes	正在切换场景	Switching Scenes
 label.0-0-s	0% · 0秒	0% · 0 s

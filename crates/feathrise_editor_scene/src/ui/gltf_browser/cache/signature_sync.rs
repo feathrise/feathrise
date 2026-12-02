@@ -40,6 +40,7 @@ pub(super) fn synchronize_signature_build(
         if scene_changed {
             state.picked_file = None;
             if !state.file_folds.is_empty() { state.retirement.retire(std::mem::take(&mut state.file_folds)); }
+            if !state.builtin_folds.is_empty() { state.retirement.retire(std::mem::take(&mut state.builtin_folds)); }
             state.collapsed_main_glb = None;
             state.created_row = None;
             state.selected_main_row = None;

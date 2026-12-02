@@ -14,6 +14,10 @@ pub struct AnimationScenes {
     pub binding_properties_host: fn() -> Box<dyn Scene>,
 }
 
+/// 独立 GLB 属性的更多菜单为原新建动画按钮提供唯一挂载点。
+#[derive(Component, Clone, Copy, Default)]
+pub struct AnimationCreateClipMenu;
+
 /// 仅在同帧确认动作来源和关工程保存时调用正式实现。
 #[derive(Resource, Clone, Copy)]
 pub struct AnimationOperations {

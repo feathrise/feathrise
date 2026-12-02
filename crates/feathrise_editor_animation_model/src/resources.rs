@@ -35,6 +35,8 @@ pub enum Edit {
     /// 一次资源粘贴产生的所有片段共用一次撤销，原文档只由现有后台保存事务发布。
     ImportClips { position: usize, clips: Arc<[Clip]> },
     MaterialSlot(super::data::MaterialChange),
+    /// 结构操作与同文件内的动画和材质共用历史；大文件版本只在后台生成。
+    Structure { before: Arc<AnimationDocument>, after: Arc<AnimationDocument> },
     RenameClip {
         clip: usize,
         id: usize,
@@ -75,7 +77,7 @@ pub enum Edit {
 impl Edit {
     pub fn target(&self) -> (usize, usize) {
         match self {
-            Self::MaterialSlot(_) => (0, 0), // 材质不指定动画轨道，采用结果时保留当前选区。
+            Self::MaterialSlot(_) | Self::Structure { .. } => (0, 0), // 文件编辑保留当前动画选区。
             Self::AppendClip(clip) => (clip.source_index, 0),
             Self::ImportClips { position, .. } => (*position, 0),
             Self::RenameClip { clip, .. } => (*clip, 0),
@@ -95,6 +97,13 @@ impl Edit {
     ) -> Result<Option<usize>, String> {
         match self {
             Self::MaterialSlot(edit) => doc.apply_material(edit, forward).map(|_| None),
+            Self::Structure { before, after } => {
+                let snapshot = if forward { after } else { before };
+                let mut next = (**snapshot).clone();
+                next.follow_structure_disk(doc);
+                *doc = next;
+                Ok(None)
+            }
             Self::ImportClips { position, clips } => {
                 if forward {
                     for (offset, clip) in clips.iter().enumerate() { doc.insert_clip(position + offset, clip, None)?; }
@@ -280,14 +289,23 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn material_action(&self, action: &PendingAction) -> bool {
+    fn action_edit<'a>(&'a self, action: &'a PendingAction) -> Option<&'a Edit> {
         match action {
-            PendingAction::Edit(Edit::MaterialSlot(_)) => true,
-            PendingAction::Undo => self.cursor.checked_sub(1).and_then(|i| self.history.get(i)).is_some_and(|e| matches!(e, Edit::MaterialSlot(_))),
-            PendingAction::Redo => self.history.get(self.cursor).is_some_and(|e| matches!(e, Edit::MaterialSlot(_))),
-            PendingAction::Save => self.document.has_material_draft() && self.dirty(),
-            _ => false,
+            PendingAction::Edit(edit) => Some(edit),
+            PendingAction::Undo => self.history.get(self.cursor.checked_sub(1)?),
+            PendingAction::Redo => self.history.get(self.cursor),
+            _ => None,
         }
+    }
+
+    pub fn material_action(&self, action: &PendingAction) -> bool {
+        matches!(self.action_edit(action), Some(Edit::MaterialSlot(_)))
+            || matches!(action, PendingAction::Save) && self.document.has_material_draft() && self.dirty()
+    }
+
+    pub fn structure_action(&self, action: &PendingAction) -> bool {
+        matches!(self.action_edit(action), Some(Edit::Structure { .. }))
+            || matches!(action, PendingAction::Save) && self.document.has_structure_draft() && self.dirty()
     }
 
     pub fn tree_len(&self) -> usize {
@@ -497,6 +515,7 @@ pub enum TaskResult {
     Unchanged,
     DirtySourceChanged,
     Released,
+    StructureRejected(String),
     Edit {
         /// 材质事务复用现有轨道索引；只有曲线或片段编辑才返回新的元数据。
         document: Result<(AnimationDocument, Option<Metadata>), String>,
@@ -567,6 +586,8 @@ pub struct WeightFrame {
 pub struct AnimationEditorState {
     /// 原保存结果按源路径冻结，工程收尾不能借当前可见状态栏推断隐藏源的成功。
     pub project_save_receipt: Option<(PathBuf, Result<(), String>)>,
+    /// 几何草稿沿用动画后台事务，交给编辑器底栏显示一次真实结果。
+    pub structure_feedback: Option<String>,
     /// 仅限当前内容修订的另存覆盖确认，含作者实际看到的目标磁盘摘要。
     pub export_overwrite: Option<(std::sync::Weak<AnimationDocument>, PathBuf, String)>,
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
@@ -593,6 +614,8 @@ pub struct AnimationEditorState {
     pub gesture: Option<TimelineGesture>,
     pub clipboard: Option<Arc<super::types::Clipboard>>,
     pub auto_key: bool,
+    /// 权重通道上当前编辑的形态键下标。
+    pub morph_component: usize,
     pub pose_tool: PoseTool,
     pub pose_mouse_owned: bool,
     pub pose_revision: u64,
@@ -611,6 +634,7 @@ impl Default for AnimationEditorState {
     fn default() -> Self {
         Self {
             project_save_receipt: None,
+            structure_feedback: None,
             export_overwrite: None,
             composition_ticket: None,
             selection_written: false,
@@ -635,6 +659,7 @@ impl Default for AnimationEditorState {
             gesture: None,
             clipboard: None,
             auto_key: true,
+            morph_component: 0,
             pose_tool: PoseTool::Move,
             pose_mouse_owned: false,
             pose_revision: 0,
@@ -828,6 +853,40 @@ impl AnimationEditorState {
     }
     pub fn busy(&self) -> bool {
         self.work.is_some() || self.retired.is_some() || self.pending.is_some()
+    }
+
+    /// 独立 GLB 网格和形态键提交同一个文档任务，完成后由普通历史更新及保存流程接管。
+    pub fn queue_structure_edit(
+        &mut self,
+        source: &Path,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.busy() || self.author_path() != Some(source) {
+            return Err("GLB 文档尚未就绪，请等当前操作完成".into());
+        }
+        let session = self.sessions.get(source).ok_or("GLB 文档尚未加载")?;
+        if session.document.read_only || session.source_changed || session.pose.is_some() {
+            return Err("请先处理当前只读状态、外部文件更新或临时姿势".into());
+        }
+        let before = session.document.clone();
+        let generation = self.model_generation.as_ref().filter(|(path, _)| path == source).map(|(_, id)| *id);
+        self.playing = false;
+        self.work = Some(Work {
+            path: source.to_owned(), generation, saving: false,
+            task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let after = match before.edit_structure(edit) {
+                    Ok(document) => Arc::new(document),
+                    Err(error) => return TaskResult::StructureRejected(error),
+                };
+                TaskResult::Edit {
+                    document: Ok(((*after).clone(), Some(Metadata::new(&after)))),
+                    action: PendingAction::Edit(Edit::Structure { before, after }),
+                    key: None, target: (0, 0), selection: None,
+                }
+            }),
+        });
+        self.status = "正在准备 GLB 结构草稿".into();
+        Ok(())
     }
     pub fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1).max(1);

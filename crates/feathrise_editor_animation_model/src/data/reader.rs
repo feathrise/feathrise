@@ -1,6 +1,6 @@
-//! 受检解析 GLB/GLTF 动画；不支持的通道留在原 JSON 中，不因编辑 TRS 丢失权重等数据。
+//! 受检解析 GLB/GLTF 动画；无法编辑的访问器和通道继续沿用原 JSON/BIN。
 
-use super::types::*;
+use super::{morph::{MorphNode, check_morph_extensions, read_morph_nodes, read_morph_samples}, types::*};
 use bevy::math::{Mat4, Quat, Vec3};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
@@ -113,6 +113,7 @@ impl AnimationDocument {
             buffers.push(data);
         }
         let nodes = read_nodes(&json)?;
+        let morph_nodes = read_morph_nodes(&json);
         let mut clips = Vec::new();
         let mut warnings = Vec::new();
         for (clip_index, animation) in array(&json, "animations").iter().enumerate() {
@@ -124,7 +125,7 @@ impl AnimationDocument {
                 .unwrap_or_else(|| format!("动画 {}", clip_index + 1));
             let mut channels = Vec::new();
             for (channel_index, channel) in array(animation, "channels").iter().enumerate() {
-                match read_channel(&json, &buffers, &nodes, animation, channel, channel_index) {
+                match read_channel(&json, &buffers, &nodes, &morph_nodes, animation, channel, channel_index) {
                     Ok(channel) => channels.push(channel),
                     Err(error) => warnings.push(format!(
                         "{name} · 通道 {}只读保留：{error}",
@@ -170,6 +171,7 @@ impl AnimationDocument {
             retained_clips: Default::default(),
             scene_durations: Default::default(),
             materials: Default::default(),
+            structure_disk: None,
             source: Arc::new(Source {
                 path: path.to_owned(),
                 bytes: bytes.into(),
@@ -177,6 +179,7 @@ impl AnimationDocument {
                 buffers,
                 chunks,
                 original_clips: clips.clone(),
+                morph_nodes,
                 preview_joints: preview_joints.into(),
                 animation_nodes,
             }),
@@ -444,6 +447,7 @@ fn read_channel(
     json: &Value,
     buffers: &[Arc<[u8]>],
     nodes: &[Node],
+    morph_nodes: &[Option<MorphNode>],
     animation: &Value,
     channel: &Value,
     source_index: usize,
@@ -453,13 +457,18 @@ fn read_channel(
         .get("path")
         .and_then(Value::as_str)
         .ok_or("缺少目标属性")?;
+    let node = index_field(target, "node")?;
+    let node_name = nodes.get(node).ok_or("目标节点不存在")?.name.clone();
+    // weights 在关键帧中是完整权重向量，在 glTF 输出中按同一顺序展开为 SCALAR。
     let dimensions = match path {
         "translation" | "scale" => 3,
         "rotation" => 4,
+        "weights" if json["nodes"][node].get("matrix").is_none() => {
+            let morph = morph_nodes[node].as_ref().ok_or("weights 缺少有效的形态键或默认权重")?;
+            morph.weights.len()
+        }
         _ => return Err(format!("不支持 {path} 属性")),
     };
-    let node = index_field(target, "node")?;
-    let node_name = nodes.get(node).ok_or("目标节点不存在")?.name.clone();
     let sampler = array(animation, "samplers")
         .get(index_field(channel, "sampler")?)
         .ok_or("sampler 不存在")?;
@@ -470,15 +479,23 @@ fn read_channel(
     if !matches!(interpolation, "STEP" | "LINEAR" | "CUBICSPLINE") {
         return Err(format!("不支持插值 {interpolation}"));
     }
-    let times = read_accessor(json, buffers, index_field(sampler, "input")?, 1)?;
-    let values = read_accessor(json, buffers, index_field(sampler, "output")?, dimensions)?;
+    let (times, values) = if path == "weights" {
+        check_morph_extensions(&[channel, target])?;
+        read_morph_samples(json, buffers, sampler)?
+    } else {
+        (
+            read_accessor(json, buffers, index_field(sampler, "input")?, 1)?,
+            read_accessor(json, buffers, index_field(sampler, "output")?, dimensions)?,
+        )
+    };
     let multiplier = if interpolation == "CUBICSPLINE" { 3 } else { 1 };
-    if times.len().checked_mul(dimensions * multiplier) != Some(values.len()) {
+    let key_size = dimensions.checked_mul(multiplier).ok_or("关键帧维度溢出")?;
+    if times.len().checked_mul(key_size) != Some(values.len()) {
         return Err("关键帧时间与输出数量不一致".into());
     }
     let mut keys = Vec::with_capacity(times.len());
     for (index, time) in times.into_iter().enumerate() {
-        let start = index * dimensions * multiplier;
+        let start = index * key_size;
         let value_start = start + if multiplier == 3 { dimensions } else { 0 };
         keys.push(Keyframe {
             time,

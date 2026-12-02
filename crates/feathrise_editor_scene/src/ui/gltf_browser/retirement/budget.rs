@@ -83,7 +83,8 @@ impl BrowserRetirementBudget {
         bytes = bytes.saturating_add(match &entry.kind {
             EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_id.len(),
             EditorGltfBrowserEntryKind::Group { name, .. } => name.len(),
-            EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().map_or(0, String::len),
+            EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().map_or(0, String::len)
+                + file.builtin.as_ref().map_or(0, |(id, _)| id.len()),
             EditorGltfBrowserEntryKind::MissingWaterBinding => 0,
         });
         if let Some(selection) = &entry.selection {

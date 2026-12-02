@@ -319,6 +319,7 @@ pub struct Clipboard {
 pub enum Command {
     ImportClips { source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool },
     CreateClip,
+    CreateMorphTrack { clip: usize, node: usize },
     RenameClip { id: usize, name: String },
     DuplicateClip { id: usize },
     DeleteClip { id: usize },

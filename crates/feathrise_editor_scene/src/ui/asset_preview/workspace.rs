@@ -158,7 +158,7 @@ pub(crate) fn sidebar_launch(
     }
 }
 
-fn launch_button(label: &str, action: AssetPreviewWorkspaceAction) -> impl Scene {
+pub(super) fn launch_button(label: &str, action: AssetPreviewWorkspaceAction) -> impl Scene {
     bsn! {
         InteractionButton ~{action}
         Node { height: px(24), width: percent(100), min_width: px(0),

@@ -2,7 +2,7 @@
 
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK, float_array, index_field, read_chunks},
-    types::Chunk,
+    types::{AnimationDocument, Chunk},
     writer::encode_chunks,
 };
 use bevy::prelude::{Mat4, Quat, Transform, Vec3};
@@ -12,6 +12,7 @@ use std::{collections::HashSet, sync::Arc};
 #[cfg(test)]
 mod tests;
 mod mesh;
+mod morph;
 mod transfer;
 pub use mesh::MeshGeometry;
 
@@ -44,6 +45,29 @@ pub struct GlbStructure {
     json: Value,
     chunks: Vec<Chunk>,
     binary: Arc<[u8]>,
+}
+
+impl AnimationDocument {
+    pub fn has_structure_draft(&self) -> bool { self.structure_disk.is_some() }
+
+    pub(super) fn disk_bytes(&self) -> &Arc<[u8]> {
+        self.structure_disk.as_ref().unwrap_or(&self.source.bytes)
+    }
+
+    /// 在后台编辑当前完整草稿。编码前合入未保存的动画和材质，节点和资源身份继续沿用结构操作的下标。
+    pub fn edit_structure(&self, edit: impl FnOnce(&mut GlbStructure) -> Result<(), String>) -> Result<Self, String> {
+        let mut structure = GlbStructure::from_bytes(&self.encode()?)?;
+        edit(&mut structure)?;
+        let mut next = self.rebase(Self::from_bytes(self.source_path(), structure.encode()?)?)?;
+        next.follow_structure_disk(self);
+        Ok(next)
+    }
+
+    /// 历史恢复前后文档时保留现在的磁盘身份，允许在一次成功保存之后继续撤销。
+    pub fn follow_structure_disk(&mut self, current: &Self) {
+        let disk = current.disk_bytes();
+        self.structure_disk = (!Arc::ptr_eq(&self.source.bytes, disk)).then(|| disk.clone());
+    }
 }
 
 impl GlbStructure {
@@ -87,6 +111,15 @@ impl GlbStructure {
     pub fn scene_index(&self) -> Option<usize> {
         let index = index_field(&self.json, "scene").unwrap_or(0);
         list(&self.json, "scenes").ok()?.get(index).map(|_| index)
+    }
+
+    /// 动画源可以只有节点和曲线；首次创建网格才补一个 Scene0，既有多场景和默认项保持原样。
+    pub fn ensure_scene_zero(&mut self) -> Result<GlbParent, String> {
+        if list(&self.json, "scenes")?.is_empty() {
+            self.json["scenes"] = json!([{ "nodes": [] }]);
+            self.json["scene"] = json!(0);
+        }
+        Ok(GlbParent::Scene(0))
     }
 
     pub fn children(&self, parent: GlbParent) -> Result<Vec<GlbNodeInfo>, String> {

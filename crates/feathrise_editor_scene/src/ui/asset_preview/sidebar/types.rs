@@ -24,5 +24,6 @@ pub(super) struct SidebarObservation {
     pub(super) selected: Option<String>,
     pub(super) tree_revision: u64,
     pub(super) showing_item: bool,
+    pub(super) skinned_model: bool,
     pub(super) copied: String,
 }

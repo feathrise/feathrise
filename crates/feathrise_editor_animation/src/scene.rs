@@ -2,7 +2,7 @@
 
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, docking::{
-    BindModelButton, BindModelHome, BindModelStatus, ClipEditButton, InlinePropertyHost, PlaybackControls, PropertySection,
+    BindModelButton, BindModelHome, BindModelStatus, ClipCreateButton, ClipEditButton, InlinePropertyHost, PlaybackControls, PropertySection,
 }};
 use feathrise_editor_core::{FONT_PATH, SceneEditorPresetWorkspaceScroll};
 use feathrise_editor_ui::{animation_timeline as timeline, colors};
@@ -13,17 +13,18 @@ use bevy::{
 };
 use feathrise_editor_ui::{
     NumericInputScrubConfig, NumericInputSpec, NumericScrubFieldOptions, NumericScrubFieldStyle,
-    NumericValue, metrics as ui_metrics, spawn_numeric_scrub_field,
+    NumericValue, metrics as ui_metrics, spawn_localized_numeric_scrub_field,
 };
 
 fn label(text: &str, kind: AnimationLabel) -> impl Scene {
-    let wraps = matches!(kind, AnimationLabel::Clip | AnimationLabel::ClipParameters);
+    let full_width = matches!(kind, AnimationLabel::Clip | AnimationLabel::ClipParameters);
+    let wraps = full_width || matches!(kind, AnimationLabel::MorphTarget);
     let layout = if wraps {
         TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter)
     } else {
         TextLayout::no_wrap()
     };
-    let width = if wraps { percent(100) } else { Val::Auto };
+    let width = if full_width { percent(100) } else { Val::Auto };
     let max_width = if wraps { percent(100) } else { Val::Auto };
     bsn! { ~{kind} Text(text) ~{FocusPolicy::Pass}
         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
@@ -123,10 +124,10 @@ fn wrap_row() -> impl Scene {
     }
 }
 
-/// 模式入口挂在 GLB 属性上，无动作的模型也可发起新建。
+/// 新建入口可借给更多菜单，编辑仍随当前片段或时间轴选择显示。
 pub(super) fn mode_controls() -> impl Scene {
     bsn! { @wrap_row()
-        Children [@button("新建动画", AnimationAction::CreateClip)--
+        Children [ClipCreateButton @button("新建动画", AnimationAction::CreateClip)--
             ClipEditButton @button("编辑动画", AnimationAction::ToggleEditing)]
     }
 }
@@ -219,9 +220,19 @@ pub fn panel() -> impl Scene {
             Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(26),
                 flex_shrink: 1.0, overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
             Children [
+            ~{AnimationWriteControls::MorphValues}
+            Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3),
+                flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0, align_items: AlignItems::Center }
+            Children [@button("上一个", AnimationAction::PreviousMorphTarget)--
+                @label("", AnimationLabel::MorphTarget)--
+                @button("下一个", AnimationAction::NextMorphTarget)--
+                @numeric_slot(AnimationNumericField::MorphWeight)]
+        --
             Node { width: percent(100), min_width: px(0), column_gap: px(3), row_gap: px(3),
                 align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0 }
-            Children [@button("前通道", AnimationAction::PreviousChannelPage)--
+            Children [
+                ~{AnimationWriteControls::MorphTrack} MorphTrackTarget::default() @button("添加形态键轨道", AnimationAction::CreateMorphTrack)--
+                @button("前通道", AnimationAction::PreviousChannelPage)--
                 @button("后通道", AnimationAction::NextChannelPage)--
                 @button("适配", AnimationAction::FitTimeline)-- @button("＋", AnimationAction::ZoomIn)-- @button("－", AnimationAction::ZoomOut)--
                 AnimationWriteControls @button("复制", AnimationAction::CopyKeys)--
@@ -266,10 +277,12 @@ pub(super) fn setup_numeric_inputs(
                 1_000_000.0,
                 5,
             ),
+            AnimationNumericField::MorphWeight => ("权重", 0.001, f32::MIN, f32::MAX, 5),
         };
         let spec = NumericInputSpec::f32(decimals)
             .with_step_buttons(false)
             .with_live_update(false)
+            .with_replace_on_first_key(field == AnimationNumericField::MorphWeight)
             .with_min(NumericValue::F32(minimum))
             .with_max(NumericValue::F32(maximum));
         let options = NumericScrubFieldOptions::new(
@@ -286,7 +299,7 @@ pub(super) fn setup_numeric_inputs(
         });
         let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, FONT_PATH);
         commands.entity(slot).with_children(|parent| {
-            let root = spawn_numeric_scrub_field(
+            let root = spawn_localized_numeric_scrub_field(
                 parent,
                 AnimationNumericInput { field, binding: 0 },
                 font,

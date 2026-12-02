@@ -6,7 +6,11 @@ use bevy::math::Quat;
 impl Channel {
     /// 拖动期间只抽出所选键两侧的曲线作为临时预览；播放和曲线图复用同一采样器。
     pub fn preview_tangent(&self, key: usize, axis: usize, outgoing: bool, value: f32) -> Option<Self> {
-        if !value.is_finite() || self.interpolation != "CUBICSPLINE" || self.path == "rotation" || axis >= 3 { return None; }
+        if !value.is_finite() || self.interpolation != "CUBICSPLINE"
+            || self.path == "rotation" || axis >= self.dimensions()
+        {
+            return None;
+        }
         let start = key.saturating_sub(1);
         let mut keys = self.keys.get(start..(key.checked_add(2)?).min(self.keys.len()))?.to_vec();
         let current = keys.get_mut(key-start)?;
@@ -17,12 +21,16 @@ impl Channel {
     }
 
     pub fn dimensions(&self) -> usize {
-        if self.path == "rotation" { 4 } else { 3 }
+        match self.path.as_str() {
+            "rotation" => 4,
+            "weights" => self.keys.first().map_or(0, |key| key.value.len()),
+            _ => 3,
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.path.as_str(), "translation" | "rotation" | "scale") {
-            return Err("只能编辑位置、旋转或缩放通道".into());
+        if !matches!(self.path.as_str(), "translation" | "rotation" | "scale" | "weights") {
+            return Err("只能编辑位置、旋转、缩放或形态键权重通道".into());
         }
         if !matches!(
             self.interpolation.as_str(),
@@ -55,7 +63,7 @@ impl Channel {
         Ok(())
     }
 
-    /// 返回可直接用于节点局部 TRS 的值；四元数保持 glTF 的 XYZW 分量顺序。
+    /// 采样节点的局部变换或形态权重；旋转沿用 glTF 的 XYZW 分量顺序。
     pub fn sample(&self, time: f32) -> Vec<f32> {
         let Some(first) = self.keys.first() else {
             return Vec::new();
@@ -122,7 +130,7 @@ impl Channel {
                 let before = &self.keys[index - 1];
                 let after = &self.keys[index];
                 let duration = after.time - before.time;
-                // Hermite 细分沿用相邻切线，新帧取原曲线导数；插入采样值时不破坏平移/缩放轨迹。
+                // Hermite 细分沿用相邻切线，插入原曲线值时使用原导数以保持轨迹。
                 hermite(
                     before,
                     after,
@@ -226,7 +234,7 @@ fn quat(values: &[f32]) -> Quat {
 }
 
 fn check_components(values: &[f32], dimensions: usize) -> Result<(), String> {
-    if values.len() != dimensions || values.iter().any(|value| !value.is_finite()) {
+    if dimensions == 0 || values.len() != dimensions || values.iter().any(|value| !value.is_finite()) {
         return Err(format!("通道值须为 {dimensions} 个有限浮点数"));
     }
     Ok(())

@@ -26,6 +26,11 @@ pub(super) fn select_created(
     selection: Option<&mut crate::viewport::multi_select::PlacementSelectionSet>, mut candidates: Option<&mut crate::viewport::LayerCandidateState>,
 ) {
     if let Some(candidates) = candidates.as_deref_mut() { candidates.clear_for_scene_tree(); }
+    if session.draft.as_ref().and_then(|draft| draft.placements.placements.last())
+        .is_some_and(|record| record.id == id && record.asset_target.is_builtin_mesh())
+    {
+        browser.reveal_created_builtin(&id, session.placement_structure_revision);
+    }
     if let Some(selection) = selection && let Some(draft) = session.draft.as_ref()
         && let Some((index, record)) = draft.placements.placements.iter().enumerate().next_back()
         && record.id == id && let Ok(position) = super::placement_pose::placement_record_world_position(draft, record) {

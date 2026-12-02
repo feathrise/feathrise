@@ -35,15 +35,17 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 }
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let name = crate::native_validation::fixture_project_name("工程目录验收");
     let root = crate::project_template::create_with_control(
-        &work.join("project"), "工程目录验收", &crate::project_template_root(), &BuildControl::default(),
+        &work.join("project"), &name, &crate::project_template_root(), &BuildControl::default(),
     )?;
     let project = crate::project::open(&root)?;
     if project.root != work.join("project") || project.context.asset_roots != [root.join("assets")] {
         return Err("正式空工程路径或资产根与本轮夹具不一致".into());
     }
     let assets = root.join("assets");
-    let original = fixture::prepare(&assets)?;
+    let mut original = fixture::prepare(&assets)?;
+    original.insert(fixture::AUTHOR.into(), fixture::prepare_author(&assets)?);
     write_new(&work.join(OWNER), &serde_json::to_vec(&owner(&project, work)).map_err(|error| error.to_string())?)?;
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     // 只清除相互排斥的验证入口，保留当前设备、工具链、SDK 与缓存配置。
@@ -65,8 +67,21 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return Err(format!("真实编辑器退出码 {}：{}", child.exit_code, proof["window"]["error"]));
     }
     let steps = &proof["window"]["steps"];
+    let standalone_tree = &steps["standalone_glb_scene_zero_tree"];
+    if standalone_tree["path"] != fixture::HERO
+        || standalone_tree["visible_rows"].as_array().is_none_or(|rows| {
+            !rows.iter().any(|row| row == "HeroMesh")
+        })
+    {
+        return Err("独立 GLB 场景树缺少只显示 Scene0 的实际行证据".into());
+    }
+    if steps["hero_edit_hidden_before_choice"] != true
+        || steps["glb_file_information_toggled"] != true
+        || steps["glb_more_keeps_view"] != true
+    {
+        return Err("紧凑 GLB 属性、文件信息折叠或更多菜单没有实际窗口证据".into());
+    }
     if steps["right_sidebar_animation_picker"]["keeps_model_properties"] != true
-        || steps["hero_edit_disabled_before_choice"] != true
         || steps["animation_picker_cancel_keeps_model"] != true
         || steps["animation_picker_reopened_clean"] != true
         || steps["animation_picker_confirms_clip_explicitly"] != true
@@ -92,10 +107,51 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("工程动作在原标签的编辑、插帧或原动画文件保存证据不完整".into());
     }
-    let final_assets = fixture::fingerprints(&assets)?;
+    let authored = &steps["standalone_glb_cuboid_saved"];
+    let authored_disk = &authored["disk"];
+    if authored["path"] != fixture::AUTHOR || authored["source_untouched_before_save"] != true
+        || authored["save_receipt"] != json!({"Ok":null})
+        || authored["original_tab"].as_u64().is_none() || authored["reopened_tab"].as_u64().is_none()
+        || authored["original_tab"] == authored["reopened_tab"]
+        || ["draft_rows", "reopened_rows"].into_iter().any(|key| {
+            authored[key].as_array().is_none_or(|rows| !rows.iter().any(|row| row == "立方体"))
+        })
+        || authored_disk["scene_index"] != 0 || authored_disk["corners"] != 8 || authored_disk["triangles"] != 12
+        || authored_disk["original_geometry_preserved"] != true
+        || authored_disk["source_before_sha256"] != original[fixture::AUTHOR]
+        || authored_disk["source_after_sha256"] == authored_disk["source_before_sha256"]
+    {
+        return Err("独立 GLB 立方体的真实新建、保存或重开证据不完整".into());
+    }
+    let morph = &steps["standalone_glb_face_morph_saved"];
+    let morph_disk = &morph["disk"];
+    if morph["path"] != fixture::AUTHOR || morph["source_untouched_before_save"] != true
+        || morph["source_before_sha256"] != authored_disk["source_after_sha256"]
+        || morph["save_receipt"] != json!({"Ok":null}) || morph["reloaded_weights"] != json!([0.0])
+        || morph["model_generation"].as_array().is_none_or(|values| {
+            values.len() != 2 || values.iter().any(|value| value.as_u64().is_none()) || values[0] == values[1]
+        })
+        || morph["face_click_px"].as_array().is_none_or(|values| {
+            values.len() != 2 || values.iter().any(|value| value.as_f64().is_none_or(|pixel| pixel <= 0.0))
+        })
+        || morph_disk["source_after_sha256"] == morph["source_before_sha256"]
+        || morph_disk["node"] != "StaticMesh" || morph_disk["targets"] != 1
+        || morph_disk["offset"] != json!([0.25,0.0,0.0]) || morph_disk["changed_vertices"] != json!([0,1,2])
+        || morph_disk["unchanged_vertices"] != 9
+    {
+        return Err("独立 GLB 的三角面拾取、形态键 POSITION 或保存热重载证据不完整".into());
+    }
+    let authored_hash = morph_disk["source_after_sha256"].as_str().ok_or("已保存形态键缺少文件摘要")?;
+    let mut final_assets = fixture::fingerprints(&assets)?;
+    let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
+    final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
     for (name, initial) in &original {
-        let expected = if name == fixture::MOTIONS { &original[fixture::STATIC] } else { initial };
-        if final_assets.get(name) != Some(expected) {
+        let expected = match name.as_str() {
+            fixture::MOTIONS => original[fixture::STATIC].as_str(),
+            fixture::AUTHOR => authored_hash,
+            _ => initial,
+        };
+        if final_assets.get(name).map(String::as_str) != Some(expected) {
             return Err(format!("夹具资产 {name} 的最终摘要不符"));
         }
     }
@@ -103,8 +159,8 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     proof["after_sha256"] = json!(final_assets);
     for name in [
         "skeleton.png", "narrow-menu.png", "compact-browser.png", "asset-tools-help.png",
-        "project-motion-help.png", "animation-picker.png", "clip-menu.png", "animation-picker-confirm.png", "second-clip.png",
-        "project-motion-edit.png", "replaced.png",
+        "glb-inspector-more.png", "animation-picker.png", "clip-menu.png", "animation-picker-confirm.png", "second-clip.png",
+        "project-motion-edit.png", "replaced.png", "standalone-glb-cuboid.png", "standalone-glb-morph-face.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

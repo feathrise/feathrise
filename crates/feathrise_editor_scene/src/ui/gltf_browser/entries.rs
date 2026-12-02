@@ -19,11 +19,10 @@ use status::idle_status; // 行草稿原子发布后复用唯一轻量状态摘�
 pub(super) enum CreatedItem { Folder(String), Placement(String) }
 
 impl CreatedItem {
-    fn matches(&self, kind: &EditorGltfBrowserEntryKind) -> bool {
-        match (self, kind) {
-            (Self::Folder(id), EditorGltfBrowserEntryKind::Group { name, .. }) => id == name,
-            (Self::Placement(id), EditorGltfBrowserEntryKind::Placement { placement_id, .. }) => id == placement_id,
-            _ => false,
+    fn matches(&self, entry: &EditorGltfBrowserEntry, state: &EditorGltfBrowserState) -> bool {
+        match self {
+            Self::Folder(id) => matches!(&entry.kind, EditorGltfBrowserEntryKind::Group { name, .. } if id == name),
+            Self::Placement(id) => entry.placement_id(state) == Some(id.as_str()),
         }
     }
 }
@@ -50,6 +49,7 @@ enum BrowserEntryBuildStage {
     /// GLB 目录按源文件的层级遍历，每个引用有自己的折叠状态。
     FileContent(usize),
     MainPlacement,
+    DraftGeometry(usize),
     /// 真实网格已从索引移除命中项，逐条发布剩余失效绑定。
     MissingWaterBinding,
 }
@@ -59,6 +59,8 @@ pub(super) struct BrowserEntriesBuild {
     projection: super::projection::RootProjection,
     main_root: Option<MainRows>,
     main_placement: MainRows,
+    draft_geometry_root: usize,
+    draft_geometry_raw: usize,
     /// 请求时的行修订；完成时与最新修订不一致则丢弃并从新状态重建。
     revision: u64,
     /// 请求时活动摆放结构代次；签名原子换代后旧任务不得采用。
@@ -83,6 +85,8 @@ impl BrowserEntriesBuild {
             projection: super::projection::RootProjection::default(),
             main_root: state.main_file.as_ref().map(|file| file.rows(None)),
             main_placement: MainRows::default(),
+            draft_geometry_root: 0,
+            draft_geometry_raw: 0,
             revision: state.entries_revision, // 锁定当前最新行请求修订。
             signature_revision: state.observation.placement_structure_revision, // 锁定当前活动签名身份。
             placement_index: 0,                       // 下一次从第一个实例根开始。
@@ -96,7 +100,7 @@ impl BrowserEntriesBuild {
 
     fn push_object(&mut self, state: &EditorGltfBrowserState, entry: EditorGltfBrowserEntry) {
         // 在已有的分帧构建里记录新对象索引，提交后无需重新扫描整棵树。
-        if state.created_row.as_ref().is_some_and(|created| created.target.matches(&entry.kind)) {
+        if state.created_row.as_ref().is_some_and(|created| created.target.matches(&entry, state)) {
             self.created_index = Some(self.entries.len());
         }
         self.entries.push(entry);
@@ -179,28 +183,46 @@ pub(super) fn path_string_bytes(path: &[String]) -> usize {
 }
 
 /// 返回本次是否完成。一个原生节点或折叠分支算一次操作，主文件与引用均用相同的 FileRow。
-fn append_main_step(state: &EditorGltfBrowserState, cursor: &mut MainRows, depth: usize,
-    entries: &mut Vec<EditorGltfBrowserEntry>, budget: &mut EntryBuildFrameBudget) -> Option<bool> {
+fn append_main_step(state: &EditorGltfBrowserState, cursor: &mut MainRows, depth: usize, own_id: Option<&str>,
+    budget: &mut EntryBuildFrameBudget, push: impl FnOnce(EditorGltfBrowserEntry)) -> Option<bool> {
     let Some(main) = &state.main_file else { return Some(true) };
     let mut next = *cursor;
-    let step = next.step(main, |raw| FileRow::at(&main.file, None, raw, state).collapsed == Some(true), |id| {
-        state.placement_record_indices.get(id).and_then(|i| state.signature.get(*i)).is_none_or(|p|
+    let mut row = None;
+    let step = next.step(main, |raw| {
+        let file = FileRow::at(&main.file, None, raw, state);
+        let collapsed = file.collapsed == Some(true);
+        row = Some(file);
+        collapsed
+    }, |id| {
+        own_id != Some(id) && state.placement_record_indices.get(id).and_then(|i| state.signature.get(*i)).is_none_or(|p|
             !p.editor.group.is_empty() || !p.is_embedded_in(state.main_glb_path.as_deref()))
     });
     match step {
         MainStep::Done => return Some(true),
-        MainStep::Row { raw, depth: relative } => {
-            let row = main.file.index.get(raw)?;
-            if !budget.try_charge(0, row.name.len()) { return None; }
-            entries.push(EditorGltfBrowserEntry {
-                kind: EditorGltfBrowserEntryKind::FileContent(FileRow::at(&main.file, None, raw, state)),
-                display_name: row.label(Default::default()).0, depth: depth + relative, selection: None,
-            });
+        MainStep::Row(relative) => {
+            push(main_file_entry(state, row?, depth + relative, budget)?);
         }
         MainStep::Skipped => {}
     }
     *cursor = next;
     Some(false)
+}
+
+fn main_file_entry(state: &EditorGltfBrowserState, row: FileRow, depth: usize, budget: &mut EntryBuildFrameBudget) -> Option<EditorGltfBrowserEntry> {
+    let data = row.file.index.get(row.raw)?;
+    let bytes = row.builtin.as_ref().and_then(|(id, _)| state.builtin_placement(id))
+        .map_or(data.name.len(), |placement| placement.editor.name.len() + placement.placement_id.len());
+    if !budget.try_charge(0, bytes) { return None; }
+    Some(EditorGltfBrowserEntry { display_name: row.label(state, Default::default()).0,
+        kind: EditorGltfBrowserEntryKind::FileContent(row), depth, selection: None })
+}
+
+fn draft_geometry_entry(state: &EditorGltfBrowserState, main: &super::main_file::MainFile, id: &str,
+    raw: usize, depth: usize, budget: &mut EntryBuildFrameBudget) -> Option<(EditorGltfBrowserEntry, usize)> {
+    let row = FileRow::draft_builtin(main, id, raw, state);
+    let next = row.next();
+    let depth = depth + main.draft_geometry.index.get(raw)?.depth;
+    Some((main_file_entry(state, row, depth, budget)?, next))
 }
 
 /// 将完成且身份仍匹配的行草稿一次替换为公开活动树。
@@ -215,9 +237,11 @@ fn publish_completed_entries(
     let old_entries = std::mem::replace(&mut state.entries, std::mem::take(&mut build.entries));
     state.main_glb_entry_count = build.main_glb_entry_count; // 与完整行向量同代发布。
     state.published_entries_revision = build.revision;
-    if let Some(created) = &mut state.created_row && build.signature_revision >= created.revision {
-        created.index = build.created_index.filter(|&i| created.target.matches(&state.entries[i].kind));
-        if created.index.is_none() { state.created_row = None; } // 创建已撤销或目标已移除。
+    if state.created_row.as_ref().is_some_and(|created| build.signature_revision >= created.revision) {
+        let index = state.created_row.as_ref().and_then(|created|
+            build.created_index.filter(|&i| created.target.matches(&state.entries[i], state)));
+        if let Some(index) = index { state.created_row.as_mut().unwrap().index = Some(index); }
+        else { state.created_row = None; } // 创建已撤销或目标已移除。
     }
     let mut retired = BrowserRetiredGeneration::default(); // 旧根行与展开子行只移动所有权。
     retired.entries(old_entries); // 后续Update按元素/路径/字节预算逐条释放。
@@ -266,12 +290,34 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
     let mut copy_budget = EntryBuildFrameBudget::default(); // 深路径和字符串不能藏在单行额度内。
     let mut completed = false; // 完整根及其展开行读取完毕后发布。
     while operations < MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME && rows < MAX_GLTF_ENTRY_ROWS_PER_FRAME {
-        if let Some(cursor) = build.main_root.as_mut() {
+        if let Some(mut cursor) = build.main_root {
+            if let Some(main) = &state.main_file && main.file.index.scene_zero().end == cursor.raw
+                && let Some(&index) = build.projection.draft_geometry_roots.get(build.draft_geometry_root)
+            {
+                let Some(placement) = state.signature.get(index) else {
+                    build.draft_geometry_root += 1;
+                    build.draft_geometry_raw = 0;
+                    operations += 1;
+                    continue;
+                };
+                let id = &placement.placement_id;
+                let Some((entry, next)) = draft_geometry_entry(state, main, id, build.draft_geometry_raw, 0, &mut copy_budget) else { break; };
+                build.push_object(state, entry);
+                build.draft_geometry_raw = next;
+                if next == main.draft_geometry.index.len() {
+                    build.draft_geometry_root += 1;
+                    build.draft_geometry_raw = 0;
+                }
+                operations += 1;
+                rows += 1;
+                continue;
+            }
             let before = build.entries.len();
-            let Some(done) = append_main_step(state, cursor, 0, &mut build.entries, &mut copy_budget) else { break };
+            let Some(done) = append_main_step(state, &mut cursor, 0, None, &mut copy_budget,
+                |entry| build.push_object(state, entry)) else { break };
             operations += 1;
             rows += build.entries.len() - before;
-            if done { build.main_root = None; }
+            build.main_root = (!done).then_some(cursor);
             continue;
         }
         if build.stage == BrowserEntryBuildStage::Placement
@@ -309,6 +355,14 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             Some((main, main.raw_for_placement(&placement.placement_id)?)));
         match build.stage {
             BrowserEntryBuildStage::Placement => {
+                if let Some(main) = &state.main_file && state.builtin_placement(&placement.placement_id).is_some() {
+                    // 逻辑文件夹重排同一对象；保持原属文件的目录选择与子层级。
+                    if let Some((_, raw)) = native {
+                        build.main_placement = main.subtree(raw);
+                        build.stage = BrowserEntryBuildStage::MainPlacement;
+                    } else { build.stage = BrowserEntryBuildStage::DraftGeometry(0); }
+                    continue;
+                }
                 let expandable = native.map_or_else(|| placement.asset_target.is_scene0(), |(main, raw)| main.file.index.has_children(raw));
                 let builtin = placement.asset_target.is_builtin();
                 let source_name = if matches!(placement.asset_target, feathrise_scene_content::ScenePlacementAssetTarget::EditableCuboid { .. } | feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { .. }) {
@@ -416,6 +470,10 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                     build.stage = BrowserEntryBuildStage::MissingWaterBinding;
                     continue;
                 };
+                let Some(depth) = file.index.tree_depth(raw) else {
+                    build.stage = BrowserEntryBuildStage::FileContent(file.index.tree_next(raw));
+                    continue;
+                };
                 let item = super::mounted::FileRow::at(file, Some(placement.placement_id.clone()), raw, state);
                 let row = file.index.get(raw).unwrap();
                 let binding = file.binding(raw);
@@ -426,17 +484,30 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                 let duplicate = state.duplicate_placement_ids.contains(&placement.placement_id);
                 build.entries.push(EditorGltfBrowserEntry {
                     selection: item.mesh_selection(duplicate), kind: EditorGltfBrowserEntryKind::FileContent(item),
-                    display_name: row.label(Default::default()).0, depth: group_depth + 1 + row.depth,
+                    display_name: row.label(Default::default()).0, depth: group_depth + 1 + depth,
                 });
                 rows += 1;
             }
             BrowserEntryBuildStage::MainPlacement => {
                 let before = build.entries.len();
-                let Some(done) = append_main_step(state, &mut build.main_placement, group_depth + 1,
-                    &mut build.entries, &mut copy_budget) else { break };
+                let mut cursor = build.main_placement;
+                let builtin = state.builtin_placement(&placement.placement_id).is_some();
+                let own_id = builtin.then_some(placement.placement_id.as_str());
+                let Some(done) = append_main_step(state, &mut cursor, group_depth + usize::from(!builtin), own_id,
+                    &mut copy_budget, |entry| build.push_object(state, entry)) else { break };
+                build.main_placement = cursor;
                 operations += 1;
                 rows += build.entries.len() - before;
                 if done { advance_to_next_placement(&mut build); }
+            }
+            BrowserEntryBuildStage::DraftGeometry(raw) => {
+                let Some(main) = &state.main_file else { advance_to_next_placement(&mut build); continue; };
+                let Some((entry, next)) = draft_geometry_entry(state, main, &placement.placement_id, raw, group_depth, &mut copy_budget) else { break; };
+                build.push_object(state, entry);
+                if next == main.draft_geometry.index.len() { advance_to_next_placement(&mut build); }
+                else { build.stage = BrowserEntryBuildStage::DraftGeometry(next); }
+                operations += 1;
+                rows += 1;
             }
             BrowserEntryBuildStage::MissingWaterBinding => {
                 operations += 1; // 取下一失效绑定或确认索引为空均占一个固定操作。

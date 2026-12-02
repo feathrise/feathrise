@@ -58,7 +58,7 @@ pub(crate) use helpers::{mesh_index_from_primitive_label, stable_mesh_reference}
 pub(crate) use systems::{
     handle_gltf_browser_input, present_scene_properties, spawn_gltf_browser_rows, sync_gltf_browser_rows,
 }; // lib.rs按Input与Presentation阶段显式注册。
-#[cfg(any(test, feature = "validation"))]
+#[cfg(feature = "validation")]
 pub(crate) use systems::GltfRowCaption;
 
 /// 每帧最多逐条检查的WorldAsset事件；超出时保守失效全部当前需求并O(1)清空其余reader。
@@ -313,6 +313,8 @@ pub(crate) struct EditorGltfBrowserState {
     pub(super) main_file: Option<std::sync::Arc<main_file::MainFile>>,
     /// 只保存相对公共目录默认值的折叠改动；新版本文件不能继承旧行号。
     file_folds: HashMap<Option<String>, (std::sync::Weak<mounted::MountedFile>, content::Folds)>,
+    /// 内置几何的对象和网格开合以摆放 ID 为准，草稿与正式 GLB 共用。
+    builtin_folds: HashMap<String, [bool; 2]>,
     pub(super) picked_file: Option<mounted::FileRow>,
     clip_target: Option<crate::ui::scene_context_menu::SceneObjectTarget>,
     outside_scene_tab: bool,
@@ -415,6 +417,20 @@ impl EditorGltfBrowserState {
         true
     }
 
+    fn builtin_placement(&self, id: &str) -> Option<&PlacementSignature> {
+        self.signature.get(*self.placement_record_indices.get(id)?).filter(|placement|
+            placement.asset_target.is_builtin_mesh() && placement.is_embedded_in(self.main_glb_path.as_deref())
+                && !self.placement_hidden_in_tree(id))
+    }
+
+    fn placement_hidden_in_tree(&self, id: &str) -> bool {
+        self.main_file.as_ref().is_some_and(|main| main.placement_hidden(id))
+    }
+
+    pub(crate) fn reveal_created_builtin(&mut self, id: &str, revision: u64) {
+        self.reveal_created(entries::CreatedItem::Placement(id.to_owned()), None, revision);
+    }
+
     pub(crate) fn file_index(&self, relative: &str) -> Option<Result<&std::sync::Arc<content::Index>, &str>> {
         self.mounted_file(relative).map(|file| Ok(&file.index))
             .or_else(|| self.assets.get(relative)?.error.as_deref().map(Err))
@@ -486,7 +502,14 @@ impl EditorGltfBrowserState {
 
     /// 箭头、定位祖先和批量命令共用同一份实例偏好。文件换代只保留整文件展开意图。
     pub(super) fn set_file_branch(&mut self, row: &mounted::FileRow, raw: usize, collapsed: bool) -> bool {
-        if !row.current(self) || !row.file.index.has_children(raw) { return false; }
+        if !row.current(self) || row.file.index.tree_depth(raw).is_none()
+            || !row.file.index.has_children(raw) { return false; }
+        if let Some((id, part)) = row.builtin_branch(raw, self) {
+            let expanded = &mut self.builtin_folds.entry(id.clone()).or_default()[part.slot()];
+            if *expanded != collapsed { return false; }
+            *expanded = !collapsed;
+            return true;
+        }
         let (version, folds) = self.file_folds.entry(row.instance.clone()).or_default();
         let current = std::sync::Arc::downgrade(&row.file);
         if !version.ptr_eq(&current) {
@@ -507,6 +530,21 @@ impl EditorGltfBrowserState {
         let old = std::mem::replace(folds, content::Folds::with_baseline(true));
         if old.has_overrides() { self.retirement.retire(old); }
         true
+    }
+
+    fn expand_builtin(&mut self, id: String) -> bool {
+        self.builtin_folds.insert(id, [true; 2]) != Some([true; 2])
+    }
+
+    #[cfg(feature = "validation")]
+    pub(crate) fn builtin_geometry_selected(&self, id: &str) -> Option<&'static str> {
+        if self.selected_placement_id.as_deref() != Some(id) { return None; }
+        self.picked_file.as_ref().map_or(Some("object"), |row| row.builtin_part(id))
+    }
+
+    #[cfg(feature = "validation")]
+    pub(crate) fn builtin_geometry_published(&self, id: &str) -> bool {
+        self.entries_build.is_none() && self.main_file.as_ref().is_some_and(|main| main.raw_for_placement(id).is_some())
     }
 
     /// 手动开合及按目标展开必须登记同一条 Scene0 需求，调用方成批变更后再请求投影。
@@ -675,6 +713,12 @@ pub(crate) struct SceneEditorGltfBrowserRowText;
 impl SceneEditorGltfBrowserRow {
     pub(crate) fn bound_entry(&self, state: &EditorGltfBrowserState) -> Option<usize> {
         self.entry_index.filter(|_| self.entries_revision == state.published_entries_revision)
+    }
+
+    #[cfg(feature = "validation")]
+    pub(crate) fn builtin_geometry(&self, state: &EditorGltfBrowserState, id: &str) -> Option<&'static str> {
+        let EditorGltfBrowserEntryKind::FileContent(row) = &state.entries.get(self.bound_entry(state)?)?.kind else { return None; };
+        row.current(state).then(|| row.builtin_part(id)).flatten()
     }
 
     /// 用本次发布的实际行池绑定核对源实例与原始行，区分共用网格选区的节点、网格和图元。

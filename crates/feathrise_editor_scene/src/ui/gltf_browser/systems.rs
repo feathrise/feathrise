@@ -68,7 +68,6 @@ pub(crate) fn present_scene_properties(
 ) {
     let draft = main_glb_draft(editor, session);
     let (relative, file, item, properties, scene_fields) = if let Some(file) = &state.picked_file {
-        let Some(row) = file.file.index.get(file.raw) else { return };
         let relative = match &file.instance {
             Some(id) => state.placement_asset_paths.get(id).cloned(),
             None => draft.map(EditorSceneDraft::placements_path),
@@ -78,7 +77,7 @@ pub(crate) fn present_scene_properties(
         let scene_fields = state.transform_placement_id().is_some()
             || crate::ui::scene_source_glb::selected_record(state, editor, session)
                 .is_some_and(|(_, record)| record.asset_path == relative);
-        (relative, &file.file, row.content_item(), file.file.index.properties(file.raw), scene_fields)
+        (relative, &file.file, file.content_item(), file.properties(state), scene_fields)
     } else if let Some((scene, selected)) = &state.selected_main_row
         && let Some(draft) = draft.filter(|draft| &draft.scene_id == scene) && let Some(main) = draft.motion.main_file()
     {
@@ -563,7 +562,7 @@ pub(crate) fn sync_gltf_browser_rows(
         let clip_row = clip_source.and_then(|raw| motion?.main_file()?.file.index.get(raw));
         if rebound {
             let bound = asset_row.as_ref().and_then(|row| asset.content_row(row.raw)).or_else(||
-                Some(GlbTreeRow { path: source?.file.path.clone(), item: source_row?.content_item()? })).or_else(|| {
+                Some(GlbTreeRow { path: source?.file.path.clone(), item: source?.content_item()? })).or_else(|| {
                     let main = motion?.main_file()?;
                     Some(GlbTreeRow { path: main.file.path.clone(), item: clip_row?.content_item()? })
                 });
@@ -571,7 +570,8 @@ pub(crate) fn sync_gltf_browser_rows(
             else { commands.entity(entity).remove::<GlbTreeRow>(); }
         }
         let asset_label = rebound.then(|| asset_row.as_ref().and_then(|row| asset.label(row.raw, locale))
-            .or_else(|| source_row.or(clip_row.filter(|_| read_only.is_some())).map(|row| row.label(locale)))).flatten();
+            .or_else(|| source.map(|row| row.label(&state, locale)))
+            .or_else(|| clip_row.filter(|_| read_only.is_some()).map(|row| row.label(locale)))).flatten();
         let clip_kind = super::content::Kind::Animation;
         let (depth, name, prefix, base_color, icon, selected) = if let Some(item) = asset_row.as_ref() {
             (item.depth, asset_label.as_ref().map_or("", |(title, _)| title.as_str()), "", item.color, item.icon, item.selected)
@@ -581,7 +581,8 @@ pub(crate) fn sync_gltf_browser_rows(
         } else if let Some((_, id, name)) = animation {
             (0, name, "", clip_kind.color(), clip_kind.icon(false), selected_animation == Some(id))
         } else if let Some((raw, name)) = read_only {
-            let selected = state.picked_file.as_ref().is_some_and(|file| file.instance.is_none() && file.raw == raw);
+            let selected = state.picked_file.as_ref().is_some_and(|file|
+                file.builtin.is_none() && file.instance.is_none() && file.raw == raw);
             let label = asset_label.as_ref().map_or(name, |(name, _)| name.as_str());
             (0, label, "", clip_kind.color(), clip_kind.icon(false), selected)
         } else if empty {
@@ -595,9 +596,13 @@ pub(crate) fn sync_gltf_browser_rows(
                 EditorGltfBrowserEntryKind::MissingWaterBinding =>
                     selection_matches(state.selection.as_ref(), entry.selection.as_ref()),
                 EditorGltfBrowserEntryKind::FileContent(file) => if let Some(picked) = &state.picked_file {
-                    picked.instance == file.instance && std::sync::Arc::ptr_eq(&picked.file, &file.file)
-                        && source_row.and_then(|row| row.content_item()).and_then(|item| asset.content_selected(&file.file.path, item))
-                            .unwrap_or(picked.raw == file.raw)
+                    if file.builtin.is_some() || picked.builtin.is_some() {
+                        picked.same_row(file)
+                    } else {
+                        picked.instance == file.instance && std::sync::Arc::ptr_eq(&picked.file, &file.file)
+                            && file.content_item().and_then(|item| asset.content_selected(&file.file.path, item))
+                                .unwrap_or(picked.raw == file.raw)
+                    }
                 } else if let Some(id) = file.main_placement_id(&state) {
                     placement_selected(id)
                 } else {

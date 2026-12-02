@@ -19,7 +19,8 @@ use bevy::{
         GltfAssetLabel, GltfLoaderSettings, gltf,
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
     },
-    mesh::skinning::SkinnedMesh,
+    mesh::{morph::MorphWeights, skinning::SkinnedMesh},
+    picking::mesh_picking::ray_cast::RayCastBackfaces,
     prelude::*,
     tasks::{IoTaskPool, futures::check_ready},
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady},
@@ -33,7 +34,8 @@ use std::path::PathBuf;
 pub(super) fn install(app: &mut App) {
     app.init_resource::<GltfExtensionHandlers>()
         .register_type::<EmbeddedNodeIndex>()
-        .register_type::<EmbeddedPrimitive>();
+        .register_type::<EmbeddedPrimitive>()
+        .register_type::<RayCastBackfaces>();
     app.world().resource::<GltfExtensionHandlers>().0.try_write()
         .expect("GLTF 加载器启动前登记动画作者节点索引")
         .push(Box::new(RecordEmbeddedNodes::default()));
@@ -79,6 +81,7 @@ impl GltfExtensionHandler for RecordEmbeddedNodes {
     fn on_gltf_node(&mut self, _: &mut LoadContext<'_>, node: &gltf::Node, entity: &mut EntityWorldMut) {
         // 普通预览定位、显隐和动画共用原节点索引。同名节点可以各自操作。
         entity.insert(EmbeddedNodeIndex(node.index()));
+        apply_node_morph_weights(entity, node.weights());
     }
 
     fn on_scene_completed(&mut self, _: &mut LoadContext<'_>, scene: &gltf::Scene, root: Entity, world: &mut World) {
@@ -91,7 +94,22 @@ impl GltfExtensionHandler for RecordEmbeddedNodes {
         _: &gltf::Mesh, material: &gltf::Material, entity: &mut EntityWorldMut, label: &str) {
         if self.index_model_nodes {
             entity.insert(EmbeddedPrimitive { index: primitive.index(), material: material.index(), inverted: label.ends_with(" (inverted)") });
+            // 射线沿用源网格角序。双面材质允许从两侧拾取，镜像单面仍使用原局部正面。
+            if material.double_sided() {
+                entity.insert(RayCastBackfaces);
+            }
         }
+    }
+}
+
+fn apply_node_morph_weights(entity: &mut EntityWorldMut, defaults: Option<&[f32]>) {
+    // Bevy 先按网格默认值建立组件。显式节点权重只改当前实例，沿用原网格句柄。
+    if let Some(defaults) = defaults
+        && let Some(mut weights) = entity.get_mut::<MorphWeights>()
+        && defaults.len() == weights.weights().len()
+        && defaults.iter().all(|weight| weight.is_finite())
+    {
+        weights.weights_mut().copy_from_slice(defaults);
     }
 }
 
@@ -134,7 +152,10 @@ fn compatible(
         }
     }
     let mut animated = vec![false; source.nodes.len()];
-    for channel in source.clips.iter().flat_map(|c| &c.channels) {
+    // 形态权重由同源网格的目标顺序定义。手动骨架绑定只要求和写入有变换轨道的节点。
+    for channel in source.clips.iter().flat_map(|c| &c.channels)
+        .filter(|channel| channel.path != "weights")
+    {
         animated[channel.node] = true;
     }
     let mut names = HashMap::new();
@@ -540,6 +561,26 @@ fn drive(
 mod tests {
     use super::*;
     use bevy::world_serialization::WorldInstanceSpawner;
+
+    #[test]
+    fn native_nodes_use_only_valid_morph_overrides() {
+        let initial = [0.25, 0.5];
+        let cases: [(Option<&[f32]>, [f32; 2]); 4] = [
+            (Some(&[0.75, -0.25]), [0.75, -0.25]),
+            (None, initial),
+            (Some(&[1.0]), initial),
+            (Some(&[0.5, f32::INFINITY]), initial),
+        ];
+        let mut world = World::new();
+        for (defaults, expected) in cases {
+            let mut node = world.spawn(MorphWeights::new(initial.to_vec(), None).unwrap());
+            apply_node_morph_weights(&mut node, defaults);
+            assert_eq!(node.get::<MorphWeights>().unwrap().weights(), &expected);
+        }
+        let mut no_mesh = world.spawn_empty();
+        apply_node_morph_weights(&mut no_mesh, Some(&initial));
+        assert!(no_mesh.get::<MorphWeights>().is_none());
+    }
 
     #[test]
     fn visible_model_binding_begins_when_its_first_clip_is_authored() {

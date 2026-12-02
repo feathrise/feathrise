@@ -3,7 +3,7 @@
 //! 纯动作的轮廓与姿态在同一后台任务准备。模型仍使用原双容器，
 //! 候选模型与相同时间的骨架完成后才共同发布。
 
-use feathrise_editor_animation_model::{assembly::AnimationSystems, media::*};
+use feathrise_editor_animation_model::{assembly::AnimationSystems, host::AnimationHost, media::*};
 pub(super) use feathrise_editor_animation_model::preview::*;
 use super::{
     data::{AnimationDocument, Channel, Node, preview_joint_topology},
@@ -14,10 +14,11 @@ use super::{
 use feathrise_editor_core::SceneEditorSystemSet;
 use bevy::asset::{DependencyLoadState, LoadState, RecursiveDependencyLoadState};
 use bevy::{
+    mesh::morph::MorphWeights,
     prelude::*,
     tasks::{AsyncComputeTaskPool, futures::check_ready},
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 #[cfg(any(test, feature = "validation"))]
 use std::path::PathBuf;
 #[cfg(test)]
@@ -127,6 +128,7 @@ fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transfo
         })
         .collect();
     for channel in channels {
+        if channel.path == "weights" { continue; }
         let Some(transform) = local.get_mut(channel.node) else {
             continue;
         };
@@ -138,7 +140,7 @@ fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transfo
             ("translation", [x, y, z]) => transform.translation = Vec3::new(*x, *y, *z),
             ("scale", [x, y, z]) => transform.scale = Vec3::new(*x, *y, *z),
             ("rotation", [x, y, z, w]) => transform.rotation = rotation([*x, *y, *z, *w]),
-            _ => {} // 不支持的权重等通道由文档诊断说明，不能误当作 TRS。
+            _ => {}
         }
     }
     local
@@ -192,6 +194,12 @@ fn prepare_pose_draft(
         .get(clip)
         .map_or(&[][..], |clip| clip.channels.as_slice());
     let mut local = sampled_local(&document.nodes, channels, time);
+    // 先采用节点默认权重。切换到不含形态键轨道的动作时，两份预览容器都能恢复默认值。
+    let mut morph_weights: HashMap<_, _> = (0..document.nodes.len()).filter_map(|node|
+        document.morph_weights(node).map(|weights| (node, weights.to_vec()))).collect();
+    for channel in channels.iter().filter(|channel| channel.path == "weights") {
+        if let Some(weights) = morph_weights.get_mut(&channel.node) { *weights = channel.sample(time); }
+    }
     if let Some(draft) = &draft {
         // 所有局部覆写先一起采用，再沿父子层级计算一份一致的世界姿势。
         for (node, pose) in draft.iter() {
@@ -227,6 +235,7 @@ fn prepare_pose_draft(
         draft,
         time,
         local,
+        morph_weights,
         model_local: None,
         world: matrices,
         skeleton,
@@ -267,12 +276,18 @@ fn clear_skeleton(runtime: &mut PreviewRuntime, skeleton: &mut SkeletonPresentat
     skeleton.clear(commands);
 }
 
-fn restore_in_place_scene(
+fn set_native_scene_hidden(
     runtime: &mut PreviewRuntime,
     preview: &AssetPreviewState,
+    hidden: bool,
     commands: &mut Commands,
 ) {
-    if let Some(root) = runtime.in_place_hidden_scene.take()
+    if hidden {
+        if let Some(root) = preview.scene_root() && runtime.in_place_hidden_scene != Some(root) {
+            commands.entity(root).try_insert(Visibility::Hidden);
+            runtime.in_place_hidden_scene = Some(root);
+        }
+    } else if let Some(root) = runtime.in_place_hidden_scene.take()
         && preview.scene_root() == Some(root)
         && preview.model.as_ref().is_some_and(|model| model.target == AssetPreviewModelTarget::Scene0)
         && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
@@ -281,18 +296,16 @@ fn restore_in_place_scene(
     }
 }
 
-fn publish_in_place_scene(
+fn publish_bound_scene(
     runtime: &mut PreviewRuntime,
     binding: &mut BindingState,
     preview: &AssetPreviewState,
+    in_place: bool,
     commands: &mut Commands,
 ) {
     binding.publish(commands, runtime.front);
-    if let Some(root) = preview.scene_root()
-        && runtime.in_place_hidden_scene != Some(root)
-    {
-        commands.entity(root).try_insert(Visibility::Hidden);
-        runtime.in_place_hidden_scene = Some(root);
+    if in_place {
+        set_native_scene_hidden(runtime, preview, true, commands);
     }
 }
 
@@ -301,14 +314,27 @@ fn apply_bound_pose(
     bank: usize,
     pose: &Pose,
     cursor: usize,
-    transforms: &mut Query<&mut Transform>,
+    transforms: &mut Query<(&mut Transform, Option<&mut MorphWeights>)>,
 ) -> usize {
+    let embedded = binding.embedded();
     let mut write_joint = |index, value| {
         if let Some(entity) = binding.node(bank, index)
-            && let Ok(mut transform) = transforms.get_mut(entity)
-            && *transform != value
+            && let Ok((mut transform, weights)) = transforms.get_mut(entity)
         {
-            *transform = value;
+            if *transform != value { *transform = value; }
+            if embedded && let Some(mut weights) = weights {
+                // 新目标随保存后的网格热加载生效。原目标仍按原顺序预览，撤销后多出的权重归零。
+                let sample = pose.morph_weights.get(&index).map_or(&[][..], Vec::as_slice);
+                let loaded = weights.weights();
+                let count = loaded.len().min(sample.len());
+                if loaded[..count] != sample[..count]
+                    || loaded[count..].iter().any(|&weight| weight != 0.0)
+                {
+                    let loaded = weights.weights_mut();
+                    loaded[..count].copy_from_slice(&sample[..count]);
+                    loaded[count..].fill(0.0);
+                }
+            }
         }
     };
     let end = cursor + NODES_PER_FRAME;
@@ -344,7 +370,7 @@ fn publish_pose(runtime: &mut PreviewRuntime, bank: usize) {
 fn apply_model_candidate(
     runtime: &mut PreviewRuntime,
     binding: &BindingState,
-    transforms: &mut Query<&mut Transform>,
+    transforms: &mut Query<(&mut Transform, Option<&mut MorphWeights>)>,
     skeleton_ready: bool,
 ) -> bool {
     let bank = 1 - runtime.front;
@@ -363,8 +389,9 @@ pub(super) fn drive(
     mut editor: ResMut<AnimationEditorState>,
     mut preview: ResMut<AssetPreviewState>,
     mut runtime: ResMut<PreviewRuntime>,
+    host: Option<Res<AnimationHost>>,
     assets: Res<AssetServer>,
-    mut transforms: Query<&mut Transform>,
+    mut transforms: Query<(&mut Transform, Option<&mut MorphWeights>)>,
     mut binding: Option<ResMut<BindingState>>,
     mut skeleton: SkeletonPresentation,
 ) {
@@ -383,18 +410,19 @@ pub(super) fn drive(
     }
     let eligible = (!in_place || in_place_ready) && editor.visible()
         && editor.active_document().is_some_and(|document| !document.clips.is_empty());
-    let view = (eligible && !editor.retargeting())
+    let geometry_rest = host.as_ref().is_some_and(|host| host.geometry_owns_viewport);
+    let view = (eligible && !geometry_rest && !editor.retargeting())
         .then(|| skeleton.view(&preview, editor.current().and_then(|session| session.selected_node)))
         .flatten();
     if view.is_none() {
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
     }
-    if in_place_ready && editor.weight_rest_active() {
-        // 权重修正使用原静置网格，保留已发布的动作容器供同一帧对照。
+    if geometry_rest || (in_place_ready && editor.weight_rest_active()) {
+        // 形态和权重工具共用原生静置网格，保留动作容器以便退出后恢复。
         if let Some(binding) = binding.as_mut().filter(|binding| binding.active) {
             binding.hide(&mut commands);
         }
-        restore_in_place_scene(&mut runtime, &preview, &mut commands);
+        set_native_scene_hidden(&mut runtime, &preview, false, &mut commands);
         return;
     }
     if in_place && let Some(binding) = binding.as_mut().filter(|binding| binding.active)
@@ -404,8 +432,8 @@ pub(super) fn drive(
         binding.hide(&mut commands);
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
     }
-    if !in_place || binding.as_ref().is_none_or(|binding| !binding.active) {
-        restore_in_place_scene(&mut runtime, &preview, &mut commands);
+    if binding.as_ref().is_none_or(|binding| !binding.active) {
+        set_native_scene_hidden(&mut runtime, &preview, false, &mut commands);
     }
     let binding_revision = binding.as_ref().map_or(0, |b| b.revision);
     if runtime.binding_revision != binding_revision {
@@ -530,21 +558,20 @@ pub(super) fn drive(
         }
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
         hide_failed_source(&mut runtime);
-        restore_in_place_scene(&mut runtime, &preview, &mut commands);
+        set_native_scene_hidden(&mut runtime, &preview, false, &mut commands);
         return;
     }
     if !assets.is_loaded_with_dependencies(source) || runtime.pose.is_none() {
         return;
     }
 
-    if in_place
-        && let Some(binding) = binding.as_mut().filter(|b| b.ready() && !b.active)
+    if let Some(binding) = binding.as_mut().filter(|b| b.ready() && !b.active)
         && !runtime.applying && runtime.applied == Some(request)
         && runtime.published_pose.as_ref().is_some_and(|pose|
             editor.current().is_some_and(|session| pose.matches_session(session)))
     {
-        // 从静置返回时立即采用已经发布的原动作容器。
-        publish_in_place_scene(&mut runtime, binding, &preview, &mut commands);
+        // 退出静置时沿用完整姿态；内嵌和手动绑定共用原来的显示容器。
+        publish_bound_scene(&mut runtime, binding, &preview, in_place, &mut commands);
     }
     if runtime.candidate_skeleton.as_ref().is_some_and(|frame|
         !view.is_some_and(|view| view.selected == frame.view.selected))
@@ -563,11 +590,7 @@ pub(super) fn drive(
             if !apply_model_candidate(&mut runtime, binding, &mut transforms, skeleton_ready) {
                 return;
             }
-            if in_place {
-                publish_in_place_scene(&mut runtime, binding, &preview, &mut commands);
-            } else {
-                binding.publish(&mut commands, runtime.front);
-            }
+            publish_bound_scene(&mut runtime, binding, &preview, in_place, &mut commands);
         } else if !in_place && skeleton_ready {
             if let Some(binding) = binding.as_mut().filter(|binding| binding.active) {
                 binding.hide(&mut commands);
@@ -591,15 +614,10 @@ pub(super) fn drive(
     }
     let bounds = runtime.published_bounds.unwrap();
     if let Some(binding) = binding.as_ref()
-        && let Some(root) = preview.scene_root()
         && preview.model.as_ref().is_some_and(|model| model.scene_mesh_count > 0
             && model.target == AssetPreviewModelTarget::Scene0)
     {
-        commands.entity(root).try_insert(if binding.active {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        });
+        set_native_scene_hidden(&mut runtime, &preview, binding.active, &mut commands);
     }
     if preview.bounds_scan.is_none() {
         let rig_bounds = binding.as_ref().filter(|binding| binding.active)

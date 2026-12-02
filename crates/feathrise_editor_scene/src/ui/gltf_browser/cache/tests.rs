@@ -96,7 +96,7 @@ fn opening_the_current_main_glb_reuses_its_loaded_directory() {
         serde_json::json!({"nodes":[{"name":"角色"}],"scenes":[{"nodes":[0]}]})).file.unwrap();
     let mut state = EditorGltfBrowserState::default();
     state.main_glb_path = Some(path.into());
-    state.main_file = Some(super::super::main_file::MainFile::new(file.clone(), 0, &Default::default()));
+    state.main_file = Some(super::super::main_file::MainFile::new(file.clone(), &Default::default()));
     let mut cached = cached_asset(Handle::default(), 1);
     cached.file = None;
     state.assets.insert(path.into(), cached);

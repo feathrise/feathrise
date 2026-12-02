@@ -27,7 +27,10 @@ pub(crate) struct NodeInfo {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub(super) struct Primitive { material: Option<usize> }
+pub(super) struct Primitive {
+    material: Option<usize>,
+    mode: Option<u32>,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -55,6 +58,12 @@ pub(super) struct Details {
 }
 
 impl Index {
+    /// glTF 省略 mode 时为 TRIANGLES，正是公共视口射线能读取的三角形列表。
+    pub(crate) fn is_triangle_list(&self, mesh: usize, primitive: usize) -> bool {
+        self.details.primitives.get(mesh).and_then(|items| items.get(primitive))
+            .is_some_and(|item| matches!(item.mode, None | Some(4)))
+    }
+
     /// 已采用的新目录仅更新当前项，保留所选区间。该项消失时清空旧属性和操作。
     pub(crate) fn refresh_properties(&self, raw: Option<usize>, pick: &mut feathrise_editor_animation_model::request::GlbTreeSelection) {
         if let Some(properties) = raw.and_then(|raw| self.properties(raw)) {
@@ -64,6 +73,10 @@ impl Index {
     }
 
     pub(crate) fn properties(&self, raw: usize) -> Option<GlbTreeProperties> {
+        self.properties_for(raw, true)
+    }
+
+    pub(in crate::ui::gltf_browser) fn properties_for(&self, raw: usize, published: bool) -> Option<GlbTreeProperties> {
         let Row { kind, index, name, .. } = self.get(raw)?;
         let i = *index;
         let mut action = None;
@@ -101,6 +114,7 @@ impl Index {
                 (if *kind == Kind::Joint { "骨骼" } else { "对象" }, "局部变换 · 静置", fields, format!("Node{i}"))
             }
             Kind::Mesh(count) => ("网格", "网格属性", vec![("图元", format!("{count} 个"))], format!("Mesh{i}")),
+            Kind::Primitive { .. } if !published => ("图元", "图元属性", Vec::new(), String::new()),
             Kind::Primitive { mesh } => {
                 let slot = self.details.primitives.get(mesh)?.get(i)?.material;
                 let material = slot.map_or_else(|| "默认材质".into(), |m| format!("Material{m}"));
@@ -138,7 +152,7 @@ impl Index {
                     fields: vec![("包含条目", (self.subtree_end(raw)? - raw - 1).to_string())], local: None, action: None });
             }
         };
-        fields.push(("资源编号", reference));
+        if published { fields.push(("资源编号", reference)); }
         let name = if name.is_empty() { format!("{kind} {i}") } else { name.clone() };
         Some(GlbTreeProperties { name, kind, section, fields, local, action })
     }

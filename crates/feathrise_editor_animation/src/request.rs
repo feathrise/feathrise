@@ -157,7 +157,7 @@ pub(super) fn advance_directory_pick(
         state.cancel_directory_pick();
         return;
     }
-    if !state.visible || state.busy() || state.active.as_ref() != Some(&pick.source) {
+    if !state.visible || context.host.geometry_owns_viewport || state.busy() || state.active.as_ref() != Some(&pick.source) {
         return;
     }
     if state.failed.as_ref() == Some(&pick.source) {

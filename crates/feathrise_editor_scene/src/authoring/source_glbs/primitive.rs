@@ -6,7 +6,7 @@ use feathrise_scene_content::{
 };
 use std::collections::HashSet;
 
-pub(super) fn add(
+pub(crate) fn add(
     document: &mut GlbStructure,
     parent: GlbParent,
     shape: ScenePlacementAssetTarget,
@@ -52,8 +52,20 @@ pub(super) fn add(
 mod tests {
     use super::*;
     use super::super::{Mat4, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget};
+    use feathrise_editor_animation_model::{data::AnimationDocument, resources::Edit};
+    use std::sync::Arc;
 
     struct SourceFixture(std::path::PathBuf);
+
+    impl SourceFixture {
+        fn new(bytes: &[u8]) -> Self {
+            let root = std::env::temp_dir().canonicalize().unwrap();
+            let serial = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let path = root.join(format!("feathrise-source-primitives-{}-{serial}.glb", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            Self(path)
+        }
+    }
 
     impl Drop for SourceFixture {
         fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
@@ -65,18 +77,16 @@ mod tests {
         let mut document = GlbStructure::from_bytes(&bytes).unwrap();
         let scene = GlbParent::Scene(0);
         let folder = document.create_folder(scene, "既有文件夹").unwrap();
-        let root = std::env::temp_dir().canonicalize().unwrap();
-        let serial = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let relative = format!("feathrise-source-primitives-{}-{serial}.glb", std::process::id());
-        let source = SourceFixture(root.join(&relative));
-        std::fs::write(&source.0, document.encode().unwrap()).unwrap();
+        let source = SourceFixture::new(&document.encode().unwrap());
+        let root = source.0.parent().unwrap();
+        let relative = source.0.file_name().unwrap().to_str().unwrap().to_owned();
         let plane_local = Vec3::new(-4.0, 3.5, 2.0);
         let reference = Mat4::from_translation(Vec3::new(13.0, -5.0, 24.0));
         let mut edits = SourceGlbEdits::default();
         for (plane, world_center) in [(false, None), (true, Some(reference.transform_point3(plane_local)))] {
             let target = SourceGlbTarget { path: relative.clone(), node: None, world: reference };
             let shape = crate::ui::terrain_objects::tree_shape_target(plane).unwrap();
-            edits = super::super::edit(&root, &edits, target, SourceGlbOperation::AddPrimitive { shape, world_center })
+            edits = super::super::edit(root, &edits, target, SourceGlbOperation::AddPrimitive { shape, world_center })
                 .unwrap().unwrap().0;
         }
 
@@ -97,5 +107,45 @@ mod tests {
             assert_eq!(saved.node_transform(node.index).unwrap().translation, local);
             assert_eq!(SourceMeshProperties::read(&saved, node.index).unwrap().collision, Some(true));
         }
+    }
+
+    #[test]
+    fn standalone_glb_primitive_draft_saves_and_undoes_against_current_disk() {
+        let blank = write_scene_placements_glb(&ScenePlacementsAsset::default(), "", None).unwrap();
+        let mut seed = GlbStructure::from_bytes(&blank).unwrap();
+        let scene = seed.ensure_scene_zero().unwrap();
+        let folder = seed.create_folder(scene, "原有文件夹").unwrap();
+        let original_children = seed.children(scene).unwrap();
+        let original = seed.encode().unwrap();
+        let source = SourceFixture::new(&original);
+        let before = Arc::new(AnimationDocument::load(&source.0).unwrap());
+        let after = Arc::new(before.edit_structure(|doc| {
+            let parent = doc.ensure_scene_zero()?;
+            add(doc, parent, crate::ui::terrain_objects::tree_shape_target(false).unwrap(), Vec3::ZERO)
+        }).unwrap());
+        assert!(after.has_structure_draft());
+        assert!(after.disk_unchanged(&source.0).unwrap());
+        assert_eq!(std::fs::read(&source.0).unwrap(), original);
+
+        seed.rename_node(folder, "其他编辑器改名").unwrap();
+        let external = seed.encode().unwrap();
+        std::fs::write(&source.0, &external).unwrap();
+        assert!(after.save_rebased(&source.0).is_err());
+        assert_eq!(std::fs::read(&source.0).unwrap(), external);
+        std::fs::write(&source.0, original).unwrap();
+
+        let history = Edit::Structure { before, after: after.clone() };
+        let mut saved = after.save_rebased(&source.0).unwrap();
+        assert!(!saved.has_structure_draft());
+        let read = || GlbStructure::from_bytes(&std::fs::read(&source.0).unwrap()).unwrap();
+        let saved_children = read().children(scene).unwrap();
+        let (cube, previous) = saved_children.split_last().unwrap();
+        assert!(cube.mesh.is_some());
+        assert_eq!(previous, original_children.as_slice());
+        history.apply(&mut saved, false).unwrap();
+        assert!(saved.disk_unchanged(&source.0).unwrap());
+        assert_eq!(read().children(scene).unwrap(), saved_children);
+        saved.save_rebased(&source.0).unwrap();
+        assert_eq!(read().children(scene).unwrap(), original_children);
     }
 }

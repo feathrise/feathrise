@@ -2,6 +2,22 @@
 
 use super::{CachedGltfMesh, EditorGltfMeshSelection, content::{self, Index, Kind}};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}};
+use feathrise_editor_ui::localization::EditorLocale;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BuiltinPart { Object, Mesh, Primitive }
+
+impl BuiltinPart {
+    pub(super) fn slot(self) -> usize { self as usize }
+    fn from_kind(kind: Kind) -> Option<Self> {
+        match kind {
+            Kind::Node => Some(Self::Object),
+            Kind::Mesh(1) => Some(Self::Mesh),
+            Kind::Primitive { .. } => Some(Self::Primitive),
+            _ => None,
+        }
+    }
+}
 
 /// 同一路径的多个摆放共享文件和源节点地址。后者用于旧水绑定、源节点变换和拖放事务。
 pub(crate) struct MountedFile {
@@ -106,11 +122,14 @@ pub(crate) struct FileRow {
     pub(super) instance: Option<String>,
     pub(super) raw: usize,
     pub(super) collapsed: Option<bool>,
+    /// 内置网格各层和作者摆放一起换代，不以 GLB 的网格编号、节点号或行号作身份。
+    pub(super) builtin: Option<(String, BuiltinPart)>,
+    draft_builtin: bool,
 }
 
 impl PartialEq for FileRow {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.file, &other.file) && self.instance == other.instance && self.raw == other.raw && self.collapsed == other.collapsed
+        self.same_row(other) && self.collapsed == other.collapsed
     }
 }
 impl Eq for FileRow {}
@@ -121,8 +140,17 @@ impl std::fmt::Debug for FileRow {
 }
 
 impl FileRow {
+    pub(super) fn same_row(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.file, &other.file) && self.instance == other.instance && self.raw == other.raw
+            && self.builtin == other.builtin
+    }
+
     /// 主文件的原生行只有在当前版本中直接代表摆放时，才能把操作交给整个实例。
     pub(super) fn main_placement_id<'a>(&self, state: &'a super::EditorGltfBrowserState) -> Option<&'a str> {
+        if self.draft_builtin {
+            let (id, BuiltinPart::Object) = self.builtin.as_ref()? else { return None };
+            return self.current(state).then(|| state.builtin_placement(id).unwrap().placement_id.as_str());
+        }
         let main = state.main_file.as_ref()?;
         if self.instance.is_some() || !Arc::ptr_eq(&self.file, &main.file) { return None; }
         main.placement_at(self.raw)
@@ -137,10 +165,25 @@ impl FileRow {
 
     /// 热更、撤销或换场景后，行号只对建立它的那一份已采用文件有效。
     pub(crate) fn current(&self, state: &super::EditorGltfBrowserState) -> bool {
+        if self.file.index.tree_depth(self.raw).is_none() { return false; }
+        if let Some((id, _)) = &self.builtin {
+            if state.builtin_placement(id).is_none() { return false; }
+            if self.draft_builtin {
+                return state.main_file.as_ref().is_some_and(|main|
+                    Arc::ptr_eq(&main.draft_geometry, &self.file) && main.raw_for_placement(id).is_none());
+            }
+        }
         self.adopted(state).is_some_and(|file| Arc::ptr_eq(file, &self.file))
     }
 
     pub(super) fn reloaded(&self, state: &super::EditorGltfBrowserState, released_source_pick: bool) -> Option<Self> {
+        if let Some((id, part)) = &self.builtin {
+            state.builtin_placement(id)?;
+            let main = state.main_file.as_ref().filter(|main| main.file.path == self.file.path)?;
+            return if main.raw_for_placement(id).is_some() {
+                Some(Self::at(&main.file, None, main.builtin_raw(id, *part)?, state))
+            } else { Some(Self::draft_builtin(main, id, part.slot(), state)) };
+        }
         let file = self.adopted(state).filter(|file| file.path == self.file.path)?;
         let old = self.file.index.get(self.raw)?;
         let raw = file.index.reloaded_row(&self.file.index, Some(self.raw), old.content_item()).or_else(|| {
@@ -151,17 +194,84 @@ impl FileRow {
             let raw = file.index.node_row(old.index)?;
             (file.index.get(raw)?.kind == old.kind && file.binding(raw).is_some()).then_some(raw)
         })?;
+        file.index.tree_depth(raw)?;
         Some(Self::at(file, self.instance.clone(), raw, state))
     }
 
     pub(super) fn at(file: &Arc<MountedFile>, instance: Option<String>, raw: usize, state: &super::EditorGltfBrowserState) -> Self {
+        if instance.is_none() && let Some(main) = state.main_file.as_ref().filter(|main| Arc::ptr_eq(file, &main.file))
+            && let Some(id) = main.owner(raw).filter(|id| state.builtin_placement(id).is_some())
+            && let Some(part) = file.index.get(raw).and_then(|row| BuiltinPart::from_kind(row.kind))
+            && main.builtin_raw(id, part) == Some(raw)
+        {
+            return Self::builtin(file, id, part, raw, false, state);
+        }
         let preference = state.file_folds.get(&instance);
         let collapsed = match preference {
             Some((version, folds)) if version.as_ptr() == Arc::as_ptr(file) => file.index.branch(raw, Some(folds)),
             Some((_, folds)) if folds.expanded => file.index.has_children(raw).then_some(false),
             _ => file.index.branch(raw, None),
         };
-        Self { file: file.clone(), instance, raw, collapsed }
+        Self { file: file.clone(), instance, raw, collapsed, builtin: None, draft_builtin: false }
+    }
+
+    pub(super) fn draft_builtin(main: &super::main_file::MainFile, id: &str, raw: usize, state: &super::EditorGltfBrowserState) -> Self {
+        let part = BuiltinPart::from_kind(main.draft_geometry.index.get(raw).unwrap().kind).unwrap();
+        Self::builtin(&main.draft_geometry, id, part, raw, true, state)
+    }
+
+    fn builtin(file: &Arc<MountedFile>, id: &str, part: BuiltinPart, raw: usize,
+        draft_builtin: bool, state: &super::EditorGltfBrowserState) -> Self {
+        let preference = state.builtin_folds.get(id);
+        let collapsed = file.index.has_children(raw).then(|| preference.is_none_or(|folds|
+            !folds[part.slot()]));
+        Self { file: file.clone(), instance: None, raw, collapsed, builtin: Some((id.to_owned(), part)), draft_builtin }
+    }
+
+    pub(super) fn owner<'a>(&'a self, state: &'a super::EditorGltfBrowserState) -> Option<&'a str> {
+        self.builtin.as_ref().map(|(id, _)| id.as_str()).or(self.instance.as_deref())
+            .or_else(|| state.main_file.as_ref()?.owner(self.raw))
+    }
+
+    pub(super) fn builtin_branch<'a>(&'a self, raw: usize, state: &super::EditorGltfBrowserState) -> Option<(&'a String, BuiltinPart)> {
+        let (id, _) = self.builtin.as_ref()?;
+        let part = BuiltinPart::from_kind(self.file.index.get(raw)?.kind)?;
+        (self.draft_builtin || state.main_file.as_ref()?.builtin_raw(id, part) == Some(raw)).then_some((id, part))
+    }
+
+    #[cfg(feature = "validation")]
+    pub(super) fn builtin_part(&self, id: &str) -> Option<&'static str> {
+        let (owner, part) = self.builtin.as_ref()?;
+        (owner == id).then_some(match part {
+            BuiltinPart::Object => "object",
+            BuiltinPart::Mesh => "mesh",
+            BuiltinPart::Primitive => "primitive",
+        })
+    }
+
+    pub(super) fn content_item(&self) -> Option<feathrise_editor_animation_model::data::ContentItem> {
+        (!self.draft_builtin).then(|| self.file.index.get(self.raw)?.content_item()).flatten()
+    }
+
+    pub(super) fn properties(&self, state: &super::EditorGltfBrowserState) -> Option<feathrise_editor_animation_model::request::GlbTreeProperties> {
+        let mut properties = self.file.index.properties_for(self.raw, !self.draft_builtin)?;
+        if self.builtin.is_some() { properties.name = self.label(state, EditorLocale::Chinese).0; }
+        Some(properties)
+    }
+
+    pub(super) fn label(&self, state: &super::EditorGltfBrowserState, locale: EditorLocale) -> (String, bevy::prelude::Color) {
+        use content::presentation::{caption, localized};
+        let row = self.file.index.get(self.raw).unwrap();
+        let Some((id, part)) = &self.builtin else { return row.label(locale); };
+        let title = match part {
+            BuiltinPart::Object => {
+                let name = state.builtin_placement(id).map(|placement| placement.editor.name.as_str()).filter(|name| !name.is_empty());
+                caption(name.unwrap_or(id)).collect()
+            }
+            BuiltinPart::Mesh => localized(locale, "网格 (1 图元)", "Mesh (1 primitive)").into(),
+            BuiltinPart::Primitive => localized(locale, "图元 0", "Primitive 0").into(),
+        };
+        (title, row.kind.color())
     }
 
     pub(super) fn next(&self) -> usize {
@@ -182,7 +292,7 @@ impl FileRow {
 impl super::EditorGltfBrowserState {
     /// 单击或显式聚焦同一文件行时，保留所属实例和精确资源身份。
     pub(crate) fn select_file_row(&mut self, row: &FileRow, mesh: Option<EditorGltfMeshSelection>) {
-        self.selected_placement_id = row.instance.as_deref().or_else(|| self.main_file.as_ref()?.owner(row.raw)).map(str::to_owned);
+        self.selected_placement_id = row.owner(self).map(str::to_owned);
         self.selection = mesh;
         self.picked_file = Some(row.clone());
     }
