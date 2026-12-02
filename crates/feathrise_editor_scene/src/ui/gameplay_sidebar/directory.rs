@@ -1,4 +1,4 @@
-//! 交互目录固定为首行四项、次行两项，目录留在右栏的正文滚动区外。
+//! 交互目录固定为首行四项、次行三项，目录留在右栏的正文滚动区外。
 
 use super::{components::*, types::GameplaySidebarPage as Page};
 use crate::ui::{scene::FONT_PATH, theme as colors};
@@ -15,9 +15,12 @@ fn label(value: &str) -> impl Scene {
 }
 
 fn entry(page: Page) -> impl Scene {
-    let title = page.label();
+    button(page.label(), bsn! { ~{GameplaySidebarTab(page)} })
+}
+
+fn button(title: &'static str, action: impl Scene) -> impl Scene {
     bsn! {
-        ~{Name::new(format!("交互目录条目{title}"))} InteractionButton GameplaySidebarTab(page)
+        ~{Name::new(format!("交互目录条目{title}"))} InteractionButton @action
         Node { height: px(28), min_width: px(0),
             padding: UiRect::horizontal(px(3)), border: px(1), border_radius: BorderRadius::all(px(3)),
             align_items: AlignItems::Center, justify_content: JustifyContent::Center, overflow: Overflow::clip() }
@@ -37,7 +40,8 @@ pub(super) fn directory() -> impl Scene {
         Children [
             @entry(Page::Portal)-- @entry(Page::Boundary)--
             @entry(Page::MotionTrigger)-- @entry(Page::Locations)--
-            @entry(Page::Variables)-- @entry(Page::Rules)
+            @entry(Page::Variables)-- @entry(Page::Rules)--
+            @button("碰撞管理", bsn! { crate::OpenCollisionSettings }) // 打开共用的工程标签，保留右栏当前工具。
         ]
     }
 }

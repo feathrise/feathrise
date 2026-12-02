@@ -278,17 +278,25 @@ impl Probe {
                 proof["collision_layouts"]["reverse_response_shared"] = true.into();
                 close_tab(world)?
             }
-            // 关闭管理页后，经原属性下拉改变实际摆放记录。
+            // 经属性下拉改变实际摆放记录，再从交互目录打开同一管理页。
             18 => click_text(world, "碰撞层　默认环境 ▼"),
             19 => click_text(world, NAME),
             20 => {
-                if Some(record.collision_layer) != self.id {
+                if Some(record.collision_layer) != self.id
+                    || !has_label(world, "碰撞层　验收地板 ▼")
+                {
                     return Ok(false);
                 }
-                click_text(world, "碰撞层　验收地板 ▼")
+                click_text(world, "交互")
             }
-            21 => click_text(world, "管理工程碰撞层…"),
-            22 => click_text(world, "查看引用"),
+            21 => click_text(world, "碰撞管理"),
+            22 => {
+                if !has_label(world, "目标层") || !has_label(world, "✓ 验收地板") {
+                    return Ok(false);
+                }
+                proof["gameplay_sidebar_entry"] = true.into();
+                click_text(world, "查看引用")
+            }
             23 => {
                 if !references_visible(world, record, "✓ 当前场景", proof) {
                     return Ok(false);
