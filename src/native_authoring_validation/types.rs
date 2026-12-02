@@ -54,6 +54,7 @@ pub(super) enum Phase {
     Select,
     Open,
     WaitOpen,
+    WaitTextureScale,
     Text,
     WaitBuffer,
     WaitCommit,

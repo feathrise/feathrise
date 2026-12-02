@@ -139,7 +139,13 @@ fn dispatch_action(
     match action {
         SurfacePresetAction::SelectPreset(index) => select_preset(index, state, editor, registry),
         SurfacePresetAction::Create => create_preset(state, workspace, registry),
-        SurfacePresetAction::EditSelected => edit_selected(state, workspace, editor, registry),
+        SurfacePresetAction::EditSelected | SurfacePresetAction::EditTextureScale => {
+            edit_selected(state, workspace, editor, registry)?;
+            if action == SurfacePresetAction::EditTextureScale {
+                switch_section(state, workspace, SurfaceSection::Mapping)?;
+            }
+            Ok(())
+        }
         SurfacePresetAction::DeleteSelected => delete_selected(state, editor, registry),
         SurfacePresetAction::ActivateTab(id) => activate_tab(state, workspace, id, windows),
         SurfacePresetAction::CloseTab(id) => {
@@ -169,6 +175,24 @@ fn dispatch_action(
                 SurfaceProjection::WorldXz => SurfaceProjection::Triplanar,
                 SurfaceProjection::Triplanar => SurfaceProjection::WorldXz,
             };
+            touch(state, workspace);
+            Ok(())
+        }
+        SurfacePresetAction::ShrinkTexture | SurfacePresetAction::EnlargeTexture => {
+            if state.busy() {
+                return Err("地表预设正在保存，请在采用完成后调整纹理缩放".to_owned());
+            }
+            let draft = state
+                .active_draft_mut(workspace.active_tab)
+                .ok_or_else(|| "请先打开一个地表预设标签".to_owned())?;
+            let factor = if action == SurfacePresetAction::EnlargeTexture {
+                2.0
+            } else {
+                0.5
+            };
+            // 米数越大，单张纹理覆盖越宽。按钮和精确输入沿用同一个草稿字段与数值校验。
+            let meters = draft.descriptor.tile_meters * factor;
+            commit_number(&mut draft.descriptor, SurfacePresetField::TileMeters, meters)?;
             touch(state, workspace);
             Ok(())
         }
@@ -602,6 +626,14 @@ fn commit_field(
     let number = value
         .parse::<f32>()
         .map_err(|error| format!("数值格式无效：{error}"))?;
+    commit_number(descriptor, field, number)
+}
+
+fn commit_number(
+    descriptor: &mut SurfacePresetDescriptor,
+    field: SurfacePresetField,
+    number: f32,
+) -> Result<(), String> {
     if !number.is_finite() {
         return Err("PBR 数值必须有限".to_owned());
     }

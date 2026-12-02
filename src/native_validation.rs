@@ -128,10 +128,15 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         // 旧分离管理器已随原型归档。本轮只验证当前作者实例和保存后普通游戏，
         // 不再以历史管理器的截图冒充正式同窗口工程管理验收。
         let mut roots = Vec::new();
-        for label in ["独立工程 A", "独立工程 B"] {
+        let validation_name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").ok();
+        for (label, suffix) in [("独立工程 A", "A"), ("独立工程 B", "B")] {
+            // 双工程保留各自的名称后缀，方便用窗口标题确认本轮夹具。
+            let name = validation_name
+                .as_ref()
+                .map_or_else(|| label.to_owned(), |name| format!("{name}-{suffix}"));
             let root = project_template::create_with_control(
                 &work.join(label),
-                label,
+                &name,
                 &repository,
                 &control,
             )?;
