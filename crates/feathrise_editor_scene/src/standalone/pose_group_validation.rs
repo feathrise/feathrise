@@ -87,7 +87,6 @@ struct Probe {
     started: Instant,
     click: Option<(DVec2, u8)>,
     drag: Option<(DVec2, DVec2, u8)>,
-    pulse: Option<Entity>,
     initial_clips: Option<usize>,
     tracks: Option<Tracks>,
     arm_scale_factor: f32,
@@ -125,7 +124,6 @@ pub fn install(app: &mut App, output: PathBuf, assets: PathBuf, model: &'static 
         started: Instant::now(),
         click: None,
         drag: None,
-        pulse: None,
         initial_clips: None,
         tracks: None,
         arm_scale_factor: 1.0,
@@ -139,9 +137,6 @@ pub fn install(app: &mut App, output: PathBuf, assets: PathBuf, model: &'static 
 
 fn drive(world: &mut World) {
     world.resource_scope(|world, mut probe: Mut<Probe>| {
-        if let Some(pulse) = probe.pulse.take() {
-            let _ = world.despawn(pulse);
-        }
         let result = if probe.started.elapsed() > Duration::from_secs(120) {
             Err(format!(
                 "姿势组验收超时于 {:?}，目标时间 {}，已发布 {:?}，树已就绪 {}，右栏 {:?}：{}",
@@ -156,13 +151,25 @@ fn drive(world: &mut World) {
         match result {
             Ok(false) => {}
             Ok(true) => finish(world, &probe, probe.report.clone()),
-            Err(error) => finish(
-                world,
-                &probe,
-                json!({
-                    "passed":false,"phase":format!("{:?}",probe.phase),"error":error
-                }),
-            ),
+            Err(error) => {
+                // 报告区分「尚未写入目标姿势」和「目标按钮被滚动视区裁剪」，保留原验收条件。
+                let action = match probe.phase {
+                    Phase::Undo => Some(Action::Undo),
+                    Phase::Redo => Some(Action::Redo),
+                    Phase::Save => Some(Action::Save),
+                    _ => None,
+                };
+                let button = action.and_then(|action| bridge::original_button_state(world, action))
+                    .map(|(entity, enabled)| json!({"enabled":enabled,"center_visible":ui_visible(world,entity)}));
+                let pair = probe.tracks.as_ref().and_then(|tracks| {
+                    let (hips, arm) = tracks.keys(world).ok()?;
+                    Some(json!({"hips_times":hips.iter().map(|key| key.time).collect::<Vec<_>>(),
+                        "arm_times":arm.iter().map(|key| key.time).collect::<Vec<_>>(),
+                        "matches_expected":tracks.has_pair(world)}))
+                });
+                finish(world, &probe, json!({"passed":false,"phase":format!("{:?}",probe.phase),
+                    "error":error,"history_button":button,"pose_keys":pair}));
+            }
         }
     });
 }
@@ -239,13 +246,19 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
             }
         }
         Phase::OpenCreateMenu => {
-            // 文件属性把唯一的新建动画按钮放在「⋯」中，先完成真实菜单点击。
-            let clicked = if let Some((position, _)) = probe.click {
+            // 由公共属性视口打开新建动画入口，先完成已经发出的窗口点击。
+            let opened = if let Some((position, _)) = probe.click {
                 click_at(world, probe, position)?
-            } else if let Some(button) = viewport_more_button(world) {
+            } else if bridge::original_button(world, Action::CreateClip).is_some() {
+                true
+            } else if bridge::input_ready(world) && let Some(button) = viewport_more_button(world) {
                 click_entity(world, probe, button)?
-            } else { false };
-            if clicked { probe.phase = Phase::Create; }
+            } else {
+                false
+            };
+            if opened {
+                probe.phase = Phase::Create;
+            }
         }
         Phase::Create => {
             // 文件可自带片段；只在本轮通过真实按钮追加的新片段上插帧。
@@ -295,14 +308,14 @@ fn advance(world: &mut World, probe: &mut Probe) -> Result<bool, String> {
                 return Ok(false);
             }
             let tracks = probe.tracks.as_ref().unwrap();
-            probe.pulse = Some(bridge::select_channel(
+            bridge::select_channel(
                 world,
                 KeyIdentity {
                     clip: tracks.clip,
                     channel: tracks.arm_channel,
                     key: 0,
                 },
-            )?);
+            )?;
             probe.phase = Phase::SetArm;
         }
         Phase::SetArm => {

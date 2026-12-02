@@ -1,17 +1,19 @@
 //! 动作表固定预算、跨页完整可达及数字输入身份的真实ECS回归。
 
 use feathrise_editor_animation::test_support::{
-    AnimationAction, AnimationButton, AnimationChannelButton, AnimationKeyButton,
+    AnimationAction, AnimationButton,
     AnimationNumericField, AnimationNumericInput, AnimationPanel, AnimationPoseToolbar,
     install_ui, panel, pose_toolbar,
 };
 use feathrise_editor_animation_model::{
-    constants::{CHANNEL_SLOTS, KEY_SLOTS},
+    constants::CHANNEL_SLOTS,
+    host::AnimationHost, media::{AssetPreviewContent, AssetPreviewPhase, AssetPreviewState, AssetPreviewWorkspace},
     data::AnimationDocument,
     resources::{AnimationEditorState, Session},
 };
 use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce, prelude::*};
 use feathrise_editor_ui::{
+    animation_timeline::{Channels, KEY_SLOTS, panel::{self as common, Action, Host, Lane, Marker, PanelState, RowId}},
     ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick, NumericInputDisabled,
     NumericInputSetValue, NumericInputValue, NumericValue,
 };
@@ -31,7 +33,7 @@ impl Source {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("动作.glb");
-        // 九条通道、各35键，同时跨越8通道和32关键帧两个固定池边界。
+        // 九条骨骼通道各有35个键，按实际视区翻页和平移后应能到达每个键。
         let mut binary = Vec::new();
         for index in 0..35 {
             binary.extend_from_slice(&(index as f32 / 30.0).to_le_bytes());
@@ -92,12 +94,21 @@ impl Drop for Source {
     }
 }
 
-fn fixture() -> App {
+fn select_source(app: &mut App, source: &Source) {
+    let asset = source.0.file_name().unwrap().to_string_lossy().into_owned();
+    app.insert_resource(AnimationHost { open: true, sidebar_assets_visible: true, asset_root: source.0.parent().unwrap().into(),
+        selected_asset: Some(asset.clone()), ..default() }).init_resource::<AssetPreviewWorkspace>()
+        .insert_resource(AssetPreviewState { selected_path: Some(asset), content: AssetPreviewContent::Model {
+            handle: Handle::default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready }, ..default() });
+}
+
+fn fixture(source: &Source) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
         bevy::scene::ScenePlugin,
+        feathrise_editor_ui::EditorButtonInputPlugin,
     ))
     .init_asset::<Font>()
     .init_asset::<Image>() // 原工具栏复用的移动、旋转图标在精简夹具也需要资源类型。
@@ -105,7 +116,15 @@ fn fixture() -> App {
     .init_resource::<ActiveNumericInput>()
     .init_resource::<ActiveNumericInputScrub>()
     .add_message::<NumericInputSetValue>();
+    select_source(&mut app, source);
     install_ui(&mut app);
+    // 轻量 ECS 夹具为真实公共行池提供可复现的逻辑尺寸。
+    app.add_systems(PreUpdate, |mut nodes: Query<(&mut ComputedNode, Has<Channels>), Or<(With<Channels>, With<Lane>)>>| {
+        for (mut node, list) in &mut nodes {
+            node.size = Vec2::new(560.0, if list { CHANNEL_SLOTS as f32 * 24.0 } else { 24.0 });
+            node.inverse_scale_factor = 1.0;
+        }
+    });
     app.world_mut()
         .run_system_once::<_, (), _>(panel.spawn())
         .unwrap();
@@ -142,12 +161,9 @@ fn apply_values(app: &mut App) {
 #[test]
 fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
     let source = Source::new();
-    let mut app = fixture();
-    assert_eq!(count::<AnimationChannelButton>(&mut app), CHANNEL_SLOTS);
-    assert_eq!(
-        count::<AnimationKeyButton>(&mut app),
-        CHANNEL_SLOTS * KEY_SLOTS
-    );
+    let mut app = fixture(&source);
+    app.update();
+    assert_eq!(count::<common::Row>(&mut app), 0);
     let panel = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationPanel>>()
@@ -158,7 +174,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         Display::None
     );
     app.update();
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 4);
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 5);
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()
@@ -171,6 +187,9 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
     );
     app.insert_resource(source.state());
     app.update();
+    app.update();
+    assert_eq!(count::<common::Row>(&mut app), CHANNEL_SLOTS);
+    assert_eq!(count::<Marker>(&mut app), CHANNEL_SLOTS * KEY_SLOTS);
     apply_values(&mut app);
     assert_eq!(
         app.world().get::<Node>(panel).unwrap().display,
@@ -179,7 +198,8 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
     assert!(
         fields
             .iter()
-            .all(|entity| app.world().get::<NumericInputDisabled>(*entity).is_none())
+            .all(|entity| app.world().get::<NumericInputDisabled>(*entity).is_some() ==
+                (app.world().get::<AnimationNumericInput>(*entity).unwrap().field == AnimationNumericField::MorphWeight))
     );
     let entity_count = app.world().entities().len();
     let mut reached = std::collections::HashSet::new();
@@ -194,14 +214,16 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
                 state.changed();
             }
             app.update();
+            app.update(); // 尾页经公共视口贴到末尾后，再核对该页实际采用的标记。
             let world = app.world_mut();
-            for (marker, node) in world.query::<(&AnimationKeyButton, &Node)>().iter(world) {
-                if node.display == Display::Flex {
-                    reached.insert((marker.channel.unwrap(), marker.index.unwrap()));
+            let rows: Vec<_> = world.get::<PanelState>(panel).unwrap().rows.iter().map(|row| row.id).collect();
+            for (marker, node) in world.query::<(&Marker, &Node)>().iter(world) {
+                if node.display == Display::Flex && let RowId::Track(channel) = rows[marker.row] {
+                    reached.insert((channel, marker.index.unwrap()));
                 }
             }
             assert_eq!(app.world().entities().len(), entity_count);
-            assert_eq!(count::<AnimationNumericInput>(&mut app), 4);
+            assert_eq!(count::<AnimationNumericInput>(&mut app), 5);
         }
     }
     assert_eq!(
@@ -237,7 +259,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
 #[test]
 fn animation_ui_read_only_disables_authoring_but_keeps_playback_and_key_navigation() {
     let source = Source::new();
-    let mut app = fixture();
+    let mut app = fixture(&source);
     let mut state = source.state();
     std::sync::Arc::make_mut(&mut state.current_mut().unwrap().document).read_only = true;
     app.insert_resource(state);
@@ -254,20 +276,26 @@ fn animation_ui_read_only_disables_authoring_but_keeps_playback_and_key_navigati
         .iter(world)
     {
         match marker.action {
-            AnimationAction::InsertKey
-            | AnimationAction::DeleteKey
-            | AnimationAction::CycleInterpolation
+            AnimationAction::CycleInterpolation
             | AnimationAction::Save => assert!(disabled),
-            AnimationAction::TogglePlayback | AnimationAction::NextKey => assert!(!disabled),
             _ => {}
         }
     }
+    let mut found = 0;
+    for (owner, button, disabled) in world.query::<(&Host, &common::Button, Has<bevy::ui::InteractionDisabled>)>().iter(world) {
+        if *owner == Host::Glb && matches!(button.0, Action::Play | Action::NextKey | Action::InsertKey | Action::DeleteKeys) {
+            assert_eq!(disabled, matches!(button.0, Action::InsertKey | Action::DeleteKeys),
+                "只读来源应保留浏览并禁用写按钮 {:?}", button.0);
+            found += 1;
+        }
+    }
+    assert_eq!(found, 4);
 }
 
 #[test]
 fn animation_ui_rebinding_cancels_old_click_and_only_replaces_numeric_buffer_on_identity_change() {
     let source = Source::new();
-    let mut app = fixture();
+    let mut app = fixture(&source);
     app.insert_resource(source.state());
     app.update();
     apply_values(&mut app);
@@ -290,7 +318,7 @@ fn animation_ui_rebinding_cancels_old_click_and_only_replaces_numeric_buffer_on_
     );
     let button = app
         .world_mut()
-        .query_filtered::<Entity, With<AnimationKeyButton>>()
+        .query_filtered::<Entity, With<common::Button>>()
         .iter(app.world())
         .next()
         .unwrap();
@@ -300,9 +328,13 @@ fn animation_ui_rebinding_cancels_old_click_and_only_replaces_numeric_buffer_on_
     app.world_mut()
         .resource_mut::<ActiveNumericInputScrub>()
         .entity = Some(input);
-    app.world_mut()
-        .resource_mut::<AnimationEditorState>()
-        .changed();
+    {
+        // 文档替换应清除已绑定的按钮，数值输入同帧按会话修订结束。
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = state.current_mut().unwrap();
+        session.document = std::sync::Arc::new((*session.document).clone());
+        state.changed();
+    }
     app.update();
     assert_eq!(
         app.world().resource::<ActiveNumericInputScrub>().entity,
@@ -339,6 +371,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         (960_u32, 640_u32, "wide", false),
         (336, 900, "narrow", false),
         (960, 640, "combined", true),
+        (760, 640, "docked", false),
     ] {
         let mut app = App::new();
         app.add_plugins(
@@ -362,6 +395,16 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         .add_plugins(feathrise_editor_ui::EditorUiPlugin)
         .insert_resource(feathrise_editor_ui::EditorPalette::neutral_gray())
         .insert_resource(source.state());
+        select_source(&mut app, &source);
+        if name == "docked" {
+            use feathrise_editor_animation_model::media::{AssetPreviewModelTarget, ExpandedAssetPreview};
+            use feathrise_editor_core::PresetWorkspaceTab;
+            app.world_mut().resource_mut::<AnimationHost>().tab = PresetWorkspaceTab::AssetPreview;
+            app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
+                id: 1, path: "动作.glb".into(), return_tab: PresetWorkspaceTab::Scene, target: AssetPreviewModelTarget::Scene0,
+                view: default(), image: default(), snapping: default(), framed: false, audio_position: 0., restore_cursor: 0,
+            });
+        }
         install_ui(&mut app);
         app.finish();
         app.cleanup();
@@ -423,7 +466,10 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             node.left = px(12);
             node.top = px(12);
             node.width = px((width - 24) as f32);
-            if formal_parent {
+            if name == "docked" {
+                use feathrise_editor_core::animation_timeline::{DEFAULT_DOCK_HEIGHT, SPLITTER_HEIGHT};
+                node.height = px(DEFAULT_DOCK_HEIGHT - SPLITTER_HEIGHT);
+            } else if formal_parent {
                 // 使用正式侧栏预览父布局，保留标题、导航及画布。
                 node.height = px((height - 24) as f32);
                 node.min_height = px(0);
@@ -452,6 +498,26 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
         let size = app.world().get::<ComputedNode>(panel).unwrap().size();
+        let world = app.world_mut();
+        let rows = world.query_filtered::<&ComputedNode, With<Channels>>().single(world).unwrap().size().y;
+        assert!(rows >= feathrise_editor_core::animation_timeline::ROW_HEIGHT * 2.,
+            "{name}动画面板需要保留骨骼及其轨道两行，当前 {rows} 像素");
+        let mut summaries = 0;
+        for (text, node, layout) in world.query::<(&Text, &ComputedNode, &bevy::text::TextLayoutInfo)>().iter(world) {
+            if text.starts_with("动作 1/1") || text.starts_with("时长 ") {
+                let lines = layout.glyphs.iter().map(|glyph| glyph.line_index + 1).max().unwrap_or_default();
+                assert!(node.size().x >= 72. && lines > 0 && lines <= if name == "narrow" { 4 } else { 1 },
+                    "{name}片段摘要文字应按实际栏宽换行：{text:?}，宽 {}，共 {lines} 行", node.size().x);
+                summaries += 1;
+            }
+        }
+        assert_eq!(summaries, 2);
+        if name == "docked" {
+            let (undo, transform, clip) = world.query::<(&AnimationButton, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>()
+                .iter(world).find(|(button, _, _)| button.action == AnimationAction::Undo).unwrap();
+            assert!(clip.is_none_or(|clip| clip.contains_point(transform.affine().translation)),
+                "默认时间轴高度应能直接点到历史按钮 {:?}", undo.action);
+        }
         assert!(
             size.y > 250.0 && size.y < height as f32 - 24.0,
             "{name}正式动画表高度溢出：{size:?}"
@@ -492,7 +558,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         {
             let world = app.world_mut();
             for (marker, node) in world
-                .query::<(&AnimationNumericInput, &ComputedNode)>()
+                .query_filtered::<(&AnimationNumericInput, &ComputedNode), Without<NumericInputDisabled>>()
                 .iter(world)
             {
                 assert!(

@@ -67,9 +67,9 @@ pub enum EditorCommand {
     },
     SceneMotionChanged {
         clip_id: String,
-        placement_id: String,
-        before: Option<super::scene_motion::SceneMotionTrack>,
-        after: Option<super::scene_motion::SceneMotionTrack>,
+        /// 一次框选可修改多个摆放。历史与当前草稿共享完整轨道表，整笔撤销只交换指针。
+        before: Arc<Vec<Arc<super::scene_motion::SceneMotionTrack>>>,
+        after: Arc<Vec<Arc<super::scene_motion::SceneMotionTrack>>>,
     },
     SceneMotionTimingChanged {
         clip_id: String,

@@ -1,4 +1,4 @@
-//! 播放、时间轴定位与关键帧事务；固定槽身份在输入前复验，数值一次提交形成一条历史。
+//! GLB 作者命令、姿势及数值提交；曲线写入沿用同一份会话历史。
 
 use feathrise_editor_animation_model::{
     host::AnimationHost,
@@ -21,7 +21,6 @@ pub(super) fn input(
     mut state: ResMut<AnimationEditorState>,
     mut selection: Option<ResMut<GlbTreeSelection>>,
     buttons: Query<(&AnimationButton, &EditorButtonClick, Option<&MorphTrackTarget>), Changed<EditorButtonClick>>,
-    channels: Query<(&AnimationChannelButton, &EditorButtonClick, Has<feathrise_editor_ui::animation_timeline::ChannelDisclosure>), Changed<EditorButtonClick>>,
     fields: Query<&AnimationNumericInput>,
 ) {
     let host = &context.host;
@@ -106,7 +105,7 @@ pub(super) fn input(
         }
     }
     if !available {
-        state.mouse_owned = state.drag.take().is_some() || state.gesture.take().is_some();
+        state.mouse_owned = state.drag.take().is_some() || state.timeline_held;
         return;
     }
     if context.guard.blocked()
@@ -191,34 +190,7 @@ pub(super) fn input(
             break;
         }
     }
-    for (button, click, disclosure) in &channels {
-        if !click.is_clicked() || button.binding != state.revision {
-            continue;
-        }
-        let tool = state.pose_tool;
-        if let Some(node) = button.group
-            && let Some(session) = state.current_mut()
-        {
-            if disclosure { session.toggle_group(node); }
-            else {
-                session.select_channel_row(node, None);
-                session.select_tool_channel(tool);
-            }
-            state.changed();
-            state.mouse_owned = true;
-        } else if !disclosure && let Some(index) = button.index
-            && let Some(session) = state.current_mut()
-        {
-            let node = session.document.clips[session.clip].channels[index].node;
-            session.select_channel_row(node, Some(index));
-            state.changed();
-            state.mouse_owned = true;
-        }
-        if !disclosure && let Some(selection) = selection.as_deref_mut() {
-            selection.inspect_animation_node(&state);
-        }
-        break;
-    }
+
 }
 
 fn key_at(channel: &Channel, time: f32) -> Option<&Keyframe> {
@@ -360,12 +332,6 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 | PasteKeys
                 | PreviousClip
                 | NextClip
-                | FirstFrame
-                | PreviousFrame
-                | NextFrame
-                | LastFrame
-                | PreviousKey
-                | NextKey
                 | TogglePlayback
         ) {
             state.status = "请先插入或还原临时姿势".into();
@@ -414,12 +380,6 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             } else {
                 state.enter_animation_edit();
             }
-        }
-        FitTimeline => {
-            super::timeline::navigate(state, |view, duration, fps| view.fit(duration, fps));
-        }
-        ZoomIn | ZoomOut => {
-            super::timeline::zoom(state, if action == ZoomIn { 1.0 } else { -1.0 }, 0.5);
         }
         PreviousBone | NextBone => {
             let tool = state.pose_tool;
@@ -523,60 +483,6 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             state.playing = !state.playing;
         }
         ToggleLoop => state.looping = !state.looping,
-        ToggleFps => {
-            state.fps = if state.fps == 30 { 60 } else { 30 };
-            state.changed();
-        }
-        CycleSpeed => {
-            state.speed = if state.speed < 0.75 {
-                1.0
-            } else if state.speed < 1.5 {
-                2.0
-            } else {
-                0.5
-            }
-        }
-        FirstFrame | PreviousFrame | NextFrame | LastFrame => {
-            let at = match action {
-                FirstFrame => 0.0,
-                LastFrame => duration,
-                PreviousFrame => state.position() - 1.0 / state.fps as f32,
-                _ => state.position() + 1.0 / state.fps as f32,
-            };
-            state.seek(at);
-            state.playing = false;
-        }
-        PreviousKey | NextKey => {
-            if let Some(session) = state.current_mut()
-                && let Some(channel) = session.channel.and_then(|index| {
-                    session
-                        .document
-                        .clips
-                        .get(session.clip)?
-                        .channels
-                        .get(index)
-                })
-                && !channel.keys.is_empty()
-            {
-                let index = match (action, session.key) {
-                    (PreviousKey, Some(index)) => index.saturating_sub(1),
-                    (PreviousKey, None) => channel.keys.len() - 1,
-                    (_, Some(index)) => (index + 1).min(channel.keys.len() - 1),
-                    _ => 0,
-                };
-                session.key = Some(index);
-                session.position = channel.keys[index].time;
-                session.selected =
-                    super::types::KeySelection::single(session.channel.unwrap(), session.position);
-                if session.position < session.window_start
-                    || session.position > session.window_start + session.window_span
-                {
-                    session.window_start = (session.position - session.window_span * 0.5).max(0.0);
-                }
-            }
-            state.playing = false;
-            state.changed();
-        }
         PreviousClip | NextClip => {
             if let Some(session) = state.current_mut() {
                 let count = session.document.clips.len();
@@ -599,17 +505,6 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             // 浏览内嵌片段只换播放内容。真实文件选片段和新建流程负责授权。
             state.return_to_animation_preview();
             state.playing = false;
-            state.changed();
-        }
-        PreviousChannelPage | NextChannelPage => {
-            if let Some(s) = state.current_mut() {
-                let count = s.tree_len();
-                s.page = if action == PreviousChannelPage {
-                    s.page.saturating_sub(s.page_size)
-                } else {
-                    s.page.saturating_add(s.page_size).min(count.saturating_sub(s.page_size))
-                };
-            }
             state.changed();
         }
         Save => {

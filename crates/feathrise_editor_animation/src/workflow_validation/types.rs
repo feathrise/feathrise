@@ -56,6 +56,7 @@ pub enum AnimationCommand {
     InsertKey,
     FirstFrame,
     NextFrame,
+    PreviousKey,
     NextKey,
     Undo,
     Redo,

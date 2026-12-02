@@ -20,7 +20,7 @@ use feathrise_editor_ui::{
 use plot::Plot;
 
 // 绘图采样与原时间轴的图形槽同量级；完整轨道仍按当前秒制窗口二分采样。
-const SEGMENTS: usize = super::components::KEY_SLOTS;
+const SEGMENTS: usize = feathrise_editor_ui::animation_timeline::KEY_SLOTS;
 #[derive(Component, Clone, Copy)]
 enum ButtonKind {
     Toggle,
@@ -138,7 +138,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             input
-                .after(super::timeline::input)
+                .after(super::timeline::apply)
                 .in_set(AnimationSystems::Input)
                 .in_set(feathrise_editor_core::SceneEditorSystemSet::Input),
         )

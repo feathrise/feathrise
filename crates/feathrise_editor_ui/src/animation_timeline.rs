@@ -5,6 +5,7 @@ use feathrise_editor_core::{FONT_PATH, animation_timeline::{DEFAULT_DOCK_HEIGHT,
 use crate::{InteractionButton, UiInteraction, colors, metrics};
 
 mod dock_input;
+pub mod panel;
 mod resources;
 mod view_input;
 pub use dock_input::TimelineDockInputPlugin;
@@ -21,6 +22,7 @@ pub struct DockTarget {
 }
 
 pub const KEY_SLOTS: usize = 64;
+const TICK_WIDTH: f32 = 34.0;
 
 /// 两种作者工作台使用同一套分组符号和通道缩进。
 pub fn disclosure_text(expanded: bool) -> &'static str {
@@ -134,10 +136,10 @@ pub fn channel_caption_controls(disclosure: impl Scene, name: impl Scene) -> imp
     }
 }
 
-/// 两侧按视口高度维护可见行池，固定工具栏与帧尺不进入滚动容器。
+/// 至少展示一个对象组和一条子轨。停靠区和按内容定高的侧栏都能从这里取得首屏行池。
 pub fn channels() -> impl Scene {
     bsn! { Channels TimelineViewInput::default() ScrollPosition::default() RelativeCursorPosition::default()
-        Node { width: percent(100), min_width: px(0), min_height: px(0),
+        Node { width: percent(100), min_width: px(0), min_height: px(2.0 * ROW_HEIGHT),
             flex_grow: 1.0, flex_basis: px(0), overflow: Overflow::scroll_y() }
     }
 }
@@ -158,15 +160,6 @@ pub fn cursor_time(window_start: f32, window_span: f32, centered_x: f32) -> f32 
     window_start + (centered_x + 0.5) * window_span
 }
 
-/// 定位使用已排序真实键列，不依赖当前分配给菱形控件的可见槽位。
-pub fn nearest_key<T>(keys: &[T], time: f32, tolerance: f32, time_of: impl Fn(&T) -> f32) -> Option<usize> {
-    let right = keys.partition_point(|key| time_of(key) < time);
-    let distance = |index: usize| (time_of(&keys[index]) - time).abs();
-    [right.checked_sub(1), (right < keys.len()).then_some(right)]
-        .into_iter().flatten().filter(|&index| distance(index) <= tolerance)
-        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
-}
-
 pub fn playhead() -> impl Scene {
     bsn! { ~{FocusPolicy::Pass}
         Node { position_type: PositionType::Absolute, left: percent(0), top: px(0),
@@ -182,7 +175,7 @@ pub fn tick_node(index: usize) -> Node {
         position_type: PositionType::Absolute,
         left: if last { Val::Auto } else { percent(index as f32 * 12.5) },
         right: if last { px(0) } else { Val::Auto },
-        top: px(0), bottom: px(0), width: px(34),
+        top: px(0), bottom: px(0), width: px(TICK_WIDTH),
         border: if last { UiRect::right(px(1)) } else { UiRect::left(px(1)) },
         padding: UiRect::horizontal(px(3)),
         justify_content: if last { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
@@ -195,7 +188,7 @@ pub fn key_marker() -> impl Scene {
     bsn! { UiInteraction::default() ~{FocusPolicy::Pass}
         Node { display: Display::None, position_type: PositionType::Absolute,
             left: percent(0), top: px(2), width: px(14), height: px(20),
-            margin: UiRect::left(px(-7)), align_items: AlignItems::Center,
+            margin: UiRect::left(px(-7)), overflow: Overflow::clip_x(), align_items: AlignItems::Center,
             justify_content: JustifyContent::Center }
         BackgroundColor(Color::NONE)
         Children [

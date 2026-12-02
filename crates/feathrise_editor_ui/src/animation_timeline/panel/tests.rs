@@ -1,0 +1,131 @@
+//! 从真实键列命中与按像素抽样是两件事。两个入口必须使用相同的帧位、选择及显示规则。
+
+use super::*;
+
+struct Times(Vec<f32>);
+
+#[test]
+fn ruler_labels_each_integer_frame_once_at_its_clickable_position() {
+    let ticks = |start, span| {
+        let view = Viewport { start, span, page: 0, page_size: 1 };
+        (0..=8).step_by(2).filter_map(|slot| presentation::ruler_tick(view, 30, slot)).collect::<Vec<_>>()
+    };
+    assert_eq!(ticks(0.0, 2.0 / 30.0), [(0.0, 0.0), (1.0, 0.5), (2.0, 1.0)]);
+    let panned = ticks(1.5 / 30.0, 3.0 / 30.0);
+    assert_eq!(panned.iter().map(|&(frame, _)| frame).collect::<Vec<_>>(), [2.0, 3.0, 4.0]);
+    for (frame, position) in panned { assert!((1.5 + position * 3.0 - frame).abs() < 0.00001); }
+}
+
+impl PanelKeys for Times {
+    fn len(&self) -> usize { self.0.len() }
+    fn time(&self, index: usize) -> f32 { self.0[index] }
+    fn selected(&self, index: usize) -> bool { index == 1 }
+}
+
+#[test]
+fn searches_the_complete_sorted_track_and_includes_both_window_edges() {
+    let track = Times((0..1000).map(|n| n as f32 / 2.0).collect());
+    assert_eq!(track.visible(10.0, 11.0), 20..23);
+    assert_eq!(track.nearest(307.49, 0.1), Some(615));
+    assert_eq!(track.nearest(307.2, 0.1), None);
+    assert_eq!(Times(vec![]).nearest(0.0, 1.0), None);
+}
+
+#[test]
+fn key_navigation_uses_the_playhead_across_active_tracks_even_outside_the_page() {
+    let mut viewport = Viewport { start: 2.0, span: 1.0, page: 5, page_size: 4 };
+    let tracks = [(0, &[1.0, 2.5, 9.0][..]), (1, &[2.0, 4.0][..])];
+    assert_eq!(step_to_key(false, 2.5, &mut viewport, tracks, |time| *time), Some((1, 0, 2.0)));
+    assert_eq!(viewport.start, 2.0);
+    assert_eq!(step_to_key(true, 2.5, &mut viewport, tracks, |time| *time), Some((1, 1, 4.0)));
+    assert_eq!(viewport.start, 3.5);
+    assert_eq!(step_to_key(true, 9.0, &mut viewport, tracks, |time| *time), None);
+    assert_eq!(viewport.page, 5);
+}
+
+#[test]
+fn navigation_uses_the_current_documents_fps_and_last_page() {
+    use Action::*;
+    let mut state = PanelState { duration: 4.0, position: 0.49, fps: 30,
+        viewport: Viewport { start: 0.4, span: 0.6, page: 3, page_size: 5 }, row_count: 11,
+        controls: vec![(PreviousFrame, true), (NextFrame, true), (NextPage, true), (Fit, true), (Fps, true), (Speed, true)],
+        ..default() };
+    assert_eq!(state.action_command(PreviousFrame), Some(Command::Seek(14.0 / 30.0)));
+    assert_eq!(state.action_command(NextFrame), Some(Command::Seek(16.0 / 30.0)));
+    assert_eq!(state.action_command(NextPage), Some(Command::SetViewport(Viewport { page: 6, ..state.viewport })));
+    assert_eq!(state.action_command(Fit), Some(Command::SetViewport(Viewport { start: 0.0, span: 4.0, ..state.viewport })));
+    assert_eq!(state.action_command(Fps), Some(Command::SetFps(60)));
+    state.fps = 60;
+    assert_eq!(state.action_command(Fps), Some(Command::SetFps(30)));
+    assert_eq!(state.action_command(NextFrame), Some(Command::Seek(30.0 / 60.0)));
+    for (current, next) in [(0.5, 1.0), (1.0, 2.0), (2.0, 0.5)] {
+        state.speed = current;
+        assert_eq!(state.action_command(Speed), Some(Command::SetSpeed(next)));
+    }
+    state.can_seek = false;
+    assert_eq!(state.action_command(NextFrame), None);
+    assert_eq!(state.action_command(InsertKey), None);
+}
+
+#[test]
+fn both_hosts_change_marker_width_only_when_density_changes() {
+    let mut app = App::new();
+    app.add_systems(Update, presentation::markers);
+    let mut tracks = Vec::new();
+    for host in [Host::Scene, Host::Glb] {
+        let track = Times(vec![0.0, 1.0, 2.0]);
+        app.world_mut().spawn((host, PanelState {
+            identity: Some(7), viewport: Viewport::new(2.0, 30), rows: vec![PanelRow {
+                id: RowId::Track(4), label: String::from("位置"), expanded: None, selected: true, selectable: true,
+                keys: Some(Arc::new(track)),
+            }], ..default()
+        }));
+        let lane = app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {
+            size: Vec2::new(400.0, 24.0), inverse_scale_factor: 1.0, ..default()
+        })).id();
+        let marker = app.world_mut().spawn((host, Marker { row: 0, slot: 0, time: None, index: None },
+            Node::default(), children![TextColor::default()])).id();
+        tracks.push((lane, marker));
+    }
+    let geometry = |app: &App, id: Entity| {
+        let node = app.world().entity(id).get_ref::<Node>().unwrap();
+        (node.width, node.last_changed())
+    };
+    app.update();
+    let wide: Vec<_> = tracks.iter().map(|&(_, id)| geometry(&app, id)).collect();
+    assert!(wide.iter().all(|g| g.0 == px(14)));
+    app.update();
+    for (&(_, id), &expected) in tracks.iter().zip(&wide) { assert_eq!(geometry(&app, id), expected); }
+    let (lane, id) = tracks[0];
+    app.world_mut().get_mut::<ComputedNode>(lane).unwrap().size.x = 14.0;
+    app.update();
+    let dense = geometry(&app, id);
+    assert_eq!(dense.0, px(5));
+    assert_ne!(dense.1, wide[0].1);
+    assert_eq!(geometry(&app, tracks[1].1), wide[1]);
+    app.update();
+    assert_eq!(geometry(&app, id), dense);
+}
+
+#[test]
+fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
+    let mut app = App::new();
+    app.add_systems(Update, presentation::markers);
+    let host = Host::Scene;
+    let mut times: Vec<_> = (0..1000).map(|n| n as f32 / 100_000.0).collect();
+    times.extend([1.4, 2.0]);
+    app.world_mut().spawn((host, PanelState {
+        identity: Some(1), viewport: Viewport::new(2.0, 30),
+        rows: vec![PanelRow { id: RowId::Track(0), label: String::new(), selected: false, selectable: true, expanded: None,
+            keys: Some(Arc::new(Times(times))) }], ..default()
+    }));
+    app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {
+        size: Vec2::new(140.0, 24.0), inverse_scale_factor: 1.0, ..default()
+    }));
+    let markers: Vec<_> = (0..4).map(|slot| app.world_mut().spawn((host,
+        Marker { row: 0, slot, index: None, time: None }, Node::default(), children![TextColor::default()]
+    )).id()).collect();
+    app.update();
+    let times: Vec<_> = markers.iter().map(|&id| app.world().get::<Marker>(id).unwrap().time).collect();
+    assert_eq!(times, [Some(0.0), Some(1.4), Some(2.0), None]);
+}

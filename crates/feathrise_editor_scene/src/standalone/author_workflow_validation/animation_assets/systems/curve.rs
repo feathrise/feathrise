@@ -60,7 +60,7 @@ pub(super) fn advance(
                 if probe.key_selected && state.click.is_none() {
                     check.step = Step::Toggle;
                 } else {
-                    click_animation_button(world, state, bridge::AnimationCommand::NextKey)?;
+                    click_animation_button(world, state, toward_key(&probe))?;
                 }
             }
             Step::Toggle => {

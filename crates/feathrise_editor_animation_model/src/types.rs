@@ -186,32 +186,6 @@ pub struct PoseGesture {
     pub tool: PoseTool,
 }
 
-#[derive(Clone)]
-pub enum TimelineGestureKind {
-    Scrub,
-    Move {
-        selection: KeySelection,
-        delta: f32,
-    },
-    Box {
-        additive: KeySelection,
-        end_row: usize,
-        end_time: f32,
-    },
-}
-
-#[derive(Clone)]
-pub struct TimelineGesture {
-    pub entity: Entity,
-    pub source: PathBuf,
-    pub binding: u64,
-    pub cursor: Vec2,
-    pub time: f32,
-    pub row: usize,
-    pub button: MouseButton,
-    pub kind: TimelineGestureKind,
-}
-
 #[derive(Default)]
 pub struct AnimationView {
     pub visible: bool,
@@ -226,24 +200,14 @@ pub struct AnimationView {
     pub clip_index: usize,
     pub clip_source_index: usize,
     pub clip_count: usize,
-    pub playing: bool,
     pub looping: bool,
-    pub position: f32,
     pub duration: f32,
     pub fps: u32,
     pub speed: f32,
     pub selected_channel: Option<usize>,
-    pub selected_key: Option<usize>,
-    pub channel_count: usize,
-    pub tree_count: usize,
-    pub page: usize,
-    pub page_size: usize,
-    pub rows: Vec<AnimationChannelView>,
     pub key_time: Option<f32>,
     pub key_values: Vec<f32>,
     pub interpolation: String,
-    pub start: f32,
-    pub span: f32,
     pub bone_name: String,
     pub auto_key: bool,
     pub pose_tool: PoseTool,
@@ -251,26 +215,6 @@ pub struct AnimationView {
     pub pose_bones: usize,
     pub model_path: Option<String>,
     pub model_status: String,
-    pub selected: KeySelection,
-    pub move_delta: f32,
-    pub box_selection: Option<(usize, usize, f32, f32)>,
-}
-
-pub struct AnimationChannelView {
-    pub index: Option<usize>,
-    pub group: Option<(usize, bool)>,
-    pub has_children: bool,
-    pub name: String,
-    pub path: String,
-    pub keys: Vec<AnimationKeyView>,
-    pub selected: bool,
-}
-
-pub struct AnimationKeyView {
-    pub index: usize,
-    pub time: f32,
-    pub selected: bool,
-    pub clustered: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]

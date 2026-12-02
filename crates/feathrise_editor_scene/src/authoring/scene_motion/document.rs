@@ -60,6 +60,8 @@ pub struct SceneMotionClipChange {
 
 #[derive(Clone, Default)]
 pub(crate) struct SceneMotionDocument {
+    /// 项目内同一 GLB 草稿共享来源令牌，重开文件后旧操作与剪贴板自动失效。
+    pub(crate) source: Arc<()>,
     clips: Vec<SceneClip>,
     active: Option<usize>,
     directory: ClipDirectory,
@@ -169,6 +171,7 @@ impl SceneMotionDocument {
         let directory = ClipDirectory::from_file(&file, &original, &clips);
         let has_saved_animation = !editable_slots.is_empty() || directory.foreign_count() != 0;
         Ok(Self {
+            source: Arc::new(()),
             clips,
             active,
             file: Some(file),
@@ -314,6 +317,11 @@ impl SceneMotionDocument {
     pub(crate) fn get(&self, placement: &str) -> Option<&SceneMotionTrack> {
         self.active()?.track(placement)
     }
+    pub(crate) fn shared_track(&self, placement: &str) -> Option<Arc<SceneMotionTrack>> {
+        let clip = self.active()?;
+        Some(clip.tracks[clip.find_track(placement).ok()?].clone())
+    }
+    #[cfg(any(test, feature = "validation"))]
     pub(crate) fn get_for(&self, id: &str, placement: &str) -> Option<&SceneMotionTrack> {
         self.clips.get(self.index(id)?)?.track(placement)
     }
@@ -332,45 +340,38 @@ impl SceneMotionDocument {
             .iter()
             .any(|clip| clip.find_track(placement).is_ok())
     }
+    #[cfg(any(test, feature = "validation"))]
     pub(crate) fn replace(&mut self, placement: &str, track: Option<SceneMotionTrack>) {
-        if let Some(index) = self.active {
-            self.replace_at(index, placement, track);
+        let id = self.active_clip_id().expect("夹具片段").to_owned();
+        let (_, before) = self.track_snapshot().unwrap();
+        let mut after = before.clone();
+        let rows = Arc::make_mut(&mut after);
+        let slot = rows.binary_search_by(|row| row.placement_id.as_str().cmp(placement));
+        let track = track.filter(|t| !t.is_empty()).map(|mut row| { row.placement_id = placement.to_owned(); row });
+        match (slot, track) {
+            (Ok(i), Some(row)) => rows[i] = Arc::new(row),
+            (Err(i), Some(row)) => rows.insert(i, Arc::new(row)),
+            (Ok(i), None) => { rows.remove(i); }
+            (Err(_), None) => return,
         }
+        self.replace_tracks(&id, &before, &after).unwrap();
     }
-    pub(crate) fn replace_for(
-        &mut self,
-        id: &str,
-        placement: &str,
-        track: Option<SceneMotionTrack>,
-    ) -> Result<(), String> {
+    /// 关键帧任务、撤销及重做按同一来源交换轨道表。保留相同对象数的编辑不会重排通道树。
+    pub(crate) fn replace_tracks(&mut self, id: &str, expected: &Tracks, replacement: &Tracks) -> Result<(), String> {
         let index = self.require_index(id)?;
-        self.replace_at(index, placement, track);
-        Ok(())
-    }
-    fn replace_at(&mut self, index: usize, placement: &str, track: Option<SceneMotionTrack>) {
         let clip = &mut self.clips[index];
-        let slot = clip.find_track(placement);
-        let existed = slot.is_ok();
-        if let Some(mut track) = track.filter(|track| !track.is_empty()) {
-            // 摆放参数仍是编辑和历史的正式查找身份，写入时让轨道本身持有该身份。
-            if track.placement_id != placement {
-                track.placement_id = placement.to_owned();
-            }
-            let track = Arc::new(track);
-            let tracks = Arc::make_mut(&mut clip.tracks);
-            match slot {
-                Ok(index) => tracks[index] = track,
-                Err(index) => tracks.insert(index, track),
-            }
-        } else if let Ok(index) = slot {
-            Arc::make_mut(&mut clip.tracks).remove(index);
+        if !Arc::ptr_eq(&clip.tracks, expected) {
+            return Err("场景动画已变化，请重新选择关键帧".into());
         }
-        if existed != clip.find_track(placement).is_ok() {
+        if expected.len() != replacement.len() {
             self.track_structure_revision = self.track_structure_revision.wrapping_add(1);
         }
+        clip.tracks = replacement.clone();
         clip.keys_changed = true;
         self.dirty = true;
+        Ok(())
     }
+
 
     fn require_index(&self, id: &str) -> Result<usize, String> {
         self.index(id).ok_or_else(|| "场景动画片段已变化".into())

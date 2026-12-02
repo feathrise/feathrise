@@ -104,7 +104,7 @@ fn form_row(kind: FormKind, inputs: impl Scene) -> impl Scene {
 pub(super) fn scene() -> impl Scene {
     bsn! {
         AnimationWriteControls
-        Node { display: Display::None, width: percent(100), min_width: px(0), flex_wrap: FlexWrap::Wrap,
+        Node { display: Display::None, max_width: percent(100), min_width: px(0), flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::Center, column_gap: px(4), row_gap: px(3) }
         Children [
             @button(Action::Open(FormKind::Rename), "重命名动画")--

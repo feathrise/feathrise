@@ -542,7 +542,11 @@ fn numeric_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
 fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
     use AnimationAction::*;
     let (mut app, _, _) = app_context();
-    app.add_systems(Update, (control::input, drive::drive).chain());
+    crate::install_controls(&mut app);
+    app.add_systems(Update, drive::drive.after(feathrise_editor_animation_model::assembly::AnimationSystems::Input));
+    let lane = crate::test_support::spawn_timeline_track(&mut app, None, Vec2::ZERO);
+    let root = app.world().get::<ChildOf>(lane).unwrap().parent();
+    let next = crate::test_support::action_button(app.world_mut(), root, feathrise_editor_ui::animation_timeline::panel::Action::NextFrame);
     let original = {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         state.seek(0.5);
@@ -556,7 +560,8 @@ fn manual_pose_keeps_two_bones_at_one_frame_and_inserts_one_history_entry() {
         control::action(&mut app.world_mut().resource_mut::<AnimationEditorState>(), action);
         run_until_idle(app);
     };
-    apply(&mut app, NextFrame);
+    app.world_mut().entity_mut(next).insert(EditorButtonClick::triggered());
+    app.update();
     {
         let state = app.world().resource::<AnimationEditorState>();
         let session = state.current().unwrap();
@@ -815,19 +820,19 @@ fn unkeyed_skin_joint_can_be_selected_in_channels_and_keyed_at_the_playhead() {
     clip.channels.retain(|channel| channel.node == 1);
     document.clips.push(clip);
     let (mut app, source, _) = app_context();
-    app.add_systems(Update, (control::input, drive::drive).chain());
-    let binding = {
+    app.add_systems(Update, drive::drive);
+    {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let mut session = Session::new(document);
         session.position = 0.5;
         session.select_node(1);
         assert!(!session.metadata.bones[0].contains(&0), "场景包装节点不是骨骼");
         state.sessions.insert(source, session);
-        let row = state.view().rows.into_iter().find(|row| row.group.is_some_and(|(node, _)| node == 2)).unwrap();
-        assert!(!row.has_children);
-        state.revision
-    };
-    app.world_mut().spawn((AnimationChannelButton { binding, group: Some(2), ..default() }, EditorButtonClick::triggered()));
+        let session = state.current().unwrap();
+        assert!(session.visible_tree_rows().iter().any(|row| matches!(row, ChannelTreeRow::Group {node: 2, ..})));
+        assert!(!session.metadata.channels_by_node[session.clip].contains_key(&2));
+        super::timeline::choose_row(&mut state, feathrise_editor_ui::animation_timeline::panel::RowId::Group(2), false);
+    }
     app.update();
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
@@ -1161,7 +1166,7 @@ fn ordinary_static_models_have_no_animation_panel() {
     assert!(!state.visible(), "普通静态模型也不应生成动画骨架覆盖");
     assert!(!view.visible);
     assert_eq!(view.clip_count, 0);
-    assert!(view.rows.is_empty());
+    assert!(state.current().unwrap().visible_tree_rows().is_empty());
 }
 
 #[test]
@@ -1432,7 +1437,7 @@ fn ordinary_text_focus_blocks_timeline_shortcuts_without_an_ime_guard() {
                 session.window_start = 0.5;
                 session.window_span = 0.25;
             }
-            crate::test_support::spawn_timeline_track(app.world_mut(), None, Vec2::ZERO);
+            crate::test_support::spawn_timeline_track(&mut app, None, Vec2::ZERO);
             let field = if native {
                 app.world_mut().spawn(bevy::text::EditableText::new("Search")).id()
             } else {

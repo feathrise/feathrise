@@ -110,7 +110,8 @@ pub(crate) fn apply_undo_redo(
     domain_state: (Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, Option<Res<crate::authoring::domain_documents::SceneDomainAdapter>>,
         Option<Res<crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,
         Option<ResMut<crate::ui::scene_objects::SceneObjectState>>,
-        Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
+        Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
+        Option<Res<crate::ui::scene_motion::Workbench>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     preview_assets: Res<EditorPreviewAssets>,
@@ -126,7 +127,9 @@ pub(crate) fn apply_undo_redo(
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
     handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
-    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser) = domain_state;
+    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion) = domain_state;
+    // 拖键松手后的异步事务先入历史，紧跟的撤销才能正确作用在本次手势。
+    if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。
     if vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; }
     if session.model_vegetation_busy || session.source_glb_busy { return; } // 后台笔划和源文件修改先完整入栈。
@@ -522,12 +525,9 @@ pub(crate) fn apply_undo_redo(
                         }
                     }
                 }
-                EditorCommand::SceneMotionChanged { clip_id, placement_id, before, after } => {
+                EditorCommand::SceneMotionChanged { clip_id, before, after } => {
                     let (expected, replacement) = if undoing { (after, before) } else { (before, after) };
-                    if draft.motion.clip_name_for(clip_id).is_none() || draft.motion.get_for(clip_id, placement_id) != expected.as_ref() {
-                        return Err("场景动画已变化，无法应用这笔历史".into());
-                    }
-                    draft.motion.replace_for(clip_id, placement_id, replacement.clone())?;
+                    draft.motion.replace_tracks(clip_id, expected, replacement)?;
                 }
                 EditorCommand::SceneMotionTimingChanged { clip_id, before, after } => {
                     let (expected, replacement) = if undoing { (after, before) } else { (before, after) };

@@ -1,0 +1,310 @@
+//! 根据当前宿主的文档投影呈现控件。只读取可见通道与可见关键帧槽，窗口变化不复制动画数据。
+
+use bevy::{prelude::*, ui::InteractionDisabled};
+use feathrise_editor_core::animation_timeline::{ROW_HEIGHT, Viewport, viewport_capacity};
+use crate::{EditorButtonClick, UiInteraction, colors, localization::EditorLocale};
+use crate::animation_timeline::{ChannelContent, ChannelRows, Channels, KEY_SLOTS, TICK_WIDTH, TimelineViewInput, disclosure_text};
+use super::{Action, Button, Command, DragPreview, Host, Lane, Marker, PanelInput, PanelKeys, PanelState, Row, RowButton, Target};
+use super::layout::{self, Caption, ClipSection, Playhead, SelectionBox, Tick};
+use std::borrow::Cow;
+
+fn state_for<'a>(host: &Host, panels: &'a Query<(&Host, &PanelState)>) -> Option<&'a PanelState> {
+    panels.iter().find_map(|(owner, state)| (owner == host).then_some(state))
+}
+
+pub(super) fn prepare_navigation(
+    panels: Query<(&Host, &PanelState, &DragPreview)>,
+    mut lists: Query<(&Host, &mut TimelineViewInput, &ComputedNode)>,
+) {
+    for (host, mut target, node) in &mut lists {
+        let Some((_, state, drag)) = panels.iter().find(|(owner, _, _)| *owner == host) else { continue };
+        target.available = state.identity.is_some();
+        target.identity = state.identity.unwrap_or_default();
+        target.can_start = state.can_start && !drag.holding;
+        target.allow_shortcuts = state.allow_shortcuts && !drag.holding;
+        target.duration = state.duration;
+        target.fps = state.fps;
+        target.rows = state.row_count;
+        let mut viewport = state.viewport;
+        if node.size().y > 0.0 {
+            viewport.page_size = viewport_capacity(node.size().y * node.inverse_scale_factor());
+            viewport.clamp_page(state.row_count);
+        }
+        target.viewport = viewport;
+    }
+}
+
+pub(super) fn adopt_navigation(
+    mut panels: Query<(&Host, &mut PanelState)>,
+    lists: Query<(&Host, &TimelineViewInput)>,
+    mut inputs: MessageWriter<PanelInput>,
+) {
+    for (host, mut state) in &mut panels {
+        let target = lists.iter().find_map(|(owner, target)| (owner == host).then_some(target));
+        state.mouse_owned = target.is_some_and(|target| target.mouse_owned);
+        state.wheel_owned = target.is_some_and(|target| target.wheel_owned);
+        state.held = target.is_some_and(|target| target.panning);
+        if let (Some(identity), Some(target)) = (state.identity, target)
+            && target.available && target.identity == identity && state.viewport != target.viewport
+        {
+            inputs.write(PanelInput { host: *host, identity, command: Command::SetViewport(target.viewport) });
+        }
+    }
+}
+
+pub(super) fn layout_rows(
+    mut commands: Commands, panels: Query<(&Host, &PanelState)>,
+    mut lists: Query<(&Host, &ComputedNode, &mut ScrollPosition), With<Channels>>,
+    mut containers: Query<(Entity, &Host, &mut Node, Has<ChannelRows>), Or<(With<ChannelRows>, With<ChannelContent>)>>,
+    pool: Query<(Entity, &Host, &Row)>,
+) {
+    for (host, node, mut scroll) in &mut lists {
+        let height = node.size().y * node.inverse_scale_factor();
+        let Some(state) = state_for(host, &panels).filter(|s| s.identity.is_some() && height > 0.0) else { continue };
+        let capacity = viewport_capacity(height);
+        let needed = capacity.min(state.row_count);
+        let top = state.viewport.page as f32 * ROW_HEIGHT;
+        if scroll.y != top { scroll.y = top; }
+        for (entity, owner, mut layout, is_rows) in &mut containers {
+            if owner != host { continue; }
+            if is_rows {
+                if layout.top != px(top) { layout.top = px(top); }
+                let mut kept = 0;
+                for (entity, owner, row) in &pool {
+                    if owner != host { continue; }
+                    if row.0 >= needed { commands.entity(entity).despawn(); } else { kept += 1; }
+                }
+                for slot in kept..needed {
+                    commands.spawn_scene(layout::row(*host, slot)).insert(ChildOf(entity));
+                }
+            } else {
+                // 末页保留不足一行的余高，使最后一条通道能完整滚入视口。
+                let padding = (height - capacity as f32 * ROW_HEIGHT).max(0.0);
+                let total = px(state.row_count as f32 * ROW_HEIGHT + padding);
+                if layout.height != total { layout.height = total; }
+            }
+        }
+    }
+}
+
+fn show(node: &mut Mut<Node>, visible: bool) {
+    let display = if visible { Display::Flex } else { Display::None };
+    if node.display != display { node.display = display; }
+}
+
+pub(super) fn controls(
+    mut commands: Commands, panels: Query<(&Host, &PanelState)>,
+    mut buttons: Query<(Entity, &Host, Option<&Button>, Option<&mut RowButton>, &mut Target,
+        &mut EditorButtonClick, &mut Node, &mut Visibility, &UiInteraction, &mut BackgroundColor, Has<InteractionDisabled>)>,
+) {
+    for (entity, host, button, row, mut target, mut click, mut node, mut visibility, interaction, mut color, disabled) in &mut buttons {
+        let Some(state) = state_for(host, &panels) else { continue };
+        let mut binding = Target { identity: state.identity, row: None };
+        let (enabled, selected) = if let Some(Button(action)) = button {
+            let permission = state.controls.iter().find(|(id, _)| id == action);
+            show(&mut node, state.identity.is_some() && permission.is_some());
+            (permission.is_some_and(|&(_, allowed)| allowed), *action == Action::Play && state.playing)
+        } else if let Some(mut button) = row {
+            let data = state.rows.get(button.slot);
+            binding.row = data.map(|row| row.id);
+            if button.row != binding.row { button.row = binding.row; }
+            let visible = data.is_some_and(|row| !button.disclosure || row.expanded.is_some());
+            visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+            (visible && state.can_start && (button.disclosure || data.is_some_and(|row| row.selectable)),
+                data.is_some_and(|row| row.selected))
+        } else { continue };
+        if *target != binding { *target = binding; click.invalidate(); }
+        let enabled = enabled && state.identity.is_some();
+        if enabled == disabled {
+            if enabled { commands.entity(entity).remove::<InteractionDisabled>(); }
+            else { commands.entity(entity).insert(InteractionDisabled); }
+        }
+        let tone = if !enabled { colors::SLOT_BG_DISABLED } else if *interaction == UiInteraction::Pressed {
+            colors::SELECT_BG_PRESSED
+        } else if *interaction == UiInteraction::Hovered { colors::SELECT_BG_HOVER }
+        else if selected { colors::SELECT_BG } else { colors::SLOT_BG };
+        color.set_if_neq(BackgroundColor(tone));
+    }
+}
+
+fn action_label(action: Action, state: &PanelState, locale: EditorLocale) -> Cow<'static, str> {
+    use Action::*;
+    let label = match action {
+        First => "首帧", PreviousFrame => "前帧", Play if state.playing => "暂停", Play => "播放",
+        NextFrame => "后帧", Last => "末帧", PlaybackMode => state.playback_mode,
+        Fps => return format!("{} fps", state.fps).into(), Speed => return format!("{}×", state.speed).into(),
+        PreviousPage => "前通道", NextPage => "后通道", Fit => "适配", ZoomIn => "＋", ZoomOut => "－",
+        PreviousKey => "前键", NextKey => "后键", InsertKey => "插入关键帧", DeleteKeys => "删除关键帧",
+        Copy => "复制", Paste => "粘贴", Undo => "撤销", Redo => "重做",
+    };
+    locale.editor_label(label).into()
+}
+
+/// 帧尺与鼠标定位使用同一整数帧。短片段优先保留首末和中间刻度，每个帧号只出现一次。
+pub(super) fn ruler_tick(view: Viewport, fps: u32, index: usize) -> Option<(f32, f32)> {
+    let fps = fps.max(1) as f32;
+    let start = view.start * fps;
+    let span = view.span * fps;
+    let first = start.ceil();
+    let last = (start + span).floor();
+    if span <= 0.0 || !last.is_finite() || last < first { return None; }
+    let at = |slot: usize| first + ((last - first) * slot as f32 / 8.0).round();
+    let frame = at(index);
+    let show = match index {
+        0 => true,
+        8 => frame != first,
+        4 => frame != first && frame != last,
+        2 | 6 => frame != first && frame != last && frame != at(4),
+        _ => false,
+    };
+    show.then(|| (frame, ((frame - start) / span).clamp(0.0, 1.0)))
+}
+
+pub(super) fn labels(
+    panels: Query<(&Host, &PanelState)>, locale: Option<Res<EditorLocale>>,
+    mut labels: Query<(&Host, &Caption, &mut Text)>,
+) {
+    let locale = locale.as_deref().copied().unwrap_or_default();
+    for (host, label, mut text) in &mut labels {
+        let Some(state) = state_for(host, &panels).filter(|state| state.identity.is_some()) else { continue };
+        let value: Cow<'_, str> = match *label {
+            Caption::Action(action) => action_label(action, state, locale),
+            Caption::Time => format!("{:.0} / {:.0} {}", state.position * state.fps as f32,
+                state.duration * state.fps as f32, locale.editor_label("帧")).into(),
+            Caption::Heading => locale.editor_label("通道 / 关键帧").into(),
+            Caption::Tick(index) => ruler_tick(state.viewport, state.fps, index)
+                .map_or(Cow::Borrowed(""), |(frame, _)| format!("{frame:.0}").into()),
+            Caption::Row(slot, disclosure) => state.rows.get(slot).map_or("", |row| {
+                if disclosure { row.expanded.map_or("", disclosure_text) } else { &row.label }
+            }).into(),
+        };
+        if text.0 != value { text.0 = value.into_owned(); }
+    }
+}
+
+pub(super) fn lanes(
+    panels: Query<(&Host, &PanelState, &DragPreview)>,
+    mut lanes: Query<(&Host, &Lane, &ComputedNode, &mut Target)>,
+    mut geometry: Query<(&Host, &mut Node, Option<&Row>, Option<&SelectionBox>, Option<&Tick>, Has<Playhead>, Has<ClipSection>),
+        Or<(With<Row>, With<SelectionBox>, With<Tick>, With<Playhead>, With<ClipSection>)>>,
+) {
+    for (host, state, drag) in &panels {
+        let mut ruler_width = 0.0;
+        for (owner, lane, node, mut target) in &mut lanes {
+            if owner == host {
+                target.set_if_neq(Target { identity: state.identity, row: lane.0.and_then(|i| state.rows.get(i)).map(|row| row.id) });
+                if lane.0.is_none() { ruler_width = node.size().x * node.inverse_scale_factor(); }
+            }
+        }
+        let ratio = |seconds: f32| (seconds - state.viewport.start) / state.viewport.span;
+        for (owner, mut node, row, selection, tick, playhead, section) in &mut geometry {
+            if owner != host { continue; }
+            if section {
+                show(&mut node, state.identity.is_some());
+            } else if let Some(Row(slot)) = row {
+                show(&mut node, state.identity.is_some() && *slot < state.rows.len());
+            } else if let Some(SelectionBox(slot)) = selection {
+                let area = drag.area.filter(|&(from, to, _, _)| (from.min(to)..=from.max(to)).contains(slot));
+                show(&mut node, area.is_some());
+                if let Some((_, _, start, end)) = area {
+                    let from = ratio(start.min(end)).clamp(0.0, 1.0);
+                    let to = ratio(start.max(end)).clamp(0.0, 1.0);
+                    if node.left != percent(from * 100.0) { node.left = percent(from * 100.0); }
+                    if node.width != percent((to - from) * 100.0) { node.width = percent((to - from) * 100.0); }
+                }
+            } else if let Some(Tick(index)) = tick {
+                let tick = ruler_tick(state.viewport, state.fps, *index);
+                let fits = match *index { 0 => ruler_width > 0.0, 8 => ruler_width >= TICK_WIDTH * 2.0,
+                    4 => ruler_width >= TICK_WIDTH * 4.0, _ => ruler_width >= TICK_WIDTH * 8.0 };
+                show(&mut node, state.identity.is_some() && tick.is_some() && fits);
+                if let Some((_, ratio)) = tick {
+                    if *index == 8 {
+                        let right = percent((1.0 - ratio) * 100.0);
+                        if node.right != right { node.right = right; }
+                    } else {
+                        let left = percent(ratio * 100.0);
+                        if node.left != left { node.left = left; }
+                    }
+                }
+            } else if playhead {
+                let x = ratio(state.position);
+                show(&mut node, state.identity.is_some() && (0.0..=1.0).contains(&x));
+                if node.left != percent(x * 100.0) { node.left = percent(x * 100.0); }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sample { index: usize, width: f32 }
+
+#[derive(Default)]
+pub(super) struct KeyWindow { samples: Vec<Sample>, width: f32 }
+
+impl KeyWindow {
+    fn sample(&mut self, keys: &dyn PanelKeys, view: Viewport, width: f32) {
+        self.width = width;
+        self.samples.clear();
+        let bins = ((width / 14.0) as usize).clamp(1, KEY_SLOTS);
+        let range = keys.visible(view.start, view.start + view.span);
+        let mut index = range.start;
+        let mut first = (index < range.end).then(|| keys.time(index));
+        for bin in 0..bins {
+            let Some(time) = first else { break };
+            // 每个屏幕区间只画一个标记。二分跳过同一区间的密集键，远处的单键始终可见。
+            let edge = view.start + view.span * (bin + 1) as f32 / bins as f32;
+            if bin + 1 < bins && time >= edge { continue; }
+            let next = if bin + 1 == bins { range.end }
+                else if index + 1 < range.end && keys.time(index + 1) < edge {
+                    keys.partition(edge, false).min(range.end)
+                } else { index + 1 };
+            let clustered = next > index + 1;
+            let representative = if index != range.start && next == range.end { next - 1 } else { index };
+            self.samples.push(Sample { index: representative, width: if clustered { 5.0 } else { 14.0 } });
+            index = next;
+            first = (index < range.end).then(|| keys.time(index));
+        }
+    }
+}
+
+pub(super) fn markers(
+    panels: Query<(&Host, &PanelState, &DragPreview)>, lanes: Query<(&Host, &Lane, &ComputedNode)>,
+    mut markers: Query<(&Host, &mut Marker, &mut Node, &Children)>, mut colors: Query<&mut TextColor>,
+    mut windows: Local<Vec<KeyWindow>>,
+) {
+    for (host, state, drag) in &panels {
+        let view = state.viewport;
+        if windows.len() < state.rows.len() { windows.resize_with(state.rows.len(), KeyWindow::default); }
+        for window in &mut windows[..state.rows.len()] { window.samples.clear(); }
+        for (owner, lane, node) in &lanes {
+            if owner != host { continue; }
+            let Some(slot) = lane.0 else { continue };
+            let Some(keys) = state.rows.get(slot).and_then(|row| row.keys.as_ref()) else { continue };
+            let width = node.size().x * node.inverse_scale_factor();
+            if width <= 0.0 { continue; }
+            windows[slot].sample(keys.as_ref(), view, width);
+        }
+        for (owner, mut marker, mut node, children) in &mut markers {
+            if owner != host { continue; }
+            let window = windows[..state.rows.len()].get(marker.row);
+            let sample = window.and_then(|w| w.samples.get(marker.slot));
+            let index = sample.map(|sample| sample.index);
+            let keys = state.rows.get(marker.row).and_then(|row| row.keys.as_ref());
+            let key = keys.zip(index).map(|(keys, index)| (keys.time(index), keys.selected(index)));
+            let time = key.map(|(time, _)| time);
+            if marker.index != index || marker.time != time { marker.index = index; marker.time = time; }
+            show(&mut node, key.is_some() && state.identity.is_some());
+            if let (Some((time, selected)), Some(window), Some(sample)) = (key, window, sample) {
+                let width = sample.width;
+                let half = (width / 2.0 / window.width).min(0.5);
+                let position = time + if selected { drag.delta } else { 0.0 };
+                let left = percent(((position - view.start) / view.span).clamp(half, 1.0 - half) * 100.0);
+                if node.left != left { node.left = left; }
+                if node.width != px(width) { node.width = px(width); node.margin.left = px(-width / 2.0); }
+                if let Some(mut color) = children.first().and_then(|id| colors.get_mut(*id).ok()) {
+                    color.set_if_neq(TextColor(if selected { colors::TEXT_ACCENT } else { colors::TEXT_VALUE }));
+                }
+            }
+        }
+    }
+}

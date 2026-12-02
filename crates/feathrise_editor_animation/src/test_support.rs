@@ -1,14 +1,15 @@
 //! 场景宿主的交互夹具借用原动画系统与控件身份。
 
-use bevy::{ecs::system::IntoSystem, prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_ui::{UiInteraction, animation_timeline::{TimelineLane, TimelineViewInput, TimelineViewRoot}};
+use bevy::{app::{HierarchyPropagatePlugin, PropagateSet}, camera::RenderTarget, ecs::system::IntoSystem,
+    picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
+    prelude::*, ui::{RelativeCursorPosition, UiStack, update::propagate_ui_target_cameras}, window::{PrimaryWindow, WindowRef}};
+use feathrise_editor_ui::{UiInteraction, animation_timeline::{Channels, TimelineLane, TimelineViewInput, TimelineViewRoot, TimelineDockInputPlugin, TimelineViewInputSet, panel::{Host, Lane, PanelState}}};
 use std::any::TypeId;
 
 pub use crate::{
     components::{
-        AnimationAction, AnimationButton, AnimationChannelButton, AnimationKeyButton,
+        AnimationAction, AnimationButton,
         AnimationNumericField, AnimationNumericInput, AnimationPanel, AnimationPoseToolbar,
-        AnimationTrack,
     },
     editing::copy,
     scene::{panel, pose_toolbar},
@@ -19,29 +20,83 @@ pub fn install_controls(app: &mut App) {
 }
 
 pub fn timeline_input_type() -> TypeId {
-    crate::timeline::input.system_type_id()
+    crate::timeline::apply.system_type_id()
 }
 
 /// 公共视区按实际时间轴根和可见轨道分派，轻量夹具也需要这层身份。
-pub fn spawn_timeline_track(world: &mut World, row: Option<usize>, cursor: Vec2) -> Entity {
-    let binding = world.resource::<crate::resources::AnimationEditorState>().revision;
-    let root = world.spawn(TimelineViewRoot).id();
+pub fn spawn_timeline_track(app: &mut App, row: Option<usize>, cursor: Vec2) -> Entity {
+    app.init_resource::<UiScale>()
+        .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
+        .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras))
+        .add_systems(PostUpdate, propagate_ui_target_cameras);
+    let world = app.world_mut();
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next()
+        .unwrap_or_else(|| world.spawn((Window { focused: true, ..default() }, PrimaryWindow)).id());
+    let camera = world.spawn((Camera::default(), RenderTarget::Window(WindowRef::Entity(window)))).id();
+    let root = world.spawn((Host::Glb, PanelState::default(), TimelineViewRoot, Node::default(),
+        UiTargetCamera(camera), InheritedVisibility::VISIBLE, RelativeCursorPosition { cursor_over: true, normalized: Some(cursor) })).id();
     world.spawn((
-        crate::components::AnimationChannels, TimelineViewInput::default(),
+        Host::Glb, Channels, TimelineViewInput::default(),
         ChildOf(root), InheritedVisibility::VISIBLE,
-        ComputedNode { size: Vec2::new(400.0, 48.0), inverse_scale_factor: 1.0, ..default() },
+        ComputedNode { size: Vec2::new(400.0, (row.unwrap_or(0) + 1).max(2) as f32 * 24.0), inverse_scale_factor: 1.0, ..default() },
         RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) },
     ));
-    world.spawn((
-        AnimationTrack { row, binding }, TimelineLane, ChildOf(root), InheritedVisibility::VISIBLE,
+    let lane = world.spawn((
+        Host::Glb, Lane(row), TimelineLane, Node::default(), ChildOf(root), InheritedVisibility::VISIBLE,
+        UiGlobalTransform::from_xy(200.0, 12.0),
         ComputedNode { size: Vec2::new(400.0, 24.0), inverse_scale_factor: 1.0, ..default() },
         RelativeCursorPosition { cursor_over: true, normalized: Some(cursor) },
         UiInteraction::Hovered,
-    )).id()
+    )).id();
+    world.insert_resource(UiStack { partition: vec![0..1], uinodes: vec![lane] });
+    lane
+}
+
+/// 测试直接发送 Bevy 原始指针事件；捕获、排序、命中和松键沿公共输入系统执行。
+fn pointer_event(app: &mut App, lane: Entity, action: PointerAction) {
+    let world = app.world_mut();
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).unwrap();
+    let cursor = world.get::<RelativeCursorPosition>(lane).unwrap().normalized.unwrap();
+    let target = RenderTarget::Window(WindowRef::Entity(window)).normalize(Some(window)).unwrap();
+    let position = (cursor + Vec2::splat(0.5)) * Vec2::new(400.0, 24.0);
+    world.write_message(PointerInput::new(PointerId::Mouse, Location { target, position }, action));
+}
+
+pub fn move_pointer(app: &mut App, lane: Entity, at: Vec2) {
+    app.world_mut().get_mut::<RelativeCursorPosition>(lane).unwrap().normalized = Some(at);
+    pointer_event(app, lane, PointerAction::Move { delta: Vec2::ZERO });
+}
+
+pub fn pointer_button(app: &mut App, lane: Entity, down: bool) {
+    let mut buttons = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+    let action = if down {
+        buttons.press(MouseButton::Left);
+        PointerAction::Press(PointerButton::Primary)
+    } else {
+        buttons.release(MouseButton::Left);
+        PointerAction::Release(PointerButton::Primary)
+    };
+    pointer_event(app, lane, action);
+}
+
+pub fn set_track_hover(app: &mut App, lane: Entity, inside: bool) {
+    let world = app.world_mut();
+    let root = world.get::<ChildOf>(lane).unwrap().parent();
+    for target in [root, lane] { world.get_mut::<RelativeCursorPosition>(target).unwrap().cursor_over = inside; }
+}
+
+pub fn action_button(world: &mut World, root: Entity, action: feathrise_editor_ui::animation_timeline::panel::Action) -> Entity {
+    world.spawn((Host::Glb, feathrise_editor_ui::animation_timeline::panel::Button(action), ChildOf(root),
+        Node::default(), Visibility::Inherited, UiInteraction::None, BackgroundColor::default(),
+        feathrise_editor_ui::EditorButtonClick::default())).id()
 }
 
 pub fn install_ui(app: &mut App) {
-    app.add_systems(
+    if !app.is_plugin_added::<TimelineDockInputPlugin>() { app.add_plugins(TimelineDockInputPlugin); }
+    app.init_resource::<crate::timeline::InputBinding>()
+        .add_systems(Update, crate::timeline::prepare.in_set(TimelineViewInputSet::Prepare))
+        .add_systems(Update, crate::timeline::apply.in_set(TimelineViewInputSet::Apply))
+        .add_systems(
         Update,
         (
             crate::scene::setup_numeric_inputs,

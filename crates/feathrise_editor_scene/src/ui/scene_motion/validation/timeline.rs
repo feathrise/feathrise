@@ -1,5 +1,7 @@
 //! 在同一独占场景里用真实窗口事件验收共用时间轴和标签切换。
 
+#[path = "key_gestures.rs"]
+mod key_gestures;
 #[path = "viewport.rs"]
 mod viewport;
 #[path = "workspace_tree.rs"]
@@ -35,13 +37,14 @@ enum Step {
     SceneViewport, CaptureSceneViewport, AwaitSceneViewport, RevealAsset, AimCapture, PressCapture, ReleaseCapture,
     OpenAsset, AssetOpened, AssetTree, AssetViewport, CaptureAssetViewport, AwaitAssetViewport, AssetDockSwitch, ReturnScene, Returned,
     ExpandGroup, GroupExpanded, Fit, Fitted, AimExpand, PressExpand, MoveExpand, ReleaseExpand, Expanded,
-    Capture, AwaitCapture, RestoreTree, SelectPlatform, Restored,
+    Capture, AwaitCapture, RestoreTree, SelectPlatform, KeyGestures, Restored,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Check {
     step: Step,
     preflight: viewport::Preflight,
+    key_gestures: key_gestures::Check,
     scene_viewport: viewport::InputCheck,
     asset_viewport: viewport::InputCheck,
     asset_tree: workspace_tree::Check,
@@ -113,18 +116,18 @@ fn inside_scroller(world: &World, entity: Entity, scroller: Entity) -> bool {
 }
 
 fn visible<T: Component>(world: &mut World) -> Option<Entity> {
-    world.query_filtered::<(Entity, &Node, &ComputedNode, &InheritedVisibility), With<T>>()
-        .iter(world).find_map(|(entity, node, computed, visibility)| {
-            (node.display != Display::None && visibility.get() && !computed.is_empty()).then_some(entity)
+    world.query_filtered::<(Entity, &Node, &ComputedNode, &InheritedVisibility, Option<&shared::panel::Host>), With<T>>()
+        .iter(world).find_map(|(entity, node, computed, visibility, host)| {
+            (host.is_none_or(|host| *host == shared::panel::Host::Scene) && node.display != Display::None && visibility.get() && !computed.is_empty()).then_some(entity)
         })
 }
 
 fn layout(world: &mut World) -> Option<Layout> {
     let dock = visible::<controls::SceneTimelineDock>(world)?;
     let splitter = visible::<controls::SceneTimelineSplitter>(world)?;
-    let scroller = visible::<controls::SceneTimelineScroller>(world)?;
-    let ruler = visible::<controls::SceneTimelineRuler>(world)?;
-    let playback = visible::<controls::SceneTimelinePlaybar>(world)?;
+    let scroller = visible::<shared::Channels>(world)?;
+    let ruler = visible::<shared::Ruler>(world)?;
+    let playback = visible::<shared::panel::Playbar>(world)?;
     let canvas = visible::<SceneEditorViewport>(world)?;
     // 确认场景宿主实际挂载的是与 GLB 相同的公共部件，而非相似的另一套布局。
     if world.get::<shared::Dock>(dock).is_none() || world.get::<shared::DockSplitter>(splitter).is_none()
@@ -176,6 +179,21 @@ fn point(world: &mut World, window: Entity, entity: Entity) -> Option<()> {
     let cursor = world.get::<UiGlobalTransform>(entity)?.translation.as_dvec2();
     crate::ui::file_manager_validation::move_cursor(world, window, cursor);
     Some(())
+}
+
+/// 只发送窗口滚轮，等共享行池实际绑定到目标后再返回可点击实体。
+pub(super) fn reveal_row(world: &mut World, placement: &str, channel: Option<Channel>) -> Result<Option<(Entity, bool)>, String> {
+    let Some(scroller) = visible::<shared::Channels>(world) else { return Ok(None); };
+    if let Some(row) = super::super::tree::row_for_validation(world, placement, channel)
+        && inside_scroller(world, row.0, scroller) { return Ok(Some(row)); }
+    if let Some(direction) = world.resource::<SceneTimeline>().scroll_direction(placement, channel) {
+        let window = window(world)?;
+        point(world, window, scroller);
+        if world.get::<RelativeCursorPosition>(scroller).is_some_and(RelativeCursorPosition::cursor_over) {
+            wheel(world, window, direction);
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
@@ -305,7 +323,7 @@ impl Check {
             ScrollToGroup => { wheel(world, window, 1.0); self.step = CollapseGroup; }
             CollapseGroup => {
                 let Some(layout) = layout(world) else { return Ok(None); };
-                let Some((group, expanded)) = super::super::tree::row_for_validation(world, REFERENCED_MODEL, None) else {
+                let Some((group, expanded)) = super::super::tree::disclosure_for_validation(world, REFERENCED_MODEL) else {
                     return Ok(None);
                 };
                 if !expanded || !inside_scroller(world, group, layout.scroller) { return Ok(None); }
@@ -473,7 +491,7 @@ impl Check {
                 self.step = ExpandGroup;
             }
             ExpandGroup => {
-                let group = super::super::tree::row_for_validation(world, REFERENCED_MODEL, None).map(|(entity, _)| entity);
+                let group = super::super::tree::disclosure_for_validation(world, REFERENCED_MODEL).map(|(entity, _)| entity);
                 if click(world, run, group)? { self.step = GroupExpanded; }
             }
             GroupExpanded => {
@@ -509,7 +527,10 @@ impl Check {
             SelectPlatform => {
                 let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
                 let row = visible_placement_row(world, &scene, PLATFORM).map(|(row, _)| row);
-                if click(world, run, row)? { self.step = Restored; }
+                if click(world, run, row)? { self.step = KeyGestures; }
+            }
+            KeyGestures => {
+                if platform_selected(world) && self.key_gestures.advance(world, window)? { self.step = Restored; }
             }
             Restored => {
                 if !platform_selected(world) || !at_frame(world, PEAK_FRAME) || !at_peak(world, true) || !at_scale_peak(world) {
@@ -533,7 +554,7 @@ impl Check {
                         "after_release":self.capture_after_release,"window_scale":self.capture_window_scale,
                         "pointer_inputs_logical":self.capture_events.iter().map(|(action, position)|
                             json!({"action":format!("{action:?}"),"position":[position.x,position.y]})).collect::<Vec<_>>()},
-                    "group_state_retained":true,
+                    "group_state_retained":true,"key_gestures":self.key_gestures.report(),
                     "shared_scene_tree":self.asset_tree.report(),
                     "shared_viewport":{"asset_without_active_scene":true,"shared_canvas_camera":true,
                         "scene_controls":true,"asset_controls":true,"asset_sidebar_and_center_retained":true,

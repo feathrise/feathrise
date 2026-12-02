@@ -202,20 +202,20 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     let author = world.resource::<AnimationEditorState>();
                     if author.editable() { return Err("选择动作不应自动进入编辑".into()); }
                     if !author.can_edit_selected() || !bridge::input_ready(world) { return Ok(()); }
-                    state.pulse = Some(command(world, &mut state, bridge::AnimationCommand::FirstFrame)?);
+                    state.pulse = command(world, &mut state, bridge::AnimationCommand::FirstFrame)?;
                     state.phase = Phase::PauseSelectedClip;
                 }
                 Phase::PauseSelectedClip => {
                     let author = world.resource::<AnimationEditorState>();
                     if author.playing || author.position() != 0.0 || !bridge::input_ready(world) { return Ok(()); }
                     record_action(world, &mut state, "SelectChannel");
-                    state.pulse = Some(bridge::select_channel(world, identity.unwrap())?);
+                    bridge::select_channel(world, identity.unwrap())?;
                     state.phase = Phase::SelectChannel;
                 }
                 Phase::SelectChannel=>{
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
                     if !probe.channel_selected||!bridge::input_ready(world){return Ok(());}
-                    state.pulse = Some(command(world, &mut state, bridge::AnimationCommand::NextFrame)?);
+                    state.pulse = command(world, &mut state, bridge::AnimationCommand::NextFrame)?;
                     state.phase = Phase::LocateInsertFrame;
                 }
                 Phase::LocateInsertFrame => {
@@ -229,7 +229,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     }
                     state.insert_time = Some(probe.position);
                     // 经原动作输入提交一次预览期间的插帧，证明隐藏的写入入口也会拒绝。
-                    state.pulse = Some(command(world, &mut state, bridge::AnimationCommand::InsertKey)?);
+                    state.pulse = command(world, &mut state, bridge::AnimationCommand::InsertKey)?;
                     state.phase = Phase::VerifyReadOnly;
                 }
                 Phase::VerifyReadOnly => {
@@ -335,7 +335,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.phase = Phase::EditModeScreenshot;
                 }
                 Phase::EditModeScreenshot => {
-                    if mode_captured(world)? { state.phase = Phase::ClickUndoInsertion; }
+                    if bridge::input_ready(world) && mode_captured(world)? { state.phase = Phase::ClickUndoInsertion; }
                 }
                 Phase::ClickUndoInsertion => {
                     if click_animation_button(world, &mut state, bridge::AnimationCommand::Undo)? {
@@ -347,13 +347,15 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     let Some(probe) = bridge::animation_probe(world, &source, Some(identity))? else { return Ok(()); };
                     if probe.cursor != 0 { return Ok(()); }
                     if probe.dirty || Some(probe.key.time) == state.insert_time { return Err("撤销未移除新插入的帧".into()); }
-                    if !bridge::input_ready(world) { return Ok(()); }
-                    state.pulse = Some(command(world, &mut state, bridge::AnimationCommand::NextKey)?);
                     state.phase = Phase::LocateKey;
                 }
                 Phase::LocateKey=>{
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
-                    if !probe.channel_selected||!probe.key_selected||!bridge::input_ready(world){return Ok(());}
+                    if !probe.channel_selected||!bridge::input_ready(world){return Ok(());}
+                    if !probe.key_selected {
+                        state.pulse = command(world, &mut state, toward_key(&probe))?;
+                        return Ok(());
+                    }
                     let value=state.before.as_ref().unwrap().key.value[0]+0.25;
                     record_action(world,&mut state,"NumericCommitX");bridge::commit_x(world,value)?;state.phase=Phase::Edit;
                 }
@@ -750,6 +752,14 @@ fn trace(state: &mut Fixture, value: Value) {
     state.trace.push(value);
 }
 
+// 定位按钮按播放头寻找相邻键。正停在尚未选中的目标上时，先前进一步再回到该键。
+fn toward_key(probe: &bridge::AnimationProbe) -> bridge::AnimationCommand {
+    use bridge::AnimationCommand::{NextFrame, NextKey, PreviousKey};
+    if probe.position > probe.key.time { PreviousKey }
+    else if probe.position < probe.key.time { NextKey }
+    else { NextFrame }
+}
+
 fn record_action(world: &mut World, state: &mut Fixture, action: &str) {
     let before = bridge::diagnostic_value(world);
     trace(
@@ -763,7 +773,7 @@ fn command(
     world: &mut World,
     state: &mut Fixture,
     action: bridge::AnimationCommand,
-) -> Result<Entity, String> {
+) -> Result<Option<Entity>, String> {
     record_action(world, state, &format!("{action:?}"));
     bridge::command(world, action)
 }

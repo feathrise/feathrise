@@ -62,17 +62,20 @@ impl AnimationContext<'_, '_> {
         preview: &AssetPreviewState,
         media: &AssetPreviewWorkspace,
     ) -> bool {
+        self.window_accepts_input() && self.view_present(preview, media)
+    }
+
+    pub(super) fn window_accepts_input(&self) -> bool {
+        !self.host.modal_open && self.windows.single().ok().is_none_or(|(_, window)| window.focused)
+    }
+
+    /// 文件或标签切换时撤销旧投影；模态窗口和失焦只暂停输入，保留已呈现的曲线。
+    pub(super) fn view_present(&self, preview: &AssetPreviewState, media: &AssetPreviewWorkspace) -> bool {
         if !self.host.open
             || self.host.closing
             || self.host.switching_scene
-            || self.host.modal_open
             || !matches!(preview.content, AssetPreviewContent::Model { .. })
             || preview.external_preview.is_some()
-            || self
-                .windows
-                .single()
-                .ok()
-                .is_some_and(|(_, window)| !window.focused)
         {
             return false;
         }

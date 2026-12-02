@@ -17,6 +17,7 @@ pub struct TimelineDockInputPlugin;
 
 impl Plugin for TimelineDockInputPlugin {
     fn build(&self, app: &mut App) {
+        super::panel::install(app);
         app.init_resource::<DockLayout>()
             .init_resource::<TimelineDockPointer>()
             .init_resource::<SceneEditorNumericScrubMouseGuard>()

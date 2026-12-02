@@ -17,7 +17,7 @@ pub(crate) fn collect(
     if state.busy() {
         snapshot.pending("动画读取、编辑或GLB保存尚未完成");
     }
-    if state.drag.is_some() || state.gesture.is_some() || state.pose_mouse_owned {
+    if state.drag.is_some() || state.timeline_held || state.pose_mouse_owned {
         snapshot.blocked("请先结束动画时间轴或骨骼拖动");
     }
     // HashMap迭代顺序不能影响保存次序与失败项显示。
