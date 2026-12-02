@@ -12,7 +12,7 @@ use feathrise_scene_content::{SurfacePresetDescriptor, SurfacePresetRegistry};
 use feathrise_editor_surface_model::{
     SurfacePresetEditorState,
     components::SurfacePresetButton,
-    types::{SurfacePresetAction, SurfacePresetField},
+    types::{SurfacePresetAction, SurfacePresetField, SurfaceSection},
 };
 use sha2::{Digest, Sha256};
 
@@ -101,7 +101,7 @@ pub(super) fn select(world: &mut World, _: Domain, id: &str) -> Result<Pulse, St
     Ok(pulse(world, SurfacePresetAction::SelectPreset(index)))
 }
 
-pub(super) fn open(world: &mut World, _: Domain, id: &str) -> Result<Pulse, String> {
+pub(super) fn open(world: &mut World, _: Domain, id: &str) -> Result<Option<Pulse>, String> {
     if world
         .get_resource::<SurfacePresetRegistry>()
         .and_then(|registry| registry.resolve(id))
@@ -109,7 +109,7 @@ pub(super) fn open(world: &mut World, _: Domain, id: &str) -> Result<Pulse, Stri
     {
         return Err("待编辑地表预设已不存在".into());
     }
-    Ok(pulse(world, SurfacePresetAction::EditSelected))
+    Ok(actual_button(world, SurfacePresetAction::EditTextureScale))
 }
 
 pub(super) fn close(world: &mut World, _: Domain, tab: u64) -> Pulse {
@@ -139,6 +139,23 @@ fn actual_button(world: &mut World, action: SurfacePresetAction) -> Option<Pulse
 
 pub(super) fn save(world: &mut World, _: Domain) -> Option<Pulse> {
     actual_button(world, SurfacePresetAction::Save)
+}
+
+pub(super) fn enlarge_texture(world: &mut World) -> Option<Pulse> {
+    actual_button(world, SurfacePresetAction::EnlargeTexture)
+}
+
+pub(super) fn open_textures_after_scale(world: &mut World, tab_id: u64) -> Option<Pulse> {
+    let tab = world
+        .resource::<SurfacePresetEditorState>()
+        .tabs
+        .iter()
+        .find(|tab| tab.id == tab_id)?;
+    // 先读回短按钮实际提交的世界尺寸，再进入原名称与原保存链。
+    if tab.draft.descriptor.tile_meters != tab.draft.baseline.tile_meters * 2.0 {
+        return None;
+    }
+    actual_button(world, SurfacePresetAction::Section(SurfaceSection::Textures))
 }
 
 pub(super) fn name_active(world: &World) -> bool {

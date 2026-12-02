@@ -159,7 +159,7 @@ pub(super) fn spawn_fields(
                 parent,
                 face,
                 "世界映射",
-                "平铺米数必须大于 0；陡坡可切换三平面投影，地表绘制协议不变。",
+                "平铺尺寸是一张纹理覆盖的世界米数。保存地表后应用到引用该预设的地形。陡坡可切换三平面投影。",
                 |body| {
                     row(body, |grid| {
                         field(
@@ -169,7 +169,23 @@ pub(super) fn spawn_fields(
                             descriptor,
                             "平铺尺寸 · 米",
                             SurfacePresetField::TileMeters,
-                        )
+                        );
+                        action_button(
+                            grid,
+                            face,
+                            "缩小纹理 ×0.5",
+                            SurfacePresetAction::ShrinkTexture,
+                            SurfaceButtonKind::Ordinary,
+                            false,
+                        );
+                        action_button(
+                            grid,
+                            face,
+                            "放大纹理 ×2",
+                            SurfacePresetAction::EnlargeTexture,
+                            SurfaceButtonKind::Ordinary,
+                            false,
+                        );
                     });
                     action_button(
                         body,

@@ -88,6 +88,7 @@ pub enum SurfacePresetAction {
     SelectPreset(usize),
     Create,
     EditSelected,
+    EditTextureScale,
     DeleteSelected,
     ActivateTab(u64),
     CloseTab(u64),
@@ -97,6 +98,8 @@ pub enum SurfacePresetAction {
     ClearTexture(SurfaceTextureField),
     ToggleNormalY,
     CycleProjection,
+    ShrinkTexture,
+    EnlargeTexture,
     Save,
     Cancel,
 }

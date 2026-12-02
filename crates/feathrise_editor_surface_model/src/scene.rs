@@ -61,6 +61,7 @@ pub fn surface_preset_panel() -> impl Scene {
                 Children [
                     @button("新建预设", SurfacePresetAction::Create)--
                     @button("编辑所选", SurfacePresetAction::EditSelected)--
+                    @button("纹理缩放", SurfacePresetAction::EditTextureScale)--
                     @button("删除预设", SurfacePresetAction::DeleteSelected)
                 ]
             --

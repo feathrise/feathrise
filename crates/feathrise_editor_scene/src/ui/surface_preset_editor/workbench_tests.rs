@@ -243,6 +243,7 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                 let mut navigation_count = 0;
                 let mut primary_count = 0;
                 let mut textures = 0;
+                let mut scale_buttons = 0;
                 for (button, kind, computed, transform) in world
                     .query::<(
                         &SurfacePresetButton,
@@ -276,6 +277,9 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                             assert_eq!(kind, Some(&SurfaceButtonKind::Primary));
                         }
                         SurfacePresetAction::ApplySelectedAsset(_) => textures += 1,
+                        SurfacePresetAction::ShrinkTexture | SurfacePresetAction::EnlargeTexture => {
+                            scale_buttons += 1;
+                        }
                         _ => {}
                     }
                 }
@@ -298,6 +302,10 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                 };
                 assert_eq!(fields.len(), expected.len());
                 assert!(expected.iter().all(|field| fields.contains(field)));
+                assert_eq!(
+                    scale_buttons,
+                    if section == SurfaceSection::Mapping { 2 } else { 0 }
+                );
                 assert_eq!(
                     (navigation_count, primary_count, textures),
                     (
@@ -398,6 +406,45 @@ fn sections_are_per_document_and_do_not_change_author_data_or_start_work() {
             .undo
             .is_empty()
     );
+    assert!(!app.world().resource::<SceneEditorState>().dirty);
+}
+
+#[test]
+fn texture_scale_buttons_use_the_active_preset_and_validate_pending_meters() {
+    let mut state = state(SurfaceSection::Mapping, true);
+    let mut other = state.tabs[0].draft.descriptor.clone();
+    other.id = "other-surface".into();
+    state.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, other));
+    let mut app = interaction_app(state);
+
+    press(&mut app, SurfacePresetAction::EnlargeTexture);
+    let state = app.world().resource::<SurfacePresetEditorState>();
+    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 8.0);
+    assert_eq!(state.tabs[0].draft.baseline.tile_meters, 4.0);
+    assert_eq!(state.tabs[1].draft.descriptor.tile_meters, 4.0);
+    assert!(state.tabs[0].draft.dirty());
+    press(&mut app, SurfacePresetAction::ShrinkTexture);
+    let state = app.world().resource::<SurfacePresetEditorState>();
+    assert!(!state.tabs[0].draft.dirty());
+
+    {
+        let mut state = app.world_mut().resource_mut::<SurfacePresetEditorState>();
+        state.active_field = Some(SurfacePresetField::TileMeters);
+        state.input_buffer = "0".into();
+    }
+    press(&mut app, SurfacePresetAction::ShrinkTexture);
+    let state = app.world().resource::<SurfacePresetEditorState>();
+    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 4.0);
+    assert_eq!(state.active_field, Some(SurfacePresetField::TileMeters));
+
+    app.world_mut()
+        .resource_mut::<SurfacePresetEditorState>()
+        .input_buffer = "6".into();
+    press(&mut app, SurfacePresetAction::ShrinkTexture);
+    let state = app.world().resource::<SurfacePresetEditorState>();
+    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 3.0);
+    assert!(state.active_field.is_none());
+    assert!(!state.busy());
     assert!(!app.world().resource::<SceneEditorState>().dirty);
 }
 

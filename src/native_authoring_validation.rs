@@ -154,14 +154,27 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                     if domains::input_blocked(world) {
                         return Ok(());
                     }
-                    fixture.pulse = Some(domains::open(world, domain, &id)?);
-                    fixture.advance(Phase::WaitOpen);
+                    if let Some(pulse) = domains::open(world, domain, &id)? {
+                        fixture.pulse = Some(pulse);
+                        fixture.advance(Phase::WaitOpen);
+                    }
                 }
                 Phase::WaitOpen => {
-                    if let Some(tab) = domains::tab(world, domain, &id) {
+                    if let Some(tab) = domains::tab(world, domain, &id)
+                        && let Some(pulse) = domains::enlarge_texture(world)
+                    {
                         fixture.tab = Some(tab.id);
                         let index = fixture.index;
                         fixture.report.presets[index].author_revision_before = tab.revision;
+                        fixture.pulse = Some(pulse);
+                        fixture.advance(Phase::WaitTextureScale);
+                    }
+                }
+                Phase::WaitTextureScale => {
+                    if let Some(pulse) =
+                        domains::open_textures_after_scale(world, fixture.tab.unwrap())
+                    {
+                        fixture.pulse = Some(pulse);
                         fixture.advance(Phase::Text);
                     }
                 }
