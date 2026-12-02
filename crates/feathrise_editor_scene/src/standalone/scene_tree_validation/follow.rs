@@ -309,7 +309,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
         }
         Step::Management(mut current) => {
             if management::advance(world, &mut current, revision)? {
-                Step::Asset(asset_follow::Step::Open)
+                Step::Asset(asset_follow::Step::Navigator { files: true, frame: 0 })
             } else { Step::Management(current) }
         }
         Step::Asset(mut asset) => {

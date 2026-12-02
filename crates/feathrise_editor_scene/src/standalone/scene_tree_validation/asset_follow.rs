@@ -5,23 +5,31 @@ use super::{
     pointer_click, request_screenshot, screenshot_ready, ui_visible, window, window_event,
 };
 use crate::{
+    authoring::EditorAuthoringSession,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         asset_preview::{
-            AssetPreviewState, AssetTreeEyes, AssetViewportTreeSelection, DocumentState, OpenAssetPreview,
+            AssetPreviewState, AssetPreviewWorkspace, AssetTreeEyes, AssetViewportTreeSelection, DocumentState, OpenAssetPreview,
             gltf_tree::{Branch, Slot, TreeView, validation_file_index},
-            types::{AssetPreviewCamera, AssetPreviewCanvas},
+            project_browser_validation::{asset_row, project_row},
+            rigging::RigAction,
+            types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewModelViewport},
+            validation_item_fields,
         },
         gltf_browser::{SceneTreeRootRow, content::Kind},
+        project_browser::ProjectBrowserState,
         scene_sidebar::{TreeRowToggle, TreeToggleControl},
-        sidebars::SceneEditorSidebarState,
+        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
     },
 };
 use bevy::{ecs::system::In, gltf::GltfMeshName, input_focus::InputFocus, math::DVec2,
     prelude::*, ui::InteractionDisabled, window::Ime};
+use feathrise_editor_animation::workflow_validation::{AnimationCommand, original_button_state};
 use serde_json::{Value, json};
 
 const SCREENSHOT: &str = "scene-tree-asset-follow.png";
+const FILE_SIDEBAR_SCREENSHOT: &str = "scene-tree-file-glb-sidebar.png";
+const MAIN_SIDEBAR_SCREENSHOT: &str = "scene-tree-main-glb-sidebar.png";
 const SEARCH_NODE: &str = "CoordinateParent";
 
 // 根全隐后允许点亮真实网格，部分显示时再点根恢复全显。
@@ -37,6 +45,14 @@ const EYES: [(bool, MouseButton, (bool, bool), bool); 7] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
+    Navigator { files: bool, frame: u8 },
+    EnterAssets(u8),
+    FileRow { folder: bool, frame: u8 },
+    VerifyFileSidebar,
+    CaptureFileSidebar,
+    SelectMain(u8),
+    VerifyMainSidebar,
+    CaptureMainSidebar,
     Open,
     Collapse { search: bool, frame: u8 },
     Pick { following: bool, frame: u8 },
@@ -54,6 +70,78 @@ pub(in crate::standalone::validation_fixture) enum Step {
 
 pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value>, String> {
     *step = match *step {
+        Step::Navigator { files, frame } => {
+            let tab = if files { EditorNavigatorTab::Assets } else { EditorNavigatorTab::SceneTree };
+            let Some(button) = world.query::<(Entity, &SceneEditorSidebarTabButton)>().iter(world)
+                .find_map(|(entity, button)| (button.0 == EditorSidebarTab::Navigator(tab)
+                    && ui_visible(world, entity)).then_some(entity)) else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(
+                if files { Step::EnterAssets(0) } else { Step::SelectMain(0) },
+                |frame| Step::Navigator { files, frame },
+            )
+        }
+        Step::EnterAssets(frame) => {
+            if world.resource::<ProjectBrowserState>().assets_visible() {
+                Step::FileRow { folder: true, frame: 0 }
+            } else {
+                let Some(row) = project_row(world, "assets").filter(|&row| ui_visible(world, row)) else { return Ok(None); };
+                click_control(world, row, frame)?.map_or(Step::EnterAssets(0), Step::EnterAssets)
+            }
+        }
+        Step::FileRow { folder, frame } => {
+            let path = if folder { "scene" } else { ASSET_PATH };
+            let Some(row) = asset_row(world, path).filter(|&row| ui_visible(world, row)) else { return Ok(None); };
+            click_control(world, row, frame)?;
+            // 松手后等目标目录的真实行，原文件夹行此时可能已退出布局。
+            match frame {
+                2 if folder => Step::FileRow { folder: false, frame: 0 },
+                2 => Step::VerifyFileSidebar,
+                _ => Step::FileRow { folder, frame: frame + 1 },
+            }
+        }
+        Step::VerifyFileSidebar => {
+            if world.resource::<AssetPreviewWorkspace>().central_active {
+                return Err("单击文件行不应打开中央 GLB 标签".into());
+            }
+            if !file_properties_visible(world, ASSET_PATH) || !sidebar_model_visible(world) || !asset_camera_active(world) {
+                return Ok(None);
+            }
+            // 先确认夹具网格进入相机可见集合，再请求截图。
+            if !source_mesh(world).and_then(|mesh| world.get::<ViewVisibility>(mesh)).is_some_and(|visible| visible.get()) {
+                return Ok(None);
+            }
+            // 检查隐藏布局中的编辑入口，不把滚动区裁掉的按钮当作已经收起。
+            let rigging = world.query::<(&RigAction, &ComputedNode)>().iter(world)
+                .any(|(action, node)| matches!(action, RigAction::Launch | RigAction::ChooseProjectMotion) && !node.is_empty());
+            if rigging || [AnimationCommand::CreateClip, AnimationCommand::ToggleEditing]
+                .into_iter().any(|action| original_button_state(world, action).is_some())
+            {
+                return Err("文件列表的 GLB 小预览仍显示绑骨或动画编辑控件".into());
+            }
+            request_screenshot(world, FILE_SIDEBAR_SCREENSHOT)?;
+            Step::CaptureFileSidebar
+        }
+        Step::CaptureFileSidebar => {
+            if !screenshot_ready(world)? { return Ok(None); }
+            Step::Navigator { files: false, frame: 0 }
+        }
+        Step::SelectMain(frame) => {
+            let Some(root) = named(world, "主场景根") else { return Ok(None); };
+            click_control(world, root, frame)?.map_or(Step::VerifyMainSidebar, Step::SelectMain)
+        }
+        Step::VerifyMainSidebar => {
+            let Some(main) = world.resource::<EditorAuthoringSession>().draft.as_ref().map(|draft| draft.placements_path())
+                else { return Ok(None); };
+            if !file_properties_visible(world, &main) { return Ok(None); }
+            // 先见到主场景的新属性，再检查被替换的文件预览，防止将未处理的点击误算通过。
+            if sidebar_model_visible(world) || asset_camera_active(world) { return Ok(None); }
+            request_screenshot(world, MAIN_SIDEBAR_SCREENSHOT)?;
+            Step::CaptureMainSidebar
+        }
+        Step::CaptureMainSidebar => {
+            if !screenshot_ready(world)? { return Ok(None); }
+            Step::Open
+        }
         Step::Open => {
             if world.resource::<SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(None); }
             world.resource_mut::<SceneEditorState>().selected_asset = Some(ASSET_PATH.into());
@@ -176,10 +264,29 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             crate::standalone::viewport_projection::return_from_central_glb(world);
             world.resource_mut::<SceneEditorSidebarState>().reveal_scene_properties();
             return Ok(Some(json!({"disabled_kept_collapsed":true, "mesh_selected":MESH,
-                "raw":raw, "screenshot":SCREENSHOT, "scene0_eye":true, "search_selected_node":SEARCH_NODE})));
+                "raw":raw, "screenshot":SCREENSHOT, "scene0_eye":true, "search_selected_node":SEARCH_NODE,
+                "sidebar": {"file_glb_preview": true, "file_glb_tools_hidden": true, "main_glb_preview_hidden": true}})));
         }
     };
     Ok(None)
+}
+
+fn file_properties_visible(world: &mut World, path: &str) -> bool {
+    if world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
+        || world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(path)
+    { return false; }
+    let fields = validation_item_fields(world);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    fields.iter().any(|field| field == name) && fields.contains(&format!("assets/{path}"))
+}
+
+fn sidebar_model_visible(world: &mut World) -> bool {
+    world.query_filtered::<Entity, With<AssetPreviewModelViewport>>().iter(world)
+        .any(|entity| ui_visible(world, entity))
+}
+
+fn asset_camera_active(world: &mut World) -> bool {
+    world.query_filtered::<&Camera, With<AssetPreviewCamera>>().iter(world).any(|camera| camera.is_active)
 }
 
 /// 同名的节点、网格或图元沿用公共行池；用当前文件的目录确认实际选中类型。

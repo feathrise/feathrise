@@ -62,9 +62,7 @@ impl GitPin {
         }
     }
 
-    pub(crate) fn git(&self) -> &str { self.parts().0 }
-
-    fn parts(&self) -> (&str, &str, &str) {
+    pub(crate) fn parts(&self) -> (&str, &str, &str) {
         match self {
             Self::Rev { git, rev } => (git, "rev", rev),
             Self::Tag { git, tag } => (git, "tag", tag),
@@ -74,14 +72,6 @@ impl GitPin {
     pub(crate) fn dependency(&self) -> Map<String, Value> {
         let (git, key, reference) = self.parts();
         git_dependency(git, key, reference)
-    }
-
-    pub(crate) fn matches_source(&self, source: &str) -> bool {
-        let (git, key, reference) = self.parts();
-        // 标签保留在清单里，实际提交由 Cargo.lock 固定；两者都必须出现在解析身份中。
-        source.strip_prefix(&git_source_prefix(git, key, reference)).is_some_and(|commit|
-            commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-                && (key == "tag" || commit == reference))
     }
 }
 
@@ -96,13 +86,6 @@ pub(crate) fn validate_git_revision(rev: &mut String) -> Result<(), String> {
 pub(crate) fn git_dependency(git: &str, key: &str, reference: &str) -> Map<String, Value> {
     Map::from_iter([("git".into(), Value::String(git.into())), (key.into(), Value::String(reference.into()))])
 }
-
-fn git_source_prefix(git: &str, key: &str, reference: &str) -> String {
-    // Cargo 来源直接保留标签文本，包括语义版本中的 +build 等后缀。
-    format!("git+{git}?{key}={reference}#")
-}
-
-pub(crate) fn git_source(git: &str, rev: &str) -> String { format!("{}{rev}", git_source_prefix(git, "rev", rev)) }
 
 pub(crate) const BEVY_PIN: &str = "=0.20.1";
 pub(crate) const PATCHES: [(&str, &str); 8] = [

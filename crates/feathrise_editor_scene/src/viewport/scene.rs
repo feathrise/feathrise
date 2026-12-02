@@ -6,7 +6,9 @@ use bevy::{
 };
 use feathrise_editor_ui::UiInteraction;
 
-use super::components::{ViewportCanvas, ViewportHost, ViewportWorkspace};
+use super::components::{ViewportCanvas, ViewportHost};
+#[cfg(any(test, feature = "validation"))]
+use super::components::ViewportWorkspace;
 use crate::ui::theme as colors;
 
 /// 场景和资产以同一完整工作区装配工具栏、画布与底部内容，宿主只注入内容实体。
@@ -21,12 +23,14 @@ pub(crate) fn workspace(
         Box::new(canvas),
     ];
     children.extend(after_canvas);
-    bsn! {
-        ~{ViewportWorkspace(host)}
+    let scene = bsn! {
         ~{workspace_node()}
         BackgroundColor(colors::MODEL_PREVIEW_BG)
         Children [{children}]
-    }
+    };
+    #[cfg(any(test, feature = "validation"))]
+    let scene = bsn! { @scene ~{ViewportWorkspace(host)} };
+    scene
 }
 
 /// 公共布局同时用于首次创建和资产视口从侧栏返回中央后的恢复。

@@ -262,7 +262,7 @@ pub(super) fn actions(
                     }
                 }
             }
-            AssetPreviewWorkspaceAction::ToggleExpand if !central && sidebar_visible => {
+            AssetPreviewWorkspaceAction::ToggleExpand if !central && sidebar_visible && !state.sidebar_model_tools_hidden => {
                 if state.external_preview.is_some() || state.selected_path != editor.selected_asset
                 {
                     continue;
@@ -279,7 +279,7 @@ pub(super) fn actions(
                     }
                 }
             }
-            AssetPreviewWorkspaceAction::OpenSelected if sidebar_visible => {
+            AssetPreviewWorkspaceAction::OpenSelected if sidebar_visible && !state.sidebar_model_tools_hidden => {
                 if let Some(path) = editor
                     .selected_asset
                     .as_deref()
@@ -571,9 +571,9 @@ pub(super) fn sync_presentation(
                     .as_deref()
                     .is_some_and(|path| crate::asset_catalog::document_format(path).is_some())
         } else if launch.is_some() {
-            media.expanded.is_some() && !actions_in_sidebar
+            !state.sidebar_model_tools_hidden && media.expanded.is_some() && !actions_in_sidebar
         } else {
-            file_media
+            !state.sidebar_model_tools_hidden && file_media
         };
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display {

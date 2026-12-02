@@ -420,6 +420,7 @@ pub struct AssetPreviewState {
     pub external_constructed: bool, // 组合根遵守应用完整Ready门，普通GLB仍保留原子热更与子资产扫描。
     pub external_title: Option<String>, // 领域标题由实际作者应用提供，不在编辑器内绑定游戏术语。
     pub render_visible: bool, // 角色画布滚出裁剪视口后同时暂停动画与额外渲染。
+    pub sidebar_model_tools_hidden: bool, // 主场景根只查看文件信息，文件列表的小预览只浏览模型。
     pub selected_path: Option<String>, // 与SceneEditorState做O(1)身份比较。
     pub content: AssetPreviewContent, // 当前唯一强句柄与加载阶段。
     pub texture_preview: Option<Handle<CompatiblePreviewTexture>>, // 唯一图片解码与安全label发布，元数据和画面属于同一代。

@@ -53,6 +53,7 @@ pub(super) fn sync_asset_preview_selection(
         Option<Res<super::AssetPreviewWorkspace>>,
         Option<Res<super::DocumentState>>,
         Option<Res<feathrise_editor_animation_model::request::GlbTreeSelection>>,
+        Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
     ),
     mut state: ResMut<AssetPreviewState>,
     mut navigation: ResMut<AssetPreviewNavigation>, // 导航不随UI重排清零，只随当前文件身份重置。
@@ -74,7 +75,7 @@ pub(super) fn sync_asset_preview_selection(
     controller: Option<Res<super::documents::animation_controller::ControllerPreviewRequest>>,
     mut controller_host: Local<Option<Entity>>,
 ) {
-    let (sidebar, layout, media, documents, tree) = sidebar_layout;
+    let (sidebar, layout, media, documents, tree, browser) = sidebar_layout;
     let (preview_canvas, center_hosts, controller_hosts) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
@@ -90,19 +91,33 @@ pub(super) fn sync_asset_preview_selection(
         .map(|host| crate::ui::sidebars::EditorLeftSidebarTab::Domain(host.0));
     let preview_page_visible = tool_page.map_or(sidebar.right == EditorRightSidebarTab::Scene, |page| sidebar.tool_page_visible(page));
     let wanted_identity = preview_active.then_some(external.identity).flatten();
+    let tree_file = tree.as_deref().zip(documents.as_deref())
+        .filter(|(tree, doc)| editor.selected_asset.as_deref().is_some_and(|path| tree.matches_file(doc.asset_root(), path)))
+        .map(|(tree, _)| tree);
+    // 主场景已在中央视口中显示。文件列表选择会清除树文件身份，同一路径仍可独立小窗预览。
+    let main_scene_file = editor.open && workspace.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene
+        && tree_file.is_some_and(|tree| tree.item.is_none())
+        && browser.as_deref().zip(editor.selected_scene_id.as_ref())
+            .is_some_and(|(browser, scene)| browser.is_main_glb_selected(scene));
     let wanted_path = if let Some(request) = controller {
         request.model.clone()
     } else if editor.open && central {
         media.as_ref().and_then(|media| media.expanded.as_ref()).map(|entry| entry.path.clone())
     } else if preview_active {
         external.model_path.clone()
-    } else if editor.open {
+    } else if editor.open && !main_scene_file {
         // 场景已显示这个实例，单击其树内资源只读共享目录；显式预览才激活中央文件画布。
         editor.selected_asset.as_ref().filter(|path| path.as_str() != crate::authoring::basic_shapes::CUBOID_SELECTION
-            && tree.as_ref().zip(documents.as_ref()).is_none_or(|(tree, doc)| tree.properties_for(doc.asset_root(), path).is_none())).cloned()
+            && tree_file.is_none_or(|tree| tree.properties.is_none())).cloned()
     } else {
         None
     };
+    let compact_glb = browsing && !central && controller.is_none() && tree_file.is_none()
+        && wanted_path.as_deref().and_then(|path| std::path::Path::new(path).extension())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
+    if state.sidebar_model_tools_hidden != (main_scene_file || compact_glb) {
+        state.sidebar_model_tools_hidden = main_scene_file || compact_glb;
+    }
     if controller_changed || state.selected_path != wanted_path
         || state.external_preview != wanted_identity
         || preview_active && external.constructed && state.scene_root() != external.root

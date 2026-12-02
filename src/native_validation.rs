@@ -929,6 +929,10 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     if proof["asset"]["scene0_eye"] != true || proof["asset"]["search_selected_node"] != "CoordinateParent" {
         return Err(format!("普通 GLB 缺少公共树查找、眼睛或正式网格显隐回执：{}", proof["asset"]));
     }
+    let sidebar = &proof["asset"]["sidebar"];
+    if ["file_glb_preview", "file_glb_tools_hidden", "main_glb_preview_hidden"]
+        .into_iter().any(|key| sidebar[key] != true)
+    { return Err(format!("GLB 属性栏缺少原窗口回执：{sidebar}")); }
     let management = &proof["management"];
     if ["expanded_descendants", "collapsed_other_branches", "ctrl_toggle_and_shift_range", "undo_and_redo"]
         .into_iter().any(|key| management[key] != true)
@@ -953,9 +957,12 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     let search = read_author_screenshot(&output.join("scene-tree-search.png"))?;
     let asset = read_author_screenshot(&output.join("scene-tree-asset-follow.png"))?;
     let batch = read_author_screenshot(&output.join("scene-tree-batch-menu.png"))?;
+    let file_sidebar = read_author_screenshot(&output.join("scene-tree-file-glb-sidebar.png"))?;
+    let main_sidebar = read_author_screenshot(&output.join("scene-tree-main-glb-sidebar.png"))?;
     steps.push(json!({"stage":"scene_tree_follow_and_search_in_original_editor","passed":true,
         "report":observed,"follow_screenshot":follow,"search_screenshot":search,
-        "asset_follow_screenshot":asset,"batch_menu_screenshot":batch}));
+        "asset_follow_screenshot":asset,"batch_menu_screenshot":batch,
+        "file_glb_sidebar_screenshot":file_sidebar,"main_glb_sidebar_screenshot":main_sidebar}));
 
     let reopened = reopen_tree(root, target, &work.join("editor-2"), control, Some("follow"))?;
     let proof = &reopened["current_author_document"]["reopened_source_node"];

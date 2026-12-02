@@ -997,12 +997,12 @@ fn asset_paths(world: &World, folder: &str) -> Option<Vec<String>> {
         .then(|| catalog.entries.iter().map(|entry| entry.asset_path.clone()).collect())
 }
 
-fn project_row(world: &mut World, path: &str) -> Option<Entity> {
+pub(crate) fn project_row(world: &mut World, path: &str) -> Option<Entity> {
     let index = world.resource::<EditorProjectFileCatalog>().entries.iter().position(|entry| entry.asset_path == path)?;
     visible(world, |row: &ProjectFileRow| row.entry_index == Some(index))
 }
 
-fn asset_row(world: &mut World, path: &str) -> Option<Entity> {
+pub(crate) fn asset_row(world: &mut World, path: &str) -> Option<Entity> {
     let index = world.resource::<EditorAssetCatalog>().entries.iter().position(|entry| entry.asset_path == path)?;
     visible(world, |row: &SceneEditorAssetRow| row.entry_index == Some(index))
 }

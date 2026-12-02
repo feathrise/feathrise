@@ -10,7 +10,7 @@ use super::{
 };
 use feathrise_editor_animation_model::{
     host::AnimationHost,
-    media::{AssetPreviewWorkspace, central_glb},
+    media::{AssetPreviewState, AssetPreviewWorkspace, central_glb},
 };
 
 #[derive(Component, Clone, Copy, Default)]
@@ -71,6 +71,7 @@ pub fn binding_properties_host() -> impl Scene {
 #[derive(SystemParam)]
 pub(super) struct Context<'w> {
     media: Option<Res<'w, AssetPreviewWorkspace>>,
+    preview: Option<Res<'w, AssetPreviewState>>,
     host: Option<Res<'w, AnimationHost>>,
     selection: Option<Res<'w, feathrise_editor_animation_model::request::GlbTreeSelection>>,
 }
@@ -152,7 +153,9 @@ pub(super) fn sync(
         host.display = display;
     }
     let docked = glb.is_some();
-    let inline_display = if !docked && state.visible() { Display::Flex } else { Display::None };
+    let show_inline = !docked && state.visible()
+        && context.preview.as_ref().is_none_or(|preview| !preview.sidebar_model_tools_hidden);
+    let inline_display = if show_inline { Display::Flex } else { Display::None };
     if home.display != inline_display {
         home.display = inline_display;
     }

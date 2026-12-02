@@ -138,7 +138,8 @@ pub(super) fn actions(
     let Some(source) = context.candidate() else {
         return;
     };
-    if !context.can_input()
+    if (action == RigAction::Launch && context.preview.sidebar_model_tools_hidden)
+        || !context.can_input()
         || context
             .mouse_guard
             .as_ref()
@@ -526,7 +527,8 @@ pub(super) fn present(
         } else if marker_tools {
             session.is_some_and(|session| session.draft.is_some())
         } else if action == Some(&RigAction::Launch) {
-            candidate.is_some() && (has_motion || !busy) && !(motion_page && context.motion_properties_shown())
+            !context.preview.sidebar_model_tools_hidden && candidate.is_some()
+                && (has_motion || !busy) && !(motion_page && context.motion_properties_shown())
         } else if motion_help || action == Some(&RigAction::ChooseProjectMotion) {
             // 共用面板在绑骨页时只显示绑骨控制，问号随工程动作入口出现。
             motion_page

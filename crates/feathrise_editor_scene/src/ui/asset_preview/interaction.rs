@@ -26,7 +26,7 @@ pub(super) fn inspected_target(
             feathrise_editor_animation_model::request::GlbTreeAction::Preview(target, material) => Some((target, material)),
             feathrise_editor_animation_model::request::GlbTreeAction::OpenClip => None,
         },
-        None => (state.external_preview.is_none() && state.model.is_some()
+        None => (!state.sidebar_model_tools_hidden && state.external_preview.is_none() && state.model.is_some()
             && state.selected_path.as_deref() == Some(path)).then_some((AssetPreviewModelTarget::Scene0, None)),
     }
 }

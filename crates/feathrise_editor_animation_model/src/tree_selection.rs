@@ -104,10 +104,13 @@ impl GlbTreeSelection {
         }
     }
 
-    /// 两种树入口都传真实资产根和相对文件名，属性整页只消费匹配来源的一项。
+    /// 树根与子项都按真实资产根和相对文件名核对来源。
+    pub fn matches_file(&self, root: &Path, relative: &str) -> bool {
+        self.path.as_deref().and_then(|path| path.strip_prefix(root).ok()) == Some(Path::new(relative))
+    }
+
     pub fn properties_for(&self, root: &Path, relative: &str) -> Option<&GlbTreeProperties> {
-        (self.path.as_deref()?.strip_prefix(root).ok()? == Path::new(relative))
-            .then(|| self.properties.as_ref()).flatten()
+        self.matches_file(root, relative).then_some(self.properties.as_ref()).flatten()
     }
 
     pub fn has_items(&self) -> bool { !self.spans.is_empty() }

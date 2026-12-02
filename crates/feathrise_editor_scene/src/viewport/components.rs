@@ -9,7 +9,8 @@ pub(crate) enum ViewportHost {
     Asset,
 }
 
-/// 工具栏、画布和下方工作区的唯一公共布局根。
+/// 验收按宿主定位公共布局根，并核对工具栏和画布共用该根。
+#[cfg(any(test, feature = "validation"))]
 #[derive(Component, Clone, Copy)]
 pub(crate) struct ViewportWorkspace(pub ViewportHost);
 
