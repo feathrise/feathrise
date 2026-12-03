@@ -51,6 +51,7 @@ fn retire(commands: &mut Commands, state: &mut ThumbnailState, job: ThumbnailJob
     if let Some(mut material) = job.owned_material.as_ref().and_then(|handle| materials.get_mut(handle)) {
         material.base_color_texture = None;
     }
+    state.lods.active = None;
     stop_view(commands, state);
     let stack = job.root.map(NodeCursor::new).into_iter().collect();
     if let Some(root) = job.root {
@@ -164,7 +165,9 @@ pub(super) fn drive_jobs(
     rows: Query<(&SceneEditorAssetRow, &ComputedNode, &UiGlobalTransform)>,
     pages: Query<(&SceneEditorSidebarPage, &ComputedNode, &UiGlobalTransform)>,
     shared: Option<Res<super::SharedThumbnailDemand>>,
+    preset: (Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, Option<ResMut<crate::ui::asset_preview::mesh_assembly::Sources>>),
 ) {
+    let (workspace, mut sources) = preset;
     if state.retiring.is_some() {
         return;
     } // 旧场景完整退役前不并发第二个模型。
@@ -181,6 +184,8 @@ pub(super) fn drive_jobs(
             .any(|receipt| receipt.failed.load(Ordering::Acquire))
         {
             Some("渲染失败 · 可刷新重试".to_owned())
+        } else if job.phase == JobPhase::Loading && state.lods.active.is_some() {
+            super::mesh_lods::advance(&mut commands, &mut state, &mut job, workspace.as_deref(), sources.as_deref_mut(), &server, &meshes, &mut materials).err()
         } else if job.await_reload {
             None
         } else {
@@ -197,9 +202,7 @@ pub(super) fn drive_jobs(
                 })
         };
         if let Some(failure) = failure {
-            if let Some(entry) = state.cache.get_mut(&job.path) {
-                entry.result = ThumbnailResult::Failed(failure);
-            }
+            state.finish_job(&job.path, ThumbnailResult::Failed(failure));
             retire(&mut commands, &mut state, job, &mut materials);
             return;
         }
@@ -266,9 +269,7 @@ pub(super) fn drive_jobs(
                 .iter()
                 .all(|receipt| receipt.ready.load(Ordering::Acquire))
         {
-            if let Some(entry) = state.cache.get_mut(&job.path) {
-                entry.result = ThumbnailResult::Ready(job.target.clone()); // 所有网格和真实GPU绘制完整后才发布。
-            }
+            state.finish_job(&job.path, ThumbnailResult::Ready(job.target.clone())); // 所有网格取得真实 GPU 回执才发布。
             retire(&mut commands, &mut state, job, &mut materials);
             return;
         }
@@ -336,11 +337,10 @@ pub(super) fn drive_jobs(
         state.active = Some(job);
         return;
     }
-    let Some(identity) = &state.identity else {
-        return;
-    };
-    let rect = page_rect(&pages);
-    let selected = rows
+    let file_choice = || {
+        let identity = state.identity.as_ref()?;
+        let rect = page_rect(&pages);
+        rows
         .iter()
         .filter_map(|(row, computed, transform)| {
             let rect = rect?;
@@ -373,10 +373,13 @@ pub(super) fn drive_jobs(
             if !state.paths.contains(path) { return None; }
             let entry = state.cache.get(path).filter(|entry| matches!(entry.result, ThumbnailResult::Queued))?;
             Some((slot, path.clone(), *kind, entry.source.as_ref().ok()?.stamp))
-        })));
-    let Some((_, path, kind, stamp)) = selected else {
-        return;
-    }; // 完全滚出资产页的槽位不生成三维View。
+        })))
+    };
+    let lod = workspace.as_deref().and_then(|workspace| workspace.mesh_lod_preview(state.lods.next?, None))
+        .filter(|source| state.lods.owner == Some((source.key.tab, source.key.revision)));
+    let (path, kind, stamp) = if lod.is_some() { (String::new(), SceneAssetKind::Scene, 0) }
+        else if let Some((_, path, kind, stamp)) = file_choice() { (path, kind, stamp) }
+        else { return; }; // 完全滚出资产页的槽位不生成三维View。
     ensure_view(&mut commands, &mut state);
     let target = images.add(Image::new_target_texture(
         IMAGE_SIZE,
@@ -407,7 +410,12 @@ pub(super) fn drive_jobs(
         probes: Vec::new(),
     };
     let reload = state.reload_paths.remove(&path);
-    if kind == SceneAssetKind::Scene {
+    if let Some(source) = lod {
+        let root = crate::ui::asset_preview::mesh_assembly::spawn_root(&mut commands, &source, SCENE_EDITOR_ASSET_THUMBNAIL_LAYER);
+        commands.entity(root).insert(ThumbnailRoot);
+        state.lods.active = Some((source.key, Default::default()));
+        job.root = Some(root);
+    } else if kind == SceneAssetKind::Scene {
         let asset_path = GltfAssetLabel::Scene(0).from_asset(path);
         let existing = server.get_handle::<WorldAsset>(asset_path.clone());
         job.await_reload = reload && existing.is_some();
@@ -505,7 +513,7 @@ pub(super) fn flat_image_size(image: &Image) -> Result<Vec2, String> {
     Ok(size)
 }
 
-fn attach_probe(
+pub(super) fn attach_probe(
     commands: &mut Commands,
     job: &mut ThumbnailJob,
     entity: Entity,

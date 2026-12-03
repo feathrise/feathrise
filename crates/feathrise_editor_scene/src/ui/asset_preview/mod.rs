@@ -13,7 +13,8 @@ use crate::SceneEditorSystemSet; // 加载、表现继续服从编辑器既有�
 
 mod mounting; // 应用可提交已有宿主，唯一画布仍由普通预览负责迁移与回收。
 mod embedded;
-pub(crate) use embedded::{EmbeddedPreviewIdle, EmbeddedPrimitivePreviewHost, primitive_preview_reference};
+pub(in crate::ui) mod mesh_assembly;
+pub(crate) use embedded::{EmbeddedModelCaption, EmbeddedPreviewIdle, EmbeddedPreviewHost, primitive_preview_reference};
 pub(crate) use mounting::AssetPreviewMounts;
 #[cfg(feature = "validation")]
 pub(crate) mod rigging_validation;
@@ -115,6 +116,8 @@ pub(crate) fn install(app: &mut App) {
     weights::install(app);
     documents::install(app);
     gltf_tree::install(app);
+    app.init_resource::<mesh_assembly::Sources>();
+    app.add_systems(PostUpdate, mesh_assembly::draw_collision);
     structure_edits::install(app);
     model_selection::install(app);
     morph_author::install(app);
@@ -157,9 +160,11 @@ pub(crate) fn install(app: &mut App) {
             (
                 workspace::sync_activity, // 离开中央标签前冻结轻量观察状态，唯一视图随后可借给作者工作台。
                 workspace::restore_navigation, // 先恢复同身份的完整目标，随后由唯一加载系统计算本帧渲染资格。
+                mesh_assembly::invalidate_sources,
                 loading::sync_asset_preview_selection,
                 subassets::invalidate_model_hot_reload,     // 旧编号、材质和单体实体共同换代。
                 subassets::advance_model_catalog,           // 根就绪后每帧最多推进64项元数据。
+                mesh_assembly::advance_preview,
                 embedded::advance_embedded_target,         // 作者指定的图元也走同一个加载和取景目标。
                 loading::poll_asset_preview_loading,
                 subassets::advance_primitive_preview, // 原材质与完整边界就绪后原子生成一个实体。
@@ -193,6 +198,6 @@ pub(crate) fn install(app: &mut App) {
                 model::reveal_asset_preview.before(VisibilitySystems::VisibilityPropagate),
             ),
         )
-        .add_systems(Last, model::reclaim_external_preview_roots)
+        .add_systems(Last, (model::reclaim_external_preview_roots, mesh_assembly::retire_parts))
         .add_observer(model::observe_asset_preview_world_ready);
 }

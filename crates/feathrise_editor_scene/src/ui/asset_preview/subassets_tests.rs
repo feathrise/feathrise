@@ -251,12 +251,12 @@ fn primitive_bounds_progresses_with_a_fixed_vertex_budget() {
         bounds: AssetPreviewPrimitiveBoundsScan::default(), // 从首顶点开始。
     };
     assert!(
-        advance_primitive_bounds(&mut load, &mesh)
+        advance_primitive_bounds(&mut load.bounds, &mesh)
             .unwrap()
             .is_none()
     ); // 第一预算不能完成超量网格。
     assert_eq!(load.bounds.cursor, PRIMITIVE_VERTICES_PER_FRAME); // 严格停在固定上限。
-    let (minimum, maximum) = advance_primitive_bounds(&mut load, &mesh)
+    let (minimum, maximum) = advance_primitive_bounds(&mut load.bounds, &mesh)
         .unwrap()
         .expect("第二预算必须完成剩余三个顶点");
     assert_eq!(minimum, Vec3::new(0.0, -((count - 1) as f32), 2.0)); // 累计下界覆盖两帧。

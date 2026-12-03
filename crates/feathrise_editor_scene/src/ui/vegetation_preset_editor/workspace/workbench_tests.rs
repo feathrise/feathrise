@@ -575,7 +575,7 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
 
 #[test]
 fn blade_model_and_coverage_use_the_same_responsive_parameters() {
-    use crate::ui::asset_preview::EmbeddedPrimitivePreviewHost;
+    use crate::ui::asset_preview::EmbeddedPreviewHost;
 
     for (width, stacked) in [(880.0, false), (470.0, true)] {
         for mode in [BladeLodPreview::Model, BladeLodPreview::Coverage] {
@@ -598,7 +598,7 @@ fn blade_model_and_coverage_use_the_same_responsive_parameters() {
             } else {
                 assert!(parameters.x > preview.x && (preview.y - parameters.y).abs() < 8.0);
             }
-            assert_eq!(world.query::<&EmbeddedPrimitivePreviewHost>().iter(world).count(),
+            assert_eq!(world.query::<&EmbeddedPreviewHost>().iter(world).count(),
                 usize::from(mode == BladeLodPreview::Model));
             assert_eq!(world.query::<&PresetEditorFieldButton>().iter(world).count(), 10);
         }

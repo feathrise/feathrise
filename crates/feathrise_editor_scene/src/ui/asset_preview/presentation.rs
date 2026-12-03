@@ -63,6 +63,7 @@ pub(super) fn sync_asset_preview_presentation(
             Option<&AssetPreviewPlaceholder>,
             Option<&AssetPreviewCanvas>,
             Option<&AssetPreviewMetadataText>,
+            Has<super::EmbeddedModelCaption>,
         ),
         Or<(
             With<AssetPreviewSidebarFrame>,
@@ -72,6 +73,7 @@ pub(super) fn sync_asset_preview_presentation(
             With<AssetPreviewPlaceholder>,
             With<AssetPreviewCanvas>,
             With<AssetPreviewMetadataText>,
+            With<super::EmbeddedModelCaption>,
         )>,
     >,
     mut texts: Query<
@@ -98,7 +100,7 @@ pub(super) fn sync_asset_preview_presentation(
 ) {
     let expanded = documents.as_ref().is_some_and(|documents| documents.panel_in_center());
     let central = media.as_ref().is_some_and(|media| media.central_active);
-    let embedded = state.embedded_primitive.is_some();
+    let embedded = state.is_embedded();
     let document_failed = documents.as_ref().is_some_and(|documents| documents.load_failed());
     let same_selection = editor.as_ref().is_none_or(|editor| editor.selected_asset == state.selected_path);
     let failed = matches!(state.content,
@@ -113,7 +115,7 @@ pub(super) fn sync_asset_preview_presentation(
         return;
     }
     *previous_expanded = Some((expanded, central, restoring, document_failed, same_selection)); // 正文逐字输入不重复刷新图片/模型的固定UI。
-    let selected = state.selected_path.is_some();
+    let selected = state.selected_path.is_some() || embedded;
     let image_handle = match &state.content {
         AssetPreviewContent::Image {
             phase: AssetPreviewPhase::Ready,
@@ -151,7 +153,7 @@ pub(super) fn sync_asset_preview_presentation(
     let workspace_layout = crate::viewport::scene::workspace_node();
     let canvas_layout = crate::viewport::scene::canvas_node();
 
-    for (mut node, sidebar_frame, panel, image, model, placeholder, canvas, metadata_text) in &mut nodes {
+    for (mut node, sidebar_frame, panel, image, model, placeholder, canvas, metadata_text, status_text) in &mut nodes {
         if sidebar_frame.is_some() {
             // 侧栏保留标题和资源操作；公共视口借给中央后不再撑开侧栏。
             // 中央固定预览与右栏选择可以是不同文件；旧模型操作不能混入新文件属性。
@@ -210,6 +212,8 @@ pub(super) fn sync_asset_preview_presentation(
             }
         } else if placeholder.is_some() {
             Display::None // 加载、失败与恢复诊断进入公共底栏，画布不再承载重复状态卡。
+        } else if status_text {
+            if state.embedded_model.is_some() && !state.status.is_empty() { Display::Flex } else { Display::None }
         } else if metadata_text.is_some() {
             if metadata.is_some() { Display::Flex } else { Display::None }
         } else {

@@ -2,14 +2,14 @@
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{game_authoring::ExternalAssetPreviewRequest, resources::SceneEditorState};
-use super::{EmbeddedPrimitivePreviewHost, types::{AssetPreviewPanel, AssetPreviewState}, components::{AssetPreviewCenterHost, AssetPreviewSidebarFrame}, AssetPreviewWorkspace};
+use super::{EmbeddedPreviewHost, types::{AssetPreviewPanel, AssetPreviewState}, components::{AssetPreviewCenterHost, AssetPreviewSidebarFrame}, AssetPreviewWorkspace};
 use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 
 #[derive(SystemParam)]
 pub(crate) struct AssetPreviewMounts<'w, 's> {
     panels: Query<'w, 's, (Entity, Option<&'static ChildOf>), With<AssetPreviewPanel>>,
     homes: Query<'w, 's, Entity, With<AssetPreviewSidebarFrame>>,
-    embedded: Query<'w, 's, Entity, With<EmbeddedPrimitivePreviewHost>>,
+    embedded: Query<'w, 's, Entity, With<EmbeddedPreviewHost>>,
 }
 
 impl AssetPreviewMounts<'_, '_> {
@@ -44,7 +44,7 @@ pub(super) fn mount_asset_preview_panel(
     let center = centers.single_mut().ok();
     let central = editor.open && media.as_ref().is_some_and(|media| media.active(workspace.active_tab));
     let controller = controller.as_deref().filter(|_| editor.open).and_then(|request| request.host);
-    let embedded = editor.open && preview.as_ref().is_some_and(|state| state.embedded_primitive.is_some());
+    let embedded = editor.open && preview.as_ref().is_some_and(|state| state.is_embedded());
     if original.is_none() && let Some(parent) = parent
         && center.as_ref().is_none_or(|(id, _)| *id != parent)
         && external.host != Some(parent) && controller != Some(parent) && !mounts.embedded.contains(parent)

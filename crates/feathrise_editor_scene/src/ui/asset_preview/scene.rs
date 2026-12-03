@@ -294,10 +294,17 @@ pub(crate) fn asset_preview_panel(
         TextColor(colors::TEXT_MUTED)
         Node { display: Display::None }
     };
+    let model_caption = bsn! {
+        super::EmbeddedModelCaption AssetPreviewStatusText
+        Text("") ~{FocusPolicy::Pass}
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+        TextColor(colors::TEXT_MUTED)
+        Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
+    };
     let workspace = crate::viewport::scene::workspace(
         crate::viewport::components::ViewportHost::Asset,
         canvas_content,
-        vec![animation_panel, timeline_dock, Box::new(hint), Box::new(phase), Box::new(status)],
+        vec![animation_panel, timeline_dock, Box::new(model_caption), Box::new(hint), Box::new(phase), Box::new(status)],
     );
     bsn! {
         super::components::AssetPreviewSidebarFrame

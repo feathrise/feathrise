@@ -10,6 +10,9 @@ mod constants;
 mod demand;
 mod io;
 mod jobs;
+mod mesh_lods;
+#[cfg(feature = "validation")]
+pub(crate) use mesh_lods::validation_lod_progress;
 mod presentation;
 mod render;
 mod resources;
@@ -94,6 +97,8 @@ pub(crate) fn install(app: &mut App) {
                 // 包围盒未发布时任务会等后续帧，保留本帧隐藏与退役早于可见性传播。
                 .before(VisibilitySystems::VisibilityPropagate),
         )
+        // 正文换页当帧即可给新卡片绑定已烘焙的图，需求读取的是完成裁剪后的几何。
+        .add_systems(PostUpdate, mesh_lods::sync_cards.after(bevy::ui::UiSystems::PostLayout))
         .add_observer(jobs::world_ready);
     render::install(app);
 }

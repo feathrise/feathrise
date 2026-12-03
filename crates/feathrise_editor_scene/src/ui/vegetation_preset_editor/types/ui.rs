@@ -209,6 +209,9 @@ impl PresetField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresetEditorAction {
     SelectBladePreview(BladeLodPreview),
+    MeshWire(bool),
+    ToggleMeshSolo,
+    ToggleMeshGroup(MeshGroup),
     /// 选择左栏连续目录中的真实预设；绝对索引只用于当前已采用目录快照。
     SelectCatalogPreset(usize),
     CreateBlade,
@@ -309,3 +312,7 @@ pub(crate) struct PresetWorkspaceEditorPage;
 /// 活动预设详细正文的动态挂载点。
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct PresetWorkspaceEditorHost;
+
+/// 作者展开的检查组只随当前草稿标签保存。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeshGroup { Transform, Geometry, Wind, Identity, Notes }

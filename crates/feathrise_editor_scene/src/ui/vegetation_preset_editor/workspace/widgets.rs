@@ -49,7 +49,7 @@ pub(super) fn spawn_button(
     action: PresetEditorAction,
     kind: PresetButtonKind,
     active: bool,
-) {
+) -> Entity {
     let navigation = kind == PresetButtonKind::Navigation;
     let emphasized = kind == PresetButtonKind::Primary || active;
     parent
@@ -95,7 +95,7 @@ pub(super) fn spawn_button(
             TextColor(colors::TEXT_PRIMARY),
             TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
             FocusPolicy::Pass,
-        ));
+        )).id()
 }
 
 /// 旧调用点的宽度提示不再决定按钮尺寸，结构动作与选择按钮都使用真实字体测宽。

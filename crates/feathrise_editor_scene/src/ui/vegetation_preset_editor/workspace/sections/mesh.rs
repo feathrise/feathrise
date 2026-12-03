@@ -2,15 +2,15 @@
 
 use bevy::prelude::*;
 use feathrise_scene_content::{
-    MeshPresetAlphaMode, MeshPresetMeshDerivation, MeshPresetWindPart, VegetationPresetBillboard,
+    MeshPresetLod, MeshPresetAlphaMode, MeshPresetMeshDerivation, MeshPresetWindPart, VegetationPresetBillboard,
     VegetationPresetCollision, VegetationPresetRuntime,
 };
 
 use super::super::super::types::{
-    CollisionField, MeshLodField, MeshPartField, PresetDraft, PresetEditorAction, PresetField,
+    CollisionField, MeshGroup, MeshLodField, MeshPartField, PresetDraft, PresetEditorAction, PresetField,
 };
 use super::super::widgets::{
-    spawn_action_row, spawn_field, spawn_group_title, spawn_readonly, spawn_selector_row,
+    spawn_action_row, spawn_field, spawn_group_title, spawn_readonly,
 };
 
 /// 任意数量距离档的完整范围与结构动作。
@@ -19,80 +19,12 @@ pub(super) fn spawn_lod(
     font: &Handle<Font>,
     draft: &PresetDraft,
 ) {
-    let VegetationPresetRuntime::Mesh { lods, .. } = &draft.descriptor.runtime else {
-        spawn_wrong_backend(parent, font, "当前预设没有可编辑 Mesh LOD 数据");
-        return;
-    };
-    spawn_group_title(
-        parent,
-        font,
-        "Mesh 每层 LOD",
-        "逐档编辑距离；整层替换会覆盖本档全部部件，单部件请在模型部件页设置引用",
-    );
-    spawn_selector_row(
-        parent,
-        font,
-        lods.iter().enumerate().map(|(index, lod)| {
-            (
-                format!("LOD{} · {}部件", lod.level, lod.parts.len()),
-                PresetEditorAction::SelectLod(index),
-                index == draft.selected_lod,
-            )
-        }),
-    );
-    spawn_action_row(
-        parent,
-        font,
-        &[
-            (
-                "选中GLB替换当前档全部部件",
-                PresetEditorAction::ApplySelectedAsset,
-                210.0, // 明确完整替换范围，避免和路径行的单字段赋值混淆。
-            ),
-            (
-                "从选中GLB新增LOD",
-                PresetEditorAction::AppendMeshLod,
-                180.0,
-            ),
-            ("复制当前档", PresetEditorAction::DuplicateMeshLod, 112.0),
-            ("删除当前档", PresetEditorAction::RemoveMeshLod, 112.0),
-        ],
-    );
-    let index = draft.selected_lod.min(lods.len().saturating_sub(1));
-    let Some(lod) = lods.get(index) else {
-        spawn_wrong_backend(parent, font, "Mesh LOD 列表为空");
-        return;
-    };
+    let index = draft.selected_lod;
     let field = |field| PresetField::MeshLod { lod: index, field };
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "淡入起点/m",
-        field(MeshLodField::StartBegin),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "完全可见/m",
-        field(MeshLodField::StartFull),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "淡出起点/m",
-        field(MeshLodField::EndBegin),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "完全隐藏/m",
-        field(MeshLodField::EndHidden),
-    );
-    spawn_readonly(parent, font, "当前档部件数", &lod.parts.len().to_string());
+    for (label, name) in [("淡入起点/m", MeshLodField::StartBegin), ("完全可见/m", MeshLodField::StartFull),
+        ("淡出起点/m", MeshLodField::EndBegin), ("完全隐藏/m", MeshLodField::EndHidden)] {
+        spawn_field(parent, font, &draft.descriptor, label, field(name));
+    }
 }
 
 /// 当前档当前部件的模型、材质、变换、派生与风参数。
@@ -100,50 +32,9 @@ pub(super) fn spawn_part(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
     draft: &PresetDraft,
+    lod: &MeshPresetLod,
 ) {
-    let VegetationPresetRuntime::Mesh { lods, .. } = &draft.descriptor.runtime else {
-        spawn_wrong_backend(parent, font, "当前预设没有可编辑 Mesh 部件数据");
-        return;
-    };
-    let lod_index = draft.selected_lod.min(lods.len().saturating_sub(1));
-    let Some(lod) = lods.get(lod_index) else {
-        spawn_wrong_backend(parent, font, "Mesh LOD 列表为空");
-        return;
-    };
-    spawn_group_title(
-        parent,
-        font,
-        "Mesh 模型部件",
-        "每档可含任意数量树干、树冠、花叶或岩石部件",
-    );
-    spawn_selector_row(
-        parent,
-        font,
-        lods.iter().enumerate().map(|(index, lod)| {
-            (
-                format!("LOD{} · {}部件", lod.level, lod.parts.len()),
-                PresetEditorAction::SelectLod(index),
-                index == draft.selected_lod,
-            )
-        }),
-    );
-    spawn_readonly(
-        parent,
-        font,
-        "当前距离档",
-        &format!("LOD{} · {}部件", lod.level, lod.parts.len()),
-    );
-    spawn_selector_row(
-        parent,
-        font,
-        lod.parts.iter().enumerate().map(|(index, part)| {
-            (
-                format!("部件 {}", part.part_id),
-                PresetEditorAction::SelectPart(index),
-                index == draft.selected_part,
-            )
-        }),
-    );
+    let lod_index = draft.selected_lod;
     spawn_action_row(
         parent,
         font,
@@ -183,131 +74,130 @@ pub(super) fn spawn_part(
         "材质子资产路径",
         field(MeshPartField::MaterialPath),
     );
-    spawn_group_title(parent, font, "局部变换", "只编辑当前距离档的当前部件");
-    for (label, field_name) in [
-        ("局部平移 X/m", MeshPartField::TranslationX),
-        ("局部平移 Y/m", MeshPartField::TranslationY),
-        ("局部平移 Z/m", MeshPartField::TranslationZ),
-        ("局部 Y 旋转/°", MeshPartField::YawDegrees),
-        ("局部缩放 X", MeshPartField::ScaleX),
-        ("局部缩放 Y", MeshPartField::ScaleY),
-        ("局部缩放 Z", MeshPartField::ScaleZ),
-    ] {
-        spawn_field(parent, font, &draft.descriptor, label, field(field_name));
-    }
-    spawn_group_title(
-        parent,
-        font,
-        "几何与材质",
-        "派生、材质覆盖和公告板仍遵循正式预设约束",
-    );
-    spawn_readonly(
-        parent,
-        font,
-        "网格取得方式",
-        derivation_name(&part.mesh_derivation),
-    );
-    if !matches!(part.mesh_derivation, MeshPresetMeshDerivation::Direct) {
-        spawn_field(
-            parent,
-            font,
-            &draft.descriptor,
-            "派生几何预算",
-            field(MeshPartField::DerivationBudget),
-        );
-    }
-    spawn_readonly(
-        parent,
-        font,
-        "Alpha 覆盖",
-        alpha_name(part.material_overrides.alpha_mode),
-    );
-    if matches!(
-        part.material_overrides.alpha_mode,
-        Some(MeshPresetAlphaMode::Mask { .. })
-    ) {
-        spawn_field(
-            parent,
-            font,
-            &draft.descriptor,
-            "Alpha Mask 阈值",
-            field(MeshPartField::AlphaCutoff),
-        );
-    }
-    spawn_readonly(
-        parent,
-        font,
-        "双面覆盖",
-        match part.material_overrides.double_sided {
-            None => "继承源材质",
-            Some(true) => "强制双面",
-            Some(false) => "强制单面",
-        },
-    );
-    spawn_readonly(
-        parent,
-        font,
-        "方向光阴影",
-        if part.casts_shadow {
-            "开启"
-        } else {
-            "关闭"
-        },
-    );
-    spawn_readonly(parent, font, "公告板", billboard_name(part.billboard));
-    spawn_action_row(
-        parent,
-        font,
-        &[
-            (
-                "切换网格取得",
-                PresetEditorAction::CycleMeshDerivation,
-                130.0,
-            ),
-            ("切换 Alpha", PresetEditorAction::CycleAlphaMode, 112.0),
-            ("切换双面", PresetEditorAction::ToggleDoubleSided, 112.0),
-            ("切换阴影", PresetEditorAction::ToggleShadow, 112.0),
-            ("切换公告板", PresetEditorAction::CycleBillboard, 120.0),
-        ],
-    );
-    spawn_group_title(parent, font, "部件风", "角色及高度权重独立于部件增删");
-    spawn_readonly(
-        parent,
-        font,
-        "高度权重风",
-        if part.wind.is_some() {
-            "开启"
-        } else {
-            "关闭"
-        },
-    );
-    spawn_action_row(
-        parent,
-        font,
-        &[
-            ("开关部件风", PresetEditorAction::ToggleWind, 120.0),
-        ],
-    );
-    if let Some(wind) = part.wind.as_ref() {
-        spawn_readonly(parent, font, "风部件角色", wind_part_name(wind.part));
-        spawn_action_row(
-            parent,
-            font,
-            &[(
-                "切换树干 / 叶簇角色",
-                PresetEditorAction::CycleWindPart,
-                185.0,
-            )],
-        );
+    if super::mesh_workbench::group(parent, font, draft, MeshGroup::Transform, "局部变换") {
         for (label, field_name) in [
-            ("风根高度/m", MeshPartField::WindRootHeight),
-            ("风梢高度/m", MeshPartField::WindTipHeight),
-            ("风强度倍率", MeshPartField::WindStrength),
-            ("风频率倍率", MeshPartField::WindFrequency),
+            ("局部平移 X/m", MeshPartField::TranslationX),
+            ("局部平移 Y/m", MeshPartField::TranslationY),
+            ("局部平移 Z/m", MeshPartField::TranslationZ),
+            ("局部 Y 旋转/°", MeshPartField::YawDegrees),
+            ("局部缩放 X", MeshPartField::ScaleX),
+            ("局部缩放 Y", MeshPartField::ScaleY),
+            ("局部缩放 Z", MeshPartField::ScaleZ),
         ] {
             spawn_field(parent, font, &draft.descriptor, label, field(field_name));
         }
     }
+    if super::mesh_workbench::group(parent, font, draft, MeshGroup::Geometry, "几何与材质") {
+        spawn_readonly(
+            parent,
+            font,
+            "网格取得方式",
+            derivation_name(&part.mesh_derivation),
+        );
+        if !matches!(part.mesh_derivation, MeshPresetMeshDerivation::Direct) {
+            spawn_field(
+                parent,
+                font,
+                &draft.descriptor,
+                "派生几何预算",
+                field(MeshPartField::DerivationBudget),
+            );
+        }
+        spawn_readonly(
+            parent,
+            font,
+            "Alpha 覆盖",
+            alpha_name(part.material_overrides.alpha_mode),
+        );
+        if matches!(
+            part.material_overrides.alpha_mode,
+            Some(MeshPresetAlphaMode::Mask { .. })
+        ) {
+            spawn_field(
+                parent,
+                font,
+                &draft.descriptor,
+                "Alpha Mask 阈值",
+                field(MeshPartField::AlphaCutoff),
+            );
+        }
+        spawn_readonly(
+            parent,
+            font,
+            "双面覆盖",
+            match part.material_overrides.double_sided {
+                None => "继承源材质",
+                Some(true) => "强制双面",
+                Some(false) => "强制单面",
+            },
+        );
+        spawn_readonly(
+            parent,
+            font,
+            "方向光阴影",
+            if part.casts_shadow {
+                "开启"
+            } else {
+                "关闭"
+            },
+        );
+        spawn_readonly(parent, font, "公告板", billboard_name(part.billboard));
+        spawn_action_row(
+            parent,
+            font,
+            &[
+                (
+                    "切换网格取得",
+                    PresetEditorAction::CycleMeshDerivation,
+                    130.0,
+                ),
+                ("切换 Alpha", PresetEditorAction::CycleAlphaMode, 112.0),
+                ("切换双面", PresetEditorAction::ToggleDoubleSided, 112.0),
+                ("切换阴影", PresetEditorAction::ToggleShadow, 112.0),
+                ("切换公告板", PresetEditorAction::CycleBillboard, 120.0),
+            ],
+        );
+    }
+    if super::mesh_workbench::group(parent, font, draft, MeshGroup::Wind, "部件风") {
+        spawn_readonly(
+            parent,
+            font,
+            "高度权重风",
+            if part.wind.is_some() {
+                "开启"
+            } else {
+                "关闭"
+            },
+        );
+        spawn_action_row(
+            parent,
+            font,
+            &[
+                ("开关部件风", PresetEditorAction::ToggleWind, 120.0),
+            ],
+        );
+        if let Some(wind) = part.wind.as_ref() {
+            spawn_readonly(parent, font, "风部件角色", wind_part_name(wind.part));
+            spawn_action_row(
+                parent,
+                font,
+                &[(
+                    "切换树干 / 叶簇角色",
+                    PresetEditorAction::CycleWindPart,
+                    185.0,
+                )],
+            );
+            for (label, field_name) in [
+                ("风根高度/m", MeshPartField::WindRootHeight),
+                ("风梢高度/m", MeshPartField::WindTipHeight),
+                ("风强度倍率", MeshPartField::WindStrength),
+                ("风频率倍率", MeshPartField::WindFrequency),
+            ] {
+                spawn_field(parent, font, &draft.descriptor, label, field(field_name));
+            }
+        }
+    }
+
 }
 
 /// 地表下扎与圆柱/长方体碰撞完整参数。

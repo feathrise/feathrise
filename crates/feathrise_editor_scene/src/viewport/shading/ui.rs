@@ -284,7 +284,7 @@ pub(super) fn sync_toolbar_visibility(
 ) {
     for (host, mut node) in &mut roots {
         let visible = *host == ViewportHost::Scene || views.preview.as_ref().is_some_and(|preview| {
-            preview.render_visible && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
+            preview.embedded_model.is_none() && preview.render_visible && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model {
                 phase: crate::ui::asset_preview::types::AssetPreviewPhase::Ready, ..
             })
         });

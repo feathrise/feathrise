@@ -24,7 +24,14 @@ pub(super) fn sync(
     }
     let asset = world.get_resource::<AssetPreviewState>().is_some_and(|preview| preview.render_visible
         && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }));
-    let asset_view = asset.then(|| world.get_resource::<AssetPreviewShadingState>().map(|state| state.0.view())).flatten();
+    let asset_view = asset.then(|| {
+        let embedded = world.resource::<AssetPreviewState>().embedded_model;
+        if let Some(source) = embedded.and_then(|key| world.get_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+            .and_then(|workspace| workspace.mesh_preview()).filter(|source| source.key == key)) {
+            return Some(if source.wire { ShadingView::mesh_triangles() } else { ShadingState { background: false, ..default() }.view() });
+        }
+        world.get_resource::<AssetPreviewShadingState>().map(|state| state.0.view())
+    }).flatten();
     let entities: Vec<_> = cameras
         .get_or_insert_with(|| world.query_filtered::<(Entity, Option<&ViewportCamera>), Or<(With<ViewportCamera>, With<SceneEditorCamera>)>>())
         .iter(world)
