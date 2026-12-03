@@ -92,6 +92,8 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
                 && t.clips[0].name == "Walk"
         });
         if f.camera.len() != 2
+            || f.camera[1].smooth
+            || f.camera[0].pose.translation == f.camera[1].pose.translation
             || (f.camera[1].time - 4.).abs() > 0.02
             || proof["edit"]["captured_time"].as_f64().is_none_or(|time|
                 (time - f64::from(f.camera[1].time)).abs() > 0.0001)
@@ -167,10 +169,11 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         return Err("剧情演出属性、右键菜单或文件事务的证据缺失".into());
     }
     if proof["edit"]["draft_save_blocked"] != true
+        || proof["edit"]["saved_camera_playback_verified"] != true
         || proof["edit"]["shared_viewport_verified"] != true
         || proof["edit"]["preview_camera_navigation_locked"] != true
     {
-        return Err("草稿保护、自由构图或镜头试播的验收证据缺失".into());
+        return Err("草稿保护、保存后直接试播、自由构图或镜头试播的验收证据缺失".into());
     }
     if proof["edit"]["policy_input_checked"] != true
         || proof["edit"]["policy_screenshot"]["sha256"] != sha256(&settings)

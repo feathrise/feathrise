@@ -442,7 +442,9 @@ pub(super) fn drive_tasks(
                                 preview_clipped: false,
                                 confirm_reload: false,
                                 external: default(),
-                                status: if format == DocumentFormat::Markdown {
+                                status: if super::cinematic::is_path(&request.path) {
+                                    ""
+                                } else if format == DocumentFormat::Markdown {
                                     "Markdown排版预览 · UTF-8 · 保存写回完整文件"
                                 } else {
                                     "原文预览 · UTF-8 · 保存写回完整文件"

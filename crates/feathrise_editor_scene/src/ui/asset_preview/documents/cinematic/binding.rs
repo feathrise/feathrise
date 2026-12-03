@@ -1,5 +1,5 @@
 //! 从当前四轨演出创建事件规则；进入触发规则工作台后沿用原文档的保存与撤销。
-use super::super::rules::{RevealBoundRule, Studio as RulesStudio};
+use super::super::{rules::{RevealBoundRule, Studio as RulesStudio}, types::ViewMode};
 use super::*;
 use bevy::{
     input_focus::InputFocus,
@@ -56,10 +56,7 @@ fn toggle(
     mut opened: Local<Option<(String, u64)>>,
 ) {
     let doc = docs.current().filter(|d| {
-        docs.in_center()
-            && is_path(&d.path)
-            && !super::super::source::is_project(&d.path)
-            && d.mode == ViewMode::Preview
+        in_center(&docs) && !super::super::source::is_project(&d.path)
     });
     let owns = |opened: &Option<(String, u64)>| {
         doc.is_some_and(|d| {

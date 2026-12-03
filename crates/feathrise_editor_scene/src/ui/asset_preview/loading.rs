@@ -117,6 +117,8 @@ pub(super) fn sync_asset_preview_selection(
     } else if editor.open && !main_scene_file {
         // 场景已显示这个实例，单击其树内资源只读共享目录；显式预览才激活中央文件画布。
         editor.selected_asset.as_ref().filter(|path| path.as_str() != crate::authoring::basic_shapes::CUBOID_SELECTION
+            // 演出单击只显示资产属性，完整编辑由中央时间轴接管。
+            && !super::documents::cinematic::is_path(path)
             && tree_file.is_none_or(|tree| tree.properties.is_none())).cloned()
     } else {
         None

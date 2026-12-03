@@ -70,7 +70,7 @@ pub(super) fn actions(
         && !keyboard.pressed(KeyCode::ShiftLeft)
         && !keyboard.pressed(KeyCode::ShiftRight)
         && state.active.is_some()
-        && state.current().is_none_or(|doc| !super::animation_controller::owns_document(&doc.path, doc.mode))
+        && state.current().is_none_or(|doc| !super::commands::owns_document(doc))
         && document_visible;
     let mut actions: Vec<_> = buttons
         .iter()
@@ -261,10 +261,8 @@ pub(super) fn actions(
             }
             continue;
         }
-        if action == DocumentAction::Edit
-            && state.current().is_some_and(|doc| doc.has_cinematic_form(&state.cinematic_forms))
-        {
-            state.current_mut().unwrap().status = super::cinematic::FORM_NOTICE.into();
+        if action == DocumentAction::Edit && state.active.as_deref().is_some_and(super::cinematic::is_path) {
+            // 忽略切标签时旧文档工具按钮的输入，演出始终通过时间轴编辑。
             continue;
         }
         if action == DocumentAction::Edit

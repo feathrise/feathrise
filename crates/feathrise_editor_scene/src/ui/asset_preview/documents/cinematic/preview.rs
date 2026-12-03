@@ -111,8 +111,9 @@ fn apply(
     if let Some((t, job)) = state.work.as_mut()
         && let Some(p) = check_ready(job)
     {
-        let current =
-            timeline.is_some_and(|a| Arc::ptr_eq(a, t)) && (s.playing || p.time == s.cursor);
+        // 从头播放时，构图期间排队的后段采样不能覆盖开头。
+        let current = timeline.is_some_and(|a| Arc::ptr_eq(a, t))
+            && (p.time == s.cursor || s.playing && p.time < s.cursor);
         let (t, _) = state.work.take().unwrap();
         if current {
             state.frame = Some((t, Arc::new(p)));
@@ -154,7 +155,8 @@ fn apply(
     let current = state
         .frame
         .take()
-        .filter(|(t, _)| timeline.is_some_and(|a| Arc::ptr_eq(a, t)));
+        .filter(|(t, p)| timeline.is_some_and(|a| Arc::ptr_eq(a, t))
+            && (!s.playing || p.time <= s.cursor));
     let cam = current.as_ref().filter(|_| s.previewing).and_then(|(_, p)| p.camera);
     if let Some((cam_id, source, projection)) = state.camera.take() {
         if let Ok((mut transform, mut p)) = cameras.get_mut(cam_id) {

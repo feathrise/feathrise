@@ -11,6 +11,7 @@ enum Step {
     Field(UiField, &'static str),
     Capture,
     Applied,
+    Save,
     Saved,
     Complete,
 }
@@ -64,7 +65,7 @@ const STEPS: &[Step] = &[
     Capture,
     Action(UiAction::ApplySettings),
     Applied,
-    Action(UiAction::Save),
+    Save,
     Saved,
     Action(UiAction::Lane(Lane::Dialogue)),
     Field(UiField::At, "0"),
@@ -73,7 +74,7 @@ const STEPS: &[Step] = &[
     Action(UiAction::Previous),
     Action(UiAction::Wait),
     Action(UiAction::Replace),
-    Action(UiAction::Save),
+    Save,
     Saved,
     Complete,
 ];
@@ -135,6 +136,7 @@ pub(super) fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, St
             check_policy(&world.resource::<Studio>().timeline.as_ref().unwrap().film)?;
             Ok(true)
         }
+        Save => Ok(public_action(world, r, w, EditorAction::Save)),
         Saved => Ok(world
             .resource::<DocumentState>()
             .current()

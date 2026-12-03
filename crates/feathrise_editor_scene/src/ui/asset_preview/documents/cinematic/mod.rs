@@ -10,7 +10,7 @@ mod tests;
 #[cfg(feature = "validation")]
 pub(crate) mod validation;
 mod view;
-use super::{DocumentState, types::ViewMode};
+use super::DocumentState;
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
@@ -164,13 +164,12 @@ impl Studio {
         self.rendered_form = None;
     }
 }
+pub(super) fn in_center(documents: &DocumentState) -> bool {
+    documents.in_center() && documents.active.as_deref().is_some_and(is_path)
+}
+
 fn active(doc: &DocumentState) -> Option<Identity> {
-    if !doc.in_center() {
-        return None;
-    }
-    let d = doc
-        .current()
-        .filter(|d| is_path(&d.path) && d.mode == ViewMode::Preview)?;
+    let d = in_center(doc).then(|| doc.current()).flatten()?;
     Some(Identity {
         path: d.path.clone(),
         generation: d.generation,
@@ -254,7 +253,7 @@ fn sync(
                             s.playing = false;
                         }
                         let lane = if same { s.draft.lane } else { Lane::Camera };
-                        // 撤销、源码编辑和重载都可能改变键数组下标。选择始终跟随本次采用的修订。
+                        // 撤销与重载都可能改变键数组下标。选择始终跟随本次采用的修订。
                         s.select(lane, None);
                         if let Some(i) = s.parked.iter().position(|(key, _, _)| Some(key) == s.key.as_ref()) {
                             let (_, draft, cursor) = s.parked.swap_remove(i);

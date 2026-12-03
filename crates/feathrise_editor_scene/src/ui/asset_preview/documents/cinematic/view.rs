@@ -36,9 +36,7 @@ pub(super) enum Action {
     Play,
     PreviewFrame,
     Stop,
-    Save,
     Export,
-    Advanced,
     Settings,
     Lane(Lane),
     New,
@@ -59,8 +57,6 @@ pub(super) enum Action {
     Discard,
     UseSelection,
     PickClip,
-    Undo,
-    Redo,
     Go,
     Policy(super::policy::Action),
 }
@@ -210,11 +206,7 @@ pub(super) fn mount(
                             ("试播当前帧", Action::PreviewFrame),
                             ("退出试播", Action::Stop),
                             ("演出设置", Action::Settings),
-                            ("保存", Action::Save),
-                            ("撤销", Action::Undo),
-                            ("重做", Action::Redo),
                             ("导出视频…", Action::Export),
-                            ("高级源码", Action::Advanced),
                         ] {
                             button(r, &h, name, a);
                         }
@@ -441,7 +433,7 @@ pub(super) fn display(
     mut panels: Query<&mut Node, With<Panel>>,
     mut texts: Query<(&mut Text, Has<Status>), Or<(With<Status>, With<Clock>)>>,
 ) {
-    let yes = active(&doc).is_some();
+    let yes = in_center(&doc);
     for mut n in &mut panels {
         let display = if yes { Display::Flex } else { Display::None };
         if n.display != display {
@@ -456,7 +448,7 @@ pub(super) fn display(
             let saved = if s.has_form_edits() {
                 FORM_NOTICE
             } else {
-                doc.current().map_or("", |d| d.status.as_str())
+                doc.current().map_or(doc.error.as_str(), |d| d.status.as_str())
             };
             [s.notice.as_str(), saved]
                 .into_iter()
@@ -470,10 +462,12 @@ pub(super) fn display(
                 s.cursor,
                 t.film.duration,
                 s.draft.lane.label(),
-                if s.previewing { "镜头试播" } else { "自由构图" }
+                if s.playing { "播放中" } else if s.previewing { "镜头试播" } else { "自由构图" }
             )
-        } else {
+        } else if doc.error.is_empty() {
             "正在读取演出…".into()
+        } else {
+            String::new()
         };
         if txt.as_str() != value {
             **txt = value;
