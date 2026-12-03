@@ -1,6 +1,81 @@
 use super::*; // 验证字段边界、显示换算与独立配置，公共拖动数学由editor_ui测试覆盖。
 
 #[test]
+fn brush_preferences_restore_confirmed_values_across_tools_and_scenes() {
+    let mut app = App::new();
+    app.insert_resource(SceneEditorState {
+        open: true,
+        tool: EditorTool::Raise,
+        selected_scene_id: Some(SceneId("scene-a".into())),
+        ..default()
+    })
+    .insert_resource(EditorSettings {
+        scene_brushes: SceneBrushPreferences {
+            sculpt: SceneBrushSettings { radius: 18.0, strength: 0.5 },
+            terrain_sculpt_speed: 27.0,
+            surface: SceneBrushSettings { radius: 35.0, strength: 0.25 },
+            vegetation: SceneBrushSettings { radius: 11.0, strength: 0.8 },
+        },
+        ..default()
+    })
+    .init_resource::<ActiveNumericInput>()
+    .init_resource::<ActiveNumericInputScrub>()
+    .init_resource::<BrushNumericInputState>()
+    .add_message::<NumericInputChanged>()
+    .add_message::<NumericInputCommitted>()
+    .add_message::<NumericInputScrubSensitivityChanged>()
+    .add_message::<NumericInputScrubSensitivityCommitted>()
+    .add_message::<NumericInputSetValue>()
+    .add_systems(Update, (handle_brush_numeric_inputs, restore_brush_preferences).chain());
+    let entity = app.world_mut().spawn(SceneEditorBrushSlider(SceneEditorBrushSliderKind::Radius)).id();
+    let radius = |app: &App| app.world().resource::<SceneEditorState>().brush_radius;
+    let saved = |app: &App| app.world().resource::<EditorSettings>().scene_brushes;
+    let drag = |app: &mut App, value| {
+        app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = Some(entity);
+        app.world_mut().write_message(NumericInputChanged { entity, value: NumericValue::F32(value) });
+        app.update();
+    };
+    let release = |app: &mut App, value| {
+        app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = None;
+        app.world_mut().write_message(NumericInputCommitted {
+            entity,
+            value: NumericValue::F32(value),
+            outcome: NumericInputCommitOutcome::Accepted,
+            source: NumericInputCommitSource::Scrub,
+            changed: true,
+            edited: true,
+        });
+        app.update();
+    };
+    app.update();
+    assert_eq!(radius(&app), 18.0);
+    assert_eq!(app.world().resource::<SceneEditorState>().terrain_sculpt_speed, 27.0);
+    drag(&mut app, 49.0);
+    assert_eq!(radius(&app), 49.0);
+    assert_eq!(saved(&app).sculpt.radius, 18.0); // 实时值在松键前不能进入工程快照。
+    release(&mut app, 49.0);
+    assert_eq!(saved(&app).sculpt.radius, 49.0);
+    app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Lower;
+    app.update();
+    assert_eq!(radius(&app), 49.0);
+
+    app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Surface;
+    app.update();
+    assert_eq!(radius(&app), 35.0);
+    drag(&mut app, 65.0);
+    app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(SceneId("scene-b".into()));
+    app.update();
+    release(&mut app, 65.0);
+    assert_eq!(radius(&app), 35.0); // 同组换场景时也必须丢弃原指针释放。
+    assert_eq!(saved(&app).surface.radius, 35.0);
+
+    app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Vegetation;
+    app.update();
+    assert_eq!(radius(&app), 11.0);
+    assert_eq!(app.world().resource::<SceneEditorState>().brush_strength, 0.8);
+}
+
+#[test]
 fn brush_specs_share_exact_input_and_drag_ranges() {
     for (kind, minimum, maximum) in [
         (SceneEditorBrushSliderKind::Spacing, 0.01, f32::MAX),

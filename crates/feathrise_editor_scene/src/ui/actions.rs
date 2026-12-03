@@ -14,7 +14,7 @@ use crate::ui::theme as colors;
 use feathrise_editor_ui::{ActiveNumericInput}; // 字符焦点与场景编辑器鼠标门共同隔离快捷键。
 
 use crate::authoring::{EditorAuthoringSession, WaterNetworkEditState, selected_vegetation_layer}; // 作者层到固定正式profile的唯一映射。
-use crate::components::SceneEditorActionButton; // 静态与动态作者按钮共享统一视觉回显。
+use crate::components::{SceneEditorActionButton, SceneEditorBrushSliderKind}; // 静态与动态作者按钮共享统一视觉回显。
 use crate::resources::{
     SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState,
 }; // 快捷键在删除模态或数值拖动和弦期间停用。
@@ -24,7 +24,7 @@ use crate::viewport::{components::{ViewportCanvas, ViewportHost}, context::Views
 use crate::workbench::WorkbenchHeaderItem;
 
 use super::brush_controls::{
-    brush_radius_bounds, BRUSH_STRENGTH_MAX, BRUSH_STRENGTH_MIN,
+    brush_radius_bounds, brush_shortcut_start, remember_brush_value, BRUSH_STRENGTH_MAX, BRUSH_STRENGTH_MIN,
 }; // 键盘快捷键和中央滑杆必须共享完全相同的正式范围。
 use super::surface_preset_editor::SurfacePresetEditorState;
 use super::action_availability::{EditorActionAvailability, EditorActionInputs};
@@ -493,14 +493,20 @@ pub(crate) fn handle_editor_shortcuts(
                 EditorShortcutAction::Save => editor.save_requested = true,
                 EditorShortcutAction::Undo => editor.undo_requested = true,
                 EditorShortcutAction::Redo => editor.redo_requested = true,
-                EditorShortcutAction::DecreaseRadius => editor.brush_radius =
-                    (editor.brush_radius / 1.25).clamp(radius_min, radius_max),
-                EditorShortcutAction::IncreaseRadius => editor.brush_radius =
-                    (editor.brush_radius * 1.25).clamp(radius_min, radius_max),
-                EditorShortcutAction::DecreaseStrength => editor.brush_strength =
-                    (editor.brush_strength - 0.05).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX),
-                EditorShortcutAction::IncreaseStrength => editor.brush_strength =
-                    (editor.brush_strength + 0.05).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX),
+                EditorShortcutAction::DecreaseRadius | EditorShortcutAction::IncreaseRadius => {
+                    let kind = SceneEditorBrushSliderKind::Radius;
+                    let before = brush_shortcut_start(kind, &editor, &input.settings);
+                    let after = if action == EditorShortcutAction::DecreaseRadius { before / 1.25 } else { before * 1.25 };
+                    editor.brush_radius = after.clamp(radius_min, radius_max);
+                    remember_brush_value(kind, &editor, &mut input.settings);
+                }
+                EditorShortcutAction::DecreaseStrength | EditorShortcutAction::IncreaseStrength => {
+                    let kind = SceneEditorBrushSliderKind::Strength;
+                    let before = brush_shortcut_start(kind, &editor, &input.settings);
+                    let step = if action == EditorShortcutAction::DecreaseStrength { -0.05 } else { 0.05 };
+                    editor.brush_strength = (before + step).clamp(BRUSH_STRENGTH_MIN, BRUSH_STRENGTH_MAX);
+                    remember_brush_value(kind, &editor, &mut input.settings);
+                }
             } // 快捷键和原按钮登记同一种一帧请求，导航不进入作者事务。
         }
     }

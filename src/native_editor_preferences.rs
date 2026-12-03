@@ -1,4 +1,4 @@
-//! 作者偏好使用独立用户文件；数值拖动速度在打开工程时改由工程作者设置持有。
+//! 作者偏好使用独立用户文件；数值拖动速度和笔刷参数由当前工程的作者设置持有。
 //! 帧内只收敛固定设置快照和非阻塞轮询，最多一个IO任务加一份最新待存值；关闭等待原槽排空。
 
 use crate::user_preferences::{Preferences, publish_checked, read_optional};
@@ -68,9 +68,10 @@ impl Store {
     fn save(&mut self) -> Result<(), String> {
         let mut personal = self.editor.clone();
         if let Some(project) = &self.project_numeric {
-            // 工程手感仅写入本工程，个人文件保留原来的兼容倍率供其他旧工程首次继承。
+            // 个人文件保留原来的兼容倍率；工程笔刷变化也不参与个人文件的比较。
             personal.scrub = project.personal.scrub.clone();
             personal.numeric_scrub_speeds = project.personal.numeric_scrub_speeds.clone();
+            personal.scene_brushes = project.personal.scene_brushes;
         }
         if self.project_numeric.as_ref().is_none_or(|project| project.personal != personal) {
             if self.load_failed {
@@ -92,7 +93,7 @@ impl Store {
     }
 
     pub(super) fn with_project(mut self, project: &crate::project::Project) -> (Self, Option<String>) {
-        // 工程写者和当前设置共享同一规范化基线，调速度不会顺带重写未修改的个人偏好。
+        // 工程写者和当前设置共享同一规范化基线，方便按所有者比较快照。
         self.editor = EditorSettingsData::from(&self.editor.into_runtime());
         let (store, error) = project_numeric::ProjectStore::load(project, self.editor.clone());
         store.apply(&mut self.editor);

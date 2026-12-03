@@ -2,6 +2,7 @@
 
 use crate::resources::SceneEditorState;
 use crate::types::EditorTool;
+use crate::ui::brush_controls::tool_has_brush_memory;
 use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection};
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, ScenePortalTarget};
@@ -76,10 +77,13 @@ impl SceneDocumentUi {
 
     pub(crate) fn restore(&self, editor: &mut SceneEditorState) {
         editor.tool = self.tool;
-        editor.brush_radius = self.radius;
-        editor.brush_strength = self.strength;
+        // 雕刻、地表和植被从工程记忆取得参数；晚恢复的场景快照不能把同组带回旧值。
+        if !tool_has_brush_memory(self.tool) {
+            editor.brush_radius = self.radius;
+            editor.brush_strength = self.strength;
+            editor.terrain_sculpt_speed = self.sculpt_speed;
+        }
         editor.brush_spacing = self.spacing;
-        editor.terrain_sculpt_speed = self.sculpt_speed;
         editor.selected_surface_layer = self.surface_layer;
         editor.surface_selected_preset_id = self.surface_preset.clone();
         editor.selected_vegetation_layer = self.vegetation_layer;

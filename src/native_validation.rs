@@ -15,6 +15,7 @@ mod geometry;
 #[path = "native_validation_environment.rs"]
 mod environment;
 pub(crate) use environment::{fixture_project_name, isolate_author_command};
+pub(crate) use fixture::seed_sample_assets;
 use crate::{
     build_process::{self, BuildControl},
     project, project_template,

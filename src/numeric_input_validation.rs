@@ -14,7 +14,7 @@ use bevy::{
 };
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, InteractionButton, NumericInputDisabled,
+    ActiveNumericInput, ActiveNumericInputScrub, InteractionButton, NumericInputDisabled, NumericInputEditState,
     NumericInputScrubConfig, NumericInputScrubSettingsKey, NumericInputValue,
 };
 use serde_json::json;
@@ -28,6 +28,7 @@ struct Run {
     root: PathBuf,
     file: PathBuf,
     reopen: bool,
+    brush: bool,
     step: u8,
     started: Instant,
     field: Option<Entity>,
@@ -57,6 +58,7 @@ pub(super) fn install(app: &mut App, project: &Project) -> Result<(), String> {
         return Err("数值验收的工程、偏好和插件必须全部属于本轮夹具".into());
     }
     let reopen = std::env::var_os("FEATHRISE_NUMERIC_INPUT_VALIDATION_REOPEN").is_some();
+    let brush = std::env::var_os("FEATHRISE_NUMERIC_INPUT_VALIDATION_BRUSH").is_some();
     let name = if reopen { "reopen" } else { "exercise" };
     if root.join(format!("{name}.json")).exists() || root.join(format!("{name}.png")).exists()
         || reopen && !root.join("exercise.json").is_file()
@@ -71,11 +73,15 @@ pub(super) fn install(app: &mut App, project: &Project) -> Result<(), String> {
         {
             return Err("数值验收必须从本轮自有空资产目录开始".into());
         }
-        feathrise_project::seed::create_empty(assets)?;
+        if brush {
+            crate::native_validation::seed_sample_assets(assets, "笔刷验收场景", false)?;
+        } else {
+            feathrise_project::seed::create_empty(assets)?;
+        }
     }
     app.insert_resource(bevy::winit::WinitSettings::continuous())
         .insert_resource(Run {
-            root, file: project.context.editor_data.join("numeric-input.json"), reopen,
+            root, file: project.context.editor_data.join("numeric-input.json"), reopen, brush,
             step: 0, started: Instant::now(), field: None, key: String::new(), anchor: Vec2::ZERO,
             click: None, capture: None, attempts: 0,
         })
@@ -103,6 +109,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<(), String> {
         return Err("等待原字段、输入、保存或截图回执超时".into());
     }
     let Some(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next() else { return Ok(()); };
+    if run.brush { return advance_brush(world, run, window); }
     if run.step == 0 {
         let settings = button_named(world, &["设置", "Settings"]);
         if crate::locale_validation::click_entity(world, &mut run.click, window, settings, MouseButton::Left) {
@@ -237,6 +244,141 @@ fn advance(world: &mut World, run: &mut Run) -> Result<(), String> {
     Ok(())
 }
 
+/// 用原工具按钮和窗口事件验证 Esc、松键、精确确认及独立进程重开。
+fn advance_brush(world: &mut World, run: &mut Run, window: Entity) -> Result<(), String> {
+    use feathrise_editor_scene::standalone::{preview_ready_for, request_open_scene};
+    const SCENE: &str = "M1-SAMPLE";
+
+    let click_tool = |world: &mut World, run: &mut Run, labels: &[&str]| {
+        let button = button_named(world, labels);
+        if crate::locale_validation::click_entity(world, &mut run.click, window, button, MouseButton::Left) {
+            run.step += 1;
+        }
+    };
+    let radius = |world: &World| world.resource::<EditorSettings>().scene_brushes.sculpt.radius;
+    match run.step {
+        0 => {
+            if request_open_scene(world, SCENE).is_ok() {
+                run.step = 1;
+            }
+        }
+        1 => {
+            if preview_ready_for(world, SCENE) {
+                run.step = 30;
+            }
+        }
+        30 => click_tool(world, run, &["场景树", "Scene Tree"]),
+        31 => {
+            // 独立地形须先从场景树选中网格，原雕刻按钮才会开放。
+            let ground = button_named(world, &["初始地面"]);
+            if crate::locale_validation::click_entity(world, &mut run.click, window, ground, MouseButton::Left) {
+                run.step = 2;
+            }
+        }
+        2 => click_tool(world, run, &["塑形", "Sculpting", "Terrain"]),
+        3 => click_tool(world, run, &["雕刻", "Sculpt"]),
+        4 | 16 => click_tool(world, run, &["抬高", "Raise"]),
+        5 => {
+            // 选择模式只预备雕刻工具。必须走原视口图标进入编辑，参数才会显示。
+            let edit = world.query_filtered::<(Entity, &Name, &ComputedNode, &InheritedVisibility), With<InteractionButton>>()
+                .iter(world).find(|(_, name, node, visible)| name.as_str() == "编辑" && !node.is_empty() && visible.get())
+                .map(|(entity, _, _, _)| entity);
+            if crate::locale_validation::click_entity(world, &mut run.click, window, edit, MouseButton::Left) {
+                run.step = 6;
+            }
+        }
+        6 => {
+            let field = world.query::<(Entity, &Text, &ChildOf)>().iter(world)
+                .find_map(|(_, label, parent)| {
+                    if !["笔刷大小", "Brush Size"].contains(&label.as_str()) { return None; }
+                    let field = parent.parent();
+                    (world.get::<NumericInputValue>(field).is_some()
+                        && world.get::<NumericInputDisabled>(field).is_none()
+                        && world.get::<InheritedVisibility>(field).is_some_and(|value| value.get())
+                        && world.get::<ComputedNode>(field).is_some_and(|node| !node.is_empty())).then_some(field)
+                });
+            let Some(field) = field else { return Ok(()); };
+            if !expose_field(world, field) { return Ok(()); }
+            run.field = Some(field);
+            run.key = "笔刷大小".into();
+            let expected = if run.reopen { 36.0 } else { 24.0 };
+            if value(world, field)? != expected { return Ok(()); }
+            run.anchor = center(world, window, field)?;
+            pointer(world, window, run.anchor);
+            run.step = if run.reopen { 14 } else { 7 };
+        }
+        7 => {
+            mouse(world, window, MouseButton::Left, ButtonState::Pressed);
+            run.step = 8;
+        }
+        8 => {
+            let field = run.field.ok_or("没有笔刷字段")?;
+            ensure(world.resource::<ActiveNumericInputScrub>().entity == Some(field), "未捕获原笔刷字段")?;
+            pointer(world, window, offset(world, window, run.anchor, 48.0));
+            run.step = 9;
+        }
+        9 | 10 => {
+            let field = run.field.ok_or("没有笔刷字段")?;
+            ensure(value(world, field)? == 48.0 && radius(world) == 24.0, "笔刷左拖值已回退或提前保存")?;
+            ensure(world.resource::<ActiveNumericInputScrub>().entity == Some(field), "笔刷拖动被提前结束")?;
+            if run.step == 9 {
+                key(world, window, KeyCode::Escape, Key::Escape, None);
+            } else {
+                mouse(world, window, MouseButton::Left, ButtonState::Released);
+            }
+            run.step += 1;
+        }
+        11 => {
+            ensure(radius(world) == 48.0, "松键未确认笔刷大小")?;
+            if crate::locale_validation::click_entity(world, &mut run.click, window, run.field, MouseButton::Left) {
+                run.step = 12;
+            }
+        }
+        12 => {
+            ensure(world.resource::<ActiveNumericInput>().entity == run.field, "笔刷单击未进入精确输入")?;
+            key(world, window, KeyCode::Digit3, Key::Character("36".into()), Some("36"));
+            key(world, window, KeyCode::Escape, Key::Escape, None);
+            run.step = 13;
+        }
+        13 => {
+            let field = run.field.ok_or("没有笔刷字段")?;
+            ensure(world.resource::<ActiveNumericInput>().entity == Some(field)
+                && world.get::<NumericInputEditState>(field).is_some_and(|edit| edit.buffer == "36"),
+                "Esc 结束了笔刷精确输入或丢弃了已键入的值")?;
+            key(world, window, KeyCode::Enter, Key::Enter, None);
+            run.step = 14;
+        }
+        14 => {
+            ensure(radius(world) == 36.0, "未记住精确输入的笔刷大小")?;
+            click_tool(world, run, &["地表", "Surface"]);
+        }
+        15 => {
+            // 工具切换先更新实时笔刷，下一帧公共数值控件才采用新值。
+            if value(world, run.field.ok_or("没有笔刷字段")?)? != 24.0 { return Ok(()); }
+            click_tool(world, run, &["雕刻", "Sculpt"]);
+        }
+        17 => {
+            if value(world, run.field.ok_or("没有笔刷字段")?)? == 36.0 && preferences::ready_to_exit(world, false)? {
+                run.step = 20;
+            }
+        }
+        20 => {
+            if capture(world, run, if run.reopen { "reopen" } else { "exercise" })? {
+                report(world, run, true, None)?;
+                window_input(world, WindowCloseRequested { window });
+                run.step = 21;
+            }
+        }
+        21 => {
+            let label = world.resource::<feathrise_editor_ui::localization::EditorLocale>().editor_label("退出编辑器").to_owned();
+            click_tool(world, run, &[&label]);
+        }
+        22 => {} // 等待原关闭事务结束。
+        _ => return Err("未知笔刷验收阶段".into()),
+    }
+    Ok(())
+}
+
 fn ensure(condition: bool, error: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(error.into()) }
 }
@@ -271,11 +413,13 @@ fn expose_field(world: &mut World, field: Entity) -> bool {
         let Some(parent) = world.get::<ChildOf>(entity) else { break; };
         entity = parent.parent();
         if world.get::<ScrollPosition>(entity).is_some() {
-            let offset = world.get::<UiGlobalTransform>(entity).zip(world.get::<ComputedNode>(entity))
-                .map(|(transform, node)| (point.y - transform.translation.y) * node.inverse_scale_factor());
-            if let Some(offset) = offset {
-                world.get_mut::<ScrollPosition>(entity).unwrap().y += offset;
-            }
+            let Some((transform, layout)) = world.get::<UiGlobalTransform>(entity).zip(world.get::<ComputedNode>(entity)) else { break; };
+            let overflow = world.get::<Node>(entity).unwrap().overflow;
+            let offset = (point - transform.translation) * layout.inverse_scale_factor();
+            let mut scroll = world.get_mut::<ScrollPosition>(entity).unwrap();
+            // 设置正文使用纵向滚动，视口笔刷工具栏使用横向滚动，均移动原宿主。
+            if overflow.x == bevy::ui::OverflowAxis::Scroll { scroll.x += offset.x; }
+            if overflow.y == bevy::ui::OverflowAxis::Scroll { scroll.y += offset.y; }
             break;
         }
     }
@@ -347,12 +491,13 @@ fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String>
 
 fn report(world: &World, run: &Run, passed: bool, error: Option<&str>) -> Result<(), String> {
     let name = if run.reopen { "reopen" } else { "exercise" };
-    let report = json!({"passed":passed,"error":error,"step":run.step,"pid":std::process::id(),
+    let mut report = json!({"passed":passed,"error":error,"step":run.step,"pid":std::process::id(),
         "input":"WindowEvent and independent Bevy input messages","os_input_verified":false,
         "project_numeric_file":run.file,"field_key":run.key,
         "field_value":run.field.and_then(|field| value(world, field).ok()),
         "field_speed":run.field.and_then(|field| world.get::<NumericInputScrubConfig>(field)).map(|config| config.sensitivity),
         "saved_speed":world.resource::<EditorSettings>().numeric_scrub_speeds.get(&run.key)});
+    if run.brush { report["brushes"] = json!(world.resource::<EditorSettings>().scene_brushes); }
     fs::OpenOptions::new().write(true).create_new(true).open(run.root.join(format!("{name}.json")))
         .and_then(|mut file| file.write_all(serde_json::to_string_pretty(&report).unwrap().as_bytes()))
         .map_err(|error| error.to_string())

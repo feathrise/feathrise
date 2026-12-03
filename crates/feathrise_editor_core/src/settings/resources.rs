@@ -1,6 +1,7 @@
 //! 编辑器用户偏好、数值拖动手感及界面倍率；与游戏配置文件分离。
 use super::*;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// F12场景编辑器各个可拖动数值框的独立用户灵敏度倍率。
@@ -350,6 +351,67 @@ impl Default for EditorLayoutPreferences {
     }
 }
 
+/// 场景笔刷的大小与强度。编辑字段和工程偏好共用同一取值边界。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneBrushSettings {
+    pub radius: f32,
+    pub strength: f32,
+}
+
+impl SceneBrushSettings {
+    pub const RADIUS_MIN: f32 = 2.0;
+    pub const RADIUS_MAX: f32 = 1000.0;
+    pub const STRENGTH_MIN: f32 = 0.05;
+    pub const STRENGTH_MAX: f32 = 1.0;
+
+    fn is_valid(self) -> bool {
+        (Self::RADIUS_MIN..=Self::RADIUS_MAX).contains(&self.radius)
+            && (Self::STRENGTH_MIN..=Self::STRENGTH_MAX).contains(&self.strength)
+    }
+}
+
+impl Default for SceneBrushSettings {
+    fn default() -> Self {
+        Self { radius: 24.0, strength: 0.35 }
+    }
+}
+
+/// 工程分别记忆雕刻、地表和植被。抬高、降低、平滑和压平共享雕刻参数。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneBrushPreferences {
+    pub sculpt: SceneBrushSettings,
+    pub terrain_sculpt_speed: f32,
+    pub surface: SceneBrushSettings,
+    pub vegetation: SceneBrushSettings,
+}
+
+impl SceneBrushPreferences {
+    pub const SPEED_MIN: f32 = 0.5;
+    pub const SPEED_MAX: f32 = 100.0;
+    pub const DEFAULT_SPEED: f32 = 24.0;
+
+    /// 已有文件中的越界值须保留原文并报告失败，避免无声改写工程偏好。
+    pub fn is_valid(self) -> bool {
+        self.sculpt.is_valid()
+            && self.surface.is_valid()
+            && self.vegetation.is_valid()
+            && (Self::SPEED_MIN..=Self::SPEED_MAX).contains(&self.terrain_sculpt_speed)
+    }
+}
+
+impl Default for SceneBrushPreferences {
+    fn default() -> Self {
+        Self {
+            sculpt: SceneBrushSettings::default(),
+            terrain_sculpt_speed: Self::DEFAULT_SPEED,
+            surface: SceneBrushSettings::default(),
+            vegetation: SceneBrushSettings::default(),
+        }
+    }
+}
+
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct EditorSettings {
     pub render: feathrise_settings::RenderSettings,
@@ -362,6 +424,8 @@ pub struct EditorSettings {
     pub scene_editor_scrub_sensitivities: SceneEditorScrubSensitivities,
     /// 公共数值框按稳定逻辑键保存速度，界面重建或重开工程后继续恢复。
     pub numeric_scrub_speeds: std::collections::BTreeMap<String, f32>,
+    /// 场景工具提交的笔刷参数快照，由独立编辑器宿主保存到当前工程。
+    pub scene_brushes: SceneBrushPreferences,
     /// 作者手动选择的 Blender 程序，供所有工程的本机 Blender 操作使用。
     pub blender_executable: Option<PathBuf>,
     pub ui_locale: EditorLocalePreference,
@@ -385,6 +449,7 @@ impl Default for EditorSettings {
             environment: Default::default(),
             scene_editor_scrub_sensitivities: Default::default(),
             numeric_scrub_speeds: Default::default(),
+            scene_brushes: Default::default(),
             blender_executable: None,
             ui_locale: EditorLocalePreference::default(),
             editor_ui_scale: DEFAULT_EDITOR_UI_SCALE,
