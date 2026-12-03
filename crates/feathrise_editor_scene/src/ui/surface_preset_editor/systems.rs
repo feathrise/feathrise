@@ -5,15 +5,18 @@ use crate::{
     ui::{
         preset_reference_check::{CHECKS_PER_FRAME, PresetReferenceCheck, ReferenceKind},
         scene_documents::SceneDocuments,
+        scene_inspector::SelectedSurfacePreset,
+        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         terrain_objects::TerrainObjectsEditorState,
         vegetation_preset_editor::{VegetationPresetEditorState, edit_shared_workspace},
     },
+    viewport::LayerCandidateState,
 };
 use bevy::prelude::*;
 use feathrise_editor_core::{
     EditorStatusKind, EditorStatusOperation, EditorStatusTarget, PresetWorkspaceTab,
 };
-use feathrise_editor_surface_model::{SurfaceEditorExtension, SurfaceEditorHost, system_params::*};
+use feathrise_editor_surface_model::{SurfaceEditorExtension, SurfaceEditorHost, system_params::*, types::SurfacePresetAction};
 use feathrise_scene_content::{SurfacePresetDescriptor, SurfacePresetRegistry};
 
 struct Host<'w, 's> {
@@ -123,6 +126,11 @@ pub(super) fn handle_buttons(
     session: ResMut<EditorAuthoringSession>,
     surface_work: (Res<SurfaceBrushStroke>, Res<SurfaceLayerEditTask>),
     terrain_work: (Option<Res<VolumeAuthoringState>>, Option<Res<TerrainObjectsEditorState>>),
+    property_context: (
+        Option<Res<SceneEditorSidebarState>>,
+        Option<Res<LayerCandidateState>>,
+        Query<(&SelectedSurfacePreset, &Node, &Children)>,
+    ),
     params: ButtonsParams,
 ) {
     let Some(extension) = extension else {
@@ -134,6 +142,23 @@ pub(super) fn handle_buttons(
         .map_or(PresetWorkspaceTab::Scene, |tab| {
             PresetWorkspaceTab::Vegetation(tab.id)
         });
+    let layer_preset = (|| {
+        if workspace.active_tab != PresetWorkspaceTab::Scene
+            || property_context.0.as_deref()?.right != EditorRightSidebarTab::Scene
+        {
+            return None;
+        }
+        let (binding, node, children) = property_context.2.single().ok()?;
+        if node.display == Display::None {
+            return None;
+        }
+        let entity = children.iter().find_map(|child| {
+            let (entity, click, button) = params.buttons.get(child).ok()?;
+            (click.is_clicked() && button.0 == SurfacePresetAction::EditLayerPreset).then_some(entity)
+        })?;
+        let id = binding.verified_id(&editor, &session, property_context.1.as_deref()?, params.registry.as_deref()?)?;
+        Some((entity, id))
+    })();
     let mut host = Host {
         editor,
         session: Some(session),
@@ -144,7 +169,7 @@ pub(super) fn handle_buttons(
         fallback,
     };
     edit_shared_workspace(&mut workspace, |workspace| {
-        (extension.buttons)(&mut host, workspace, params)
+        (extension.buttons)(&mut host, workspace, layer_preset, params)
     });
 }
 pub(super) fn handle_text_input(

@@ -50,6 +50,8 @@ pub struct SurfaceTab {
     pub section: SurfaceSection, // 分区属于文档会话，不参与脏标记、目录或场景保存。
     pub preview_grid_visible: bool, // 平铺示意的格线只影响当前标签。
     pub close_confirmation: bool,
+    /// 由场景属性打开的标签关闭后，让出中央工作区给原场景。
+    pub return_to_scene: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,6 +96,7 @@ pub enum SurfacePresetAction {
     SelectPreset(usize),
     Create,
     EditSelected,
+    EditLayerPreset,
     EditTextureScale,
     DeleteSelected,
     ActivateTab(u64),

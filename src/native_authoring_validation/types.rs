@@ -41,6 +41,32 @@ pub(crate) struct PresetProof {
     pub(super) tab_closed: bool,
 }
 
+#[cfg(feature = "validation")]
+impl PresetProof {
+    pub(super) fn baseline(domain: Domain, fact: CatalogFact, expected_name: Option<String>) -> Self {
+        Self {
+            domain,
+            stable_id: fact.id,
+            name_before: fact.name.clone(),
+            name_after: fact.name,
+            tile_meters_before: fact.tile_meters,
+            tile_meters_after: fact.tile_meters,
+            tile_meters_enlarged: None,
+            tile_meters_shrunk: None,
+            tile_scrub_sensitivity: None,
+            expected_name,
+            catalog_hash_before: fact.hash.clone(),
+            catalog_hash_after: fact.hash,
+            author_revision_before: 0,
+            author_revision_after: 0,
+            original_text_field_used: false,
+            original_save_button_used: false,
+            write_confirmed: false,
+            tab_closed: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AuthoringReport {
     pub(super) schema: u32,

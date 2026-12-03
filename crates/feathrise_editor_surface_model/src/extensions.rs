@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 #[derive(Resource, Clone, Copy)]
 pub struct SurfaceEditorExtension {
-    pub buttons: fn(&mut dyn SurfaceEditorHost, &mut PresetWorkspaceState, ButtonsParams),
+    pub buttons: fn(&mut dyn SurfaceEditorHost, &mut PresetWorkspaceState, Option<(Entity, &str)>, ButtonsParams),
     pub text: fn(bool, bool, &mut PresetWorkspaceState, TextParams),
     pub persistence: fn(&mut dyn SurfaceEditorHost, &mut PresetWorkspaceState, PersistenceParams),
     pub panel: fn(Option<&str>, PanelParams),

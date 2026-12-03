@@ -34,7 +34,7 @@ pub(super) fn descriptor_hash(descriptor: &SurfacePresetDescriptor) -> String {
         .collect()
 }
 
-pub(super) fn catalog(world: &World, _: Domain) -> Result<Option<CatalogFact>, String> {
+pub(super) fn catalog(world: &World, _: Domain, id: Option<&str>) -> Result<Option<CatalogFact>, String> {
     let Some(registry) = world.get_resource::<SurfacePresetRegistry>() else {
         return Ok(None);
     };
@@ -44,10 +44,10 @@ pub(super) fn catalog(world: &World, _: Domain) -> Result<Option<CatalogFact>, S
     if registry.revision == 0 {
         return Ok(None);
     }
-    let preset = registry
-        .presets()
-        .first()
-        .ok_or("普通地表目录为空，无法验收已有预设编辑")?;
+    let preset = match id {
+        Some(id) => registry.resolve(id).ok_or("待验收的地表预设已不存在")?,
+        None => registry.presets().first().ok_or("普通地表目录为空，无法验收已有预设编辑")?,
+    };
     Ok(Some(CatalogFact {
         id: preset.id.clone(),
         name: preset.label.clone(),

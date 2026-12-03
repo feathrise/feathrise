@@ -1,5 +1,8 @@
 //! 地表作者层实窗验收。冷树行和右侧属性通过原选择验证，叶行控制通过实际窗口按钮验证。
 
+#[path = "surface_preset.rs"]
+mod preset;
+
 use super::{PRIVATE_TERRAIN, StartupScreenshot, click_control, open_scene_tree, request_screenshot,
     reveal_tree_entity, row_has_icon, ui_visible};
 use crate::{
@@ -24,12 +27,13 @@ use std::{mem, sync::Arc};
 #[derive(Default)]
 pub struct SurfaceTreeStartup {
     click: Option<TreeRowClick>,
+    preset: Option<preset::PresetValidation>,
     mode: StartupMode,
     waiting_for: &'static str,
 }
 
 #[derive(Default, PartialEq, Eq)]
-enum StartupMode { #[default] Select, Buttons, Reopen }
+enum StartupMode { #[default] Select, Buttons, Reopen, Preset }
 
 struct TreeRowClick {
     entity: Entity,
@@ -48,7 +52,14 @@ impl SurfaceTreeStartup {
         Self { mode: StartupMode::Reopen, ..default() }
     }
 
+    pub fn with_preset() -> Self {
+        Self { mode: StartupMode::Preset, ..default() }
+    }
+
     pub fn diagnostic(&self, world: &World) -> String {
+        if let Some(preset) = &self.preset {
+            return format!("预设直达 {}。{}", preset.stage(), world.resource::<SceneEditorState>().status);
+        }
         let stage = match &self.click {
             Some(click) => click.toggles.as_ref().map_or_else(
                 || format!("地表树行点击 {:?}、右侧表单", click.next_frame),
@@ -59,6 +70,9 @@ impl SurfaceTreeStartup {
     }
 
     pub fn advance(&mut self, world: &mut World) -> Result<Option<Value>, String> {
+        if let Some(preset) = self.preset.as_mut() {
+            return preset.advance(world);
+        }
         if let Some(click) = self.click.as_mut() {
             if let Some(frame) = click.next_frame {
                 click.next_frame = click_control(world, click.entity, frame)?;
@@ -69,7 +83,13 @@ impl SurfaceTreeStartup {
             }
             let proof = observe_selection(world, click)?;
             if self.mode == StartupMode::Select { return Ok(proof); }
-            if let Some(proof) = proof { click.toggles = Some(ToggleValidation::begin(world, proof)?); }
+            if let Some(proof) = proof {
+                if self.mode == StartupMode::Preset {
+                    self.preset = Some(preset::PresetValidation::new(proof));
+                } else {
+                    click.toggles = Some(ToggleValidation::begin(world, proof)?);
+                }
+            }
             return Ok(None);
         }
         self.waiting_for = "打开场景树";
@@ -104,6 +124,19 @@ impl SurfaceTreeStartup {
         }
         self.click = Some(TreeRowClick { entity, target, label, next_frame: Some(0), toggles: None });
         Ok(None)
+    }
+
+    /// 由宿主完成原数字编辑、公共保存和关闭后，复查原场景工具上下文及实际视口。
+    pub fn observe_preset_return(&self, world: &mut World) -> Result<Option<Value>, String> {
+        let preset = self.preset.as_ref().ok_or("预设直达尚未确认打开")?;
+        if !preset.returned(world)? {
+            return Ok(None);
+        }
+        let click = self.click.as_ref().ok_or("预设直达缺少原选中树行")?;
+        observe_selection(world, click).map(|proof| proof.map(|mut proof| {
+            proof["same_scene_camera_and_brush"] = json!(true);
+            proof
+        }))
     }
 }
 

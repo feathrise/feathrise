@@ -25,6 +25,7 @@ use feathrise_editor_surface_model::{host::SurfaceEditorHost, system_params::*};
 pub(crate) fn handle_buttons(
     editor: &mut dyn SurfaceEditorHost,
     workspace: &mut PresetWorkspaceState,
+    layer_preset: Option<(Entity, &str)>,
     params: ButtonsParams,
 ) {
     let ButtonsParams {
@@ -115,6 +116,15 @@ pub(crate) fn handle_buttons(
             continue;
         }
         let action = button.0;
+        let layer_preset_id = if action == SurfacePresetAction::EditLayerPreset {
+            let Some((target, id)) = layer_preset else { continue; };
+            if entity != target || workspace.active_tab != PresetWorkspaceTab::Scene {
+                continue;
+            }
+            Some(id)
+        } else {
+            None
+        };
         if state.busy() && matches!(action,
             SurfacePresetAction::Focus(_) | SurfacePresetAction::ApplySelectedAsset(_)
             | SurfacePresetAction::ClearTexture(_) | SurfacePresetAction::ToggleNormalY
@@ -164,6 +174,7 @@ pub(crate) fn handle_buttons(
         } // 验证成功或取消后才释放焦点，错误继续保留名称编辑。
         let result = dispatch_action(
             action,
+            layer_preset_id,
             &mut state,
             workspace,
             editor,
@@ -239,6 +250,7 @@ pub(crate) fn handle_buttons(
 #[allow(clippy::too_many_arguments)]
 fn dispatch_action(
     action: SurfacePresetAction,
+    layer_preset_id: Option<&str>,
     state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
     editor: &mut dyn SurfaceEditorHost,
@@ -249,11 +261,14 @@ fn dispatch_action(
         SurfacePresetAction::SelectPreset(index) => select_preset(index, state, editor, registry),
         SurfacePresetAction::Create => create_preset(state, workspace, registry),
         SurfacePresetAction::EditSelected | SurfacePresetAction::EditTextureScale => {
-            edit_selected(state, workspace, editor, registry)?;
+            edit_preset(state, workspace, registry, editor.selected_preset(), false)?;
             if action == SurfacePresetAction::EditTextureScale {
                 switch_section(state, workspace, SurfaceSection::Mapping)?;
             }
             Ok(())
+        }
+        SurfacePresetAction::EditLayerPreset => {
+            edit_preset(state, workspace, registry, layer_preset_id, true)
         }
         SurfacePresetAction::DeleteSelected => delete_selected(state, editor, registry),
         SurfacePresetAction::ActivateTab(id) => activate_tab(state, workspace, id, windows),
@@ -376,19 +391,18 @@ fn create_preset(
     Ok(())
 }
 
-fn edit_selected(
+fn edit_preset(
     state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
-    editor: &dyn SurfaceEditorHost,
     registry: Option<&SurfacePresetRegistry>,
+    id: Option<&str>,
+    from_layer: bool,
 ) -> Result<(), String> {
     if state.busy() {
         return Err("地表目录任务进行中，暂不能编辑".to_owned());
     }
     let registry = registry.ok_or_else(|| "PBR 地表预设目录尚未加载".to_owned())?;
-    let id = editor
-        .selected_preset()
-        .ok_or_else(|| "请先点击左栏一个地表预设".to_owned())?;
+    let id = id.ok_or_else(|| "请先点击左栏一个地表预设".to_owned())?;
     let preset = registry
         .resolve(id)
         .ok_or_else(|| format!("所选地表预设{id}已不存在"))?
@@ -400,6 +414,10 @@ fn edit_selected(
         },
         preset,
     ));
+    if from_layer && let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+        // 已打开的同 ID 草稿也保留本次场景入口的关闭去向。
+        tab.return_to_scene = true;
+    }
     workspace.active_tab = PresetWorkspaceTab::Surface(tab_id);
     touch(state, workspace);
     state.status = format!("已在中央打开“{label}”完整 PBR 编辑标签");
@@ -491,12 +509,12 @@ fn close_tab(
     let active = workspace.active_tab == PresetWorkspaceTab::Surface(id);
     let closed = state.tabs.remove(index);
     if active {
-        workspace.active_tab = state
-            .tabs
-            .get(index.saturating_sub(1))
-            .map(|tab| PresetWorkspaceTab::Surface(tab.id))
-            .or(Some(fallback))
-            .unwrap_or(PresetWorkspaceTab::Scene);
+        workspace.active_tab = if closed.return_to_scene {
+            PresetWorkspaceTab::Scene
+        } else {
+            state.tabs.get(index.saturating_sub(1))
+                .map_or(fallback, |tab| PresetWorkspaceTab::Surface(tab.id))
+        };
     }
     state.status = format!("已关闭“{}”地表预设标签", closed.draft.descriptor.label);
     touch(state, workspace);

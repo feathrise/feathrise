@@ -175,6 +175,7 @@ impl SurfacePresetEditorState {
             section: SurfaceSection::default(),
             preview_grid_visible: true,
             close_confirmation: false,
+            return_to_scene: false,
         });
         self.touch_ui();
         id
