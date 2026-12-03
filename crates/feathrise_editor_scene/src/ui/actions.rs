@@ -33,7 +33,7 @@ use super::asset_preview::AnimationEditorState;
 use super::asset_preview::weights::RequestWeightCommand;
 use super::asset_preview::documents::RequestDocumentCommand;
 use super::scene_motion::Workbench as SceneMotionWorkbench;
-use super::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState}; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
+use super::vegetation_preset_editor::{PresetWorkspaceTab, SaveVegetationPreset, VegetationPresetEditorState}; // 预设名称或数值聚焦时必须独占字符快捷键。 // PBR预设输入与植被表单具有同等键盘所有权。
 use super::water_preset_editor::WaterPresetEditorState; // 水体波浪表单同样拥有当前字符输入。
 mod buttons; // 静态BSN按钮的一帧结构化动作分派。
 #[cfg(test)]
@@ -321,6 +321,32 @@ pub(crate) fn sync_editor_action_button_styles(
     }
 }
 
+/// 顶栏和快捷键向同一个活动预设分派保存，具体目录事务由所属预设编辑器处理。
+#[derive(SystemParam)]
+struct PresetSaveCommands<'w> {
+    surface: Option<ResMut<'w, Messages<SaveSurfacePreset>>>,
+    vegetation: Option<ResMut<'w, Messages<SaveVegetationPreset>>>,
+}
+
+impl PresetSaveCommands<'_> {
+    fn dispatch(&mut self, availability: &EditorActionAvailability, action: EditorAction) -> bool {
+        if action != EditorAction::Save { return false; }
+        let Some(tab) = availability.preset_save_tab() else { return false; };
+        if availability.reason(action).is_none() {
+            match tab {
+                PresetWorkspaceTab::Surface(id) => {
+                    if let Some(messages) = &mut self.surface { messages.write(SaveSurfacePreset(id)); }
+                }
+                PresetWorkspaceTab::Vegetation(id) => {
+                    if let Some(messages) = &mut self.vegetation { messages.write(SaveVegetationPreset(id)); }
+                }
+                _ => return false,
+            }
+        }
+        true // 当前标签拥有保存，即使暂时忙碌也不能回落到旁边的工具或场景。
+    }
+}
+
 /// 原生文本焦点与IME候选的保护集中在一个参数，避免漏掉传送名称等静态文本槽。
 #[derive(SystemParam)]
 pub(crate) struct EditorShortcutInputContext<'w, 's> {
@@ -336,7 +362,7 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     availability: EditorActionInputs<'w>,
     weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
     document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
-    surface_commands: Option<ResMut<'w, Messages<SaveSurfacePreset>>>,
+    preset_saves: PresetSaveCommands<'w>,
     viewport: Option<Res<'w, SceneEditorViewportState>>,
     shapes: Option<ResMut<'w, crate::authoring::basic_shapes::BasicShapeState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -424,14 +450,7 @@ pub(crate) fn handle_editor_shortcuts(
             if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
             if let Some(command) = EditorActionAvailability::shortcut_action(action) {
                 let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
-                if let Some(request) = availability.surface_save_request(command) {
-                    if availability.reason(command).is_none()
-                        && let Some(requests) = input.surface_commands.as_deref_mut()
-                    {
-                        requests.write(request);
-                    }
-                    continue; // 中央地表文档优先于仍打开的右栏领域工具。
-                }
+                if input.preset_saves.dispatch(&availability, command) { continue; }
                 if availability.uses_document_context(command) {
                     if availability.reason(command).is_none() {
                         input.availability.send_document_command(command, input.document_commands.as_deref_mut());

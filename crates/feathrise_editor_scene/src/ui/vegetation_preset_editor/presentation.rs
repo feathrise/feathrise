@@ -291,8 +291,6 @@ fn apply_button_style(
     border: &mut BorderColor,
 ) {
     let color = match (kind, interaction) {
-        (PresetButtonKind::Primary, UiInteraction::None) => colors::SELECT_BG,
-        (PresetButtonKind::Primary, _) => colors::SELECT_BG_HOVER,
         (PresetButtonKind::Navigation, UiInteraction::None) if !active => Color::NONE,
         (PresetButtonKind::Navigation, _) if active => colors::SELECT_BG,
         (_, UiInteraction::Pressed) => colors::BUTTON_DEV_SMALL_PRESSED,
@@ -303,7 +301,7 @@ fn apply_button_style(
     if background.0 != color {
         background.0 = color;
     }
-    let border_color = if active || kind == PresetButtonKind::Primary {
+    let border_color = if active {
         colors::COPPER_BORDER
     } else if kind == PresetButtonKind::Navigation {
         Color::NONE

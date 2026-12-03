@@ -12,8 +12,10 @@ use std::{path::PathBuf, time::{Duration, Instant}};
 
 use super::{VegetationPresetEditorState, types::{BladeLodField, BladeLodPreview, PresetEditorAction as Action, PresetEditorButton, PresetEditorSection, PresetField}};
 use crate::{
+    components::SceneEditorActionButton,
     resources::SceneEditorState,
     standalone::validation_fixture::{key_state, window_event},
+    types::EditorAction,
     ui::{
         asset_preview::{AssetPreviewState, EmbeddedPreviewHost, types::{AssetPreviewContent, AssetPreviewPanel, AssetPreviewPhase, AssetPreviewPrimitiveId}},
         file_manager_validation::{click, fixture_focus, visible},
@@ -186,7 +188,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         Save => {
-            if press(world, run, window, Action::Save) { run.step = Adopted; }
+            let save = visible(world, |button: &SceneEditorActionButton| button.0 == EditorAction::Save);
+            if click(world, &mut run.click, window, save) { run.step = Adopted; }
         }
         Adopted => {
             let registry = world.resource::<VegetationPresetRegistry>();

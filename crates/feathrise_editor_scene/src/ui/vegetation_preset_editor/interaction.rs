@@ -23,7 +23,7 @@ use super::mutations; // 枚举切换和 Mesh 结构动作独立维护。
 use super::persistence::{start_delete, start_upsert}; // 保存与删除统一进入乐观并发 IO 事务。
 use super::types::{
     BladeLodPreview, InspectionPurpose, PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorButton,
-    PresetField, PresetWorkspaceTab, VegetationPresetEditorState,
+    PresetField, PresetWorkspaceTab, SaveVegetationPreset, VegetationPresetEditorState,
 }; // 局部动作、字段、标签与唯一会话状态。
 use crate::authoring::EditorAuthoringSession; // 删除前检查当前未保存场景引用。
 use crate::resources::SceneEditorState; // 当前预设与右侧 Asset 选择来自编辑器会话。
@@ -63,16 +63,11 @@ pub(super) fn handle_buttons(
         if !matches!(action, PresetEditorAction::DeleteSelected) {
             state.delete_confirmation_id = None; // 任意其他动作解除左栏危险删除确认。
         }
-        if !matches!(
-            action,
-            PresetEditorAction::Cancel | PresetEditorAction::ClosePresetTab(_)
-        ) && let Err(error) = commit_pending_input(&mut state, &mut windows)
+        if !matches!(action, PresetEditorAction::ClosePresetTab(_))
+            && let Err(error) = commit_pending_input(&mut state, &mut windows)
         {
             state.status = error;
             editor.status = state.status.clone();
-            if action == PresetEditorAction::Save {
-                state.record_save_warning(&mut editor);
-            }
             continue;
         }
         let result = dispatch_action(
@@ -94,13 +89,36 @@ pub(super) fn handle_buttons(
         }
         if let Err(error) = result {
             state.status = error;
-            if action == PresetEditorAction::Save {
-                editor.status = state.status.clone();
-                state.record_save_warning(&mut editor);
-            }
         }
         editor.status = state.status.clone(); // 底栏与预设工作区始终回显同一结果。
     }
+}
+
+/// 点击和快捷键同帧只提交一次，切换标签后丢弃原请求。
+pub(super) fn handle_save(
+    mut requests: MessageReader<SaveVegetationPreset>,
+    guard: Res<crate::ui::text_input::EditorTextInputGuard>,
+    mut state: ResMut<VegetationPresetEditorState>,
+    mut editor: ResMut<SceneEditorState>,
+    registry: Option<Res<VegetationPresetRegistry>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    let active = state.active_preset_tab_id();
+    let requested = requests.read().any(|request| Some(request.0) == active);
+    requests.clear(); // 消费同帧重复请求，避免失败后自动重试。
+    if !requested || !editor.open || state.busy() || guard.block_shortcuts {
+        return;
+    }
+    state.delete_confirmation_id = None;
+    let result = commit_pending_input(&mut state, &mut windows)
+        .and_then(|()| save_draft(&mut state, registry.as_deref(), &mut windows));
+    if let Err(error) = result {
+        editor.status = error.clone();
+        state.status = error;
+        state.record_save_warning(&mut editor);
+        return;
+    }
+    editor.status = state.status.clone();
 }
 
 #[allow(clippy::too_many_arguments)] // 分派边界显式携带各项授权资源，不隐藏全局访问。
@@ -186,13 +204,6 @@ fn dispatch_action(
         PresetEditorAction::ToggleWind => mutations::toggle_wind(state),
         PresetEditorAction::CycleWindPart => mutations::cycle_wind_part(state),
         PresetEditorAction::ToggleCollisionScale => mutations::toggle_collision_scale(state),
-        PresetEditorAction::Save => save_draft(state, registry, windows),
-        PresetEditorAction::Cancel => {
-            let id = state
-                .active_preset_tab_id()
-                .ok_or_else(|| "当前是场景视口标签".to_owned())?;
-            close_tab(state, id, windows)
-        }
     }
 }
 
@@ -236,7 +247,7 @@ fn begin_edit(
         },
         preset,
     ));
-    state.status = format!("已打开“{label}”。在中央标签编辑参数，完成后保存预设。"); // 成功提示说明下一步和保存入口。
+    state.status = format!("已打开“{label}”。在中央标签编辑参数，完成后点击顶栏「保存」。");
     Ok(())
 }
 

@@ -136,6 +136,7 @@ pub(super) fn apply_value(
     }
     let draft = &mut state.tabs[target.tab_index].draft; // 上方已完整验证索引和稳定ID，采用不再扫描标签集合。
     commit_field(&mut draft.descriptor, target.field, path)?; // 唯一强类型落值，不复制整份描述。
+    draft.invalidate_dirty();
     if matches!(target.field, PresetField::MeshPart { .. }) { draft.mesh_revision = draft.mesh_revision.wrapping_add(1); }
     state.status = format!(
         "已设置 {}：{path}；仅修改当前引用，保存预设后生效",

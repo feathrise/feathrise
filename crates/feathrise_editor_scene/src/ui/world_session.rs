@@ -76,9 +76,9 @@ pub(crate) fn sync_editor_world_controls(
             EditorAction::Undo | EditorAction::Redo | EditorAction::Save
         ) {
             node.display = if action.0 == EditorAction::Save
-                && matches!(workspace.active_tab, PresetWorkspaceTab::Surface(_))
+                && matches!(workspace.active_tab, PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_))
             {
-                Display::Flex // 全局预设与场景是否就绪无关，地表沿用同一个公共按钮。
+                Display::Flex // 全局预设与场景是否就绪无关，均使用同一个公共按钮。
             } else {
                 display
             };

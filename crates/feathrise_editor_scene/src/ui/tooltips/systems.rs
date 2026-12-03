@@ -20,6 +20,7 @@ use crate::resources::{
 };
 use crate::types::{EditorAction, EditorSettingsAction};
 use crate::ui::action_availability::EditorActionInputs;
+use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
 use crate::ui::{asset_preview::gltf_tree::{Slot, TreeView}, scene_context_menu::{SceneObjectKey, SceneObjectRow}};
 
 const HOVER_DELAY_SECONDS: f64 = 0.35;
@@ -244,10 +245,16 @@ pub(super) fn sync_tooltip(
             _ => {}
         }
     }
-    if target.0 == TooltipAction::Editor(EditorAction::Save)
-        && availability.surface_save_request(EditorAction::Save).is_some()
-    {
-        copy.description = "保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。";
+    if target.0 == TooltipAction::Editor(EditorAction::Save) {
+        match availability.preset_save_tab() {
+            Some(PresetWorkspaceTab::Surface(_)) => {
+                copy.description = "保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。";
+            }
+            Some(PresetWorkspaceTab::Vegetation(_)) => {
+                copy.description = "保存当前植被预设。目录写入后热采用，地图中引用该预设的植被随之更新。";
+            }
+            _ => {}
+        }
     }
     if let TooltipAction::Editor(action) = target.0
         && availability.uses_weight_context(action)

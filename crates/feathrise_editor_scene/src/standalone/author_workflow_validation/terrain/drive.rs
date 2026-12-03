@@ -9,6 +9,7 @@ use crate::{
     },
     components::SceneEditorActionButton,
     resources::SceneEditorState,
+    standalone::validation_fixture::press_preset_save,
     types::{EditorAction, EditorTool},
     ui::{
         terrain_objects::TerrainObjectsEditorState,
@@ -149,12 +150,7 @@ pub(super) fn advance(world: &mut World, state: &mut TerrainWorkflow) -> Result<
             }
         }
         Phase::SavePreset => {
-            state.pulse = Some(match state.domain {
-                Domain::Surface => pulse_scene(world, EditorAction::Save),
-                Domain::Blade => pulse_blade(world, PresetEditorAction::Save),
-                Domain::Height => unreachable!(),
-            });
-            state.advance(Phase::WaitPresetSave);
+            if press_preset_save(world) { state.advance(Phase::WaitPresetSave); }
         }
         Phase::WaitPresetSave => {
             let ready = match state.domain {

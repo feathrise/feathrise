@@ -51,7 +51,6 @@ pub(super) fn spawn_button(
     active: bool,
 ) -> Entity {
     let navigation = kind == PresetButtonKind::Navigation;
-    let emphasized = kind == PresetButtonKind::Primary || active;
     parent
         .spawn((
             InteractionButton,
@@ -73,14 +72,14 @@ pub(super) fn spawn_button(
                 border_radius: BorderRadius::all(Val::Px(if navigation { 0.0 } else { 3.0 })),
                 ..default()
             },
-            BackgroundColor(if emphasized {
+            BackgroundColor(if active {
                 colors::SELECT_BG
             } else if navigation {
                 Color::NONE
             } else {
                 colors::BUTTON_DEV_SMALL_NORMAL
             }),
-            BorderColor::all(if emphasized {
+            BorderColor::all(if active {
                 colors::COPPER_BORDER
             } else if navigation {
                 Color::NONE

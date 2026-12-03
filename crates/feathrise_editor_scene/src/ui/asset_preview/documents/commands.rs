@@ -66,10 +66,7 @@ pub(super) fn bind(
             .then(|| documents.documents.as_deref()?.ui_layout_target()).flatten(),
         glb: documents.glb().zip(documents.animation.as_deref())
             .map(|((tab, _, _), animation)| (tab, animation.source_revision())),
-        surface_tab: match active {
-            Some(PresetWorkspaceTab::Surface(tab)) => Some(tab),
-            _ => None,
-        },
+        preset_tab: active.filter(|tab| matches!(tab, PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_))),
     };
     for (entity, action, mut click, binding) in &mut buttons {
         if !matches!(action.0, EditorAction::Save | EditorAction::Undo | EditorAction::Redo) { continue; }
@@ -275,20 +272,26 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     #[test]
-    fn shared_header_expires_pressed_save_when_the_surface_tab_changes() {
+    fn shared_header_expires_pressed_save_when_the_preset_tab_changes() {
         let mut app = App::new();
         app.init_resource::<VegetationPresetEditorState>().add_systems(Update, bind);
         app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(1);
         let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default())).id();
         app.update();
 
-        app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
-        app.update();
-        assert!(app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
-        // 在旧标签上按下的公共保存按钮不能写入刚切换的新标签。
-        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(2);
-        app.update();
-        assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+        for next in [
+            PresetWorkspaceTab::Surface(2),
+            PresetWorkspaceTab::Vegetation(2), // 不同种类的标签可能有相同数字 ID。
+            PresetWorkspaceTab::Vegetation(3),
+            PresetWorkspaceTab::Scene,
+        ] {
+            app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+            app.update();
+            assert!(app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+            app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = next;
+            app.update();
+            assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+        }
     }
 
     #[test]

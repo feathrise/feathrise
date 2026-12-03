@@ -246,9 +246,11 @@ pub(crate) enum PresetEditorAction {
     ToggleWind,
     CycleWindPart,
     ToggleCollisionScale,
-    Save,
-    Cancel,
 }
+
+/// 顶栏保存请求冻结当前植被标签，接收时再次核对身份。
+#[derive(Message)]
+pub(in crate::ui) struct SaveVegetationPreset(pub u64);
 
 /// 单字段资产控件动作；每个子资产按钮携带不可复用的请求票据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

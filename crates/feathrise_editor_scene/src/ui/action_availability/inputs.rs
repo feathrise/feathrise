@@ -4,7 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::EditorActionAvailability;
-use super::types::SurfaceSaveStatus;
+use super::types::PresetSaveStatus;
 use crate::authoring::{
     EditorAuthoringSession, GlobalEnvironmentAuthoringState, TerrainExternalChangeState, WaterNetworkEditState,
 };
@@ -83,7 +83,7 @@ impl EditorActionInputs<'_> {
                 .is_some_and(|workspace| workspace.active_tab != PresetWorkspaceTab::Scene),
             weights: self.weights.status(),
             document: self.documents.status(),
-            surface: self.surface_save_status(),
+            preset: self.preset_save_status(),
             mesh_editing: self.mesh_edit.as_ref().is_some_and(|state| state.active()),
             current_scene: self.world.ready() && draft.is_some(),
             // 和场景保存入口读取同一组脏位。摆放和名称等普通编辑只推进编辑器脏位。
@@ -100,17 +100,26 @@ impl EditorActionInputs<'_> {
         }
     }
 
-    /// 地表保存只读取当前预设文档，其他标签的脏位不会点亮公共保存按钮。
-    fn surface_save_status(&self) -> Option<SurfaceSaveStatus> {
-        let active = self.workspace.as_ref()?.active_tab;
-        let PresetWorkspaceTab::Surface(tab) = active else { return None; };
-        let state = self.surface.as_deref()?;
-        let draft = state.active_draft(active)?;
-        Some(SurfaceSaveStatus {
-            tab,
-            busy: state.busy(),
-            dirty: draft.dirty() || matches!(draft.mode, SurfaceDraftMode::Create),
-        })
+    /// 公共保存只读取当前预设文档，其他标签的脏位不参与。
+    fn preset_save_status(&self) -> Option<PresetSaveStatus> {
+        let workspace = self.workspace.as_deref()?;
+        let tab = workspace.active_tab;
+        let (dirty, busy_reason) = match tab {
+            PresetWorkspaceTab::Surface(_) => {
+                let state = self.surface.as_deref()?;
+                let draft = state.active_draft(tab)?;
+                (
+                    draft.dirty() || matches!(draft.mode, SurfaceDraftMode::Create),
+                    state.busy().then_some("地表预设正在保存或等待采用"),
+                )
+            }
+            PresetWorkspaceTab::Vegetation(_) => (
+                workspace.active_preset_needs_save()?,
+                workspace.busy().then_some("植被预设正在处理资源、保存或等待采用"),
+            ),
+            _ => return None,
+        };
+        Some(PresetSaveStatus { tab, busy_reason, dirty })
     }
 
     /// 只投递当前 GLB 会话的命令，保留中央标签切换后的接收端身份校验。

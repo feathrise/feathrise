@@ -68,6 +68,7 @@ pub(crate) use types::{
     PresetWorkspaceTab,
 
 }; // 顶层场景、地表共享标签和快捷键隔离使用同一工作区身份。
+pub(in crate::ui) use types::SaveVegetationPreset;
 
 use crate::SceneEditorSystemSet; // 接入编辑器既有输入、任务和Presentation顺序。
 
@@ -128,12 +129,16 @@ pub(crate) use feathrise_editor_core::PresetWorkspaceRebuildSet;
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<VegetationPresetEditorState>()
         .init_resource::<feathrise_editor_core::WorkspaceDomainState>()
+        .add_message::<SaveVegetationPreset>()
         .add_systems(
             Update,
             (
                 interaction::handle_text_input, // 已聚焦字段先收口同帧键盘与IME。
                 asset_reference::handle_reference_buttons, // 定位不提交输入，显式赋值冻结所属标签/字段。
-                interaction::handle_buttons, // 按钮随后读取最终缓冲并登记资产或目录任务。
+                // 顶栏先冻结原标签，再处理正文按钮；同帧切换后接收端会丢弃原标签的保存。
+                interaction::handle_buttons.after(crate::ui::actions::handle_editor_action_buttons),
+                interaction::handle_save
+                    .after(crate::ui::actions::handle_editor_shortcuts),
                 interaction::sync_text_focus, // 明确按钮业务目标后聚焦官方字段。
             )
                 .chain()
