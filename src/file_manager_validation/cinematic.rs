@@ -2,9 +2,10 @@
 use super::*;
 
 pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let name = crate::native_validation::fixture_project_name("剧情演出验收");
     let root = crate::project_template::create_with_control(
         &work.join("project"),
-        "剧情演出验收",
+        &name,
         &crate::project_template_root(),
         &BuildControl::default(),
     )?;
@@ -29,7 +30,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         &work.join(".cinematic-author-fixture"),
         b"cinematic-author-v1",
     )?;
-    crate::native_validation::prepare_workspace_fixture(&root, "剧情演出验收")?;
+    crate::native_validation::prepare_workspace_fixture(&root, &name)?;
     // 预置一条不同的事件，使“打开规则页”与“定位新绑定”在真窗口中可区分。
     let existing_rule = json!({"id":"existing_watch","when":{"event":"quest.completed","target":"old_watch"},
         "actions":[{"request":"quest.start","target":"next_watch"}]});
@@ -57,7 +58,8 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         .arg(target)
         .env(super::ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
-    let asset = root.join("assets/交付验收.cinematic.json");
+    let asset = root.join("assets").join(crate::native_validation::CLOSE_SCENE_MANIFEST_PATH)
+        .with_file_name("交付验收.cinematic.json");
     for phase in ["edit", "reopen"] {
         command.env("FEATHRISE_CINEMATIC_AUTHOR_VALIDATION", phase);
         let child = build_process::run(
@@ -84,13 +86,16 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
                 && t.clips[0].name == "Walk"
         });
         if f.camera.len() != 2
-            || f.camera[1].time != 4.
+            || (f.camera[1].time - 4.).abs() > 0.02
+            || proof["edit"]["captured_time"].as_f64().is_none_or(|time|
+                (time - f64::from(f.camera[1].time)).abs() > 0.0001)
             || f.actors.len() != 1
             || actor.is_none()
             || f.objects.len() != 1
             || f.objects[0].target != "sword_rack"
             || f.objects[0].keys.len() != 1
             || f.dialogue.len() != 2
+            || f.dialogue[0].time != 0.125
             || f.dialogue[0].text.as_deref() != Some("守卫接过剑")
             || f.dialogue[1].yarn.as_deref() != Some("GuardDelivery")
             || !f.dialogue[0].wait
@@ -140,6 +145,12 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         proof["asset_sha256"] = json!(sha256(&bytes));
     }
     let settings = fs::read(work.join("cinematic-settings.png")).map_err(|e| e.to_string())?;
+    if proof["edit"]["draft_save_blocked"] != true
+        || proof["edit"]["shared_viewport_verified"] != true
+        || proof["edit"]["preview_camera_navigation_locked"] != true
+    {
+        return Err("草稿保护、自由构图或镜头试播的验收证据缺失".into());
+    }
     if proof["edit"]["policy_input_checked"] != true
         || proof["edit"]["policy_screenshot"]["sha256"] != sha256(&settings)
         || !settings.starts_with(b"\x89PNG\r\n\x1a\n")

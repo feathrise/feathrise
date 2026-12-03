@@ -536,7 +536,7 @@ pub(super) fn display(
         return;
     }
     for mut node in &mut root {
-        node.display = if s.settings {
+        node.display = if s.draft.settings {
             Display::Flex
         } else {
             Display::None
@@ -546,11 +546,11 @@ pub(super) fn display(
         let (noun, index, len) = if *condition {
             (
                 "播放条件 · 全部满足",
-                s.policy.condition,
-                s.policy.conditions.len(),
+                s.draft.policy.condition,
+                s.draft.policy.conditions.len(),
             )
         } else {
-            ("收尾动作", s.policy.finish, s.policy.finishes.len())
+            ("收尾动作", s.draft.policy.finish, s.draft.policy.finishes.len())
         };
         **text = if len == 0 {
             format!("{noun} · 0 项")
@@ -560,7 +560,7 @@ pub(super) fn display(
     }
     for (action, mut background, mut border) in &mut buttons {
         if let view::Action::Policy(action) = action {
-            let selected = s.policy.selected(*action);
+            let selected = s.draft.policy.selected(*action);
             background.set_if_neq(BackgroundColor(if selected {
                 c::SELECT_BG
             } else {
@@ -577,9 +577,9 @@ pub(super) fn display(
         match label.0 {
             view::Action::Policy(Action::Seen) => {
                 **text = if s
-                    .policy
+                    .draft.policy
                     .conditions
-                    .get(s.policy.condition)
+                    .get(s.draft.policy.condition)
                     .is_some_and(|c| c.seen)
                 {
                     "已经看过"
@@ -590,9 +590,9 @@ pub(super) fn display(
             }
             view::Action::Policy(Action::Bool) => {
                 **text = s
-                    .policy
+                    .draft.policy
                     .finishes
-                    .get(s.policy.finish)
+                    .get(s.draft.policy.finish)
                     .map_or("false", |f| f.value.as_str())
                     .into()
             }

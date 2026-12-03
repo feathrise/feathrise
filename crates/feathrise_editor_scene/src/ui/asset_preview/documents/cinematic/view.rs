@@ -34,6 +34,7 @@ pub(super) struct MarkerWidget {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Play,
+    PreviewFrame,
     Stop,
     Save,
     Export,
@@ -55,6 +56,7 @@ pub(super) enum Action {
     ControlCamera,
     ControlPlayer,
     ApplySettings,
+    Discard,
     UseSelection,
     PickClip,
     Undo,
@@ -205,6 +207,7 @@ pub(super) fn mount(
                     p.spawn(row()).with_children(|r| {
                         for (name, a) in [
                             ("播放 / 暂停", Action::Play),
+                            ("试播当前帧", Action::PreviewFrame),
                             ("退出试播", Action::Stop),
                             ("演出设置", Action::Settings),
                             ("保存", Action::Save),
@@ -310,6 +313,7 @@ pub(super) fn mount(
                                         ("删除选中", Action::Remove),
                                         ("记录视口机位", Action::Capture),
                                         ("应用设置", Action::ApplySettings),
+                                        ("放弃输入", Action::Discard),
                                         ("定位时间", Action::Go),
                                     ] {
                                         button(r, &h, name, a)
@@ -449,7 +453,11 @@ pub(super) fn display(
     }
     for (mut txt, status) in &mut texts {
         let value = if status {
-            let saved = doc.current().map_or("", |d| d.status.as_str());
+            let saved = if s.has_form_edits() {
+                FORM_NOTICE
+            } else {
+                doc.current().map_or("", |d| d.status.as_str())
+            };
             [s.notice.as_str(), saved]
                 .into_iter()
                 .filter(|v| !v.is_empty())
@@ -457,11 +465,12 @@ pub(super) fn display(
                 .join(" · ")
         } else if let Some(t) = &s.timeline {
             format!(
-                "{}    {:.2} / {:.2} 秒    {}",
+                "{}    {:.2} / {:.2} 秒    {}    {}",
                 t.film.name,
                 s.cursor,
                 t.film.duration,
-                s.lane.label()
+                s.draft.lane.label(),
+                if s.previewing { "镜头试播" } else { "自由构图" }
             )
         } else {
             "正在读取演出…".into()
@@ -472,7 +481,7 @@ pub(super) fn display(
     }
 }
 pub(super) fn field_value(s: &Studio, k: Field) -> &str {
-    let f = &s.form;
+    let f = &s.draft.form;
     match k {
         Field::At => &f.at,
         Field::Length => &f.length,
@@ -483,59 +492,68 @@ pub(super) fn field_value(s: &Studio, k: Field) -> &str {
         Field::Rotation => &f.rotation,
         Field::Scale => &f.scale,
         Field::Fov => &f.fov,
-        Field::Policy(field) => s.policy.value(field),
+        Field::Policy(field) => s.draft.policy.value(field),
     }
 }
-fn label(k: Field, s: &Studio) -> Option<&'static str> {
-    if s.settings {
+pub(super) fn label(k: Field, s: &Studio) -> Option<&'static str> {
+    if s.draft.settings {
         return match k {
             Field::Name => Some("演出名称"),
             Field::Length => Some("总时长 秒"),
-            Field::Policy(field) => s.policy.label(field),
+            Field::Policy(field) => s.draft.policy.label(field),
             _ => None,
         };
     }
     match k {
         Field::At => Some("时间 秒"),
-        Field::Length => (s.kind != Kind::Pose).then_some("时长 秒"),
-        Field::Target => match s.lane {
+        Field::Length => (s.draft.kind != Kind::Pose).then_some("时长 秒"),
+        Field::Target => match s.draft.lane {
             Lane::Camera => None,
             Lane::Dialogue => Some("台词 ID"),
             _ => Some("目标 ID"),
         },
-        Field::Instance => matches!(s.lane, Lane::Actor | Lane::Object).then_some("实例路径"),
-        Field::Name => match s.kind {
+        Field::Instance => matches!(s.draft.lane, Lane::Actor | Lane::Object).then_some("实例路径"),
+        Field::Name => match s.draft.kind {
             Kind::Clip => Some("动作名"),
             Kind::Subtitle => Some("字幕正文"),
             Kind::Yarn => Some("Yarn 节点"),
             _ => None,
         },
-        Field::Position => (s.kind == Kind::Pose).then_some("位置 XYZ"),
-        Field::Rotation => (s.kind == Kind::Pose).then_some("旋转 °XYZ"),
-        Field::Scale => (s.kind == Kind::Pose).then_some("缩放 XYZ"),
-        Field::Fov => (s.lane == Lane::Camera).then_some("视角 °"),
+        Field::Position => (s.draft.kind == Kind::Pose).then_some("位置 XYZ"),
+        Field::Rotation => (s.draft.kind == Kind::Pose).then_some("旋转 °XYZ"),
+        Field::Scale => (s.draft.kind == Kind::Pose).then_some("缩放 XYZ"),
+        Field::Fov => (s.draft.lane == Lane::Camera).then_some("视角 °"),
         Field::Policy(_) => None,
     }
 }
 pub(super) fn form(
-    s: Res<Studio>,
-    mut version: Local<Option<u64>>,
-    mut inputs: Query<(&Field, &mut EditableText)>,
+    mut commands: Commands,
+    mut s: ResMut<Studio>,
+    mut version: Local<Option<(u64, bool, bool, bool)>>,
+    mut inputs: Query<(Entity, &Field, &mut EditableText, Has<bevy::ui::InteractionDisabled>)>,
     mut labels: Query<(&Label, &mut Text), Without<OptionLabel>>,
     mut rows: Query<(&FieldRow, &mut Node), Without<Action>>,
     mut buttons: Query<(&Action, &mut Node), Without<FieldRow>>,
     mut captions: Query<(&OptionLabel, &mut Text), Without<Label>>,
 ) {
-    if s.timeline.is_none() || *version == Some(s.form_revision) {
+    let state = (s.form_revision, s.has_form_edits(), s.previewing, s.busy());
+    if s.timeline.is_none() || *version == Some(state) {
         return;
     }
-    *version = Some(s.form_revision);
-    for (k, mut input) in &mut inputs {
+    *version = Some(state);
+    for (entity, k, mut input, disabled) in &mut inputs {
+        // 事务接收确认后的输入。等待后台回执时保持字段可见，采用或报错后恢复输入。
+        if s.busy() && !disabled {
+            commands.entity(entity).insert(bevy::ui::InteractionDisabled);
+        } else if !s.busy() && disabled {
+            commands.entity(entity).remove::<bevy::ui::InteractionDisabled>();
+        }
         let value = field_value(&s, *k);
-        if input.value() != value {
+        if input.value() != value && !super::super::ui_layout::input_pending(&input) {
             crate::ui::text_input::replace_single_line_value(&mut input, value, None);
         }
     }
+    s.rendered_form = Some(s.form_revision);
     for (row, mut n) in &mut rows {
         n.display = if label(row.0, &s).is_some() {
             Display::Flex
@@ -550,19 +568,20 @@ pub(super) fn form(
     }
     for (a, mut n) in &mut buttons {
         let visible = match a {
-            Action::ControlCamera | Action::ControlPlayer | Action::ApplySettings => s.settings,
-            Action::Smooth => !s.settings && s.kind == Kind::Pose,
-            Action::Wait => !s.settings && matches!(s.kind, Kind::Subtitle | Kind::Yarn),
-            Action::Policy(action) => s.settings && s.policy.shown(*action),
-            Action::Capture => !s.settings && s.lane == Lane::Camera,
-            Action::PickClip => !s.settings && s.kind == Kind::Clip,
-            Action::UseSelection => !s.settings && s.lane == Lane::Object,
+            Action::ControlCamera | Action::ControlPlayer | Action::ApplySettings => s.draft.settings,
+            Action::Smooth => !s.draft.settings && s.draft.kind == Kind::Pose,
+            Action::Wait => !s.draft.settings && matches!(s.draft.kind, Kind::Subtitle | Kind::Yarn),
+            Action::Policy(action) => s.draft.settings && s.draft.policy.shown(*action),
+            Action::Capture => !s.previewing && !s.draft.settings && s.draft.lane == Lane::Camera,
+            Action::Discard => s.has_form_edits(),
+            Action::PickClip => !s.draft.settings && s.draft.kind == Kind::Clip,
+            Action::UseSelection => !s.draft.settings && s.draft.lane == Lane::Object,
             Action::Pose | Action::Clip => {
-                !s.settings && matches!(s.lane, Lane::Actor | Lane::Object)
+                !s.draft.settings && matches!(s.draft.lane, Lane::Actor | Lane::Object)
             }
-            Action::Subtitle | Action::Yarn => !s.settings && s.lane == Lane::Dialogue,
-            Action::Replace | Action::Remove => !s.settings && s.selection.is_some(),
-            Action::New | Action::Go => !s.settings,
+            Action::Subtitle | Action::Yarn => !s.draft.settings && s.draft.lane == Lane::Dialogue,
+            Action::Replace | Action::Remove => !s.draft.settings && s.draft.selection.is_some(),
+            Action::New | Action::Go => !s.draft.settings,
             _ => true,
         };
         n.display = if visible {
@@ -573,10 +592,10 @@ pub(super) fn form(
     }
     for (a, mut text) in &mut captions {
         let (l, v) = match a.0 {
-            Action::Smooth => ("平滑", s.form.smooth),
-            Action::Wait => ("等待对白", s.form.wait),
-            Action::ControlCamera => ("接管镜头", s.control_camera),
-            Action::ControlPlayer => ("接管玩家", s.control_player),
+            Action::Smooth => ("平滑", s.draft.form.smooth),
+            Action::Wait => ("等待对白", s.draft.form.wait),
+            Action::ControlCamera => ("接管镜头", s.draft.control_camera),
+            Action::ControlPlayer => ("接管玩家", s.draft.control_player),
             _ => continue,
         };
         **text = format!("{l} {}", if v { "✓" } else { "–" });
@@ -606,7 +625,7 @@ pub(super) fn markers(
             n.left = left;
         }
     }
-    let key = (Arc::as_ptr(t) as usize, s.selection);
+    let key = (Arc::as_ptr(t) as usize, s.draft.selection);
     if *painted == Some(key) {
         return;
     }
@@ -651,7 +670,7 @@ pub(super) fn markers(
             } else {
                 px(7)
             };
-            color.0 = if s.selection == Some(v.item) {
+            color.0 = if s.draft.selection == Some(v.item) {
                 c::TEXT_ACCENT
             } else {
                 [

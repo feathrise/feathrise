@@ -27,6 +27,9 @@ impl Document {
     pub(super) fn owns_form(&self, key: Option<&SourceKey>) -> bool {
         key.is_some_and(|key| key.generation == self.generation && key.path == self.path)
     }
+    pub(super) fn has_cinematic_form(&self, forms: &[super::cinematic::Identity]) -> bool {
+        forms.iter().any(|key| key.matches(self))
+    }
     pub(super) fn source_text(&self) -> &str {
         &self.source
     }
@@ -48,7 +51,11 @@ impl DocumentState {
 
     /// 外部打开只提示磁盘版本；不把未保存草稿隐式提交到外部工具。
     pub(crate) fn has_unsaved_draft(&self, path: &str) -> bool {
-        self.documents.iter().any(|doc| doc.path == path && (doc.dirty() || doc.owns_form(self.rules_form_input.as_ref())))
+        self.documents.iter().any(|doc| doc.path == path && (doc.dirty() || self.has_pending_form(doc)))
+    }
+
+    pub(super) fn has_pending_form(&self, doc: &Document) -> bool {
+        doc.owns_form(self.rules_form_input.as_ref()) || doc.has_cinematic_form(&self.cinematic_forms)
     }
 
     /// 仅文件首次读取确已失败时压缩空画布；保存/解析诊断不得隐藏已有正文与草稿。
@@ -107,7 +114,9 @@ impl DocumentState {
     /// 仅关闭无草稿的文件身份；尚未载入的只读标签也可关闭，不取消文件任务或历史。
     pub(in super::super) fn close_unmodified_tabs(&mut self) -> Option<(String, PresetWorkspaceTab)> {
         let keep = |tab: &ExpandedDocument| {
-            self.documents.iter().any(|doc| doc.path == tab.path && (doc.dirty() || doc.owns_form(self.rules_form_input.as_ref())))
+            self.documents.iter().any(|doc| doc.path == tab.path
+                && (doc.dirty() || doc.owns_form(self.rules_form_input.as_ref())
+                    || doc.has_cinematic_form(&self.cinematic_forms)))
                 || self.saving_batch.iter().any(|key| key.path == tab.path)
         };
         self.parked.retain(keep);
@@ -174,7 +183,7 @@ impl DocumentState {
             }
             if let Some(index) = self.documents.iter().position(|doc| {
                 !doc.dirty()
-                    && !doc.owns_form(self.rules_form_input.as_ref())
+                    && !self.has_pending_form(doc)
                     && self.saving.as_deref() != Some(&doc.path)
                     && !self.saving_batch.iter().any(|key| key.path == doc.path && key.generation == doc.generation)
                     && !self.tabs().any(|tab| tab.path == doc.path)
@@ -221,7 +230,7 @@ impl DocumentState {
         }
         let mut expected = None;
         if let Some(doc) = self.documents.iter_mut().find(|doc| doc.path == path) {
-            if (doc.dirty() || doc.owns_form(self.rules_form_input.as_ref())) && !doc.confirm_reload {
+            if (doc.dirty() || doc.owns_form(self.rules_form_input.as_ref()) || doc.has_cinematic_form(&self.cinematic_forms)) && !doc.confirm_reload {
                 doc.confirm_reload = true;
                 doc.status = "重新载入会丢弃本文件全部草稿；再点“确认丢弃”继续".into();
                 return;
@@ -238,6 +247,10 @@ impl DocumentState {
 
     pub(super) fn request_save(&mut self) {
         if self.active.as_ref().is_some_and(|path| self.file_change_pending(path)) {
+            return;
+        }
+        if self.current().is_some_and(|doc| doc.has_cinematic_form(&self.cinematic_forms)) {
+            self.current_mut().unwrap().status = super::cinematic::FORM_NOTICE.into();
             return;
         }
         if self.io.is_some() || self.pending_load.is_some() {

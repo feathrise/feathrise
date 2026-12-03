@@ -40,7 +40,7 @@ pub(in super::super) fn request(
             documents
                 .documents
                 .iter()
-                .filter(|doc| doc.dirty())
+                .filter(|doc| doc.dirty() || doc.has_cinematic_form(&documents.cinematic_forms))
                 .map(|doc| doc.source_key())
                 .collect::<Vec<_>>(),
         ),
@@ -70,6 +70,10 @@ pub(in super::super) fn request(
             .iter_mut()
             .find(|doc| doc.path == key.path && doc.generation == key.generation)
         {
+            Some(doc) if doc.has_cinematic_form(&documents.cinematic_forms) => {
+                report.outcome = FileOutcome::Failed;
+                report.detail = super::super::cinematic::FORM_NOTICE.into();
+            }
             Some(doc) if doc.dirty() => {
                 doc.confirm_reload = false;
                 doc.history.break_group(); // 后续连续输入必须另成一步，不能藏在提交保存点内。

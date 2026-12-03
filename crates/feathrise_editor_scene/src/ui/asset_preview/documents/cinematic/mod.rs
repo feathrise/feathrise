@@ -26,21 +26,42 @@ pub(crate) fn is_path(path: &str) -> bool {
 }
 pub use preview::{CinematicPreview, CinematicPreviewFrame};
 pub(crate) use view::FilmImage;
+pub(super) const FORM_NOTICE: &str = "演出表单有未应用的输入，请先新增、更新选中、应用设置或放弃输入";
 #[derive(Message)]
 pub(crate) struct PickCinematicClip {
     pub target: crate::ui::file_manager::ProjectMotionTarget,
     pub name: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Identity {
+pub(super) struct Identity {
     path: String,
     generation: u64,
     revision: u64,
+}
+impl Identity {
+    pub(super) fn matches(&self, doc: &super::types::Document) -> bool {
+        self.path == doc.path && self.generation == doc.generation && self.revision == doc.revision
+    }
 }
 struct Job {
     key: Identity,
     task: Task<Result<Prepared, String>>,
     editing: bool,
+}
+#[derive(Default)]
+struct FormDraft {
+    lane: Lane,
+    kind: Kind,
+    selection: Option<Item>,
+    selected_marker: usize,
+    form: Form,
+    baseline: Form,
+    baseline_kind: Kind,
+    settings: bool,
+    control_camera: bool,
+    control_player: bool,
+    policy: policy::Policy,
+    policy_changed: bool,
 }
 #[derive(Resource, Default)]
 pub(crate) struct Studio {
@@ -48,19 +69,16 @@ pub(crate) struct Studio {
     timeline: Option<Arc<Timeline>>,
     job: Option<Job>,
     notice: String,
-    lane: Lane,
-    kind: Kind,
-    selection: Option<Item>,
-    selected_marker: usize,
     cursor: f32,
     playing: bool,
+    sampling: bool,
     previewing: bool,
-    form: Form,
+    draft: FormDraft,
+    // 只停放有未应用输入的表单，跟着文档代次及修订复用原文档会话的上限。
+    parked: Vec<(Identity, FormDraft, f32)>,
     form_revision: u64,
-    settings: bool,
-    control_camera: bool,
-    control_player: bool,
-    policy: policy::Policy,
+    rendered_form: Option<u64>,
+    pending_text: bool,
 }
 impl Studio {
     fn refresh(&mut self) {
@@ -70,36 +88,80 @@ impl Studio {
         if let Some(t) = &self.timeline {
             self.cursor = time.clamp(0., t.film.duration);
             self.playing = false;
-            self.previewing = true;
+            // 定位可采样物件和字幕；只有显式试播才接管构图相机。
+            self.sampling = true;
+            // 选中条目的时间是待编辑属性。只给尚未手调时间的新条目跟随播放头。
+            let d = &mut self.draft;
+            if !self.pending_text && !d.settings && d.selection.is_none() && d.form.at == d.baseline.at {
+                let at = format!("{:.3}", self.cursor);
+                if d.form.at != at {
+                    d.form.at.clone_from(&at);
+                    d.baseline.at = at;
+                    self.refresh();
+                }
+            }
         }
     }
     fn select(&mut self, lane: Lane, item: Option<Item>) {
-        self.settings = false;
-        self.lane = lane;
-        self.selection = item;
+        self.draft = FormDraft { lane, selection: item, ..default() };
         if let (Some(t), Some(item)) = (&self.timeline, item) {
             let (form, kind) = Form::from_item(&t.film, item);
             self.notice = t.label(item).into_owned();
             self.cursor = form.at.parse().unwrap_or(self.cursor);
-            self.form = form;
-            self.kind = kind;
-            self.previewing = true;
+            self.draft.form = form;
+            self.draft.kind = kind;
+            self.sampling = true;
             self.playing = false;
         } else {
-            self.form = Form {
+            self.draft.form = Form {
                 at: self.cursor.to_string(),
                 ..default()
             };
-            self.kind = if lane == Lane::Dialogue {
+            self.draft.kind = if lane == Lane::Dialogue {
                 Kind::Subtitle
             } else {
                 Kind::Pose
             };
             if lane != Lane::Actor {
-                self.form.target.clear();
+                self.draft.form.target.clear();
             }
         }
+        self.reset_form_baseline();
+    }
+    fn reset_form_baseline(&mut self) {
+        self.draft.baseline = self.draft.form.clone();
+        self.draft.baseline_kind = self.draft.kind;
+        self.draft.policy_changed = false;
         self.refresh();
+    }
+    fn has_form_edits(&self) -> bool {
+        let d = &self.draft;
+        d.form != d.baseline
+            || d.selection.is_some() && d.kind != d.baseline_kind
+            || d.settings && (d.policy_changed || self.timeline.as_ref().is_some_and(|t|
+                d.control_camera != t.film.control_camera || d.control_player != t.film.control_player))
+    }
+    fn busy(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.editing)
+    }
+    fn protect_form(&self, docs: &mut DocumentState) {
+        let Some(key) = &self.key else { return; };
+        let pending = self.pending_text || self.has_form_edits() || self.busy();
+        if let Some(index) = docs.cinematic_forms.iter().position(|input| input == key) {
+            if !pending { docs.cinematic_forms.swap_remove(index); }
+        } else if pending {
+            docs.cinematic_forms.push(key.clone());
+        }
+    }
+    fn park_form(&mut self, docs: &mut DocumentState) {
+        self.pending_text = false;
+        self.protect_form(docs);
+        if let Some(key) = &self.key
+            && self.has_form_edits() && docs.documents.iter().any(|doc| key.matches(doc))
+        {
+            self.parked.push((key.clone(), std::mem::take(&mut self.draft), self.cursor));
+        }
+        self.rendered_form = None;
     }
 }
 fn active(doc: &DocumentState) -> Option<Identity> {
@@ -151,15 +213,20 @@ fn sync(
     time: Res<Time<Real>>,
 ) {
     let key = editor.open.then(|| active(&docs)).flatten();
+    if s.key.is_some() && s.key != key {
+        s.park_form(&mut docs);
+        s.key = None;
+        s.timeline = None;
+        s.sampling = false;
+        s.previewing = false;
+        s.playing = false;
+    }
     if let Some(job) = s.job.as_mut()
         && let Some(reply) = check_ready(&mut job.task)
     {
         let job = s.job.take().unwrap();
-        if let Some(document) = docs.documents.iter_mut().find(|d| {
-            d.path == job.key.path
-                && d.generation == job.key.generation
-                && d.revision == job.key.revision
-        }) {
+        if let Some(index) = docs.documents.iter().position(|d| job.key.matches(d)) {
+            let document = &mut docs.documents[index];
             match reply {
                 Ok(mut prepared) => {
                     // 已确认的后台编辑即使切走也归入原标签；仅当前修订可发布 UI 与世界预览。
@@ -167,6 +234,10 @@ fn sync(
                         document.replace_content(source, pages, default());
                     }
                     let revision = document.revision;
+                    if job.editing {
+                        s.parked.retain(|(key, _, _)| *key != job.key);
+                        docs.cinematic_forms.retain(|key| *key != job.key);
+                    }
                     if key.as_ref() == Some(&job.key) {
                         let same = s.key.as_ref().is_some_and(|old| {
                             old.path == job.key.path && old.generation == job.key.generation
@@ -178,16 +249,26 @@ fn sync(
                         s.timeline = Some(prepared.timeline);
                         if !same {
                             s.cursor = 0.;
+                            s.sampling = false;
                             s.previewing = false;
                             s.playing = false;
                         }
-                        let lane = if same { s.lane } else { Lane::Camera };
+                        let lane = if same { s.draft.lane } else { Lane::Camera };
                         // 撤销、源码编辑和重载都可能改变键数组下标。选择始终跟随本次采用的修订。
                         s.select(lane, None);
+                        if let Some(i) = s.parked.iter().position(|(key, _, _)| Some(key) == s.key.as_ref()) {
+                            let (_, draft, cursor) = s.parked.swap_remove(i);
+                            s.draft = draft;
+                            s.cursor = cursor;
+                            s.refresh();
+                        }
                         s.notice.clear(); // 草稿和存盘结果均以原文档回执为准。
                     }
                 }
                 Err(e) => {
+                    if job.editing && key.as_ref() != Some(&job.key) && !s.parked.iter().any(|(key, _, _)| *key == job.key) {
+                        docs.cinematic_forms.retain(|key| *key != job.key);
+                    }
                     if key.as_ref() == Some(&job.key) {
                         s.notice = e;
                         if !job.editing {
@@ -200,11 +281,8 @@ fn sync(
         }
     }
     let key = editor.open.then(|| active(&docs)).flatten();
-    if key.is_none() {
-        s.playing = false;
-        s.previewing = false;
-    }
     if s.key != key && s.job.is_none() {
+        s.parked.retain(|(key, _, _)| docs.documents.iter().any(|doc| key.matches(doc)));
         if key.is_some() {
             let _ = start(&mut s, &docs, None);
         } else {
@@ -212,6 +290,8 @@ fn sync(
             s.timeline = None;
         }
     }
+    let docs = &mut *docs;
+    docs.cinematic_forms.retain(|key| docs.documents.iter().any(|doc| key.matches(doc)));
     if s.playing
         && let Some(t) = &s.timeline
     {
@@ -227,6 +307,9 @@ pub(super) fn install(app: &mut App) {
     app.init_resource::<Studio>()
         .add_message::<PickCinematicClip>()
         .add_message::<feathrise_editor_documents_model::cinematic_export::OpenCinematicExport>()
+        .add_systems(Update, controls::capture_input
+            .after(bevy::text::apply_text_edits)
+            .before(SceneEditorSystemSet::Input))
         .add_systems(
             Update,
             (

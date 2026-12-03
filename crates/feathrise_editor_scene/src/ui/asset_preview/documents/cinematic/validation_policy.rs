@@ -69,6 +69,7 @@ const STEPS: &[Step] = &[
     Action(UiAction::Lane(Lane::Dialogue)),
     Field(UiField::At, "0"),
     Action(UiAction::Go),
+    Action(UiAction::Discard),
     Action(UiAction::Previous),
     Action(UiAction::Wait),
     Action(UiAction::Replace),
@@ -104,7 +105,7 @@ pub(super) fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, St
     if !stable(world) {
         return Ok(false);
     }
-    let Some(step) = STEPS.get(r.stage - 42) else {
+    let Some(step) = STEPS.get(r.stage - POLICY_START) else {
         return Err("未知演出设置验收阶段".into());
     };
     match step {

@@ -10,7 +10,7 @@ pub(super) const FILE_CHANGE_PENDING: &str = "正在整理此文件，收到文�
 impl DocumentState {
     pub(crate) fn protects_file_changes(&self, sources: &FileSources) -> bool {
         self.documents.iter().any(|doc| {
-            (doc.dirty() || doc.owns_form(self.rules_form_input.as_ref()) || self.saving.as_deref() == Some(&doc.path)
+            (doc.dirty() || self.has_pending_form(doc) || self.saving.as_deref() == Some(&doc.path)
                 || self.saving_batch.iter().any(|key| key.path == doc.path) || self.json.edits_path(&doc.path))
                 && sources.overlaps(&doc.disk.path)
         })
@@ -50,7 +50,7 @@ impl DocumentState {
         keys.dedup();
         for old in keys {
             let index = self.documents.iter().position(|doc| doc.path == old);
-            if index.is_some_and(|index| self.documents[index].dirty()) { continue; }
+            if index.is_some_and(|index| self.documents[index].dirty() || self.has_pending_form(&self.documents[index])) { continue; }
             let path = index.map(|index| self.documents[index].disk.path.clone()).or_else(|| self.physical_path(&old));
             let Some((change, suffix)) = path.as_deref().and_then(|path| receipt.change_for(path)) else { continue; };
             if change.source_retained { continue; }

@@ -31,6 +31,9 @@ pub(crate) fn collect(
     }
     let mut dirty = false;
     for document in &state.documents {
+        if document.has_cinematic_form(&state.cinematic_forms) {
+            snapshot.unsaved.push(format!("演出表单：{}", super::source::display_path(&document.path)));
+        }
         if document.dirty() {
             snapshot.unsaved.push(format!("文件：{}", super::source::display_path(&document.path)));
             dirty = true;
