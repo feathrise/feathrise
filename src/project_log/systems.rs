@@ -22,19 +22,23 @@ pub(super) fn collect(
     }
     // 即使新任务的首条分隔消息尚未到达，也要按完整阅读身份撤回旧任务尾行和索引。
     state.refresh_tasks();
+    let dropped = channel.dropped.load(Ordering::Relaxed);
     if let Some(views) = views.as_mut() {
-        if views.inactive.generation != generation { views.inactive.generation = generation; views.inactive.clear(); }
-        views.inactive.refresh_tasks();
+        for view in views.inactive() {
+            if view.generation != generation { view.generation = generation; view.clear(); }
+            view.refresh_tasks();
+            if view.dropped != dropped { view.dropped = dropped; view.dirty = true; }
+        }
     }
     for event in inbox.0.try_iter().take(FRAME_LINES) {
-        if let Some(views) = views.as_mut() { views.inactive.adopt(event.clone()); }
+        if let Some(views) = views.as_mut() {
+            for view in views.inactive().filter(|view| view.task_filter.is_none_or(|kind| kind == event.task.kind)) {
+                view.adopt(event.clone());
+            }
+        }
         state.adopt(event);
     }
-    let dropped = channel.dropped.load(Ordering::Relaxed);
     if state.dropped != dropped { state.dropped = dropped; state.dirty = true; }
-    if let Some(views) = views.as_mut() && views.inactive.dropped != dropped {
-        views.inactive.dropped = dropped; views.inactive.dirty = true;
-    }
 }
 
 pub(super) fn control(
@@ -50,6 +54,7 @@ pub(super) fn control(
         Option<Res<crate::workspace_ui::AboutState>>,
         Option<Res<WorkbenchHostPageState>>,
         Option<Res<feathrise_editor_core::EditorHostOverlay>>,
+        Option<Res<crate::cinematic_movie::MoviePanel>>,
     ),
     mut focus: ResMut<InputFocus>,
     mut wheels: MessageReader<MouseWheel>,
@@ -61,7 +66,7 @@ pub(super) fn control(
 ) {
     let (mut keys, mouse) = input;
     let previous = (state.open, state.follow, state.wrap, state.scroll_back, state.visible_rows);
-    let embedded = state.task_filter == Some(super::types::LogTaskKind::Export);
+    let embedded = state.task_filter.is_some();
     let close_active = close.is_some_and(|close| close.captures_input())
         || (!embedded && export.is_some_and(|export| export.captures_input()))
         || blockers.0.is_some_and(|plugins| plugins.captures_input())
@@ -69,7 +74,8 @@ pub(super) fn control(
         || blockers.2.is_some_and(|page| page.settings_open);
     let window = windows.single().ok();
     let focused = window.is_none_or(|(_, window)| window.focused);
-    let host_overlay = !embedded && blockers.3.is_some_and(|overlay| overlay.active);
+    let host_overlay = !embedded && (blockers.3.is_some_and(|overlay| overlay.active)
+        || blockers.4.is_some_and(|movie| movie.captures_input()));
     let hovered = !host_overlay && (panels.hovered().is_some_and(|entity| overlays.contains(entity))
         || (embedded && panes.iter().any(|(cursor, _, _)| cursor.cursor_over())));
     let text_pressed = state.text_pressed.take();

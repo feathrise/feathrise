@@ -1,4 +1,7 @@
 //! 宣传片对话框用当前场景填初值，普通导出确认文件、场景和画质即可。
+mod task;
+pub(super) use task::refresh_task;
+
 use super::*;
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
@@ -15,15 +18,29 @@ pub(super) struct Panel;
 #[derive(Component)]
 pub(super) struct Body;
 #[derive(Component)]
-pub(super) struct Advanced;
+pub(crate) struct MovieLogHost;
 #[derive(Component)]
 pub(super) struct Status;
+#[derive(Component, Clone, Copy)]
+pub(super) enum Section {
+    Settings,
+    Advanced,
+    Task,
+    Log,
+    Latest,
+    Meter,
+    Choices,
+    Output,
+}
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Options,
     Export,
     Replace,
     Close,
+    Back,
+    Retry,
+    Logs,
 }
 #[derive(Component)]
 pub(super) struct ButtonLabel(Action);
@@ -64,7 +81,9 @@ pub(super) fn open(
     mut requests: MessageReader<OpenCinematicExport>,
     mut state: ResMut<MoviePanel>,
     header: Query<Entity, With<WorkbenchHeader>>,
-    existing: Query<Entity, With<Panel>>,
+    mut existing: Query<&mut Node, With<Panel>>,
+    mut entries: Query<(&Field, &mut EditableText)>,
+    mut scroll: Query<&mut ScrollPosition, With<Body>>,
     assets: Res<AssetServer>,
 ) {
     let Some(request) = requests.read().last().cloned() else {
@@ -74,28 +93,33 @@ pub(super) fn open(
         return;
     }
     let Ok(header) = header.single() else { return };
-    for panel in &existing {
-        commands.entity(panel).despawn();
-    }
     let stem = request
         .asset_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("宣传片")
         .trim_end_matches(".cinematic.json");
-    let output = state
-        .project
-        .root
-        .join(format!("{stem}.mp4"))
-        .to_string_lossy()
-        .into_owned();
+    let output = crate::project::display_path(&state.project.root.join(format!("{stem}.mp4")));
     let font = feathrise_editor_core::editor_font(&assets, feathrise_editor_core::FONT_PATH);
     let scene = request.scene.clone().unwrap_or_default();
     state.document = Some(request);
-    state.choice = None;
+    state.task = None;
     state.advanced = false;
     state.replace = false;
-    state.status.clear();
+    state.logs_open = false;
+    state.form_error.clear();
+    // 共享终端会临时挂在此面板下。关窗只隐藏外壳，日志路由可以把同一个终端安全移回工作台。
+    if let Ok(mut panel) = existing.single_mut() {
+        panel.display = Display::Flex;
+        for (field, mut entry) in &mut entries {
+            entry.clear();
+            entry.editor.set_text(field.initial(&output, &scene));
+        }
+        if let Ok(mut scroll) = scroll.single_mut() {
+            scroll.y = 0.;
+        }
+        return;
+    }
     let backdrop = Node {
         position_type: PositionType::Absolute,
         left: px(0),
@@ -139,25 +163,28 @@ pub(super) fn open(
 fn export_form(panel: &mut ChildSpawnerCommands, font: &Handle<Font>, output: &str, scene: &str) {
     panel
         .spawn((
-            feathrise_editor_ui::dialog_header_node(),
+            Node { justify_content: JustifyContent::SpaceBetween, ..feathrise_editor_ui::dialog_header_node() },
             BackgroundColor(c::DIALOG_HEADER_BG),
             BorderColor::all(c::DIALOG_BORDER),
         ))
-        .with_child(label(font, "导出宣传片 · H.264 MP4"));
+        .with_children(|header| {
+            header.spawn(label(font, "导出宣传片 · H.264 MP4"));
+            task::elapsed(header, font);
+        });
     let fields = [
-        (Field::File, "输出文件", output),
-        (Field::Scene, "场景 ID（可留空）", scene),
-        (Field::Size, "画面尺寸", "1920x1080"),
-        (Field::Fps, "每秒帧数", "30"),
+        (Field::File, "输出文件"),
+        (Field::Scene, "场景 ID（可留空）"),
+        (Field::Size, "画面尺寸"),
+        (Field::Fps, "每秒帧数"),
     ];
     let advanced = [
-        (Field::Hold, "每句对白停留（秒）", "2"),
-        (Field::Instance, "子场景实例（可选）", ""),
-        (Field::Sound, "配乐文件（可选）", ""),
-        (Field::Encoder, "FFmpeg 路径（可选）", ""),
-        (Field::Choices, "Yarn 分支 JSON", "{}"),
+        (Field::Hold, "每句对白停留（秒）"),
+        (Field::Instance, "子场景实例（可选）"),
+        (Field::Sound, "配乐文件（可选）"),
+        (Field::Encoder, "FFmpeg 路径（可选）"),
+        (Field::Choices, "Yarn 分支 JSON"),
     ];
-    // 标题和常用操作保持可见。短窗仅滚动设置，取消与导出入口不会被正文裁切。
+    // 设置和任务共用一个正文滚动容器。短窗里的阶段详情与日志不会挤出标题或底栏。
     panel
         .spawn((
             Body, feathrise_editor_ui::EditorScrollArea,
@@ -165,50 +192,30 @@ fn export_form(panel: &mut ChildSpawnerCommands, font: &Handle<Font>, output: &s
             ScrollPosition::default(),
             Node {
                 max_height: Val::Vh(70.),
+                min_height: px(0),
                 overflow: Overflow::scroll_y(),
                 ..feathrise_editor_ui::dialog_body_node()
             },
         ))
         .with_children(|body| {
-            for (index, (field, title, value)) in fields.into_iter().enumerate() {
-                field_row(body, font, index, field, title, value);
-            }
-            body.spawn((
-                Advanced,
-                Visibility::Hidden,
-                Node {
-                    display: Display::None,
-                    flex_direction: FlexDirection::Column,
-                    flex_shrink: 0.,
-                    row_gap: px(8),
-                    ..default()
-                },
-            ))
-            .with_children(|group| {
-                for (index, (field, title, value)) in advanced.into_iter().enumerate() {
-                    field_row(group, font, fields.len() + index, field, title, value);
+            body.spawn((Section::Settings, column(Display::Flex, 8.))).with_children(|settings| {
+                for (index, (field, title)) in fields.into_iter().enumerate() {
+                    field_row(settings, font, index, field, title, field.initial(output, scene));
                 }
+                settings.spawn((Section::Advanced, column(Display::None, 8.))).with_children(|group| {
+                    for (index, (field, title)) in advanced.into_iter().enumerate() {
+                        field_row(group, font, fields.len() + index, field, title, field.initial(output, scene));
+                    }
+                });
+                settings.spawn((
+                    Status,
+                    Name::new("CinematicExportStatus"),
+                    label(font, ""),
+                    TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter),
+                    Node { flex_shrink: 0., ..default() },
+                ));
             });
-            body.spawn((
-                Status,
-                Name::new("CinematicExportStatus"),
-                label(font, ""),
-                TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter),
-                Node {
-                    flex_shrink: 0.,
-                    ..default()
-                },
-            ));
-            body.spawn((
-                ChoiceRow::default(),
-                Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: px(6),
-                    row_gap: px(4),
-                    flex_shrink: 0.,
-                    ..default()
-                },
-            ));
+            task::mount(body, font);
         });
     panel
         .spawn((
@@ -216,25 +223,63 @@ fn export_form(panel: &mut ChildSpawnerCommands, font: &Handle<Font>, output: &s
             BorderColor::all(c::DIALOG_BORDER),
         ))
         .with_children(|row| {
+            task::footer_note(row, font);
             for (action, name, title) in [
                 (Action::Options, "CinematicExportOptions", "高级设置"),
                 (Action::Replace, "CinematicExportReplace", "允许覆盖：关"),
                 (Action::Close, "CinematicExportClose", "关闭 (Esc)"),
                 (Action::Export, "CinematicExportStart", "导出 MP4"),
+                (Action::Back, "CinematicExportBack", "返回设置"),
+                (Action::Retry, "CinematicExportRetry", "重新导出"),
             ] {
-                let style = feathrise_editor_ui::dialog_button_style(action == Action::Export);
-                row.spawn((
-                    action,
-                    Name::new(name),
-                    InteractionButton,
-                    style.node,
-                    style.colors,
-                    BackgroundColor(style.colors.normal),
-                    BorderColor::all(c::DIALOG_BORDER),
-                ))
-                .with_child((ButtonLabel(action), label(font, title)));
+                button(row, font, action, name, title);
             }
         });
+}
+
+fn column(display: Display, gap: f32) -> Node {
+    Node {
+        display,
+        width: percent(100),
+        min_width: px(0),
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.,
+        row_gap: px(gap),
+        ..default()
+    }
+}
+
+fn button(
+    parent: &mut ChildSpawnerCommands,
+    font: &Handle<Font>,
+    action: Action,
+    name: &'static str,
+    title: &str,
+) {
+    let style = feathrise_editor_ui::dialog_button_style(matches!(action, Action::Export | Action::Retry));
+    parent.spawn((
+        action,
+        Name::new(name),
+        InteractionButton,
+        style.node,
+        style.colors,
+        BackgroundColor(style.colors.normal),
+        BorderColor::all(c::DIALOG_BORDER),
+    )).with_child((ButtonLabel(action), label(font, title)));
+}
+
+impl Field {
+    fn initial<'a>(self, output: &'a str, scene: &'a str) -> &'a str {
+        match self {
+            Self::File => output,
+            Self::Scene => scene,
+            Self::Size => "1920x1080",
+            Self::Fps => "30",
+            Self::Hold => "2",
+            Self::Choices => "{}",
+            _ => "",
+        }
+    }
 }
 
 fn field_row(
@@ -295,11 +340,11 @@ fn field_row(
 }
 
 pub(super) fn actions(
-    mut commands: Commands,
     mut state: ResMut<MoviePanel>,
     buttons: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
     fields: Query<(Entity, &Field, &EditableText)>,
-    panels: Query<Entity, With<Panel>>,
+    mut panels: Query<&mut Node, With<Panel>>,
+    channel: Option<Res<ProjectLogChannel>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
     mut overlay: Option<ResMut<feathrise_editor_core::EditorHostOverlay>>,
@@ -332,16 +377,20 @@ pub(super) fn actions(
         keys.clear_just_released(key);
     }
     let Some(action) = action else { return };
-    if fields.iter().any(|(_, _, t)| {
+    if state.task.is_none() && fields.iter().any(|(_, _, t)| {
         t.is_composing() || t.pending_paste.is_some() || !t.pending_edits.is_empty()
     }) {
-        state.status = "请先完成当前输入。".into();
+        state.form_error = "请先完成当前输入。".into();
         return;
     }
-    if let Some(job) = &state.running {
+    if action == Action::Logs && state.task.is_some() {
+        state.logs_open = !state.logs_open;
+        return;
+    }
+    if let Some(job) = &mut state.running {
         if action == Action::Close {
+            job.cancel_requested = true;
             job.control.cancel();
-            state.status = "正在取消摄影和编码".into();
         }
         return;
     }
@@ -350,23 +399,37 @@ pub(super) fn actions(
     }
     match action {
         Action::Close => {
-            for e in &panels {
-                commands.entity(e).despawn();
+            for mut panel in &mut panels {
+                panel.display = Display::None;
             }
             state.document = None;
+            state.task = None;
         }
-        Action::Options => state.advanced = !state.advanced,
-        Action::Replace => state.replace = !state.replace,
-        Action::Export => {
+        Action::Options if state.task.is_none() => state.advanced = !state.advanced,
+        Action::Replace if state.task.is_none() => state.replace = !state.replace,
+        Action::Export if state.task.is_none() => {
             let values = fields
                 .iter()
                 .map(|(_, &k, v)| (k, v.value().to_string()))
                 .collect();
             match options(&state, &values) {
-                Ok(v) => launch(&mut state, v),
-                Err(error) => state.status = error,
+                Ok(v) => launch(&mut state, v, channel.as_deref()),
+                Err(error) => state.form_error = error,
             }
         }
+        Action::Back => {
+            state.task = None;
+            state.logs_open = false;
+        }
+        Action::Retry => {
+            if let Some(task) = &state.task
+                && matches!(task.outcome(), Some(Finished::Failed(_) | Finished::Cancelled))
+            {
+                let options = task.options.clone();
+                launch(&mut state, options, channel.as_deref());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -374,6 +437,7 @@ pub(super) fn scroll(
     state: Res<MoviePanel>,
     mut wheel: MessageReader<MouseWheel>,
     mut bodies: Query<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), With<Body>>,
+    log_host: Query<&RelativeCursorPosition, With<MovieLogHost>>,
 ) {
     let (lines, pixels) = wheel.read().filter(|wheel| wheel.y.is_finite()).fold(
         (0., 0.),
@@ -382,7 +446,9 @@ pub(super) fn scroll(
             MouseScrollUnit::Pixel => (lines, pixels + wheel.y),
         },
     );
-    if state.document.is_none() || (lines == 0. && pixels == 0.) {
+    if state.document.is_none() || (lines == 0. && pixels == 0.)
+        || (state.shows_log() && log_host.single().is_ok_and(|cursor| cursor.cursor_over()))
+    {
         return;
     }
     if let Ok((cursor, node, mut scroll)) = bodies.single_mut()
@@ -438,13 +504,14 @@ pub(super) fn choice_buttons(
     if !state.is_changed() {
         return;
     }
+    let choice = state.task.as_ref().and_then(MovieTask::choice);
     for (row, mut rendered) in &mut rows {
-        if rendered.0 == state.choice {
+        if rendered.0.as_ref() == choice {
             continue;
         }
-        rendered.0 = state.choice.clone();
+        rendered.0 = choice.cloned();
         commands.entity(row).despawn_children();
-        if let Some(prompt) = &state.choice {
+        if let Some(prompt) = choice {
             let font =
                 feathrise_editor_core::editor_font(&assets, feathrise_editor_core::FONT_PATH);
             commands.entity(row).with_children(|row| {
@@ -472,73 +539,74 @@ pub(super) fn select_choice(
     buttons: Query<(&ChoiceButton, &EditorButtonClick), Changed<EditorButtonClick>>,
     mut fields: Query<(&Field, &mut EditableText)>,
     mut focus: ResMut<InputFocus>,
+    channel: Option<Res<ProjectLogChannel>>,
 ) {
     if state.document.is_none() || state.running.is_some() {
         return;
     }
+    let Some(task) = &state.task else { return; };
+    let Some(prompt) = task.choice() else { return; };
     let Some((selection, _)) = buttons.iter().find(|(choice, action)| {
-        action.is_clicked()
-            && state
-                .choice
-                .as_ref()
-                .is_some_and(|prompt| prompt.key == choice.key)
+        action.is_clicked() && prompt.key == choice.key
     }) else {
         return;
     };
-    if fields.iter().any(|(_, field)| {
-        field.is_composing() || field.pending_paste.is_some() || !field.pending_edits.is_empty()
-    }) {
-        state.status = "请先完成当前输入。".into();
-        return;
-    }
     focus.clear();
-    let values: BTreeMap<_, _> = fields
-        .iter()
-        .map(|(&k, v)| (k, v.value().to_string()))
-        .collect();
-    let result = options(&state, &values).and_then(|mut opts| {
-        opts.settings
-            .choices
-            .insert(selection.key.clone(), selection.id.clone());
-        let json = serde_json::to_string(&opts.settings.choices).map_err(|e| e.to_string())?;
-        if let Some((_, mut entry)) = fields
-            .iter_mut()
-            .find(|(field, _)| **field == Field::Choices)
-        {
-            entry.clear();
-            entry.editor.set_text(&json);
-        }
-        Ok(opts)
-    });
-    match result {
-        Ok(opts) => launch(&mut state, opts),
-        Err(error) => state.status = error,
+    let mut options = task.options.clone();
+    options.settings.choices.insert(selection.key.clone(), selection.id.clone());
+    if let Some((_, mut entry)) = fields.iter_mut().find(|(field, _)| **field == Field::Choices) {
+        entry.clear();
+        entry.editor.set_text(&serde_json::json!(options.settings.choices).to_string());
     }
+    launch(&mut state, options, channel.as_deref());
 }
+
 pub(super) fn refresh(
     state: Res<MoviePanel>,
     mut query: Query<&mut Text, With<Status>>,
     mut labels: Query<(&ButtonLabel, &mut Text), Without<Status>>,
-    mut advanced: Query<(&mut Node, &mut Visibility), With<Advanced>>,
+    mut groups: Query<(&Section, &mut Node)>,
+    mut buttons: Query<(&Action, &mut Node), Without<Section>>,
+    mut scroll: Query<&mut ScrollPosition, With<Body>>,
+    mut previous_task: Local<Option<Instant>>,
 ) {
     if state.document.is_none() || !state.is_changed() {
         return;
     }
-    for (mut node, mut visible) in &mut advanced {
-        node.display = if state.advanced {
-            Display::Flex
-        } else {
-            Display::None
+    let started = state.task.as_ref().map(|task| task.started);
+    if started != *previous_task {
+        if let Ok(mut scroll) = scroll.single_mut() { scroll.y = 0.; }
+        *previous_task = started;
+    }
+    let settings = state.task.is_none();
+    let outcome = state.task.as_ref().and_then(MovieTask::outcome);
+    let written = matches!(outcome, Some(Finished::Export(ExportResult::Written { .. })));
+    let retry = matches!(outcome, Some(Finished::Failed(_) | Finished::Cancelled));
+    for (group, mut node) in &mut groups {
+        let show = match group {
+            Section::Settings => settings,
+            Section::Advanced => settings && state.advanced,
+            Section::Task => !settings,
+            Section::Log => state.shows_log(),
+            Section::Latest => state.task.is_some() && !state.logs_open,
+            Section::Meter => outcome.is_none() && state.task.as_ref().is_some_and(|task| matches!(task.phase, Phase::Encode { .. })),
+            Section::Choices => state.task.as_ref().and_then(MovieTask::choice).is_some(),
+            Section::Output => written,
         };
-        visible.set_if_neq(if state.advanced {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
+        display(&mut node, show);
+    }
+    for (action, mut node) in &mut buttons {
+        display(&mut node, match action {
+            Action::Close => true,
+            Action::Options | Action::Replace | Action::Export => settings,
+            Action::Back => outcome.is_some() && !written,
+            Action::Retry => retry,
+            Action::Logs => !settings,
         });
     }
     for mut t in &mut query {
-        if t.as_str() != state.status {
-            t.0.clone_from(&state.status);
+        if t.as_str() != state.form_error {
+            t.0.clone_from(&state.form_error);
         }
     }
     for (ButtonLabel(action), mut t) in &mut labels {
@@ -547,12 +615,22 @@ pub(super) fn refresh(
             Action::Options => "高级设置",
             Action::Replace if state.replace => "允许覆盖：开",
             Action::Replace => "允许覆盖：关",
+            Action::Close if state.running.as_ref().is_some_and(|job| job.cancel_requested) => "正在取消…",
             Action::Close if state.running.is_some() => "取消导出 (Esc)",
             Action::Close => "关闭 (Esc)",
             Action::Export => "导出 MP4",
+            Action::Back => "返回设置",
+            Action::Retry => "重新导出",
+            Action::Logs if state.logs_open => "收起任务日志",
+            Action::Logs => "展开任务日志",
         };
         if t.as_str() != title {
             t.0 = title.into();
         }
     }
+}
+
+fn display(node: &mut Node, show: bool) {
+    let display = if show { Display::Flex } else { Display::None };
+    if node.display != display { node.display = display; }
 }

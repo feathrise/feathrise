@@ -65,6 +65,8 @@ struct Run {
     menu_shot: Option<Value>,
     tree_step: u8,
     export_shot: Option<Value>,
+    export_failure_shot: Option<Value>,
+    export_failure_step: u8,
     policy_shot: Option<Value>,
     bound_rule: Option<String>,
     canceled_rule: Option<String>,
@@ -110,6 +112,8 @@ pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(),
         menu_shot: None,
         tree_step: 0,
         export_shot: None,
+        export_failure_shot: None,
+        export_failure_step: 0,
         policy_shot: None,
         bound_rule: None,
         canceled_rule: None,
@@ -424,7 +428,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                 )
             }
             20 => movie_action(world, r, w, "CinematicExportStart"),
-            21 => movie_status(world, "无法启动 FFmpeg"),
+            21 => movie_failure(world, r, w)?,
             22 => {
                 use crate::standalone::validation_fixture::key_state;
                 key_state(world, w, KeyCode::Escape, Key::Escape, ButtonState::Pressed);
@@ -1014,6 +1018,7 @@ fn reopen_from_tree(world: &mut World, r: &mut Run, w: Entity, path: &std::path:
 fn finish(world: &mut World, r: &mut Run, error: Option<String>) {
     let data = json!({"phase":r.phase,"passed":error.is_none(),"stage":r.stage,"error":error,"screenshot":r.shot,"saved_rule_from_form":r.bound_rule,"canceled_rule_from_form":r.canceled_rule,
         "export_screenshot":r.export_shot,"export_input_checked":r.phase == "reopen" && r.stage >= 24 && error.is_none(),
+        "export_failure_screenshot":r.export_failure_shot,"export_failure_verified":r.export_failure_step == 6 && error.is_none(),
         "policy_screenshot":r.policy_shot,"policy_input_checked":r.phase == "edit" && r.policy_shot.is_some() && error.is_none(),
         "shared_viewport_verified":r.viewport_verified,"preview_camera_navigation_locked":r.preview_lock_verified,
         "captured_time":r.captured_time,"draft_save_blocked":r.draft_save_blocked,
@@ -1180,9 +1185,47 @@ fn movie_action(world: &mut World, r: &mut Run, window: Entity, name: &str) -> b
 }
 
 fn movie_status(world: &mut World, expected: &str) -> bool {
-    movie_control(world, "CinematicExportStatus")
+    movie_text(world, "CinematicExportStatus", expected)
+}
+
+fn movie_text(world: &mut World, name: &str, expected: &str) -> bool {
+    movie_control(world, name)
         .and_then(|entity| world.get::<Text>(entity))
         .is_some_and(|text| text.as_str().contains(expected))
+}
+
+fn movie_failure(world: &mut World, r: &mut Run, window: Entity) -> Result<bool, String> {
+    let advanced = |world: &mut World| movie_control(world, "CinematicExportEncoder");
+    let terminal = |world: &mut World| movie_control(world, "工程日志正文");
+    let ready = match r.export_failure_step {
+        0 => {
+            let has_output = terminal(world).and_then(|entity| world.get::<EditableText>(entity))
+                .is_some_and(|log| log.value().to_string().contains("无法启动 FFmpeg"));
+            if !has_output || !movie_text(world, "CinematicExportTaskDetail", "无法启动 FFmpeg") {
+                return Ok(false);
+            }
+            if !movie_text(world, "CinematicExportPhase", "导出检查失败") || advanced(world).is_some()
+                || movie_control(world, "CinematicExportElapsed").is_none()
+            {
+                return Err("失败回执未显示明确阶段或耗时，或未切走编辑表单".into());
+            }
+            let path = r.work.join("cinematic-export-failure.png");
+            let Some(shot) = evidence::capture(world, &mut r.capture, &path)? else { return Ok(false); };
+            r.export_failure_shot = Some(shot);
+            true
+        }
+        1 | 3 => movie_action(world, r, window, "CinematicExportLogs"),
+        2 => terminal(world).is_none() && movie_text(world, "CinematicExportLatestLog", "无法启动 FFmpeg"),
+        4 => terminal(world).is_some() && movie_action(world, r, window, "CinematicExportBack"),
+        5 => {
+            let Some(path) = advanced(world).and_then(|entity| world.get::<EditableText>(entity))
+                .map(|field| field.value().to_string()) else { return Ok(false); };
+            path.ends_with("missing-ffmpeg.exe") && terminal(world).is_none() && current_film_stays_open(world)
+        }
+        _ => return Ok(true),
+    };
+    if ready { r.export_failure_step += 1; }
+    Ok(r.export_failure_step == 6)
 }
 
 fn current_film_stays_open(world: &World) -> bool {

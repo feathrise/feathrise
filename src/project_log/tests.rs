@@ -19,7 +19,9 @@ fn export_view_keeps_only_current_task_while_general_history_and_reading_state_s
     app.update();
     app.update();
     assert!(app.world().resource::<ProjectLogState>().lines.iter().any(|line| line.text.contains("原工程构建")));
-    let export = &app.world().resource::<super::views::LogViews>().inactive;
+    let export = app.world().resource::<super::views::LogViews>().state_for(
+        app.world().resource::<ProjectLogState>(), super::views::LogView::Export,
+    );
     assert!(export.text().contains("first real cargo line"));
     assert!(!export.text().contains("原工程构建"));
     app.world_mut().resource_mut::<ProjectLogState>().follow = false;
@@ -30,12 +32,42 @@ fn export_view_keeps_only_current_task_while_general_history_and_reading_state_s
     LogDecoder::new(Some(next), LogSource::Stdout).write(b"second real dx line\n");
     app.update();
     let views = app.world().resource::<super::views::LogViews>();
-    assert!(views.inactive.text().contains("second real dx line"));
-    assert!(!views.inactive.text().contains("first real cargo line"));
-    assert!(!views.inactive.text().contains("过期输出"));
     let general = app.world().resource::<ProjectLogState>();
+    let export = views.state_for(general, super::views::LogView::Export);
+    assert!(export.text().contains("second real dx line"));
+    assert!(!export.text().contains("first real cargo line"));
+    assert!(!export.text().contains("过期输出"));
     assert!(!general.follow && general.scroll_back >= 2);
     assert!(general.lines.iter().any(|line| line.text.contains("first real cargo line")));
+}
+
+#[test]
+fn movie_keeps_its_own_latest_cargo_output_before_the_terminal_is_opened() {
+    let (channel, inbox) = ProjectLogChannel::new("影片导出日志夹具");
+    let mut app = App::new();
+    app.insert_resource(super::LogViews::new(&channel))
+        .insert_resource(ProjectLogState::new(&channel, ""))
+        .insert_resource(channel.clone()).insert_non_send(inbox)
+        .add_systems(Update, super::systems::collect);
+    let old_movie = channel.begin_task(LogTaskKind::Movie);
+    let project_export = channel.begin_task(LogTaskKind::Export);
+    LogDecoder::new(Some(old_movie.clone()), LogSource::Stderr)
+        .write(b"    Blocking waiting for file lock on build directory\n");
+    LogDecoder::new(Some(project_export), LogSource::Stderr).write(b"   Compiling other_project\n");
+    app.update();
+    let latest = |app: &App, sink: &ProjectLogSink| {
+        let state = app.world().resource::<ProjectLogState>();
+        app.world().resource::<super::LogViews>().movie_latest(state, sink).map(|line| line.text.clone())
+    };
+    assert!(latest(&app, &old_movie).unwrap().contains("Blocking waiting for file lock"));
+
+    let movie = channel.begin_task(LogTaskKind::Movie);
+    assert!(latest(&app, &movie).is_none());
+    LogDecoder::new(Some(movie.clone()), LogSource::Stderr).write(b"   Compiling movie_fixture\n");
+    LogDecoder::new(Some(old_movie.clone()), LogSource::Stderr).write(b"old movie output\n");
+    app.update();
+    assert!(latest(&app, &old_movie).is_none());
+    assert!(latest(&app, &movie).unwrap().contains("Compiling movie_fixture"));
 }
 
 #[test]

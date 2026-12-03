@@ -25,13 +25,14 @@ pub(crate) enum LogTaskKind {
     SavedPlay,
     CodeBuild,
     Export,
+    Movie,
 }
 
 impl LogTaskKind {
-    pub(super) const COUNT: usize = 6;
+    pub(super) const COUNT: usize = 7;
     pub(super) fn index(self) -> usize { self as usize }
     pub(super) fn label(self) -> &'static str {
-        match self { Self::General => "工程输出", Self::Project3d => "工程3D", Self::AuthorPreview => "作者预览", Self::SavedPlay => "工程运行", Self::CodeBuild => "代码编译", Self::Export => "工程导出" }
+        match self { Self::General => "工程输出", Self::Project3d => "工程3D", Self::AuthorPreview => "作者预览", Self::SavedPlay => "工程运行", Self::CodeBuild => "代码编译", Self::Export => "工程导出", Self::Movie => "宣传片导出" }
     }
 }
 
