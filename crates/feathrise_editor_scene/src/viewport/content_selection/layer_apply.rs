@@ -454,21 +454,9 @@ pub(crate) fn apply_layer_candidate(
             }
         }
         LayerTarget::Surface(id) => {
-            // 地表按真实作者ID和后台索引双校验。
-            if let Some((index, layer)) = author_index
-                .and_then(|index| {
-                    draft
-                        .surface
-                        .as_ref()?
-                        .layers
-                        .get(index)
-                        .map(|layer| (index, layer))
-                })
-                .filter(|(_, layer)| layer.id == *id)
-            {
-                // 不靠预设ID猜测。
-                editor.selected_surface_layer = index; // 列表页和笔刷共享索引。
-                editor.surface_selected_preset_id = Some(layer.preset_id.clone()); // 下次切编辑模式继续该作者层。
+            // 按真实作者 ID 和后台索引核对后，复用场景树和侧栏的笔刷绑定。
+            if let Some(layer) = author_index.and_then(|index|
+                crate::ui::surface_layers::bind_layer(index, Some(id), &mut editor, &session)) {
                 editor.status = format!("已选择地表作者层“{}”；切到编辑模式可绘制", layer.label); // 清晰操作提示。
                 true // 成功取得单选所有权。
             } else {

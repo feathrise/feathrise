@@ -108,6 +108,7 @@ fn clipmap_fixture() -> App {
         app.world().resource::<EditorAuthoringSession>(),
         None,
         app.world().resource::<LayerCandidateState>(),
+        None,
     )
     .unwrap();
     let image = app.world_mut().resource_mut::<Assets<Image>>().add(
@@ -330,7 +331,7 @@ fn fixture() -> App {
         surface_revision: 3,
         ..default()
     };
-    let identity = selection(&editor, &session, None, &LayerCandidateState::default()).unwrap(); // 编辑模式兼容空候选状态。
+    let identity = selection(&editor, &session, None, &LayerCandidateState::default(), None).unwrap(); // 编辑模式兼容空候选状态。
     let mut app = App::new();
     app.insert_resource(editor)
         .insert_resource(session)
@@ -402,21 +403,21 @@ fn surface_hover_uses_exact_author_then_restores_selection() {
     candidates.hover = Some(LayerTarget::Surface("second".into())); // 暂时预览第二层。
     candidates.hover_author_index = Some(1); // 同预设不共享索引。
     assert_eq!(
-        selection(&editor, session, None, &candidates)
+        selection(&editor, session, None, &candidates, None)
             .unwrap()
             .layer,
         "second"
     ); // 真正高亮悬停作者。
     assert_eq!(editor.selected_surface_layer, 0); // 正式侧栏选择保持不变。
     candidates.hover = Some(LayerTarget::Domain("guards".into())); // 跨类型预览。
-    assert!(selection(&editor, session, None, &candidates).is_none()); // 不叠加旧地表高亮。
+    assert!(selection(&editor, session, None, &candidates, None).is_none()); // 不叠加旧地表高亮。
     candidates.hover = None; // 指针移开候选。
     assert_eq!(
-        selection(&editor, session, None, &candidates)
+        selection(&editor, session, None, &candidates, None)
             .unwrap()
             .layer,
         "first"
     ); // 恢复正式作者选择。
     candidates.selected_author_index = Some(1); // 模拟删除挪位后旧索引。
-    assert!(selection(&editor, session, None, &candidates).is_none()); // 身份失配不串层。
+    assert!(selection(&editor, session, None, &candidates, None).is_none()); // 身份失配不串层。
 }

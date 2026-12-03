@@ -3,10 +3,11 @@ use super::super::{EditorAuthoringSession, EditorCommand};
 use super::{TerrainDocumentIdentity, TerrainDocumentTask, resources::Pending};
 use crate::{resources::SceneEditorState, ui::terrain_objects::TerrainObjectsEditorState};
 use bevy::{
+    ecs::message::MessageCursor,
     prelude::*,
     tasks::{IoTaskPool, futures::check_ready},
 };
-use feathrise_scene_content::{SceneTerrainObject, TerrainId};
+use feathrise_scene_content::{SceneSurfaceAsset, SceneTerrainObject, SceneVegetationAsset, TerrainId};
 use std::sync::{Arc, Weak};
 
 pub(crate) fn scope_history(session: &mut EditorAuthoringSession) {
@@ -60,8 +61,7 @@ pub(crate) fn request_focus(
         return false;
     };
     task.requested = Some(id.clone());
-    task.vegetation = None;
-    task.vegetation_ready = None;
+    task.cancel_tree_layer(None);
     selection.selected = Some(id.clone());
     selection.selected_index = Some(index);
     true
@@ -81,6 +81,16 @@ fn identity(
         folder,
     }
 }
+
+fn layer_asset_changed<A: Asset>(events: Option<&Messages<AssetEvent<A>>>,
+    cursor: &mut MessageCursor<AssetEvent<A>>, requested: Option<AssetId<A>>) -> bool {
+    let Some(events) = events else { return false; };
+    let changed = requested.is_some_and(|requested| cursor.read(events).any(|event| matches!(event,
+        AssetEvent::Modified { id } | AssetEvent::Removed { id } if *id == requested)));
+    cursor.clear(events);
+    changed
+}
+
 pub(super) fn focus(
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
@@ -94,8 +104,10 @@ pub(super) fn focus(
     mut volume: Option<ResMut<super::super::volume_sculpt::VolumeAuthoringState>>,
     mut pending_water: Option<ResMut<crate::ui::water_layers::PendingClipmapWaterLayerCreate>>,
     mut tree_menu: Option<ResMut<crate::ui::scene_context_menu::SceneContextMenuState>>,
-    vegetation_events: Option<Res<Messages<AssetEvent<feathrise_scene_content::SceneVegetationAsset>>>>,
-    mut vegetation_cursor: Local<bevy::ecs::message::MessageCursor<AssetEvent<feathrise_scene_content::SceneVegetationAsset>>>,
+    vegetation_events: (Option<Res<Messages<AssetEvent<SceneVegetationAsset>>>>,
+        Local<MessageCursor<AssetEvent<SceneVegetationAsset>>>),
+    surface_events: (Option<Res<Messages<AssetEvent<SceneSurfaceAsset>>>>,
+        Local<MessageCursor<AssetEvent<SceneSurfaceAsset>>>),
 ) {
     if session.preset_delete_pending() { return; } // 保持引用检查过的当前/停放槽稳定，后台载入句柄仍由原槽持有。
     editor.terrain_canvas_target = selection.selected.clone();
@@ -115,22 +127,23 @@ pub(super) fn focus(
         }
     }
     scope_history(&mut session);
-    let requested_asset = task.vegetation.as_ref().and_then(|intent| intent.source()).map(|(_, asset)| asset);
-    let source_changed = vegetation_events.as_ref().is_some_and(|events| {
-        let changed = vegetation_cursor.read(events).any(|event| match event {
-            AssetEvent::Modified { id } | AssetEvent::Removed { id } => Some(*id) == requested_asset,
-            _ => false,
-        });
-        vegetation_cursor.clear(events);
-        changed
-    });
-    if task.vegetation.as_ref().is_some_and(|intent| source_changed
+    use crate::ui::scene_context_menu::SceneObjectKey;
+    let (vegetation_asset, surface_asset) = match task.tree_layer.as_ref().map(|intent| &intent.target.key) {
+        Some(SceneObjectKey::Vegetation { cold: Some((_, asset)), .. }) => (Some(*asset), None),
+        Some(SceneObjectKey::Surface { cold: Some((_, asset)), .. }) => (None, Some(*asset)),
+        _ => (None, None),
+    };
+    let (vegetation_events, mut vegetation_cursor) = vegetation_events;
+    let (surface_events, mut surface_cursor) = surface_events;
+    let vegetation_changed = layer_asset_changed(vegetation_events.as_deref(), &mut vegetation_cursor, vegetation_asset);
+    let surface_changed = layer_asset_changed(surface_events.as_deref(), &mut surface_cursor, surface_asset);
+    if task.tree_layer.as_ref().is_some_and(|intent| vegetation_changed || surface_changed
         || intent.selection_ticket != candidates.as_ref().map(|state| state.selection_ticket())
         || !intent.target.current(&editor, &session)
-        || session.draft.as_ref().and_then(|draft| catalog.row_definition(draft, &intent.target.key)).is_none()
+        || !session.draft.as_ref().is_some_and(|draft| intent.definition_current(draft, &catalog))
         || editor.new_scene_dialog_open || editor.save_requested)
     {
-        task.vegetation = None;
+        task.cancel_tree_layer(session.draft.as_mut()); // 淘汰旧意图后立即释放编辑门，原 IO 仍占用同一槽。
     }
     if let Some(result) = task
         .pending
@@ -146,17 +159,18 @@ pub(super) fn focus(
         {
             draft.terrain_documents.loading = false;
         }
-        let layer_request = pending.vegetation && task.vegetation.as_ref().is_some_and(|intent| {
-            intent.source().is_some_and(|(index, _)| index == pending.index)
+        let layer_request = pending.tree_layer && !pending.cancelled && task.tree_layer.as_ref().is_some_and(|intent| {
+            intent.source_index() == Some(pending.index)
                 && intent.target.scene_id == pending.scene_id && intent.target.revision == pending.revision
         });
-        let mut vegetation = if layer_request { task.vegetation.take() } else { None };
-        let may_adopt = if pending.vegetation {
+        let mut tree_layer = if layer_request { task.tree_layer.take() } else { None };
+        let may_adopt = if pending.tree_layer {
             layer_request && !idle.busy(&session) && !session.sparse_terrain_dirty
                 && !selection.transforming && !selection.brushing
                 && volume.as_ref().is_none_or(|state| !state.busy())
         } else {
-            selection.selected.as_ref() == Some(&pending.object.id)
+            // 新的树行选择可能在普通网格加载期间到达，旧画布不能推进作者修订并使新目标过期。
+            task.tree_layer.is_none() && selection.selected.as_ref() == Some(&pending.object.id)
         };
         let preserve_load_migration = session.is_unedited_load_migration_for(&pending.scene_id);
         if editor.open
@@ -171,26 +185,33 @@ pub(super) fn focus(
                 .and_then(|objects| objects.get(pending.index))
                 == Some(pending.object.as_ref())
             // 水域保存失败可恢复停放槽的脏责任而不推进作者修订；不能用在途旧副本覆盖它。
-            && (!pending.vegetation || pending.parked.as_ref().map(Weak::as_ptr)
+            && (!pending.tree_layer || pending.parked.as_ref().map(Weak::as_ptr)
                 == draft.terrain_documents.values.get(&pending.object.id).map(Arc::as_ptr))
         {
+            let same = draft.terrain_documents.active.as_ref()
+                .filter(|active| active.definition.id == pending.object.id);
             match result {
-                Ok(mut canvas) if vegetation.as_mut().is_none_or(|intent| intent.adopt(canvas.vegetation.as_ref())) => {
-                    if vegetation.as_ref().is_some_and(|intent| intent.action == super::TreeVegetationAction::Visibility) {
+                Ok(mut canvas) if tree_layer.as_mut().is_none_or(|intent| {
+                    // 同一活动网格只重绑几何定义。稳定路径上的作者层继续使用内存中的当前版本。
+                    if let Some(active) = same
+                        && matches!(intent.target.key, SceneObjectKey::Surface { .. })
+                    {
+                        intent.uses_source(&active.definition, &pending.object)
+                            && intent.adopt(draft.surface.as_ref(), draft.vegetation.as_ref())
+                    } else {
+                        intent.adopt(canvas.surface.as_ref(), canvas.vegetation.as_ref())
+                    }
+                }) => {
+                    if tree_layer.as_ref().is_some_and(|intent| intent.action == super::TreeLayerAction::Visibility) {
                         // 眼睛需要真实作者密度给原临时预览，但不更换活动画布、选中对象或作者修订。
                         let retired = draft.terrain_documents.values.insert(pending.object.id.clone(), Arc::new(canvas));
                         if retired.is_some() {
                             task.retirement = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { drop(retired); }));
                         }
-                        task.vegetation_ready = vegetation;
+                        task.tree_layer_ready = tree_layer;
                         return;
                     }
-                    let same = draft
-                        .terrain_documents
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| active.definition.id == pending.object.id);
-                    if same {
+                    if same.is_some() {
                         draft.terrain_mesh = canvas.terrain_mesh;
                         draft.terrain_editing_index = canvas.terrain_editing_index;
                         draft.heights = canvas.heights;
@@ -204,7 +225,7 @@ pub(super) fn focus(
                         }
                         super::transitions::park(draft);
                         let retired = draft.terrain_documents.values.remove(&pending.object.id);
-                        if pending.vegetation && retired.is_some() {
+                        if pending.tree_layer && retired.is_some() {
                             task.retirement = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { drop(retired); }));
                         }
                         draft
@@ -216,7 +237,7 @@ pub(super) fn focus(
                     }
                     author_target.scene_id = Some(draft.scene_id.clone());
                     author_target.terrain = Some(pending.object.id.clone());
-                    if vegetation.is_some() {
+                    if tree_layer.is_some() {
                         selection.scene_id = Some(draft.scene_id.clone());
                         selection.selected = Some(pending.object.id.clone());
                         selection.selected_index = Some(pending.index);
@@ -232,23 +253,23 @@ pub(super) fn focus(
                     if let Some(water) = pending_water.as_deref_mut() {
                         water.terrain_canvas_adopted(&pending.scene_id, &pending.object, pending.index, pending.revision, session.revision);
                     } // 仅旧nonEmpty兼容图等待原primary文件；独立根水从不经过此分支。
-                    if let Some(mut intent) = vegetation {
+                    if let Some(mut intent) = tree_layer {
                         intent.target.revision = session.revision;
                         intent.selection_ticket = candidates.as_ref().map(|state| state.selection_ticket());
-                        if let crate::ui::scene_context_menu::SceneObjectKey::Vegetation { terrain, id, .. } = &intent.target.key {
+                        if let SceneObjectKey::Vegetation { terrain, id, .. } = &intent.target.key {
                             intent.target.hidden = editor.vegetation_visibility.hidden_in(&intent.target.scene_id, terrain.as_ref())
                                 .is_some_and(|hidden| hidden.contains(id));
                         }
                         if intent.action.selects() && let Some(menu) = tree_menu.as_deref_mut() {
                             menu.rebind_loaded_vegetation(&intent.target, pending.revision);
                         }
-                        task.vegetation_ready = Some(intent);
+                        task.tree_layer_ready = Some(intent);
                     }
                     editor.status =
                         format!("已载入地形 {} 的独立作者画布", pending.object.display_name);
                 }
                 Ok(canvas) => {
-                    editor.status = "植被图层已变化，请从场景树重新选择".into();
+                    editor.status = "作者图层已变化，请从场景树重新选择".into();
                     task.retirement = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { drop(canvas); }));
                 }
                 Err(error) => {
@@ -300,7 +321,7 @@ pub(super) fn focus(
         return;
     }
     let objects = draft.manifest.terrains.as_ref().unwrap();
-    let layer_index = task.vegetation.as_ref().and_then(|intent| intent.source()).map(|(index, _)| index);
+    let layer_index = task.tree_layer.as_ref().and_then(super::TreeLayerRequest::source_index);
     let target = if let Some(index) = layer_index {
         objects.get(index).map(|object| object.id.clone())
     } else { task
@@ -369,11 +390,11 @@ pub(super) fn focus(
     let saved = draft.terrain_documents.saved.contains(&id) && !draft.terrain_documents.dirty_stored.contains(&id);
     let parked = draft.terrain_documents.values.get(&id);
     let mut cached = parked;
-    if layer_index.is_some() && cached.is_some_and(|canvas| canvas.identity.as_ref().is_none_or(|old|
-        old.definition.vegetation_path != object.vegetation_path)) {
+    if task.tree_layer.as_ref().is_some_and(|intent| cached.is_some_and(|canvas|
+        canvas.identity.as_ref().is_none_or(|old| !intent.uses_source(&old.definition, &object)))) {
         if draft.terrain_documents.dirty_stored.contains(&id) || !saved && cached.is_some_and(|canvas| canvas.dirty()) {
-            task.vegetation = None;
-            editor.status = "该地形的植被来源已更换，请先处理尚未保存的旧画布".into();
+            task.tree_layer = None;
+            editor.status = "该地形的作者图层来源已更换，请先处理尚未保存的旧画布".into();
             return;
         }
         cached = None; // 已替换源路径，只能从当前权威文件恢复，不能复用旧槽的同名图层。
@@ -390,7 +411,8 @@ pub(super) fn focus(
         revision,
         index,
         object,
-        vegetation: layer_index.is_some(),
+        tree_layer: layer_index.is_some(),
+        cancelled: false,
         parked: layer_index.and(parked).map(Arc::downgrade),
         task: IoTaskPool::get().spawn(super::load::load(source, cached.cloned(), same, saved)),
     });

@@ -7,8 +7,34 @@ use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
 #[derive(Resource, Default)]
 pub(crate) struct SceneLayerSelection(pub Option<crate::ui::scene_context_menu::SceneObjectTarget>);
 
-/// 分类眼睛只影响当前编辑器会话，与场景清单和成员显隐独立。
-pub(crate) type WaterLayerEyes = Arc<BTreeMap<Option<TerrainId>, BTreeSet<String>>>;
+/// 成员眼睛仅影响编辑器会话，按场景内的来源和稳定层 ID 隔离。
+pub(crate) type LayerEyes = Arc<BTreeMap<Option<TerrainId>, BTreeSet<String>>>;
+
+#[derive(Default)]
+struct LayerEyesByScene {
+    scenes: HashMap<SceneId, LayerEyes>,
+    revision: u64,
+}
+
+impl LayerEyesByScene {
+    fn hidden(&self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str) -> bool {
+        self.scenes.get(scene).and_then(|sources| sources.get(&terrain.cloned())).is_some_and(|ids| ids.contains(id))
+    }
+
+    fn set_hidden(&mut self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str, hidden: bool) {
+        if self.hidden(scene, terrain, id) == hidden { return; }
+        let sources = Arc::make_mut(self.scenes.entry(scene.clone()).or_default());
+        let terrain = terrain.cloned();
+        if hidden {
+            sources.entry(terrain).or_default().insert(id.to_owned());
+        } else if let Some(ids) = sources.get_mut(&terrain) {
+            ids.remove(id);
+            if ids.is_empty() { sources.remove(&terrain); }
+        }
+        if sources.is_empty() { self.scenes.remove(scene); }
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
 
 #[derive(Resource, Default)]
 pub(crate) struct LayerCategoryVisibility {
@@ -16,8 +42,8 @@ pub(crate) struct LayerCategoryVisibility {
     from_root: HashMap<SceneId, [bool; 2]>,
     still_only: BTreeSet<SceneId>,
     hidden_subscenes: BTreeSet<SceneId>,
-    water: HashMap<SceneId, WaterLayerEyes>,
-    water_revision: u64,
+    water: LayerEyesByScene,
+    surface: LayerEyesByScene,
 }
 
 impl LayerCategoryVisibility {
@@ -59,7 +85,7 @@ impl LayerCategoryVisibility {
 
     pub(super) fn set_still_only(&mut self, scene: &SceneId, only: bool) {
         let changed = if only { self.still_only.insert(scene.clone()) } else { self.still_only.remove(scene) };
-        if changed { self.water_revision = self.water_revision.wrapping_add(1); }
+        if changed { self.water.revision = self.water.revision.wrapping_add(1); }
     }
 
     pub(crate) fn still_only(&self, scene: &SceneId) -> bool { self.still_only.contains(scene) }
@@ -71,33 +97,34 @@ impl LayerCategoryVisibility {
 
     pub(crate) fn subscenes_hidden(&self, scene: &SceneId) -> bool { self.hidden_subscenes.contains(scene) }
 
-    pub(super) fn replace_water_eyes(&mut self, scene: &SceneId, eyes: WaterLayerEyes) -> Option<WaterLayerEyes> {
-        if eyes.is_empty() && !self.water.contains_key(scene) { return None; }
-        self.water_revision = self.water_revision.wrapping_add(1);
-        if eyes.is_empty() { self.water.remove(scene) }
-        else { self.water.insert(scene.clone(), eyes) }
+    pub(super) fn replace_water_eyes(&mut self, scene: &SceneId, eyes: LayerEyes) -> Option<LayerEyes> {
+        if eyes.is_empty() && !self.water.scenes.contains_key(scene) { return None; }
+        self.water.revision = self.water.revision.wrapping_add(1);
+        if eyes.is_empty() { self.water.scenes.remove(scene) }
+        else { self.water.scenes.insert(scene.clone(), eyes) }
     }
 
     pub(crate) fn water_hidden(&self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str) -> bool {
-        self.water.get(scene).and_then(|sources| sources.get(&terrain.cloned())).is_some_and(|ids| ids.contains(id))
+        self.water.hidden(scene, terrain, id)
     }
 
-    pub(crate) fn water_eyes(&self, scene: &SceneId) -> Option<&WaterLayerEyes> { self.water.get(scene) }
-    pub(crate) fn water_revision(&self) -> u64 { self.water_revision }
+    pub(crate) fn water_eyes(&self, scene: &SceneId) -> Option<&LayerEyes> { self.water.scenes.get(scene) }
+    pub(crate) fn water_revision(&self) -> u64 { self.water.revision }
 
     /// 图层眼睛按完整来源绑定，删除后释放 ID 对应的本地眼睛状态。
     pub(crate) fn set_water_hidden(&mut self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str, hidden: bool) {
-        if self.water_hidden(scene, terrain, id) == hidden { return; }
-        let sources = Arc::make_mut(self.water.entry(scene.clone()).or_default());
-        let terrain = terrain.cloned();
-        if hidden {
-            sources.entry(terrain).or_default().insert(id.to_owned());
-        } else if let Some(ids) = sources.get_mut(&terrain) {
-            ids.remove(id);
-            if ids.is_empty() { sources.remove(&terrain); }
-        }
-        if sources.is_empty() { self.water.remove(scene); }
-        self.water_revision = self.water_revision.wrapping_add(1);
+        self.water.set_hidden(scene, terrain, id, hidden);
+    }
+
+    pub(crate) fn surface_hidden(&self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str) -> bool {
+        self.surface.hidden(scene, crate::authoring::layer_categories::surface_layer_owner(terrain), id)
+    }
+
+    pub(crate) fn surface_eyes(&self, scene: &SceneId) -> Option<&LayerEyes> { self.surface.scenes.get(scene) }
+    pub(crate) fn surface_revision(&self) -> u64 { self.surface.revision }
+
+    pub(crate) fn set_surface_hidden(&mut self, scene: &SceneId, terrain: Option<&TerrainId>, id: &str, hidden: bool) {
+        self.surface.set_hidden(scene, crate::authoring::layer_categories::surface_layer_owner(terrain), id, hidden);
     }
 }
 
@@ -105,7 +132,7 @@ impl LayerCategoryVisibility {
 #[derive(Resource, Default)]
 pub(super) struct LayerTreeFolds {
     scene: Option<feathrise_scene_content::SceneId>,
-    closed: [bool; 4],
+    closed: [bool; super::types::LayerList::ALL.len()],
 }
 
 impl LayerTreeFolds {
@@ -116,7 +143,7 @@ impl LayerTreeFolds {
     pub fn toggle(&mut self, scene: &feathrise_scene_content::SceneId, list: super::types::LayerList) {
         if self.scene.as_ref() != Some(scene) {
             self.scene = Some(scene.clone());
-            self.closed = [false; 4];
+            self.closed = Default::default();
         }
         self.closed[list as usize] ^= true;
     }

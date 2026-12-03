@@ -359,6 +359,7 @@ fn create_layer(world: &mut World, state: &mut TerrainWorkflow) -> Result<(), St
                             &mut world.resource_mut::<SceneEditorState>(),
                             &mut session,
                             Some(&registry),
+                            None,
                         )
                     })
                 })?;

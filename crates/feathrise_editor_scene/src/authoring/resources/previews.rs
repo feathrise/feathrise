@@ -57,8 +57,10 @@ pub(crate) struct TerrainPreviewBuild {
     pub(crate) height_cells_rgba16: Vec<u8>, // GPU Blade使用的NW/NE/SW/SE内存Image字节。
 }
 
+use super::super::layer_categories::SurfaceLayerVisibility;
+
 /// 地表综合色后台结果携带场景与修订身份。
-type SurfacePreviewTaskResult = (SceneId, Option<TerrainId>, u64, u64, Result<SurfacePreviewImage, String>);
+type SurfacePreviewTaskResult = (SceneId, Option<TerrainId>, u64, u64, SurfaceLayerVisibility, Result<SurfacePreviewImage, String>);
 
 /// 植被散布后台结果携带场景、作者层与修订身份。
 type VegetationPreviewTaskResult = (
@@ -329,6 +331,8 @@ pub(crate) struct SurfacePreviewState {
     pub(crate) applied_terrain_id: Option<TerrainId>,
     pub(crate) applied_revision: u64,
     pub(crate) applied_preset_revision: u64,
+    pub(crate) applied_visibility: SurfaceLayerVisibility,
+    pub(crate) applied_maps: Option<[Handle<Image>; 2]>, // 同一像素版只更新层表时继续使用这一对 Mip。
     pub(crate) task: Option<Task<SurfacePreviewTaskResult>>,
     pub(crate) image: Option<Handle<Image>>,
     pub(crate) material:
@@ -336,15 +340,16 @@ pub(crate) struct SurfacePreviewState {
     pub(crate) crater_response: Option<std::sync::Arc<feathrise_scene_content::SurfaceCraterResponse>>, // 与当前完整PBR候选同代采用。
     pub(crate) candidate: Option<SurfacePreviewCandidate>, // 唯一待GPU确认候选，与CPU任务共同实施背压。
     pub(crate) failed_identity: Option<(SceneId, Option<TerrainId>, u64, u64)>, // 同一对象错误修订只尝试一次，避免连续帧重算。
+    pub(crate) failed_visibility: SurfaceLayerVisibility,
 }
 
 /// 后台完成配对Mip编码和GPU层表编码的拥有结果。
 pub(crate) struct SurfacePreviewImage {
     pub(crate) crater_response: Option<std::sync::Arc<feathrise_scene_content::SurfaceCraterResponse>>, // 复用作者Arc的只读玩法响应，绝不在发布帧复制画布。
-    pub(crate) indices: Image, // 整数索引不能退化为综合色。
-    pub(crate) weights: Image, // 与索引具有同一完整Mip链。
+    pub(crate) maps: Option<[Image; 2]>, // 仅换层表时复用同一版整数索引与权重 Mip。
     pub(crate) layer_table: bevy::render::storage::ShaderBuffer, // 任意层表的CPU编码也在后台完成。
     pub(crate) layer_count: u32, // 零层用GPU哨兵，作者层数仍保持零。
+    pub(crate) layers_masked: bool,
     pub(crate) array_paths: [String; 3], // 与表切片一致的全局三数组路径。
     pub(crate) world_min: Vec2, // 权重UV复用正式世界范围。
     pub(crate) world_max: Vec2, // 不使用编辑器缩略比例改变世界平铺。
@@ -357,6 +362,8 @@ pub(crate) struct SurfacePreviewCandidate {
     pub(crate) terrain_id: Option<TerrainId>, // 同图另一个画布不能借用旧候选或GPU证据。
     pub(crate) revision: u64,        // 精确作者修订。
     pub(crate) preset_revision: u64, // 全局数组及PBR参数修订。
+    pub(crate) visibility: SurfaceLayerVisibility,
+    pub(crate) owns_maps: bool, // 旧候选回收时共享图仍属于活动材质。
     pub(crate) material: Handle<feathrise_environment::terrain_surface::TerrainSurfaceMaterial>, // 候选绑定组。
     pub(crate) images: Vec<Handle<Image>>, // 完整索引、权重、三数组及零槽。
     pub(crate) layer_table: Handle<bevy::render::storage::ShaderBuffer>, // 完整局部层表。

@@ -22,6 +22,23 @@ mod build; // 配对纹理及层表CPU编码。
 mod render; // 独立候选GPU与管线就绪证据。
 pub(crate) use render::install_surface_preview_render; // 插件注册只暴露领域入口。
 
+use super::super::layer_categories::SurfaceLayerVisibility;
+use crate::ui::scene_layers::LayerCategoryVisibility;
+
+#[allow(dead_code)]
+trait LegacySurfacePreview {
+    fn set_indexed_layer_masked(&mut self, _masked: bool) {}
+    fn with_disabled_layers(self, _disabled: Vec<bool>) -> Self where Self: Sized { self }
+}
+impl LegacySurfacePreview for TerrainSurfaceExtension {}
+impl LegacySurfacePreview for SurfaceCraterResponse {}
+
+fn visibility_snapshot(editor: &SceneEditorState, session: &EditorAuthoringSession,
+    eyes: Option<&LayerCategoryVisibility>) -> SurfaceLayerVisibility {
+    session.draft.as_ref().map_or_else(SurfaceLayerVisibility::default, |draft|
+        SurfaceLayerVisibility::capture(draft, eyes.filter(|_| editor.open)))
+}
+
 /// 预热和辅助显示共用同一个完整对象来源；体素首块只供顶点布局预热。
 pub(crate) struct SurfaceCanvasMesh {
     pub(crate) mesh: Handle<Mesh>,
@@ -88,6 +105,7 @@ pub(crate) fn start_surface_preview_rebuild(
     session: Res<EditorAuthoringSession>, // 权威作者源。
     stroke: Res<SurfaceBrushStroke>,    // 松笔才提交完整Mip重建。
     presets: Option<Res<SurfacePresetRegistry>>, // 全局预设修订。
+    eyes: Option<Res<LayerCategoryVisibility>>,
     mut preview: ResMut<SurfacePreviewState>, // 唯一CPU任务或GPU候选。
     active: Option<Res<feathrise_scene_content::ActiveDynamicScene>>, // 关闭后仅继续当前游戏脏草稿。
 ) {
@@ -118,9 +136,13 @@ pub(crate) fn start_surface_preview_rebuild(
         session.surface_revision,
         presets.revision,
     ); // 同修订失败不连续重试。
+    let visibility = visibility_snapshot(&editor, &session, eyes.as_deref());
+    let same_pixels = preview.applied_scene_id.as_ref() == Some(&draft.scene_id)
+        && preview.applied_terrain_id == terrain_id && preview.applied_revision == session.surface_revision;
+    let same_presets = preview.applied_preset_revision == presets.revision;
     if stroke.active || preview.task.is_some() || preview.candidate.is_some() // CPU与GPU共同限制唯一在途结果。
-        || preview.failed_identity.as_ref() == Some(&identity) // 等待实际修改再尝试失败任务。
-        || (preview.applied_scene_id.as_ref() == Some(&draft.scene_id) && preview.applied_terrain_id == terrain_id && preview.applied_revision == session.surface_revision && preview.applied_preset_revision == presets.revision)
+        || (preview.failed_identity.as_ref() == Some(&identity) && preview.failed_visibility.matches(&visibility))
+        || (same_pixels && same_presets && preview.applied_visibility.matches(&visibility))
     {
         return;
     } // 稳定帧不扫描层表。
@@ -131,13 +153,14 @@ pub(crate) fn start_surface_preview_rebuild(
     ) else {
         return;
     }; // 只接受完整作者源。
-    let (table, crater_coefficients) = match build::layer_table(surface, presets) {
+    let (table, crater_coefficients, disabled) = match build::layer_table(surface, presets, &visibility) {
         // 冻结与运行时一致的PBR参数。
         Ok(table) => table, // 参数快照供后台编码。
         Err(error) => {
             warn!("地表预览保留上一版本：{error}");
             editor.status = format!("地表预览失败：{error}；已保留上一完整画面"); // 缺失预设不能只记日志。
             preview.failed_identity = Some(identity);
+            preview.failed_visibility = visibility;
             return;
         } // 不能以白色猜测缺失预设。
     }; // 参数与数组切片具有同一修订。
@@ -150,6 +173,8 @@ pub(crate) fn start_surface_preview_rebuild(
     let world_min = Vec2::from_array(draft.terrain_manifest().world_min); // 纹素属于当前对象源XZ，场景容器包围盒不能代替画布范围。
     let world_max = Vec2::from_array(draft.terrain_manifest().world_max); // 对象姿态另由正式来源框架应用一次。
     let supports_craters = draft.terrain_manifest().terrain.kind == SceneTerrainKind::SparseClipmap;
+    let reuse_maps = same_pixels && preview.applied_maps.is_some();
+    let previous_response = (same_pixels && same_presets).then(|| preview.crater_response.clone()).flatten();
     preview.task = Some(AsyncComputeTaskPool::get().spawn(async move {
         // 唯一CPU任务不阻塞主线程。
         (
@@ -157,6 +182,7 @@ pub(crate) fn start_surface_preview_rebuild(
             identity.1,
             identity.2,
             identity.3,
+            visibility,
             build::build_surface_preview(
                 &indices,
                 &weights,
@@ -166,11 +192,17 @@ pub(crate) fn start_surface_preview_rebuild(
                 paths,
                 world_min,
                 world_max,
+                reuse_maps,
             ).and_then(|mut image| {
                 if supports_craters {
-                    image.crater_response = Some(Arc::new(SurfaceCraterResponse::from_author_buffers(
-                        world_min, world_max, resolution, indices, weights, crater_coefficients,
-                    )?)); // 校验仍在原单飞后台内；CPU快照只持Arc，不另复制作者像素。
+                    let response = if let Some(previous) = previous_response.as_deref() {
+                        previous.clone() // 参与换代复用已验证的原像素，眼睛不改变玩法系数。
+                    } else {
+                        SurfaceCraterResponse::from_author_buffers(
+                            world_min, world_max, resolution, indices, weights, crater_coefficients,
+                        )?
+                    };
+                    image.crater_response = Some(Arc::new(response.with_disabled_layers(disabled)));
                 }
                 Ok(image)
             }),
@@ -183,6 +215,7 @@ pub(crate) fn poll_surface_preview_rebuild(
     mut editor: ResMut<SceneEditorState>, // Tasks阶段检查关闭并发布可见错误。
     session: Res<EditorAuthoringSession>, // 不能仅使用上帧desired修订。
     presets: Option<Res<SurfacePresetRegistry>>, // 检查热更新后的真实目录版本。
+    eyes: Option<Res<LayerCategoryVisibility>>,
     asset_server: Res<AssetServer>,     // 正式图片异步加载设置。
     fallback: Res<TerrainSurfaceFallbackImages>, // 空表合法绑定。
     mut images: ResMut<Assets<Image>>,  // 登记完整配对Image。
@@ -191,6 +224,7 @@ pub(crate) fn poll_surface_preview_rebuild(
     mut preview: ResMut<SurfacePreviewState>, // 唯一候选状态。
     active: Option<Res<feathrise_scene_content::ActiveDynamicScene>>, // 游戏只采用当前场景末笔。
 ) {
+    let visibility = visibility_snapshot(&editor, &session, eyes.as_deref());
     let current = |scene_id: &feathrise_scene_content::SceneId, terrain_id: &Option<TerrainId>, revision: u64, preset_revision: u64| {
         // 固定时间核对权威输入。
         session.draft.as_ref().is_some_and(|draft| {
@@ -212,7 +246,7 @@ pub(crate) fn poll_surface_preview_rebuild(
             &candidate.terrain_id,
             candidate.revision,
             candidate.preset_revision,
-        ); // 笔刷改动后旧候选失效。
+        ) || !candidate.visibility.matches(&visibility); // 画笔或显隐变化后旧候选失效。
         let failed = candidate.failed.load(Ordering::Acquire)
             || candidate
                 .images
@@ -229,6 +263,7 @@ pub(crate) fn poll_surface_preview_rebuild(
                     candidate.revision,
                     candidate.preset_revision,
                 ));
+                preview.failed_visibility = candidate.visibility;
                 warn!("地表预览准备失败，保留上一完整画面");
                 editor.status =
                     "地表预览纹理或管线准备失败/超时，已保留上一完整画面；修改地表后会重试"
@@ -236,19 +271,22 @@ pub(crate) fn poll_surface_preview_rebuild(
             } // 旧结果不会被清空。
             materials.remove(candidate.material.id()); // 删除未发布材质。
             buffers.remove(candidate.layer_table.id()); // 删除未发布表。
-            for image in candidate.images.iter().take(2) {
-                images.remove(image.id());
+            if candidate.owns_maps {
+                for image in candidate.images.iter().take(2) { images.remove(image.id()); }
             } // 仅回收局部图，不触碰共享数组。
         } else if candidate.ready.load(Ordering::Acquire) {
             // 完整GPU与管线证据才允许发布。
             let candidate = preview.candidate.take().expect("已检查候选"); // 同时交接所有资源。
             preview.image = candidate.images.get(1).cloned(); // 保留权重诊断句柄，绝不生成纯色彩图。
+            preview.applied_maps = candidate.images.first().zip(candidate.images.get(1))
+                .map(|(indices, weights)| [indices.clone(), weights.clone()]);
             preview.material = Some(candidate.material); // 旧资产由强引用生命周期安全释放。
             preview.crater_response = candidate.crater_response; // 同版CPU与GPU仅在完整候选就绪时一起可见。
             preview.applied_scene_id = Some(candidate.scene_id); // 完整候选与场景身份同时可见。
             preview.applied_terrain_id = candidate.terrain_id;
             preview.applied_revision = candidate.revision; // 像素与局部层表同版。
             preview.applied_preset_revision = candidate.preset_revision; // 全局PBR三数组同版。
+            preview.applied_visibility = candidate.visibility;
             preview.failed_identity = None; // 成功清除旧失败。
         } // 未就绪不修改活动结果。
         return; // 每帧最多推进一个完整事务阶段。
@@ -256,11 +294,11 @@ pub(crate) fn poll_surface_preview_rebuild(
     let Some(task) = preview.task.as_mut() else {
         return;
     }; // 无工作不做分配。
-    let Some((scene_id, terrain_id, revision, preset_revision, result)) = check_ready(task) else {
+    let Some((scene_id, terrain_id, revision, preset_revision, task_visibility, result)) = check_ready(task) else {
         return;
     }; // 非阻塞单次轮询。
     preview.task = None; // CPU确实结束才释放槽。
-    if !current(&scene_id, &terrain_id, revision, preset_revision) {
+    if !current(&scene_id, &terrain_id, revision, preset_revision) || !task_visibility.matches(&visibility) {
         return;
     } // 迟到结果没有资产副作用。
     let result = match result {
@@ -268,12 +306,15 @@ pub(crate) fn poll_surface_preview_rebuild(
         Err(error) => {
             warn!("地表预览保留上一版本：{error}");
             preview.failed_identity = Some((scene_id, terrain_id, revision, preset_revision));
+            preview.failed_visibility = task_visibility;
             editor.status = format!("地表预览失败：{error}；已保留上一完整画面"); // 编码错误同样明确显示。
             return;
         }
     }; // 编码失败保持旧材质。
-    let index = images.add(result.indices); // 全Mip整数图。
-    let weight = images.add(result.weights); // 同版全Mip权重。
+    let owns_maps = result.maps.is_some();
+    let [index, weight] = if let Some(maps) = result.maps {
+        maps.map(|image| images.add(image))
+    } else if let Some(maps) = preview.applied_maps.clone() { maps } else { return; };
     let arrays = if result.layer_count == 0 {
         [
             fallback.white_base_color_array.clone(),
@@ -292,7 +333,7 @@ pub(crate) fn poll_surface_preview_rebuild(
         }) // 复用正式颜色空间及Repeat采样。
     }; // 完成三数组绑定。
     let table = buffers.add(result.layer_table); // 任意长度表编码已经在后台完成。
-    let material = materials.add(TerrainSurfaceMaterial {
+    let mut material = TerrainSurfaceMaterial {
         // 唯一正式PBR扩展资产。
         base: StandardMaterial {
             base_color: Color::WHITE,
@@ -313,7 +354,9 @@ pub(crate) fn poll_surface_preview_rebuild(
             layer_count: result.layer_count,
             zero_weight: fallback.zero_weight.clone(), // 全部绑定完整。
         }), // 复用前向与Deferred正式地表Shader。
-    }); // 当前视口尚不切换。
+    };
+    material.extension.set_indexed_layer_masked(result.layers_masked);
+    let material = materials.add(material); // 当前视口尚不切换。
     preview.candidate = Some(SurfacePreviewCandidate {
         crater_response: result.crater_response,
         // 保持唯一GPU候选。
@@ -321,6 +364,8 @@ pub(crate) fn poll_surface_preview_rebuild(
         terrain_id,
         revision,
         preset_revision,
+        visibility: task_visibility,
+        owns_maps,
         material, // 精确身份与候选材质。
         images: vec![
             index,

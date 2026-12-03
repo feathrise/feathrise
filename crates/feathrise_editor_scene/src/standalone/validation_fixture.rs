@@ -23,6 +23,8 @@ pub use scene_tools::{SceneToolProof, PaintSourceProof};
 pub(super) use scene_tools::open_scene_tree;
 pub(super) use chunk_lod::{reveal_property_control, ui_visible};
 pub use geometry_unification::GeometryUnificationProof;
+#[cfg(feature = "validation")]
+pub use scene_tree::SurfaceTreeStartup;
 
 /// 自有夹具专项只形成待保存的真实作者修改；完成后宿主继续使用原 Save 与 F12。
 pub fn request_geometry_unification(world: &mut World) -> Result<(), String> { geometry_unification::request(world) }

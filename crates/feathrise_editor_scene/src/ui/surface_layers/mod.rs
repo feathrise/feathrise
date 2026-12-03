@@ -13,7 +13,7 @@ mod tests; // 使用实际ECS系统验证查询与分页行为。
 
 use bevy::prelude::*; // 插件按现有编辑器阶段安装系统。
 
-pub(crate) use helpers::{layer_display_label, selected_index}; // 状态卡与作者列表共享真实名称和高亮选择。
+pub(crate) use helpers::{bind_layer, layer_display_label, selected_index}; // 场景树、状态卡与作者列表共享真实层身份。
 pub(crate) use scene::surface_authoring_panel; // 侧栏通过独立入口构造作者列表。
 
 #[cfg(feature = "validation")]

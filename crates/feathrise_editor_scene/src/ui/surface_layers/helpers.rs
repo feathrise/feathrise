@@ -68,22 +68,27 @@ pub(super) fn page_target(total: usize, selected: usize, previous: bool) -> Opti
     Some(next * ROW_COUNT) // 合法页号的首层一定在层表内。
 } // 不引入产品层数上限。
 
-/// 选择场景层后同步笔刷目标，下一次落笔继续编辑该层。
-pub(super) fn select_layer(
+/// 树行、视口及地表侧栏绑定同一笔刷目标，单选入口可以保留当前工具。
+pub(crate) fn bind_layer<'a>(
     index: usize,
+    expected_id: Option<&str>,
     editor: &mut SceneEditorState,
-    session: &EditorAuthoringSession,
-) {
-    let Some(layer) = session
+    session: &'a EditorAuthoringSession,
+) -> Option<&'a SceneSurfaceLayer> {
+    let layer = session
         .draft
         .as_ref()
         .and_then(|draft| draft.surface.as_ref())
         .and_then(|surface| surface.layers.get(index))
-    else {
-        return;
-    }; // 防御异步切换场景造成的选择失效。
+        .filter(|layer| expected_id.is_none_or(|id| layer.id == id))?;
     editor.selected_surface_layer = index; // 复用现有笔刷索引，页码从此值派生。
     editor.surface_selected_preset_id = Some(layer.preset_id.clone()); // 管理器与作者列表使用同一稳定预设。
-    editor.tool = crate::types::EditorTool::Surface; // 点选后可直接继续绘制。
-    editor.status = format!("已选择地表作者层“{}”；可继续绘制或删除所选", layer.label); // 提示只针对当前场景作者层。
+    Some(layer)
+}
+
+pub(super) fn select_layer(index: usize, editor: &mut SceneEditorState, session: &EditorAuthoringSession) {
+    if let Some(layer) = bind_layer(index, None, editor, session) {
+        editor.tool = crate::types::EditorTool::Surface; // 点选后可直接继续绘制。
+        editor.status = format!("已选择地表作者层“{}”；可继续绘制或删除所选", layer.label);
+    }
 } // 选择本身不改草稿或撤销历史。

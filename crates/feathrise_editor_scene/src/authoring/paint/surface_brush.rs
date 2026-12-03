@@ -8,6 +8,7 @@ use super::{
     interpolated_dab_count,     // 完成当前地表作者事务的受检参数或值转换。
     paint_surface_neighborhood, // 完成当前地表作者事务的受检参数或值转换。
 }; // 复用原四槽局部算法和连续采样公式。
+use crate::authoring::layer_categories::{active_surface_owner, surface_source_layer_state};
 use crate::authoring::resources::{EditorAuthoringSession, EditorCommand, SurfaceBrushStroke}; // 作者历史和两张像素图属于同一会话。
 use crate::authoring::surface_layer::ensure_selected_surface_layer; // 首次真实落笔才创建场景局部引用。
 use crate::authoring::surface_layer_edit::{
@@ -130,6 +131,12 @@ fn apply_sample(
         .ok_or_else(|| "当前场景没有地表层定义".to_owned())?; // 当前局部层表是笔刷唯一身份来源。
     let layer_count = // 保持当前地表操作的数据和原子采用边界。
         u32::try_from(surface.layers.len()).map_err(|_| "地表层数量超出u32索引范围".to_owned())?; // 不增加产品层数限制。
+    let owner = active_surface_owner(draft).cloned();
+    let manifest = &draft.manifest;
+    // 只检查笔刷实际触及的局部索引，所有插值点借用当前网格的清单状态。
+    let layer_state = |index: u32| {
+        surface_source_layer_state(manifest, owner.as_ref(), &surface.layers[index as usize].id)
+    };
     let weights = draft // 保持当前地表操作的数据和原子采用边界。
         .surface_weights // 读取或传递同版本RGBA8权重作者源。
         .as_mut() // 独占借用当前作者字段，尚未写入任何像素。
@@ -159,6 +166,7 @@ fn apply_sample(
             layer_count,                                  // 正式u32局部索引范围。
             sample.erase,                                 // 等待期间不重解释Shift语义。
             sample.amount,                                // 单击或累计后的有限强度。
+            &layer_state,
             &mut stroke.before_indices,                   // 首次触碰索引字节形成一条局部撤销。
             &mut stroke.before_weights,                   // 首次触碰权重字节与索引共同收口。
         ); // 当前dab原子完成。

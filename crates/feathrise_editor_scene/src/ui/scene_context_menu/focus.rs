@@ -2,7 +2,7 @@
 
 use super::{SceneContextMenuState, SceneMenuAction, SceneObjectKey};
 use crate::{
-    authoring::{EditorAuthoringSession, terrain_documents::TreeVegetationAction},
+    authoring::{EditorAuthoringSession, terrain_documents::TreeLayerAction},
     resources::{EditorViewportSelectionState, SceneEditorState},
     ui::gltf_browser::EditorGltfBrowserState,
     viewport::{LayerCandidateState, LayerTarget},
@@ -33,12 +33,12 @@ pub(crate) fn select_target(
             | (_, SceneMenuAction::ChooseExistingGlb)
             | (SceneObjectKey::Vegetation { .. }, SceneMenuAction::Visibility)
     )).cloned();
-    let deferred = layers.take_vegetation_selection(candidates.as_deref());
+    let deferred = layers.take_layer_selection(candidates.as_deref());
     let mut adopted = None;
     if request.is_none() && click.is_none() && let Some(intent) = deferred
         && intent.target.current(&editor, &session)
     {
-        if intent.action == TreeVegetationAction::Focus {
+        if intent.action == TreeLayerAction::Focus {
             let focus = super::types::SceneObjectRequest { target: intent.target.clone(), action: SceneMenuAction::Focus, name: String::new() };
             menu.ready = Some(focus.clone());
             request = Some(focus);
@@ -54,16 +54,17 @@ pub(crate) fn select_target(
     };
     if let SceneObjectKey::SourceGlbData { file, .. } = &target.key
         && browser.as_deref().is_none_or(|state| !file.current(state)) { return; }
-    if matches!(target.key, SceneObjectKey::Vegetation { cold: Some(_), .. }) {
+    if matches!(target.key, SceneObjectKey::Vegetation { cold: Some(_), .. } | SceneObjectKey::Surface { cold: Some(_), .. }) {
         if request.as_ref().is_none_or(|request| request.action == SceneMenuAction::Focus) {
-            let action = if request.is_some() { TreeVegetationAction::Focus } else { TreeVegetationAction::Select };
-            layers.request_vegetation(target, &mut editor, &session, candidates.as_deref(), action);
+            let action = if request.is_some() { TreeLayerAction::Focus } else { TreeLayerAction::Select };
+            layers.request_layer(target, &mut editor, &session, candidates.as_deref(), action);
             menu.ready = None;
         }
-        return; // 冷作者命令由植被事务系统处理，等待完整画布前维持原正式选择。
+        return; // 等待已有画布任务采用完整数据后再更新正式选择。
     }
-    layers.cancel_vegetation(&mut session); // 任何明确换选都比旧的冷来源意图优先。
-    let author_layer_selected = matches!(&target.key, SceneObjectKey::Water { .. } | SceneObjectKey::Vegetation { .. });
+    layers.cancel_layer_request(&mut session); // 任何明确换选都比旧的冷来源意图优先。
+    let author_layer_selected = matches!(&target.key, SceneObjectKey::Water { .. }
+        | SceneObjectKey::Vegetation { .. } | SceneObjectKey::Surface { .. });
     if author_layer_selected && !crate::ui::scene_layers::select(
         &target,
         &mut editor,
@@ -92,7 +93,7 @@ pub(crate) fn select_target(
         candidates.clear_for_scene_tree();
     }
     match &target.key {
-        SceneObjectKey::Water { .. } | SceneObjectKey::Vegetation { .. } => {},
+        SceneObjectKey::Water { .. } | SceneObjectKey::Vegetation { .. } | SceneObjectKey::Surface { .. } => {},
         SceneObjectKey::AuthorCategory(category) => {
             // 分类走原树行换选，只选择分类本身，成员画布不切换。
             if let Some(browser) = browser.as_mut() {

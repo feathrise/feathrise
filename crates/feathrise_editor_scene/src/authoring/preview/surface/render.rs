@@ -179,6 +179,10 @@ fn sync_author_preview(
     if draft.terrain_documents.loading {
         return; // 换槽完成前保留原对象完整材质；不发布或清除过渡中的另一对象输入。
     }
+    if !editor.open && preview.applied_visibility.uses_editor_eyes() {
+        author.clear(); // 会话眼睛不能留在游戏。原像素仍由下一份共用层表继续发布。
+        return;
+    }
     if !draft.surface_dirty {
         if !author.is_saving() || author.saved_revision != session.surface_revision {
             author.clear();
@@ -446,6 +450,7 @@ mod author_preview_tests {
             crate::authoring::resources::SurfacePreviewCandidate {
                 crater_response: None,
                 scene_id: map, terrain_id: None, revision: 0, preset_revision: 0,
+                visibility: default(), owns_maps: false,
                 material: Handle::default(), images: Vec::new(), layer_table: Handle::default(),
                 ready: Arc::new(AtomicBool::new(false)), failed: Arc::new(AtomicBool::new(false)),
                 started: std::time::Instant::now(),

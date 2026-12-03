@@ -24,6 +24,7 @@ pub(super) fn handle_input(
     registry: Option<Res<SurfacePresetRegistry>>,      // 解析当前选择的规范ID和历史别名。
     mut task: ResMut<SurfaceLayerEditTask>,            // 整图删除共享一个single-flight后台槽。
     mut candidates: Option<ResMut<crate::viewport::LayerCandidateState>>,
+    mut visibility: Option<ResMut<crate::ui::scene_layers::LayerCategoryVisibility>>,
     property_context: (Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
         Query<&crate::ui::scene_inspector::SelectedToolProperties>,
         Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
@@ -78,6 +79,7 @@ pub(super) fn handle_input(
                 &mut editor,
                 &mut session,
                 registry.as_deref(),
+                visibility.as_deref_mut(),
             ) {
                 // 后端统一维护唯一ID和撤销历史。
                 Ok(_) => { selected = true; editor.status = "已新建并选中地表作者层，可在场景上绘制".to_owned(); }, // 行在本帧Presentation显示。

@@ -9,7 +9,10 @@ use crate::{
 use bevy::{ecs::schedule::IntoSystemSet, prelude::*};
 use feathrise_editor_ui::NumericInputDisabled;
 
-pub use crate::{types::EditorAction, viewport::modes::ViewportMode};
+pub use crate::{
+    standalone::validation_fixture::SurfaceTreeStartup, types::EditorAction,
+    viewport::modes::ViewportMode,
+};
 
 /// 返回当前真实存在、已布局且未禁用的动作按钮，不在验收中临时生成动作实体。
 pub fn action_button(world: &mut World, action: EditorAction) -> Option<Entity> {
@@ -71,14 +74,21 @@ pub fn surface_page_button(world: &mut World) -> Option<Entity> {
     crate::ui::terrain_sidebar::surface_page_button(world)
 }
 
-fn require_untouched_surface_startup(world: &World) -> Result<&EditorAuthoringSession, String> {
+pub(crate) fn require_clean_surface_startup(world: &World) -> Result<&EditorAuthoringSession, String> {
     let session = world.resource::<EditorAuthoringSession>();
     let editor = world.resource::<SceneEditorState>();
     if editor.dirty || !session.undo.is_empty() || editor.save_requested
-        || world.resource::<crate::viewport::LayerCandidateState>().selected.is_some()
         || world.resource::<crate::viewport::modes::ViewportModeState>().mode != ViewportMode::Select
     {
-        return Err("首开专项的视口选择、模式或作者状态已变化".into());
+        return Err("地表首开专项的视口已退出选择模式或作者草稿已修改".into());
+    }
+    Ok(session)
+}
+
+fn require_untouched_surface_startup(world: &World) -> Result<&EditorAuthoringSession, String> {
+    let session = require_clean_surface_startup(world)?;
+    if world.resource::<crate::viewport::LayerCandidateState>().selected.is_some() {
+        return Err("地表首开专项已有选择".into());
     }
     Ok(session)
 }

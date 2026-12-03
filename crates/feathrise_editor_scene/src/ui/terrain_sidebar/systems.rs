@@ -123,7 +123,7 @@ pub(crate) fn prepare_surface_canvas(
     // 每次打开只准备一次，用户在视口清空选择后不会被侧栏立即重新选中。
     *opened_for = Some(draft.scene_id.clone());
     if selection.selected.is_some() || draft.terrain_documents.active.is_some()
-        || documents.requested.is_some() || documents.vegetation.is_some() || documents.vegetation_ready.is_some()
+        || documents.requested.is_some() || documents.tree_layer.is_some() || documents.tree_layer_ready.is_some()
     {
         return;
     }

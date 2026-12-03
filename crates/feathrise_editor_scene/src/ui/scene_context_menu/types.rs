@@ -52,6 +52,13 @@ pub(crate) enum SceneObjectKey {
         /// 尚未载入作者画布时记录清单槽及正式定义的句柄。
         cold: Option<(usize, AssetId<feathrise_scene_content::SceneVegetationAsset>)>,
     },
+    Surface {
+        index: usize,
+        id: String,
+        terrain: Option<TerrainId>,
+        // 未打开的地形先显示保存的定义，选择时才通过同一后台槽载入完整画布。
+        cold: Option<(usize, AssetId<feathrise_scene_content::SceneSurfaceAsset>)>,
+    },
     Domain {
         kind: crate::game_authoring::scene_interaction::DomainItemKind,
         index: usize,
@@ -312,6 +319,15 @@ impl SceneObjectTarget {
                     }
                 })
             }
+            SceneObjectKey::Surface { terrain, cold: Some((slot, _)), .. } => {
+                draft.manifest.terrains.as_ref().and_then(|objects| objects.get(*slot))
+                    .is_some_and(|object| terrain.as_ref() == Some(&object.id) && object.surface_path.is_some())
+            }
+            SceneObjectKey::Surface { index, id, terrain, cold: None } => {
+                crate::ui::scene_layers::surface_source(draft, terrain.as_ref())
+                    .and_then(|surface| surface.layers.get(*index))
+                    .is_some_and(|layer| &layer.id == id)
+            }
             SceneObjectKey::Domain { hash, .. } => draft.adopted_domain_hash() == hash,
 
         }
@@ -458,7 +474,7 @@ impl SceneObjectTarget {
             return matches!(self.key, SceneObjectKey::Placement { .. });
         }
         match (&self.key, action) {
-            (SceneObjectKey::AuthorCategory(_), _) => false,
+            (SceneObjectKey::AuthorCategory(_) | SceneObjectKey::Surface { .. }, _) => false,
             (SceneObjectKey::MainSceneAnimation(_), action) =>
                 matches!(action, SceneMenuAction::Rename | SceneMenuAction::Copy | SceneMenuAction::Delete),
             (SceneObjectKey::Placement { mesh: Some(mesh), .. }, SceneMenuAction::Focus)

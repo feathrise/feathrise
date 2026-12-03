@@ -92,79 +92,104 @@ pub(super) fn materialize_snapshot(
 } // 写侧物化结束。
 
 pub(super) fn remap_texel(
-    // 地表作者操作在受检输入下执行当前步骤。
-    indices: [u32; 4], // 读取或传递同版本小端RGBA32局部索引源。
-    weights: [u8; 4],  // 读取或传递同版本RGBA8权重作者源。
-    removed: u32,      // 冻结场景局部层位置，防止删除或绘制其他作者层。
-    layer_count: u32,  // 完成当前地表作者事务的受检参数或值转换。
+    indices: [u32; 4],
+    weights: [u8; 4],
+    removed: u32,
+    layer_count: u32,
+    layer_states: &[(bool, bool)],
+    fallback: Option<u32>,
 ) -> Result<([u32; 4], [u8; 4]), String> {
-    // 当前受检分支或参数组结束。
-    // 每像素最多四项，计算成本固定。
+    // 零权重槽也须满足正式索引验证契约。
     if indices.iter().any(|index| *index >= layer_count) {
-        // 依据完整作者条件选择有限处理分支。
-        // 零权重槽也须满足正式索引验证契约。
-        return Err("地表索引超出删除前的场景层表，已保留原作者源".to_owned()); // 损坏输入不静默修复为其他材质。
-    } // 原局部索引校验结束。
+        return Err("地表索引超出删除前的场景层表，已保留原作者源".to_owned());
+    }
     if layer_count == 1 || weights == [0; 4] {
-        // 删除唯一层或原本没有覆盖时保持裸地，避免重新绘制后删其他层把空白区填满。
-        return Ok(([0; 4], [0; 4])); // 不再凭空保留原材质或制造不存在的基础层。
-    } // 空层画布转换结束。
-    let mut next_indices = [0_u32; 4]; // 所有清空槽回到删除后的保底索引零。
-    let mut contributions = [0_u32; 4]; // 整数累加重复局部层贡献，最大总量1020。
-    let mut count = 0_usize; // 唯一剩余层数永不超过四槽。
-    for (index, weight) in indices.into_iter().zip(weights) {
-        // 依据完整作者条件选择有限处理分支。
-        // 同时消费每个槽的身份和权重。
-        if index == removed || weight == 0 {
-            // 依据完整作者条件选择有限处理分支。
-            // 删除目标贡献，空槽无需加入候选。
-            continue; // 跳过目标后其覆盖由剩余层重新归一化接管。
-        } // 无效贡献过滤结束。
-        let index = index - u32::from(index > removed); // 大于删除位置的局部层下标整体左移一位。
-        let slot = (0..count) // 保持当前地表操作的数据和原子采用边界。
-            .find(|slot| next_indices[*slot] == index) // 只继续处理存在且身份仍匹配的作者值。
-            .unwrap_or(count); // 重复身份合并，不制造重复有效槽。
-        if slot == count {
-            // 依据完整作者条件选择有限处理分支。
-            // 第一次出现的剩余层保持原槽相对顺序。
-            next_indices[slot] = index; // 写入已压缩的局部索引。
-            count += 1; // 只在新增唯一贡献时扩展有效区。
-        } // 唯一身份登记结束。
-        contributions[slot] += u32::from(weight); // 整数权重避免浮点误差影响撤销和保存重现。
-    } // 四槽聚合结束。
-    let total = contributions.iter().sum::<u32>(); // 删除后所有剩余贡献的精确总量。
+        // 删除唯一层或原本没有覆盖时保持裸地。
+        return Ok(([0; 4], [0; 4]));
+    }
+
+    let compact_index = |index| index - u32::from(index > removed);
+    let mut next_indices = [0_u32; 4];
+    let mut next_weights = [0_u8; 4];
+    let mut available_weight = 255_u32;
+    let mut removed_coverage = false;
+    for (slot, (index, weight)) in indices.into_iter().zip(weights).enumerate() {
+        if weight == 0 {
+            continue;
+        }
+        if index == removed {
+            removed_coverage = true;
+        } else if layer_states.get(index as usize).is_some_and(|state| state.1) {
+            // 锁定的贡献留在原槽，局部索引压缩后仍引用同一作者层。
+            next_indices[slot] = compact_index(index);
+            next_weights[slot] = weight;
+            available_weight = available_weight.saturating_sub(u32::from(weight));
+        }
+    }
+    if available_weight == 0 {
+        return Ok((next_indices, next_weights));
+    }
+
+    let mut free_slots = (0..4).filter(|&slot| next_weights[slot] == 0);
+    let mut candidates = [0_usize; 4];
+    let mut contributions = [0_u32; 4];
+    let mut count = 0;
+    for (slot, (index, weight)) in indices.into_iter().zip(weights).enumerate() {
+        if index == removed || weight == 0 || next_weights[slot] != 0 {
+            continue;
+        }
+        let index = compact_index(index);
+        let slot = candidates[..count]
+            .iter()
+            .copied()
+            .find(|&slot| next_indices[slot] == index)
+            .unwrap_or_else(|| {
+                // 每个未锁贡献最多消耗一个未锁槽。重复层归入首次分配的槽。
+                let slot = free_slots.next().expect("未锁贡献有可用槽位");
+                next_indices[slot] = index;
+                candidates[count] = slot;
+                count += 1;
+                slot
+            });
+        contributions[slot] += u32::from(weight);
+    }
+    let total = contributions.iter().sum::<u32>();
     if total == 0 {
-        // 依据完整作者条件选择有限处理分支。
-        // 纯被删层像素或原零像素需要明确保底。
-        return Ok(([0; 4], [255, 0, 0, 0])); // 删除后的第一层完全填充该像素。
-    } // 纯目标覆盖回退结束。
-    let mut next_weights = [0_u8; 4]; // 归一化后四槽总和必须严格等于255。
-    let mut remainders = [0_u32; 4]; // 最大余数法按原槽顺序稳定分配尾数。
-    let mut assigned = 0_u32; // 已分配的整数权重。
-    for slot in 0..count {
-        // 依据完整作者条件选择有限处理分支。
-        // 有效候选最多四项，不随全局层数增长。
-        let scaled = contributions[slot] * 255; // 最大260100，u32安全容纳。
-        next_weights[slot] = (scaled / total) as u8; // 先分配每项整数部分。
-        remainders[slot] = scaled % total; // 保存精确余数，避免浮点排序抖动。
-        assigned += u32::from(next_weights[slot]); // 汇总已分配量。
-    } // 整数归一化结束。
-    for _ in assigned..255 {
-        // 依据完整作者条件选择有限处理分支。
-        // 最多补三份余数，工作量固定。
-        let winner = (0..count) // 保持当前地表操作的数据和原子采用边界。
-            .max_by_key(|slot| (remainders[*slot], std::cmp::Reverse(*slot))) // 完成当前地表作者事务的受检参数或值转换。
-            .expect("非零总量至少有一个贡献"); // 余数相同优先原槽。
-        next_weights[winner] += 1; // 把一个剩余权重单位交给最大余数项。
-        remainders[winner] = 0; // 每个候选最多取得一个余数单位。
-    } // 权重255守恒补齐结束。
-    Ok((next_indices, next_weights)) // 身份与权重作为同一个像素结果返回。
-} // 固定四槽重映射结束。
+        // 有可写回落时补齐被删覆盖，否则保留锁定贡献，纯目标纹素成为裸地。
+        if removed_coverage && let (Some(index), Some(slot)) = (fallback, free_slots.next()) {
+            next_indices[slot] = index;
+            next_weights[slot] = available_weight as u8;
+        }
+        return Ok((next_indices, next_weights));
+    }
+
+    // 仍用最大余数法，只把锁定位剩余的权重预算分配给可写候选。
+    let candidates = &candidates[..count];
+    let mut remainders = [0_u32; 4];
+    let mut assigned = 0_u32;
+    for &slot in candidates {
+        let scaled = contributions[slot] * available_weight;
+        next_weights[slot] = (scaled / total) as u8;
+        remainders[slot] = scaled % total;
+        assigned += u32::from(next_weights[slot]);
+    }
+    for _ in assigned..available_weight {
+        let winner = candidates
+            .iter()
+            .copied()
+            .max_by_key(|&slot| (remainders[slot], std::cmp::Reverse(slot)))
+            .expect("非零总量至少有一个贡献");
+        next_weights[winner] += 1;
+        remainders[winner] = 0;
+    }
+    Ok((next_indices, next_weights))
+}
 
 pub(super) fn remove_layer(
     // 地表作者操作在受检输入下执行当前步骤。
     source: &SurfaceAuthoringSnapshot, // 只读输入保留操作前的完整作者版本。
     index: usize,                      // 冻结场景局部层位置，防止删除或绘制其他作者层。
+    layer_state: impl Fn(&str) -> (bool, bool),
 ) -> Result<SurfaceAuthoringSnapshot, String> {
     // 当前受检分支或参数组结束。
     // 整图算法只由AsyncComputeTaskPool调用。
@@ -176,6 +201,13 @@ pub(super) fn remove_layer(
     } // 目标范围校验结束。
     let layer_count = u32::try_from(source.surface.layers.len()) // 保持当前地表操作的数据和原子采用边界。
         .map_err(|_| "地表层数量超出u32索引范围".to_owned())?; // 正式索引格式的真实能力门。
+    // 在后台按旧局部索引解析一次锁定状态，纹素循环无需查询清单或扫描层表。
+    let layer_states: Vec<_> = source.surface.layers.iter()
+        .map(|layer| layer_state(&layer.id))
+        .collect();
+    let fallback = layer_states.iter().enumerate()
+        .position(|(candidate, state)| candidate != index && *state == (true, false))
+        .map(|candidate| (candidate - usize::from(candidate > index)) as u32);
     let mut after = materialize_snapshot(source)?; // 后台复制独立结果，两图失败时不会污染输入。
     after.surface.layers.remove(index); // 删除定义并压缩其后所有场景局部下标。
     let output_weights = Arc::get_mut(&mut after.weights).expect("后台结果尚未共享"); // 唯一Arc取写侧，不触发任何隐式复制。
@@ -197,7 +229,9 @@ pub(super) fn remove_layer(
                     .expect("完整四字节索引"), // 前置身份和长度检查已保证该测试或作者值存在。
             ) // 当前受检分支或参数组结束。
         }); // 按文件约定小端解析四槽。
-        let (indices, weights) = remap_texel(indices, weights, index as u32, layer_count)?; // 任一坏像素使整套候选失败。
+        let (indices, weights) = remap_texel(
+            indices, weights, index as u32, layer_count, &layer_states, fallback,
+        )?;
         output_weights[weight_start..weight_start + 4].copy_from_slice(&weights); // 只写后台完整候选权重。
         for (slot, index) in indices.into_iter().enumerate() {
             // 依据完整作者条件选择有限处理分支。

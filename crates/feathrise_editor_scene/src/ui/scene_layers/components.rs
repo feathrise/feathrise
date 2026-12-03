@@ -33,6 +33,10 @@ pub(in crate::ui) struct VegetationRowToggle(pub crate::ui::scene_sidebar::TreeR
 #[derive(Component, Clone, Copy)]
 pub(crate) struct StillWaterRowToggle(pub crate::ui::scene_sidebar::TreeRowToggle);
 
+/// 地表叶行的三个图标共用行身份，分类标题不持有该组件。
+#[derive(Component, Clone, Copy)]
+pub(crate) struct SurfaceRowToggle(pub crate::ui::scene_sidebar::TreeRowToggle);
+
 /// 分类行内按钮按场景归属，和分支开合、名称选择各用自己的释放点击。
 #[derive(Component, Clone)]
 pub(super) struct SectionToggle {

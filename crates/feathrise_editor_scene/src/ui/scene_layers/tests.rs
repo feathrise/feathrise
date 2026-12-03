@@ -7,6 +7,7 @@ use crate::{
     ui::scene_context_menu::{SceneObjectKey, SceneObjectRow},
 };
 use bevy::prelude::*;
+use feathrise_scene_content::{SCENE_SURFACE_SCHEMA_VERSION, SceneId, SceneSurfaceAsset, SceneSurfaceLayer};
 use crate::game_authoring::scene_interaction::{fixtures, DomainItemKind, SceneInteractionState};
 
 fn test_object(session: &EditorAuthoringSession, list: types::LayerList, index: usize) -> Option<(crate::ui::scene_context_menu::SceneObjectTarget, String)> {
@@ -103,13 +104,13 @@ pub(crate) fn water_snapshot(session: &EditorAuthoringSession) -> Vec<crate::ui:
     let Some(draft) = session.draft.as_ref() else { return Vec::new(); };
     let mut inventory = inventory::LayerInventory::default();
     inventory.sync(session, draft, None);
-    (0..inventory.count(true)).filter_map(|index|
+    (0..inventory.count(AuthorLayerCategory::Water)).filter_map(|index|
         rows::object(session, &inventory, None, types::LayerList::Water, index, None, (&default(), None)).map(|item| item.0)).collect()
 }
 
 pub(crate) fn assert_snapshot_glyphs(app: &mut App) {
     let world = app.world_mut();
-    let mut kinds = [false; 4];
+    let mut kinds = [false; types::LayerList::ALL.len()];
     for (row, node, children) in world
         .query::<(&components::Row, &ComputedNode, &Children)>()
         .iter(world)
@@ -127,6 +128,19 @@ pub(crate) fn assert_snapshot_glyphs(app: &mut App) {
     assert!(kinds.into_iter().all(|present| present));
 }
 
+pub(super) fn surface_fixture(scene_id: &SceneId, folder: &str, label: &str) -> SceneSurfaceAsset {
+    SceneSurfaceAsset {
+        scene_id: scene_id.clone(),
+        schema_version: SCENE_SURFACE_SCHEMA_VERSION,
+        weight_source_path: format!("{folder}/surface/weights.rgba8"),
+        weight_texture_path: format!("{folder}/surface/weights.ktx2"),
+        index_source_path: format!("{folder}/surface/indices.rgba32"),
+        index_texture_path: format!("{folder}/surface/indices.ktx2"),
+        resolution: [1, 1],
+        layers: vec![SceneSurfaceLayer { id: "wet_soil".into(), label: label.into(), preset_id: "wet_soil".into() }],
+    }
+}
+
 pub(crate) fn load_author_layers_fixture(app: &mut App) {
     use feathrise_scene_content::*;
     use std::sync::Arc;
@@ -141,6 +155,7 @@ pub(crate) fn load_author_layers_fixture(app: &mut App) {
         folder: draft.folder.clone(),
         definition: Arc::new(primary),
     });
+    draft.surface = Some(surface_fixture(&map, &draft.folder, "测试地表"));
     let mut water = crate::authoring::default_water_asset(&map);
     water.layers = (0..3).map(|index| {
         let mut layer = crate::authoring::default_water_layer(&draft.folder);
@@ -266,13 +281,13 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
         let display_arrow = world.query_filtered::<Entity, With<crate::ui::sidebars::SceneConfigArrow>>().single(world).unwrap();
         let layer_buttons: Vec<_> = world.query::<(Entity, &components::SectionArrow)>().iter(world)
             .map(|(entity, _)| entity).collect();
-        assert_eq!(layer_buttons.len(), 2);
+        assert_eq!(layer_buttons.len(), 3);
         let rows: Vec<_> = world.query::<(Entity, &SceneEditorGltfBrowserRow)>().iter(world)
             .filter_map(|(entity, row)| row.entry_index.map(|index| (entity, index))).collect();
         let layer_rows: Vec<_> = world.query::<(Entity, &components::Row)>().iter(world)
             .filter_map(|(entity, row)| (row.slot == 0
-                && matches!(row.list, types::LayerList::Water | types::LayerList::Vegetation)).then_some(entity)).collect();
-        assert_eq!(layer_rows.len(), 2);
+                && row.list.author_category().is_some()).then_some(entity)).collect();
+        assert_eq!(layer_rows.len(), 3);
         let browser = world.resource::<EditorGltfBrowserState>();
         let branch_rows: Vec<_> = rows.iter().filter_map(|&(row, index)| {
             (browser.entries[index].depth == 0).then_some(row)
@@ -313,7 +328,7 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
         let layer_icon = |row| world.get::<Children>(row).unwrap().iter()
             .filter_map(|child| world.get::<Children>(child)).flat_map(|children| children.iter())
             .find(|&child| world.get::<crate::components::SceneEditorTreeGlyph>(child).is_some()).unwrap();
-        // 文件夹网格、水域和植被子项比正文首层多 14 个逻辑像素。
+        // 文件夹网格和作者层子项比正文首层多 14 个逻辑像素。
         let child_column = icon_column + 14.0 * scale;
         assert!((center(object_icon(leaf)).x - child_column).abs() <= 1.1);
         assert!(layer_rows.iter().all(|&row| (center(layer_icon(row)).x - child_column).abs() <= 1.1));
@@ -877,7 +892,7 @@ fn scene_layers_domain_focus_adopts_complete_bounds_and_rejects_late_camera_chan
 }
 
 #[test]
-fn scene_a_scene_tree_contains_water_vegetation_and_domain_and_scrolls_to_last_source() {
+fn scene_tree_contains_author_layers_and_scrolls_to_last_source() {
     let (mut app, _) = crate::ui::scene_inspector::tests::page(0);
     load_author_layers_fixture(&mut app);
     app.init_resource::<inventory::LayerInventory>().add_systems(Update, systems::sync);
@@ -897,6 +912,10 @@ fn scene_a_scene_tree_contains_water_vegetation_and_domain_and_scrolls_to_last_s
         bindings
             .iter()
             .any(|target| matches!(target.key, SceneObjectKey::Vegetation { output: false, .. }))
+    );
+    assert!(
+        bindings.iter().any(|target| matches!(&target.key,
+            SceneObjectKey::Surface { id, terrain: Some(_), cold: None, .. } if id == "wet_soil"))
     );
     assert!(
         bindings

@@ -1,6 +1,8 @@
 // 地表与密度笔刷的纯算法回归测试。
 use super::*;
 
+fn writable_surface_layer(_: u32) -> (bool, bool) { (true, false) }
+
 #[test]
 fn transformed_surface_and_vegetation_pixels_keep_the_world_circle_on_a_source_canvas() {
     use crate::authoring::terrain_documents::{PaintMetricSpace, TerrainDocumentIdentity};
@@ -53,6 +55,7 @@ fn transformed_surface_and_vegetation_pixels_keep_the_world_circle_on_a_source_c
         2,
         false,
         1.0,
+        writable_surface_layer,
         &mut index_before,
         &mut weight_before
     ));
@@ -162,7 +165,7 @@ fn ordinary_and_volume_grass_brushes_write_equal_density_bytes() {
 
 #[test]
 fn indexed_surface_paint_keeps_four_weights_exact() {
-    let (indices, weights) = paint_indexed_weights([0, 0, 0, 0], [255, 0, 0, 0], 3, 8, false, 0.5);
+    let (indices, weights) = paint_indexed_weights([0, 0, 0, 0], [255, 0, 0, 0], 3, 8, false, 0.5, writable_surface_layer);
     assert_eq!(weights.iter().map(|value| *value as u16).sum::<u16>(), 255);
     assert!(
         indices
@@ -175,7 +178,7 @@ fn indexed_surface_paint_keeps_four_weights_exact() {
 #[test]
 fn fifth_material_stably_replaces_the_smallest_local_contributor() {
     let (indices, weights) =
-        paint_indexed_weights([8, 2, 5, 1], [100, 80, 60, 15], 7, 10, false, 0.5);
+        paint_indexed_weights([8, 2, 5, 1], [100, 80, 60, 15], 7, 10, false, 0.5, writable_surface_layer);
     assert_eq!(weights.iter().map(|value| *value as u16).sum::<u16>(), 255);
     assert!(indices.contains(&7));
     assert!(!indices.contains(&1));
@@ -183,7 +186,7 @@ fn fifth_material_stably_replaces_the_smallest_local_contributor() {
 
 #[test]
 fn erasing_surface_redistributes_weight_to_existing_layers() {
-    let (indices, weights) = paint_indexed_weights([3, 0, 0, 0], [200, 55, 0, 0], 3, 4, true, 0.5);
+    let (indices, weights) = paint_indexed_weights([3, 0, 0, 0], [200, 55, 0, 0], 3, 4, true, 0.5, writable_surface_layer);
     let selected = indices
         .iter()
         .zip(weights)
@@ -196,6 +199,33 @@ fn erasing_surface_redistributes_weight_to_existing_layers() {
         .unwrap_or_default();
     assert!(selected < 200);
     assert!(fallback > 55);
+}
+
+#[test]
+fn painting_surface_preserves_locked_slot_and_uses_only_the_remaining_budget() {
+    let (indices, weights) = paint_indexed_weights(
+        [8, 2, 5, 1], [100, 80, 60, 15], 7, 10, false, 0.5, |id| (true, id == 1),
+    );
+    assert_eq!((indices[3], weights[3]), (1, 15));
+    assert!(indices.contains(&7));
+    assert!(!indices.contains(&5));
+    assert_eq!(weights.into_iter().map(u16::from).sum::<u16>(), 255);
+
+    let full = ([8, 2, 5, 1], [100, 80, 60, 15]);
+    assert_eq!(paint_indexed_weights(full.0, full.1, 7, 10, false, 1.0, |id| (true, id != 7)), full);
+    let one = ([1, 0, 0, 0], [255, 0, 0, 0]);
+    assert_eq!(paint_indexed_weights(one.0, one.1, 7, 10, false, 1.0, |id| (true, id == 1)), one);
+}
+
+#[test]
+fn erasing_surface_preserves_locked_slot_and_refuses_locked_fallback() {
+    let state = |id| (true, id == 0);
+    let (indices, weights) = paint_indexed_weights([3, 0, 2, 0], [200, 35, 20, 0], 3, 4, true, 0.5, state);
+    assert_eq!((indices, weights), ([2, 0, 3, 0], [120, 35, 100, 0]));
+
+    let no_fallback = ([3, 0, 0, 0], [200, 55, 0, 0]);
+    assert_eq!(paint_indexed_weights(no_fallback.0, no_fallback.1, 3, 4, true, 1.0, state), no_fallback);
+    assert_eq!(paint_indexed_weights(no_fallback.0, no_fallback.1, 0, 4, true, 1.0, state), no_fallback);
 }
 #[test]
 fn fast_drag_interpolates_dabs_but_keeps_per_frame_work_bounded() {
@@ -221,7 +251,7 @@ fn a_five_centimeter_brush_paints_a_continuous_line_instead_of_separated_spots()
     for dab in 1..=count {
         paint_surface_neighborhood(&mut indices, &mut weights, resolution, [0.0, -0.1], [1.0, 0.1],
             from.lerp(to, dab as f32 / count as f32), radius, 1, 2, false, 0.5,
-            &mut before_indices, &mut before_weights);
+            writable_surface_layer, &mut before_indices, &mut before_weights);
     }
     for x in 100..=900 {
         let texel = 1001 + x;
@@ -308,6 +338,7 @@ fn outside_surface_brush_updates_only_overlapping_rgba_edge() {
         2,
         false,
         1.0,
+        writable_surface_layer,
         &mut before_indices,
         &mut before_weights,
     )); // 越界圆心仍把场景内相交部分绘入第二个场景局部层。
@@ -368,15 +399,15 @@ fn fully_outside_density_brush_is_a_strict_noop() {
 #[test] // 清空后重新绘制和擦除不得在裸地区自动恢复第一层。
 fn empty_surface_brush_uses_selected_layer_and_erase_keeps_blank() {
     assert_eq!(
-        super::paint_indexed_weights([0; 4], [0; 4], 1, 2, true, 1.0),
+        super::paint_indexed_weights([0; 4], [0; 4], 1, 2, true, 1.0, writable_surface_layer),
         ([0; 4], [0; 4])
     ); // 空白擦除无副作用。
     assert_eq!(
-        super::paint_indexed_weights([0; 4], [0; 4], 1, 2, false, 0.0),
+        super::paint_indexed_weights([0; 4], [0; 4], 1, 2, false, 0.0, writable_surface_layer),
         ([0; 4], [0; 4])
     ); // 笔刷边缘零强度保持裸地。
     assert_eq!(
-        super::paint_indexed_weights([0; 4], [0; 4], 1, 2, false, 0.5),
+        super::paint_indexed_weights([0; 4], [0; 4], 1, 2, false, 0.5, writable_surface_layer),
         ([1, 0, 0, 0], [255, 0, 0, 0])
     ); // 首次有效贡献来自所选层。
 } // 空画布笔刷回归结束。
