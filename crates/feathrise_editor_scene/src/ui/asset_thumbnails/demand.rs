@@ -71,6 +71,7 @@ pub(super) fn sync_demand(
     let start = catalog.visible_start;
     let count = catalog.visible_count;
     let shared_items = shared.as_ref().map(|shared| shared.items.as_slice()).unwrap_or(&[]);
+    let explicit_textures = shared.as_ref().map(|shared| shared.explicit_textures.as_slice()).unwrap_or(&[]);
     let identity = (enabled || !shared_items.is_empty()).then(|| WindowKey {
         folder: if shared_items.is_empty() { catalog.current_folder.clone() }
             else { format!("<files:{}>{}", shared.as_ref().unwrap().revision, catalog.current_folder) },
@@ -81,12 +82,16 @@ pub(super) fn sync_demand(
         state.epoch = state.epoch.wrapping_add(1); // 关闭、换页和目录换代都撤销旧检查及GPU任务。
         state.inspect_after = 0.0;
         state.paths.clear();
+        state.explicit_textures.clear();
         if let Some(key) = &identity {
+            // 作者槽位始终进入需求，资产栏的可见卡片达到缓存上限时也保留槽位预览。
+            state.explicit_textures.extend_from_slice(explicit_textures);
+            state.paths.extend_from_slice(explicit_textures);
             let refresh = state
                 .last_catalog
                 .as_ref()
                 .is_some_and(|old| old.folder == key.folder && old.revision != key.revision);
-            state.paths = catalog
+            state.paths.extend(catalog
                 .entries
                 .iter()
                 .skip(start)
@@ -94,9 +99,9 @@ pub(super) fn sync_demand(
                 .filter(|entry| {
                     enabled && !entry.is_directory
                         && matches!(entry.kind, SceneAssetKind::Scene | SceneAssetKind::Texture)
+                        && !explicit_textures.contains(&entry.asset_path)
                 })
-                .map(|entry| entry.asset_path.clone())
-                .collect();
+                .map(|entry| entry.asset_path.clone()));
             for (path, _) in shared_items {
                 if state.paths.len() >= CACHE_CAPACITY { break; }
                 if !state.paths.contains(path) { state.paths.push(path.clone()); }
@@ -148,6 +153,7 @@ pub(super) fn sync_demand(
         .map(|entry| InspectionInput {
             path: entry.asset_path.clone(),
             kind: entry.kind,
+            explicit_texture: explicit_textures.contains(&entry.asset_path),
             previous: state
                 .cache
                 .get(&entry.asset_path)
@@ -158,6 +164,7 @@ pub(super) fn sync_demand(
     for (path, kind) in shared_items {
         if state.paths.contains(path) && !inputs.iter().any(|input| &input.path == path) {
             inputs.push(InspectionInput { path: path.clone(), kind: *kind,
+                explicit_texture: explicit_textures.contains(path),
                 previous: state.cache.get(path).and_then(|entry| entry.source.as_ref().ok()).cloned() });
         }
     }

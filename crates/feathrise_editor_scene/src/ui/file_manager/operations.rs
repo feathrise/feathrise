@@ -4,6 +4,7 @@ use super::{file_identity::{FileWriteReservations, ProtectedAuthors}, messages::
 use crate::{asset_catalog::project_files::EditorProjectFileCatalog, ui::external_files::platform_path};
 use bevy::{prelude::*, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_project_browser_model::file_operations::*;
+use feathrise_editor_surface_model::{SurfacePresetEditorState, types::OpenSurfaceTexturePicker};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,6 +18,11 @@ pub(super) fn control(
     service: Option<Res<FileOperationService>>,
     mut open: MessageReader<OpenFileWindow>,
     mut pickers: MessageReader<OpenAnimationPicker>,
+    mut surface_pickers: MessageReader<OpenSurfaceTexturePicker>,
+    surface: (
+        Option<Res<SurfacePresetEditorState>>,
+        Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    ),
     mut requests: MessageReader<FileManagerCommand>,
     inputs: Query<&EditableText, With<super::components::FileNameInput>>,
     mut authors: ProtectedAuthors,
@@ -30,6 +36,7 @@ pub(super) fn control(
         let source_context = project.source_context().unwrap_or(0);
         let root = project.project_root().map(PathBuf::from);
         if state.project != root || state.source_context != Some(source_context) {
+            if state.context != 0 { surface_pickers.clear(); } // 退役工程的选图请求不能借用新工程资产根。
             let context = match (root.is_some(), source_context) {
                 (false, _) => 0,
                 (true, 0) => LOCAL_CONTEXT.fetch_add(1, Ordering::Relaxed),
@@ -55,6 +62,14 @@ pub(super) fn control(
     }
     for request in open.read() { state.open(request.path.clone()); }
     for request in pickers.read() { state.open_animation_picker(request); }
+    let texture_tab = if state.suspended { None } else {
+        surface.0.as_deref().zip(surface.1.as_deref())
+            .and_then(|(surface, workspace)| surface.texture_picker_tab(workspace.active_tab))
+    };
+    state.close_stale_surface_texture_picker(texture_tab);
+    for request in surface_pickers.read().filter(|request| Some(request.target.tab) == texture_tab) {
+        state.open_surface_texture_picker(request);
+    }
     if let Some(prompt) = &mut state.prompt {
         if prompt.initialized && prompt.has_input() {
             if let Ok(input) = inputs.single() {

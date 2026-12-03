@@ -41,7 +41,7 @@ pub(super) fn spawn_fields(
                 parent,
                 face,
                 "作者纹理",
-                "在资产浏览器选择 PNG/JPG/JPEG，再采用到对应通道。",
+                "点击对应通道的「选择图片」，在活动文件窗口选择 PNG/JPG/JPEG。确认后在此预览源图。",
                 |body| {
                     texture_row(
                         body,
@@ -160,17 +160,18 @@ pub(super) fn spawn_fields(
                             Pickable::IGNORE,
                         ));
                     });
-                    action_button(
-                        body,
-                        face,
-                        match descriptor.projection {
-                            SurfaceProjection::WorldXz => "投影：世界 XZ",
-                            SurfaceProjection::Triplanar => "投影：三平面",
-                        },
-                        SurfacePresetAction::CycleProjection,
-                        SurfaceButtonKind::Ordinary,
-                        descriptor.projection == SurfaceProjection::Triplanar,
-                    );
+                    readonly(body, face, "投影方式");
+                    row(body, |projection| {
+                        for (mode, label) in [
+                            (SurfaceProjection::WorldXz, "世界 XZ"),
+                            (SurfaceProjection::Triplanar, "三平面"),
+                        ] {
+                            action_button(
+                                projection, face, label, SurfacePresetAction::SetProjection(mode),
+                                SurfaceButtonKind::Ordinary, descriptor.projection == mode,
+                            );
+                        }
+                    });
                 },
             );
             group(

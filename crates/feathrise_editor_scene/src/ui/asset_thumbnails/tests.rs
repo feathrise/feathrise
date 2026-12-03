@@ -896,6 +896,7 @@ fn background_stamp_tracks_external_gltf_dependencies_without_reparsing_unchange
     let fixture = Fixture::new();
     fixture.scene();
     let input = InspectionInput {
+        explicit_texture: false,
         path: "scene.gltf".into(),
         kind: SceneAssetKind::Scene,
         previous: None,
@@ -908,6 +909,7 @@ fn background_stamp_tracks_external_gltf_dependencies_without_reparsing_unchange
         fixture.root.clone(),
         1,
         vec![InspectionInput {
+            explicit_texture: false,
             path: "scene.gltf".into(),
             kind: SceneAssetKind::Scene,
             previous: Some(info.clone()),
@@ -932,6 +934,7 @@ fn background_header_rejects_cube_before_decoding_pixels() {
         fixture.root.clone(),
         1,
         vec![InspectionInput {
+            explicit_texture: false,
             path: "cube.ktx2".into(),
             kind: SceneAssetKind::Texture,
             previous: None,

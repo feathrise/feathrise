@@ -513,6 +513,22 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         domains::tab(world, domain, &id).ok_or("保存中的原预设草稿意外关闭")?;
                     let fact = domains::catalog(world, domain, Some(&id))?.ok_or("保存期间原目录尚未就绪")?;
                     let index = fixture.index;
+                    if tree_preset && let Some((phase, amber, disabled)) = domains::save_visual(world, &id) {
+                        let feedback = &mut fixture.report.surface_layer_startup.as_mut()
+                            .expect("预设直达已确认打开")["preset_save_feedback"];
+                        if phase != "idle" {
+                            if !disabled || amber < 0.16 {
+                                return Err(format!("地表保存阶段 {phase} 的按钮未维持禁用琥珀色"));
+                            }
+                            let moved = feedback[phase]["varying"].as_bool().unwrap_or(false)
+                                || feedback[phase]["last_amber"].as_f64().is_some_and(|last| {
+                                    (last - f64::from(amber)).abs() > 0.0001
+                                });
+                            feedback[phase] = serde_json::json!({"last_amber": amber, "varying": moved, "disabled": true});
+                        } else if !tab.dirty && !tab.writing {
+                            feedback["idle"] = serde_json::json!({"amber": amber, "disabled": disabled});
+                        }
+                    }
                     if fact.tile_meters == EXACT_METERS
                         && save_confirmed(&fixture.report.presets[index], &tab, &fact, &expected)
                     {
@@ -532,7 +548,7 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                 }
                 Phase::Close => {
                     if !domains::input_blocked(world)
-                        && let Some(pulse) = domains::close(world, domain)
+                        && let Some(pulse) = domains::close(world, domain, &id)
                     {
                         fixture.pulse = Some(pulse);
                         fixture.advance(Phase::WaitClose);

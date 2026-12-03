@@ -31,6 +31,25 @@ fn oversized_visible_window_never_exceeds_the_original_thumbnail_cache_budget() 
 }
 
 #[test]
+fn selected_surface_textures_take_priority_over_a_full_visible_thumbnail_cache() {
+    let count = CACHE_CAPACITY + 8;
+    let mut state = ThumbnailState::default();
+    state.paths = paths(0, count);
+    state.identity = Some(WindowKey { folder: "models".into(), start: 0, count, revision: 7 });
+    adopt_inspection(&mut state, inspection(0, &paths(0, count)));
+
+    let slots = ["textures/base.png", "textures/normal.png", "textures/arm.png"].map(str::to_owned);
+    state.explicit_textures.extend_from_slice(&slots);
+    state.paths.extend_from_slice(&slots);
+    adopt_inspection(&mut state, inspection(0, &slots));
+    adopt_inspection(&mut state, inspection(0, &paths(0, count)));
+
+    assert_eq!(state.cache.len(), CACHE_CAPACITY);
+    assert!(slots.iter().all(|path| state.cache.contains_key(path)));
+    assert_eq!(state.paths.len(), count + slots.len());
+}
+
+#[test]
 fn scrolling_can_adopt_a_previously_uncached_file_without_evicting_visible_sources() {
     let mut state = ThumbnailState::default();
     state.paths = paths(0, CACHE_CAPACITY);

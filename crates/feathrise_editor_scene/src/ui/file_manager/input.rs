@@ -230,7 +230,6 @@ pub(super) fn control(
     }
     for (task, click) in &controls.tasks {
         if !over_strip || !click.is_clicked() { continue; }
-        if let Some(window) = state.active_mut(task.window) { window.minimized = false; }
         state.raise(task.window);
         state.release_guard = true;
     }

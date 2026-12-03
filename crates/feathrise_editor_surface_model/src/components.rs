@@ -21,6 +21,17 @@ pub struct SurfaceEditorNavigation;
 #[derive(Component)]
 pub struct SurfaceEditorForm;
 
+/// 三路纹理各请求一张源图缩略图，由场景宿主的公共缓存提供。
+#[derive(Component)]
+pub struct SurfaceTextureThumbnail {
+    pub path: String,
+    pub placeholder: Entity,
+}
+
+impl SurfaceTextureThumbnail {
+    pub const SIZE: f32 = 64.0;
+}
+
 /// 公共数值框的提交归属到创建该控件的标签和作者字段。
 #[derive(Component)]
 pub struct SurfaceNumericInput(pub u64, pub SurfacePresetField);

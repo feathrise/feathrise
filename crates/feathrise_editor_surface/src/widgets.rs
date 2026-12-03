@@ -8,6 +8,7 @@ use feathrise_editor_ui::{
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter};
 use bevy::ui::FocusPolicy;
+use feathrise_editor_surface_model::components::SurfaceTextureThumbnail;
 
 use super::components::{SurfaceButtonKind, SurfaceNumericInput};
 use super::types::{
@@ -279,7 +280,7 @@ impl PublishedNumericInputSpec for NumericInputSpec {
     }
 }
 
-/// 作者源保持只读路径与明确采用/清空操作；浏览文件不隐式写草稿。
+/// 预览和路径绑定同一草稿槽位；异步加载时保留缩略图位置，避免按钮移动。
 pub(super) fn texture_row(
     parent: &mut ChildSpawnerCommands,
     face: &Handle<Font>,
@@ -289,6 +290,31 @@ pub(super) fn texture_row(
 ) {
     readonly(parent, face, label);
     row(parent, |assets| {
+        if let Some(path) = path {
+            let size = Val::Px(SurfaceTextureThumbnail::SIZE);
+            assets.spawn((
+                Node {
+                    width: size, height: size, flex_shrink: 0.0,
+                    align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(colors::SLOT_BG_DISABLED),
+                Pickable::IGNORE,
+            )).with_children(|preview| {
+                let placeholder = preview.spawn((
+                    Text::new("载入中"),
+                    text_font(face, 10.0),
+                    TextColor(colors::TEXT_MUTED),
+                    Pickable::IGNORE,
+                )).id();
+                preview.spawn((
+                    SurfaceTextureThumbnail { path: path.to_owned(), placeholder },
+                    ImageNode::default(),
+                    Node { display: Display::None, ..default() },
+                    Pickable::IGNORE,
+                ));
+            });
+        }
         assets.spawn((
             Text::new(path.unwrap_or("未指定 · 使用内部中性回退")),
             text_font(face, 11.0),
@@ -296,28 +322,23 @@ pub(super) fn texture_row(
             TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
             Node {
                 min_width: Val::Px(0.0),
-                flex_basis: Val::Px(260.0),
+                flex_basis: Val::Px(200.0),
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
                 max_width: Val::Percent(100.0),
                 ..default()
             }, // 长路径自然换行；窄正文把操作换到下一行，不压住路径。
         ));
-        action_button(
-            assets,
-            face,
-            "采用所选图片",
-            SurfacePresetAction::ApplySelectedAsset(kind),
-            SurfaceButtonKind::Ordinary,
-            false,
-        );
-        action_button(
-            assets,
-            face,
-            "清空",
-            SurfacePresetAction::ClearTexture(kind),
-            SurfaceButtonKind::Ordinary,
-            false,
-        );
+        // 两个操作随路径共同排版，窄窗一起换行，避免清空按钮落到另一处。
+        assets.spawn(Node {
+            column_gap: Val::Px(7.0),
+            row_gap: Val::Px(6.0),
+            max_width: Val::Percent(100.0),
+            flex_wrap: FlexWrap::Wrap,
+            ..default()
+        }).with_children(|actions| {
+            action_button(actions, face, "选择图片", SurfacePresetAction::ChooseTexture(kind), SurfaceButtonKind::Ordinary, false);
+            action_button(actions, face, "清空", SurfacePresetAction::ClearTexture(kind), SurfaceButtonKind::Ordinary, false);
+        });
     });
 }

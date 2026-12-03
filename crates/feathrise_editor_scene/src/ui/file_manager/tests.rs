@@ -34,6 +34,29 @@ fn directory_history_and_selection_are_independent_per_window() {
 }
 
 #[test]
+fn reopen_surface_texture_picker_restores_the_same_window_and_slot() {
+    use feathrise_editor_surface_model::types::{OpenSurfaceTexturePicker, SurfaceTextureField, SurfaceTextureTarget};
+
+    let mut state = FileManagerState::default();
+    state.asset_root = Some(PathBuf::from("C:/fixture/assets"));
+    let request = OpenSurfaceTexturePicker {
+        target: SurfaceTextureTarget { tab: 7, field: SurfaceTextureField::Normal },
+        current_path: Some("textures/normal.png".into()),
+    };
+    state.open_surface_texture_picker(&request);
+    let id = state.focused.expect("选择图片应激活对应文件窗");
+    state.minimize(|window| window.id == id);
+    state.open_surface_texture_picker(&request);
+
+    assert_eq!(state.windows.len(), 1);
+    assert_eq!(state.focused, Some(id));
+    let window = &state.windows[0];
+    assert!(!window.minimized);
+    assert_eq!(window.surface_texture_target(), Some(request.target));
+    assert_eq!(window.path, Path::new("C:/fixture/assets/textures"));
+}
+
+#[test]
 fn resized_desktop_keeps_full_normal_window_inside_current_bounds() {
     let bounds = Rect::from_corners(Vec2::new(4., 88.), Vec2::new(796., 544.));
     let previous = Rect::from_corners(Vec2::new(1000., 700.), Vec2::new(1900., 1300.));
@@ -155,6 +178,7 @@ fn empty_floating_window_selection_cannot_borrow_fixed_sidebar_file() {
     app.init_resource::<FileManagerState>().init_resource::<super::FileWriteReservations>().init_resource::<bevy::input_focus::InputFocus>()
         .insert_resource(FixedFileSelection { directory: PathBuf::from("C:/fixture/left"), selected: vec![PathBuf::from("C:/fixture/left/keep.txt")].into(), ..default() })
         .add_message::<OpenFileWindow>().add_message::<super::messages::OpenAnimationPicker>()
+        .add_message::<feathrise_editor_surface_model::types::OpenSurfaceTexturePicker>()
         .add_message::<FileManagerCommand>().add_systems(Update, super::operations::control);
     for action in [FileAction::Copy, FileAction::Cut, FileAction::Delete, FileAction::Rename] {
         app.world_mut().resource_mut::<Messages<FileManagerCommand>>().write(FileManagerCommand { action,
@@ -386,7 +410,9 @@ fn new_file_wrong_extension_keeps_name_prompt_for_correction() {
     app.init_resource::<FileManagerState>().init_resource::<super::FileWriteReservations>()
         .init_resource::<FixedFileSelection>().init_resource::<bevy::input_focus::InputFocus>()
         .add_message::<FileManagerCommand>().add_message::<OpenFileWindow>()
-        .add_message::<super::messages::OpenAnimationPicker>().add_systems(Update, super::operations::control);
+        .add_message::<super::messages::OpenAnimationPicker>()
+        .add_message::<feathrise_editor_surface_model::types::OpenSurfaceTexturePicker>()
+        .add_systems(Update, super::operations::control);
     app.world_mut().resource_mut::<FileManagerState>().prompt = Some(NamePrompt { action: FileAction::NewGlb,
         directory: PathBuf::from("C:/fixture"), sources: default(), value: "我的场景.txt".into(), initialized: true });
     app.world_mut().resource_mut::<Messages<FileManagerCommand>>().write(FileManagerCommand { action: FileAction::Confirm, path: None, sources: default() });

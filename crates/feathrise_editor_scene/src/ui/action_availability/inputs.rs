@@ -110,6 +110,7 @@ impl EditorActionInputs<'_> {
             tab,
             busy: state.busy(),
             dirty: draft.dirty() || matches!(draft.mode, SurfaceDraftMode::Create),
+            saving: state.saving_preset(&draft.descriptor.id),
         })
     }
 

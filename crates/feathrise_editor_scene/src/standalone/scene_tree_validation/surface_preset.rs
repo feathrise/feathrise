@@ -1,5 +1,8 @@
 //! 地表作者层的预设直达窗口验收，复用场景树点击、属性滚动和主窗口截图。
 
+#[path = "surface_preset_controls.rs"]
+mod controls;
+
 use super::super::{StartupScreenshot, click_control, request_screenshot, ui_visible};
 use crate::{
     resources::{SceneEditorState, SceneEditorViewportState},
@@ -22,6 +25,7 @@ const OPEN_SCREENSHOT: &str = "scene-tree-surface-preset.png";
 enum Stage {
     Click(u8),
     Open,
+    Controls(u64),
     Screenshot(u64),
     Done,
 }
@@ -58,15 +62,16 @@ pub(super) struct PresetValidation {
     selection: Value,
     view: Option<SceneView>,
     step: Stage,
+    controls: Option<controls::Validation>,
 }
 
 impl PresetValidation {
     pub(super) fn new(selection: Value) -> Self {
-        Self { selection, view: None, step: Stage::Click(0) }
+        Self { selection, view: None, step: Stage::Click(0), controls: None }
     }
 
     pub(super) fn stage(&self) -> String {
-        format!("{:?}", self.step)
+        self.controls.as_ref().map_or_else(|| format!("{:?}", self.step), |controls| controls.stage())
     }
 
     pub(super) fn advance(&mut self, world: &mut World) -> Result<Option<Value>, String> {
@@ -92,6 +97,14 @@ impl PresetValidation {
                 if !matches!(tabs.as_slice(), [tab] if tab.id == id && tab.draft.descriptor.id == PRESET_ID) {
                     return Err("地表作者层打开的标签与实际引用预设不符".into());
                 }
+                self.controls = Some(controls::Validation::new(&tabs[0])?);
+                Stage::Controls(id)
+            }
+            Stage::Controls(id) => {
+                let controls = self.controls.as_mut().expect("已绑定当前地表标签");
+                if !controls.advance(world, id)? { return Ok(None); }
+                self.selection["preset_controls"] = controls.proof();
+                self.controls = None;
                 request_screenshot(world, OPEN_SCREENSHOT)?;
                 Stage::Screenshot(id)
             }

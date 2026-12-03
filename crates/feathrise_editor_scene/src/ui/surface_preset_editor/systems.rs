@@ -38,9 +38,6 @@ impl SurfaceEditorHost for Host<'_, '_> {
     fn fallback_tab(&self) -> PresetWorkspaceTab {
         self.fallback
     }
-    fn selected_asset(&self) -> Option<&str> {
-        self.editor.selected_asset.as_deref()
-    }
     fn selected_preset(&self) -> Option<&str> {
         self.editor.surface_selected_preset_id.as_deref()
     }
@@ -264,7 +261,6 @@ mod tests {
                 fallback: PresetWorkspaceTab::Scene,
             };
             assert!(!host.is_open());
-            assert!(host.selected_asset().is_none());
             assert!(host.selected_preset().is_none());
             assert!(!host.surface_busy());
         }

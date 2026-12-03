@@ -196,7 +196,7 @@ const HEADER_IDLE: ButtonColors = ButtonColors::new(
     colors::BUTTON_DEV_SMALL_PRESSED,
 );
 
-/// 当前工具保持高亮，顶栏另外用琥珀色标记未保存草稿、用蓝色标记可用的历史操作。
+/// 当前工具保持高亮，顶栏用琥珀色反馈草稿及其保存过程，用蓝色标记可用的历史操作。
 pub(crate) fn sync_editor_action_button_styles(
     mut commands: Commands,               // 按当前地形能力增删Bevy正式禁用标记。
     editor: Res<SceneEditorState>,          // 视图、工具与预览按钮仍读取编辑器交互状态。
@@ -204,6 +204,7 @@ pub(crate) fn sync_editor_action_button_styles(
     availability: EditorActionInputs,
     viewport: Option<Res<SceneEditorViewportState>>,
     header_slots: Query<&WorkbenchHeaderItem>,
+    time: Option<Res<Time<Real>>>,
     mut captions: Query<&mut TextColor>,
     mut buttons: Query<
         (
@@ -228,6 +229,7 @@ pub(crate) fn sync_editor_action_button_styles(
         let managed = EditorActionAvailability::supports(button.0);
         let should_disable = availability.reason(button.0).is_some()
             || (spline_unsupported && super::water_actions::spline_edit_action(button.0, editor.tool));
+        let saving_surface = button.0 == EditorAction::Save && availability.surface_save_in_progress();
         if should_disable != disabled {
             if should_disable {
                 commands.entity(entity).insert(InteractionDisabled);
@@ -236,7 +238,7 @@ pub(crate) fn sync_editor_action_button_styles(
             }
         }
         if managed && let Some(children) = children {
-            let color = if should_disable {
+            let color = if should_disable && !saving_surface {
                 colors::TEXT_MUTED
             } else {
                 colors::TEXT_PRIMARY
@@ -253,7 +255,13 @@ pub(crate) fn sync_editor_action_button_styles(
                 WorkbenchHeaderItem::Save | WorkbenchHeaderItem::Undo | WorkbenchHeaderItem::Redo));
         if header_action {
             let feedback = match button.0 {
-                // 保存进行中由禁用样式反馈，失败后仍待保存时恢复琥珀色。
+                EditorAction::Save if saving_surface => {
+                    // 写盘和热采用共用保存动画，禁用按钮在等待期间仍保留琥珀色。
+                    let seconds = time.as_ref().map_or(0.0, |time| time.elapsed_secs());
+                    let wave = 0.5 + 0.5 * (seconds * std::f32::consts::TAU / 1.4).sin();
+                    let amber = Color::srgb(0.47 + 0.16 * wave, 0.26 + 0.12 * wave, 0.07 + 0.05 * wave);
+                    ButtonColors::new(amber, amber, amber)
+                }
                 EditorAction::Save if !should_disable && availability.needs_save() => SAVE_PENDING,
                 EditorAction::Undo | EditorAction::Redo if !should_disable => HISTORY_READY,
                 _ => HEADER_IDLE,

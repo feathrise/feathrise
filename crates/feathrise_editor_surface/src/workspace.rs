@@ -169,14 +169,6 @@ fn header(
                         ..default()
                     },
                 ));
-                action_button(
-                    actions,
-                    font,
-                    "关闭标签",
-                    SurfacePresetAction::Cancel,
-                    SurfaceButtonKind::Ordinary,
-                    false,
-                );
             });
             header.spawn((
                 SurfacePresetStatusText,

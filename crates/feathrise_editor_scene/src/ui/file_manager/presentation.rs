@@ -49,6 +49,7 @@ pub(super) fn sync(world: &mut World) {
                     .and_then(|browser| {
                         if window.relink_missing().is_some() { return browser.picker_replacement(window).map(str::to_owned); }
                         if window.is_glb_picker() { return browser.picker_glb(window).map(str::to_owned); }
+                        if window.surface_texture_target().is_some() { return browser.picker_image(window).map(str::to_owned); }
                         browser.picker_clip(window).map(|(path, clip)| format!("{} · {}", std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy(), clip.label))
                     });
                 picker_labels.push((window.id, label));
@@ -170,6 +171,7 @@ pub(super) fn sync(world: &mut World) {
                 state.active(title.0).map(|window| format!("{} — {}", window.path.file_name().unwrap_or_default().to_string_lossy(),
                     if window.relink_missing().is_some() { FileAction::SelectRelinkTarget.label(english) }
                     else if window.is_glb_picker() { if english { "Choose GLB" } else { "选择 GLB" } }
+                    else if window.surface_texture_target().is_some() { if english { "Choose Image" } else { "选择图片" } }
                     else if window.animation_picker().is_some() { if english { "Choose Animation" } else { "选择动画" } }
                     else if english { "Files" } else { "文件" }))
             } else if let Some(task) = task_title {
@@ -192,11 +194,13 @@ pub(super) fn sync(world: &mut World) {
                         else if english { format!("Choose a replacement for {missing}") } else { format!("为 {missing} 选择替代文件") }
                     } else if window.is_picker() {
                         picker_labels.iter().find(|(id, _)| *id == window.id).and_then(|(_, label)| label.clone())
-                            .unwrap_or_else(|| match (window.is_glb_picker(), english) {
-                                (true, true) => "Select a GLB file from the project assets".into(),
-                                (true, false) => "选择当前工程的 GLB 文件".into(),
-                                (false, true) => "Select a file and click its arrow to see its animations".into(),
-                                (false, false) => "选择文件，点击箭头展开动画列表".into(),
+                            .unwrap_or_else(|| match (window.is_glb_picker(), window.surface_texture_target().is_some(), english) {
+                                (true, _, true) => "Select a GLB file from the project assets".into(),
+                                (true, _, false) => "选择当前工程的 GLB 文件".into(),
+                                (_, true, true) => "Choose a PNG, JPG or JPEG image".into(),
+                                (_, true, false) => "选择 PNG/JPG/JPEG 图片".into(),
+                                (_, _, true) => "Select a file and click its arrow to see its animations".into(),
+                                (_, _, false) => "选择文件，点击箭头展开动画列表".into(),
                             })
                     }
                     else if english { format!("{} items  ·  {} selected  ·  Drag to move, Ctrl to copy", window.entries.len(), window.selection.len()) }

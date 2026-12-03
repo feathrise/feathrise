@@ -29,6 +29,7 @@ pub(super) struct SourceInfo {
 
 #[derive(Clone)]
 pub(super) struct InspectionInput {
+    pub explicit_texture: bool,
     pub path: String,
     pub kind: SceneAssetKind,
     pub previous: Option<SourceInfo>,

@@ -10,6 +10,7 @@ pub(super) struct SurfaceSaveStatus {
     pub(super) tab: u64,
     pub(super) busy: bool,
     pub(super) dirty: bool,
+    pub(super) saving: bool,
 }
 
 #[derive(Default)]
@@ -38,6 +39,10 @@ impl EditorActionAvailability {
             self.current_scene && !self.other_workspace && self.scene_dirty,
             WeightCommandStatus::dirty,
         )
+    }
+
+    pub(in crate::ui) fn surface_save_in_progress(&self) -> bool {
+        self.surface.as_ref().is_some_and(|surface| surface.saving)
     }
 
     pub(in crate::ui) fn uses_weight_context(&self, action: EditorAction) -> bool {

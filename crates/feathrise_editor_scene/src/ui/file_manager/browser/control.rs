@@ -24,6 +24,7 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use feathrise_editor_core::AssetBrowserViewMode;
+use feathrise_editor_surface_model::types::PickedSurfaceTexture;
 use feathrise_editor_ui::EditorButtonClick;
 
 #[derive(SystemParam)]
@@ -78,6 +79,7 @@ pub(super) fn control(
     mut cine: Option<ResMut<Messages<crate::ui::asset_preview::documents::cinematic::PickCinematicClip>>>,
     mut controller: Option<ResMut<Messages<crate::ui::asset_preview::documents::animation_controller::PickControllerClip>>>,
     mut glbs: MessageWriter<PickedSceneGlb>,
+    mut textures: MessageWriter<PickedSurfaceTexture>,
     mut file_commands: MessageWriter<super::super::FileManagerCommand>,
     search_state: Option<Res<AssetSearchState>>,
     mut navigation: MessageReader<BrowserNavigate>,
@@ -147,9 +149,8 @@ pub(super) fn control(
             id
         } else {
             // 场景树定位复用最后活动的普通文件窗，动画选择窗仍由原工作模型持有。
-            if let Some(window) = files.windows.iter_mut().rev().find(|window| !window.is_picker()) {
+            if let Some(window) = files.windows.iter().rev().find(|window| !window.is_picker()) {
                 let id = window.id;
-                window.minimized = false;
                 files.raise(id);
             } else {
                 files.open(directory.clone());
@@ -247,6 +248,13 @@ pub(super) fn control(
             files.release_guard = true;
         } else if let Some(path) = browsers.picker_glb(window) {
             glbs.write(PickedSceneGlb { window: window.id, path: path.into() });
+        } else if let Some(target) = window.surface_texture_target()
+            && let Some(path) = browsers.picker_image(window)
+        {
+            let id = window.id;
+            textures.write(PickedSurfaceTexture { target, path: path.to_owned() });
+            files.close(id);
+            files.release_guard = true;
         } else if let Some((path, clip)) = browsers.picker_clip(window) {
             let path = path.to_owned();
             let index = clip.index;

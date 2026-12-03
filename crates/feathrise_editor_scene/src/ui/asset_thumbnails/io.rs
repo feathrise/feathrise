@@ -20,9 +20,10 @@ fn checked_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn file_stamp(path: &Path) -> Result<FileStamp, String> {
+fn file_stamp(path: &Path, explicit_texture: bool) -> Result<FileStamp, String> {
     let metadata = path.metadata().map_err(|_| "文件暂不可用".to_owned())?;
-    if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES {
+    // 已选入预设的 4K 法线 PNG 可超过浏览卡片的压缩文件大小预算，仍在原像素预算内串行缩略。
+    if !metadata.is_file() || (!explicit_texture && metadata.len() > MAX_SOURCE_BYTES) {
         return Err("资源较大，请选中后预览".to_owned());
     }
     Ok(FileStamp {
@@ -133,7 +134,7 @@ fn scene_dependencies(root: &Path, path: &Path) -> Result<Arc<[String]>, String>
 
 fn inspect(root: &Path, input: InspectionInput) -> Result<SourceInfo, String> {
     let path = checked_path(root, &input.path)?;
-    let primary = file_stamp(&path)?;
+    let primary = file_stamp(&path, input.explicit_texture)?;
     let dependencies = if let Some(previous) = input
         .previous
         .filter(|previous| previous.primary == primary)
@@ -150,7 +151,7 @@ fn inspect(root: &Path, input: InspectionInput) -> Result<SourceInfo, String> {
     let mut source_bytes = primary.length;
     for relative in dependencies.iter() {
         relative.hash(&mut hasher);
-        let stamp = file_stamp(&checked_path(root, relative)?)
+        let stamp = file_stamp(&checked_path(root, relative)?, false)
             .map_err(|_| "模型外部依赖缺失或过大".to_owned())?;
         source_bytes = source_bytes.saturating_add(stamp.length);
         if source_bytes > MAX_SOURCE_BYTES * 2 {
