@@ -80,7 +80,7 @@ pub(super) fn actions(
             (!disabled && workspace.active_tab == PresetWorkspaceTab::Document
                 && shared.is_some_and(|button| button.0 == crate::types::EditorAction::Save)
                 && target.is_some_and(|target| target.matches(&state)))
-                .then(|| (DocumentAction::Save, target.unwrap().0.clone()))
+                .then(|| (DocumentAction::Save, target.unwrap().ui_layout.clone()))
         })
         .collect(); // 工具条和最多8个文件标签，不扫描文件系统或全文。
     if save_key {

@@ -50,7 +50,7 @@ impl DocumentState {
 
 impl SharedDocumentTarget {
     pub(super) fn matches(&self, documents: &DocumentState) -> bool {
-        self.0.is_some() && self.0 == documents.ui_layout_target()
+        self.ui_layout.is_some() && self.ui_layout == documents.ui_layout_target()
     }
 }
 
