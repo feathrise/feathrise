@@ -5,11 +5,12 @@ use super::components::*;
 use super::*;
 use crate::components::{SceneEditorShortcutBindingText, SceneEditorShortcutSettingsBody};
 use bevy::ecs::system::RunSystemOnce;
+use bevy::input::{ButtonState, mouse::MouseButtonInput};
 use bevy::render::{
     gpu_readback::{Readback, ReadbackComplete},
     render_resource::{TextureFormat, TextureUsages},
 };
-use bevy::window::{ExitCondition, PrimaryWindow};
+use bevy::window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent, WindowRef};
 use bevy::winit::WinitPlugin;
 use feathrise_editor_core::EditorShortcutAction;
 use feathrise_editor_core::EditorKeyBindings;
@@ -59,6 +60,37 @@ fn fixed_layout(app: &mut App) -> Vec<(Entity, Rect)> {
         .collect()
 }
 
+fn click_button(app: &mut App, window: Entity, camera: Entity, button: Entity, position: Vec2) {
+    use bevy::camera::RenderTarget;
+
+    let world = app.world_mut();
+    let target = world.get::<RenderTarget>(camera).unwrap().clone();
+    // 输入阶段借测试窗口执行原生拾取，布局与截图仍使用同一相机的离屏图像。
+    *world.get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::Window(WindowRef::Entity(window));
+    world.get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
+    let moved = CursorMoved { window, position, delta: None };
+    world.write_message(moved.clone());
+    world.write_message(WindowEvent::CursorMoved(moved));
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        let event = MouseButtonInput { window, button: MouseButton::Left, state };
+        world.write_message(event);
+        world.write_message(WindowEvent::MouseButtonInput(event));
+        world.run_schedule(First);
+        world.run_schedule(PreUpdate);
+        let released = state == ButtonState::Released;
+        if released {
+            crate::ui::context_help::handle_input_for_test(world);
+        } else {
+            assert_eq!(world.get::<UiInteraction>(button), Some(&UiInteraction::Pressed),
+                "设置控件必须能由正式鼠标命中");
+        }
+        assert_eq!(world.get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), released,
+            "原控件内松开才执行点击");
+        world.run_system_once(handle_settings_input).unwrap();
+    }
+    *world.get_mut::<RenderTarget>(camera).unwrap() = target;
+}
+
 fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAction) {
     // 新分组增加正文长度；真实点击前先将属于常规正文的目标滚入可见区。
     let scroll = {
@@ -100,48 +132,7 @@ fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAc
             .map(|(entity, _, transform)| (entity, transform.translation))
             .unwrap()
     };
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    assert_eq!(
-        app.world().get::<UiInteraction>(button),
-        Some(&UiInteraction::Pressed),
-        "设置选项必须能由正式鼠标命中"
-    );
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert!(!app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), "按下只显示反馈");
-    app.world_mut()
-        .run_system_once(handle_settings_input)
-        .unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert!(app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), "原按钮内松开才执行");
-    app.world_mut().run_system_once(handle_settings_input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
+    click_button(app, window, camera, button, position);
     frames(app, 4);
     if let Some(before) = fixed_before {
         let after = fixed_layout(app);
@@ -202,23 +193,7 @@ fn click_shortcut_help(app: &mut App, window: Entity, camera: Entity, popup: Ent
     app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y += offset;
     frames(app, 3);
     let position = app.world().get::<UiGlobalTransform>(button).unwrap().translation;
-    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
-    let target = app.world().get::<bevy::camera::RenderTarget>(camera).unwrap().clone();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-    app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-    assert_eq!(app.world().get::<UiInteraction>(button), Some(&UiInteraction::Pressed), "帮助问号必须由正式鼠标命中");
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    app.world_mut().run_system_once(handle_settings_input).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
-    app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    crate::ui::context_help::handle_input_for_test(app.world_mut());
-    app.world_mut().run_system_once(handle_settings_input).unwrap();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
+    click_button(app, window, camera, button, position);
     frames(app, 4);
     assert_eq!(app.world().get::<Node>(popup).unwrap().display, Display::Flex);
     assert!(app.world().get::<crate::ui::context_help::ContextHelpMounted>(body).is_some());

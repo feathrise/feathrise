@@ -86,11 +86,8 @@ pub(super) fn settings_panel(build_optimization: bool) -> impl Scene {
                     @page_button("快捷键", EditorSettingsAction::OpenShortcuts, 84.0)
                 ]
             --
-                SettingsBody SettingsGeneralOnly crate::workbench::WorkbenchSettingsBody RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
-                ~{Node {
-                    flex_grow: 1.0, overflow: Overflow::scroll_y(),
-                    ..feathrise_editor_ui::dialog_body_node()
-                }}
+                SettingsBody SettingsGeneralOnly crate::workbench::WorkbenchSettingsBody
+                @settings_scroll_body(Display::Flex)
                 Children [{groups}]
             --
                 @super::shortcuts_scene::shortcut_page()
@@ -114,6 +111,17 @@ pub(super) fn settings_panel(build_optimization: bool) -> impl Scene {
                 ]
             ]
         ]
+    }
+}
+
+pub(super) fn settings_scroll_body(display: Display) -> impl Scene {
+    bsn! {
+        RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
+        // 内边距留在滚动视口内，两页的轨道贴齐面板右侧，行尾按钮仍有间距。
+        ~{Node {
+            display, flex_grow: 1.0, overflow: Overflow::scroll_y(),
+            ..feathrise_editor_ui::dialog_body_node()
+        }}
     }
 }
 
