@@ -19,6 +19,8 @@ fn create_preset(state: &mut SurfacePresetEditorState, workspace: &mut Vegetatio
         // 夹具直接运行输入系统，注册完整宿主通常安装的两个消息读口。
         .add_message::<NumericInputCommitted>()
         .add_message::<SaveSurfacePreset>()
+        .add_message::<feathrise_editor_surface_model::types::OpenSurfaceTexturePicker>()
+        .add_message::<feathrise_editor_surface_model::types::PickedSurfaceTexture>()
         .add_systems(Update, handle_buttons);
     let registry = registry.unwrap();
     app.insert_resource(SurfacePresetRegistry { catalog: registry.catalog.clone(), revision: registry.revision, resolved: registry.resolved.clone(), last_error: None });

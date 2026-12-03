@@ -19,7 +19,9 @@ use bevy::ui::{
     update::propagate_ui_target_cameras,
 };
 use feathrise_editor_surface::SurfaceTexturePreview;
-use feathrise_editor_surface_model::types::SaveSurfacePreset;
+use feathrise_editor_surface_model::types::{
+    OpenSurfaceTexturePicker, PickedSurfaceTexture, SaveSurfacePreset, SurfaceTextureTarget,
+};
 use feathrise_scene_content::{SurfacePresetDescriptor, SurfaceProjection};
 
 const SECTIONS: [SurfaceSection; 3] = [
@@ -191,6 +193,8 @@ pub(super) fn interaction_app(state: SurfacePresetEditorState) -> App {
         });
     app.add_message::<NumericInputCommitted>()
         .add_message::<SaveSurfacePreset>()
+        .add_message::<OpenSurfaceTexturePicker>()
+        .add_message::<PickedSurfaceTexture>()
         .init_resource::<InputFocus>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<crate::authoring::EditorAuthoringSession>()
@@ -275,6 +279,10 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                     .find(|(button, _, _)| button.0 == "地表预设保存")
                     .map(|(_, computed, transform)| transform.translation.x - computed.size().x * 0.5)
                     .unwrap();
+                let (badge_size, badge_pos) = world
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SurfaceDocumentBadge>>()
+                    .single(world).unwrap();
+                assert!(badge_pos.translation.x + badge_size.size().x * 0.5 <= help_left + 1.01);
                 let mut actions = Vec::new();
                 let mut navigation_count = 0;
                 for (button, kind, computed, transform) in world
@@ -297,9 +305,6 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                     );
                     actions.push(button.0);
                     match button.0 {
-                        SurfacePresetAction::Cancel => {
-                            assert!(transform.translation.x + computed.size().x * 0.5 <= help_left + 1.01);
-                        }
                         SurfacePresetAction::Focus(field) => {
                             assert_eq!(field, SurfacePresetField::Label);
                             assert!(computed.size().x <= form_width + 1.01);
@@ -313,12 +318,13 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                     }
                 }
                 assert_eq!(navigation_count, 3);
-                assert!(actions.contains(&SurfacePresetAction::Cancel));
                 assert_eq!(actions.contains(&SurfacePresetAction::Focus(SurfacePresetField::Label)), section == SurfaceSection::Textures);
                 assert_eq!(actions.contains(&SurfacePresetAction::ToggleNormalY), section == SurfaceSection::Material);
-                assert_eq!(actions.contains(&SurfacePresetAction::CycleProjection), section == SurfaceSection::Mapping);
+                for projection in [SurfaceProjection::WorldXz, SurfaceProjection::Triplanar] {
+                    assert_eq!(actions.contains(&SurfacePresetAction::SetProjection(projection)), section == SurfaceSection::Mapping);
+                }
                 for channel in [SurfaceTextureField::BaseColor, SurfaceTextureField::Normal, SurfaceTextureField::ArmHeight] {
-                    for action in [SurfacePresetAction::ApplySelectedAsset(channel), SurfacePresetAction::ClearTexture(channel)] {
+                    for action in [SurfacePresetAction::ChooseTexture(channel), SurfacePresetAction::ClearTexture(channel)] {
                         assert_eq!(actions.contains(&action), section == SurfaceSection::Textures);
                     }
                 }
@@ -538,6 +544,8 @@ fn shared_save_targets_the_active_surface_and_waits_for_its_current_numeric_comm
         .insert_resource(state)
         .add_message::<NumericInputCommitted>()
         .add_message::<SaveSurfacePreset>()
+        .add_message::<OpenSurfaceTexturePicker>()
+        .add_message::<PickedSurfaceTexture>()
         .init_resource::<crate::authoring::SurfaceBrushStroke>()
         .init_resource::<crate::authoring::SurfaceLayerEditTask>()
         .add_systems(Update, (
@@ -679,7 +687,7 @@ fn invalid_pending_number_cannot_hide_its_page_and_valid_input_keeps_ranges() {
 }
 
 #[test]
-fn asset_browsing_remains_explicit_and_preserves_channel_and_format_rules() {
+fn texture_picker_confirm_only_changes_its_original_tab_and_channel() {
     fn paths(descriptor: &SurfacePresetDescriptor) -> [Option<&str>; 3] {
         [
             descriptor.base_color_texture_path.as_deref(),
@@ -703,7 +711,13 @@ fn asset_browsing_remains_explicit_and_preserves_channel_and_format_rules() {
     );
     let mut expected = paths(&before);
     for (index, channel) in [SurfaceTextureField::BaseColor, SurfaceTextureField::Normal, SurfaceTextureField::ArmHeight].into_iter().enumerate() {
-        press(&mut app, SurfacePresetAction::ApplySelectedAsset(channel));
+        press(&mut app, SurfacePresetAction::ChooseTexture(channel));
+        let request = app.world_mut().resource_mut::<Messages<OpenSurfaceTexturePicker>>().drain().last().unwrap();
+        assert_eq!(request.target, SurfaceTextureTarget { tab: 1, field: channel });
+        assert_eq!(request.current_path.as_deref(), expected[index]);
+        assert_eq!(paths(&app.world().resource::<SurfacePresetEditorState>().tabs[0].draft.descriptor), expected);
+        app.world_mut().write_message(PickedSurfaceTexture { target: request.target, path: "textures/new.PNG".into() });
+        app.update();
         expected[index] = Some("textures/new.PNG");
         let state = app.world().resource::<SurfacePresetEditorState>();
         assert_eq!(paths(&state.tabs[0].draft.descriptor), expected);
@@ -713,13 +727,13 @@ fn asset_browsing_remains_explicit_and_preserves_channel_and_format_rules() {
         let state = app.world().resource::<SurfacePresetEditorState>();
         assert_eq!(paths(&state.tabs[0].draft.descriptor), expected);
     }
-    app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .selected_asset = Some("gltf/not-an-image.glb".into());
-    press(
-        &mut app,
-        SurfacePresetAction::ApplySelectedAsset(SurfaceTextureField::BaseColor),
-    );
+    for (tab, path) in [(2, "textures/new.PNG"), (1, "gltf/not-an-image.glb")] {
+        app.world_mut().write_message(PickedSurfaceTexture {
+            target: SurfaceTextureTarget { tab, field: SurfaceTextureField::BaseColor },
+            path: path.into(),
+        });
+    }
+    app.update();
     let state = app.world().resource::<SurfacePresetEditorState>();
     assert!(
         state.tabs[0]
@@ -788,7 +802,7 @@ fn both_status_locations_survive_adoption_edges() {
 }
 
 #[test]
-fn header_close_retains_dirty_confirmation_and_busy_guard() {
+fn tab_close_and_projection_choices_respect_the_save_gate() {
     let mut state = state(SurfaceSection::Mapping, true);
     state.tabs[0].draft.descriptor.metallic = 0.2;
     let mut app = interaction_app(state);
@@ -801,8 +815,8 @@ fn header_close_retains_dirty_confirmation_and_busy_guard() {
         tab_id: Some(1),
         message: "等待采用".into(),
     });
-    press(&mut app, SurfacePresetAction::Cancel);
-    press(&mut app, SurfacePresetAction::CycleProjection);
+    press(&mut app, SurfacePresetAction::CloseTab(1));
+    press(&mut app, SurfacePresetAction::SetProjection(SurfaceProjection::Triplanar));
     assert_eq!(
         app.world().resource::<SurfacePresetEditorState>().tabs[0].draft.descriptor.projection,
         SurfaceProjection::WorldXz
@@ -817,11 +831,15 @@ fn header_close_retains_dirty_confirmation_and_busy_guard() {
     app.world_mut()
         .resource_mut::<SurfacePresetEditorState>()
         .adoption = None;
-    press(&mut app, SurfacePresetAction::Cancel);
+    for mode in [SurfaceProjection::Triplanar, SurfaceProjection::Triplanar, SurfaceProjection::WorldXz] {
+        press(&mut app, SurfacePresetAction::SetProjection(mode));
+        assert_eq!(app.world().resource::<SurfacePresetEditorState>().tabs[0].draft.descriptor.projection, mode);
+    }
+    press(&mut app, SurfacePresetAction::CloseTab(1));
     let state = app.world().resource::<SurfacePresetEditorState>();
     assert_eq!(state.tabs.len(), 1);
     assert!(state.tabs[0].close_confirmation);
-    press(&mut app, SurfacePresetAction::Cancel);
+    press(&mut app, SurfacePresetAction::CloseTab(1));
     assert!(
         app.world()
             .resource::<SurfacePresetEditorState>()

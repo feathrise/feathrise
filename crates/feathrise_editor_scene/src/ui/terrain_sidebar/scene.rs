@@ -5,6 +5,7 @@ use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::prelude::*;
 use bevy::text::FontSourceTemplate;
 use bevy::ui::RelativeCursorPosition;
+use feathrise_editor_surface_model::{scene::surface_preset_button, types::SurfacePresetAction};
 
 use super::{components::*, resources::TerrainSidebarPage};
 use crate::components::{
@@ -14,6 +15,7 @@ use crate::components::{
 use crate::types::{EditorAction, EditorTool};
 use crate::ui::scene::FONT_PATH;
 use crate::ui::context_help::section_header as help_header;
+use crate::ui::scene_inspector::SelectedSurfacePreset;
 use crate::ui::status_bar::PanelStatusText;
 use crate::ui::surface_layers::surface_authoring_panel;
 use crate::ui::surface_preset_editor::{surface_preset_feedback, surface_preset_panel};
@@ -64,6 +66,22 @@ fn tool(label: &str, action: EditorAction, tool: EditorTool) -> impl Scene {
             Text(label) @feathrise_editor_ui::localization::label_scene(label)
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_PRIMARY)
+        ]
+    }
+}
+
+fn selected_surface_preset() -> impl Scene {
+    bsn! {
+        SelectedSurfacePreset
+        Node { display: Display::None, width: percent(100), align_items: AlignItems::Center, column_gap: px(5), flex_shrink: 0.0 }
+        Children [
+            Node { flex_basis: percent(62), min_width: px(0) }
+            Text("")
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+            TextColor(colors::TEXT_VALUE)
+            TextLayout::linebreak(LineBreak::AnyCharacter)
+            --
+            @surface_preset_button("编辑预设", SurfacePresetAction::EditLayerPreset)
         ]
     }
 }
@@ -170,6 +188,7 @@ pub(crate) fn terrain_tools_panel() -> impl Scene {
                                 BorderColor::all(colors::COPPER_BORDER_WEAK)
                                 Children [
                                     @help_header("当前场景", "选择预设后新建图层，切到编辑模式绘制；Shift擦除。删除场景图层不会删除全局预设。")--
+                                    @selected_surface_preset()--
                                     @surface_authoring_panel()--
 
                                         SceneEditorSurfaceText

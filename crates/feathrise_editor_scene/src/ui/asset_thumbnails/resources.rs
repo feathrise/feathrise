@@ -43,7 +43,8 @@ pub(super) struct ThumbnailState {
     pub identity: Option<WindowKey>,
     pub last_catalog: Option<WindowKey>,
     pub epoch: u64,
-    pub paths: Vec<String>, // 永远只含当前页，最多十二项。
+    pub paths: Vec<String>, // 当前可见卡片与作者预设的预览需求。
+    pub explicit_textures: Vec<String>, // 可用缓存不足时，作者槽位优先于普通浏览卡片。
     pub inspection: Option<Task<InspectionResult>>,
     pub inspect_after: f64,
     pub cache: HashMap<String, CacheEntry>,
@@ -61,18 +62,22 @@ impl ThumbnailState {
         self.visual_revision = self.visual_revision.wrapping_add(1);
     }
 
-    /// 至多淘汰一个非窗口快照；超高窗口也不能以保护所有可见项为由突破64张预算。
-    /// 无空位时保留原类型占位，后续滚动改变保护窗口后再按原需求加载，不截断目录条目。
+    /// 优先淘汰非窗口快照，当前作者槽位还可从普通可见卡片中腾出位置。
     pub fn make_room(&mut self, path: &str) -> bool {
         if self.cache.contains_key(path) || self.cache.len() < super::constants::CACHE_CAPACITY {
             return true;
         }
+        let for_texture_slot = self.explicit_textures.iter().any(|key| key == path);
         let oldest = self
             .cache
             .iter()
-            .filter(|(key, _)| !self.paths.contains(key))
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(key, _)| key.clone());
+            .filter_map(|(key, entry)| {
+                let visible = self.paths.contains(key);
+                (!visible || (for_texture_slot && !self.explicit_textures.contains(key)))
+                    .then_some((visible, entry.used, key))
+            })
+            .min_by_key(|(visible, used, _)| (*visible, *used))
+            .map(|(_, _, key)| key.clone());
         if let Some(oldest) = oldest {
             self.cache.remove(&oldest);
             self.reload_paths.remove(&oldest);

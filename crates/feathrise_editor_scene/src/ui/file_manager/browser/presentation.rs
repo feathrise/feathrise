@@ -15,6 +15,7 @@ use crate::ui::{
 use bevy::prelude::*;
 use feathrise_editor_core::AssetBrowserViewMode;
 use feathrise_editor_project_browser_model::AssetTypeFilter;
+use feathrise_editor_surface_model::components::SurfaceTextureThumbnail;
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction, localization::EditorLocale};
 use feathrise_scene_content::SceneAssetKind;
 use std::collections::HashMap;
@@ -142,6 +143,9 @@ pub(super) fn sync_rows(
             .unwrap_or(SceneAssetKind::Unsupported);
         let hint = (thumbnail && !entry.directory).then(|| {
             if !ready && matches!(kind, SceneAssetKind::Scene | SceneAssetKind::Texture) && session.assets {
+                if window.surface_texture_target().is_some() && path.is_some_and(|path| thumbnails.failed(path)) {
+                    return if english { "Preview unavailable" } else { "预览不可用" };
+                }
                 return if english { "Preparing preview…" } else { "正在生成预览…" };
             }
             match kind {
@@ -249,10 +253,27 @@ pub(super) fn sync_rows(
 pub(super) fn demand(
     files: Res<FileManagerState>,
     browsers: Res<BrowserSessions>,
+    surface_textures: Query<&SurfaceTextureThumbnail>,
     mut demand: ResMut<SharedThumbnailDemand>,
 ) {
     let mut items = Vec::new();
+    let mut explicit_textures = Vec::new();
     if !files.suspended {
+        // 先请求当前预设的三个槽位，与选图窗口复用同一路径缓存和后台预算。
+        for thumbnail in &surface_textures {
+            if !explicit_textures.contains(&thumbnail.path) {
+                explicit_textures.push(thumbnail.path.clone());
+            }
+        }
+        // 用户单选候选后，允许原预算内的大文件与已写入槽位的纹理走同一检查和烘焙队列。
+        if let Some(path) = files.focused.and_then(|id| files.active(id))
+            .filter(|window| !window.minimized && !window.loading)
+            .and_then(|window| browsers.picker_image(window))
+            && !explicit_textures.iter().any(|key| key == path)
+        {
+            explicit_textures.push(path.to_owned());
+        }
+        items.extend(explicit_textures.iter().cloned().map(|path| (path, SceneAssetKind::Texture)));
         'windows: for window in files
             .windows
             .iter()
@@ -288,7 +309,42 @@ pub(super) fn demand(
             }
         }
     }
-    demand.replace(items);
+    demand.replace(items, explicit_textures);
+}
+
+pub(super) fn sync_surface_textures(
+    thumbnails: SharedThumbnails,
+    images: Res<Assets<Image>>,
+    mut slots: Query<(&SurfaceTextureThumbnail, &mut ImageNode, &mut Node)>,
+    mut placeholders: Query<(&mut Text, &mut Node), Without<SurfaceTextureThumbnail>>,
+) {
+    for (slot, mut image, mut node) in &mut slots {
+        let ready = thumbnails.image(&slot.path).and_then(|handle| {
+            let size = feathrise_editor_ui::image_preview::flat_size(images.get(&handle)?).ok()?;
+            Some((handle, size))
+        });
+        if let Ok((mut label, mut placeholder)) = placeholders.get_mut(slot.placeholder) {
+            let display = if ready.is_some() { Display::None } else { Display::Flex };
+            if placeholder.display != display { placeholder.display = display; }
+            if ready.is_none() {
+                let message = if thumbnails.failed(&slot.path) { "无预览" } else { "载入中" };
+                if label.as_str() != message { label.0 = message.to_owned(); }
+            }
+        }
+        if let Some((handle, size)) = ready {
+            let size = size * (SurfaceTextureThumbnail::SIZE / size.max_element());
+            if image.image != handle { image.image = handle; }
+            let (width, height) = (Val::Px(size.x), Val::Px(size.y));
+            if node.width != width || node.height != height {
+                node.width = width;
+                node.height = height;
+            }
+            if node.display != Display::Flex { node.display = Display::Flex; }
+        } else {
+            if image.image != Handle::default() { image.image = Handle::default(); }
+            if node.display != Display::None { node.display = Display::None; }
+        }
+    }
 }
 
 pub(super) fn sync_toolbar(

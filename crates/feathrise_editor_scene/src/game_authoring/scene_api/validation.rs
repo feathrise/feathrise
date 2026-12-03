@@ -14,6 +14,10 @@ pub use crate::{
     viewport::modes::ViewportMode,
 };
 
+pub use crate::standalone::author_workflow_validation::{
+    advance_surface_comparison, begin_surface_comparison, install_surface_comparison,
+};
+
 /// 返回当前真实存在、已布局且未禁用的动作按钮，不在验收中临时生成动作实体。
 pub fn action_button(world: &mut World, action: EditorAction) -> Option<Entity> {
     world

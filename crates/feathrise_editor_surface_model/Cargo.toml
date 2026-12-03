@@ -9,4 +9,5 @@ license = "MIT OR Apache-2.0"
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_ui = { workspace = true }
+feathrise_environment = { workspace = true, features = ["terrain-surface"] }
 feathrise_scene_content = { workspace = true }

@@ -1,4 +1,4 @@
-//! 中央地表工作台：共享标签中的文档页头、分区参数和实时平铺示意。
+//! 中央地表工作台：共享标签中的文档页头、分区参数和实时坡面预览。
 
 use bevy::prelude::*;
 
@@ -169,14 +169,6 @@ fn header(
                         ..default()
                     },
                 ));
-                action_button(
-                    actions,
-                    font,
-                    "关闭标签",
-                    SurfacePresetAction::Cancel,
-                    SurfaceButtonKind::Ordinary,
-                    false,
-                );
             });
             header.spawn((
                 SurfacePresetStatusText,

@@ -125,7 +125,7 @@ pub(super) fn advance_model_catalog(
     primitive_meshes: Res<Assets<Mesh>>,  // 根依赖采用后常数次读取每个primitive的顶点布局。
     mut state: ResMut<AssetPreviewState>, // 只有推进时才修改当前模型会话。
 ) {
-    if state.external_constructed || state.embedded_model.is_some() {
+    if state.external_constructed || state.embedded_model.is_some() || state.embedded_root.is_some() {
         return;
     } // 应用组合根的完整依赖已由来源后台验证，不重复枚举GLB子资产。
     let Some((phase, handle)) = state
@@ -196,7 +196,7 @@ pub(super) fn invalidate_model_hot_reload(
     mut navigation: ResMut<AssetPreviewNavigation>,  // 新几何不能继承旧中心和缩放。
     mut scene_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 换代过程禁止显示混合内容。
 ) {
-    if state.external_constructed || state.embedded_model.is_some() {
+    if state.external_constructed || state.embedded_model.is_some() || state.embedded_root.is_some() {
         roots.clear();
         meshes.clear();
         return;

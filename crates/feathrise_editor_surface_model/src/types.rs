@@ -1,7 +1,7 @@
 //! PBR 地表预设的草稿、动作、任务结果与固定回显缓存，不定义 ECS 组件或资源。
 
 use bevy::prelude::Message;
-use feathrise_scene_content::SurfacePresetDescriptor;
+use feathrise_scene_content::{SurfacePresetDescriptor, SurfaceProjection};
 
 #[derive(Default)]
 pub struct SurfaceListCache {
@@ -50,6 +50,8 @@ pub struct SurfaceTab {
     pub section: SurfaceSection, // 分区属于文档会话，不参与脏标记、目录或场景保存。
     pub preview_grid_visible: bool, // 平铺示意的格线只影响当前标签。
     pub close_confirmation: bool,
+    /// 由场景属性打开的标签关闭后，让出中央工作区给原场景。
+    pub return_to_scene: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,18 +96,43 @@ pub enum SurfacePresetAction {
     SelectPreset(usize),
     Create,
     EditSelected,
+    EditLayerPreset,
     EditTextureScale,
     DeleteSelected,
     ActivateTab(u64),
     CloseTab(u64),
     Section(SurfaceSection),
     Focus(SurfacePresetField),
-    ApplySelectedAsset(SurfaceTextureField),
+    ChooseTexture(SurfaceTextureField),
     ClearTexture(SurfaceTextureField),
     ToggleNormalY,
-    CycleProjection,
+    SetProjection(SurfaceProjection),
     TogglePreviewGrid,
-    Cancel,
+}
+
+/// 文件窗的候选只归属打开它的标签和纹理槽。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceTextureTarget {
+    pub tab: u64,
+    pub field: SurfaceTextureField,
+}
+
+#[derive(Message)]
+pub struct OpenSurfaceTexturePicker {
+    pub target: SurfaceTextureTarget,
+    pub current_path: Option<String>,
+}
+
+#[derive(Message)]
+pub struct PickedSurfaceTexture {
+    pub target: SurfaceTextureTarget,
+    pub path: String,
+}
+
+pub fn is_surface_texture_path(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["png", "jpg", "jpeg"].iter().any(|allowed| extension.eq_ignore_ascii_case(allowed))
+    })
 }
 
 /// 公共工具栏冻结按下时的标签身份，地表在本帧字段收口后核对活动标签。

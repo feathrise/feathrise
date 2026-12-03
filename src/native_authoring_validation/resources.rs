@@ -26,6 +26,8 @@ pub(crate) struct NativeAuthoringValidation {
     pub(super) layout_capture: Option<LayoutCapture>,
     #[cfg(feature = "validation")]
     pub(super) surface_tree_startup: Option<SurfaceTreeStartup>,
+    #[cfg(feature = "validation")]
+    pub(super) surface_paint: bool,
     pub(super) started: Instant,
     pub(super) phase_frames: u16,
 }

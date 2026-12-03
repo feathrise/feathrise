@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::{FileDirectory, FileSources};
 pub(crate) use feathrise_editor_project_browser_model::file_operations::FileEntry;
+use feathrise_editor_surface_model::types::SurfaceTextureTarget;
 use std::{path::{Component, Path, PathBuf}, sync::Arc};
 
 pub(super) const FILE_ROW_SLOTS: usize = 64;
@@ -46,6 +47,13 @@ impl FileWindow {
 
     pub(super) fn is_glb_picker(&self) -> bool { matches!(&self.picker, Some(FilePicker::Glb(_))) }
 
+    pub(crate) fn surface_texture_target(&self) -> Option<SurfaceTextureTarget> {
+        match self.picker.as_ref()? {
+            FilePicker::SurfaceTexture { target, .. } => Some(*target),
+            _ => None,
+        }
+    }
+
     pub(crate) fn relink_missing(&self) -> Option<&str> {
         match self.picker.as_ref()? { FilePicker::Relink { missing, .. } => Some(missing), _ => None }
     }
@@ -62,7 +70,7 @@ impl FileWindow {
         Some(match self.picker.as_ref()? {
             FilePicker::Animation(picker) => &picker.target.asset_root,
             FilePicker::Glb(root) => root,
-            FilePicker::Relink { root, .. } => root,
+            FilePicker::Relink { root, .. } | FilePicker::SurfaceTexture { root, .. } => root,
         })
     }
 
@@ -141,6 +149,7 @@ pub(super) enum FilePicker {
     Animation(AnimationPicker),
     Glb(PathBuf),
     Relink { root: PathBuf, missing: String },
+    SurfaceTexture { root: PathBuf, target: SurfaceTextureTarget },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -15,7 +15,7 @@ pub(super) use scene::{
 pub(crate) use systems::sync_scene_inspector;
 pub(crate) use components::SelectedToolProperties;
 pub(crate) use types::SelectedToolPropertiesKind;
-pub(crate) use selected_tool_properties::sync_selected_tool_properties;
+pub(crate) use selected_tool_properties::{SelectedSurfacePreset, sync_selected_tool_properties};
 
 #[cfg(test)]
 pub(crate) use selected_tool_properties::{set_selected_tool_properties_fixture, install_selected_tool_properties_snapshot_presentation};

@@ -19,12 +19,16 @@ use super::types::{
 };
 use crate::helpers::set_ime_enabled;
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
-use feathrise_editor_surface_model::{host::SurfaceEditorHost, system_params::*};
+use feathrise_editor_surface_model::{
+    host::SurfaceEditorHost, system_params::*,
+    types::{OpenSurfaceTexturePicker, SurfaceTextureTarget, is_surface_texture_path},
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_buttons(
     editor: &mut dyn SurfaceEditorHost,
     workspace: &mut PresetWorkspaceState,
+    layer_preset: Option<(Entity, &str)>,
     params: ButtonsParams,
 ) {
     let ButtonsParams {
@@ -37,6 +41,8 @@ pub(crate) fn handle_buttons(
         mut numeric_refresh_pending,
         mut invalid_numeric_click,
         mut save_requests,
+        mut texture_picker,
+        mut picked_textures,
         numeric,
         scrub,
         mouse,
@@ -49,6 +55,7 @@ pub(crate) fn handle_buttons(
     if !editor.is_open() {
         numeric_commits.clear();
         save_requests.clear();
+        picked_textures.clear();
         *numeric_refresh_pending = false;
         *invalid_numeric_click = None;
         return;
@@ -115,16 +122,23 @@ pub(crate) fn handle_buttons(
             continue;
         }
         let action = button.0;
+        let layer_preset_id = if action == SurfacePresetAction::EditLayerPreset {
+            let Some((target, id)) = layer_preset else { continue; };
+            if entity != target || workspace.active_tab != PresetWorkspaceTab::Scene {
+                continue;
+            }
+            Some(id)
+        } else {
+            None
+        };
         if state.busy() && matches!(action,
-            SurfacePresetAction::Focus(_) | SurfacePresetAction::ApplySelectedAsset(_)
+            SurfacePresetAction::Focus(_) | SurfacePresetAction::ChooseTexture(_)
             | SurfacePresetAction::ClearTexture(_) | SurfacePresetAction::ToggleNormalY
-            | SurfacePresetAction::CycleProjection
+            | SurfacePresetAction::SetProjection(_)
         ) {
             continue; // 保存快照尚未完成采用，保持所有参数与名称处于只读状态。
         }
-        if invalid_input.is_some() && !matches!(
-            action, SurfacePresetAction::Cancel | SurfacePresetAction::CloseTab(_)
-        ) {
+        if invalid_input.is_some() && !matches!(action, SurfacePresetAction::CloseTab(_)) {
             continue; // 被拒绝的失焦同时点击分区时，挡住原按压的松手动作。
         }
         if matches!(
@@ -145,10 +159,8 @@ pub(crate) fn handle_buttons(
         if !matches!(action, SurfacePresetAction::DeleteSelected) {
             state.delete_confirmation_id = None;
         }
-        if !matches!(
-            action,
-            SurfacePresetAction::Cancel | SurfacePresetAction::CloseTab(_)
-        ) && let Err(error) = commit_action_input(
+        if !matches!(action, SurfacePresetAction::CloseTab(_))
+            && let Err(error) = commit_action_input(
             &mut state, workspace, &mut windows, fields.single().ok(), guard.block_shortcuts,
         )
         {
@@ -164,11 +176,13 @@ pub(crate) fn handle_buttons(
         } // 验证成功或取消后才释放焦点，错误继续保留名称编辑。
         let result = dispatch_action(
             action,
+            layer_preset_id,
             &mut state,
             workspace,
             editor,
             registry.as_deref(),
             &mut windows,
+            &mut texture_picker,
         );
         if let Err(error) = result {
             state.status = error;
@@ -184,6 +198,15 @@ pub(crate) fn handle_buttons(
         editor.set_status(state.status.clone());
     }
     let active = workspace.active_tab;
+    for choice in picked_textures.read() {
+        // 确认来自文件窗，仍须核对当前纹理页和冻结的标签，避免切页或保存时串入别的草稿。
+        if state.texture_picker_tab(active) == Some(choice.target.tab)
+            && is_surface_texture_path(std::path::Path::new(&choice.path))
+            && set_texture(&mut state, workspace, choice.target.field, Some(choice.path.clone())).is_ok()
+        {
+            editor.set_status(state.status.clone());
+        }
+    }
     let input_pending = [
         numeric.as_ref().and_then(|input| input.entity),
         scrub.as_ref().and_then(|input| input.entity),
@@ -239,21 +262,26 @@ pub(crate) fn handle_buttons(
 #[allow(clippy::too_many_arguments)]
 fn dispatch_action(
     action: SurfacePresetAction,
+    layer_preset_id: Option<&str>,
     state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
     editor: &mut dyn SurfaceEditorHost,
     registry: Option<&SurfacePresetRegistry>,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
+    texture_picker: &mut MessageWriter<OpenSurfaceTexturePicker>,
 ) -> Result<(), String> {
     match action {
         SurfacePresetAction::SelectPreset(index) => select_preset(index, state, editor, registry),
         SurfacePresetAction::Create => create_preset(state, workspace, registry),
         SurfacePresetAction::EditSelected | SurfacePresetAction::EditTextureScale => {
-            edit_selected(state, workspace, editor, registry)?;
+            edit_preset(state, workspace, registry, editor.selected_preset(), false)?;
             if action == SurfacePresetAction::EditTextureScale {
                 switch_section(state, workspace, SurfaceSection::Mapping)?;
             }
             Ok(())
+        }
+        SurfacePresetAction::EditLayerPreset => {
+            edit_preset(state, workspace, registry, layer_preset_id, true)
         }
         SurfacePresetAction::DeleteSelected => delete_selected(state, editor, registry),
         SurfacePresetAction::ActivateTab(id) => activate_tab(state, workspace, id, windows),
@@ -263,11 +291,19 @@ fn dispatch_action(
         SurfacePresetAction::Section(section) => switch_section(state, workspace, section),
         SurfacePresetAction::Focus(SurfacePresetField::Label) => focus_name(state, workspace, windows),
         SurfacePresetAction::Focus(_) => Err("数字字段由公共滑块接收输入".to_owned()),
-        SurfacePresetAction::ApplySelectedAsset(kind) => {
-            set_texture(state, workspace, editor, kind, false)
+        SurfacePresetAction::ChooseTexture(field) => {
+            let Some(tab) = state.texture_picker_tab(workspace.active_tab) else {
+                return Ok(());
+            };
+            let draft = state.active_draft_mut(workspace.active_tab).expect("已核对活动纹理标签");
+            texture_picker.write(OpenSurfaceTexturePicker {
+                target: SurfaceTextureTarget { tab, field },
+                current_path: texture_slot(&mut draft.descriptor, field).clone(),
+            });
+            Ok(())
         }
         SurfacePresetAction::ClearTexture(kind) => {
-            set_texture(state, workspace, editor, kind, true)
+            set_texture(state, workspace, kind, None)
         }
         SurfacePresetAction::ToggleNormalY => {
             let draft = state
@@ -277,15 +313,14 @@ fn dispatch_action(
             touch(state, workspace);
             Ok(())
         }
-        SurfacePresetAction::CycleProjection => {
+        SurfacePresetAction::SetProjection(mode) => {
             let draft = state
                 .active_draft_mut(workspace.active_tab)
                 .ok_or_else(|| "请先打开一个地表预设标签".to_owned())?;
-            draft.descriptor.projection = match draft.descriptor.projection {
-                SurfaceProjection::WorldXz => SurfaceProjection::Triplanar,
-                SurfaceProjection::Triplanar => SurfaceProjection::WorldXz,
-            };
-            touch(state, workspace);
+            if draft.descriptor.projection != mode {
+                draft.descriptor.projection = mode;
+                touch(state, workspace);
+            }
             Ok(())
         }
         SurfacePresetAction::TogglePreviewGrid => {
@@ -297,12 +332,6 @@ fn dispatch_action(
             tab.preview_grid_visible = !tab.preview_grid_visible;
             touch(state, workspace); // 格线只更新当前文档视图，不推进作者草稿。
             Ok(())
-        }
-        SurfacePresetAction::Cancel => {
-            let PresetWorkspaceTab::Surface(id) = workspace.active_tab else {
-                return Err("当前是场景或植被预设标签".to_owned());
-            };
-            close_tab(state, workspace, id, windows, editor.fallback_tab())
         }
     }
 }
@@ -372,23 +401,22 @@ fn create_preset(
     let id = state.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, descriptor));
     workspace.active_tab = PresetWorkspaceTab::Surface(id);
     touch(state, workspace);
-    state.status = "已打开新 PBR 地表标签，可在资产浏览器选择源图".to_owned();
+    state.status = "已打开新 PBR 地表标签，可在「资料与纹理」选择源图".to_owned();
     Ok(())
 }
 
-fn edit_selected(
+fn edit_preset(
     state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
-    editor: &dyn SurfaceEditorHost,
     registry: Option<&SurfacePresetRegistry>,
+    id: Option<&str>,
+    from_layer: bool,
 ) -> Result<(), String> {
     if state.busy() {
         return Err("地表目录任务进行中，暂不能编辑".to_owned());
     }
     let registry = registry.ok_or_else(|| "PBR 地表预设目录尚未加载".to_owned())?;
-    let id = editor
-        .selected_preset()
-        .ok_or_else(|| "请先点击左栏一个地表预设".to_owned())?;
+    let id = id.ok_or_else(|| "请先点击左栏一个地表预设".to_owned())?;
     let preset = registry
         .resolve(id)
         .ok_or_else(|| format!("所选地表预设{id}已不存在"))?
@@ -400,6 +428,10 @@ fn edit_selected(
         },
         preset,
     ));
+    if from_layer && let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+        // 已打开的同 ID 草稿也保留本次场景入口的关闭去向。
+        tab.return_to_scene = true;
+    }
     workspace.active_tab = PresetWorkspaceTab::Surface(tab_id);
     touch(state, workspace);
     state.status = format!("已在中央打开“{label}”完整 PBR 编辑标签");
@@ -491,12 +523,12 @@ fn close_tab(
     let active = workspace.active_tab == PresetWorkspaceTab::Surface(id);
     let closed = state.tabs.remove(index);
     if active {
-        workspace.active_tab = state
-            .tabs
-            .get(index.saturating_sub(1))
-            .map(|tab| PresetWorkspaceTab::Surface(tab.id))
-            .or(Some(fallback))
-            .unwrap_or(PresetWorkspaceTab::Scene);
+        workspace.active_tab = if closed.return_to_scene {
+            PresetWorkspaceTab::Scene
+        } else {
+            state.tabs.get(index.saturating_sub(1))
+                .map_or(fallback, |tab| PresetWorkspaceTab::Surface(tab.id))
+        };
     }
     state.status = format!("已关闭“{}”地表预设标签", closed.draft.descriptor.label);
     touch(state, workspace);
@@ -521,36 +553,31 @@ fn focus_name(
 fn set_texture(
     state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
-    editor: &dyn SurfaceEditorHost,
     kind: SurfaceTextureField,
-    clear: bool,
+    value: Option<String>,
 ) -> Result<(), String> {
-    let value = if clear {
-        None
-    } else {
-        let path = editor
-            .selected_asset()
-            .ok_or_else(|| "请先在资产浏览器选择 PNG/JPG/JPEG 贴图".to_owned())?;
-        let extension = path.rsplit_once('.').map(|(_, extension)| extension);
-        if !extension.is_some_and(|extension| {
-            ["png", "jpg", "jpeg"]
-                .iter()
-                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-        }) {
-            return Err("PBR 作者源只接受可后台解码的 PNG/JPG/JPEG".to_owned());
-        }
-        Some(path.to_owned())
-    };
     let draft = state
         .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "请先打开一个地表预设标签".to_owned())?;
-    match kind {
-        SurfaceTextureField::BaseColor => draft.descriptor.base_color_texture_path = value,
-        SurfaceTextureField::Normal => draft.descriptor.normal_texture_path = value,
-        SurfaceTextureField::ArmHeight => draft.descriptor.arm_height_texture_path = value,
+    let slot = texture_slot(&mut draft.descriptor, kind);
+    if *slot != value {
+        *slot = value;
+        state.status = if slot.is_some() {
+            "图片已写入当前草稿，通过顶栏保存后应用".to_owned()
+        } else {
+            "已清空当前纹理通道，使用内部中性回退".to_owned()
+        };
+        touch(state, workspace);
     }
-    touch(state, workspace);
     Ok(())
+}
+
+fn texture_slot(descriptor: &mut SurfacePresetDescriptor, kind: SurfaceTextureField) -> &mut Option<String> {
+    match kind {
+        SurfaceTextureField::BaseColor => &mut descriptor.base_color_texture_path,
+        SurfaceTextureField::Normal => &mut descriptor.normal_texture_path,
+        SurfaceTextureField::ArmHeight => &mut descriptor.arm_height_texture_path,
+    }
 }
 
 pub(crate) fn handle_text_input(
@@ -679,7 +706,7 @@ fn number_slot(descriptor: &mut SurfacePresetDescriptor, field: SurfacePresetFie
 
 const INVALID_TILE_METERS: &str = "平铺尺寸须为大于 0 的有限米数";
 
-fn commit_number(
+pub(super) fn commit_number(
     descriptor: &mut SurfacePresetDescriptor,
     field: SurfacePresetField,
     value: f32,

@@ -43,17 +43,27 @@ impl SurfacePresetEditorState {
     /// 只读原任务和采用门；冻结对象不随标签切换变化，也不把落盘当作最终成功。
     pub fn save_feedback_task(&self) -> Option<String> {
         let target = self.save_feedback_target.as_ref()?;
-        let phase = if self.write_task.is_some() {
-            "后台处理中"
-        } else if self.adoption.is_some() {
-            "等待运行时目录采用"
-        } else {
-            return None;
-        };
+        let phase = self.save_feedback_phase()?;
         Some(format!(
             "地表预设“{}” [{}] · {phase}",
             target.label, target.id
         ))
+    }
+
+    /// 公共保存按钮和状态栏读取同一个任务目标与采用门，删除任务没有保存目标。
+    pub fn saving_preset(&self, id: &str) -> bool {
+        self.save_feedback_target.as_ref().is_some_and(|target| target.id.as_ref() == id)
+            && self.save_feedback_phase().is_some()
+    }
+
+    fn save_feedback_phase(&self) -> Option<&'static str> {
+        if self.write_task.is_some() {
+            Some("后台处理中")
+        } else if self.adoption.is_some() {
+            Some("等待运行时目录采用")
+        } else {
+            None
+        }
     }
 
     pub fn record_save_warning(
@@ -137,6 +147,15 @@ impl SurfacePresetEditorState {
             .map(|tab| &tab.draft)
     }
 
+    pub fn texture_picker_tab(&self, active: PresetWorkspaceTab) -> Option<u64> {
+        if self.busy() {
+            return None;
+        }
+        self.tabs.iter().find(|tab| {
+            active == PresetWorkspaceTab::Surface(tab.id) && tab.section == SurfaceSection::Textures
+        }).map(|tab| tab.id)
+    }
+
     pub fn active_draft_mut(&mut self, active: PresetWorkspaceTab) -> Option<&mut SurfaceDraft> {
         let PresetWorkspaceTab::Surface(id) = active else {
             return None;
@@ -175,6 +194,7 @@ impl SurfacePresetEditorState {
             section: SurfaceSection::default(),
             preview_grid_visible: true,
             close_confirmation: false,
+            return_to_scene: false,
         });
         self.touch_ui();
         id

@@ -13,6 +13,10 @@ pub struct ProjectLaunchLabel;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct PresetWorkspaceDynamicRoot;
 
+/// 正文中的公共资产画布宿主。正文重建前，工作区会先停放画布。
+#[derive(Component)]
+pub struct EmbeddedPreviewHost;
+
 /// 中央植被预设详细页的独立滚动视口；场景标签活动时该页退出布局。
 #[derive(Component, Clone, Copy, Default)]
 pub struct SceneEditorPresetWorkspaceScroll;

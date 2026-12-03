@@ -10,6 +10,7 @@ pub(super) struct PresetSaveStatus {
     pub(super) tab: PresetWorkspaceTab,
     pub(super) busy_reason: Option<&'static str>,
     pub(super) dirty: bool,
+    pub(super) saving: bool,
 }
 
 #[derive(Default)]
@@ -38,6 +39,12 @@ impl EditorActionAvailability {
             self.current_scene && !self.other_workspace && self.scene_dirty,
             WeightCommandStatus::dirty,
         )
+    }
+
+    pub(in crate::ui) fn surface_save_in_progress(&self) -> bool {
+        self.preset.as_ref().is_some_and(|preset| {
+            matches!(preset.tab, PresetWorkspaceTab::Surface(_)) && preset.saving
+        })
     }
 
     pub(in crate::ui) fn uses_weight_context(&self, action: EditorAction) -> bool {

@@ -7,6 +7,7 @@ mod capture;
 mod drive;
 mod pointer;
 mod resources;
+mod surface_comparison;
 mod types;
 
 use bevy::prelude::*;
@@ -22,12 +23,36 @@ pub(super) fn install(app: &mut App) {
     {
         return;
     }
+    install_pointer(app);
+}
+
+fn install_pointer(app: &mut App) {
     app.init_resource::<TerrainWorkflow>().add_systems(
         Update,
         pointer::inject
             .in_set(crate::SceneEditorSystemSet::Cursor)
             .before(crate::viewport::sync_editor_viewport_camera),
     );
+}
+
+/// 在宿主完成独占目录核验后复用原雕刻和原地表拖动，无需启动整套作者保存夹具。
+#[cfg(feature = "validation")]
+pub fn install_surface_comparison(app: &mut App) {
+    if !app.world().contains_resource::<TerrainWorkflow>() {
+        install_pointer(app);
+    }
+}
+
+#[cfg(feature = "validation")]
+pub fn begin_surface_comparison(world: &mut World) -> Result<(), String> {
+    begin(world)?;
+    world.resource_mut::<TerrainWorkflow>().surface_comparison = true;
+    Ok(())
+}
+
+#[cfg(feature = "validation")]
+pub fn advance_surface_comparison(world: &mut World) -> Option<Result<serde_json::Value, String>> {
+    advance(world)
 }
 
 pub(super) fn begin(world: &mut World) -> Result<(), String> {
@@ -79,6 +104,11 @@ pub(super) fn advance(world: &mut World) -> Option<Result<serde_json::Value, Str
             return None;
         }
         if state.phase == Phase::Complete {
+            if let Some(mut comparison) = state.compare_proof.clone() {
+                comparison["strokes"] = serde_json::json!(state.proofs);
+                comparison["surface_layer_id"] = serde_json::json!(state.surface_layer);
+                return Some(Ok(comparison));
+            }
             return Some(Ok(serde_json::json!({
                 "complete": true,
                 "input": "original ECS pointer/button actions; physical mouse not exercised",

@@ -2,6 +2,7 @@
 
 use super::types::*;
 use super::messages::{CancelFileTask, OpenAnimationPicker};
+use feathrise_editor_surface_model::types::OpenSurfaceTexturePicker;
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::{ConflictPolicy, FileOperationProgress, FileOperationReceipt, FileOperationService, FileOperationSnapshot, FileSources};
 use std::{path::PathBuf, sync::Arc};
@@ -111,7 +112,8 @@ impl FileManagerState {
     }
     pub(super) fn raise(&mut self, id: u64) {
         if let Some(index) = self.windows.iter().position(|window| window.id == id) {
-            let window = self.windows.remove(index);
+            let mut window = self.windows.remove(index);
+            window.minimized = false; // 从已有入口重新激活窗口时，同时恢复显示和键盘焦点。
             self.windows.push(window);
             self.focused = Some(id);
         }
@@ -130,7 +132,6 @@ impl FileManagerState {
         if let Some(window) = self.windows.iter().find(|window| window.animation_picker().is_some()) {
             let id = window.id;
             if window.animation_picker().is_some_and(|picker| picker.target == request.target) {
-                self.active_mut(id).unwrap().minimized = false;
                 self.raise(id);
                 return;
             }
@@ -146,6 +147,34 @@ impl FileManagerState {
         }
         Some(self.open_window(root.clone(), Some(FilePicker::Glb(root))))
     }
+    pub(super) fn open_surface_texture_picker(&mut self, request: &OpenSurfaceTexturePicker) {
+        use std::path::{Component, Path};
+
+        let Some(root) = self.asset_root.clone() else { return; };
+        if self.suspended || self.prompt.is_some() || self.menu.is_some() { return; }
+        if let Some(window) = self.windows.iter().find(|window| window.surface_texture_target().is_some()) {
+            let id = window.id;
+            if window.surface_texture_target() == Some(request.target) {
+                self.raise(id);
+                return;
+            }
+            self.close(id);
+        }
+        // 替换时从原贴图所在目录打开；新槽位直接从当前工程的资产根选图。
+        let directory = request.current_path.as_deref().map(Path::new)
+            .filter(|path| path.components().all(|part| matches!(part, Component::Normal(_))))
+            .and_then(Path::parent).map_or_else(|| root.clone(), |folder| root.join(folder));
+        self.open_window(directory, Some(FilePicker::SurfaceTexture { root, target: request.target }));
+    }
+
+    pub(super) fn close_stale_surface_texture_picker(&mut self, tab: Option<u64>) {
+        if let Some(window) = self.windows.iter().find(|window| {
+            window.surface_texture_target().is_some_and(|target| Some(target.tab) != tab)
+        }) {
+            self.close(window.id);
+        }
+    }
+
     pub(super) fn open_relink_picker(&mut self, missing: &std::path::Path) {
         let Some(root) = self.asset_root.clone() else { return; };
         let Some(relative) = missing.strip_prefix(&root).ok().and_then(std::path::Path::to_str) else { return; };

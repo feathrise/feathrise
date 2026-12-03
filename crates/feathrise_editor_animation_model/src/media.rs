@@ -427,6 +427,7 @@ pub struct EmbeddedModelKey {
 pub struct AssetPreviewState {
     pub embedded_model: Option<EmbeddedModelKey>,
     pub embedded_primitive: Option<AssetPreviewPrimitiveId>, // 正文请求只加载指定图元，不实例化整个Scene0。
+    pub embedded_root: Option<Entity>, // 正文提供的完整几何，生命周期由其作者域持有。
     pub external_preview: Option<ExternalPreviewIdentity>, // 应用提交完整来源，普通资产不解释领域类型。
     pub external_constructed: bool, // 组合根遵守应用完整Ready门，普通GLB仍保留原子热更与子资产扫描。
     pub external_title: Option<String>, // 领域标题由实际作者应用提供，不在编辑器内绑定游戏术语。
@@ -447,7 +448,9 @@ pub struct AssetPreviewState {
 }
 
 impl AssetPreviewState {
-    pub fn is_embedded(&self) -> bool { self.embedded_model.is_some() || self.embedded_primitive.is_some() }
+    pub fn is_embedded(&self) -> bool {
+        self.embedded_model.is_some() || self.embedded_primitive.is_some() || self.embedded_root.is_some()
+    }
 
     /// 显式验收只读当前唯一RTT句柄；不能创建第二套预览相机或改写就绪状态。
     #[cfg(feature = "validation")]
@@ -459,7 +462,7 @@ impl AssetPreviewState {
 
     /// 应用的完整组合根Ready后进入同一有界扫描，不向应用公开普通GLB目录和模型会话。
     pub fn begin_external_bounds_scan(&mut self, root: Entity) -> bool {
-        if self.external_preview.is_none() || self.scene_root() != Some(root) {
+        if (self.external_preview.is_none() && self.embedded_root != Some(root)) || self.scene_root() != Some(root) {
             return false;
         }
         if let Some(model) = self.model.as_mut() {

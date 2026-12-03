@@ -6,7 +6,7 @@ use feathrise_editor_ui::{
 use super::{
     components::*,
     resources::*,
-    types::{SaveSurfacePreset, SurfaceListCache, SurfaceStyleCache},
+    types::{OpenSurfaceTexturePicker, PickedSurfaceTexture, SaveSurfacePreset, SurfaceListCache, SurfaceStyleCache},
 };
 use bevy::{
     ecs::system::SystemParam, input::keyboard::KeyboardInput, input_focus::InputFocus, prelude::*,
@@ -31,6 +31,8 @@ pub struct ButtonsParams<'w, 's> {
     pub numeric_refresh_pending: Local<'s, bool>,
     pub invalid_numeric_click: Local<'s, Option<(u64, &'static str)>>,
     pub save_requests: MessageReader<'w, 's, SaveSurfacePreset>,
+    pub texture_picker: MessageWriter<'w, OpenSurfaceTexturePicker>,
+    pub picked_textures: MessageReader<'w, 's, PickedSurfaceTexture>,
     pub numeric: Option<Res<'w, ActiveNumericInput>>,
     pub scrub: Option<Res<'w, ActiveNumericInputScrub>>,
     pub mouse: Option<Res<'w, ButtonInput<MouseButton>>>,

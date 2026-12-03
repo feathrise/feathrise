@@ -8,16 +8,18 @@ use feathrise_scene_content::SceneAssetKind;
 pub(crate) struct SharedThumbnailDemand {
     pub(crate) revision: u64,
     pub(crate) items: Vec<(String, SceneAssetKind)>,
+    pub(crate) explicit_textures: Vec<String>,
 }
 
 impl SharedThumbnailDemand {
     pub(crate) const CAPACITY: usize = super::constants::CACHE_CAPACITY;
 
-    pub(crate) fn replace(&mut self, mut items: Vec<(String, SceneAssetKind)>) {
+    pub(crate) fn replace(&mut self, mut items: Vec<(String, SceneAssetKind)>, explicit_textures: Vec<String>) {
         // 大窗口可以显示更多条目，排入后台的不同缩略图仍受原缓存预算约束。
         items.truncate(Self::CAPACITY);
-        if self.items != items {
+        if self.items != items || self.explicit_textures != explicit_textures {
             self.items = items;
+            self.explicit_textures = explicit_textures;
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -34,5 +36,9 @@ impl SharedThumbnails<'_> {
             ThumbnailResult::Ready(image) => Some(image.clone()),
             _ => None,
         }
+    }
+
+    pub(crate) fn failed(&self, path: &str) -> bool {
+        self.state.cache.get(path).is_some_and(|entry| matches!(entry.result, ThumbnailResult::Failed(_)))
     }
 }

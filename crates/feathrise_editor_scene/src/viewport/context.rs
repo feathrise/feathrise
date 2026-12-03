@@ -44,6 +44,7 @@ pub(crate) struct Views<'w, 's> {
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     external: Option<Res<'w, crate::game_authoring::ExternalAssetPreviewRequest>>,
+    workspace_model: Option<Res<'w, feathrise_editor_core::WorkspacePreviewModel>>,
     controller: Option<Res<'w, crate::ui::asset_preview::documents::animation_controller::ControllerPreviewRequest>>,
     cinematic: Option<Res<'w, crate::ui::asset_preview::documents::cinematic::Studio>>,
     tool_hosts: Query<'w, 's, &'static crate::game_authoring::DomainToolPreviewHost>,
@@ -118,6 +119,10 @@ impl Views<'_, '_> {
                 }
                 if let Some(key) = preview.embedded_model {
                     return self.workspace.as_ref().and_then(|state| state.mesh_preview()).is_some_and(|source| source.key == key);
+                }
+                if let Some(root) = preview.embedded_root {
+                    return self.workspace_model.as_ref().is_some_and(|source| source.root == root
+                        && self.workspace.as_ref().is_some_and(|workspace| source.tab == workspace.active_tab));
                 }
                 if preview.embedded_primitive.is_some() {
                     return self.workspace.as_ref().and_then(|workspace| workspace.blade_preview_reference())
@@ -212,7 +217,7 @@ impl Views<'_, '_> {
         let preview = self.preview.as_deref()?;
         let AssetPreviewModelBounds { minimum, maximum } = preview.model_bounds?;
         let full = ((minimum + maximum) * 0.5, (maximum - minimum).abs() * 0.5);
-        if preview.embedded_model.is_some() { return Some(full); }
+        if preview.embedded_model.is_some() || preview.embedded_root.is_some() { return Some(full); }
         let documents = self.documents.as_deref()?;
         if let Some(point) = self.rigging.as_deref().and_then(|rigging|
             rigging.selected_landmark(documents.asset_root(), preview))

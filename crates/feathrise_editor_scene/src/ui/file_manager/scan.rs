@@ -60,6 +60,10 @@ pub(super) fn start(
                 let mut session = BrowserSession::new(view);
                 if window.animation_picker().is_some() { session.kind = AssetTypeFilter::Animation; }
                 if window.is_glb_picker() { session.kind = AssetTypeFilter::Glb; }
+                if window.surface_texture_target().is_some() {
+                    session.kind = AssetTypeFilter::Image;
+                    session.view = feathrise_editor_core::AssetBrowserViewMode::Thumbnails;
+                }
                 session
             });
         session.worker.ensure(*operations);
@@ -96,6 +100,7 @@ pub(super) fn start(
             filename: window.filter.clone(),
         };
         let assets_only = window.is_picker();
+        let surface_textures_only = window.surface_texture_target().is_some();
         let picker_root = window.picker_asset_root().map(std::path::Path::to_path_buf);
         let context = state.context;
         let project = state.project.clone();
@@ -106,6 +111,7 @@ pub(super) fn start(
             IoTaskPool::get().spawn(async move {
                 let result = directory(
                     &requested, project, asset_root, worker, context, filters, selection, reveal.as_deref(), assets_only,
+                    surface_textures_only,
                 );
                 BrowserScan {
                     window: id,
@@ -212,6 +218,7 @@ fn directory(
     selection: FileSources,
     reveal: Option<&str>,
     assets_only: bool,
+    surface_textures_only: bool,
 ) -> Result<BrowserSnapshot, String> {
     if !path.is_absolute() {
         return Err("目录地址必须为绝对路径".into());
@@ -245,7 +252,7 @@ fn directory(
         .map_err(|error| error.to_string())?
         .to_string_lossy()
         .replace('\\', "/");
-    let snapshot = worker.scan(
+    let mut snapshot = worker.scan(
         root.clone(),
         folder.clone(),
         DirectoryQuery {
@@ -260,6 +267,11 @@ fn directory(
             reveal_file: reveal,
         },
     )?;
+    if surface_textures_only {
+        // 在原目录任务里剔除地表作者派生器不能解码的格式，保留可导航的目录。
+        snapshot.entries.retain(|entry| entry.is_directory
+            || feathrise_editor_surface_model::types::is_surface_texture_path(std::path::Path::new(&entry.asset_path)));
+    }
     // 完整排序的行号只在 IO 线程寻找一次。查不到时不发布新目录或假选择。
     let reveal_index = reveal.map(|path| {
         snapshot.entries.iter().position(|entry| !entry.is_directory && entry.asset_path == path)

@@ -86,6 +86,13 @@ impl PresetWorkspaceState {
     }
 }
 
+/// 正文提供的完整展示根。作者域负责实体生命周期，公共预览负责取景、输入和画布。
+#[derive(Resource)]
+pub struct WorkspacePreviewModel {
+    pub tab: PresetWorkspaceTab,
+    pub root: Entity,
+}
+
 #[derive(Resource, Debug, Default)]
 pub struct SceneEditorNumericScrubMouseGuard {
     blocked: bool, // `true`表示本帧除已持有数值/预览拖动者外的作者鼠标入口都必须丢弃输入。

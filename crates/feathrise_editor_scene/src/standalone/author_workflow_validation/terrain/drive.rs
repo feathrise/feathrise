@@ -1,6 +1,6 @@
 //! 串行驱动原领域入口，等待真实采用后再核对一笔Undo/Redo，不实现替代保存或绘制。
 
-use super::{BLADE_SOURCE, capture, pointer, resources::TerrainWorkflow, types::*};
+use super::{BLADE_SOURCE, capture, pointer, resources::TerrainWorkflow, surface_comparison, types::*};
 use crate::{
     authoring::{
         EditorAuthoringSession, SurfaceBrushStroke, TerrainBrushStroke, VegetationBrushStroke,
@@ -117,6 +117,10 @@ pub(super) fn advance(world: &mut World, state: &mut TerrainWorkflow) -> Result<
             state.tab = None;
             match state.domain {
                 Domain::Height => state.advance(Phase::Before),
+                Domain::Surface if state.surface_comparison => {
+                    surface_comparison::use_existing_layer(world, state)?;
+                    state.advance(Phase::Before);
+                }
                 Domain::Surface => {
                     state.pulse = Some(pulse_surface(world, SurfacePresetAction::Create));
                     state.advance(Phase::WaitPreset);
@@ -330,6 +334,7 @@ pub(super) fn advance(world: &mut World, state: &mut TerrainWorkflow) -> Result<
                 state.advance(Phase::Redone);
             }
         }
+        Phase::CompareSurface => surface_comparison::capture(world, state)?,
         Phase::Restore => {
             if !state.mouse_owned {
                 pointer::restore(world, state);
@@ -471,13 +476,14 @@ fn hash_phase(world: &mut World, state: &mut TerrainWorkflow) -> Result<(), Stri
             if proof.sha256 != state.after.as_ref().unwrap().sha256 {
                 return Err(format!("{:?}原Redo没有精确恢复全部作者源", state.domain));
             }
+            let center = surface_comparison::center(state).to_array();
             state.proofs.push(StrokeProof {
                 tool: match state.domain {
                     Domain::Height => "Raise",
                     Domain::Surface => "Surface",
                     Domain::Blade => "Blade",
                 },
-                center: state.domain.center().to_array(),
+                center,
                 start: state.first.unwrap().to_array(),
                 end: state.last.unwrap().to_array(),
                 history_kind: state.history_kind.clone(),
@@ -489,6 +495,11 @@ fn hash_phase(world: &mut World, state: &mut TerrainWorkflow) -> Result<(), Stri
                 redo_matches_after: true,
                 live_preview_ready: true,
             });
+            if state.surface_comparison && state.domain == Domain::Surface {
+                surface_comparison::frame_scene(world, state)?;
+                state.advance(Phase::CompareSurface);
+                return Ok(());
+            }
             state.domain = match state.domain {
                 Domain::Height => Domain::Surface,
                 Domain::Surface => Domain::Blade,

@@ -7,7 +7,6 @@ pub trait SurfaceEditorHost {
     fn is_open(&self) -> bool;
     fn surface_busy(&self) -> bool;
     fn fallback_tab(&self) -> PresetWorkspaceTab;
-    fn selected_asset(&self) -> Option<&str>;
     fn selected_preset(&self) -> Option<&str>;
     fn set_selected_preset(&mut self, value: Option<String>);
     fn set_status(&mut self, value: String);

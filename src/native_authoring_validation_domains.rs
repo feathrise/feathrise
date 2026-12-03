@@ -34,7 +34,7 @@ pub(super) fn descriptor_hash(descriptor: &SurfacePresetDescriptor) -> String {
         .collect()
 }
 
-pub(super) fn catalog(world: &World, _: Domain) -> Result<Option<CatalogFact>, String> {
+pub(super) fn catalog(world: &World, _: Domain, id: Option<&str>) -> Result<Option<CatalogFact>, String> {
     let Some(registry) = world.get_resource::<SurfacePresetRegistry>() else {
         return Ok(None);
     };
@@ -44,10 +44,10 @@ pub(super) fn catalog(world: &World, _: Domain) -> Result<Option<CatalogFact>, S
     if registry.revision == 0 {
         return Ok(None);
     }
-    let preset = registry
-        .presets()
-        .first()
-        .ok_or("普通地表目录为空，无法验收已有预设编辑")?;
+    let preset = match id {
+        Some(id) => registry.resolve(id).ok_or("待验收的地表预设已不存在")?,
+        None => registry.presets().first().ok_or("普通地表目录为空，无法验收已有预设编辑")?,
+    };
     Ok(Some(CatalogFact {
         id: preset.id.clone(),
         name: preset.label.clone(),
@@ -124,8 +124,8 @@ pub(super) fn open(world: &mut World, _: Domain, id: &str) -> Result<Option<Puls
     Ok(actual_button(world, SurfacePresetAction::EditTextureScale))
 }
 
-pub(super) fn close(world: &mut World, _: Domain) -> Option<Pulse> {
-    actual_button(world, SurfacePresetAction::Cancel)
+pub(super) fn close(world: &mut World, domain: Domain, id: &str) -> Option<Pulse> {
+    actual_button(world, SurfacePresetAction::CloseTab(tab(world, domain, id)?.id))
 }
 
 fn actual_button(world: &mut World, action: SurfacePresetAction) -> Option<Pulse> {
@@ -149,22 +149,37 @@ fn actual_button(world: &mut World, action: SurfacePresetAction) -> Option<Pulse
     })
 }
 
-pub(super) fn save(world: &mut World, _: Domain) -> Option<Pulse> {
-    // 查找正式公共顶栏中的保存控件，验收不构造第二个地表保存按钮。
-    let entity = world
+fn save_button(world: &mut World) -> Option<(Entity, bool)> {
+    world
         .query_filtered::<(Entity, &ChildOf, &Node, Has<bevy::ui::InteractionDisabled>),
             With<feathrise_editor_ui::EditorButtonClick>>()
         .iter(world)
         .find_map(|(entity, parent, node, disabled)| {
-            (!disabled && node.display != Display::None
+            (node.display != Display::None
                 && world.get::<WorkbenchHeaderItem>(parent.parent()) == Some(&WorkbenchHeaderItem::Save))
-                .then_some(entity)
-        })?;
+                .then_some((entity, disabled))
+        })
+}
+
+pub(super) fn save(world: &mut World, _: Domain) -> Option<Pulse> {
+    let (entity, false) = save_button(world)? else { return None; };
     world.entity_mut(entity).insert((
         UiInteraction::Pressed,
         feathrise_editor_ui::EditorButtonClick::triggered(),
     ));
     Some(Pulse { entity, synthetic: false })
+}
+
+/// 记录共享保存控件的实际颜色和禁用状态，区分后台任务、正式采用和完成后的空闲样式。
+#[cfg(feature = "validation")]
+pub(super) fn save_visual(world: &mut World, id: &str) -> Option<(&'static str, f32, bool)> {
+    let state = world.resource::<SurfacePresetEditorState>();
+    let phase = if !state.saving_preset(id) { "idle" } else if state.write_task.is_some() {
+        "writing"
+    } else { "adoption" };
+    let (entity, disabled) = save_button(world)?;
+    let color = world.get::<BackgroundColor>(entity)?.0.to_srgba();
+    Some((phase, (color.red - color.green) * color.alpha, disabled))
 }
 
 #[cfg(feature = "validation")]

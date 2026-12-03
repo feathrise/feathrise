@@ -16,7 +16,7 @@ mod workspace;
 mod workbench_tests;
 
 use bevy::prelude::*;
-use feathrise_editor_surface_model::types::SaveSurfacePreset;
+use feathrise_editor_surface_model::types::{OpenSurfaceTexturePicker, PickedSurfaceTexture, SaveSurfacePreset};
 
 pub(crate) use scene::{surface_preset_feedback, surface_preset_panel};
 pub(crate) use types::SurfacePresetEditorState;
@@ -27,6 +27,8 @@ use crate::SceneEditorSystemSet;
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<SurfacePresetEditorState>()
         .add_message::<SaveSurfacePreset>()
+        .add_message::<OpenSurfaceTexturePicker>()
+        .add_message::<PickedSurfaceTexture>()
         .add_systems(
             Update,
             (interaction::handle_text_input, interaction::handle_buttons)

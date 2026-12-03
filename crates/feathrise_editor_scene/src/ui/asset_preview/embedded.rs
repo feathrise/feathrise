@@ -4,8 +4,7 @@ use bevy::prelude::*;
 
 use super::{AssetPreviewNavigation, types::*};
 
-#[derive(Component)]
-pub(crate) struct EmbeddedPreviewHost;
+pub(crate) use feathrise_editor_core::EmbeddedPreviewHost;
 
 /// 普通资产浏览暂时借走视口时，正文原位保留操作提示。
 #[derive(Component)]

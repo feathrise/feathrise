@@ -9,7 +9,7 @@ use super::components::*;
 use super::types::SurfacePresetAction;
 use feathrise_editor_core::FONT_PATH;
 
-fn button(label: &str, action: SurfacePresetAction) -> impl Scene {
+pub fn surface_preset_button(label: &str, action: SurfacePresetAction) -> impl Scene {
     bsn! {
         InteractionButton
         SurfacePresetButton(action)
@@ -59,10 +59,10 @@ pub fn surface_preset_panel() -> impl Scene {
 
                 Node { width: percent(100), column_gap: px(3), flex_shrink: 0.0 }
                 Children [
-                    @button("新建预设", SurfacePresetAction::Create)--
-                    @button("编辑所选", SurfacePresetAction::EditSelected)--
-                    @button("纹理缩放", SurfacePresetAction::EditTextureScale)--
-                    @button("删除预设", SurfacePresetAction::DeleteSelected)
+                    @surface_preset_button("新建预设", SurfacePresetAction::Create)--
+                    @surface_preset_button("编辑所选", SurfacePresetAction::EditSelected)--
+                    @surface_preset_button("纹理缩放", SurfacePresetAction::EditTextureScale)--
+                    @surface_preset_button("删除预设", SurfacePresetAction::DeleteSelected)
                 ]
             --
 

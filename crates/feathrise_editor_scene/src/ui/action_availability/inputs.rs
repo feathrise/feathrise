@@ -104,22 +104,25 @@ impl EditorActionInputs<'_> {
     fn preset_save_status(&self) -> Option<PresetSaveStatus> {
         let workspace = self.workspace.as_deref()?;
         let tab = workspace.active_tab;
-        let (dirty, busy_reason) = match tab {
+        let (dirty, busy_reason, saving) = match tab {
             PresetWorkspaceTab::Surface(_) => {
                 let state = self.surface.as_deref()?;
                 let draft = state.active_draft(tab)?;
                 (
                     draft.dirty() || matches!(draft.mode, SurfaceDraftMode::Create),
                     state.busy().then_some("地表预设正在保存或等待采用"),
+                    // 保存动效跟随当前地表草稿的写盘与采用状态。
+                    state.saving_preset(&draft.descriptor.id),
                 )
             }
             PresetWorkspaceTab::Vegetation(_) => (
                 workspace.active_preset_needs_save()?,
                 workspace.busy().then_some("植被预设正在处理资源、保存或等待采用"),
+                false,
             ),
             _ => return None,
         };
-        Some(PresetSaveStatus { tab, busy_reason, dirty })
+        Some(PresetSaveStatus { tab, busy_reason, dirty, saving })
     }
 
     /// 只投递当前 GLB 会话的命令，保留中央标签切换后的接收端身份校验。

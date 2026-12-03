@@ -339,6 +339,15 @@ pub(super) fn drive_jobs(
     }
     let file_choice = || {
         let identity = state.identity.as_ref()?;
+        let queued = |path: &str, kind| {
+            if !state.paths.iter().any(|key| key == path) { return None; }
+            let entry = state.cache.get(path).filter(|entry| matches!(entry.result, ThumbnailResult::Queued))?;
+            Some((path.to_owned(), kind, entry.source.as_ref().ok()?.stamp))
+        };
+        // 当前预设的纹理先用原串行相机烘焙，再处理普通资产卡片。
+        if let Some(texture) = state.explicit_textures.iter().find_map(|path| queued(path, SceneAssetKind::Texture)) {
+            return Some(texture);
+        }
         let rect = page_rect(&pages);
         rows
         .iter()
@@ -356,29 +365,16 @@ pub(super) fn drive_jobs(
                 return None;
             }
             let entry = catalog.entries.get(index)?;
-            if !state.paths.contains(&entry.asset_path) {
-                return None;
-            }
-            let source = state
-                .cache
-                .get(&entry.asset_path)
-                .filter(|entry| matches!(entry.result, ThumbnailResult::Queued))?
-                .source
-                .as_ref()
-                .ok()?;
-            Some((row.slot, entry.asset_path.clone(), entry.kind, source.stamp))
+            queued(&entry.asset_path, entry.kind).map(|item| (row.slot, item))
         })
-        .min_by_key(|(slot, ..)| *slot)
-        .or_else(|| shared.as_ref().and_then(|shared| shared.items.iter().enumerate().find_map(|(slot, (path, kind))| {
-            if !state.paths.contains(path) { return None; }
-            let entry = state.cache.get(path).filter(|entry| matches!(entry.result, ThumbnailResult::Queued))?;
-            Some((slot, path.clone(), *kind, entry.source.as_ref().ok()?.stamp))
-        })))
+        .min_by_key(|(slot, _)| *slot)
+        .map(|(_, item)| item)
+        .or_else(|| shared.as_ref()?.items.iter().find_map(|(path, kind)| queued(path, *kind)))
     };
     let lod = workspace.as_deref().and_then(|workspace| workspace.mesh_lod_preview(state.lods.next?, None))
         .filter(|source| state.lods.owner == Some((source.key.tab, source.key.revision)));
     let (path, kind, stamp) = if lod.is_some() { (String::new(), SceneAssetKind::Scene, 0) }
-        else if let Some((_, path, kind, stamp)) = file_choice() { (path, kind, stamp) }
+        else if let Some(choice) = file_choice() { choice }
         else { return; }; // 完全滚出资产页的槽位不生成三维View。
     ensure_view(&mut commands, &mut state);
     let target = images.add(Image::new_target_texture(

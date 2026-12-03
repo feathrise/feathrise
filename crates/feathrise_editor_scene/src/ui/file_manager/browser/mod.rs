@@ -32,5 +32,8 @@ pub(super) fn install(app: &mut App) {
             .in_set(crate::SceneEditorSystemSet::Tasks))
         .add_systems(Update, services::mount.before(super::scene::mount).in_set(crate::SceneEditorSystemSet::Presentation))
         .add_systems(Update, (scene::row_extras, presentation::sync_rows, presentation::sync_toolbar, presentation::sync_popup).chain()
-            .after(super::presentation::sync).in_set(crate::SceneEditorSystemSet::Presentation));
+            .after(super::presentation::sync).in_set(crate::SceneEditorSystemSet::Presentation))
+        .add_systems(Update, presentation::sync_surface_textures
+            .after(crate::ui::vegetation_preset_editor::PresetWorkspaceRebuildSet)
+            .in_set(crate::SceneEditorSystemSet::Presentation));
 }
