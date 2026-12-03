@@ -18,6 +18,7 @@ mod environment;
 #[path = "native_grass_preset_validation.rs"]
 pub(crate) mod grass_preset;
 pub(crate) use environment::{fixture_project_name, isolate_author_command};
+pub(crate) use fixture::seed_sample_assets;
 use crate::{
     build_process::{self, BuildControl},
     project, project_template,

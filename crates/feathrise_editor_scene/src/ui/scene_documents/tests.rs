@@ -273,7 +273,7 @@ fn unsaved_scenes_round_trip_through_real_load_adoption_without_copying_author_s
     assert!(!session.saving); // 旧加载历史任务不能迟到覆盖恢复后的栈。
     let editor = app.world().resource::<SceneEditorState>();
     assert!(editor.dirty && !editor.save_requested);
-    assert_eq!(editor.brush_radius, 37.0);
+    assert_eq!(editor.brush_radius, 12.0); // 地表笔刷由工程设置接管，恢复文档时不会重放旧半径。
     assert_eq!(editor.tool, crate::types::EditorTool::Surface);
     assert!(Arc::ptr_eq(
         app.world()

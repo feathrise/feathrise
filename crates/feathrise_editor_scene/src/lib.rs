@@ -386,6 +386,7 @@ impl Plugin for SceneEditorPlugin {
                     (
                         (
                             (
+                                handle_brush_numeric_inputs, // 工具按钮消费失焦鼠标前，先把精确提交交给原笔刷组。
                                 toggle_scene_editor,
                                 handle_editor_sidebar_input, // 页签和帮助开关先消费本帧点击，稳定工具不会抢回手动页面。
                                 handle_editor_action_buttons,
@@ -397,7 +398,6 @@ impl Plugin for SceneEditorPlugin {
                                 apply_water_level_scrub, // 左拖Changed实时刷新，Scrub松开只合并一条水位撤销。
                                 apply_water_level_requests, // 保存、删除层或切换场景前先登记水位撤销与实时预览修订。
                                 handle_scene_deletion_buttons,
-                                handle_brush_numeric_inputs,
                             )
                                 .chain(),
                             (
@@ -879,10 +879,21 @@ impl Plugin for SceneEditorPlugin {
         ) // 浮层先拥有点击，禁止输入穿透场景。
         .add_systems(
             Update,
+            ui::brush_controls::ignore_brush_escape.before(EditorUiSystemSet::NumericInput),
+        )
+        .add_systems(
+            Update,
             sync_sidebar_layer_selection
                 .after(SceneEditorSystemSet::Input)
                 .before(viewport::modes::sync_mode),
         ) // 先捕获侧栏本帧选层，再由模式门收回Inspect；旧候选不能覆盖新侧栏选择。
+        .add_systems(
+            Update,
+            ui::brush_controls::restore_brush_preferences
+                .after(viewport::modes::sync_mode)
+                .after(SceneDocumentTransitionSet)
+                .before(SceneEditorSystemSet::Tasks),
+        )
         .add_systems(
             Update,
                 (poll_layer_candidates, apply_layer_candidate, viewport::multi_select::advance_multi_selection,

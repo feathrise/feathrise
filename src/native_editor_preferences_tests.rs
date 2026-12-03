@@ -1,6 +1,7 @@
 //! 作者用户配置的真实临时文件回归；所有文件均在测试专属根，不切cwd或修改真实用户配置。
 
 use super::*;
+use feathrise_editor_core::{SceneBrushPreferences, SceneBrushSettings};
 use std::{
     fs,
     path::Path,
@@ -225,6 +226,8 @@ fn numeric_speed_legacy_project_file_is_read_and_normal_save_writes_personal_pat
     let (mut store, error) = fixture.store().with_project(&project);
     assert!(error.is_none());
     assert_eq!(store.editor.numeric_scrub_speeds["测试字段"], 2.0);
+    assert_eq!(store.editor.scene_brushes, SceneBrushPreferences::default());
+    store.save().unwrap();
     assert!(!active.exists());
     let blender_executable = fixture.file().with_file_name("Blender 测试").join("blender.exe");
     store.editor.blender_executable = Some(blender_executable.clone());
@@ -258,6 +261,86 @@ fn numeric_speed_project_store_preserves_external_edits_and_broken_source() {
     reopened.editor.numeric_scrub_speeds.insert("测试字段".into(), 8.0);
     assert!(reopened.save().is_err());
     assert_eq!(fs::read(file).unwrap(), b"{external edit");
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn scene_brush_preferences_save_and_reopen_by_project() {
+    let fixture = Fixture::new();
+    let personal = fixture.file();
+    // 手写的紧凑原文会让同值重写也可见，验证笔刷提交没有走全局发布。
+    let original = br#"{"format":1,"editor":{"ui_scale":1.25}}"#;
+    fs::create_dir_all(personal.parent().unwrap()).unwrap();
+    fs::write(&personal, original).unwrap();
+
+    let first = numeric_project(&fixture, "笔刷工程甲");
+    let second = numeric_project(&fixture, "笔刷工程乙");
+    let projects = [
+        (&first, SceneBrushPreferences {
+            sculpt: SceneBrushSettings { radius: 48.0, strength: 0.6 },
+            terrain_sculpt_speed: 30.0,
+            surface: SceneBrushSettings { radius: 32.0, strength: 0.2 },
+            vegetation: SceneBrushSettings { radius: 16.0, strength: 0.8 },
+        }),
+        (&second, SceneBrushPreferences {
+            sculpt: SceneBrushSettings { radius: 64.0, strength: 0.4 },
+            terrain_sculpt_speed: 12.0,
+            ..default()
+        }),
+    ];
+    for (project, brushes) in projects {
+        let path = project.context.editor_data.join("numeric-input.json");
+        let (store, error) = fixture.store().with_project(project);
+        assert!(error.is_none());
+        let settings = store.editor.clone().into_runtime();
+        assert_eq!(settings.scene_brushes, SceneBrushPreferences::default());
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).insert_resource(settings);
+        let completion = install(&mut app, store);
+        app.update();
+        wait_host_save(&mut app);
+        assert!(!path.exists());
+
+        app.world_mut().resource_mut::<EditorSettings>().scene_brushes = brushes;
+        app.update();
+        wait_host_save(&mut app);
+        completion.finish().unwrap();
+
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["project_id"], project.id);
+        let saved_brushes = serde_json::from_value::<SceneBrushPreferences>(saved["brushes"].clone()).unwrap();
+        assert_eq!(saved_brushes, brushes);
+    }
+    for (project, brushes) in projects {
+        let (store, error) = fixture.store().with_project(project);
+        assert!(error.is_none());
+        assert_eq!(store.editor.into_runtime().scene_brushes, brushes);
+    }
+    assert_eq!(fs::read(&personal).unwrap(), &original[..]);
+}
+
+#[test]
+fn scene_brush_preferences_reject_invalid_values_and_keep_original() {
+    let fixture = Fixture::new();
+    let project = numeric_project(&fixture, "笔刷越界工程");
+    let file = project.context.editor_data.join("numeric-input.json");
+    let (mut store, error) = fixture.store().with_project(&project);
+    assert!(error.is_none());
+    store.editor.scene_brushes.vegetation.strength = f32::NAN;
+    assert!(store.save().is_err());
+    assert!(!file.exists());
+
+    let original = serde_json::to_vec(&serde_json::json!({
+        "format": 1, "project_id": project.id, "brushes": {"terrain_sculpt_speed": 101.0}
+    })).unwrap();
+    fs::create_dir_all(&project.context.editor_data).unwrap();
+    fs::write(&file, &original).unwrap();
+    let (mut reopened, error) = fixture.store().with_project(&project);
+    assert!(error.is_some());
+    assert_eq!(reopened.editor.scene_brushes, SceneBrushPreferences::default());
+    reopened.editor.scene_brushes.sculpt.radius = 48.0;
+    assert!(reopened.save().is_err());
+    assert_eq!(fs::read(file).unwrap(), original);
     assert!(!fixture.file().exists());
 }
 

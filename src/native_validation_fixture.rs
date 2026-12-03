@@ -48,15 +48,14 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
     }
     let staging = root.join(STAGING_ASSETS);
     fs::create_dir(&staging).map_err(|error| format!("中性夹具暂存不能独占创建：{error}"))?;
-    feathrise_project::seed::create(&staging, label)?;
+    let scene_tree_startup = label == "独立工程 A" && super::uses_scene_tree_fixture();
+    let mut sources = seed_sample_assets(&staging, label, scene_tree_startup)?;
     // 验收能力只写入本轮独占夹具的依赖配置；普通新工程与既有工程不开启故障注入。
     let manifest_path = root.join("Cargo.toml");
     let mut manifest: toml::Value = toml::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     enable_validation_features(&mut manifest)?;
     fs::write(&manifest_path, toml::to_string_pretty(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let scene_tree_startup = label == "独立工程 A" && super::uses_scene_tree_fixture();
-    let mut sources = copy_probe(&staging, scene_tree_startup)?;
     write_animation(&staging)?;
     if label == "独立工程 A" && std::env::var("FEATHRISE_MATERIAL_SLOT_VALIDATION").as_deref() == Ok("1") {
         write_material_slots(&staging)?;
@@ -101,7 +100,6 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         let bytes = serde_json::to_vec(&placements).map_err(|error| error.to_string())?;
         fs::write(path, bytes).map_err(|error| error.to_string())?;
     }
-    encode_surface(&staging)?;
     write_new(
         &root.join(".native-fixture-provenance.json"),
         &serde_json::to_vec_pretty(&json!({
@@ -129,6 +127,14 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         return Err(format!("中性夹具发布失败：{error}；原空骨架恢复结果：{restored:?}；备份位置：{}", backup.display()));
     }
     Ok(())
+}
+
+/// 只用于已确认归属的空资产根。场景种子还需要探针模型和派生地表纹理才能完整打开。
+pub(crate) fn seed_sample_assets(assets: &Path, label: &str, source_coordinates: bool) -> Result<Vec<Value>, String> {
+    feathrise_project::seed::create(assets, label)?;
+    let sources = copy_probe(assets, source_coordinates)?;
+    encode_surface(assets)?;
+    Ok(sources)
 }
 
 fn enable_validation_features(manifest: &mut toml::Value) -> Result<(), String> {

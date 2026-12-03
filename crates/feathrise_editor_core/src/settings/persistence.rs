@@ -26,6 +26,9 @@ pub struct EditorSettingsData {
     pub scrub: SceneEditorScrubSensitivitySettings,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub numeric_scrub_speeds: std::collections::BTreeMap<String, f32>,
+    /// 快照参与作者偏好写入调度，序列化只由当前工程的设置文件负责。
+    #[serde(skip)]
+    pub scene_brushes: SceneBrushPreferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blender_executable: Option<PathBuf>,
     /// 稳定动作名对应组合键；缺项继承默认，null表示作者主动解绑。
@@ -135,6 +138,7 @@ impl Default for EditorSettingsData {
             environment: Default::default(),
             scrub: Default::default(),
             numeric_scrub_speeds: Default::default(),
+            scene_brushes: Default::default(),
             blender_executable: None,
             ui_locale: default_ui_locale(),
             ui_scale: default_editor_ui_scale(),
@@ -164,6 +168,7 @@ impl From<&EditorSettings> for EditorSettingsData {
                 &settings.scene_editor_scrub_sensitivities,
             ),
             numeric_scrub_speeds: settings.numeric_scrub_speeds.clone(),
+            scene_brushes: settings.scene_brushes,
             blender_executable: settings.blender_executable.clone(),
             ui_locale: settings.ui_locale.as_str().into(),
             ui_scale: sanitize_editor_ui_scale(settings.editor_ui_scale),
@@ -218,6 +223,7 @@ impl EditorSettingsData {
             .take(512)
             .map(|(key, value)| (key.clone(), value.clamp(0.01, 100.0)))
             .collect();
+        settings.scene_brushes = data.scene_brushes;
         settings.ui_locale = EditorLocalePreference::from_saved(&data.ui_locale);
         settings.editor_ui_scale = sanitize_editor_ui_scale(data.ui_scale);
         settings.editor_ui_scale_auto = data.ui_scale_auto;

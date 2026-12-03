@@ -1,13 +1,15 @@
 //! F12中央视口四个上下文笔刷字段与公共专业数值控件的业务桥。
 //!
 //! 【功能设计】左键水平拖动实时修改实际数值，右键水平拖动只修改当前字段的
-//! 独立灵敏度，左键单击进入精确字符输入；Esc只在字符编辑期间恢复进入前数值。
+//! 独立灵敏度，左键单击进入精确字符输入。Esc 不打断笔刷调值，确认的值进入当前工程偏好。
 
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::metrics as ui_metrics;
+use bevy::input::keyboard::{Key, KeyboardInput, NativeKey, NativeKeyCode};
 use bevy::prelude::*; // BSN静态槽位、动态公共控件挂载和业务资源查询。
-use feathrise_editor_core::EditorSettings;
+use feathrise_editor_core::{EditorSettings, SceneBrushPreferences, SceneBrushSettings};
 use feathrise_editor_core::SceneEditorScrubField; // 四个字段的右拖灵敏度进入统一settings.json持久化。
+use feathrise_scene_content::SceneId;
 use crate::ui::theme as colors;
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputChanged, NumericInputConfig, NumericInputCommitOutcome,
@@ -25,8 +27,12 @@ use crate::types::EditorTool; // 控件可见性必须与当前工具实际消�
 use super::scene::FONT_PATH; // 与完整F12外壳共享同一中文字体资产。
 use super::viewport_toolbar::ViewportBrushParameters; // 字段适用规则只控制参数显隐，展开状态由工具栏管理。
 
-pub(crate) const BRUSH_RADIUS_MIN_METERS: f32 = 2.0; // 与原快捷键允许的最细世界笔刷一致。
-pub(crate) const BRUSH_RADIUS_MAX_METERS: f32 = 1_000.0; // 保留大场景快速铺陈所需的一公里上限。
+mod memory;
+pub(crate) use memory::{brush_shortcut_start, remember_brush_value,
+    restore_brush_preferences, tool_has_brush_memory};
+
+pub(crate) const BRUSH_RADIUS_MIN_METERS: f32 = SceneBrushSettings::RADIUS_MIN;
+pub(crate) const BRUSH_RADIUS_MAX_METERS: f32 = SceneBrushSettings::RADIUS_MAX;
 /// 局部三维笔刷与世界高度笔刷使用不同尺度，字符输入、拖动及快捷键必须共同切换。
 pub(crate) fn brush_radius_bounds(editor: &SceneEditorState) -> (f32, f32) {
     if editor.tool.is_volume_sculpt() {
@@ -35,10 +41,10 @@ pub(crate) fn brush_radius_bounds(editor: &SceneEditorState) -> (f32, f32) {
         (BRUSH_RADIUS_MIN_METERS, BRUSH_RADIUS_MAX_METERS)
     }
 }
-pub(crate) const BRUSH_STRENGTH_MIN: f32 = 0.05; // 最弱档仍产生明确且可见的作者变化。
-pub(crate) const BRUSH_STRENGTH_MAX: f32 = 1.0; // 百分之百为单次笔刷完整作用。
-pub(crate) const TERRAIN_SPEED_MIN_METERS_PER_SECOND: f32 = 0.5; // 半米每秒配合低强度可完成小高度精修。
-pub(crate) const TERRAIN_SPEED_MAX_METERS_PER_SECOND: f32 = 100.0; // 百米每秒允许大场景快速塑形。
+pub(crate) const BRUSH_STRENGTH_MIN: f32 = SceneBrushSettings::STRENGTH_MIN;
+pub(crate) const BRUSH_STRENGTH_MAX: f32 = SceneBrushSettings::STRENGTH_MAX;
+pub(crate) const TERRAIN_SPEED_MIN_METERS_PER_SECOND: f32 = SceneBrushPreferences::SPEED_MIN;
+pub(crate) const TERRAIN_SPEED_MAX_METERS_PER_SECOND: f32 = SceneBrushPreferences::SPEED_MAX;
 
 const SCRUB_DRAG_THRESHOLD_PIXELS: f32 = 4.0; // 四物理像素以内仍按普通左键单击处理。
 const SCRUB_SENSITIVITY_MIN: f32 = 0.01; // 最细允许标准手感的百分之一。
@@ -95,8 +101,38 @@ struct BrushNumericScrub {
 /// 笔刷没有场景撤销，但仍需保留raw起点并隔离异常物理拖动的迟到Changed。
 #[derive(Resource, Default)]
 pub(crate) struct BrushNumericInputState {
+    group: Option<memory::BrushGroup>, // 已应用到实时笔刷的工程参数组，与控件实体生命周期无关。
+    scene_id: Option<SceneId>, // 同组跨场景也要收口，旧控件的迟到输入不能写入已切换的场景。
     scrub: Option<BrushNumericScrub>, // 首个真实Changed才建立的轻量事务。
     aborted_scrub: Option<(Entity, SceneEditorBrushSliderKind)>, // 外部/模态换代后等到对应release的拒绝门。
+}
+
+/// 笔刷字段拥有输入时消费 Esc；公共控件的指针和字符处理分别读取按键边沿与原始消息。
+pub(crate) fn ignore_brush_escape(
+    mut keyboard: ResMut<ButtonInput<KeyCode>>,
+    mut keyboard_inputs: MessageMutator<KeyboardInput>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    active_input: Res<ActiveNumericInput>,
+    active_scrub: Res<ActiveNumericInputScrub>,
+    sliders: Query<(), With<SceneEditorBrushSlider>>,
+) {
+    let editing = active_input.entity.is_some_and(|root| sliders.contains(root));
+    let dragging = (mouse.pressed(MouseButton::Left) || mouse.just_released(MouseButton::Left))
+        && active_scrub.entity.is_some_and(|root| sliders.contains(root));
+    if !editing && !dragging {
+        keyboard_inputs.clear();
+        return;
+    }
+    if keyboard.just_pressed(KeyCode::Escape) {
+        keyboard.clear_just_pressed(KeyCode::Escape);
+    }
+    for input in keyboard_inputs.read() {
+        if input.state.is_pressed() && (input.key_code == KeyCode::Escape || input.logical_key == Key::Escape) {
+            input.key_code = KeyCode::Unidentified(NativeKeyCode::Unidentified);
+            input.logical_key = Key::Unidentified(NativeKey::Unidentified);
+            input.text = None;
+        }
+    }
 }
 
 impl BrushNumericInputState {
@@ -442,6 +478,10 @@ pub(crate) fn handle_brush_numeric_inputs(
     mut editor: ResMut<SceneEditorState>,
     mut settings: ResMut<EditorSettings>,
 ) {
+    // 同一数值控件服务多组，未采用新组时丢弃旧根的迟到输入。
+    let context_ready = editor.open && !editor.close_requested && !editor.new_scene_dialog_open
+        && state.group == memory::current_group(&editor)
+        && state.scene_id == editor.selected_scene_id;
     for event in changed.read() {
         let Ok(slider) = sliders.get(event.entity) else {
             continue; // 其他界面的公共数字框由自己的业务reader处理。
@@ -449,10 +489,7 @@ pub(crate) fn handle_brush_numeric_inputs(
         if state.aborted_scrub.is_some() {
             continue; // 异常恢复后的余下物理Changed必须丢弃，不能重新冻结新raw起点。
         }
-        let context_valid = editor.open
-            && !editor.close_requested
-            && !editor.new_scene_dialog_open
-            && brush_field_applies(slider.0, &editor); // 切工具隐藏的字段同样不能继续消费拖动。
+        let context_valid = context_ready && brush_field_applies(slider.0, &editor);
         if state.scrub.is_none() {
             if !context_valid {
                 state.abort_until_release(event.entity, slider.0); // 首个Changed已经越过阈值，但上下文失效时等到松键再重试。
@@ -499,7 +536,7 @@ pub(crate) fn handle_brush_numeric_inputs(
         let Ok(slider) = sliders.get(event.entity) else {
             continue;
         };
-        if !brush_field_applies(slider.0, &editor) {
+        if !context_ready || !brush_field_applies(slider.0, &editor) {
             // 工具切换后的迟到提交不能修改已隐藏参数。
             if let Some(transaction) = state.scrub.take() {
                 // 收口仍由旧事务拥有的拖动值。
@@ -519,6 +556,10 @@ pub(crate) fn handle_brush_numeric_inputs(
                 let _ = restore_brush_scrub_if_owned(&mut editor, transaction); // 错根提交不得遗留旧实时值。
                 continue;
             }
+            if event.outcome != NumericInputCommitOutcome::Accepted {
+                restore_brush_scrub_if_owned(&mut editor, transaction); // 焦点断开等真正取消不会被当成已确认的工程值。
+                continue;
+            }
             if !event.changed {
                 let restored = restore_brush_scrub_if_owned(&mut editor, transaction); // 显示起终点相同时位级恢复raw。
                 editor.status = if restored {
@@ -531,6 +572,7 @@ pub(crate) fn handle_brush_numeric_inputs(
             if raw_brush_value(transaction.kind, &editor).to_bits()
                 == transaction.latest_raw.to_bits()
             {
+                remember_brush_value(slider.0, &editor, &mut settings);
                 editor.status = format!("{}拖动已应用", field_label(slider.0)); // changed=true保持实时终点，不重复改写业务值。
             } else {
                 editor.status = format!("{}已被后来状态接管；旧拖动未覆盖", field_label(slider.0)); // release前外部后写值优先。
@@ -548,6 +590,7 @@ pub(crate) fn handle_brush_numeric_inputs(
                 if let Some(value) = event.value.as_f32()
                     && let Some(status) = apply_numeric_brush_value(slider.0, value, &mut editor)
                 {
+                    remember_brush_value(slider.0, &editor, &mut settings);
                     editor.status = status; // 精确输入和左拖松开共用同一业务范围转换。
                 }
             }

@@ -607,6 +607,7 @@ pub struct SceneEditorState {
 
 impl Default for SceneEditorState {
     fn default() -> Self {
+        let brush = feathrise_editor_core::SceneBrushSettings::default();
         Self {
             open: false,
             empty_workspace_closed: false,
@@ -630,12 +631,12 @@ impl Default for SceneEditorState {
             placement_transform_enabled: false,
             view: EditorView::Perspective,
             orthographic: false,
-            brush_radius: 24.0,
+            brush_radius: brush.radius,
             brush_spacing: 3.0,
             domain_brush_active: false,
             domain_brush_erase: false,
-            brush_strength: 0.35,
-            terrain_sculpt_speed: 24.0, // 保持原抬高/降低工具写死的默认速度，升级后手感不突变。
+            brush_strength: brush.strength,
+            terrain_sculpt_speed: feathrise_editor_core::SceneBrushPreferences::DEFAULT_SPEED,
             volume_brush_shape: default(),
             volume_brush_half_height: 2.0,
             volume_brush_lock_height: false,
