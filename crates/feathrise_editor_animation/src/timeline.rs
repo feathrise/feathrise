@@ -117,13 +117,13 @@ pub(super) fn sync_channels(
     mut commands: Commands,
     mut state: ResMut<AnimationEditorState>,
     curve: Option<Res<super::curve_editor::CurveEditor>>,
-    mut viewport: Query<(&ComputedNode, &mut ScrollPosition), With<AnimationChannels>>,
+    mut viewport: Query<(&ComputedNode, &mut ScrollPosition, &mut animation_timeline::TimelineViewInput), With<AnimationChannels>>,
     mut layout: Query<(&mut Node, Has<AnimationChannelContent>, Has<AnimationChannelFooter>), Or<(With<AnimationChannelContent>, With<AnimationChannelRows>, With<AnimationChannelFooter>)>>,
     row_host: Query<Entity, With<AnimationChannelRows>>,
     rows: Query<(Entity, &AnimationRow)>,
 ) {
     let footer_height = if curve.as_ref().is_some_and(|curve| curve.open_for(&state)) { 160.0 } else { 52.0 };
-    let Ok((computed, mut scroll)) = viewport.single_mut() else { return; };
+    let Ok((computed, mut scroll, mut input)) = viewport.single_mut() else { return; };
     if computed.size().y <= 0.0 { return; }
     let Some(session) = state.current_mut() else { return; };
     let height = computed.size().y * computed.inverse_scale_factor();
@@ -143,10 +143,9 @@ pub(super) fn sync_channels(
             commands.spawn_scene(super::scene::channel(slot)).insert(ChildOf(host));
         }
     }
-    let top = page as f32 * ROW_HEIGHT;
+    let top = input.project_rows(&mut scroll, page);
     // 保留不足一行的余量，末页不会被 Bevy 的滚动边界挤回半行。
     let padding = (height - visible as f32 * ROW_HEIGHT).max(0.0);
-    scroll.y = top;
     for (mut node, content, footer) in &mut layout {
         if content {
             let height = px(count as f32 * ROW_HEIGHT + padding);

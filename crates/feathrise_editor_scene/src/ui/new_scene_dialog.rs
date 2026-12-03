@@ -1,8 +1,8 @@
 //! 场景资料模态仅编辑名称和备注；几何参数与LOD统一由所选网格属性负责。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{EditorTextScrollArea, UiInteraction};
 use crate::components::{
-    NewSceneConfirmText, NewSceneDialog, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle,
+    NewSceneConfirmText, NewSceneDialog, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle, NewSceneNotesText,
     NewSceneStatusText, SceneEditorActionButton,
 };
 use crate::resources::{SceneCreationTask, SceneEditorState};
@@ -16,6 +16,7 @@ mod components;
 pub(crate) mod copy;
 mod scene;
 mod systems;
+use super::systems::{EditableTextScroll, scroll_editable_texts};
 
 #[cfg(test)]
 mod layout_tests;
@@ -46,12 +47,14 @@ pub(super) fn new_scene_dialog() -> impl Scene {
     }
 }
 
-/// 正文与独立错误反馈各自滚动；资料表单不再创建内层LOD列表。
+/// 多行备注和独立错误反馈优先接管轮输入，正文保留底部操作的位置。
 pub(crate) fn scroll_new_scene_dialog_body(
     editor: Res<SceneEditorState>,
     mut was_open: Local<bool>,
     mut wheels: MessageReader<MouseWheel>,
     feedback: Query<&RelativeCursorPosition, With<components::DialogFeedbackScroll>>,
+    mut notes: Query<EditableTextScroll, With<NewSceneNotesText>>,
+    text_scroll_areas: Query<&RelativeCursorPosition, With<EditorTextScrollArea>>,
     mut bodies: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         With<NewSceneDialogBodyScroll>,
@@ -75,13 +78,15 @@ pub(crate) fn scroll_new_scene_dialog_body(
         return;
     }
     let feedback_hovered = feedback.iter().any(RelativeCursorPosition::cursor_over);
+    let scroll_body = !opening && !feedback_hovered && delta != 0.0
+        && !scroll_editable_texts(&mut notes, &text_scroll_areas, delta);
     for (cursor, computed, mut scroll) in &mut bodies {
         let maximum = ((computed.content_size().y - computed.size().y)
             * computed.inverse_scale_factor())
         .max(0.0);
         if opening {
             scroll.y = 0.0;
-        } else if !feedback_hovered && delta != 0.0 && cursor.cursor_over() {
+        } else if scroll_body && cursor.cursor_over() {
             scroll.y = (scroll.y + delta).clamp(0.0, maximum);
         } else {
             scroll.y = scroll.y.clamp(0.0, maximum);

@@ -49,7 +49,7 @@ fn install_state(app: &mut App, state: resources::PluginManagerState) {
         )
         .add_systems(
             Update,
-            (systems::poll, ui::present, ui::scrollbar_feedback)
+            (systems::poll, ui::present)
                 .chain()
                 .after(PluginManagerInput)
                 // 公共按钮先更新颜色，管理器随后统一校正禁用/范围状态，避免写入顺序互相覆盖。

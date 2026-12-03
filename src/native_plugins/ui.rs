@@ -61,7 +61,7 @@ pub(super) fn mount(
         labels.0.insert(tool.domain, tool.snapshot.tool.clone());
         commands.entity(host).with_children(|parent| {
             // 常驻页面保留滚动、输入和预览宿主；切工具只改变公共页签身份。
-            parent.spawn((ToolPanel { index, revision:0 },
+            parent.spawn((ToolPanel { index, revision:0 }, feathrise_editor_ui::EditorScrollArea,
                 SceneEditorSidebarPage(EditorSidebarTab::Left(EditorLeftSidebarTab::Domain(tool.domain))),
                 Node { display:Display::None, width:percent(100), min_width:px(0), min_height:px(0), flex_grow:1.,
                     flex_basis:px(0), flex_direction:FlexDirection::Column, overflow:Overflow::scroll_y(), row_gap:px(5), ..default() },

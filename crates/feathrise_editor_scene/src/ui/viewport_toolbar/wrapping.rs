@@ -15,7 +15,7 @@ fn toggle(
     >,
     parents: Query<&Children>,
     mut rows: Query<(&mut Node, &mut ScrollPosition, &Children), With<ViewportToolbarScroll>>,
-    mut groups: Query<&mut Node, Without<ViewportToolbarScroll>>,
+    mut groups: Query<&mut Node, (Without<ViewportToolbarScroll>, Without<bevy::ui_widgets::Scrollbar>)>,
     mut labels: Query<&mut Text>,
     guard: Option<Res<SceneEditorNumericScrubMouseGuard>>,
 ) {
@@ -44,7 +44,7 @@ fn toggle(
         let gap = if expanded { px(4) } else { px(0) };
         node.flex_wrap = wrap;
         node.row_gap = gap;
-        node.height = if expanded { Val::Auto } else { px(32) };
+        node.height = if expanded { Val::Auto } else { node.min_height };
         scroll.x = 0.0; // 用户显式展开或收起都回到左侧第一个控件。
         // 文字和行布局同帧切换，展开后立即提供向上的收起提示。
         for child in caption.iter() {

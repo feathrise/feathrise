@@ -119,7 +119,7 @@ pub(crate) fn panel() -> impl Scene {
                 @editor_choice(feathrise_editor_core::ExternalEditor::Zed)--
                 @editor_choice(feathrise_editor_core::ExternalEditor::RustRover)]
             --
-            SearchResults RelativeCursorPosition::default() ScrollPosition::default()
+            SearchResults RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             Node { display: Display::None, width: percent(100), height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y() }
             BackgroundColor(colors::INPUT_BG)
             Children [

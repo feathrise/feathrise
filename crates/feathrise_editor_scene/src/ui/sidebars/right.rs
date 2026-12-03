@@ -36,7 +36,7 @@ pub(crate) fn scene_page() -> impl Scene {
                 Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column }
                 Children [
                     crate::ui::scene_inspector::InspectorBody
-                        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+                        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                         Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), overflow: Overflow::scroll_y() }
                         Children [
                     @crate::ui::scene_inspector::scene_inspector_overview()--

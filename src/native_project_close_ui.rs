@@ -67,7 +67,7 @@ pub(super) fn mount(
                             )).with_children(|body| {
                                 body.spawn((CloseStatus, caption(&font, "", 13.)));
                                 body.spawn((
-                                    CloseScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                                    CloseScroll, feathrise_editor_ui::EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(),
                                     Node { display: Display::None, width: percent(100), min_height: px(0),
                                         max_height: Val::Vh(28.), overflow: Overflow::scroll_y(), ..default() },
                                 )).with_child((CloseDocuments, caption(&font, "", 13.)));

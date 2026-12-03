@@ -35,7 +35,7 @@ pub(super) fn panel() -> impl Scene {
             --
 
                 NewSceneDialogBodyScroll
-                ScrollPosition::default()
+                ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 RelativeCursorPosition::default()
                 Node {
                     width: percent(100), min_height: px(0), flex_shrink: 1.0,
@@ -69,7 +69,7 @@ pub(super) fn panel() -> impl Scene {
                     Node { width: percent(100), flex_shrink: 0.0, flex_direction: FlexDirection::Column, row_gap: px(6) }
                     Children [
                         @caption("备注 · 可选")--
-                        ScrollPosition::default()
+                        feathrise_editor_ui::EditorTextScrollArea
                         Node {
                             width: percent(100), height: px(64), flex_shrink: 0.0,
                             padding: UiRect::axes(px(6), px(4)), border: px(1),
@@ -79,6 +79,7 @@ pub(super) fn panel() -> impl Scene {
                         BorderColor::all(colors::INPUT_ACTIVE_BORDER)
                         Children [
                             NewSceneNotesText
+                            RelativeCursorPosition::default()
                             bevy::text::EditableText { allow_newlines: true }
                             crate::ui::text_input::EditorTextInput
                             bevy::text::EditableTextFilter::new(|character| character == '\n' || !character.is_control())
@@ -103,7 +104,7 @@ pub(super) fn panel() -> impl Scene {
 
                 // 完整事务错误独立滚动、最多60px；错误再长也不把确认与取消推出屏幕。
                 DialogFeedbackScroll
-                ScrollPosition::default()
+                ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 RelativeCursorPosition::default()
                 Node {
                     width: percent(100), min_height: px(28), max_height: px(60), flex_shrink: 0.0,

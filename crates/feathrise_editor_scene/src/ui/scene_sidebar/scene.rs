@@ -84,7 +84,7 @@ fn root_directory_row() -> impl Scene {
 pub(crate) fn scene_page() -> impl Scene {
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Navigator(EditorNavigatorTab::Scenes))
-        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node { display: Display::Flex, width: percent(100), min_width: px(0), flex_grow: 1.0,
             min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
             padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
@@ -92,7 +92,7 @@ pub(crate) fn scene_page() -> impl Scene {
             @field(SidebarField::DirectoryFeedback, "正在加载场景目录")--
             @root_directory_row()--
 
-                SceneEditorSceneTreeScroll RelativeCursorPosition::default() ScrollPosition::default()
+                SceneEditorSceneTreeScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 Node { width: percent(100), min_width: px(0), height: px(360), min_height: px(180),
                     max_height: px(520), flex_grow: 1.0, flex_shrink: 1.0, overflow: Overflow::scroll_y(),
                 }

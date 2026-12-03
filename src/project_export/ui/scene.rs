@@ -42,7 +42,7 @@ pub(in crate::project_export) fn mount(
                         BackgroundColor(c::DIALOG_BG),
                     )).with_children(|content| {
                         // 设置与终端各自滚动；日志的虚拟全文高度不能进入外层表单的滚动范围。
-                        content.spawn((ExportBody, RelativeCursorPosition::default(), ScrollPosition::default(),
+                        content.spawn((ExportBody, feathrise_editor_ui::EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(),
                             Node { width: percent(100), row_gap: px(9), min_width: px(0), min_height: px(0), flex_shrink: 1.,
                                 overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column, ..default() },
                         )).with_children(|body| {

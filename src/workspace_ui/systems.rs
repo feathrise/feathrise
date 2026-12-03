@@ -930,7 +930,6 @@ mod tests {
     #[test]
     fn production_log_only_captures_scroll_inside_the_floating_panel() {
         use crate::project_log::{LogDecoder, LogSource, ProjectLogChannel, ProjectLogPlugin};
-        use bevy::ui_widgets::{ControlOrientation, Scrollbar};
         use feathrise_editor_scene::workbench::{WorkbenchFloatingPanel, WorkbenchHeader, WorkbenchProjectLogButton};
 
         let (mut app, body) = scroll_app(Page::Start);
@@ -959,12 +958,7 @@ mod tests {
         decoder.finish();
         for _ in 0..4 { app.world_mut().run_schedule(Update); }
         let world = app.world_mut();
-        // Node的必需组件也会带ScrollPosition；按原纵向滚动条的target取得唯一日志阅读容器。
-        let panes = world.query::<&Scrollbar>().iter(world)
-            .filter(|bar| bar.orientation == ControlOrientation::Vertical)
-            .map(|bar| bar.target).collect::<Vec<_>>();
-        assert_eq!(panes.len(), 1);
-        let pane = panes[0];
+        let pane = world.query_filtered::<Entity, With<feathrise_editor_ui::EditorScrollArea>>().single(world).unwrap();
         // 此定向回归只提供正文几何；窗口、字体排版和实体键鼠仍由原实窗验收覆盖。
         world.entity_mut(pane).insert((
             RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::splat(0.5)) },

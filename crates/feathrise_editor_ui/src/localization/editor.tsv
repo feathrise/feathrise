@@ -178,6 +178,7 @@ label.select-an-item-to-delete	等待删除目标	Select an item to delete
 label.copy-path	复制路径	Copy Path
 label.copy-scene-reference	复制场景引用	Copy Scene Reference
 label.file-information	文件信息	File Information
+label.object-information	对象信息	Object Information
 label.new-morph-target	新建形态键	New Shape Key
 label.morph-target	形态键	Shape Key
 label.morph-weight	权重	Weight

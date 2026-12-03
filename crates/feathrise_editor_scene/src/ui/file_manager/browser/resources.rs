@@ -98,7 +98,7 @@ impl BrowserSessions {
         self.sessions
             .get(&window.id)
             .filter(|session| session.view == AssetBrowserViewMode::Thumbnails)
-            .map(|_| ThumbnailGrid::new(window.rect.size()))
+            .map(|_| ThumbnailGrid::new(window.rect.size(), window.entries.len()))
     }
 
     pub(crate) fn accepts_service_input(&self) -> bool {
@@ -165,11 +165,19 @@ pub(in crate::ui::file_manager) struct ThumbnailGrid {
 
 impl ThumbnailGrid {
     const CARD_WIDTH: f32 = 136.;
-    const ROW_PITCH: f32 = TILE_HEIGHT + TILE_GAP;
+    pub(crate) const ROW_PITCH: f32 = TILE_HEIGHT + TILE_GAP;
 
-    fn new(size: Vec2) -> Self {
+    fn new(size: Vec2, count: usize) -> Self {
         let width = (size.x - 2. * (1. + FILE_LIST_PADDING)).max(1.); // 每侧 1px 窗框及正文内边距。
         let height = (size.y - FILE_LIST_CHROME_HEIGHT).max(0.);
+        let grid = Self::for_viewport(width, height);
+        // 溢出时以扣除公共滑块的宽度排卡，避免最后一列被裁切。
+        if count > grid.capacity() {
+            Self::for_viewport((width - feathrise_editor_ui::EditorScrollArea::THICKNESS).max(1.), height)
+        } else { grid }
+    }
+
+    fn for_viewport(width: f32, height: f32) -> Self {
         // 放宽窗口增加整列，剩余宽度留在右侧。整行分页也必须容纳在现有行池内。
         let columns = (((width + TILE_GAP) / (Self::CARD_WIDTH + TILE_GAP)) as usize)
             .clamp(1, FILE_ROW_SLOTS);
@@ -186,6 +194,8 @@ impl ThumbnailGrid {
     }
 
     pub fn capacity(self) -> usize { self.columns * self.rows }
+
+    pub fn columns(self) -> usize { self.columns }
 
     fn last_row(self, entry_count: usize) -> usize {
         entry_count.div_ceil(self.columns).saturating_sub(self.rows)

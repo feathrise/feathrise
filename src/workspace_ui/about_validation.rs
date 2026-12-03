@@ -6,7 +6,7 @@ use super::{components::*, resources::{AboutState, AboutValidation, Presentation
 use bevy::{camera::RenderTarget, input::mouse::{MouseScrollUnit, MouseWheel},
     picking::{backend::HitData, events::{PointerDrag, PointerDragEnd, PointerDragStart, Pointer}, pointer::{Location, PointerButton, PointerId}},
     prelude::*, render::view::screenshot::{Screenshot, save_to_disk}, ui::RelativeCursorPosition,
-    ui_widgets::{Scrollbar, ScrollbarDragState, ScrollbarThumb}, window::{PrimaryWindow, WindowRef}};
+    ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState, ScrollbarThumb}, window::{PrimaryWindow, WindowRef}};
 use serde_json::json;
 use std::{fs::OpenOptions, path::PathBuf, time::{Duration, Instant}};
 
@@ -138,19 +138,21 @@ fn license_capture(world: &mut World, plan: &mut AboutValidation, page: usize, n
 }
 
 fn drag_license_scrollbar(world: &mut World, plan: &mut AboutValidation, down: bool) -> bool {
-    let (bar, track, transform, children, visible) = world.query_filtered::<
-        (&Scrollbar, &ComputedNode, &UiGlobalTransform, &Children, &InheritedVisibility), With<AboutLicenseScrollbar>>()
-        .single(world).unwrap();
-    let body = bar.target;
-    assert!(world.get::<AboutBody>(body).is_some_and(|body| *body == AboutBody::Licenses));
+    let body = world.query::<(Entity, &AboutBody)>().iter(world)
+        .find(|(_, body)| **body == AboutBody::Licenses).unwrap().0;
+    let tracks = world.query::<(&Scrollbar, &Node, &ComputedNode, &UiGlobalTransform, &Children, &InheritedVisibility)>()
+        .iter(world).find(|(bar, ..)| bar.target == body && bar.orientation == ControlOrientation::Vertical);
     let viewport = world.get::<ComputedNode>(body).unwrap();
-    let viewport_height = viewport.size().y * viewport.inverse_scale_factor();
+    let viewport_height = (viewport.size().y - viewport.scrollbar_size.y) * viewport.inverse_scale_factor();
     let content_height = viewport.content_size().y * viewport.inverse_scale_factor();
     let maximum = content_height - viewport_height;
     if maximum <= 0. {
-        assert!(!visible.get(), "可完整显示的许可页应隐藏滚动条");
+        assert!(tracks.is_none_or(|(_, node, _, _, _, visible)| node.display == Display::None || !visible.get()),
+            "可完整显示的许可页应隐藏滚动条");
         return false;
     }
+    let (_, node, track, transform, children, visible) = tracks.expect("溢出的许可正文缺少竖向滚动条");
+    assert_ne!(node.display, Display::None);
     let thumb = children.into_iter().copied().find(|&child| world.get::<ScrollbarThumb>(child).is_some()).unwrap();
     let thumb_node = world.get::<ComputedNode>(thumb).unwrap();
     let thumb_center = world.get::<UiGlobalTransform>(thumb).unwrap().translation;

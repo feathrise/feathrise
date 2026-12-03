@@ -20,12 +20,15 @@ use bevy::ui::{
     update::propagate_ui_target_cameras,
 };
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, EditorUiPlugin, EditorUiSystemSet,
+    ActiveNumericInput, ActiveNumericInputScrub, EditorScrollArea, EditorUiPlugin, EditorUiSystemSet,
     NumericInputConfig, NumericInputDisabled, NumericInputDisplayText, NumericInputEditState,
     NumericInputProgressFill, NumericInputScrubConfig, NumericInputScrubSensitivityText,
     NumericInputValue, NumericValue,
 };
 use feathrise_editor_core::EditorSettings;
+use bevy::ui_widgets::{Scrollbar, ScrollbarPlugin};
+
+const COLLAPSED_HEIGHT: f32 = 32.0 + EditorScrollArea::THICKNESS;
 
 #[derive(Component)]
 struct TestViewport;
@@ -53,6 +56,7 @@ fn page(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool) 
         bevy::transform::TransformPlugin,
         bevy::mesh::MeshPlugin,
         bevy::camera::visibility::VisibilityPlugin, // 复用真实层级显隐传播，否则无GPU夹具的InheritedVisibility始终为false。
+        ScrollbarPlugin,
     ));
     app.init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
@@ -290,10 +294,12 @@ fn toolbar_keeps_one_row_with_real_chinese_font_scale_and_dpi() {
             let controls = roots(&mut app);
             assert_eq!(controls.len(), 4);
             let world = app.world_mut();
-            let toolbar = world.query_filtered::<(&Node, &ComputedNode, &UiGlobalTransform), With<ViewportToolbar>>().single(world).unwrap();
-            assert_eq!(toolbar.0.height, Val::Px(32.0));
+            let toolbar = world.query_filtered::<(&Node, &ComputedNode, &UiGlobalTransform, Entity), With<ViewportToolbar>>().single(world).unwrap();
+            assert_eq!(toolbar.0.min_height, Val::Px(COLLAPSED_HEIGHT));
             assert_eq!(toolbar.0.overflow, Overflow::scroll_x());
-            assert!((toolbar.1.size().y - 32.0 * scale * dpi).abs() <= 1.01);
+            assert!((toolbar.1.size().y - COLLAPSED_HEIGHT * scale * dpi).abs() <= 1.01);
+            let row = toolbar.3;
+            let overflowing = toolbar.1.content_size().x > toolbar.1.size().x + 0.5;
             let toolbar_left = toolbar.2.translation.x - toolbar.1.size().x * 0.5;
             let toolbar_bottom = toolbar.2.translation.y + toolbar.1.size().y * 0.5;
             let toolbar_content_right =
@@ -346,7 +352,15 @@ fn toolbar_keeps_one_row_with_real_chinese_font_scale_and_dpi() {
                         >= views_content_right + 8.0 * scale * dpi - 1.01
                 );
             }
-            assert!((toolbar_bottom - views_bottom - 6.0 * scale * dpi).abs() <= 1.01);
+            assert!((toolbar_bottom - views_bottom - (COLLAPSED_HEIGHT - 26.0) * scale * dpi).abs() <= 1.01);
+            let (track, layout, transform) = world.query::<(&Scrollbar, &Node, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world).find_map(|(track, node, layout, transform)| (track.target == row).then_some((node, layout, transform))).unwrap();
+            assert_eq!(track.display == Display::Flex, overflowing);
+            if overflowing {
+                let track_top = transform.translation.y - layout.size().y * 0.5;
+                assert!(track_top >= views_bottom - 1.01, "滚动条不能遮住工具按钮");
+                assert!(track_top + layout.size().y <= toolbar_bottom + 1.01);
+            }
             assert_eq!(
                 world
                     .query_filtered::<Entity, With<ViewportToolbarScroll>>()
@@ -682,7 +696,7 @@ fn every_tool_switch_preserves_toolbar_height_and_scene_rectangle() {
                     .unwrap()
                     .size()
                     .y;
-                assert!((height - 32.0 * scale * dpi).abs() <= 1.01);
+                assert!((height - COLLAPSED_HEIGHT * scale * dpi).abs() <= 1.01);
             }
         }
     }
@@ -856,7 +870,7 @@ fn single_row_scrolls_to_last_controls_and_consumes_wheel_during_numeric_capture
             .display,
         Display::None
     );
-    assert!((world.get::<ComputedNode>(toolbar).unwrap().size().y - 48.0).abs() <= 1.01); // 当前1.5倍缩放下仍严格是一排32px。
+    assert!((world.get::<ComputedNode>(toolbar).unwrap().size().y - COLLAPSED_HEIGHT * 1.5).abs() <= 1.01);
     assert_eq!(viewport_geometry(&mut app), original);
 }
 

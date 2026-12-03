@@ -302,7 +302,7 @@ pub(crate) fn popup() -> impl Scene {
                     TextColor(colors::TEXT_VALUE) BackgroundColor(colors::INPUT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
                     Node { width: percent(100), height: px(28), min_width: px(0), flex_shrink: 0., padding: UiRect::horizontal(px(6)), border: px(1), overflow: Overflow::clip() }--
                     SearchHint @text("输入对象名称或 GLB 文件名", colors::TEXT_MUTED)--
-                    ResultsView RelativeCursorPosition::default() ScrollPosition::default() ~{FocusPolicy::Block}
+                    ResultsView RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea ~{FocusPolicy::Block}
                     Node { display: Display::None, width: percent(100), overflow: Overflow::scroll_y() }
                     Children [ResultsContent Node { width: percent(100), flex_shrink: 0. } Children [{rows}]]
                 ]

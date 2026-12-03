@@ -127,16 +127,14 @@ fn click_action(app: &mut App, window: Entity, camera: Entity, action: DocumentA
             .find(|(_, candidate, _, node)| **candidate == action && node.size().cmpgt(Vec2::ZERO).all())
             .map(|(entity, _, transform, _)| (entity, transform.affine().translation)).unwrap()
     };
-    let target = app.world().get::<bevy::camera::RenderTarget>(camera).unwrap().clone();
-    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    super::super::super::tab_menu::gpu_pointer_input(app,window,position,MouseButton::Left,bevy::input::ButtonState::Pressed);
+    use super::super::super::tab_menu::gpu_pointer_frame;
+    use bevy::input::ButtonState;
+    gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, ButtonState::Pressed)));
     assert_eq!(*app.world().get::<UiInteraction>(button).unwrap(), UiInteraction::Pressed);
     app.world_mut().run_system_once(super::super::interaction::actions).unwrap();
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    super::super::super::tab_menu::gpu_pointer_input(app,window,position,MouseButton::Left,bevy::input::ButtonState::Released);
+    gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, ButtonState::Released)));
     app.world_mut().run_system_once(super::super::interaction::actions).unwrap();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
     frames(app, 3);
 }

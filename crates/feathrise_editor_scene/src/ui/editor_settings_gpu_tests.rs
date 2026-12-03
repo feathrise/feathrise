@@ -336,9 +336,9 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
     };
     // 浮层遮住的底层键位不再采样；其他快照继续保留原键位和原生滚条的实际像素断言。
     if app.world().resource::<SceneEditorSettingsState>().shortcuts && help_body.is_none() {
-        let (body, keys) = {
+        let (body_id, body, keys) = {
             let world = app.world_mut();
-            let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorShortcutSettingsBody>>().single(world).unwrap();
+            let (id, node, transform) = world.query_filtered::<(Entity, &ComputedNode, &UiGlobalTransform), With<SceneEditorShortcutSettingsBody>>().single(world).unwrap();
             let body = Rect::from_center_size(transform.translation, node.size());
             let mut query = world.query_filtered::<
                 (Entity, &Text, &ComputedNode, &UiGlobalTransform),
@@ -360,7 +360,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
                     )
                 })
                 .collect::<Vec<_>>();
-            (body, keys)
+            (id, body, keys)
         };
         let mut visible_keys = 0;
         for (label, rect, background_sample) in keys {
@@ -419,34 +419,36 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
                 "窄窗首屏必须绘制至少两项真实键位：{name}"
             );
         }
-        let (track, thumb) = {
-            let world = app.world_mut();
-            let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ShortcutScrollbarTrack>>().single(world).unwrap();
-            let track = Rect::from_center_size(transform.translation, node.size());
-            let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ShortcutScrollbarThumb>>().single(world).unwrap();
-            (
-                track,
-                Rect::from_center_size(transform.translation, node.size()),
-            )
-        };
-        assert!(thumb.size().min_element() > 0.0);
-        let thumb_offset =
-            (thumb.center().y as usize * width as usize + thumb.center().x as usize) * 4;
-        let rail_sample = if thumb.center().y < track.center().y {
-            track.max.y - 2.0
-        } else {
-            track.min.y + 2.0
-        };
-        let rail_offset = (rail_sample as usize * width as usize + track.center().x as usize) * 4;
-        assert!(
-            bytes[thumb_offset..thumb_offset + 3]
-                .iter()
-                .zip(&bytes[rail_offset..rail_offset + 3])
-                .map(|(thumb, rail)| (*thumb as i32 - *rail as i32).abs())
-                .sum::<i32>()
-                > 5,
-            "原生滑块必须真实绘制并与轨道可区分：{name}"
-        );
+        let (track, thumb) = super::layout_tests::shortcut_scrollbar(app.world_mut(), body_id);
+        let world = app.world();
+        let area = world.get::<ComputedNode>(body_id).unwrap();
+        let overflowing = area.content_size().y > area.size().y + 0.5;
+        assert_eq!(world.get::<Node>(track).unwrap().display == Display::Flex, overflowing);
+        if overflowing {
+            let geometry = |entity| Rect::from_center_size(
+                world.get::<UiGlobalTransform>(entity).unwrap().translation,
+                world.get::<ComputedNode>(entity).unwrap().size(),
+            );
+            let (track, thumb) = (geometry(track), geometry(thumb));
+            assert!(thumb.size().min_element() > 0.0);
+            let thumb_offset =
+                (thumb.center().y as usize * width as usize + thumb.center().x as usize) * 4;
+            let rail_sample = if thumb.center().y < track.center().y {
+                track.max.y - 2.0
+            } else {
+                track.min.y + 2.0
+            };
+            let rail_offset = (rail_sample as usize * width as usize + track.center().x as usize) * 4;
+            assert!(
+                bytes[thumb_offset..thumb_offset + 3]
+                    .iter()
+                    .zip(&bytes[rail_offset..rail_offset + 3])
+                    .map(|(thumb, rail)| (*thumb as i32 - *rail as i32).abs())
+                    .sum::<i32>()
+                    > 5,
+                "原生滑块必须真实绘制并与轨道可区分：{name}"
+            );
+        }
     }
     if let Some(rect) = help_body {
         assert!(rect.size().min_element() > 0.0, "帮助原正文必须进入真实可见视区");
@@ -545,7 +547,7 @@ fn settings_gpu_three_themes_clicks_and_narrow_high_scale() {
             .disable::<bevy::log::LogPlugin>(),
     )
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
-    .add_plugins(feathrise_editor_ui::EditorButtonInputPlugin)
+    .add_plugins((feathrise_editor_ui::EditorButtonInputPlugin, feathrise_editor_ui::EditorScrollbarPlugin))
     .insert_resource(SceneEditorState {
         open: true,
         ..default()

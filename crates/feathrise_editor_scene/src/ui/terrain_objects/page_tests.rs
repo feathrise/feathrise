@@ -2221,10 +2221,12 @@ fn editor_workbench_gpu_snapshot() {
             let root_size = world.get::<ComputedNode>(root).unwrap().size();
             assert!((root_size.x - width as f32).abs() < 1.1);
             assert!(world.get::<Children>(tools_tab).unwrap().iter().any(|child| world.get::<Text>(child).is_some_and(|text| text.as_str() == module.label())), "工具栏目名称必须跟随顶部模块");
+            let gutter = world.query_filtered::<&Node, With<crate::components::SceneEditorPresetTabScroll>>()
+                .single(world).unwrap().scrollbar_width;
             let (bar, bar_at, parent) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform, &ChildOf), With<crate::ui::vegetation_preset_editor::PresetWorkspaceTabBar>>().single(world).unwrap();
             let parent_at = world.get::<UiGlobalTransform>(parent.parent()).unwrap().translation;
             let parent_size = world.get::<ComputedNode>(parent.parent()).unwrap().size();
-            assert!((bar.size().y - 28.0 * scale).abs() < 1.1, "多文档标签栏固定28逻辑像素");
+            assert!((bar.size().y - (28.0 + gutter) * scale).abs() < 1.1, "多文档标签保持28逻辑像素高，横条使用额外空间");
             assert!((bar_at.translation.y - bar.size().y / 2.0 - (parent_at.y - parent_size.y / 2.0)).abs() < 1.1, "多场景和多文件标签应常驻中央工作区顶部");
             for (button, computed, transform) in world.query::<(&crate::ui::sidebars::SceneEditorSidebarTabButton, &ComputedNode, &UiGlobalTransform)>().iter(world) {
                 if computed.size() == Vec2::ZERO { continue; }

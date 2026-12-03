@@ -42,7 +42,7 @@ pub(crate) fn scene_folder_dialog() -> impl Scene {
                 --
 
                     ManagementScroll(DialogKind::Folder)
-                    ScrollPosition::default() RelativeCursorPosition::default()
+                    ScrollPosition::default() RelativeCursorPosition::default() feathrise_editor_ui::EditorScrollArea
                     ~{modal::body_node()}
                     Children [
 
@@ -96,7 +96,7 @@ pub(crate) fn scene_folder_dialog() -> impl Scene {
                 --
 
                     ManagementScroll(DialogKind::Folder) ManagementFeedback(DialogKind::Folder)
-                    ScrollPosition::default() RelativeCursorPosition::default()
+                    ScrollPosition::default() RelativeCursorPosition::default() feathrise_editor_ui::EditorScrollArea
                     ~{modal::feedback_node()}
                     BackgroundColor(colors::PANEL_BG_SECTION)
                     Children [

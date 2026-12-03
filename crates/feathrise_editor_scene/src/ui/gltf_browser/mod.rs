@@ -10,9 +10,8 @@ mod demand; // 作者历史结构观察和展开实例到唯一资产路径的�
 mod entries; // 可见场景树按固定操作/输出预算分帧构建并在完成后原子替换。
 mod helpers; // Scene0遍历、稳定引用校验和可见行组合保持为无系统参数的纯逻辑。
 mod retirement; // 旧活动树、签名、Scene草稿与资产缓存按固定预算分帧析构。
-mod scene; // 右栏上半区的BSN静态外壳。
+mod scene; // 左侧场景树的根行与结构占位。
 pub(crate) use scene::{SceneOnlyTreeContent, SceneTreeContents, SceneTreePanel, SceneTreeRootRow, scene_tree_root_row};
-pub(crate) mod scrollbar;
 mod signature; // 全部摆放结构签名按每帧记录预算渐进生成。
 mod systems; // 固定行池、连续滚动、展开点击与样式同步系统。
 mod scene_menu; // 已呈现行的稳定对象身份供右键菜单使用。
@@ -37,7 +36,6 @@ pub(crate) fn install_tree_navigation(app: &mut App) {
     tree_range::install(app);
     tree_branches::install(app);
     tree_visibility::install(app);
-    scrollbar::install(app);
 }
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque}; // 路径缓存、展开需求与有界加载队列。
@@ -51,7 +49,7 @@ use entries::BrowserEntriesBuild; // 资源只持有可中断的分帧行构建�
 use retirement::BrowserRetirement; // 关闭和换代只转移所有权，深容器由后续Update逐项释放。
 use signature::BrowserSignatureBuild; // 资源只持有当前结构代次的分帧签名草稿。
 
-/// 主右栏只组合本模块公开的完整上半区，不把内部BSN模块提升到UI同级。
+/// 场景树正文复用本模块的结构占位与状态提示。
 pub(super) fn gltf_browser_panel() -> impl Scene {
     scene::gltf_browser_panel()
 }
@@ -60,6 +58,8 @@ pub(crate) use helpers::{mesh_index_from_primitive_label, stable_mesh_reference}
 pub(crate) use systems::{
     handle_gltf_browser_input, present_scene_properties, spawn_gltf_browser_rows, sync_gltf_browser_rows,
 }; // lib.rs按Input与Presentation阶段显式注册。
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use systems::validation_entry_top;
 #[cfg(feature = "validation")]
 pub(crate) use systems::GltfRowCaption;
 
@@ -672,7 +672,7 @@ impl EditorGltfBrowserState {
     } // 无窗口交互夹具只注入已采用的唯一结构索引，签名构建本身另有预算回归。
 }
 
-/// 场景树摆放列表的滚动视区。
+/// 左侧场景树正文的统一滚动视区。
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorGltfBrowserList;
 

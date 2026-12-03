@@ -262,7 +262,7 @@ fn sync_layout(
     dock: Res<feathrise_editor_core::animation_timeline::DockLayout>,
     parent: Query<&ComputedNode, With<crate::ui::vegetation_preset_editor::PresetWorkspaceScenePage>>,
     mut docks: Query<&mut Node, (With<SceneTimelineDock>, Without<SceneTimelineContent>, Without<SceneTimelineRows>)>,
-    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition), With<SceneTimelineScroller>>,
+    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition, &mut timeline::TimelineViewInput), With<SceneTimelineScroller>>,
     mut content: Query<&mut Node, (With<SceneTimelineContent>, Without<SceneTimelineDock>, Without<SceneTimelineRows>)>,
     mut rows: Query<(Entity, &mut Node), (With<SceneTimelineRows>, Without<SceneTimelineDock>, Without<SceneTimelineContent>)>,
     pool: Query<(Entity, &SceneTimelinePoolRow)>,
@@ -271,15 +271,14 @@ fn sync_layout(
         let height = dock.height(parent.size().y * parent.inverse_scale_factor());
         if node.height != px(height) { node.height = px(height); }
     }
-    let Ok((computed, mut scroll)) = scrollers.single_mut() else { return; };
+    let Ok((computed, mut scroll, mut input)) = scrollers.single_mut() else { return; };
     if computed.size().y <= 0.0 { return; }
     let view_height = computed.size().y * computed.inverse_scale_factor();
     let capacity = feathrise_editor_core::animation_timeline::viewport_capacity(view_height);
     timeline.viewport.page_size = capacity;
     let count = timeline.len();
     timeline.viewport.clamp_page(count);
-    let top = timeline.viewport.page as f32 * 24.0;
-    if scroll.y != top { scroll.y = top; }
+    let top = input.project_rows(&mut scroll, timeline.viewport.page);
     if let Ok(mut node) = content.single_mut() {
         // 保留不足一行的底部余量，使 Bevy 的滚动钳制仍能对齐末页的整行。
         let height = px(count as f32 * 24.0 + (view_height - capacity as f32 * 24.0).max(0.0));

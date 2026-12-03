@@ -14,6 +14,16 @@ pub(crate) fn pool_capacity(viewport_logical_height: f32, columns: usize, pitch:
     ((viewport_logical_height.max(0.) / pitch).ceil() as usize).saturating_add(2).saturating_mul(columns.max(1))
 }
 
+/// 布局已扣除上一帧滚动，补回该偏移以取得列表在完整滚动内容中的起点。
+pub(crate) fn scroll_content_top(
+    list: &ComputedNode, list_transform: &UiGlobalTransform,
+    viewport: &ComputedNode, viewport_transform: &UiGlobalTransform,
+) -> f32 {
+    let list_top = list_transform.translation.y - list.size().y * 0.5;
+    let viewport_top = viewport_transform.translation.y - viewport.size().y * 0.5;
+    (list_top - viewport_top + viewport.scroll_position.y) * viewport.inverse_scale_factor()
+}
+
 /// 最后布局中的列表顶端已包含当时的滚动；补入本帧ScrollPosition差量，避免滚轮后错绑一帧。
 pub(crate) fn first_visible(
     list: &ComputedNode,
@@ -28,10 +38,7 @@ pub(crate) fn first_visible(
     if total == 0 || !pitch.is_finite() || pitch <= 0. { return 0; }
     let inverse = viewport.inverse_scale_factor;
     if !inverse.is_finite() || inverse <= 0. { return 0; }
-    let list_top = list_transform.translation.y - list.size().y * 0.5;
-    let viewport_top = viewport_transform.translation.y - viewport.size().y * 0.5;
-    let applied = viewport.scroll_position.y * inverse;
-    let hidden = (viewport_top - list_top) * inverse + scroll.y - applied;
+    let hidden = scroll.y - scroll_content_top(list, list_transform, viewport, viewport_transform);
     if !hidden.is_finite() { return 0; }
     let columns = columns.max(1);
     let row = (hidden.max(0.) / pitch).floor() as usize;

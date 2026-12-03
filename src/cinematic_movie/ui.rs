@@ -160,7 +160,7 @@ fn export_form(panel: &mut ChildSpawnerCommands, font: &Handle<Font>, output: &s
     // 标题和常用操作保持可见。短窗仅滚动设置，取消与导出入口不会被正文裁切。
     panel
         .spawn((
-            Body,
+            Body, feathrise_editor_ui::EditorScrollArea,
             RelativeCursorPosition::default(),
             ScrollPosition::default(),
             Node {

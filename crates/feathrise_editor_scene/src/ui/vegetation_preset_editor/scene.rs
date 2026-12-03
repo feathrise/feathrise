@@ -131,11 +131,11 @@ pub(crate) fn vegetation_workspace_tab_bar() -> impl Scene {
         crate::workbench::WorkbenchDocumentTabs
         Node {
             width: percent(100),
-            height: px(28),
+            min_height: px(28), // 保留标签完整高度，横条出现时由同一行让出原生槽。
             flex_shrink: 0.0,
             align_items: AlignItems::Center,
             column_gap: px(3),
-            padding: UiRect::horizontal(px(4)), // 内高完整保留28px，与真实标签同高，避免上下裁切。
+            padding: UiRect::horizontal(px(4)),
             overflow: Overflow::clip_x(),
         }
         BackgroundColor(colors::PANEL_BG_STRONG)
@@ -143,11 +143,12 @@ pub(crate) fn vegetation_workspace_tab_bar() -> impl Scene {
         Children [
 
                 SceneEditorPresetTabScroll
+                feathrise_editor_ui::EditorScrollArea
                 PresetWorkspaceTabHost
                 RelativeCursorPosition::default()
                 ScrollPosition::default()
                 Node {
-                    height: percent(100),
+                    min_height: px(28),
                     flex_grow: 1.0,
                     min_width: px(0),
                     align_items: AlignItems::Center,
@@ -164,6 +165,7 @@ pub(crate) fn vegetation_workspace_editor_page() -> impl Scene {
     bsn! {
         PresetWorkspaceEditorPage
         SceneEditorPresetWorkspaceScroll
+        feathrise_editor_ui::EditorScrollArea
         RelativeCursorPosition::default()
         ScrollPosition::default()
         Node {

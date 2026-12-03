@@ -26,6 +26,6 @@ pub struct SceneEditorPresetTabScroll;
 #[require(bevy::ui_widgets::TextInput)]
 pub struct EditorTextInput; // 主菜单姓名框不使用此编辑器专用身份。
 
-/// 备注拥有独立有限滚动视区；鼠标在其中时先滚备注，再滚中央大表单。
+/// 多行输入拥有独立滚动视区；悬停其上时先滚动文字，抵达首尾时再滚正文。
 #[derive(Component, Clone, Copy, Debug, Default)] // 标记只服务编辑器布局，不进入目录元数据。
-pub struct PresetNotesScroll; // 外层滚轮入口用此明确区分备注与工作区视口。
+pub struct PresetNotesScroll;

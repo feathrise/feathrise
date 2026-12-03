@@ -418,7 +418,7 @@ pub(in crate::ui) fn environment_page() -> impl Scene {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Environment))
         SceneEditorRightPanelScroll
         RelativeCursorPosition::default()
-        ScrollPosition::default()
+        ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node {
             display: Display::None,
             width: percent(100), min_width: px(0),

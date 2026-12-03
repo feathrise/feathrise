@@ -80,8 +80,6 @@ pub(super) struct FeatureList;
 #[derive(Component)]
 pub(super) struct FeatureListContent(pub(super) Handle<Font>);
 #[derive(Component)]
-pub(super) struct FeatureScrollbar;
-#[derive(Component)]
 pub(super) struct FeatureRowLabel;
 #[derive(Component)]
 pub(super) struct FeatureDefaultBadge;

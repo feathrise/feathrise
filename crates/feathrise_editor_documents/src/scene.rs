@@ -131,7 +131,7 @@ pub(crate) fn panel() -> impl Scene {
             --
 
                 DocumentPreviewScroll RelativeCursorPosition::default() UiInteraction::default()
-                ScrollPosition::default()
+                ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 Node { width: percent(100), flex_grow: 1.0, min_height: px(0), overflow: Overflow::scroll_y() }
                 Children [
                     DocumentPreviewBody
@@ -143,25 +143,35 @@ pub(crate) fn panel() -> impl Scene {
                 DocumentEditArea
                 Node { display: Display::None, width: percent(100), flex_grow: 1.0, flex_basis: px(0),
                     min_height: px(0), min_width: px(0), column_gap: px(6) }
-                Children [@super::navigation::gutter()--
-                DocumentSource::default() feathrise_editor_core::EditorTextInput
-                // 从画布进入源码或重新点击正文时，官方指针焦点依赖同一个 TabIndex。
-                ~{bevy::input_focus::tab_navigation::TabIndex(0)}
-                feathrise_editor_ui::EditorCodeSurface // 长源码沿用背景层级，搜索等短输入使用输入框层级。
-                feathrise_editor_core::PresetNotesScroll // 复用官方文字局部滚动与输入法门。
-                RelativeCursorPosition::default()
-                bevy::text::EditableText { allow_newlines: true, max_characters: { Some(MAX_EDIT_CHARS) }, visible_lines: { None } }
-                bevy::text::EditableTextFilter::new(|ch| ch == '\n' || ch == '\t' || !ch.is_control())
-                bevy::text::TextCursorStyle::default()
-                TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter)
-                ~{FocusPolicy::Block}
-                Node { display: Display::None, flex_grow: 1.0, flex_basis: px(0), min_width: px(0), min_height: px(0),
-                    overflow: Overflow::clip(), padding: px(4), border: px(1) }
-                BackgroundColor(colors::INPUT_BG) BorderColor::all(colors::INPUT_ACTIVE_BORDER)
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
-                TextColor(colors::TEXT_PRIMARY)
-                Children [@super::navigation::match_layer()]
-                -- @super::minimap::panel()]
+                Children [
+                    @super::navigation::gutter()--
+
+                        // 外壳随编辑区域显隐并占满余下空间，正文仍保留原生焦点、排版与查找层。
+                        feathrise_editor_ui::EditorTextScrollArea
+                        Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), min_height: px(0),
+                            overflow: Overflow::scroll_y() }
+                        Children [
+                            DocumentSource::default() feathrise_editor_core::EditorTextInput
+                            // 从画布进入源码或重新点击正文时，官方指针焦点依赖同一个 TabIndex。
+                            ~{bevy::input_focus::tab_navigation::TabIndex(0)}
+                            feathrise_editor_ui::EditorCodeSurface // 长源码沿用背景层级，搜索等短输入使用输入框层级。
+                            feathrise_editor_core::PresetNotesScroll // 复用官方文字局部滚动与输入法门。
+                            RelativeCursorPosition::default()
+                            bevy::text::EditableText { allow_newlines: true, max_characters: { Some(MAX_EDIT_CHARS) }, visible_lines: { None } }
+                            bevy::text::EditableTextFilter::new(|ch| ch == '\n' || ch == '\t' || !ch.is_control())
+                            bevy::text::TextCursorStyle::default()
+                            TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter)
+                            ~{FocusPolicy::Block}
+                            Node { display: Display::None, flex_grow: 1.0, flex_basis: px(0),
+                                min_width: px(0), min_height: px(0), overflow: Overflow::clip(), padding: px(4), border: px(1) }
+                            BackgroundColor(colors::INPUT_BG) BorderColor::all(colors::INPUT_ACTIVE_BORDER)
+                            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
+                            TextColor(colors::TEXT_PRIMARY)
+                            Children [@super::navigation::match_layer()]
+                        ]
+                    --
+                    @super::minimap::panel()
+                ]
             --
 
                 DocumentStatus feathrise_editor_ui::PanelStatusText("文档") feathrise_editor_ui::feedback::GlobalPanelStatus Text("")

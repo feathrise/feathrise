@@ -6,9 +6,12 @@ pub(crate) use feathrise_editor_project_browser_model::file_operations::FileEntr
 use std::{path::{Component, Path, PathBuf}, sync::Arc};
 
 pub(super) const FILE_ROW_SLOTS: usize = 64;
+pub(super) const FILE_ROW_HEIGHT: f32 = 26.;
 pub(super) const FILE_LIST_PADDING: f32 = 8.;
+pub(super) const FILE_RESIZE_EDGE: f32 = 5.;
+pub(super) const FILE_LIST_FRAME_HEIGHT: f32 = 36. + 38. + 34. + 26. + 2.;
 // 标题、地址、工具、状态栏和边框占去正文空间，另留出末行底部间距。
-pub(super) const FILE_LIST_CHROME_HEIGHT: f32 = 142.;
+pub(super) const FILE_LIST_CHROME_HEIGHT: f32 = FILE_LIST_FRAME_HEIGHT + 6.;
 
 pub(crate) struct FileWindow {
     pub(crate) id: u64,
@@ -113,7 +116,7 @@ impl FileWindow {
         let file = self.entries.get(index)?;
         (!self.loading && self.error.is_none() && !file.directory && self.selection.contains(&file.path)).then_some(index)
     }
-    pub(super) fn visible_capacity(&self) -> usize { (((self.rect.height() - FILE_LIST_CHROME_HEIGHT).max(26.) / 26.).floor() as usize).clamp(1, FILE_ROW_SLOTS) }
+    pub(super) fn visible_capacity(&self) -> usize { (((self.rect.height() - FILE_LIST_CHROME_HEIGHT).max(FILE_ROW_HEIGHT) / FILE_ROW_HEIGHT).floor() as usize).clamp(1, FILE_ROW_SLOTS) }
 
     pub(super) fn clamp_list_first(&self, first: usize) -> usize {
         first.min(self.entries.len().saturating_sub(self.visible_capacity()))

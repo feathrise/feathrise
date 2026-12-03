@@ -16,7 +16,7 @@ pub(super) use systems::open_tree_clip;
 #[cfg(feature = "validation")]
 pub(crate) use details::validation_text as validation_details_text;
 #[cfg(feature = "validation")]
-pub(crate) use systems::validation_item_fields;
+pub(crate) use systems::{validation_glb_more_toggle, validation_item_fields, validation_object_info_toggle};
 
 #[cfg(test)]
 pub(crate) fn install_snapshot_presentation(app: &mut bevy::prelude::App) {

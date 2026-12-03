@@ -4,7 +4,6 @@ mod components;
 mod display;
 mod fonts;
 mod resources;
-mod scrollbar_feedback;
 mod reading;
 mod scene;
 mod search;
@@ -149,7 +148,6 @@ impl Plugin for ProjectLogPlugin {
             .add_systems(Update, reading::copy.after(systems::control).before(systems::present))
             .add_systems(Update, systems::present.after(systems::control))
             .add_systems(Update, search::present.after(systems::control))
-            .add_systems(Update, scrollbar_feedback::sync.after(systems::control))
             .add_systems(PostUpdate, fonts::fallback
                 .after(bevy::text::load_font_assets_into_font_collection)
                 .before(bevy::text::detect_text_needs_rerender)

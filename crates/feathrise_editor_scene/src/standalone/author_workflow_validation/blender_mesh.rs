@@ -13,9 +13,9 @@ use crate::{
     ui::{
         gltf_browser::{
             EditorGltfBrowserEntryKind, EditorGltfBrowserState, SceneEditorGltfBrowserList,
-            SceneEditorGltfBrowserListContent,
+            validation_entry_top,
         },
-        list_layout::fit_scene_object_list,
+        list_layout::visible_delta,
         placement_transform::{PlacementTransformAction, SceneEditorPlacementTransformActionButton},
         scene_context_menu::queue_blender_action_for_validation,
     },
@@ -268,21 +268,21 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
 /// 大批量夹具中的目标可能在列表尾部。滚动后等行池更新，再从实际树行发菜单动作。
 fn placement_row_in_view(world: &mut World, id: &str) -> bool {
     let browser = world.resource::<EditorGltfBrowserState>();
-    let count = browser.entries.len();
     let Some(index) = browser.entries.iter().position(|entry| {
         matches!(&entry.kind, EditorGltfBrowserEntryKind::Placement { placement_id, .. } if placement_id == id)
     }) else { return false; };
-    let Ok(viewport) = world.query_filtered::<Entity, With<SceneEditorGltfBrowserList>>().single(world)
+    let Some(top) = validation_entry_top(world, index) else { return false; };
+    let Ok((viewport, mut scroll)) = world.query_filtered::<(&ComputedNode, &mut ScrollPosition),
+        With<SceneEditorGltfBrowserList>>().single_mut(world)
     else { return false; };
-    let Ok(content) = world.query_filtered::<Entity, With<SceneEditorGltfBrowserListContent>>().single(world)
-    else { return false; };
-    let Ok([(mut viewport, Some(mut scroll)), (mut content, _)]) = world
-        .query::<(&mut Node, Option<&mut ScrollPosition>)>().get_many_mut(world, [viewport, content])
-    else { return false; };
-    let mut position = (*scroll).clone();
-    fit_scene_object_list(count, false, Some(index), &mut viewport, &mut content, &mut position);
-    if scroll.0 == position.0 { return true; }
-    *scroll = position;
+    let inverse = viewport.inverse_scale_factor();
+    let height = viewport.size().y * inverse;
+    let maximum = (viewport.content_size().y - viewport.size().y).max(0.0) * inverse;
+    let view = Rect::new(0.0, scroll.y, 0.0, scroll.y + height);
+    let item = Rect::new(0.0, top, 0.0, top + feathrise_editor_ui::metrics::ROW_HEIGHT);
+    let position = (scroll.y + visible_delta(view, item)).clamp(0.0, maximum);
+    if scroll.y == position { return true; }
+    scroll.y = position;
     false
 }
 

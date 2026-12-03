@@ -204,7 +204,7 @@ pub(crate) fn scene_list_panel() -> impl Scene {
     bsn! { MeshSceneListRoot Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column,
     flex_shrink: 0.0 }
     Children [
-        ListViewport crate::ui::list_layout::SceneObjectListScroll bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
+        ListViewport crate::ui::list_layout::SceneObjectListScroll bevy::ui::RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y() }
             Children [ListContent Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0 }
                 Children [@row(0)-- @row(1)-- @row(2)-- @row(3)-- @row(4)-- @row(5)-- @row(6)-- @row(7)-- @row(8)-- @row(9)]]

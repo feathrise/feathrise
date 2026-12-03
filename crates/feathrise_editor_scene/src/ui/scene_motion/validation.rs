@@ -31,8 +31,8 @@ use crate::{
             SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
         placement_transform::PlacementTransformField,
         scene_context_menu::{SceneContextMenuState, SceneMenuAction, visible_action_for_validation, visible_rename_controls_for_validation},
-        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarTabButton,
-            SceneEditorSidebarState},
+        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarHelp, EditorSidebarTab,
+            SceneEditorSidebarHelpButton, SceneEditorSidebarState, SceneEditorSidebarTabButton},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
     viewport::{modes::{ViewportMode, ViewportModeState, validation_press_mode},
@@ -269,8 +269,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             if click(world, run, controls.map(|(_, confirm)| confirm))? { run.step = VerifyRename; }
         }
         FocusPropertyName => {
-            let input = property_name_field(world);
-            if click(world, run, input)? { run.step = EnterPropertyName; }
+            let Some(input) = property_name_field(world) else { return Ok(false); };
+            if !property_name_controls_clear(world, input)? { return Ok(false); }
+            if click(world, run, Some(input))? {
+                if let Some(proof) = &mut run.scene_glb_tree {
+                    proof["rename_controls_do_not_overlap_help"] = json!(true);
+                }
+                run.step = EnterPropertyName;
+            }
         }
         EnterPropertyName => {
             let Some(input) = property_name_field(world) else { return Ok(false); };
@@ -439,6 +445,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                         && world.get::<Text>(child).is_some_and(|text| text.as_str() == "105")
                 }))
             { return Ok(false); }
+            let Some(input) = property_name_field(world) else { return Ok(false); };
+            if !property_scroll_matches_content(world, input)? { return Ok(false); }
             // 截图写盘后再点击对象组，避免把捕获中的折叠动作混入截图。
             request_screenshot(world, run.directory.join(TREE_SCREENSHOT));
             run.step = AwaitOverviewCapture;
@@ -448,6 +456,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             result?;
             if let Some(proof) = &mut run.scene_glb_tree {
                 proof["timeline_tree_screenshot"] = json!(TREE_SCREENSHOT);
+                proof["properties_scroll_matches_content"] = json!(true);
             }
             run.step = PickOverviewPlacement;
         }
@@ -1094,6 +1103,49 @@ fn property_name_field(world: &mut World) -> Option<Entity> {
         .iter(world).find_map(|(entity, node, visible)| {
             (visible.get() && node.size().min_element() > 0.0).then_some(entity)
         })
+}
+
+fn property_name_controls_clear(world: &mut World, input: Entity) -> Result<bool, String> {
+    let Some(confirm) = triggers::named_button(world, "确认名称") else { return Ok(false); };
+    let Some(help) = world.query::<(Entity, &SceneEditorSidebarHelpButton, &ComputedNode, &InheritedVisibility)>()
+        .iter(world).find_map(|(entity, help, node, visibility)| {
+            (help.0 == EditorSidebarHelp::Assets && visible(node, visibility)).then_some(entity)
+        }) else { return Ok(false); };
+    // 用原生计算布局核对整个命中矩形。确认按钮即使还能点到一部分，也不能被问号覆盖。
+    let bounds = |entity| Some(Rect::from_center_size(
+        world.get::<UiGlobalTransform>(entity)?.translation, world.get::<ComputedNode>(entity)?.size(),
+    ));
+    let (Some(input), Some(confirm), Some(help)) = (bounds(input), bounds(confirm), bounds(help))
+        else { return Ok(false); };
+    if [input, confirm].into_iter().any(|control| control.intersect(help).size().min_element() > 0.0) {
+        return Err("场景动画属性的帮助问号覆盖了名称输入或确认按钮".into());
+    }
+    Ok(true)
+}
+
+fn property_scroll_matches_content(world: &mut World, input: Entity) -> Result<bool, String> {
+    let mut parents = world.query::<&ChildOf>();
+    let Some(viewport) = parents.query(world).iter_ancestors(input)
+        .find(|&ancestor| world.get::<crate::components::SceneEditorRightPanelScroll>(ancestor).is_some())
+        else { return Ok(false); };
+    let (Some(layout), Some(at), Some(contents)) = (
+        world.get::<ComputedNode>(viewport), world.get::<UiGlobalTransform>(viewport), world.get::<Children>(viewport),
+    ) else { return Ok(false); };
+    // 按真实正文节点的下边缘验收，避免内在文字测量的虚假高度也被当成期望滚动范围。
+    let bottom = at.translation.y + layout.size().y * 0.5;
+    let overflow = contents.iter().any(|child| {
+        let (Some(child_layout), Some(child_at), Some(style)) = (
+            world.get::<ComputedNode>(child), world.get::<UiGlobalTransform>(child), world.get::<Node>(child),
+        ) else { return false; };
+        style.position_type == PositionType::Relative && child_layout.size().y > 0.0
+            && child_at.translation.y + child_layout.size().y * 0.5 + layout.scroll_position.y > bottom + 0.5
+    });
+    let mut bars = world.query::<(&bevy::ui_widgets::Scrollbar, &Node)>();
+    let Some((_, bar)) = bars.iter(world).find(|(bar, _)| bar.target == viewport) else { return Ok(false); };
+    if (bar.display != Display::None) != overflow {
+        return Err("场景动画属性滚动条与正文实际高度不一致".into());
+    }
+    Ok(true)
 }
 
 fn property_enter(world: &mut World, state: ButtonState) -> Result<(), String> {

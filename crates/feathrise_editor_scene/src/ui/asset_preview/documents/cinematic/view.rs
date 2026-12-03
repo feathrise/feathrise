@@ -262,7 +262,7 @@ pub(super) fn mount(
                             ));
                         middle
                             .spawn((
-                                ScrollPosition::default(),
+                                ScrollPosition::default(), feathrise_editor_ui::EditorScrollArea,
                                 RelativeCursorPosition::default(),
                                 crate::components::SceneEditorRightPanelScroll,
                                 Node {

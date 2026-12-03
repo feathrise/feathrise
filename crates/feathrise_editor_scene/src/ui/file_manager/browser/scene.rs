@@ -13,7 +13,7 @@ use bevy::{
     text::EditableTextFilter,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
-use feathrise_editor_ui::{InteractionButton, metrics};
+use feathrise_editor_ui::{EditorScrollArea, InteractionButton, metrics};
 
 fn label(value: &str, font: &Handle<Font>) -> impl Bundle {
     (
@@ -190,6 +190,7 @@ pub(in crate::ui::file_manager) fn spawn_toolbar(parent: &mut ChildSpawnerComman
                 ..default()
             },
             ScrollPosition::default(),
+            EditorScrollArea,
             BackgroundColor(colors::PANEL_BG_STRONG),
             BorderColor::all(colors::COPPER_BORDER),
         ))
@@ -206,17 +207,14 @@ pub(in crate::ui::file_manager) fn spawn_toolbar(parent: &mut ChildSpawnerComman
             FocusPolicy::Block,
             feathrise_editor_ui::UiInteraction::default(),
             ZIndex(5),
-            ScrollPosition::default(),
             Node {
                 display: Display::None,
                 position_type: PositionType::Absolute,
                 top: px(108),
                 right: px(8),
                 width: px(236),
-                max_height: px(286),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(4)),
-                row_gap: px(2),
+                padding: UiRect::all(px(POPUP_INSET - 1.)),
                 overflow: Overflow::clip(),
                 border: UiRect::all(px(1)),
                 ..default()
@@ -225,29 +223,26 @@ pub(in crate::ui::file_manager) fn spawn_toolbar(parent: &mut ChildSpawnerComman
             BorderColor::all(colors::COPPER_BORDER),
         ))
         .with_children(|menu| {
-            for slot in 0..16 {
-                menu.spawn((
-                    BrowserChoice {
-                        window: id,
-                        slot,
-                        filter: None,
-                        clip: None,
-                    },
-                    InteractionButton,
-                    Node {
-                        display: Display::None,
-                        width: percent(100),
-                        height: px(24),
-                        flex_shrink: 0.,
-                        padding: UiRect::horizontal(px(6)),
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip_x(),
-                        ..default()
-                    },
-                    BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL),
-                ))
-                .with_child((ChoiceLabel, label("", font)));
-            }
+            menu.spawn((BrowserPopupViewport(id), EditorScrollArea, Node {
+                width: percent(100), min_height: px(0), flex_grow: 1., flex_direction: FlexDirection::Column,
+                overflow: Overflow::scroll_y(), ..default()
+            })).with_children(|viewport| {
+                // 完整高度供滑块定位，复用可见按钮和一个允许部分露出的槽位。
+                viewport.spawn((BrowserPopupContent(id), Node {
+                    width: percent(100), height: px(0), flex_shrink: 0., ..default()
+                })).with_children(|content| {
+                    for slot in 0..=POPUP_ROWS {
+                        content.spawn((
+                            BrowserChoice { window: id, slot, filter: None, clip: None },
+                            InteractionButton,
+                            Node { display: Display::None, position_type: PositionType::Absolute, left: px(0), right: px(0),
+                                height: px(POPUP_ROW_HEIGHT), padding: UiRect::horizontal(px(6)), align_items: AlignItems::Center,
+                                overflow: Overflow::clip_x(), ..default() },
+                            BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL),
+                        )).with_child((ChoiceLabel, label("", font)));
+                    }
+                });
+            });
         });
 }
 

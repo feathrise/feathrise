@@ -79,6 +79,7 @@ fn edit_controls() -> impl Scene {
 
 pub(super) fn sidebar_page() -> impl Scene {
     bsn! {
+        feathrise_editor_ui::EditorScrollArea
         Node {
             display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
             flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column,

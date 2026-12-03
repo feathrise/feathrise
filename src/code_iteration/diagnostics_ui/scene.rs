@@ -1,10 +1,9 @@
 //! 诊断浮窗复用共同弱边界、标题、正文、底栏和原生滚动条；无第二个源码编辑器。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{EditorScrollArea, UiInteraction};
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, resources::{ROW_HEIGHT, ROW_POOL}};
-use bevy::{picking::hover::Hovered, prelude::*, ui::{FocusPolicy, RelativeCursorPosition},
-    ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb}};
+use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_scene::workbench::{WorkbenchFloatingPanel, WorkbenchHeader};
 use feathrise_editor_ui::colors as c;
 
@@ -44,7 +43,7 @@ pub(super) fn mount(mut commands: Commands, headers: Query<(Entity, Option<&Chil
                             Node { display: Display::None, ..default() }));
                         body.spawn(Node { min_width: px(0), min_height: px(0), flex_grow: 1., column_gap: px(3), ..default() })
                             .with_children(|row| {
-                                let target = row.spawn((DiagnosticsPane, RelativeCursorPosition::default(), ScrollPosition::default(),
+                                row.spawn((DiagnosticsPane, EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(),
                                     Node { min_width: px(0), min_height: px(0), flex_grow: 1., flex_basis: px(0),
                                         overflow: Overflow { x: OverflowAxis::Hidden, y: OverflowAxis::Scroll }, ..default() },
                                     BackgroundColor(c::DIALOG_BG), FocusPolicy::Block,
@@ -65,12 +64,7 @@ pub(super) fn mount(mut commands: Commands, headers: Query<(Entity, Option<&Chil
                                                 });
                                             }
                                         });
-                                }).id();
-                                row.spawn((Scrollbar::new(target, ControlOrientation::Vertical, 24.), Hovered::default(),
-                                    RelativeCursorPosition::default(), FocusPolicy::Block,
-                                    Node { width: px(7), height: percent(100), min_width: px(7), min_height: px(7), flex_shrink: 0., ..default() },
-                                    BackgroundColor(c::DIALOG_BG),
-                                )).with_child((ScrollbarThumb { border_radius: BorderRadius::ZERO, ..default() }, BackgroundColor(c::DIALOG_BORDER)));
+                                });
                             });
                     });
                     panel.spawn((feathrise_editor_ui::dialog_footer_node(), BackgroundColor(c::DIALOG_HEADER_BG),

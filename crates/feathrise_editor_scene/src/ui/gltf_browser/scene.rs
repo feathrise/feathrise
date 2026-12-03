@@ -7,12 +7,11 @@ use bevy::text::FontSourceTemplate; // 静态按钮和状态使用项目中文�
 use crate::ui::theme as colors; // 与右栏资产浏览器共享水墨铜边配色。
 
 use super::{
-    PlacementTreeExpander, SceneEditorGltfBrowserList, SceneEditorGltfBrowserListContent,
+    PlacementTreeExpander, SceneEditorGltfBrowserListContent,
     SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText, SceneEditorGltfBrowserStatusText,
     systems::GltfRowCaption,
 };
 use crate::components::SceneEditorGltfBrowserRowGlyph;
-use crate::ui::list_layout::SceneObjectListScroll;
 use crate::ui::scene_context_menu::SceneObjectRow;
 use crate::ui::scene::FONT_PATH; // 复用主编辑器字体常量。
 use crate::ui::scene_sidebar::{
@@ -65,16 +64,16 @@ pub(crate) fn scene_tree_root_row() -> impl Scene {
     }
 }
 
-/// 构造右栏上半区的已摆放实例与Blender网格浏览器。
+/// 场景结构占位随前面的作者内容一同滚动，固定行池只绘制当前视区。
 pub(super) fn gltf_browser_panel() -> impl Scene {
     bsn! {
         Node {
-            width: percent(100), // 与右栏完整宽度一致。
+            width: percent(100),
             min_width: px(0),
-            flex_shrink: 0.0, // 下方资产列表自行使用剩余弹性空间。
+            flex_shrink: 0.0,
             flex_direction: FlexDirection::Column,
-            row_gap: px(3), // 与主右栏分组密度一致。
-            overflow: Overflow::clip(), // 超长路径和极低窗口不越出右栏。
+            row_gap: px(3),
+            overflow: Overflow::clip(),
         }
         Children [
             SceneOnlyTreeContent Node { width: percent(100), flex_direction: FlexDirection::Column }
@@ -83,7 +82,10 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
                 @crate::ui::subscenes::panel()
             ]--
 
-            @super::scrollbar::scroll_pane(false, gltf_tree_list())--
+            // 高度代表完整结构列表，末行引导线不得扩大外层滚动范围。
+            SceneEditorGltfBrowserListContent
+            Node { display: Display::None, width: percent(100), min_width: px(0), height: px(0),
+                flex_shrink: 0.0, overflow: Overflow::clip_y() }--
 
                 SceneEditorGltfBrowserStatusText
                 ~{crate::ui::status_bar::PanelStatusText("场景资产")} feathrise_editor_ui::feedback::GlobalPanelStatus
@@ -103,21 +105,6 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
                     padding: UiRect::all(px(3)), // 摘要高度只由真实文字与内边距决定。
                 }
 
-        ]
-    }
-}
-
-fn gltf_tree_list() -> impl Scene {
-    bsn! {
-        SceneEditorGltfBrowserList SceneObjectListScroll
-        bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
-        Node { display: Display::None, width: percent(100), min_width: px(0),
-            height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y() }
-        // 内容层为完整树留出滚动范围，可见行由固定实体池渲染。
-        Children [
-            // 行间引导线可以穿过间距，末行装饰不能扩大滚动范围。
-            SceneEditorGltfBrowserListContent
-            Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0, overflow: Overflow::clip_y() }
         ]
     }
 }

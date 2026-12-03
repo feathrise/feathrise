@@ -142,14 +142,14 @@ pub(crate) fn panel() -> impl Scene {
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_HINT) }
                 TextColor(theme::TEXT_MUTED)
                 Node { width: percent(100), overflow: Overflow::clip_x(), padding: UiRect::left(px(5)) }--
-            @crate::ui::gltf_browser::scrollbar::scroll_pane(false, tree_list())
+            @tree_list()
         ]
     }
 }
 
 fn tree_list() -> impl Scene {
     bsn! {
-        Viewport SceneObjectListScroll RelativeCursorPosition::default() ScrollPosition::default()
+        Viewport SceneObjectListScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node { display: Display::None, width: percent(100), height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y() }
         Children [
             Content Node { width: percent(100), height: px(0), flex_shrink: 0.0, overflow: Overflow::clip_y() }

@@ -1,11 +1,11 @@
 //! 工程日志的终端式视图：紧凑工具栏、原生阅读区和单行状态栏；不引入第二套输入或滚动逻辑。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{EditorScrollArea, UiInteraction};
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, resources::{LINE_HEIGHT, ProjectLogState}, search::{LogSearch, SEARCH_QUERY_CHARS}, search_paint::LogSearchBrush};
-use bevy::{picking::hover::Hovered, prelude::*, text::{EditableText, EditableTextFilter, FontHinting, LineBreak, LineHeight, TextCursorStyle},
+use bevy::{prelude::*, text::{EditableText, EditableTextFilter, FontHinting, LineBreak, LineHeight, TextCursorStyle},
     input_focus::tab_navigation::TabIndex, picking::{events::PointerPress, pointer::PointerButton},
-    ui::{FocusPolicy, RelativeCursorPosition}, ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb}};
+    ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_scene::workbench::{WorkbenchFloatingPanel, WorkbenchHeader, WorkbenchProjectLogButton};
 use feathrise_editor_ui::colors as c;
 
@@ -84,65 +84,53 @@ pub(super) fn mount(
                         button(row, &font, LogAction::Close, "×", true);
                     });
                     search_bar(panel, &font);
-                    panel.spawn(Node {
-                        width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.,
-                        flex_direction: FlexDirection::Column, ..default()
-                    }).with_children(|reading| {
-                        let mut target = Entity::PLACEHOLDER;
-                        reading.spawn(Node {
-                            min_width: px(0), min_height: px(0), flex_grow: 1., ..default()
-                        }).with_children(|row| {
-                            target = row.spawn((
-                                LogScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
-                                FocusPolicy::Block,
-                                Node {
-                                    min_width: px(0), min_height: px(0), flex_grow: 1., flex_basis: px(0),
-                                    overflow: Overflow { x: OverflowAxis::Hidden, y: OverflowAxis::Scroll },
-                                    // 仅阅读容器保留一份共同正文内边距，避免双层padding。
-                                    padding: feathrise_editor_ui::dialog_body_node().padding,
-                                    ..default()
+                    panel.spawn((
+                        LogScroll, EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(),
+                        FocusPolicy::Block,
+                        Node {
+                            width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1., flex_basis: px(0),
+                            overflow: Overflow { x: OverflowAxis::Hidden, y: OverflowAxis::Scroll },
+                            // 仅阅读容器保留一份共同正文内边距，避免双层padding。
+                            padding: feathrise_editor_ui::dialog_body_node().padding,
+                            ..default()
+                        },
+                        BackgroundColor(TERMINAL_BG),
+                    )).with_children(|pane| {
+                        // 完整高度只由占位节点提供；正文仍只排版当前可见的至多64行。
+                        pane.spawn((LogContent, Node {
+                            min_width: percent(100), height: px(LINE_HEIGHT), flex_shrink: 0., ..default()
+                        })).with_children(|content| {
+                            content.spawn((
+                                LogBody::default(), Name::new("工程日志正文"),
+                                bevy::ui_widgets::TextInput,
+                                // 允许原生鼠标焦点请求命中只读正文，以便选中后用键盘复制。
+                                TabIndex(-1),
+                                EditableText { visible_lines: None, allow_newlines: true, ..default() },
+                                TextFont { font: terminal_font.clone().into(), font_size: 13.0.into(), ..default() },
+                                FontHinting::Enabled,
+                                TextColor(Color::NONE), TextLayout::linebreak(LineBreak::AnyCharacter), LineHeight::Px(LINE_HEIGHT),
+                                TextCursorStyle {
+                                    color: TERMINAL_TEXT, selection_color: Color::srgb(0.15, 0.31, 0.47),
+                                    unfocused_selection_color: Color::srgb(0.23, 0.24, 0.25),
+                                    selection_radius: 0.0, selected_text_color: None,
                                 },
-                                BackgroundColor(TERMINAL_BG),
-                            )).with_children(|pane| {
-                                // 完整高度只由占位节点提供；正文仍只排版当前可见的至多64行。
-                                pane.spawn((LogContent, Node {
-                                    min_width: percent(100), height: px(LINE_HEIGHT), flex_shrink: 0., ..default()
-                                })).with_children(|content| {
-                                content.spawn((
-                                    LogBody::default(), Name::new("工程日志正文"),
-                                    bevy::ui_widgets::TextInput,
-                                    // 允许原生鼠标焦点请求命中只读正文，以便选中后用键盘复制。
-                                    TabIndex(-1),
-                                    EditableText { visible_lines: None, allow_newlines: true, ..default() },
-                                    TextFont { font: terminal_font.clone().into(), font_size: 13.0.into(), ..default() },
-                                    FontHinting::Enabled,
-                                    TextColor(Color::NONE), TextLayout::linebreak(LineBreak::AnyCharacter), LineHeight::Px(LINE_HEIGHT),
-                                    TextCursorStyle {
-                                        color: TERMINAL_TEXT, selection_color: Color::srgb(0.15, 0.31, 0.47),
-                                        unfocused_selection_color: Color::srgb(0.23, 0.24, 0.25),
-                                        selection_radius: 0.0, selected_text_color: None,
-                                    },
-                                    UiInteraction::None, FocusPolicy::Block,
-                                    Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
-                                        min_width: percent(100), flex_shrink: 0., ..default() },
-                                )).observe(record_text_press);
-                                // 此层不参与拾取。透明EditableText继续拥有官方字形命中、光标和蓝色选区。
-                                content.spawn((
-                                    LogDisplay::default(), feathrise_editor_ui::EditorLiteralColor,
-                                    Name::new("工程日志终端字形"),
-                                    Text::default(),
-                                    TextFont { font: terminal_font.clone().into(), font_size: 13.0.into(), ..default() },
-                                    FontHinting::Enabled,
-                                    TextColor(TERMINAL_TEXT), TextLayout::linebreak(LineBreak::AnyCharacter), LineHeight::Px(LINE_HEIGHT),
-                                    Pickable::IGNORE,
-                                    Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
-                                        min_width: percent(100), flex_shrink: 0., ..default() },
-                                )).with_children(LogSearchBrush::spawn);
-                                });
-                            }).id();
-                            scrollbar(row, target, ControlOrientation::Vertical);
+                                UiInteraction::None, FocusPolicy::Block,
+                                Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
+                                    min_width: percent(100), flex_shrink: 0., ..default() },
+                            )).observe(record_text_press);
+                            // 此层不参与拾取。透明EditableText继续拥有官方字形命中、光标和蓝色选区。
+                            content.spawn((
+                                LogDisplay::default(), feathrise_editor_ui::EditorLiteralColor,
+                                Name::new("工程日志终端字形"),
+                                Text::default(),
+                                TextFont { font: terminal_font.clone().into(), font_size: 13.0.into(), ..default() },
+                                FontHinting::Enabled,
+                                TextColor(TERMINAL_TEXT), TextLayout::linebreak(LineBreak::AnyCharacter), LineHeight::Px(LINE_HEIGHT),
+                                Pickable::IGNORE,
+                                Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
+                                    min_width: percent(100), flex_shrink: 0., ..default() },
+                            )).with_children(LogSearchBrush::spawn);
                         });
-                        scrollbar(reading, target, ControlOrientation::Horizontal);
                     });
                     panel.spawn((
                         LogFooter,
@@ -211,25 +199,6 @@ fn record_text_press(
         // Bevy 负责取得焦点和定位光标；浮窗只记录实际命中，避免当帧旧的悬停状态清掉新焦点。
         state.text_pressed = Some(press.entity);
     }
-}
-
-fn scrollbar(parent: &mut ChildSpawnerCommands, target: Entity, orientation: ControlOrientation) {
-    let vertical = orientation == ControlOrientation::Vertical;
-    let mut track = parent.spawn((LogScrollbar, Scrollbar::new(target, orientation, 24.), Hovered::default(),
-        RelativeCursorPosition::default(), FocusPolicy::Block,
-        Node { display: if vertical { Display::Flex } else { Display::None },
-            width: if vertical { px(7) } else { percent(100) },
-            height: if vertical { percent(100) } else { px(7) },
-            min_width: px(7), min_height: px(7), flex_shrink: 0., ..default() },
-        BackgroundColor(TERMINAL_BG),
-    ));
-    if !vertical { track.insert(LogHorizontalScrollbar); }
-    track.with_child((
-        // 原生滑块维护真实尺寸和拖动捕获；不另挂Node，也不画高亮闭合边框。
-        LogScrollThumb, ScrollbarThumb { border_radius: BorderRadius::ZERO, ..default() },
-        feathrise_editor_ui::EditorLiteralColor,
-        BackgroundColor(super::scrollbar_feedback::NORMAL),
-    ));
 }
 
 fn caption(font: &Handle<Font>, text: &str, size: f32, color: Color) -> impl Bundle {

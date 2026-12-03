@@ -28,7 +28,9 @@ fn navigation_tree_and_properties_each_use_the_full_column_height() {
     let world = app.world_mut();
     let body = world.query_filtered::<Entity, With<InspectorBody>>().single(world).unwrap();
     // 左列包含固定工具区和场景树，仍与右侧属性各自使用完整栏高。
-    let tree_column = world.get::<ChildOf>(tree).unwrap().parent();
+    let tree_column = world.query_filtered::<Entity, With<crate::ui::gltf_browser::SceneTreePanel>>()
+        .single(world).unwrap();
+    assert_eq!(world.get::<ChildOf>(tree).unwrap().parent(), tree_column);
     for entity in [tree_column, body] {
         assert!(world.get::<ComputedNode>(entity).unwrap().size().y >= 790.0);
         assert_eq!(world.get::<Node>(entity).unwrap().flex_grow, 1.0);
@@ -220,18 +222,16 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
 
     for count in [0, 1, 8, 24] {
         let (mut app, _) = page(count);
-        crate::ui::gltf_browser::scrollbar::install(&mut app);
-        app.add_plugins(ScrollbarPlugin);
+        if !app.is_plugin_added::<ScrollbarPlugin>() { app.add_plugins(ScrollbarPlugin); }
         let tree = set_tree_height(&mut app, 160.0);
         let world = app.world_mut();
         let list_entity = world.query_filtered::<Entity, With<SceneEditorGltfBrowserList>>().single(world).unwrap();
-        // 轻量布局夹具没有相机可见性传播，标记真实渲染时可见的两层视口。
-        for viewport in [tree, list_entity] {
-            world.entity_mut(viewport).insert(InheritedVisibility::VISIBLE);
-        }
+        assert_eq!(list_entity, tree);
+        // 轻量布局夹具不传播相机可见性，标志唯一视口可见以运行原生滚动条。
+        world.entity_mut(tree).insert(InheritedVisibility::VISIBLE);
         settle(&mut app);
         let world = app.world_mut();
-        let tree_layout = world.get::<ComputedNode>(tree).unwrap();
+        let tree_layout = *world.get::<ComputedNode>(tree).unwrap();
         let tree_height = tree_layout.size().y * tree_layout.inverse_scale_factor();
         assert!(tree_height > 0.0 && tree_height <= 160.0);
         // 固定主 GLB 根行不占用滚动行池的槽位。
@@ -242,15 +242,22 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
                 .count(),
             pool_capacity(tree_height, 1, SCENE_OBJECT_ROW_PITCH)
         );
-        let track = world.query::<(Entity, &Scrollbar)>().iter(world)
-            .find_map(|(entity, scrollbar)| (scrollbar.target == list_entity).then_some(entity)).unwrap();
-        let list = world.get::<Node>(list_entity).unwrap();
+        let tracks: Vec<_> = world.query::<(Entity, &Scrollbar)>().iter(world)
+            .filter_map(|(entity, bar)| (bar.target == tree).then_some(entity)).collect();
+        assert_eq!(tracks.len(), 1);
+        let track = tracks[0];
+        assert_eq!(world.get::<ChildOf>(track).unwrap().parent(), tree);
+        let content_entity = world
+            .query_filtered::<Entity, With<SceneEditorGltfBrowserListContent>>()
+            .single(world).unwrap();
+        let list = world.get::<Node>(content_entity).unwrap();
         let content_height = (count as f32 * SCENE_OBJECT_ROW_PITCH - 3.0).max(0.0);
-        let visible_height = content_height.min(tree_height);
-        assert_eq!(list.height, px(visible_height));
-        assert_eq!(list.overflow.y, OverflowAxis::Scroll);
-        assert_eq!(world.get::<Node>(track).unwrap().display == Display::Flex, content_height > visible_height,
-            "{count} 行，内容高 {content_height}，视区高 {visible_height}");
+        let maximum = (tree_layout.content_size().y - tree_layout.size().y).max(0.0)
+            * tree_layout.inverse_scale_factor();
+        assert_eq!(list.overflow.y, OverflowAxis::Clip);
+        assert_eq!(list.height, px(content_height));
+        assert_eq!(world.get::<Node>(track).unwrap().display == Display::Flex, maximum > 0.5,
+            "{count} 行，真实滚动范围 {maximum}，视区高 {tree_height}");
         assert_eq!(
             list.display,
             if count == 0 {
@@ -259,28 +266,29 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
                 Display::Flex
             }
         );
-        let content = world
-            .query_filtered::<&Node, With<SceneEditorGltfBrowserListContent>>()
-            .single(world)
-            .unwrap();
-        assert_eq!(content.height, px(content_height));
         let scroll = world.get::<Node>(tree).unwrap();
         assert_eq!(scroll.overflow.y, OverflowAxis::Scroll);
         assert_eq!(scroll.min_height, px(0));
         if count == 24 {
+            let track_y = world.get::<UiGlobalTransform>(track).unwrap().translation.y;
             let thumb = world.get::<Children>(track).unwrap().iter()
                 .find(|&child| world.get::<ScrollbarThumb>(child).is_some()).unwrap();
             assert!(world.get::<ComputedNode>(thumb).unwrap().size().y > 0.0);
-            assert!(world.get::<ComputedNode>(thumb).unwrap().size().y < visible_height);
-            let end = content_height - visible_height;
-            world.get_mut::<ScrollPosition>(list_entity).unwrap().y = end + SCENE_OBJECT_ROW_PITCH;
+            assert!(world.get::<ComputedNode>(thumb).unwrap().size().y < tree_height);
+            world.get_mut::<ScrollPosition>(tree).unwrap().y = maximum + SCENE_OBJECT_ROW_PITCH;
             settle(&mut app);
             let world = app.world_mut();
-            assert_eq!(world.get::<ScrollPosition>(list_entity).unwrap().y, end);
-            let mut bindings = world.query::<(&SceneEditorGltfBrowserRow, &Node)>();
-            assert!(bindings.iter(world).any(|(row, node)| row.entry_index == Some(count - 1)
-                && node.top == px((count - 1) as f32 * SCENE_OBJECT_ROW_PITCH)));
-            assert!(!bindings.iter(world).any(|(row, _)| row.entry_index == Some(0)));
+            assert_eq!(world.get::<ScrollPosition>(tree).unwrap().y, maximum);
+            assert_eq!(world.get::<UiGlobalTransform>(track).unwrap().translation.y, track_y);
+            let mut bindings = world.query::<(Entity, &SceneEditorGltfBrowserRow, &Node)>();
+            let last = bindings.iter(world).find_map(|(entity, row, node)| (row.entry_index == Some(count - 1)
+                && node.top == px((count - 1) as f32 * SCENE_OBJECT_ROW_PITCH)).then_some(entity)).unwrap();
+            let rect = |entity| crate::ui::list_layout::physical_rect(
+                world.get::<ComputedNode>(entity).unwrap(), world.get::<UiGlobalTransform>(entity).unwrap());
+            let view = rect(tree);
+            let row = rect(last);
+            assert!(row.min.y >= view.min.y && row.max.y <= view.max.y + 1.0, "最后一行应完整露出");
+            assert!(!bindings.iter(world).any(|(_, row, _)| row.entry_index == Some(0)));
 
             set_tree_height(&mut app, 120.0);
             app.world_mut().resource_mut::<crate::ui::sidebars::SceneEditorSidebarState>()
@@ -300,7 +308,7 @@ fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
             settle(&mut app);
             let world = app.world();
             assert_eq!(world.get::<Node>(track).unwrap().display, Display::None);
-            assert_eq!(world.get::<ScrollPosition>(list_entity).unwrap().y, 0.0);
+            assert_eq!(world.get::<ScrollPosition>(tree).unwrap().y, 0.0);
         }
     }
 }
@@ -317,8 +325,8 @@ fn inspector_tree_shows_later_group_in_the_available_viewport_without_inner_scro
         matches!(&entry.kind, EditorGltfBrowserEntryKind::Group { name, .. } if name == "后续组")
     }).unwrap();
     assert_eq!(group_index, 9); // 组排在九条现有条目之后，位于旧八行裁切范围之外。
-    let list = world.query_filtered::<Entity, With<SceneEditorGltfBrowserList>>().single(world).unwrap();
-    assert_eq!(world.get::<ScrollPosition>(list).unwrap().y, 0.0);
+    let list = world.query_filtered::<Entity, With<SceneEditorGltfBrowserListContent>>().single(world).unwrap();
+    assert_eq!(world.get::<ScrollPosition>(tree).unwrap().y, 0.0);
     let group = world.query::<(Entity, &SceneEditorGltfBrowserRow)>().iter(world)
         .find(|(_, row)| row.entry_index == Some(group_index)).unwrap().0;
     let vertical_extent = |entity| {
@@ -335,7 +343,7 @@ fn inspector_tree_shows_later_group_in_the_available_viewport_without_inner_scro
 }
 
 #[test]
-fn inspector_tree_selection_keeps_the_measured_scroll_positions() {
+fn inspector_tree_selection_keeps_the_single_measured_scroll_position() {
     let (mut app, _) = page(24);
     app.init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
         .init_resource::<crate::resources::EditorViewportSelectionState>()
@@ -344,14 +352,15 @@ fn inspector_tree_selection_keeps_the_measured_scroll_positions() {
     let tree = set_tree_height(&mut app, 160.0);
     settle(&mut app);
     let world = app.world_mut();
-    let list = world.query_filtered::<Entity, With<SceneEditorGltfBrowserList>>().single(world).unwrap();
+    let list = world.query_filtered::<Entity, With<SceneEditorGltfBrowserListContent>>().single(world).unwrap();
     let layout = world.get::<ComputedNode>(tree).unwrap();
-    let outer = (layout.content_size().y - layout.size().y) * layout.inverse_scale_factor();
-    assert!(outer > 0.0, "低窗必须同时出现外层与摆放列表滚动");
-    let inner = 6.0 * SCENE_OBJECT_ROW_PITCH;
-    for (entity, y) in [(tree, outer), (list, inner)] {
-        world.get_mut::<ScrollPosition>(entity).unwrap().y = y;
-    }
+    let leading = crate::ui::continuous_list::scroll_content_top(
+        world.get::<ComputedNode>(list).unwrap(), world.get::<UiGlobalTransform>(list).unwrap(),
+        layout, world.get::<UiGlobalTransform>(tree).unwrap(),
+    );
+    let scroll = leading + 6.0 * SCENE_OBJECT_ROW_PITCH;
+    assert!((layout.content_size().y - layout.size().y) * layout.inverse_scale_factor() > scroll);
+    world.get_mut::<ScrollPosition>(tree).unwrap().y = scroll;
     settle(&mut app);
 
     for index in [7, 8] {
@@ -361,11 +370,74 @@ fn inspector_tree_selection_keeps_the_measured_scroll_positions() {
         world.entity_mut(row).insert(EditorButtonClick::triggered());
         app.update();
 
-        // 低窗同时滚动两级视区后，生产行点击只能改变所选对象。
+        // 滚到列表中间后，原树行输入只更新选择，不拉回前一次定位。
         let world = app.world();
         let browser = world.resource::<EditorGltfBrowserState>();
         assert_eq!(browser.selected_placement_id, Some(format!("instance-{index}")));
-        assert_eq!(world.get::<ScrollPosition>(tree).unwrap().y, outer);
-        assert_eq!(world.get::<ScrollPosition>(list).unwrap().y, inner);
+        assert_eq!(world.get::<ScrollPosition>(tree).unwrap().y, scroll);
     }
+}
+
+#[test]
+fn properties_scrollbar_stays_fixed_and_only_highlights_during_interaction() {
+    use bevy::{
+        picking::{backend::HitData, events::{Pointer, PointerDrag, PointerDragEnd, PointerDragStart},
+            hover::Hovered, pointer::{Location, PointerButton, PointerId}},
+        ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState, ScrollbarPlugin},
+    };
+
+    let (mut app, host) = page(0);
+    if !app.is_plugin_added::<ScrollbarPlugin>() { app.add_plugins(ScrollbarPlugin); }
+    let world = app.world_mut();
+    let body = world.query_filtered::<Entity, With<InspectorBody>>().single(world).unwrap();
+    let camera = world.query_filtered::<Entity, With<Camera2d>>().single(world).unwrap();
+    world.get_mut::<Node>(host).unwrap().height = px(180);
+    world.entity_mut(body).insert(InheritedVisibility::VISIBLE); // 无渲染的布局夹具不传播相机可见性。
+    world.spawn((ChildOf(body), Node { height: px(720), flex_shrink: 0.0, ..default() }));
+    settle(&mut app);
+
+    let world = app.world_mut();
+    let mut bars = world.query::<(Entity, &Scrollbar)>();
+    let mut for_body = bars.iter(world).filter(|(_, scrollbar)| scrollbar.target == body);
+    let (track, scrollbar) = for_body.next().unwrap();
+    assert_eq!(scrollbar.orientation, ControlOrientation::Vertical);
+    assert!(for_body.next().is_none());
+    assert_eq!(world.get::<ChildOf>(track).unwrap().parent(), body);
+    let thumb = world.get::<Children>(track).unwrap()[0];
+    assert_eq!(world.get::<Node>(track).unwrap().display, Display::Flex);
+    let track_y = world.get::<UiGlobalTransform>(track).unwrap().translation.y;
+    let idle = world.get::<BackgroundColor>(thumb).unwrap().0;
+
+    app.world_mut().entity_mut(track).insert(Hovered(true));
+    app.update();
+    let hovered = app.world().get::<BackgroundColor>(thumb).unwrap().0;
+    assert_ne!(hovered, idle);
+
+    let world = app.world_mut();
+    let window = world.spawn_empty().id();
+    let target = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
+    let location = Location { target: target.normalize(Some(window)).unwrap(), position: Vec2::ZERO };
+    world.trigger(PointerDragStart { entity: thumb, pointer: Pointer::new(PointerId::Mouse, location.clone()),
+        button: PointerButton::Primary, hit: HitData::new(camera, 0.0, None, None) });
+    world.entity_mut(track).insert(Hovered(false));
+    let distance = Vec2::new(0.0, 20.0);
+    world.trigger(PointerDrag { entity: thumb, pointer: Pointer::new(PointerId::Mouse, location.clone()),
+        button: PointerButton::Primary, distance, delta: distance });
+    settle(&mut app);
+    assert!(app.world().get::<ScrollPosition>(body).unwrap().y > 0.0);
+    assert_eq!(app.world().get::<UiGlobalTransform>(track).unwrap().translation.y, track_y);
+    assert_ne!(app.world().get::<BackgroundColor>(thumb).unwrap().0, idle);
+
+    app.world_mut().trigger(PointerDragEnd { entity: thumb, pointer: Pointer::new(PointerId::Mouse, location.clone()),
+        button: PointerButton::Primary, distance });
+    app.update();
+    assert_eq!(app.world().get::<BackgroundColor>(thumb).unwrap().0, idle);
+
+    let world = app.world_mut();
+    world.trigger(PointerDragStart { entity: thumb, pointer: Pointer::new(PointerId::Mouse, location),
+        button: PointerButton::Primary, hit: HitData::new(camera, 0.0, None, None) });
+    world.get_mut::<Node>(host).unwrap().height = px(1440);
+    settle(&mut app);
+    assert_eq!(app.world().get::<Node>(track).unwrap().display, Display::None);
+    assert!(!app.world().get::<ScrollbarDragState>(thumb).unwrap().dragging);
 }

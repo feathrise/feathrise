@@ -53,10 +53,10 @@ pub(super) struct Controls<'w, 's> {
     tasks: Query<'w, 's, (&'static FileTaskButton, &'static EditorButtonClick), Changed<EditorButtonClick>>,
     roots: Query<'w, 's, &'static ComputedNode, With<SceneEditorRoot>>,
     inputs: Query<'w, 's, (Entity, Option<&'static PathInput>, Option<&'static FileSearchInput>, &'static EditableText)>,
-    lists: Query<'w, 's, (&'static FileList, &'static RelativeCursorPosition)>,
+    lists: Query<'w, 's, (&'static FileList, &'static RelativeCursorPosition, &'static ScrollPosition)>,
     menu_entries: Query<'w, 's, (&'static FileContextEntry, &'static RelativeCursorPosition, &'static EditorButtonClick, &'static InheritedVisibility, &'static ComputedNode, &'static UiInteraction)>,
-    menu_panels: Query<'w, 's, (&'static FileContextPanel, &'static ComputedNode, &'static mut ScrollPosition), Without<NameDialogBody>>,
-    dialog_body: Query<'w, 's, (&'static ComputedNode, &'static mut ScrollPosition), (With<NameDialogBody>, Without<FileContextPanel>)>,
+    menu_panels: Query<'w, 's, (&'static FileContextPanel, &'static ComputedNode, &'static mut ScrollPosition), (Without<NameDialogBody>, Without<FileList>)>,
+    dialog_body: Query<'w, 's, (&'static ComputedNode, &'static mut ScrollPosition), (With<NameDialogBody>, Without<FileContextPanel>, Without<FileList>)>,
 }
 
 pub(super) fn control(
@@ -81,7 +81,7 @@ pub(super) fn control(
         MouseScrollUnit::Line => (lines - wheel.y, pixels),
         MouseScrollUnit::Pixel => (lines, pixels - wheel.y),
     });
-    let wheel_delta = wheel_lines * 3. + wheel_pixels / 26.;
+    let wheel_delta = wheel_lines * 3. + wheel_pixels / FILE_ROW_HEIGHT;
     if !gate.available() {
         state.suspended = true;
         state.gesture = None; state.drag = None; state.focused = None;
@@ -198,14 +198,27 @@ pub(super) fn control(
             if controls.inputs.iter().any(|(entity, path, search, _)| focus.get() == Some(entity) && (path.is_some() || search.is_some())) { focus.clear(); }
         }
     }
+    for (list, _, scroll) in &controls.lists {
+        if scroll.y == list.projected_y || !scroll.y.is_finite() || service_open(list.window) { continue; }
+        let Some(window) = state.active_mut(list.window).filter(|window| !window.minimized && !window.loading) else { continue; };
+        // 拖出滚动区后仍接收当前滑块的位置。滚轮、定位与滑块共写同一个整行索引。
+        window.first = if let Some(grid) = browser.as_ref().and_then(|browser| browser.thumbnail_grid(window)) {
+            let row = (scroll.y / super::browser::resources::ThumbnailGrid::ROW_PITCH).round() as usize;
+            grid.clamp_first(window.entries.len(), row.saturating_mul(grid.columns()))
+        } else {
+            window.clamp_list_first((scroll.y / FILE_ROW_HEIGHT).round() as usize)
+        };
+        window.thumbnail_wheel = 0.;
+        window.last_click = None;
+    }
     if mouse.just_pressed(MouseButton::Right) {
         if let (Some(id), Some(position)) = (top, point) {
-            let over_list = controls.lists.iter().any(|(list, cursor)| list.window == id && cursor.cursor_over());
+            let over_list = controls.lists.iter().any(|(list, cursor, _)| list.window == id && cursor.cursor_over());
             if over_list && !service_open(id) {
                 if let Some(window) = state.active_mut(id).filter(|window| !window.loading && !window.is_picker()) {
                     let index = controls.rows.iter().find_map(|(row, cursor, _, _)| {
-                        if row.window != id || !cursor.cursor_over() || row.revision != window.revision { return None; }
-                        row.index.filter(|index| window.entries.get(*index).is_some_and(|entry| row.path.as_ref() == Some(&entry.path)))
+                        if row.window != id || !cursor.cursor_over() { return None; }
+                        row.current_index(window)
                     });
                     let target = super::context_menu::target_for_window(window, index, position);
                     super::context_menu::open(&mut state, target);
@@ -277,9 +290,9 @@ pub(super) fn control(
     }
     for (row, cursor, _, click) in &controls.rows {
         if top != Some(row.window) || service_open(row.window) || !cursor.cursor_over() { continue; }
-        let Some(window) = state.active_mut(row.window).filter(|window| !window.loading && window.revision == row.revision) else { continue; };
-        let Some(index) = row.index else { continue; };
-        let Some(entry) = window.entries.get(index).filter(|entry| row.path.as_ref() == Some(&entry.path)).cloned() else { continue; };
+        let Some(window) = state.active_mut(row.window).filter(|window| !window.loading) else { continue; };
+        let Some(index) = row.current_index(window) else { continue; };
+        let Some(entry) = window.entries.get(index).cloned() else { continue; };
         // 选择窗只维护本地单选，拖动、双击文件和修饰键都不能接管原模型属性或整理文件。
         if window.is_picker() {
             if mouse.just_pressed(MouseButton::Left) || click.is_clicked() {
@@ -333,9 +346,9 @@ pub(super) fn control(
         if service_open(id) { return None; }
         let window = state.active(id).filter(|window| !window.loading && !window.is_picker())?;
         controls.rows.iter().find_map(|(row, cursor, _, _)| {
-            if row.window != id || !cursor.cursor_over() || row.revision != window.revision { return None; }
-            window.entries.get(row.index?)
-                .filter(|entry| entry.directory && row.path.as_ref() == Some(&entry.path))
+            if row.window != id || !cursor.cursor_over() { return None; }
+            window.entries.get(row.current_index(window)?)
+                .filter(|entry| entry.directory)
                 .map(|entry| entry.path.clone())
         }).or_else(|| Some(window.path.clone()))
     }).or_else(|| (foreground.is_none() && fixed.hovered).then(|| fixed.hover_destination.clone().unwrap_or_else(|| fixed.directory.clone())));

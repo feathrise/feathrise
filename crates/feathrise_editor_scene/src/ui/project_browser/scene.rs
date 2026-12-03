@@ -92,7 +92,7 @@ pub(crate) fn parent_directory_row(view: ProjectBrowserView) -> impl Scene {
 pub(crate) fn files_panel() -> impl Scene {
     bsn! {
         ProjectBrowserContent(ProjectBrowserView::ProjectFiles)
-        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node { display: Display::Flex, width: percent(100), min_width: px(0), min_height: px(0),
             flex_grow: 1.0, flex_direction: FlexDirection::Column, row_gap: px(4),
             padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }

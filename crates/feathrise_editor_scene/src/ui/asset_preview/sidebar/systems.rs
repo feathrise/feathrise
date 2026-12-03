@@ -79,6 +79,8 @@ pub(super) struct InspectorDisclosure {
     tab: Option<u64>,
     more: bool,
     file_info: bool,
+    object: Option<(feathrise_scene_content::SceneId, String)>,
+    object_info: bool,
 }
 
 pub(super) fn sync_glb_inspector(
@@ -86,15 +88,14 @@ pub(super) fn sync_glb_inspector(
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
     media: Option<Res<super::super::AssetPreviewWorkspace>>,
-    documents: Option<Res<super::super::DocumentState>>,
-    tree: Option<Res<GlbTreeSelection>>,
+    selection: (Option<Res<super::super::DocumentState>>, Option<Res<GlbTreeSelection>>, Option<Res<EditorGltfBrowserState>>),
     input: (Option<Res<ButtonInput<MouseButton>>>, Option<Res<ButtonInput<KeyCode>>>),
     mut disclosure: Local<InspectorDisclosure>,
     clicks: Query<(&GlbInspectorToggle, &feathrise_editor_ui::EditorButtonClick), Changed<feathrise_editor_ui::EditorButtonClick>>,
     mut nodes: Query<(Entity, &mut Node, Option<&GlbInspectorToggle>, Option<&GlbInspectorGroup>,
         Option<&SceneEditorSidebarHelpButton>, Option<&AssetSidebarText>),
         Or<(With<GlbInspectorToggle>, With<GlbInspectorGroup>, With<SceneEditorSidebarHelpButton>, With<AssetSidebarText>)>>,
-    mut arrows: Query<&mut ImageNode, With<GlbInspectorFileInfoArrow>>,
+    mut arrows: Query<(&GlbInspectorArrow, &mut ImageNode)>,
     mut icons: (Option<Res<AssetServer>>, Local<Option<[Handle<Image>; 2]>>),
     info_home: Query<Entity, With<AssetFileInfoHome>>,
     details: Query<(Entity, &ChildOf), With<AssetFileInfoContent>>,
@@ -104,41 +105,56 @@ pub(super) fn sync_glb_inspector(
             Without<SceneEditorSidebarHelpButton>, Without<AssetSidebarText>)>,
 ) {
     let selected = editor.selected_asset.as_deref();
-    let file_selected = selected.is_some_and(|path| tree.as_ref().zip(documents.as_ref())
+    let file_selected = selected.is_some_and(|path| selection.1.as_ref().zip(selection.0.as_ref())
         .is_none_or(|(tree, doc)| tree.properties_for(doc.asset_root(), path).is_none()));
     let tab = if editor.open && sidebar.right == EditorRightSidebarTab::Assets && file_selected {
         media.as_ref().and_then(|media| standalone_model_tab(media, selected))
     } else { None };
     let active = tab.is_some();
-    if disclosure.tab != tab {
-        *disclosure = InspectorDisclosure { tab, ..default() }; // 文件、标签或属性目标改变后关闭旧入口。
-    } else if active {
-        let mut toggled_more = false;
-        for (toggle, click) in &clicks {
-            if !click.is_clicked() { continue; }
-            match toggle {
-                GlbInspectorToggle::More => {
-                    disclosure.more = !disclosure.more;
-                    toggled_more = true;
-                }
-                GlbInspectorToggle::FileInfo => disclosure.file_info = !disclosure.file_info,
+    // 只折叠下方已有名称编辑行的场景对象。按稳定身份重置开合，改名和数值回显时保留展开。
+    let object = selection.2.as_deref().filter(|browser| editor.open && shows_scene_item(&sidebar, Some(browser)))
+        .and_then(|browser| editor.selected_scene_id.as_ref().zip(browser.transform_placement_id()));
+    let changed_tab = disclosure.tab != tab;
+    if changed_tab {
+        disclosure.tab = tab;
+        disclosure.more = false;
+        disclosure.file_info = false;
+    }
+    let changed_object = disclosure.object.as_ref().map(|(scene, id)| (scene, id.as_str())) != object;
+    if changed_object {
+        disclosure.object = object.map(|(scene, id)| (scene.clone(), id.to_owned()));
+        disclosure.object_info = false;
+    }
+    let mut toggled_more = false;
+    for (toggle, click) in &clicks {
+        if !click.is_clicked() { continue; }
+        match toggle {
+            GlbInspectorToggle::More if active && !changed_tab => {
+                disclosure.more = !disclosure.more;
+                toggled_more = true;
             }
+            GlbInspectorToggle::FileInfo if active && !changed_tab => disclosure.file_info = !disclosure.file_info,
+            GlbInspectorToggle::ObjectInfo if object.is_some() && !changed_object => disclosure.object_info = !disclosure.object_info,
+            _ => {}
         }
-        if !toggled_more && input.0.is_some_and(|mouse| mouse.just_released(MouseButton::Left))
-            || input.1.is_some_and(|keys| keys.just_pressed(KeyCode::Escape)) {
-            disclosure.more = false;
-        }
+    }
+    if (!toggled_more && input.0.is_some_and(|mouse| mouse.just_released(MouseButton::Left)))
+        || input.1.is_some_and(|keys| keys.just_pressed(KeyCode::Escape)) {
+        disclosure.more = false;
     }
     let (mut menu, mut info) = (None, None);
     for (entity, mut node, toggle, group, help, field) in &mut nodes {
         let shown = match (toggle, group) {
+            (Some(GlbInspectorToggle::ObjectInfo), _) => object.is_some(),
             (Some(_), _) => active,
             (_, Some(GlbInspectorGroup::More)) => { menu = Some(entity); active && disclosure.more }
             (_, Some(GlbInspectorGroup::FileInfo)) => { info = Some(entity); active && disclosure.file_info }
-            _ if help.is_some_and(|help| help.0 == EditorSidebarHelp::Assets) => !active,
+            (_, Some(GlbInspectorGroup::ObjectInfo)) => object.is_none() || disclosure.object_info,
+            _ if help.is_some_and(|help| help.0 == EditorSidebarHelp::Assets) =>
+                !active && sidebar.right == EditorRightSidebarTab::Assets,
             _ => {
                 if field.is_some_and(|field| field.0 == SidebarField::Name) {
-                    let padding = UiRect::right(px(if active { 32 } else { 22 }));
+                    let padding = UiRect::right(px(if active { 32 } else { 0 }));
                     if node.padding != padding { node.padding = padding; }
                 }
                 continue;
@@ -147,10 +163,11 @@ pub(super) fn sync_glb_inspector(
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
-    if active && let Some(server) = icons.0.as_deref() {
+    if (active || object.is_some()) && let Some(server) = icons.0.as_deref() {
         let images = icons.1.get_or_insert_with(|| load_tree_branch_images(server));
-        for mut arrow in &mut arrows {
-            sync_tree_branch_icon(!disclosure.file_info, true, images, &mut arrow);
+        for (kind, mut arrow) in &mut arrows {
+            let open = if kind.0 == GlbInspectorToggle::ObjectInfo { disclosure.object_info } else { disclosure.file_info };
+            sync_tree_branch_icon(!open, true, images, &mut arrow);
         }
     }
     if let Ok((entity, parent)) = details.single()
@@ -222,6 +239,24 @@ pub(in crate::ui::asset_preview) fn open_tree_clip(
             scene_opens.write(crate::ui::scene_motion::OpenSceneAnimation(target));
         }
     }
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn validation_object_info_toggle(world: &mut World) -> Option<Entity> {
+    validation_inspector_toggle(world, GlbInspectorToggle::ObjectInfo)
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn validation_glb_more_toggle(world: &mut World) -> Option<Entity> {
+    validation_inspector_toggle(world, GlbInspectorToggle::More)
+}
+
+#[cfg(feature = "validation")]
+fn validation_inspector_toggle(world: &mut World, kind: GlbInspectorToggle) -> Option<Entity> {
+    world.query::<(Entity, &GlbInspectorToggle, &ComputedNode, &InheritedVisibility)>()
+        .iter(world).find_map(|(entity, toggle, node, visible)|
+            (*toggle == kind && visible.get() && node.size().min_element() > 0.)
+                .then_some(entity))
 }
 
 #[cfg(feature = "validation")]

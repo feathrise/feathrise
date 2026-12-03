@@ -42,7 +42,7 @@ pub(crate) mod resources; // 独立导航状态不触发资产重新加载或扫
 mod scene; // 固定标题、画布、占位与状态文本。
 pub(crate) mod sidebar; // 目录与所选资源留在侧栏，唯一预览面板仍可原位迁移。
 #[cfg(feature = "validation")]
-pub(crate) use sidebar::validation_item_fields;
+pub(crate) use sidebar::{validation_item_fields, validation_object_info_toggle};
 mod subasset_presentation; // 同步选中场景或图元的预览操作与引用。
 mod subassets; // 根元数据有界枚举、热更新失效和单primitive加载。
 pub(crate) mod types; // 预览状态、阶段和专用marker。
@@ -65,7 +65,6 @@ pub(crate) use gltf_tree::validation_rows as gltf_tree_validation;
 pub(crate) use model::include_transformed_aabb; // 缩略图复用同一世界包围盒计算。
 pub(crate) use view_math::frame_thumbnail_camera; // 静态截图复用完整取景，不暴露交互会话。
 pub(crate) use scene::asset_preview_panel; // 右侧资产页只依赖一个稳定Scene入口。
-pub(in crate::ui) use scene::preview_navigation_controls; // 中央视口沿用原缩放与重置组件。
 pub(crate) use sidebar::{asset_properties_page, assets_page};
 #[cfg(test)]
 pub(crate) use sidebar::install_snapshot_presentation;

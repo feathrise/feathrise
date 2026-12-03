@@ -370,7 +370,7 @@ pub(super) fn mount(
         commands.entity(body).with_children(|host| {
             for page in [Page::Start, Page::New, Page::Open, Page::Empty] {
                 host.spawn((
-                    PageNode(page),
+                    PageNode(page), feathrise_editor_ui::EditorScrollArea,
                     RelativeCursorPosition::default(),
                     ScrollPosition::default(),
                     Node {

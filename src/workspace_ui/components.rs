@@ -80,6 +80,4 @@ pub(super) struct AboutLicenseText;
 #[derive(Component)]
 pub(super) struct AboutLicenseRegion;
 #[derive(Component)]
-pub(super) struct AboutLicenseScrollbar;
-#[derive(Component)]
 pub(super) struct AboutLicenseToggleLabel;

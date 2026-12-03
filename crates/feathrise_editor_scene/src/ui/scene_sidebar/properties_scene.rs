@@ -33,7 +33,7 @@ fn field(label: &str, field: ScenePropertiesField) -> impl Scene {
 pub(crate) fn scene_properties_page() -> impl Scene {
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::SceneEntry))
-        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
             flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column,
             row_gap: px(4), padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }

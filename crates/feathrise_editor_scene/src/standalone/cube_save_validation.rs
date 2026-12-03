@@ -7,9 +7,10 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
     types::EditorAction,
     ui::{
-        asset_preview::validation_item_fields,
+        asset_preview::{validation_item_fields, validation_object_info_toggle},
         gltf_browser::{EditorGltfBrowserState, PlacementTreeToggle, SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText},
-        placement_transform::SceneEditorPlacementTransformPanel,
+        scene_inspector::InspectorSection,
+        placement_transform::PlacementTransformField,
         scene_sidebar::TreeRowToggle,
     },
     viewport::shading,
@@ -85,7 +86,7 @@ fn tree_labels(world: &World, rows: [Entity; 3]) -> Result<Option<[String; 3]>, 
     {
         return Err("立方体的对象、网格和图元应逐级缩进".into());
     }
-    let expected_icons = ["tool_transform.png", "tree_mesh.png", "tree_primitive.png"];
+    let expected_icons = ["tree_object.png", "tree_mesh.png", "tree_primitive.png"];
     for (entity, expected) in icons.into_iter().zip(expected_icons) {
         let Some(path) = world.get::<ImageNode>(entity).and_then(|image| image.image.path()) else { return Ok(None); };
         if path.path().file_name().and_then(|name| name.to_str()) != Some(expected) {
@@ -108,19 +109,22 @@ pub fn placement_flags(record: &ScenePlacementRecord) -> [bool; 3] {
     [placement_participation::participates(&record.editor), !record.editor.hidden, record.editor.locked]
 }
 
-pub fn object_transform_fields(world: &mut World) -> Result<Option<Vec<String>>, String> {
+pub fn object_transform_fields(world: &mut World) -> Result<Option<(Entity, Vec<String>)>, String> {
     require_owned(world)?;
+    let Some(toggle) = validation_object_info_toggle(world) else { return Ok(None); };
     let fields = validation_item_fields(world);
-    if !fields.iter().any(|text| text == "对象")
-        || !world.query_filtered::<Entity, With<SceneEditorPlacementTransformPanel>>()
-            .iter(world).any(|entity| ui_visible(world, entity))
-    {
+    let name_visible = world.query::<(Entity, &InspectorSection)>().iter(world)
+        .any(|(entity, section)| *section == InspectorSection::ObjectName && ui_visible(world, entity));
+    // 检查变换的实际输入框。属性较长时，整组的中心可以落在可滚动区域之外。
+    let transform_visible = world.query::<(Entity, &PlacementTransformField)>().iter(world)
+        .any(|(entity, field)| *field == PlacementTransformField::TranslationX && ui_visible(world, entity));
+    if !name_visible || !transform_visible {
         return Ok(None);
     }
     if fields.iter().any(|text| matches!(text.as_str(), "位置" | "旋转 XYZW" | "缩放") || text.starts_with("局部变换")) {
         return Err("下方已有可用变换编辑区，属性摘要仍显示重复局部变换".into());
     }
-    Ok(Some(fields))
+    Ok(Some((toggle, fields)))
 }
 
 pub fn press_save(world: &mut World) -> Result<Option<Entity>, String> {

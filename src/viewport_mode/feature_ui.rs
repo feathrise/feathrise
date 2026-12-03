@@ -7,10 +7,9 @@ use bevy::{
     prelude::*,
     tasks::IoTaskPool,
     ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition},
-    ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb},
 };
 use feathrise_editor_ui::{
-    ButtonColors, EditorButtonClick, InteractionButton, UiInteraction, colors as c,
+    ButtonColors, EditorButtonClick, EditorScrollArea, InteractionButton, UiInteraction, colors as c,
     localization::EditorLocale,
 };
 
@@ -63,25 +62,13 @@ pub(super) fn mount(group: &mut ChildSpawnerCommands, font: &Handle<Font>) {
             BackgroundColor(c::PANEL_BG_STRONG), BorderColor::all(c::COPPER_BORDER_WEAK),
         )).with_children(|menu| {
             menu.spawn((FeatureStatusLabel, text(font, ""), Node { display: Display::None, flex_shrink: 0., ..default() }));
-            menu.spawn(Node { min_height: px(0), column_gap: px(4), ..default() }).with_children(|region| {
-                let list = region.spawn((FeatureList, RelativeCursorPosition::default(), ScrollPosition::default(), UiInteraction::None,
-                    Node { flex_grow: 1., min_width: px(0), min_height: px(0), overflow: Overflow::scroll_y(), ..default() },
-                )).with_child((
-                    FeatureListContent(font.clone()),
-                    Node { width: percent(100), flex_shrink: 0., ..default() },
-                )).id();
-                // 原生拖动与滚轮作用在同一个列表 ScrollPosition 上。
-                region.spawn((FeatureScrollbar, Name::new("特性滚动条"),
-                    Scrollbar::new(list, ControlOrientation::Vertical, 24.),
-                    RelativeCursorPosition::default(), FocusPolicy::Block, UiInteraction::None,
-                    Node { width: px(8), flex_shrink: 0., display: Display::None,
-                        border_radius: BorderRadius::all(px(4)), ..default() },
-                    BackgroundColor(c::PANEL_BG_SECTION),
-                )).with_child((
-                    ScrollbarThumb { border_radius: BorderRadius::all(px(4)), ..default() },
-                    BackgroundColor(c::COPPER_BORDER),
-                ));
-            });
+            // 原生拖动与滚轮作用在同一个列表 ScrollPosition 上。
+            menu.spawn((FeatureList, EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(), UiInteraction::None,
+                Node { flex_grow: 1., min_width: px(0), min_height: px(0), overflow: Overflow::scroll_y(), ..default() },
+            )).with_child((
+                FeatureListContent(font.clone()),
+                Node { width: percent(100), flex_shrink: 0., ..default() },
+            ));
             menu.spawn((button(), ApplyFeaturesButton, InteractionDisabled, Name::new("应用特性"))).with_child((
                 feathrise_editor_ui::localization::LocalizedText::with_args("toolbar.launch.features.apply", Vec::new()),
                 text(font, "应用"),
@@ -247,10 +234,9 @@ pub(super) fn present(
     menu: Res<FeatureMenu>,
     locale: Option<Res<EditorLocale>>,
     mut panes: Query<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), With<FeatureList>>,
-    mut tracks: Query<(&RelativeCursorPosition, &mut Node), With<FeatureScrollbar>>,
-    mut content: Query<(Entity, &FeatureListContent, &mut Node, Option<&Children>), Without<FeatureScrollbar>>,
+    mut content: Query<(Entity, &FeatureListContent, &mut Node, Option<&Children>)>,
     mut rows: Query<(Entity, &Children, &mut FeatureRow, &mut Node, &mut EditorButtonClick, &mut UiInteraction,
-        &mut BorderColor, Has<InteractionDisabled>), (Without<FeatureScrollbar>, Without<FeatureListContent>)>,
+        &mut BorderColor, Has<InteractionDisabled>), Without<FeatureListContent>>,
     mut labels: Query<(&mut Text, &mut TextColor), Or<(With<FeatureRowLabel>, With<FeatureDefaultBadge>)>>,
     mut wheels: MessageReader<MouseWheel>,
     mut revision: Local<Option<u64>>,
@@ -270,14 +256,8 @@ pub(super) fn present(
     let visible = computed.content_box().height() * inverse_scale;
     let maximum = (total - visible).max(0.);
     let overflow = visible > 0. && maximum > inverse_scale * 0.5;
-    let mut hovered = cursor.cursor_over();
-    for (cursor, mut track) in &mut tracks {
-        hovered |= overflow && cursor.cursor_over();
-        let display = if overflow { Display::Flex } else { Display::None };
-        if track.display != display { track.display = display; }
-    }
     let scroll = if *revision != Some(menu.revision) || !overflow { 0. }
-        else { (position.y - if hovered { delta } else { 0. }).clamp(0., maximum) };
+        else { (position.y - if cursor.cursor_over() { delta } else { 0. }).clamp(0., maximum) };
     if position.y != scroll { position.y = scroll; }
     *revision = Some(menu.revision);
 

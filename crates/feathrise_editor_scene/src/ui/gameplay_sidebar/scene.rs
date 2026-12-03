@@ -83,7 +83,7 @@ pub(crate) fn gameplay_tools_panel() -> impl Scene {
 
                 @super::directory::directory()--
 
-                ~{Name::new("交互当前工具内容")} GameplaySidebarScroll SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+                ~{Name::new("交互当前工具内容")} GameplaySidebarScroll SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 Node { min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, row_gap: px(4), overflow: Overflow::scroll_y() }
                 Children [
                         GameplaySidebarPanel(GameplaySidebarPage::Portal)

@@ -25,6 +25,7 @@ use crate::{
 use bevy::{
     input::{keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     input_focus::InputFocus, prelude::*, text::EditableText, window::Ime,
+    ui_widgets::{Scrollbar, ScrollbarDragState, ScrollbarThumb},
 };
 use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings};
 use feathrise_editor_documents_model::search::components::{SearchAction, SearchBody, SearchField};
@@ -64,6 +65,7 @@ enum Step {
     GridCompactRead,
     GridScrollDown,
     GridScrollUp,
+    GridScrollReleased,
     GridMaximize,
     GridMaximizeRead,
     GridRestore,
@@ -282,11 +284,20 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity) -> Resul
                 Some(Step::GridScrollUp)
             }
             Step::GridScrollUp => {
-                if grid_first(world, id) != Some(0) {
-                    if state.typed == 0 && wheel_grid(world, run, window, id, 1.) { state.typed = 1; }
-                    return Ok(false);
-                }
                 run.pointer = None;
+                let Some((track, thumb)) = grid_scrollbar(world, id) else { return Ok(false); };
+                let Some(node) = world.get::<ComputedNode>(track).filter(|node| !node.is_empty()) else { return Ok(false); };
+                let Some(center) = world.get::<UiGlobalTransform>(track) else { return Ok(false); };
+                // 指针越过轨道上沿，验收原生捕获能把虚拟卡片池带回首行。
+                let destination = (center.translation - Vec2::Y * (node.size().y * 0.5 + 5.0)).as_dvec2();
+                if !drag(world, &mut run.drag, window, Some(thumb), destination) { return Ok(false); }
+                Some(Step::GridScrollReleased)
+            }
+            Step::GridScrollReleased => {
+                let Some((_, thumb)) = grid_scrollbar(world, id) else { return Ok(false); };
+                if grid_first(world, id) != Some(0) || world.get::<ScrollbarDragState>(thumb).is_none_or(|drag| drag.dragging)
+                    || visible(world, |row: &FileRow| row.window == id && row.slot == 0 && row.index == Some(0)).is_none()
+                { return Ok(false); }
                 Some(Step::GridMaximize)
             }
             Step::GridMaximize => {
@@ -297,6 +308,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity) -> Resul
                 if !world.resource::<FileManagerState>().windows.iter().any(|browser| browser.id == id && browser.maximized) { return Ok(false); }
                 let Some(grid) = measure_grid(world, id)? else { return Ok(false); };
                 if !directory_labels(world, id, &fixture)? { return Ok(false); }
+                let Some((track, _)) = grid_scrollbar(world, id) else { return Ok(false); };
+                // 等共享轨道采用最大化后的布局，再核对内容放得下时的实际隐藏状态。
+                if world.get::<ComputedNode>(track).is_none_or(|node| !node.is_empty()) { return Ok(false); }
                 let compact = state.compact_grid.unwrap();
                 if grid.columns <= compact.columns || grid.visible <= compact.visible
                     || grid.card.distance(compact.card) > 1.5 || grid.first.distance(compact.first) > 1.5 {
@@ -308,7 +322,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity) -> Resul
                 run.screenshots.insert(name.into(), proof);
                 run.steps.insert("floating_thumbnail_grid".into(), json!({"compact":compact.proof(),"maximized":grid.proof(),
                     "directory_labels":["empty","roles"],"directory_list_and_thumbnail_icons":true,
-                    "one_wheel_step_entries":compact.columns,"verified":true}));
+                    "one_wheel_step_entries":compact.columns,"native_scrollbar_dragged_to_first_row_and_released":true,
+                    "maximized_scrollbar_hidden":true,"verified":true}));
                 Some(Step::GridRestore)
             }
             Step::GridRestore => {
@@ -621,7 +636,7 @@ fn names(world: &World, id: u64) -> Option<Vec<String>> {
             .collect(),
     )
 }
-fn central(world: &World, path: &str) -> bool {
+pub(super) fn central(world: &World, path: &str) -> bool {
     world
         .get_resource::<AssetPreviewWorkspace>()
         .is_some_and(|media| media.expanded.as_ref().is_some_and(|tab| tab.path == path))
@@ -631,7 +646,7 @@ fn file_row(world: &mut World, id: u64, path: &Path) -> Option<Entity> {
         row.window == id && row.path.as_deref() == Some(path)
     })
 }
-fn click_file(world: &mut World, run: &mut Run, window: Entity, id: u64, path: &Path) -> bool {
+pub(super) fn click_file(world: &mut World, run: &mut Run, window: Entity, id: u64, path: &Path) -> bool {
     let row = file_row(world, id, path);
     click(world, &mut run.click, window, row)
 }
@@ -699,6 +714,13 @@ fn measure_grid(world: &mut World, id: u64) -> Result<Option<GridMeasure>, Strin
 
 fn grid_first(world: &World, id: u64) -> Option<usize> {
     world.resource::<FileManagerState>().windows.iter().find(|browser| browser.id == id).map(|browser| browser.first)
+}
+
+fn grid_scrollbar(world: &mut World, id: u64) -> Option<(Entity, Entity)> {
+    let list = visible(world, |list: &FileList| list.window == id)?;
+    let track = world.get::<Children>(list)?.iter().find(|&child| world.get::<Scrollbar>(child).is_some())?;
+    let thumb = world.get::<Children>(track)?.iter().find(|&child| world.get::<ScrollbarThumb>(child).is_some())?;
+    Some((track, thumb))
 }
 
 fn wheel_grid(world: &mut World, run: &mut Run, window: Entity, id: u64, y: f32) -> bool {

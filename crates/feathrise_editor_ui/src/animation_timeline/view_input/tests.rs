@@ -117,3 +117,32 @@ fn same_panel_accepts_scroll_when_reparented_between_dock_and_sidebar() {
     assert_eq!(fixture.view(1).page, 6);
     assert_eq!(fixture.view(0).page, 0);
 }
+
+#[test]
+fn native_scrollbar_rebinds_visible_rows_outside_the_track_and_releases_on_clip_change() {
+    let mut fixture = Fixture::new();
+    let entity = fixture.targets[0];
+    fixture.app.update();
+
+    let world = fixture.app.world_mut();
+    let mut scroll = ScrollPosition::default();
+    world.get_mut::<TimelineViewInput>(entity).unwrap().project_rows(&mut scroll, 0);
+    // ScrollbarPlugin 直接写这个偏移，公共输入应在鼠标已经离开轨道时继续采用它。
+    scroll.y = 113.0;
+    world.entity_mut(entity).insert(scroll);
+    let track = world.spawn((ChildOf(entity), Scrollbar::new(entity, bevy::ui_widgets::ControlOrientation::Vertical, 24.0))).id();
+    let thumb = world.spawn((ChildOf(track), ScrollbarDragState::default())).id();
+    world.get_mut::<ScrollbarDragState>(thumb).unwrap().dragging = true;
+    fixture.app.update();
+    let view = fixture.view(0);
+    assert_eq!((view.page, view.page_size, view.start, view.span), (5, 2, 0.0, 2.0));
+    assert!(!fixture.app.world().get::<TimelineViewInput>(entity).unwrap().wheel_owned);
+    assert_eq!(fixture.view(1).page, 0);
+
+    let world = fixture.app.world_mut();
+    world.get_mut::<TimelineViewInput>(entity).unwrap().identity += 1;
+    world.get_mut::<ScrollPosition>(entity).unwrap().y = 200.0;
+    fixture.app.update();
+    assert_eq!(fixture.view(0).page, 5);
+    assert!(!fixture.app.world().get::<ScrollbarDragState>(thumb).unwrap().dragging);
+}

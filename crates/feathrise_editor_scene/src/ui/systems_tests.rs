@@ -1,6 +1,22 @@
 //! F12壳层纯输入与滚动换算回归。
 
 use super::*;
+
+#[test]
+fn native_asset_scrollbar_cancels_pending_location() {
+    use crate::ui::project_browser::{ProjectBrowserContent, ProjectBrowserView};
+    use feathrise_editor_ui::EditorScrollbarPress;
+    let mut app = App::new();
+    app.init_resource::<EditorAssetCatalog>().add_observer(record_asset_scrollbar_press);
+    let world = app.world_mut();
+    let files = world.spawn((SceneEditorLeftPanelScroll, ProjectBrowserContent(ProjectBrowserView::ProjectFiles))).id();
+    let assets = world.spawn((SceneEditorLeftPanelScroll, ProjectBrowserContent(ProjectBrowserView::Assets))).id();
+    let revision = world.resource::<EditorAssetCatalog>().scroll_intent_revision;
+    world.trigger(EditorScrollbarPress { entity: files });
+    assert_eq!(world.resource::<EditorAssetCatalog>().scroll_intent_revision, revision);
+    world.trigger(EditorScrollbarPress { entity: assets });
+    assert_eq!(world.resource::<EditorAssetCatalog>().scroll_intent_revision, revision.wrapping_add(1));
+}
 use crate::game_authoring::scene_interaction::DomainHorizontalScroll;
 use crate::resources::SceneBrowserDragState; // 拖拽门已移入模态参数组，沿用夹具显式导入自己的原资源。
 
@@ -70,6 +86,30 @@ fn workspace_wheel(app: &mut App, x: f32, y: f32) {
         window: Entity::PLACEHOLDER, phase: bevy::input::touch::TouchPhase::Moved,
     });
     app.update();
+}
+
+#[test]
+fn domain_character_list_moves_before_its_parent_form_in_both_tools() {
+    let (mut app, form, cursor) = scroll_workspace_fixture();
+    let list = app.world_mut().spawn((
+        DomainScrollViewport,
+        cursor,
+        ScrollPosition::default(),
+        ComputedNode { size: Vec2::new(300.0, 120.0), content_size: Vec2::new(300.0, 720.0), ..default() },
+        ChildOf(form),
+    )).id();
+
+    for tool in [crate::types::EditorTool::Domain("rpg.characters"), crate::types::EditorTool::Inspect] {
+        app.world_mut().resource_mut::<SceneEditorState>().tool = tool;
+        app.world_mut().get_mut::<ScrollPosition>(list).unwrap().y = 0.0;
+        app.world_mut().get_mut::<ScrollPosition>(form).unwrap().y = 70.0;
+        workspace_wheel(&mut app, 0.0, -10_000.0);
+        assert_eq!(app.world().get::<ScrollPosition>(list).unwrap().y, 600.0);
+        assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, 70.0);
+        workspace_wheel(&mut app, 0.0, -27.0);
+        assert_eq!(app.world().get::<ScrollPosition>(list).unwrap().y, 600.0);
+        assert_eq!(app.world().get::<ScrollPosition>(form).unwrap().y, 97.0);
+    }
 }
 
 #[test]

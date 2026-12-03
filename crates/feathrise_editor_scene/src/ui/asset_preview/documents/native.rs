@@ -1,7 +1,29 @@
 //! 切文件时交换原生编辑状态，保留各自的光标、选区和滚动；仍只有一个ECS正文输入。
 
 use super::{components::*, constants::MAX_EDIT_CHARS, resources::*, types::*};
-use bevy::{input_focus::InputFocus, prelude::*, text::{EditableText, EditableTextGeneration, LineHeight}};
+use bevy::{input_focus::{FocusLost, InputFocus}, prelude::*, text::{EditableText, EditableTextGeneration, LineHeight, TextEdit}};
+
+pub(super) fn preserve_view_on_focus_lost(
+    lost: On<FocusLost>,
+    sources: Query<(), With<DocumentSource>>,
+    mut commands: Commands,
+) {
+    let entity = lost.entity;
+    if !sources.contains(entity) { return; }
+    // 等原生失焦监听入队后，移除该事件追加的折叠选区和空 IME 清理。两者都会把手动视区拉回光标。
+    // 文档标签缓存原选区与视区；实际键盘动作和正在输入的 IME 仍沿原队列处理。
+    commands.queue(move |world: &mut World| {
+        let Some(mut text) = world.get_mut::<EditableText>(entity) else { return; };
+        if text.pending_edits.ends_with(&[TextEdit::clear_ime_compose(), TextEdit::CollapseSelection]) {
+            text.pending_edits.pop();
+            if !text.is_composing() && !text.pending_edits.iter().any(|edit|
+                matches!(edit, TextEdit::ImeSetCompose { value, .. } if !value.is_empty()))
+            {
+                text.pending_edits.pop();
+            }
+        }
+    });
+}
 
 pub(super) fn bind(
     state: Res<DocumentState>,

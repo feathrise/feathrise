@@ -379,7 +379,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 return Ok(None);
             }
             if workflow_validation::original_button_state(world, AnimationCommand::ToggleEditing).is_some()
-                || visible(world, |_: &GlbInspectorGroup| true).is_some()
+                || visible(world, |group: &GlbInspectorGroup| matches!(group, GlbInspectorGroup::FileInfo | GlbInspectorGroup::More)).is_some()
                 || visible(world, |_: &AssetPreviewTitleText| true).is_some()
             {
                 return Err("打开 GLB 时，编辑入口、重复标题、文件详情和更多菜单应收起".into());

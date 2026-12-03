@@ -616,7 +616,7 @@ fn shortcut_scroll_converts_dpi_clamps_and_does_not_replay_on_page_or_editor_reo
     let track = app
         .world_mut()
         .spawn((
-            ShortcutScrollbarTrack,
+            Scrollbar::new(body, bevy::ui_widgets::ControlOrientation::Vertical, 24.0),
             RelativeCursorPosition {
                 cursor_over: true,
                 normalized: Some(Vec2::splat(0.5)),

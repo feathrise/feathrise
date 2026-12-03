@@ -1,9 +1,11 @@
 //! F12显隐、静态按钮、中文名称输入和BSN回显系统。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{EditorTextScrollArea, UiInteraction};
+use bevy::ecs::query::QueryFilter;
 use bevy::input::keyboard::{Key, KeyboardInput}; // 读取Unicode文本、Enter和退格。
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel}; // 低高度窗口左右生产栏按悬停分别使用同一滚轮入口。
 use bevy::prelude::*; // ECS、UI、键盘与状态。
+use bevy::text::{EditableText, TextLayoutInfo};
 use bevy::ui::{FocusPolicy, RelativeCursorPosition}; // 左右栏只在鼠标悬停范围内接管滚轮。
 use bevy::window::{PrimaryWindow, Window}; // 中文IME预编辑、提交和候选框定位。
 use feathrise_scene_core::input::{EditorInputState, InputGateState}; // 打开门和统一玩法输入阻塞。
@@ -12,6 +14,7 @@ use feathrise_scene_core::state::{EditorStartup, ScenePhase, LoadingProgress}; /
 
 use crate::authoring::{WaterNetworkEditState, request_scene_creation}; // 新建场景事务与水网拖动关闭互斥门。
 use crate::components::*; // 根、文本、弹框和动作按钮marker。
+use crate::game_authoring::scene_interaction::DomainScrollViewport;
 use crate::scene_identity::active_gameplay_scene_id; // 目录高亮和当前作者场景初始化使用同一真实身份。
 use crate::resources::{
     EditorAssetCatalog, SceneBrowserState, SceneCreationTask, SceneDeletionTask,
@@ -37,6 +40,31 @@ pub(super) fn editor_scroll_delta(unit: MouseScrollUnit, wheel_y: f32) -> f32 {
         }
 }
 
+pub(super) type EditableTextScroll = (
+    &'static RelativeCursorPosition, &'static ComputedNode, &'static TextLayoutInfo, &'static mut EditableText,
+    Option<&'static ChildOf>,
+);
+
+pub(super) fn scroll_editable_texts<F: QueryFilter>(
+    texts: &mut Query<EditableTextScroll, F>,
+    viewports: &Query<&RelativeCursorPosition, With<EditorTextScrollArea>>,
+    delta: f32,
+) -> bool {
+    for (cursor, computed, layout, mut text, parent) in texts.iter_mut() {
+        // 公共轨道在输入框右侧的外壳槽内，滑块悬停仍属于同一文字视区。
+        let hovered = cursor.cursor_over() || parent.and_then(|parent| viewports.get(parent.parent()).ok())
+            .is_some_and(RelativeCursorPosition::cursor_over);
+        if !hovered || computed.is_empty() { continue; }
+        let maximum = (layout.size.y - computed.content_box().height()).max(0.0);
+        let next = (text.viewport.offset.y + delta / computed.inverse_scale_factor()).clamp(0.0, maximum);
+        if text.viewport.offset.y == next { return false; }
+        // 排版视区按物理像素移动；抵达首尾时由调用方将滚轮交给外层正文。
+        text.viewport.offset.y = next;
+        return true;
+    }
+    false
+}
+
 /// 低高度窗口只滚动鼠标所在的左右生产栏；中央视口滚轮仍独立负责相机缩放。
 pub(crate) fn scroll_editor_side_panels(
     mut wheels: MessageReader<MouseWheel>,
@@ -54,14 +82,10 @@ pub(crate) fn scroll_editor_side_panels(
     asset_replace: Option<Res<super::asset_preview::AssetReplaceState>>,
     asset_batch_save: Option<Res<super::asset_preview::DocumentBatchSaveState>>,
     water_preview: Option<Res<super::water_preset_editor::WaterPresetLivePreviewNavigation>>, // 水体样品画布悬停时滚轮只改变独立相机距离。
-    character_lists: Query<
-        &RelativeCursorPosition,
-        With<crate::game_authoring::scene_interaction::DomainScrollViewport>,
-    >, // 角色虚拟列表独占其悬停滚轮。
-    mut scene_tree_scrolls: Query<
+    mut nested_scrolls: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
-        (Or<(With<SceneEditorSceneTreeScroll>, With<super::asset_shortcuts::ShortcutList>, With<super::list_layout::SceneObjectListScroll>)>, Without<PresetNotesScroll>), // 目录树与有界收藏列表共同使用局部滚动协议。
-    >, // 场景树优先接管其独立滚动视口。
+        (Or<(With<SceneEditorSceneTreeScroll>, With<super::asset_shortcuts::ShortcutList>, With<super::list_layout::SceneObjectListScroll>, With<DomainScrollViewport>)>, Without<PresetNotesScroll>),
+    >, // 树、收藏和领域虚拟列表在父级正文前处理，拖条也更新同一个位置。
     mut horizontal_scrolls: Query<
         (
             &RelativeCursorPosition,
@@ -78,19 +102,15 @@ pub(crate) fn scroll_editor_side_panels(
             Without<SceneEditorSceneTreeScroll>,
             Without<super::list_layout::SceneObjectListScroll>, // 场景对象列表先滚动内部可见窗口。
             Without<super::asset_shortcuts::ShortcutList>,
+            Without<DomainScrollViewport>,
             Without<SceneEditorPresetWorkspaceScroll>,
             Without<PresetNotesScroll>, // 备注Y轴与标签X轴不能借用同一滚动组件。
         ),
     >, // 文档标签与固定工具条悬停时纵向滚轮转换为横滚，不增加控件高度。
-    mut notes_scrolls: Query<
-        (
-            &RelativeCursorPosition,
-            &ComputedNode,
-            &bevy::text::TextLayoutInfo,
-            &mut bevy::text::EditableText,
-        ), // 滚动官方文字视区，而非已固定高度的父容器。
-        With<PresetNotesScroll>, // 所有其他滚动查询均明确排除此标记，防止B0001。
-    >, // 不让长备注撑高整个表单，也不把一次滚轮同时交给两个视区。
+    (mut notes_scrolls, text_scroll_areas): (
+        Query<EditableTextScroll, With<PresetNotesScroll>>,
+        Query<&RelativeCursorPosition, With<EditorTextScrollArea>>,
+    ),
     mut panels: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition,
             Option<&super::project_browser::ProjectBrowserContent>, Option<&super::sidebars::SceneEditorSidebarPage>),
@@ -104,6 +124,7 @@ pub(crate) fn scroll_editor_side_panels(
             Without<SceneEditorSceneTreeScroll>, // 与独立树查询显式互斥，避免可变ScrollPosition冲突。
             Without<super::list_layout::SceneObjectListScroll>, // 场景对象列表先滚动内部可见窗口。
             Without<super::asset_shortcuts::ShortcutList>, // 收藏/最近访问内部滚动不重复推动整页。
+            Without<DomainScrollViewport>,
             Without<SceneEditorPresetTabScroll>, // 标签条使用X轴，不能与正文Y轴查询潜在重叠。
             Without<ViewportToolbarScroll>,  // 工具条同样使用X轴，与三类正文显式互斥。
             Without<crate::game_authoring::scene_interaction::DomainHorizontalScroll>,      // 状态行独占X轴，不能同时推动所属中央表单。
@@ -124,7 +145,7 @@ pub(crate) fn scroll_editor_side_panels(
         || asset_search.as_ref().is_some_and(|state| state.owns_wheel())
         || asset_replace.as_ref().is_some_and(|state| state.owns_wheel())
         || asset_batch_save.as_ref().is_some_and(|state| state.owns_wheel())
-        || scene_wheel.blocked()
+        || scene_wheel.blocked() || editor.new_scene_dialog_open
         || asset_preview.1.as_ref().is_some_and(|audio| audio.owns_wheel())
         || asset_preview.2.as_ref().is_some_and(|animation| animation.owns_wheel())
         || asset_preview.3.as_ref().is_some_and(|animation| animation.owns_wheel())
@@ -139,11 +160,6 @@ pub(crate) fn scroll_editor_side_panels(
         return; // MessageReader已显式读空，解锁后不会补滚数值拖动期间积累的事件。
     }
     if !editor.open || (delta == 0.0 && horizontal == 0.0) {
-        return;
-    }
-    if matches!(editor.tool, crate::types::EditorTool::Domain(_))
-        && character_lists.iter().any(|cursor| cursor.cursor_over())
-    {
         return;
     }
     let shift = keys.as_ref().is_some_and(|keys| {
@@ -176,33 +192,21 @@ pub(crate) fn scroll_editor_side_panels(
     if delta == 0.0 {
         return;
     }
-    for (cursor, computed, mut scroll) in &mut scene_tree_scrolls {
+    for (cursor, computed, mut scroll) in &mut nested_scrolls {
         if !cursor.cursor_over() {
             continue; // 根目录行和树外操作区不应滚动内部树。
         }
         let maximum = ((computed.content_size().y - computed.size().y)
             * computed.inverse_scale_factor())
         .max(0.0); // 展开内容没有超过视口时保持零滚动范围。
-        let next = (scroll.y + delta).clamp(0.0, maximum); // 树滚动使用与两侧面板一致的逻辑像素手感。
+        let next = (scroll.y + delta).clamp(0.0, maximum);
         if next != scroll.y {
-            scroll.y = next; // 只有树真实还能滚动时才消费本批滚轮。
-            return; // 同一事件批次不能继续推动外层场景页。
+            scroll.y = next;
+            return; // 内层已移动，本批滚轮不再推动外层正文。
         }
-        break; // 唯一树已悬停但到达边界，允许外层低高度页面继续滚动。
+        break; // 内层已到边界，允许外层低高度页面继续滚动。
     }
-    for (cursor, computed, layout, mut scroll) in &mut notes_scrolls {
-        if !cursor.cursor_over() {
-            continue; // 鼠标在备注之外仍保持原有正文及侧栏滚动。
-        }
-        let maximum = (layout.size.y - computed.content_box().size().y).max(0.0); // 官方排版和EditableText.viewport均使用物理像素。
-        let physical_delta = delta / computed.inverse_scale_factor().max(f32::EPSILON); // 逻辑滚轮只转换一次UI缩放。
-        let next = (scroll.viewport.offset.y + physical_delta).clamp(0.0, maximum); // 全文仍保留在官方文本编辑器中。
-        if next != scroll.viewport.offset.y {
-            scroll.viewport.offset.y = next; // 用户滚动保持在EditableText.viewport，不改变真实光标和选区。
-            return; // 一次滚轮不同时移动备注与中央工作区。
-        }
-        break; // 已到首尾时继续允许用户滚动外层页面。
-    }
+    if scroll_editable_texts(&mut notes_scrolls, &text_scroll_areas, delta) { return; }
     for (cursor, computed, mut scroll, content, page) in &mut panels {
         if !cursor.cursor_over() {
             continue; // 未悬停侧栏不消费本次位移，另一侧栏仍可成为唯一目标。
@@ -213,13 +217,33 @@ pub(crate) fn scroll_editor_side_panels(
         let next = (scroll.y + delta).clamp(0.0, maximum);
         if next != scroll.y {
             scroll.y = next;
-            let assets = content.is_some_and(|content| content.0 == super::project_browser::ProjectBrowserView::Assets)
-                || content.is_none() && page.is_some_and(|page| page.0 == super::sidebars::EditorSidebarTab::Navigator(super::sidebars::EditorNavigatorTab::Assets));
-            if assets && let Some(catalog) = catalog.as_mut() {
-                catalog.scroll_intent_revision = catalog.scroll_intent_revision.wrapping_add(1);
-            } // 用户滚动才撤销等待中的定位；实际布局或自动锚点调整不冒充用户意图。
+            record_asset_scroll_intent(content, page, catalog.as_mut());
         }
         break; // 左右栏屏幕区域互斥，同一事件批次不得同时滚动两个面板。
+    }
+}
+
+
+fn record_asset_scroll_intent(
+    content: Option<&super::project_browser::ProjectBrowserContent>,
+    page: Option<&super::sidebars::SceneEditorSidebarPage>,
+    catalog: Option<&mut ResMut<EditorAssetCatalog>>,
+) {
+    let assets = content.is_some_and(|content| content.0 == super::project_browser::ProjectBrowserView::Assets)
+        || content.is_none() && page.is_some_and(|page| page.0 == super::sidebars::EditorSidebarTab::Navigator(super::sidebars::EditorNavigatorTab::Assets));
+    if assets && let Some(catalog) = catalog {
+        // 主动滚动取消等待中的定位，程序定位与布局修正继续保留原请求。
+        catalog.scroll_intent_revision = catalog.scroll_intent_revision.wrapping_add(1);
+    }
+}
+
+pub(super) fn record_asset_scrollbar_press(
+    press: On<feathrise_editor_ui::EditorScrollbarPress>,
+    views: Query<(Option<&super::project_browser::ProjectBrowserContent>, Option<&super::sidebars::SceneEditorSidebarPage>), With<SceneEditorLeftPanelScroll>>,
+    mut catalog: Option<ResMut<EditorAssetCatalog>>,
+) {
+    if let Ok((content, page)) = views.get(press.entity) {
+        record_asset_scroll_intent(content, page, catalog.as_mut());
     }
 }
 

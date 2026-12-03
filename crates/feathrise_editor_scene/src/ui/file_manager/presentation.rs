@@ -1,7 +1,8 @@
 //! 桌面布局和有限可见行投影；目录快照 O(1) 共享，不在绘制帧扫描磁盘。
 
 use super::{components::*, resources::*, types::*};
-use crate::{components::SceneEditorRoot, resources::SceneEditorLayoutState, ui::{asset_icons, theme as colors}};
+use crate::{components::SceneEditorRoot, resources::SceneEditorLayoutState,
+    ui::{asset_icons, asset_thumbnails::{TILE_GAP, TILE_HEIGHT}, continuous_list::content_height, theme as colors}};
 use bevy::{prelude::*, input_focus::{InputFocus, FocusCause}, text::EditableText, ui::InteractionDisabled};
 use feathrise_editor_project_browser_model::file_operations::ConflictPolicy;
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction, localization::EditorLocale};
@@ -35,7 +36,14 @@ pub(super) fn sync(world: &mut World) {
                 |grid| (grid.clamp_first(window.entries.len(), window.first), grid.capacity()),
             );
             window.first = first;
-            capacities.push((window.id, capacity, grid.is_some()));
+            let (columns, row_height, gap) = grid.map_or((1, FILE_ROW_HEIGHT, 0.), |grid| (grid.columns(), TILE_HEIGHT, TILE_GAP));
+            let top = (first / columns) as f32 * (row_height + gap);
+            let logical_height = content_height(window.entries.len(), columns, row_height, gap);
+            // 把当前视口未用完的高度补到末尾，使轨道拖到底与整行滚轮到末页一致。
+            let trailing = if window.entries.len() > capacity {
+                (window.rect.height() - FILE_LIST_FRAME_HEIGHT - content_height(capacity, columns, row_height, gap)).max(0.)
+            } else { 0. };
+            capacities.push((window.id, capacity, grid.is_some(), top, logical_height + trailing));
             if window.is_picker() {
                 let label = world.get_resource::<super::browser::BrowserSessions>()
                     .and_then(|browser| {
@@ -105,17 +113,34 @@ pub(super) fn sync(world: &mut World) {
             scroll.y = if reset_prompt_scroll { 0. } else { scroll.y.clamp(0., maximum) };
         }
         for (entity, z) in z_updates { world.entity_mut(entity).insert(ZIndex(z)); }
+        let mut lists = world.query::<(&mut FileList, &mut ScrollPosition)>();
+        for (mut list, mut scroll) in lists.iter_mut(world) {
+            if let Some((_, _, _, top, _)) = capacities.iter().find(|(id, ..)| *id == list.window) {
+                if list.projected_y != *top { list.projected_y = *top; }
+                if scroll.y != *top { scroll.y = *top; }
+            }
+        }
+        let mut extents = world.query::<(&FileListExtent, &mut Node)>();
+        for (extent, mut node) in extents.iter_mut(world) {
+            if let Some((_, _, _, _, height)) = capacities.iter().find(|(id, ..)| *id == extent.0)
+                && node.height != px(*height)
+            {
+                node.height = px(*height);
+            }
+        }
         let mut row_changes = Vec::new();
         let mut rows = world.query::<(Entity, &mut FileRow, &mut Node, &mut BackgroundColor, &mut EditorButtonClick, &UiInteraction)>();
         for (entity, mut row, mut node, mut background, mut click, interaction) in rows.iter_mut(world) {
             let Some(window) = state.active(row.window) else { continue; };
             let index = window.first + row.slot;
             let (capacity, thumbnail) = capacities.iter().find(|(id, ..)| *id == window.id)
-                .map_or_else(|| (window.visible_capacity(), false), |(_, capacity, thumbnail)| (*capacity, *thumbnail));
+                .map_or_else(|| (window.visible_capacity(), false), |(_, capacity, thumbnail, ..)| (*capacity, *thumbnail));
             let entry = (row.slot < capacity).then(|| window.entries.get(index)).flatten();
             let path = entry.map(|entry| entry.path.clone());
-            if row.path != path || row.revision != window.revision { click.invalidate(); row.path = path; row.revision = window.revision; }
-            row.index = entry.map(|_| index);
+            let index = entry.map(|_| index);
+            if row.path != path || row.revision != window.revision || row.index != index {
+                click.invalidate(); row.path = path; row.revision = window.revision; row.index = index;
+            }
             let display = if entry.is_some() { Display::Flex } else { Display::None };
             if node.display != display { node.display = display; }
             let selected = entry.is_some_and(|entry| window.selection.contains(&entry.path));

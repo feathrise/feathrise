@@ -37,8 +37,3 @@ pub(crate) struct ShortcutSettingsGroup;
 pub(crate) struct ShortcutSettingsRow(pub(crate) feathrise_editor_core::EditorShortcutAction);
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct ShortcutNoticeCard;
-/// 原生滚动条绑定唯一快捷键正文，不增加另一份滚动位置或拖动状态机。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct ShortcutScrollbarTrack;
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct ShortcutScrollbarThumb;

@@ -214,11 +214,13 @@ pub(super) fn capture_source_scroll(
     for (entity, generation, scroll, mut state) in &mut sources {
         let focused = focus.as_ref().is_some_and(|focus| focus.get() == Some(entity));
         // Bevy排版每帧借用EditableText为可变组件，Changed不足以证明输入发生了变化。
-        // Parley真实代次覆盖内容、光标、选区与布局变更；获得焦点交给原生跟随，失焦保留视区。
+        // 滚动条显隐会改变软换行宽度和排版代次。尺寸变化时沿用 Bevy 已处理的视区，避免再次追随旧光标。
+        let same_content_or_resized = state.generation == Some(*generation) || state.viewport_size != scroll.viewport.size;
         state.preserved = state.restore.take().or_else(||
-            (state.generation == Some(*generation) && (state.focused == focused || !focused)).then_some(scroll.viewport.offset));
+            (same_content_or_resized && (state.focused == focused || !focused)).then_some(scroll.viewport.offset));
         state.generation = Some(*generation);
         state.focused = focused;
+        state.viewport_size = scroll.viewport.size;
     }
 }
 

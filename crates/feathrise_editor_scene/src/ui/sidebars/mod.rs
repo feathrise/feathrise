@@ -167,18 +167,27 @@ pub fn sidebar_subsection_title(label: &str) -> impl Scene {
 
 /// 构造分组右上角问号；入口绝对定位，不再单独占一行说明开关。
 pub(super) fn sidebar_help_button(help: EditorSidebarHelp) -> impl Scene {
+    help_button(help, Node { position_type: PositionType::Absolute, right: px(0), top: px(0), ..default() })
+}
+
+/// 标题含可编辑行时，让帮助按钮在自己的标题行参与排版，避免越过边界盖住输入控件。
+pub(super) fn sidebar_help_in_flow(help: EditorSidebarHelp) -> impl Scene {
+    help_button(help, Node::default())
+}
+
+fn help_button(help: EditorSidebarHelp, position: Node) -> impl Scene {
     bsn! {
         InteractionButton
         SceneEditorSidebarHelpButton(help)
-        Node {
-            position_type: PositionType::Absolute, right: px(0), top: px(0),
+        ~{Node {
             width: px(18), height: px(18),
             flex_shrink: 0.0, // 低高度窗口由页内滚动访问。
             border: UiRect::ZERO,
             border_radius: BorderRadius::all(px(3)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-        }
+            ..position
+        }}
         BackgroundColor(colors::PANEL_BG_SECTION)
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [

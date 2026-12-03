@@ -86,7 +86,7 @@ pub(super) fn settings_panel(build_optimization: bool) -> impl Scene {
                     @page_button("快捷键", EditorSettingsAction::OpenShortcuts, 84.0)
                 ]
             --
-                SettingsBody SettingsGeneralOnly crate::workbench::WorkbenchSettingsBody RelativeCursorPosition::default() ScrollPosition::default()
+                SettingsBody SettingsGeneralOnly crate::workbench::WorkbenchSettingsBody RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 ~{Node {
                     flex_grow: 1.0, overflow: Overflow::scroll_y(),
                     ..feathrise_editor_ui::dialog_body_node()

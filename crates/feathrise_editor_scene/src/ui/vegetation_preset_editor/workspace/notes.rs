@@ -1,6 +1,6 @@
 //! 植被工作台的可选多行备注：标签在上、六行视区、独立滚动；不改变输入事务。
 
-use feathrise_editor_ui::InteractionButton;
+use feathrise_editor_ui::{EditorTextScrollArea, InteractionButton};
 use crate::ui::theme as colors;
 use bevy::prelude::*;
 use bevy::text::LineHeight;
@@ -71,7 +71,7 @@ pub(super) fn spawn_notes(
                     InteractionButton,
                     PresetEditorButton(PresetEditorAction::Focus(PresetField::Notes)),
                     PresetEditorFieldButton(PresetField::Notes),
-                    ScrollPosition::default(),
+                    EditorTextScrollArea::default(),
                     notes_control_node(),
                     BackgroundColor(colors::SLOT_BG),
                     BorderColor::all(colors::COPPER_BORDER_WEAK),

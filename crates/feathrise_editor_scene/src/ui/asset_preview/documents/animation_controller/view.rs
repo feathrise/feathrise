@@ -284,12 +284,14 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
                         BackgroundColor(c::PANEL_BG_STRONG), BorderColor::all(c::COPPER_BORDER_WEAK))).with_children(|p| {
                         p.spawn((AuthorToolbar::States, Node { flex_shrink: 0., ..column() }));
                         p.spawn((StateList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                            feathrise_editor_ui::EditorScrollArea,
                             Node { flex_grow: 1., flex_basis: px(0), row_gap: px(5), overflow: Overflow::scroll_y(), ..column() }));
                     });
                     p.spawn(Node { flex_grow: 1., flex_basis: px(0), padding: UiRect::all(px(16)), row_gap: px(8), ..column() })
                         .with_children(|p| {
                             p.spawn((AuthorToolbar::Rules, Node { flex_shrink: 0., ..column() }));
                             p.spawn((TransitionList, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                                feathrise_editor_ui::EditorScrollArea,
                                 Node { flex_grow: 1., flex_basis: px(0), row_gap: px(8), overflow: Overflow::scroll_y(), ..column() }));
                         });
                 });
@@ -313,6 +315,7 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
                         Node { width: percent(100), height: px(56), flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
                     // 生效规则独立滚动并预留固定高度；长规则名不截断，也不挤动实时模型画布。
                     p.spawn((ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                        feathrise_editor_ui::EditorScrollArea,
                         Node { height: px(72), flex_shrink: 0., overflow: Overflow::scroll_y(), ..column() }))
                         .with_children(|p| {
                             p.spawn((ActiveRules, Text::default(), font(&h, 11.), TextColor(c::TEXT_PRIMARY), Pickable::IGNORE,
@@ -337,6 +340,7 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
         let header = commands.spawn((ChildOf(frame), feathrise_editor_ui::dialog_header_node(),
             BackgroundColor(c::DIALOG_HEADER_BG), BorderColor::all(c::DIALOG_BORDER))).id();
         let body = commands.spawn((ChildOf(frame), DialogBody, ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+            feathrise_editor_ui::EditorScrollArea,
             // 正文按窗口剩余空间收缩滚动，标题和操作固定，不使用确认框190px正文上限。
             Node { flex_shrink: 1., row_gap: px(16), overflow: Overflow::scroll_y(), ..feathrise_editor_ui::dialog_body_node() })).id();
         commands.spawn((ChildOf(frame), DialogNotice, Text::default(), font(&h, 11.), TextColor(c::TEXT_VALUE),
