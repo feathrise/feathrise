@@ -2,6 +2,7 @@
 
 const PROJECT_ICON_TITLE: &str = "选择工程图标 / Select Project Icon";
 const PROJECT_ICON_FILTER: &str = "图像 / Images (PNG, JPG, JPEG)";
+const SETTINGS_DIRECTORY_TITLE: &str = "选择设置保存目录";
 
 #[cfg(windows)]
 mod windows;

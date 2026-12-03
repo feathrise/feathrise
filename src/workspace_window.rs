@@ -5,6 +5,19 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
+/// 默认深色工作台的GPU回读可能先得到清屏帧。只采样左上区域，等待菜单或标题的亮像素。
+#[cfg(feature = "validation")]
+pub(crate) fn has_workbench_pixels(image: &bevy::prelude::Image) -> bool {
+    (0..image.height().min(900)).step_by(8).any(|y| {
+        (0..image.width().min(1440)).step_by(8).any(|x| {
+            image.get_color_at(x, y).ok().is_some_and(|color| {
+                let color = color.to_srgba();
+                color.red.max(color.green).max(color.blue) > 0.5
+            })
+        })
+    })
+}
+
 #[cfg(unix)]
 pub(crate) use crate::portable_author::{EmbedTarget, EmbeddedAuthorPlugin, EmbeddedAuthorStatus};
 

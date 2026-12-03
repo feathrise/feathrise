@@ -1,7 +1,7 @@
 //! 工程页快照和表单现场；模型更新不覆盖正在输入的名称或目录。
 
 use super::{
-    Page, ProjectOpenStage, RecentEntry, WorkspaceField, WorkspaceProject,
+    Page, ProjectOpenStage, RecentEntry, SettingsDirectory, WorkspaceField, WorkspaceProject,
     types::{ProbeButton, ProbeField},
 };
 use bevy::prelude::*;
@@ -63,6 +63,8 @@ pub(super) struct PluginHostValidation {
 pub(crate) struct WorkspaceModel {
     pub project: Option<WorkspaceProject>,
     pub default_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_directory: Option<SettingsDirectory>,
     pub recent: Vec<RecentEntry>,
     pub busy: bool,
     pub cancellable: bool,
@@ -95,6 +97,8 @@ pub(super) struct Presentation {
     pub open_path: String,
     pub default_directory: String,
     pub applied_default: Option<String>,
+    pub settings_directory: String,
+    pub applied_settings_directory: Option<String>,
     pub project: Option<WorkspaceProject>,
     pub recent: Vec<RecentEntry>,
     pub recent_revision: u64,
@@ -119,6 +123,8 @@ impl Default for Presentation {
             open_path: String::new(),
             default_directory: String::new(),
             applied_default: None,
+            settings_directory: String::new(),
+            applied_settings_directory: None,
             project: None,
             recent: Vec::new(),
             recent_revision: 0,

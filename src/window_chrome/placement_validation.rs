@@ -5,7 +5,7 @@ use crate::{
     native_plugins::management::packages::global_plugins_root,
     native_project_close::{NativeProjectCloseState, confirm_workspace_validation_close},
     workspace_ui::WorkspaceModel,
-    workspace_window::primary_hwnd,
+    workspace_window::{has_workbench_pixels, primary_hwnd},
 };
 use bevy::{
     ecs::system::RunSystemOnce,
@@ -262,18 +262,6 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         },
     );
     Ok(())
-}
-
-fn has_workbench_pixels(image: &Image) -> bool {
-    // 隔离夹具使用默认深色工作台。只在左上区域定量采样，确认标题或菜单的亮像素已绘制。
-    (0..image.height().min(900)).step_by(8).any(|y| {
-        (0..image.width().min(1440)).step_by(8).any(|x| {
-            image.get_color_at(x, y).ok().is_some_and(|color| {
-                let color = color.to_srgba();
-                color.red.max(color.green).max(color.blue) > 0.5
-            })
-        })
-    })
 }
 
 fn post(hwnd: HWND, message: u32, value: usize) -> Result<(), String> {

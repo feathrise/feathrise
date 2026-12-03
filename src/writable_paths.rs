@@ -118,7 +118,7 @@ pub(crate) fn user_home() -> Result<PathBuf, String> {
     Ok(home)
 }
 
-/// 个人配置与全局插件统一归用户主目录的 .feathrise；不随编辑器或工程位置改变。
+/// 用户主目录提供个人配置的默认文件及目录选择入口。
 pub(crate) fn preferences_file(home: &Path) -> Result<PathBuf, String> {
     validate_absolute(home, "用户主目录")?;
     Ok(home.join(".feathrise/editor.json"))

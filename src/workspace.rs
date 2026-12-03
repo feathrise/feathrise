@@ -12,27 +12,65 @@ mod validation;
 pub(crate) use author::{install as install_author, send_startup_failure as send_author_startup_failure};
 pub(crate) use host::run;
 
-use crate::{user_preferences::Preferences, workspace_ui::*};
+use crate::{user_preferences::{Location, Preferences}, workspace_ui::*};
 
 pub(crate) fn preferences() -> Result<(Preferences, Option<String>), String> {
-    // 验收配置显式隔离，不触碰作者自己的最近工程和默认目录。
+    // 内嵌作者沿用宿主本次已采用的文件。显式覆盖和验收也从这个入口隔离。
     let override_file = std::env::var_os("FEATHRISE_PREFERENCES_FILE");
     let home = crate::user_preferences::user_home()?;
-    let loaded = match &override_file {
-        Some(file) => Preferences::load_at(file, &home),
-        None => Preferences::load(),
+    let select_directory = override_file.is_none();
+    let default_file = match override_file {
+        Some(file) => file.into(),
+        None => crate::writable_paths::preferences_file(&home)?,
     };
-    match loaded {
-        Ok(value) => Ok((value, None)),
-        Err(error) => {
-            // 坏配置只显示诊断并保留原文件；隔离验收的兜底位置也必须保持隔离。
-            let fallback = match override_file {
-                Some(file) => Preferences::fallback_at(file, home)?,
-                None => Preferences::defaults()?,
-            };
-            Ok((fallback, Some(error)))
+    let location = select_directory.then(|| directory_selection(&default_file)).transpose();
+    read_preferences(default_file, home, location)
+}
+
+fn directory_selection(default_file: &std::path::Path) -> Result<Location, String> {
+    std::env::current_exe().map_err(|error| format!("无法定位编辑器程序：{error}"))
+        .and_then(|exe| Location::load(default_file.to_path_buf(), exe.with_file_name("")))
+}
+
+#[cfg(feature = "validation")]
+fn validation_preferences(plan: &SettingsDirectoryValidation) -> Result<(Preferences, Option<String>), String> {
+    let file = plan.preferences_file();
+    let location = directory_selection(&file)?;
+    plan.verify_selection(&location)?;
+    read_preferences(file, crate::user_preferences::user_home()?, Ok(Some(location)))
+}
+
+fn read_preferences(
+    default_file: std::path::PathBuf,
+    home: std::path::PathBuf,
+    selected: Result<Option<Location>, String>,
+) -> Result<(Preferences, Option<String>), String> {
+    let mut notices = Vec::new();
+    let mut file = default_file;
+    let location = match selected {
+        Ok(Some(mut selected)) => {
+            if let Err(error) = selected.apply_pending(&home) {
+                notices.push(format!("设置保存目录尚未切换：{error}"));
+            }
+            match selected.current_file() {
+                Ok(current) => file = current,
+                Err(error) => notices.push(error),
+            }
+            Some(selected)
         }
-    }
+        Ok(None) => None,
+        Err(error) => { notices.push(error); None }
+    };
+    let mut preferences = match Preferences::load_at(&file, &home) {
+        Ok(value) => value,
+        Err(error) => {
+            notices.push(error);
+            // 文件读取失败时保留当前选址和原文，不能从另一目录写入托底设置。
+            Preferences::fallback_at(file, home)?
+        }
+    };
+    preferences.location = location;
+    Ok((preferences, (!notices.is_empty()).then(|| notices.join("；"))))
 }
 
 fn model(preferences: &Preferences, project: Option<&crate::project::Project>) -> WorkspaceModel {
@@ -45,6 +83,11 @@ fn model(preferences: &Preferences, project: Option<&crate::project::Project>) -
             .default_project_directory
             .to_string_lossy()
             .into_owned(),
+        settings_directory: preferences.location.as_ref().map(|location| SettingsDirectory {
+            configured: location.configured(),
+            current: preferences.file().parent().expect("已验证的个人设置文件须有父目录").to_path_buf(),
+            pending: location.pending_directory(),
+        }),
         recent: preferences
             .recent_projects
             .iter()

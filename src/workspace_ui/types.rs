@@ -52,6 +52,14 @@ pub(crate) enum WorkspaceField {
     NewParent,
     OpenPath,
     DefaultDirectory,
+    SettingsDirectory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SettingsDirectory {
+    pub configured: String,
+    pub current: PathBuf,
+    pub pending: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

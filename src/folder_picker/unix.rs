@@ -26,6 +26,10 @@ impl FolderPicker {
         Self::spawn(owner, initial, if new { "new" } else { "directory" })
     }
 
+    pub(crate) fn start_settings_directory(owner: usize, initial: PathBuf) -> Result<Self, String> {
+        Self::spawn(owner, initial, "settings-directory")
+    }
+
     pub fn start_plugin(owner: usize, initial: PathBuf) -> Result<Self, String> {
         Self::spawn(owner, initial, "plugin")
     }
@@ -217,6 +221,7 @@ pub(crate) fn run_helper() -> Result<bool, String> {
         Some("directory") => "选择已有工程目录",
         Some("new") => "选择新工程的父目录",
         Some("export") => "选择工程导出目录",
+        Some("settings-directory") => super::SETTINGS_DIRECTORY_TITLE,
         _ => return Err("未知系统选择用途".into()),
     };
     thread::Builder::new()
