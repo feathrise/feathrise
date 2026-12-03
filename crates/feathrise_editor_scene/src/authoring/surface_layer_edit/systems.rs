@@ -1,5 +1,6 @@
 //! 地表层删除与独立写侧准备的输入冻结、single-flight调度和完整采用。
 
+use super::super::layer_categories;
 use super::super::resources::{EditorAuthoringSession, EditorCommand}; // 删除复用统一撤销与地表脏修订。
 use super::helpers::{
     // 引入地表作者层事务所需类型和纯助手。
@@ -55,7 +56,13 @@ pub(crate) fn start_surface_layer_delete(
             .get(layer_index) // 冻结场景局部层位置，防止删除或绘制其他作者层。
             .filter(|layer| layer.id == layer_id) // 稳定作者层和预设引用保持真实对应关系。
             .ok_or_else(|| "待删除的地表作者层位置或身份已变化，请重新选择".to_owned())?; // 同名层按稳定ID区分。
+    if let Some(error) = layer_categories::surface_layer_edit_error(draft, &layer.id) {
+        return Err(error.into()); // 锁定或停用时连擦除和整层删除也走同一保护。
+    }
     let label = layer.label.clone(); // 任务状态使用真实作者层名称。
+    // 冻结当前网格的清单状态。锁定变化推进作者修订，旧候选会在采用前失效。
+    let manifest = draft.manifest.clone();
+    let owner = layer_categories::active_surface_owner(draft).cloned();
     task.ticket = task.ticket.wrapping_add(1); // 单任务槽每次启动获得独立票据。
     let ticket = task.ticket; // 后台结果必须回报相同票据。
     let revision = session.revision; // 任一场景或全局作者动作都可取消旧删除采用。
@@ -64,7 +71,9 @@ pub(crate) fn start_surface_layer_delete(
     task.task = Some(AsyncComputeTaskPool::get().spawn(async move {
         // 完成当前地表作者事务的受检参数或值转换。
         // 一次删除仅占一个CPU worker。
-        let result = remove_layer(&source, layer_index); // 整图复制、重映射与归一化全部后台完成。
+        let result = remove_layer(&source, layer_index, |id| {
+            layer_categories::surface_source_layer_state(&manifest, owner.as_ref(), id)
+        });
         SurfaceEditResult {
             // 保持当前地表操作的数据和原子采用边界。
             ticket,           // 任务票据必须属于当前唯一后台槽。

@@ -1,4 +1,4 @@
-//! 场景树补齐水域、植被作者层、角色层与点位；固定行池直接读取当前作者文档。
+//! 场景树共用固定行池显示水域、植被、地表作者层及角色层与点位。
 
 mod components;
 mod catalog;
@@ -14,7 +14,7 @@ mod selection;
 mod systems;
 mod types;
 
-pub(crate) use resources::{LayerCategoryVisibility, SceneLayerSelection, WaterLayerEyes};
+pub(crate) use resources::{LayerCategoryVisibility, SceneLayerSelection, LayerEyes, LayerEyes as WaterLayerEyes};
 pub(crate) use eyes::{SceneLayerEyeTarget, SceneLayerEyesRequest};
 pub(in crate::ui) use runtime_eyes::DrawRoots;
 pub(in crate::ui) use resources::LayerTreeFolds;
@@ -22,13 +22,13 @@ pub(crate) use types::AuthorLayerCategory;
 pub(crate) use reveal::tree_key;
 pub(in crate::ui) use components::VegetationRowToggle;
 #[cfg(feature = "validation")]
-pub(crate) use components::StillWaterRowToggle;
+pub(crate) use components::{StillWaterRowToggle, SurfaceRowToggle};
 pub(crate) use catalog::VegetationCatalogAssets;
 pub(in crate::ui) use {inventory::LayerInventory, rows::object as tree_object, types::LayerList};
-pub(in crate::ui) use inventory::vegetation_source;
+pub(in crate::ui) use inventory::{surface_source, vegetation_source};
 pub(crate) use scene::panel;
 pub(crate) use selection::{LayerSelectionContext, select};
-pub(in crate::ui) use selection::request_cold_vegetation;
+pub(in crate::ui) use selection::request_cold_layer;
 pub(in crate::ui) use systems::input as read_tree_selection;
 
 pub(crate) fn install(app: &mut bevy::prelude::App) {
@@ -51,7 +51,7 @@ pub(crate) fn install(app: &mut bevy::prelude::App) {
             .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .before(crate::ui::scene_context_menu::SceneMenuDispatch)
             .in_set(crate::SceneEditorSystemSet::Input))
-        .add_systems(Update, (systems::fold_sections, systems::toggle_categories, systems::toggle_still_water)
+        .add_systems(Update, (systems::fold_sections, systems::toggle_categories, systems::toggle_layer_members)
             .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .in_set(crate::SceneEditorSystemSet::Input))
         .add_systems(Update, systems::refresh_selection
@@ -59,7 +59,7 @@ pub(crate) fn install(app: &mut bevy::prelude::App) {
             .before(crate::viewport::poll_layer_candidates).in_set(crate::SceneEditorSystemSet::Tasks))
         .add_systems(Update, (systems::sync, systems::sync_vegetation_toggles, systems::sync_section_arrows, systems::sync_category_toggles,
             crate::authoring::layer_categories::sync_layer_category_preview,
-            crate::authoring::layer_categories::sync_still_water_preview).chain()
+            crate::authoring::layer_categories::sync_source_layer_preview).chain()
             .in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
@@ -67,3 +67,5 @@ pub(crate) fn install(app: &mut bevy::prelude::App) {
 pub(crate) mod tests;
 #[cfg(test)]
 mod cold_vegetation_tests;
+#[cfg(test)]
+mod surface_catalog_tests;

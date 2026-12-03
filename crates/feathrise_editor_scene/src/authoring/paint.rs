@@ -124,22 +124,22 @@ fn brush_bounds(
     })
 }
 
-fn normalize_four_weights(values: [f32; 4]) -> [u8; 4] {
+fn normalize_four_weights(values: [f32; 4], budget: u8) -> [u8; 4] {
     let positive = values.map(|value| value.max(0.0));
     let total = positive.iter().sum::<f32>();
     if !total.is_finite() || total <= f32::EPSILON {
-        return [255, 0, 0, 0];
+        return [budget, 0, 0, 0];
     }
     let mut output = [0u8; 4];
     let mut fractions = [0.0f32; 4];
     let mut assigned = 0u16;
     for index in 0..4 {
-        let exact = positive[index] / total * 255.0;
-        output[index] = exact.floor().clamp(0.0, 255.0) as u8;
+        let exact = positive[index] / total * f32::from(budget);
+        output[index] = exact.floor().clamp(0.0, f32::from(budget)) as u8;
         fractions[index] = exact - output[index] as f32;
         assigned += output[index] as u16;
     }
-    for _ in assigned..255 {
+    for _ in assigned..u16::from(budget) {
         let winner = fractions
             .iter()
             .enumerate()
@@ -159,6 +159,7 @@ fn normalize_four_weights(values: [f32; 4]) -> [u8; 4] {
 ///
 /// 【功能设计】场景可以登记任意数量的层，但单个纹素只携带实际可见的四个局部索引；
 /// 新刷入第五种材质时稳定淘汰最低贡献者，因此 GPU 成本不随预设库或场景层数增长。
+/// 已锁槽保留原索引和原权重，只有余下位置和权重可参与混合及淘汰。
 fn paint_indexed_weights(
     current_indices: [u32; 4],
     current_weights: [u8; 4],
@@ -166,14 +167,26 @@ fn paint_indexed_weights(
     layer_count: u32,
     erase: bool,
     amount: f32,
+    layer_state: impl Fn(u32) -> (bool, bool),
 ) -> ([u32; 4], [u8; 4]) {
-    if layer >= layer_count || layer_count == 0 {
+    if amount <= 0.0 || layer >= layer_count || layer_state(layer) != (true, false) {
         return (current_indices, current_weights);
     }
     let mut entries = [(0_u32, 0.0_f32); 5];
     let mut entry_count = 0usize;
-    for (id, weight) in current_indices.into_iter().zip(current_weights) {
+    let mut indices = [0; 4];
+    let mut weights = [0; 4];
+    let mut budget = 255_u8;
+    let mut free_slots = 4;
+    for (slot, (id, weight)) in current_indices.into_iter().zip(current_weights).enumerate() {
         if id >= layer_count || weight == 0 {
+            continue;
+        }
+        if id != layer && layer_state(id).1 {
+            indices[slot] = id;
+            weights[slot] = weight;
+            budget = budget.saturating_sub(weight);
+            free_slots -= 1;
             continue;
         }
         if let Some((_, value)) = entries[..entry_count]
@@ -186,12 +199,13 @@ fn paint_indexed_weights(
             entry_count += 1;
         }
     }
+    if budget == 0 || free_slots == 0 {
+        return (current_indices, current_weights);
+    }
+    let available = f32::from(budget);
     if entry_count == 0 {
-        if erase || amount <= 0.0 {
-            // 裸地没有可擦除贡献；笔刷边缘零强度也不能制造覆盖。
-            return (current_indices, current_weights); // 保持原空画布，不隐式刷入第一层。
-        } // 真实非擦除落笔才建立目标材质覆盖。
-        entries[0] = (layer, 255.0); // 从空白开始必须使用用户选择的层，而不是固定局部零层。
+        if erase { return (current_indices, current_weights); }
+        entries[0] = (layer, available); // 没有可写贡献时，仅给当前选择的层分配权重余额。
         entry_count = 1;
     }
     let total = entries[..entry_count]
@@ -199,7 +213,7 @@ fn paint_indexed_weights(
         .map(|(_, value)| *value)
         .sum::<f32>();
     for (_, value) in &mut entries[..entry_count] {
-        *value = *value / total * 255.0;
+        *value = *value / total * available;
     }
 
     let amount = amount.clamp(0.0, 1.0);
@@ -207,25 +221,27 @@ fn paint_indexed_weights(
         .iter()
         .position(|(candidate, _)| *candidate == layer);
     if erase {
-        if let Some(selected) = selected {
-            let old = entries[selected].1;
-            let next = old * (1.0 - amount);
-            let other_total = 255.0 - old;
-            if other_total > f32::EPSILON {
-                let scale = (255.0 - next) / other_total;
-                for (index, (_, value)) in entries[..entry_count].iter_mut().enumerate() {
-                    if index != selected {
-                        *value *= scale;
-                    }
+        let Some(selected) = selected else { return (current_indices, current_weights); };
+        let old = entries[selected].1;
+        let next = old * (1.0 - amount);
+        let other_total = available - old;
+        if other_total > f32::EPSILON {
+            let scale = (available - next) / other_total;
+            for (index, (_, value)) in entries[..entry_count].iter_mut().enumerate() {
+                if index != selected {
+                    *value *= scale;
                 }
-                entries[selected].1 = next;
-            } else if layer_count > 1 {
-                entries[selected].1 = next;
-                let fallback = if layer == 0 { 1 } else { 0 };
-                entries[entry_count] = (fallback, 255.0 - next);
-                entry_count += 1;
-            } // 单层场景没有可接收权重的其他材质，擦除严格保持唯一层全覆盖。
+            }
+        } else {
+            let fallback = u32::from(layer == 0);
+            // 原优先回落层不可写时保留像素，避免锁层吸收权重或制造非归一化纹素。
+            if fallback >= layer_count || layer_state(fallback) != (true, false) {
+                return (current_indices, current_weights);
+            }
+            entries[entry_count] = (fallback, available - next);
+            entry_count += 1;
         }
+        entries[selected].1 = next;
     } else {
         let selected = selected.unwrap_or_else(|| {
             entries[entry_count] = (layer, 0.0);
@@ -233,12 +249,12 @@ fn paint_indexed_weights(
             entry_count - 1
         });
         let old = entries[selected].1;
-        let next = old + (255.0 - old) * amount;
-        let other_total = (255.0 - old).max(0.0);
+        let next = old + (available - old) * amount;
+        let other_total = (available - old).max(0.0);
         let scale = if other_total <= f32::EPSILON {
             0.0
         } else {
-            (255.0 - next) / other_total
+            (available - next) / other_total
         };
         for (index, (_, value)) in entries[..entry_count].iter_mut().enumerate() {
             if index != selected {
@@ -251,13 +267,19 @@ fn paint_indexed_weights(
     entries[..entry_count].sort_by(|(left_id, left), (right_id, right)| {
         right.total_cmp(left).then_with(|| left_id.cmp(right_id)) // 同权重按局部ID稳定选择，保存和撤销结果可复现。
     });
-    let mut indices = [0_u32; 4];
+    let retained = &entries[..entry_count.min(free_slots)];
     let mut values = [0.0_f32; 4];
-    for (slot, (id, value)) in entries[..entry_count.min(4)].iter().copied().enumerate() {
-        indices[slot] = id;
-        values[slot] = value;
+    for (slot, (_, value)) in retained.iter().enumerate() {
+        values[slot] = *value;
     }
-    (indices, normalize_four_weights(values))
+    let mut writable = retained.iter().zip(normalize_four_weights(values, budget));
+    for (slot, current) in weights.iter_mut().enumerate() {
+        if *current == 0 && let Some((&(id, _), weight)) = writable.next() {
+            indices[slot] = id;
+            *current = weight;
+        }
+    }
+    (indices, weights)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -273,6 +295,7 @@ fn paint_surface_neighborhood(
     layer_count: u32,
     erase: bool,
     amount: f32,
+    layer_state: impl Fn(u32) -> (bool, bool),
     before_indices: &mut BTreeMap<usize, u8>,
     before_weights: &mut BTreeMap<usize, u8>,
 ) -> bool {
@@ -313,6 +336,7 @@ fn paint_surface_neighborhood(
                 layer_count,
                 erase,
                 amount * falloff,
+                &layer_state,
             );
             for (channel, next_value) in next_weights.into_iter().enumerate() {
                 let index = weight_offset + channel;

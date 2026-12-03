@@ -1,6 +1,6 @@
 //! 可见行直接按数组下标或已有角色归属索引取一项；旧图正式植被输出保留只读入口。
 
-use super::{catalog::VegetationCatalogAssets, inventory::LayerInventory, resources::LayerCategoryVisibility, types::LayerList};
+use super::{catalog::VegetationCatalogAssets, inventory::LayerInventory, resources::LayerCategoryVisibility, types::{AuthorLayerCategory, LayerList}};
 use crate::{
     authoring::EditorAuthoringSession,
     resources::VegetationEditorVisibility,
@@ -18,8 +18,8 @@ pub(in crate::ui) fn object(
     visibility: (&VegetationEditorVisibility, Option<&LayerCategoryVisibility>),
 ) -> Option<(SceneObjectTarget, String)> {
     let draft = session.draft.as_ref()?;
-    let source = |water| {
-        let (terrain_index, index) = inventory.source(water, index)?;
+    let source = |category| {
+        let (terrain_index, index) = inventory.source(category, index)?;
         let terrain = match terrain_index {
             Some(index) => Some(draft.manifest.terrains.as_ref()?.get(index)?),
             None => None,
@@ -29,7 +29,7 @@ pub(in crate::ui) fn object(
     let (key, name, label, hidden, locked) = match list {
         LayerList::Water => {
             use crate::types::WaterAuthoringFeatureKind::*;
-            let (_, terrain, ordinal) = source(true)?;
+            let (_, terrain, ordinal) = source(AuthorLayerCategory::Water)?;
             let terrain_id = terrain.map(|object| &object.id);
             let water = crate::authoring::terrain_documents::root_water::listed_source(draft, terrain_id)?;
             let (kind, index, id) = crate::ui::water_feature_list::water_feature_at(water, ordinal)?;
@@ -62,7 +62,7 @@ pub(in crate::ui) fn object(
             )
         }
         LayerList::Vegetation => {
-            let (terrain_index, terrain, index) = source(false)?;
+            let (terrain_index, terrain, index) = source(AuthorLayerCategory::Vegetation)?;
             let terrain_id = terrain.map(|object| &object.id);
             let (vegetation, cold) = inventory.vegetation_at(draft, terrain_index, assets);
             let vegetation = vegetation?;
@@ -105,6 +105,24 @@ pub(in crate::ui) fn object(
                 )
             }
         }
+        LayerList::Surface => {
+            let (terrain_index, terrain, index) = source(AuthorLayerCategory::Surface)?;
+            let (surface, cold) = inventory.surface_at(draft, terrain_index, assets);
+            let layer = surface?.layers.get(index)?;
+            let owner = terrain.map_or("主网格", |object| object.display_name.as_str());
+            (
+                SceneObjectKey::Surface {
+                    index,
+                    id: layer.id.clone(),
+                    terrain: terrain.map(|object| object.id.clone()),
+                    cold,
+                },
+                layer.label.clone(),
+                format!("{} · {owner}", layer.label),
+                false,
+                false,
+            )
+        }
         LayerList::DomainLayers | LayerList::DomainObjects => {
             let snapshot = domain?.snapshot_for(draft)?;
             let kind = if list == LayerList::DomainLayers { DomainItemKind::Layer } else { DomainItemKind::Object };
@@ -127,7 +145,7 @@ pub(in crate::ui) fn object(
             name,
             hidden,
             locked,
-            copyable: true,
+            copyable: list != LayerList::Surface,
         },
         format!("{label}{suffix}"),
     ))

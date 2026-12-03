@@ -26,9 +26,14 @@ use std::{
 pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf) {
     let edit = std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHORING").as_deref() == Ok("1");
     #[cfg(feature = "validation")]
-    let surface_layer_startup = std::env::var("FEATHRISE_SURFACE_LAYER_STARTUP_VALIDATION").as_deref() == Ok("1");
+    let (surface_layer_startup, surface_tree_startup, surface_tree_toggles, surface_tree_reopen) = {
+        let mode = std::env::var("FEATHRISE_SURFACE_LAYER_STARTUP_VALIDATION");
+        (matches!(mode.as_deref(), Ok("1" | "tree" | "tree-buttons" | "tree-buttons-reopen")),
+            matches!(mode.as_deref(), Ok("tree" | "tree-buttons" | "tree-buttons-reopen")),
+            mode.as_deref() == Ok("tree-buttons"), mode.as_deref() == Ok("tree-buttons-reopen"))
+    };
     #[cfg(not(feature = "validation"))]
-    let surface_layer_startup = false;
+    let (surface_layer_startup, surface_tree_startup, surface_tree_toggles, surface_tree_reopen) = (false, false, false, false);
     #[cfg(feature = "validation")]
     let (layout_capture, layout_error) = if surface_layer_startup {
         (None, layout::owned_output_directory(&project_root).err())
@@ -51,12 +56,20 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     app.insert_resource(NativeAuthoringValidation {
         report: AuthoringReport {
             schema: 2,
-            scope: if surface_layer_startup {
+            scope: if surface_tree_reopen {
+                "surface_author_layer_scene_tree_controls_reopened"
+            } else if surface_tree_toggles {
+                "surface_author_layer_scene_tree_controls"
+            } else if surface_tree_startup {
+                "surface_author_layer_scene_tree_without_viewport_selection"
+            } else if surface_layer_startup {
                 "surface_author_layer_first_open_without_viewport_selection"
             } else {
                 "ordinary_surface_text_edit_save_close_reopen"
             },
-            mode: if surface_layer_startup {
+            mode: if surface_tree_startup {
+                "ordinary_surface_tree_startup_observation"
+            } else if surface_layer_startup {
                 "ordinary_surface_startup_observation"
             } else if edit {
                 "ordinary_surface_edit_save_close"
@@ -87,6 +100,14 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         tile_gesture: None,
         #[cfg(feature = "validation")]
         layout_capture,
+        #[cfg(feature = "validation")]
+        surface_tree_startup: surface_tree_startup.then(|| if surface_tree_reopen {
+            scene_validation::SurfaceTreeStartup::reopen()
+        } else if surface_tree_toggles {
+            scene_validation::SurfaceTreeStartup::with_toggles()
+        } else {
+            scene_validation::SurfaceTreeStartup::default()
+        }),
         started: Instant::now(),
         phase_frames: 0,
     });
@@ -107,7 +128,7 @@ impl NativeAuthoringValidation {
     }
     #[cfg(feature = "validation")]
     pub(crate) fn checks_surface_layer_startup(&self) -> bool {
-        self.report.mode == "ordinary_surface_startup_observation"
+        matches!(self.report.mode, "ordinary_surface_startup_observation" | "ordinary_surface_tree_startup_observation")
     }
     fn advance(&mut self, phase: Phase) {
         self.phase = phase;
@@ -181,7 +202,14 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             fixture.started = Instant::now();
             if fixture.checks_surface_layer_startup() {
                 match scene_validation::check_surface_startup_before_open(world) {
-                    Ok(()) => fixture.advance(Phase::OpenSculptModule),
+                    Ok(()) => {
+                        let phase = if fixture.surface_tree_startup.is_some() {
+                            Phase::SelectSurfaceTreeLayer
+                        } else {
+                            Phase::OpenSculptModule
+                        };
+                        fixture.advance(phase);
+                    }
                     Err(error) => fixture.fail(error),
                 }
                 return;
@@ -229,6 +257,11 @@ pub(crate) fn drive(world: &mut World, start: bool) {
         }
         fixture.phase_frames = fixture.phase_frames.saturating_add(1);
         if fixture.started.elapsed() > Duration::from_secs(180) {
+            if let Some(tree) = fixture.surface_tree_startup.as_ref() {
+                let detail = tree.diagnostic(world);
+                fixture.fail(format!("地表场景树验收超时：{detail}"));
+                return;
+            }
             let domain = Domain::ALL[fixture.index];
             let phase = fixture.phase;
             fixture.fail(format!(
@@ -246,23 +279,27 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             return;
         }
         if fixture.checks_surface_layer_startup() {
-            match fixture.phase {
+            let result = match fixture.phase {
                 Phase::OpenSurfaceBrush => {
                     if !domains::input_blocked(world) && let Some(entity) = scene_validation::surface_page_button(world) {
                         pulse_existing_button(world, &mut fixture, entity);
                         fixture.advance(Phase::WaitSurfaceLayers);
                     }
+                    Ok(None)
                 }
-                Phase::WaitSurfaceLayers => match scene_validation::observe_surface_startup(world) {
-                    Ok(Some(proof)) => {
-                        fixture.report.surface_layer_startup = Some(proof);
-                        fixture.report.complete = true;
-                        fixture.advance(Phase::Complete);
-                    }
-                    Ok(None) => {}
-                    Err(error) => fixture.fail(error),
-                },
-                _ => {}
+                Phase::WaitSurfaceLayers => scene_validation::observe_surface_startup(world),
+                Phase::SelectSurfaceTreeLayer => fixture.surface_tree_startup.as_mut()
+                    .expect("场景树启动专项已启用").advance(world),
+                _ => Ok(None),
+            };
+            match result {
+                Ok(Some(proof)) => {
+                    fixture.report.surface_layer_startup = Some(proof);
+                    fixture.report.complete = true;
+                    fixture.advance(Phase::Complete);
+                }
+                Ok(None) => {}
+                Err(error) => fixture.fail(error),
             }
             return;
         }

@@ -1,4 +1,4 @@
-//! 固定四十行的呈现与左键选择；右键仍由共用菜单冻结当前可见行身份。
+//! 固定行池的呈现与左键选择；右键仍由共用菜单冻结当前可见行身份。
 
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::EditorButtonClick;
@@ -66,6 +66,10 @@ fn selected(
             current_canvas && terrain.as_ref() == active_terrain
                 && matches!(target, Some(LayerTarget::Vegetation(selected)) if selected == id)
         }
+        SceneObjectKey::Surface { id, terrain, .. } => {
+            current_canvas && terrain.as_ref() == active_terrain
+                && matches!(target, Some(LayerTarget::Surface(selected)) if selected == id)
+        }
         SceneObjectKey::Domain { kind, id, .. } => {
             match kind {
                 crate::game_authoring::scene_interaction::DomainItemKind::Layer => matches!(target, Some(LayerTarget::Domain(selected)) if selected == id),
@@ -107,7 +111,7 @@ pub(super) fn sync(
         &mut BackgroundColor, &mut BorderColor), Without<Row>>,
     mut texts: Query<(&mut Text, Option<&Title>)>,
     labels: Query<&Children, With<RowLabel>>,
-    mut previous: Local<[Option<(feathrise_scene_content::SceneId, usize)>; 4]>,
+    mut previous: Local<[Option<(feathrise_scene_content::SceneId, usize)>; LayerList::ALL.len()]>,
     mut inventory: ResMut<LayerInventory>,
 ) {
     let (candidates, browser) = selection;
@@ -145,7 +149,7 @@ pub(super) fn sync(
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (category, interaction, mut binding, mut click, mut background, mut border) in &mut headers {
         let category = category.0;
-        let visible = draft.filter(|_| inventory.count(category == super::AuthorLayerCategory::Water) > 0);
+        let visible = draft.filter(|_| inventory.count(category) > 0);
         let scene = visible.map(|draft| &draft.scene_id);
         if binding.0.as_ref().map(|target| &target.scene_id) != scene {
             click.invalidate(); // 收起/重绑时不能用旧场景按下对应新行的名称。
@@ -165,15 +169,12 @@ pub(super) fn sync(
         if let Some(title) = title {
             let count = draft.map_or(0, |draft| title.0.count(draft, &inventory, domain.as_deref()));
             let label = title.0.label(domain.as_deref());
-            let label = match title.0 {
-                LayerList::Water | LayerList::Vegetation => locale.editor_label(label),
-                _ => label, // 插件定义的场景类别按原文使用。
-            };
+            let label = if title.0.author_category().is_some() { locale.editor_label(label) } else { label };
             text.set_if_neq(Text::new(locale.format("scene.layers.count",
                 &[("label", label.into()), ("count", count.to_string())])));
         }
     }
-    let mut starts = [0; 4];
+    let mut starts = [0; LayerList::ALL.len()];
     for (list, children, mut viewport, mut scroll) in &mut lists {
         let ordinal = list.0 as usize;
         let count = draft.map_or(0, |draft| list.0.count(draft, &inventory, domain.as_deref()));
@@ -243,20 +244,35 @@ pub(super) fn sync(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct SurfaceEdits<'w> {
+    stroke: Option<Res<'w, crate::authoring::SurfaceBrushStroke>>,
+    layer_task: Option<Res<'w, crate::authoring::SurfaceLayerEditTask>>,
+}
+
+impl SurfaceEdits<'_> {
+    fn idle(&self) -> bool {
+        self.stroke.as_ref().is_none_or(|stroke| !stroke.active)
+            && self.layer_task.as_ref().is_none_or(|task| !task.is_pending())
+    }
+}
+
 /// 行池换绑时同时作废子按钮的未完成手势，避免滚动后作用到另一图层。
 pub(super) fn sync_vegetation_toggles(
     mut commands: Commands,
     session: Res<EditorAuthoringSession>,
     assets: VegetationCatalogAssets,
+    surface_edits: SurfaceEdits,
     visibility: Option<Res<LayerCategoryVisibility>>,
     server: Option<Res<AssetServer>>,
     mut images: Local<Option<[Handle<Image>; 6]>>,
     rows: Query<Ref<SceneObjectRow>, With<Row>>,
     mut buttons: Query<(
-        Entity, Option<&VegetationRowToggle>, Option<&StillWaterRowToggle>, &ChildOf, &Children, &UiInteraction,
+        Entity, Option<&VegetationRowToggle>, Option<&StillWaterRowToggle>, Option<&SurfaceRowToggle>,
+        &ChildOf, &Children, &UiInteraction,
         Option<&mut EditorButtonClick>, &mut Node, &mut BackgroundColor, &mut BorderColor,
         Has<bevy::ui::InteractionDisabled>, Option<&mut crate::ui::tooltips::EditorTooltipTarget>,
-    ), Or<(With<VegetationRowToggle>, With<StillWaterRowToggle>)>>,
+    ), Or<(With<VegetationRowToggle>, With<StillWaterRowToggle>, With<SurfaceRowToggle>)>>,
     mut icons: Query<&mut ImageNode>,
 ) {
     use crate::authoring::layer_categories;
@@ -266,19 +282,31 @@ pub(super) fn sync_vegetation_toggles(
     if images.is_none() && let Some(server) = server.as_deref() {
         *images = Some(load_tree_toggle_images(server));
     }
-    for (entity, vegetation, water, parent, children, interaction, click, mut node, mut background, mut border, disabled, tooltip) in &mut buttons {
+    for (entity, vegetation, water, surface, parent, children, interaction, click, mut node, mut background, mut border, disabled, tooltip) in &mut buttons {
         let Ok(row) = rows.get(parent.parent()) else { continue };
         if row.is_changed() && let Some(mut click) = click { click.invalidate(); }
-        let Some(toggle) = vegetation.map(|item| item.0).or_else(|| water.map(|item| item.0)) else { continue };
+        let Some(toggle) = vegetation.map(|item| item.0).or_else(|| water.map(|item| item.0))
+            .or_else(|| surface.map(|item| item.0)) else { continue };
         let item = row.0.as_ref().and_then(|target| {
             let draft = session.draft.as_ref()?;
             let vegetation = vegetation.is_some();
-            let (group_enabled, group_locked) = layer_categories::category_state(draft, vegetation);
-            let group_hidden = visibility.as_deref().is_some_and(|visibility| visibility.hidden(&target.scene_id, vegetation));
+            let (group_enabled, group_locked, group_hidden) = if surface.is_some() {
+                (true, false, false) // 地表仅提供叶行操作，不继承水域或植被分类控制。
+            } else {
+                let (enabled, locked) = layer_categories::category_state(draft, vegetation);
+                let hidden = visibility.as_deref().is_some_and(|visibility| visibility.hidden(&target.scene_id, vegetation));
+                (enabled, locked, hidden)
+            };
             let (enabled, visible, locked, idle) = if let Some((terrain, id)) = still_water_target(draft, &target.key) {
                 let (enabled, locked) = layer_categories::water_layer_state(draft, terrain, id);
                 let visible = !visibility.as_deref().is_some_and(|visibility| visibility.water_hidden(&target.scene_id, terrain, id));
                 (enabled, visible, locked, layer_categories::water_layer_supported(draft) && !session.water_preset_delete_pending)
+            } else if let Some((terrain, id)) = surface_target(draft, &target.key, &assets) {
+                let (enabled, locked) = layer_categories::surface_layer_state(draft, terrain, id);
+                let visible = !visibility.as_deref().is_some_and(|visibility| visibility.surface_hidden(&target.scene_id, terrain, id));
+                let idle = layer_categories::surface_layer_supported(draft)
+                    && (toggle == TreeRowToggle::Visibility || surface_edits.idle());
+                (enabled, visible, locked, idle)
             } else {
                 let SceneObjectKey::Vegetation { index, id, output: false, .. } = &target.key else { return None };
                 let authoring = assets.row_definition(draft, &target.key)?.authoring.as_ref()?;
@@ -328,44 +356,93 @@ fn still_water_target<'a>(draft: &crate::authoring::EditorSceneDraft, target: &'
     Some((terrain, id))
 }
 
-pub(super) fn toggle_still_water(
+fn surface_target<'a>(draft: &crate::authoring::EditorSceneDraft, target: &'a SceneObjectKey,
+    assets: &VegetationCatalogAssets) -> Option<(Option<&'a feathrise_scene_content::TerrainId>, &'a str)>
+{
+    let SceneObjectKey::Surface { index, terrain, id, .. } = target else { return None; };
+    // 冷定义和完整画布共用目录核验：同一槽现在有另一层或来源已变化时拒绝旧点击。
+    assets.surface_row_definition(draft, target)?.layers.get(*index).filter(|layer| &layer.id == id)?;
+    Some((terrain.as_ref(), id))
+}
+
+pub(super) fn toggle_layer_members(
     mut contexts: ParamSet<(crate::ui::scene_context_menu::MenuContext, ResMut<EditorAuthoringSession>)>,
+    assets: VegetationCatalogAssets,
+    surface_edits: SurfaceEdits,
     mut editor: ResMut<SceneEditorState>,
     menu: Res<SceneContextMenuState>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     rows: Query<&SceneObjectRow, With<Row>>,
-    buttons: Query<(&EditorButtonClick, &StillWaterRowToggle, &ChildOf), (Changed<EditorButtonClick>, Without<bevy::ui::InteractionDisabled>)>,
+    buttons: Query<(&EditorButtonClick, Option<&StillWaterRowToggle>, Option<&SurfaceRowToggle>, &ChildOf),
+        (Changed<EditorButtonClick>, Without<bevy::ui::InteractionDisabled>, Or<(With<StillWaterRowToggle>, With<SurfaceRowToggle>)>)>,
     mut visibility: ResMut<LayerCategoryVisibility>,
     mut eyes: Option<ResMut<super::SceneLayerEyesRequest>>,
+    mut candidates: Option<ResMut<LayerCandidateState>>,
 ) {
     use crate::authoring::{EditorCommand, layer_categories};
     use crate::ui::scene_sidebar::TreeRowToggle;
     if guard.blocked() || menu.owns_mouse() || !contexts.p0().enabled(&editor) { return; }
     let mut session = contexts.p1();
-    if session.water_preset_delete_pending { return; }
-    let Some((toggle, target)) = buttons.iter().filter(|(click, _, _)| click.is_clicked())
-        .find_map(|(_, toggle, parent)| Some((toggle.0, rows.get(parent.parent()).ok()?.0.as_ref()?))) else { return; };
+    let Some((toggle, surface, target)) = buttons.iter().filter(|(click, ..)| click.is_clicked())
+        .find_map(|(_, water, surface, parent)| {
+            let (toggle, surface) = if let Some(toggle) = surface { (toggle.0, true) } else { (water?.0, false) };
+            Some((toggle, surface, rows.get(parent.parent()).ok()?.0.as_ref()?))
+        }) else { return; };
     if !target.current(&editor, &session) { return; }
-    let Some(draft) = session.draft.as_mut().filter(|draft| layer_categories::water_layer_supported(draft)) else { return; };
-    let Some((terrain, id)) = still_water_target(draft, &target.key) else { return; };
-    let before = layer_categories::water_layer_state(draft, terrain, id);
-    let after = match toggle {
-        TreeRowToggle::Visibility => {
-            if visibility.root_hides(&target.scene_id, false) && let Some(eyes) = eyes.as_deref_mut() {
-                eyes.0 = Some((target.clone(), super::SceneLayerEyeTarget::ShowMember));
-                return;
-            }
+    if !surface && session.water_preset_delete_pending { return; }
+    let Some(draft) = session.draft.as_mut() else { return; };
+    let source = if surface {
+        if !layer_categories::surface_layer_supported(draft) { return; }
+        surface_target(draft, &target.key, &assets)
+    } else {
+        if !layer_categories::water_layer_supported(draft) { return; }
+        still_water_target(draft, &target.key)
+    };
+    let Some((terrain, id)) = source else { return; };
+    if toggle == TreeRowToggle::Visibility {
+        if surface {
+            let hidden = visibility.surface_hidden(&target.scene_id, terrain, id);
+            visibility.set_surface_hidden(&target.scene_id, terrain, id, !hidden);
+            // 旧拾取结果不能覆盖新的显隐，已经确认的作者选择继续保留。
+            if let Some(candidates) = candidates.as_deref_mut() { candidates.freeze_selection(); }
+            let label = if hidden { "显示" } else { "隐藏" };
+            editor.status = format!("已{label}地表作者层“{}”", target.name);
+        } else if visibility.root_hides(&target.scene_id, false) && let Some(eyes) = eyes.as_deref_mut() {
+            eyes.0 = Some((target.clone(), super::SceneLayerEyeTarget::ShowMember));
+        } else {
             let hidden = visibility.water_hidden(&target.scene_id, terrain, id);
             visibility.set_water_hidden(&target.scene_id, terrain, id, !hidden);
+        }
+        return;
+    }
+    let before = if surface {
+        // 保存态变更会推进作者修订，等地表像素事务收口后再写。
+        if !surface_edits.idle() { return; }
+        layer_categories::surface_layer_state(draft, terrain, id)
+    } else {
+        if layer_categories::category_state(draft, false).1 { return; }
+        layer_categories::water_layer_state(draft, terrain, id)
+    };
+    let (after, action) = match toggle {
+        TreeRowToggle::Participation if before.1 => return,
+        TreeRowToggle::Participation => ((!before.0, before.1), if before.0 { "停用" } else { "启用" }),
+        TreeRowToggle::Lock => ((before.0, !before.1), if before.1 { "解锁" } else { "锁定" }),
+        TreeRowToggle::Visibility => unreachable!(),
+    };
+    let terrain_id = terrain.cloned();
+    let layer_id = id.to_owned();
+    let command = if surface {
+        if let Err(error) = layer_categories::set_surface_layer_state(draft, terrain, id, after) {
+            editor.status = error;
             return;
         }
-        _ if layer_categories::category_state(draft, false).1 => return,
-        TreeRowToggle::Participation if before.1 => return,
-        TreeRowToggle::Participation => (!before.0, before.1),
-        TreeRowToggle::Lock => (before.0, !before.1),
+        editor.status = format!("已{action}地表作者层“{}”", target.name);
+        EditorCommand::SurfaceLayerStateChanged { terrain: terrain_id, layer_id, before, after }
+    } else {
+        layer_categories::set_water_layer_state(draft, terrain, id, after);
+        EditorCommand::StillWaterLayerChanged { terrain: terrain_id, layer_id, before, after }
     };
-    layer_categories::set_water_layer_state(draft, terrain, id, after);
-    session.undo.push(EditorCommand::StillWaterLayerChanged { terrain: terrain.cloned(), layer_id: id.to_owned(), before, after });
+    session.undo.push(command);
     session.redo.clear();
     session.mark_changed(&mut editor);
 }

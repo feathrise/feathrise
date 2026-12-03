@@ -1064,6 +1064,7 @@ label.complete	已完成	Complete
 label.action-required	需处理	Action Required
 label.failed	失败	Failed
 label.vegetation-layers	植被图层	Vegetation Layers
+label.surface-author-layers	地表作者层	Surface Authoring Layers
 label.mesh-objects	网格对象	Mesh Objects
 label.main-scene-glb	主场景 · scene.glb	Main Scene · scene.glb
 label.main-scene-no-animations	暂无动画	No animations

@@ -84,9 +84,9 @@ fn surface_hits(canvas: &super::layer_canvas::Snapshot, world: Option<Vec3>, dis
             continue;
         }; // 严格检查源边界。
         let index = u32::from_le_bytes(bytes.try_into().expect("四字节切片")) as usize; // 与正式索引图同字节序。
-        let Some(layer) = surface.layers.get(index) else {
+        let Some(layer) = surface.layers.get(index).filter(|layer| canvas.surface_visibility.visible(&layer.id)) else {
             continue;
-        }; // 删除后的坏索引不能选错层。
+        }; // 与正式着色一致，隐藏、停用或失效的作者槽不产生视口候选。
         let target = LayerTarget::Surface(layer.id.clone()); // 同预设不同作者层保留独立身份。
         if !candidates.iter().any(|c| c.target == target) {
             candidates.push(LayerCandidate {
@@ -114,7 +114,7 @@ pub(crate) fn poll_layer_candidates(
     mut locked_scene: Local<Option<feathrise_scene_content::SceneId>>, // confirm_terrain没有候选身份时，也不能把primary选中项带到另一场景。
     mut vegetation_visibility_revision: Local<u64>,
     category_visibility: Option<Res<LayerCategoryVisibility>>,
-    mut previous_category_visibility: Local<Option<([bool; 2], u64, bool)>>,
+    mut previous_category_visibility: Local<Option<([bool; 2], [u64; 2], bool)>>,
     multi_selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     subscenes: super::subscenes::PickInputs,
     mut terrains: Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
@@ -128,14 +128,15 @@ pub(crate) fn poll_layer_candidates(
     });
     let subscenes_hidden = session.draft.as_ref().is_some_and(|draft|
         category_visibility.as_deref().is_some_and(|eyes| eyes.subscenes_hidden(&draft.scene_id)));
-    let visible_state = (visible_categories, category_visibility.as_deref().map_or(0, LayerCategoryVisibility::water_revision), subscenes_hidden);
+    let eye_revisions = category_visibility.as_deref().map_or([0; 2], |eyes| [eyes.water_revision(), eyes.surface_revision()]);
+    let visible_state = (visible_categories, eye_revisions, subscenes_hidden);
     let category_changed = previous_category_visibility.replace(visible_state).is_some_and(|old| old != visible_state);
     if *vegetation_visibility_revision != visible_revision || category_changed {
         *vegetation_visibility_revision = visible_revision;
         state.freeze_selection();
         state.candidates.clear();
         state.ui_revision = state.ui_revision.wrapping_add(1);
-    } // 眼睛变化立即撤销尚未确认的水域、植被与子场景命中，保留正式的场景树选择。
+    } // 眼睛变化立即撤销尚未确认的命中，保留正式的场景树选择。
     let ready = state.task.as_mut().and_then(check_ready); // 关闭也回收完成任务。
     let ready_identity = ready.as_ref().and_then(|_| state.task_identity.take());
     if ready.is_some() {
@@ -307,7 +308,7 @@ pub(crate) fn poll_layer_candidates(
         state.request = Some(request); // 每帧有界捕获，身份变化会整批丢弃；等待时不发布半套结果。
         return;
     }
-    let canvas = super::layer_canvas::Snapshot::capture(draft, visible_categories[1]);
+    let canvas = super::layer_canvas::Snapshot::capture(draft, visible_categories[1], category_visibility.as_deref());
     let hidden_vegetation = editor.vegetation_visibility.hidden_in(&key.scene_id, canvas.terrain.as_ref()).cloned();
     request.canvas_terrain = canvas.terrain.clone();
     request.canvas_definition = draft.terrain_documents.active.as_ref().map(|active| active.definition.clone());

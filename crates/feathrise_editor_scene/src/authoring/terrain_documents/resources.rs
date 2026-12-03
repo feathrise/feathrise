@@ -1,7 +1,7 @@
 //! 对象画布加载仅一份在途任务；完成值冻结对象定义、场景修订与请求票据。
 use super::TerrainCanvas;
 use bevy::{prelude::*, tasks::Task};
-use feathrise_scene_content::{SceneId, SceneTerrainObject, TerrainId};
+use feathrise_scene_content::{SceneId, SceneSurfaceAsset, SceneTerrainObject, SceneVegetationAsset, TerrainId};
 use std::sync::{Arc, Weak};
 use crate::ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget};
 pub(super) struct Pending {
@@ -9,7 +9,8 @@ pub(super) struct Pending {
     pub revision: u64,
     pub index: usize,
     pub object: Arc<SceneTerrainObject>,
-    pub vegetation: bool,
+    pub tree_layer: bool,
+    pub cancelled: bool,
     pub parked: Option<Weak<TerrainCanvas>>,
     pub task: Task<Result<TerrainCanvas, String>>,
 }
@@ -17,8 +18,8 @@ pub(super) struct Pending {
 pub(crate) struct TerrainDocumentTask {
     pub reloads: std::collections::VecDeque<String>,
     pub requested: Option<TerrainId>,
-    pub(crate) vegetation: Option<TreeVegetationRequest>,
-    pub(crate) vegetation_ready: Option<TreeVegetationRequest>,
+    pub(crate) tree_layer: Option<TreeLayerRequest>,
+    pub(crate) tree_layer_ready: Option<TreeLayerRequest>,
     pub(super) pending: Option<Pending>,
     /// 大画布的迟到结果在后台退役；真实释放完成前仍占用同一载入槽。
     pub(super) retirement: Option<Task<()>>,
@@ -26,59 +27,113 @@ pub(crate) struct TerrainDocumentTask {
 
 /// 浏览行只有文件元数据，进入画布后才授予作者选择与编辑资格。
 #[derive(Clone)]
-pub(crate) struct TreeVegetationRequest {
+pub(crate) struct TreeLayerRequest {
     pub target: SceneObjectTarget,
-    pub action: TreeVegetationAction,
+    pub action: TreeLayerAction,
     pub selection_ticket: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TreeVegetationAction {
+pub(crate) enum TreeLayerAction {
     Select,
     Focus,
     Visibility,
     Author(crate::types::EditorAction),
 }
 
-impl TreeVegetationAction {
+impl TreeLayerAction {
     pub fn selects(self) -> bool { matches!(self, Self::Select | Self::Focus) }
 }
 
-impl TreeVegetationRequest {
-    pub(super) fn source(&self) -> Option<(usize, AssetId<feathrise_scene_content::SceneVegetationAsset>)> {
-        if let SceneObjectKey::Vegetation { cold, .. } = self.target.key { cold } else { None }
+impl TreeLayerRequest {
+    pub(super) fn source_index(&self) -> Option<usize> {
+        match self.target.key {
+            SceneObjectKey::Vegetation { cold, .. } => cold.map(|(index, _)| index),
+            SceneObjectKey::Surface { cold, .. } => cold.map(|(index, _)| index),
+            _ => None,
+        }
     }
 
-    pub(super) fn adopt(&mut self, definition: Option<&feathrise_scene_content::SceneVegetationAsset>) -> bool {
-        let SceneObjectKey::Vegetation { index, id, output, cold, .. } = &mut self.target.key else { return false; };
-        let Some(asset) = definition else { return false; };
-        let layer = if *output && asset.authoring.is_none() {
-            asset.layers.get(*index).filter(|layer| &layer.id == id).map(|layer| (&layer.label, false))
-        } else if !*output {
-            asset.authoring.as_ref().and_then(|authoring| authoring.layers.get(*index))
-                .filter(|layer| &layer.id == id).map(|layer| (&layer.label, layer.locked))
-        } else {
-            None
-        };
-        let Some((label, locked)) = layer else { return false; };
-        if locked && matches!(self.action, TreeVegetationAction::Author(edit)
-            if edit != crate::types::EditorAction::VegetationToggleLocked) { return false; }
+    fn same_source(&self, other: &Self) -> bool {
+        self.target.scene_id == other.target.scene_id && self.target.revision == other.target.revision
+            && match (&self.target.key, &other.target.key) {
+                (SceneObjectKey::Surface { cold: left, .. }, SceneObjectKey::Surface { cold: right, .. }) => left == right,
+                (SceneObjectKey::Vegetation { cold: left, .. }, SceneObjectKey::Vegetation { cold: right, .. }) => left == right,
+                _ => false,
+            }
+    }
+
+    pub(super) fn uses_source(&self, old: &SceneTerrainObject, current: &SceneTerrainObject) -> bool {
+        match self.target.key {
+            SceneObjectKey::Surface { .. } => old.surface_path == current.surface_path,
+            _ => old.vegetation_path == current.vegetation_path,
+        }
+    }
+
+    pub(crate) fn definition_current(&self, draft: &super::super::EditorSceneDraft,
+        catalog: &crate::ui::scene_layers::VegetationCatalogAssets) -> bool {
+        self.layer(catalog.surface_row_definition(draft, &self.target.key),
+            catalog.row_definition(draft, &self.target.key)).is_some()
+    }
+
+    fn layer<'a>(&self, surface: Option<&'a SceneSurfaceAsset>,
+        vegetation: Option<&'a SceneVegetationAsset>) -> Option<(&'a String, bool)> {
+        match &self.target.key {
+            SceneObjectKey::Surface { index, id, .. } if self.action == TreeLayerAction::Select => {
+                let layer = surface?.layers.get(*index).filter(|layer| &layer.id == id)?;
+                Some((&layer.label, false))
+            }
+            SceneObjectKey::Vegetation { index, id, output, .. } => {
+                let asset = vegetation?;
+                if *output {
+                    if !self.action.selects() || asset.authoring.is_some() { return None; }
+                    let layer = asset.layers.get(*index).filter(|layer| &layer.id == id)?;
+                    return Some((&layer.label, false));
+                }
+                let layer = asset.authoring.as_ref()?.layers.get(*index).filter(|layer| &layer.id == id)?;
+                if layer.locked && matches!(self.action, TreeLayerAction::Author(edit)
+                    if edit != crate::types::EditorAction::VegetationToggleLocked) { return None; }
+                Some((&layer.label, layer.locked))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn adopt(&mut self, surface: Option<&SceneSurfaceAsset>,
+        vegetation: Option<&SceneVegetationAsset>) -> bool {
+        // 完整加载后按同一规则再查一次稳定层，定义改变或丢失就不交换作者槽。
+        let Some((label, locked)) = self.layer(surface, vegetation)
+            else { return false; };
         self.target.name.clone_from(label);
         self.target.locked = locked;
-        *cold = None;
+        match &mut self.target.key {
+            SceneObjectKey::Vegetation { cold, .. } => *cold = None,
+            SceneObjectKey::Surface { cold, .. } => *cold = None,
+            _ => unreachable!(),
+        }
         true
     }
 }
 
 impl TerrainDocumentTask {
-    pub(crate) fn cancel_vegetation(&mut self, draft: Option<&mut super::super::EditorSceneDraft>) {
-        self.vegetation = None;
-        self.vegetation_ready = None;
-        // 后台句柄仍占用原槽，但取消后立刻恢复已载入的作者工具供更新的场景树选择使用。
-        if let Some(pending) = self.pending.as_ref().filter(|pending| pending.vegetation)
-            && let Some(draft) = draft.filter(|draft| draft.scene_id == pending.scene_id)
-        {
-            draft.terrain_documents.loading = false;
+    pub(crate) fn queue_tree_layer(&mut self, intent: TreeLayerRequest) {
+        if !self.tree_layer.as_ref().is_some_and(|current| current.same_source(&intent)) {
+            self.cancel_tree_layer(None);
+        }
+        self.requested = None;
+        self.tree_layer_ready = None;
+        self.tree_layer = Some(intent);
+    }
+
+    pub(crate) fn cancel_tree_layer(&mut self, draft: Option<&mut super::super::EditorSceneDraft>) {
+        self.tree_layer = None;
+        self.tree_layer_ready = None;
+        // 原后台句柄仍占用单槽。即使重选相同 ID，也不能重新采用热更新或换选前的结果。
+        if let Some(pending) = self.pending.as_mut().filter(|pending| pending.tree_layer) {
+            pending.cancelled = true;
+            if let Some(draft) = draft.filter(|draft| draft.scene_id == pending.scene_id) {
+                draft.terrain_documents.loading = false;
+            }
         }
     }
 

@@ -5,6 +5,8 @@ use super::types::{AuthoringReport, Phase, Pulse};
 use super::domains::TileGesture;
 #[cfg(feature = "validation")]
 use super::layout::LayoutCapture;
+#[cfg(feature = "validation")]
+use feathrise_editor_scene::game_authoring::scene_api::validation::SurfaceTreeStartup;
 use bevy::prelude::Resource;
 use std::time::Instant;
 
@@ -22,6 +24,8 @@ pub(crate) struct NativeAuthoringValidation {
     pub(super) tile_gesture: Option<TileGesture>,
     #[cfg(feature = "validation")]
     pub(super) layout_capture: Option<LayoutCapture>,
+    #[cfg(feature = "validation")]
+    pub(super) surface_tree_startup: Option<SurfaceTreeStartup>,
     pub(super) started: Instant,
     pub(super) phase_frames: u16,
 }

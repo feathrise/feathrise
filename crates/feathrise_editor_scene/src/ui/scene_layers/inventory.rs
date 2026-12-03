@@ -1,9 +1,12 @@
-//! 场景树按场景根及地形清单顺序索引已载入画布，只缓存各来源的行数区间。
+//! 场景树按场景根及地形清单顺序索引作者层定义，只缓存各来源的行数区间。
 
-use super::catalog::{PrivateVegetationCatalog, VegetationCatalogAssets, parked_vegetation};
+use super::{
+    catalog::{PrivateLayerCatalog, VegetationCatalogAssets, parked_vegetation},
+    types::AuthorLayerCategory,
+};
 use bevy::{asset::AssetId, prelude::Resource};
 use crate::authoring::{EditorAuthoringSession, EditorSceneDraft, terrain_documents::{root_vegetation, root_water}};
-use feathrise_scene_content::{SceneId, SceneTerrainObject, SceneVegetationAsset, TerrainId};
+use feathrise_scene_content::{SceneId, SceneSurfaceAsset, SceneTerrainObject, SceneVegetationAsset, TerrainId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -16,12 +19,13 @@ struct SourceEnd {
 struct Sources {
     water: Vec<SourceEnd>,
     vegetation: Vec<SourceEnd>,
+    surface: Vec<SourceEnd>,
     terrain_indices: BTreeMap<TerrainId, usize>,
 }
 
 impl Sources {
     fn add(&mut self, draft: &EditorSceneDraft, terrain_index: Option<usize>,
-        vegetation: Option<&SceneVegetationAsset>) {
+        vegetation: Option<&SceneVegetationAsset>, surface: Option<&SceneSurfaceAsset>) {
         let terrain = terrain_index.map(|index| &draft.manifest.terrains.as_ref().unwrap()[index]);
         let id = terrain.map(|terrain| &terrain.id);
         if let Some((id, index)) = id.zip(terrain_index) { self.terrain_indices.insert(id.clone(), index); }
@@ -37,6 +41,7 @@ impl Sources {
         append(&mut self.vegetation, vegetation.map_or(0, |vegetation| {
             vegetation.authoring.as_ref().map_or(vegetation.layers.len(), |authoring| authoring.layers.len())
         }));
+        append(&mut self.surface, surface.map_or(0, |surface| surface.layers.len()));
     }
 }
 
@@ -61,12 +66,44 @@ pub(in crate::ui) fn vegetation_source<'a>(
     }
 }
 
+/// 地表属于各自的完整地形画布；只有旧清单的唯一画布属于场景根。
+pub(in crate::ui) fn surface_source<'a>(
+    draft: &'a EditorSceneDraft, terrain: Option<&TerrainId>,
+) -> Option<&'a SceneSurfaceAsset> {
+    let Some(id) = terrain else {
+        return draft.surface.as_ref().filter(|_| draft.manifest.terrains.is_none() && !draft.terrain_documents.detached);
+    };
+    surface_canvas(draft, id)?.1
+}
+
+/// 同一地表来源可沿用作者层，即使所属网格刚改名或移动。外层存在表示完整画布，空定义仍覆盖磁盘。
+pub(super) fn resident_surface<'a>(
+    draft: &'a EditorSceneDraft, terrain: &SceneTerrainObject,
+) -> Option<Option<&'a SceneSurfaceAsset>> {
+    let (owner, surface) = surface_canvas(draft, &terrain.id)?;
+    (owner.surface_path == terrain.surface_path).then_some(surface)
+}
+
+fn surface_canvas<'a>(draft: &'a EditorSceneDraft, id: &TerrainId)
+    -> Option<(&'a SceneTerrainObject, Option<&'a SceneSurfaceAsset>)> {
+    let store = &draft.terrain_documents;
+    if store.detached { return None; }
+    if let Some(active) = store.active.as_ref().filter(|active| &active.definition.id == id) {
+        return Some((active.definition.as_ref(), draft.surface.as_ref()));
+    }
+    let parked = store.values.get(id).filter(|canvas| !canvas.vegetation_only)?;
+    let owner = parked.identity.as_ref()?.definition.as_ref();
+    (&owner.id == id).then_some((owner, parked.surface.as_ref()))
+}
+
 #[derive(PartialEq, Eq)]
 struct Identity {
     manifest: Option<(usize, usize)>,
     revisions: (u64, u64, u64, u64),
     private_canvases: usize,
-    catalog_revision: u64,
+    catalog_revisions: (u64, u64),
+    // 地表笔划只更新像素；计数索引仅在活动层数或来源身份变化时需要重建。
+    active_surface_count: Option<usize>,
 }
 
 #[derive(Default)]
@@ -81,7 +118,8 @@ pub(in crate::ui) struct LayerInventory {
     identity: Option<Identity>,
     published: Sources,
     build: Option<Build>,
-    catalog: PrivateVegetationCatalog,
+    vegetation_catalog: PrivateLayerCatalog<SceneVegetationAsset>,
+    surface_catalog: PrivateLayerCatalog<SceneSurfaceAsset>,
     generation: u64,
 }
 
@@ -96,17 +134,23 @@ impl LayerInventory {
         let scope_changed = scene_changed || self.identity.as_ref().is_none_or(|old| old.manifest != manifest);
         if scope_changed {
             self.published = Sources::default();
-            self.published.add(draft, None, vegetation_source(draft, None));
-            if !self.catalog.reset() { return; }
+            self.published.add(draft, None, vegetation_source(draft, None), surface_source(draft, None));
+            let vegetation_ready = self.vegetation_catalog.reset();
+            let surface_ready = self.surface_catalog.reset();
+            if !vegetation_ready || !surface_ready { return; }
         }
-        if let Some(assets) = assets { self.catalog.sync(draft, assets); }
+        if let Some(assets) = assets {
+            self.vegetation_catalog.sync(draft, assets.vegetation());
+            self.surface_catalog.sync(draft, assets.surface());
+        }
         let identity = Identity {
             manifest,
             revisions: (session.terrain_revision, session.water_revision,
                 session.vegetation_structure_revision, session.vegetation_compiled_structure_revision),
             private_canvases: draft.terrain_documents.values.len()
                 + usize::from(draft.terrain_documents.active.is_some()),
-            catalog_revision: self.catalog.revision,
+            catalog_revisions: (self.vegetation_catalog.revision, self.surface_catalog.revision),
+            active_surface_count: draft.surface.as_ref().map(|surface| surface.layers.len()),
         };
         if scene_changed || self.identity.as_ref() != Some(&identity) {
             if scene_changed { self.scene = Some(draft.scene_id.clone()); }
@@ -118,8 +162,10 @@ impl LayerInventory {
         // 沿用场景树轻量行投影额度。每项只核对一个地形并读数组长度，像素及层级数据不进入缓存。
         let end = source_count.min(build.next + crate::ui::gltf_browser::MAX_GLTF_ENTRY_ROWS_PER_FRAME);
         for index in build.next..end {
-            let (vegetation, _) = vegetation_at(&self.catalog, draft, index.checked_sub(1), assets);
-            build.sources.add(draft, index.checked_sub(1), vegetation);
+            let source = index.checked_sub(1);
+            let (vegetation, _) = vegetation_at(&self.vegetation_catalog, draft, source, assets);
+            let (surface, _) = surface_at(&self.surface_catalog, draft, source, assets);
+            build.sources.add(draft, source, vegetation, surface);
         }
         build.next = end;
         if end == source_count {
@@ -131,39 +177,49 @@ impl LayerInventory {
     pub(super) fn vegetation_at<'a>(&self, draft: &'a EditorSceneDraft, source: Option<usize>,
         assets: Option<&'a VegetationCatalogAssets<'_>>)
         -> (Option<&'a SceneVegetationAsset>, Option<(usize, AssetId<SceneVegetationAsset>)>) {
-        vegetation_at(&self.catalog, draft, source, assets)
+        vegetation_at(&self.vegetation_catalog, draft, source, assets)
     }
 
-    pub(super) fn count(&self, water: bool) -> usize {
-        self.sources(water).last().map_or(0, |source| source.end)
+    pub(super) fn surface_at<'a>(&self, draft: &'a EditorSceneDraft, source: Option<usize>,
+        assets: Option<&'a VegetationCatalogAssets<'_>>)
+        -> (Option<&'a SceneSurfaceAsset>, Option<(usize, AssetId<SceneSurfaceAsset>)>) {
+        surface_at(&self.surface_catalog, draft, source, assets)
     }
 
-    pub(super) fn source(&self, water: bool, flat_index: usize) -> Option<(Option<usize>, usize)> {
-        let sources = self.sources(water);
+    pub(super) fn count(&self, category: AuthorLayerCategory) -> usize {
+        self.sources(category).last().map_or(0, |source| source.end)
+    }
+
+    pub(super) fn source(&self, category: AuthorLayerCategory, flat_index: usize) -> Option<(Option<usize>, usize)> {
+        let sources = self.sources(category);
         let index = sources.partition_point(|source| source.end <= flat_index);
         Some((sources.get(index)?.terrain_index,
             flat_index - index.checked_sub(1).map_or(0, |prev| sources[prev].end)))
     }
 
     /// 用已发布的来源索引反查一行，定位时不扫描其他网格或作者层。
-    pub(super) fn flat_index(&self, water: bool, terrain: Option<&TerrainId>, index: usize) -> Option<usize> {
+    pub(super) fn flat_index(&self, category: AuthorLayerCategory, terrain: Option<&TerrainId>, index: usize) -> Option<usize> {
         let terrain_index = match terrain {
             Some(id) => Some(*self.published.terrain_indices.get(id)?),
             None => None,
         };
-        let sources = self.sources(water);
+        let sources = self.sources(category);
         let source = sources.binary_search_by_key(&terrain_index, |entry| entry.terrain_index).ok()?;
         let start = source.checked_sub(1).map_or(0, |previous| sources[previous].end);
         (index < sources[source].end - start).then_some(start + index)
     }
 
-    fn sources(&self, water: bool) -> &[SourceEnd] {
-        if water { &self.published.water } else { &self.published.vegetation }
+    fn sources(&self, category: AuthorLayerCategory) -> &[SourceEnd] {
+        match category {
+            AuthorLayerCategory::Water => &self.published.water,
+            AuthorLayerCategory::Vegetation => &self.published.vegetation,
+            AuthorLayerCategory::Surface => &self.published.surface,
+        }
     }
 }
 
 fn vegetation_at<'a>(
-    catalog: &PrivateVegetationCatalog, draft: &'a EditorSceneDraft, index: Option<usize>,
+    catalog: &PrivateLayerCatalog<SceneVegetationAsset>, draft: &'a EditorSceneDraft, index: Option<usize>,
     assets: Option<&'a VegetationCatalogAssets<'_>>,
 ) -> (Option<&'a SceneVegetationAsset>, Option<(usize, AssetId<SceneVegetationAsset>)>) {
     let Some(index) = index else { return (vegetation_source(draft, None), None); };
@@ -172,7 +228,24 @@ fn vegetation_at<'a>(
     if complete_canvas(draft, terrain) {
         return (vegetation_source(draft, Some(&terrain.id)), None);
     }
-    let Some((id, definition)) = assets.and_then(|assets| catalog.get(draft, terrain, index, assets))
+    let Some((id, Some(definition))) = assets.and_then(|assets| catalog.get(draft, terrain, index, assets.vegetation()))
         else { return (None, None); };
     (Some(parked_vegetation(draft, terrain).unwrap_or(definition)), Some((index, id)))
+}
+
+fn surface_at<'a>(
+    catalog: &PrivateLayerCatalog<SceneSurfaceAsset>, draft: &'a EditorSceneDraft, index: Option<usize>,
+    assets: Option<&'a VegetationCatalogAssets<'_>>,
+) -> (Option<&'a SceneSurfaceAsset>, Option<(usize, AssetId<SceneSurfaceAsset>)>) {
+    let Some(index) = index else { return (surface_source(draft, None), None); };
+    let Some(terrain) = draft.manifest.terrains.as_ref().and_then(|objects| objects.get(index))
+        .filter(|_| !draft.terrain_documents.detached) else { return (None, None); };
+    // 编辑中画布优先，网格定义变化时仍保留冷行身份，由原作者流程重新核对后再切换。
+    let resident = resident_surface(draft, terrain);
+    if complete_canvas(draft, terrain) {
+        return (resident.flatten(), None);
+    }
+    let Some((id, definition)) = assets.and_then(|assets| catalog.get(draft, terrain, index, assets.surface()))
+        else { return (None, None); };
+    (resident.unwrap_or(definition), Some((index, id)))
 }

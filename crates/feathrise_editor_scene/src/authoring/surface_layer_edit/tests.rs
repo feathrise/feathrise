@@ -95,7 +95,7 @@ fn deletion_result(session: &EditorAuthoringSession, index: usize) -> SurfaceEdi
     // 地表作者操作在受检输入下执行当前步骤。
     // 测试同步计算只用于小型纯夹具，生产路径使用后台池。
     let before = snapshot(session.draft.as_ref().expect("夹具草稿存在")).expect("夹具地表配对完整"); // Arc浅快照保留原始输入。
-    let result = remove_layer(&before, index); // 同一正式算法生成完整候选或真实错误。
+    let result = remove_layer(&before, index, |_| (true, false)); // 同一正式算法生成完整候选或真实错误。
     SurfaceEditResult {
         // 回归检查当前作者定义、像素或生命周期不变量。
         ticket: 7,                                  // 任务票据必须属于当前唯一后台槽。
@@ -112,7 +112,7 @@ fn first_layer_deletion_compacts_all_later_indices_and_normalizes() {
     // 地表作者操作在受检输入下执行当前步骤。
     // 原第一层移除后，原第二层成为新保底。
     let (indices, weights) = // 回归检查当前作者定义、像素或生命周期不变量。
-        remap_texel([0, 1, 2, 3], [55, 100, 50, 50], 0, 4).expect("四槽输入有效"); // 剩余比例为2:1:1。
+        remap_texel([0, 1, 2, 3], [55, 100, 50, 50], 0, 4, &[], Some(0)).expect("四槽输入有效"); // 剩余比例为2:1:1。
     assert_eq!(indices, [0, 1, 2, 0]); // 后继层依次左移，空槽回到合法索引零。
     assert_eq!(weights, [127, 64, 64, 0]); // 最大余数分配严格保持总权重255。
 } // 首层删除回归结束。
@@ -122,7 +122,7 @@ fn middle_layer_deletion_preserves_earlier_indices_and_merges_duplicates() {
     // 地表作者操作在受检输入下执行当前步骤。
     // 重复剩余索引先合并再归一化。
     let (indices, weights) = // 回归检查当前作者定义、像素或生命周期不变量。
-        remap_texel([0, 2, 3, 3], [51, 51, 51, 102], 2, 4).expect("重复索引按正式四槽语义聚合"); // 原第三层被删除。
+        remap_texel([0, 2, 3, 3], [51, 51, 51, 102], 2, 4, &[], Some(0)).expect("重复索引按正式四槽语义聚合"); // 原第三层被删除。
     assert_eq!(indices, [0, 2, 0, 0]); // 原零层保持，原三层压缩到二层。
     assert_eq!(weights, [64, 191, 0, 0]); // 剩余51:153按整数守恒归一化为255。
 } // 中间层和重复身份回归结束。
@@ -136,7 +136,7 @@ fn removed_only_texels_fall_back_to_first_remaining_layer() {
         // 分别覆盖新保底来自原第二层和原第一层。
         assert_eq!(
             // 回归检查当前作者定义、像素或生命周期不变量。
-            remap_texel([removed; 4], [100, 75, 80, 0], removed, 4).expect("纯目标像素有效"), // 前置身份和长度检查已保证该测试或作者值存在。
+            remap_texel([removed; 4], [100, 75, 80, 0], removed, 4, &[], Some(0)).expect("纯目标像素有效"), // 前置身份和长度检查已保证该测试或作者值存在。
             ([0; 4], [255, 0, 0, 0]) // 回归检查当前作者定义、像素或生命周期不变量。
         ); // 不留下零总权重或失效索引。
     } // 两种删除位置回退回归结束。
@@ -146,22 +146,58 @@ fn removed_only_texels_fall_back_to_first_remaining_layer() {
 fn empty_surface_texels_remain_empty_when_other_layers_are_deleted() {
     // 保持无覆盖像素的零权重语义。
     assert_eq!(
-        remap_texel([0, 1, 2, 0], [0; 4], 1, 3).expect("合法无覆盖像素"),
+        remap_texel([0, 1, 2, 0], [0; 4], 1, 3, &[], Some(0)).expect("合法无覆盖像素"),
         ([0; 4], [0; 4])
     ); // 删除中间层不制造基础层覆盖。
-    assert!(remap_texel([0, 9, 0, 0], [0; 4], 1, 3).is_err()); // 原空白像素的坏索引仍需报告。
+    assert!(remap_texel([0, 9, 0, 0], [0; 4], 1, 3, &[], Some(0)).is_err()); // 原空白像素的坏索引仍需报告。
 } // 裸地保持回归结束。
+
+#[test]
+fn deletion_preserves_locked_slots_and_falls_back_to_a_writable_layer() {
+    let draft = draft_with_pixels(4, &[
+        ([0, 1, 2, 3], [71, 60, 63, 61]),
+        ([0; 4], [255, 0, 0, 0]),
+    ]);
+    let before = snapshot(&draft).expect("完整地表");
+    let after = remove_layer(&before, 0, |id| match id {
+        "author-1" => (true, true),
+        "author-2" => (false, false),
+        _ => (true, false),
+    }).expect("可写层接管删除后的覆盖");
+
+    // 被删层之后的局部索引会压缩，锁定层仍留在第二物理槽，权重原值 60。
+    let indices = [1_u32, 0, 2, 0, 2, 0, 0, 0].map(u32::to_le_bytes).concat();
+    assert_eq!(after.surface.layers[0].id, "author-1");
+    assert_eq!(*after.indices, indices);
+    assert_eq!(after.weights.as_slice(), &[99, 60, 96, 0, 255, 0, 0, 0]);
+    assert_eq!(before.weights.as_slice(), &[71, 60, 63, 61, 255, 0, 0, 0]);
+}
+
+#[test]
+fn deletion_without_a_writable_fallback_keeps_locked_coverage_and_bare_texels() {
+    let draft = draft_with_pixels(2, &[
+        ([0, 1, 0, 0], [185, 70, 0, 0]),
+        ([0; 4], [255, 0, 0, 0]),
+    ]);
+    let before = snapshot(&draft).expect("完整地表");
+    let after = remove_layer(&before, 0, |id| (true, id == "author-1"))
+        .expect("没有可写层时仍可删除");
+
+    assert_eq!(after.surface.layers[0].id, "author-1");
+    assert_eq!(after.indices.as_slice(), &[0; 32]);
+    assert_eq!(after.weights.as_slice(), &[0, 70, 0, 0, 0, 0, 0, 0]);
+}
 
 #[test] // 输入损坏时不得静默把它重解释为另一个合法地表。
 fn invalid_indices_are_rejected_without_changing_source() {
     // 地表作者操作在受检输入下执行当前步骤。
     // 失败前后比较精确原始字节。
-    assert!(remap_texel([0, 1, 9, 0], [255, 0, 0, 0], 1, 3).is_err()); // 零权重槽越界也必须拒绝。
+    assert!(remap_texel([0, 1, 9, 0], [255, 0, 0, 0], 1, 3, &[], Some(0)).is_err()); // 零权重槽越界也必须拒绝。
     let draft = draft_with_pixels(1, &[([0, 0, 9, 0], [255, 0, 0, 0])]); // 唯一层也必须拒绝损坏索引，不能借清空掩盖坏数据。
     let before = snapshot(&draft).expect("像素身份交给后台逐项校验"); // 输入冻结不在主线程扫描整图。
     assert!(
         // 回归检查当前作者定义、像素或生命周期不变量。
-        remove_layer(&before, 0) // 回归检查当前作者定义、像素或生命周期不变量。
+        remove_layer(&before, 0, |_| (true, false)) // 回归检查当前作者定义、像素或生命周期不变量。
             .err() // 回归检查当前作者定义、像素或生命周期不变量。
             .expect("损坏索引拒绝删除") // 即使最后一层，真实坏输入仍保留原版本。
             .contains("索引") // 错误明确指出作者源损坏。
@@ -267,7 +303,7 @@ fn last_surface_layer_delete_clears_selection_and_round_trips_exact_history() {
     assert_eq!(after.weights.as_slice(), &[0; 8]); // 两个像素四槽覆盖全部为零。
     assert_eq!(after.indices.as_slice(), &[0; 32]); // 两个像素小端局部索引全部为零。
     assert!(materialize_snapshot(&after).is_ok()); // 重新绘制所需后台写侧允许空层画布。
-    assert!(remove_layer(&after, 0).is_err()); // 空列表本身没有可再次删除的目标。
+    assert!(remove_layer(&after, 0, |_| (true, false)).is_err()); // 空列表本身没有可再次删除的目标。
     let EditorCommand::SurfaceAuthoringChanged(change) = session.undo.pop().expect("删除历史存在")
     else {
         // 历史保存定义和两图同一事务。

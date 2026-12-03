@@ -5,7 +5,7 @@ use feathrise_scene_content::{SceneContentRegistry, SceneId, SceneManifestAsset,
 use std::{collections::BTreeSet, sync::Arc};
 
 use super::{EditorAuthoringSession, EditorSceneDraft};
-use crate::{resources::SceneEditorState, ui::scene_layers::{LayerCategoryVisibility, WaterLayerEyes}};
+use crate::{resources::SceneEditorState, ui::scene_layers::{LayerCategoryVisibility, LayerEyes, WaterLayerEyes}};
 
 // 公开编辑器可继续编译在旧 SDK 上；固有方法可用时由 Rust 优先解析。
 #[allow(dead_code)]
@@ -21,6 +21,12 @@ trait LegacyLayerCategories {
     fn still_water_disabled_layers(&self, _terrain: Option<&TerrainId>) -> Option<&Arc<BTreeSet<String>>> { None }
     fn set_still_water_layer_state(&mut self, _terrain: Option<&TerrainId>, _id: &str, _enabled: bool, _locked: bool) {}
     fn set_still_water_preview_state(_world: &mut World, _draft: Option<&Self>, _hidden: WaterLayerEyes) {}
+    fn supports_surface_layers(&self) -> bool { false }
+    fn surface_layer_owner(terrain: Option<&TerrainId>) -> Option<&TerrainId> { terrain }
+    fn surface_layer_state(&self, _terrain: Option<&TerrainId>, _id: &str) -> (bool, bool) { (true, false) }
+    fn surface_disabled_layers(&self, _terrain: Option<&TerrainId>) -> Option<&Arc<BTreeSet<String>>> { None }
+    fn set_surface_layer_state(&mut self, _terrain: Option<&TerrainId>, _id: &str, _enabled: bool, _locked: bool) {}
+    fn set_surface_layer_preview_state(_world: &mut World, _draft: Option<&Self>, _hidden: LayerEyes) {}
 }
 
 impl LegacyLayerCategories for SceneManifestAsset {}
@@ -59,6 +65,98 @@ pub(crate) fn water_layer_edit_error(draft: &EditorSceneDraft, terrain: Option<&
         (true, true) => Some("请先解锁该静水体再编辑"),
         (true, false) => None,
     })
+}
+
+pub(crate) fn surface_layer_supported(draft: &EditorSceneDraft) -> bool {
+    draft.manifest.supports_surface_layers()
+}
+
+/// 显式主地形与升级前的根地表共享同一份会话眼睛状态。
+pub(crate) fn surface_layer_owner(terrain: Option<&TerrainId>) -> Option<&TerrainId> {
+    SceneManifestAsset::surface_layer_owner(terrain)
+}
+
+pub(crate) fn surface_layer_state(draft: &EditorSceneDraft, terrain: Option<&TerrainId>, id: &str) -> (bool, bool) {
+    surface_source_layer_state(&draft.manifest, terrain, id)
+}
+
+/// 笔刷写像素时只读清单，避免为查四个槽位克隆画布或层表。
+pub(crate) fn surface_source_layer_state(manifest: &SceneManifestAsset, terrain: Option<&TerrainId>, id: &str) -> (bool, bool) {
+    manifest.surface_layer_state(terrain, id)
+}
+
+/// 即使选择的是冷树行，参与和锁定也由当前场景清单直接持有。
+pub(crate) fn set_surface_layer_state(draft: &mut EditorSceneDraft, terrain: Option<&TerrainId>, id: &str, state: (bool, bool)) -> Result<(), String> {
+    if !surface_layer_supported(draft) { return Err("当前 SDK 不支持地表层参与和锁定".into()); }
+    let owner = surface_layer_owner(terrain);
+    let source_exists = match draft.manifest.terrains.as_deref() {
+        Some(objects) => objects.iter().any(|object|
+            surface_layer_owner(Some(&object.id)) == owner && object.surface_path.is_some()),
+        None => owner.is_none() && draft.surface.is_some(),
+    };
+    if !source_exists { return Err("地表层所属网格已变化，请重新选择".into()); }
+    draft.manifest.set_surface_layer_state(terrain, id, state.0, state.1);
+    Ok(())
+}
+
+pub(crate) fn active_surface_owner(draft: &EditorSceneDraft) -> Option<&TerrainId> {
+    draft.manifest.terrains.as_ref()?;
+    draft.terrain_documents.active.as_ref().map(|active| &active.definition.id)
+}
+
+pub(crate) fn surface_layer_edit_error(draft: &EditorSceneDraft, id: &str) -> Option<&'static str> {
+    match surface_layer_state(draft, active_surface_owner(draft), id) {
+        (_, true) => Some("请先解锁该地表作者层再编辑"),
+        (false, false) => Some("请先启用该地表作者层再编辑"),
+        (true, false) => None,
+    }
+}
+
+/// 一份参与和显隐输入同时服务着色候选与后台点选。眼睛按会话共享，作者图不进入此快照。
+#[derive(Clone, Default)]
+pub(crate) struct SurfaceLayerVisibility {
+    disabled: Option<Arc<BTreeSet<String>>>,
+    hidden: Option<(LayerEyes, Option<TerrainId>)>,
+}
+
+impl SurfaceLayerVisibility {
+    pub(crate) fn capture(draft: &EditorSceneDraft, eyes: Option<&LayerCategoryVisibility>) -> Self {
+        let terrain = active_surface_owner(draft);
+        Self {
+            disabled: draft.manifest.surface_disabled_layers(terrain).cloned(),
+            hidden: eyes.and_then(|eyes| eyes.surface_eyes(&draft.scene_id)).and_then(|eyes| {
+                let terrain = surface_layer_owner(terrain).cloned();
+                eyes.contains_key(&terrain).then(|| (eyes.clone(), terrain))
+            }),
+        }
+    }
+
+    pub(crate) fn enabled(&self, id: &str) -> bool {
+        !self.disabled.as_ref().is_some_and(|ids| ids.contains(id))
+    }
+
+    pub(crate) fn visible(&self, id: &str) -> bool {
+        self.enabled(id) && !self.hidden.as_ref().and_then(|(eyes, terrain)| eyes.get(terrain))
+            .is_some_and(|ids| ids.contains(id))
+    }
+
+    pub(crate) fn uses_editor_eyes(&self) -> bool { self.hidden.is_some() }
+
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        same(&self.disabled, &other.disabled) && match (&self.hidden, &other.hidden) {
+            (Some((a, terrain)), Some((b, other))) => terrain == other
+                && Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// 参与和锁定属于写侧，眼睛的临时预览状态独立于作者事务。
@@ -130,12 +228,13 @@ impl LayerPreviewVisibility<'_> {
 }
 
 #[derive(Default)]
-pub(crate) struct StillWaterPreviewBridge {
-    applied: Option<(Option<SceneId>, u64, u64)>,
-    empty: WaterLayerEyes,
+pub(crate) struct SourceLayerPreviewBridge {
+    applied: Option<(Option<SceneId>, u64, [u64; 2])>,
+    empty: LayerEyes,
 }
 
-pub(crate) fn sync_still_water_preview(world: &mut World, mut bridge: Local<StillWaterPreviewBridge>) {
+/// 静水体和地表共用场景交接与眼睛快照，关闭时同时撤回两种编辑器覆盖。
+pub(crate) fn sync_source_layer_preview(world: &mut World, mut bridge: Local<SourceLayerPreviewBridge>) {
     let (scene, revision) = (|| {
         let editor = world.get_resource::<SceneEditorState>()?;
         let session = world.get_resource::<EditorAuthoringSession>()?;
@@ -144,18 +243,23 @@ pub(crate) fn sync_still_water_preview(world: &mut World, mut bridge: Local<Stil
             .then_some((Some(&draft.scene_id), session.revision))
     })().unwrap_or((None, 0));
     let visibility = world.get_resource::<LayerCategoryVisibility>();
-    let eye_revision = visibility.map_or(0, LayerCategoryVisibility::water_revision);
+    let eye_revision = visibility.map_or([0; 2], |eyes| [eyes.water_revision(), eyes.surface_revision()]);
     if bridge.applied.as_ref().map(|(scene, revision, eyes)| (scene.as_ref(), *revision, *eyes))
         == Some((scene, revision, eye_revision)) { return; }
     let scene = scene.cloned();
-    let eyes = scene.as_ref().and_then(|scene| visibility?.water_eyes(scene)).unwrap_or(&bridge.empty).clone();
+    let water = scene.as_ref().and_then(|scene| visibility?.water_eyes(scene)).unwrap_or(&bridge.empty).clone();
+    let surface = scene.as_ref().and_then(|scene| visibility?.surface_eyes(scene)).unwrap_or(&bridge.empty).clone();
+    let apply = |world: &mut World, manifest: Option<&SceneManifestAsset>| {
+        SceneManifestAsset::set_still_water_preview_state(world, manifest, water);
+        SceneManifestAsset::set_surface_layer_preview_state(world, manifest, surface);
+    };
     if scene.is_some() {
         // 借出草稿资源后直接交接清单的 Arc。清单本身和完整水域数据均无需复制。
         world.resource_scope(|world, session: Mut<EditorAuthoringSession>| {
-            SceneManifestAsset::set_still_water_preview_state(world, session.draft.as_ref().map(|draft| &draft.manifest), eyes);
+            apply(world, session.draft.as_ref().map(|draft| &draft.manifest));
         });
     } else {
-        SceneManifestAsset::set_still_water_preview_state(world, None, eyes);
+        apply(world, None);
     }
     bridge.applied = Some((scene, revision, eye_revision));
 }

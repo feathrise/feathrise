@@ -42,6 +42,9 @@ mod follow;
 mod lights;
 #[path = "scene_tree_validation/still_water.rs"]
 mod still_water;
+#[path = "scene_tree_validation/surface.rs"]
+mod surface;
+pub use surface::SurfaceTreeStartup;
 
 const MODEL: &str = "sample-model";
 const ASSET_PATH: &str = "scene/probe.glb";

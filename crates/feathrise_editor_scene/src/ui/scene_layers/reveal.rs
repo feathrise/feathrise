@@ -1,6 +1,6 @@
-//! 视口的稳定作者身份映射到场景树行，水域与植被共用场景树的来源区间。
+//! 视口的稳定作者身份映射到场景树行，水域、植被和地表共用场景树的来源区间。
 
-use super::{inventory::LayerInventory, types::LayerList};
+use super::{inventory::LayerInventory, types::{AuthorLayerCategory, LayerList}};
 use crate::{
     authoring::EditorSceneDraft,
     game_authoring::scene_interaction::DomainItemKind,
@@ -21,6 +21,9 @@ pub(crate) fn tree_key(selection: &ViewportTreeSelection) -> Option<SceneObjectK
         LayerTarget::Vegetation(id) => SceneObjectKey::Vegetation {
             index, id: id.clone(), terrain: selection.terrain.clone(), output: false, cold: None,
         },
+        LayerTarget::Surface(id) => SceneObjectKey::Surface {
+            index, id: id.clone(), terrain: selection.terrain.clone(), cold: None,
+        },
         LayerTarget::Domain(id) => SceneObjectKey::Domain {
             // 导航仅核对角色层身份，不携带菜单执行动作的授权。
             kind: DomainItemKind::Layer, index, id: id.clone(), hash: String::new(), actions: 0, copy_locked: false,
@@ -40,10 +43,13 @@ pub(super) fn layer_row(
                 WaterAuthoringFeatureKind::River => water.layers.len(),
                 WaterAuthoringFeatureKind::Waterfall => water.layers.len() + water.rivers.len(),
             };
-            inventory.flat_index(true, terrain.as_ref(), before + *index).map(|row| (LayerList::Water, row))
+            inventory.flat_index(AuthorLayerCategory::Water, terrain.as_ref(), before + *index).map(|row| (LayerList::Water, row))
         }
         SceneObjectKey::Vegetation { index, terrain, .. } => {
-            inventory.flat_index(false, terrain.as_ref(), *index).map(|row| (LayerList::Vegetation, row))
+            inventory.flat_index(AuthorLayerCategory::Vegetation, terrain.as_ref(), *index).map(|row| (LayerList::Vegetation, row))
+        }
+        SceneObjectKey::Surface { index, terrain, .. } => {
+            inventory.flat_index(AuthorLayerCategory::Surface, terrain.as_ref(), *index).map(|row| (LayerList::Surface, row))
         }
         SceneObjectKey::Domain { kind, index, .. } => Some((match kind {
             DomainItemKind::Layer => LayerList::DomainLayers,

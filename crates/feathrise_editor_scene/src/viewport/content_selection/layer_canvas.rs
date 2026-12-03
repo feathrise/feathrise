@@ -1,5 +1,6 @@
 //! 点击作者快照只属于活动网格；世界命中统一逆变换后才查询地表与植被。
-use crate::authoring::EditorSceneDraft;
+use crate::authoring::{EditorSceneDraft, layer_categories::SurfaceLayerVisibility};
+use crate::ui::scene_layers::LayerCategoryVisibility;
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneSurfaceAsset, SceneVegetationAsset, TerrainId};
 use std::{collections::BTreeMap, sync::Arc};
@@ -10,6 +11,7 @@ pub(super) struct Snapshot {
     pub min: [f32; 2],
     pub max: [f32; 2],
     pub surface: Option<SceneSurfaceAsset>,
+    pub surface_visibility: SurfaceLayerVisibility,
     pub indices: Option<Arc<Vec<u8>>>,
     pub weights: Option<Arc<Vec<u8>>>,
     pub vegetation: Option<SceneVegetationAsset>,
@@ -17,7 +19,7 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn capture(draft: &EditorSceneDraft, vegetation_visible: bool) -> Self {
+    pub(super) fn capture(draft: &EditorSceneDraft, vegetation_visible: bool, eyes: Option<&LayerCategoryVisibility>) -> Self {
         let active = draft.terrain_documents.active.as_ref();
         let valid = draft.manifest.terrains.is_none() || active.is_some();
         let include_vegetation = valid && vegetation_visible;
@@ -35,6 +37,7 @@ impl Snapshot {
             min: manifest.world_min,
             max: manifest.world_max,
             surface: valid.then(|| draft.surface.clone()).flatten(),
+            surface_visibility: SurfaceLayerVisibility::capture(draft, eyes),
             indices: valid.then(|| draft.surface_indices.clone()).flatten(),
             weights: valid.then(|| draft.surface_weights.clone()).flatten(),
             vegetation: include_vegetation.then(|| draft.vegetation.clone()).flatten(),

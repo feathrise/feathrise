@@ -185,6 +185,13 @@ pub enum EditorCommand {
         before: (bool, bool),
         after: (bool, bool),
     },
+    /// 地表层的参与与编辑保护按所属网格和稳定 ID 撤销，保留整张原始涂绘图。
+    SurfaceLayerStateChanged {
+        terrain: Option<feathrise_scene_content::TerrainId>,
+        layer_id: String,
+        before: (bool, bool),
+        after: (bool, bool),
+    },
     /// 空气墙对象事务只保存受影响的一道墙，不复制全图墙体。
     BoundaryPathChanged {
         index: usize,                                     // 删除后撤销恢复原列表位置。

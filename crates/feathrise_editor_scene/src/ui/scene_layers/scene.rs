@@ -14,7 +14,7 @@ fn row(list: LayerList, slot: usize) -> impl Scene {
     let icon = list.author_category().map_or("icons/editor/tree_file.png", AuthorLayerCategory::icon);
     let toggles = TreeRowToggle::ALL.map(|toggle| row_toggle(list, toggle));
     let [participation, visibility, lock] = toggles;
-    let in_section = matches!(list, LayerList::Water | LayerList::Vegetation);
+    let in_section = list.author_category().is_some();
     let left = tree_row_icon_left(usize::from(in_section), TREE_ICON_SIZE);
     let (right, gap) = if in_section { (4, 3.0) } else { (20, TREE_CAPTION_GAP) };
     bsn! { InteractionButton Row { list, slot } crate::ui::scene_context_menu::SceneObjectRow(None)
@@ -30,7 +30,7 @@ fn row(list: LayerList, slot: usize) -> impl Scene {
 }
 
 fn row_lead(icon: &'static str, row_gap: f32) -> impl Scene {
-    // 水域和植被叶子直接占下一层图标列，右侧按钮沿用原有间距。
+    // 作者层叶子直接占下一层图标列，右侧按钮沿用原有间距。
     bsn! { Node { flex_shrink: 0.0, align_items: AlignItems::Center,
             padding: UiRect::right(px(TREE_CAPTION_GAP - row_gap)) } Pickable::IGNORE
         Children [@crate::ui::scene::tree_icon(icon)] }
@@ -48,8 +48,9 @@ fn row_label() -> impl Scene {
 fn row_toggle(list: LayerList, toggle: TreeRowToggle) -> impl Scene {
     let water = (list == LayerList::Water).then(|| bsn! { ~{StillWaterRowToggle(toggle)} });
     let vegetation = (list == LayerList::Vegetation).then(|| bsn! { ~{VegetationRowToggle(toggle)} });
-    matches!(list, LayerList::Water | LayerList::Vegetation).then(|| bsn! {
-        @tree_toggle_button(toggle) @water @vegetation
+    let surface = (list == LayerList::Surface).then(|| bsn! { ~{SurfaceRowToggle(toggle)} });
+    list.author_category().is_some().then(|| bsn! {
+        @tree_toggle_button(toggle) @water @vegetation @surface
         bevy::ui::InteractionDisabled Node { display: Display::None }
         Children [@tree_toggle_icon()]
     })
@@ -122,7 +123,7 @@ fn section_label(list: LayerList) -> impl Scene {
 pub(crate) fn panel() -> impl Scene {
     bsn! { Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column,
             flex_shrink: 0.0, row_gap: px(3) }
-        Children [@section(LayerList::Water)-- @section(LayerList::Vegetation)--
+        Children [@section(LayerList::Water)-- @section(LayerList::Vegetation)-- @section(LayerList::Surface)--
             @section(LayerList::DomainLayers)-- @section(LayerList::DomainObjects)]
     }
 }

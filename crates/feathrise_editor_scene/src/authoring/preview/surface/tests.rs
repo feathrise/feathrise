@@ -133,7 +133,7 @@ fn surface_cpu_preview_uses_object_bounds_and_preserves_empty_to_first_painted_l
             .take()
             .unwrap();
         let started = Instant::now();
-        let (map, terrain, revision, preset, result) = loop {
+        let (map, terrain, revision, preset, _, result) = loop {
             if let Some(result) = check_ready(&mut task) {
                 break result;
             }
@@ -163,7 +163,7 @@ fn surface_cpu_preview_uses_object_bounds_and_preserves_empty_to_first_painted_l
             - if layer_count == 0 { 1.0 } else { 0.1 }).abs() < 0.001,
             "真实预览worker必须按相同作者槽/像素和当前预设0.1构建CPU响应，不能读取旧文件或默认土壤");
         assert_eq!(
-            &result.weights.data.as_ref().unwrap()[..16],
+            &result.maps.as_ref().unwrap()[1].data.as_ref().unwrap()[..16],
             weights.as_slice()
         );
         assert!(Arc::ptr_eq(
@@ -203,6 +203,8 @@ fn surface_ready_candidate_from_another_canvas_is_rejected_before_asset_adoption
         terrain_id: Some(TerrainId::parse("paint-b").unwrap()),
         revision: 3,
         preset_revision: 1,
+        visibility: default(),
+        owns_maps: false,
         material: Handle::default(),
         images: Vec::new(),
         layer_table: Handle::default(),
@@ -245,6 +247,7 @@ fn surface_candidate_publishes_crater_response_and_material_as_one_complete_revi
         state.crater_response = Some(old.clone());
         state.candidate = Some(SurfacePreviewCandidate { scene_id: map, terrain_id: state.applied_terrain_id.clone(),
             revision: 3, preset_revision: 1, material: Handle::default(), crater_response: Some(next.clone()),
+            visibility: default(), owns_maps: false,
             images: Vec::new(), layer_table: Handle::default(), ready: ready.clone(),
             failed: Arc::new(AtomicBool::new(false)), started: Instant::now() });
     }

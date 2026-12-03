@@ -4,6 +4,7 @@ use feathrise_scene_content::{SceneSurfaceAsset, SceneSurfaceLayer, SurfacePrese
 
 use super::resources::{EditorAuthoringSession, EditorCommand};
 use crate::resources::SceneEditorState;
+use crate::ui::scene_layers::LayerCategoryVisibility;
 
 /// 笔刷只接受已选中且匹配预设的作者层，不创建或自动切换同材质层。
 pub(crate) fn ensure_selected_surface_layer(
@@ -11,35 +12,24 @@ pub(crate) fn ensure_selected_surface_layer(
     session: &mut EditorAuthoringSession,
     registry: Option<&SurfacePresetRegistry>,
 ) -> Result<usize, String> {
-    let Some(selected_id) = editor.surface_selected_preset_id.as_deref() else {
-        let surface = session
-            .draft
-            .as_ref()
-            .and_then(|draft| draft.surface.as_ref())
-            .ok_or_else(|| "当前场景没有索引式地表作者文件".to_owned())?;
-        return (editor.selected_surface_layer < surface.layers.len())
-            .then_some(editor.selected_surface_layer)
-            .ok_or_else(|| "当前场景地表层选择已失效，请重新选择预设".to_owned());
+    let draft = session.draft.as_ref().filter(|draft| draft.surface.is_some())
+        .ok_or_else(|| "当前场景没有索引式地表作者文件".to_owned())?;
+    let index = editor.selected_surface_layer;
+    let layer = draft.surface.as_ref().and_then(|surface| surface.layers.get(index));
+    let layer = if let Some(id) = editor.surface_selected_preset_id.as_deref() {
+        let registry = registry.ok_or_else(|| "PBR 地表预设目录尚未加载".to_owned())?;
+        let selected = registry.resolve(id);
+        // 同预设的独立层沿用精确索引，历史别名也以当前目录规范身份比较。
+        layer.filter(|layer| selected.is_some_and(|selected|
+            registry.resolve(&layer.preset_id).is_some_and(|preset| preset.id == selected.id)))
+            .ok_or_else(|| "请先新建地表层，或选择对应的已有作者层".to_owned())?
+    } else {
+        layer.ok_or_else(|| "当前场景地表层选择已失效，请重新选择预设".to_owned())?
     };
-    let registry = registry.ok_or_else(|| "PBR 地表预设目录尚未加载".to_owned())?;
-    {
-        let surface = session
-            .draft
-            .as_mut()
-            .and_then(|draft| draft.surface.as_mut())
-            .ok_or_else(|| "当前场景没有索引式地表作者文件".to_owned())?;
-        if let Some(layer) = surface.layers.get(editor.selected_surface_layer) // 明确点选作者层时先保留该精确局部位置。
-            && let Some(selected) = registry.resolve(selected_id) // 历史别名按当前全局目录解析规范身份。
-            && registry.resolve(&layer.preset_id).is_some_and(|preset| preset.id == selected.id)
-        // 稳定作者层和预设引用保持真实对应关系。
-        // 同预设的合法独立层不能被自动切回第一项。
-        {
-            // 满足上述完整条件后才进入当前分支。
-            // 当前索引与所选预设身份一致时无需扫描或追加层。
-            return Ok(editor.selected_surface_layer); // 地表作者列表选择直接决定下一笔绘制对象。
-        } // 非匹配选择必须由用户显式新建或选择作者层。
-        return Err("请先新建地表层，或选择对应的已有作者层".to_owned()); // 笔刷不再隐式新建或切换作者层。
+    if let Some(error) = super::layer_categories::surface_layer_edit_error(draft, &layer.id) {
+        return Err(error.into());
     }
+    Ok(index)
 }
 
 /// 显式新建独立空白层，只追加定义，不改动像素。
@@ -47,6 +37,7 @@ pub(crate) fn create_surface_layer(
     editor: &mut SceneEditorState,              // 当前场景与材质选择。
     session: &mut EditorAuthoringSession,     // 草稿和统一历史。
     registry: Option<&SurfacePresetRegistry>, // 正式预设目录。
+    visibility: Option<&mut LayerCategoryVisibility>,
 ) -> Result<usize, String> {
     // 预检失败无副作用。
     if !editor.open || editor.close_requested || editor.save_requested || session.saving {
@@ -79,6 +70,10 @@ pub(crate) fn create_surface_layer(
     } // 定义身份检查结束。
     let (index, layer) = resolve_or_append_surface_layer(surface, registry, selected, true)?; // 每次新建独立追加。
     let layer = layer.expect("显式新建总是返回新增层"); // 此入口不再复用旧层。
+    if let Some(visibility) = visibility {
+        // 新建可能复用已删图层的 ID，清除该来源上旧层留下的临时眼睛。
+        visibility.set_surface_hidden(&draft.scene_id, super::layer_categories::active_surface_owner(draft), &layer.id, false);
+    }
     editor.selected_surface_layer = index; // 新层直接成为绘制目标。
     editor.surface_selected_preset_id = Some(layer.preset_id.clone()); // 规范化材质身份。
     session
@@ -241,10 +236,14 @@ mod tests {
             ..Default::default()
         }; // 空历史。
         assert!(ensure_selected_surface_layer(&mut editor, &mut session, Some(&registry)).is_err()); // 笔刷不隐式创建。
+        let scene = editor.selected_scene_id.as_ref().unwrap().clone();
+        let mut visibility = LayerCategoryVisibility::default();
+        visibility.set_surface_hidden(&scene, None, "soil", true);
         assert_eq!(
-            create_surface_layer(&mut editor, &mut session, Some(&registry)).unwrap(),
+            create_surface_layer(&mut editor, &mut session, Some(&registry), Some(&mut visibility)).unwrap(),
             0
         ); // 零层可以显式新建。
+        assert!(!visibility.surface_hidden(&scene, None, "soil"));
         assert_eq!(session.undo.len(), 1); // 一次创建一条历史。
         assert!(matches!(
             session.undo.last(),
@@ -261,7 +260,7 @@ mod tests {
                 .unwrap()
         )); // 不修改或复制像素。
         editor.save_requested = true; // 保存事务开始后拒绝结构变化。
-        assert!(create_surface_layer(&mut editor, &mut session, Some(&registry)).is_err()); // 保护保存快照。
+        assert!(create_surface_layer(&mut editor, &mut session, Some(&registry), None).is_err()); // 保护保存快照。
         assert_eq!(session.undo.len(), 1); // 拒绝操作不产生额外历史。
     } // 显式创建回归结束。
 

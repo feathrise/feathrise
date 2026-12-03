@@ -59,6 +59,9 @@ pub(crate) fn matches_object(wanted: &SceneObjectKey, actual: &SceneObjectKey) -
             id == found && kind == found_kind && terrain == source,
         (SceneObjectKey::Vegetation { id, terrain, output, .. }, SceneObjectKey::Vegetation { id: found, terrain: source, output: derived, .. }) =>
             id == found && terrain == source && output == derived,
+        // 同一地表层从保存定义换到作者画布时，下标和冷来源标记都不参与定位。
+        (SceneObjectKey::Surface { id, terrain, .. }, SceneObjectKey::Surface { id: found, terrain: source, .. }) =>
+            id == found && terrain == source,
         (SceneObjectKey::Domain { id, kind, .. }, SceneObjectKey::Domain { id: found, kind: found_kind, .. }) => id == found && kind == found_kind,
         _ => wanted == actual,
     }

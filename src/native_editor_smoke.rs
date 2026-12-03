@@ -139,7 +139,7 @@ fn open_original_scene(world: &mut World) {
     let plan = world.resource::<SmokePlan>();
     let surface_layer_startup = world.resource::<native_authoring_validation::NativeAuthoringValidation>()
         .checks_surface_layer_startup();
-    // 普通重开检查会预选地形，首开专项只允许正式地表页签触发画布加载。
+    // 普通重开检查会预选地形，首开专项由地表页签或场景树直选触发原画布加载。
     if preview_ready && !plan.save_fixture && !plan.animation_only && !surface_layer_startup {
         match feathrise_editor_scene::standalone::validation_fixture::focus_validation_document(world) {
             Ok(ready) => preview_ready = ready,

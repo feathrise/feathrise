@@ -252,7 +252,7 @@ fn delete_protects_parked_surface_documents_and_history_then_allows_unused_prese
                  mut session: ResMut<EditorAuthoringSession>,
                  registry: Res<SurfacePresetRegistry>| {
                     editor.surface_selected_preset_id = Some(ALIAS.into());
-                    create_surface_layer(&mut editor, &mut session, Some(&registry))
+                    create_surface_layer(&mut editor, &mut session, Some(&registry), None)
                 }
             )
             .unwrap()

@@ -72,6 +72,7 @@ pub(super) enum Phase {
     OpenSculptModule,
     OpenSurfaceBrush,
     WaitSurfaceLayers,
+    SelectSurfaceTreeLayer,
     WaitBrushField,
     WaitBrushRadius,
     Select,

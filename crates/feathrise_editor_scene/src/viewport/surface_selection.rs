@@ -1,9 +1,10 @@
 //! 地表作者层的精确贡献覆盖；整图提取在单一后台任务中完成，F12只显示当前选择。
 use super::SurfaceStrokeTrail;
 use super::{LayerCandidateState, LayerTarget}; // 视口悬停与正式选择共用稳定作者身份。
-use crate::authoring::{EditorAuthoringSession, SurfaceBrushStroke, TerrainPreviewState}; // 权威作者输入。
+use crate::authoring::{EditorAuthoringSession, SurfaceBrushStroke, TerrainPreviewState, layer_categories}; // 权威作者输入。
 use crate::resources::SceneEditorState; // 当前显式选层。
 use crate::types::EditorTool; // 地表工具才显示辅助覆盖。
+use crate::ui::scene_layers::LayerCategoryVisibility;
 use bevy::asset::RenderAssetUsages; // 覆盖仅保留固定小图。
 use bevy::camera::visibility::RenderLayers; // 只供编辑相机显示。
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor}; // 柔边采样。
@@ -50,6 +51,7 @@ fn selection(
     session: &EditorAuthoringSession,
     presets: Option<&SurfacePresetRegistry>,
     candidates: &LayerCandidateState, // 临时高亮不能覆盖侧栏正式选层。
+    eyes: Option<&LayerCategoryVisibility>,
 ) -> Option<Identity> {
     // 只做常数成本候选检查。
     if !editor.open || !matches!(editor.tool, EditorTool::Surface | EditorTool::Inspect) {
@@ -81,6 +83,12 @@ fn selection(
         // 编辑模式沿用侧栏当前选择。
         crate::ui::surface_layers::selected_index(surface, editor, presets)? // 保留预设别名与作者索引规则。
     }; // 共同生成后台覆盖身份。
+    let layer = &surface.layers[index].id;
+    let owner = layer_categories::active_surface_owner(draft);
+    if !layer_categories::surface_layer_state(draft, owner, layer).0
+        || eyes.is_some_and(|eyes| eyes.surface_hidden(&draft.scene_id, owner, layer)) {
+        return None; // 隐藏保留正式选择，辅助色随地表贡献一起退出。
+    }
     Some(Identity {
         scene_id: draft.scene_id.clone(),
         terrain: draft
@@ -88,7 +96,7 @@ fn selection(
             .active
             .as_ref()
             .map(|active| active.definition.id.clone()),
-        layer: surface.layers[index].id.clone(),
+        layer: layer.clone(),
         index,
         revision: session.surface_revision,
     }) // 字符串很小，无像素复制。
@@ -100,6 +108,7 @@ pub(crate) fn sync_surface_selection_overlay(
     session: Res<EditorAuthoringSession>,        // 作者配对图。
     presets: Option<Res<SurfacePresetRegistry>>, // 正式别名解析。
     candidates: Res<LayerCandidateState>,        // 独立悬停覆盖目标。
+    eyes: Option<Res<LayerCategoryVisibility>>,
     stroke: Res<SurfaceBrushStroke>,             // 松笔才重建。
     trail: Res<SurfaceStrokeTrail>,              // 绿色笔迹优先。
     terrain: Res<TerrainPreviewState>,           // 共享当前UV网格。
@@ -114,7 +123,7 @@ pub(crate) fn sync_surface_selection_overlay(
         Query<(&mut Visibility, &mut Mesh3d, &mut Transform), With<SurfaceSelectionMesh>>,
     )>, // 几何读取与辅助实例写入分时借用。
 ) {
-    let desired = selection(&editor, &session, presets.as_deref(), &candidates); // 每帧核对悬停优先的当前身份。
+    let desired = selection(&editor, &session, presets.as_deref(), &candidates, eyes.as_deref()); // 每帧核对悬停优先的当前身份。
     state.desired = desired.clone(); // 切层后旧结果在本帧隐藏。
     let ready = state.task.as_mut().and_then(check_ready); // 关闭时也轮询，防止槽位泄漏。
     if let Some((identity, result)) = ready {

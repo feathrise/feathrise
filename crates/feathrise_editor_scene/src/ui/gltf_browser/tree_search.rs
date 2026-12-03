@@ -140,7 +140,7 @@ impl Search {
             Stage::Layers(list) => {
                 let Some((row, label)) = layers(*list, self.index) else {
                     let list = *list + 1;
-                    self.next_stage(if list < 4 { Stage::Layers(list) } else { Stage::Animations });
+                    self.next_stage(if list < LayerList::ALL.len() { Stage::Layers(list) } else { Stage::Animations });
                     return Step::Continue;
                 };
                 if self.matches(&row.name) || self.matches(&label) {
@@ -316,11 +316,10 @@ fn advance(
         Scope::Scene(scene, ..) => {
             let Some(draft) = session.draft.as_ref().filter(|draft| &draft.scene_id == scene) else { return; };
             if !browser.document_selection_ready(scene) { return; }
-            let lists = [LayerList::Water, LayerList::Vegetation, LayerList::DomainLayers, LayerList::DomainObjects];
             let mut done = false;
             for _ in 0..budget {
                 match search.scene_step(draft, &browser, &mut frame, |list, index| {
-                    let list = lists[list];
+                    let list = LayerList::ALL[list];
                     if index >= list.count(draft, &inventory, domain.as_deref()) { return None; }
                     tree_object(&session, &inventory, Some(&assets), list, index, domain.as_deref(),
                         (&editor.vegetation_visibility, Some(&visibility)))

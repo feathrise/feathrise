@@ -1083,6 +1083,10 @@ pub(crate) fn apply_undo_redo(
                     super::super::layer_categories::set_water_layer_state(draft, terrain.as_ref(), layer_id,
                         *if undoing { before } else { after });
                 }
+                EditorCommand::SurfaceLayerStateChanged { terrain, layer_id, before, after } => {
+                    super::super::layer_categories::set_surface_layer_state(draft, terrain.as_ref(), layer_id,
+                        *if undoing { before } else { after })?;
+                }
                 EditorCommand::BoundaryPathChanged { index, before, after } => {
                     let document = draft.boundaries.as_mut().ok_or("空气墙文档已失效")?; // 不重建错误场景的墙。
                     let (previous, next) = if undoing { (after, before) } else { (before, after) }; // 对称恢复单对象。

@@ -1,13 +1,13 @@
 //! 统一树植被命令只作用于冻结的作者层，参与与锁定复用作者事务，眼睛只写编辑器会话。
 
 use crate::{
-    authoring::{EditorAuthoringSession, VegetationBrushStroke, terrain_documents::{TerrainDocumentTask, TreeVegetationAction}},
+    authoring::{EditorAuthoringSession, VegetationBrushStroke, terrain_documents::{TerrainDocumentTask, TreeLayerAction}},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     types::EditorAction,
     ui::{
         scene_context_menu::{MenuContext, SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRow},
         scene_layers::{LayerCategoryVisibility, SceneLayerEyeTarget, SceneLayerEyesRequest,
-            VegetationCatalogAssets, VegetationRowToggle, request_cold_vegetation, vegetation_source},
+            VegetationCatalogAssets, VegetationRowToggle, request_cold_layer, vegetation_source},
         scene_sidebar::TreeRowToggle,
         terrain_objects::TerrainObjectsEditorState,
         water_feature_list::WaterSourceSelectionGuard,
@@ -67,12 +67,12 @@ pub(in crate::ui) fn input(
         Some((&request.target, action))
     });
     let deferred = authoring.p2().2.as_deref_mut()
-        .and_then(|documents| documents.vegetation_ready.take_if(|intent| !intent.action.selects()))
+        .and_then(|documents| documents.tree_layer_ready.take_if(|intent| !intent.action.selects()))
         .filter(|intent| intent.selection_ticket == candidates.as_deref().map(LayerCandidateState::selection_ticket));
     let deferred_action = deferred.as_ref().and_then(|intent| {
         let action = match intent.action {
-            TreeVegetationAction::Author(edit) => LayerAction::Authoring(edit),
-            TreeVegetationAction::Visibility => LayerAction::Visibility,
+            TreeLayerAction::Author(edit) => LayerAction::Authoring(edit),
+            TreeLayerAction::Visibility => LayerAction::Visibility,
             _ => return None,
         };
         Some((&intent.target, action))
@@ -97,12 +97,12 @@ pub(in crate::ui) fn input(
     }
     if cold.is_some() {
         let action = match action {
-            LayerAction::Authoring(edit) => TreeVegetationAction::Author(edit),
-            LayerAction::Visibility => TreeVegetationAction::Visibility,
+            LayerAction::Authoring(edit) => TreeLayerAction::Author(edit),
+            LayerAction::Visibility => TreeLayerAction::Visibility,
         };
         let (session, _, mut documents, _) = authoring.p2();
         if let Some(documents) = documents.as_deref_mut() {
-            request_cold_vegetation(target.clone(), &mut editor, &session, &catalog, documents,
+            request_cold_layer(target.clone(), &mut editor, &session, &catalog, documents,
                 candidates.as_deref(), action);
         }
         return;
