@@ -35,17 +35,29 @@ pub(super) struct PresetDraft {
     pub(super) section: PresetEditorSection,
     pub(super) selected_lod: usize,
     pub(super) selected_part: usize,
+    pub(super) mesh_wire: bool,
+    pub(super) mesh_solo: bool,
+    pub(super) mesh_groups: [bool; 5],
+    pub(super) mesh_revision: u64, // 几何、材质或实例尺寸改变时，组合预览与缩略图同时失效。
     pub(super) blade_preview: BladeLodPreview,
 }
 
 impl PresetDraft {
     /// 从正式描述创建一个独立草稿标签。
     pub(super) fn new(mode: PresetDraftMode, descriptor: VegetationPresetDescriptor) -> Self {
+        let section = match descriptor.runtime {
+            VegetationPresetRuntime::Mesh { .. } => PresetEditorSection::MeshLod,
+            VegetationPresetRuntime::Blade { .. } => PresetEditorSection::Basics,
+        };
         Self {
             baseline: descriptor.clone(), // 脏状态只比较强类型数据，不依赖文本格式。
             descriptor,
             mode,
-            section: PresetEditorSection::Basics,
+            section,
+            mesh_wire: false,
+            mesh_solo: false,
+            mesh_groups: [false; 5],
+            mesh_revision: 0,
             selected_lod: 0,
             selected_part: 0,
             blade_preview: BladeLodPreview::default(),

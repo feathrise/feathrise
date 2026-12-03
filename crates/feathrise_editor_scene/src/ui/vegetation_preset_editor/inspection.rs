@@ -375,6 +375,7 @@ fn replace_draft_lod_asset(
                 .get_mut(lod_index)
                 .ok_or_else(|| "目标 Mesh LOD 已不存在".to_owned())?;
             lod.parts = inspected.mesh_parts;
+            draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
             // 整层导入只替换当前档全部部件，保留作者来源与本档可见距离。
             draft.selected_part = 0;
             format!("已用所选 Asset 替换 Mesh LOD {} 的全部部件", lod.level)
@@ -411,6 +412,7 @@ fn append_mesh_lod(
         end: [base + 80.0, base + 100.0],
         parts: inspected.mesh_parts,
     });
+    draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     draft.selected_lod = lods.len() - 1;
     draft.selected_part = 0;
     state.status = format!("已追加 Mesh LOD {level}；请在中央表单精调距离与部件参数");

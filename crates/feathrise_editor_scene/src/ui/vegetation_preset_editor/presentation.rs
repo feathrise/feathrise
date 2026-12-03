@@ -376,6 +376,8 @@ fn action_active(
         PresetEditorAction::SelectLod(index) => {
             active_draft.is_some_and(|draft| draft.selected_lod == index)
         }
+        PresetEditorAction::MeshWire(wire) => active_draft.is_some_and(|draft| draft.mesh_wire == wire),
+        PresetEditorAction::ToggleMeshSolo => active_draft.is_some_and(|draft| draft.mesh_solo),
         PresetEditorAction::SelectBladePreview(mode) => {
             active_draft.is_some_and(|draft| draft.blade_preview == mode)
         }

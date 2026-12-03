@@ -1,15 +1,16 @@
 //! 草本逐档工作台。档位、公共图元视口与同尺度覆盖图共同读取当前草稿。
 
-use bevy::{prelude::*, text::LineBreak};
+use bevy::prelude::*;
 use feathrise_scene_content::{BladePresetLod, VegetationPresetRuntime};
 
 use super::super::super::{
     components::PresetButtonKind,
     types::{BladeLodField, BladeLodPreview, PresetDraft, PresetEditorAction, PresetField},
 };
-use super::super::widgets::{spawn_button, spawn_field, spawn_group_title, spawn_readonly, spawn_row, spawn_selector_row, text_font};
+use super::super::widgets::{spawn_button, spawn_field, spawn_group_title, spawn_readonly, spawn_row, spawn_selector_row};
 use super::blade_coverage as coverage;
-use crate::ui::{asset_preview::{EmbeddedPrimitivePreviewHost, EmbeddedPreviewIdle, primitive_preview_reference}, theme as colors};
+use super::preview_layout::{columns, host, title};
+use crate::ui::asset_preview::primitive_preview_reference;
 
 pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draft: &PresetDraft) {
     let VegetationPresetRuntime::Blade { lods, .. } = &draft.descriptor.runtime else { return; };
@@ -34,36 +35,8 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draf
         candidate == index,
     )));
 
-    // 两列都按自身内容换行，正文滚动和窄窗上下排布仍由原工作台负责。
-    parent.spawn(Node {
-        width: Val::Percent(100.0), min_width: Val::Px(0.0), flex_wrap: FlexWrap::Wrap,
-        align_items: AlignItems::Start, column_gap: Val::Px(12.0), row_gap: Val::Px(12.0),
-        margin: UiRect::top(Val::Px(6.0)), ..default()
-    }).with_children(|row| {
-        column(row, |preview| spawn_preview(preview, font, draft.blade_preview, lod));
-        column(row, |parameters| spawn_parameters(parameters, font, draft, index, lod));
-    });
-}
-
-fn column(parent: &mut ChildSpawnerCommands, body: impl FnOnce(&mut ChildSpawnerCommands)) {
-    parent.spawn((
-        Node {
-            flex_grow: 1.0, flex_basis: Val::Px(310.0), min_width: Val::Px(0.0),
-            max_width: Val::Percent(100.0), flex_direction: FlexDirection::Column,
-            padding: UiRect::all(Val::Px(10.0)), border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(4.0)), row_gap: Val::Px(8.0), ..default()
-        },
-        BackgroundColor(colors::PANEL_BG_SECTION),
-        BorderColor::all(colors::COPPER_BORDER_WEAK),
-    )).with_children(body);
-}
-
-fn title(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str) {
-    parent.spawn((
-        Text::new(label), text_font(font, 13.0), TextColor(colors::TEXT_PRIMARY),
-        TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-        Node { flex_grow: 1.0, min_width: Val::Px(0.0), ..default() },
-    ));
+    columns(parent, |preview| spawn_preview(preview, font, draft.blade_preview, lod),
+        |parameters| spawn_parameters(parameters, font, draft, index, lod));
 }
 
 fn spawn_preview(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, mode: BladeLodPreview, lod: &BladePresetLod) {
@@ -75,15 +48,7 @@ fn spawn_preview(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, mode: B
     });
     match mode {
         BladeLodPreview::Model if primitive_preview_reference(&lod.mesh_path).is_some() => {
-            parent.spawn((EmbeddedPrimitivePreviewHost, Node {
-                width: Val::Percent(100.0), min_width: Val::Px(0.0), flex_direction: FlexDirection::Column, ..default()
-            })).with_child((
-                EmbeddedPreviewIdle,
-                Text::new("点击「草簇预览」从资产栏取回画布"),
-                text_font(font, 11.0), TextColor(colors::TEXT_MUTED),
-                TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-                Node { display: Display::None, width: Val::Percent(100.0), ..default() },
-            ));
+            host(parent, font, "点击「草簇预览」从资产栏取回画布");
         }
         BladeLodPreview::Model => spawn_readonly(parent, font, "请为当前档位指定 GLB 或 GLTF 图元", ""),
         BladeLodPreview::Coverage => coverage::spawn(parent, font, lod),

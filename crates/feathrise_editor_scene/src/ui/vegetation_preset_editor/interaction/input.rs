@@ -155,7 +155,10 @@ pub(in super::super) fn commit_pending_input(
     let draft = state
         .active_draft_mut()
         .ok_or_else(|| "活动预设标签已不存在".to_owned())?; // 不猜另一标签。
-    commit_field(&mut draft.descriptor, field, &input)?; // 备注Some("")明确表示已清空。
+    let geometry_changed = matches!(field, PresetField::ScaleMin | PresetField::ScaleMax | PresetField::MeshGroundEmbed | PresetField::MeshPart { .. })
+        && super::super::fields::field_value(&draft.descriptor, field).is_ok_and(|value| value != input);
+    commit_field(&mut draft.descriptor, field, &input)?;
+    if geometry_changed { draft.mesh_revision = draft.mesh_revision.wrapping_add(1); } // 备注Some("")明确表示已清空。
     clear_input(state, windows); // 取消粘贴和全选残留。
     state.touch_ui(); // 采用后刷新草稿脏标记。
     Ok(()) // 此处没有磁盘写入。

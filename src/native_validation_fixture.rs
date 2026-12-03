@@ -190,7 +190,7 @@ fn write_animation(assets: &Path) -> Result<(), String> {
 }
 
 /// 两个对象共享一份含上下两个图元的网格，验证替换只影响左下三角，并保留原动画。
-fn write_material_slots(assets: &Path) -> Result<(), String> {
+pub(super) fn write_material_slots(assets: &Path) -> Result<(), String> {
     use std::borrow::Cow;
     let bytes = fs::read(assets.join("scene/animation.glb")).map_err(|e| e.to_string())?;
     let mut glb = bevy::gltf::gltf::Glb::from_slice(&bytes).map_err(|e| e.to_string())?;

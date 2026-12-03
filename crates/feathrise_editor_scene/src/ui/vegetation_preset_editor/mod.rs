@@ -71,7 +71,44 @@ pub(crate) use types::{
 
 use crate::SceneEditorSystemSet; // 接入编辑器既有输入、任务和Presentation顺序。
 
+/// 两种画面消费者都从同一份活动草稿借用完整部件，不在稳定帧复制描述。
+pub(crate) struct MeshPreview<'a> {
+    pub key: crate::ui::asset_preview::types::EmbeddedModelKey,
+    pub parts: &'a [feathrise_scene_content::MeshPresetPart],
+    pub scale: f32,
+    pub embed: f32,
+    pub collision: Option<&'a feathrise_scene_content::VegetationPresetCollision>,
+    pub wire: bool,
+}
+
+#[derive(Component)]
+pub(crate) struct PresetLodThumbnail(pub usize);
+
 impl VegetationPresetEditorState {
+    pub(crate) fn invalidate_mesh_preview(&mut self) {
+        if let Some(draft) = self.active_draft_mut() { draft.mesh_revision = draft.mesh_revision.wrapping_add(1); }
+    }
+
+    pub(crate) fn mesh_preview(&self) -> Option<MeshPreview<'_>> {
+        let draft = self.active_draft()?;
+        let solo = (draft.section == types::PresetEditorSection::MeshPart && draft.mesh_solo).then_some(draft.selected_part);
+        self.mesh_lod_preview(draft.selected_lod, solo)
+    }
+
+    pub(crate) fn mesh_lod_preview(&self, index: usize, part: Option<usize>) -> Option<MeshPreview<'_>> {
+        let draft = self.active_draft()?;
+        let feathrise_scene_content::VegetationPresetRuntime::Mesh { lods, collision, ground_embed_depth, .. } = &draft.descriptor.runtime else { return None; };
+        let parts = &lods.get(index)?.parts;
+        let [min, max] = draft.descriptor.scale_range;
+        Some(MeshPreview {
+            key: crate::ui::asset_preview::types::EmbeddedModelKey { tab: self.active_preset_tab_id()?, revision: draft.mesh_revision, lod: index, part },
+            parts: match part { Some(i) => std::slice::from_ref(parts.get(i)?), None => parts },
+            scale: min * 0.5 + max * 0.5, embed: *ground_embed_depth,
+            collision: (draft.section == types::PresetEditorSection::MeshCollision).then_some(collision),
+            wire: draft.mesh_wire,
+        })
+    }
+
     /// 只有活动草本标签的模型页可以借用公共资产视口。
     pub(crate) fn blade_preview_reference(&self) -> Option<&str> {
         let draft = self.active_draft()?;

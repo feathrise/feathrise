@@ -182,7 +182,7 @@ pub(super) fn media_path(path: &str) -> bool {
 
 fn file_preview_path(state: &AssetPreviewState) -> Option<&str> {
     // 作者视口可能借用同一个文件，只有浏览会话能保存和恢复普通媒体标签的观察状态。
-    if state.external_preview.is_some() || state.embedded_primitive.is_some() {
+    if state.external_preview.is_some() || state.is_embedded() {
         return None;
     }
     state.selected_path.as_deref()

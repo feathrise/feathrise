@@ -39,6 +39,7 @@ pub(super) struct Retirement {
 
 #[derive(Resource, Default)]
 pub(super) struct ThumbnailState {
+    pub lods: super::mesh_lods::LodCache,
     pub identity: Option<WindowKey>,
     pub last_catalog: Option<WindowKey>,
     pub epoch: u64,
@@ -81,6 +82,7 @@ impl ThumbnailState {
     }
 
     pub fn job_current(&self, job: &ThumbnailJob) -> bool {
+        if let Some((key, _)) = &self.lods.active { return self.lods.owner == Some((key.tab, key.revision)); }
         self.identity.is_some()
             && self.epoch == job.epoch
             && self.paths.contains(&job.path)

@@ -297,6 +297,7 @@ pub(super) fn duplicate_mesh_lod(state: &mut VegetationPresetEditorState) -> Res
     lods.push(cloned);
     draft.selected_lod = lods.len() - 1;
     draft.selected_part = 0;
+    draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = format!("已复制为 Mesh LOD {level}；请精调距离与资产路径");
     state.touch_ui();
     Ok(())
@@ -318,6 +319,7 @@ pub(super) fn remove_mesh_lod(state: &mut VegetationPresetEditorState) -> Result
     let removed = lods.remove(index);
     draft.selected_lod = index.min(lods.len() - 1);
     draft.selected_part = 0;
+    draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = format!("已从草稿删除 Mesh LOD {}", removed.level);
     state.touch_ui();
     Ok(())
@@ -350,6 +352,7 @@ pub(super) fn duplicate_mesh_part(state: &mut VegetationPresetEditorState) -> Re
         .ok_or_else(|| "当前 LOD 的 u32 部件身份已经全部占用".to_owned())?;
     lod.parts.push(cloned);
     draft.selected_part = lod.parts.len() - 1;
+    draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = "已复制当前 Mesh 部件；可分别修改模型和材质路径".to_owned();
     state.touch_ui();
     Ok(())
@@ -373,6 +376,7 @@ pub(super) fn remove_mesh_part(state: &mut VegetationPresetEditorState) -> Resul
     let index = draft.selected_part.min(lod.parts.len() - 1);
     let removed = lod.parts.remove(index);
     draft.selected_part = index.min(lod.parts.len() - 1);
+    draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = format!("已从草稿删除部件 {}", removed.part_id);
     state.touch_ui();
     Ok(())
@@ -543,6 +547,7 @@ fn mutate_current_part(
         .and_then(|lod| lod.parts.get_mut(draft.selected_part))
         .ok_or_else(|| "当前 Mesh 部件已不存在".to_owned())?;
     mutate(part);
+    draft.mesh_revision = draft.mesh_revision.wrapping_add(1);
     state.status = status.to_owned();
     state.touch_ui();
     Ok(())

@@ -85,7 +85,9 @@ pub(super) fn handle_buttons(
             mesh_profile_requests.as_deref_mut(),
             &mut windows,
         );
-        if result.is_ok() && action == PresetEditorAction::SelectBladePreview(BladeLodPreview::Model)
+        if result.is_ok() && (action == PresetEditorAction::SelectBladePreview(BladeLodPreview::Model)
+            || state.mesh_preview().is_some() && matches!(action, PresetEditorAction::MeshWire(_) | PresetEditorAction::ToggleMeshSolo
+                | PresetEditorAction::SelectLod(_) | PresetEditorAction::SelectPart(_) | PresetEditorAction::SelectSection(_)))
             && let Some(focus) = preview_focus.as_mut()
         {
             focus.show_workspace(); // 右侧浏览可临时借用画布，再点模型页立即归还。
@@ -145,6 +147,19 @@ fn dispatch_action(
                 draft.blade_preview = mode;
                 state.touch_ui();
             }
+            Ok(())
+        }
+        PresetEditorAction::ToggleMeshGroup(group) => {
+            let draft = state.active_draft_mut().ok_or("当前没有模型预设")?;
+            draft.mesh_groups[group as usize] ^= true;
+            state.touch_ui();
+            Ok(())
+        }
+        PresetEditorAction::MeshWire(_) | PresetEditorAction::ToggleMeshSolo => {
+            let draft = state.active_draft_mut().ok_or("当前没有模型预设")?;
+            if let PresetEditorAction::MeshWire(wire) = action { draft.mesh_wire = wire; }
+            else { draft.mesh_solo = !draft.mesh_solo; }
+            state.touch_ui();
             Ok(())
         }
         PresetEditorAction::SelectLod(index) => select_lod(state, index),
@@ -380,6 +395,7 @@ fn select_part(state: &mut VegetationPresetEditorState, index: usize) -> Result<
         return Err("目标部件已不存在".to_owned());
     }
     draft.selected_part = index;
+    draft.section = super::types::PresetEditorSection::MeshPart;
     state.touch_ui();
     Ok(())
 }

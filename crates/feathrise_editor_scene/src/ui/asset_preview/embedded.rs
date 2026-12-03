@@ -5,11 +5,15 @@ use bevy::prelude::*;
 use super::{AssetPreviewNavigation, types::*};
 
 #[derive(Component)]
-pub(crate) struct EmbeddedPrimitivePreviewHost;
+pub(crate) struct EmbeddedPreviewHost;
 
 /// 普通资产浏览暂时借走视口时，正文原位保留操作提示。
 #[derive(Component)]
 pub(crate) struct EmbeddedPreviewIdle;
+
+/// 模型画布的部件数、三角数与加载诊断随当前组合更新。
+#[derive(Component, Clone, Default)]
+pub(crate) struct EmbeddedModelCaption;
 
 pub(crate) fn primitive_preview_reference(reference: &str) -> Option<(&str, AssetPreviewPrimitiveId)> {
     let (path, label) = reference.split_once('#')?;

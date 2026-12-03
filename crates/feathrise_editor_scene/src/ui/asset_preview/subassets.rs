@@ -21,7 +21,7 @@ use crate::components::SceneEditorOwnedEntity; // 编辑器关闭审计可统一
 
 const CATALOG_WORK_PER_FRAME: usize = 64; // 材质索引、空网格和primitive共享同一元数据预算。
 const PRIMITIVE_VERTICES_PER_FRAME: usize = 16_384; // Scene0外孤立primitive也不会单帧遍历任意大网格。
-const HOT_RELOAD_EVENTS_PER_FRAME: usize = 128; // 超出事件预算时保守整代失效，不延迟重放旧编号。
+pub(super) const HOT_RELOAD_EVENTS_PER_FRAME: usize = 128; // 超出事件预算时保守整代失效，不延迟重放旧编号。
 
 /// Scene0也是明确的Bevy标签；多Scene文件不能把它描述成“全部场景”。
 pub(super) fn scene_reference(source: &str) -> String {
@@ -42,7 +42,7 @@ pub(super) fn material_reference(source: &str, material: Option<usize>) -> Strin
 }
 
 /// 同时检查根、直接依赖和递归依赖，调用方继续非阻塞轮询等待态。
-fn asset_ready(
+pub(super) fn asset_ready(
     server: &AssetServer, // 当前唯一AssetServer。
     id: UntypedAssetId,   // 具体Gltf、Mesh或StandardMaterial身份。
     description: &str,    // 错误文案中的作者可读对象。
@@ -125,7 +125,7 @@ pub(super) fn advance_model_catalog(
     primitive_meshes: Res<Assets<Mesh>>,  // 根依赖采用后常数次读取每个primitive的顶点布局。
     mut state: ResMut<AssetPreviewState>, // 只有推进时才修改当前模型会话。
 ) {
-    if state.external_constructed {
+    if state.external_constructed || state.embedded_model.is_some() {
         return;
     } // 应用组合根的完整依赖已由来源后台验证，不重复枚举GLB子资产。
     let Some((phase, handle)) = state
@@ -196,7 +196,7 @@ pub(super) fn invalidate_model_hot_reload(
     mut navigation: ResMut<AssetPreviewNavigation>,  // 新几何不能继承旧中心和缩放。
     mut scene_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 换代过程禁止显示混合内容。
 ) {
-    if state.external_constructed {
+    if state.external_constructed || state.embedded_model.is_some() {
         roots.clear();
         meshes.clear();
         return;
@@ -311,8 +311,8 @@ fn aabb_extents(aabb: &Aabb) -> (Vec3, Vec3) {
 }
 
 /// 按固定顶点切片推进单体边界；Some只在完整范围可原子采用时返回。
-fn advance_primitive_bounds(
-    load: &mut AssetPreviewPrimitiveLoad, // 跨帧保留下一个顶点游标和累计范围。
+pub(super) fn advance_primitive_bounds(
+    bounds: &mut AssetPreviewPrimitiveBoundsScan, // 跨帧保留下一个顶点游标和累计范围。
     mesh: &Mesh,                          // 当前精确primitive的只读网格。
 ) -> Result<Option<(Vec3, Vec3)>, String> {
     if mesh.final_aabb.is_some() {
@@ -329,21 +329,20 @@ fn advance_primitive_bounds(
     if positions.is_empty() {
         return Err("primitive没有位置顶点，无法显示".to_owned()); // 空网格不会生成无意义实体。
     }
-    let end = load
-        .bounds
+    let end = bounds
         .cursor
         .saturating_add(PRIMITIVE_VERTICES_PER_FRAME)
         .min(positions.len()); // 单帧工作量有明确上限。
-    for position in &positions[load.bounds.cursor..end] {
+    for position in &positions[bounds.cursor..end] {
         let position = Vec3::from(*position); // 一个顶点只做常数次比较。
         if !position.is_finite() {
             return Err("primitive包含NaN或无穷位置，无法自动取景".to_owned()); // 坏数据不能污染相机矩阵。
         }
-        load.bounds.minimum = load.bounds.minimum.min(position); // 累计局部下界。
-        load.bounds.maximum = load.bounds.maximum.max(position); // 累计局部上界。
+        bounds.minimum = bounds.minimum.min(position); // 累计局部下界。
+        bounds.maximum = bounds.maximum.max(position); // 累计局部上界。
     }
-    load.bounds.cursor = end; // 下一帧从未处理位置继续。
-    Ok((end == positions.len()).then_some((load.bounds.minimum, load.bounds.maximum))) // 完整顶点完成后才发布。
+    bounds.cursor = end; // 下一帧从未处理位置继续。
+    Ok((end == positions.len()).then_some((bounds.minimum, bounds.maximum))) // 完整顶点完成后才发布。
 }
 
 /// 非阻塞加载并显示当前唯一primitive，原材质和完整边界同时就绪后才生成实体。
@@ -421,7 +420,7 @@ pub(super) fn advance_primitive_preview(
         .map(aabb_extents); // Scene0已经分帧见过的primitive直接复用加载器Aabb。
     let bounds = match cached {
         Some(bounds) => Some(bounds), // 常见Scene0成员无需再次读取顶点。
-        None => match advance_primitive_bounds(&mut load, mesh) {
+        None => match advance_primitive_bounds(&mut load.bounds, mesh) {
             Ok(bounds) => bounds, // Scene0外孤立primitive按固定切片推进。
             Err(error) => {
                 if let AssetPreviewContent::Model { phase, .. } = &mut state.content {

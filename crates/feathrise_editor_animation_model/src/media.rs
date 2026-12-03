@@ -413,9 +413,19 @@ pub struct AssetPreviewModelBounds {
     pub maximum: Vec3,
 }
 
+/// 正文组合按草稿版本、距离档及独显部件隔离迟到结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EmbeddedModelKey {
+    pub tab: u64,
+    pub revision: u64,
+    pub lod: usize,
+    pub part: Option<usize>,
+}
+
 /// 预览只属于当前F12会话；关闭即释放所选图片或Scene0强引用。
 #[derive(Resource, Debug, Default)]
 pub struct AssetPreviewState {
+    pub embedded_model: Option<EmbeddedModelKey>,
     pub embedded_primitive: Option<AssetPreviewPrimitiveId>, // 正文请求只加载指定图元，不实例化整个Scene0。
     pub external_preview: Option<ExternalPreviewIdentity>, // 应用提交完整来源，普通资产不解释领域类型。
     pub external_constructed: bool, // 组合根遵守应用完整Ready门，普通GLB仍保留原子热更与子资产扫描。
@@ -437,6 +447,8 @@ pub struct AssetPreviewState {
 }
 
 impl AssetPreviewState {
+    pub fn is_embedded(&self) -> bool { self.embedded_model.is_some() || self.embedded_primitive.is_some() }
+
     /// 显式验收只读当前唯一RTT句柄；不能创建第二套预览相机或改写就绪状态。
     #[cfg(feature = "validation")]
     pub fn validation_render_target(&self) -> Option<Handle<Image>> { self._render_target.clone() }
@@ -484,7 +496,7 @@ impl AssetPreviewState {
         if selected_path == CUBOID_SELECTION {
             return Ok(ScenePlacementAssetTarget::DEFAULT_CUBOID); // 编辑期内建选择沿用普通摆放真实命中，token不进入持久资产路径。
         }
-        if self.embedded_primitive.is_some() || self.selected_path.as_deref() != Some(selected_path) {
+        if self.is_embedded() || self.selected_path.as_deref() != Some(selected_path) {
             return Ok(ScenePlacementAssetTarget::Scene0); // 浏览切换中的旧预览不能影响新文件摆放。
         }
         let Some(model) = self.model.as_ref() else {

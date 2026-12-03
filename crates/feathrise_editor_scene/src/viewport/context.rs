@@ -116,6 +116,9 @@ impl Views<'_, '_> {
                 {
                     return false;
                 }
+                if let Some(key) = preview.embedded_model {
+                    return self.workspace.as_ref().and_then(|state| state.mesh_preview()).is_some_and(|source| source.key == key);
+                }
                 if preview.embedded_primitive.is_some() {
                     return self.workspace.as_ref().and_then(|workspace| workspace.blade_preview_reference())
                         .and_then(crate::ui::asset_preview::primitive_preview_reference)
@@ -209,6 +212,7 @@ impl Views<'_, '_> {
         let preview = self.preview.as_deref()?;
         let AssetPreviewModelBounds { minimum, maximum } = preview.model_bounds?;
         let full = ((minimum + maximum) * 0.5, (maximum - minimum).abs() * 0.5);
+        if preview.embedded_model.is_some() { return Some(full); }
         let documents = self.documents.as_deref()?;
         if let Some(point) = self.rigging.as_deref().and_then(|rigging|
             rigging.selected_landmark(documents.asset_root(), preview))
