@@ -92,6 +92,7 @@ pub enum SceneMenuAction {
     EditInBlender,
     RevealGlb,
     NewSceneAnimation,
+    NewCinematic,
     EditSourceGlbAnimation,
     NewSourceGlbAnimation,
     NewPlacementFolder,
@@ -118,7 +119,7 @@ pub enum SceneMenuAction {
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 32] = [
+    pub(super) const ALL: [Self; 33] = [
         Self::Focus,
         Self::ExpandDescendants,
         Self::CollapseDescendants,
@@ -126,6 +127,7 @@ impl SceneMenuAction {
         Self::RevealGlb,
         Self::NewGlbContent,
         Self::NewSceneAnimation,
+        Self::NewCinematic,
         Self::NewSourceGlbAnimation,
         Self::NewGlbCuboid,
         Self::NewGlbPlane,
@@ -185,13 +187,13 @@ impl SceneMenuAction {
     pub(crate) fn is_local_light(self) -> bool { matches!(self, Self::NewPointLight | Self::NewSpotLight) }
 
     pub(super) fn is_creation_child(self, target: &SceneObjectTarget) -> bool {
-        self.is_glb_shape() || self.is_local_light() || self == Self::NewSceneAnimation
+        self.is_glb_shape() || self.is_local_light() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic)
             || self == Self::NewSourceGlbAnimation && matches!(target.key, SceneObjectKey::Placement { mesh: None, .. })
     }
 
     pub(super) fn panel_actions(creation: bool) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |action| match action {
-            Self::NewSceneAnimation | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewPointLight | Self::NewSpotLight => creation,
+            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewPointLight | Self::NewSpotLight => creation,
             // 源动画在 GLB 根行是子项，仍为独立源网格行保留原菜单入口。
             Self::NewSourceGlbAnimation => true,
             _ => !creation,
@@ -226,6 +228,7 @@ impl SceneMenuAction {
             Self::RevealGlb => "定位 GLB 文件",
             Self::NewGlbContent => "新建",
             Self::NewSceneAnimation => "动画",
+            Self::NewCinematic => "剧情演出",
             Self::NewGlbCuboid => "立方体",
             Self::NewGlbPlane => "平面",
             Self::NewPointLight => "点光源",
@@ -363,7 +366,7 @@ impl SceneObjectTarget {
                     && (action != SceneMenuAction::NewSceneAnimation || draft.motion.available()));
         }
         if action == SceneMenuAction::NewGlbContent {
-            return self.referenced_glb_path(session).is_some();
+            return self.key == SceneObjectKey::PlacementTreeRoot || self.referenced_glb_path(session).is_some();
         }
         if action.is_glb_shape() {
             // 单网格或单个 primitive 的引用无法呈现添加到整个 GLB 的新节点。
@@ -435,6 +438,11 @@ impl SceneObjectTarget {
         if matches!(self.key, SceneObjectKey::MainFileAnimation(_)) { return false; }
         if action.is_local_light() {
             return crate::authoring::local_lights::AVAILABLE && matches!(self.key, SceneObjectKey::MainSceneGlb);
+        }
+        if action == SceneMenuAction::NewCinematic
+            || action == SceneMenuAction::NewGlbContent && matches!(self.key, SceneObjectKey::PlacementTreeRoot)
+        {
+            return matches!(self.key, SceneObjectKey::MainSceneGlb | SceneObjectKey::PlacementTreeRoot);
         }
         if action.is_glb_shape() || action == SceneMenuAction::NewGlbContent {
             return matches!(self.key, SceneObjectKey::MainSceneGlb | SceneObjectKey::Placement { mesh: None, .. });
@@ -521,7 +529,7 @@ impl SceneObjectTarget {
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock
-                | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewPlacementFolder
+                | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
                     true
                 }

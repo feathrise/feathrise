@@ -107,7 +107,7 @@ impl Timeline {
     }
 }
 /// 原生文字输入只携带一个当前标记的属性，演出级配置由独立结构化表单编辑。
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Form {
     pub at: String,
     pub length: String,

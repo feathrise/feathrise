@@ -662,3 +662,21 @@ pub(super) fn reveal_glb_file(
         Err(error) => editor.status = error,
     }
 }
+
+pub(super) fn new_cinematic(
+    menu: Res<SceneContextMenuState>,
+    mut editor: ResMut<SceneEditorState>,
+    session: Res<EditorAuthoringSession>,
+    mut files: MessageWriter<crate::ui::file_manager::FileManagerCommand>,
+) {
+    use crate::ui::file_manager::{FileAction, FileManagerCommand};
+    if !menu.ready.as_ref().is_some_and(|request| request.action == SceneMenuAction::NewCinematic
+        && request.target.allows(request.action) && request.target.current(&editor, &session))
+    { return; }
+    let Some(draft) = session.draft.as_ref() else { return; };
+    // 场景树只决定默认目录，命名、写盘回执和自动打开均由原文件入口处理。
+    match crate::authoring::safe_asset_path(&feathrise_editor_core::workspace_asset_root(), draft.folder.trim_end_matches('/')) {
+        Ok(path) => { files.write(FileManagerCommand { action: FileAction::NewCinematic, path: Some(path), sources: default() }); }
+        Err(error) => editor.status = error,
+    }
+}

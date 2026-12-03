@@ -16,6 +16,7 @@ pub(crate) struct DocumentState {
     pub(super) central_active: bool,
     // 尚未落入正文的表单字段独占其文件代次。文件整理、缓存和外部改动复用此身份。
     pub(super) rules_form_input: Option<SourceKey>,
+    pub(super) cinematic_forms: Vec<super::cinematic::Identity>,
     pub(super) sidebar_rules: super::rules::SidebarDocument,
     pub(super) documents: Vec<Document>,
     pub(super) pending_load: Option<LoadRequest>,
@@ -45,6 +46,7 @@ impl Default for DocumentState {
             center_activation: 0,
             central_active: false,
             rules_form_input: None,
+            cinematic_forms: Vec::new(),
             sidebar_rules: default(),
             documents: Vec::new(),
             pending_load: None,
@@ -85,6 +87,9 @@ impl DocumentState {
         }
         if self.rules_form_input.is_some() {
             return Some("交互工具中有未保存的工程规则表单，请回到对应工具保存或取消");
+        }
+        if !self.cinematic_forms.is_empty() {
+            return Some(super::cinematic::FORM_NOTICE);
         }
         self.documents.iter().any(|document| document.dirty())
             .then_some("存在未保存的文件文档（包括已关闭标签的草稿），请用原文档全部保存或丢弃操作收口")

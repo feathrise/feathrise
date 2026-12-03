@@ -16,7 +16,7 @@ pub(super) struct Gesture {
 }
 pub(super) fn drag(
     mut studio: ResMut<Studio>,
-    docs: Res<DocumentState>,
+    mut docs: ResMut<DocumentState>,
     mouse: Res<ButtonInput<MouseButton>>,
     markers: Query<(&MarkerWidget, &ChildOf, &UiInteraction)>,
     rows: Query<(&RelativeCursorPosition, &ComputedNode), With<view::LaneWidget>>,
@@ -26,7 +26,8 @@ pub(super) fn drag(
         *gesture = None;
         return;
     };
-    if studio.job.is_some() || gesture.as_ref().is_some_and(|g| g.key != key) {
+    if studio.job.is_some() || studio.pending_text || studio.has_form_edits()
+        || studio.key.as_ref() != Some(&key) || gesture.as_ref().is_some_and(|g| g.key != key) {
         *gesture = None;
         return;
     }
@@ -84,20 +85,19 @@ pub(super) fn drag(
     let time = (g.start + delta * t.film.duration).clamp(0., (t.film.duration - g.length).max(0.));
     if !g.moved && delta.abs() * node.size().x >= 3. {
         studio.select(g.lane, Some(g.item));
-        studio.selected_marker = g.index;
+        studio.draft.selected_marker = g.index;
         g.moved = true;
     }
     if g.moved {
         studio.seek(time);
-        studio.form.at = format!("{time:.3}");
-        studio.refresh();
     }
     if mouse.just_released(MouseButton::Left) || !mouse.pressed(MouseButton::Left) {
         let g = gesture.take().unwrap();
-        if g.moved
-            && let Err(e) = start(&mut studio, &docs, Some(Edit::Move { item: g.item, time }))
-        {
-            studio.notice = e;
+        if g.moved {
+            match start(&mut studio, &docs, Some(Edit::Move { item: g.item, time })) {
+                Ok(()) => studio.protect_form(&mut docs),
+                Err(e) => studio.notice = e,
+            }
         }
     }
 }

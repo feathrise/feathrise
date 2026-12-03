@@ -262,6 +262,12 @@ pub(super) fn actions(
             continue;
         }
         if action == DocumentAction::Edit
+            && state.current().is_some_and(|doc| doc.has_cinematic_form(&state.cinematic_forms))
+        {
+            state.current_mut().unwrap().status = super::cinematic::FORM_NOTICE.into();
+            continue;
+        }
+        if action == DocumentAction::Edit
             && state.current().is_some_and(|doc| doc.owns_form(state.rules_form_input.as_ref()))
         {
             if let Some(doc) = state.current_mut() {

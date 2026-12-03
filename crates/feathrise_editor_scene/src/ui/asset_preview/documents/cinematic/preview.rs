@@ -103,7 +103,7 @@ fn apply(
     >,
     mut subtitle: Query<&mut Text, With<Subtitle>>,
 ) {
-    let timeline = if editor.open && s.previewing && active(&docs).as_ref() == s.key.as_ref() {
+    let timeline = if editor.open && (s.sampling || s.previewing) && active(&docs).as_ref() == s.key.as_ref() {
         s.timeline.as_ref()
     } else {
         None
@@ -118,7 +118,8 @@ fn apply(
             state.frame = Some((t, Arc::new(p)));
         }
     }
-    if let Some(t) = timeline {
+    // 工程 3D 仅接收显式试播；自由构图在作者视口取样，保持原观察相机。
+    if let Some(t) = timeline.filter(|_| s.previewing) {
         if public.active.as_ref().is_none_or(|p| {
             !Arc::ptr_eq(&p.bytes, &t.bytes) || p.time != s.cursor || p.playing != s.playing
         }) {
@@ -129,6 +130,10 @@ fn apply(
                 playing: s.playing,
             });
         }
+    } else {
+        public.active.take();
+    }
+    if let Some(t) = timeline {
         let ready = state
             .frame
             .as_ref()
@@ -143,7 +148,6 @@ fn apply(
             ));
         }
     } else {
-        public.active.take();
         state.frame.take();
     }
     // 已切出文档、向首键之前定位或原目标被替换时，只归还本预览写入的分量。
@@ -151,7 +155,7 @@ fn apply(
         .frame
         .take()
         .filter(|(t, _)| timeline.is_some_and(|a| Arc::ptr_eq(a, t)));
-    let cam = current.as_ref().and_then(|(_, p)| p.camera);
+    let cam = current.as_ref().filter(|_| s.previewing).and_then(|(_, p)| p.camera);
     if let Some((cam_id, source, projection)) = state.camera.take() {
         if let Ok((mut transform, mut p)) = cameras.get_mut(cam_id) {
             *transform = source;
