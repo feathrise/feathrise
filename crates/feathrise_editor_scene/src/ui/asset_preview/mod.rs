@@ -12,6 +12,9 @@ use bevy::prelude::*; // App、PostUpdate与系统排序。
 use crate::SceneEditorSystemSet; // 加载、表现继续服从编辑器既有阶段。
 
 mod mounting; // 应用可提交已有宿主，唯一画布仍由普通预览负责迁移与回收。
+mod embedded;
+pub(crate) use embedded::{EmbeddedPreviewIdle, EmbeddedPrimitivePreviewHost, primitive_preview_reference};
+pub(crate) use mounting::AssetPreviewMounts;
 #[cfg(feature = "validation")]
 pub(crate) mod rigging_validation;
 #[cfg(feature = "validation")]
@@ -157,6 +160,7 @@ pub(crate) fn install(app: &mut App) {
                 loading::sync_asset_preview_selection,
                 subassets::invalidate_model_hot_reload,     // 旧编号、材质和单体实体共同换代。
                 subassets::advance_model_catalog,           // 根就绪后每帧最多推进64项元数据。
+                embedded::advance_embedded_target,         // 作者指定的图元也走同一个加载和取景目标。
                 loading::poll_asset_preview_loading,
                 subassets::advance_primitive_preview, // 原材质与完整边界就绪后原子生成一个实体。
                 navigation::sync_asset_preview_view, // 只更新二维图片矩阵，模型相机由公共视口同步。
@@ -173,7 +177,7 @@ pub(crate) fn install(app: &mut App) {
                 presentation::sync_asset_preview_presentation, // 保留原有加载与失败表现。
                 presentation::sync_asset_preview_controls,     // 独立回显缩放倍率、按钮与手势说明。
                 subasset_presentation::sync_asset_preview_subassets, // 原位更新所选目标的引用及适用操作。
-                mounting::mount_asset_preview_panel,
+                mounting::mount_asset_preview_panel.after(crate::ui::vegetation_preset_editor::PresetWorkspaceRebuildSet),
                 workspace::sync_presentation, // 固定入口和多个文件标签同步，不创建第二套预览。
             )
                 .chain()

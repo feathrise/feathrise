@@ -574,6 +574,38 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
 }
 
 #[test]
+fn blade_model_and_coverage_use_the_same_responsive_parameters() {
+    use crate::ui::asset_preview::EmbeddedPrimitivePreviewHost;
+
+    for (width, stacked) in [(880.0, false), (470.0, true)] {
+        for mode in [BladeLodPreview::Model, BladeLodPreview::Coverage] {
+            let mut state = state(true, PresetEditorSection::BladeLod, true);
+            let draft = state.active_draft_mut().unwrap();
+            draft.blade_preview = mode;
+            if let VegetationPresetRuntime::Blade { lods, .. } = &mut draft.descriptor.runtime {
+                lods[0].mesh_path = "scene/草.glb#Mesh2/Primitive1".into();
+            }
+            let (mut app, _) = page(width, 1.0, 1.0, state);
+            let world = app.world_mut();
+            let titles = world.query::<(&Text, &UiGlobalTransform)>().iter(world)
+                .filter_map(|(text, at)| match text.as_str() {
+                    "草地预览" | "LOD0 · 档位参数" => Some((text.as_str(), at.translation)),
+                    _ => None,
+                }).collect::<std::collections::HashMap<_, _>>();
+            let (preview, parameters) = (titles["草地预览"], titles["LOD0 · 档位参数"]);
+            if stacked {
+                assert!(parameters.y > preview.y + 36.0);
+            } else {
+                assert!(parameters.x > preview.x && (preview.y - parameters.y).abs() < 8.0);
+            }
+            assert_eq!(world.query::<&EmbeddedPrimitivePreviewHost>().iter(world).count(),
+                usize::from(mode == BladeLodPreview::Model));
+            assert_eq!(world.query::<&PresetEditorFieldButton>().iter(world).count(), 10);
+        }
+    }
+}
+
+#[test]
 fn status_and_full_paths_update_without_replacing_official_inputs() {
     let (mut app, _) = page(
         360.0,

@@ -25,6 +25,14 @@ pub(crate) enum PresetEditorSection {
     MeshCollision,
 }
 
+/// 草本标签当前查看的内容，仅存于编辑会话。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BladeLodPreview {
+    #[default]
+    Model,
+    Coverage,
+}
+
 /// Blade 单档作者字段；运行时级别只由档位结构事务维护，不提供手工编辑。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BladeLodField {
@@ -200,6 +208,7 @@ impl PresetField {
 /// 预设管理和中央工作区的结构化按钮动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresetEditorAction {
+    SelectBladePreview(BladeLodPreview),
     /// 选择左栏连续目录中的真实预设；绝对索引只用于当前已采用目录快照。
     SelectCatalogPreset(usize),
     CreateBlade,

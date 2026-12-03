@@ -54,7 +54,7 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
     scene::gltf_browser_panel()
 }
 pub(crate) use cache::refresh_gltf_browser_cache; // Tasks阶段只处理展开需求和固定加载预算。
-pub(crate) use helpers::{mesh_index_from_primitive_label, stable_mesh_reference}; // 视口点击复用Scene0稳定网格身份规则。
+pub(crate) use helpers::{mesh_index_from_primitive_label, primitive_label_indices, stable_mesh_reference}; // 视口点击复用Scene0稳定网格身份规则。
 pub(crate) use systems::{
     handle_gltf_browser_input, present_scene_properties, spawn_gltf_browser_rows, sync_gltf_browser_rows,
 }; // lib.rs按Input与Presentation阶段显式注册。

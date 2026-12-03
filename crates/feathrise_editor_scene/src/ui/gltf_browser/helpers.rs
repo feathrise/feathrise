@@ -8,6 +8,11 @@ use super::{EditorGltfBrowserState, EditorGltfMeshSelection}; // 浏览器状态
 
 /// 从Bevy glTF primitive子资产标签恢复父Mesh索引。
 pub(crate) fn mesh_index_from_primitive_label(label: &str) -> Option<u32> {
+    primitive_label_indices(label)?.0.parse().ok() // 保持场景稳定网格身份的u32范围。
+}
+
+/// 视口和场景树统一识别Bevy真实图元标签。
+pub(crate) fn primitive_label_indices(label: &str) -> Option<(&str, &str)> {
     let remainder = label.strip_prefix("Mesh")?; // 正式标签必须以Mesh开头。
     let (mesh_index, primitive_index) = remainder.split_once("/Primitive")?; // Mesh标签本身不能冒充primitive。
     if mesh_index.is_empty()
@@ -17,7 +22,7 @@ pub(crate) fn mesh_index_from_primitive_label(label: &str) -> Option<u32> {
     {
         return None; // 含后缀、负号或空索引的自定义标签不是Bevy稳定格式。
     }
-    mesh_index.parse().ok() // 超出u32的异常索引按不可引用处理。
+    Some((mesh_index, primitive_index))
 }
 
 /// 当前节点路径和网格元数据是否足够构成跨热更稳定引用。

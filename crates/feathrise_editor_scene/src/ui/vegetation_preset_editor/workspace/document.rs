@@ -60,7 +60,7 @@ pub(super) fn spawn_editor(
                     flex_shrink: 0.0,
                     row_gap: Val::Px(6.0),
                     ..default()
-                }, // 只限制文档阅读宽度，不增加相机、场景预览或第二套滚动宿主。
+                }, // 草本预览与其余字段共用中央滚动宿主。
             ))
             .with_children(|root| {
                 // 沿用首部非模态选择区与原滚动恢复：矮窗口也能操作冻结目标的候选，右侧资产不被遮挡。

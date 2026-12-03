@@ -22,7 +22,7 @@ use super::inspection::begin_asset_inspection; // Asset 按钮只登记异步加
 use super::mutations; // 枚举切换和 Mesh 结构动作独立维护。
 use super::persistence::{start_delete, start_upsert}; // 保存与删除统一进入乐观并发 IO 事务。
 use super::types::{
-    InspectionPurpose, PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorButton,
+    BladeLodPreview, InspectionPurpose, PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorButton,
     PresetField, PresetWorkspaceTab, VegetationPresetEditorState,
 }; // 局部动作、字段、标签与唯一会话状态。
 use crate::authoring::EditorAuthoringSession; // 删除前检查当前未保存场景引用。
@@ -41,6 +41,7 @@ pub(super) fn handle_buttons(
     asset_server: Res<AssetServer>,
     mut mesh_profile_requests: Option<ResMut<DynamicMeshProfileRequests>>, // 数据Mesh预设选择可幂等请求当前正式原型。
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut preview_focus: Option<ResMut<crate::ui::asset_preview::AssetPreviewFocus>>,
 ) {
     if !editor.open {
         return;
@@ -84,6 +85,11 @@ pub(super) fn handle_buttons(
             mesh_profile_requests.as_deref_mut(),
             &mut windows,
         );
+        if result.is_ok() && action == PresetEditorAction::SelectBladePreview(BladeLodPreview::Model)
+            && let Some(focus) = preview_focus.as_mut()
+        {
+            focus.show_workspace(); // 右侧浏览可临时借用画布，再点模型页立即归还。
+        }
         if let Err(error) = result {
             state.status = error;
             if action == PresetEditorAction::Save {
@@ -131,6 +137,16 @@ fn dispatch_action(
         }
         PresetEditorAction::ClosePresetTab(id) => close_tab(state, id, windows),
         PresetEditorAction::SelectSection(section) => select_section(state, section),
+        PresetEditorAction::SelectBladePreview(mode) => {
+            let draft = state.active_draft_mut()
+                .filter(|draft| draft.section == super::types::PresetEditorSection::BladeLod && draft.blade_lod().is_some())
+                .ok_or("当前没有活动草本 LOD")?;
+            if draft.blade_preview != mode {
+                draft.blade_preview = mode;
+                state.touch_ui();
+            }
+            Ok(())
+        }
         PresetEditorAction::SelectLod(index) => select_lod(state, index),
         PresetEditorAction::SelectPart(index) => select_part(state, index),
         PresetEditorAction::Focus(field) => focus_field(state, field, windows),

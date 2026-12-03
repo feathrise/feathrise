@@ -270,7 +270,7 @@ pub(super) fn invalidate_model_hot_reload(
         *root = Visibility::Hidden; // 新Scene0后代重新隔离前绝不解除隐藏。
     }
     let rebuild_scene = root_overflow || root_changed;
-    if rebuild_scene {
+    if rebuild_scene && scene_root.is_some() {
         let path = state.selected_path.clone().unwrap_or_default();
         if let AssetPreviewContent::Model { handle, root, .. } = &mut state.content {
             // Gltf 根的 Modified 也可能只是元数据补载。旧 WorldAsset 实例这时不会再发送
@@ -294,7 +294,9 @@ pub(super) fn invalidate_model_hot_reload(
             AssetPreviewPhase::Loading // 根更新等待新的WorldInstanceReady成功门。
         };
     }
-    state.status = if rescan_root.is_some() {
+    state.status = if state.embedded_primitive.is_some() {
+        "模型资源已热更新，正在重新加载所选档位图元".to_owned()
+    } else if rescan_root.is_some() {
         "模型网格已热更新，正在重新验证子资产并计算Scene0取景".to_owned() // 不等待不会重建的WorldAsset根。
     } else {
         "模型资源已热更新，正在重新验证子资产并加载Scene0".to_owned() // 根换代保持隐藏直到Ready。

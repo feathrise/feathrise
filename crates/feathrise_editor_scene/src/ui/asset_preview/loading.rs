@@ -66,6 +66,7 @@ pub(super) fn sync_asset_preview_selection(
         Query<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>,
         Query<(&ComputedNode, &UiGlobalTransform), With<super::components::AssetPreviewCenterHost>>,
         Query<(&ComputedNode, &UiGlobalTransform), With<super::documents::animation_controller::ControllerPreviewHost>>,
+        Query<(&ComputedNode, &UiGlobalTransform), With<crate::ui::vegetation_preset_editor::PresetWorkspaceEditorPage>>,
     ), // 右栏与中央都核对真实宿主的裁剪尺寸，继续只有一个离屏View。
     sidebar_pages: Query<(
         &crate::ui::sidebars::SceneEditorSidebarPage,
@@ -76,7 +77,7 @@ pub(super) fn sync_asset_preview_selection(
     mut controller_host: Local<Option<Entity>>,
 ) {
     let (sidebar, layout, media, documents, tree, browser) = sidebar_layout;
-    let (preview_canvas, center_hosts, controller_hosts) = preview_canvas;
+    let (preview_canvas, center_hosts, controller_hosts, preset_scroll) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
     let controller_changed = *controller_host != next_controller_host;
@@ -86,7 +87,13 @@ pub(super) fn sync_asset_preview_selection(
         focus.sync_workspace(editor.open, workspace.active_tab); // 关闭或切标签即结束旧浏览覆盖，后台完成不修改此意图。
         focus.browsing(workspace.active_tab) // 主动选文件时沿用普通资产加载、导航和右栏可见规则。
     });
-    let preview_active = editor.open && controller.is_none() && !central && !browsing && external.active;
+    let embedded = if editor.open && controller.is_none() && !central && !browsing {
+        workspace.blade_preview_reference().and_then(super::primitive_preview_reference)
+    } else {
+        None
+    };
+    let embedded_primitive = embedded.map(|(_, id)| id);
+    let preview_active = editor.open && controller.is_none() && !central && !browsing && embedded.is_none() && external.active;
     let tool_page = external.host.and_then(|host| tool_hosts.get(host).ok())
         .map(|host| crate::ui::sidebars::EditorLeftSidebarTab::Domain(host.0));
     let preview_page_visible = tool_page.map_or(sidebar.right == EditorRightSidebarTab::Scene, |page| sidebar.tool_page_visible(page));
@@ -103,6 +110,8 @@ pub(super) fn sync_asset_preview_selection(
         request.model.clone()
     } else if editor.open && central {
         media.as_ref().and_then(|media| media.expanded.as_ref()).map(|entry| entry.path.clone())
+    } else if let Some((path, _)) = embedded {
+        Some(path.to_owned())
     } else if preview_active {
         external.model_path.clone()
     } else if editor.open && !main_scene_file {
@@ -115,10 +124,12 @@ pub(super) fn sync_asset_preview_selection(
     let compact_glb = browsing && !central && controller.is_none() && tree_file.is_none()
         && wanted_path.as_deref().and_then(|path| std::path::Path::new(path).extension())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
-    if state.sidebar_model_tools_hidden != (main_scene_file || compact_glb) {
-        state.sidebar_model_tools_hidden = main_scene_file || compact_glb;
+    let hide_sidebar_tools = main_scene_file || compact_glb || embedded.is_some();
+    if state.sidebar_model_tools_hidden != hide_sidebar_tools {
+        state.sidebar_model_tools_hidden = hide_sidebar_tools;
     }
     if controller_changed || state.selected_path != wanted_path
+        || state.embedded_primitive != embedded_primitive
         || state.external_preview != wanted_identity
         || preview_active && external.constructed && state.scene_root() != external.root
 
@@ -140,6 +151,7 @@ pub(super) fn sync_asset_preview_selection(
         state.model_bounds = None; // 旧模型取景范围不能用于新文件。
         state.model = None; // 图片、数据和新GLB都不能继承旧候选、页码或材质引用。
         state.selected_path = wanted_path.clone();
+        state.embedded_primitive = embedded_primitive;
         state.external_preview = wanted_identity;
         state.external_constructed = preview_active && external.constructed;
         state.external_title = if preview_active { external.title.clone() } else { None };
@@ -156,6 +168,13 @@ pub(super) fn sync_asset_preview_selection(
             };
             state.model = Some(AssetPreviewModelSession::new(generation, Handle::default()));
             state.status = "正在本地准备完整作者模型、附件与动画".into();
+        } else if let Some((path, _)) = embedded {
+            let generation = state.allocate_model_generation();
+            state.content = AssetPreviewContent::Model {
+                handle: Handle::default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Loading,
+            };
+            state.model = Some(AssetPreviewModelSession::new(generation, asset_server.load(path.to_owned())));
+            state.status = "正在加载所选档位的 GLTF 图元".into();
         } else if let Some(path) = wanted_path {
             match preview_file_kind(&path) {
                 AssetPreviewFileKind::Image => {
@@ -212,13 +231,14 @@ pub(super) fn sync_asset_preview_selection(
             ..
         }
     );
-    // 作者预览按各自所在的场景页或插件工具页裁剪，中央媒体仍使用中央宿主。
-    let viewport = if controller.is_some() { controller_hosts.single().ok() }
+    // 预设按唯一正文页裁剪。动画面板也使用同一通用滚动标记，不能以该标记定位草簇画布。
+    let viewport = if embedded.is_some() { preset_scroll.single().ok() }
+        else if controller.is_some() { controller_hosts.single().ok() }
         else if central { center_hosts.single().ok() } else { sidebar_pages.iter().find_map(|(page, node, transform)| {
         (page.0 == tool_page.map_or(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene), crate::ui::sidebars::EditorSidebarTab::Left))
             .then_some((node, transform))
     }) }; // 中央与作者场景页使用自己的真实裁剪范围。
-    let canvas_visible = (controller.is_none() && !preview_active && !central)
+    let canvas_visible = (embedded.is_none() && controller.is_none() && !preview_active && !central)
         || preview_canvas
             .single()
             .ok()
@@ -231,9 +251,9 @@ pub(super) fn sync_asset_preview_selection(
                 delta < (canvas.size().y + viewport.size().y) * 0.5 && canvas.size().y > 0.0
             }); // 滚出真正宿主裁剪区后关闭额外View。
     let render_active = editor.open
-        && (controller.is_none() && central || layout.as_ref().is_none_or(|layout| layout.inspector_shown())) // 状态机预览位于属性栏，收起右栏时与其余侧栏预览一起停止绘制。
+        && (embedded.is_some() || controller.is_none() && central || layout.as_ref().is_none_or(|layout| layout.inspector_shown())) // 中央画布与右栏开关独立。
         && (if controller.is_some() { sidebar.tab_active(crate::ui::sidebars::EditorSidebarTab::Right(EditorRightSidebarTab::Scene)) }
-            else { central || if preview_active { preview_page_visible } else { sidebar.right == EditorRightSidebarTab::Assets } }) // 隐藏页不继续执行额外渲染。
+            else { embedded.is_some() || central || if preview_active { preview_page_visible } else { sidebar.right == EditorRightSidebarTab::Assets } }) // 隐藏页不继续执行额外渲染。
         && model_ready
         && (!central || media.as_ref().is_none_or(|media| !media.restore_view)) // 原primitive与观察状态尚未恢复时不绘制中途Scene0。
         && canvas_visible; // 右栏作者预览与普通资产共用唯一视图，隐藏时停止渲染。
@@ -269,7 +289,7 @@ pub(super) fn poll_asset_preview_loading(
         Failed(String),
     }
 
-    let previewing_scene = state.model.as_ref().is_some_and(|model| {
+    let previewing_scene = state.embedded_primitive.is_none() && state.model.as_ref().is_some_and(|model| {
         model.target == AssetPreviewModelTarget::Scene0 // 单体模式由独立子资产状态机诊断，不拿Scene句柄覆盖它。
     });
     // 合法纯动画可没有 Scene0 或 Mesh。只有源文档成功、GLTF根真实就绪、完整骨架已经发布时，

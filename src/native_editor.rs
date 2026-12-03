@@ -222,6 +222,8 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf) -> Result<(
     }
     #[cfg(all(feature = "validation", windows))]
     crate::native_validation::animation_workspaces::install(&mut app, &project)?;
+    #[cfg(all(feature = "validation", windows))]
+    crate::native_validation::grass_preset::install(&mut app, &project, &asset_root)?;
     #[cfg(feature = "validation")]
     smoke::install(&mut app, &project, asset_root)?;
     let preferences_completion = self::preferences::install(&mut app, author_preferences);
