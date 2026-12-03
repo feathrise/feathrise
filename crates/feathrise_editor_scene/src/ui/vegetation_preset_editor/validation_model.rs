@@ -181,30 +181,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             }
         }
         Edit => {
-            if run.click.is_some() || world.resource::<VegetationPresetEditorState>().active_field != Some(field) {
-                press(world, run, window, Action::Focus(field));
-                return Ok(false);
+            if enter_numeric_value(world, run, window, field, &[(KeyCode::Digit7, "7"), (KeyCode::Digit4, "4")]) {
+                run.step = super::Step::Mesh(Edited);
             }
-            // 正式数值框把 75 改为 74。只有随后用户路径的保存回执和跨进程回读可以结案。
-            for (code, key, text) in [
-                (KeyCode::Backspace, Key::Backspace, None),
-                (KeyCode::Digit4, Key::Character("4".into()), Some("4".into())),
-                (KeyCode::Enter, Key::Enter, None),
-            ] {
-                window_event(
-                    world,
-                    KeyboardInput {
-                        window,
-                        key_code: code,
-                        logical_key: key.clone(),
-                        state: ButtonState::Pressed,
-                        repeat: false,
-                        text,
-                    },
-                );
-                key_state(world, window, code, key, ButtonState::Released);
-            }
-            run.step = super::Step::Mesh(Edited);
         }
         Edited => {
             let Some(draft) = world.resource::<VegetationPresetEditorState>().active_draft() else {

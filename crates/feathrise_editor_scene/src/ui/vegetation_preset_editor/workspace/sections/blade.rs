@@ -273,7 +273,7 @@ mod tests {
     use super::*;
     use crate::ui::vegetation_preset_editor::{
         fields::field_value,
-        types::{PresetDraftMode, PresetEditorFieldButton},
+        types::{PresetDraftMode, PresetNumericField},
     };
     use bevy::ecs::world::CommandQueue;
     use feathrise_scene_content::VegetationPresetCatalogAsset;
@@ -308,7 +308,7 @@ mod tests {
                 });
             queue.apply(&mut world);
             let fields = world
-                .query::<&PresetEditorFieldButton>()
+                .query::<&PresetNumericField>()
                 .iter(&world)
                 .map(|button| button.0)
                 .collect::<Vec<_>>();

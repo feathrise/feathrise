@@ -6,7 +6,7 @@ mod focus;
 mod input; // 官方可见字段和焦点同步。
 pub(super) use focus::{sync_text_focus, text_bundle}; // 本域构造和注册入口。
 
-pub(super) use input::handle_text_input;
+pub(super) use input::{handle_numeric_input, handle_text_input, sync_numeric_availability};
 
 pub(super) use input::{clear_input, commit_pending_input}; // 显式赋值接管当前路径输入；只读定位不得提交或清除输入。
 
@@ -183,6 +183,12 @@ fn dispatch_action(
         PresetEditorAction::SelectLod(index) => select_lod(state, index),
         PresetEditorAction::SelectPart(index) => select_part(state, index),
         PresetEditorAction::Focus(field) => focus_field(state, field, windows),
+        PresetEditorAction::ResetSeed => {
+            if state.busy() { return Err("预设任务进行期间不能修改表单".to_owned()); }
+            input::commit_draft_value(state, PresetField::Seed, "")?;
+            state.status = "已恢复自动散布种子".to_owned();
+            Ok(())
+        }
         PresetEditorAction::AssetReference(_) => Ok(()), // 已由带页拥有者校验的专用系统处理。
         PresetEditorAction::ApplySelectedAsset => begin_apply_asset(state, editor, asset_server),
         PresetEditorAction::AppendMeshLod => begin_append_mesh(state, editor, asset_server),
@@ -417,6 +423,7 @@ fn focus_field(
     field: PresetField,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
+    if !field.accepts_text() { return Err("数值由公共输入框编辑".to_owned()); }
     if state.busy() {
         return Err("预设任务进行期间不能修改表单".to_owned());
     }
@@ -429,7 +436,7 @@ fn focus_field(
     )?;
     state.active_field = Some(field);
     state.input_buffer = value;
-    set_ime_enabled(windows, field.accepts_text());
+    set_ime_enabled(windows, true);
     state.status = if field == PresetField::Notes {
         "备注已聚焦；Enter换行，Ctrl+Enter/Tab提交，Ctrl+A全选，Ctrl+V粘贴，Esc放弃本次输入"
     } else {

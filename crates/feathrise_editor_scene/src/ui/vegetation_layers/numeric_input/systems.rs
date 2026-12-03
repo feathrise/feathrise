@@ -7,7 +7,7 @@ use feathrise_editor_ui::{
     NumericInputCommitSource, NumericInputCommitted, NumericInputDisabled, NumericInputScrubConfig,
     NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted,
     NumericInputSetValue, NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle,
-    NumericValue, spawn_numeric_scrub_field,
+    format_numeric_value, spawn_numeric_scrub_field,
 }; // 开箱即用字段拥有完整视觉、输入模型、左右拖和左键单击精确输入。
 
 use crate::authoring::EditorAuthoringSession; // 当前作者草稿、修订、撤销和编译门。
@@ -153,11 +153,12 @@ pub(crate) fn handle_vegetation_numeric_input(
                 editor.status = format!(
                     "{}已精确设为{}；正在编译正式植被结果",
                     marker.0.label(),
-                    display_value(event.value),
+                    format_numeric_value(event.value, marker.0.spec().with_decimals(2)),
                 );
             }
             Ok(false) => {
-                editor.status = format!("{}保持{}", marker.0.label(), display_value(event.value));
+                let value = format_numeric_value(event.value, marker.0.spec().with_decimals(2));
+                editor.status = format!("{}保持{value}", marker.0.label());
             }
             Err(error) => editor.status = error, // 失败不污染草稿、撤销栈或编译修订。
         }
@@ -247,7 +248,7 @@ pub(crate) fn apply_vegetation_numeric_scrub(
                 editor.status = format!(
                     "正在拖动{}：{}；松手后编译一次正式结果",
                     marker.0.label(),
-                    display_value(event.value),
+                    format_numeric_value(event.value, marker.0.spec().with_decimals(2)),
                 ); // 列表文字随草稿Changed即时刷新，正式大图编译仍等待松手。
             }
             Ok(false) => {} // 同一吸附档不重复更新状态或分配快照。
@@ -417,14 +418,5 @@ pub(crate) fn sync_vegetation_numeric_inputs(
                 cancel_edit: true,
             }); // 撤销、重做、切层和规则切换统一走公共外部赋值桥。
         }
-    }
-}
-
-/// 状态栏以紧凑格式显示真实业务值，不把I32冒充浮点。
-fn display_value(value: NumericValue) -> String {
-    match value {
-        NumericValue::U32(value) => value.to_string(),
-        NumericValue::I32(value) => value.to_string(),
-        NumericValue::F32(value) => format!("{value:.2}"),
     }
 }

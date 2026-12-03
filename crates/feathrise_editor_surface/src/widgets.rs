@@ -2,8 +2,8 @@
 
 use feathrise_editor_ui::{
     InteractionButton, NumericInputDisabled, NumericInputScrubConfig, NumericInputScrubSettingsKey,
-    NumericInputSpec, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
-    metrics as ui_metrics, spawn_localized_numeric_scrub_field,
+    NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
+    exact_float_input_spec, metrics as ui_metrics, spawn_localized_numeric_scrub_field,
 };
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter};
@@ -236,7 +236,7 @@ pub(super) fn numeric_field(
         NumericScrubFieldOptions::new(
             label, unit, NumericValue::F32(value),
             // 拖动在字段范围内。文本越界由草稿验证拒绝，避免悄悄钳制精确输入。
-            NumericInputSpec::f32_exact().with_replace_on_first_key(true),
+            exact_float_input_spec().with_replace_on_first_key(true),
             scrub,
         )
         .with_style(NumericScrubFieldStyle {
@@ -263,19 +263,6 @@ pub(super) fn numeric_field(
             // 延用已落盘的平铺灵敏度键，不用旧业务组件接收输入。
             key.0 = key.0.replacen("::SurfaceNumericInput/", "::SurfaceTileMetersInput/", 1);
         });
-    }
-}
-
-// 公开锁仍固定 SDK 0.3.0，旧 SDK 使用原公用控件的六位小数规格。
-// 含完整精度的 SDK 优先解析同名固有构造器，更新公开锁后即可移除此兼容入口。
-#[allow(dead_code)]
-trait PublishedNumericInputSpec {
-    fn f32_exact() -> Self;
-}
-
-impl PublishedNumericInputSpec for NumericInputSpec {
-    fn f32_exact() -> Self {
-        Self::f32(6)
     }
 }
 

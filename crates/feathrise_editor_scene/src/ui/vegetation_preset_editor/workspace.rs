@@ -66,6 +66,8 @@ pub(super) fn sync_workspace(
         crate::resources::SceneEditorWorldSession, // 空世界仍可编辑预设，但不展示场景页。
         Option<Res<crate::ui::scene_documents::SceneDocuments>>,
         Option<Res<crate::resources::SceneEditorState>>,
+        Option<Res<feathrise_editor_ui::ActiveNumericInput>>,
+        Option<Res<feathrise_editor_ui::ActiveNumericInputScrub>>,
     ), // 同一SystemParam元组不增加额外实体查询。
     mut scene_pages: Query<
         &mut Node,
@@ -87,7 +89,7 @@ pub(super) fn sync_workspace(
     preview_mounts: crate::ui::asset_preview::AssetPreviewMounts,
 ) {
     let (building_state, surface_extension, mut domains) = shared_content;
-    let (focus, parents, text_inputs, world, scene_documents, scene_editor) = text_focus;
+    let (focus, parents, text_inputs, world, scene_documents, scene_editor, numeric, scrub) = text_focus;
     let scene_active = state.active_tab == PresetWorkspaceTab::Scene;
     for mut node in &mut scene_pages {
         node.display = if scene_active && world.ready() {
@@ -113,16 +115,16 @@ pub(super) fn sync_workspace(
     if cache.revision == state.ui_revision {
         return; // 稳定帧不重建任何标签、文字或字段实体。
     }
+    let numeric_focus = matches!(state.active_tab, PresetWorkspaceTab::Vegetation(_))
+        .then(|| numeric.as_ref().and_then(|input| input.entity)
+            .or_else(|| scrub.as_ref().and_then(|input| input.entity)))
+        .flatten();
     if cache.active_tab == Some(state.active_tab)
-        && focus.get().is_some_and(|entity| {
-            text_inputs.contains(entity)
-                && parents
-                    .iter_ancestors(entity)
-                    .any(|parent| parent == editor_host)
-        })
+        && (focus.get().filter(|entity| text_inputs.contains(*entity))
+            .into_iter().chain(numeric_focus)
+            .any(|entity| parents.iter_ancestors(entity).any(|parent| parent == editor_host)))
     {
-        // 同页输入期间保留真实编辑器实体。
-        return; // 延缓标签/摘要修订，组合、选区、光标与在途粘贴均不被销毁。
+        return; // 同页输入期间保留官方文本焦点和公共数值框的精确编辑或拖动捕获。
     } // 换页或明确失焦后再采用最新修订。
     cache.active_tab = Some(state.active_tab); // 新动态页的身份。
     cache.revision = state.ui_revision;

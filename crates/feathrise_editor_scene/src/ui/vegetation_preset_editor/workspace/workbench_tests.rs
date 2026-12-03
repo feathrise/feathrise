@@ -1,6 +1,6 @@
 //! 植被工作台的真实中文字体布局、当前LOD/部件预算与输入保护回归；不写作者文件或启动GPU。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted, NumericInputConfig, NumericValue, UiInteraction};
 use super::super::{components::*, interaction, presentation, types::*};
 use super::spawn_editor;
 use crate::resources::SceneEditorState;
@@ -363,6 +363,18 @@ fn nine_sections_fit_real_chinese_font_width_scale_and_dpi_without_author_change
                             _ => {}
                         }
                     }
+                    for (field, _, computed, transform) in world
+                        .query::<(&PresetNumericField, &NumericInputConfig, &ComputedNode, &UiGlobalTransform)>()
+                        .iter(world)
+                    {
+                        assert!(!fields.contains(&field.0), "重复创建字段{:?}", field.0);
+                        fields.push(field.0);
+                        assert!(!field.0.accepts_text());
+                        assert!(computed.size().y >= 24.0 * scale * dpi - 1.01);
+                        assert!(computed.size().x > 0.0 && computed.size().x <= host_width + 1.01);
+                        assert!(transform.translation.x - computed.size().x * 0.5 >= host_center - host_width * 0.5 - 1.01);
+                        assert!(transform.translation.x + computed.size().x * 0.5 <= host_center + host_width * 0.5 + 1.01);
+                    }
                     assert_eq!(nav_count, if blade { 5 } else { 4 });
                     assert!(!fields.is_empty());
                     assert_eq!(
@@ -441,7 +453,7 @@ fn single_line_inputs_center_their_line_instead_of_stretching_to_control_height(
                 assert_eq!(
                     editable_count,
                     if section == PresetEditorSection::Basics {
-                        1
+                        1 + usize::from(PresetField::Seed.accepts_text())
                     } else {
                         2
                     }
@@ -449,6 +461,12 @@ fn single_line_inputs_center_their_line_instead_of_stretching_to_control_height(
             }
         }
     }
+}
+
+fn field_ids(world: &mut World) -> Vec<PresetField> {
+    let mut fields: Vec<_> = world.query::<&PresetEditorFieldButton>().iter(world).map(|field| field.0).collect();
+    fields.extend(world.query::<&PresetNumericField>().iter(world).map(|field| field.0));
+    fields
 }
 
 #[test]
@@ -464,11 +482,7 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
             draft.selected_lod = selected;
             let (mut app, _) = page(760.0, 1.0, 1.0, state);
             let world = app.world_mut();
-            let fields: Vec<_> = world
-                .query::<&PresetEditorFieldButton>()
-                .iter(world)
-                .map(|marker| marker.0)
-                .collect();
+            let fields = field_ids(world);
             assert_eq!(fields.len(), 10);
             assert!(fields.iter().all(
                 |field| matches!(field, PresetField::BladeLod { lod, .. } if *lod == selected)
@@ -497,11 +511,7 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
         let before = serde_json::to_string(&draft.descriptor).unwrap();
         let (mut app, _) = page(760.0, 1.0, 1.0, state);
         let world = app.world_mut();
-        let fields: Vec<_> = world
-            .query::<&PresetEditorFieldButton>()
-            .iter(world)
-            .map(|marker| marker.0)
-            .collect();
+        let fields = field_ids(world);
         assert_eq!(fields.len(), 4);
         for field in [
             MeshLodField::StartBegin,
@@ -539,11 +549,7 @@ fn lods_and_mesh_parts_render_only_current_author_fields() {
     draft.selected_part = 10;
     let (mut app, _) = page(360.0, 1.5, 1.0, state);
     let world = app.world_mut();
-    let fields: Vec<_> = world
-        .query::<&PresetEditorFieldButton>()
-        .iter(world)
-        .map(|marker| marker.0)
-        .collect();
+    let fields = field_ids(world);
     assert!(fields.iter().all(|field| matches!(
         field,
         PresetField::MeshPart {
@@ -597,7 +603,7 @@ fn blade_model_and_coverage_use_the_same_responsive_parameters() {
             }
             assert_eq!(world.query::<&EmbeddedPreviewHost>().iter(world).count(),
                 usize::from(mode == BladeLodPreview::Model));
-            assert_eq!(world.query::<&PresetEditorFieldButton>().iter(world).count(), 10);
+            assert_eq!(field_ids(world).len(), 10);
         }
     }
 }
@@ -675,9 +681,10 @@ fn enable_input(app: &mut App) {
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<crate::authoring::EditorAuthoringSession>()
         .add_message::<KeyboardInput>()
+        .add_message::<NumericInputCommitted>()
         .add_systems(
             Update,
-            (interaction::handle_text_input, interaction::handle_buttons)
+            (interaction::handle_text_input, interaction::handle_numeric_input, interaction::handle_buttons)
                 .chain()
                 .before(presentation::sync_panel),
         );
@@ -781,7 +788,7 @@ fn shared_save_dispatches_only_to_the_active_vegetation_tab() {
 }
 
 #[test]
-fn navigation_keeps_invalid_buffer_and_ime_then_commits_latest_official_name() {
+fn numeric_rejection_keeps_the_draft_and_navigation_flushes_latest_official_name() {
     let (mut app, _) = page(
         760.0,
         1.0,
@@ -789,23 +796,18 @@ fn navigation_keeps_invalid_buffer_and_ime_then_commits_latest_official_name() {
         state(true, PresetEditorSection::Basics, true),
     );
     enable_input(&mut app);
-    {
-        let mut state = app
-            .world_mut()
-            .resource_mut::<VegetationPresetEditorState>();
-        state.active_field = Some(PresetField::ResolutionX);
-        state.input_buffer = "-".into();
-    }
-    press(
-        &mut app,
-        PresetEditorAction::SelectSection(PresetEditorSection::BladeLod),
-    );
+    let world = app.world_mut();
+    let entity = world.query::<(Entity, &PresetNumericField)>().iter(world)
+        .find_map(|(entity, field)| (field.0 == PresetField::ResolutionX).then_some(entity)).unwrap();
+    let original = world.resource::<VegetationPresetEditorState>().active_draft().unwrap().descriptor.resolution[0];
+    world.write_message(NumericInputCommitted {
+        entity, value: NumericValue::U32(original), outcome: NumericInputCommitOutcome::Rejected,
+        source: NumericInputCommitSource::Text, changed: false, edited: true,
+    });
+    app.update();
     let state = app.world().resource::<VegetationPresetEditorState>();
-    assert_eq!(
-        state.active_draft().unwrap().section,
-        PresetEditorSection::Basics
-    );
-    assert_eq!(state.input_buffer, "-");
+    assert!(!state.active_draft().unwrap().dirty());
+    assert!(state.status.contains("数值格式无效"));
     let world = app.world_mut();
     let official = world
         .query::<(Entity, &PresetEditorFieldText)>()

@@ -16,6 +16,7 @@ use crate::ui::theme as colors;
 pub(in super::super) fn draft_badge(
     draft: &PresetDraft,
     state: &VegetationPresetEditorState,
+    editing: bool,
 ) -> &'static str {
     if state.write_task.is_some() {
         "保存中…"
@@ -25,7 +26,7 @@ pub(in super::super) fn draft_badge(
         "资产引用处理中"
     } else if state.pending_inspection.is_some() || state.inspection_work.is_some() {
         "资产检查中…"
-    } else if state.active_field.is_some() {
+    } else if editing {
         "字段输入中"
     } else if matches!(draft.mode, PresetDraftMode::Create) {
         "新建 · 未保存"
@@ -88,7 +89,7 @@ pub(super) fn spawn_editor(
                     ));
                     header.spawn((
                         PresetDocumentBadge,
-                        Text::new(draft_badge(draft, state)),
+                        Text::new(draft_badge(draft, state, state.active_field.is_some())),
                         text_font(font, 11.0),
                         TextColor(colors::TEXT_MUTED),
                     ));
