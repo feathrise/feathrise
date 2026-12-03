@@ -36,6 +36,9 @@ enum Phase {
     AwaitAdoption,
     ReopenWire,
     TreeFocus,
+    SelectObjectInfo,
+    OpenObjectInfo,
+    InspectObjectInfo,
 }
 
 pub(super) struct Probe {
@@ -159,10 +162,6 @@ impl Probe {
                     self.phase = Phase::ExpandCubeObject;
                     return Ok(false);
                 }
-                if step == 0 && self.reopen.is_some() {
-                    let Some(fields) = author::object_transform_fields(world)? else { return Ok(false); };
-                    proof["object_has_single_transform_editor"] = json!(fields);
-                }
                 let Some(tree) = author::tree_view(world, scene, &record.id)? else { return Ok(false); };
                 let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else {
                     return Ok(false);
@@ -264,7 +263,38 @@ impl Probe {
                 if self.tree_focus.advance(world, scene, &record, &mut proof["tree_focus"])?
                     && self.capture(world, &record, directory, TREE_FOCUSED, proof)?
                 {
-                    self.phase = Phase::Controls(0);
+                    self.phase = Phase::SelectObjectInfo;
+                }
+            }
+            Phase::SelectObjectInfo => {
+                // 右键聚焦作用于整个摆放。名称行左击才进入该对象的 GLB 来源属性。
+                let Some(view) = scene_format_validation::placement_tree_view(world, scene, &record.id)? else { return Ok(false); };
+                let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else {
+                    return Ok(false);
+                };
+                if click_entity(world, &mut self.tree_click, window, Some(view.row), MouseButton::Left) {
+                    self.phase = Phase::OpenObjectInfo;
+                }
+            }
+            Phase::OpenObjectInfo => {
+                let Some((toggle, fields)) = author::object_transform_fields(world)? else { return Ok(false); };
+                if fields != ["对象信息"] { return Err(format!("对象信息应默认折叠，实际显示 {fields:?}")); }
+                let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else {
+                    return Ok(false);
+                };
+                if click_entity(world, &mut self.tree_click, window, Some(toggle), MouseButton::Left) {
+                    proof["object_info_default_folded"] = json!(true);
+                    self.phase = Phase::InspectObjectInfo;
+                }
+            }
+            Phase::InspectObjectInfo => {
+                let Some((_, fields)) = author::object_transform_fields(world)? else { return Ok(false); };
+                proof["object_info_fields_after_click"] = json!(fields);
+                if fields.iter().any(|text| text == "对象") && fields.iter().any(|text| text == "复制路径") {
+                    if self.capture(world, &record, directory, "cube-object-info-expanded", proof)? {
+                        proof["object_has_single_transform_editor"] = json!(fields);
+                        self.phase = Phase::Controls(0);
+                    }
                 }
             }
         }

@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(index.owner_node(3), Some(1));
         assert!(matches!(rows[4].kind, Kind::Joint));
         assert!(matches!(rows[6].kind, Kind::Skin(1)));
-        for (row, expected) in [(2, "tree_mesh"), (3, "tree_primitive"), (4, "tree_joint"), (6, "tree_skin")] {
+        for (row, expected) in [(1, "tree_object"), (2, "tree_mesh"), (3, "tree_primitive"), (4, "tree_joint"), (6, "tree_skin")] {
             assert_eq!(index.row_icon(&rows[row], false), format!("icons/editor/{expected}.png"));
         }
     }
@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(index.row_icon(folder, false), "icons/editor/tree_folder.png");
         assert_eq!(index.row_icon(folder, true), "icons/editor/tree_root.png");
         let node = index.node_row(1).and_then(|raw| index.get(raw)).unwrap();
-        assert_eq!(index.row_icon(node, true), "icons/editor/tool_transform.png");
+        assert_eq!(index.row_icon(node, true), "icons/editor/tree_object.png");
         for (kind, expected) in [
             (Kind::LooseNodes, "tree_loose_nodes"),
             (Kind::LooseAssets, "tree_loose_assets"),

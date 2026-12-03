@@ -61,6 +61,11 @@ fn layout_app_with(payload: &str, configure: impl FnOnce(&mut App)) -> (App, Ent
         TextInputPlugin,
         ScrollbarPlugin,
     ))
+    .add_plugins((
+        feathrise_editor_ui::EditorScrollbarPlugin,
+        bevy::mesh::MeshPlugin,
+        bevy::camera::visibility::VisibilityPlugin,
+    ))
     .init_asset::<Image>()
     .init_asset::<bevy::image::TextureAtlasLayout>()
     .add_message::<bevy::window::Ime>()
@@ -185,11 +190,12 @@ fn scroll_range(app: &App, pane: Entity) -> Vec2 {
 }
 
 fn scrollbar(app: &mut App, orientation: ControlOrientation) -> (Entity, Entity) {
+    let pane = entity::<LogScroll>(app);
     let world = app.world_mut();
     let track = world
         .query::<(Entity, &Scrollbar)>()
         .iter(world)
-        .find(|(_, bar)| bar.orientation == orientation)
+        .find(|(_, bar)| bar.target == pane && bar.orientation == orientation)
         .unwrap()
         .0;
     let thumb = app
@@ -341,7 +347,6 @@ fn export_failure_keeps_settings_and_terminal_scroll_separate_without_empty_tail
     use bevy::{input::mouse::{MouseScrollUnit, MouseWheel}, ui::RelativeCursorPosition};
     let error = format!("工程构建失败：\n{}", "SDK 不支持 embedded_assets；请检查工程依赖。\n".repeat(36));
     let (mut app, window, camera) = layout_app_with("", |app| {
-        app.add_plugins((bevy::mesh::MeshPlugin, bevy::camera::visibility::VisibilityPlugin));
         // 只安装生产导出插件，不发送构建请求；失败内容用于布局，不伪造导出成功回执。
         let root = std::path::PathBuf::from("unused-owned-layout-project");
         let context = crate::project::ProjectContext { root:root.clone(), id:"layout".into(), name:"布局夹具".into(),
@@ -450,16 +455,12 @@ fn native_scrollbars_cover_full_history_without_laying_out_more_than_64_rows() {
         app.world().resource::<ProjectLogState>().row_count(),
         rows.len()
     );
-    for orientation in [ControlOrientation::Vertical, ControlOrientation::Horizontal] {
-        let (track, thumb) = scrollbar(&mut app, orientation);
-        assert!(bounds(&app, track).size().min_element() > 0.0);
-        assert!(bounds(&app, thumb).size().min_element() > 0.0);
-        assert!(
-            app.world().get::<Node>(thumb).is_none(),
-            "原生滑块不能被Node尺寸覆盖"
-        );
-        assert_eq!(app.world().get::<Scrollbar>(track).unwrap().target, pane);
-    }
+    let (track, thumb) = scrollbar(&mut app, ControlOrientation::Vertical);
+    assert!(bounds(&app, track).size().min_element() > 0.0);
+    assert!(bounds(&app, thumb).size().min_element() > 0.0);
+    assert!(app.world().get::<Node>(thumb).is_none(), "原生滑块不能被Node尺寸覆盖");
+    let (horizontal, _) = scrollbar(&mut app, ControlOrientation::Horizontal);
+    assert_eq!(app.world().get::<Node>(horizontal).unwrap().display, Display::None, "短行无需横向轨道");
     assert!(
         scroll_range(&app, pane).y > 1000.0,
         "滚动范围必须覆盖完整历史，而非只覆盖可见页"
@@ -647,9 +648,10 @@ fn default_soft_wrap_hides_horizontal_bar_and_preserves_native_selection_when_to
     let pane = entity::<LogScroll>(&mut app);
     let body = entity::<LogBody>(&mut app);
     let display = entity::<LogDisplay>(&mut app);
-    let (horizontal, thumb) = scrollbar(&mut app, ControlOrientation::Horizontal);
     assert!(app.world().resource::<ProjectLogState>().wrap, "首次打开默认软换行");
-    assert_eq!(app.world().get::<Node>(horizontal).unwrap().display, Display::None);
+    let world = app.world_mut();
+    assert!(world.query::<(&Scrollbar, &Node)>().iter(world).all(|(bar, node)|
+        bar.target != pane || bar.orientation != ControlOrientation::Horizontal || node.display == Display::None));
     assert!(scroll_range(&app, pane).x <= 1.1, "换行时不能保留隐藏的横向溢出范围");
     assert_eq!(app.world().get::<ScrollPosition>(pane).unwrap().x, 0.);
     let layout = app.world().get::<TextLayoutInfo>(body).unwrap();
@@ -680,6 +682,7 @@ fn default_soft_wrap_hides_horizontal_bar_and_preserves_native_selection_when_to
 
     toggle_wrap(&mut app);
     assert!(!app.world().resource::<ProjectLogState>().wrap);
+    let (horizontal, thumb) = scrollbar(&mut app, ControlOrientation::Horizontal);
     assert_eq!(app.world().get::<Node>(horizontal).unwrap().display, Display::Flex);
     assert!(scroll_range(&app, pane).x > 200.);
     assert_eq!(app.world().resource::<ProjectLogState>().copy_text(false), selected);

@@ -88,7 +88,7 @@ pub(crate) fn install(app: &mut App) {
             .after(bevy::ui::UiSystems::PostLayout).after(bevy::transform::TransformSystems::Propagate));
 }
 
-/// 内层行池已绑定新行后，再在外层场景树中露出它；热更、展开和后续手动滚动不再追踪。
+/// 行池绑定新建行后，按真实布局完成滚动定位。后续热更和手动滚动不再追踪。
 pub(super) fn reveal_created_row(
     mut browser: ResMut<EditorGltfBrowserState>,
     mut tree: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<crate::ui::scene_inspector::InspectorTree>>,

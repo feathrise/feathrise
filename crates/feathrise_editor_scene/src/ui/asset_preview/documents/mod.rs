@@ -86,6 +86,7 @@ pub(super) fn install(app: &mut App) {
     app.init_resource::<DocumentState>()
         .init_resource::<resources::DocumentInputs>()
         .init_resource::<resources::PreviewRenderState>()
+        .add_observer(native::preserve_view_on_focus_lost)
         .add_systems(
             Update,
             commands::bind

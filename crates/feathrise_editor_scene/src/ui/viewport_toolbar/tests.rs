@@ -20,12 +20,15 @@ use bevy::ui::{
     update::propagate_ui_target_cameras,
 };
 use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, EditorUiPlugin, EditorUiSystemSet,
+    ActiveNumericInput, ActiveNumericInputScrub, EditorScrollArea, EditorUiPlugin, EditorUiSystemSet,
     NumericInputConfig, NumericInputDisabled, NumericInputDisplayText, NumericInputEditState,
     NumericInputProgressFill, NumericInputScrubConfig, NumericInputScrubSensitivityText,
     NumericInputValue, NumericValue,
 };
 use feathrise_editor_core::EditorSettings;
+use bevy::ui_widgets::{Scrollbar, ScrollbarPlugin};
+
+const COLLAPSED_HEIGHT: f32 = 32.0 + EditorScrollArea::THICKNESS;
 
 #[derive(Component)]
 struct TestViewport;
@@ -41,6 +44,11 @@ fn tick(app: &mut App) {
 }
 
 fn page(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool) -> App {
+    page_with_input(width, scale, dpi, tool, domain_brush, false)
+}
+
+fn page_with_input(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool, window_input: bool) -> App {
+    let physical_size = if window_input { UVec2::new(width as u32, 1200) } else { UVec2::new(4096, 2160) };
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -53,7 +61,31 @@ fn page(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool) 
         bevy::transform::TransformPlugin,
         bevy::mesh::MeshPlugin,
         bevy::camera::visibility::VisibilityPlugin, // 复用真实层级显隐传播，否则无GPU夹具的InheritedVisibility始终为false。
+        ScrollbarPlugin,
     ));
+    if window_input {
+        app.add_plugins((
+            bevy::input::InputPlugin,
+            bevy::picking::input::PointerInputPlugin,
+            bevy::picking::PickingPlugin,
+            bevy::picking::InteractionPlugin,
+            bevy::ui::UiPlugin,
+        ))
+        .add_message::<bevy::window::WindowEvent>()
+        .add_message::<bevy::window::CursorMoved>()
+        .init_asset::<Image>()
+        .init_asset::<bevy::image::TextureAtlasLayout>()
+        .init_resource::<SceneEditorNumericScrubMouseGuard>()
+        .add_systems(Update, crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard
+            .after(EditorUiSystemSet::NumericInput));
+        let mut window = Window { resolution: (physical_size.x, physical_size.y).into(), focused: true, ..default() };
+        window.resolution.set_scale_factor_override(Some(dpi));
+        app.world_mut().spawn((window, bevy::window::PrimaryWindow));
+        super::wrapping::install(&mut app);
+    } else {
+        install_test_layout(&mut app);
+        app.add_systems(Startup, viewport_toolbar.spawn());
+    }
     app.init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_plugins(EditorUiPlugin)
@@ -66,14 +98,100 @@ fn page(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool) 
         .init_resource::<EditorSettings>()
         .init_resource::<BrushNumericInputState>()
         .init_resource::<EditorAuthoringSession>()
-        .init_resource::<UiSurface>()
         .insert_resource(UiScale(scale));
-    app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(
-        PostUpdate,
-    ));
-    app.add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(
-        PostUpdate,
-    ));
+    app.add_systems(
+        Update,
+        (
+            configure_brush_slider_focus,
+            handle_brush_numeric_inputs,
+            sync_brush_sliders,
+            crate::ui::actions::sync_editor_action_button_styles,
+            super::presentation::sync,
+            crate::viewport::snapping::sync_buttons,
+        )
+            .chain()
+            .after(EditorUiSystemSet::NumericInput),
+    );
+    let font = app
+        .world_mut()
+        .resource_mut::<Assets<Font>>()
+        .add(Font::from_bytes(
+            feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
+        ));
+    let camera = app.world_mut().spawn((
+        Camera2d,
+        Camera {
+            computed: ComputedCameraValues {
+                target_info: Some(RenderTargetInfo {
+                    physical_size,
+                    scale_factor: dpi,
+                }),
+                ..default()
+            },
+            viewport: Some(Viewport {
+                physical_size,
+                ..default()
+            }),
+            ..default()
+        },
+    )).id();
+    tick(&mut app);
+    let world = app.world_mut();
+    let canvas = if window_input {
+        // 完整工作台提供实际工具栏祖先、兄弟面板和层叠顺序，命中不能用孤立字段矩形代替。
+        let root = world.spawn_scene(crate::ui::scene::scene_editor_scene(
+            &crate::ui::sidebars::test_document_scenes(),
+            &feathrise_editor_weights::scenes(),
+            &feathrise_editor_animation::scenes(),
+            false,
+        )).unwrap().id();
+        world.entity_mut(root).insert(bevy::ui::UiTargetCamera(camera));
+        world.get_mut::<Node>(root).unwrap().display = Display::Flex;
+        world.query::<(Entity, &crate::viewport::components::ViewportCanvas)>()
+            .iter(world).find(|(_, canvas)| canvas.0 == crate::viewport::components::ViewportHost::Scene)
+            .unwrap().0
+    } else {
+        let toolbar = world
+            .query_filtered::<Entity, With<ViewportToolbar>>()
+            .single(world)
+            .unwrap();
+        let host = world
+            .spawn(Node {
+                width: Val::Px(width / (scale * dpi)),
+                height: Val::Px(500.0 / (scale * dpi)),
+                min_width: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            }).id();
+        let shell = world.get::<ChildOf>(toolbar).unwrap().parent();
+        world.entity_mut(shell).insert(ChildOf(host));
+        world.spawn((
+            Node {
+                width: Val::Percent(100.0),
+                min_height: Val::Px(0.0),
+                flex_grow: 1.0,
+                ..default()
+            },
+            ChildOf(host),
+        )).id()
+    };
+    world.entity_mut(canvas).insert(TestViewport);
+    // 同步装载真实中文字体，避免异步字体就绪速度掩盖窄窗字宽；不替换生产节点。
+    for mut text_font in world.query::<&mut TextFont>().iter_mut(world) {
+        text_font.font = font.clone().into();
+    }
+    for _ in 0..4 {
+        tick(&mut app);
+    }
+    app
+}
+
+fn install_test_layout(app: &mut App) {
+    // 直接驱动控件三态的现有用例只跑排版。窗口输入用例通过 UiPlugin 生成真实命中栈。
+    app.init_resource::<UiSurface>();
+    app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate));
+    app.add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate));
     app.configure_sets(
         PostUpdate,
         PropagateSet::<ComputedUiTargetCamera>::default()
@@ -95,79 +213,6 @@ fn page(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_brush: bool) 
         )
             .chain(),
     );
-    app.add_systems(Startup, viewport_toolbar.spawn());
-    app.add_systems(
-        Update,
-        (
-            configure_brush_slider_focus,
-            handle_brush_numeric_inputs,
-            sync_brush_sliders,
-            crate::ui::actions::sync_editor_action_button_styles,
-            super::presentation::sync,
-            crate::viewport::snapping::sync_buttons,
-        )
-            .chain()
-            .after(EditorUiSystemSet::NumericInput),
-    );
-    let font = app
-        .world_mut()
-        .resource_mut::<Assets<Font>>()
-        .add(Font::from_bytes(
-            feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
-        ));
-    app.world_mut().spawn((
-        Camera2d,
-        Camera {
-            computed: ComputedCameraValues {
-                target_info: Some(RenderTargetInfo {
-                    physical_size: UVec2::new(4096, 2160),
-                    scale_factor: dpi,
-                }),
-                ..default()
-            },
-            viewport: Some(Viewport {
-                physical_size: UVec2::new(4096, 2160),
-                ..default()
-            }),
-            ..default()
-        },
-    ));
-    tick(&mut app);
-    let world = app.world_mut();
-    let toolbar = world
-        .query_filtered::<Entity, With<ViewportToolbar>>()
-        .single(world)
-        .unwrap();
-    let host = world
-        .spawn(Node {
-            width: Val::Px(width / (scale * dpi)),
-            height: Val::Px(500.0 / (scale * dpi)),
-            min_width: Val::Px(0.0),
-            min_height: Val::Px(0.0),
-            flex_direction: FlexDirection::Column,
-            ..default()
-        })
-        .id();
-    let shell = world.get::<ChildOf>(toolbar).unwrap().parent();
-    world.entity_mut(shell).insert(ChildOf(host));
-    world.spawn((
-        TestViewport,
-        Node {
-            width: Val::Percent(100.0),
-            min_height: Val::Px(0.0),
-            flex_grow: 1.0,
-            ..default()
-        },
-        ChildOf(host),
-    ));
-    // 同步装载真实中文字体，避免异步字体就绪速度掩盖窄窗字宽；不替换生产节点。
-    for mut text_font in world.query::<&mut TextFont>().iter_mut(world) {
-        text_font.font = font.clone().into();
-    }
-    for _ in 0..4 {
-        tick(&mut app);
-    }
-    app
 }
 
 fn roots(app: &mut App) -> Vec<(SceneEditorBrushSliderKind, Entity)> {
@@ -290,10 +335,12 @@ fn toolbar_keeps_one_row_with_real_chinese_font_scale_and_dpi() {
             let controls = roots(&mut app);
             assert_eq!(controls.len(), 4);
             let world = app.world_mut();
-            let toolbar = world.query_filtered::<(&Node, &ComputedNode, &UiGlobalTransform), With<ViewportToolbar>>().single(world).unwrap();
-            assert_eq!(toolbar.0.height, Val::Px(32.0));
+            let toolbar = world.query_filtered::<(&Node, &ComputedNode, &UiGlobalTransform, Entity), With<ViewportToolbar>>().single(world).unwrap();
+            assert_eq!(toolbar.0.min_height, Val::Px(COLLAPSED_HEIGHT));
             assert_eq!(toolbar.0.overflow, Overflow::scroll_x());
-            assert!((toolbar.1.size().y - 32.0 * scale * dpi).abs() <= 1.01);
+            assert!((toolbar.1.size().y - COLLAPSED_HEIGHT * scale * dpi).abs() <= 1.01);
+            let row = toolbar.3;
+            let overflowing = toolbar.1.content_size().x > toolbar.1.size().x + 0.5;
             let toolbar_left = toolbar.2.translation.x - toolbar.1.size().x * 0.5;
             let toolbar_bottom = toolbar.2.translation.y + toolbar.1.size().y * 0.5;
             let toolbar_content_right =
@@ -346,7 +393,15 @@ fn toolbar_keeps_one_row_with_real_chinese_font_scale_and_dpi() {
                         >= views_content_right + 8.0 * scale * dpi - 1.01
                 );
             }
-            assert!((toolbar_bottom - views_bottom - 6.0 * scale * dpi).abs() <= 1.01);
+            assert!((toolbar_bottom - views_bottom - (COLLAPSED_HEIGHT - 26.0) * scale * dpi).abs() <= 1.01);
+            let (track, layout, transform) = world.query::<(&Scrollbar, &Node, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world).find_map(|(track, node, layout, transform)| (track.target == row).then_some((node, layout, transform))).unwrap();
+            assert_eq!(track.display == Display::Flex, overflowing);
+            if overflowing {
+                let track_top = transform.translation.y - layout.size().y * 0.5;
+                assert!(track_top >= views_bottom - 1.01, "滚动条不能遮住工具按钮");
+                assert!(track_top + layout.size().y <= toolbar_bottom + 1.01);
+            }
             assert_eq!(
                 world
                     .query_filtered::<Entity, With<ViewportToolbarScroll>>()
@@ -639,6 +694,89 @@ fn viewport_geometry(app: &mut App) -> (Vec2, Vec2) {
 }
 
 #[test]
+fn brush_toolbar_window_input_adjusts_surface_sculpt_and_vegetation() {
+    use bevy::{input::{ButtonState, mouse::MouseButtonInput}, window::{CursorMoved, PrimaryWindow, WindowEvent}};
+    use feathrise_editor_core::SceneEditorScrubField;
+
+    for tool in [EditorTool::Surface, EditorTool::Raise, EditorTool::Vegetation] {
+        let mut app = page_with_input(1800.0, 1.25, 1.5, tool, false, true);
+        let controls = roots(&mut app);
+        let world = app.world_mut();
+        let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).unwrap();
+        let shell = world.query::<(&ViewportToolbarShell, &Children)>().iter(world)
+            .find(|(shell, _)| shell.0 == crate::viewport::components::ViewportHost::Scene).unwrap().1;
+        let toolbar = shell.iter().find(|&entity| world.get::<ViewportToolbarScroll>(entity).is_some()).unwrap();
+        let expand = shell.iter().find(|&entity| world.get::<ViewportToolbarExpandButton>(entity).is_some()).unwrap();
+        let mut editor = world.resource_mut::<SceneEditorState>();
+        editor.brush_radius = 24.0;
+        editor.brush_strength = 0.35;
+        for _ in 0..3 { tick(&mut app); }
+        let move_to = |app: &mut App, point: Vec2| {
+            let world = app.world_mut();
+            let mut state = world.get_mut::<Window>(window).unwrap();
+            state.set_physical_cursor_position(Some(point.round().as_dvec2()));
+            let event = CursorMoved { window, position: state.cursor_position().unwrap(), delta: None };
+            world.write_message(event.clone());
+            world.write_message(WindowEvent::CursorMoved(event));
+            tick(app);
+        };
+        let mouse = |app: &mut App, button, state| {
+            let event = MouseButtonInput { window, button, state };
+            app.world_mut().write_message(event);
+            app.world_mut().write_message(WindowEvent::MouseButtonInput(event));
+            tick(app);
+        };
+        let value = |app: &App, kind| {
+            let editor = app.world().resource::<SceneEditorState>();
+            if kind == SceneEditorBrushSliderKind::Radius { editor.brush_radius } else { editor.brush_strength }
+        };
+        let expand_center = app.world().get::<UiGlobalTransform>(expand).unwrap().translation;
+        move_to(&mut app, expand_center);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        tick(&mut app);
+        assert_eq!(app.world().get::<Node>(toolbar).unwrap().flex_wrap, FlexWrap::Wrap);
+        let canvas_y = viewport_geometry(&mut app).1.y;
+        for (kind, field, expected) in [
+            (SceneEditorBrushSliderKind::Radius, SceneEditorScrubField::BrushRadius, 48.0),
+            (SceneEditorBrushSliderKind::Strength, SceneEditorScrubField::BrushStrength, 0.83),
+        ] {
+            let root = controls.iter().find(|(key, _)| *key == kind).unwrap().1;
+            let center = app.world().get::<UiGlobalTransform>(root).unwrap().translation.round();
+            move_to(&mut app, center);
+            mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            assert_eq!(app.world().resource::<ActiveNumericInputScrub>().entity, Some(root),
+                "{tool:?} {kind:?} 左键应捕获原数值控件");
+            // 指针离开工具栏进入画布也应继续调整，场景输入门必须持有到整笔释放。
+            move_to(&mut app, Vec2::new(center.x + 48.0, canvas_y));
+            assert_eq!(value(&app, kind), expected, "{tool:?} {kind:?}");
+            mouse(&mut app, MouseButton::Left, ButtonState::Released);
+            assert_eq!(value(&app, kind), expected);
+            assert!(app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+            tick(&mut app);
+            assert!(!app.world().resource::<SceneEditorNumericScrubMouseGuard>().blocked());
+
+            let sensitivity = |app: &App| app.world().resource::<EditorSettings>().scene_editor_scrub_sensitivities.get(field);
+            let before = sensitivity(&app);
+            move_to(&mut app, center);
+            mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+            move_to(&mut app, center + Vec2::X * 48.0);
+            assert_eq!(value(&app, kind), expected);
+            assert_eq!(sensitivity(&app), before);
+            mouse(&mut app, MouseButton::Right, ButtonState::Released);
+            assert_eq!(sensitivity(&app), before * 2.0);
+            tick(&mut app);
+
+            move_to(&mut app, center);
+            mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            mouse(&mut app, MouseButton::Left, ButtonState::Released);
+            assert_eq!(app.world().resource::<ActiveNumericInput>().entity, Some(root));
+            assert_eq!(value(&app, kind), expected);
+        }
+    }
+}
+
+#[test]
 fn every_tool_switch_preserves_toolbar_height_and_scene_rectangle() {
     for (width, scale, dpi) in [240.0, 360.0, 760.0, 1200.0]
         .into_iter()
@@ -682,7 +820,7 @@ fn every_tool_switch_preserves_toolbar_height_and_scene_rectangle() {
                     .unwrap()
                     .size()
                     .y;
-                assert!((height - 32.0 * scale * dpi).abs() <= 1.01);
+                assert!((height - COLLAPSED_HEIGHT * scale * dpi).abs() <= 1.01);
             }
         }
     }
@@ -856,7 +994,7 @@ fn single_row_scrolls_to_last_controls_and_consumes_wheel_during_numeric_capture
             .display,
         Display::None
     );
-    assert!((world.get::<ComputedNode>(toolbar).unwrap().size().y - 48.0).abs() <= 1.01); // 当前1.5倍缩放下仍严格是一排32px。
+    assert!((world.get::<ComputedNode>(toolbar).unwrap().size().y - COLLAPSED_HEIGHT * 1.5).abs() <= 1.01);
     assert_eq!(viewport_geometry(&mut app), original);
 }
 

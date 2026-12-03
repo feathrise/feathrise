@@ -221,6 +221,7 @@ fn page(width: f32, scale: f32, dpi: f32, state: VegetationPresetEditorState) ->
 
 #[test]
 fn shared_scene_and_file_tabs_stay_at_workspace_top_across_active_contexts() {
+    use bevy::ui_widgets::{Scrollbar, ScrollbarPlugin};
     use crate::components::{SceneEditorPresetTabScroll, SceneEditorViewport};
     use feathrise_editor_documents_model::components::{DocumentAction, DocumentCenterHost};
     for scale in [1.0, 1.5] {
@@ -228,11 +229,18 @@ fn shared_scene_and_file_tabs_stay_at_workspace_top_across_active_contexts() {
         let font = app.world_mut().query::<&TextFont>().iter(app.world()).next().unwrap().font.clone();
         app.world_mut().entity_mut(old_host).despawn();
         app.world_mut().resource_mut::<VegetationPresetEditorState>().tabs.clear();
-        app.add_plugins(bevy::scene::ScenePlugin); // 原表单夹具只走Commands；正式BSN壳还需ScenePatch资产资源。
+        // 原表单夹具只走 Commands，正式标签壳还需 BSN 与共享原生轨道。
+        app.add_plugins((
+            bevy::scene::ScenePlugin,
+            bevy::mesh::MeshPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            ScrollbarPlugin,
+            feathrise_editor_ui::EditorScrollbarPlugin,
+        ));
         let root = app.world_mut().spawn_scene(crate::ui::scene::viewport_panel(&feathrise_editor_documents::scenes())).unwrap().id();
         {
             let mut node = app.world_mut().get_mut::<Node>(root).unwrap();
-            node.width = px(400); node.min_width = px(0); node.height = px(120);
+            node.width = px(300); node.min_width = px(0); node.height = px(120);
         }
         super::install_workspace_tab_fixture(&mut app);
         let mut tab_host = None;
@@ -248,10 +256,15 @@ fn shared_scene_and_file_tabs_stay_at_workspace_top_across_active_contexts() {
             let bar_bottom = bar_transform.translation.y + bar.size().y * 0.5;
             let root_top = world.get::<UiGlobalTransform>(root).unwrap().translation.y - world.get::<ComputedNode>(root).unwrap().size().y * 0.5;
             assert!((bar_top - root_top).abs() < 1.1, "标签必须位于中央工作区顶部");
-            assert!((bar.size().y - 28.0 * scale).abs() < 1.1, "场景/文件切换不能压缩28px公共行");
             assert_eq!(world.get::<ChildOf>(bar_entity).unwrap().parent(), root);
             let host = world.query_filtered::<Entity, With<SceneEditorPresetTabScroll>>().single(world).unwrap();
             assert_eq!(*tab_host.get_or_insert(host), host, "切换正文不得替换横滚容器");
+            let (track, layout, transform) = world.query::<(&Scrollbar, &Node, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world).find_map(|(track, node, layout, transform)| (track.target == host).then_some((node, layout, transform))).unwrap();
+            assert_eq!(track.display, Display::Flex, "窄中央工作区应可用公共横条查看后面的标签");
+            let track_top = transform.translation.y - layout.size().y * 0.5;
+            assert!(track_top >= bar_top + 28.0 * scale - 1.1, "横条不能遮住标签或关闭键");
+            assert!(track_top + layout.size().y <= bar_bottom + 1.1);
             let labels = world.query::<&Text>().iter(world).map(|text| text.0.clone()).collect::<Vec<_>>();
             for label in ["测试场景 a", "测试场景 b*", "文档 · 工作台配置.json *", "文档 · 编辑说明.md"] {
                 assert!(labels.iter().any(|text| text == label), "公共栏缺少真实标签：{label}");

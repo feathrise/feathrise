@@ -36,6 +36,7 @@ pub struct DocumentMinimapLabel;
 pub struct DocumentScrollState {
     pub generation: Option<bevy::text::EditableTextGeneration>,
     pub focused: bool,
+    pub viewport_size: Vec2,
     pub preserved: Option<Vec2>,
     pub restore: Option<Vec2>, // 切回文件的首帧在原生光标跟随后恢复该文件自己的手动视区。
 }

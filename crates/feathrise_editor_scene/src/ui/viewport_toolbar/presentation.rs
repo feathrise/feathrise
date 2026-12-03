@@ -3,12 +3,12 @@
 use bevy::{prelude::*, ui::InteractionDisabled};
 use feathrise_editor_ui::UiInteraction;
 
-use super::components::{ViewportAssetZoomControls, ViewportToolbarShell};
+use super::components::ViewportToolbarShell;
 use crate::{
     components::SceneEditorActionButton,
     types::{EditorAction, EditorView},
     ui::{action_availability::EditorActionInputs, asset_preview::{AssetPreviewState, AssetPreviewWorkspace},
-        asset_preview::types::{AssetPreviewContent, AssetPreviewPhase},
+        asset_preview::types::AssetPreviewContent,
         theme as colors, vegetation_preset_editor::VegetationPresetEditorState},
     viewport::{components::ViewportHost, context::Views},
 };
@@ -21,7 +21,6 @@ pub(super) fn sync(
     workspace: Option<Res<VegetationPresetEditorState>>,
     preview: Option<Res<AssetPreviewState>>,
     mut shells: Query<(&ViewportToolbarShell, &mut Node)>,
-    mut zoom_controls: Query<&mut Node, (With<ViewportAssetZoomControls>, Without<ViewportToolbarShell>)>,
     mut buttons: Query<(Entity, &ViewportHost, &SceneEditorActionButton, &UiInteraction,
         Has<InteractionDisabled>, &Children, &mut BackgroundColor, &mut BorderColor)>,
     mut captions: Query<&mut TextColor>,
@@ -34,19 +33,10 @@ pub(super) fn sync(
         || central_path.is_none() && preview.as_ref().is_some_and(|preview| {
             // 领域组合根可以没有文件路径，仍然使用同一模型画布和工具栏。
             preview.external_preview.is_some()
-                && matches!(preview.content, crate::ui::asset_preview::types::AssetPreviewContent::Model { .. })
+                && matches!(preview.content, AssetPreviewContent::Model { .. })
         });
     for (shell, mut node) in &mut shells {
         let display = if shell.0 == ViewportHost::Scene || show_asset { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-    }
-    let central_model_ready = central_path.is_some() && preview.as_ref().is_some_and(|preview|
-        preview.selected_path.as_deref() == central_path && preview.render_visible
-            && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }))
-        && media.as_ref().is_some_and(|media| !media.restore_view);
-    for mut node in &mut zoom_controls {
-        // 只有原画布已迁入当前模型标签才显示这组按钮，侧栏预览仍在原位置导航。
-        let display = if central_model_ready { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
     let availability = inputs.snapshot(views.editor(), views.scene_viewport());

@@ -365,8 +365,12 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     if probe.cursor==before.cursor{return Ok(());}
                     let mut expected=before.key.clone();expected.value[0]+=0.25;
                     if probe.cursor!=before.cursor+1||probe.history_len!=before.history_len+1||!probe.dirty||probe.key!=expected{return Err("原动画数值提交没有形成精确一笔历史".into());}
+                    // 释放后历史按钮可能已生效。用独立阶段让窗口点击驱动完成收尾。
+                    state.edited = Some(probe);
+                    state.phase = Phase::ClickUndo;
+                }
+                Phase::ClickUndo => {
                     if click_animation_button(world, &mut state, bridge::AnimationCommand::Undo)? {
-                        state.edited = Some(probe);
                         state.phase = Phase::Undo;
                     }
                 }
@@ -374,8 +378,11 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     let Some(probe)=bridge::animation_probe(world,&source,identity)?else{return Ok(());};
                     let before=state.before.as_ref().unwrap();if probe.cursor!=before.cursor{return Ok(());}
                     if probe.key!=before.key||probe.dirty||probe.history_len!=before.history_len+1{return Err("原动画撤销未恢复完整关键帧及保存点".into());}
+                    state.undone = Some(probe);
+                    state.phase = Phase::ClickRedo;
+                }
+                Phase::ClickRedo => {
                     if click_animation_button(world, &mut state, bridge::AnimationCommand::Redo)? {
-                        state.undone = Some(probe);
                         state.phase = Phase::Redo;
                     }
                 }

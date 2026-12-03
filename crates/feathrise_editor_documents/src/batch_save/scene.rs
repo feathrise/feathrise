@@ -47,7 +47,7 @@ pub(crate) fn report() -> impl Scene {
                 ]
             ]
         --
-            SaveReportScroll RelativeCursorPosition::default() ScrollPosition::default()
+            SaveReportScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             Node { width: percent(100), min_width: px(0), max_height: px(144), overflow: Overflow::scroll_y() }
             Children [
                 SaveReportBody feathrise_editor_ui::PanelStatusText("批量保存详情") feathrise_editor_ui::feedback::GlobalPanelStatus Text("") ~{FocusPolicy::Pass}

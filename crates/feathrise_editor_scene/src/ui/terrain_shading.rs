@@ -166,15 +166,12 @@ fn sync_collision_preview(
     }
 }
 
-/// 两种内容只挂载这一份属性控件，在短窗口中可独立滚动。
+/// 两种内容只挂载这一份属性控件，短窗口由属性正文统一滚动。
 pub(crate) fn terrain_shading_controls() -> impl Scene {
     bsn! {
-        crate::components::SceneEditorRightPanelScroll
-        bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
         Node {
             width: percent(100),
-            min_height: px(0), // 低窗口保持属性页滚动，左侧场景树始终独立。
-            overflow: Overflow::scroll_y(),
+            flex_shrink: 0.0, // 小窗口按完整控件高度计算属性正文的滚动范围。
             flex_direction: FlexDirection::Column, // 标题、按钮与会话提示依次排列。
             row_gap: px(4), // 紧凑场景属性行距。
             padding: UiRect::all(px(6)), // 网格设置与树行保持可读间距。

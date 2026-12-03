@@ -1,10 +1,10 @@
 //! 工程菜单中的关于浮层：共用编辑器对话框外壳，版本取自当前宿主包，输入在关闭释放帧继续隔离。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{EditorScrollArea, UiInteraction};
 use super::{components::*, resources::{AboutState, Presentation}};
 use bevy::{input::mouse::{MouseScrollUnit, MouseWheel}, input_focus::InputFocus, prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
-    ui::{FocusPolicy, RelativeCursorPosition}, ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb},
+    ui::{FocusPolicy, RelativeCursorPosition},
     window::PrimaryWindow};
 use feathrise_editor_scene::workbench::WorkbenchHeader;
 use feathrise_editor_ui::{EditorButtonClick, colors as c};
@@ -61,7 +61,7 @@ pub(super) fn mount(
                         feathrise_editor_ui::spawn_custom_text_button(header, Action::CloseAbout,
                             font.clone(), "×", feathrise_editor_ui::dialog_close_button_style());
                     });
-                    panel.spawn((AboutBody::Overview, RelativeCursorPosition::default(), ScrollPosition::default(),
+                    panel.spawn((AboutBody::Overview, EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(),
                         Node { overflow: Overflow::scroll_y(), ..feathrise_editor_ui::dialog_body_node() },
                     )).with_children(|body| {
                         if let Some(brand) = &brand {
@@ -87,7 +87,7 @@ pub(super) fn mount(
                         panel.spawn((AboutLicenseRegion, Node { display: Display::None,
                             width: percent(100), min_height: px(0), flex_direction: FlexDirection::Column, ..default() },
                         )).with_children(|region| {
-                            let body = region.spawn((AboutBody::Licenses, RelativeCursorPosition::default(), ScrollPosition::default(),
+                            region.spawn((AboutBody::Licenses, EditorScrollArea, RelativeCursorPosition::default(), ScrollPosition::default(),
                                 Node { overflow: Overflow::scroll_y(),
                                     ..feathrise_editor_ui::dialog_body_node() },
                             )).with_children(|body| {
@@ -95,15 +95,7 @@ pub(super) fn mount(
                                     TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter),
                                     // 正文高度按阅读区的换行宽度测量，滑到末尾时仍能读到最后一行。
                                     Node { width: percent(100), flex_shrink: 0., min_width: px(0), ..default() }));
-                            }).id();
-                            // 轨道固定在正文外侧的预留边距中，不参与正文高度测量，也不随内容滚走。
-                            region.spawn((AboutLicenseScrollbar, Scrollbar::new(body, ControlOrientation::Vertical, 24.),
-                                RelativeCursorPosition::default(), FocusPolicy::Block, Visibility::Hidden,
-                                Node { position_type: PositionType::Absolute, width: px(8), top: px(6), bottom: px(6), right: px(6),
-                                    border_radius: BorderRadius::all(px(4)), ..default() },
-                                BackgroundColor(c::PANEL_BG_SECTION),
-                            )).with_child((ScrollbarThumb { border_radius: BorderRadius::all(px(4)), ..default() },
-                                BackgroundColor(c::COPPER_BORDER)));
+                            });
                         });
                     }
                     panel.spawn((AboutFooter, feathrise_editor_ui::dialog_footer_node(),
@@ -214,7 +206,6 @@ pub(super) fn present(
         Or<(With<AboutTitle>, With<AboutLicenseToggleLabel>, With<AboutLicenseText>)>>,
     headers: Query<(), With<AboutHeader>>,
     mut bodies: Query<(&AboutBody, &RelativeCursorPosition, &ComputedNode, &mut ScrollPosition)>,
-    mut tracks: Query<(&Scrollbar, &RelativeCursorPosition, &mut Visibility), With<AboutLicenseScrollbar>>,
     mut previous_page: Local<Option<usize>>,
     mut wheels: MessageReader<MouseWheel>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -245,7 +236,6 @@ pub(super) fn present(
                 else { feathrise_editor_ui::dialog_footer_node() }
             } else { continue; };
             node.padding = recipe.padding;
-            if body == Some(&AboutBody::Licenses) { node.padding.right = px(22); }
             node.min_height = recipe.min_height;
         }
     }
@@ -289,26 +279,18 @@ pub(super) fn present(
             if *body == AboutBody::Licenses { offset.y = 0.; }
         }
     }
-    let mut pointer_over_track = false;
-    for (bar, cursor, mut visibility) in &mut tracks {
-        let mut scrollable = false;
-        if state.open && active_body == AboutBody::Licenses
-            && let Ok((_, _, node, mut offset)) = bodies.get_mut(bar.target)
-            && !node.is_empty()
-        {
-            let max = vertical_scroll_range(node);
-            if offset.y > max { offset.y = max; }
-            scrollable = max > 0.;
+    if state.open {
+        for (body, _, node, mut offset) in &mut bodies {
+            if *body == active_body && !node.is_empty() {
+                let max = vertical_scroll_range(node);
+                if offset.y > max { offset.y = max; }
+            }
         }
-        // 隐藏短页的轨道但保留边距，正文换行宽度不随轨道显示反复变化。
-        visibility.set_if_neq(if scrollable { Visibility::Inherited } else { Visibility::Hidden });
-        pointer_over_track |= scrollable && cursor.cursor_over();
     }
     for wheel in wheels.read() {
         if !state.open { continue; }
         for (body, cursor, node, mut offset) in &mut bodies {
-            let pointer_over = cursor.cursor_over() || *body == AboutBody::Licenses && pointer_over_track;
-            if *body != active_body || !pointer_over || node.is_empty() { continue; }
+            if *body != active_body || !cursor.cursor_over() || node.is_empty() { continue; }
             let amount = if wheel.unit == MouseScrollUnit::Line { wheel.y * 24. }
                 else { wheel.y * node.inverse_scale_factor() };
             offset.y = (offset.y - amount).clamp(0., vertical_scroll_range(node));

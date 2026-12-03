@@ -36,7 +36,7 @@ pub(super) fn delete_scene_dialog() -> impl Scene {
                 @modal::heading("删除场景")--
 
                     ManagementScroll(DialogKind::SceneDeletion)
-                    ScrollPosition::default() RelativeCursorPosition::default()
+                    ScrollPosition::default() RelativeCursorPosition::default() feathrise_editor_ui::EditorScrollArea
                     ~{modal::body_node()}
                     Children [
                         @modal::caption("删除目标 · 请核对身份")--
@@ -54,7 +54,7 @@ pub(super) fn delete_scene_dialog() -> impl Scene {
                 --
 
                     ManagementScroll(DialogKind::SceneDeletion) ManagementFeedback(DialogKind::SceneDeletion)
-                    ScrollPosition::default() RelativeCursorPosition::default()
+                    ScrollPosition::default() RelativeCursorPosition::default() feathrise_editor_ui::EditorScrollArea
                     ~{modal::feedback_node()}
                     BackgroundColor(colors::PANEL_BG_SECTION)
                     Children [@modal::caption("待确认 · 尚未启动删除；确认后仍须通过引用与文件校验。")]

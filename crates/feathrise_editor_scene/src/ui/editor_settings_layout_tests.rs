@@ -31,6 +31,7 @@ fn layout_app() -> (App, Entity) {
         bevy::text::TextPlugin,
         bevy::ui::UiPlugin,
         bevy::ui_widgets::ScrollbarPlugin,
+        feathrise_editor_ui::EditorScrollbarPlugin,
     ))
     .init_asset::<Image>()
     .init_asset::<bevy::image::TextureAtlasLayout>()
@@ -102,6 +103,16 @@ fn entity<Marker: Component>(app: &mut App) -> Entity {
         .query_filtered::<Entity, With<Marker>>()
         .single(world)
         .unwrap()
+}
+
+pub(super) fn shortcut_scrollbar(world: &mut World, body: Entity) -> (Entity, Entity) {
+    use bevy::ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb};
+    let track = world.query::<(Entity, &Scrollbar)>().iter(world)
+        .find_map(|(entity, bar)| (bar.target == body && bar.orientation == ControlOrientation::Vertical).then_some(entity))
+        .unwrap();
+    let thumb = world.get::<Children>(track).unwrap().iter()
+        .find(|&entity| world.get::<ScrollbarThumb>(entity).is_some()).unwrap();
+    (track, thumb)
 }
 
 fn bounds(app: &App, entity: Entity) -> Rect {
@@ -480,10 +491,18 @@ fn shortcut_compact_page_keeps_two_complete_rows_visible_in_60_window_scale_dpi_
         .shortcuts = true;
     settle(&mut app);
     let body = entity::<SceneEditorShortcutSettingsBody>(&mut app);
-    let track = entity::<ShortcutScrollbarTrack>(&mut app);
-    let thumb = entity::<ShortcutScrollbarThumb>(&mut app);
+    // 纯布局夹具没有可见性传播，由实际正文高度判定是否显示轨道。
+    app.world_mut().entity_mut(body).insert(InheritedVisibility::VISIBLE);
+    settle(&mut app);
+    let (track, thumb) = shortcut_scrollbar(app.world_mut(), body);
     let footer = entity::<SettingsFooter>(&mut app);
     let notice = entity::<ShortcutNoticeCard>(&mut app);
+    let clear = {
+        let world = app.world_mut();
+        world.query::<(Entity, &SceneEditorSettingsButton)>().iter(world)
+            .find(|(_, button)| button.0 == EditorSettingsAction::UnbindShortcut(EditorShortcutAction::FocusSelected))
+            .unwrap().0
+    };
     let last_row = {
         let world = app.world_mut();
         world.query::<(Entity, &ShortcutSettingsRow)>().iter(world)
@@ -545,12 +564,22 @@ fn shortcut_compact_page_keeps_two_complete_rows_visible_in_60_window_scale_dpi_
                             "首屏完整行 {width}/{height}/{scale}/{dpi}: {viewport:?} / {rect:?}"
                         );
                     }
+                    let measured = app.world().get::<ComputedNode>(body).unwrap();
+                    let overflowing = measured.content_size().y > measured.size().y + 0.5;
+                    assert_eq!(app.world().get::<Node>(track).unwrap().display == Display::Flex, overflowing);
                     let track_bounds = bounds(&app, track);
-                    let thumb_bounds = bounds(&app, thumb);
-                    assert!((track_bounds.min.y - viewport.min.y).abs() < 1.1);
-                    assert!((track_bounds.max.y - viewport.max.y).abs() < 1.1);
-                    assert!(thumb_bounds.height() > 0.0 && thumb_bounds.width() > 0.0);
-                    assert!((thumb_bounds.min.y - track_bounds.min.y).abs() < 1.1);
+                    if overflowing {
+                        let thumb_bounds = bounds(&app, thumb);
+                        // 轨道在正文外缘，首行清除按钮在原生槽之外仍有对话框正文的右内距。
+                        assert!((track_bounds.max.x - viewport.max.x).abs() < 1.1);
+                        let button_gap = track_bounds.min.x - bounds(&app, clear).max.x;
+                        assert!((button_gap - 12.0 * scale * dpi).abs() < 1.1,
+                            "清除按钮与滑块的间距 {width}/{height}/{scale}/{dpi}: {button_gap}");
+                        assert!((track_bounds.min.y - viewport.min.y).abs() < 1.1);
+                        assert!((track_bounds.max.y - viewport.max.y).abs() < 1.1);
+                        assert!(thumb_bounds.height() > 0.0 && thumb_bounds.width() > 0.0);
+                        assert!((thumb_bounds.min.y - track_bounds.min.y).abs() < 1.1);
+                    }
                     app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = 100_000.0;
                     settle(&mut app);
                     assert_eq!(bounds(&app, footer), footer_bounds);
@@ -558,7 +587,9 @@ fn shortcut_compact_page_keeps_two_complete_rows_visible_in_60_window_scale_dpi_
                     assert!(
                         viewport.contains(help_bounds.min) && viewport.contains(help_bounds.max)
                     );
-                    assert!((bounds(&app, thumb).max.y - track_bounds.max.y).abs() < 1.1);
+                    if overflowing {
+                        assert!((bounds(&app, thumb).max.y - track_bounds.max.y).abs() < 1.1);
+                    }
                 }
             }
         }
@@ -577,8 +608,10 @@ fn shortcut_native_scrollbar_pages_drags_clamps_and_cancels_on_page_switch() {
         .shortcuts = true;
     settle(&mut app);
     let body = entity::<SceneEditorShortcutSettingsBody>(&mut app);
-    let track = entity::<ShortcutScrollbarTrack>(&mut app);
-    let thumb = entity::<ShortcutScrollbarThumb>(&mut app);
+    // 纯布局夹具没有可见性传播，由实际正文高度判定是否显示轨道。
+    app.world_mut().entity_mut(body).insert(InheritedVisibility::VISIBLE);
+    settle(&mut app);
+    let (track, thumb) = shortcut_scrollbar(app.world_mut(), body);
     let window = entity::<PrimaryWindow>(&mut app);
     let settings_tick = app
         .world()
@@ -700,7 +733,7 @@ fn settings_page_switch_keeps_header_tabs_footer_and_content_origin_fixed() {
     let (mut app, camera) = layout_app();
     settle(&mut app);
     let general = entity::<SettingsBody>(&mut app);
-    let shortcuts_page = entity::<SceneEditorShortcutSettingsPanel>(&mut app);
+    let shortcuts_body = entity::<SceneEditorShortcutSettingsBody>(&mut app);
     let mut fixed = vec![
         entity::<SettingsFrame>(&mut app),
         entity::<SettingsHeader>(&mut app),
@@ -763,7 +796,7 @@ fn settings_page_switch_keeps_header_tabs_footer_and_content_origin_fixed() {
                         .map(|&entity| bounds(&app, entity))
                         .chain([bounds(&app, general_reset)])
                         .collect::<Vec<_>>();
-                    let content_origin = bounds(&app, general).min;
+                    let general_bounds = bounds(&app, general);
                     for shortcuts in [true, false, true, false] {
                         {
                             let mut state =
@@ -795,13 +828,12 @@ fn settings_page_switch_keeps_header_tabs_footer_and_content_origin_fixed() {
                                 "切页移动公共控件{index}：{width}/{height}/{scale}/{dpi}/{shortcuts}：{expected:?} -> {actual:?}"
                             );
                         }
-                        let content = if shortcuts { shortcuts_page } else { general };
+                        let content = if shortcuts { shortcuts_body } else { general };
+                        let content_bounds = bounds(&app, content);
                         assert!(
-                            (bounds(&app, content).min - content_origin)
-                                .abs()
-                                .max_element()
-                                < 0.1,
-                            "切页移动正文起点：{width}/{height}/{scale}/{dpi}/{shortcuts}"
+                            (content_bounds.min - general_bounds.min).abs().max_element() < 0.1
+                                && (content_bounds.max - general_bounds.max).abs().max_element() < 0.1,
+                            "切页移动实际滚动视区：{width}/{height}/{scale}/{dpi}/{shortcuts}：{general_bounds:?} -> {content_bounds:?}"
                         );
                     }
                 }

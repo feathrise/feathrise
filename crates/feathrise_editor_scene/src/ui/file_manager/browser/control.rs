@@ -56,6 +56,7 @@ pub(super) struct Controls<'w, 's> {
             &'static RelativeCursorPosition,
         ),
     >,
+    popup_scrolls: Query<'w, 's, (&'static BrowserPopupViewport, &'static mut ScrollPosition)>,
     roots: Query<'w, 's, &'static FileWindowRoot>,
     floating: crate::workbench::WorkbenchFloatingPanels<'w, 's>,
     parents: Query<'w, 's, &'static ChildOf>,
@@ -68,7 +69,7 @@ pub(super) struct Controls<'w, 's> {
 pub(super) fn control(
     mut browsers: ResMut<BrowserSessions>,
     mut files: ResMut<FileManagerState>,
-    controls: Controls,
+    mut controls: Controls,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     focus: Res<InputFocus>,
@@ -90,9 +91,9 @@ pub(super) fn control(
         .map(|wheel| {
             -wheel.y
                 * if wheel.unit == MouseScrollUnit::Line {
-                    3.
+                    3. * POPUP_PITCH
                 } else {
-                    1. / 24.
+                    1.
                 }
         })
         .sum();
@@ -282,7 +283,7 @@ pub(super) fn control(
                     window: button.window,
                     anchor: entity,
                     kind: PopupKind::Filters,
-                    first: 0,
+                    first: None,
                 });
                 browsers.service = None;
             }
@@ -357,10 +358,8 @@ pub(super) fn control(
         else {
             continue;
         };
-        let Some(index) = row.index else { continue; };
-        let Some(entry) = row
-            .index
-            .and_then(|index| session.entries.get(index))
+        let Some(index) = row.current_index(window) else { continue; };
+        let Some(entry) = session.entries.get(index)
             .filter(|entry| !entry.is_directory)
         else {
             continue;
@@ -384,15 +383,16 @@ pub(super) fn control(
                 path: entry.asset_path.clone(),
                 revision,
             },
-            first: 0,
+            first: None,
         });
         browsers.service = None;
         return;
     }
     if let Some(open) = browsers.popup.as_ref().cloned() {
+        // 轨道捕获后可以在窗外松手。菜单随文件窗焦点保留，外部按下仍由下方判定关闭。
         let current = files
             .active(open.window)
-            .filter(|window| top_hovered == Some(open.window) && !window.loading);
+            .filter(|window| focused == Some(window.id) && !window.loading);
         let valid = current.is_some()
             && match &open.kind {
                 PopupKind::Filters => true,
@@ -405,19 +405,31 @@ pub(super) fn control(
             browsers.popup = None;
             return;
         }
+        let over = top_hovered == Some(open.window) && controls.overlays.iter().any(|(_, overlay, cursor)| {
+            !overlay.service && overlay.window == open.window && cursor.cursor_over()
+        });
+        if mouse.just_pressed(MouseButton::Left) && !over {
+            browsers.release_window = Some(open.window);
+            browsers.popup = None;
+            return;
+        }
+        let Some((_, mut scroll)) = controls.popup_scrolls.iter_mut().find(|(viewport, _)| viewport.0 == open.window) else { return; };
+        if over && wheel.is_finite() && wheel != 0. { scroll.y += wheel; }
+        let first = first_popup_option(scroll.y);
+        // 拖动或滚轮先改变视区，再换绑有限槽位。拒绝重绑前释放的动作。
+        if !over || open.first != Some(first) { return; }
         for (choice, click) in &controls.choices {
             if !click.is_clicked() || choice.window != open.window {
                 continue;
             }
             match &open.kind {
                 PopupKind::Filters => {
-                    if let Some(filter) = choice.filter {
-                        if let Some(session) = browsers.sessions.get_mut(&choice.window) {
-                            session.kind = filter;
-                        }
-                        if let Some(window) = files.active_mut(choice.window) {
-                            window.refresh();
-                        }
+                    let Some(filter) = choice.filter.filter(|filter| FILTERS.get(first + choice.slot) == Some(filter)) else { continue; };
+                    if let Some(session) = browsers.sessions.get_mut(&choice.window) {
+                        session.kind = filter;
+                    }
+                    if let Some(window) = files.active_mut(choice.window) {
+                        window.refresh();
                     }
                 }
                 PopupKind::Clips { path, .. } => {
@@ -425,12 +437,12 @@ pub(super) fn control(
                         .sessions
                         .get(&open.window)
                         .and_then(|session| session.animations.get(path))
-                        .and_then(|clips| clips.get(open.first + choice.slot))
+                        .and_then(|clips| clips.get(first + choice.slot))
                         .map(|clip| clip.index)
                         .filter(|index| Some(*index) == choice.clip);
                     if let Some(index) = index {
                         if let Some(picker) = files.active_mut(open.window).and_then(|window| window.animation_picker_mut()) {
-                            picker.clip = Some(open.first + choice.slot);
+                            picker.clip = Some(first + choice.slot);
                         } else {
                             let path = path.clone();
                             browsers.clip_intent = Some((path.clone(), index));
@@ -440,35 +452,12 @@ pub(super) fn control(
                                 target: None,
                             });
                         }
-                    }
+                    } else { continue; }
                 }
             }
             browsers.release_window = Some(choice.window);
             browsers.popup = None;
             return;
-        }
-        let over = controls.overlays.iter().any(|(_, overlay, cursor)| {
-            !overlay.service && overlay.window == open.window && cursor.cursor_over()
-        });
-        if mouse.just_pressed(MouseButton::Left) && !over {
-            browsers.release_window = Some(open.window);
-            browsers.popup = None;
-        } else if wheel != 0. && over {
-            let total = match &open.kind {
-                PopupKind::Filters => FILTERS.len(),
-                PopupKind::Clips { path, .. } => browsers
-                    .sessions
-                    .get(&open.window)
-                    .and_then(|session| session.animations.get(path))
-                    .map_or(0, |clips| clips.len()),
-            };
-            let capacity = files.active(open.window).map_or(1, |window| {
-                (((window.rect.height() - 150.).max(24.) / 26.).floor() as usize).clamp(1, 10)
-            });
-            if let Some(open) = browsers.popup.as_mut() {
-                open.first = (open.first as f32 + wheel).max(0.) as usize;
-                open.first = open.first.min(total.saturating_sub(capacity));
-            }
         }
     }
 }
@@ -506,7 +495,7 @@ pub(super) fn select(
             .sessions
             .get(&row.window)
             .filter(|session| session.assets && session.applied == window.revision)?;
-        let index = row.index?;
+        let index = row.current_index(window)?;
         let entry = session
             .entries
             .get(index)

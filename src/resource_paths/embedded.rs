@@ -121,6 +121,7 @@ mod tests {
             ("tool_transform.png", include_bytes!("../../assets/icons/editor/tool_transform.png").as_slice()),
             ("tree_glb.png", include_bytes!("../../assets/icons/editor/tree_glb.png").as_slice()),
             ("tree_terrain.png", include_bytes!("../../assets/icons/editor/tree_terrain.png").as_slice()),
+            ("tree_object.png", include_bytes!("../../assets/icons/editor/tree_object.png").as_slice()),
             ("tree_primitive.png", include_bytes!("../../assets/icons/editor/tree_primitive.png").as_slice()),
             ("tree_loose_assets.png", include_bytes!("../../assets/icons/editor/tree_loose_assets.png").as_slice()),
             ("tree_material.png", include_bytes!("../../assets/icons/editor/tree_material.png").as_slice()),

@@ -69,7 +69,7 @@ fn section(list: LayerList) -> impl Scene {
         Children [
             @section_title(list)--
             List(list) crate::ui::list_layout::SceneObjectListScroll
-                bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
+                bevy::ui::RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0, overflow: Overflow::scroll_y() }
                 Children [Content Node { width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0 }
                     Children [@row(list, 0)-- @row(list, 1)-- @row(list, 2)-- @row(list, 3)-- @row(list, 4)--

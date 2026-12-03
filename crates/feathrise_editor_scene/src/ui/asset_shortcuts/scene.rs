@@ -76,7 +76,7 @@ fn section(section: Section, title: &str, action: ShortcutAction, label: &str) -
             Node { display: Display::None, width: percent(100), height: px(20), flex_shrink: 0.0, overflow: Overflow::clip() }
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) } TextColor(colors::TEXT_MUTED)
         --
-            ~{ShortcutList(section)} RelativeCursorPosition::default() ScrollPosition::default()
+            ~{ShortcutList(section)} RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             Node { display: Display::None, width: percent(100), min_width: px(0), height: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column, row_gap: px(2), overflow: Overflow::scroll_y() }
         ]

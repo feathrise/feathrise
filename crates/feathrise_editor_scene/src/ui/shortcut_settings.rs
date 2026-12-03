@@ -6,17 +6,14 @@
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
-use bevy::ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState};
+use bevy::ui_widgets::Scrollbar;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_core::EditorShortcutConflict;
 use feathrise_editor_core::EditorKeyBindings;
 use feathrise_editor_ui::localization::EditorLocale;
 
-use super::editor_settings::components::{
-    ShortcutNoticeCard, ShortcutScrollbarThumb,
-    ShortcutScrollbarTrack,
-};
+use super::editor_settings::components::ShortcutNoticeCard;
 use super::theme as colors;
 use crate::components::{
     SceneEditorShortcutBindingText, SceneEditorShortcutNoticeText,
@@ -119,13 +116,9 @@ pub(super) fn capture_shortcut(
 }
 
 pub(crate) fn sync_shortcut_settings_panel(
-    mut commands: Commands,
     state: Res<SceneEditorSettingsState>,
     settings: Res<EditorSettings>,
     locale: Option<Res<EditorLocale>>,
-    bodies: Query<Entity, With<SceneEditorShortcutSettingsBody>>,
-    tracks: Query<Entity, (With<ShortcutScrollbarTrack>, Without<Scrollbar>)>,
-    mut thumbs: Query<&mut ScrollbarDragState, With<ShortcutScrollbarThumb>>,
     mut labels: Query<
         (
             &SceneEditorShortcutBindingText,
@@ -146,21 +139,6 @@ pub(crate) fn sync_shortcut_settings_panel(
         With<ShortcutNoticeCard>,
     >,
 ) {
-    // BSN先生成固定实体，再一次性绑定原生滚动条；已有正文和输入所有权保持唯一。
-    if let Ok(body) = bodies.single() {
-        for track in &tracks {
-            commands
-                .entity(track)
-                .insert(Scrollbar::new(body, ControlOrientation::Vertical, 20.0));
-        }
-    }
-    if !state.open || !state.shortcuts {
-        for mut thumb in &mut thumbs {
-            if thumb.dragging {
-                thumb.dragging = false;
-            }
-        }
-    }
     if !state.is_changed() && !settings.is_changed()
         && !locale.as_ref().is_some_and(|locale| locale.is_changed()) {
         return;
@@ -246,9 +224,9 @@ pub(crate) fn scroll_shortcut_settings(
     editor: Res<SceneEditorState>,
     state: Res<SceneEditorSettingsState>,
     mut was_open: Local<bool>,
-    tracks: Query<&RelativeCursorPosition, With<ShortcutScrollbarTrack>>,
+    tracks: Query<(&Scrollbar, &RelativeCursorPosition)>,
     mut bodies: Query<
-        (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
+        (Entity, &RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         With<SceneEditorShortcutSettingsBody>,
     >,
 ) {
@@ -263,8 +241,7 @@ pub(crate) fn scroll_shortcut_settings(
     let visible = editor.open && state.open && state.shortcuts;
     let reopened = visible && !*was_open;
     *was_open = visible;
-    let over_track = tracks.iter().any(RelativeCursorPosition::cursor_over);
-    for (cursor, node, mut position) in &mut bodies {
+    for (body, cursor, node, mut position) in &mut bodies {
         if !visible || reopened {
             if position.x != 0.0 || position.y != 0.0 {
                 *position = ScrollPosition::default();
@@ -276,6 +253,7 @@ pub(crate) fn scroll_shortcut_settings(
         }
         let maximum =
             ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
+        let over_track = tracks.iter().any(|(bar, cursor)| bar.target == body && cursor.cursor_over());
         let amount = if cursor.cursor_over() || over_track {
             lines * 24.0 + pixels * node.inverse_scale_factor()
         } else {

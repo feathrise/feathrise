@@ -12,6 +12,8 @@ pub mod feedback; // 跨分库反馈统一交给外壳底栏，不在参数正�
 pub use feedback::PanelStatusText;
 mod dialog;
 mod numeric_scrub_settings; // 所有作者数值框共用速度恢复与松键保存。
+mod scrollbar;
+pub use scrollbar::{EditorScrollArea, EditorScrollbarPlugin, EditorScrollbarPress, EditorTextScrollArea};
 pub use dialog::EditorDialogBackdrop;
 pub mod theme; // 三套可选主题只作用于显式所属的编辑器绘制项。
 pub use theme::{EditorCodeSurface, EditorLiteralColor, EditorNoButtonBackground, EditorPalette, EditorThemePlugin, EditorThemeRoot};
@@ -45,6 +47,7 @@ impl Plugin for EditorUiPlugin {
         localization::install(app);
         numeric_scrub_settings::install(app);
         data_table::install(app);
+        if !app.is_plugin_added::<EditorScrollbarPlugin>() { app.add_plugins(EditorScrollbarPlugin); }
         if !app.is_plugin_added::<animation_timeline::TimelineDockInputPlugin>() {
             app.add_plugins(animation_timeline::TimelineDockInputPlugin);
         }

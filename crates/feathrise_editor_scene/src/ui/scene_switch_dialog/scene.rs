@@ -45,7 +45,7 @@ pub(crate) fn scene_switch_dialog() -> impl Scene {
 
                     SceneSwitchDialogBody
                     RelativeCursorPosition::default()
-                    ScrollPosition::default()
+                    ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                     Node {
                         width: percent(100), min_width: px(0), min_height: px(0),
                         flex_direction: FlexDirection::Column,

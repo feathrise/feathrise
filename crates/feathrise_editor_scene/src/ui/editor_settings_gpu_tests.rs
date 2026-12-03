@@ -5,11 +5,12 @@ use super::components::*;
 use super::*;
 use crate::components::{SceneEditorShortcutBindingText, SceneEditorShortcutSettingsBody};
 use bevy::ecs::system::RunSystemOnce;
+use bevy::input::{ButtonState, mouse::MouseButtonInput};
 use bevy::render::{
     gpu_readback::{Readback, ReadbackComplete},
     render_resource::{TextureFormat, TextureUsages},
 };
-use bevy::window::{ExitCondition, PrimaryWindow};
+use bevy::window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent, WindowRef};
 use bevy::winit::WinitPlugin;
 use feathrise_editor_core::EditorShortcutAction;
 use feathrise_editor_core::EditorKeyBindings;
@@ -59,6 +60,37 @@ fn fixed_layout(app: &mut App) -> Vec<(Entity, Rect)> {
         .collect()
 }
 
+fn click_button(app: &mut App, window: Entity, camera: Entity, button: Entity, position: Vec2) {
+    use bevy::camera::RenderTarget;
+
+    let world = app.world_mut();
+    let target = world.get::<RenderTarget>(camera).unwrap().clone();
+    // 输入阶段借测试窗口执行原生拾取，布局与截图仍使用同一相机的离屏图像。
+    *world.get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::Window(WindowRef::Entity(window));
+    world.get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
+    let moved = CursorMoved { window, position, delta: None };
+    world.write_message(moved.clone());
+    world.write_message(WindowEvent::CursorMoved(moved));
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        let event = MouseButtonInput { window, button: MouseButton::Left, state };
+        world.write_message(event);
+        world.write_message(WindowEvent::MouseButtonInput(event));
+        world.run_schedule(First);
+        world.run_schedule(PreUpdate);
+        let released = state == ButtonState::Released;
+        if released {
+            crate::ui::context_help::handle_input_for_test(world);
+        } else {
+            assert_eq!(world.get::<UiInteraction>(button), Some(&UiInteraction::Pressed),
+                "设置控件必须能由正式鼠标命中");
+        }
+        assert_eq!(world.get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), released,
+            "原控件内松开才执行点击");
+        world.run_system_once(handle_settings_input).unwrap();
+    }
+    *world.get_mut::<RenderTarget>(camera).unwrap() = target;
+}
+
 fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAction) {
     // 新分组增加正文长度；真实点击前先将属于常规正文的目标滚入可见区。
     let scroll = {
@@ -100,48 +132,7 @@ fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAc
             .map(|(entity, _, transform)| (entity, transform.translation))
             .unwrap()
     };
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    assert_eq!(
-        app.world().get::<UiInteraction>(button),
-        Some(&UiInteraction::Pressed),
-        "设置选项必须能由正式鼠标命中"
-    );
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert!(!app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), "按下只显示反馈");
-    app.world_mut()
-        .run_system_once(handle_settings_input)
-        .unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert!(app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), "原按钮内松开才执行");
-    app.world_mut().run_system_once(handle_settings_input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
+    click_button(app, window, camera, button, position);
     frames(app, 4);
     if let Some(before) = fixed_before {
         let after = fixed_layout(app);
@@ -202,23 +193,7 @@ fn click_shortcut_help(app: &mut App, window: Entity, camera: Entity, popup: Ent
     app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y += offset;
     frames(app, 3);
     let position = app.world().get::<UiGlobalTransform>(button).unwrap().translation;
-    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
-    let target = app.world().get::<bevy::camera::RenderTarget>(camera).unwrap().clone();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-    app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-    assert_eq!(app.world().get::<UiInteraction>(button), Some(&UiInteraction::Pressed), "帮助问号必须由正式鼠标命中");
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    app.world_mut().run_system_once(handle_settings_input).unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
-    app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    crate::ui::context_help::handle_input_for_test(app.world_mut());
-    app.world_mut().run_system_once(handle_settings_input).unwrap();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
+    click_button(app, window, camera, button, position);
     frames(app, 4);
     assert_eq!(app.world().get::<Node>(popup).unwrap().display, Display::Flex);
     assert!(app.world().get::<crate::ui::context_help::ContextHelpMounted>(body).is_some());
@@ -336,9 +311,9 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
     };
     // 浮层遮住的底层键位不再采样；其他快照继续保留原键位和原生滚条的实际像素断言。
     if app.world().resource::<SceneEditorSettingsState>().shortcuts && help_body.is_none() {
-        let (body, keys) = {
+        let (body_id, body, keys) = {
             let world = app.world_mut();
-            let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorShortcutSettingsBody>>().single(world).unwrap();
+            let (id, node, transform) = world.query_filtered::<(Entity, &ComputedNode, &UiGlobalTransform), With<SceneEditorShortcutSettingsBody>>().single(world).unwrap();
             let body = Rect::from_center_size(transform.translation, node.size());
             let mut query = world.query_filtered::<
                 (Entity, &Text, &ComputedNode, &UiGlobalTransform),
@@ -360,7 +335,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
                     )
                 })
                 .collect::<Vec<_>>();
-            (body, keys)
+            (id, body, keys)
         };
         let mut visible_keys = 0;
         for (label, rect, background_sample) in keys {
@@ -419,34 +394,36 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
                 "窄窗首屏必须绘制至少两项真实键位：{name}"
             );
         }
-        let (track, thumb) = {
-            let world = app.world_mut();
-            let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ShortcutScrollbarTrack>>().single(world).unwrap();
-            let track = Rect::from_center_size(transform.translation, node.size());
-            let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ShortcutScrollbarThumb>>().single(world).unwrap();
-            (
-                track,
-                Rect::from_center_size(transform.translation, node.size()),
-            )
-        };
-        assert!(thumb.size().min_element() > 0.0);
-        let thumb_offset =
-            (thumb.center().y as usize * width as usize + thumb.center().x as usize) * 4;
-        let rail_sample = if thumb.center().y < track.center().y {
-            track.max.y - 2.0
-        } else {
-            track.min.y + 2.0
-        };
-        let rail_offset = (rail_sample as usize * width as usize + track.center().x as usize) * 4;
-        assert!(
-            bytes[thumb_offset..thumb_offset + 3]
-                .iter()
-                .zip(&bytes[rail_offset..rail_offset + 3])
-                .map(|(thumb, rail)| (*thumb as i32 - *rail as i32).abs())
-                .sum::<i32>()
-                > 5,
-            "原生滑块必须真实绘制并与轨道可区分：{name}"
-        );
+        let (track, thumb) = super::layout_tests::shortcut_scrollbar(app.world_mut(), body_id);
+        let world = app.world();
+        let area = world.get::<ComputedNode>(body_id).unwrap();
+        let overflowing = area.content_size().y > area.size().y + 0.5;
+        assert_eq!(world.get::<Node>(track).unwrap().display == Display::Flex, overflowing);
+        if overflowing {
+            let geometry = |entity| Rect::from_center_size(
+                world.get::<UiGlobalTransform>(entity).unwrap().translation,
+                world.get::<ComputedNode>(entity).unwrap().size(),
+            );
+            let (track, thumb) = (geometry(track), geometry(thumb));
+            assert!(thumb.size().min_element() > 0.0);
+            let thumb_offset =
+                (thumb.center().y as usize * width as usize + thumb.center().x as usize) * 4;
+            let rail_sample = if thumb.center().y < track.center().y {
+                track.max.y - 2.0
+            } else {
+                track.min.y + 2.0
+            };
+            let rail_offset = (rail_sample as usize * width as usize + track.center().x as usize) * 4;
+            assert!(
+                bytes[thumb_offset..thumb_offset + 3]
+                    .iter()
+                    .zip(&bytes[rail_offset..rail_offset + 3])
+                    .map(|(thumb, rail)| (*thumb as i32 - *rail as i32).abs())
+                    .sum::<i32>()
+                    > 5,
+                "原生滑块必须真实绘制并与轨道可区分：{name}"
+            );
+        }
     }
     if let Some(rect) = help_body {
         assert!(rect.size().min_element() > 0.0, "帮助原正文必须进入真实可见视区");
@@ -545,7 +522,7 @@ fn settings_gpu_three_themes_clicks_and_narrow_high_scale() {
             .disable::<bevy::log::LogPlugin>(),
     )
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
-    .add_plugins(feathrise_editor_ui::EditorButtonInputPlugin)
+    .add_plugins((feathrise_editor_ui::EditorButtonInputPlugin, feathrise_editor_ui::EditorScrollbarPlugin))
     .insert_resource(SceneEditorState {
         open: true,
         ..default()

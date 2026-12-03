@@ -8,7 +8,8 @@ mod project_rules;
 pub(crate) use project_rules::{replace_validation_field, reveal_rules_control};
 use asset_references::ReferenceSample;
 
-use super::asset_preview::types::{AssetPreviewAction, AssetPreviewContent, AssetPreviewPhase, AssetPreviewPrimaryReferenceText, AssetPreviewState};
+use super::asset_preview::{sidebar::validation_glb_more_toggle,
+    types::{AssetPreviewAction, AssetPreviewContent, AssetPreviewPhase, AssetPreviewState}};
 use super::file_manager::{
     FileAction, FileContextLabel, FileContextPanel, FileList, FileManagerButton, FileManagerCommand, FileManagerState, FileNameInput, FileResizeHandle, FileRow,
     FileTaskButton, FileTitleBar, FileWindowStrip, OpenFileWindow, OpenManagedFile,
@@ -19,7 +20,7 @@ use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::standalone::validation_fixture::{key_state, window_event};
 use bevy::{
     app::AppExit,
-    input::{ButtonState, keyboard::Key, mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel}, touch::TouchPhase},
+    input::{ButtonState, keyboard::Key, mouse::MouseButtonInput},
     input_focus::InputFocus,
     math::DVec2,
     prelude::*,
@@ -43,7 +44,7 @@ enum Stage {
     OpenSecond, SecondReady, TargetUp, TargetEnter, TargetReady,
     CopySelect, CopyCommand, CopyTarget, CopyPaste, CopyWait,
     CheckReferencePreset { repaired: bool }, CutSelect, CutCommand, CutTarget, CutPaste, CutReview, CutWait,
-    CopyMovedReference, VerifyMovedReference,
+    CheckMovedSelection, OpenMovedAsset, MovedReferenceMenu, CopyMovedReference, VerifyMovedReference,
     NestedSource, NestedDrag, NestedWait,
     NewFolderCommand, NameNewFolder, NewFolderWait,
     NewTextCommand, NameNewText, NewTextWait, NewMarkdownCommand, NameNewMarkdown, NewMarkdownWait,
@@ -390,7 +391,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let input = if repaired { "同一标签采用文件发布后的异步核对" } else { "浮窗双击发布的 OpenManagedFile 业务命令" };
             run.steps.insert(step.into(), json!({"path":REFERENCE_PRESET,"tab_id":tab_id,"generation":text.generation,
                 "asset_path":catalog.presets[0].asset_path,"dirty":text.dirty,"input":input}));
-            if repaired { Stage::CopyMovedReference } else { Stage::CutSelect }
+            if repaired { Stage::CheckMovedSelection } else { Stage::CutSelect }
         }
         Stage::CutSelect => {
             let path = run.source.join("move-me.glb");
@@ -418,7 +419,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::CutWait
         }
         Stage::CutWait => { if !receipt(world, run, FileOperationKind::Move, "cut_paste_move")? { return Ok(None); } Stage::CheckReferencePreset { repaired: true } }
-        Stage::CopyMovedReference => {
+        Stage::CheckMovedSelection => {
             if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(MOVED_ASSET) {
                 return Err("移动回执已采用，资产属性仍未跟随实际目标".into());
             }
@@ -428,26 +429,30 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             {
                 return Ok(None);
             }
-            let expected = format!("{MOVED_ASSET}#Scene0");
-            let reference = visible(world, |_: &AssetPreviewPrimaryReferenceText| true);
-            if reference.and_then(|entity| world.get::<Text>(entity)).is_none_or(|text| text.0 != expected) {
+            // 先留证移动后自动跟随，再双击打开同一文件。单击精简属性显示小预览。
+            run.steps.insert("moved_asset_preview_follows_receipt".into(), json!({"selected_asset":MOVED_ASSET,"preview_ready":true}));
+            run.pointer = None;
+            Stage::OpenMovedAsset
+        }
+        Stage::OpenMovedAsset => {
+            if !assets::central(world, MOVED_ASSET) {
+                let path = run.destination.join("move-me.glb");
+                assets::click_file(world, run, window, target, &path);
                 return Ok(None);
             }
+            Stage::MovedReferenceMenu
+        }
+        Stage::MovedReferenceMenu => {
+            let toggle = validation_glb_more_toggle(world);
+            run.pointer = toggle.and_then(|entity| world.get::<UiGlobalTransform>(entity).map(|transform| transform.translation.as_dvec2()));
+            if !click(world, &mut run.click, window, toggle) { return Ok(None); }
+            Stage::CopyMovedReference
+        }
+        Stage::CopyMovedReference => {
             let button = visible(world, |action: &AssetPreviewAction| *action == AssetPreviewAction::CopyPrimaryReference);
-            let Some(button) = button else { return Ok(None); };
-            let Some(panel) = visible(world, |_: &crate::components::SceneEditorRightPanelScroll| true) else { return Ok(None); };
-            let (Some(button_rect), Some(panel_rect)) = (ui_rect(world, button), ui_rect(world, panel)) else { return Ok(None); };
-            if !panel_rect.contains(button_rect.center()) {
-                // 用右栏自己的滚轮入口露出画布下方引用，鼠标置于边缘以避开模型相机缩放。
-                let position = (panel_rect.max - Vec2::new(3., panel_rect.height() - 5.)).as_dvec2();
-                run.pointer = Some(position);
-                move_cursor(world, window, position);
-                window_event(world, MouseWheel { unit: MouseScrollUnit::Line, x: 0., y: -6., window, phase: TouchPhase::Moved });
-                return Ok(None);
-            }
-            // 松开事件在下一帧采用，仍保持真实按钮的悬停位置，防止 Winit 报回当前实体光标。
-            run.pointer = Some(button_rect.center().as_dvec2());
-            if !click(world, &mut run.click, window, Some(button)) { return Ok(None); }
+            // 释放帧仍停留在真实菜单项，防止 Winit 重报实体光标。
+            run.pointer = button.and_then(|entity| world.get::<UiGlobalTransform>(entity).map(|transform| transform.translation.as_dvec2()));
+            if !click(world, &mut run.click, window, button) { return Ok(None); }
             Stage::VerifyMovedReference
         }
         Stage::VerifyMovedReference => {
@@ -465,7 +470,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 }
                 run.steps.insert("moved_asset_reference_copy".into(), json!({"receipt_id":run.receipt,
                     "selected_asset":MOVED_ASSET,"reference":expected,"clipboard_reread":true,
-                    "input":"未重新选中文件，原复制引用按钮左键按下与释放"}));
+                    "input":"核对移动后自动跟随，双击打开同一 GLB 后从属性更多菜单复制场景引用"}));
             }
             // 复制回执已经冻结，正常预览进度覆盖临时状态时仍继续轮询同一张 GPU 截图。
             let name = "files-moved-asset-reference.png";
@@ -853,10 +858,6 @@ fn windows_proof(world: &World) -> Value {
 }
 
 fn rect_proof(rect: Rect) -> Value { json!({"min":[rect.min.x,rect.min.y],"max":[rect.max.x,rect.max.y]}) }
-
-fn ui_rect(world: &World, entity: Entity) -> Option<Rect> {
-    Some(Rect::from_center_size(world.get::<UiGlobalTransform>(entity)?.translation, world.get::<ComputedNode>(entity)?.size()))
-}
 
 fn descendant_text(world: &World, parent: Entity) -> String {
     let mut pending = vec![parent];

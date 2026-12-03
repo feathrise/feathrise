@@ -42,12 +42,6 @@ pub(super) struct LogRun;
 #[derive(Component)]
 pub(super) struct LogContent;
 #[derive(Component)]
-pub(super) struct LogScrollbar;
-#[derive(Component)]
-pub(super) struct LogHorizontalScrollbar;
-#[derive(Component)]
-pub(super) struct LogScrollThumb;
-#[derive(Component)]
 pub(super) struct LogStatus;
 #[derive(Component)]
 pub(super) struct LogFollowLabel;

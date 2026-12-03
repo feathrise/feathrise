@@ -201,6 +201,6 @@ impl SceneInteractionState {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SceneInteractionAdoption;
 
-/// 私有域的大型列表额外滚动区只需声明此标记，普通滚轮判定不再引用私有UI组件。
-#[derive(Component)]
+/// 私有域的大型列表声明此标记后，悬停滚轮优先移动列表的 ScrollPosition。
+#[derive(Component, Clone, Default)]
 pub struct DomainScrollViewport;

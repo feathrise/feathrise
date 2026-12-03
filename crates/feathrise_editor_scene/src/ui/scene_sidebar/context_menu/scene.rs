@@ -21,7 +21,7 @@ fn menu() -> impl Scene {
         Node { display: Display::None, position_type: PositionType::Absolute,
             left: px(0), top: px(0), width: percent(100), height: percent(100) }
         Children [
-            DirectoryMenuPopup ~{FocusPolicy::Block}
+            DirectoryMenuPopup feathrise_editor_ui::EditorScrollArea ~{FocusPolicy::Block}
             Node { position_type: PositionType::Absolute, width: px(160), min_width: px(0),
                 flex_direction: FlexDirection::Column, row_gap: px(1),
                 padding: px(4), border: px(1), border_radius: BorderRadius::all(px(3)),

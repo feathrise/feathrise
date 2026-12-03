@@ -309,7 +309,7 @@ fn foreground_popup_blocks_file_rows_and_drop_but_window_gesture_finishes() {
     let size = ComputedNode { size: Vec2::splat(300.), ..default() };
     app.world_mut().spawn((FileWindowRoot { id }, WorkbenchFloatingPanel, GlobalZIndex(423), size, InheritedVisibility::VISIBLE, hovered));
     let popup = app.world_mut().spawn((StatusPopup, GlobalZIndex(425), size, InheritedVisibility::VISIBLE, hovered)).id();
-    app.world_mut().spawn((FileList { window: id }, hovered));
+    let list = app.world_mut().spawn((FileList { window: id, projected_y: 0. }, ScrollPosition::default(), hovered)).id();
     let row = app.world_mut().spawn((FileRow { window: id, slot: 0, index: Some(0), path: Some(first_file.clone()), revision },
         hovered, UiInteraction::None, EditorButtonClick::default())).id();
 
@@ -367,6 +367,16 @@ fn foreground_popup_blocks_file_rows_and_drop_but_window_gesture_finishes() {
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
     app.update();
     assert!(!app.world().resource::<FileManagerState>().owns_mouse(), "静默帧归还鼠标所有权");
+
+    // 滑块触底的输入先于可见池重绑，上一行的点击脉冲不能选中文件。
+    app.world_mut().get_mut::<RelativeCursorPosition>(popup).unwrap().cursor_over = false;
+    app.world_mut().get_mut::<RelativeCursorPosition>(row).unwrap().cursor_over = true;
+    app.world_mut().get_mut::<ScrollPosition>(list).unwrap().y = 100_000.;
+    *app.world_mut().get_mut::<EditorButtonClick>(row).unwrap() = EditorButtonClick::triggered();
+    app.update();
+    let window = &app.world().resource::<FileManagerState>().windows[0];
+    assert_eq!(window.first + window.visible_capacity(), window.entries.len());
+    assert!(window.selection.is_empty(), "滑块移动帧拒绝旧池槽的释放");
 }
 
 #[test]

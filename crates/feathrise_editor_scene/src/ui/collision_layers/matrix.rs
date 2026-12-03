@@ -71,7 +71,7 @@ pub(super) fn viewport() -> impl Bundle {
         MatrixHorizontalScroll,
         DomainHorizontalScroll,
         RelativeCursorPosition::default(),
-        ScrollPosition::default(),
+        ScrollPosition::default(), feathrise_editor_ui::EditorScrollArea,
         Node {
             width: percent(100),
             min_width: px(0),

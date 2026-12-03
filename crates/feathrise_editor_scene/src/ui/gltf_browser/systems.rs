@@ -12,12 +12,9 @@ use crate::authoring::scene_motion::SceneTreeClip;
 use crate::resources::{
     EditorViewportSelectionState, SceneEditorNumericScrubMouseGuard, SceneEditorState,
 }; // 场景树点击同时结束查看工具中的植被整层选择。
-use crate::ui::continuous_list::pool_capacity;
+use crate::ui::continuous_list::{content_height, first_visible, pool_capacity, scroll_content_top};
 use crate::ui::asset_icons;
-use crate::ui::list_layout::{
-    SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT, SCENE_OBJECT_ROW_PITCH, fit_scene_object_list_in_height,
-};
-use crate::ui::scene_inspector::InspectorTree;
+use crate::ui::list_layout::{SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT, SCENE_OBJECT_ROW_PITCH, visible_delta};
 use crate::ui::scene_sidebar::{
     TREE_BRANCH_GAP, TREE_CAPTION_GAP, TreeRowToggle, tree_object_branch_button, tree_parent_guide_x, tree_row_colors, tree_row_left,
     tree_toggle_button, tree_toggle_icon,
@@ -53,11 +50,28 @@ pub(super) fn main_glb_draft<'a>(
     })
 }
 
-/// 以左栏整个滚动视口为上限，保留由外层滚动露出摆放树的空间。
-fn scene_tree_viewport_height(tree: &Query<&ComputedNode, With<InspectorTree>>) -> Option<f32> {
-    let node = tree.single().ok()?;
+/// 固定行池只根据唯一滚动区的真实栏高分配，隐藏时保留已生成的槽位。
+fn scene_tree_viewport_height(node: &ComputedNode) -> Option<f32> {
     let height = node.size().y * node.inverse_scale_factor();
     (height.is_finite() && height > 0.0).then_some(height)
+}
+
+/// 内置验收从已绑定的树行取得动画前缀，再按真实布局换算到统一滚动坐标。
+#[cfg(any(test, feature = "validation"))]
+pub(crate) fn validation_entry_top(world: &mut World, index: usize) -> Option<f32> {
+    let mut views = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorGltfBrowserList>>();
+    let mut lists = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorGltfBrowserListContent>>();
+    let mut rows = world.query::<(&SceneEditorGltfBrowserRow, &Node)>();
+    let (view, view_at) = views.single(world).ok()?;
+    let (list, list_at) = lists.single(world).ok()?;
+    if view.is_empty() || list.is_empty() { return None; }
+    let browser = world.resource::<EditorGltfBrowserState>();
+    let prefix = rows.iter(world).find_map(|(row, node)| {
+        let bound = row.bound_entry(browser)?;
+        let Val::Px(top) = node.top else { return None; };
+        Some(top - bound as f32 * SCENE_OBJECT_ROW_PITCH)
+    })?;
+    Some(scroll_content_top(list, list_at, view, view_at) + prefix + index as f32 * SCENE_OBJECT_ROW_PITCH)
 }
 
 /// 选择行或回到场景都使用该场景保存的文件、实例和作者片段，统一决定属性页归属。
@@ -102,10 +116,10 @@ pub(crate) fn present_scene_properties(
 pub(crate) fn spawn_gltf_browser_rows(
     mut commands: Commands,
     lists: Query<(Entity, Option<&Children>), With<SceneEditorGltfBrowserListContent>>,
-    tree: Query<&ComputedNode, With<InspectorTree>>,
+    tree: Query<&ComputedNode, With<SceneEditorGltfBrowserList>>,
     asset_server: Res<AssetServer>, // 统一加载项目中文字体。
 ) {
-    let height = scene_tree_viewport_height(&tree);
+    let height = tree.single().ok().and_then(scene_tree_viewport_height);
     let capacity = pool_capacity(height.unwrap_or(SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT), 1, SCENE_OBJECT_ROW_PITCH);
     for (container, children) in &lists {
         let existing = children.map_or(0, |children| children.len());
@@ -415,8 +429,7 @@ pub(crate) fn sync_gltf_browser_rows(
     multi_selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     asset_server: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
-    tree: Query<&ComputedNode, With<InspectorTree>>,
-    mut presented_scope: Local<Option<(bool, Option<feathrise_scene_content::SceneId>, u64, u64, usize, f32, feathrise_editor_ui::localization::EditorLocale)>>,
+    mut presented_scope: Local<Option<(bool, Option<feathrise_scene_content::SceneId>, u64, feathrise_editor_ui::localization::EditorLocale)>>,
     mut glyphs: Query<&mut ImageNode, With<crate::components::SceneEditorGltfBrowserRowGlyph>>,
     mut guides: Query<(&mut UiTransform, &mut Visibility), With<GltfRowGuide>>,
     captions: Query<&Children, With<GltfRowCaption>>,
@@ -451,16 +464,9 @@ pub(crate) fn sync_gltf_browser_rows(
         ),
     >,
     mut layouts: (
+        Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<SceneEditorGltfBrowserList>>,
         Query<
-            (&mut Node, &mut ScrollPosition),
-            (
-                With<SceneEditorGltfBrowserList>,
-                Without<SceneEditorGltfBrowserListContent>,
-                Without<SceneEditorGltfBrowserRow>,
-            ),
-        >,
-        Query<
-            &mut Node,
+            (&mut Node, &ComputedNode, &UiGlobalTransform),
             (
                 With<SceneEditorGltfBrowserListContent>,
                 Without<SceneEditorGltfBrowserList>,
@@ -491,32 +497,38 @@ pub(crate) fn sync_gltf_browser_rows(
     let locale = locale.as_deref().copied().unwrap_or_default();
     let scroll_revision = if asset_active { asset.scroll_revision() } else { 0 };
     let revision = if asset_active { asset.revision() } else { state.published_entries_revision };
-    let locale_changed = presented_scope.as_ref().is_some_and(|previous| previous.6 != locale);
-    let scene_changed = presented_scope.as_ref().is_none_or(|(was_asset, scene, _, scroll, ..)|
+    let locale_changed = presented_scope.as_ref().is_some_and(|previous| previous.3 != locale);
+    let scene_changed = presented_scope.as_ref().is_none_or(|(was_asset, scene, scroll, _)|
         *was_asset != asset_active || if asset_active { *scroll != scroll_revision } else { scene != &editor.selected_scene_id });
-    let height = scene_tree_viewport_height(&tree)
-        .or_else(|| presented_scope.as_ref().map(|previous| previous.5))
-        .unwrap_or(SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT);
-    let scope = (asset_active, editor.selected_scene_id.clone(), revision, scroll_revision, total_rows, height, locale);
-    let scope_changed = presented_scope.as_ref() != Some(&scope);
-    *presented_scope = Some(scope);
+    *presented_scope = Some((asset_active, editor.selected_scene_id.clone(), scroll_revision, locale));
     let mut start = 0;
-    if let (Ok((mut viewport, mut scroll)), Ok(mut content)) = (layouts.0.single_mut(), layouts.1.single_mut()) {
-        let reveal_index = state.created_row.as_ref().and_then(|created| created.index)
-            .filter(|_| !asset_active).map(|index| main_rows + index).or_else(|| {
-                let reveal = reveal.as_ref()?;
-                if asset_active { reveal.inner_index() } else { reveal.scene_inner_index(main_rows) }
-            });
-        if scope_changed || viewport.is_added() || scroll.is_changed() || reveal_index.is_some() {
-            // 新建对象、视口跟随和查找共用同一个可见窗口，其余更新只钳制原滚动位置。
-            let mut position = (*scroll).clone();
-            fit_scene_object_list_in_height(total_rows, height, scene_changed, reveal_index,
-                &mut viewport, &mut content, &mut position);
-            if scroll.0 != position.0 {
-                *scroll = position;
+    if let (Ok((viewport, view_at, mut scroll)), Ok((mut content, list, list_at))) = (layouts.0.single_mut(), layouts.1.single_mut()) {
+        let row_height = feathrise_editor_ui::metrics::ROW_HEIGHT;
+        let height = px(content_height(total_rows, 1, row_height, SCENE_OBJECT_ROW_PITCH - row_height));
+        let display = if total_rows == 0 { Display::None } else { Display::Flex };
+        if content.height != height { content.height = height; }
+        if content.display != display { content.display = display; }
+
+        let mut position = ScrollPosition(Vec2::new(scroll.x, if scene_changed { 0.0 } else { scroll.y }));
+        if let Some(view_height) = scene_tree_viewport_height(viewport) {
+            let maximum = (viewport.content_size().y - viewport.size().y).max(0.0) * viewport.inverse_scale_factor();
+            position.y = position.y.clamp(0.0, maximum);
+            // 靠一次真实布局取得工具分组的高度。待加入布局的目标保留定位请求，下一帧再露出。
+            let reveal_index = state.created_row.as_ref().and_then(|created| created.index)
+                .filter(|_| !asset_active).map(|index| main_rows + index).or_else(|| {
+                    let reveal = reveal.as_ref()?;
+                    if asset_active { reveal.inner_index() } else { reveal.scene_inner_index(main_rows) }
+                });
+            if let Some(index) = reveal_index.filter(|index| *index < total_rows && list.size().y > 0.0) {
+                let top = scroll_content_top(list, list_at, viewport, view_at) + index as f32 * SCENE_OBJECT_ROW_PITCH;
+                let visible = Rect::new(0.0, position.y, 0.0, position.y + view_height);
+                let item = Rect::new(0.0, top, 0.0, top + row_height);
+                position.y = (position.y + visible_delta(visible, item)).clamp(0.0, maximum);
             }
+            start = first_visible(list, list_at, viewport, view_at, &position, 1, SCENE_OBJECT_ROW_PITCH, total_rows)
+                .saturating_sub(1);
         }
-        start = ((scroll.y / SCENE_OBJECT_ROW_PITCH).floor() as usize).saturating_sub(1);
+        if scroll.0 != position.0 { *scroll = position; }
     }
     for (entity, interaction, mut click, mut row, mut asset_slot, mut node, mut background, mut border, children) in &mut rows {
         let tree_index = start.saturating_add(row.slot);

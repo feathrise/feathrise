@@ -10,14 +10,14 @@ use bevy::{
     input_focus::tab_navigation::TabIndex,
     prelude::*,
     text::{EditableText, EditableTextFilter, LineBreak, TextCursorStyle, TextReadWriteMode},
-    ui::{FocusPolicy, InteractionDisabled},
+    ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition},
 };
-use feathrise_editor_core::{EditorTextInput, WorkspaceDomainState};
+use feathrise_editor_core::{EditorTextInput, PresetNotesScroll, WorkspaceDomainState};
 use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{
     PresetWorkspaceEditorHost, PresetWorkspaceTabHost, VegetationPresetEditorState,
 };
 use feathrise_editor_ui::{
-    InteractionButton, colors as c,
+    EditorTextScrollArea, InteractionButton, colors as c,
     localization::{EditorLocale, editor_label},
     workspace_tabs,
 };
@@ -93,7 +93,14 @@ pub(super) fn mount(
                     });
                 });
                 body.spawn(label(&font, "工程简介", c::TEXT_PRIMARY));
-                body.spawn(field(&font, Field::Description, &state.description));
+                // 保留简介自身的五行字体测量和输入焦点，由外壳提供公共滑块。
+                body.spawn((EditorTextScrollArea::default(), Node {
+                    width: percent(100), min_width: px(0), flex_shrink: 0.0,
+                    overflow: Overflow::scroll_y(), ..default()
+                })).with_child((
+                    field(&font, Field::Description, &state.description),
+                    PresetNotesScroll, RelativeCursorPosition::default(),
+                ));
                 body.spawn(wrapping_row()).with_children(|row| {
                     button(row, &font, Action::Save, "保存设置", true);
                     button(row, &font, Action::Reload, "重新读取工程设置", false);

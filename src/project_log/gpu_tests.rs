@@ -14,6 +14,7 @@ use bevy::{
         events::{PointerDrag, Pointer, PointerPress},
         hover::{HoverMap, update_is_hovered},
         pointer::{Location, PointerButton, PointerId},
+        PickingSystems,
     },
     prelude::*,
     render::{
@@ -312,7 +313,7 @@ fn production_log_gpu_bottom_and_native_selection_screenshots() {
         use_test_font.after(scene::mount).before(systems::present),
     )
     .init_resource::<TestHover>()
-    .add_systems(Update, (provide_hover, update_is_hovered).chain().before(super::scrollbar_feedback::sync));
+    .add_systems(PreUpdate, (provide_hover, update_is_hovered).chain().after(PickingSystems::Hover));
     let mut target = Image::new_target_texture(1280, 720, TextureFormat::Rgba8UnormSrgb, None);
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = app.world_mut().resource_mut::<Assets<Image>>().add(target);
@@ -385,33 +386,19 @@ fn production_log_gpu_bottom_and_native_selection_screenshots() {
             && body_rect.max.y - LINE_HEIGHT >= viewport.min.y - 1.1,
         "最新未换行尾行必须完整出现在滚动区：{body_rect:?} / {viewport:?}"
     );
-    let bars = {
+    let tracks = {
         let world = app.world_mut();
-        world
-            .query::<(Entity, &Scrollbar)>()
-            .iter(world)
-            .map(|(entity, bar)| (entity, bar.target))
-            .collect::<Vec<_>>()
+        world.query::<(Entity, &Scrollbar, &Node)>().iter(world)
+            .filter(|(_, bar, node)| bar.target == pane && node.display != Display::None)
+            .map(|(entity, bar, _)| (entity, bar.orientation)).collect::<Vec<_>>()
     };
-    assert_eq!(bars.len(), 2);
-    let mut vertical_thumb = None;
-    for (track, target) in bars {
-        assert_eq!(target, pane);
-        if app.world().get::<Scrollbar>(track).unwrap().orientation == ControlOrientation::Horizontal {
-            assert_eq!(app.world().get::<Node>(track).unwrap().display, Display::None);
-            continue;
-        }
-        assert!(bounds(&app, track).size().min_element() > 0.0);
-        let thumb = app
-            .world()
-            .get::<Children>(track)
-            .unwrap()
-            .iter()
-            .find(|child| app.world().get::<ScrollbarThumb>(*child).is_some())
-            .unwrap();
-        assert!(bounds(&app, thumb).size().min_element() > 0.0);
-        vertical_thumb = Some(thumb);
-    }
+    assert_eq!(tracks.len(), 1);
+    let (track, axis) = tracks[0];
+    assert_eq!(axis, ControlOrientation::Vertical);
+    assert!(bounds(&app, track).size().min_element() > 0.0);
+    let thumb = app.world().get::<Children>(track).unwrap().iter()
+        .find(|child| app.world().get::<ScrollbarThumb>(*child).is_some()).unwrap();
+    assert!(bounds(&app, thumb).size().min_element() > 0.0);
     assert_eq!(app.world().get::<ScrollPosition>(pane).unwrap().x, 0.);
     assert!(app.world().get::<TextLayoutInfo>(body).unwrap().size.y <= VIEW_LINES as f32 * LINE_HEIGHT + 1.1);
     let footer = entity::<LogStatus>(&mut app);
@@ -434,7 +421,6 @@ fn production_log_gpu_bottom_and_native_selection_screenshots() {
             "富色文字不能偏离实际原生字形命中：{:?}/{:?}", input.position, visible.position);
     }
 
-    let thumb = vertical_thumb.unwrap();
     let thumb_rect = bounds(&app, thumb);
     app.world_mut().resource_mut::<TestHover>().0 = Some(thumb);
     for _ in 0..4 { frame(&mut app); }
@@ -514,7 +500,7 @@ fn production_log_gpu_bottom_and_native_selection_screenshots() {
     assert!(!app.world().resource::<ProjectLogState>().wrap);
     let horizontal = {
         let world = app.world_mut();
-        world.query::<(Entity, &Scrollbar)>().iter(world).find(|(_, bar)| bar.orientation == ControlOrientation::Horizontal).unwrap().0
+        world.query::<(Entity, &Scrollbar)>().iter(world).find(|(_, bar)| bar.target == pane && bar.orientation == ControlOrientation::Horizontal).unwrap().0
     };
     assert_eq!(app.world().get::<Node>(horizontal).unwrap().display, Display::Flex);
     assert!(app.world().get::<TextLayoutInfo>(body).unwrap().size.x > viewport.width() + 200.);

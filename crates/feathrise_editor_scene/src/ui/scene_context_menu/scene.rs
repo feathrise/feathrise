@@ -93,6 +93,7 @@ pub(super) fn setup(
                         .spawn((
                             Popup,
                             popup_node(false),
+                            feathrise_editor_ui::EditorScrollArea,
                             ScrollPosition::default(),
                             bevy::ui::RelativeCursorPosition::default(),
                             BackgroundColor(colors::PANEL_BG_STRONG),
@@ -169,7 +170,7 @@ pub(super) fn setup(
                                 });
                         });
                     // 侧面板与主面板为同级，主菜单自身的尺寸与滚动布局不会因展开变化。
-                    overlay.spawn((NewGlbPopup, popup_node(true), ZIndex(1), ScrollPosition::default(),
+                    overlay.spawn((NewGlbPopup, popup_node(true), feathrise_editor_ui::EditorScrollArea, ZIndex(1), ScrollPosition::default(),
                         RelativeCursorPosition::default(), BackgroundColor(colors::PANEL_BG_STRONG),
                         BorderColor::all(colors::COPPER_BORDER_WEAK), FocusPolicy::Block))
                         .with_children(|panel| spawn_actions(panel, &font, true, &arrow));

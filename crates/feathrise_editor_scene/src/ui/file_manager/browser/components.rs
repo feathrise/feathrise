@@ -19,6 +19,10 @@ pub(crate) struct BrowserOverlay {
     pub(crate) service: bool,
 }
 #[derive(Component)]
+pub(super) struct BrowserPopupViewport(pub(super) u64);
+#[derive(Component)]
+pub(super) struct BrowserPopupContent(pub(super) u64);
+#[derive(Component)]
 pub(crate) struct BrowserChoice {
     pub(crate) window: u64,
     pub(crate) slot: usize,

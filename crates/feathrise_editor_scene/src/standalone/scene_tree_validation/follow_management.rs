@@ -407,6 +407,7 @@ fn scroll_to_parent(world: &mut World) -> Result<(), String> {
     }) else {
         return Ok(());
     };
+    let Some(top) = crate::ui::gltf_browser::validation_entry_top(world, index) else { return Ok(()); };
     let Ok((list, scroll, layout, cursor)) = world
         .query_filtered::<(
             Entity,
@@ -419,7 +420,7 @@ fn scroll_to_parent(world: &mut World) -> Result<(), String> {
         return Ok(());
     };
     let over = cursor.cursor_over();
-    let delta = (index as f32 + 0.5) * SCENE_OBJECT_ROW_PITCH
+    let delta = top + 0.5 * SCENE_OBJECT_ROW_PITCH
         - scroll.y
         - layout.size().y * layout.inverse_scale_factor() * 0.5;
     let (window, point) = pointer_context(world, list)?;

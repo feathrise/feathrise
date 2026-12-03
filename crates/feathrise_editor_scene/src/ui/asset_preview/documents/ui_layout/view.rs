@@ -139,6 +139,7 @@ fn pane(width: Val, grow: f32) -> impl Bundle {
             overflow: Overflow::scroll_y(),
             ..default()
         },
+        feathrise_editor_ui::EditorScrollArea,
         BackgroundColor(Color::srgb(0.075, 0.085, 0.102)),
         RelativeCursorPosition::default(),
         ScrollPosition::default(),

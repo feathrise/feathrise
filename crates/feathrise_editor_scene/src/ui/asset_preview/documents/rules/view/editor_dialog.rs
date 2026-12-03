@@ -87,7 +87,7 @@ pub(super) fn mount(mut commands: Commands, roots: Query<Entity, Added<SceneEdit
             DialogScroll,
             Name::new("RulesEditorDialogScroll"),
             RelativeCursorPosition::default(),
-            ScrollPosition::default(),
+            ScrollPosition::default(), feathrise_editor_ui::EditorScrollArea,
             Node {
                 // 卡片达到窗口上限时，只有正文收缩，标题和操作区留在原位。
                 overflow: Overflow::scroll_y(),

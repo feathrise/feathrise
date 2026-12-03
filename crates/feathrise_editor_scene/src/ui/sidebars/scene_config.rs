@@ -230,7 +230,7 @@ pub(crate) fn navigation() -> impl Scene {
                 ]
             ]--
 
-            ~{SceneConfigRegion::Entries} SceneConfigEntries bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
+            ~{SceneConfigRegion::Entries} SceneConfigEntries bevy::ui::RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             // 矮窗口只压缩这三项的滚动区，主场景根和对象列表仍可浏览。
             Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
                 flex_direction: FlexDirection::Column, row_gap: px(1), overflow: Overflow::scroll_y() }
@@ -308,11 +308,13 @@ pub(super) fn properties() -> impl Scene {
         Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_direction: FlexDirection::Column, overflow: Overflow::clip() }
         Children [
             ~{SceneConfigRegion::Preview} ~{Name::new("场景预览属性")}
-            Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_direction: FlexDirection::Column }
+            crate::components::SceneEditorRightPanelScroll bevy::ui::RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
+            Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
+                flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() }
             Children [@crate::ui::terrain_shading::terrain_shading_controls()]--
 
             ~{SceneConfigRegion::Rules} SceneConfigRulesHost ~{Name::new("场景规则属性")}
-            crate::components::SceneEditorRightPanelScroll bevy::ui::RelativeCursorPosition::default() ScrollPosition::default()
+            crate::components::SceneEditorRightPanelScroll bevy::ui::RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0),
                 flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() }--
 

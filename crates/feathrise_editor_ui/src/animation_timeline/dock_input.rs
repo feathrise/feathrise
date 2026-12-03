@@ -31,7 +31,9 @@ impl Plugin for TimelineDockInputPlugin {
                 super::TimelineViewInputSet::Input, super::TimelineViewInputSet::Apply).chain())
             .add_systems(Update, super::view_input::input
                 .in_set(super::TimelineViewInputSet::Input)
-                .in_set(feathrise_editor_core::SceneEditorSystemSet::Input));
+                .in_set(feathrise_editor_core::SceneEditorSystemSet::Input))
+            .add_systems(PostUpdate, super::sync_ruler_gutter
+                .after(bevy::ui::UiSystems::Prepare).before(bevy::ui::UiSystems::Layout));
     }
 }
 

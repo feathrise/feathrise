@@ -5,12 +5,12 @@ mod scene;
 use super::{filter::ProjectTypeFilterButton, input::BrowserInputGate, ProjectBrowserState, ProjectBrowserView};
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog, project_files::EditorProjectFileCatalog},
-    components::AssetRowBinding,
+    components::{AssetRowBinding, SceneEditorLeftPanelScroll},
     resources::SceneEditorState,
     ui::{asset_preview::PickProjectAnimationClip, rows::AssetViewport},
 };
 use bevy::{input::mouse::MouseWheel, prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+use feathrise_editor_ui::EditorButtonClick;
 use std::path::PathBuf;
 
 pub(super) use scene::{bind_expanders, mount, show};
@@ -61,14 +61,12 @@ enum PopupKind {
 struct OpenPopup {
     anchor: Entity,
     kind: PopupKind,
-    scroll: f32,
-    first: usize,
-    visible: usize,
+    first: Option<usize>,
 }
 
 impl OpenPopup {
     fn new(anchor: Entity, kind: PopupKind) -> Self {
-        Self { anchor, kind, scroll: 0.0, first: 0, visible: 0 }
+        Self { anchor, kind, first: None }
     }
 }
 
@@ -98,10 +96,11 @@ pub(super) fn control(
     viewport: AssetViewport,
     triggers: Query<(Entity, &EditorButtonClick), (With<ProjectTypeFilterButton>, Changed<EditorButtonClick>)>,
     expanders: Query<(Entity, &ProjectAnimationExpand, &EditorButtonClick), Changed<EditorButtonClick>>,
-    choices: Query<(&Node, &UiInteraction, &RelativeCursorPosition, Ref<EditorButtonClick>,
+    choices: Query<(&Node, Ref<EditorButtonClick>,
         Option<&ProjectTypeFilterOption>, Option<&ProjectAnimationClip>),
         Or<(With<ProjectTypeFilterOption>, With<ProjectAnimationClip>)>>,
     panel: Query<&RelativeCursorPosition, With<Choices>>,
+    mut scrolls: Query<&mut ScrollPosition, (With<scene::ChoiceViewport>, Without<SceneEditorLeftPanelScroll>)>,
 ) {
     let delta = wheels.read().map(|event| super::super::systems::editor_scroll_delta(event.unit, event.y)).sum::<f32>();
     let was_open = popup.open.is_some();
@@ -125,11 +124,13 @@ pub(super) fn control(
             popup.open = None;
             return;
         }
-        let mut hits_choice = false;
-        for (node, interaction, cursor, click, filter, clip) in &choices {
-            if node.display == Display::None { continue; }
-            hits_choice |= cursor.cursor_over() && *interaction == UiInteraction::Pressed;
-            if !click.is_changed() || !click.is_clicked() { continue; }
+        let Ok(mut scroll) = scrolls.single_mut() else { return; };
+        let first = scene::first_option(scroll.y);
+        for (node, click, filter, clip) in &choices {
+            // 原生轨道可能先于虚拟行换绑更新位置，旧行的释放不能提交新动作。
+            if open.first != Some(first) || node.display == Display::None || !click.is_changed() || !click.is_clicked() {
+                continue;
+            }
             match (&open.kind, filter, clip) {
                 (PopupKind::Filter(_), Some(filter), _) => {
                     browser.set_type_filter(filter.0, &mut files, &mut catalog);
@@ -137,7 +138,7 @@ pub(super) fn control(
                     return;
                 }
                 (PopupKind::Clips(source), _, Some(clip)) => {
-                    let index = catalog.animation_clips(&source.path).get(open.first + clip.slot)
+                    let index = catalog.animation_clips(&source.path).get(first + clip.slot)
                         .map(|clip| clip.index).filter(|index| Some(*index) == clip.clip_index);
                     if let Some(index) = index
                         && let Some(OpenPopup { kind: PopupKind::Clips(source), .. }) = popup.open.take()
@@ -150,13 +151,12 @@ pub(super) fn control(
                 _ => {}
             }
         }
-        if mouse.just_pressed(MouseButton::Left) && !hits_choice {
+        let inside = panel.iter().any(RelativeCursorPosition::cursor_over);
+        // 轨道在浮层内。按住滑块时保持菜单和外层输入捕获，外部点击仍关闭。
+        if mouse.just_pressed(MouseButton::Left) && !inside {
             popup.open = None;
-        } else if delta.is_finite() && delta != 0.0 && panel.iter().any(RelativeCursorPosition::cursor_over)
-            && let Some(open) = popup.open.as_mut()
-        {
-            let last = length.saturating_sub(open.visible) as f32;
-            open.scroll = (open.scroll + delta / scene::OPTION_PITCH).clamp(0.0, last);
+        } else if inside && delta.is_finite() && delta != 0.0 {
+            scroll.y += delta;
         }
         return;
     }

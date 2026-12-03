@@ -3,7 +3,7 @@
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use super::components::*;
-use super::scene::utility_button;
+use super::scene::{settings_scroll_body, utility_button};
 use crate::components::{
     SceneEditorSettingsButton, SceneEditorShortcutBindingText, SceneEditorShortcutNoticeText,
     SceneEditorShortcutSettingsBody, SceneEditorShortcutSettingsPanel,
@@ -13,8 +13,6 @@ use crate::ui::scene::FONT_PATH;
 use crate::ui::theme as colors;
 use bevy::prelude::*;
 use bevy::text::{FontSourceTemplate, Justify, LineBreak};
-use bevy::ui::{FocusPolicy, RelativeCursorPosition};
-use bevy::ui_widgets::ScrollbarThumb;
 use feathrise_editor_core::EditorShortcutAction;
 
 const SHORTCUT_HELP: &str = "添加网格打开顶部网格工具的同一面板，可在中央文档和预览页使用；其他动作仅中央场景工作区生效。文字、数值输入和弹框期间暂停。\n录入主键，可同时按Ctrl、Shift、Alt；冲突不会覆盖已有绑定。Esc先取消录入，再关闭设置；功能键、删除和文本控制键保留。\n移动使用轴或平面手柄，旋转使用圆环，等比缩放拖动中心圆或外环。Ctrl吸附默认1米、15°、0.1倍率，实际步长取吸附设置；Esc取消变换。\n手柄操作期间暂停取景与工具切换；固定鼠标导航不参与改键。右键旋转、中键平移、滚轮缩放。运行时和文档键位不受本页影响。";
@@ -22,32 +20,14 @@ const SHORTCUT_HELP: &str = "添加网格打开顶部网格工具的同一面板
 pub(super) fn shortcut_page() -> impl Scene {
     use EditorShortcutAction::*;
     bsn! {
-        SceneEditorShortcutSettingsPanel
-        ~{Node { display: Display::None, flex_direction: FlexDirection::Row,
-            flex_grow: 1.0, column_gap: px(4), ..feathrise_editor_ui::dialog_body_node() }}
+        SceneEditorShortcutSettingsPanel SceneEditorShortcutSettingsBody
+        @settings_scroll_body(Display::None)
         Children [
-            SceneEditorShortcutSettingsBody RelativeCursorPosition::default() ScrollPosition::default()
-            Node { flex_basis: px(0), min_width: px(0), min_height: px(0), flex_grow: 1.0,
-                flex_direction: FlexDirection::Column, row_gap: px(8),
-                overflow: Overflow::scroll_y() }
-            Children [
-                @notice_card()--
-                @shortcut_group("视图导航", &[FocusSelected, FrameScene])--
-                @shortcut_group("场景编辑", &[Save, Undo, Redo, AddObjectMenu])--
-                @shortcut_group("笔刷参数", &[DecreaseRadius, IncreaseRadius, DecreaseStrength, IncreaseStrength])--
-                @shortcut_group("变换工具", &[MoveSelected, RotateSelected, ScaleSelected])
-            ]
-        --
-            ShortcutScrollbarTrack RelativeCursorPosition::default() ~{FocusPolicy::Block}
-            Node { width: px(8), min_width: px(8), flex_shrink: 0.0,
-                border_radius: BorderRadius::all(px(4)) }
-            BackgroundColor(colors::PANEL_BG_SECTION)
-            Children [
-                // Bevy 0.19原生滑块不能带Node；其真实几何由ScrollbarPlugin在布局后维护。
-                ShortcutScrollbarThumb
-                ~{ScrollbarThumb { border_radius: BorderRadius::all(px(4)), border: UiRect::all(px(0)) }}
-                BackgroundColor(colors::COPPER_BORDER)
-            ]
+            @notice_card()--
+            @shortcut_group("视图导航", &[FocusSelected, FrameScene])--
+            @shortcut_group("场景编辑", &[Save, Undo, Redo, AddObjectMenu])--
+            @shortcut_group("笔刷参数", &[DecreaseRadius, IncreaseRadius, DecreaseStrength, IncreaseStrength])--
+            @shortcut_group("变换工具", &[MoveSelected, RotateSelected, ScaleSelected])
         ]
     }
 }

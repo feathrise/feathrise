@@ -54,17 +54,16 @@ pub(super) fn adopt_navigation(
 
 pub(super) fn layout_rows(
     mut commands: Commands, panels: Query<(&Host, &PanelState)>,
-    mut lists: Query<(&Host, &ComputedNode, &mut ScrollPosition), With<Channels>>,
+    mut lists: Query<(&Host, &ComputedNode, &mut ScrollPosition, &mut TimelineViewInput), With<Channels>>,
     mut containers: Query<(Entity, &Host, &mut Node, Has<ChannelRows>), Or<(With<ChannelRows>, With<ChannelContent>)>>,
     pool: Query<(Entity, &Host, &Row)>,
 ) {
-    for (host, node, mut scroll) in &mut lists {
+    for (host, node, mut scroll, mut input) in &mut lists {
         let height = node.size().y * node.inverse_scale_factor();
         let Some(state) = state_for(host, &panels).filter(|s| s.identity.is_some() && height > 0.0) else { continue };
         let capacity = viewport_capacity(height);
         let needed = capacity.min(state.row_count);
-        let top = state.viewport.page as f32 * ROW_HEIGHT;
-        if scroll.y != top { scroll.y = top; }
+        let top = input.project_rows(&mut scroll, state.viewport.page);
         for (entity, owner, mut layout, is_rows) in &mut containers {
             if owner != host { continue; }
             if is_rows {

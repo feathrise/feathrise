@@ -95,6 +95,7 @@ fn layout_app() -> App {
         feathrise_runtime::DefaultFontPlugin,
         bevy::ui::UiPlugin,
         ScrollbarPlugin,
+        feathrise_editor_ui::EditorScrollbarPlugin,
         feathrise_editor_ui::EditorButtonInputPlugin,
     ))
         // UiPlugin 负责布局，层级 InheritedVisibility 仍须沿用生产可见性传播；

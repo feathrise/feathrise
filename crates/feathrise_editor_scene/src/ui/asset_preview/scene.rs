@@ -39,22 +39,14 @@ fn preview_button(label: &str, action: AssetPreviewAction, width: f32) -> impl S
     }
 }
 
-/// 侧栏和中央工具栏共用原缩放操作，宿主只决定这一组的布局与显隐。
-pub(in crate::ui) fn preview_navigation_controls(sidebar: bool) -> impl Scene {
-    // 中央视口已有「查看全图」，小预览仍由这里提供完整取景入口。
-    let sidebar_reset = sidebar.then(|| preview_button("重置视图", AssetPreviewAction::Reset, 70.0));
-    let node = Node {
-        display: if sidebar { Display::Flex } else { Display::None },
-        min_width: px(0), height: px(26), align_items: AlignItems::Center, column_gap: px(3),
-        flex_grow: if sidebar { 1.0 } else { 0.0 },
-        flex_shrink: if sidebar { 1.0 } else { 0.0 },
-        ..default()
-    };
+/// 小预览提供就地取景。中央模型视口遵循场景视口的滚轮缩放和「查看全图」。
+fn preview_navigation_controls() -> impl Scene {
     bsn! {
-        ~{node}
+        Node { min_width: px(0), height: px(26), align_items: AlignItems::Center,
+            column_gap: px(3), flex_grow: 1.0 }
         Children [
             @preview_button("-", AssetPreviewAction::ZoomOut, 28.0)--
-            @sidebar_reset--
+            @preview_button("重置视图", AssetPreviewAction::Reset, 70.0)--
             @preview_button("+", AssetPreviewAction::ZoomIn, 28.0)--
             AssetPreviewZoomText
             Text("100%") // 相对完整取景，不表示源图像素比例。
@@ -141,7 +133,7 @@ fn preview_chrome() -> impl Scene {
                     column_gap: px(3), // 延续现有工具间距。
                 }
                 Children [
-                    @preview_navigation_controls(true)
+                    @preview_navigation_controls()
                 ]
 
         ]

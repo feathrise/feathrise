@@ -103,6 +103,20 @@ pub fn ruler_shell() -> impl Scene {
     }
 }
 
+/// 通道为纵向滑块预留宽度时，固定帧尺仍与关键帧轨道使用相同横向比例。
+fn sync_ruler_gutter(
+    channels: Query<&Node, With<Channels>>,
+    siblings: Query<&Children>,
+    mut rulers: Query<(&ChildOf, &mut Node), (With<Ruler>, Without<Channels>)>,
+) {
+    for (parent, mut ruler) in &mut rulers {
+        let Ok(siblings) = siblings.get(parent.parent()) else { continue; };
+        let Some(body) = siblings.iter().find_map(|entity| channels.get(entity).ok()) else { continue; };
+        let gutter = px(body.scrollbar_width);
+        if ruler.padding.right != gutter { ruler.padding.right = gutter; }
+    }
+}
+
 pub fn channel_row_shell() -> impl Scene {
     bsn! { ChannelRow
         Node { display: Display::None, width: percent(100), min_width: px(0), height: px(ROW_HEIGHT),
@@ -138,7 +152,7 @@ pub fn channel_caption_controls(disclosure: impl Scene, name: impl Scene) -> imp
 
 /// 至少展示一个对象组和一条子轨。停靠区和按内容定高的侧栏都能从这里取得首屏行池。
 pub fn channels() -> impl Scene {
-    bsn! { Channels TimelineViewInput::default() ScrollPosition::default() RelativeCursorPosition::default()
+    bsn! { Channels crate::EditorScrollArea TimelineViewInput::default() ScrollPosition::default() RelativeCursorPosition::default()
         Node { width: percent(100), min_width: px(0), min_height: px(2.0 * ROW_HEIGHT),
             flex_grow: 1.0, flex_basis: px(0), overflow: Overflow::scroll_y() }
     }

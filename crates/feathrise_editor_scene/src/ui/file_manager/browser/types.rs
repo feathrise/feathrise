@@ -3,6 +3,14 @@
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::AssetTypeFilter;
 
+pub(super) const POPUP_ROW_HEIGHT: f32 = 24.;
+pub(super) const POPUP_ROW_GAP: f32 = 2.;
+pub(super) const POPUP_PITCH: f32 = POPUP_ROW_HEIGHT + POPUP_ROW_GAP;
+pub(super) const POPUP_ROWS: usize = 10;
+pub(super) const POPUP_INSET: f32 = 5.;
+
+pub(super) fn first_popup_option(offset: f32) -> usize { (offset / POPUP_PITCH).floor() as usize }
+
 pub(super) const FILTERS: [AssetTypeFilter; 9] = [
     AssetTypeFilter::All,
     AssetTypeFilter::Asset,
@@ -36,7 +44,7 @@ pub(super) struct BrowserPopup {
     pub window: u64,
     pub anchor: Entity,
     pub kind: PopupKind,
-    pub first: usize,
+    pub first: Option<usize>,
 }
 pub(super) struct ServiceHost {
     pub window: u64,

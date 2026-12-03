@@ -126,7 +126,7 @@ pub(super) fn mount(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, arro
             width: percent(100), height: percent(100), ..default() }));
     for submenu in [false, true] {
         parent.spawn((FileContextPanel { submenu }, WorkbenchFloatingPanel, GlobalZIndex(426), ZIndex(if submenu { 2 } else { 1 }),
-            UiInteraction::default(), FocusPolicy::Block, ScrollPosition::default(),
+            UiInteraction::default(), FocusPolicy::Block, ScrollPosition::default(), feathrise_editor_ui::EditorScrollArea,
             Node { display: Display::None, ..menu_style::panel() },
             BackgroundColor(colors::PANEL_BG_STRONG), BorderColor::all(colors::COPPER_BORDER_WEAK)))
             .with_children(|panel| {

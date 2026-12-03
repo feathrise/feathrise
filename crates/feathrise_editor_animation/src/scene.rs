@@ -160,7 +160,7 @@ fn rig_tools() -> impl Scene {
 
 fn curve_footer() -> impl Scene {
     bsn! {
-        AnimationChannelFooter SceneEditorPresetWorkspaceScroll ScrollPosition::default() RelativeCursorPosition::default()
+        AnimationChannelFooter SceneEditorPresetWorkspaceScroll ScrollPosition::default() feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default()
         Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(26),
             flex_shrink: 1.0, overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
         Children [

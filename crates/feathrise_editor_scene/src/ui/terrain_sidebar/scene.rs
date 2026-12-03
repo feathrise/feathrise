@@ -111,7 +111,7 @@ pub(crate) fn terrain_tools_panel() -> impl Scene {
                 TerrainSidebarScroll
                 SceneEditorRightPanelScroll
                 RelativeCursorPosition::default()
-                ScrollPosition::default()
+                ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 Node {
                     width: percent(100),
                     min_width: px(0),

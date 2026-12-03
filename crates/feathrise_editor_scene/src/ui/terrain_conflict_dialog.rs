@@ -36,7 +36,7 @@ pub(super) fn terrain_conflict_dialog() -> impl Scene {
                 @modal::heading("地形文件发生冲突")--
 
                     ManagementScroll(DialogKind::TerrainConflict)
-                    ScrollPosition::default() RelativeCursorPosition::default()
+                    ScrollPosition::default() RelativeCursorPosition::default() feathrise_editor_ui::EditorScrollArea
                     ~{modal::body_node()}
                     Children [
                         @modal::caption("冲突目标 · 外部版本已变化")--
@@ -55,7 +55,7 @@ pub(super) fn terrain_conflict_dialog() -> impl Scene {
                 --
 
                     ManagementScroll(DialogKind::TerrainConflict) ManagementFeedback(DialogKind::TerrainConflict)
-                    ScrollPosition::default() RelativeCursorPosition::default()
+                    ScrollPosition::default() RelativeCursorPosition::default() feathrise_editor_ui::EditorScrollArea
                     ~{modal::feedback_node()}
                     BackgroundColor(colors::PANEL_BG_SECTION)
                     Children [

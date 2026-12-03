@@ -51,6 +51,7 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<ProjectBrowserPopup>()
         .init_resource::<ProjectFileViewport>()
         .init_resource::<project_files::EditorProjectFileCatalog>()
+        .add_observer(crate::ui::systems::record_asset_scrollbar_press)
         .add_systems(Update, navigation::asset_root_up
             .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .before(crate::ui::actions::handle_editor_action_buttons)

@@ -850,7 +850,8 @@ pub(in super::super) fn gpu_click_history(
     redo: bool,
 ) {
     use super::components::HistoryAction;
-    use bevy::ecs::system::RunSystemOnce;
+    use super::super::super::tab_menu::gpu_pointer_frame;
+    use bevy::{ecs::system::RunSystemOnce, input::ButtonState};
     let action = if redo {
         HistoryAction::Redo
     } else {
@@ -865,25 +866,7 @@ pub(in super::super) fn gpu_click_history(
             .unwrap();
         (entity, transform.affine().translation)
     };
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
+    gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, ButtonState::Pressed)));
     assert_eq!(
         *app.world().get::<UiInteraction>(entity).unwrap(),
         UiInteraction::Pressed,
@@ -891,17 +874,8 @@ pub(in super::super) fn gpu_click_history(
     );
     app.world_mut().run_system_once(control::input).unwrap();
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
+    gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, ButtonState::Released)));
     app.world_mut().run_system_once(control::input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .clear();

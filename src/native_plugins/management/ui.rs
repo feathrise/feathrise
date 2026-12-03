@@ -9,14 +9,12 @@ use super::{
 };
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
-    picking::hover::Hovered,
     prelude::*,
     ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition},
-    ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState, ScrollbarThumb},
     window::PrimaryWindow,
 };
 use feathrise_editor_scene::workbench::WorkbenchHeader;
-use feathrise_editor_ui::{EditorButtonClick, colors as c, localization::EditorLocale};
+use feathrise_editor_ui::{EditorButtonClick, EditorScrollArea, colors as c, localization::EditorLocale};
 
 pub(super) const ROW_HEIGHT: f32 = 64.;
 const ROW_POOL: usize = 24;
@@ -73,7 +71,7 @@ pub(super) fn mount(
                             columns.spawn((ManagerLayout::ListRegion, Node { min_width: px(0), min_height: px(0),
                                 flex_basis: percent(43), flex_grow: 1., column_gap: px(3), ..default() },
                             )).with_children(|region| {
-                                let pane = region.spawn((ManagerPane, ScrollPosition::default(), RelativeCursorPosition::default(),
+                                region.spawn((ManagerPane, EditorScrollArea, ScrollPosition::default(), RelativeCursorPosition::default(),
                                     Node { min_width: px(0), min_height: px(0), flex_grow: 1., flex_basis: px(0),
                                         flex_direction: FlexDirection::Column,
                                         overflow: Overflow { x: OverflowAxis::Hidden, y: OverflowAxis::Scroll }, ..default() },
@@ -102,13 +100,12 @@ pub(super) fn mount(
                                             });
                                         }
                                     });
-                                }).id();
-                                scrollbar(region, pane);
+                                });
                             });
                             columns.spawn(Node { min_width: px(0), min_height: px(0), flex_basis: percent(57),
                                 flex_grow: 1., column_gap: px(3), ..default() },
                             ).with_children(|region| {
-                                let pane = region.spawn((ManagerDetailsPane, ScrollPosition::default(), RelativeCursorPosition::default(),
+                                region.spawn((ManagerDetailsPane, EditorScrollArea, ScrollPosition::default(), RelativeCursorPosition::default(),
                                     FocusPolicy::Block, Node { min_width: px(0), min_height: px(0), flex_grow: 1., flex_basis: px(0),
                                         flex_direction: FlexDirection::Column,
                                         overflow: Overflow { x: OverflowAxis::Hidden, y: OverflowAxis::Scroll }, ..default() },
@@ -143,8 +140,7 @@ pub(super) fn mount(
                                         });
                                         detail.spawn(label(&font, "这里只管理编辑器作者插件。工程运行能力仍需接入对应依赖；启停和移除保留作者数据。", 11., c::TEXT_MUTED, true));
                                     });
-                                }).id();
-                                scrollbar(region, pane);
+                                });
                             });
                         });
                     });
@@ -224,34 +220,6 @@ fn button(
         .id()
 }
 
-fn scrollbar(parent: &mut ChildSpawnerCommands, target: Entity) {
-    parent
-        .spawn((
-            ManagerScrollTrack,
-            Scrollbar::new(target, ControlOrientation::Vertical, 24.),
-            Hovered::default(),
-            RelativeCursorPosition::default(),
-            FocusPolicy::Block,
-            Node {
-                width: px(7),
-                height: percent(100),
-                min_width: px(7),
-                min_height: px(7),
-                flex_shrink: 0.,
-                ..default()
-            },
-            BackgroundColor(c::DIALOG_BG),
-        ))
-        .with_child((
-            ManagerScrollThumb,
-            ScrollbarThumb {
-                border_radius: BorderRadius::ZERO,
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.27, 0.27, 0.27)),
-        ));
-}
-
 pub(super) fn scroll(
     state: Res<PluginManagerState>,
     mut wheels: MessageReader<MouseWheel>,
@@ -287,29 +255,6 @@ pub(super) fn scroll(
                 node.inverse_scale_factor()
             };
             scroll.y = (scroll.y - wheel.y * scale).clamp(0., maximum);
-        }
-    }
-}
-
-pub(super) fn scrollbar_feedback(
-    tracks: Query<&Hovered, With<ManagerScrollTrack>>,
-    mut thumbs: Query<
-        (&ChildOf, &ScrollbarDragState, &mut BackgroundColor),
-        With<ManagerScrollThumb>,
-    >,
-) {
-    for (parent, drag, mut color) in &mut thumbs {
-        let hovered = tracks.get(parent.parent()).is_ok_and(Hovered::get);
-        let value = if drag.dragging {
-            0.55
-        } else if hovered {
-            0.42
-        } else {
-            0.27
-        };
-        let next = Color::srgb(value, value, value);
-        if color.0 != next {
-            color.0 = next;
         }
     }
 }

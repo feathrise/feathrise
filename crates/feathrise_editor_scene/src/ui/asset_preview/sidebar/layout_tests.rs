@@ -323,12 +323,14 @@ fn selected_glb_item_replaces_file_properties_and_restores_root() {
             assert!(help_bounds.width() > 0.0 && help_bounds.height() > 0.0);
             assert_eq!(layout.glyphs.len(), name.chars().count());
             assert!(layout.glyphs.last().unwrap().line_index > 0, "真实网格名在常用栏宽必须换行");
-            // 逐字核对实际渲染四边形。文本字符串完整仍可能有一个字母被问号盖住。
+            let title_bounds = Rect::from_center_size(position.translation, node.size());
+            assert!(title_bounds.max.y <= help_bounds.min.y + 1.0);
+            // 帮助在类型行。逐字核对长标题在自己的整行内完整换行。
             for glyph in &layout.glyphs {
                 let extent = node.content_box().min + glyph.position + glyph.atlas_info.rect.size() * 0.5;
                 let bottom_right = position.affine().transform_point2(extent);
-                assert!(bottom_right.x <= help_bounds.min.x + 1.0);
-                assert!(bottom_right.y <= position.translation.y + node.size().y * 0.5 + 1.0);
+                assert!(bottom_right.x <= title_bounds.max.x + 1.0);
+                assert!(bottom_right.y <= title_bounds.max.y + 1.0);
             }
         }
         assert_eq!(world.get::<Node>(file).unwrap().display, Display::None);

@@ -36,7 +36,7 @@ fn meshes_page() -> impl Scene {
         SceneEditorSidebarPage(EditorSidebarTab::Left(EditorLeftSidebarTab::Meshes))
         SceneEditorRightPanelScroll
         RelativeCursorPosition::default()
-        ScrollPosition::default()
+        ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node {
             display: Display::None, // 一次挂载保留表单与滚动，切页只退出布局。
             width: percent(100),
@@ -81,7 +81,7 @@ fn vegetation_page() -> impl Scene {
         SceneEditorSidebarPage(EditorSidebarTab::Left(EditorLeftSidebarTab::Vegetation))
         SceneEditorRightPanelScroll
         RelativeCursorPosition::default()
-        ScrollPosition::default()
+        ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node {
             display: Display::None, // 非活动页保留实体和ScrollPosition但退出布局。
             width: percent(100),
@@ -142,7 +142,7 @@ fn building_page() -> impl Scene {
         SceneEditorSidebarPage(EditorSidebarTab::Left(EditorLeftSidebarTab::Building))
         SceneEditorRightPanelScroll
         RelativeCursorPosition::default()
-        ScrollPosition::default()
+        ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node {
             display: Display::None, // 非活动页保留列表实体与滚动位置。
             width: percent(100), // 页面完整使用固定左栏正文宽度。
@@ -173,7 +173,7 @@ pub(crate) fn scene_tree_page() -> impl Scene {
                 @super::scene_config::navigation()--
                 @crate::ui::gltf_browser::scene_tree_root_row()--
                 // 根行固定在滚动区上方，正文统一缩进，滚到深处仍可拖回根级。
-                @crate::ui::gltf_browser::scrollbar::scroll_pane(true, scene_tree_body())
+                @scene_tree_body()
             ]
         --
             SceneEditorSceneContext SceneEditorSceneContextHint
@@ -187,9 +187,11 @@ pub(crate) fn scene_tree_page() -> impl Scene {
 
 fn scene_tree_body() -> impl Scene {
     bsn! {
-        crate::ui::scene_inspector::InspectorTree
-        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
-        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
+        crate::ui::scene_inspector::InspectorTree crate::ui::gltf_browser::SceneEditorGltfBrowserList
+        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
+        // 矮窗口展开配置时也给场景树保留一行可视空间。
+        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_shrink: 0.0,
+            flex_basis: px(crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH),
             flex_direction: FlexDirection::Column,
             padding: UiRect::left(px(crate::ui::scene_sidebar::TREE_CONTENT_INSET)), overflow: Overflow::scroll_y() }
         Children [
@@ -213,7 +215,7 @@ fn scene_tree_body() -> impl Scene {
 /// 全编辑器共用一行创建与工具入口；页内工具和表单移入右侧固定工作区。
 pub(crate) fn tool_module_bar() -> impl Scene {
     bsn! {
-        Node { width: percent(100), height: px(32), flex_shrink: 0.0, align_items: AlignItems::Center, column_gap: px(6), padding: UiRect::horizontal(px(8)), border: UiRect::bottom(px(1)) }
+        Node { width: percent(100), min_height: px(32), flex_shrink: 0.0, align_items: AlignItems::Center, column_gap: px(6), padding: UiRect::horizontal(px(8)), border: UiRect::bottom(px(1)) }
         BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
             Text("工具") @feathrise_editor_ui::localization::label_scene("工具") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) } TextColor(colors::TEXT_MUTED)--
@@ -228,11 +230,11 @@ pub(crate) fn tool_module_bar() -> impl Scene {
                     // 环境入口归入顶部工具条，沿用原页面身份与唯一参数树，保留缓冲和滚动位置。
                     @sidebar_tab_button("环境", EditorSidebarTab::Left(EditorLeftSidebarTab::Environment))
                 ]--
-            // 插件共用这一行剩余空间；入口较多时横滚，不能撑出编辑器边界。
+            // 插件共用这一行剩余空间；横条出现时为轨道让高，保留按钮完整高度。
             crate::game_authoring::DomainModuleHost
                 crate::game_authoring::scene_interaction::DomainHorizontalScroll
-                RelativeCursorPosition::default() ScrollPosition::default()
-                Node { min_width:px(0),height:px(26),flex_grow:1.0,flex_basis:px(0),column_gap:px(super::TOOL_MODULE_TAB_GAP),overflow:Overflow::scroll_x() }
+                RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
+                Node { min_width:px(0),min_height:px(26),flex_grow:1.0,flex_basis:px(0),column_gap:px(super::TOOL_MODULE_TAB_GAP),overflow:Overflow::scroll_x() }
         ]
     }
 }

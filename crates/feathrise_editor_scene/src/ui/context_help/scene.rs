@@ -51,7 +51,7 @@ pub(in crate::ui) fn popup() -> impl Scene {
                             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
                             TextColor(colors::TEXT_PRIMARY) ~{FocusPolicy::Pass}]
                 ]--
-            ContextHelpScroll RelativeCursorPosition::default() ScrollPosition::default()
+            ContextHelpScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                 ~{FocusPolicy::Block}
                 ~{Node { flex_shrink: 1.0, overflow: Overflow::scroll_y(),
                     ..feathrise_editor_ui::dialog_body_node() }}

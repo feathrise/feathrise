@@ -7,7 +7,7 @@ use bevy::{camera::RenderTarget,
     picking::{backend::HitData, events::{Pointer, PointerDrag, PointerDragEnd, PointerDragStart},
         pointer::{Location, PointerButton, PointerId}},
     prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::IoTaskPool,
-    ui::ComputedUiRenderTargetInfo, ui_widgets::{Scrollbar, ScrollbarThumb},
+    ui::ComputedUiRenderTargetInfo, ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb},
     window::{PrimaryWindow, WindowRef}};
 use crate::{native_play::{ProjectBuildBackend as Backend, ProjectBuildFeatures},
     viewport_mode::{ViewportMode, ViewportModeState}};
@@ -455,23 +455,25 @@ fn feature_scrollbar(world: &mut World, overflowing: bool, drag_down: Option<boo
     let (id, window) = world.query_filtered::<(Entity, &Window), With<PrimaryWindow>>().single(world)
         .map_err(|_| "特性验收缺少编辑器窗口")?;
     let scale = window.scale_factor();
-    let mut nodes = world.query::<(&Name, &ComputedNode, &ComputedUiRenderTargetInfo)>();
-    let Some((_, panel, target)) = nodes.iter(world).find(|(name, ..)| name.as_str() == "特性面板") else { return Ok(false); };
+    let mut nodes = world.query::<(&Name, &Children, &ComputedNode, &ComputedUiRenderTargetInfo)>();
+    let Some((_, panel_children, panel, target)) = nodes.iter(world).find(|(name, ..)| name.as_str() == "特性面板") else { return Ok(false); };
     let height = target.physical_size().y as f32;
     let panel_height = panel.size().y;
     if panel_height > height / 2. + 1. { return Err("特性面板超过编辑器窗口的一半".into()); }
-    let mut bars = world.query::<(&Name, &Scrollbar, &ComputedNode, &Children)>();
-    let Some((_, bar, track, children)) = bars.iter(world).find(|(name, ..)| name.as_str() == "特性滚动条")
+    let Some(body) = panel_children.iter().find(|&entity| world.get::<feathrise_editor_ui::EditorScrollArea>(entity).is_some())
         else { return Ok(false); };
-    let body = bar.target;
     let pane = world.get::<ComputedNode>(body).ok_or("特性列表缺少布局")?;
-    let extent = ((pane.content_size().y - pane.size().y) * pane.inverse_scale_factor()).max(0.);
+    let extent = ((pane.content_size().y - pane.size().y + pane.scrollbar_size.y) * pane.inverse_scale_factor()).max(0.);
     if extent > 1. && !overflowing {
         return Err(format!("充足高度下仍裁切特性列表：窗口 {height}，面板 {}，列表 {}，内容 {}，逆缩放 {}",
             panel_height, pane.size().y, pane.content_size().y, pane.inverse_scale_factor()));
     }
-    if overflowing != !track.is_empty() || overflowing != (extent > 1.) { return Ok(false); }
+    let mut bars = world.query::<(&Scrollbar, &Node, &ComputedNode, &Children)>();
+    let visible = bars.iter(world).find(|(bar, node, track, _)| bar.target == body
+        && bar.orientation == ControlOrientation::Vertical && node.display != Display::None && !track.is_empty());
+    if overflowing != visible.is_some() || overflowing != (extent > 1.) { return Ok(false); }
     let Some(down) = drag_down else { return Ok(true); };
+    let Some((_, _, track, children)) = visible else { return Ok(false); };
     let Some(thumb) = children.iter().find(|&child| world.get::<ScrollbarThumb>(child).is_some())
         else { return Ok(false); };
     if world.get::<ComputedNode>(thumb).is_none_or(ComputedNode::is_empty) { return Ok(false); }

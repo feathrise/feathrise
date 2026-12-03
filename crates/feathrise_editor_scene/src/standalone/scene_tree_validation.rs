@@ -1032,23 +1032,20 @@ fn visible_scene_row(world: &mut World, placement: &str, child: bool) -> Option<
             .then_some(entity))
 }
 
-/// 树的可见区包含外层工具列表和内层虚拟行池。滚到当前已发布的目标，再点击其真实实体。
+/// 按唯一正文滚动区露出当前已发布的目标，再点击其真实实体。
 fn tree_object_row(world: &mut World,
     matches: impl Fn(&SceneObjectTarget, &SceneEditorGltfBrowserRow, &EditorGltfBrowserState) -> bool,
     seek: impl Fn(&EditorGltfBrowserEntry) -> bool,
 ) -> Option<Entity> {
-    let mut rows = world.query::<(Entity, &SceneObjectRow, &SceneEditorGltfBrowserRow, &Node)>();
+    let mut rows = world.query::<(Entity, &SceneObjectRow, &SceneEditorGltfBrowserRow)>();
     let browser = world.resource::<EditorGltfBrowserState>();
-    let mut leading = None;
-    let pitch = crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH;
-    let target = rows.iter(world).find_map(|(entity, object, slot, node)| {
-        let index = slot.bound_entry(browser)?;
-        if let Val::Px(top) = node.top { leading = Some(top - index as f32 * pitch); }
+    let target = rows.iter(world).find_map(|(entity, object, slot)| {
+        slot.bound_entry(browser)?;
         matches(object.0.as_ref()?, slot, browser).then_some(entity)
     });
     let Some(target) = target else {
         let index = browser.entries.iter().position(seek)?;
-        let top = leading? + index as f32 * pitch;
+        let top = crate::ui::gltf_browser::validation_entry_top(world, index)?;
         let mut lists = world.query_filtered::<(&ComputedNode, &mut ScrollPosition), With<SceneEditorGltfBrowserList>>();
         let (view, mut scroll) = lists.single_mut(world).ok()?;
         scroll.y = (top - view.size().y * view.inverse_scale_factor() * 0.5).max(0.);

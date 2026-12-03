@@ -1,10 +1,13 @@
 //! 独立 GLB 的网格与形态键真实编辑、保存回执和模型重载证据。
 
-use super::{Run, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, project_row, visible};
-use super::super::{morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool}, types::{AssetPreviewAction, AssetPreviewCamera, AssetPreviewCanvas}};
+use super::{Run, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, project_row, visible, window_event};
+use super::super::{AssetPreviewNavigation, morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool},
+    types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewNavigationButton, AssetPreviewZoomText}};
 use crate::{
     authoring::mesh_edit::MeshElementKind,
+    components::SceneEditorActionButton,
     standalone::validation_fixture::key_state,
+    types::EditorAction,
     ui::{
         file_manager_validation::{pointer_click, right_click},
         gltf_browser::content::Kind,
@@ -12,10 +15,11 @@ use crate::{
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
+    viewport::components::ViewportHost,
 };
 use bevy::{
     gltf::gltf,
-    input::{ButtonState, keyboard::Key},
+    input::{ButtonState, keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     math::DVec2,
     mesh::morph::MorphWeights,
     prelude::*,
@@ -43,6 +47,9 @@ pub(super) enum Stage {
     Nested,
     OpenFile { reopened: bool, second: bool },
     View { reopened: bool },
+    ZoomViewport,
+    FrameViewport,
+    VerifyViewportFrame,
     RightClickRoot,
     OpenNewMenu,
     VerifyNewMenu,
@@ -68,6 +75,7 @@ pub(super) struct Witness {
     original: Vec<u8>,
     pointer: Option<(DVec2, u8)>,
     tab: Option<u64>,
+    viewport_distances: [f32; 2],
     rows: Vec<String>,
     readback: Option<Task<Result<Value, String>>>,
     disk: Option<Value>,
@@ -77,7 +85,7 @@ pub(super) struct Witness {
 
 impl Witness {
     pub(super) fn new(original: Vec<u8>) -> Self {
-        Self { original, pointer: None, tab: None, rows: Vec::new(), readback: None, disk: None,
+        Self { original, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
             morph_generation: 0, morph_cursor: DVec2::ZERO }
     }
 }
@@ -139,8 +147,60 @@ pub(super) fn advance(
                 Stage::SelectPrimitive
             } else {
                 run.author.tab = Some(tab);
-                Stage::RightClickRoot
+                Stage::ZoomViewport
             }
+        }
+        Stage::ZoomViewport => {
+            if frame_button(world).is_none() { return Ok(None); }
+            if world.query_filtered::<(&Node, &ComputedNode, Option<&InheritedVisibility>),
+                Or<(With<AssetPreviewNavigationButton>, With<AssetPreviewZoomText>)>>()
+                .iter(world).any(|(node, layout, visibility)| node.display != Display::None
+                    && !layout.is_empty() && visibility.is_none_or(|value| value.get()))
+            {
+                return Err("中央 GLB 视口仍显示小预览的缩放、重置或倍率控件".into());
+            }
+            let Ok((layout, cursor, interaction)) = world.query_filtered::<
+                (&UiGlobalTransform, &RelativeCursorPosition, &UiInteraction), With<AssetPreviewCanvas>>()
+                .single(world) else { return Ok(None); };
+            if !cursor.cursor_over() || *interaction == UiInteraction::None {
+                let center = layout.translation.as_dvec2();
+                move_cursor(world, window, center);
+                return Ok(None);
+            }
+            let Some(distance) = camera_distance(world) else { return Ok(None); };
+            run.author.viewport_distances[0] = distance;
+            // 用一档窗口消息触发公共导航，再读实际渲染相机的位置。
+            window_event(world, MouseWheel {
+                window, unit: MouseScrollUnit::Line, x: 0.0, y: 1.0, phase: TouchPhase::Moved,
+            });
+            Stage::FrameViewport
+        }
+        Stage::FrameViewport => {
+            let Some(distance) = camera_distance(world) else { return Ok(None); };
+            if distance >= run.author.viewport_distances[0] { return Ok(None); }
+            run.author.viewport_distances[1] = distance;
+            let button = frame_button(world);
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Stage::VerifyViewportFrame
+        }
+        Stage::VerifyViewportFrame => {
+            let Some(distance) = camera_distance(world) else { return Ok(None); };
+            let Some(bounds) = world.resource::<super::AssetPreviewState>().model_bounds else { return Ok(None); };
+            let center = (bounds.minimum + bounds.maximum) * 0.5;
+            let view = world.resource::<AssetPreviewNavigation>().view;
+            let mut fitted = view;
+            fitted.frame(center, (bounds.maximum - bounds.minimum).abs() * 0.5, view.render_size);
+            let [before, zoomed] = run.author.viewport_distances;
+            // 按当前画布和模型完整边界校验取景，初次自动取景的画布可能尚未完成布局。
+            if view.center != center || distance <= zoomed || (distance - fitted.extent).abs() > fitted.extent * 1e-4 {
+                return Ok(None);
+            }
+            run.steps.insert("standalone_glb_viewport_zoom".into(), json!({
+                "zoom_out":false,"zoom_in":false,"zoom_percent":false,"reset_visible":false,"frame_scene":true,
+                "camera_distance_before":before,"camera_distance_after_scroll":zoomed,
+                "camera_distance_after_frame":distance,"expected_framed_distance":fitted.extent,
+            }));
+            Stage::RightClickRoot
         }
         Stage::RightClickRoot => {
             let source = run.assets.join(PATH);
@@ -151,13 +211,6 @@ pub(super) fn advance(
             let Some((path, rows)) = gltf_tree_validation(world) else { return Ok(None); };
             if path != PATH || !rows.iter().any(|row| row == ORIGINAL_NODE) { return Ok(None); }
             if rows.iter().any(|row| row == CUBE) { return Err("网格验收夹具已经含有立方体".into()); }
-            if [AssetPreviewAction::ZoomOut, AssetPreviewAction::ZoomIn].into_iter()
-                .any(|expected| visible(world, |action: &AssetPreviewAction| *action == expected).is_none())
-            { return Ok(None); }
-            if visible(world, |action: &AssetPreviewAction| *action == AssetPreviewAction::Reset).is_some() {
-                return Err("中央 GLB 预览仍显示重置视图".into());
-            }
-            run.steps.insert("standalone_glb_viewport_zoom".into(), json!({"zoom_out":true,"zoom_in":true,"reset_visible":false}));
             let Some(root) = gltf_tree::validation_root(world) else { return Ok(None); };
             let position = world.get::<UiGlobalTransform>(root).ok_or("独立 GLB 根缺少窗口坐标")?.translation.as_dvec2();
             if let Some((cursor, 2)) = run.author.pointer.as_mut() {
@@ -422,6 +475,21 @@ fn cube_rows(world: &mut World) -> Option<Vec<String>> {
 fn cuboid_hash(run: &Run) -> Result<&str, String> {
     run.steps.get("standalone_glb_cuboid_saved").and_then(|step| step["disk"]["source_after_sha256"].as_str())
         .ok_or_else(|| "缺少形态键编辑前的 GLB 摘要".into())
+}
+
+fn frame_button(world: &mut World) -> Option<Entity> {
+    world.query::<(Entity, &SceneEditorActionButton, &ViewportHost, &ComputedNode, Has<InteractionDisabled>)>()
+        .iter(world).find_map(|(entity, action, host, layout, disabled)| {
+            (*host == ViewportHost::Asset && action.0 == EditorAction::FrameScene && !layout.is_empty() && !disabled)
+                .then_some(entity)
+        })
+}
+
+fn camera_distance(world: &World) -> Option<f32> {
+    let camera = world.resource::<super::AssetPreviewState>().camera?;
+    let center = world.resource::<AssetPreviewNavigation>().view.center;
+    let distance = world.get::<GlobalTransform>(camera)?.translation().distance(center);
+    (distance.is_finite() && distance > 0.0).then_some(distance)
 }
 
 fn fixture_primitive(world: &mut World, source: &Path) -> Option<Entity> {

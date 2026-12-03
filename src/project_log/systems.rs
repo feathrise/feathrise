@@ -58,7 +58,6 @@ pub(super) fn control(
     panels: WorkbenchFloatingPanels,
     overlays: Query<(), With<LogOverlay>>,
     (bodies, search_fields): (Query<Entity, With<LogBody>>, Query<(Entity, &EditableText), With<LogSearchInput>>),
-    mut thumbs: Query<&mut bevy::ui_widgets::ScrollbarDragState, With<LogScrollThumb>>,
 ) {
     let (mut keys, mouse) = input;
     let previous = (state.open, state.follow, state.wrap, state.scroll_back, state.visible_rows);
@@ -109,8 +108,6 @@ pub(super) fn control(
                     }
                     LogAction::Wrap => {
                         super::wrapping::toggle(&mut state);
-                        // 隐藏横向滚动条时撤回旧拖动捕获；重开换行不能遗留横向偏移。
-                        if state.wrap { for mut thumb in &mut thumbs { thumb.dragging = false; } }
                     }
                     LogAction::CopySelection => state.copy_selection = true,
                     LogAction::CopyAll => state.copy_all = true,
@@ -144,9 +141,6 @@ pub(super) fn control(
                 state.open = false;
             }
         }
-    }
-    if !state.open || !focused {
-        for mut thumb in &mut thumbs { thumb.dragging = false; }
     }
     // 搜索框保留窗口切换前的焦点，方便在别的应用复制后返回粘贴。窗口失焦期间停止认领快捷键。
     if focus.get().is_some_and(|entity| {
@@ -227,7 +221,6 @@ pub(super) fn present(
     mut layouts: ResMut<LayoutCx>,
     mut wraps: Query<&mut Text, (With<LogWrapLabel>, Without<LogStatus>, Without<LogFollowLabel>, Without<LogBody>)>,
     mut wrap_buttons: Query<(&UiInteraction, &mut feathrise_editor_ui::ButtonColors, &mut BackgroundColor), (With<LogWrapButton>, Without<LogFollowButton>)>,
-    mut horizontal_bars: Query<&mut Node, (With<LogHorizontalScrollbar>, Without<LogOverlay>, Without<LogBody>, Without<LogContent>, Without<LogDisplay>, Without<LogScroll>)>,
     mut panes: Query<&mut Node, (With<LogScroll>, Without<LogOverlay>, Without<LogBody>, Without<LogContent>, Without<LogDisplay>)>,
 ) {
     if !state.dirty && !locale.as_ref().is_some_and(|locale| locale.is_changed()) { return; }
@@ -299,7 +292,6 @@ pub(super) fn present(
             background.0 = match interaction { UiInteraction::Hovered => colors.hovered,
                 UiInteraction::Pressed => colors.pressed, UiInteraction::None => colors.normal };
         }
-        for mut node in &mut horizontal_bars { node.display = if state.wrap { Display::None } else { Display::Flex }; }
         for mut node in &mut panes { node.overflow.x = if state.wrap { OverflowAxis::Hidden } else { OverflowAxis::Scroll }; }
     }
     state.dirty = false;

@@ -39,10 +39,6 @@ pub(super) struct ManagerPane;
 pub(super) struct ManagerContent;
 #[derive(Component)]
 pub(super) struct ManagerDetailsPane;
-#[derive(Component)]
-pub(super) struct ManagerScrollTrack;
-#[derive(Component)]
-pub(super) struct ManagerScrollThumb;
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum ManagerLayout {

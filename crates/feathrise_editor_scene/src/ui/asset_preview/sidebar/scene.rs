@@ -17,7 +17,7 @@ use crate::ui::scene::FONT_PATH;
 use crate::ui::scene_sidebar::TREE_DISCLOSURE_ICON_SIZE;
 use crate::ui::sidebars::{
     EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarHelp, EditorSidebarTab,
-    SceneEditorSidebarPage, sidebar_help_body, sidebar_help_button,
+    SceneEditorSidebarPage, sidebar_help_body, sidebar_help_in_flow,
 };
 use crate::ui::theme as colors;
 use crate::ui::asset_thumbnails::ViewModeButton;
@@ -30,8 +30,6 @@ use super::super::{components::AssetPreviewWorkspaceAction, types::AssetPreviewA
 fn field(field: SidebarField, initial: &str) -> impl Scene {
     let feedback = matches!(field, SidebarField::DirectoryFeedback | SidebarField::CopyFeedback)
         .then(|| bsn! { ~{crate::ui::status_bar::PanelStatusText("资产目录")} feathrise_editor_ui::feedback::GlobalPanelStatus });
-    // 右上角问号占 18 像素，标题在其左侧留出 4 像素间距后按完整字符换行。
-    let padding = if field == SidebarField::Name { UiRect::right(px(22)) } else { UiRect::ZERO };
     (bsn! {
         ~{AssetSidebarText(field)}
         Text(initial) ~{FocusPolicy::Pass}
@@ -39,7 +37,7 @@ fn field(field: SidebarField, initial: &str) -> impl Scene {
             font_size: px(if field == SidebarField::Name { ui_metrics::FONT_CONTROL + 2.0 } else { ui_metrics::FONT_CONTROL }) }
         TextLayout { linebreak: LineBreak::AnyCharacter }
         TextColor(colors::TEXT_VALUE)
-        Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, padding: padding }
+        Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, overflow: Overflow::clip_y() }
     }, feedback)
 }
 
@@ -60,7 +58,11 @@ fn copy_button() -> impl Scene {
 
 fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
     let more = toggle == GlbInspectorToggle::More;
-    let label = if more { "⋯" } else { "文件信息" };
+    let label = match toggle {
+        GlbInspectorToggle::More => "⋯",
+        GlbInspectorToggle::FileInfo => "文件信息",
+        GlbInspectorToggle::ObjectInfo => "对象信息",
+    };
     let node = if more {
         Node { position_type: PositionType::Absolute, right: px(0), top: px(0), width: px(28),
             height: px(24), justify_content: JustifyContent::Center, ..default() }
@@ -69,7 +71,7 @@ fn inspector_toggle(toggle: GlbInspectorToggle) -> impl Scene {
             margin: UiRect::top(px(3)), border: UiRect::top(px(1)), ..default() }
     };
     let arrow = (!more).then(|| bsn! {
-        GlbInspectorFileInfoArrow ImageNode::default() Pickable::IGNORE
+        ~{GlbInspectorArrow(toggle)} ImageNode::default() Pickable::IGNORE
         Node { width: px(TREE_DISCLOSURE_ICON_SIZE), height: px(TREE_DISCLOSURE_ICON_SIZE), flex_shrink: 0.0 }
     });
     bsn! {
@@ -106,15 +108,16 @@ fn inspector_menu() -> impl Scene {
 }
 
 pub(super) fn property_row(label: &'static str, value: &str, local: Option<LocalField>) -> impl Scene + use<> {
+    // 文本按分栏后的宽度换行。滚动范围只采用排版后的行高，避免最窄宽度测量撑出空白。
     bsn! { Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
             align_items: AlignItems::Start, column_gap: px(8), padding: UiRect::vertical(px(3)) }
         Children [
             Text(label) @feathrise_editor_ui::localization::label_scene(label) Pickable::IGNORE
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
-            TextColor(colors::TEXT_MUTED) Node { width: percent(30), min_width: px(0) }--
+            TextColor(colors::TEXT_MUTED) Node { width: percent(30), min_width: px(0), overflow: Overflow::clip_y() }--
             ~{ItemValue(local)} Text(value) Pickable::IGNORE TextLayout { linebreak: LineBreak::AnyCharacter }
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
-            TextColor(colors::TEXT_VALUE) Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }
+            TextColor(colors::TEXT_VALUE) Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_y() }
         ]
     }
 }
@@ -178,7 +181,7 @@ fn asset_tools() -> impl Scene {
 fn assets_view(scenes: &feathrise_editor_documents_model::DocumentScenes) -> impl Scene + use<> {
     bsn! {
         ProjectBrowserContent(ProjectBrowserView::Assets)
-        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+        SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node { display: Display::None, width: percent(100), min_width: px(0), flex_grow: 1.0,
             min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
             padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
@@ -207,9 +210,9 @@ fn assets_view(scenes: &feathrise_editor_documents_model::DocumentScenes) -> imp
 
 /// 文件及所选内部对象共用此区。场景里需要显示实例变换时，整个实体移入场景检查器。
 fn item_summary() -> impl Scene {
-    bsn! {
-        AssetItemSummary Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column, row_gap: px(4) }
+    let fields = bsn! {
+        ~{GlbInspectorGroup::ObjectInfo}
+        Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0 }
         Children [
             Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
             Children [
@@ -219,7 +222,12 @@ fn item_summary() -> impl Scene {
                 @crate::ui::scene_motion::clip_name_row()--
                 @inspector_toggle(GlbInspectorToggle::More)-- @inspector_menu()
             ]--
-            @field(SidebarField::Kind, "")--
+            Node { width: percent(100), min_width: px(0), align_items: AlignItems::Center, column_gap: px(4) }
+            Children [
+                Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }
+                Children [@field(SidebarField::Kind, "")]--
+                @sidebar_help_in_flow(EditorSidebarHelp::Assets)
+            ]--
             @field(SidebarField::Section, "")--
             AssetItemFields Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column }--
@@ -235,7 +243,7 @@ fn item_summary() -> impl Scene {
                         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
                             font_size: px(ui_metrics::FONT_CONTROL) }
                         TextLayout { linebreak: LineBreak::AnyCharacter } TextColor(colors::TEXT_VALUE)
-                        Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }--
+                        Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_y() }--
                         @copy_button()
                     ]--
                     @super::details::panel()
@@ -243,6 +251,11 @@ fn item_summary() -> impl Scene {
             ]--
             @field(SidebarField::CopyFeedback, "")
         ]
+    };
+    bsn! {
+        AssetItemSummary Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: px(4) }
+        Children [@inspector_toggle(GlbInspectorToggle::ObjectInfo)-- @fields]
     }
 }
 
@@ -257,7 +270,7 @@ pub(crate) fn asset_properties_page(
     let animation_properties = (animation_scenes.properties_host)();
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Assets))
-        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
+        SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
         Node { display: Display::None, width: percent(100), min_width: px(0), flex_grow: 1.0,
             min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
             padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
@@ -280,7 +293,6 @@ pub(crate) fn asset_properties_page(
             ]--
             @super::super::scene::subasset_properties()--
             @animation_properties--
-            @sidebar_help_button(EditorSidebarHelp::Assets)--
             @sidebar_help_body(EditorSidebarHelp::Assets,
                 "单击文件只选择并预览，双击打开中央文件标签；右键可复制文件或目录路径。模型默认Scene0，可选择静态MeshN/PrimitiveN并复制精确网格和原材质引用；蒙皮网格仅支持完整场景。选择不放置实例、不改预设或场景。Cube KTX2请到环境页查看，同目录需有_diffuse与_specular派生图。")
         ]

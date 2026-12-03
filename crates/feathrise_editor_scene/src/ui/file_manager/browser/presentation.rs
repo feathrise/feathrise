@@ -3,12 +3,13 @@
 use super::super::{
     components::{FileRow, FileRowIcon, RowLabel},
     resources::FileManagerState,
-    types::FILE_LIST_PADDING,
+    types::{FILE_LIST_PADDING, FILE_RESIZE_EDGE, FILE_ROW_HEIGHT},
 };
 use super::{components::*, resources::BrowserSessions, types::*};
 use crate::ui::{
     asset_icons,
     asset_thumbnails::{self, SharedThumbnailDemand, SharedThumbnails},
+    continuous_list::content_height,
     theme as colors,
 };
 use bevy::prelude::*;
@@ -23,6 +24,49 @@ struct RowVisual {
     image_size: Vec2,
     hint: Option<&'static str>,
     clips: bool,
+    rebound: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_popup_scroll_reaches_last_choice_and_reopening_returns_to_start() {
+        let mut app = App::new();
+        app.init_resource::<FileManagerState>().init_resource::<BrowserSessions>().add_systems(Update, sync_popup);
+        let world = app.world_mut();
+        let id = {
+            let mut files = world.resource_mut::<FileManagerState>();
+            files.open("C:/fixture".into());
+            files.windows[0].rect = Rect::from_corners(Vec2::ZERO, Vec2::new(360., 240.));
+            files.windows[0].id
+        };
+        let anchor = world.spawn((ComputedNode { size: Vec2::splat(20.), inverse_scale_factor: 1., ..default() },
+            UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(180., 96.))))).id();
+        let overlay = world.spawn((BrowserOverlay { window: id, service: false }, Node::default())).id();
+        let viewport = world.spawn((BrowserPopupViewport(id), ScrollPosition::default())).id();
+        let contents = world.spawn((BrowserPopupContent(id), Node::default())).id();
+        let choice = world.spawn((BrowserChoice { window: id, slot: 2, filter: None, clip: None },
+            Node::default(), EditorButtonClick::default())).with_child((ChoiceLabel, Text::new(""))).id();
+        let open = || Some(BrowserPopup { window: id, anchor, kind: PopupKind::Filters, first: None });
+        world.resource_mut::<BrowserSessions>().popup = open();
+        app.update();
+        assert_eq!(app.world().get::<Node>(overlay).unwrap().height, px(86));
+        assert_eq!(app.world().get::<Node>(contents).unwrap().height, px(232));
+        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(AssetTypeFilter::Glb));
+
+        app.world_mut().get_mut::<ScrollPosition>(viewport).unwrap().y = 100_000.;
+        app.update();
+        assert_eq!(app.world().get::<ScrollPosition>(viewport).unwrap().y, 156.);
+        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(AssetTypeFilter::Video));
+        assert_eq!(app.world().get::<Node>(choice).unwrap().top, px(208));
+
+        app.world_mut().resource_mut::<BrowserSessions>().popup = open();
+        app.update();
+        assert_eq!(app.world().get::<ScrollPosition>(viewport).unwrap().y, 0.);
+        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(AssetTypeFilter::Glb));
+    }
 }
 
 pub(super) fn sync_rows(
@@ -32,13 +76,13 @@ pub(super) fn sync_rows(
     assets: Res<AssetServer>,
     locale: Option<Res<EditorLocale>>,
     mut nodes: ParamSet<(
-        Query<(Entity, &FileRow, &mut Node)>,
+        Query<(Entity, Ref<FileRow>, &mut Node)>,
         Query<(&ChildOf, &mut ImageNode, &mut Node), With<FileRowIcon>>,
         Query<
             (&ChildOf, &mut Text, &mut Node, Option<&RowLabel>),
             Or<(With<RowLabel>, With<RowHint>)>,
         >,
-        Query<(&ClipExpander, &mut Node)>,
+        Query<(&ClipExpander, &mut Node, &mut EditorButtonClick)>,
     )>,
 ) {
     let english = locale.as_deref().copied() == Some(EditorLocale::English);
@@ -59,14 +103,15 @@ pub(super) fn sync_rows(
         let grid = browsers.thumbnail_grid(window);
         let thumbnail = grid.is_some();
         let offset = grid.map_or_else(
-            || Vec2::new(FILE_LIST_PADDING, row.slot as f32 * 26.),
+            || Vec2::new(FILE_LIST_PADDING, row.slot as f32 * FILE_ROW_HEIGHT),
             |grid| grid.offset(row.slot),
         );
         let layout = Node {
             position_type: PositionType::Absolute,
-            width: grid.map_or(percent(100), |grid| px(grid.width)),
-            height: px(if thumbnail { asset_thumbnails::TILE_HEIGHT } else { 26. }),
+            width: grid.map_or(auto(), |grid| px(grid.width)),
+            height: px(if thumbnail { asset_thumbnails::TILE_HEIGHT } else { FILE_ROW_HEIGHT }),
             left: px(offset.x),
+            right: if thumbnail { auto() } else { px(FILE_LIST_PADDING - FILE_RESIZE_EDGE) },
             top: px(offset.y),
             flex_direction: if thumbnail { FlexDirection::Column } else { FlexDirection::Row },
             align_items: AlignItems::Center,
@@ -139,6 +184,7 @@ pub(super) fn sync_rows(
                 image,
                 image_size,
                 hint,
+                rebound: row.is_changed(),
                 clips: session.kind == AssetTypeFilter::Animation
                     && path.is_some_and(|path| {
                         session
@@ -190,15 +236,10 @@ pub(super) fn sync_rows(
             }
         }
     }
-    for (expander, mut node) in &mut nodes.p3() {
-        let display = if visuals
-            .get(&expander.row)
-            .is_some_and(|visual| visual.clips)
-        {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    for (expander, mut node, mut click) in &mut nodes.p3() {
+        let visual = visuals.get(&expander.row);
+        let display = if visual.is_some_and(|visual| visual.clips) { Display::Flex } else { Display::None };
+        if visual.is_some_and(|visual| visual.rebound) || node.display != display { click.invalidate(); }
         if node.display != display {
             node.display = display;
         }
@@ -324,9 +365,11 @@ pub(super) fn sync_toolbar(
 
 pub(super) fn sync_popup(
     files: Res<FileManagerState>,
-    browsers: Res<BrowserSessions>,
+    mut browsers: ResMut<BrowserSessions>,
     locale: Option<Res<EditorLocale>>,
-    mut overlays: Query<(&BrowserOverlay, &mut Node), Without<BrowserChoice>>,
+    mut overlays: Query<(&BrowserOverlay, &mut Node), (Without<BrowserChoice>, Without<BrowserPopupContent>)>,
+    mut viewports: Query<(&BrowserPopupViewport, &mut ScrollPosition)>,
+    mut contents: Query<(&BrowserPopupContent, &mut Node), (Without<BrowserOverlay>, Without<BrowserChoice>)>,
     mut choices: Query<
         (
             &mut BrowserChoice,
@@ -334,83 +377,102 @@ pub(super) fn sync_popup(
             &Children,
             &mut EditorButtonClick,
         ),
-        Without<BrowserOverlay>,
+        (Without<BrowserOverlay>, Without<BrowserPopupContent>),
     >,
     mut labels: Query<&mut Text, With<ChoiceLabel>>,
     anchors: Query<(&UiGlobalTransform, &ComputedNode)>,
 ) {
     let english = locale.as_deref().copied() == Some(EditorLocale::English);
+    let clip_options = browsers.popup.as_ref().and_then(|popup| match &popup.kind {
+        PopupKind::Filters => None,
+        PopupKind::Clips { path, .. } => browsers.sessions.get(&popup.window)?.animations.get(path),
+    });
+    let layout = browsers.popup.as_ref().and_then(|popup| {
+        let window = files.active(popup.window).filter(|window| !window.minimized)?;
+        let (transform, computed) = anchors.get(popup.anchor).ok()?;
+        if computed.is_empty() { return None; }
+        let total = match &popup.kind {
+            PopupKind::Filters => FILTERS.len(),
+            PopupKind::Clips { .. } => clip_options?.len(),
+        };
+        let capacity = (((window.rect.height() - 150.).max(POPUP_ROW_HEIGHT) / POPUP_PITCH).floor() as usize)
+            .clamp(1, POPUP_ROWS);
+        let viewport_height = content_height(total.min(capacity), 1, POPUP_ROW_HEIGHT, POPUP_ROW_GAP);
+        let content_height = content_height(total, 1, POPUP_ROW_HEIGHT, POPUP_ROW_GAP);
+        let size = Vec2::new(236_f32.min((window.rect.width() - 16.).max(1.)), viewport_height + 2. * POPUP_INSET);
+        let anchor = transform.translation * computed.inverse_scale_factor - window.rect.min;
+        let position = Vec2::new(
+            (anchor.x - size.x * 0.5).clamp(8., (window.rect.width() - size.x - 8.).max(8.)),
+            (anchor.y + computed.size().y * computed.inverse_scale_factor * 0.5)
+                .clamp(108., (window.rect.height() - size.y - 30.).max(108.)),
+        );
+        Some((popup, total, viewport_height, content_height, Rect::from_corners(position, position + size)))
+    });
+    let mut projected_first = None;
+    let mut visible = 0..0;
+    if let Some((popup, total, height, content_height, _)) = &layout
+        && let Some((_, mut scroll)) = viewports.iter_mut().find(|(viewport, _)| viewport.0 == popup.window)
+    {
+        let offset = if popup.first.is_some() { scroll.y.clamp(0., (content_height - height).max(0.)) } else { 0. };
+        if scroll.y != offset { scroll.y = offset; }
+        let first = first_popup_option(offset);
+        visible = first..(((offset + height) / POPUP_PITCH).ceil() as usize).min(*total);
+        projected_first = Some(first);
+    }
     for (overlay, mut node) in &mut overlays {
         let open = if overlay.service {
-            browsers
-                .service
-                .as_ref()
-                .is_some_and(|host| host.window == overlay.window)
+            browsers.service.as_ref().is_some_and(|host| host.window == overlay.window)
+        } else if let Some((_, _, _, _, rect)) = layout.as_ref().filter(|(popup, ..)| popup.window == overlay.window) {
+            let wanted = Node { left: px(rect.min.x), right: auto(), top: px(rect.min.y), width: px(rect.width()),
+                height: px(rect.height()), ..node.clone() };
+            node.set_if_neq(wanted);
+            true
         } else {
-            browsers
-                .popup
-                .as_ref()
-                .is_some_and(|popup| popup.window == overlay.window)
+            false
         };
-        node.display = if open { Display::Flex } else { Display::None };
-        if !overlay.service {
-            if let Some(window) = files.active(overlay.window) {
-                node.max_height = px((window.rect.height() - 142.).max(24.));
-                if let Some(popup) = browsers
-                    .popup
-                    .as_ref()
-                    .filter(|popup| popup.window == overlay.window)
-                    && let Ok((transform, computed)) = anchors.get(popup.anchor)
-                {
-                    let point =
-                        transform.translation * computed.inverse_scale_factor - window.rect.min;
-                    let height = (window.rect.height() - 150.).clamp(24., 260.);
-                    node.right = auto();
-                    node.left =
-                        px((point.x - 118.).clamp(8., (window.rect.width() - 244.).max(8.)));
-                    node.top = px((point.y
-                        + computed.size().y * computed.inverse_scale_factor * 0.5)
-                        .clamp(108., (window.rect.height() - height - 30.).max(108.)));
-                }
-            }
+        let display = if open { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+    for (content, mut node) in &mut contents {
+        if let Some((_, _, _, height, _)) = layout.as_ref().filter(|(popup, ..)| popup.window == content.0)
+            && node.height != px(*height)
+        {
+            node.height = px(*height);
         }
     }
     for (mut choice, mut node, children, mut click) in &mut choices {
-        let open = browsers
-            .popup
-            .as_ref()
-            .filter(|open| open.window == choice.window);
-        let capacity = files.active(choice.window).map_or(1, |window| {
-            (((window.rect.height() - 150.).max(24.) / 26.).floor() as usize).clamp(1, 10)
-        });
-        let value = open
-            .filter(|_| choice.slot < capacity)
-            .and_then(|open| match &open.kind {
+        let index = visible.start + choice.slot;
+        let open = layout.as_ref()
+            .map(|(popup, ..)| *popup)
+            .filter(|popup| popup.window == choice.window && visible.contains(&index));
+        let value = open.and_then(|open| match &open.kind {
                 PopupKind::Filters => FILTERS
-                    .get(open.first + choice.slot)
-                    .map(|filter| (type_label(*filter, english).to_owned(), Some(*filter), None)),
-                PopupKind::Clips { path, .. } => browsers
-                    .sessions
-                    .get(&open.window)
-                    .and_then(|session| session.animations.get(path))
-                    .and_then(|clips| clips.get(open.first + choice.slot))
-                    .map(|clip| (clip.label.clone(), None, Some(clip.index))),
+                    .get(index)
+                    .map(|filter| (type_label(*filter, english), Some(*filter), None)),
+                PopupKind::Clips { .. } => clip_options
+                    .and_then(|clips| clips.get(index))
+                    .map(|clip| (clip.label.as_str(), None, Some(clip.index))),
             });
-        node.display = if value.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        let display = if value.is_some() { Display::Flex } else { Display::None };
         let (label, filter, clip) = value.unwrap_or_default();
-        if choice.filter != filter || choice.clip != clip {
+        if choice.filter != filter || choice.clip != clip || node.display != display
+            || open.is_some_and(|popup| popup.first != projected_first) {
             click.invalidate();
-            choice.filter = filter;
-            choice.clip = clip;
         }
+        if choice.filter != filter { choice.filter = filter; }
+        if choice.clip != clip { choice.clip = clip; }
+        if node.display != display { node.display = display; }
+        let top = px(index as f32 * POPUP_PITCH);
+        if display == Display::Flex && node.top != top { node.top = top; }
         for child in children {
-            if let Ok(mut text) = labels.get_mut(*child) {
-                text.0.clone_from(&label);
+            if let Ok(mut text) = labels.get_mut(*child) && text.0 != label {
+                text.0 = label.into();
             }
         }
+    }
+    if browsers.popup.as_ref().is_some_and(|popup| popup.first != projected_first)
+        && let Some(popup) = browsers.popup.as_mut()
+    {
+        popup.first = projected_first;
     }
 }

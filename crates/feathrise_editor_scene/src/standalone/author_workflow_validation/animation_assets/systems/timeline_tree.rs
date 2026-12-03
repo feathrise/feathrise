@@ -5,6 +5,7 @@ use crate::ui::asset_preview::gltf_tree::{FocusTarget, Slot, TreeState, selectio
 use bevy::{
     input::{ButtonState, keyboard::Key, mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     ui::RelativeCursorPosition,
+    ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState},
 };
 use feathrise_editor_animation_model::resources::ChannelTreeRow;
 use feathrise_editor_ui::animation_timeline::{ChannelDisclosure, ChannelName};
@@ -43,6 +44,11 @@ enum Step {
     Fit,
     Fitted,
     Screenshot,
+    PointScrollbar,
+    PressScrollbar,
+    DragScrollbar,
+    ReleaseScrollbar,
+    ScrollbarReleased,
     MeshSceneTree,
     MeshPick,
     MeshSelected,
@@ -72,7 +78,9 @@ struct Check {
     tab_scroll_before: Option<f32>,
     wait_frames: u16,
     label: String,
+    top_label: String,
     scroll_y: f32,
+    scrollbar_before: usize,
     dock_before: Vec2,
     dock_after: Vec2,
     drag_destination: Vec2,
@@ -116,6 +124,14 @@ fn row_control<C: Component>(world: &World, rows: Entity, slot: usize) -> Option
 
 fn center(world: &World, entity: Entity) -> Option<Vec2> {
     Some(world.get::<UiGlobalTransform>(entity)?.translation)
+}
+
+fn scrollbar(world: &World, viewport: Entity) -> Option<(Entity, Entity)> {
+    let track = world.get::<Children>(viewport)?.iter().find(|&child| {
+        world.get::<Scrollbar>(child).is_some_and(|bar| bar.target == viewport && bar.orientation == ControlOrientation::Vertical)
+    })?;
+    let thumb = world.get::<Children>(track)?.iter().find(|&child| world.get::<ScrollbarDragState>(child).is_some())?;
+    Some((track, thumb))
 }
 
 fn row_label(world: &World, button: Entity) -> Option<String> {
@@ -233,6 +249,8 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 {
                     return Ok(false);
                 }
+                let Some(label) = row_label(world, ui.group).filter(|label| !label.is_empty()) else { return Ok(false); };
+                check.top_label = label;
                 check.node = node;
                 check.count = count;
                 let Some(dock) = feathrise_editor_animation::timeline_dock_probe(world) else { return Ok(false); };
@@ -444,6 +462,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     || (playback.y - check.playback.y).abs() > 1.0
                     || (ruler.y - check.ruler.y).abs() > 1.0
                     || (row.y - track.y).abs() > 1.0
+                    || (ruler.x - track.x).abs() > 1.0
                 {
                     return Err(format!("普通滚轮未只滚动通道：{page}，视图 {start}/{span}，播放栏 {playback:?}，帧尺 {ruler:?}"));
                 }
@@ -506,7 +525,48 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.step = Step::Screenshot;
             }
             Step::Screenshot => {
-                if mode_captured(world)? { check.step = Step::MeshSceneTree; }
+                if mode_captured(world)? { check.step = Step::PointScrollbar; }
+            }
+            Step::PointScrollbar => {
+                let Some((track, thumb)) = scrollbar(world, ui.viewport) else { return Ok(false); };
+                let Some(layout) = world.get::<ComputedNode>(track).filter(|layout| !layout.is_empty()) else { return Ok(false); };
+                let Some(thumb_center) = center(world, thumb) else { return Ok(false); };
+                let top = center(world, track).ok_or("滑块轨道缺少实际布局")?.y - layout.size().y * 0.5;
+                // 原生滑块拖到轨道顶端外，验证仍能把行池拖到第一行。
+                check.drag_destination = Vec2::new(thumb_center.x, top - 5.0);
+                check.scrollbar_before = page;
+                crate::ui::file_manager_validation::move_cursor(world, window, thumb_center.as_dvec2());
+                check.step = Step::PressScrollbar;
+            }
+            Step::PressScrollbar => {
+                crate::ui::file_manager_validation::mouse(world, window, ButtonState::Pressed);
+                check.step = Step::DragScrollbar;
+            }
+            Step::DragScrollbar => {
+                crate::ui::file_manager_validation::move_cursor(world, window, check.drag_destination.as_dvec2());
+                check.step = Step::ReleaseScrollbar;
+            }
+            Step::ReleaseScrollbar => {
+                let Some((_, thumb)) = scrollbar(world, ui.viewport) else { return Ok(false); };
+                if page != 0 || world.get::<ScrollPosition>(ui.viewport).is_none_or(|scroll| scroll.y != 0.0)
+                    || world.get::<ScrollbarDragState>(thumb).is_none_or(|drag| !drag.dragging)
+                {
+                    return Ok(false);
+                }
+                crate::ui::file_manager_validation::mouse(world, window, ButtonState::Released);
+                check.step = Step::ScrollbarReleased;
+            }
+            Step::ScrollbarReleased => {
+                let Some((_, thumb)) = scrollbar(world, ui.viewport) else { return Ok(false); };
+                if world.get::<ScrollbarDragState>(thumb).is_some_and(|drag| drag.dragging) { return Ok(false); }
+                if check.scrollbar_before == 0 || page != 0 || row_label(world, ui.group).is_none_or(|label| label != check.top_label) {
+                    return Err("拖动通道滑块后未显示实际的首行".into());
+                }
+                if let Some(proof) = fixture.timeline_tree_proof.as_mut() {
+                    proof["native_scrollbar"] = json!({"page_before":check.scrollbar_before,"page_after":page,
+                        "first_row":check.top_label,"released":true});
+                }
+                check.step = Step::MeshSceneTree;
             }
             Step::MeshSceneTree => {
                 if fixture.click.is_none() && world.resource::<SceneEditorSidebarState>().scene_tree_visible() {

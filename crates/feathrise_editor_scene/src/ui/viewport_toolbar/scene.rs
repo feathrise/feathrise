@@ -5,8 +5,9 @@ use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::prelude::*;
 use bevy::text::FontSourceTemplate;
 use bevy::ui::RelativeCursorPosition;
+use feathrise_editor_ui::EditorScrollArea;
 
-use super::components::{ViewportAssetZoomControls, ViewportToolbar, ViewportToolbarExpandButton, ViewportToolbarScroll, ViewportViewControls, ViewportToolbarShell};
+use super::components::{ViewportToolbar, ViewportToolbarExpandButton, ViewportToolbarScroll, ViewportViewControls, ViewportToolbarShell};
 use crate::components::{SceneEditorActionButton, SceneEditorCustomActionStyle};
 use crate::types::EditorAction;
 use crate::ui::{brush_controls::brush_controls_panel, scene::FONT_PATH, theme as colors};
@@ -59,15 +60,17 @@ pub(in crate::ui) fn control_text(label: &str, font_size: f32) -> impl Scene {
 }
 
 pub(in crate::ui) fn toolbar_layout(display: Display, controls: impl Scene) -> impl Scene {
+    // 固定单行的视口起点，切换工具导致横条显隐时不改变画布尺寸。
+    let row_height = 32.0 + EditorScrollArea::THICKNESS;
     let row = bsn! {
         ViewportToolbarScroll
         RelativeCursorPosition::default()
-        ScrollPosition::default()
+        ScrollPosition::default() EditorScrollArea
         Node {
             min_width: px(0),
-            min_height: px(32),
-            height: px(32), // 一排26px、底部留白5px和弱分隔线1px。
-            align_items: AlignItems::Center,
+            min_height: px(row_height),
+            height: px(row_height),
+            align_items: AlignItems::FlexStart,
             align_content: AlignContent::FlexStart,
             flex_grow: 1.0,
             flex_basis: px(0),
@@ -81,7 +84,7 @@ pub(in crate::ui) fn toolbar_layout(display: Display, controls: impl Scene) -> i
     };
     bsn! {
         Node {
-            display: display, width: percent(100), min_width: px(0), min_height: px(32),
+            display: display, width: percent(100), min_width: px(0), min_height: px(row_height),
             flex_shrink: 0.0, align_items: AlignItems::FlexStart, column_gap: px(3),
         }
         Children [@row--@expand_button()]
@@ -139,16 +142,9 @@ pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
         ViewportHost::Scene => Box::new(brush_controls_panel()),
         ViewportHost::Asset => Box::new(crate::ui::asset_preview::weights::parameter_toolbar()),
     };
-    let mut children: Vec<Box<dyn Scene>> = vec![
+    let children: Vec<Box<dyn Scene>> = vec![
         Box::new(view_controls), Box::new(crate::viewport::snapping::toolbar(host)), parameters,
     ];
-    if host == ViewportHost::Asset {
-        // 独立模型标签沿用公共工具栏的横滚和换行，重置继续恢复默认方向与完整取景。
-        children.insert(1, Box::new(bsn! {
-            ViewportAssetZoomControls
-            @crate::ui::asset_preview::preview_navigation_controls(false)
-        }));
-    }
     let controls = bsn! {
         ViewportToolbar
         Children [{children}]

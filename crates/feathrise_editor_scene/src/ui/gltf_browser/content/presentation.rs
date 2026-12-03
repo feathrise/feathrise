@@ -26,7 +26,7 @@ impl Kind {
         match self {
             Kind::Animation | Kind::Resources(Resource::Animation) => "icons/editor/tree_animation.png",
             Kind::Scene => "icons/editor/tree_scene.png",
-            Kind::Node | Kind::Resources(Resource::Node) => "icons/editor/tool_transform.png",
+            Kind::Node | Kind::Resources(Resource::Node) => "icons/editor/tree_object.png",
             Kind::Joint => "icons/editor/tree_joint.png",
             Kind::Mesh(_) => asset_icons::MESH,
             Kind::Primitive { .. } => "icons/editor/tree_primitive.png",

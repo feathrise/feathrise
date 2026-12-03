@@ -1094,6 +1094,7 @@ fn gpu_document_sidebar(
     use bevy::{
         asset::AssetPlugin,
         ecs::system::RunSystemOnce,
+        input::{ButtonState, keyboard::{Key, KeyboardInput}},
         render::{
             gpu_readback::{Readback, ReadbackComplete},
             render_resource::{TextureFormat, TextureUsages},
@@ -1162,6 +1163,7 @@ fn gpu_document_sidebar(
     .init_resource::<crate::resources::EditorTextInputGuard>()
     .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
     .init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>()
+    .init_resource::<feathrise_editor_core::WorkspaceDomainState>() // 纯侧栏夹具也安装文档引用页输入系统。
     .init_resource::<crate::ui::gameplay_sidebar::GameplaySidebarState>() // 演出绑定系统与正式编辑器共享的侧栏状态。
     .init_resource::<crate::resources::SceneEditorLayoutState>()
     .init_resource::<super::super::AssetPreviewFocus>()
@@ -1204,7 +1206,8 @@ fn gpu_document_sidebar(
     if !app.is_plugin_added::<bevy::ui_widgets::TextInputPlugin>() {
         app.add_plugins(bevy::ui_widgets::TextInputPlugin);
     }
-    app.add_plugins((feathrise_editor_ui::EditorButtonInputPlugin, feathrise_editor_documents::DocumentsEditorPlugin));
+    app.add_plugins((feathrise_editor_ui::EditorButtonInputPlugin,
+        feathrise_editor_ui::EditorScrollbarPlugin, feathrise_editor_documents::DocumentsEditorPlugin));
     super::install(&mut app);
     if with_asset_navigation {
         crate::ui::project_browser::install_asset_view_for_tests(&mut app);
@@ -1495,31 +1498,28 @@ fn gpu_document_sidebar(
             width,
         );
     }
-    let button = {
-        let world = app.world_mut();
-        let mut query = world.query::<(Entity, &DocumentAction)>();
-        query
-            .iter(world)
-            .find(|(_, action)| **action == DocumentAction::Edit)
-            .unwrap()
-            .0
-    };
     // 走真实按钮系统，设置实体交互并单次Update避免PreUpdate的鼠标系统覆盖测试边沿。
-    *app.world_mut().get_mut::<UiInteraction>(button).unwrap() = UiInteraction::Pressed;
-    app.world_mut().entity_mut(button).insert(feathrise_editor_ui::EditorButtonClick::triggered());
-    app.world_mut()
-        .run_system_once(super::interaction::actions)
-        .unwrap();
-    app.world_mut().get_mut::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().invalidate();
+    press(&mut app, DocumentAction::Edit);
     frames(&mut app, 3);
+    assert!(app.world().resource::<DocumentState>().editing(), "真实编辑按钮应切换到文档编辑态");
     let source = {
         let world = app.world_mut();
         let mut query = world.query_filtered::<Entity, With<DocumentSource>>();
         query.single(world).unwrap()
     };
+    let source_viewport = app.world().get::<ChildOf>(source).unwrap().parent();
+    assert!(app.world().get::<feathrise_editor_ui::EditorTextScrollArea>(source_viewport).is_some());
+    let assert_scrollbar_position = |world: &World, physical_y: f32| {
+        let scale = world.get::<ComputedNode>(source_viewport).unwrap().inverse_scale_factor();
+        let mirrored = world.get::<ScrollPosition>(source_viewport).unwrap().y / scale;
+        assert!((mirrored - physical_y).abs() < 1.0,
+            "正文滑块必须跟随原生文字视区：期望{physical_y}，实际{mirrored}");
+    };
     assert!(
         app.world().get::<ComputedNode>(source).unwrap().size().y > 100.0,
-        "原生编辑框没有正文高度"
+        "原生编辑框没有正文高度：正文 {:?}，滚动外壳 {:?}",
+        app.world().get::<ComputedNode>(source).unwrap().size(),
+        app.world().get::<ComputedNode>(source_viewport).unwrap().size(),
     );
     super::syntax::gpu_assert_syntax(&mut app, path, true);
     if screenshot_type == "themes" {
@@ -1557,13 +1557,17 @@ fn gpu_document_sidebar(
             let actual = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
             assert!((actual - expected).abs() < 1.0,
                 "点击后的静止光标不能阻止滚轮：期望{expected}，实际{actual}");
+            assert_scrollbar_position(app.world(), actual);
             assert_eq!(app.world().get::<EditableText>(source).unwrap()
                 .editor.raw_selection().text_range(), selection,
                 "手动滚动不能移动光标或选区");
         }
         // 手动浏览到末尾后，键盘移动重新启用原生跟随，不能让后续编辑留在屏幕之外。
-        app.world_mut().get_mut::<EditableText>(source).unwrap()
-            .queue_edit(bevy::text::TextEdit::Down(false));
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(KeyboardInput { key_code: KeyCode::ArrowDown, logical_key: Key::ArrowDown,
+                state, text: None, repeat: false, window });
+            frames(&mut app, 1);
+        }
         frames(&mut app, 3);
         let scroll = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
         let cursor = app.world().get::<bevy::text::TextLayoutInfo>(source).unwrap().cursor.unwrap().1;
@@ -1572,6 +1576,52 @@ fn gpu_document_sidebar(
             "键盘移动后必须重新显示真实光标：scroll={scroll}, cursor={cursor:?}, view={view}, selection={:?}, focus={:?}",
             app.world().get::<EditableText>(source).unwrap().editor.raw_selection().text_range(),
             app.world().resource::<bevy::input_focus::InputFocus>().get());
+
+        use bevy::ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState, ScrollbarThumb};
+        let world = app.world_mut();
+        let mut tracks = world.query::<(Entity, &Scrollbar)>();
+        let mut rails = tracks.iter(world).filter(|(_, bar)| bar.target == source_viewport);
+        let (track, bar) = rails.next().expect("长文档应显示公共滚动条");
+        assert_eq!(bar.orientation, ControlOrientation::Vertical);
+        assert!(rails.next().is_none(), "正文应只有一根公共滚动条");
+        assert_eq!(world.get::<Node>(track).unwrap().display, Display::Flex);
+        let track_center = world.get::<UiGlobalTransform>(track).unwrap().translation;
+        let thumb = world.get::<Children>(track).unwrap().iter()
+            .find(|&entity| world.get::<ScrollbarThumb>(entity).is_some()).unwrap();
+        let thumb_center = world.get::<UiGlobalTransform>(thumb).unwrap().translation;
+        let selection = world.get::<EditableText>(source).unwrap().editor.raw_selection().text_range();
+        let position = world.get::<UiGlobalTransform>(source).unwrap().translation;
+        let end = thumb_center + Vec2::Y * world.get::<ComputedNode>(track).unwrap().size().y;
+        // 从原生滑块的命中位置拖动到末尾，文字视区变化而输入框及选区保持原位。
+        pointer_frame(&mut app, window, camera, thumb_center, Some(ButtonState::Pressed));
+        pointer_frame(&mut app, window, camera, end, None);
+        assert!(app.world().get::<ScrollbarDragState>(thumb).unwrap().dragging);
+        let drag_offset = app.world().get::<ScrollPosition>(source_viewport).unwrap().y
+            / app.world().get::<ComputedNode>(source_viewport).unwrap().inverse_scale_factor();
+        pointer_frame(&mut app, window, camera, end, Some(ButtonState::Released));
+        assert!(!app.world().get::<ScrollbarDragState>(thumb).unwrap().dragging);
+        frames(&mut app, 3);
+        let native = app.world().get::<EditableText>(source).unwrap();
+        let maximum = app.world().get::<bevy::text::TextLayoutInfo>(source).unwrap().size.y - native.viewport.size.y;
+        assert!(maximum > scroll && (native.viewport.offset.y - maximum).abs() < 1.0,
+            "拖动前 {scroll}，拖动目标 {drag_offset}，正文实际 {}，末尾 {maximum}", native.viewport.offset.y);
+        assert_scrollbar_position(app.world(), native.viewport.offset.y);
+        assert_eq!(native.editor.raw_selection().text_range(), selection);
+        assert_eq!(app.world().get::<UiGlobalTransform>(source).unwrap().translation, position);
+        assert_eq!(app.world().resource::<bevy::input_focus::InputFocus>().get(), Some(source));
+
+        // 滚动槽与编辑框并排。命中槽时也要把滚轮交给原正文输入。
+        pointer_frame(&mut app, window, camera, track_center, None);
+        assert!(app.world().get::<bevy::ui::RelativeCursorPosition>(source_viewport).unwrap().cursor_over());
+        assert!(!app.world().get::<bevy::ui::RelativeCursorPosition>(source).unwrap().cursor_over());
+        app.world_mut().write_message(bevy::input::mouse::MouseWheel { window,
+            unit: bevy::input::mouse::MouseScrollUnit::Pixel, x: 0.0, y: 250.0,
+            phase: bevy::input::touch::TouchPhase::Moved });
+        app.world_mut().run_system_once(crate::ui::systems::scroll_editor_side_panels).unwrap();
+        frames(&mut app, 3);
+        let offset = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
+        assert!((offset - (maximum - 250.0)).abs() < 1.0);
+        assert_scrollbar_position(app.world(), offset);
     }
     if central {
         // 小场景读取真实原生排版，等待固定预算快照与唯一后台结果完成。
@@ -1598,48 +1648,39 @@ fn gpu_document_sidebar(
         assert!(app.world().get::<ComputedNode>(rail).unwrap().size().y > 100.0);
         let rail_center = app.world().get::<UiGlobalTransform>(rail).unwrap().affine().translation;
         let rail_size = app.world().get::<ComputedNode>(rail).unwrap().size();
-        let move_pointer = |app: &mut App, relative: Vec2| {
-            app.world_mut().get_mut::<Window>(window).unwrap()
-                .set_physical_cursor_position(Some((rail_center + relative * rail_size).as_dvec2()));
-            // 离屏相机仅在命中系统运行时映射到同尺寸虚拟窗口；渲染仍用原Image目标。
-            // 不注入Interaction/normalized，让正式命中同时覆盖轮廓图片和视区框的穿透策略。
-            let target = app.world().get::<bevy::camera::RenderTarget>(camera).unwrap().clone();
-            *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-                bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-            app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-            *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
+        let move_pointer = |app: &mut App, relative: Vec2, state| {
+            pointer_frame(app, window, camera, rail_center + relative * rail_size, state);
         };
         if tall_document {
             let selection = app.world().get::<EditableText>(source).unwrap().editor.raw_selection().text_range();
             let revision = app.world().resource::<DocumentState>().current().unwrap().revision;
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-            move_pointer(&mut app, Vec2::new(0.0, 0.25));
+            move_pointer(&mut app, Vec2::new(0.0, 0.25), Some(ButtonState::Pressed));
             assert_eq!(*app.world().get::<UiInteraction>(rail).unwrap(), UiInteraction::Pressed);
             app.world_mut().run_system_once(super::minimap::handle_input).unwrap();
             let expected = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
             assert!(expected > 10_000.0, "小场景点击必须跳到长文件深处");
             // 释放再运行正式帧，验证旧光标不会把小场景导航拉回。
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            move_pointer(&mut app, Vec2::new(0.0, 0.25), Some(ButtonState::Released));
             app.world_mut().run_system_once(super::minimap::handle_input).unwrap();
             frames(&mut app, 5);
             assert!((app.world().get::<EditableText>(source).unwrap().viewport.offset.y - expected).abs() < 1.0);
+            assert_scrollbar_position(app.world(), expected);
             assert_eq!(app.world().get::<EditableText>(source).unwrap().editor.raw_selection().text_range(), selection);
             assert_eq!(app.world().resource::<DocumentState>().current().unwrap().revision, revision);
             // 真实轨道拖出到下方仍滚到末尾，滚轮悬停只改同一EditableText.viewport。
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-            move_pointer(&mut app, Vec2::new(0.0, 0.25));
+            move_pointer(&mut app, Vec2::new(0.0, 0.25), Some(ButtonState::Pressed));
             assert_eq!(*app.world().get::<UiInteraction>(rail).unwrap(), UiInteraction::Pressed);
             app.world_mut().run_system_once(super::minimap::handle_input).unwrap();
-            move_pointer(&mut app, Vec2::new(0.75, 0.5));
+            move_pointer(&mut app, Vec2::new(0.75, 0.5), None);
             assert!(!app.world().get::<bevy::ui::RelativeCursorPosition>(rail).unwrap().cursor_over());
             app.world_mut().run_system_once(super::minimap::handle_input).unwrap();
             let max = app.world().get::<bevy::text::TextLayoutInfo>(source).unwrap().size.y
                 - app.world().get::<ComputedNode>(source).unwrap().content_box().height();
             assert!((app.world().get::<EditableText>(source).unwrap().viewport.offset.y - max).abs() < 1.0);
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            move_pointer(&mut app, Vec2::new(0.75, 0.5), Some(ButtonState::Released));
             app.world_mut().run_system_once(super::minimap::handle_input).unwrap();
             frames(&mut app, 3);
-            move_pointer(&mut app, Vec2::new(0.0, 0.0));
+            move_pointer(&mut app, Vec2::new(0.0, 0.0), None);
             app.world_mut().write_message(bevy::input::mouse::MouseWheel { window,
                 unit: bevy::input::mouse::MouseScrollUnit::Pixel, x: 0.0, y: 250.0,
                 phase: bevy::input::touch::TouchPhase::Moved });
@@ -1698,9 +1739,14 @@ fn gpu_document_sidebar(
     );
     if screenshot_type == "multi-document" {
         let first = app.world().resource::<DocumentState>().active_tab_id().unwrap();
+        let mut text = app.world_mut().get_mut::<EditableText>(source).unwrap();
+        text.queue_edit(bevy::text::TextEdit::Left(false));
+        text.queue_edit(bevy::text::TextEdit::Left(true));
+        frames(&mut app, 3);
         app.world_mut().get_mut::<EditableText>(source).unwrap().viewport.offset.y = 240.0;
         frames(&mut app, 4);
         let selection = app.world().get::<EditableText>(source).unwrap().editor.raw_selection().text_range();
+        assert!(!selection.is_empty(), "标签切换前需要真实选区");
         let offset = app.world().get::<EditableText>(source).unwrap().viewport.offset;
         assert!(offset.y > 200.0);
         double_click_asset(&mut app, window, camera, 1);
@@ -1720,8 +1766,11 @@ fn gpu_document_sidebar(
         assert!((app.world().get::<EditableText>(source).unwrap().viewport.offset - offset).length() < 1.0,
             "返回文件必须保留其手动视区，不被末尾光标拉回：期望{offset:?}，实际{:?}",
             app.world().get::<EditableText>(source).unwrap().viewport.offset);
+        assert_scrollbar_position(app.world(), offset.y);
         assert_eq!(app.world_mut().query_filtered::<Entity, With<DocumentSource>>().single(app.world()).unwrap(), source);
         snapshot(&mut app, target.clone(), "asset-browser-multiple-document-tabs.png", width);
+        app.world_mut().get_mut::<EditableText>(source).unwrap().queue_edit(bevy::text::TextEdit::TextEnd(false));
+        frames(&mut app, 3);
         double_click_asset(&mut app, window, camera, 0);
         frames(&mut app, 4);
         assert_eq!(app.world().resource::<DocumentState>().tab_count(), 2, "重复双击不能生成同文件的第二个标签");
@@ -1973,7 +2022,8 @@ fn gpu_document_sidebar(
 
     fn press(app: &mut App, action: DocumentAction) {
         let world = app.world_mut();
-        let mut query = world.query::<(Entity, &DocumentAction)>();
+        // 规则表单也使用 Edit 等动作身份，由自己的接收系统处理。
+        let mut query = world.query_filtered::<(Entity, &DocumentAction), Without<super::rules::AuthorButton>>();
         let button = query
             .iter(world)
             .find(|(_, candidate)| **candidate == action)
@@ -1985,6 +2035,11 @@ fn gpu_document_sidebar(
         world.get_mut::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().invalidate();
     }
 
+    fn pointer_frame(app: &mut App, window: Entity, camera: Entity, position: Vec2, button: Option<ButtonState>) {
+        super::super::tab_menu::gpu_pointer_frame(app, window, camera, position,
+            button.map(|state| (MouseButton::Left, state)));
+    }
+
     fn double_click_asset(app: &mut App, window: Entity, camera: Entity, index: usize) {
         let (row, position) = {
             let world = app.world_mut();
@@ -1992,24 +2047,14 @@ fn gpu_document_sidebar(
             let (row, _, transform) = rows.iter(world).find(|(_, row, _)| row.entry_index == Some(index)).unwrap();
             (row, transform.affine().translation)
         };
-        app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
         for _ in 0..2 {
-            let target = app.world().get::<bevy::camera::RenderTarget>(camera).unwrap().clone();
-            *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-                bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-            app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-            app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
+            pointer_frame(app, window, camera, position, Some(ButtonState::Pressed));
             assert_eq!(*app.world().get::<UiInteraction>(row).unwrap(), UiInteraction::Pressed, "正式鼠标命中必须到达资产行");
             app.world_mut().run_system_once(crate::asset_catalog::handle_asset_row_clicks).unwrap();
             app.world_mut().run_system_once(super::super::opening::open).unwrap();
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
-            app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-            app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
+            pointer_frame(app, window, camera, position, Some(ButtonState::Released));
             app.world_mut().run_system_once(crate::asset_catalog::handle_asset_row_clicks).unwrap();
             app.world_mut().run_system_once(super::super::opening::open).unwrap();
-            *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
             frames(app, 1);
         }
     }

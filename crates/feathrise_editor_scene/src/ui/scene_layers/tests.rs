@@ -321,7 +321,7 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().placements.placements.clear();
     settle(&mut app);
     let world = app.world_mut();
-    let list = world.query_filtered::<&ComputedNode, With<SceneEditorGltfBrowserList>>().single(world).unwrap();
+    let list = world.query_filtered::<&ComputedNode, With<crate::ui::gltf_browser::SceneEditorGltfBrowserListContent>>().single(world).unwrap();
     assert_eq!(list.size(), Vec2::ZERO, "没有摆放时列表不占高度");
 }
 

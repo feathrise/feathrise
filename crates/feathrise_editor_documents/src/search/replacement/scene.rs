@@ -88,7 +88,7 @@ pub(crate) fn panel() -> impl Scene {
                         Node { column_gap: px(4), flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0 }
                         Children [@button("全选", ReplaceAction::SelectAll)-- @button("清空", ReplaceAction::SelectNone)]
                     --
-                        ReplaceFiles RelativeCursorPosition::default() ScrollPosition::default()
+                        ReplaceFiles RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                         Node { width: percent(100), flex_grow: 1.0, min_height: px(0), max_height: px(420), overflow: Overflow::scroll_y(), border: px(1) }
                         BorderColor::all(colors::COPPER_BORDER_WEAK) BackgroundColor(colors::INPUT_BG)
                         Children [
@@ -112,7 +112,7 @@ pub(crate) fn panel() -> impl Scene {
                             Node { width: percent(50) } TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) } TextColor(colors::TEXT_PRIMARY)
                         ]
                     --
-                        ReplaceDiff RelativeCursorPosition::default() ScrollPosition::default()
+                        ReplaceDiff RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
                         Node { width: percent(100), flex_grow: 1.0, min_height: px(0), max_height: px(930), overflow: Overflow::scroll_y(), border: px(1) }
                         BorderColor::all(colors::COPPER_BORDER_WEAK) BackgroundColor(colors::INPUT_BG)
                         Children [

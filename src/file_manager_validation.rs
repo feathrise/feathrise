@@ -302,15 +302,19 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     }
     proof["asset_fixtures_after_sha256"] = json!(browser_after);
     proof["asset_fixture_bytes_preserved"] = json!(true);
-    if proof["window"]["steps"]["floating_thumbnail_grid"]["verified"] != true {
-        return Err("活动窗缩略图的实窗尺寸、滚轮和目录标签证据缺失".into());
+    let grid = &proof["window"]["steps"]["floating_thumbnail_grid"];
+    if grid["verified"] != true || grid["native_scrollbar_dragged_to_first_row_and_released"] != true {
+        return Err("活动窗缩略图的实窗尺寸、滚轮、滑块拖动或目录标签证据缺失".into());
     }
     let isolation = &proof["window"]["steps"]["floating_toolbar_sidebar_isolation"];
     if isolation["fixed_sidebar_hidden"] != true || isolation["returned_search_closed"] != true {
         return Err("浮窗工具点击与固定栏隔离的实窗证据缺失".into());
     }
-    let copied = &proof["window"]["steps"]["moved_asset_reference_copy"];
-    if copied["clipboard_reread"] != true || copied["reference"] != format!("{MOVED_ASSET}#Scene0")
+    let steps = &proof["window"]["steps"];
+    let followed = &steps["moved_asset_preview_follows_receipt"];
+    let copied = &steps["moved_asset_reference_copy"];
+    if followed["selected_asset"] != MOVED_ASSET || followed["preview_ready"] != true
+        || copied["clipboard_reread"] != true || copied["reference"] != format!("{MOVED_ASSET}#Scene0")
         || copied["receipt_id"] != proof["window"]["steps"]["cut_paste_move"]["id"]
     {
         return Err("缺少移动后的 Scene0 引用及系统剪贴板回读".into());

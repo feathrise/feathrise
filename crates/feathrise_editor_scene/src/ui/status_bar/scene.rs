@@ -130,7 +130,7 @@ pub(in crate::ui) fn popup() -> impl Scene {
                         Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }--
                     @popup_button(StatusAction::Close, "×", true)
                 ]--
-            StatusDetailScroll RelativeCursorPosition::default() ScrollPosition::default()
+            StatusDetailScroll feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default() ScrollPosition::default()
                 ~{FocusPolicy::Block}
                 ~{detail_scroll_node(false)}
                 Children [

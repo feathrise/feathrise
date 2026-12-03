@@ -1,8 +1,8 @@
 //! 文件窗口复用作者字体、暗色面板和释放点击；每窗固定六十四行，不随目录大小增加实体。
 
-use super::{components::*, resources::FileManagerState, types::{FILE_LIST_PADDING, FILE_ROW_SLOTS, FileAction}};
+use super::{components::*, resources::FileManagerState, types::{FILE_LIST_PADDING, FILE_RESIZE_EDGE, FILE_ROW_HEIGHT, FILE_ROW_SLOTS, FileAction}};
 use crate::{components::SceneEditorRoot, ui::{scene::FONT_PATH, theme as colors}, workbench::WorkbenchFloatingPanel};
-use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}, input_focus::tab_navigation::TabIndex};
+use bevy::{math::BVec2, prelude::*, ui::{FocusPolicy, IgnoreScroll, RelativeCursorPosition}, input_focus::tab_navigation::TabIndex};
 use feathrise_editor_ui::{InteractionButton, UiInteraction, metrics};
 
 pub(super) fn label(value: &str, font: &Handle<Font>) -> impl Bundle {
@@ -63,7 +63,7 @@ pub(super) fn mount(
                 BackgroundColor(feathrise_editor_ui::colors::DIALOG_BG), BorderColor::all(feathrise_editor_ui::colors::DIALOG_BORDER)))
                 .with_children(|dialog| {
                     dialog.spawn((NameDialogTitle, label("文件操作", &font), Node { min_height: px(26), ..default() }));
-                    dialog.spawn((NameDialogBody, ScrollPosition::default(),
+                    dialog.spawn((NameDialogBody, ScrollPosition::default(), feathrise_editor_ui::EditorScrollArea,
                         Node { display: Display::None, width: percent(100), min_height: px(0), max_height: px(240),
                             flex_direction: FlexDirection::Column, flex_shrink: 1., overflow: Overflow::scroll_y(), ..default() }))
                         .with_children(|body| {
@@ -119,12 +119,17 @@ pub(super) fn mount(
                             button(navigation, &font, Some(id), FileAction::Refresh);
                         });
                         super::browser::spawn_toolbar(panel, &font, id);
-                        panel.spawn((FileList { window: id }, UiInteraction::default(), RelativeCursorPosition::default(),
-                            Node { width: percent(100), min_height: px(0), flex_grow: 1., flex_direction: FlexDirection::Column,
-                            padding: UiRect::horizontal(px(FILE_LIST_PADDING)), overflow: Overflow::clip(), ..default() },)).with_children(|body| {
+                        panel.spawn((FileList { window: id, projected_y: 0. }, feathrise_editor_ui::EditorScrollArea,
+                            UiInteraction::default(), RelativeCursorPosition::default(),
+                            Node { min_height: px(0), flex_grow: 1., flex_direction: FlexDirection::Column,
+                            margin: UiRect::right(px(FILE_RESIZE_EDGE)), overflow: Overflow::scroll_y(), ..default() },)).with_children(|body| {
+                            // 占位节点提供完整目录的滚动范围。Taffy 会忽略零宽节点的内容尺寸。
+                            body.spawn((FileListExtent(id), Node { width: percent(100), height: px(0), flex_shrink: 0., ..default() }, Pickable::IGNORE));
                             for slot in 0..FILE_ROW_SLOTS {
                                 body.spawn((FileRow { window: id, slot, index: None, path: None, revision: 0 }, InteractionButton,
-                                    Node { display: Display::None, width: percent(100), height: px(26), flex_shrink: 0., align_items: AlignItems::Center,
+                                    IgnoreScroll(BVec2::TRUE),
+                                    Node { display: Display::None, position_type: PositionType::Absolute, top: px(slot as f32 * FILE_ROW_HEIGHT),
+                                        left: px(FILE_LIST_PADDING), right: px(FILE_LIST_PADDING - FILE_RESIZE_EDGE), height: px(FILE_ROW_HEIGHT), flex_shrink: 0., align_items: AlignItems::Center,
                                         padding: UiRect::horizontal(px(6)), column_gap: px(6), border_radius: BorderRadius::all(px(2)), ..default() },
                                     BackgroundColor(colors::PANEL_BG)))
                                     .with_children(|row| {
@@ -146,8 +151,8 @@ pub(super) fn mount(
                         for edges in [1_u8, 2, 4, 8, 5, 6, 9, 10] {
                             let corner = edges.count_ones() == 2;
                             let mut node = Node { position_type: PositionType::Absolute,
-                                width: if corner || edges & 3 != 0 { px(if corner { 10 } else { 5 }) } else { percent(100) },
-                                height: if corner || edges & 12 != 0 { px(if corner { 10 } else { 5 }) } else { percent(100) }, ..default() };
+                                width: if corner || edges & 3 != 0 { px(if corner { 10. } else { FILE_RESIZE_EDGE }) } else { percent(100) },
+                                height: if corner || edges & 12 != 0 { px(if corner { 10. } else { FILE_RESIZE_EDGE }) } else { percent(100) }, ..default() };
                             if edges & 1 != 0 { node.left = px(0); }
                             if edges & 2 != 0 { node.right = px(0); }
                             if edges & 4 != 0 { node.top = px(0); }

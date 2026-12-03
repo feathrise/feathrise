@@ -88,7 +88,7 @@ pub(super) fn setup(
                     PaintList(kind),
                     SceneObjectListScroll,
                     RelativeCursorPosition::default(),
-                    ScrollPosition::default(),
+                    ScrollPosition::default(), feathrise_editor_ui::EditorScrollArea,
                     Node {
                         display: Display::None,
                         width: percent(100),
