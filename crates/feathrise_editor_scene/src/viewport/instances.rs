@@ -288,19 +288,12 @@ pub(crate) fn bind_editor_viewport_camera(
     cameras: Query<&Camera, With<ViewportCamera>>,
     mut nodes: Query<(
         &ComputedNode,
-        Option<&ViewportSurface>,
-        Option<&crate::ui::asset_preview::documents::cinematic::FilmImage>,
+        &ViewportSurface,
         &mut ViewportNode,
     )>,
 ) {
-    for (computed, surface, film, mut node) in &mut nodes {
-        let host = surface
-            .map(|surface| surface.0)
-            .or_else(|| film.map(|_| ViewportHost::Scene));
-        let Some(host) = host else {
-            continue;
-        };
-        let next = views.camera(host).filter(|camera| {
+    for (computed, surface, mut node) in &mut nodes {
+        let next = views.camera(surface.0).filter(|camera| {
             !computed.is_empty() && cameras.get(*camera).is_ok_and(|camera| camera.is_active)
         });
         if node.camera != next {

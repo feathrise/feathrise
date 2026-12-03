@@ -61,6 +61,7 @@ pub enum EditorInspectorTarget {
     Asset,
     SceneEntry, // 场景目录的显式选择；允许与当前已进入场景不同。
     SceneConfig, // 场景树中的当前场景配置。
+    Cinematic,
 }
 
 /// 场景配置的三项入口共用属性页，只查看当前已进入的场景。
@@ -81,6 +82,7 @@ pub enum EditorRightSidebarTab {
     Assets,      // 所选文件属性与唯一预览；界面统一显示在“属性”页签下。
     SceneEntry,         // 所选目录场景的只读属性，编辑继续使用原正式事务。
     SceneConfig,
+    Cinematic,   // 场景底部时间轴的轨道、关键帧与演出属性。
     Environment, // 顶部环境模块的工具正文；天空作者参数与天气调试独立，气候只读。
     Rigging,     // 当前模型的绑骨与外部动作，占用既有动态工具槽。
     Weights,     // 当前模型的蒙皮草稿，占用同一动态工具槽。
@@ -195,7 +197,7 @@ impl SceneEditorSidebarState {
                     matches!(self.right, EditorRightSidebarTab::Tools | EditorRightSidebarTab::Environment)
                 }
             }
-            EditorSidebarTab::Right(EditorRightSidebarTab::Scene) => matches!(self.right, EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets | EditorRightSidebarTab::SceneEntry | EditorRightSidebarTab::SceneConfig),
+            EditorSidebarTab::Right(EditorRightSidebarTab::Scene) => matches!(self.right, EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets | EditorRightSidebarTab::SceneEntry | EditorRightSidebarTab::SceneConfig | EditorRightSidebarTab::Cinematic),
             EditorSidebarTab::Right(right) => self.right == right,
         }
     }
@@ -238,6 +240,20 @@ impl SceneEditorSidebarState {
         self.right = EditorRightSidebarTab::Scene;
     }
 
+    pub(crate) fn reveal_cinematic_properties(&mut self) {
+        self.inspector = EditorInspectorTarget::Cinematic;
+        self.right = EditorRightSidebarTab::Cinematic;
+    }
+
+    pub(crate) fn leave_cinematic_properties(&mut self) {
+        if self.inspector == EditorInspectorTarget::Cinematic {
+            self.inspector = EditorInspectorTarget::Scene;
+        }
+        if self.right == EditorRightSidebarTab::Cinematic {
+            self.right = EditorRightSidebarTab::Scene;
+        }
+    }
+
     pub fn reveal_scene_entry_properties(&mut self) {
         self.inspector = EditorInspectorTarget::SceneEntry;
         self.right = EditorRightSidebarTab::SceneEntry;
@@ -259,6 +275,7 @@ impl SceneEditorSidebarState {
             EditorInspectorTarget::Asset => EditorRightSidebarTab::Assets,
             EditorInspectorTarget::SceneEntry => EditorRightSidebarTab::SceneEntry,
             EditorInspectorTarget::SceneConfig => EditorRightSidebarTab::SceneConfig,
+            EditorInspectorTarget::Cinematic => EditorRightSidebarTab::Cinematic,
         };
     }
 

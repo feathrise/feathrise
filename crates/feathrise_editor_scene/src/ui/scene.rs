@@ -226,7 +226,10 @@ pub(super) fn viewport_panel(scenes: &feathrise_editor_documents_model::Document
         ~{crate::viewport::components::ViewportSurface(host)}
         Children [@selection_region()]
     }; // 业务选择叠层只属于场景，画布布局与资产使用同一个工作区。
-    let workspace = crate::viewport::scene::workspace(host, surface, vec![Box::new(super::scene_motion::workbench())]);
+    let workspace = crate::viewport::scene::workspace(host, surface, vec![
+        Box::new(super::scene_motion::workbench()),
+        Box::new(super::asset_preview::documents::cinematic::dock()),
+    ]);
     bsn! {
         Node {
             height: percent(100),

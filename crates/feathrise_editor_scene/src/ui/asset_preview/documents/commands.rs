@@ -1,6 +1,6 @@
-//! 中央界面与动画状态机共用文档保存和历史；各入口保留原有输入及文件身份校验。
+//! 中央界面、动画状态机和剧情演出共用文档保存和历史，命令按当前文件身份发出。
 
-use super::{components::SharedDocumentTarget, resources::DocumentState, types::{SourceKey, UiDocumentCommandStatus}, ui_layout::UiLayouts};
+use super::{components::SharedDocumentTarget, resources::DocumentState, types::{Document, SourceKey, UiDocumentCommandStatus}, ui_layout::UiLayouts};
 use super::super::{AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace, gltf_tree};
 use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
@@ -61,9 +61,10 @@ pub(super) fn bind(
     mut buttons: Query<(Entity, &SceneEditorActionButton, &mut EditorButtonClick, Option<&mut SharedDocumentTarget>)>,
 ) {
     let active = documents.workspace.as_ref().map(|workspace| workspace.active_tab);
+    let central = documents.documents.as_deref().filter(|_| active.is_none_or(|tab| tab == PresetWorkspaceTab::Document));
     let next = SharedDocumentTarget {
-        ui_layout: active.is_none_or(|tab| tab == PresetWorkspaceTab::Document)
-            .then(|| documents.documents.as_deref()?.ui_layout_target()).flatten(),
+        ui_layout: central.and_then(DocumentState::ui_layout_target),
+        visual_document: documents.visual_document().map(Document::source_key),
         glb: documents.glb().zip(documents.animation.as_deref())
             .map(|((tab, _, _), animation)| (tab, animation.source_revision())),
         preset_tab: active.filter(|tab| matches!(tab, PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_))),
@@ -82,19 +83,31 @@ pub(super) fn bind(
     }
 }
 
-fn current(documents: &DocumentState) -> Option<&super::types::Document> {
-    documents.current().filter(|doc| documents.in_center()
-        && super::animation_controller::owns_document(&doc.path, doc.mode))
+pub(super) fn owns_document(doc: &Document) -> bool {
+    super::animation_controller::owns_document(&doc.path, doc.mode) || super::cinematic::is_path(&doc.path)
+}
+
+fn current(documents: &DocumentState) -> Option<&Document> {
+    documents.current().filter(|doc| super::cinematic::in_scene(documents) || documents.in_center()
+        && documents.expanded.as_ref().is_none_or(|tab| tab.path == doc.path)
+        && owns_document(doc))
 }
 
 fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::types::UiDocumentCommandStatus> {
     let doc = current(documents)?;
+    let saving = documents.io.is_some() || documents.pending_load.is_some();
+    // 公共历史和保存保护当前演出的未应用表单及正在采用的编辑。
+    let blocked = if doc.has_cinematic_form(&documents.cinematic_forms) {
+        Some(super::cinematic::FORM_NOTICE)
+    } else {
+        (saving || documents.json.exit_pending() || documents.file_change_pending(&doc.path)
+            || !super::cinematic::is_path(&doc.path)
+                && studio.is_some_and(|studio| studio.command_busy() || studio.modal_open()))
+            .then_some("当前文档操作尚未完成")
+    };
     Some(super::types::UiDocumentCommandStatus {
-        saving: documents.io.is_some() || documents.pending_load.is_some(),
-        blocked: (documents.io.is_some() || documents.pending_load.is_some()
-            || documents.json.exit_pending() || documents.file_change_pending(&doc.path)
-            || studio.is_some_and(|studio| studio.command_busy() || studio.modal_open()))
-            .then_some("当前状态机文档操作尚未完成"),
+        saving,
+        blocked,
         dirty: doc.dirty(),
         undo: doc.history.can_undo(),
         redo: doc.history.can_redo(),
@@ -169,9 +182,24 @@ pub(crate) struct DocumentCommands<'w> {
 }
 
 impl DocumentCommands<'_> {
+    fn cinematic_active(&self) -> bool {
+        self.workspace.as_ref().is_some_and(|workspace| workspace.active_tab == PresetWorkspaceTab::Scene)
+            && self.documents.as_deref().is_some_and(super::cinematic::in_scene)
+    }
+
+    fn visual_document(&self) -> Option<&Document> {
+        let documents = self.documents.as_deref()?;
+        (self.cinematic_active() || self.workspace.as_ref().is_none_or(|workspace|
+            workspace.active_tab == PresetWorkspaceTab::Document)).then(|| current(documents)).flatten()
+    }
+
     pub(in crate::ui) fn status(&self) -> Option<super::types::UiDocumentCommandStatus> {
         let documents = self.documents.as_deref()?;
-        let mut status = if self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
+        let mut status = if self.cinematic_active() {
+            status(documents, self.studio.as_deref()).unwrap_or(UiDocumentCommandStatus {
+                dirty: false, undo: false, redo: false, saving: false, blocked: Some("剧情演出尚未载入"),
+            })
+        } else if self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
             status(documents, self.studio.as_deref())
                 .or_else(|| documents.ui_layout_command_status(self.layouts.as_deref()))?
         } else {
@@ -190,14 +218,15 @@ impl DocumentCommands<'_> {
     pub(in crate::ui) fn request(&self, action: EditorAction) -> Option<RequestDocumentCommand> {
         if !matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
             || self.status()?.reason(action).is_some() { return None; }
+        if let Some(doc) = self.visual_document() {
+            return Some(RequestDocumentCommand { action, target: CommandTarget::Text { key: doc.source_key(), revision: doc.revision } });
+        }
         if let Some((tab, session, _)) = self.glb() {
             return Some(RequestDocumentCommand { action,
                 target: CommandTarget::Glb { tab, source_revision: self.animation.as_ref()?.source_revision(),
                     document: Arc::downgrade(&session.document) } });
         }
-        // 原生界面已经通过绑定了文件身份的原输入端接收命令，不能再次排队执行。
-        let doc = current(self.documents.as_deref()?)?;
-        Some(RequestDocumentCommand { action, target: CommandTarget::Text { key: doc.source_key(), revision: doc.revision } })
+        None // 原生界面由自己的输入端接收命令。
     }
 
     fn glb(&self) -> Option<(Option<u64>, &Session, UiDocumentCommandStatus)> {
@@ -243,7 +272,10 @@ fn receive(
                 continue;
             }
         };
-        if status(&documents, studio.as_deref()).is_none_or(|status| status.reason(request.action).is_some())
+        let tab = workspace.as_ref().map_or(PresetWorkspaceTab::Document, |workspace| workspace.active_tab);
+        if !(tab == PresetWorkspaceTab::Document && documents.in_center()
+            || super::cinematic::in_scene(&documents) && documents.cinematic_in_scene(&editor, tab))
+            || status(&documents, studio.as_deref()).is_none_or(|status| status.reason(request.action).is_some())
             || current(&documents).is_none_or(|doc| &doc.source_key() != key || doc.revision != revision)
         { continue; }
         // 排队后切标签、确认另一笔编辑或打开弹框，都不能把旧命令写入新的作者现场。

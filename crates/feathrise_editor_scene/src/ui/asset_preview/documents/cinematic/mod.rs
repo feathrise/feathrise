@@ -1,4 +1,4 @@
-//! 剧情演出使用原文件标签、磁盘版本及历史。中央视口和四条作者轨道共享一个可定位的时间。
+//! 场景视口下的剧情演出工作台。轨道和右栏属性共用原文件会话及历史。
 mod binding;
 mod controls;
 mod drag;
@@ -10,11 +10,19 @@ mod tests;
 #[cfg(feature = "validation")]
 pub(crate) mod validation;
 mod view;
-use super::{DocumentState, types::ViewMode};
+use super::DocumentState;
+use crate::{
+    resources::SceneEditorState,
+    ui::{
+        sidebars::SceneEditorSidebarState,
+        vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
+    },
+};
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
+use feathrise_scene_content::SceneId;
 use model::{Edit, Form, Item, Kind, Lane, Prepared, Timeline};
 use std::sync::Arc;
 
@@ -25,7 +33,8 @@ pub(crate) fn is_path(path: &str) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case(".cinematic.json"))
 }
 pub use preview::{CinematicPreview, CinematicPreviewFrame};
-pub(crate) use view::FilmImage;
+pub(crate) use preview::apply as apply_preview;
+pub(crate) use view::{dock, properties_page};
 pub(super) const FORM_NOTICE: &str = "演出表单有未应用的输入，请先新增、更新选中、应用设置或放弃输入";
 #[derive(Message)]
 pub(crate) struct PickCinematicClip {
@@ -164,13 +173,57 @@ impl Studio {
         self.rendered_form = None;
     }
 }
-fn active(doc: &DocumentState) -> Option<Identity> {
-    if !doc.in_center() {
-        return None;
+/// 打开的演出跟随进入时的场景，文件会话仍由文档缓存按路径持有。
+pub(super) struct SceneCinematic {
+    pub(super) scene: SceneId,
+    pub(super) path: String,
+}
+
+impl DocumentState {
+    pub(crate) fn cinematic_in_scene(&self, editor: &SceneEditorState, tab: PresetWorkspaceTab) -> bool {
+        tab == PresetWorkspaceTab::Scene && current_scene(editor).is_some_and(|scene|
+            self.cinematic.as_ref().is_some_and(|target| &target.scene == scene))
     }
-    let d = doc
-        .current()
-        .filter(|d| is_path(&d.path) && d.mode == ViewMode::Preview)?;
+}
+
+fn current_scene(editor: &SceneEditorState) -> Option<&SceneId> {
+    editor.selected_scene_id.as_ref().filter(|_| editor.open && !editor.close_requested
+        && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none())
+}
+
+/// 场景树、资产栏与工程文件共用打开入口，留在原场景工作区并复用文档加载槽。
+pub(crate) fn open_file(
+    path: String,
+    docs: &mut DocumentState,
+    workspace: &mut VegetationPresetEditorState,
+    editor: &SceneEditorState,
+    sidebar: Option<&mut SceneEditorSidebarState>,
+) -> Result<(), String> {
+    let scene = current_scene(editor).ok_or("请先进入要编辑演出的场景")?.clone();
+    let previous = docs.cinematic.take();
+    if let Err(error) = docs.reserve_slot(&path) {
+        docs.cinematic = previous;
+        return Err(error);
+    }
+    if docs.active.as_deref() == Some(&path) && docs.current().is_none() && !docs.is_loading(&path) {
+        docs.request_load(path.clone()); // 再次打开可重试上次读取失败的资产。
+    }
+    docs.cinematic = Some(SceneCinematic { scene, path });
+    if workspace.active_tab != PresetWorkspaceTab::Scene {
+        workspace.active_tab = PresetWorkspaceTab::Scene;
+        workspace.touch_ui();
+    }
+    if let Some(sidebar) = sidebar { sidebar.reveal_cinematic_properties(); }
+    Ok(())
+}
+
+pub(super) fn in_scene(documents: &DocumentState) -> bool {
+    !documents.in_center() && documents.cinematic.as_ref().is_some_and(|target|
+        documents.active.as_deref() == Some(&target.path))
+}
+
+fn active(doc: &DocumentState) -> Option<Identity> {
+    let d = in_scene(doc).then(|| doc.current()).flatten()?;
     Some(Identity {
         path: d.path.clone(),
         generation: d.generation,
@@ -178,13 +231,13 @@ fn active(doc: &DocumentState) -> Option<Identity> {
     })
 }
 
-/// 演出文档的观察画面借用场景视口；试播时镜头姿态由演出数据接管。
-pub(crate) fn viewport_navigation_active(studio: &Studio, documents: &DocumentState) -> bool {
-    !studio.previewing && active(documents).is_some()
+/// 显式试播期间，原场景相机由演出取样接管。
+pub(crate) fn locks_viewport(studio: &Studio, documents: &DocumentState) -> bool {
+    studio.previewing && in_scene(documents)
 }
 fn start(s: &mut Studio, documents: &DocumentState, edit: Option<Edit>) -> Result<(), String> {
     let d = documents.current().ok_or("等待演出加载")?;
-    let key = active(documents).ok_or("当前演出标签已经改变")?;
+    let key = active(documents).ok_or("当前演出已经改变")?;
     if s.job.is_some() {
         return Err("正在处理上一笔演出编辑，请稍候".into());
     }
@@ -217,6 +270,7 @@ fn sync(
         s.park_form(&mut docs);
         s.key = None;
         s.timeline = None;
+        s.notice.clear();
         s.sampling = false;
         s.previewing = false;
         s.playing = false;
@@ -229,7 +283,7 @@ fn sync(
             let document = &mut docs.documents[index];
             match reply {
                 Ok(mut prepared) => {
-                    // 已确认的后台编辑即使切走也归入原标签；仅当前修订可发布 UI 与世界预览。
+                    // 已确认的后台编辑即使切走也归入原文件；仅当前修订可发布 UI 与世界预览。
                     if let Some((source, pages)) = prepared.text.take() {
                         document.replace_content(source, pages, default());
                     }
@@ -254,7 +308,7 @@ fn sync(
                             s.playing = false;
                         }
                         let lane = if same { s.draft.lane } else { Lane::Camera };
-                        // 撤销、源码编辑和重载都可能改变键数组下标。选择始终跟随本次采用的修订。
+                        // 撤销与重载都可能改变键数组下标。选择始终跟随本次采用的修订。
                         s.select(lane, None);
                         if let Some(i) = s.parked.iter().position(|(key, _, _)| Some(key) == s.key.as_ref()) {
                             let (_, draft, cursor) = s.parked.swap_remove(i);
@@ -305,6 +359,7 @@ fn sync(
 pub(super) fn install(app: &mut App) {
     use crate::SceneEditorSystemSet;
     app.init_resource::<Studio>()
+        .init_resource::<feathrise_editor_core::animation_timeline::DockLayout>()
         .add_message::<PickCinematicClip>()
         .add_message::<feathrise_editor_documents_model::cinematic_export::OpenCinematicExport>()
         .add_systems(Update, controls::capture_input
@@ -333,7 +388,8 @@ pub(super) fn install(app: &mut App) {
                 .chain()
                 .after(super::presentation::sync)
                 .in_set(SceneEditorSystemSet::Presentation),
-        );
+        )
+        .add_systems(PostUpdate, view::dock_target.after(bevy::ui::UiSystems::PostLayout));
     preview::install(app);
     binding::install(app);
 }

@@ -100,6 +100,18 @@ impl DocumentState {
         self.expanded.iter().chain(self.parked.iter())
     }
 
+    /// 作者文件按类型进入对应工作区，继续共用磁盘读取、缓存与保存。
+    pub(in super::super) fn open_file(
+        &mut self, path: String, workspace: &mut VegetationPresetEditorState,
+        editor: &SceneEditorState, sidebar: Option<&mut SceneEditorSidebarState>,
+    ) -> Result<(), String> {
+        if super::cinematic::is_path(&path) {
+            super::cinematic::open_file(path, self, workspace, editor, sidebar)
+        } else {
+            self.expand(path, workspace)
+        }
+    }
+
     pub(in super::super) fn has_tab_path(&self, path: &str) -> bool {
         self.tabs().any(|tab| tab.path == path)
     }
@@ -137,6 +149,9 @@ impl DocumentState {
         path: String,
         workspace: &mut VegetationPresetEditorState,
     ) -> Result<(), String> {
+        if super::cinematic::is_path(&path) {
+            return Err("请从场景树或文件窗口打开剧情演出时间轴".into());
+        }
         if !self.tabs().any(|tab| tab.path == path) && self.tab_count() >= MAX_DOCUMENTS {
             return Err("8个文档标签已打开，请先关闭一个标签再打开新文件；草稿仍会保留".into());
         }
@@ -178,7 +193,12 @@ impl DocumentState {
             let unloaded_sidebar = sidebar.is_some_and(|key| key != path
                 && !self.tabs().any(|tab| tab.path == key)
                 && !self.documents.iter().any(|doc| doc.path == key));
-            if self.documents.len() + unloaded_tabs + usize::from(new_path) + usize::from(unloaded_sidebar) <= MAX_DOCUMENTS {
+            let cinematic = self.cinematic.as_ref().map(|film| film.path.as_str());
+            let unloaded_cinematic = cinematic.is_some_and(|key| key != path
+                && !self.documents.iter().any(|doc| doc.path == key));
+            if self.documents.len() + unloaded_tabs + usize::from(new_path) + usize::from(unloaded_sidebar)
+                + usize::from(unloaded_cinematic) <= MAX_DOCUMENTS
+            {
                 return Ok(());
             }
             if let Some(index) = self.documents.iter().position(|doc| {
@@ -188,6 +208,7 @@ impl DocumentState {
                     && !self.saving_batch.iter().any(|key| key.path == doc.path && key.generation == doc.generation)
                     && !self.tabs().any(|tab| tab.path == doc.path)
                     && sidebar != Some(&doc.path)
+                    && cinematic != Some(&doc.path)
                     && doc.path != path
             }) {
                 self.documents.remove(index);
@@ -349,6 +370,7 @@ pub(super) fn sync_selection(
     workspace: Option<Res<VegetationPresetEditorState>>,
     layout: Option<Res<SceneEditorLayoutState>>,
     replacement: Option<Res<super::search::AssetReplaceState>>,
+    host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,
     mut state: ResMut<DocumentState>,
 ) {
     if state.expanded.is_none()
@@ -357,18 +379,26 @@ pub(super) fn sync_selection(
     {
         state.expanded = state.parked.pop(); // 从其他作者页返回文档宿主时恢复最近使用的剩余标签。
     }
-    let central = state.expanded.is_some()
-        && workspace.is_some_and(|workspace| workspace.active_tab == PresetWorkspaceTab::Document);
+    let tab = workspace.as_ref().map_or(PresetWorkspaceTab::Scene, |workspace| workspace.active_tab);
+    let central = state.expanded.is_some() && tab == PresetWorkspaceTab::Document;
     if state.central_active != central {
         state.central_active = central;
     }
-    let shown = visible(&editor, &sidebar, layout.as_deref(), central)
+    if state.cinematic.as_ref().is_some_and(|film| editor.selected_scene_id.as_ref() != Some(&film.scene)) {
+        state.cinematic = None;
+    }
+    let cinematic = state.cinematic_in_scene(&editor, tab)
+        && host_page.as_ref().is_none_or(|page| !page.active);
+    // 演出占用文件会话的活动身份和加载槽，界面接收端则是场景底部时间轴与右栏。
+    let shown = !cinematic && visible(&editor, &sidebar, layout.as_deref(), central)
         && (central || state.expanded.is_none())
         && replacement.as_ref().is_none_or(|state| !state.preview_visible()); // 差异预览也停放唯一源码，不能让隐藏正文接收输入。
     if state.visible != shown {
         state.visible = shown;
     }
-    let wanted = if state.expanded.is_some() {
+    let wanted = if cinematic {
+        state.cinematic.as_ref().map(|film| film.path.as_str())
+    } else if state.expanded.is_some() {
         state.expanded.as_ref().map(|doc| doc.path.as_str())
     } else if matches!(
         preview.content,
@@ -442,7 +472,9 @@ pub(super) fn drive_tasks(
                                 preview_clipped: false,
                                 confirm_reload: false,
                                 external: default(),
-                                status: if format == DocumentFormat::Markdown {
+                                status: if super::cinematic::is_path(&request.path) {
+                                    ""
+                                } else if format == DocumentFormat::Markdown {
                                     "Markdown排版预览 · UTF-8 · 保存写回完整文件"
                                 } else {
                                     "原文预览 · UTF-8 · 保存写回完整文件"
@@ -533,8 +565,7 @@ pub(super) fn drive_tasks(
     if state.parser.is_none() && state.visible {
         if let Some(doc) = state.current().filter(|doc| {
             !state.editing() && doc.preview_revision != Some(doc.revision)
-                && !(state.in_center() && (super::cinematic::is_path(&doc.path)
-                    || super::animation_controller::owns_document(&doc.path, doc.mode)
+                && !(state.in_center() && (super::animation_controller::owns_document(&doc.path, doc.mode)
                     || ui_layouts.is_some() && super::ui_layout::is_document(&doc.path, &doc.source)))
         }) {
             let path = doc.path.clone();

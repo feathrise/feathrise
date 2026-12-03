@@ -75,7 +75,23 @@ pub(super) fn input(
     mut exports: MessageWriter<
         feathrise_editor_documents_model::cinematic_export::OpenCinematicExport,
     >,
+    editor: Res<SceneEditorState>,
+    workspace: Res<VegetationPresetEditorState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
+    if !docs.cinematic_in_scene(&editor, workspace.active_tab) { return; }
+    let action = actions.iter().find(|(_, click)| click.is_clicked()).map(|(action, _)| *action);
+    if action == Some(Action::Close) {
+        if s.pending_text {
+            s.notice = "请先确认当前输入再关闭时间轴".into();
+            return;
+        }
+        // 关闭停靠区时后台仍可结清已确认的编辑，未应用的字段随原修订暂存。
+        docs.cinematic = None;
+        sidebar.leave_cinematic_properties();
+        focus.clear();
+        return;
+    }
     if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) {
         return;
     }
@@ -86,6 +102,7 @@ pub(super) fn input(
             .and_then(|t| t.lanes[m.lane.index()].get(m.index))
             .map(|m| m.item)
     {
+        sidebar.reveal_cinematic_properties();
         if s.pending_text || s.busy() || s.has_form_edits() && s.draft.selection != Some(item) {
             s.notice = FORM_NOTICE.into();
             return;
@@ -99,28 +116,22 @@ pub(super) fn input(
         s.draft.selected_marker = m.index;
         return;
     }
-    let Some((&a, _)) = actions.iter().find(|(_, c)| c.is_clicked()) else {
+    let Some(a) = action else {
         return;
     };
     if s.pending_text {
         s.notice = "请先确认当前输入再操作".into();
         return;
     }
+    if matches!(a, Action::Settings | Action::Lane(_) | Action::Previous | Action::Next | Action::UseSelection) {
+        sidebar.reveal_cinematic_properties();
+    }
     focus.clear();
     let result = (|| -> Result<(), String> {
-        if s.has_form_edits() && matches!(a, Action::Lane(_) | Action::Settings | Action::Advanced
-            | Action::Export | Action::Remove | Action::Previous | Action::Next | Action::Undo | Action::Redo)
+        if s.has_form_edits() && matches!(a, Action::Lane(_) | Action::Settings | Action::Export
+            | Action::Remove | Action::Previous | Action::Next)
         {
             return Err(FORM_NOTICE.into());
-        }
-        if a == Action::Advanced {
-            if let Some(d) = docs.current_mut() {
-                d.mode = ViewMode::Edit;
-            }
-            s.sampling = false;
-            s.previewing = false;
-            s.playing = false;
-            return Ok(());
         }
         let t = s
             .timeline
@@ -132,10 +143,11 @@ pub(super) fn input(
         match a {
             Action::Lane(l) => s.select(l, None),
             Action::Play => {
-                s.playing = !s.playing;
-                if s.playing && s.cursor >= t.film.duration {
+                // 构图时的播放头可能停在刚编辑的末个镜头。开始试播从头播放，已试播的帧则原地继续。
+                if !s.playing && (!s.previewing || s.cursor >= t.film.duration) {
                     s.cursor = 0.;
                 }
+                s.playing = !s.playing;
                 s.previewing = true;
             }
             Action::PreviewFrame => {
@@ -151,7 +163,6 @@ pub(super) fn input(
                 let sec = number(&s.draft.form.at)?;
                 s.seek(sec);
             }
-            Action::Save => docs.request_save(),
             Action::Export => {
                 let d = docs.current().ok_or("请先保存演出")?;
                 if d.dirty() || docs.saved_play_pending() || d.external.warning {
@@ -256,42 +267,50 @@ pub(super) fn input(
                 s.refresh();
             }
             Action::New | Action::Replace | Action::Capture => {
-                let replacement = if a == Action::Replace {
-                    Some(s.draft.selection.ok_or("请先选择要更新的标记")?)
-                } else {
-                    None
-                };
-                let camera_key = if a == Action::Capture {
+                let draft = &s.draft;
+                let mut form = draft.form.clone();
+                let baseline = &draft.baseline;
+                let pose_edited = form.position != baseline.position
+                    || form.rotation != baseline.rotation
+                    || form.scale != baseline.scale
+                    || form.fov != baseline.fov;
+                // 新机位未手填构图时，沿用「记录视口机位」的取景逻辑，避免把空表单的原点写入时间轴。
+                let new_from_viewport = a == Action::New && draft.lane == Lane::Camera
+                    && draft.selection.is_none() && !pose_edited;
+                let camera_key = if a == Action::Capture || new_from_viewport {
                     if s.previewing {
                         return Err("退出试播后，才能记录自由视口机位".into());
                     }
-                    let mut baseline = s.draft.baseline.clone();
-                    baseline.at.clone_from(&s.draft.form.at);
-                    baseline.smooth = s.draft.form.smooth;
-                    if s.draft.form != baseline { return Err(FORM_NOTICE.into()); }
+                    if pose_edited { return Err(FORM_NOTICE.into()); }
                     let v = vp.as_ref().ok_or("等待活动场景视口")?;
                     let (transform, projection) =
                         camera.get(v.camera).map_err(|_| "活动机位不可用")?;
                     let Projection::Perspective(p) = projection else {
                         return Err("请先将场景视口切到透视，再记录镜头".into());
                     };
+                    let time = if a == Action::Capture || form.at == baseline.at {
+                        s.cursor
+                    } else {
+                        number(&form.at)?
+                    };
+                    form.at = time.to_string();
                     Some(CameraKey {
-                        time: s.cursor,
+                        time,
                         pose: control_pose(transform),
                         fov_y_degrees: p.fov.to_degrees(),
-                        smooth: s.draft.form.smooth,
+                        smooth: form.smooth,
                     })
                 } else {
                     None
                 };
-                // 取景写入播放头位置；在已有机位的时刻重录时更新该键。
-                let replacement = camera_key.as_ref().and_then(|key| t.film.camera
-                    .binary_search_by(|old| old.time.total_cmp(&key.time)).ok().map(Item::Camera))
-                    .or(replacement);
-                let mut form = s.draft.form.clone();
-                if camera_key.is_some() {
-                    form.at = s.cursor.to_string();
-                }
+                // 显式重录才覆盖同一时刻的机位。普通新增仍走文档的键校验。
+                let replacement = match a {
+                    Action::Replace => Some(draft.selection.ok_or("请先选择要更新的标记")?),
+                    Action::Capture => t.film.camera.binary_search_by(|old| {
+                        old.time.total_cmp(&s.cursor)
+                    }).ok().map(Item::Camera),
+                    _ => None,
+                };
                 let edit = Edit::Set {
                     lane: s.draft.lane,
                     kind: s.draft.kind,
@@ -305,12 +324,7 @@ pub(super) fn input(
                 let item = s.draft.selection.ok_or("请先选定要删除的标记")?;
                 start(&mut s, &docs, Some(Edit::Remove(item)))?;
             }
-            Action::Undo | Action::Redo => {
-                if let Some(d) = docs.current_mut() {
-                    d.travel(a == Action::Redo);
-                }
-            }
-            Action::Advanced | Action::PickClip => {}
+            Action::PickClip | Action::Close => {}
         };
         Ok(())
     })();
@@ -368,6 +382,7 @@ pub(super) fn seek(
     mouse: Res<ButtonInput<MouseButton>>,
     rows: Query<(Entity, &LaneWidget, &UiInteraction, &RelativeCursorPosition)>,
     mut drag: Local<Option<Entity>>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
     if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) || !mouse.pressed(MouseButton::Left) {
         *drag = None;
@@ -390,6 +405,7 @@ pub(super) fn seek(
         && s.draft.lane != l && !s.has_form_edits() && !s.pending_text && !s.busy()
     {
         s.select(l, None);
+        sidebar.reveal_cinematic_properties();
     }
     s.seek(at);
 }

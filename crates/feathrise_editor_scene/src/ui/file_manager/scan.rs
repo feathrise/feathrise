@@ -265,6 +265,7 @@ fn directory(
             asset_root: asset_root.as_deref(),
             filters: &filters,
             reveal_file: reveal,
+            watch_folder: false,
         },
     )?;
     if surface_textures_only {

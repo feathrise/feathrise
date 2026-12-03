@@ -16,19 +16,25 @@ use super::{
 }; // 所有硬预算和公开行类型集中在模块入口。
 use status::idle_status; // 行草稿原子发布后复用唯一轻量状态摘要。
 
-pub(super) enum CreatedItem { Folder(String), Placement(String) }
+pub(super) enum CreatedItem { Folder(String), Placement(String), Cinematic(std::path::PathBuf) }
 
 impl CreatedItem {
     fn matches(&self, entry: &EditorGltfBrowserEntry, state: &EditorGltfBrowserState) -> bool {
         match self {
             Self::Folder(id) => matches!(&entry.kind, EditorGltfBrowserEntryKind::Group { name, .. } if id == name),
             Self::Placement(id) => entry.placement_id(state) == Some(id.as_str()),
+            Self::Cinematic(path) => matches!(&entry.kind, EditorGltfBrowserEntryKind::Cinematic(index)
+                if state.cinematic_file(*index).is_some_and(|file| &file.path == path)),
         }
     }
 }
 
 /// 创建成功后等对应结构和行池发布，显示一次结果，随后交还作者滚动。
 pub(super) struct CreatedRow { target: CreatedItem, revision: u64, pub(super) index: Option<usize> }
+
+impl CreatedRow {
+    pub(super) fn is_cinematic(&self) -> bool { matches!(self.target, CreatedItem::Cinematic(_)) }
+}
 
 impl EditorGltfBrowserState {
     pub(super) fn reveal_created(&mut self, target: CreatedItem, group: Option<&str>, revision: u64) {
@@ -57,6 +63,7 @@ enum BrowserEntryBuildStage {
 /// 尚未发布的完整场景树草稿；每帧只推进固定操作和行数。
 pub(super) struct BrowserEntriesBuild {
     projection: super::projection::RootProjection,
+    cinematic_index: usize,
     main_root: Option<MainRows>,
     main_placement: MainRows,
     draft_geometry_root: usize,
@@ -83,6 +90,7 @@ impl BrowserEntriesBuild {
     fn new(state: &EditorGltfBrowserState) -> Self {
         Self {
             projection: super::projection::RootProjection::default(),
+            cinematic_index: 0,
             main_root: state.main_file.as_ref().map(|file| file.rows(None)),
             main_placement: MainRows::default(),
             draft_geometry_root: 0,
@@ -291,6 +299,18 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
     let mut copy_budget = EntryBuildFrameBudget::default(); // 深路径和字符串不能藏在单行额度内。
     let mut completed = false; // 完整根及其展开行读取完毕后发布。
     while operations < MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME && rows < MAX_GLTF_ENTRY_ROWS_PER_FRAME {
+        if let Some(file) = state.cinematics.files.get(build.cinematic_index) {
+            // 演出是场景的直属文档，排序后先于细分 GLB 节点使用同一批可滚动行槽。
+            if !copy_budget.try_charge(0, file.label.len()) { break; }
+            build.push_object(state, EditorGltfBrowserEntry {
+                kind: EditorGltfBrowserEntryKind::Cinematic(build.cinematic_index),
+                display_name: file.label.clone(), depth: 0, selection: None,
+            });
+            build.cinematic_index += 1;
+            operations += 1;
+            rows += 1;
+            continue;
+        }
         if let Some(mut cursor) = build.main_root {
             if let Some(main) = &state.main_file && main.file.index.scene_zero().end == cursor.raw
                 && let Some(&index) = build.projection.draft_geometry_roots.get(build.draft_geometry_root)
@@ -325,7 +345,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             && build.placement_index == build.projection.main_glb_root_count()
         {
             // 碰到外部分支前，所有主 GLB 根与组内可见行已构建完成。
-            build.main_glb_entry_count = build.entries.len();
+            build.main_glb_entry_count = build.entries.len() - build.cinematic_index;
         }
         let linear_token = super::projection::RootToken::Placement { index: build.placement_index, depth: 0 };
         let token = if build.projection.linear {

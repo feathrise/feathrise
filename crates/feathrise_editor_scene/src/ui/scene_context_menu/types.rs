@@ -116,11 +116,13 @@ pub enum SceneMenuAction {
     BatchUnlock,
     BatchMoveFolder,
     CollapseDescendants,
+    OpenCinematic,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 33] = [
+    pub(super) const ALL: [Self; 34] = [
         Self::Focus,
+        Self::OpenCinematic,
         Self::ExpandDescendants,
         Self::CollapseDescendants,
         Self::CollapseOtherBranches,
@@ -207,6 +209,7 @@ impl SceneMenuAction {
     pub(super) fn label(self, target: Option<&SceneObjectTarget>, creation: bool) -> &'static str {
         match self {
             Self::Focus => "聚焦到对象",
+            Self::OpenCinematic => "打开时间轴",
             Self::ExpandDescendants => "全部展开",
             Self::CollapseDescendants => "全部折叠",
             Self::CollapseOtherBranches => "收起其他分支",
@@ -430,7 +433,7 @@ impl SceneObjectTarget {
     }
 
     fn supports(&self, action: SceneMenuAction) -> bool {
-        if action.is_branch() || action.is_batch() { return false; }
+        if action.is_branch() || action.is_batch() || action == SceneMenuAction::OpenCinematic { return false; }
         if let SceneObjectKey::SourceGlbData { file, .. } = &self.key {
             return matches!(action, SceneMenuAction::Focus | SceneMenuAction::RevealGlb)
                 || action.is_source_animation() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
@@ -527,7 +530,7 @@ impl SceneObjectTarget {
             && match action {
                 SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
-                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder => false,
+                | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
@@ -568,12 +571,19 @@ pub(super) struct SceneMenuRow {
 pub(super) enum TreeClickTarget {
     Scene(SceneMenuRow),
     Asset { row: Entity, binding: (u64, usize), source: feathrise_editor_animation_model::request::GlbTreeRow },
+    Cinematic { row: Entity, revision: u64, path: std::path::PathBuf },
 }
 
 #[derive(Clone)]
 pub(super) enum MenuTarget {
     Author { source: SceneMenuRow, branch: bool },
     Batch { source: SceneMenuRow, branch: bool, target: super::batch::BatchTarget },
+    Cinematic {
+        row: Entity,
+        revision: u64,
+        path: std::path::PathBuf,
+        stamp: feathrise_editor_project_browser_model::file_operations::FileEntryStamp,
+    },
     Asset {
         row: Entity,
         binding: (u64, usize),
@@ -591,7 +601,7 @@ impl MenuTarget {
     pub(super) fn source(&self) -> Option<&SceneMenuRow> {
         match self {
             Self::Author { source, .. } | Self::Batch { source, .. } => Some(source),
-            Self::Asset { .. } => None,
+            Self::Asset { .. } | Self::Cinematic { .. } => None,
         }
     }
 
@@ -603,6 +613,7 @@ impl MenuTarget {
             Self::Author { source, .. } => action.is_creation_child(&source.object) == creation
                 && source.object.menu_has(action, session),
             Self::Batch { .. } => !creation && action.is_batch(),
+            Self::Cinematic { .. } => !creation && self.allows(action),
             Self::Asset { binding, branch, selected, file, .. } => match action {
                 SceneMenuAction::NewGlbContent => file.is_some() && !creation,
                 SceneMenuAction::NewSourceGlbAnimation | SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane =>
@@ -618,6 +629,7 @@ impl MenuTarget {
     pub(super) fn allows(&self, action: SceneMenuAction) -> bool {
         match self {
             Self::Author { source, .. } if !action.is_branch() => source.object.allows(action),
+            Self::Cinematic { .. } => matches!(action, SceneMenuAction::OpenCinematic | SceneMenuAction::Rename | SceneMenuAction::Delete),
             _ => true, // 菜单项展示已按目标类型判定；分支仅修改当前视图。
         }
     }

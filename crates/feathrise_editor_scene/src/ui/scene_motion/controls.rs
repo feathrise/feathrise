@@ -125,6 +125,7 @@ pub(in crate::ui) fn workbench() -> impl Scene {
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update, (spawn_fields, preview::apply, sync).chain()
         .after(crate::viewport::placement_move::handle_placement_move)
+        .after(crate::ui::asset_preview::documents::cinematic::apply_preview)
         .in_set(crate::SceneEditorSystemSet::Presentation));
 }
 

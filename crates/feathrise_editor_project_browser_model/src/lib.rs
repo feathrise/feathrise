@@ -143,6 +143,8 @@ pub struct DirectoryQuery<'a> {
     pub asset_root: Option<&'a Path>,
     pub filters: &'a DirectoryFilters,
     pub reveal_file: Option<&'a str>,
+    /// 无需递归筛选的场景目录也可监听本层文件变化。
+    pub watch_folder: bool,
 }
 
 /// 真正的缓存、监听和目录IO由独立工程浏览库管理。

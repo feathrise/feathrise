@@ -85,7 +85,7 @@ impl BrowserRetirementBudget {
             EditorGltfBrowserEntryKind::Group { name, .. } => name.len(),
             EditorGltfBrowserEntryKind::FileContent(file) => file.instance.as_ref().map_or(0, String::len)
                 + file.builtin.as_ref().map_or(0, |(id, _)| id.len()),
-            EditorGltfBrowserEntryKind::MissingWaterBinding => 0,
+            EditorGltfBrowserEntryKind::MissingWaterBinding | EditorGltfBrowserEntryKind::Cinematic(_) => 0,
         });
         if let Some(selection) = &entry.selection {
             bytes = bytes

@@ -106,9 +106,9 @@ impl Views<'_, '_> {
         }
         match host {
             // 资产中的拖动与释放帧不能落到背后的场景；资产视口本身则不检查自己的捕获。
-            ViewportHost::Scene => self.viewport.is_some() && (self.scene_active()
-                || self.cinematic.as_deref().zip(self.documents.as_deref()).is_some_and(|(studio, documents)|
-                    crate::ui::asset_preview::documents::cinematic::viewport_navigation_active(studio, documents)))
+            ViewportHost::Scene => self.viewport.is_some() && self.scene_active()
+                && !self.cinematic.as_deref().zip(self.documents.as_deref()).is_some_and(|(studio, documents)|
+                    crate::ui::asset_preview::documents::cinematic::locks_viewport(studio, documents))
                 && self.navigation.as_ref().is_none_or(|navigation| !navigation.dragging()),
             ViewportHost::Asset => {
                 let Some(preview) = self.preview.as_deref() else { return false; };

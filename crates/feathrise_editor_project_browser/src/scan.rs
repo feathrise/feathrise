@@ -71,9 +71,14 @@ pub(super) fn scan_directory(
             .filter(|asset_root| asset_root.starts_with(&root)),
     };
     worker.run(|cache| {
+        let watch = if query.filters.kind != AssetTypeFilter::All {
+            Some(notify::RecursiveMode::Recursive)
+        } else {
+            query.watch_folder.then_some(notify::RecursiveMode::NonRecursive)
+        };
         worker.prepare(cache, ScanLocation {
             context: query.context, root: root.clone(), folder: folder.clone(), scope, asset_root: asset_root.clone(),
-        }, query.filters.kind != AssetTypeFilter::All);
+        }, watch);
         let source = CheckedFolder { root: &root, asset_root: asset_root.as_deref(), scope };
         source.snapshot(&folder, query.filters, query.reveal_file, cache)
     })

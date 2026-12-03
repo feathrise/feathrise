@@ -95,7 +95,7 @@ pub(super) fn reveal_created_row(
     rows: Query<(&SceneEditorGltfBrowserRow, &ComputedNode, &UiGlobalTransform)>,
 ) {
     let Some(created) = &browser.created_row else { return };
-    if browser.outside_scene_tab {
+    if browser.outside_scene_tab && !created.is_cinematic() {
         browser.created_row = None;
         return;
     }

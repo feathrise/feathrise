@@ -24,6 +24,10 @@ pub(super) struct ObjectPreview {
     applied: Vec<Original>,
 }
 impl ObjectPreview {
+    pub(super) fn has_overrides(&self) -> bool {
+        !self.previous.is_empty() || !self.applied.is_empty()
+    }
+
     pub(super) fn apply(
         &mut self,
         frame: Option<&(Arc<Timeline>, Arc<Picture>)>,

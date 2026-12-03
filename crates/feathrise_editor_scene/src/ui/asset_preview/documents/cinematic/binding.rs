@@ -1,5 +1,5 @@
 //! 从当前四轨演出创建事件规则；进入触发规则工作台后沿用原文档的保存与撤销。
-use super::super::rules::{RevealBoundRule, Studio as RulesStudio};
+use super::super::{rules::{RevealBoundRule, Studio as RulesStudio}, types::ViewMode};
 use super::*;
 use bevy::{
     input_focus::InputFocus,
@@ -39,27 +39,33 @@ fn field(kind: BindingField, label: &'static str, initial: &'static str) -> impl
 pub(super) fn panel() -> impl Scene {
     bsn! {BindingOptions Node{display:Display::None,width:percent(100),flex_direction:FlexDirection::Column,flex_shrink:0.0,row_gap:px(2)}
     Children[
-    @field(BindingField::Event,"事件","location.entered")-- @field(BindingField::Target,"目标（可选）","")--
-    Bind InteractionButton Node{height:px(23),padding:UiRect::horizontal(px(5)),align_items:AlignItems::Center} BackgroundColor(c::SLOT_BG)
-    Children[Text("创建触发规则") TextColor(c::TEXT_PRIMARY) TextFont{font:FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),font_size:px(11)} Pickable::IGNORE]
+    @field(BindingField::Event,"事件","location.entered")-- @field(BindingField::Target,"目标（可选）","")
     ]}
 }
-/// 选项属于展开它的演出标签。切到另一个演出，旧目标不会被当成当前绑定。
+pub(super) fn create_button() -> impl Scene {
+    bsn! { Bind InteractionButton
+        Node { display: Display::None, height: px(22), padding: UiRect::horizontal(px(5)),
+            align_items: AlignItems::Center, border: px(1), border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(c::SLOT_BG) BorderColor::all(c::COPPER_BORDER_WEAK)
+        Children [Text("创建触发规则") TextColor(c::TEXT_PRIMARY)
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
+                font_size: px(11) } Pickable::IGNORE]
+    }
+}
+/// 选项属于展开它的演出文件。切到另一个演出，旧目标不会被当成当前绑定。
 fn toggle(
     docs: Res<DocumentState>,
     buttons: Query<&EditorButtonClick, (Changed<EditorButtonClick>, With<ToggleBinding>)>,
     mut nodes: Query<
         (&mut Node, Has<ToggleBinding>),
-        Or<(With<ToggleBinding>, With<BindingOptions>)>,
+        Or<(With<ToggleBinding>, With<BindingOptions>, With<Bind>)>,
     >,
     mut fields: Query<(&BindingField, &mut EditableText)>,
     mut opened: Local<Option<(String, u64)>>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
     let doc = docs.current().filter(|d| {
-        docs.in_center()
-            && is_path(&d.path)
-            && !super::super::source::is_project(&d.path)
-            && d.mode == ViewMode::Preview
+        in_scene(&docs) && !super::super::source::is_project(&d.path)
     });
     let owns = |opened: &Option<(String, u64)>| {
         doc.is_some_and(|d| {
@@ -71,22 +77,24 @@ fn toggle(
     if buttons.iter().any(EditorButtonClick::is_clicked)
         && let Some(d) = doc
     {
-        if owns(&opened) {
+        let current = owns(&opened);
+        if current && sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Cinematic {
             *opened = None;
         } else {
             *opened = Some((d.path.clone(), d.generation));
-            for (kind, mut text) in &mut fields {
-                let initial = if *kind == BindingField::Event {
-                    "location.entered"
-                } else {
-                    ""
-                };
-                crate::ui::text_input::replace_single_line_value(&mut text, initial, None);
+            sidebar.reveal_cinematic_properties();
+            if !current {
+                for (kind, mut text) in &mut fields {
+                    let initial = if *kind == BindingField::Event { "location.entered" } else { "" };
+                    crate::ui::text_input::replace_single_line_value(&mut text, initial, None);
+                }
             }
         }
     }
     for (mut node, button) in &mut nodes {
-        let display = if (button && doc.is_some()) || owns(&opened) {
+        let display = if if button { doc.is_some() } else {
+            owns(&opened) && sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Cinematic
+        } {
             Display::Flex
         } else {
             Display::None
@@ -161,7 +169,7 @@ pub(super) fn insert(
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (toggle, drive)
+        (toggle, drive).chain()
             .in_set(crate::SceneEditorSystemSet::Tasks)
             .after(super::sync)
             .after(super::super::project_files::open_managed),

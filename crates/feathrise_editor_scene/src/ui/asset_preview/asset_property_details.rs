@@ -1,4 +1,4 @@
-//! 中央标签固定期间的独立文件属性。只读取所选文件目录信息，不创建第二个预览。
+//! 中央标签固定期间的独立文件属性；在后台读取所选文件的摘要。
 
 use super::super::{AssetPreviewState, DocumentState};
 use crate::ui::gltf_browser::content as data;
@@ -37,11 +37,12 @@ struct FileKey {
     project: Option<u64>,
     refresh: u64,
     model: Option<u64>,
+    cinematic: u64,
 }
 
 impl FileKey {
-    fn identity(&self) -> (&Path, &str, Option<u64>, u64, Option<u64>) {
-        (&self.root, &self.path, self.project, self.refresh, self.model)
+    fn identity(&self) -> (&Path, &str, Option<u64>, u64, Option<u64>, u64) {
+        (&self.root, &self.path, self.project, self.refresh, self.model, self.cinematic)
     }
 }
 
@@ -67,12 +68,14 @@ struct ModelJson {
 enum FormatDetails {
     Model(ModelCounts),
     Image(u32, u32),
+    Cinematic { name: String, id: String, duration: f32, counts: [usize; 4] },
 }
 
 enum Header {
     Model(Vec<u8>),
     Image(Vec<u8>, image::ImageFormat),
     Ktx2(Vec<u8>),
+    Cinematic(Vec<u8>),
     None,
 }
 
@@ -128,6 +131,7 @@ fn update(
     media: Option<Res<super::super::AssetPreviewWorkspace>>,
     catalog: Res<EditorAssetCatalog>,
     hosted: Option<Res<crate::workbench::WorkbenchModel>>,
+    browser: Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
 ) {
     let root = documents.asset_root();
     let wanted = editor.selected_asset.as_deref().filter(|path| {
@@ -141,15 +145,18 @@ fn update(
         } else {
             None
         };
-        (root, path, hosted.as_ref().map(|host| host.context), catalog.applied_revision, model)
+        // 场景树有自己的目录监听。文件栏未打开时，保存后的演出属性也能刷新。
+        let cinematic = browser.as_deref().filter(|_| feathrise_cinematic::is_cinematic_path(Path::new(path)))
+            .map_or(0, crate::ui::gltf_browser::EditorGltfBrowserState::cinematic_files_revision);
+        (root, path, hosted.as_ref().map(|host| host.context), catalog.applied_revision, model, cinematic)
     });
     state.visible = wanted.is_some() && sidebar.right == EditorRightSidebarTab::Assets
         && layout.is_none_or(|layout| layout.inspector_shown());
     state.compact = media.as_ref().is_some_and(|media|
         super::standalone_model_tab(media, editor.selected_asset.as_deref()).is_some());
     if state.selected.as_ref().map(FileKey::identity) != wanted {
-        state.selected = wanted.map(|(root, path, project, refresh, model)| FileKey {
-            root: root.to_owned(), path: path.to_owned(), project, refresh, model,
+        state.selected = wanted.map(|(root, path, project, refresh, model, cinematic)| FileKey {
+            root: root.to_owned(), path: path.to_owned(), project, refresh, model, cinematic,
         });
         state.completed = None;
         state.revision = state.revision.wrapping_add(1);
@@ -198,12 +205,18 @@ fn read_header(key: &FileKey, cancel: &AtomicBool) -> Result<(u64, Result<Header
         Ok(convert(bytes))
     };
     // 当前画布已持有模型目录；只为没有预览句柄的其他模型读取其 JSON，不加载网格和贴图。
-    let header = match extension.as_str() {
-        "glb" | "gltf" if key.model.is_none() => data::read_json_file(&mut file, cancel).map(Header::Model),
-        "png" => read(IMAGE_HEADER_LIMIT, |bytes| Header::Image(bytes, image::ImageFormat::Png)),
-        "jpg" | "jpeg" => read(IMAGE_HEADER_LIMIT, |bytes| Header::Image(bytes, image::ImageFormat::Jpeg)),
-        "ktx2" => read(80, Header::Ktx2),
-        _ => Ok(Header::None),
+    let header = if feathrise_cinematic::is_cinematic_path(Path::new(&key.path)) {
+        let limit = feathrise_editor_documents_model::constants::MAX_FILE_BYTES as u64;
+        if before.len() > limit { Err("演出文件超出编辑器文档大小上限".into()) }
+        else { read(limit, Header::Cinematic) }
+    } else {
+        match extension.as_str() {
+            "glb" | "gltf" if key.model.is_none() => data::read_json_file(&mut file, cancel).map(Header::Model),
+            "png" => read(IMAGE_HEADER_LIMIT, |bytes| Header::Image(bytes, image::ImageFormat::Png)),
+            "jpg" | "jpeg" => read(IMAGE_HEADER_LIMIT, |bytes| Header::Image(bytes, image::ImageFormat::Jpeg)),
+            "ktx2" => read(80, Header::Ktx2),
+            _ => Ok(Header::None),
+        }
     };
     let after = file.metadata().map_err(|error| error.to_string())?;
     if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
@@ -230,6 +243,14 @@ fn parse_header(header: Header) -> Result<FormatDetails, String> {
             }
             let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
             Ok(FormatDetails::Image(word(20), word(24).max(1)))
+        }
+        Header::Cinematic(bytes) => {
+            // 与时间轴使用同一反序列化和校验，ECS 只采用属性所需的小摘要。
+            let film = feathrise_cinematic::Cinematic::from_slice(&bytes)?;
+            Ok(FormatDetails::Cinematic {
+                name: film.name, id: film.id, duration: film.duration,
+                counts: [film.camera.len(), film.actors.len(), film.objects.len(), film.dialogue.len()],
+            })
         }
         Header::None => unreachable!("空文件头无额外格式属性"),
     }
@@ -292,6 +313,13 @@ fn present(
                     Some(FormatDetails::Image(width, height)) => value.push_str(&format!(
                         "\n{} · {width} × {height} px", if zh { "图像尺寸" } else { "Image dimensions" }
                     )),
+                    Some(FormatDetails::Cinematic { name, id, duration, counts: [camera, actors, objects, dialogue] }) => {
+                        value.push_str(&if zh {
+                            format!("\n演出名称 · {name}\n演出 ID · {id}\n时长 · {duration:.2} 秒\n机位 {camera} · 角色 {actors} · 物件 {objects} · 对白 {dialogue}")
+                        } else {
+                            format!("\nCinematic name · {name}\nCinematic ID · {id}\nDuration · {duration:.2} s\nCamera keys {camera} · Actors {actors} · Objects {objects} · Dialogue {dialogue}")
+                        });
+                    }
                     None => {}
                 },
             }

@@ -445,11 +445,16 @@ pub(super) fn input(
                     identity: file.identity.clone(),
                     range: file.hits[*hit].range.clone(),
                 };
-                match documents.expand(jump.path.clone(), &mut workspace) {
+                match documents.open_file(jump.path.clone(), &mut workspace, &editor, Some(&mut sidebar)) {
                     Ok(()) => {
                         editor.selected_asset = Some(jump.path.clone());
-                        state.jump = Some(jump);
-                        state.hint = "正在中央打开匹配位置…".into();
+                        if super::super::cinematic::is_path(&jump.path) {
+                            state.jump = None;
+                            state.hint = "已打开剧情演出时间轴".into();
+                        } else {
+                            state.jump = Some(jump);
+                            state.hint = "正在中央打开匹配位置…".into();
+                        }
                         focus.clear();
                     }
                     Err(error) => state.hint = error,
