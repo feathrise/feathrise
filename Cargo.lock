@@ -3574,6 +3574,7 @@ dependencies = [
  "feathrise_editor_core",
  "feathrise_editor_surface_model",
  "feathrise_editor_ui",
+ "feathrise_environment",
  "feathrise_scene_content",
  "image",
  "serde_json",
@@ -3587,6 +3588,7 @@ dependencies = [
  "bevy",
  "feathrise_editor_core",
  "feathrise_editor_ui",
+ "feathrise_environment",
  "feathrise_scene_content",
 ]
 

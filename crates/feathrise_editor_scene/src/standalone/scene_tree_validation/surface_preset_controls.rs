@@ -1,6 +1,7 @@
-//! 实窗通过投影按钮和活动文件窗口修改地表草稿，核对选中样式和实际已烘焙的通道预览。
+//! 实窗通过投影按钮和活动文件窗口修改地表草稿，核对三个通道和正式材质样面。
 
 use super::super::super::{StartupScreenshot, click_control, request_screenshot, ui_visible};
+use super::sample::{self, Capture, LayerValues, Readback};
 use crate::ui::{
     asset_thumbnails::validation_cached_thumbnail,
     file_manager::{FileAction, FileManagerButton, FileManagerState, FileRow},
@@ -15,11 +16,20 @@ use feathrise_scene_content::SurfaceProjection::{self, Triplanar, WorldXz};
 use serde_json::{Value, json};
 
 const TEXTURES: &str = "surface-preset-texture-previews.png";
+const TRIPLANAR: &str = "surface-preset-sample-triplanar.png";
+const WORLD_XZ: &str = "surface-preset-sample-world-xz.png";
+const REPLACED_SOURCE: &str = "surface-preset-sample-replaced-source.png";
 
 pub(super) struct Validation {
     step: Step,
     original: String,
     candidate: String,
+    sources: [Option<String>; 3],
+    meters: f32,
+    capture: Capture,
+    triplanar: Option<Readback>,
+    world_xz: Option<Readback>,
+    replaced_source: Option<Readback>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,15 +52,36 @@ impl Validation {
         let original = descriptor.base_color_texture_path.clone().ok_or("验收预设缺少基础色源图")?;
         let candidate = descriptor.arm_height_texture_path.clone().filter(|path| path != &original)
             .ok_or("验收预设缺少可选的另一张源图")?;
-        Ok(Self { original, candidate, step: Step::Project(Triplanar, 0) })
+        let normal = descriptor.normal_texture_path.clone().ok_or("湿泥验收缺少法线源图")?;
+        Ok(Self {
+            sources: [Some(original.clone()), Some(normal), Some(candidate.clone())],
+            original,
+            candidate,
+            meters: descriptor.tile_meters,
+            step: Step::Project(Triplanar, 0),
+            capture: Capture::default(),
+            triplanar: None,
+            world_xz: None,
+            replaced_source: None,
+        })
     }
 
     pub(super) fn stage(&self) -> String { format!("预设控件 {:?}", self.step) }
 
     pub(super) fn proof(&self) -> Value {
+        let triplanar = self.triplanar.as_ref().expect("已完成三平面截图");
+        let world_xz = self.world_xz.as_ref().expect("已完成世界 XZ 截图");
+        let replaced = self.replaced_source.as_ref().expect("已完成更换源图截图");
         json!({ "projection_buttons": ["三平面", "世界 XZ"],
             "chosen_texture": self.candidate, "restored_texture": self.original,
-            "texture_preview_screenshot": TEXTURES })
+            "texture_preview_screenshot": TEXTURES,
+            "material_sample": {
+                "sources": self.sources, "tile_meters": self.meters,
+                "triplanar": triplanar.proof(), "world_xz": world_xz.proof(),
+                "changed_base_color": replaced.proof(),
+                "projection_rgb_delta_flat_slope": triplanar.difference(world_xz),
+                "source_rgb_delta_flat_slope": world_xz.difference(replaced),
+            } })
     }
 
     pub(super) fn advance(&mut self, world: &mut World, tab_id: u64) -> Result<bool, String> {
@@ -69,7 +100,17 @@ impl Validation {
                 {
                     return Ok(false);
                 }
-                if mode == Triplanar { Step::Project(WorldXz, 0) } else { Step::Textures(0) }
+                let layer = LayerValues { tile_meters: self.meters, projection: mode.code() as f32 };
+                let filename = if mode == Triplanar { TRIPLANAR } else { WORLD_XZ };
+                let Some(readback) = self.capture.drive(world, tab_id, layer, &self.sources, filename, self.triplanar.as_ref())?
+                else { return Ok(false); };
+                if mode == Triplanar {
+                    self.triplanar = Some(readback);
+                    Step::Project(WorldXz, 0)
+                } else {
+                    self.world_xz = Some(readback);
+                    Step::Textures(0)
+                }
             }
             Step::Textures(frame) => {
                 let Some(button) = surface_button(world, Action::Section(SurfaceSection::Textures)) else { return Ok(false); };
@@ -116,9 +157,17 @@ impl Validation {
                     }).count();
                 if count != 3 { return Ok(false); }
                 if restore {
+                    if !sample::sources_current(world, tab_id, &self.sources) { return Ok(false); }
                     request_screenshot(world, TEXTURES)?;
                     Step::Screenshot
                 } else {
+                    // 源图只通过正式选择窗切换。另两个通道须仍为湿泥，并从正式 GPU 图像观察变化。
+                    let mut sources = self.sources.clone();
+                    sources[0] = Some(self.candidate.clone());
+                    let layer = LayerValues { tile_meters: self.meters, projection: WorldXz.code() as f32 };
+                    let Some(readback) = self.capture.drive(world, tab_id, layer, &sources, REPLACED_SOURCE, self.world_xz.as_ref())?
+                    else { return Ok(false); };
+                    self.replaced_source = Some(readback);
                     Step::Open(true, 0)
                 }
             }

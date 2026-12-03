@@ -5,6 +5,9 @@ mod helpers;
 mod interaction;
 mod persistence;
 mod preview;
+mod preview_sample;
+mod preview_scene;
+mod preview_textures;
 pub use preview::SurfaceTexturePreview;
 mod project_close;
 pub use project_close::request_project_save;
@@ -19,7 +22,7 @@ impl Plugin for SurfaceEditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SurfacePresetEditorState>()
             .insert_resource(extension());
-        preview::register(app);
+        preview_scene::register(app);
     }
 }
 /// 真实宿主夹具也使用同一函数表；不复制私有实现或建立第二套调度。

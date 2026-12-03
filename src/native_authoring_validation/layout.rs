@@ -240,9 +240,7 @@ fn preview_repeats(world: &mut World, preview: Entity) -> Option<f32> {
         .query(world)
         .iter_descendants(preview)
         .find_map(|child| {
-            let (caption, state) = world.get::<Text>(child)?.as_str().split_once('\n')?;
-            (state == "基础色纹理")
-                .then(|| caption.strip_prefix("8 m × 8 m · 每边 ")?.strip_suffix(" 次")?.parse().ok())
-                .flatten()
+            let caption = world.get::<Text>(child)?.as_str().lines().next()?;
+            caption.strip_prefix("8 m × 8 m · 每边 ")?.strip_suffix(" 次")?.parse().ok()
         })
 }

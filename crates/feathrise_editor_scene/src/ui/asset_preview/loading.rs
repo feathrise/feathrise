@@ -58,7 +58,10 @@ pub(super) fn sync_asset_preview_selection(
     mut state: ResMut<AssetPreviewState>,
     mut navigation: ResMut<AssetPreviewNavigation>, // 导航不随UI重排清零，只随当前文件身份重置。
     mut lights: Query<&mut Visibility, With<AssetPreviewLight>>,
-    external: Res<crate::game_authoring::ExternalAssetPreviewRequest>,
+    constructed: (
+        Res<crate::game_authoring::ExternalAssetPreviewRequest>,
+        Option<Res<feathrise_editor_core::WorkspacePreviewModel>>,
+    ),
     tool_hosts: Query<&crate::game_authoring::DomainToolPreviewHost>,
     workspace: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>, // 活动角色标签与资源预览互斥。
     mut focus: Option<ResMut<super::AssetPreviewFocus>>, // 同时决定加载来源、画布位置和裁剪范围。
@@ -77,6 +80,7 @@ pub(super) fn sync_asset_preview_selection(
     mut controller_host: Local<Option<Entity>>,
 ) {
     let (sidebar, layout, media, documents, tree, browser) = sidebar_layout;
+    let (external, workspace_model) = constructed;
     let (preview_canvas, center_hosts, controller_hosts, preset_scroll) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
@@ -92,7 +96,11 @@ pub(super) fn sync_asset_preview_selection(
     let combination = use_workspace.then(|| workspace.mesh_preview()).flatten();
     let embedded_model = combination.as_ref().map(|source| source.key);
     let embedded_primitive = primitive.map(|(_, id)| id);
-    let embedded = embedded_primitive.is_some() || embedded_model.is_some();
+    // 预设正文提供固定实体。普通选图仍可浏览目录，显式打开的资产标签使用原中央预览。
+    let embedded_root = workspace_model.as_ref()
+        .filter(|source| editor.open && !central && controller.is_none() && source.tab == workspace.active_tab)
+        .map(|source| source.root);
+    let embedded = embedded_primitive.is_some() || embedded_model.is_some() || embedded_root.is_some();
     let preview_active = editor.open && controller.is_none() && !central && !browsing && !embedded && external.active;
     let tool_page = external.host.and_then(|host| tool_hosts.get(host).ok())
         .map(|host| crate::ui::sidebars::EditorLeftSidebarTab::Domain(host.0));
@@ -112,7 +120,7 @@ pub(super) fn sync_asset_preview_selection(
         media.as_ref().and_then(|media| media.expanded.as_ref()).map(|entry| entry.path.clone())
     } else if let Some((path, _)) = primitive {
         Some(path.to_owned())
-    } else if embedded_model.is_some() {
+    } else if embedded_model.is_some() || embedded_root.is_some() {
         None // 多文件组合使用草稿身份，不借用某个 GLB 文件的目录和摆放身份。
     } else if preview_active {
         external.model_path.clone()
@@ -132,6 +140,7 @@ pub(super) fn sync_asset_preview_selection(
     }
     if controller_changed || state.selected_path != wanted_path
         || state.embedded_model != embedded_model || state.embedded_primitive != embedded_primitive
+        || state.embedded_root != embedded_root
         || state.external_preview != wanted_identity
         || preview_active && external.constructed && state.scene_root() != external.root
 
@@ -139,8 +148,15 @@ pub(super) fn sync_asset_preview_selection(
         // 装备版本也属于完整生命周期身份。
         // 同模型路径的动画、装备或缩放修改也必须换代。
         *navigation = AssetPreviewNavigation::default(); // 新文件与F12关闭都不能继承旧资产的放大或拖动。
+        if embedded_root.is_some() {
+            // 样块以自己的平铺刻度作为参照，默认关闭公共世界网格。
+            navigation.snapping.show_grid = false;
+        }
         if let Some(root) = state.scene_root() {
-            if state.embedded_model.is_some() {
+            if state.embedded_root == Some(root) {
+                // 资产视口让给其他文档时立即退场，样块实体由预设正文管理。
+                commands.entity(root).try_insert(Visibility::Hidden);
+            } else if state.embedded_model.is_some() {
                 commands.entity(root).try_insert((Visibility::Hidden, super::mesh_assembly::Retired));
             } else if state.external_constructed {
                 commands.entity(root).try_insert((Visibility::Hidden, AssetPreviewRetiredRoot));
@@ -157,6 +173,7 @@ pub(super) fn sync_asset_preview_selection(
         state.selected_path = wanted_path.clone();
         state.embedded_primitive = embedded_primitive;
         state.embedded_model = embedded_model;
+        state.embedded_root = embedded_root;
         state.external_preview = wanted_identity;
         state.external_constructed = preview_active && external.constructed;
         state.external_title = if preview_active { external.title.clone() } else { None };
@@ -171,15 +188,20 @@ pub(super) fn sync_asset_preview_selection(
             state.content = AssetPreviewContent::Model { handle: Handle::default(), root, phase: AssetPreviewPhase::Loading };
             state.model = Some(AssetPreviewModelSession::new(generation, Handle::default()));
             state.status = "正在组装当前档的模型部件与材质".into();
-        } else if preview_active && external.constructed && let Some(root) = external.root {
-            // 完整中性作者根由其工厂和Ready门负责；内置胶囊没有GLB路径，也不虚构加载请求。
+        } else if let Some(root) = embedded_root.or_else(|| external.root.filter(|_| preview_active && external.constructed)) {
+            // 正文和领域应用提交的实体沿用公共范围扫描，不必提供虚构的 GLB 路径。
             commands.entity(root).try_insert((AssetPreviewModelRoot, SceneEditorOwnedEntity));
             let generation = state.allocate_model_generation();
             state.content = AssetPreviewContent::Model {
                 handle: Handle::default(), root, phase: AssetPreviewPhase::Loading,
             };
             state.model = Some(AssetPreviewModelSession::new(generation, Handle::default()));
-            state.status = "正在本地准备完整作者模型、附件与动画".into();
+            if embedded_root.is_some() {
+                state.begin_external_bounds_scan(root);
+                state.status = "正在准备样块取景".into();
+            } else {
+                state.status = "正在本地准备完整作者模型、附件与动画".into();
+            }
         } else if let Some((path, _)) = primitive {
             let generation = state.allocate_model_generation();
             state.content = AssetPreviewContent::Model {

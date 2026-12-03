@@ -33,6 +33,9 @@ pub(super) struct TerrainWorkflow {
     pub blade_output: Option<String>,
     pub author_count: usize,
     pub proofs: Vec<StrokeProof>,
+    pub surface_comparison: bool,
+    pub compare_pending: bool,
+    pub compare_proof: Option<serde_json::Value>,
     pub failure: Option<String>,
 }
 
@@ -66,6 +69,9 @@ impl Default for TerrainWorkflow {
             blade_output: None,
             author_count: 0,
             proofs: Vec::new(),
+            surface_comparison: false,
+            compare_pending: false,
+            compare_proof: None,
             failure: None,
         }
     }

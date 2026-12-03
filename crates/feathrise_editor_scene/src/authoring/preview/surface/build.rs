@@ -6,8 +6,9 @@ use bevy::image::{
     CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
     ImageSamplerDescriptor, ImageType,
 }; // 与正式KTX2加载保持一致。
-use bevy::prelude::*; // 颜色空间转换及GPU参数向量。
+use bevy::prelude::*; // GPU参数向量。
 use bevy::render::storage::ShaderBuffer; // 任意长度层表CPU编码放在后台。
+use feathrise_editor_surface_model::indexed_surface_layer;
 use feathrise_environment::terrain_surface::TerrainSurfaceIndexedLayer; // 使用正式GPU层布局。
 use feathrise_scene_content::{SceneSurfaceAsset, SurfacePresetRegistry}; // 预设与局部索引权威来源。 // 复用保存时的正式配对Mip编码。
 use super::super::super::layer_categories::SurfaceLayerVisibility;
@@ -39,31 +40,9 @@ pub(super) fn layer_table(
             .resolved
             .texture_slice(&layer.preset_id)
             .ok_or_else(|| format!("预设{}缺少数组切片", layer.preset_id))?; // 与正式纹理数组切片一致。
-        let color = Color::srgba(
-            preset.base_color_srgba[0],
-            preset.base_color_srgba[1],
-            preset.base_color_srgba[2],
-            preset.base_color_srgba[3],
-        )
-        .to_linear(); // GPU混合使用线性颜色。
         crater_coefficients.push(preset.crater_response); // GPU参数与玩法系数来自同一次预设解析。
         disabled.push(!visibility.enabled(&layer.id)); // 玩法系数只受参与状态影响。
-        let mut entry = TerrainSurfaceIndexedLayer {
-            // 与运行时动态地表完全相同布局与参数。
-            base_color: Vec4::new(color.red, color.green, color.blue, color.alpha), // 仅作为纹理乘色。
-            pbr_and_texture: Vec4::new(
-                preset.perceptual_roughness,
-                preset.metallic,
-                preset.tile_meters,
-                slice as f32,
-            ), // 保留粗糙度金属度世界平铺及切片。
-            normal_height_projection: Vec4::new(
-                preset.normal_strength,
-                preset.height_blend_strength,
-                preset.projection.code() as f32,
-                if preset.normal_y_flip { 1.0 } else { 0.0 },
-            ), // 保留法线高度三平面参数。
-        };
+        let mut entry = indexed_surface_layer(preset, slice);
         entry.set_enabled(visibility.visible(&layer.id));
         table.push(entry); // 隐藏仍保留原局部槽位，两张配对索引图可直接复用。
     } // 完成有序层快照。

@@ -49,6 +49,13 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     };
     #[cfg(not(feature = "validation"))]
     let layout_error = None;
+    #[cfg(feature = "validation")]
+    let surface_paint = surface_tree_preset && layout_error.is_none()
+        && std::env::var("FEATHRISE_SURFACE_PRESET_PAINT_VALIDATION").as_deref() == Ok("1");
+    #[cfg(feature = "validation")]
+    if surface_paint {
+        scene_validation::install_surface_comparison(app);
+    }
     let phase = if layout_error.is_some() { Phase::Failed } else { Phase::Waiting };
     let marker = project_root
         .file_name()
@@ -116,6 +123,8 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         } else {
             scene_validation::SurfaceTreeStartup::default()
         }),
+        #[cfg(feature = "validation")]
+        surface_paint,
         started: Instant::now(),
         phase_frames: 0,
     });
@@ -156,6 +165,26 @@ fn drive_tile_gesture(world: &mut World) {
         let Some(gesture) = fixture.tile_gesture.as_mut() else {
             return;
         };
+        if fixture.phase == Phase::WaitEnlarge && gesture.release_pending()
+            && let Some(tree) = fixture.surface_tree_startup.as_ref()
+        {
+            let tab = fixture.tab.expect("树行验收已打开预设");
+            let before = fixture.report.presets[fixture.index].tile_meters_before;
+            let expected = before * 2.0;
+            // 正式样面层表必须先采用候选值。拖动期间草稿仍保留松手前的值。
+            let Some(rendered) = tree.live_preset_tile_meters(world, tab) else { return; };
+            if (rendered - expected).abs() >= 0.001 { return; }
+            let id = &fixture.report.presets[fixture.index].stable_id;
+            let draft = domains::tab(world, Domain::Surface, id).map(|fact| fact.tile_meters);
+            if draft != Some(before) || !world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left) {
+                fixture.fail("地表样面平铺拖动取证时已释放鼠标或提交草稿");
+                return;
+            }
+            fixture.report.surface_layer_startup.as_mut().expect("树行预设已取证")
+                ["preset_controls"]["live_drag"] = serde_json::json!({
+                    "draft_tile_meters": before, "rendered_tile_meters": rendered, "button_held": true,
+                });
+        }
         if fixture.phase == Phase::WaitEnlarge && fixture.layout_capture.is_some() && gesture.release_pending() {
             // 在左键松开、草稿提交之前读取已绘预览，证明使用的是正在拖动的候选米数。
             let expected = 8.0 / (fixture.report.presets[fixture.index].tile_meters_before * 2.0);
@@ -270,6 +299,23 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             }
             return;
         }
+        if fixture.phase == Phase::WaitSurfacePaint {
+            match scene_validation::advance_surface_comparison(world) {
+                Some(Ok(proof)) => {
+                    let tree = fixture.report.surface_layer_startup.as_mut().expect("实刷前已记录样面");
+                    if tree["brush_reference"]["preset"] != proof["preset"] {
+                        fixture.fail("正式场景实刷和样面取证所用的已保存地表配方不同");
+                        return;
+                    }
+                    tree["painted_scene"] = proof;
+                    fixture.report.complete = true;
+                    fixture.advance(Phase::Complete);
+                }
+                Some(Err(error)) => fixture.fail(error),
+                None => {}
+            }
+            return;
+        }
         if fixture.checks_surface_layer_startup()
             && matches!(fixture.phase, Phase::OpenSurfaceBrush | Phase::WaitSurfaceLayers | Phase::SelectSurfaceTreeLayer)
         {
@@ -377,7 +423,7 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                     }
                 }
                 Phase::WaitOpen => {
-                    let delta = if tree_preset { 0.0 } else { 96.0 };
+                    let delta = 96.0;
                     if let Some(tab) = domains::tab(world, domain, &id)
                         && let Some(gesture) = domains::TileGesture::new(world, tab.id, MouseButton::Left, delta)
                     {
@@ -391,7 +437,7 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         fixture.tile_gesture = Some(gesture);
                         let index = fixture.index;
                         fixture.report.presets[index].author_revision_before = tab.revision;
-                        fixture.advance(if tree_preset { Phase::WaitTileFocus } else { Phase::WaitEnlarge });
+                        fixture.advance(Phase::WaitEnlarge);
                     }
                 }
                 Phase::WaitEnlarge | Phase::WaitShrink | Phase::WaitSensitivity => {
@@ -456,6 +502,12 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         if let Some(tab) = domains::tab(world, domain, &id)
                             && tab.tile_meters == EXACT_METERS && tab.dirty && tab.name == expected
                         {
+                            if fixture.surface_paint {
+                                let tree = fixture.surface_tree_startup.as_mut().expect("树行预设已取证");
+                                let Some(proof) = tree.capture_preset_brush_reference(world, tab.id)? else { return Ok(()); };
+                                fixture.report.surface_layer_startup.as_mut().expect("树行预设已取证")
+                                    ["brush_reference"] = proof;
+                            }
                             let index = fixture.index;
                             fixture.report.presets[index].author_revision_after = tab.revision;
                             fixture.advance(Phase::Save);
@@ -564,8 +616,15 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         }
                         let index = fixture.index;
                         fixture.report.presets[index].tab_closed = true;
-                        fixture.index += 1;
                         fixture.tab = None;
+                        if fixture.surface_paint {
+                            // 在确认相机和笔刷已从预设标签恢复后，另起原场景中的真实绘制对照。
+                            scene_validation::begin_surface_comparison(world)?;
+                            fixture.started = Instant::now();
+                            fixture.advance(Phase::WaitSurfacePaint);
+                            return Ok(());
+                        }
+                        fixture.index += 1;
                         if fixture.index == Domain::ALL.len() {
                             fixture.report.complete = true;
                             fixture.advance(Phase::Complete);

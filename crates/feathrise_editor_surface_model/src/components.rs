@@ -2,6 +2,13 @@
 
 use bevy::prelude::*;
 
+/// 样块正在使用的层表和整组源图。三路图片上传完成后才发布源路径。
+#[derive(Component)]
+pub struct SurfaceSampleMaterial {
+    pub layer_table: Handle<bevy::render::storage::ShaderBuffer>,
+    pub sources: Option<[Option<String>; 3]>,
+}
+
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SurfaceButtonKind {
     #[default]

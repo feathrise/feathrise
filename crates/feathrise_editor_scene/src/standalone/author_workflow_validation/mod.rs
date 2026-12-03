@@ -7,6 +7,9 @@ mod river_building;
 mod terrain;
 mod types;
 
+#[cfg(feature = "validation")]
+pub use terrain::{advance_surface_comparison, begin_surface_comparison, install_surface_comparison};
+
 use bevy::prelude::*;
 use resources::Workflow;
 pub use types::AuthorWorkflowProof;

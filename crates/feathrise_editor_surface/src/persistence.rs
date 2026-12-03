@@ -285,60 +285,66 @@ fn build_texture_arrays(
     let resolution = catalog.texture_resolution;
     // 同一路径常被多个仅乘色或参数不同的预设复用；一次事务只解码、缩放一次，
     // 后续切片克隆已经统一尺寸的 RGBA 数据，避免重复读取 4K 源图拖慢开发者保存。
-    let bases = build_texture_slices(
-        root,
-        catalog,
-        |preset| preset.base_color_texture_path.as_deref(),
-        [255, 255, 255, 255],
-        false,
-        false,
-    )?;
-    let normals = build_texture_slices(
-        root,
-        catalog,
-        |preset| preset.normal_texture_path.as_deref(),
-        [128, 128, 255, 255],
-        false,
-        true,
-    )?;
-    let arm_heights = build_texture_slices(
-        root,
-        catalog,
-        |preset| preset.arm_height_texture_path.as_deref(),
-        [255, 255, 255, 128],
-        true,
-        false,
-    )?;
+    let [base, normal, arm_height] = SurfaceTextureSlot::ALL;
+    let bases = build_texture_slices(root, catalog, base)?;
+    let normals = build_texture_slices(root, catalog, normal)?;
+    let arm_heights = build_texture_slices(root, catalog, arm_height)?;
     Ok((
-        encode_rgba8_array(&bases, resolution, Rgba8ArrayKind::SrgbColor)?,
-        encode_rgba8_array(&normals, resolution, Rgba8ArrayKind::TangentNormal)?,
-        encode_rgba8_array(&arm_heights, resolution, Rgba8ArrayKind::LinearData)?,
+        encode_rgba8_array(&bases, resolution, base.array_kind())?,
+        encode_rgba8_array(&normals, resolution, normal.array_kind())?,
+        encode_rgba8_array(&arm_heights, resolution, arm_height.array_kind())?,
     ))
 }
 
-fn build_texture_slices<'a>(
+/// 保存与只读材质样块共用三种源图语义，通道顺序与正式材质绑定一致。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SurfaceTextureSlot {
+    BaseColor,
+    Normal,
+    ArmHeight,
+}
+
+impl SurfaceTextureSlot {
+    pub(super) const ALL: [Self; 3] = [Self::BaseColor, Self::Normal, Self::ArmHeight];
+
+    pub(super) fn source(self, preset: &SurfacePresetDescriptor) -> Option<&str> {
+        match self {
+            Self::BaseColor => preset.base_color_texture_path.as_deref(),
+            Self::Normal => preset.normal_texture_path.as_deref(),
+            Self::ArmHeight => preset.arm_height_texture_path.as_deref(),
+        }
+    }
+
+    pub(super) fn fallback(self) -> [u8; 4] {
+        match self {
+            Self::BaseColor => [255, 255, 255, 255],
+            Self::Normal => [128, 128, 255, 255],
+            Self::ArmHeight => [255, 255, 255, 128],
+        }
+    }
+
+    pub(super) fn array_kind(self) -> Rgba8ArrayKind {
+        match self {
+            Self::BaseColor => Rgba8ArrayKind::SrgbColor,
+            Self::Normal => Rgba8ArrayKind::TangentNormal,
+            Self::ArmHeight => Rgba8ArrayKind::LinearData,
+        }
+    }
+}
+
+fn build_texture_slices(
     root: &Path,
-    catalog: &'a SurfacePresetCatalogAsset,
-    source_path: impl Fn(&'a SurfacePresetDescriptor) -> Option<&'a str>,
-    fallback: [u8; 4],
-    neutral_alpha_without_source_alpha: bool,
-    normalize_tangent_normals: bool,
+    catalog: &SurfacePresetCatalogAsset,
+    slot: SurfaceTextureSlot,
 ) -> Result<Vec<Vec<u8>>, String> {
     let mut source_to_slice = BTreeMap::<Option<String>, usize>::new();
     let mut slices = Vec::<Vec<u8>>::with_capacity(catalog.presets.len());
     for preset in &catalog.presets {
-        let key = source_path(preset).map(str::to_owned);
+        let key = slot.source(preset).map(str::to_owned);
         let slice = if let Some(index) = source_to_slice.get(&key).copied() {
             slices[index].clone() // 数组编码需要每层连续数据，但无需再次解码和Lanczos重采样。
         } else {
-            let slice = load_rgba_slice(
-                root,
-                key.as_deref(),
-                catalog.texture_resolution,
-                fallback,
-                neutral_alpha_without_source_alpha,
-                normalize_tangent_normals,
-            )?;
+            let slice = load_rgba_slice(root, key.as_deref(), catalog.texture_resolution, slot)?;
             source_to_slice.insert(key, slices.len());
             slice
         };
@@ -347,15 +353,14 @@ fn build_texture_slices<'a>(
     Ok(slices)
 }
 
-fn load_rgba_slice(
+pub(super) fn load_rgba_slice(
     root: &Path,
     relative: Option<&str>,
     resolution: [u32; 2],
-    fallback: [u8; 4],
-    neutral_alpha_without_source_alpha: bool,
-    normalize_tangent_normals: bool,
+    slot: SurfaceTextureSlot,
 ) -> Result<Vec<u8>, String> {
     let Some(relative) = relative else {
+        let fallback = slot.fallback();
         let pixel_count = usize::try_from(resolution[0])
             .ok()
             .and_then(|width| {
@@ -384,12 +389,12 @@ fn load_rgba_slice(
     let mut resized =
         image::imageops::resize(&rgba, resolution[0], resolution[1], FilterType::Lanczos3)
             .into_raw();
-    if neutral_alpha_without_source_alpha && !had_alpha {
+    if slot == SurfaceTextureSlot::ArmHeight && !had_alpha {
         for pixel in resized.chunks_exact_mut(4) {
             pixel[3] = 128; // 普通RGB ARM没有高度通道，使用中性高度而非错误的全白凸起。
         }
     }
-    if normalize_tangent_normals {
+    if slot == SurfaceTextureSlot::Normal {
         for pixel in resized.chunks_exact_mut(4) {
             let x = f32::from(pixel[0]) / 127.5 - 1.0;
             let y = f32::from(pixel[1]) / 127.5 - 1.0;
@@ -647,6 +652,57 @@ mod tests {
         fn drop(&mut self) {
             // 只清理 create_dir 成功认领的独占临时子目录。
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sample_single_layer_arrays_match_saved_mips_for_all_texture_slots() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+        use bevy::render::render_resource::{TextureDimension, TextureViewDimension};
+
+        let root = FixtureRoot::new();
+        let path = "source.png";
+        image::RgbImage::from_pixel(3, 2, image::Rgb([64, 192, 233]))
+            .save(root.0.join(path))
+            .unwrap();
+        let mut draft = preset("soil");
+        draft.base_color_texture_path = Some(path.into());
+        draft.normal_texture_path = Some(path.into());
+        draft.arm_height_texture_path = Some(path.into());
+        let paths = crate::preview_sample::sample_texture_paths(&draft);
+        let mut catalog = catalog(vec![draft]);
+        catalog.texture_resolution = [2, 1]; // 单行和单切片的 KTX2 仍须作为二维数组使用。
+
+        let preview = crate::preview_sample::prepare_sample_textures(
+            &root.0,
+            &paths,
+            catalog.texture_resolution,
+        )
+        .unwrap();
+        let (base, normal, arm) = build_texture_arrays(&root.0, &catalog).unwrap();
+        for (index, (preview, saved)) in preview.into_iter().zip([base, normal, arm]).enumerate() {
+            let preview = preview.unwrap();
+            let saved = Image::from_buffer(
+                &saved,
+                ImageType::Extension("ktx2"),
+                CompressedImageFormats::NONE,
+                index == 0,
+                ImageSampler::linear(),
+                RenderAssetUsages::default(),
+            )
+            .unwrap();
+            assert_eq!(preview.data, saved.data);
+            assert_eq!(
+                preview.texture_descriptor.format,
+                saved.texture_descriptor.format
+            );
+            assert_eq!(preview.texture_descriptor.mip_level_count, 2);
+            assert_eq!(preview.texture_descriptor.dimension, TextureDimension::D2);
+            assert_eq!(
+                preview.texture_view_descriptor.unwrap().dimension,
+                Some(TextureViewDimension::D2Array)
+            );
         }
     }
 

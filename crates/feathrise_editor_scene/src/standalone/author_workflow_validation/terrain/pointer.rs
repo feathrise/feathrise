@@ -10,13 +10,14 @@ use crate::{
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 
 pub(super) fn inject(world: &mut World) {
-    let (phase, domain, tail, release) = {
+    let (phase, domain, tail, release, comparison, center) = {
         let mut state = world.resource_mut::<TerrainWorkflow>();
         let release = state.mouse_owned && state.phase != Phase::Paint;
         if release {
             state.mouse_owned = false;
         }
-        (state.phase, state.domain, state.tail, release)
+        (state.phase, state.domain, state.tail, release, state.surface_comparison,
+            super::surface_comparison::center(&state))
     };
     if release {
         world
@@ -41,11 +42,11 @@ pub(super) fn inject(world: &mut World) {
         editor.orthographic = true;
         editor.brush_radius = if domain == Domain::Height { 3.5 } else { 2. };
         editor.brush_strength = 1.;
-        editor.terrain_sculpt_speed = 4.;
+        editor.terrain_sculpt_speed = if comparison { 24.0 } else { 4.0 }; // 两米格距下让对照的隆起足够清楚。
     }
     {
         let mut viewport = world.resource_mut::<SceneEditorViewportState>();
-        viewport.center = domain.center();
+        viewport.center = center;
         viewport.extent = 16.;
         viewport.yaw = 0.;
         viewport.pitch = std::f32::consts::FRAC_PI_2;
@@ -55,7 +56,10 @@ pub(super) fn inject(world: &mut World) {
         .iter_mut(world)
     {
         cursor.cursor_over = true;
-        cursor.normalized = Some(Vec2::new(if tail { 0.12 } else { -0.12 }, 0.));
+        let direction = if tail { 1.0 } else { -1.0 };
+        cursor.normalized = Some(if comparison && domain == Domain::Surface {
+            Vec2::new(0.0, direction * 0.28) // 横切雕刻笔迹，从隆起刷到相邻平地。
+        } else { Vec2::new(direction * 0.12, 0.0) });
     }
     if phase == Phase::Paint {
         world

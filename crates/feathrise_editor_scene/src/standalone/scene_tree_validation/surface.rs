@@ -17,10 +17,12 @@ use crate::{
         scene_layers::{LayerCategoryVisibility, SurfaceRowToggle},
         scene_sidebar::TreeRowToggle,
         surface_layers::visible_layer_text,
+        file_manager_validation::click as click_window_control,
     },
     viewport::{LayerCandidateState, LayerTarget, modes::{ViewportMode, ViewportModeState}},
 };
-use bevy::{prelude::*, tasks::futures::check_ready, ui::InteractionDisabled};
+use bevy::{prelude::*, tasks::futures::check_ready, ui::InteractionDisabled, window::PrimaryWindow};
+use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 use serde_json::{Value, json};
 use std::{mem, sync::Arc};
 
@@ -39,7 +41,8 @@ struct TreeRowClick {
     entity: Entity,
     target: SceneObjectTarget,
     label: String,
-    next_frame: Option<u8>,
+    pointer: Option<(Entity, bool)>,
+    released: bool,
     toggles: Option<ToggleValidation>,
 }
 
@@ -56,13 +59,23 @@ impl SurfaceTreeStartup {
         Self { mode: StartupMode::Preset, ..default() }
     }
 
+    /// 读活动样面实际材质层表，供鼠标释放前核对数值拖动。
+    pub fn live_preset_tile_meters(&self, world: &World, tab: u64) -> Option<f32> {
+        (self.mode == StartupMode::Preset).then(|| preset::live_sample_meters(world, tab)).flatten()
+    }
+
+    pub fn capture_preset_brush_reference(&mut self, world: &mut World, tab: u64) -> Result<Option<Value>, String> {
+        self.preset.as_mut().ok_or("实刷对照前尚未确认打开预设")?.brush_reference(world, tab)
+    }
+
     pub fn diagnostic(&self, world: &World) -> String {
         if let Some(preset) = &self.preset {
             return format!("预设直达 {}。{}", preset.stage(), world.resource::<SceneEditorState>().status);
         }
         let stage = match &self.click {
             Some(click) => click.toggles.as_ref().map_or_else(
-                || format!("地表树行点击 {:?}、右侧表单", click.next_frame),
+                || format!("{}，地表树行光标 {:?}、控件 {:?}、释放 {}、右侧表单",
+                    self.waiting_for, click.pointer, world.get::<UiInteraction>(click.entity), click.released),
                 |toggles| format!("行尾按钮 {:?}", toggles.step)),
             None => self.waiting_for.into(),
         };
@@ -74,8 +87,19 @@ impl SurfaceTreeStartup {
             return preset.advance(world);
         }
         if let Some(click) = self.click.as_mut() {
-            if let Some(frame) = click.next_frame {
-                click.next_frame = click_control(world, click.entity, frame)?;
+            if !click.released {
+                let (window, focused) = world.query_filtered::<(Entity, &Window), With<PrimaryWindow>>()
+                    .single(world).map(|(entity, state)| (entity, state.focused))
+                    .map_err(|_| "没有地表树行验收窗口")?;
+                self.waiting_for = if focused { "等待实际树行命中" } else { "等待验收窗口焦点" };
+                let current = world.get::<SceneObjectRow>(click.entity).and_then(|row| row.0.as_ref());
+                if current != Some(&click.target) {
+                    click_window_control(world, &mut click.pointer, window, None);
+                    self.click = None; // 树行复用可能更换身份，重新定位原冷态作者层。
+                    return Ok(None);
+                }
+                // 冷态行完成真实拾取和按压后再释放，不能按固定帧数跳过未命中的点击。
+                click.released = click_window_control(world, &mut click.pointer, window, focused.then_some(click.entity));
                 return Ok(None);
             }
             if let Some(toggles) = click.toggles.as_mut() {
@@ -83,8 +107,9 @@ impl SurfaceTreeStartup {
             }
             let proof = observe_selection(world, click)?;
             if self.mode == StartupMode::Select { return Ok(proof); }
-            if let Some(proof) = proof {
+            if let Some(mut proof) = proof {
                 if self.mode == StartupMode::Preset {
+                    proof["tree_input"] = json!("editor_button_click");
                     self.preset = Some(preset::PresetValidation::new(proof));
                 } else {
                     click.toggles = Some(ToggleValidation::begin(world, proof)?);
@@ -122,7 +147,12 @@ impl SurfaceTreeStartup {
             self.waiting_for = "读取重开后的冷态图标和保存值";
             return observe_reopen(world, &target, label);
         }
-        self.click = Some(TreeRowClick { entity, target, label, next_frame: Some(0), toggles: None });
+        let released = self.mode == StartupMode::Preset;
+        if released {
+            // 本专项用真实行的公共点击回执验证路由，避免相邻工作树取得桌面焦点时丢失内部释放。
+            world.entity_mut(entity).insert(EditorButtonClick::triggered());
+        }
+        self.click = Some(TreeRowClick { entity, target, label, pointer: None, released, toggles: None });
         Ok(None)
     }
 

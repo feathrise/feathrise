@@ -2,6 +2,8 @@
 
 #[path = "surface_preset_controls.rs"]
 mod controls;
+#[path = "surface_preset_sample.rs"]
+mod sample;
 
 use super::super::{StartupScreenshot, click_control, request_screenshot, ui_visible};
 use crate::{
@@ -20,6 +22,11 @@ use serde_json::{Value, json};
 
 const PRESET_ID: &str = "wet_soil";
 const OPEN_SCREENSHOT: &str = "scene-tree-surface-preset.png";
+const BRUSH_REFERENCE: &str = "surface-preset-brush-reference.png";
+
+pub(super) fn live_sample_meters(world: &World, tab: u64) -> Option<f32> {
+    Some(sample::live_layer(world, tab)?.tile_meters)
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Stage {
@@ -63,11 +70,13 @@ pub(super) struct PresetValidation {
     view: Option<SceneView>,
     step: Stage,
     controls: Option<controls::Validation>,
+    reference_capture: sample::Capture,
 }
 
 impl PresetValidation {
     pub(super) fn new(selection: Value) -> Self {
-        Self { selection, view: None, step: Stage::Click(0), controls: None }
+        Self { selection, view: None, step: Stage::Click(0), controls: None,
+            reference_capture: sample::Capture::default() }
     }
 
     pub(super) fn stage(&self) -> String {
@@ -131,6 +140,22 @@ impl PresetValidation {
             return Err("关闭地表预设后没有保留原场景相机和笔刷上下文".into());
         }
         Ok(true)
+    }
+
+    pub(super) fn brush_reference(&mut self, world: &mut World, id: u64) -> Result<Option<Value>, String> {
+        let state = world.resource::<SurfacePresetEditorState>();
+        let descriptor = &state.tabs.iter().find(|tab| tab.id == id)
+            .ok_or("实刷对照前预设标签已关闭")?.draft.descriptor;
+        let sources = [descriptor.base_color_texture_path.clone(), descriptor.normal_texture_path.clone(),
+            descriptor.arm_height_texture_path.clone()];
+        let layer = sample::LayerValues {
+            tile_meters: descriptor.tile_meters, projection: descriptor.projection.code() as f32,
+        };
+        let recipe = json!({"preset_id": descriptor.id, "projection": descriptor.projection,
+            "tile_meters": descriptor.tile_meters, "sources": sources});
+        // 等真正画出最终米数，后续场景必须消费与这张样面相同的已保存配方。
+        Ok(self.reference_capture.drive(world, id, layer, &sources, BRUSH_REFERENCE, None)?
+            .map(|readback| json!({"preset": recipe, "capture": readback.proof()})))
     }
 }
 

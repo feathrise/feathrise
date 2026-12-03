@@ -57,11 +57,13 @@ pub(super) fn sync_source_environment(
     world_lights: Query<(&WorldCelestialLight, &DirectionalLight, &Transform), Without<AssetPreviewLight>>,
     mut source_light: Query<(&mut DirectionalLight, &mut Transform), (With<AssetPreviewLight>, Without<ViewportCamera>)>,
 ) {
-    let ready = preview.as_ref().is_some_and(|preview| preview.render_visible
+    // 地表样块的两种投影需要同一固定照明，避免跟随时间变化的场景太阳遮住陡坡纹理。
+    let use_source_sky = preview.as_ref().is_some_and(|preview| preview.render_visible
+        && preview.embedded_root.is_none()
         && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }));
     for (entity, host, camera, projection, shading, sky, has_settings, has_hdr) in &cameras {
         if host.0 != ViewportHost::Asset { continue; }
-        let perspective = camera.is_active && ready && matches!(projection, Projection::Perspective(_));
+        let perspective = camera.is_active && use_source_sky && matches!(projection, Projection::Perspective(_));
         let wants_sky = perspective && shading.is_none_or(|view| view.options.x >= 0.5 && view.options.w > 0.5);
         if wants_sky && !has_settings {
             if atmospheres.is_empty() {

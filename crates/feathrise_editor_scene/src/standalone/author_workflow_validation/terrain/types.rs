@@ -46,6 +46,7 @@ pub(super) enum Phase {
     Redo,
     WaitRedo,
     Redone,
+    CompareSurface,
     Restore,
     Complete,
     Failed,

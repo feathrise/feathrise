@@ -1,7 +1,7 @@
 //! 独立编辑器的已保存试玩合同；只改变F12/启动入口，不复制原作者工具或隐式保存。
 
 #[cfg(any(test, feature = "validation"))]
-mod author_workflow_validation;
+pub(crate) mod author_workflow_validation;
 mod cursor; // 独立作者拥有系统光标写侧，不再依赖原游戏GameModePlugin。
 mod embedded_input; // 仅模式交接短暂隔离输入，稳定原生预览仍允许操作作者工作台。
 mod embedded_presentation; // 只发布真实预览模式，原工作台保持可见，返回不重开作者会话。

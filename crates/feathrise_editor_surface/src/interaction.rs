@@ -706,7 +706,7 @@ fn number_slot(descriptor: &mut SurfacePresetDescriptor, field: SurfacePresetFie
 
 const INVALID_TILE_METERS: &str = "平铺尺寸须为大于 0 的有限米数";
 
-fn commit_number(
+pub(super) fn commit_number(
     descriptor: &mut SurfacePresetDescriptor,
     field: SurfacePresetField,
     value: f32,

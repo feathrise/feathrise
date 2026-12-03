@@ -116,6 +116,8 @@ pub(super) enum Phase {
     WaitSave,
     Close,
     WaitClose,
+    #[cfg(feature = "validation")]
+    WaitSurfacePaint,
     Complete,
     Failed,
 }
