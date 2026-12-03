@@ -75,7 +75,23 @@ pub(super) fn input(
     mut exports: MessageWriter<
         feathrise_editor_documents_model::cinematic_export::OpenCinematicExport,
     >,
+    editor: Res<SceneEditorState>,
+    workspace: Res<VegetationPresetEditorState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
+    if !docs.cinematic_in_scene(&editor, workspace.active_tab) { return; }
+    let action = actions.iter().find(|(_, click)| click.is_clicked()).map(|(action, _)| *action);
+    if action == Some(Action::Close) {
+        if s.pending_text {
+            s.notice = "请先确认当前输入再关闭时间轴".into();
+            return;
+        }
+        // 关闭停靠区时后台仍可结清已确认的编辑，未应用的字段随原修订暂存。
+        docs.cinematic = None;
+        sidebar.leave_cinematic_properties();
+        focus.clear();
+        return;
+    }
     if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) {
         return;
     }
@@ -86,6 +102,7 @@ pub(super) fn input(
             .and_then(|t| t.lanes[m.lane.index()].get(m.index))
             .map(|m| m.item)
     {
+        sidebar.reveal_cinematic_properties();
         if s.pending_text || s.busy() || s.has_form_edits() && s.draft.selection != Some(item) {
             s.notice = FORM_NOTICE.into();
             return;
@@ -99,12 +116,15 @@ pub(super) fn input(
         s.draft.selected_marker = m.index;
         return;
     }
-    let Some((&a, _)) = actions.iter().find(|(_, c)| c.is_clicked()) else {
+    let Some(a) = action else {
         return;
     };
     if s.pending_text {
         s.notice = "请先确认当前输入再操作".into();
         return;
+    }
+    if matches!(a, Action::Settings | Action::Lane(_) | Action::Previous | Action::Next | Action::UseSelection) {
+        sidebar.reveal_cinematic_properties();
     }
     focus.clear();
     let result = (|| -> Result<(), String> {
@@ -304,7 +324,7 @@ pub(super) fn input(
                 let item = s.draft.selection.ok_or("请先选定要删除的标记")?;
                 start(&mut s, &docs, Some(Edit::Remove(item)))?;
             }
-            Action::PickClip => {}
+            Action::PickClip | Action::Close => {}
         };
         Ok(())
     })();
@@ -362,6 +382,7 @@ pub(super) fn seek(
     mouse: Res<ButtonInput<MouseButton>>,
     rows: Query<(Entity, &LaneWidget, &UiInteraction, &RelativeCursorPosition)>,
     mut drag: Local<Option<Entity>>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
     if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) || !mouse.pressed(MouseButton::Left) {
         *drag = None;
@@ -384,6 +405,7 @@ pub(super) fn seek(
         && s.draft.lane != l && !s.has_form_edits() && !s.pending_text && !s.busy()
     {
         s.select(l, None);
+        sidebar.reveal_cinematic_properties();
     }
     s.seek(at);
 }

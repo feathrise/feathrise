@@ -45,6 +45,7 @@ impl DocumentState {
         let rules_path = path_key(&self.root.join(feathrise_editor_documents_model::project_rules::PATH));
         let mut keys: Vec<_> = self.documents.iter().map(|doc| doc.path.clone())
             .chain(self.tabs().map(|tab| tab.path.clone())).chain(self.active.iter().cloned())
+            .chain(self.cinematic.iter().map(|film| film.path.clone()))
             .chain(self.sidebar_rules.path.iter().cloned()).collect();
         keys.sort_unstable();
         keys.dedup();
@@ -63,6 +64,16 @@ impl DocumentState {
                 Some((key, target, project_rules))
             });
             if self.pending_load.as_ref().is_some_and(|request| request.path == old) { self.pending_load = None; }
+            if let Some(film) = self.cinematic.as_mut().filter(|film| film.path == old) {
+                // 同目录改名继续使用原场景。删除或移出目录时释放活动时间轴。
+                if let Some((key, _, _)) = successor.as_ref().filter(|(key, _, _)| super::cinematic::is_path(key)
+                    && Path::new(key).parent() == Path::new(&old).parent())
+                {
+                    film.path.clone_from(key);
+                } else {
+                    self.cinematic = None;
+                }
+            }
             if self.sidebar_rules.path.as_deref() == Some(&old) {
                 if let Some((key, _, true)) = successor.as_ref() {
                     self.sidebar_rules.path = Some(key.clone());

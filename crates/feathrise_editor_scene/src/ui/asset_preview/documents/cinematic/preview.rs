@@ -11,6 +11,7 @@ mod objects;
 #[derive(Resource, Default)]
 pub struct CinematicPreview {
     pub active: Option<CinematicPreviewFrame>,
+    pub(crate) restoring_scene: bool,
 }
 pub struct CinematicPreviewFrame {
     pub bytes: Arc<Vec<u8>>,
@@ -41,7 +42,7 @@ struct Picture {
     subtitle: String,
 }
 #[derive(Resource, Default)]
-struct Preview {
+pub(crate) struct Preview {
     work: Option<(Arc<Timeline>, Task<Picture>)>,
     frame: Option<(Arc<Timeline>, Arc<Picture>)>,
     camera: Option<(Entity, Transform, Projection)>,
@@ -84,7 +85,7 @@ fn prepare(t: &Timeline, time: f32) -> Picture {
         subtitle,
     }
 }
-fn apply(
+pub(crate) fn apply(
     s: Res<Studio>,
     docs: Res<DocumentState>,
     mut public: ResMut<CinematicPreview>,
@@ -101,7 +102,7 @@ fn apply(
         (&ScenePlacementInstance, &mut Transform),
         Without<crate::components::SceneEditorCamera>,
     >,
-    mut subtitle: Query<&mut Text, With<Subtitle>>,
+    mut subtitle: Query<(&mut Text, &mut Visibility), With<Subtitle>>,
 ) {
     let timeline = if editor.open && (s.sampling || s.previewing) && active(&docs).as_ref() == s.key.as_ref() {
         s.timeline.as_ref()
@@ -183,11 +184,15 @@ fn apply(
     state
         .objects
         .apply(current.as_ref(), scene, idx.as_deref(), &mut roots);
-    for mut text in &mut subtitle {
-        let value = current.as_ref().map_or("", |(_, p)| p.subtitle.as_str());
+    public.restoring_scene = timeline.is_none() && state.objects.has_overrides();
+    let value = current.as_ref().map_or("", |(_, p)| p.subtitle.as_str());
+    for (mut text, mut visibility) in &mut subtitle {
         if text.as_str() != value {
             **text = value.into();
         }
+        // 原场景一直持有字幕层，空字幕时隐藏背景，避免平时编辑出现残留色块。
+        let visible = if value.is_empty() { Visibility::Hidden } else { Visibility::Inherited };
+        visibility.set_if_neq(visible);
     }
     state.frame = current;
 }

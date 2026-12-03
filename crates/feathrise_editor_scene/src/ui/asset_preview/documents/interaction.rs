@@ -137,7 +137,7 @@ pub(super) fn actions(
                     .clone()
                     .filter(|path| crate::asset_catalog::document_format(path).is_some())
                 {
-                    if let Err(error) = state.expand(path, &mut workspace) {
+                    if let Err(error) = state.open_file(path, &mut workspace, &editor, Some(&mut sidebar)) {
                         editor.status = error;
                     }
                 }

@@ -1,4 +1,4 @@
-//! 资产列表与缩略图共享双击打开入口；本帧输入先确认，随后按文件类型激活独立中央标签。
+//! 资产列表与缩略图共享双击打开入口；本帧输入先确认，再进入对应工作区。
 
 use super::{messages::OpenAssetPreview, resources::*, types::*, workspace, DocumentState};
 use crate::resources::{EditorTextInputGuard, SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState};
@@ -12,7 +12,7 @@ mod tests;
 pub(super) fn open(
     mut requests: MessageReader<OpenAssetPreview>,
     mut editor: ResMut<SceneEditorState>,
-    sidebar: Res<SceneEditorSidebarState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
     layout: Option<Res<SceneEditorLayoutState>>,
     guard: Res<EditorTextInputGuard>,
     mouse: Res<SceneEditorNumericScrubMouseGuard>,
@@ -42,7 +42,7 @@ pub(super) fn open(
         || editor.selected_asset.as_deref() != Some(request.path.as_str())
     { return; }
     let result = if crate::asset_catalog::document_format(&request.path).is_some() {
-        documents.expand(request.path, &mut workspace)
+        documents.open_file(request.path, &mut workspace, &editor, Some(&mut sidebar))
     } else if workspace::media_path(&request.path) {
         let result = workspace::expand(&mut media, &mut workspace, &request.path, &state, &navigation);
         if result.is_ok() && let Some(animation) = animation.as_deref_mut() {

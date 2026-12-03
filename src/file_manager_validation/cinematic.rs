@@ -168,6 +168,12 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
     {
         return Err("剧情演出属性、右键菜单或文件事务的证据缺失".into());
     }
+    if proof["edit"]["same_scene_layout_verified"] != true
+        || proof["reopen"]["same_scene_layout_verified"] != true
+        || proof["reopen"]["close_reopen_verified"] != true
+    {
+        return Err("原场景视口、底部时间轴、右侧属性或关闭重开的验收证据缺失".into());
+    }
     if proof["edit"]["draft_save_blocked"] != true
         || proof["edit"]["saved_camera_playback_verified"] != true
         || proof["edit"]["shared_viewport_verified"] != true

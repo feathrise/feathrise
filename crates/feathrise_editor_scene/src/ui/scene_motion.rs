@@ -250,6 +250,8 @@ struct Context<'w> {
     host: Option<Res<'w, EditorHostOverlay>>,
     host_page: Option<Res<'w, crate::workbench::WorkbenchHostPageState>>,
     media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
+    documents: Option<Res<'w, crate::ui::asset_preview::documents::DocumentState>>,
+    cinematic: Option<Res<'w, crate::ui::asset_preview::documents::cinematic::CinematicPreview>>,
 }
 
 /// IME 标志只覆盖组合输入，普通文本焦点也应独占快捷键。
@@ -271,6 +273,8 @@ impl Context<'_> {
             || editor.pending_scene_transition.is_some() || self.workspace.active_tab != PresetWorkspaceTab::Scene
             || self.host_page.as_ref().is_some_and(|page| page.active) || self.mesh_edit.active()
             || self.media.as_ref().is_some_and(|media| media.central_active)
+            || self.documents.as_ref().is_some_and(|docs| docs.cinematic_in_scene(editor, self.workspace.active_tab))
+            || self.cinematic.as_ref().is_some_and(|preview| preview.restoring_scene)
         { return None; }
         let draft = session.draft.as_ref()?;
         (editor.selected_scene_id.as_ref() == Some(&draft.scene_id)).then_some(&draft.scene_id)

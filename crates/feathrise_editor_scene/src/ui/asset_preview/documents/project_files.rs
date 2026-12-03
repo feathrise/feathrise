@@ -61,7 +61,7 @@ pub(super) fn open_managed(
         source::project_key(documents.asset_root(), root, &relative)
     }).and_then(|key| {
         if document_format(&relative).is_some() {
-            documents.expand(key.clone(), &mut workspace)?;
+            documents.open_file(key.clone(), &mut workspace, &editor, sidebar.as_deref_mut())?;
             if !source::is_project(&key) && super::animation_controller::is_path(&key) {
                 editor.selected_asset = Some(key);
             }
@@ -90,6 +90,7 @@ fn open(
     mut documents: ResMut<DocumentState>,
     mut workspace: ResMut<VegetationPresetEditorState>,
     mut editor: ResMut<SceneEditorState>,
+    mut sidebar: Option<ResMut<crate::ui::sidebars::SceneEditorSidebarState>>,
     sources: Query<&bevy::text::EditableText, With<super::components::DocumentSource>>,
 ) {
     let Some(identity) = requests.read().last().map(|request| request.identity.clone()) else { return; };
@@ -114,7 +115,7 @@ fn open(
     });
     let key = match result { Ok(key) => key, Err(error) => { editor.status = error; return; } };
     if document_format(&identity.relative_path).is_some() {
-        match documents.expand(key.clone(), &mut workspace) {
+        match documents.open_file(key.clone(), &mut workspace, &editor, sidebar.as_deref_mut()) {
             Ok(()) if !source::is_project(&key) && super::animation_controller::is_path(&key) => {
                 editor.selected_asset = Some(key);
             }

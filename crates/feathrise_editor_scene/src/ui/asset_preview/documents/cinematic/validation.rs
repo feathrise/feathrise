@@ -1,6 +1,6 @@
 //! 两个独立的真实编辑器进程通过场景树菜单、轨道按钮、原生输入和 GPU 回读验证创建、存盘与重开。
 use super::{
-    view::{Action, Field, Subtitle},
+    view::{Action, Field, Panel, PropertiesHost, Subtitle},
     *,
 };
 use crate::ui::{
@@ -25,7 +25,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use crate::viewport::{components::{ViewportCanvas, ViewportHost}, navigation::ViewportNavigationState};
-use crate::{components::SceneEditorActionButton, types::EditorAction};
+use crate::{components::{SceneEditorActionButton, SceneEditorViewport}, types::EditorAction};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 use feathrise_editor_core::PresetWorkspaceTab;
 use serde_json::{Value, json};
@@ -78,6 +78,9 @@ struct Run {
     captured_time: Option<f32>,
     saved_camera_step: u8,
     draft_save_blocked: bool,
+    scene_before: Option<SceneLayout>,
+    layout_verified: bool,
+    close_reopen_verified: bool,
 }
 pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String> {
     if !matches!(phase.as_str(), "edit" | "reopen")
@@ -120,6 +123,9 @@ pub(crate) fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(),
         captured_time: None,
         saved_camera_step: 0,
         draft_save_blocked: false,
+        scene_before: None,
+        layout_verified: false,
+        close_reopen_verified: false,
     })
     .add_systems(
         First,
@@ -432,10 +438,43 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                 true
             }
             23 => {
-                if movie_control(world, "CinematicExportDialog").is_none() {
-                    if !current_film_stays_open(world) {
-                        return Err("关闭视频对话框后未返回原演出".into());
+                if movie_control(world, "CinematicExportDialog").is_some() {
+                    return Ok(false);
+                }
+                if !current_film_stays_open(world) {
+                    return Err("关闭视频对话框后未返回原演出".into());
+                }
+                true
+            }
+            24 => type_in(world, |field: &Field| *field == Field::At, "2.375"),
+            25 => {
+                if r.scene_before.is_none() { r.scene_before = scene_layout(world); }
+                r.scene_before.is_some() && world.resource::<Studio>().has_form_edits()
+                    && action(world, r, w, Action::Close)
+            }
+            26 => {
+                if visible(world, |_: &Panel| true).is_some() { return Ok(false); }
+                if scene_layout(world) != r.scene_before || in_scene(world.resource::<DocumentState>())
+                    || visible(world, |_: &Subtitle| true).is_some()
+                {
+                    return Err("关闭演出时间轴改变了原场景画布或标签，或遗留字幕".into());
+                }
+                true
+            }
+            27 | 28 => {
+                let row = tree_row(world, &path);
+                click(world, &mut r.click, w, row)
+            }
+            29 => {
+                if stable(world) && current_film_stays_open(world) && verify_layout(world, r)? {
+                    let time = visible(world, |field: &Field| *field == Field::At)
+                        .and_then(|entity| world.get::<EditableText>(entity));
+                    if time.is_none_or(|input| input.value() != "2.375")
+                        || !world.resource::<Studio>().has_form_edits()
+                    {
+                        return Err("重开演出后未恢复右侧属性的待应用输入".into());
                     }
+                    r.close_reopen_verified = true;
                     finish(world, r, None);
                 }
                 false
@@ -446,15 +485,8 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
     if (5..=36).contains(&r.stage) && !stable(world) {
         return Ok(false);
     }
-    if (39..POLICY_START).contains(&r.stage) {
-        let docs = world.resource::<DocumentState>();
-        let workspace = world.resource::<VegetationPresetEditorState>();
-        if workspace.active_tab != PresetWorkspaceTab::Document
-            || !docs.in_center()
-            || !docs.current().is_some_and(|doc| doc.path.ends_with(NAME))
-        {
-            return Err("创建、取消或保存触发规则时，中央离开了原演出".into());
-        }
+    if (39..POLICY_START).contains(&r.stage) && !current_film_stays_open(world) {
+        return Err("创建、取消或保存触发规则时，中央离开了原场景".into());
     }
     if r.stage >= POLICY_START {
         return policy_validation::step(world, r, w);
@@ -471,6 +503,8 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                 target.scene_id.as_str() == SCENE_ID
                     && matches!(target.key, SceneObjectKey::PlacementTreeRoot | SceneObjectKey::MainSceneGlb)))
             else { return Ok(false); };
+            if r.scene_before.is_none() { r.scene_before = scene_layout(world); }
+            if r.scene_before.is_none() { return Ok(false); }
             right_click_row(world, r, w, row)
         }
         1 => {
@@ -497,7 +531,8 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             if !path.is_file() || r.root.join(NAME).exists() {
                 return Err("场景树新建的演出没有写入当前场景目录".into());
             }
-            if film_camera(world).is_none() || tree_row(world, &path).is_none() { return Ok(false); }
+            if tree_row(world, &path).is_none() || !verify_layout(world, r)? { return Ok(false); }
+            r.layout_verified = true;
             let Some(shot) = evidence::capture(world, &mut r.capture, &r.work.join("cinematic-tree.png"))? else {
                 return Ok(false);
             };
@@ -959,7 +994,7 @@ fn reopen_from_tree(world: &mut World, r: &mut Run, w: Entity, path: &std::path:
         }
         13 if !menu_renamed.exists() && !tree_lists(world, &menu_renamed) => {
             let editor = world.resource::<crate::resources::SceneEditorState>();
-            if editor.selected_asset.is_some() || world.resource::<DocumentState>().expanded() {
+            if editor.selected_asset.is_some() || world.resource::<DocumentState>().cinematic.is_some() {
                 return Ok(false); // 文件回执归还同一属性与时间轴会话后才切场景。
             }
             world.resource_mut::<crate::resources::SceneEditorState>().queue_scene_transition(
@@ -978,13 +1013,15 @@ fn reopen_from_tree(world: &mut World, r: &mut Run, w: Entity, path: &std::path:
 
 fn finish(world: &mut World, r: &mut Run, error: Option<String>) {
     let data = json!({"phase":r.phase,"passed":error.is_none(),"stage":r.stage,"error":error,"screenshot":r.shot,"saved_rule_from_form":r.bound_rule,"canceled_rule_from_form":r.canceled_rule,
-        "export_screenshot":r.export_shot,"export_input_checked":r.phase == "reopen" && r.stage == 23 && error.is_none(),
+        "export_screenshot":r.export_shot,"export_input_checked":r.phase == "reopen" && r.stage >= 24 && error.is_none(),
         "policy_screenshot":r.policy_shot,"policy_input_checked":r.phase == "edit" && r.policy_shot.is_some() && error.is_none(),
         "shared_viewport_verified":r.viewport_verified,"preview_camera_navigation_locked":r.preview_lock_verified,
         "captured_time":r.captured_time,"draft_save_blocked":r.draft_save_blocked,
         "saved_camera_playback_verified":r.phase == "edit" && r.saved_camera_step == SAVED_CAMERA_PLAYBACK_DONE && error.is_none(),
         "scene_tree_screenshot":r.tree_shot,"scene_tree_reopen_verified":r.phase == "reopen" && r.tree_step == TREE_DONE && error.is_none(),
         "properties_menu_screenshot":r.menu_shot,"properties_menu_verified":r.tree_step == TREE_DONE && error.is_none(),
+        "same_scene_layout_verified":r.layout_verified || r.close_reopen_verified,
+        "close_reopen_verified":r.close_reopen_verified,
         "input":"场景树新建菜单与双击、文件提示框、四轨可视按钮、原生 EditableText 编辑队列和 Bevy 鼠标事件","os_input_verified":false});
     let ok = evidence::report(&r.work.join(format!("cinematic-{}.json", r.phase)), &data).is_ok();
     r.stage = usize::MAX;
@@ -1003,10 +1040,57 @@ fn film_camera(world: &mut World) -> Option<Entity> {
             .is_some_and(|c| c.0 == ViewportHost::Scene) {
         return None;
     }
-    world.query_filtered::<(Entity, &ViewportCanvas, &ComputedNode, &ViewportNode, &InheritedVisibility), With<FilmImage>>()
+    world.query_filtered::<(Entity, &ViewportCanvas, &ComputedNode, &ViewportNode, &InheritedVisibility), With<SceneEditorViewport>>()
         .iter(world).find_map(|(entity, canvas, node, target, visible)|
             (canvas.0 == ViewportHost::Scene && !node.is_empty() && visible.get()
                 && target.camera == Some(camera)).then_some(entity))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SceneLayout {
+    canvas: Entity,
+    tabs: usize,
+}
+
+fn scene_layout(world: &mut World) -> Option<SceneLayout> {
+    if world.resource::<VegetationPresetEditorState>().active_tab != PresetWorkspaceTab::Scene {
+        return None;
+    }
+    Some(SceneLayout {
+        canvas: film_camera(world)?,
+        tabs: world.resource::<DocumentState>().tab_count(),
+    })
+}
+
+/// 核对实际 UI 层级与排版，复用场景画布并保留原中央标签数量。
+fn verify_layout(world: &mut World, run: &Run) -> Result<bool, String> {
+    let (Some(scene), Some(dock), Some(properties), Some(button), Some(field)) = (
+        scene_layout(world),
+        visible(world, |_: &Panel| true),
+        visible(world, |_: &PropertiesHost| true),
+        visible(world, |a: &Action| *a == Action::Play),
+        visible(world, |f: &Field| *f == Field::At),
+    ) else { return Ok(false); };
+    let bounds = |entity| Rect::from_center_size(
+        world.get::<UiGlobalTransform>(entity).unwrap().translation,
+        world.get::<ComputedNode>(entity).unwrap().size(),
+    );
+    let canvas = bounds(scene.canvas);
+    let inside = |mut entity, parent| {
+        while let Some(ancestor) = world.get::<ChildOf>(entity) {
+            entity = ancestor.parent();
+            if entity == parent { return true; }
+        }
+        false
+    };
+    if Some(scene) != run.scene_before || bounds(dock).min.y + 1.0 < canvas.max.y
+        || bounds(properties).min.x + 1.0 < canvas.max.x
+        || !inside(button, dock) || !inside(field, properties)
+        || !in_scene(world.resource::<DocumentState>())
+    {
+        return Err("演出未保留原场景画布及中央标签，或按钮、属性未停靠到指定区域".into());
+    }
+    Ok(true)
 }
 
 fn point_film(world: &mut World, r: &mut Run, w: Entity) -> bool {
@@ -1042,7 +1126,7 @@ fn probe_shared_viewport(world: &mut World, r: &mut Run, w: Entity) -> bool {
             r.viewport_step = 3;
         }
         3 if world.resource::<ViewportNavigationState>().drag_target()
-            .is_some_and(|(canvas, button)| button == MouseButton::Right && world.get::<FilmImage>(canvas).is_some()) => {
+            .is_some_and(|(canvas, button)| button == MouseButton::Right && world.get::<SceneEditorViewport>(canvas).is_some()) => {
             world.write_message(MouseMotion { delta: Vec2::new(36., -16.) });
             r.viewport_step = 4;
         }
@@ -1104,8 +1188,8 @@ fn movie_status(world: &mut World, expected: &str) -> bool {
 fn current_film_stays_open(world: &World) -> bool {
     let workspace = world.resource::<VegetationPresetEditorState>();
     let docs = world.resource::<DocumentState>();
-    workspace.active_tab == PresetWorkspaceTab::Document
-        && docs.in_center()
+    workspace.active_tab == PresetWorkspaceTab::Scene
+        && in_scene(docs)
         && docs.current().is_some_and(|doc| doc.path.ends_with(NAME))
 }
 

@@ -1,10 +1,11 @@
 //! 文件命令只冻结明确目标；后台回执独立于窗口，删除确认与未保存作者保护在提交前完成。
 
-use super::{file_identity::{FileWriteReservations, ProtectedAuthors}, messages::*, resources::*, types::*};
-use crate::{asset_catalog::project_files::EditorProjectFileCatalog, ui::external_files::platform_path};
+use super::{file_identity::{FileWriteReservations, ProtectedAuthors, receipt_relative_path}, messages::*, resources::*, types::*};
+use crate::{asset_catalog::project_files::EditorProjectFileCatalog, resources::SceneEditorState, ui::external_files::platform_path};
 use bevy::{prelude::*, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_project_browser_model::file_operations::*;
-use std::path::PathBuf;
+use feathrise_scene_content::{SceneCatalogAsset, SceneContentRegistry};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // 独立作者与游戏内 F12 来源没有宿主工程代次；绑定更换时分配独立高位票据，退役票据不能复用。
@@ -382,7 +383,10 @@ fn enqueue(
 }
 
 pub(super) fn poll(mut state: ResMut<FileManagerState>, service: Option<Res<FileOperationService>>,
-    mut search: Option<ResMut<crate::ui::asset_preview::AssetSearchState>>, mut open: Option<ResMut<Messages<OpenManagedFile>>>) {
+    mut search: Option<ResMut<crate::ui::asset_preview::AssetSearchState>>, mut open: Option<ResMut<Messages<OpenManagedFile>>>,
+    editor: Option<Res<SceneEditorState>>, registry: Option<Res<SceneContentRegistry>>,
+    catalogs: Option<Res<Assets<SceneCatalogAsset>>>,
+) {
     let Some(snapshot) = service.as_ref().and_then(|service| service.snapshot()) else { return; };
     if snapshot.revision == state.operation_revision { return; }
     state.operation_revision = snapshot.revision;
@@ -392,7 +396,10 @@ pub(super) fn poll(mut state: ResMut<FileManagerState>, service: Option<Res<File
         if receipt.context != state.context { continue; }
         if receipt.kind == FileOperationKind::CreateFile && receipt.error.is_none()
             && let [change] = receipt.completed.as_slice() && let Some(path) = &change.destination
-            && (feathrise_cinematic::is_cinematic_path(path)
+            && (feathrise_cinematic::is_cinematic_path(path) && cinematic_receipt_in_scene(
+                path, state.asset_root.as_deref(), editor.as_deref(),
+                registry.as_ref().and_then(|registry| catalogs.as_ref()?.get(&registry.catalog)),
+            )
                 || crate::ui::asset_preview::documents::ui_layout::is_candidate_path(path)
                 || path.to_str().is_some_and(crate::ui::asset_preview::documents::animation_controller::is_path))
             && let Some(open) = open.as_deref_mut() {
@@ -421,4 +428,18 @@ pub(super) fn poll(mut state: ResMut<FileManagerState>, service: Option<Res<File
     }
     if let Some(clipboard) = snapshot.clipboard.as_ref() { adopt_clipboard(&mut state, clipboard); }
     state.snapshot = Some(snapshot);
+}
+
+/// 新建演出的回执可能晚于场景切换。按登记的目标目录核对所属场景，再自动打开时间轴。
+fn cinematic_receipt_in_scene(
+    path: &Path, asset_root: Option<&Path>, editor: Option<&SceneEditorState>, catalog: Option<&SceneCatalogAsset>,
+) -> bool {
+    let owner = asset_root.zip(catalog).and_then(|(root, catalog)| {
+        let folder = receipt_relative_path(root, path.parent()?)?;
+        catalog.scenes.iter().find(|entry| {
+            let registered = entry.folder.trim_end_matches('/');
+            registered == folder || cfg!(windows) && registered.eq_ignore_ascii_case(&folder)
+        })
+    });
+    owner.is_none_or(|entry| editor.and_then(|editor| editor.selected_scene_id.as_ref()) == Some(&entry.id))
 }
