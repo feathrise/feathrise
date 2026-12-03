@@ -17,7 +17,7 @@ use bevy::asset::AssetId; // 节点访问身份不依赖句柄内存地址。
 use bevy::gltf::{Gltf, GltfMesh, GltfNode}; // 根资产与分帧节点、网格检查任务。
 use bevy::prelude::*; // Component、Handle、Resource、Task 与 Transform。
 use bevy::tasks::Task; // 全局目录写入始终占用唯一 IO 任务槽。
-use feathrise_scene_content::{MeshPresetPart, VegetationPresetDescriptor}; // 草稿直接复用正式数据格式。
+use feathrise_scene_content::{BladePresetLod, MeshPresetPart, VegetationPresetDescriptor, VegetationPresetRuntime}; // 草稿直接复用正式数据格式。
 
 /// 新建或编辑的身份模式；编辑永远冻结原稳定 ID。
 #[derive(Clone, Debug)]
@@ -35,6 +35,7 @@ pub(super) struct PresetDraft {
     pub(super) section: PresetEditorSection,
     pub(super) selected_lod: usize,
     pub(super) selected_part: usize,
+    pub(super) blade_preview: BladeLodPreview,
 }
 
 impl PresetDraft {
@@ -47,12 +48,21 @@ impl PresetDraft {
             section: PresetEditorSection::Basics,
             selected_lod: 0,
             selected_part: 0,
+            blade_preview: BladeLodPreview::default(),
         }
     }
 
     /// 当前草稿是否包含尚未热采用的内容变化。
     pub(super) fn dirty(&self) -> bool {
         self.descriptor != self.baseline
+    }
+
+    pub(super) fn blade_lod(&self) -> Option<(usize, &BladePresetLod)> {
+        let VegetationPresetRuntime::Blade { lods, .. } = &self.descriptor.runtime else {
+            return None;
+        };
+        let index = self.selected_lod.min(lods.len().saturating_sub(1));
+        Some((index, lods.get(index)?))
     }
 }
 

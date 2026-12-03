@@ -98,6 +98,7 @@ pub(super) fn sync_asset_preview_presentation(
 ) {
     let expanded = documents.as_ref().is_some_and(|documents| documents.panel_in_center());
     let central = media.as_ref().is_some_and(|media| media.central_active);
+    let embedded = state.embedded_primitive.is_some();
     let document_failed = documents.as_ref().is_some_and(|documents| documents.load_failed());
     let same_selection = editor.as_ref().is_none_or(|editor| editor.selected_asset == state.selected_path);
     let failed = matches!(state.content,
@@ -157,7 +158,7 @@ pub(super) fn sync_asset_preview_presentation(
             // 独立 GLB 的文件标题和返回入口由属性栏统一显示，画布仍挂在原中央宿主。
             let compact_model = media.as_ref().is_some_and(|media| super::sidebar::standalone_model_tab(media,
                 editor.as_ref().and_then(|editor| editor.selected_asset.as_deref())).is_some());
-            let display = if selected && !compact_model && (!central || same_selection) { Display::Flex } else { Display::None };
+            let display = if selected && !embedded && !compact_model && (!central || same_selection) { Display::Flex } else { Display::None };
             let grow = if central || compact { 0.0 } else { 1.0 };
             let minimum = px(if central || compact { 0.0 } else { 220.0 });
             if node.display != display { node.display = display; }
@@ -171,6 +172,8 @@ pub(super) fn sync_asset_preview_presentation(
             // 文档多两行工具栏并需要可编辑正文高度；图片/模型沿用原画布预算。
             let minimum = if central {
                 canvas_layout.min_height
+            } else if embedded && has_canvas {
+                px(250)
             } else if audio || !has_canvas {
                 px(0) // 音频由真实控件决定高度；失败或不可预览文件不留下空白画布。
             } else if document_failed {

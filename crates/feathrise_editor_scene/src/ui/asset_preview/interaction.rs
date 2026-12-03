@@ -21,6 +21,9 @@ pub(super) fn inspected_target(
     path: &str,
     state: &AssetPreviewState,
 ) -> Option<(AssetPreviewModelTarget, Option<usize>)> {
+    if state.embedded_primitive.is_some() {
+        return None; // 正文的当前档位不能被右栏旧目标替换。
+    }
     match selection.zip(documents).and_then(|(tree, doc)| tree.properties_for(doc.asset_root(), path)) {
         Some(item) => match item.action? {
             feathrise_editor_animation_model::request::GlbTreeAction::Preview(target, material) => Some((target, material)),

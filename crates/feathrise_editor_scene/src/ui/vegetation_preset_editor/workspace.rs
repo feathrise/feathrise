@@ -84,6 +84,7 @@ pub(super) fn sync_workspace(
     tab_hosts: Query<Entity, With<PresetWorkspaceTabHost>>,
     editor_hosts: Query<Entity, With<PresetWorkspaceEditorHost>>,
     dynamic_roots: Query<Entity, With<PresetWorkspaceDynamicRoot>>,
+    preview_mounts: crate::ui::asset_preview::AssetPreviewMounts,
 ) {
     let (building_state, surface_extension, mut domains) = shared_content;
     let (focus, parents, text_inputs, world, scene_documents, scene_editor) = text_focus;
@@ -126,6 +127,7 @@ pub(super) fn sync_workspace(
     cache.active_tab = Some(state.active_tab); // 新动态页的身份。
     cache.revision = state.ui_revision;
     domains.presented_revision = state.ui_revision;
+    preview_mounts.park_embedded_panel(&mut commands);
     for entity in &dynamic_roots {
         commands.entity(entity).despawn(); // Children 关系会递归释放本次动态子树。
     }

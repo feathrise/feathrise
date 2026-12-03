@@ -116,6 +116,12 @@ impl Views<'_, '_> {
                 {
                     return false;
                 }
+                if preview.embedded_primitive.is_some() {
+                    return self.workspace.as_ref().and_then(|workspace| workspace.blade_preview_reference())
+                        .and_then(crate::ui::asset_preview::primitive_preview_reference)
+                        .is_some_and(|(path, target)| preview.selected_path.as_deref() == Some(path)
+                            && preview.embedded_primitive == Some(target));
+                }
                 let central = self.media.as_ref().zip(self.workspace.as_ref())
                     .is_some_and(|(media, workspace)| media.active(workspace.active_tab));
                 if central {

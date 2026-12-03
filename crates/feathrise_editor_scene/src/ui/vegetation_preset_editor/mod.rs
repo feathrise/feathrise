@@ -16,6 +16,8 @@ mod presentation; // 固定BSN壳的文字、显隐、焦点和按钮反馈。
 mod scene; // 植被页内嵌静态面板，不遮挡右侧Asset浏览器。
 mod types; // 草稿、任务、检查队列和UI marker普通类型。
 mod workspace; // 中央标签条与活动分区的动态、有限实体构造。
+#[cfg(feature = "validation")]
+pub(crate) mod validation;
 #[cfg(test)]
 pub(crate) use workspace::{install_workspace_tab_fixture, set_workspace_tab_fixture_context};
 #[cfg(test)]
@@ -56,6 +58,7 @@ pub(crate) use scene::{
 pub use types::{VegetationPresetEditorState, PresetWorkspaceTabHost, PresetWorkspaceEditorHost};
 pub use feathrise_editor_core::PresetWorkspaceDynamicRoot;
 pub(crate) use interaction::activate_scene_tab;
+pub(super) use types::BladeLodPreview;
 pub(crate) use types::{
     PresetEditorAction,
     PresetEditorButton,
@@ -67,6 +70,19 @@ pub(crate) use types::{
 }; // 顶层场景、地表共享标签和快捷键隔离使用同一工作区身份。
 
 use crate::SceneEditorSystemSet; // 接入编辑器既有输入、任务和Presentation顺序。
+
+impl VegetationPresetEditorState {
+    /// 只有活动草本标签的模型页可以借用公共资产视口。
+    pub(crate) fn blade_preview_reference(&self) -> Option<&str> {
+        let draft = self.active_draft()?;
+        if draft.section != types::PresetEditorSection::BladeLod
+            || draft.blade_preview != BladeLodPreview::Model
+        {
+            return None;
+        }
+        Some(&draft.blade_lod()?.1.mesh_path)
+    }
+}
 
 /// 共享正文换代先提交延迟命令，局部检查器只能读取本帧仍存活的实体。
 pub(crate) use feathrise_editor_core::PresetWorkspaceRebuildSet;
@@ -95,6 +111,7 @@ pub(crate) fn install(app: &mut App) {
                 persistence::poll_catalog_write,   // 文件结果采用后显式触发全局目录热加载。
             )
                 .chain()
+                .before(crate::game_authoring::AssetPreviewLoading) // 先采用新引用，公共视口再读取本帧正式草稿。
                 .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(

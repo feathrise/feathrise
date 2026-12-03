@@ -1,6 +1,8 @@
 //! 活动植被预设标签的分区路由与公共基础字段。
 
 mod blade;
+mod blade_coverage;
+mod blade_lod;
 mod mesh;
 
 use super::super::types::{PresetDraft, PresetEditorSection, PresetField};
@@ -16,7 +18,7 @@ pub(super) fn spawn_section_body(
 ) {
     match draft.section {
         PresetEditorSection::Basics => spawn_basics(parent, font, draft),
-        PresetEditorSection::BladeLod => blade::spawn_lod(parent, font, draft),
+        PresetEditorSection::BladeLod => blade_lod::spawn(parent, font, draft),
         PresetEditorSection::BladeAppearance => blade::spawn_appearance(parent, font, draft),
         PresetEditorSection::BladeView => blade::spawn_view(parent, font, draft),
         PresetEditorSection::BladeMotion => blade::spawn_motion(parent, font, draft),

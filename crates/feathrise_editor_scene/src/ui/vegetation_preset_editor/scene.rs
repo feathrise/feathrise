@@ -185,6 +185,6 @@ pub(crate) fn vegetation_workspace_editor_page() -> impl Scene {
                 row_gap: px(5),
                 flex_shrink: 0.0,
             }
-        ] // 中央只保留作者表单；各类样品和唯一Asset预览位于右侧场景页。
+        ] // 正文统一接管滚动，草簇预览按当前档借用右侧的公共资产画布。
     }
 }

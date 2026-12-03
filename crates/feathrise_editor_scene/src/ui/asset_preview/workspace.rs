@@ -180,6 +180,14 @@ pub(super) fn media_path(path: &str) -> bool {
     )
 }
 
+fn file_preview_path(state: &AssetPreviewState) -> Option<&str> {
+    // 作者视口可能借用同一个文件，只有浏览会话能保存和恢复普通媒体标签的观察状态。
+    if state.external_preview.is_some() || state.embedded_primitive.is_some() {
+        return None;
+    }
+    state.selected_path.as_deref()
+}
+
 pub(super) fn actions(
     mut editor: ResMut<SceneEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
@@ -263,14 +271,8 @@ pub(super) fn actions(
                 }
             }
             AssetPreviewWorkspaceAction::ToggleExpand if !central && sidebar_visible && !state.sidebar_model_tools_hidden => {
-                if state.external_preview.is_some() || state.selected_path != editor.selected_asset
-                {
-                    continue;
-                }
-                if let Some(path) = state
-                    .selected_path
-                    .as_deref()
-                    .filter(|path| media_path(path))
+                if let Some(path) = file_preview_path(&state)
+                    .filter(|path| Some(*path) == editor.selected_asset.as_deref() && media_path(path))
                 {
                     if let Err(error) =
                         expand(&mut media, &mut workspace, path, &state, &navigation)
@@ -353,7 +355,7 @@ pub(super) fn expand(
     } else {
         workspace.active_tab
     };
-    let current = state.selected_path.as_deref() == Some(path) && state.external_preview.is_none();
+    let current = file_preview_path(state) == Some(path);
     if media
         .expanded
         .as_ref()
@@ -367,8 +369,7 @@ pub(super) fn expand(
         if let Some(mut previous) = media.expanded.take() {
             if media.central_active
                 && !media.restore_view
-                && state.external_preview.is_none()
-                && state.selected_path.as_deref() == Some(previous.path.as_str())
+                && file_preview_path(state) == Some(previous.path.as_str())
             {
                 remember_view(&mut previous, state, navigation);
             }
@@ -432,7 +433,7 @@ pub(super) fn sync_activity(
     if media.central_active
         && !media.restore_view
         && let Some(entry) = media.expanded.as_mut()
-        && state.selected_path.as_deref() == Some(entry.path.as_str())
+        && file_preview_path(&state) == Some(entry.path.as_str())
     {
         remember_view(entry, &state, &navigation);
     }
@@ -457,11 +458,8 @@ pub(super) fn restore_navigation(
     let Some(entry) = media.expanded.as_mut() else {
         return;
     };
-    if state.selected_path.as_deref() != Some(entry.path.as_str()) {
+    if file_preview_path(&state) != Some(entry.path.as_str()) {
         return;
-    }
-    if state.external_preview.is_some() {
-        return; // 同路径的作者模型不能冒充中央文件会话，等待加载系统正式移交来源。
     }
     if matches!(
         state.content,
@@ -554,8 +552,7 @@ pub(super) fn sync_presentation(
     {
         return;
     } // 稳定帧不复制路径或遍历入口。
-    let file_media =
-        state.selected_path.as_deref().is_some_and(media_path) && state.external_preview.is_none();
+    let file_media = file_preview_path(&state).is_some_and(media_path);
     // 标题已能归还当前文件；只有侧栏改看其他文件时才需另外提供打开与返回入口。
     let actions_in_sidebar = media.central_active
         && file_media

@@ -14,6 +14,9 @@ mod model_surfaces;
 mod geometry;
 #[path = "native_validation_environment.rs"]
 mod environment;
+#[cfg(windows)]
+#[path = "native_grass_preset_validation.rs"]
+pub(crate) mod grass_preset;
 pub(crate) use environment::{fixture_project_name, isolate_author_command};
 use crate::{
     build_process::{self, BuildControl},
@@ -114,8 +117,12 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         && std::env::var(animation_workspaces::SHARED_TIMELINE).as_deref() == Ok("1");
     let export_lifecycle = std::env::var_os("FEATHRISE_NATIVE_EXPORT").as_deref() == Some(std::ffi::OsStr::new("1"));
     let blender_mesh = std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1");
+    let grass_preset = std::env::var(grass_preset::SCENARIO).as_deref() == Ok("1");
     let mut steps = Vec::new();
     let result = (|| -> Result<(), String> {
+        if grass_preset {
+            return grass_preset::run(&work, &repository, &target, &control, &mut steps);
+        }
         if animation_workspaces {
             return animation_workspaces::run(&work, &repository, &target, &control, &mut steps);
         }
@@ -360,7 +367,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let after = protected_files(&repository)?;
     let unchanged = before == after;
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
-    let scope = if glb_tree_pose { "glb_tree_inspector_and_viewport_pose_reopen" }
+    let scope = if grass_preset { "grass_preset_primitive_coverage_save_reopen" }
+        else if glb_tree_pose { "glb_tree_inspector_and_viewport_pose_reopen" }
         else if wall_line { "wall_line_authoring_and_reopen" }
         else if motion_triggers { "scene_motion_trigger_authoring_and_reopen" }
         else if shared_timeline { "shared_timeline_scene_authoring_save_and_reopen" }
@@ -378,8 +386,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
-        "resident_mode_comparison_included":!animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
-        "excluded_scope":if glb_tree_pose || wall_line || motion_triggers { "independent game, packaged export, physical input" }
+        "resident_mode_comparison_included":!grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
+        "excluded_scope":if grass_preset || glb_tree_pose || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
@@ -401,7 +409,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if control.cleanup_failed() {
         return Err("验收进程收口未确认".into());
     }
-    let label = if glb_tree_pose { "GLB 双入口树、属性与骨骼姿势保存重开验收完成" }
+    let label = if grass_preset { "草预设图元、覆盖范围与保存重开验收完成" }
+        else if glb_tree_pose { "GLB 双入口树、属性与骨骼姿势保存重开验收完成" }
         else if wall_line { "沿线围墙铺设、撤销和保存重开验收完成" }
         else if motion_triggers { "动画触发区域绘制、保存与重开验收完成" }
         else if shared_timeline { "共用时间轴场景编辑、保存与重开验收完成" }

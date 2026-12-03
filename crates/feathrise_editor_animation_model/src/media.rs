@@ -416,6 +416,7 @@ pub struct AssetPreviewModelBounds {
 /// 预览只属于当前F12会话；关闭即释放所选图片或Scene0强引用。
 #[derive(Resource, Debug, Default)]
 pub struct AssetPreviewState {
+    pub embedded_primitive: Option<AssetPreviewPrimitiveId>, // 正文请求只加载指定图元，不实例化整个Scene0。
     pub external_preview: Option<ExternalPreviewIdentity>, // 应用提交完整来源，普通资产不解释领域类型。
     pub external_constructed: bool, // 组合根遵守应用完整Ready门，普通GLB仍保留原子热更与子资产扫描。
     pub external_title: Option<String>, // 领域标题由实际作者应用提供，不在编辑器内绑定游戏术语。
@@ -483,7 +484,7 @@ impl AssetPreviewState {
         if selected_path == CUBOID_SELECTION {
             return Ok(ScenePlacementAssetTarget::DEFAULT_CUBOID); // 编辑期内建选择沿用普通摆放真实命中，token不进入持久资产路径。
         }
-        if self.selected_path.as_deref() != Some(selected_path) {
+        if self.embedded_primitive.is_some() || self.selected_path.as_deref() != Some(selected_path) {
             return Ok(ScenePlacementAssetTarget::Scene0); // 浏览切换中的旧预览不能影响新文件摆放。
         }
         let Some(model) = self.model.as_ref() else {
@@ -518,7 +519,7 @@ impl AssetPreviewState {
     /// 返回GLTF完整Scene0根，用于换文件时精确回收和WorldReady身份检查。
     pub fn scene_root(&self) -> Option<Entity> {
         match &self.content {
-            AssetPreviewContent::Model { root, .. } => Some(*root),
+            AssetPreviewContent::Model { root, .. } if self.embedded_primitive.is_none() => Some(*root),
             _ => None,
         }
     }

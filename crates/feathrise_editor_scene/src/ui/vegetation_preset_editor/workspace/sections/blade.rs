@@ -1,4 +1,4 @@
-//! 数据 Blade 的逐档 LOD、外观、视图与运动分区。
+//! 数据 Blade 的外观、视图与运动分区。
 
 use bevy::prelude::*;
 use feathrise_scene_content::{
@@ -6,133 +6,12 @@ use feathrise_scene_content::{
 };
 
 use super::super::super::types::{
-    BladeAppearanceGroup, BladeBoundsField, BladeLodField, BladeMotionField, BladeViewGroup,
+    BladeAppearanceGroup, BladeBoundsField, BladeMotionField, BladeViewGroup,
     PresetDraft, PresetEditorAction, PresetField,
 };
 use super::super::widgets::{
-    spawn_action_row, spawn_field, spawn_group_title, spawn_readonly, spawn_selector_row,
+    spawn_action_row, spawn_field, spawn_group_title, spawn_readonly,
 };
-
-/// 当前档完整候选窗口、模型路径、半径和淡变。
-pub(super) fn spawn_lod(
-    parent: &mut ChildSpawnerCommands,
-    font: &Handle<Font>,
-    draft: &PresetDraft,
-) {
-    let VegetationPresetRuntime::Blade { lods, .. } = &draft.descriptor.runtime else {
-        spawn_wrong_backend(parent, font, "当前预设没有可编辑 Blade LOD 数据");
-        return;
-    };
-    spawn_group_title(
-        parent,
-        font,
-        "Blade 每层 LOD",
-        "可增删复制档位；逐档编辑模型、候选网格、半径与淡变",
-    );
-    spawn_selector_row(
-        parent,
-        font,
-        lods.iter().enumerate().map(|(index, lod)| {
-            (
-                format!("LOD{} · {}", lod.level, lod.name),
-                PresetEditorAction::SelectLod(index),
-                index == draft.selected_lod,
-            )
-        }),
-    );
-    spawn_action_row(
-        parent,
-        font,
-        &[
-            ("新增层", PresetEditorAction::AppendBladeLod, 96.0),
-            ("复制当前层", PresetEditorAction::DuplicateBladeLod, 112.0),
-            ("删除当前层", PresetEditorAction::RemoveBladeLod, 112.0),
-        ],
-    ); // 结构动作紧跟选择区，仍由原事务校验1..=8层，不增设UI档数上限。
-    let index = draft.selected_lod.min(lods.len().saturating_sub(1));
-    let Some(lod) = lods.get(index) else {
-        spawn_wrong_backend(parent, font, "Blade LOD 数组为空");
-        return;
-    };
-    let field = |field| PresetField::BladeLod { lod: index, field };
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "档位名称",
-        field(BladeLodField::Name),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "Mesh 子资产路径",
-        field(BladeLodField::MeshPath),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "候选网格单边数",
-        field(BladeLodField::GridSide),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "世界格距/m",
-        field(BladeLodField::Spacing),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "内半径/m",
-        field(BladeLodField::InnerRadius),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "外半径/m",
-        field(BladeLodField::OuterRadius),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "内淡变宽度/m",
-        field(BladeLodField::InnerFade),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "外淡变宽度/m",
-        field(BladeLodField::OuterFade),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "档位种子",
-        field(BladeLodField::Seed),
-    );
-    spawn_field(
-        parent,
-        font,
-        &draft.descriptor,
-        "吸附格数",
-        field(BladeLodField::SnapCells),
-    );
-    spawn_readonly(
-        parent,
-        font,
-        "候选窗口边长/m",
-        &lod.patch_extent().to_string(),
-    );
-    // 网格路径行现在自带“定位 / 使用选中”；多网格GLB在同一内嵌面板显式选择，不再走隐式第一项入口。
-}
 
 /// 综合色、株形、包围、纹理和固定超远预算。
 pub(super) fn spawn_appearance(

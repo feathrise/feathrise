@@ -470,6 +470,40 @@ fn asset_center_reopening_same_sidebar_file_uses_latest_view() {
     );
 }
 
+#[test]
+fn embedded_primitive_leaves_the_same_file_tab_view_independent() {
+    let (mut app, panel, _, _) = fixture();
+    let path = "models/shared.glb";
+    let id = AssetPreviewPrimitiveId { mesh: 0, primitive: 0 };
+    app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    {
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        state.selected_path = Some(path.into());
+        state.embedded_primitive = Some(id);
+        let mut model = AssetPreviewModelSession::new(1, Handle::default());
+        model.target = AssetPreviewModelTarget::Primitive(id);
+        state.model = Some(model);
+        state.content = AssetPreviewContent::Model {
+            root: panel, handle: Handle::default(), phase: AssetPreviewPhase::Ready,
+        };
+    }
+
+    press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+    let media = app.world().resource::<AssetPreviewWorkspace>();
+    assert_eq!(media.expanded.as_ref().unwrap().target, AssetPreviewModelTarget::Scene0);
+
+    // 同路径的草本图元仍在画布上时，文件标签必须等待正式加载移交，不能提前恢复视角。
+    app.world_mut().run_system_once(restore_navigation).unwrap();
+    assert!(app.world().resource::<AssetPreviewWorkspace>().restore_view);
+    {
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        state.embedded_primitive = None;
+        state.model.as_mut().unwrap().target = AssetPreviewModelTarget::Scene0;
+    }
+    app.world_mut().run_system_once(restore_navigation).unwrap();
+    assert!(!app.world().resource::<AssetPreviewWorkspace>().restore_view);
+}
+
 #[test] // 目录随源文件规模增长，恢复不能在一帧搜索全部候选；热更缩短也不能越界。
 fn asset_center_primitive_restore_obeys_budget_and_missing_target_fallback() {
     let (mut app, panel, _, _) = fixture();
