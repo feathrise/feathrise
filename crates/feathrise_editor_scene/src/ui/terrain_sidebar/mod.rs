@@ -13,6 +13,16 @@ use crate::SceneEditorSystemSet;
 pub(crate) use scene::terrain_tools_panel;
 pub(crate) use volume_brush::spawn_types as spawn_volume_brush_types;
 
+#[cfg(feature = "validation")]
+pub(crate) fn surface_page_button(world: &mut World) -> Option<Entity> {
+    world
+        .query::<(Entity, &components::TerrainSidebarTab, &ComputedNode)>()
+        .iter(world)
+        .find_map(|(entity, tab, node)| {
+            (tab.0 == resources::TerrainSidebarPage::Surface && !node.is_empty()).then_some(entity)
+        })
+}
+
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<resources::TerrainSidebarState>()
         .add_systems(

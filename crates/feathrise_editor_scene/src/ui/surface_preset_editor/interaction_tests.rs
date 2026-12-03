@@ -1,6 +1,6 @@
 //! 地表预设选择只设置新建目标，不隐式追加作者层的回归。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{NumericInputCommitted, UiInteraction};
 use super::*;
 use bevy::{prelude::*, text::EditableText, input_focus::{InputFocus, FocusCause}, input::keyboard::KeyboardInput};
 use crate::{resources::SceneEditorState, authoring::EditorAuthoringSession, ui::{vegetation_preset_editor::VegetationPresetEditorState, text_input::EditorTextInputGuard}};
@@ -16,6 +16,9 @@ fn create_preset(state: &mut SurfacePresetEditorState, workspace: &mut Vegetatio
         .init_resource::<crate::authoring::SurfaceBrushStroke>()
         .init_resource::<crate::authoring::SurfaceLayerEditTask>()
         .init_resource::<InputFocus>().init_resource::<EditorTextInputGuard>()
+        // 夹具直接运行输入系统，注册完整宿主通常安装的两个消息读口。
+        .add_message::<NumericInputCommitted>()
+        .add_message::<SaveSurfacePreset>()
         .add_systems(Update, handle_buttons);
     let registry = registry.unwrap();
     app.insert_resource(SurfacePresetRegistry { catalog: registry.catalog.clone(), revision: registry.revision, resolved: registry.resolved.clone(), last_error: None });

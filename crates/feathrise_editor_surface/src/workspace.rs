@@ -1,4 +1,4 @@
-//! 中央地表文档工作台：固定页头、顶部三分区与弹性正文，沿用共享标签身份。
+//! 中央地表工作台：共享标签中的文档页头、分区参数和实时平铺示意。
 
 use bevy::prelude::*;
 
@@ -36,7 +36,7 @@ pub(crate) fn spawn_active_surface_editor(
                     width: Val::Percent(100.0),
                     min_width: Val::Px(0.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
+                    row_gap: Val::Px(10.0),
                     flex_shrink: 0.0,
                     ..default()
                 },
@@ -57,9 +57,9 @@ pub(crate) fn spawn_active_surface_editor(
                 ))
                 .with_children(|navigation| {
                     for (label, section) in [
-                        ("资料与纹理", SurfaceSection::Textures),
-                        ("材质参数", SurfaceSection::Material),
                         ("映射与混合", SurfaceSection::Mapping),
+                        ("材质参数", SurfaceSection::Material),
+                        ("资料与纹理", SurfaceSection::Textures),
                     ] {
                         action_button(
                             navigation,
@@ -70,20 +70,36 @@ pub(crate) fn spawn_active_surface_editor(
                             tab.section == section,
                         );
                     }
-                }); // 分区永远位于正文上方，不抢占左侧浏览器宽度。
-                root.spawn((
-                    SurfaceEditorForm,
-                    Node {
+                });
+                // 以参数和预览各自的首选宽度决定换行，继续共用中央文档的滚动容器。
+                root
+                    .spawn(Node {
                         width: Val::Percent(100.0),
-                        max_width: Val::Px(960.0),
+                        max_width: Val::Px(1040.0),
                         min_width: Val::Px(0.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(18.0),
+                        flex_wrap: FlexWrap::Wrap,
+                        align_items: AlignItems::FlexStart,
+                        column_gap: Val::Px(16.0),
+                        row_gap: Val::Px(14.0),
                         flex_shrink: 0.0,
                         ..default()
-                    },
-                ))
-                .with_children(|body| super::fields::spawn_fields(body, font, state, tab));
+                    })
+                    .with_children(|body| {
+                        body.spawn((
+                            SurfaceEditorForm,
+                            Node {
+                                flex_basis: Val::Px(360.0),
+                                flex_grow: 1.0,
+                                min_width: Val::Px(0.0),
+                                max_width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(14.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|form| super::fields::spawn_fields(form, font, state, tab));
+                        super::preview::spawn(body, font, tab);
+                    });
             });
     });
     true
@@ -103,7 +119,12 @@ fn header(
                 min_width: Val::Px(0.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(7.0),
-                padding: UiRect::bottom(Val::Px(8.0)),
+                // 与公共分组标题一样，为绝对定位的帮助按钮留出独立命中区域。
+                padding: UiRect {
+                    right: Val::Px(24.0),
+                    bottom: Val::Px(8.0),
+                    ..default()
+                },
                 border: UiRect::bottom(Val::Px(1.0)),
                 ..default()
             },
@@ -111,19 +132,29 @@ fn header(
         ))
         .with_children(|header| {
             row(header, |actions| {
-                actions.spawn((
-                    Text::new(&tab.draft.descriptor.label),
-                    text_font(font, 16.0),
-                    TextColor(colors::TEXT_PRIMARY),
-                    TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-                    Node {
+                actions
+                    .spawn(Node {
                         min_width: Val::Px(0.0),
-                        flex_basis: Val::Px(240.0),
+                        flex_basis: Val::Px(180.0),
                         flex_grow: 1.0,
-                        flex_shrink: 1.0,
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(2.0),
                         ..default()
-                    },
-                ));
+                    })
+                    .with_children(|title| {
+                        title.spawn((
+                            Text::new(&tab.draft.descriptor.label),
+                            text_font(font, 18.0),
+                            TextColor(colors::TEXT_PRIMARY),
+                            TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
+                        ));
+                        title.spawn((
+                            Text::new(&tab.draft.descriptor.id),
+                            text_font(font, 11.0),
+                            TextColor(colors::TEXT_MUTED),
+                            TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
+                        ));
+                    });
                 actions.spawn((
                     SurfaceDocumentBadge,
                     Text::new(draft_badge(&tab.draft, state.busy())),
@@ -138,14 +169,6 @@ fn header(
                         ..default()
                     },
                 ));
-                action_button(
-                    actions,
-                    font,
-                    "保存地表",
-                    SurfacePresetAction::Save,
-                    SurfaceButtonKind::Primary,
-                    false,
-                );
                 action_button(
                     actions,
                     font,
@@ -170,7 +193,7 @@ fn header(
                 },
             )); // 保存/采用失败与关闭确认留在页头，不再只能到左栏找诊断。
             feathrise_editor_ui::context_help::spawn_help_button(header, font, "地表预设保存",
-                "保存会重新处理作者源并重建 PBR 数组；完整预热后才整体切换，期间保留上一有效材质。");
+                "使用顶栏「保存」或 Ctrl+S 保存当前地表预设。完整预热后整体切换 PBR 数组，期间保留上一有效材质。");
         });
 }
 

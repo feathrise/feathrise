@@ -13,7 +13,7 @@ pub(crate) mod preferences;
 mod smoke;
 #[cfg(feature = "validation")]
 #[path = "numeric_input_validation.rs"]
-mod numeric_validation;
+pub(crate) mod numeric_validation;
 #[cfg(all(feature = "validation", windows))]
 #[path = "build_environment_validation.rs"]
 mod build_environment_validation;

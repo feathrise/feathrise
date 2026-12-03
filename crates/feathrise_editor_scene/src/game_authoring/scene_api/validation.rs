@@ -1,6 +1,12 @@
 //! 显式验收仅访问原按钮和原系统顺序；生产门面不公开私有UI组件或相机系统参数。
-use crate::components::SceneEditorActionButton;
+use crate::{
+    components::{SceneEditorActionButton, SceneEditorBrushSlider, SceneEditorBrushSliderKind},
+    resources::SceneEditorState,
+    types::EditorTool,
+    ui::sidebars::{EditorLeftSidebarTab, EditorSidebarTab, SceneEditorSidebarTabButton},
+};
 use bevy::{ecs::schedule::IntoSystemSet, prelude::*};
+use feathrise_editor_ui::NumericInputDisabled;
 
 pub use crate::{types::EditorAction, viewport::modes::ViewportMode};
 
@@ -35,4 +41,45 @@ pub fn camera_sync_set() -> impl SystemSet {
 /// 当前正式多地形光标的就绪门与点击票据；用于等待真实悬停并解释被取消的按下。
 pub fn ground_cursor_snapshot(world: &World) -> serde_json::Value {
     crate::authoring::terrain_ground::cursor_validation_snapshot(world)
+}
+
+/// 先走真实模块页签，再用真实地表与视口编辑按钮武装笔刷。
+pub fn sculpt_module_button(world: &mut World) -> Option<Entity> {
+    world
+        .query::<(Entity, &SceneEditorSidebarTabButton, &ComputedNode)>()
+        .iter(world)
+        .find_map(|(entity, tab, node)| {
+            (tab.0 == EditorSidebarTab::Left(EditorLeftSidebarTab::Terrain) && !node.is_empty())
+                .then_some(entity)
+        })
+}
+
+pub fn press_surface_brush_mode(world: &mut World) -> Result<Option<Entity>, String> {
+    let Some(entity) = crate::ui::terrain_sidebar::surface_page_button(world) else {
+        return Ok(None);
+    };
+    crate::viewport::modes::validation_press_mode(world, ViewportMode::Edit)?;
+    world
+        .entity_mut(entity)
+        .insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    Ok(Some(entity))
+}
+
+/// 只读取绘制系统实际消费的地表半径及其公共滑块实体，禁止用验收状态覆盖数值。
+pub fn surface_brush_radius(world: &mut World) -> Option<(Entity, f32)> {
+    let editor = world.resource::<SceneEditorState>();
+    if editor.tool != EditorTool::Surface {
+        return None;
+    }
+    let radius = editor.brush_radius;
+    world
+        .query_filtered::<
+            (Entity, &SceneEditorBrushSlider, &ComputedNode),
+            Without<NumericInputDisabled>,
+        >()
+        .iter(world)
+        .find_map(|(entity, slider, node)| {
+            (slider.0 == SceneEditorBrushSliderKind::Radius && !node.is_empty())
+                .then_some((entity, radius))
+        })
 }

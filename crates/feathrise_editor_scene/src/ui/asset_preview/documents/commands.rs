@@ -58,19 +58,24 @@ pub(super) fn bind(
     workspace: Option<Res<VegetationPresetEditorState>>,
     mut buttons: Query<(Entity, &SceneEditorActionButton, &mut EditorButtonClick, Option<&mut SharedDocumentTarget>)>,
 ) {
-    let target = if workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
+    let active = workspace.as_ref().map(|workspace| workspace.active_tab);
+    let target = if active.is_none_or(|active| active == PresetWorkspaceTab::Document) {
         documents.ui_layout_target()
     } else { None };
+    let surface = match active {
+        Some(PresetWorkspaceTab::Surface(tab)) => Some(tab),
+        _ => None,
+    };
     for (entity, action, mut click, binding) in &mut buttons {
         if !matches!(action.0, EditorAction::Save | EditorAction::Undo | EditorAction::Redo) { continue; }
         if let Some(mut binding) = binding {
-            if binding.0 != target {
+            if binding.0 != target || binding.1 != surface {
                 click.invalidate();
-                binding.0 = target.clone();
+                *binding = SharedDocumentTarget(target.clone(), surface);
             }
         } else {
-            if target.is_some() { click.invalidate(); }
-            commands.entity(entity).insert(SharedDocumentTarget(target.clone()));
+            if target.is_some() || surface.is_some() { click.invalidate(); }
+            commands.entity(entity).insert(SharedDocumentTarget(target.clone(), surface));
         }
     }
 }

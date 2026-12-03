@@ -12,6 +12,7 @@ use feathrise_scene_content::{SceneSkyMode, SceneVegetationKind, VegetationPrese
 use feathrise_scene::DynamicMeshProfileRequests; // 动态场景Mesh画布选择时按需请求既有正式四级原型。
 use crate::ui::theme as colors;
 use feathrise_editor_ui::{ActiveNumericInput}; // 字符焦点与场景编辑器鼠标门共同隔离快捷键。
+use feathrise_editor_surface_model::types::SaveSurfacePreset;
 
 use crate::authoring::{EditorAuthoringSession, WaterNetworkEditState, selected_vegetation_layer}; // 作者层到固定正式profile的唯一映射。
 use crate::components::SceneEditorActionButton; // 静态与动态作者按钮共享统一视觉回显。
@@ -253,7 +254,7 @@ pub(crate) fn sync_editor_action_button_styles(
         if header_action {
             let feedback = match button.0 {
                 // 保存进行中由禁用样式反馈，失败后仍待保存时恢复琥珀色。
-                EditorAction::Save if !should_disable => SAVE_PENDING,
+                EditorAction::Save if !should_disable && availability.needs_save() => SAVE_PENDING,
                 EditorAction::Undo | EditorAction::Redo if !should_disable => HISTORY_READY,
                 _ => HEADER_IDLE,
             };
@@ -335,6 +336,7 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     availability: EditorActionInputs<'w>,
     weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
     document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
+    surface_commands: Option<ResMut<'w, Messages<SaveSurfacePreset>>>,
     viewport: Option<Res<'w, SceneEditorViewportState>>,
     shapes: Option<ResMut<'w, crate::authoring::basic_shapes::BasicShapeState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -409,7 +411,6 @@ pub(crate) fn handle_editor_shortcuts(
             || surface_preset_editor.text_input_active()
             || water_preset_editor.text_input_active()
             || building_preset_editor.text_input_active()
-        // 三类独立预设的Ctrl+S不能保存隐藏场景。
         {
             return;
         } // 文本输入、确认、切换场景等待和回收任务期间都不登记迟到的保存或编辑快捷键。
@@ -418,6 +419,14 @@ pub(crate) fn handle_editor_shortcuts(
             if !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
             if let Some(command) = EditorActionAvailability::shortcut_action(action) {
                 let availability = input.availability.snapshot(&editor, input.viewport.as_deref());
+                if let Some(request) = availability.surface_save_request(command) {
+                    if availability.reason(command).is_none()
+                        && let Some(requests) = input.surface_commands.as_deref_mut()
+                    {
+                        requests.write(request);
+                    }
+                    continue; // 中央地表文档优先于仍打开的右栏领域工具。
+                }
                 if availability.uses_document_context(command) {
                     if availability.reason(command).is_none() {
                         input.availability.send_document_command(command, input.document_commands.as_deref_mut());

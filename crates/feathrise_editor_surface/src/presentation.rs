@@ -246,17 +246,11 @@ fn apply_style(
             .is_some_and(|draft| {
                 draft.descriptor.projection == feathrise_scene_content::SurfaceProjection::Triplanar
             }),
+        SurfacePresetAction::TogglePreviewGrid => state.tabs.iter().any(|tab| {
+            workspace.active_tab == PresetWorkspaceTab::Surface(tab.id) && tab.preview_grid_visible
+        }),
         _ => false,
     };
-    if kind == SurfaceButtonKind::Primary {
-        background.0 = if *interaction == UiInteraction::None {
-            colors::SELECT_BG
-        } else {
-            colors::SELECT_BG_HOVER
-        };
-        *border = BorderColor::all(colors::COPPER_BORDER);
-        return; // 悬停结束后主保存仍保持强调，不退化为普通按钮。
-    }
     if kind == SurfaceButtonKind::Navigation {
         background.0 = match interaction {
             UiInteraction::Pressed | UiInteraction::Hovered => colors::SELECT_BG_HOVER,
@@ -314,9 +308,9 @@ mod workspace_tab_style_tests {
         assert_eq!(expected.len(), 6);
         let sentinel = BackgroundColor(Color::srgb(1.0, 0.0, 1.0));
         let ordinary = app.world_mut().spawn((InteractionButton, Node::default(),
-            SurfacePresetButton(SurfacePresetAction::Save), sentinel,
+            SurfacePresetButton(SurfacePresetAction::Cancel), sentinel,
             BorderColor::all(Color::NONE))).id();
-        // 先触发真实全量同步，再走 Changed<Interaction> 快路；普通保存按钮证明系统确实执行。
+        // 先触发真实全量同步，再走 Changed<Interaction> 快路；普通关闭按钮证明系统确实执行。
         for (index, interaction) in [UiInteraction::None, UiInteraction::Hovered, UiInteraction::Pressed, UiInteraction::None].into_iter().enumerate() {
             if index == 0 || index == 3 {
                 app.world_mut().resource_mut::<PresetWorkspaceState>().touch_ui();

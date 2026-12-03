@@ -150,7 +150,7 @@ pub(super) fn advance(world: &mut World, state: &mut TerrainWorkflow) -> Result<
         }
         Phase::SavePreset => {
             state.pulse = Some(match state.domain {
-                Domain::Surface => pulse_surface(world, SurfacePresetAction::Save),
+                Domain::Surface => pulse_scene(world, EditorAction::Save),
                 Domain::Blade => pulse_blade(world, PresetEditorAction::Save),
                 Domain::Height => unreachable!(),
             });

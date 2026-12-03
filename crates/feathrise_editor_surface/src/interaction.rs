@@ -7,9 +7,12 @@ use bevy::input_focus::FocusCause; // 使用主菜单已验证的官方焦点。
 use bevy::prelude::*;
 use bevy::text::EditableText; // 业务只读取已确认文本。
 use bevy::window::{PrimaryWindow, Window};
+use feathrise_editor_ui::{
+    NumericInputCommitOutcome, NumericInputDisabled, NumericInputSetValue, NumericValue,
+};
 use feathrise_scene_content::{SurfacePresetDescriptor, SurfacePresetRegistry, SurfaceProjection};
 
-use super::persistence::{start_delete, start_upsert};
+use super::persistence::{save_draft, start_delete};
 use super::types::{
     SurfaceDraft, SurfaceDraftMode, SurfacePresetAction, SurfacePresetEditorState,
     SurfacePresetField, SurfaceSection, SurfaceTextureField,
@@ -18,8 +21,6 @@ use crate::helpers::set_ime_enabled;
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_surface_model::{host::SurfaceEditorHost, system_params::*};
 
-const MAX_NUMBER_CHARS: usize = 64;
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_buttons(
     editor: &mut dyn SurfaceEditorHost,
@@ -27,8 +28,18 @@ pub(crate) fn handle_buttons(
     params: ButtonsParams,
 ) {
     let ButtonsParams {
+        mut commands,
         buttons,
         fields,
+        mut numeric_commits,
+        numeric_fields,
+        mut numeric_values,
+        mut numeric_refresh_pending,
+        mut invalid_numeric_click,
+        mut save_requests,
+        numeric,
+        scrub,
+        mouse,
         guard,
         mut input_focus,
         mut state,
@@ -36,7 +47,67 @@ pub(crate) fn handle_buttons(
         mut windows,
     } = params;
     if !editor.is_open() {
+        numeric_commits.clear();
+        save_requests.clear();
+        *numeric_refresh_pending = false;
+        *invalid_numeric_click = None;
         return;
+    }
+    // 公共控件先完成松手、Enter 或失焦。保存按钮随后读取本帧已提交的草稿。
+    let mut invalid_input = invalid_numeric_click.take().filter(|(tab, _)| {
+        workspace.active_tab == PresetWorkspaceTab::Surface(*tab)
+    });
+    for commit in numeric_commits.read() {
+        let Ok((_, input, false)) = numeric_fields.get(commit.entity) else {
+            continue;
+        };
+        if state.busy()
+            || workspace.active_tab != PresetWorkspaceTab::Surface(input.0)
+            || commit.outcome == NumericInputCommitOutcome::Canceled
+            || !(commit.changed || commit.edited)
+        {
+            continue;
+        }
+        let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == input.0) else {
+            continue;
+        };
+        if tab.section != input.1.section() {
+            continue;
+        }
+        let descriptor = &mut tab.draft.descriptor;
+        let result = match (commit.outcome, commit.value) {
+            (NumericInputCommitOutcome::Accepted, NumericValue::F32(value)) => {
+                commit_number(descriptor, input.1, value)
+            }
+            _ if input.1 == SurfacePresetField::TileMeters => Err(INVALID_TILE_METERS),
+            _ => Err("数值格式无效"),
+        };
+        match result {
+            Ok(true) => {
+                state.touch_ui();
+                *numeric_refresh_pending = true;
+                state.status = if input.1 == SurfacePresetField::TileMeters {
+                    "通过顶栏保存后应用新的平铺尺寸"
+                } else {
+                    "数值已提交到当前草稿"
+                }.to_owned();
+                editor.set_status(state.status.clone());
+            }
+            Ok(false) => {}
+            Err(error) => {
+                invalid_input = Some((input.0, error));
+                if let Some(field) = number_slot(descriptor, input.1)
+                    && let Some(values) = numeric_values.as_deref_mut()
+                {
+                    values.write(NumericInputSetValue {
+                        entity: commit.entity, value: NumericValue::F32(*field), cancel_edit: false,
+                    }); // 复用公共回写，恢复输入显示，不触碰作者草稿。
+                }
+                *numeric_refresh_pending = true;
+                state.status = error.to_owned();
+                editor.set_status(state.status.clone());
+            }
+        }
     }
     for (entity, interaction, button) in &buttons {
         // 保留点击实体身份。
@@ -44,6 +115,18 @@ pub(crate) fn handle_buttons(
             continue;
         }
         let action = button.0;
+        if state.busy() && matches!(action,
+            SurfacePresetAction::Focus(_) | SurfacePresetAction::ApplySelectedAsset(_)
+            | SurfacePresetAction::ClearTexture(_) | SurfacePresetAction::ToggleNormalY
+            | SurfacePresetAction::CycleProjection
+        ) {
+            continue; // 保存快照尚未完成采用，保持所有参数与名称处于只读状态。
+        }
+        if invalid_input.is_some() && !matches!(
+            action, SurfacePresetAction::Cancel | SurfacePresetAction::CloseTab(_)
+        ) {
+            continue; // 被拒绝的失焦同时点击分区时，挡住原按压的松手动作。
+        }
         if matches!(
             action,
             SurfacePresetAction::Focus(SurfacePresetField::Label)
@@ -53,45 +136,24 @@ pub(crate) fn handle_buttons(
             input_focus.set(entity, FocusCause::Navigated); // 保留选区与候选。
             continue; // 不重复提交或重建输入框。
         } // 其他动作继续业务处理。
-        if state.active_field == Some(SurfacePresetField::Label)
-            && (guard.block_shortcuts || fields.iter().any(EditableText::is_composing))
-            && !matches!(
-                action,
-                SurfacePresetAction::Cancel | SurfacePresetAction::CloseTab(_)
-            )
-        {
-            // 候选不能提前进入草稿。
-            state.status = "请先确认输入法候选".to_owned(); // 告知阻止提交的原因。
-            editor.set_status(state.status.clone()); // 同步状态栏。
-            continue; // 保持当前输入会话。
-        } // 取消仍可放弃候选。
-
         if matches!(action, SurfacePresetAction::SelectPreset(_)) && editor.surface_busy() {
             // 点击即写作者层，因此等待当前地表事务完成。
             state.status = "地表操作正在完成，请稍候再选择预设".to_owned(); // 明确反馈被阻止的创建请求。
             editor.set_status(state.status.clone()); // 全局状态与预设卡保持一致。
             continue; // 不更改所选预设或作者层。
         } // 普通预设表单操作不受该地表结构门影响。
-        if state.active_field == Some(SurfacePresetField::Label)
-            && let Ok(editable) = fields.single()
-        {
-            // 点击按钮时直接取官方已确认值，避免焦点先变导致缓冲落后一帧。
-            state.input_buffer = editable.value().to_string(); // 保存与数值切换都提交完整名称。
-        } // 非名称输入继续使用原缓冲。
         if !matches!(action, SurfacePresetAction::DeleteSelected) {
             state.delete_confirmation_id = None;
         }
         if !matches!(
             action,
             SurfacePresetAction::Cancel | SurfacePresetAction::CloseTab(_)
-        ) && let Err(error) =
-            commit_pending_input(&mut state, workspace.active_tab, workspace, &mut windows)
+        ) && let Err(error) = commit_action_input(
+            &mut state, workspace, &mut windows, fields.single().ok(), guard.block_shortcuts,
+        )
         {
             state.status = error;
             editor.set_status(state.status.clone());
-            if action == SurfacePresetAction::Save {
-                state.record_save_warning(editor, workspace.active_tab);
-            }
             continue;
         }
         if !matches!(
@@ -110,10 +172,6 @@ pub(crate) fn handle_buttons(
         );
         if let Err(error) = result {
             state.status = error;
-            if action == SurfacePresetAction::Save {
-                editor.set_status(state.status.clone());
-                state.record_save_warning(editor, workspace.active_tab);
-            }
         }
         if matches!(
             action,
@@ -124,6 +182,57 @@ pub(crate) fn handle_buttons(
             input_focus.set(entity, FocusCause::Navigated); // 聚焦真实可见输入框。
         } // 数值输入不占用官方中文焦点。
         editor.set_status(state.status.clone());
+    }
+    let active = workspace.active_tab;
+    let input_pending = [
+        numeric.as_ref().and_then(|input| input.entity),
+        scrub.as_ref().and_then(|input| input.entity),
+    ].into_iter().flatten().any(|entity| {
+        numeric_fields.get(entity).is_ok_and(|(_, input, _)| active == PresetWorkspaceTab::Surface(input.0))
+    });
+    let save_requested = save_requests.read().any(|request| active == PresetWorkspaceTab::Surface(request.0));
+    save_requests.clear(); // 同帧点击和快捷键只受理一笔，切走的旧请求直接丢弃。
+    if save_requested && let PresetWorkspaceTab::Surface(tab) = active && !state.busy() {
+        let result = if let Some((_, error)) = invalid_input {
+            Err(error.to_owned())
+        } else if input_pending {
+            Err("请先提交或取消地表预设数值输入".to_owned())
+        } else {
+            let release_focus = state.active_field.is_some();
+            commit_action_input(
+                &mut state, workspace, &mut windows, fields.single().ok(), guard.block_shortcuts,
+            ).and_then(|()| {
+                if release_focus {
+                    input_focus.clear();
+                }
+                state.delete_confirmation_id = None;
+                save_draft(&mut state, registry.as_deref(), tab)
+            })
+        };
+        if let Err(error) = result {
+            state.status = error;
+            state.record_save_warning(editor, active);
+        }
+        editor.set_status(state.status.clone());
+    }
+    let pointer_down = mouse.as_ref().is_some_and(|mouse| mouse.pressed(MouseButton::Left));
+    // 失焦可发生在另一控件的按下帧，松手前要保留该控件和已捕获滑块的实体。
+    if *numeric_refresh_pending && !input_pending && !pointer_down {
+        workspace.touch_ui();
+        *numeric_refresh_pending = false;
+    }
+    if pointer_down {
+        *invalid_numeric_click = invalid_input;
+    }
+    for (entity, _, disabled) in &numeric_fields {
+        if state.busy() != disabled {
+            let mut input = commands.entity(entity);
+            if disabled {
+                input.try_remove::<NumericInputDisabled>();
+            } else {
+                input.try_insert(NumericInputDisabled);
+            }
+        }
     }
 }
 
@@ -152,7 +261,8 @@ fn dispatch_action(
             close_tab(state, workspace, id, windows, editor.fallback_tab())
         }
         SurfacePresetAction::Section(section) => switch_section(state, workspace, section),
-        SurfacePresetAction::Focus(field) => focus_field(state, workspace, field, windows),
+        SurfacePresetAction::Focus(SurfacePresetField::Label) => focus_name(state, workspace, windows),
+        SurfacePresetAction::Focus(_) => Err("数字字段由公共滑块接收输入".to_owned()),
         SurfacePresetAction::ApplySelectedAsset(kind) => {
             set_texture(state, workspace, editor, kind, false)
         }
@@ -178,25 +288,16 @@ fn dispatch_action(
             touch(state, workspace);
             Ok(())
         }
-        SurfacePresetAction::ShrinkTexture | SurfacePresetAction::EnlargeTexture => {
-            if state.busy() {
-                return Err("地表预设正在保存，请在采用完成后调整纹理缩放".to_owned());
-            }
-            let draft = state
-                .active_draft_mut(workspace.active_tab)
-                .ok_or_else(|| "请先打开一个地表预设标签".to_owned())?;
-            let factor = if action == SurfacePresetAction::EnlargeTexture {
-                2.0
-            } else {
-                0.5
+        SurfacePresetAction::TogglePreviewGrid => {
+            let PresetWorkspaceTab::Surface(id) = workspace.active_tab else {
+                return Err("当前不是地表预设标签".to_owned());
             };
-            // 米数越大，单张纹理覆盖越宽。按钮和精确输入沿用同一个草稿字段与数值校验。
-            let meters = draft.descriptor.tile_meters * factor;
-            commit_number(&mut draft.descriptor, SurfacePresetField::TileMeters, meters)?;
-            touch(state, workspace);
+            let tab = state.tabs.iter_mut().find(|tab| tab.id == id)
+                .ok_or_else(|| "活动地表预设标签已不存在".to_owned())?;
+            tab.preview_grid_visible = !tab.preview_grid_visible;
+            touch(state, workspace); // 格线只更新当前文档视图，不推进作者草稿。
             Ok(())
         }
-        SurfacePresetAction::Save => save_draft(state, workspace, registry),
         SurfacePresetAction::Cancel => {
             let PresetWorkspaceTab::Surface(id) = workspace.active_tab else {
                 return Err("当前是场景或植被预设标签".to_owned());
@@ -271,7 +372,7 @@ fn create_preset(
     let id = state.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, descriptor));
     workspace.active_tab = PresetWorkspaceTab::Surface(id);
     touch(state, workspace);
-    state.status = "已打开新 PBR 地表标签；可从右侧 Asset 浏览器应用三类源图".to_owned();
+    state.status = "已打开新 PBR 地表标签，可在资产浏览器选择源图".to_owned();
     Ok(())
 }
 
@@ -402,22 +503,18 @@ fn close_tab(
     Ok(())
 }
 
-fn focus_field(
+fn focus_name(
     state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
-    field: SurfacePresetField,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
     let value = state
         .active_draft(workspace.active_tab)
-        .map(|draft| field_value(&draft.descriptor, field))
+        .map(|draft| draft.descriptor.label.clone())
         .ok_or_else(|| "请先打开一个地表预设标签".to_owned())?;
-    state.active_field = Some(field);
+    state.active_field = Some(SurfacePresetField::Label);
     state.input_buffer = value;
-    set_ime_enabled(windows, field.accepts_text());
-    if !field.accepts_text() {
-        touch(state, workspace);
-    } // 中文聚焦不销毁官方编辑器实体。
+    set_ime_enabled(windows, true); // 中文聚焦不销毁官方编辑器实体。
     Ok(())
 }
 
@@ -433,7 +530,7 @@ fn set_texture(
     } else {
         let path = editor
             .selected_asset()
-            .ok_or_else(|| "请先在右侧 Asset 浏览器选择 PNG/JPG/JPEG 贴图".to_owned())?;
+            .ok_or_else(|| "请先在资产浏览器选择 PNG/JPG/JPEG 贴图".to_owned())?;
         let extension = path.rsplit_once('.').map(|(_, extension)| extension);
         if !extension.is_some_and(|extension| {
             ["png", "jpg", "jpeg"]
@@ -456,23 +553,6 @@ fn set_texture(
     Ok(())
 }
 
-fn save_draft(
-    state: &mut SurfacePresetEditorState,
-    workspace: &PresetWorkspaceState,
-    registry: Option<&SurfacePresetRegistry>,
-) -> Result<(), String> {
-    let registry = registry.ok_or_else(|| "PBR 地表预设目录尚未加载".to_owned())?;
-    let PresetWorkspaceTab::Surface(tab_id) = workspace.active_tab else {
-        return Err("当前不是地表预设标签".to_owned());
-    };
-    let draft = state
-        .active_draft(workspace.active_tab)
-        .ok_or_else(|| "活动地表预设标签已不存在".to_owned())?;
-    let mode = draft.mode.clone();
-    let descriptor = draft.descriptor.clone();
-    start_upsert(state, registry, &mode, descriptor, tab_id)
-}
-
 pub(crate) fn handle_text_input(
     editor_open: bool,
     modal_open: bool,
@@ -483,17 +563,15 @@ pub(crate) fn handle_text_input(
         mut keyboard_inputs,
         fields,
         numeric,
-        official_inputs,
         guard,
         mut input_focus,
         mut state,
         mut windows,
     } = params;
-    // 每帧处理唯一活动字段。
-    let Some(field) = state.active_field else {
+    if state.active_field != Some(SurfacePresetField::Label) {
         keyboard_inputs.clear();
         return;
-    }; // 不重放无焦点字符。
+    } // 唯一文字编辑会话是显示名称。
     if !editor_open || state.active_draft(workspace.active_tab).is_none() || state.busy() {
         // 会话失效立即退出。
         if fields
@@ -506,166 +584,126 @@ pub(crate) fn handle_text_input(
         keyboard_inputs.clear(); // 丢弃失效事件。
         return; // 不能把旧候选提交到新标签。
     } // 只有有效草稿能继续输入。
-    let mut composing = false; // 数值没有中文组合态。
-    if field.accepts_text() {
-        // 文字只从官方组件读取。
-        let Ok((entity, editable)) = fields.single() else {
-            keyboard_inputs.clear();
-            return;
-        }; // 重建期间不猜测目标。
-        state.input_buffer = editable.value().to_string(); // 即使鼠标已切换焦点，也先读回官方本帧刚应用的最终文字。
-        if input_focus.get() != Some(entity) {
-            keyboard_inputs.clear();
-            return;
-        } // 焦点交给其他输入框后，本域不得消费它的快捷键。
-        composing = editable.is_composing() || guard.block_shortcuts; // 候选帧及确认帧都让位输入法。
-    } // 光标、选区与剪贴板均由官方处理。
-    if modal_open // 新建场景模态独占确认与取消键。
-        || numeric.as_ref().is_some_and(|input| input.entity.is_some()) // 专业数值输入不得串写旧字段。
-        || (!field.accepts_text() && input_focus.get().is_some_and(|entity| official_inputs.contains(entity)))
-    // 旧数值字段不消费新中文焦点的快捷键。
+    let Ok((entity, editable)) = fields.single() else {
+        keyboard_inputs.clear();
+        return;
+    }; // 重建期间不猜测目标。
+    state.input_buffer = editable.value().to_string(); // 失焦时也保留官方控件本帧确认的文字。
+    if input_focus.get() != Some(entity)
+        || modal_open
+        || numeric.as_ref().is_some_and(|input| input.entity.is_some())
     {
-        // 保留字段缓冲，等待用户显式返回或取消会话。
-        keyboard_inputs.clear(); // 当前消息仅属于上层输入目标。
-        return; // 不提交、取消或改写底层草稿。
-    } // 无模态且确实持有输入权限时才执行业务键。
-    let before = state.input_buffer.clone(); // 数值只在变化时刷新显示。
-    let mut submit = false; // 原 Enter、Tab 提交语义。
-    let mut cancel = false; // 原 Escape 取消语义。
+        keyboard_inputs.clear();
+        return; // 模态或其他焦点拥有按键时不提交名称。
+    }
+    let composing = editable.is_composing() || guard.block_shortcuts;
+    let mut submit = false;
+    let mut cancel = false;
     for input in keyboard_inputs.read() {
-        // 推进独立业务事件游标。
         if !input.state.is_pressed() || composing {
             continue;
         } // 组合过程不触发业务动作。
-        match (&input.logical_key, &input.text) {
-            // 不再自行拼接中文或普通文本。
-            (Key::Enter | Key::Tab, _) => submit = true, // 提交完整字段。
-            (Key::Escape, _) => cancel = true,           // 放弃本次修改。
-            (Key::Backspace, _) if !field.accepts_text() => {
-                state.input_buffer.pop();
-            } // 仅数值保持旧退格。
-            (_, Some(text)) if !field.accepts_text() => push_number(&mut state.input_buffer, text), // 仅数值保持旧过滤。
-            _ => {} // 文字编辑由官方系统接收。
-        } // 当前事件完成。
-    } // 所有事件已消费。
+        match input.logical_key {
+            Key::Enter | Key::Tab => submit = true,
+            Key::Escape => cancel = true,
+            _ => {}
+        }
+    }
     if submit {
-        // 先验证业务值，再结束输入。
-        match commit_pending_input(&mut state, workspace.active_tab, workspace, &mut windows) {
-            // 保留非空名称和数值范围检查。
+        match commit_pending_name(&mut state, workspace, &mut windows) {
             Ok(()) => {
-                if field.accepts_text() {
-                    input_focus.clear();
-                }
+                input_focus.clear();
                 state.status = "字段已提交到当前草稿".to_owned();
-            } // 成功后释放焦点。
-            Err(error) => state.status = error, // 错误保留输入供用户修正。
-        } // 提交结果处理完成。
+            }
+            Err(error) => state.status = error,
+        }
     } else if cancel {
-        // 取消不修改正式草稿。
-        if field.accepts_text() {
-            input_focus.clear();
-        } // 释放官方焦点。
-        clear_input(&mut state, &mut windows); // 丢弃未提交缓冲。
-        state.status = "已放弃本次字符修改".to_owned(); // 保留原提示。
-        touch(&mut state, workspace); // 重新显示草稿原值。
-    } else if !field.accepts_text() && before != state.input_buffer {
-        // 中文打字不允许重建整棵表单树。
-        touch(&mut state, workspace); // 只刷新原数值输入显示。
-    } // 无变化不递增显示修订。
-} // 官方文本业务同步结束。
+        input_focus.clear();
+        clear_input(&mut state, &mut windows);
+        state.status = "已放弃本次字符修改".to_owned();
+        touch(&mut state, workspace);
+    }
+}
 
-fn commit_pending_input(
+fn commit_action_input(
     state: &mut SurfacePresetEditorState,
-    active: PresetWorkspaceTab,
+    workspace: &mut PresetWorkspaceState,
+    windows: &mut Query<&mut Window, With<PrimaryWindow>>,
+    label: Option<&EditableText>,
+    ime_pending: bool,
+) -> Result<(), String> {
+    if state.active_field != Some(SurfacePresetField::Label) {
+        return Ok(());
+    }
+    if ime_pending || label.is_some_and(EditableText::is_composing) {
+        return Err("请先确认输入法候选".to_owned());
+    }
+    if let Some(label) = label {
+        // 点击与快捷键共享已确认文字，焦点先变时也不会读取落后一帧的名称。
+        state.input_buffer = label.value().to_string();
+    }
+    commit_pending_name(state, workspace, windows)
+}
+
+fn commit_pending_name(
+    state: &mut SurfacePresetEditorState,
     workspace: &mut PresetWorkspaceState,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
-    let Some(field) = state.active_field else {
-        return Ok(());
-    };
-    let input = state.input_buffer.clone();
+    let label = state.input_buffer.trim();
+    if label.is_empty() {
+        return Err("显示名称不能为空".to_owned());
+    }
+    let label = label.to_owned();
     let draft = state
-        .active_draft_mut(active)
+        .active_draft_mut(workspace.active_tab)
         .ok_or_else(|| "活动地表预设标签已不存在".to_owned())?;
-    commit_field(&mut draft.descriptor, field, input.trim())?;
+    draft.descriptor.label = label;
     clear_input(state, windows);
     touch(state, workspace);
     Ok(())
 }
 
-fn field_value(descriptor: &SurfacePresetDescriptor, field: SurfacePresetField) -> String {
+fn number_slot(descriptor: &mut SurfacePresetDescriptor, field: SurfacePresetField) -> Option<&mut f32> {
     match field {
-        SurfacePresetField::Label => descriptor.label.clone(),
-        SurfacePresetField::BaseColor(component) => descriptor
-            .base_color_srgba
-            .get(component)
-            .copied()
-            .unwrap_or_default()
-            .to_string(), // UI组件由本模块生成，但失效实体也不能用越界索引拖垮F12。
-        SurfacePresetField::TileMeters => descriptor.tile_meters.to_string(),
-        SurfacePresetField::NormalStrength => descriptor.normal_strength.to_string(),
-        SurfacePresetField::HeightBlendStrength => descriptor.height_blend_strength.to_string(),
-        SurfacePresetField::Roughness => descriptor.perceptual_roughness.to_string(),
-        SurfacePresetField::Metallic => descriptor.metallic.to_string(),
-        SurfacePresetField::CraterResponse => descriptor.crater_response.to_string(),
+        SurfacePresetField::Label => None,
+        SurfacePresetField::TileMeters => Some(&mut descriptor.tile_meters),
+        SurfacePresetField::BaseColor(component) => descriptor.base_color_srgba.get_mut(component),
+        SurfacePresetField::NormalStrength => Some(&mut descriptor.normal_strength),
+        SurfacePresetField::HeightBlendStrength => Some(&mut descriptor.height_blend_strength),
+        SurfacePresetField::Roughness => Some(&mut descriptor.perceptual_roughness),
+        SurfacePresetField::Metallic => Some(&mut descriptor.metallic),
+        SurfacePresetField::CraterResponse => Some(&mut descriptor.crater_response),
     }
 }
 
-fn commit_field(
-    descriptor: &mut SurfacePresetDescriptor,
-    field: SurfacePresetField,
-    value: &str,
-) -> Result<(), String> {
-    if field == SurfacePresetField::Label {
-        if value.is_empty() {
-            return Err("显示名称不能为空".to_owned());
-        }
-        descriptor.label = value.to_owned();
-        return Ok(());
-    }
-    let number = value
-        .parse::<f32>()
-        .map_err(|error| format!("数值格式无效：{error}"))?;
-    commit_number(descriptor, field, number)
-}
+const INVALID_TILE_METERS: &str = "平铺尺寸须为大于 0 的有限米数";
 
 fn commit_number(
     descriptor: &mut SurfacePresetDescriptor,
     field: SurfacePresetField,
-    number: f32,
-) -> Result<(), String> {
-    if !number.is_finite() {
-        return Err("PBR 数值必须有限".to_owned());
+    value: f32,
+) -> Result<bool, &'static str> {
+    let slot = number_slot(descriptor, field).ok_or("地表数值字段无效")?;
+    let valid = match field {
+        SurfacePresetField::TileMeters => {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(INVALID_TILE_METERS);
+            }
+            true
+        }
+        _ if !value.is_finite() => return Err("PBR 数值必须有限"),
+        SurfacePresetField::NormalStrength | SurfacePresetField::HeightBlendStrength => {
+            value >= 0.0
+        }
+        _ => (0.0..=1.0).contains(&value),
+    };
+    if !valid {
+        return Err("数值超出允许范围：颜色/粗糙度/金属度/浅坑响应为0..1，其余强度非负");
     }
-    match field {
-        SurfacePresetField::BaseColor(component) if (0.0..=1.0).contains(&number) => {
-            *descriptor
-                .base_color_srgba
-                .get_mut(component)
-                .ok_or_else(|| "基础色通道索引无效".to_owned())? = number
-        }
-        SurfacePresetField::TileMeters if number > 0.0 => descriptor.tile_meters = number,
-        SurfacePresetField::NormalStrength if number >= 0.0 => descriptor.normal_strength = number,
-        SurfacePresetField::HeightBlendStrength if number >= 0.0 => {
-            descriptor.height_blend_strength = number
-        }
-        SurfacePresetField::Roughness if (0.0..=1.0).contains(&number) => {
-            descriptor.perceptual_roughness = number
-        }
-        SurfacePresetField::Metallic if (0.0..=1.0).contains(&number) => {
-            descriptor.metallic = number
-        }
-        SurfacePresetField::CraterResponse if (0.0..=1.0).contains(&number) => {
-            descriptor.crater_response = number // 0为不下沉、1为完整技能深度。
-        }
-        SurfacePresetField::Label => unreachable!(),
-        _ => {
-            return Err(
-                "数值超出允许范围：颜色/粗糙度/金属度/浅坑响应为0..1，其余强度非负".to_owned(),
-            );
-        }
-    }
-    Ok(())
+    let changed = *slot != value;
+    *slot = value;
+    Ok(changed)
 }
 
 fn clear_input(
@@ -675,17 +713,6 @@ fn clear_input(
     state.active_field = None;
     state.input_buffer.clear();
     set_ime_enabled(windows, false);
-}
-
-fn push_number(target: &mut String, value: &str) {
-    if target.len() >= MAX_NUMBER_CHARS {
-        return;
-    }
-    target.extend(
-        value
-            .chars()
-            .filter(|character| character.is_ascii_digit() || ".-+eE".contains(*character)),
-    );
 }
 
 fn unique_id(registry: &SurfacePresetRegistry) -> String {

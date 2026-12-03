@@ -1,13 +1,15 @@
-//! 地表文档的紧凑控件与弹性表单；保留原名称输入及数值提交协议。
+//! 地表文档的弹性表单，接入官方名称输入及公共数值控件。
 
-use feathrise_editor_ui::InteractionButton;
-use feathrise_editor_ui::metrics as ui_metrics;
+use feathrise_editor_ui::{
+    InteractionButton, NumericInputDisabled, NumericInputScrubConfig, NumericInputScrubSettingsKey,
+    NumericInputSpec, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue,
+    metrics as ui_metrics, spawn_localized_numeric_scrub_field,
+};
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter};
 use bevy::ui::FocusPolicy;
-use feathrise_scene_content::SurfacePresetDescriptor;
 
-use super::components::SurfaceButtonKind;
+use super::components::{SurfaceButtonKind, SurfaceNumericInput};
 use super::types::{
     SurfacePresetAction, SurfacePresetButton, SurfacePresetEditorState, SurfacePresetField,
     SurfaceTextureField,
@@ -60,8 +62,6 @@ pub(super) fn action_button(
     selected: bool,
 ) {
     let navigation = kind == SurfaceButtonKind::Navigation;
-    let primary = kind == SurfaceButtonKind::Primary;
-    let emphasized = primary || selected;
     parent
         .spawn((
             InteractionButton,
@@ -83,14 +83,14 @@ pub(super) fn action_button(
                 border_radius: BorderRadius::all(Val::Px(if navigation { 0.0 } else { 3.0 })),
                 ..default()
             }, // 顶部页签只用底线；按钮按文字自然测宽，窄窗口整枚换行。
-            BackgroundColor(if emphasized {
+            BackgroundColor(if selected {
                 colors::SELECT_BG
             } else if navigation {
                 Color::NONE
             } else {
                 colors::BUTTON_DEV_SMALL_NORMAL
             }),
-            BorderColor::all(if emphasized {
+            BorderColor::all(if selected {
                 colors::COPPER_BORDER
             } else if navigation {
                 Color::NONE
@@ -141,19 +141,17 @@ pub(super) fn group(
         });
 }
 
-pub(super) fn field(
+pub(super) fn label_field(
     parent: &mut ChildSpawnerCommands,
     face: &Handle<Font>,
     state: &SurfacePresetEditorState,
-    descriptor: &SurfacePresetDescriptor,
     label: &str,
-    field: SurfacePresetField,
 ) {
-    let active = state.active_field == Some(field);
+    let active = state.active_field == Some(SurfacePresetField::Label);
     let value = if active {
-        state.input_buffer.clone()
+        state.input_buffer.as_str()
     } else {
-        field_value(descriptor, field)
+        label
     };
     parent
         .spawn(Node {
@@ -168,12 +166,22 @@ pub(super) fn field(
             ..default()
         })
         .with_children(|column| {
-            column.spawn((feathrise_editor_ui::localization::editor_label(label), text_font(face, ui_metrics::FONT_CONTROL), TextColor(colors::TEXT_MUTED),
+            column.spawn((feathrise_editor_ui::localization::editor_label("显示名称"), text_font(face, ui_metrics::FONT_CONTROL), TextColor(colors::TEXT_MUTED),
                 TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-                Node { width: Val::Px(96.0), height: Val::Px(ui_metrics::label_height(label, 96.0)), min_width: Val::Px(0.0), flex_shrink: 0.0, ..default() }));
-            let mut input = column.spawn((
+                Node { width: Val::Px(96.0), height: Val::Px(ui_metrics::label_height("显示名称", 96.0)), min_width: Val::Px(0.0), flex_shrink: 0.0, ..default() }));
+            column.spawn((
                 InteractionButton,
-                SurfacePresetButton(SurfacePresetAction::Focus(field)),
+                SurfacePresetButton(SurfacePresetAction::Focus(SurfacePresetField::Label)),
+                EditorTextInput,
+                EditableText {
+                    max_characters: Some(96),
+                    allow_newlines: false,
+                    ..EditableText::new(value)
+                },
+                EditableTextFilter::new(|character| !character.is_control()),
+                TextLayout::no_wrap(),
+                text_font(face, 11.0),
+                TextColor(colors::TEXT_VALUE),
                 Node {
                     width: Val::Px(0.0),
                     flex_basis: Val::Px(0.0),
@@ -193,30 +201,82 @@ pub(super) fn field(
                 } else {
                     colors::COPPER_BORDER_WEAK
                 }),
-            ));
-            if field.accepts_text() {
-                input.insert((
-                    EditorTextInput,
-                    EditableText {
-                        max_characters: Some(96),
-                        allow_newlines: false,
-                        ..EditableText::new(&value)
-                    },
-                    EditableTextFilter::new(|character| !character.is_control()),
-                    TextLayout::no_wrap(),
-                    text_font(face, 11.0),
-                    TextColor(colors::TEXT_VALUE),
-                )); // 官方光标、选区、IME及名称约束原样保留，稳定帧不替换实体。
-            } else {
-                input.with_child((
-                    Text::new(value),
-                    text_font(face, 11.0),
-                    TextColor(colors::TEXT_VALUE),
-                    TextLayout::no_wrap(),
-                    FocusPolicy::Pass,
-                )); // 继续走原数值缓冲与Enter/Tab验证，不改变数值算法或键位。
-            }
+            )); // 名称输入保留官方选区、光标和中文输入法。
         });
+}
+
+pub(super) fn numeric_field(
+    parent: &mut ChildSpawnerCommands,
+    face: &Handle<Font>,
+    marker: SurfaceNumericInput,
+    label: &str,
+    value: f32,
+    busy: bool,
+) {
+    let field = marker.1;
+    let (unit, scrub) = match field {
+        // 一倍灵敏度下每 96 个物理像素翻倍，拖动下限与渲染端一致。
+        SurfacePresetField::TileMeters => (
+            "米",
+            NumericInputScrubConfig::exponential(
+                std::f32::consts::LN_2 / 96.0, 0.001, 0.01, f32::MAX, 1.0,
+            ),
+        ),
+        SurfacePresetField::NormalStrength | SurfacePresetField::HeightBlendStrength => (
+            "",
+            NumericInputScrubConfig::linear(0.01, 0.001, 0.0, f32::MAX, 1.0),
+        ),
+        _ => ("", NumericInputScrubConfig::linear(0.005, 0.001, 0.0, 1.0, 1.0)),
+    };
+    let width = 152.0;
+    let root = spawn_localized_numeric_scrub_field(
+        parent,
+        marker,
+        face.clone(),
+        NumericScrubFieldOptions::new(
+            label, unit, NumericValue::F32(value),
+            // 拖动在字段范围内。文本越界由草稿验证拒绝，避免悄悄钳制精确输入。
+            NumericInputSpec::f32_exact().with_replace_on_first_key(true),
+            scrub,
+        )
+        .with_style(NumericScrubFieldStyle {
+            width,
+            height: ui_metrics::CONTROL_HEIGHT,
+            column_gap: 6.0,
+            ..default()
+        }),
+    );
+    let mut commands = parent.commands();
+    let mut input = commands.entity(root);
+    input.entry::<Node>().and_modify(move |mut node| {
+        node.flex_basis = px(width);
+        node.flex_grow = 1.0;
+        node.flex_shrink = 1.0;
+        node.min_width = px(0.0);
+        node.max_width = percent(100.0);
+    }); // 参数区宽时同行均分，窄时跟随表单换行。
+    if busy {
+        input.insert(NumericInputDisabled);
+    }
+    if field == SurfacePresetField::TileMeters {
+        input.entry::<NumericInputScrubSettingsKey>().and_modify(|mut key| {
+            // 延用已落盘的平铺灵敏度键，不用旧业务组件接收输入。
+            key.0 = key.0.replacen("::SurfaceNumericInput/", "::SurfaceTileMetersInput/", 1);
+        });
+    }
+}
+
+// 公开锁仍固定 SDK 0.3.0，旧 SDK 使用原公用控件的六位小数规格。
+// 含完整精度的 SDK 优先解析同名固有构造器，更新公开锁后即可移除此兼容入口。
+#[allow(dead_code)]
+trait PublishedNumericInputSpec {
+    fn f32_exact() -> Self;
+}
+
+impl PublishedNumericInputSpec for NumericInputSpec {
+    fn f32_exact() -> Self {
+        Self::f32(6)
+    }
 }
 
 /// 作者源保持只读路径与明确采用/清空操作；浏览文件不隐式写草稿。
@@ -260,22 +320,4 @@ pub(super) fn texture_row(
             false,
         );
     });
-}
-
-fn field_value(descriptor: &SurfacePresetDescriptor, field: SurfacePresetField) -> String {
-    match field {
-        SurfacePresetField::Label => descriptor.label.clone(),
-        SurfacePresetField::BaseColor(component) => descriptor
-            .base_color_srgba
-            .get(component)
-            .copied()
-            .unwrap_or_default()
-            .to_string(), // 失效UI实体也只能显示安全占位，不能用越界通道拖垮编辑器。
-        SurfacePresetField::TileMeters => descriptor.tile_meters.to_string(),
-        SurfacePresetField::NormalStrength => descriptor.normal_strength.to_string(),
-        SurfacePresetField::HeightBlendStrength => descriptor.height_blend_strength.to_string(),
-        SurfacePresetField::Roughness => descriptor.perceptual_roughness.to_string(),
-        SurfacePresetField::Metallic => descriptor.metallic.to_string(),
-        SurfacePresetField::CraterResponse => descriptor.crater_response.to_string(),
-    }
 }

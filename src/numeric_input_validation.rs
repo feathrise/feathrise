@@ -260,7 +260,7 @@ fn button_named(world: &mut World, labels: &[&str]) -> Option<Entity> {
     None
 }
 
-fn expose_field(world: &mut World, field: Entity) -> bool {
+pub(crate) fn expose_field(world: &mut World, field: Entity) -> bool {
     let Some(point) = world.get::<UiGlobalTransform>(field).map(|transform| transform.translation) else { return false; };
     if world.get::<InheritedVisibility>(field).is_none_or(|visible| !visible.get())
         || world.get::<ComputedNode>(field).is_none_or(|node| node.is_empty())
@@ -282,12 +282,12 @@ fn expose_field(world: &mut World, field: Entity) -> bool {
     false
 }
 
-fn center(world: &World, window: Entity, field: Entity) -> Result<Vec2, String> {
+pub(crate) fn center(world: &World, window: Entity, field: Entity) -> Result<Vec2, String> {
     let point = world.get::<UiGlobalTransform>(field).ok_or("字段未排版")?.translation;
     Ok(point.round() / world.get::<Window>(window).ok_or("原窗口已退役")?.scale_factor())
 }
 
-fn offset(world: &World, window: Entity, point: Vec2, physical: f32) -> Vec2 {
+pub(crate) fn offset(world: &World, window: Entity, point: Vec2, physical: f32) -> Vec2 {
     point + Vec2::X * physical / world.get::<Window>(window).unwrap().scale_factor()
 }
 
@@ -297,18 +297,18 @@ fn window_input<T: bevy::ecs::message::Message + Clone + Into<WindowEvent>>(worl
     world.write_message(input);
 }
 
-fn pointer(world: &mut World, window: Entity, position: Vec2) {
+pub(crate) fn pointer(world: &mut World, window: Entity, position: Vec2) {
     let mut target = world.get_mut::<Window>(window).unwrap();
     let delta = target.cursor_position().map(|previous| position - previous);
     target.set_cursor_position(Some(position));
     window_input(world, CursorMoved { window, position, delta });
 }
 
-fn mouse(world: &mut World, window: Entity, button: MouseButton, state: ButtonState) {
+pub(crate) fn mouse(world: &mut World, window: Entity, button: MouseButton, state: ButtonState) {
     window_input(world, MouseButtonInput { window, button, state });
 }
 
-fn key(world: &mut World, window: Entity, key_code: KeyCode, logical_key: Key, text: Option<&str>) {
+pub(crate) fn key(world: &mut World, window: Entity, key_code: KeyCode, logical_key: Key, text: Option<&str>) {
     for state in [ButtonState::Pressed, ButtonState::Released] {
         window_input(world, KeyboardInput { window, key_code, logical_key: logical_key.clone(), state,
             text: text.filter(|_| state == ButtonState::Pressed).map(Into::into), repeat: false });

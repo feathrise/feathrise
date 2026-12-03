@@ -244,6 +244,11 @@ pub(super) fn sync_tooltip(
             _ => {}
         }
     }
+    if target.0 == TooltipAction::Editor(EditorAction::Save)
+        && availability.surface_save_request(EditorAction::Save).is_some()
+    {
+        copy.description = "保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。";
+    }
     if let TooltipAction::Editor(action) = target.0
         && availability.uses_weight_context(action)
     {

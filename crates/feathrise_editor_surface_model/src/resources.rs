@@ -9,7 +9,7 @@ pub struct SurfacePresetEditorState {
     pub next_tab_id: u64,
     pub ui_revision: u64,
     pub delete_confirmation_id: Option<String>,
-    pub active_field: Option<SurfacePresetField>,
+    pub active_field: Option<SurfacePresetField>, // 只保留官方名称输入；数字的焦点由公共组件持有。
     pub input_buffer: String,
     /// 已二次确认且尚未写盘时冻结目录修订，作者草稿游标由场景宿主持有。
     pub delete_preflight: Option<u64>,
@@ -173,6 +173,7 @@ impl SurfacePresetEditorState {
             id,
             draft,
             section: SurfaceSection::default(),
+            preview_grid_visible: true,
             close_confirmation: false,
         });
         self.touch_ui();

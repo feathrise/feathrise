@@ -5,9 +5,10 @@ use bevy::{
     asset::{AssetLoader, LoadContext, RenderAssetUsages, io::Reader},
     image::ImageSampler,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDimension},
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
     tasks::AsyncComputeTaskPool,
 };
+pub(crate) use feathrise_editor_ui::image_preview::{flat_size, sample_compatible};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_EDGE: u32 = 512; // 派生图最多1MiB；主线程只采用结果，不复制或遍历完整源像素。
@@ -47,35 +48,6 @@ pub(crate) fn install(app: &mut App) {
         app.init_asset::<CompatiblePreviewTexture>()
             .register_asset_loader(CompatiblePreviewTextureLoader);
     }
-}
-
-/// 同时检查纹理视图和采样器，不能只按D2或文件扩展名推断普通材质能够采样。
-pub(crate) fn sample_compatible(image: &Image) -> bool {
-    let descriptor = &image.texture_descriptor;
-    let view = image.texture_view_descriptor.as_ref();
-    let format = view.and_then(|view| view.format).unwrap_or(descriptor.format);
-    let comparison = matches!(&image.sampler, ImageSampler::Descriptor(sampler) if sampler.compare.is_some());
-    flat_size(image).is_ok()
-        && !comparison
-        && image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD)
-        && descriptor.usage.contains(TextureUsages::TEXTURE_BINDING)
-        && format.sample_type(view.map(|view| view.aspect), None)
-            == Some(TextureSampleType::Float { filterable: true })
-}
-
-pub(crate) fn flat_size(image: &Image) -> Result<Vec2, String> {
-    let descriptor = &image.texture_descriptor;
-    let view = image.texture_view_descriptor.as_ref();
-    if descriptor.dimension != TextureDimension::D2
-        || descriptor.size.depth_or_array_layers != 1
-        || !matches!(view.and_then(|view| view.dimension), None | Some(TextureViewDimension::D2))
-        || view.is_some_and(|view| view.base_array_layer != 0 || view.array_layer_count.is_some_and(|layers| layers != 1))
-        || descriptor.sample_count != 1
-        || descriptor.size.width == 0 || descriptor.size.height == 0
-    {
-        return Err(format!("{:?} · Cube、数组或多重采样纹理不能作为普通二维图片预览", descriptor.format));
-    }
-    Ok(Vec2::new(descriptor.size.width as f32, descriptor.size.height as f32))
 }
 
 impl AssetLoader for CompatiblePreviewTextureLoader {

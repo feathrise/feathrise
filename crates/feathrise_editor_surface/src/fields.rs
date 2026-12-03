@@ -1,14 +1,18 @@
 //! 地表三个顶部分区的固定字段编排；不计算材质、不读取纹理或改写作者协议。
 
 use bevy::prelude::*;
+use feathrise_editor_ui::colors;
 use feathrise_scene_content::SurfaceProjection;
 
-use super::components::SurfaceButtonKind;
+use super::components::{SurfaceButtonKind, SurfaceNumericInput};
 use super::types::{
     SurfacePresetAction, SurfacePresetEditorState, SurfacePresetField, SurfaceSection, SurfaceTab,
     SurfaceTextureField,
 };
-use super::widgets::{action_button, field, group, readonly, row, texture_row};
+use super::widgets::{action_button, group, label_field, numeric_field, readonly, row, text_font, texture_row};
+
+#[derive(Component)]
+pub(super) struct TileSensitivityText;
 
 pub(super) fn spawn_fields(
     parent: &mut ChildSpawnerCommands,
@@ -17,6 +21,9 @@ pub(super) fn spawn_fields(
     tab: &SurfaceTab,
 ) {
     let descriptor = &tab.draft.descriptor;
+    let number = |fields: &mut ChildSpawnerCommands, label: &str, field, value| {
+        numeric_field(fields, face, SurfaceNumericInput(tab.id, field), label, value, state.busy());
+    };
     match tab.section {
         SurfaceSection::Textures => {
             group(
@@ -25,16 +32,8 @@ pub(super) fn spawn_fields(
                 "地表资料",
                 "稳定 ID 不可在普通编辑中修改；场景继续按原引用识别此预设。",
                 |body| {
-                    readonly(body, face, &format!("稳定 ID：{}", descriptor.id));
                     row(body, |grid| {
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "显示名称",
-                            SurfacePresetField::Label,
-                        )
+                        label_field(grid, face, state, &descriptor.label);
                     });
                 },
             );
@@ -42,7 +41,7 @@ pub(super) fn spawn_fields(
                 parent,
                 face,
                 "作者纹理",
-                "在左侧资产页选择 PNG/JPG/JPEG，再明确采用到对应通道。",
+                "在资产浏览器选择 PNG/JPG/JPEG，再采用到对应通道。",
                 |body| {
                     texture_row(
                         body,
@@ -80,21 +79,15 @@ pub(super) fn spawn_fields(
                 "基础色乘色",
                 "四个分量均为 0—1 的 sRGBA；保留原纹理乘色规则。",
                 |body| {
-                    row(body, |grid| {
-                        for (channel, label) in ["R · 红", "G · 绿", "B · 蓝", "A · 透明度"]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            field(
-                                grid,
-                                face,
-                                state,
-                                descriptor,
-                                label,
-                                SurfacePresetField::BaseColor(channel),
-                            );
-                        }
-                    });
+                    let labels = ["R · 红", "G · 绿", "B · 蓝", "A · 透明度"];
+                    for channels in [0..2, 2..4] {
+                        row(body, |grid| {
+                            for channel in channels {
+                                number(grid, labels[channel], SurfacePresetField::BaseColor(channel),
+                                    descriptor.base_color_srgba[channel]);
+                            }
+                        });
+                    }
                 },
             );
             group(
@@ -104,22 +97,8 @@ pub(super) fn spawn_fields(
                 "粗糙度与金属度继续使用原乘数和 0—1 范围。",
                 |body| {
                     row(body, |grid| {
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "粗糙度乘数",
-                            SurfacePresetField::Roughness,
-                        );
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "金属度乘数",
-                            SurfacePresetField::Metallic,
-                        );
+                        number(grid, "粗糙度乘数", SurfacePresetField::Roughness, descriptor.perceptual_roughness);
+                        number(grid, "金属度乘数", SurfacePresetField::Metallic, descriptor.metallic);
                     });
                 },
             );
@@ -130,14 +109,7 @@ pub(super) fn spawn_fields(
                 "强度非负；仅按作者源的 DirectX/OpenGL 约定翻转 Y。",
                 |body| {
                     row(body, |grid| {
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "法线强度",
-                            SurfacePresetField::NormalStrength,
-                        )
+                        number(grid, "法线强度", SurfacePresetField::NormalStrength, descriptor.normal_strength);
                     });
                     action_button(
                         body,
@@ -159,33 +131,34 @@ pub(super) fn spawn_fields(
                 parent,
                 face,
                 "世界映射",
-                "平铺尺寸是一张纹理覆盖的世界米数。保存地表后应用到引用该预设的地形。陡坡可切换三平面投影。",
+                "平铺尺寸是一张纹理覆盖的世界米数。通过顶栏保存后应用到引用该预设的地形。陡坡可切换三平面投影。",
                 |body| {
                     row(body, |grid| {
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "平铺尺寸 · 米",
-                            SurfacePresetField::TileMeters,
-                        );
-                        action_button(
-                            grid,
-                            face,
-                            "缩小纹理 ×0.5",
-                            SurfacePresetAction::ShrinkTexture,
-                            SurfaceButtonKind::Ordinary,
-                            false,
-                        );
-                        action_button(
-                            grid,
-                            face,
-                            "放大纹理 ×2",
-                            SurfacePresetAction::EnlargeTexture,
-                            SurfaceButtonKind::Ordinary,
-                            false,
-                        );
+                        number(grid, "平铺尺寸", SurfacePresetField::TileMeters, descriptor.tile_meters);
+                    });
+                    row(body, |hints| {
+                        hints.spawn((
+                            Text::new("左拖调节 · 单击输入 · 右拖调灵敏度"),
+                            text_font(face, 11.0),
+                            TextColor(colors::TEXT_MUTED),
+                            TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
+                            Node {
+                                flex_basis: Val::Px(200.0),
+                                flex_grow: 1.0,
+                                min_width: Val::Px(0.0),
+                                max_width: Val::Percent(100.0),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                        hints.spawn((
+                            TileSensitivityText,
+                            Text::default(),
+                            text_font(face, 11.0),
+                            TextColor(colors::TEXT_MUTED),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
                     });
                     action_button(
                         body,
@@ -204,17 +177,11 @@ pub(super) fn spawn_fields(
                 parent,
                 face,
                 "高度混合",
-                "使用 ARM 的 A 通道，强度非负；不新增地形位移或材质预览视图。",
+                "使用 ARM 的 A 通道，强度非负。",
                 |body| {
                     row(body, |grid| {
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "高度混合强度",
-                            SurfacePresetField::HeightBlendStrength,
-                        )
+                        number(grid, "高度混合强度", SurfacePresetField::HeightBlendStrength,
+                            descriptor.height_blend_strength);
                     });
                 },
             );
@@ -225,14 +192,7 @@ pub(super) fn spawn_fields(
                 "这不是 PBR 反射参数。0 不下沉，1 使用完整技能浅坑深度；硬表面可设为 0.1。",
                 |body| {
                     row(body, |grid| {
-                        field(
-                            grid,
-                            face,
-                            state,
-                            descriptor,
-                            "浅坑响应 · 0—1",
-                            SurfacePresetField::CraterResponse,
-                        )
+                        number(grid, "浅坑响应", SurfacePresetField::CraterResponse, descriptor.crater_response);
                     });
                 },
             );

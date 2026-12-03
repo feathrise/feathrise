@@ -4,6 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::EditorActionAvailability;
+use super::types::SurfaceSaveStatus;
 use crate::authoring::{
     EditorAuthoringSession, GlobalEnvironmentAuthoringState, TerrainExternalChangeState, WaterNetworkEditState,
 };
@@ -17,6 +18,7 @@ use crate::ui::asset_preview::documents::{DocumentCommands, RequestDocumentComma
 use crate::ui::gltf_browser::EditorGltfBrowserState;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
 use crate::viewport::{LayerCandidateState, LayerTarget};
+use feathrise_editor_surface_model::{SurfacePresetEditorState, types::SurfaceDraftMode};
 
 /// 不借用编辑器或视口资源，让输入入口可在同帧修改它们后重新判断，避免ECS读写冲突。
 #[derive(SystemParam)]
@@ -27,6 +29,7 @@ pub(crate) struct EditorActionInputs<'w> {
     workspace: Option<Res<'w, VegetationPresetEditorState>>,
     weights: WeightCommands<'w>,
     documents: DocumentCommands<'w>,
+    surface: Option<Res<'w, SurfacePresetEditorState>>,
     browser: Option<Res<'w, EditorGltfBrowserState>>,
     candidates: Option<Res<'w, LayerCandidateState>>,
     deletion: Option<Res<'w, SceneDeletionTask>>,
@@ -80,6 +83,7 @@ impl EditorActionInputs<'_> {
                 .is_some_and(|workspace| workspace.active_tab != PresetWorkspaceTab::Scene),
             weights: self.weights.status(),
             document: self.documents.status(),
+            surface: self.surface_save_status(),
             mesh_editing: self.mesh_edit.as_ref().is_some_and(|state| state.active()),
             current_scene: self.world.ready() && draft.is_some(),
             // 和场景保存入口读取同一组脏位。摆放和名称等普通编辑只推进编辑器脏位。
@@ -94,6 +98,19 @@ impl EditorActionInputs<'_> {
             deletion_busy: self.deletion.as_ref().is_some_and(|state| state.busy()),
             focus_available: self.focus_available(editor),
         }
+    }
+
+    /// 地表保存只读取当前预设文档，其他标签的脏位不会点亮公共保存按钮。
+    fn surface_save_status(&self) -> Option<SurfaceSaveStatus> {
+        let active = self.workspace.as_ref()?.active_tab;
+        let PresetWorkspaceTab::Surface(tab) = active else { return None; };
+        let state = self.surface.as_deref()?;
+        let draft = state.active_draft(active)?;
+        Some(SurfaceSaveStatus {
+            tab,
+            busy: state.busy(),
+            dirty: draft.dirty() || matches!(draft.mode, SurfaceDraftMode::Create),
+        })
     }
 
     /// 只投递当前 GLB 会话的命令，保留中央标签切换后的接收端身份校验。

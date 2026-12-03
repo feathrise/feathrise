@@ -1,9 +1,12 @@
 //! 地表实现的固定 ECS 借用合同；消息游标、Local 与 Commands 仍属于原调度系统。
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{
+    ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitted, NumericInputDisabled,
+    NumericInputSetValue, UiInteraction,
+};
 use super::{
     components::*,
     resources::*,
-    types::{SurfaceListCache, SurfaceStyleCache},
+    types::{SaveSurfacePreset, SurfaceListCache, SurfaceStyleCache},
 };
 use bevy::{
     ecs::system::SystemParam, input::keyboard::KeyboardInput, input_focus::InputFocus, prelude::*,
@@ -14,6 +17,7 @@ use feathrise_scene_content::SurfacePresetRegistry;
 
 #[derive(SystemParam)]
 pub struct ButtonsParams<'w, 's> {
+    pub commands: Commands<'w, 's>,
     pub buttons: Query<
         'w,
         's,
@@ -21,6 +25,15 @@ pub struct ButtonsParams<'w, 's> {
         Changed<feathrise_editor_ui::EditorButtonClick>,
     >,
     pub fields: Query<'w, 's, &'static EditableText, With<SurfacePresetButton>>,
+    pub numeric_commits: MessageReader<'w, 's, NumericInputCommitted>,
+    pub numeric_fields: Query<'w, 's, (Entity, &'static SurfaceNumericInput, Has<NumericInputDisabled>)>,
+    pub numeric_values: Option<ResMut<'w, Messages<NumericInputSetValue>>>,
+    pub numeric_refresh_pending: Local<'s, bool>,
+    pub invalid_numeric_click: Local<'s, Option<(u64, &'static str)>>,
+    pub save_requests: MessageReader<'w, 's, SaveSurfacePreset>,
+    pub numeric: Option<Res<'w, ActiveNumericInput>>,
+    pub scrub: Option<Res<'w, ActiveNumericInputScrub>>,
+    pub mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     pub guard: Res<'w, EditorTextInputGuard>,
     pub input_focus: ResMut<'w, InputFocus>,
     pub state: ResMut<'w, SurfacePresetEditorState>,
@@ -32,7 +45,6 @@ pub struct TextParams<'w, 's> {
     pub keyboard_inputs: MessageReader<'w, 's, KeyboardInput>,
     pub fields: Query<'w, 's, (Entity, &'static EditableText), With<SurfacePresetButton>>,
     pub numeric: Option<Res<'w, feathrise_editor_ui::ActiveNumericInput>>,
-    pub official_inputs: Query<'w, 's, (), With<EditableText>>,
     pub guard: Res<'w, EditorTextInputGuard>,
     pub input_focus: ResMut<'w, InputFocus>,
     pub state: ResMut<'w, SurfacePresetEditorState>,
