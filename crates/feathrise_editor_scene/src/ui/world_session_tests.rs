@@ -607,11 +607,11 @@ fn editor_world_controls_hide_only_scene_actions_and_leave_preset_workspaces_usa
             PresetEditorButton(PresetEditorAction::ActivateSceneTab),
         ))
         .id();
-    let preset_save = app
+    let save = app
         .world_mut()
         .spawn((
             Node::default(),
-            PresetEditorButton(PresetEditorAction::Save),
+            SceneEditorActionButton(EditorAction::Save),
         ))
         .id();
     let empty = app
@@ -635,13 +635,20 @@ fn editor_world_controls_hide_only_scene_actions_and_leave_preset_workspaces_usa
         Display::Flex
     );
     assert_eq!(
-        app.world().get::<Node>(preset_save).unwrap().display,
-        Display::Flex
+        app.world().get::<Node>(save).unwrap().display,
+        Display::None
     );
     assert_eq!(
         app.world().get::<Node>(empty).unwrap().display,
         Display::Flex
     );
+    for tab in [PresetWorkspaceTab::Surface(1), PresetWorkspaceTab::Vegetation(1)] {
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = tab;
+        app.update();
+        assert_eq!(app.world().get::<Node>(save).unwrap().display, Display::Flex);
+        assert_eq!(app.world().get::<Node>(undo).unwrap().display, Display::None);
+        assert_eq!(app.world().get::<Node>(empty).unwrap().display, Display::None);
+    }
     app.world_mut()
         .resource_mut::<VegetationPresetEditorState>()
         .active_tab = PresetWorkspaceTab::Domain("fixture.domain", 0);

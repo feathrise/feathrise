@@ -1,7 +1,7 @@
 //! 中央详细表单字段与正式强类型植被描述之间的唯一读写映射。
 //!
-//! 【功能设计】UI 只保存当前一个字符缓冲；提交时按字段路径写回完整描述。
-//! 未聚焦字段始终直接回显强类型数据，因此切换标签、LOD 或部件不会维护第二份镜像状态。
+//! 【功能设计】共用表单控件从当前描述读值，提交按字段路径写回草稿。
+//! 切换标签、LOD 或部件时只构造当前字段，不维护第二份预设数据。
 
 mod write;
 
@@ -11,11 +11,54 @@ use feathrise_scene_content::{
     BladePresetMotion, MeshPresetAlphaMode, MeshPresetMeshDerivation, VegetationPresetCollision,
     VegetationPresetDescriptor, VegetationPresetRuntime,
 }; // 全部表单值直接落入发布目录的正式类型。
+use feathrise_editor_ui::{
+    NumericInputScrubConfig, NumericInputSpec, NumericScrubFieldOptions, NumericValue,
+    exact_float_input_spec, wide_unsigned_input,
+};
 
 use super::types::{
     BladeAppearanceGroup, BladeBoundsField, BladeLodField, BladeMotionField, BladeViewGroup,
     CollisionField, MeshLodField, MeshPartField, PresetField,
 }; // 强类型字段路径避免依赖标签文本反查。
+
+pub(super) fn numeric_field(
+    descriptor: &VegetationPresetDescriptor,
+    field: PresetField,
+    label: &str,
+) -> Option<NumericScrubFieldOptions> {
+    let (value, spec, scrub) = match field {
+        PresetField::Seed | PresetField::MeshPart { field: MeshPartField::DerivationBudget, .. } => {
+            // 散布种子和派生预算需要整数全精度。自动种子显示当前实际派生值，显式提交才变成固定种子。
+            let (value, max) = if field == PresetField::Seed {
+                (descriptor.resolved_seed(), u64::MAX)
+            } else {
+                (field_value(descriptor, field).ok()?.parse().ok()?, usize::MAX as u64)
+            };
+            let (value, spec) = wide_unsigned_input(value, max)?;
+            (value, spec, NumericInputScrubConfig::linear(1.0, 1.0, 0.0, max as f32, 1.0))
+        }
+        PresetField::ResolutionX | PresetField::ResolutionY
+        | PresetField::BladeLod { field: BladeLodField::GridSide | BladeLodField::Seed | BladeLodField::SnapCells, .. }
+        | PresetField::MeshPart { field: MeshPartField::PartId, .. } => (
+            NumericValue::U32(field_value(descriptor, field).ok()?.parse().ok()?),
+            NumericInputSpec::u32(),
+            NumericInputScrubConfig::linear(1.0, 1.0, 0.0, u32::MAX as f32, 1.0),
+        ),
+        _ => {
+            let value = field_value(descriptor, field).ok()?.parse().ok()?;
+            let speed = if matches!(field, PresetField::MeshLod { .. }
+                | PresetField::BladeLod { field: BladeLodField::InnerRadius | BladeLodField::OuterRadius, .. }
+                | PresetField::MeshPart { field: MeshPartField::YawDegrees, .. }) { 0.1 } else { 0.01 };
+            (
+                NumericValue::F32(value),
+                exact_float_input_spec(),
+                NumericInputScrubConfig::linear(speed, speed / 10.0, f32::MIN, f32::MAX, 1.0),
+            )
+        }
+    };
+    // 交叉范围及 LOD 顺序由原目录保存校验处理，精确编辑保留原字段类型及范围。
+    Some(NumericScrubFieldOptions::new(label, "", value, spec.with_replace_on_first_key(true), scrub))
+}
 
 /// 返回一个字段当前用于输入框的无损文本表示。
 pub(super) fn field_value(

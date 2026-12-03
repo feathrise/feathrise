@@ -83,7 +83,7 @@ fn spawn_basics(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, draft: &
         parent,
         font,
         descriptor,
-        "散布种子(留空自动)",
+        "散布种子",
         PresetField::Seed,
     );
     let model = matches!(draft.descriptor.runtime, VegetationPresetRuntime::Mesh { .. });

@@ -8,7 +8,6 @@ use super::types::PresetField;
 pub(super) enum PresetButtonKind {
     #[default]
     Ordinary,
-    Primary,
     Navigation,
 }
 

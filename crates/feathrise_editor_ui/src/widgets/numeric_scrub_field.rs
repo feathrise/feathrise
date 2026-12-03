@@ -2,7 +2,34 @@
 use crate::colors;
 use crate::helpers::{numeric_input_palette, text_shadow};
 use bevy::prelude::*;
+use feathrise_ui_widgets::{NumericInputSpec, NumericValue};
 pub use feathrise_ui_widgets::{NumericScrubFieldOptions, NumericScrubFieldStyle};
+
+pub fn exact_float_input_spec() -> NumericInputSpec {
+    NumericInputSpec::f32_exact()
+}
+
+pub fn wide_unsigned_input(value: u64, max: u64) -> Option<(NumericValue, NumericInputSpec)> {
+    Option::from(NumericInputSpec::u64_value(value, max))
+}
+
+// 公开锁仍固定 SDK 0.3.0。配套 SDK 优先解析同名固有方法；固定旧版保留原有精度能力。
+#[allow(dead_code)]
+trait PublishedNumericInputSpec: Sized {
+    fn f32_exact() -> Self;
+    fn u64_value(value: u64, max: u64) -> Option<(NumericValue, Self)>;
+}
+
+impl PublishedNumericInputSpec for NumericInputSpec {
+    fn f32_exact() -> Self {
+        Self::f32(6)
+    }
+
+    fn u64_value(_: u64, _: u64) -> Option<(NumericValue, Self)> {
+        None
+    }
+}
+
 pub fn spawn_numeric_scrub_field<M: Component>(
     parent: &mut ChildSpawnerCommands,
     marker: M,

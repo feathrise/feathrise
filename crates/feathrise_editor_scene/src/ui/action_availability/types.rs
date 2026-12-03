@@ -3,12 +3,12 @@
 use crate::types::EditorAction;
 use crate::ui::asset_preview::weights::WeightCommandStatus;
 use crate::ui::asset_preview::documents::UiDocumentCommandStatus;
+use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
 use feathrise_editor_core::EditorShortcutAction;
-use feathrise_editor_surface_model::types::SaveSurfacePreset;
 
-pub(super) struct SurfaceSaveStatus {
-    pub(super) tab: u64,
-    pub(super) busy: bool,
+pub(super) struct PresetSaveStatus {
+    pub(super) tab: PresetWorkspaceTab,
+    pub(super) busy_reason: Option<&'static str>,
     pub(super) dirty: bool,
 }
 
@@ -19,7 +19,7 @@ pub(in crate::ui) struct EditorActionAvailability {
     pub(in crate::ui) other_workspace: bool,
     pub(super) weights: Option<WeightCommandStatus>,
     pub(super) document: Option<UiDocumentCommandStatus>,
-    pub(super) surface: Option<SurfaceSaveStatus>,
+    pub(super) preset: Option<PresetSaveStatus>,
     pub(in crate::ui) current_scene: bool,
     pub(super) scene_dirty: bool,
     pub(in crate::ui) viewport_ready: bool,
@@ -32,7 +32,7 @@ pub(in crate::ui) struct EditorActionAvailability {
 
 impl EditorActionAvailability {
     pub(in crate::ui) fn needs_save(&self) -> bool {
-        if let Some(surface) = &self.surface { return surface.dirty; }
+        if let Some(preset) = &self.preset { return preset.dirty; }
         if let Some(document) = self.document { return document.dirty; }
         self.weights.map_or(
             self.current_scene && !self.other_workspace && self.scene_dirty,
@@ -50,9 +50,8 @@ impl EditorActionAvailability {
             && matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo)
     }
 
-    pub(in crate::ui) fn surface_save_request(&self, action: EditorAction) -> Option<SaveSurfacePreset> {
-        (action == EditorAction::Save).then_some(())?;
-        Some(SaveSurfacePreset(self.surface.as_ref()?.tab))
+    pub(in crate::ui) fn preset_save_tab(&self) -> Option<PresetWorkspaceTab> {
+        self.preset.as_ref().map(|preset| preset.tab)
     }
 
     /// 顶栏事务与视口命令共享资格检查，新建、关闭、布局和设置沿用独立入口。
@@ -94,9 +93,9 @@ impl EditorActionAvailability {
             | EditorAction::ViewPerspective | EditorAction::ViewTop | EditorAction::ViewFront | EditorAction::ViewSide | EditorAction::ToggleOrthographic) {
             return Some("请先按 Tab 返回对象模式");
         }
-        if let Some(surface) = &self.surface && action == EditorAction::Save {
-            // 源图可能已在外部替换，描述符干净时仍可手动重建。
-            return surface.busy.then_some("地表预设正在保存或等待采用");
+        if let Some(preset) = &self.preset && action == EditorAction::Save {
+            // 显式保存也可重建同路径地表源图，或初始化旧植被预设的备注。
+            return preset.busy_reason;
         }
         if let Some(document) = self.document
             && self.uses_document_context(action)

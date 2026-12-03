@@ -12,6 +12,7 @@ pub use ui::{PresetWorkspaceTabHost, PresetWorkspaceEditorHost};
 pub(crate) use ui::*;
 
 use std::collections::{HashSet, VecDeque}; // GLTF 树按预算遍历，访问集阻止损坏层级形成循环。
+use std::sync::OnceLock;
 
 use bevy::asset::AssetId; // 节点访问身份不依赖句柄内存地址。
 use bevy::gltf::{Gltf, GltfMesh, GltfNode}; // 根资产与分帧节点、网格检查任务。
@@ -32,6 +33,7 @@ pub(super) struct PresetDraft {
     pub(super) mode: PresetDraftMode,
     pub(super) descriptor: VegetationPresetDescriptor,
     pub(super) baseline: VegetationPresetDescriptor,
+    dirty: OnceLock<bool>,
     pub(super) section: PresetEditorSection,
     pub(super) selected_lod: usize,
     pub(super) selected_part: usize,
@@ -51,6 +53,7 @@ impl PresetDraft {
         };
         Self {
             baseline: descriptor.clone(), // 脏状态只比较强类型数据，不依赖文本格式。
+            dirty: OnceLock::new(),
             descriptor,
             mode,
             section,
@@ -66,7 +69,16 @@ impl PresetDraft {
 
     /// 当前草稿是否包含尚未热采用的内容变化。
     pub(super) fn dirty(&self) -> bool {
-        self.descriptor != self.baseline
+        if let Some(&dirty) = self.dirty.get() {
+            return dirty; // 公共顶栏每帧读脏位，稳定帧不再逐项比较 LOD、部件和备注。
+        }
+        let dirty = self.descriptor != self.baseline;
+        let _ = self.dirty.set(dirty);
+        dirty
+    }
+
+    pub(super) fn invalidate_dirty(&mut self) {
+        self.dirty.take();
     }
 
     pub(super) fn blade_lod(&self) -> Option<(usize, &BladePresetLod)> {
@@ -283,7 +295,7 @@ impl VegetationPresetEditorState {
     }
 
     /// 目录写入、热采用和 GLTF 检查期间拒绝覆盖另一个请求。
-    pub(super) fn busy(&self) -> bool {
+    pub(in crate::ui) fn busy(&self) -> bool {
         self.pending_inspection.is_some()
             || self.inspection_work.is_some()
             || self.asset_reference.is_some() // 选择期间冻结草稿结构，防止LOD和部件下标漂移。
@@ -317,21 +329,25 @@ impl VegetationPresetEditorState {
             .map(|tab| &tab.draft)
     }
 
+    pub(in crate::ui) fn active_preset_needs_save(&self) -> Option<bool> {
+        let draft = self.active_draft()?;
+        Some(matches!(draft.mode, PresetDraftMode::Create) || draft.dirty())
+    }
+
     /// 返回活动预设草稿的可变引用。
     pub(super) fn active_draft_mut(&mut self) -> Option<&mut PresetDraft> {
         let id = self.active_preset_tab_id()?;
-        self.tabs
-            .iter_mut()
-            .find(|tab| tab.id == id)
-            .map(|tab| &mut tab.draft)
+        self.draft_mut(id)
     }
 
     /// 按标签 ID 返回草稿。
     pub(super) fn draft_mut(&mut self, tab_id: u64) -> Option<&mut PresetDraft> {
-        self.tabs
+        let draft = &mut self.tabs
             .iter_mut()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| &mut tab.draft)
+            .find(|tab| tab.id == tab_id)?
+            .draft;
+        draft.invalidate_dirty();
+        Some(draft)
     }
 
     /// 打开一个新草稿；编辑同一稳定预设时直接聚焦已有标签。

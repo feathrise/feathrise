@@ -6,16 +6,20 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
+use feathrise_editor_ui::ActiveNumericInput;
 use feathrise_scene_content::VegetationPresetRegistry;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
-use super::{VegetationPresetEditorState, types::{BladeLodField, BladeLodPreview, PresetEditorAction as Action, PresetEditorButton, PresetEditorSection, PresetField}};
+use super::{VegetationPresetEditorState, types::{AssetReferenceAction, BladeLodField, BladeLodPreview, PresetEditorAction as Action, PresetEditorButton, PresetEditorSection, PresetField, PresetNumericField}};
 use crate::{
-    resources::SceneEditorState,
+    components::{AssetRowBinding, SceneEditorActionButton},
+    resources::{EditorAssetCatalog, SceneEditorState},
     standalone::validation_fixture::{key_state, window_event},
+    types::EditorAction,
     ui::{
         asset_preview::{AssetPreviewState, EmbeddedPreviewHost, types::{AssetPreviewContent, AssetPreviewPanel, AssetPreviewPhase, AssetPreviewPrimitiveId}},
+        file_manager::FixedFileSelection,
         file_manager_validation::{click, fixture_focus, visible},
         scene_motion::validation::{request_screenshot, screenshot_result},
         sidebars::{EditorLeftSidebarTab, EditorSidebarTab, SceneEditorSidebarTabButton},
@@ -29,10 +33,11 @@ const PRESET: &str = "hn01_ordinary_grass";
 const NEAR: &str = "scene/验收/Blade叶片.glb";
 const MID: &str = "scene/验收/Blade中档.glb";
 const RADIUS: PresetField = PresetField::BladeLod { lod: 1, field: BladeLodField::OuterRadius };
+const MESH_PATH: PresetField = PresetField::BladeLod { lod: 1, field: BladeLodField::MeshPath };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    Tool, Preset, Open, Lod, NearPreview, Mid, MidPreview, ModelImage, Coverage,
+    Tool, Preset, Open, Lod, NearPreview, Mid, MidPreview, ModelImage, Locate(u8), Located(u8), LocatedImage, Coverage,
     Edit, CheckCoverage, CoverageImage, Save, Adopted, FailureImage, Mesh(model::Step),
 }
 
@@ -46,6 +51,7 @@ struct Run {
     click: Option<(Entity, bool)>,
     panel: Option<Entity>,
     registry_revision: u64,
+    reveal_revision: u64,
     evidence: serde_json::Map<String, Value>,
     error: String,
 }
@@ -53,7 +59,7 @@ struct Run {
 pub fn install(app: &mut App, output: PathBuf, reopen: bool, mesh: bool) {
     app.insert_resource(Run {
         started: Instant::now(), output, reopen, mesh, step: Step::Tool, click: None,
-        panel: None, registry_revision: 0, evidence: Default::default(), error: String::new(),
+        panel: None, registry_revision: 0, reveal_revision: 0, evidence: Default::default(), error: String::new(),
     }).add_systems(Last, drive);
 }
 
@@ -141,6 +147,26 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         ModelImage => {
+            if let Some(result) = screenshot_result(world) { result?; run.step = Locate(1); }
+        }
+        Locate(attempt) => {
+            if press(world, run, window, Action::AssetReference(AssetReferenceAction::Locate(MESH_PATH))) {
+                run.step = Located(attempt);
+            }
+        }
+        Located(attempt) => {
+            if let Some(revision) = located_file(world, MID, run.reveal_revision) {
+                run.reveal_revision = revision;
+                run.evidence.insert("locate".into(), json!({"selected_file": MID, "successful_attempts": attempt, "revision": revision}));
+                if attempt == 1 {
+                    run.step = Locate(2); // 同目录同文件的二次定位也必须使用新回执选中实体行。
+                } else {
+                    request_screenshot(world, run.output.join("grass-asset-located.png"));
+                    run.step = LocatedImage;
+                }
+            }
+        }
+        LocatedImage => {
             if let Some(result) = screenshot_result(world) { result?; run.step = Coverage; }
         }
         Coverage => {
@@ -149,19 +175,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         Edit => {
-            if run.click.is_some() || world.resource::<VegetationPresetEditorState>().active_field != Some(RADIUS) {
-                press(world, run, window, Action::Focus(RADIUS));
-                return Ok(false);
+            if enter_numeric_value(world, run, window, RADIUS, &[(KeyCode::Digit7, "7")]) {
+                run.step = CheckCoverage;
             }
-            // 通过原键盘路径从 8 改成 7，Enter 只提交草稿，后续仍需点保存。
-            key_state(world, window, KeyCode::Backspace, Key::Backspace, ButtonState::Pressed);
-            key_state(world, window, KeyCode::Backspace, Key::Backspace, ButtonState::Released);
-            window_event(world, KeyboardInput { window, key_code: KeyCode::Digit7,
-                logical_key: Key::Character("7".into()), state: ButtonState::Pressed, repeat: false, text: Some("7".into()) });
-            key_state(world, window, KeyCode::Digit7, Key::Character("7".into()), ButtonState::Released);
-            key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
-            key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Released);
-            run.step = CheckCoverage;
         }
         CheckCoverage => {
             let state = world.resource::<VegetationPresetEditorState>();
@@ -186,7 +202,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         Save => {
-            if press(world, run, window, Action::Save) { run.step = Adopted; }
+            let save = visible(world, |button: &SceneEditorActionButton| button.0 == EditorAction::Save);
+            if click(world, &mut run.click, window, save) { run.step = Adopted; }
         }
         Adopted => {
             let registry = world.resource::<VegetationPresetRegistry>();
@@ -206,10 +223,49 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
 
 fn press(world: &mut World, run: &mut Run, window: Entity, action: Action) -> bool {
     let button = visible(world, |button: &PresetEditorButton| button.0 == action);
-    if run.mesh && run.click.is_none() && let Some(entity) = button && scroll_to(world, window, entity) {
+    if run.click.is_none() && let Some(entity) = button && scroll_to(world, window, entity) {
         return false;
     }
     click(world, &mut run.click, window, button)
+}
+
+/// 点击真实的公共数值框，再按该控件的首键替换和 Enter 提交流程输入。
+fn enter_numeric_value(world: &mut World, run: &mut Run, window: Entity, field: PresetField, digits: &[(KeyCode, &'static str)]) -> bool {
+    let target = visible(world, |input: &PresetNumericField| input.0 == field);
+    if run.click.is_some() || target.is_none() || world.resource::<ActiveNumericInput>().entity != target {
+        if run.click.is_none() && let Some(target) = target && scroll_to(world, window, target) {
+            return false;
+        }
+        click(world, &mut run.click, window, target);
+        return false;
+    }
+    for &(code, digit) in digits {
+        let key = Key::Character(digit.into());
+        window_event(world, KeyboardInput { window, key_code: code, logical_key: key.clone(),
+            state: ButtonState::Pressed, repeat: false, text: Some(digit.into()) });
+        key_state(world, window, code, key, ButtonState::Released);
+    }
+    key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
+    key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Released);
+    true
+}
+
+/// 同时核对文件选择服务与屏幕上使用这一选择的资产行。
+fn located_file(world: &mut World, path: &str, previous: u64) -> Option<u64> {
+    let catalog = world.resource::<EditorAssetCatalog>();
+    let (revision, index) = catalog.revealed_entry?;
+    if revision <= previous || revision != catalog.applied_revision
+        || catalog.entries.get(index)?.asset_path != path
+        || world.resource::<FixedFileSelection>().asset_row_selected(path) != Some(true)
+    {
+        return None;
+    }
+    world.query::<(&AssetRowBinding, &ComputedNode, &InheritedVisibility, &Children)>().iter(world)
+        .any(|(binding, node, visible, children)| {
+            binding.revision == revision && binding.index == Some(index) && visible.get() && !node.is_empty()
+                && children.iter().any(|child| world.get::<TextColor>(child)
+                    .is_some_and(|color| color.0 == crate::ui::theme::TEXT_ACCENT))
+        }).then_some(revision)
 }
 
 /// 矮窗口按真实滚轮路由把目标带入正文裁剪区，点击仍由原命中和松手确认。

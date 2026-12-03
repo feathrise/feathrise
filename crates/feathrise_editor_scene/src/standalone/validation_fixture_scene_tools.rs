@@ -310,7 +310,7 @@ pub(super) fn advance(world: &mut World) {
                     }
                 }
                 Phase::SavePreset => {
-                    state.pulse = Some(pulse_preset(world, PresetEditorAction::Save)); state.advance(Phase::WaitPresetSave);
+                    if super::press_preset_save(world) { state.advance(Phase::WaitPresetSave); }
                 }
                 Phase::WaitPresetSave => {
                     let registry = world.resource::<VegetationPresetRegistry>();

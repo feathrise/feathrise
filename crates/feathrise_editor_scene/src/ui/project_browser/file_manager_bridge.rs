@@ -91,8 +91,8 @@ pub(super) fn sync_fixed_selection(
         // 预览身份真正变化时才跟随；右键改选或清空后，旧预览不能在下一帧抢回整理来源。
         let selection_changed = observed.as_ref().is_none_or(|previous| previous.0 != identity.0
             || previous.1 != identity.1 || previous.2 != identity.2 || previous.3 != identity.3);
-        // 同目录的筛选/刷新换代取消旧整理选择，避免快捷键命中已隐藏或删除的文件；不在主帧扫描整份快照。
-        fixed.selected = selected.filter(|path| selection_changed && path.parent() == Some(directory.as_path())).and_then(|path| {
+        // 普通刷新清除旧整理选择。新定位回执即使指向同一预览文件，也要重新选中实际文件行。
+        fixed.selected = selected.filter(|path| path.parent() == Some(directory.as_path())).and_then(|path| {
             // 资产预览可能显示 GLB 子资产。按下已从物理行冻结文件，反向定位也有实际目录行的回执。
             // 只以这两种来源确认文件身份，原样保留文件名中的 #。
             if observed.as_ref().is_some_and(|previous| previous.0 == identity.0 && previous.1 == identity.1
@@ -101,7 +101,7 @@ pub(super) fn sync_fixed_selection(
                 return Some(fixed.selected.clone());
             }
             let stamp = match browser.view {
-                ProjectBrowserView::ProjectFiles => files.selected_stamp()?,
+                ProjectBrowserView::ProjectFiles => selection_changed.then(|| files.selected_stamp()).flatten()?,
                 ProjectBrowserView::Assets => assets.revealed_entry.filter(|(rev, _)| *rev == revision)
                     .and_then(|(_, index)| assets.entries.get(index))
                     .filter(|entry| !entry.is_directory && root.join(&entry.asset_path) == path)?

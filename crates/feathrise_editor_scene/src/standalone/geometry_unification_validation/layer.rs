@@ -1,6 +1,7 @@
 //! 自有夹具经原预设检查、保存、热采用及建层按钮准备独立Blade输出，不注入目录或就绪状态。
 use super::{resources::GeometryFixture, types::{Domain, Phase}};
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, types::EditorAction,
+    standalone::validation_fixture::press_preset_save,
     ui::vegetation_preset_editor::{PresetEditorAction, PresetEditorButton, VegetationPresetEditorState}};
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneVegetationKind, VegetationPresetDescriptor, VegetationPresetRegistry};
@@ -76,7 +77,7 @@ pub(super) fn advance(world: &mut World, state: &mut GeometryFixture) -> Result<
             }
         }
         Phase::SaveLayerPreset => {
-            state.pulse = Some(pulse(world, PresetEditorAction::Save)); state.advance(Phase::WaitLayerPresetSave);
+            if press_preset_save(world) { state.advance(Phase::WaitLayerPresetSave); }
         }
         Phase::WaitLayerPresetSave => {
             let editor = world.resource::<VegetationPresetEditorState>();

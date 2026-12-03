@@ -8,7 +8,7 @@ mod components; // 文档层级与控件视觉身份，不进入正式预设数�
 mod defaults; // 从真实GLTF事实生成可通过公共校验的Blade/Mesh默认规格。
 mod fields; // 中央详细字段与正式强类型描述之间的唯一读写映射。
 mod inspection; // 根Asset异步加载与节点/primitive固定预算分帧检查。
-mod interaction; // 局部按钮、IME名称和ASCII数值字段输入。
+mod interaction; // 局部按钮、官方文字输入和公共数值提交。
 mod mutations; // 枚举切换与Mesh LOD/部件结构修改。
 mod persistence; // 乐观并发、全场景引用保护、原子写入与热采用门。
 pub(crate) mod project_close;
@@ -68,6 +68,7 @@ pub(crate) use types::{
     PresetWorkspaceTab,
 
 }; // 顶层场景、地表共享标签和快捷键隔离使用同一工作区身份。
+pub(in crate::ui) use types::SaveVegetationPreset;
 
 use crate::SceneEditorSystemSet; // 接入编辑器既有输入、任务和Presentation顺序。
 
@@ -128,15 +129,21 @@ pub(crate) use feathrise_editor_core::PresetWorkspaceRebuildSet;
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<VegetationPresetEditorState>()
         .init_resource::<feathrise_editor_core::WorkspaceDomainState>()
+        .add_message::<SaveVegetationPreset>()
         .add_systems(
             Update,
             (
                 interaction::handle_text_input, // 已聚焦字段先收口同帧键盘与IME。
+                interaction::handle_numeric_input, // 数值失焦或松手先于切页与顶栏保存采用。
                 asset_reference::handle_reference_buttons, // 定位不提交输入，显式赋值冻结所属标签/字段。
-                interaction::handle_buttons, // 按钮随后读取最终缓冲并登记资产或目录任务。
+                // 顶栏先冻结原标签，再处理正文按钮；同帧切换后接收端会丢弃原标签的保存。
+                interaction::handle_buttons.after(crate::ui::actions::handle_editor_action_buttons),
+                interaction::handle_save
+                    .after(crate::ui::actions::handle_editor_shortcuts),
                 interaction::sync_text_focus, // 明确按钮业务目标后聚焦官方字段。
             )
                 .chain()
+                .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
                 .in_set(SceneEditorSystemSet::Input),
         )
         .add_systems(
@@ -156,6 +163,7 @@ pub(crate) fn install(app: &mut App) {
             (
                 asset_reference::sync_picker_scroll, // 长表单下方发起选择也能看到候选，结束后回到原字段。
                 workspace::sync_workspace.in_set(PresetWorkspaceRebuildSet), // 正文换代是局部回显的延迟命令屏障。
+                interaction::sync_numeric_availability,
                 presentation::sync_panel, // 正文命令提交后同时同步侧栏和文档诊断。
                 presentation::sync_document_badge,
                 presentation::sync_button_styles, // 局部按钮不扩大全局EditorAction查询。

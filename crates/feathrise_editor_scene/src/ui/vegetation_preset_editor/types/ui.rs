@@ -186,10 +186,13 @@ impl Default for PresetField {
 }
 
 impl PresetField {
-    /// 路径、名称和备注允许中文 IME，其余字段只接受 ASCII 数字语法。
-    pub(crate) const fn accepts_text(self) -> bool {
-        matches!(
-            self,
+    /// 路径、名称和备注继续由官方文字控件编辑。
+    pub(crate) fn accepts_text(self) -> bool {
+        match self {
+            // 固定旧版 SDK 时借用官方单行输入，仍允许完整的 64 位十进制值往返。
+            Self::Seed | Self::MeshPart { field: MeshPartField::DerivationBudget, .. } => {
+                feathrise_editor_ui::wide_unsigned_input(0, u64::MAX).is_none()
+            }
             Self::Label
                 | Self::Notes // 备注和名称同样使用项目中文字体与IME通道。
                 | Self::BladeBaseColorPath
@@ -200,8 +203,9 @@ impl PresetField {
                 | Self::MeshPart {
                     field: MeshPartField::MeshPath | MeshPartField::MaterialPath,
                     ..
-                }
-        )
+                } => true,
+            _ => false,
+        }
     }
 }
 
@@ -225,6 +229,7 @@ pub(crate) enum PresetEditorAction {
     SelectLod(usize),
     SelectPart(usize),
     Focus(PresetField),
+    ResetSeed,
     AssetReference(AssetReferenceAction), // 路径行的定位、赋值与带票据子资产选择由专用输入系统处理。
     ApplySelectedAsset,
     AppendMeshLod,
@@ -246,9 +251,11 @@ pub(crate) enum PresetEditorAction {
     ToggleWind,
     CycleWindPart,
     ToggleCollisionScale,
-    Save,
-    Cancel,
 }
+
+/// 顶栏保存请求冻结当前植被标签，接收时再次核对身份。
+#[derive(Message)]
+pub(in crate::ui) struct SaveVegetationPreset(pub u64);
 
 /// 单字段资产控件动作；每个子资产按钮携带不可复用的请求票据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +297,10 @@ pub(crate) struct PresetEditorFieldText(pub(crate) PresetField);
 /// 一个动态详细字段的聚焦边框节点。
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct PresetEditorFieldButton(pub(crate) PresetField);
+
+/// 公共数值框的提交按字段路径写回当前正文所属草稿。
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct PresetNumericField(pub(crate) PresetField);
 
 pub(crate) use feathrise_editor_core::PresetNotesScroll;
 

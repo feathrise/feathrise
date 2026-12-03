@@ -1,6 +1,6 @@
 //! 预设管理内嵌面板的增量文字、显隐、焦点和按钮反馈。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, UiInteraction};
 use bevy::prelude::*; // Query、Text与UI颜色组件。
 use feathrise_editor_ui::localization::EditorLocale;
 use feathrise_scene_content::{
@@ -12,7 +12,7 @@ use super::fields::field_value; // 未聚焦详细字段直接读取活动强类
 use super::components::{PresetButtonKind, PresetDocumentBadge, PresetPathValue};
 use super::types::{
     PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorButton, PresetEditorFieldButton,
-    PresetEditorFieldText, PresetEditorStatusText, PresetEditorSummaryText, PresetField,
+    PresetEditorStatusText, PresetEditorSummaryText, PresetNumericField,
     PresetWorkspaceTab, VegetationPresetEditorState,
 }; // 固定静态壳的marker与会话值。
 use crate::resources::SceneEditorState; // 当前目录选择和右侧Asset摘要。
@@ -32,19 +32,10 @@ pub(super) fn sync_panel(
             Without<PresetEditorSummaryText>,
         ),
     >,
-    mut field_texts: Query<
-        (&PresetEditorFieldText, &mut Text, &mut TextColor), // 备注全选沿用强调色回显，不改变其字符内容。
-        (
-            Without<PresetEditorStatusText>,
-            Without<PresetEditorSummaryText>,
-            Without<bevy::text::EditableText>, // 官方字段自行渲染，禁止覆盖Text。
-        ),
-    >, // 字段文字同时排除状态和摘要marker，向Bevy证明三个可变Text查询两两互斥。
     mut field_borders: Query<(&PresetEditorFieldButton, &mut BorderColor)>,
     mut path_texts: Query<
         (&PresetPathValue, &mut Text),
         (
-            Without<PresetEditorFieldText>,
             Without<PresetEditorStatusText>,
             Without<PresetEditorSummaryText>,
         ),
@@ -78,18 +69,6 @@ pub(super) fn sync_panel(
             if **text != value {
                 **text = value;
             }
-        }
-        // 稳定帧不复制任意长度备注，也不反复生成多行排版输入。
-        for (marker, mut text, mut color) in &mut field_texts {
-            // 只同步活动表单的有限字段。
-            let value = field_display(&state, marker.0); // 唯一读映射继续保留作者空备注。
-            if **text != value {
-                **text = value;
-            } // 无实际文本变化不触发重新排版。
-            let next_color = colors::TEXT_VALUE; // 选区高亮由官方绘制。
-            if color.0 != next_color {
-                color.0 = next_color;
-            } // 普通字段颜色保持原样。
         }
     }
     for (marker, mut border) in &mut field_borders {
@@ -171,18 +150,6 @@ fn collision_name(collision: &VegetationPresetCollision) -> &'static str {
         VegetationPresetCollision::None => "无碰撞",
         VegetationPresetCollision::Cylinder { .. } => "圆柱碰撞",
         VegetationPresetCollision::Cuboid { .. } => "长方体碰撞",
-    }
-}
-
-/// 返回表单字段值，并只在当前焦点后追加IME候选与光标。
-fn field_display(state: &VegetationPresetEditorState, field: PresetField) -> String {
-    let Some(draft) = state.active_draft() else {
-        return "—".to_owned();
-    };
-    if state.active_field == Some(field) {
-        format!("{}|", state.input_buffer) // 本查询只包含旧数值字段；中文显示完全属于EditableText。
-    } else {
-        field_value(&draft.descriptor, field).unwrap_or_else(|_| "—".to_owned())
     }
 }
 
@@ -291,8 +258,6 @@ fn apply_button_style(
     border: &mut BorderColor,
 ) {
     let color = match (kind, interaction) {
-        (PresetButtonKind::Primary, UiInteraction::None) => colors::SELECT_BG,
-        (PresetButtonKind::Primary, _) => colors::SELECT_BG_HOVER,
         (PresetButtonKind::Navigation, UiInteraction::None) if !active => Color::NONE,
         (PresetButtonKind::Navigation, _) if active => colors::SELECT_BG,
         (_, UiInteraction::Pressed) => colors::BUTTON_DEV_SMALL_PRESSED,
@@ -303,7 +268,7 @@ fn apply_button_style(
     if background.0 != color {
         background.0 = color;
     }
-    let border_color = if active || kind == PresetButtonKind::Primary {
+    let border_color = if active {
         colors::COPPER_BORDER
     } else if kind == PresetButtonKind::Navigation {
         Color::NONE
@@ -318,7 +283,10 @@ fn apply_button_style(
 /// 正文换代、输入拥有者和忙碌阶段变化时才更新状态；稳定帧不复制预设或路径。
 pub(super) fn sync_document_badge(
     state: Res<VegetationPresetEditorState>,
-    mut seen: Local<Option<(Entity, u64, Option<PresetField>, u8)>>,
+    numeric: Option<Res<ActiveNumericInput>>,
+    scrub: Option<Res<ActiveNumericInputScrub>>,
+    numeric_fields: Query<(), With<PresetNumericField>>,
+    mut seen: Local<Option<(Entity, u64, bool, u8)>>,
     mut badges: Query<(Entity, &mut Text, &mut TextColor), With<PresetDocumentBadge>>,
 ) {
     let Ok((entity, mut text, mut color)) = badges.single_mut() else {
@@ -328,7 +296,11 @@ pub(super) fn sync_document_badge(
         | (u8::from(state.adoption.is_some()) << 1)
         | (u8::from(state.asset_reference.is_some()) << 2)
         | (u8::from(state.pending_inspection.is_some() || state.inspection_work.is_some()) << 3);
-    let signature = (entity, state.ui_revision, state.active_field, phase);
+    // 公共控件保存指针与键盘焦点，植被文档只读取属于自身的活动数值根。
+    let editing = state.active_field.is_some()
+        || numeric.and_then(|input| input.entity).into_iter().chain(scrub.and_then(|input| input.entity))
+            .any(|entity| numeric_fields.contains(entity));
+    let signature = (entity, state.ui_revision, editing, phase);
     if *seen == Some(signature) {
         return;
     }
@@ -336,12 +308,12 @@ pub(super) fn sync_document_badge(
         return;
     };
     *seen = Some(signature);
-    let label = super::workspace::draft_badge(draft, &state);
+    let label = super::workspace::draft_badge(draft, &state, editing);
     if text.as_str() != label {
         **text = label.to_owned();
     }
     color.0 = if draft.dirty()
-        || state.active_field.is_some()
+        || editing
         || matches!(draft.mode, PresetDraftMode::Create)
     {
         colors::TEXT_ACCENT
@@ -376,6 +348,7 @@ fn action_active(
         PresetEditorAction::SelectLod(index) => {
             active_draft.is_some_and(|draft| draft.selected_lod == index)
         }
+        PresetEditorAction::ResetSeed => active_draft.is_some_and(|draft| draft.descriptor.seed.is_none()),
         PresetEditorAction::MeshWire(wire) => active_draft.is_some_and(|draft| draft.mesh_wire == wire),
         PresetEditorAction::ToggleMeshSolo => active_draft.is_some_and(|draft| draft.mesh_solo),
         PresetEditorAction::SelectBladePreview(mode) => {

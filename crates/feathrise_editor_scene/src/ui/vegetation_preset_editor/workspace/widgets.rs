@@ -1,6 +1,6 @@
-//! 植被工作台的弹性字段、顶部导航和轻量分组；输入仍由原官方文本会话管理。
+//! 植被工作台的弹性字段、顶部导航和轻量分组，复用公共文字和数值控件。
 
-use feathrise_editor_ui::InteractionButton;
+use feathrise_editor_ui::{InteractionButton, spawn_localized_numeric_scrub_field};
 use feathrise_editor_ui::metrics as ui_metrics;
 use crate::ui::theme as colors;
 use bevy::prelude::*;
@@ -8,10 +8,10 @@ use bevy::ui::FocusPolicy;
 use feathrise_scene_content::VegetationPresetDescriptor;
 
 use super::super::components::{PresetButtonKind, PresetEditorNavigation, PresetPathValue};
-use super::super::fields::field_value;
+use super::super::fields::{field_value, numeric_field};
 use super::super::types::{
     BladeLodField, MeshPartField, PresetEditorAction, PresetEditorButton, PresetEditorFieldButton,
-    PresetEditorFieldText, PresetEditorSection, PresetField,
+    PresetEditorFieldText, PresetEditorSection, PresetField, PresetNumericField,
 };
 
 const FORM_CONTROL_HEIGHT: f32 = 24.0;
@@ -51,7 +51,6 @@ pub(super) fn spawn_button(
     active: bool,
 ) -> Entity {
     let navigation = kind == PresetButtonKind::Navigation;
-    let emphasized = kind == PresetButtonKind::Primary || active;
     parent
         .spawn((
             InteractionButton,
@@ -73,14 +72,14 @@ pub(super) fn spawn_button(
                 border_radius: BorderRadius::all(Val::Px(if navigation { 0.0 } else { 3.0 })),
                 ..default()
             },
-            BackgroundColor(if emphasized {
+            BackgroundColor(if active {
                 colors::SELECT_BG
             } else if navigation {
                 Color::NONE
             } else {
                 colors::BUTTON_DEV_SMALL_NORMAL
             }),
-            BorderColor::all(if emphasized {
+            BorderColor::all(if active {
                 colors::COPPER_BORDER
             } else if navigation {
                 Color::NONE
@@ -195,7 +194,7 @@ pub(super) fn is_asset_path(field: PresetField) -> bool {
     )
 }
 
-/// 普通字段采用标签/值同行；路径镜像单独换行，资产动作保留原明确采用入口。
+/// 草本和模型的所有数字共用滑动数值框；名称与路径继续使用官方文字输入。
 pub(super) fn spawn_field(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -203,9 +202,32 @@ pub(super) fn spawn_field(
     label: &str,
     field: PresetField,
 ) {
+    if !field.accepts_text() {
+        let Some(mut options) = numeric_field(descriptor, field, label) else { return; };
+        options.style.height = FORM_CONTROL_HEIGHT;
+        // 完整 64 位十进制值可能有 20 位，给种子和预算保留一整行的展示宽度。
+        let wide = matches!(field, PresetField::Seed | PresetField::MeshPart { field: MeshPartField::DerivationBudget, .. });
+        parent.spawn(field_column_node(wide)).with_children(|column| {
+            spawn_row(column, |row| {
+                let root = spawn_localized_numeric_scrub_field(row, PresetNumericField(field), font.clone(), options);
+                row.commands().entity(root).entry::<Node>().and_modify(move |mut node| {
+                    node.min_width = px(0.0);
+                    node.max_width = percent(100);
+                    node.flex_basis = px(if wide { 200.0 } else { 160.0 });
+                    node.flex_grow = 1.0;
+                    node.flex_shrink = 1.0;
+                });
+                if field == PresetField::Seed {
+                    spawn_button(row, font, "自动", PresetEditorAction::ResetSeed,
+                        PresetButtonKind::Ordinary, descriptor.seed.is_none());
+                }
+            });
+        });
+        return;
+    }
     let value = field_value(descriptor, field).unwrap_or_else(|_| "—".to_owned());
     parent
-        .spawn(field_column_node(field.accepts_text()))
+        .spawn(field_column_node(true))
         .with_children(|column| {
             column.spawn(Node { width: Val::Percent(100.0), min_width: Val::Px(0.0),
                 align_items: AlignItems::Center, column_gap: Val::Px(ui_metrics::GAP), ..default() })
@@ -225,31 +247,24 @@ pub(super) fn spawn_field(
                     FocusPolicy::Block,
                 ))
                 .with_children(|control| {
-                    if field.accepts_text() {
-                        control.spawn((
-                            PresetEditorFieldText(field),
-                            super::super::interaction::text_bundle(&value, field),
-                            TextLayout::no_wrap(),
-                            Node {
-                                width: Val::Percent(100.0),
-                                ..default()
-                            }, // 官方单行测量提供真实行高，父值框居中整行；撑满框高会让字和光标贴顶。
-                            text_font(font, 11.0),
-                            TextColor(colors::TEXT_VALUE),
-                            FocusPolicy::Block,
-                        )); // 原官方实体继续负责中文、选区、光标和横滚，不另造隐藏输入代理。
-                    } else {
-                        control.spawn((
-                            PresetEditorFieldText(field),
-                            Text::new(&value),
-                            text_font(font, 11.0),
-                            TextColor(colors::TEXT_VALUE),
-                            TextLayout::no_wrap(),
-                            FocusPolicy::Pass,
-                        )); // 保留原数值缓冲、解析和提交键位。
-                    }
+                    control.spawn((
+                        PresetEditorFieldText(field),
+                        super::super::interaction::text_bundle(&value, field),
+                        TextLayout::no_wrap(),
+                        Node {
+                            width: Val::Percent(100.0),
+                            ..default()
+                        }, // 官方单行测量提供真实行高，父值框居中整行；撑满框高会让字和光标贴顶。
+                        text_font(font, 11.0),
+                        TextColor(colors::TEXT_VALUE),
+                        FocusPolicy::Block,
+                    )); // 原官方实体继续负责中文、选区、光标和横滚。
                 });
                 super::super::asset_reference::spawn_field_actions(row, font, field);
+                if field == PresetField::Seed {
+                    spawn_button(row, font, "自动", PresetEditorAction::ResetSeed,
+                        PresetButtonKind::Ordinary, descriptor.seed.is_none());
+                }
                 });
             });
             if is_asset_path(field) {

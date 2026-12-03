@@ -2,14 +2,6 @@
 
 use super::*; // 子模块直接验证生产输入辅助函数，不复制另一套字符规则。
 
-#[test] // 数值输入只保留既有Rust数字字符，不接受路径或中文。
-fn numeric_input_keeps_the_existing_ascii_grammar() {
-    // 备注功能不得改变任何数值字段。
-    let mut value = String::new(); // 模拟一个尚未提交的普通数值缓冲。
-    push_number(&mut value, "-1.25e+2米abc"); // 混合输入只取合法数字语法字符。
-    assert_eq!(value, "-1.25e+2"); // 原有指数、符号和小数支持完整保留。
-} // 数值分流回归完成。
-
 #[test] // 原生焦点本帧已经切走时仍必须提交旧实体的最后一次官方编辑。
 fn switching_fields_reads_the_previous_official_value_before_commit() {
     // 不启动窗口或读取剪贴板。

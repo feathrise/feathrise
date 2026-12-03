@@ -67,6 +67,16 @@ pub(crate) fn window_event(world: &mut World, event: impl Message + Clone + Into
     world.write_message(event);
 }
 
+/// 使用已绑定当前标签的正式顶栏按钮，临时按钮会被公共工作区判作过期手势。
+pub(super) fn press_preset_save(world: &mut World) -> bool {
+    let save = world.query_filtered::<(Entity, &SceneEditorActionButton), Without<bevy::ui::InteractionDisabled>>()
+        .iter(world)
+        .find_map(|(entity, action)| (action.0 == EditorAction::Save && ui_visible(world, entity)).then_some(entity));
+    let Some(save) = save else { return false; };
+    world.entity_mut(save).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    true
+}
+
 /// 安装权限独立于可变阶段资源；resource_scope暂时借出Fixture时，嵌套原动作仍属同一验收。
 #[derive(Resource)]
 struct FixtureInstalled;

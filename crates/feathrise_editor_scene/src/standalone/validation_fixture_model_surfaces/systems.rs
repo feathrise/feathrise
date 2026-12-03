@@ -8,6 +8,7 @@ use crate::{
     },
     components::{EditorPlacedAsset, SceneEditorActionButton, SceneEditorViewport},
     resources::{SceneEditorState, SceneEditorViewportState},
+    standalone::validation_fixture::press_preset_save,
     types::{EditorAction, EditorTool, EditorView},
     ui::{
         gltf_browser::EditorGltfBrowserState,
@@ -414,8 +415,7 @@ fn step(world: &mut World, fixture: &mut Fixture) -> Result<(), String> {
             }
         }
         Phase::SavePreset => {
-            fixture.pulse = Some(preset_action(world, PresetEditorAction::Save));
-            fixture.next(Phase::WaitPresetSave);
+            if press_preset_save(world) { fixture.next(Phase::WaitPresetSave); }
         }
         Phase::WaitPresetSave => {
             let editor = world.resource::<VegetationPresetEditorState>();

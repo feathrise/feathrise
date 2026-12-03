@@ -3,21 +3,20 @@
 use bevy::prelude::*;
 use feathrise_scene_content::VegetationPresetRuntime;
 
-use super::super::components::{
-    PresetButtonKind, PresetDocumentBadge, PresetDocumentHeader, PresetEditorForm,
-};
+use super::super::components::{PresetDocumentBadge, PresetDocumentHeader, PresetEditorForm};
 use super::super::types::{
-    PresetDraft, PresetDraftMode, PresetEditorAction, PresetEditorSection, PresetEditorStatusText,
+    PresetDraft, PresetDraftMode, PresetEditorSection, PresetEditorStatusText,
     PresetReferenceOwner, PresetWorkspaceDynamicRoot, VegetationPresetEditorState,
 };
 use super::sections::spawn_section_body;
-use super::widgets::{spawn_button, spawn_row, spawn_section_nav, text_font};
+use super::widgets::{spawn_section_nav, text_font};
 use crate::ui::theme as colors;
 
 /// 状态区分资源操作、写盘和热采用；新建且尚未编辑也不能显示为“已保存”。
 pub(in super::super) fn draft_badge(
     draft: &PresetDraft,
     state: &VegetationPresetEditorState,
+    editing: bool,
 ) -> &'static str {
     if state.write_task.is_some() {
         "保存中…"
@@ -27,7 +26,7 @@ pub(in super::super) fn draft_badge(
         "资产引用处理中"
     } else if state.pending_inspection.is_some() || state.inspection_work.is_some() {
         "资产检查中…"
-    } else if state.active_field.is_some() {
+    } else if editing {
         "字段输入中"
     } else if matches!(draft.mode, PresetDraftMode::Create) {
         "新建 · 未保存"
@@ -76,40 +75,21 @@ pub(super) fn spawn_editor(
                     },
                 ))
                 .with_children(|header| {
-                    spawn_row(header, |row| {
-                        row.spawn((
-                            Text::new(&draft.descriptor.label),
-                            text_font(font, 18.0),
-                            TextColor(colors::TEXT_PRIMARY),
-                            TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-                            Node {
-                                flex_basis: Val::Px(260.0),
-                                flex_grow: 1.0,
-                                min_width: Val::Px(0.0),
-                                max_width: Val::Percent(100.0),
-                                ..default()
-                            },
-                        ));
-                        spawn_button(
-                            row,
-                            font,
-                            "保存预设",
-                            PresetEditorAction::Save,
-                            PresetButtonKind::Primary,
-                            false,
-                        );
-                        spawn_button(
-                            row,
-                            font,
-                            "关闭标签",
-                            PresetEditorAction::Cancel,
-                            PresetButtonKind::Ordinary,
-                            false,
-                        );
-                    });
+                    // 预设的名称和状态留在正文，保存与关闭使用工作区公共控件。
+                    header.spawn((
+                        Text::new(&draft.descriptor.label),
+                        text_font(font, 18.0),
+                        TextColor(colors::TEXT_PRIMARY),
+                        TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
+                        Node {
+                            width: Val::Percent(100.0),
+                            min_width: Val::Px(0.0),
+                            ..default()
+                        },
+                    ));
                     header.spawn((
                         PresetDocumentBadge,
-                        Text::new(draft_badge(draft, state)),
+                        Text::new(draft_badge(draft, state, state.active_field.is_some())),
                         text_font(font, 11.0),
                         TextColor(colors::TEXT_MUTED),
                     ));
