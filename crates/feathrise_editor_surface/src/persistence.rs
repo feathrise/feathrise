@@ -21,7 +21,7 @@ use super::types::{
 use crate::helpers::{
     Rgba8ArrayKind, commit_owned_files, encode_rgba8_array, safe_asset_path, workspace_asset_root,
 };
-use feathrise_editor_core::PresetWorkspaceState;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_surface_model::{host::SurfaceEditorHost, system_params::*};
 
 #[derive(Clone, Debug)]
@@ -35,7 +35,20 @@ enum SurfaceCatalogMutation {
     },
 }
 
-pub(super) fn start_upsert(
+/// 公共保存与工程保存全部通过这一个入口冻结地表文档，再交给原后台事务。
+pub(super) fn save_draft(
+    state: &mut SurfacePresetEditorState,
+    registry: Option<&SurfacePresetRegistry>,
+    tab: u64,
+) -> Result<(), String> {
+    let registry = registry.ok_or("PBR 地表预设目录尚未加载")?;
+    let draft = state.active_draft(PresetWorkspaceTab::Surface(tab)).ok_or("地表预设标签已关闭")?;
+    let mode = draft.mode.clone();
+    let descriptor = draft.descriptor.clone();
+    start_upsert(state, registry, &mode, descriptor, tab)
+}
+
+fn start_upsert(
     state: &mut SurfacePresetEditorState,
     registry: &SurfacePresetRegistry,
     mode: &SurfaceDraftMode,
@@ -537,13 +550,12 @@ pub(crate) fn poll_catalog_write(
         if editor.selected_preset() == Some(&adoption.preset_id) {
             editor.set_selected_preset(None);
         }
-    } else {
-        editor.set_selected_preset(Some(adoption.preset_id.clone()));
     }
     if let Some(tab_id) = adoption.tab_id
         && let Some(saved) = registry.resolve(&adoption.preset_id).cloned()
         && let Some(draft) = state.draft_mut(tab_id)
     {
+        // 保存预设只更新库中的定义。画笔继续使用原作者层及其预设 ID。
         draft.mode = SurfaceDraftMode::Edit {
             original_id: saved.id.clone(),
         };

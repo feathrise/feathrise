@@ -6,7 +6,6 @@ use bevy::prelude::*;
 pub enum SurfaceButtonKind {
     #[default]
     Ordinary,
-    Primary,
     Navigation,
 }
 
@@ -21,6 +20,10 @@ pub struct SurfaceEditorNavigation;
 
 #[derive(Component)]
 pub struct SurfaceEditorForm;
+
+/// 公共数值框的提交归属到创建该控件的标签和作者字段。
+#[derive(Component)]
+pub struct SurfaceNumericInput(pub u64, pub SurfacePresetField);
 
 use super::types::*;
 

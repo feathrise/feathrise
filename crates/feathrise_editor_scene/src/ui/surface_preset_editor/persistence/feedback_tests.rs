@@ -1,4 +1,5 @@
 //! 地表保存反馈仅适配原目录采用门；注入纯结果，不写正式目录或纹理数组。
+//! 夹具装载生产业务适配，资产服务器由公共回执夹具提供。
 
 use super::*;
 use bevy::prelude::*;
@@ -13,7 +14,7 @@ use bevy::ecs::system::RunSystemOnce;
 #[test]
 fn feedback_keeps_disk_publication_pending_and_observes_adoption_failure_without_releasing_gate() {
     let mut app = asset_app();
-    app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
+    app.insert_resource(feathrise_editor_surface::extension());
     let catalog: SurfacePresetCatalogAsset = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/surface_presets.surface_presets.json"
@@ -73,9 +74,12 @@ fn feedback_keeps_disk_publication_pending_and_observes_adoption_failure_without
         registry.revision = 2;
         registry.last_error = None;
     }
-    app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .selected_scene_id = Some(feathrise_scene_content::SceneId::parse("MAP-another").unwrap());
+    {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.selected_scene_id = Some(feathrise_scene_content::SceneId::parse("MAP-another").unwrap());
+        editor.surface_selected_preset_id = Some("other-brush-preset".into());
+        editor.selected_surface_layer = 2;
+    }
     app.world_mut().run_system_once(poll_catalog_write).unwrap();
     let editor = app.world().resource::<SceneEditorState>();
     let receipt = editor.status_results[slot].as_ref().unwrap();
@@ -83,6 +87,8 @@ fn feedback_keeps_disk_publication_pending_and_observes_adoption_failure_without
     assert_eq!(receipt.target.id, target.id);
     assert_eq!(receipt.target.label.as_ref(), "冻结地表名称");
     assert!(editor.dirty);
+    assert_eq!(editor.surface_selected_preset_id.as_deref(), Some("other-brush-preset"));
+    assert_eq!(editor.selected_surface_layer, 2);
     assert_eq!(snapshot(&mut app).0, "已完成");
     assert!(
         app.world()
@@ -114,7 +120,7 @@ fn feedback_keeps_disk_publication_pending_and_observes_adoption_failure_without
 #[test]
 fn feedback_reports_original_target_mismatch_and_does_not_classify_preset_delete_as_save() {
     let mut app = asset_app();
-    app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
+    app.insert_resource(feathrise_editor_surface::extension());
     app.world_mut()
         .resource_mut::<SurfacePresetRegistry>()
         .revision = 2;

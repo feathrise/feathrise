@@ -1,6 +1,7 @@
 //! BSN静态按钮的一帧结构化动作分派。
 
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_surface_model::types::SaveSurfacePreset;
 use bevy::ecs::system::SystemParam;
 use bevy::input_focus::{FocusCause, InputFocus}; // 新建场景名称点击立即交给真实官方文本实体。
 use bevy::prelude::*; // 按钮交互、资源与资产集合。
@@ -39,6 +40,7 @@ pub(crate) struct EditorButtonInputGuard<'w> {
     availability: EditorActionInputs<'w>,
     weight_commands: Option<ResMut<'w, Messages<RequestWeightCommand>>>,
     document_commands: Option<ResMut<'w, Messages<RequestDocumentCommand>>>,
+    surface_commands: Option<ResMut<'w, Messages<SaveSurfacePreset>>>,
     sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
@@ -117,6 +119,12 @@ pub(crate) fn handle_editor_action_buttons(
                 .snapshot(&editor, input_guard.viewport.as_deref());
             if availability.reason(button.0).is_some() {
                 continue;
+            }
+            if let Some(request) = availability.surface_save_request(button.0) {
+                if let Some(requests) = input_guard.surface_commands.as_deref_mut() {
+                    requests.write(request);
+                }
+                continue; // 公共保存写入活动预设，不能同时请求保存隐藏的地图。
             }
             if availability.uses_document_context(button.0) {
                 input_guard.availability.send_document_command(

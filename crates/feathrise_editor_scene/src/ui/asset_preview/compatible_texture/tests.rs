@@ -2,7 +2,7 @@
 
 use super::*;
 use bevy::{ecs::system::RunSystemOnce, image::{ImageCompareFunction, ImageSamplerDescriptor},
-    render::render_resource::TextureViewDescriptor};
+    render::render_resource::{TextureViewDescriptor, TextureViewDimension}};
 use crate::ui::asset_preview::{presentation::sync_asset_preview_presentation, types::*};
 
 fn source(format: TextureFormat, width: u32, height: u32, data: Vec<u8>) -> Image {

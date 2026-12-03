@@ -1,5 +1,6 @@
 //! PBR 地表预设的草稿、动作、任务结果与固定回显缓存，不定义 ECS 组件或资源。
 
+use bevy::prelude::Message;
 use feathrise_scene_content::SurfacePresetDescriptor;
 
 #[derive(Default)]
@@ -47,22 +48,23 @@ pub struct SurfaceTab {
     pub id: u64,
     pub draft: SurfaceDraft,
     pub section: SurfaceSection, // 分区属于文档会话，不参与脏标记、目录或场景保存。
+    pub preview_grid_visible: bool, // 平铺示意的格线只影响当前标签。
     pub close_confirmation: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SurfaceSection {
-    #[default]
     Textures,
     Material,
+    #[default]
     Mapping,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfacePresetField {
     Label,
-    BaseColor(usize),
     TileMeters,
+    BaseColor(usize),
     NormalStrength,
     HeightBlendStrength,
     Roughness,
@@ -71,8 +73,12 @@ pub enum SurfacePresetField {
 }
 
 impl SurfacePresetField {
-    pub const fn accepts_text(self) -> bool {
-        matches!(self, Self::Label)
+    pub const fn section(self) -> SurfaceSection {
+        match self {
+            Self::Label => SurfaceSection::Textures,
+            Self::TileMeters | Self::HeightBlendStrength | Self::CraterResponse => SurfaceSection::Mapping,
+            _ => SurfaceSection::Material,
+        }
     }
 }
 
@@ -98,11 +104,13 @@ pub enum SurfacePresetAction {
     ClearTexture(SurfaceTextureField),
     ToggleNormalY,
     CycleProjection,
-    ShrinkTexture,
-    EnlargeTexture,
-    Save,
+    TogglePreviewGrid,
     Cancel,
 }
+
+/// 公共工具栏冻结按下时的标签身份，地表在本帧字段收口后核对活动标签。
+#[derive(Message)]
+pub struct SaveSurfacePreset(pub u64);
 
 #[derive(Debug)]
 pub struct SurfaceCatalogWriteResult {

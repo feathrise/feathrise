@@ -18,6 +18,7 @@ pub use dialog::EditorDialogBackdrop;
 pub mod theme; // 三套可选主题只作用于显式所属的编辑器绘制项。
 pub use theme::{EditorCodeSurface, EditorLiteralColor, EditorNoButtonBackground, EditorPalette, EditorThemePlugin, EditorThemeRoot};
 pub mod helpers;
+pub mod image_preview;
 pub use feathrise_ui_widgets::types;
 pub mod widgets;
 pub mod workspace_tabs; // 预设分库共用原有中央标签布局与互斥命中区。

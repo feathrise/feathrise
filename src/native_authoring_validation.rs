@@ -3,6 +3,8 @@
 use feathrise_editor_ui::UiInteraction;
 #[path = "native_authoring_validation_domains.rs"]
 mod domains;
+#[cfg(feature = "validation")]
+mod layout;
 mod resources;
 mod types;
 
@@ -14,6 +16,8 @@ pub(crate) use types::{AuthoringReport, PresetProof};
 pub(super) use types::{Domain, Pulse};
 
 use bevy::prelude::*;
+#[cfg(feature = "validation")]
+use feathrise_editor_scene::game_authoring::scene_api::validation as scene_validation;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -21,6 +25,24 @@ use std::{
 
 pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf) {
     let edit = std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHORING").as_deref() == Ok("1");
+    #[cfg(feature = "validation")]
+    let surface_layer_startup = std::env::var("FEATHRISE_SURFACE_LAYER_STARTUP_VALIDATION").as_deref() == Ok("1");
+    #[cfg(not(feature = "validation"))]
+    let surface_layer_startup = false;
+    #[cfg(feature = "validation")]
+    let (layout_capture, layout_error) = if surface_layer_startup {
+        (None, layout::owned_output_directory(&project_root).err())
+    } else if edit && std::env::var(layout::ENABLED).as_deref() == Ok("1") {
+        match layout::LayoutCapture::from_env(&project_root) {
+            Ok(capture) => (Some(capture), None),
+            Err(error) => (None, Some(error)),
+        }
+    } else {
+        (None, None)
+    };
+    #[cfg(not(feature = "validation"))]
+    let layout_error = None;
+    let phase = if layout_error.is_some() { Phase::Failed } else { Phase::Waiting };
     let marker = project_root
         .file_name()
         .unwrap_or_default()
@@ -29,8 +51,14 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     app.insert_resource(NativeAuthoringValidation {
         report: AuthoringReport {
             schema: 2,
-            scope: "ordinary_surface_text_edit_save_close_reopen",
-            mode: if edit {
+            scope: if surface_layer_startup {
+                "surface_author_layer_first_open_without_viewport_selection"
+            } else {
+                "ordinary_surface_text_edit_save_close_reopen"
+            },
+            mode: if surface_layer_startup {
+                "ordinary_surface_startup_observation"
+            } else if edit {
                 "ordinary_surface_edit_save_close"
             } else {
                 "ordinary_surface_catalog_reopen_observation"
@@ -38,23 +66,48 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
             project_root,
             asset_root,
             complete: false,
-            error: None,
+            error: layout_error,
+            brush_radius_before: None,
+            brush_radius_after: None,
+            #[cfg(feature = "validation")]
+            surface_layer_startup: None,
+            #[cfg(feature = "validation")]
+            layout_captures: Vec::new(),
+            #[cfg(feature = "validation")]
+            preview_repeats_during_enlarge: None,
             presets: Vec::new(),
         },
         edit,
         marker,
-        phase: Phase::Waiting,
+        phase,
         index: 0,
         tab: None,
         pulse: None,
+        #[cfg(feature = "validation")]
+        tile_gesture: None,
+        #[cfg(feature = "validation")]
+        layout_capture,
         started: Instant::now(),
         phase_frames: 0,
     });
+    #[cfg(feature = "validation")]
+    if edit {
+        app.add_systems(
+            First,
+            drive_tile_gesture
+                .after(bevy::ecs::message::MessageUpdateSystems)
+                .before(bevy::picking::PickingSystems::Input),
+        );
+    }
 }
 
 impl NativeAuthoringValidation {
     pub(crate) fn report(&self) -> &AuthoringReport {
         &self.report
+    }
+    #[cfg(feature = "validation")]
+    pub(crate) fn checks_surface_layer_startup(&self) -> bool {
+        self.report.mode == "ordinary_surface_startup_observation"
     }
     fn advance(&mut self, phase: Phase) {
         self.phase = phase;
@@ -66,8 +119,46 @@ impl NativeAuthoringValidation {
     }
 }
 
+#[cfg(feature = "validation")]
+fn drive_tile_gesture(world: &mut World) {
+    world.resource_scope(|world, mut fixture: Mut<NativeAuthoringValidation>| {
+        let fixture = &mut *fixture;
+        let Some(gesture) = fixture.tile_gesture.as_mut() else {
+            return;
+        };
+        if fixture.phase == Phase::WaitEnlarge && fixture.layout_capture.is_some() && gesture.release_pending() {
+            // 在左键松开、草稿提交之前读取已绘预览，证明使用的是正在拖动的候选米数。
+            let expected = 8.0 / (fixture.report.presets[fixture.index].tile_meters_before * 2.0);
+            let displayed = layout::active_preview_repeats(world);
+            fixture.report.preview_repeats_during_enlarge = displayed;
+            if !displayed.is_some_and(|value| (value - expected).abs() < 0.006) {
+                fixture.fail(format!("拖动期间地表预览仍未更新，预期每边 {expected:.2} 次，实际 {displayed:?}"));
+                return;
+            }
+        }
+        // 与原数字验收一致，每帧只投递一个边沿，读到真实捕获与拖动回显后才继续。
+        match gesture.advance(world) {
+            Ok(true) => fixture.tile_gesture = None,
+            Ok(false) => {}
+            Err(error) => {
+                fixture.tile_gesture = None;
+                let phase = fixture.phase;
+                fixture.fail(format!("阶段{phase:?}：{error}"));
+            }
+        }
+    });
+}
+
+#[cfg(feature = "validation")]
+fn pulse_existing_button(world: &mut World, fixture: &mut NativeAuthoringValidation, entity: Entity) {
+    world.entity_mut(entity).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    fixture.pulse = Some(Pulse { entity, synthetic: false });
+}
+
+#[cfg(feature = "validation")]
 /// 与原场景夹具串行：保存交接后才编辑普通地表，全部IO仍使用生产后台事务。
 pub(crate) fn drive(world: &mut World, start: bool) {
+    const EXACT_METERS: f32 = 6.25;
     world.resource_scope(|world, mut fixture: Mut<NativeAuthoringValidation>| {
         if let Some(pulse) = fixture.pulse.take() {
             if pulse.synthetic {
@@ -88,6 +179,13 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             }
             // 只有首次进入依赖场景就绪；预设页按原行为暂停场景相机，后续不能以该相机门挂住自己。
             fixture.started = Instant::now();
+            if fixture.checks_surface_layer_startup() {
+                match scene_validation::check_surface_startup_before_open(world) {
+                    Ok(()) => fixture.advance(Phase::OpenSculptModule),
+                    Err(error) => fixture.fail(error),
+                }
+                return;
+            }
             let mut presets = Vec::with_capacity(Domain::ALL.len());
             for domain in Domain::ALL {
                 match domains::catalog(world, domain) {
@@ -96,6 +194,11 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         stable_id: fact.id,
                         name_before: fact.name.clone(),
                         name_after: fact.name,
+                        tile_meters_before: fact.tile_meters,
+                        tile_meters_after: fact.tile_meters,
+                        tile_meters_enlarged: None,
+                        tile_meters_shrunk: None,
+                        tile_scrub_sensitivity: None,
                         expected_name: fixture
                             .edit
                             .then(|| format!("作者验收·{}·{}", fixture.marker, domain.label())),
@@ -117,7 +220,7 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             }
             fixture.report.presets = presets;
             if fixture.edit {
-                fixture.advance(Phase::Select);
+                fixture.advance(Phase::OpenSculptModule);
             } else {
                 fixture.report.complete = true;
                 fixture.advance(Phase::Complete);
@@ -135,6 +238,34 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             ));
             return;
         }
+        if fixture.phase == Phase::OpenSculptModule {
+            if !domains::input_blocked(world) && let Some(entity) = scene_validation::sculpt_module_button(world) {
+                pulse_existing_button(world, &mut fixture, entity);
+                fixture.advance(Phase::OpenSurfaceBrush);
+            }
+            return;
+        }
+        if fixture.checks_surface_layer_startup() {
+            match fixture.phase {
+                Phase::OpenSurfaceBrush => {
+                    if !domains::input_blocked(world) && let Some(entity) = scene_validation::surface_page_button(world) {
+                        pulse_existing_button(world, &mut fixture, entity);
+                        fixture.advance(Phase::WaitSurfaceLayers);
+                    }
+                }
+                Phase::WaitSurfaceLayers => match scene_validation::observe_surface_startup(world) {
+                    Ok(Some(proof)) => {
+                        fixture.report.surface_layer_startup = Some(proof);
+                        fixture.report.complete = true;
+                        fixture.advance(Phase::Complete);
+                    }
+                    Ok(None) => {}
+                    Err(error) => fixture.fail(error),
+                },
+                _ => {}
+            }
+            return;
+        }
         let domain = Domain::ALL[fixture.index];
         let id = fixture.report.presets[fixture.index].stable_id.clone();
         let expected = fixture.report.presets[fixture.index]
@@ -143,6 +274,46 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             .expect("编辑模式冻结预期名称");
         let step = (|| -> Result<(), String> {
             match fixture.phase {
+                Phase::OpenSurfaceBrush => {
+                    if !domains::input_blocked(world)
+                        && let Some(entity) = scene_validation::press_surface_brush_mode(world)?
+                    {
+                        fixture.pulse = Some(Pulse {
+                            entity,
+                            synthetic: false,
+                        });
+                        fixture.advance(Phase::WaitBrushField);
+                    }
+                }
+                Phase::WaitBrushField => {
+                    if let Some((field, radius)) = scene_validation::surface_brush_radius(world)
+                        && let Some(gesture) =
+                            domains::TileGesture::for_field(world, field, MouseButton::Left, 96.0)
+                    {
+                        fixture.report.brush_radius_before = Some(radius);
+                        fixture.tile_gesture = Some(gesture);
+                        fixture.advance(Phase::WaitBrushRadius);
+                    }
+                }
+                Phase::WaitBrushRadius => {
+                    if fixture.tile_gesture.is_some() {
+                        return Ok(());
+                    }
+                    let (field, radius) = scene_validation::surface_brush_radius(world)
+                        .ok_or("笔刷滑块松开后地表工具已退回选择模式")?;
+                    let before = fixture.report.brush_radius_before.ok_or("笔刷半径缺少按下前快照")?;
+                    let displayed = world
+                        .get::<feathrise_editor_ui::NumericInputValue>(field)
+                        .and_then(|value| value.0.as_f32());
+                    // 地表落笔使用场景工具的实际半径，拖动后必须与共享控件一致。
+                    if radius <= before || displayed != Some(radius) {
+                        return Err(format!(
+                            "笔刷大小未写入实际绘制半径，初始 {before}，实际 {radius}，滑块 {displayed:?}"
+                        ));
+                    }
+                    fixture.report.brush_radius_after = Some(radius);
+                    fixture.advance(Phase::Select);
+                }
                 Phase::Select => {
                     if domains::input_blocked(world) {
                         return Ok(());
@@ -161,18 +332,82 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                 }
                 Phase::WaitOpen => {
                     if let Some(tab) = domains::tab(world, domain, &id)
-                        && let Some(pulse) = domains::enlarge_texture(world)
+                        && let Some(gesture) = domains::TileGesture::new(world, tab.id, MouseButton::Left, 96.0)
                     {
+                        let fixture = &mut *fixture;
+                        if let Some(capture) = fixture.layout_capture.as_mut()
+                            && !capture.drive(world, &mut fixture.report.layout_captures)?
+                        {
+                            return Ok(());
+                        }
                         fixture.tab = Some(tab.id);
+                        fixture.tile_gesture = Some(gesture);
                         let index = fixture.index;
                         fixture.report.presets[index].author_revision_before = tab.revision;
-                        fixture.pulse = Some(pulse);
+                        fixture.advance(Phase::WaitEnlarge);
+                    }
+                }
+                Phase::WaitEnlarge | Phase::WaitShrink | Phase::WaitSensitivity => {
+                    if fixture.tile_gesture.is_some() {
+                        return Ok(());
+                    }
+                    let tab = domains::tab(world, domain, &id).ok_or("平铺尺寸标签已关闭")?;
+                    let baseline = fixture.report.presets[fixture.index].tile_meters_before;
+                    let (expected_meters, button, delta, next) = match fixture.phase {
+                        Phase::WaitEnlarge => (baseline * 2.0, MouseButton::Left, -96.0, Phase::WaitShrink),
+                        Phase::WaitShrink => (baseline, MouseButton::Right, 48.0, Phase::WaitSensitivity),
+                        _ => (baseline, MouseButton::Left, 0.0, Phase::WaitTileFocus),
+                    };
+                    let tolerance = 0.001;
+                    if (tab.tile_meters - expected_meters).abs() > tolerance {
+                        return Err(format!(
+                            "滑块松开后草稿未采用预期米数，预期 {expected_meters}，实际 {}",
+                            tab.tile_meters
+                        ));
+                    }
+                    let Some(gesture) = domains::TileGesture::new(world, tab.id, button, delta) else {
+                        return Ok(()); // 松开导致正文重建，等复用后的字段完成实际布局。
+                    };
+                    let fixture = &mut *fixture;
+                    if fixture.phase == Phase::WaitEnlarge
+                        && let Some(capture) = fixture.layout_capture.as_mut()
+                        && !capture.capture_enlarged(
+                            world,
+                            &mut fixture.report.layout_captures,
+                            8.0 / expected_meters,
+                        )?
+                    {
+                        return Ok(());
+                    }
+                    let phase = fixture.phase;
+                    let index = fixture.index;
+                    let proof = &mut fixture.report.presets[index];
+                    match phase {
+                        Phase::WaitEnlarge => proof.tile_meters_enlarged = Some(tab.tile_meters),
+                        Phase::WaitShrink => proof.tile_meters_shrunk = Some(tab.tile_meters),
+                        _ => {
+                            let sensitivity = gesture.sensitivity();
+                            if (sensitivity - 2.0).abs() >= 0.0001 {
+                                return Err(format!(
+                                    "右拖松开后滑块灵敏度未正确提交，预期 2.0，实际 {sensitivity}"
+                                ));
+                            }
+                            proof.tile_scrub_sensitivity = Some(sensitivity);
+                        }
+                    }
+                    fixture.tile_gesture = Some(gesture);
+                    fixture.advance(next);
+                }
+                Phase::WaitTileFocus => {
+                    if fixture.tile_gesture.is_none() {
+                        domains::submit_tile_meters(world, fixture.tab.unwrap(), EXACT_METERS)?;
                         fixture.advance(Phase::WaitTextureScale);
                     }
                 }
                 Phase::WaitTextureScale => {
-                    if let Some(pulse) =
-                        domains::open_textures_after_scale(world, fixture.tab.unwrap())
+                    if domains::tab(world, domain, &id)
+                        .is_some_and(|tab| tab.tile_meters == EXACT_METERS)
+                        && let Some(pulse) = domains::open_textures(world)
                     {
                         fixture.pulse = Some(pulse);
                         fixture.advance(Phase::Text);
@@ -221,9 +456,12 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         domains::tab(world, domain, &id).ok_or("保存中的原预设草稿意外关闭")?;
                     let fact = domains::catalog(world, domain)?.ok_or("保存期间原目录尚未就绪")?;
                     let index = fixture.index;
-                    if save_confirmed(&fixture.report.presets[index], &tab, &fact, &expected) {
+                    if fact.tile_meters == EXACT_METERS
+                        && save_confirmed(&fixture.report.presets[index], &tab, &fact, &expected)
+                    {
                         let proof = &mut fixture.report.presets[index];
                         proof.name_after = fact.name;
+                        proof.tile_meters_after = fact.tile_meters;
                         proof.catalog_hash_after = fact.hash;
                         proof.write_confirmed = true;
                         fixture.advance(Phase::Close);
@@ -236,11 +474,12 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                     }
                 }
                 Phase::Close => {
-                    if domains::input_blocked(world) {
-                        return Ok(());
+                    if !domains::input_blocked(world)
+                        && let Some(pulse) = domains::close(world, domain)
+                    {
+                        fixture.pulse = Some(pulse);
+                        fixture.advance(Phase::WaitClose);
                     }
-                    fixture.pulse = Some(domains::close(world, domain, fixture.tab.unwrap()));
-                    fixture.advance(Phase::WaitClose);
                 }
                 Phase::WaitClose => {
                     if domains::tab(world, domain, &id).is_none() {
@@ -277,6 +516,7 @@ fn save_confirmed(
         && !tab.writing
         && tab.name == expected
         && fact.name == expected
+        && tab.tile_meters == fact.tile_meters
         && fact.id == proof.stable_id
         && fact.hash != proof.catalog_hash_before
         && tab.hash == fact.hash
@@ -295,6 +535,11 @@ mod tests {
             stable_id: "item".into(),
             name_before: "旧".into(),
             name_after: "新".into(),
+            tile_meters_before: 4.0,
+            tile_meters_after: 6.25,
+            tile_meters_enlarged: Some(8.0),
+            tile_meters_shrunk: Some(4.0),
+            tile_scrub_sensitivity: Some(2.0),
             expected_name: Some("新".into()),
             catalog_hash_before: "old".into(),
             catalog_hash_after: "old".into(),
@@ -308,6 +553,7 @@ mod tests {
         let mut tab = domains::TabFact {
             id: 1,
             name: "新".into(),
+            tile_meters: 6.25,
             hash: "new".into(),
             revision: 2,
             dirty: false,
@@ -316,6 +562,7 @@ mod tests {
         let mut fact = domains::CatalogFact {
             id: "item".into(),
             name: "新".into(),
+            tile_meters: 6.25,
             hash: "new".into(),
         };
         assert!(save_confirmed(&proof, &tab, &fact, "新"));

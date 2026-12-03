@@ -8,6 +8,7 @@ use crate::authoring::{
     DraftLoadTask, EditorAuthoringSession, PuddleAuthoringState, SurfaceBrushStroke,
     SurfaceLayerEditTask, TerrainExternalChangeState, TerrainPreviewState, WaterBrushStroke,
     WaterNetworkEditState, test_heightfield_draft,
+    terrain_documents::TerrainDocumentTask,
 };
 use crate::components::{
     SceneEditorActionButton, SceneEditorRightPanelScroll, SceneEditorPane, SceneEditorSurfaceText,
@@ -19,6 +20,7 @@ use crate::resources::{
 use crate::types::{EditorAction, EditorTool, EditorView};
 use crate::ui::courtyard::CourtyardUiState;
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
+use crate::ui::terrain_objects::TerrainObjectsEditorState;
 use crate::ui::text_input::EditorTextInputGuard;
 use crate::ui::theme as colors;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
@@ -65,6 +67,8 @@ fn page_with_shell(shell: bool) -> (App, Entity) {
         .init_resource::<SceneDeletionTask>()
         .init_resource::<EditorAssetCatalog>()
         .init_resource::<DraftLoadTask>()
+        .init_resource::<TerrainDocumentTask>()
+        .init_resource::<TerrainObjectsEditorState>()
         .init_resource::<SurfaceBrushStroke>()
         .init_resource::<SurfaceLayerEditTask>()
         .init_resource::<PuddleAuthoringState>()
@@ -421,6 +425,39 @@ fn stable_frames_do_not_rewrite_fixed_controls_or_feedback() {
         app.update();
     }
     assert_eq!(snapshot(app.world_mut()), before);
+}
+
+#[test]
+fn surface_open_only_prepares_the_single_scene_canvas_once() {
+    for count in [0, 1, 2] {
+        let (mut app, _) = page();
+        let scene_id = {
+            let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+            let draft = session.draft.as_mut().unwrap();
+            let ground = draft.manifest.terrain_objects_for_edit()[0].clone();
+            draft.manifest.terrains = Some((0..count).map(|index| {
+                let mut ground = ground.clone();
+                ground.id = feathrise_scene_content::TerrainId::parse(&format!("ground-{index}")).unwrap();
+                ground.surface_path = Some(format!("scenes/EDGE-TEST/ground-{index}/surface.scene_surface.json"));
+                ground
+            }).collect());
+            draft.scene_id.clone()
+        };
+        app.world_mut().resource_mut::<TerrainObjectsEditorState>().scene_id = Some(scene_id);
+        assert!(app.world().resource::<TerrainDocumentTask>().requested.is_none());
+        press(&mut app, "地表");
+        let request = app.world_mut().resource_mut::<TerrainDocumentTask>().requested.take();
+        assert_eq!(request.as_ref().map(|id| id.as_str()), (count == 1).then_some("ground-0"));
+        assert_eq!(app.world().resource::<ViewportModeState>().mode, ViewportMode::Select);
+        assert!(!app.world().resource::<SceneEditorState>().dirty);
+
+        // 同一页清除当前网格后，显式取消必须保留到下次打开。
+        let mut selection = app.world_mut().resource_mut::<TerrainObjectsEditorState>();
+        selection.selected = None;
+        selection.selected_index = None;
+        app.update();
+        assert!(app.world().resource::<TerrainDocumentTask>().requested.is_none());
+    }
 }
 
 #[test]

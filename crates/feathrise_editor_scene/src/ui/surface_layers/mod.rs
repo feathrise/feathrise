@@ -16,6 +16,31 @@ use bevy::prelude::*; // 插件按现有编辑器阶段安装系统。
 pub(crate) use helpers::{layer_display_label, selected_index}; // 状态卡与作者列表共享真实名称和高亮选择。
 pub(crate) use scene::surface_authoring_panel; // 侧栏通过独立入口构造作者列表。
 
+#[cfg(feature = "validation")]
+pub(crate) fn visible_layer_text(
+    world: &mut World,
+    scene: &feathrise_scene_content::SceneId,
+    revision: u64,
+    layer_id: &str,
+) -> Option<String> {
+    use components::{SurfaceLayerRow, SurfaceLayerRowText};
+    // 只证明真实布局中的一行已绑定本次画布，旧文字或隐藏行不能通过验收。
+    world
+        .query::<(&SurfaceLayerRow, &ComputedNode, &Children)>()
+        .iter(world)
+        .find_map(|(row, node, children)| {
+            let target = row.target.as_ref()?;
+            if node.is_empty() || target.scene_id != *scene || target.revision != revision || target.layer_id != layer_id {
+                return None;
+            }
+            children.iter().find_map(|child| {
+                world.get::<SurfaceLayerRowText>(child)?;
+                let text = world.get::<Text>(child)?;
+                (!text.as_str().is_empty()).then(|| text.0.clone())
+            })
+        })
+}
+
 /// 后台任务在保存之前采用，UI输入在统一撤销之前完成。
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<crate::authoring::SurfaceLayerEditTask>() // 场景删除与共享像素写侧物化只有一个后台槽。

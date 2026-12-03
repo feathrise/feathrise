@@ -1,6 +1,9 @@
 //! 地表工作台的真实字体布局、分区会话与输入/资源事务回归；不写正式目录或启动GPU。
 
-use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::{
+    NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted,
+    NumericInputScrubConfig, NumericInputValue, NumericValue, UiInteraction,
+};
 use super::{components::*, interaction, presentation, types::*, workspace};
 use crate::resources::SceneEditorState;
 use crate::ui::text_input::EditorTextInputGuard;
@@ -15,6 +18,8 @@ use bevy::ui::{
     ComputedUiRenderTargetInfo, ComputedUiTargetCamera, ui_layout_system, ui_surface::UiSurface,
     update::propagate_ui_target_cameras,
 };
+use feathrise_editor_surface::SurfaceTexturePreview;
+use feathrise_editor_surface_model::types::SaveSurfacePreset;
 use feathrise_scene_content::{SurfacePresetDescriptor, SurfaceProjection};
 
 const SECTIONS: [SurfaceSection; 3] = [
@@ -77,7 +82,8 @@ fn state(section: SurfaceSection, saved: bool) -> SurfacePresetEditorState {
 
 fn page(width: f32, scale: f32, dpi: f32, state: SurfacePresetEditorState) -> (App, Entity) {
     let mut app = App::new();
-    app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
+    // 这里验证真实文档的布局与反馈。贴图加载由原生窗口验收。
+    app.insert_resource(feathrise_editor_surface::extension());
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
@@ -183,7 +189,9 @@ pub(super) fn interaction_app(state: SurfacePresetEditorState) -> App {
             open: true,
             ..default()
         });
-    app.init_resource::<InputFocus>()
+    app.add_message::<NumericInputCommitted>()
+        .add_message::<SaveSurfacePreset>()
+        .init_resource::<InputFocus>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<crate::authoring::EditorAuthoringSession>()
         .init_resource::<crate::authoring::SurfaceBrushStroke>()
@@ -214,17 +222,39 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                 let author = serde_json::to_string(&state.tabs[0].draft.descriptor).unwrap();
                 let (mut app, host) = page(width, scale, dpi, state);
                 let world = app.world_mut();
-                let (form, node, computed) = world
-                    .query_filtered::<(Entity, &Node, &ComputedNode), With<SurfaceEditorForm>>()
+                let (form, parent, computed) = world
+                    .query_filtered::<(Entity, &ChildOf, &ComputedNode), With<SurfaceEditorForm>>()
                     .single(world)
                     .unwrap();
                 let form_width = computed.size().x;
-                assert_eq!(node.max_width, Val::Px(960.0));
-                assert!(
-                    form_width > 0.0
-                        && form_width <= width + 1.01
-                        && form_width <= 960.0 * scale * dpi + 1.01
+                let body = parent.parent();
+                assert_eq!(world.get::<Node>(body).unwrap().max_width, Val::Px(1040.0));
+                let body_width = world.get::<ComputedNode>(body).unwrap().size().x;
+                assert!(body_width <= width + 1.01 && body_width <= 1040.0 * scale * dpi + 1.01);
+                let (preview_parent, preview_node, preview_transform) = world
+                    .query_filtered::<(&ChildOf, &ComputedNode, &UiGlobalTransform), With<SurfaceTexturePreview>>()
+                    .single(world)
+                    .unwrap();
+                assert_eq!(preview_parent.parent(), body);
+                let form_bounds = Rect::from_center_size(
+                    world.get::<UiGlobalTransform>(form).unwrap().translation,
+                    world.get::<ComputedNode>(form).unwrap().size(),
                 );
+                let preview_bounds = Rect::from_center_size(preview_transform.translation, preview_node.size());
+                assert!(form_width > 0.0 && preview_bounds.width() > 0.0 && preview_bounds.height() > 0.0);
+                // 直接比较排版后的边界，覆盖宽窗的同顶边分栏与窄窗的同左沿堆叠。
+                if body_width >= (360.0 + 270.0 + 16.0) * scale * dpi - 1.0 {
+                    assert!(preview_bounds.min.x >= form_bounds.max.x - 1.01);
+                    assert!((preview_bounds.min.y - form_bounds.min.y).abs() <= 1.01);
+                } else {
+                    assert!(preview_bounds.min.y >= form_bounds.max.y - 1.01);
+                    assert!((preview_bounds.min.x - form_bounds.min.x).abs() <= 1.01);
+                }
+                let body_at = world.get::<UiGlobalTransform>(body).unwrap().translation.x;
+                for bounds in [form_bounds, preview_bounds] {
+                    assert!(bounds.min.x >= body_at - body_width * 0.5 - 1.01);
+                    assert!(bounds.max.x <= body_at + body_width * 0.5 + 1.01);
+                }
                 let header = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SurfaceDocumentHeader>>().single(world).unwrap();
                 let header_bottom = header.1.translation.y + header.0.size().y * 0.5;
                 let navigation = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SurfaceEditorNavigation>>().single(world).unwrap();
@@ -239,11 +269,14 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                 );
                 let host_at = world.get::<UiGlobalTransform>(host).unwrap().translation.x;
                 let host_width = world.get::<ComputedNode>(host).unwrap().size().x;
-                let mut fields = Vec::new();
+                let help_left = world
+                    .query::<(&feathrise_editor_ui::context_help::ContextHelpButton, &ComputedNode, &UiGlobalTransform)>()
+                    .iter(world)
+                    .find(|(button, _, _)| button.0 == "地表预设保存")
+                    .map(|(_, computed, transform)| transform.translation.x - computed.size().x * 0.5)
+                    .unwrap();
+                let mut actions = Vec::new();
                 let mut navigation_count = 0;
-                let mut primary_count = 0;
-                let mut textures = 0;
-                let mut scale_buttons = 0;
                 for (button, kind, computed, transform) in world
                     .query::<(
                         &SurfacePresetButton,
@@ -262,9 +295,13 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                         transform.translation.x + computed.size().x * 0.5
                             <= host_at + host_width * 0.5 + 1.01
                     );
+                    actions.push(button.0);
                     match button.0 {
+                        SurfacePresetAction::Cancel => {
+                            assert!(transform.translation.x + computed.size().x * 0.5 <= help_left + 1.01);
+                        }
                         SurfacePresetAction::Focus(field) => {
-                            fields.push(field);
+                            assert_eq!(field, SurfacePresetField::Label);
                             assert!(computed.size().x <= form_width + 1.01);
                             assert!(computed.size().y >= feathrise_editor_ui::metrics::CONTROL_HEIGHT * scale * dpi - 1.01);
                         }
@@ -272,19 +309,21 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                             navigation_count += 1;
                             assert_eq!(kind, Some(&SurfaceButtonKind::Navigation));
                         }
-                        SurfacePresetAction::Save => {
-                            primary_count += 1;
-                            assert_eq!(kind, Some(&SurfaceButtonKind::Primary));
-                        }
-                        SurfacePresetAction::ApplySelectedAsset(_) => textures += 1,
-                        SurfacePresetAction::ShrinkTexture | SurfacePresetAction::EnlargeTexture => {
-                            scale_buttons += 1;
-                        }
                         _ => {}
                     }
                 }
+                assert_eq!(navigation_count, 3);
+                assert!(actions.contains(&SurfacePresetAction::Cancel));
+                assert_eq!(actions.contains(&SurfacePresetAction::Focus(SurfacePresetField::Label)), section == SurfaceSection::Textures);
+                assert_eq!(actions.contains(&SurfacePresetAction::ToggleNormalY), section == SurfaceSection::Material);
+                assert_eq!(actions.contains(&SurfacePresetAction::CycleProjection), section == SurfaceSection::Mapping);
+                for channel in [SurfaceTextureField::BaseColor, SurfaceTextureField::Normal, SurfaceTextureField::ArmHeight] {
+                    for action in [SurfacePresetAction::ApplySelectedAsset(channel), SurfacePresetAction::ClearTexture(channel)] {
+                        assert_eq!(actions.contains(&action), section == SurfaceSection::Textures);
+                    }
+                }
                 let expected = match section {
-                    SurfaceSection::Textures => vec![SurfacePresetField::Label],
+                    SurfaceSection::Textures => vec![],
                     SurfaceSection::Material => vec![
                         SurfacePresetField::BaseColor(0),
                         SurfacePresetField::BaseColor(1),
@@ -300,24 +339,24 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                         SurfacePresetField::CraterResponse,
                     ],
                 };
-                assert_eq!(fields.len(), expected.len());
-                assert!(expected.iter().all(|field| fields.contains(field)));
-                assert_eq!(
-                    scale_buttons,
-                    if section == SurfaceSection::Mapping { 2 } else { 0 }
-                );
-                assert_eq!(
-                    (navigation_count, primary_count, textures),
-                    (
-                        3,
-                        1,
-                        if section == SurfaceSection::Textures {
-                            3
-                        } else {
-                            0
-                        }
-                    )
-                );
+                let mut numeric_inputs = world.query::<(
+                    &SurfaceNumericInput, &NumericInputScrubConfig, &NumericInputValue,
+                    &ComputedNode, &UiGlobalTransform,
+                )>();
+                let mut actual_fields = Vec::new();
+                for (owner, _, value, computed, transform) in numeric_inputs.iter(world) {
+                    assert_eq!(owner.0, 1);
+                    if owner.1 == SurfacePresetField::TileMeters {
+                        assert_eq!(value.0, NumericValue::F32(4.0));
+                    }
+                    actual_fields.push(owner.1);
+                    let half_width = computed.size().x * 0.5;
+                    assert!(half_width > 0.0);
+                    assert!(transform.translation.x - half_width >= form_bounds.min.x - 1.01);
+                    assert!(transform.translation.x + half_width <= form_bounds.max.x + 1.01);
+                }
+                assert_eq!(actual_fields.len(), expected.len());
+                assert!(expected.iter().all(|field| actual_fields.contains(field)));
                 let before: Vec<_> = world
                     .query_filtered::<Entity, With<SurfacePresetButton>>()
                     .iter(world)
@@ -346,6 +385,7 @@ fn three_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
 
 #[test]
 fn sections_are_per_document_and_do_not_change_author_data_or_start_work() {
+    assert_eq!(SurfaceSection::default(), SurfaceSection::Mapping);
     let mut state = state(SurfaceSection::Textures, true);
     let mut descriptor = state.tabs[0].draft.descriptor.clone();
     descriptor.id = "second-surface".into();
@@ -410,42 +450,149 @@ fn sections_are_per_document_and_do_not_change_author_data_or_start_work() {
 }
 
 #[test]
-fn texture_scale_buttons_use_the_active_preset_and_validate_pending_meters() {
+fn texture_scale_commits_only_valid_meters_for_the_owning_preset() {
     let mut state = state(SurfaceSection::Mapping, true);
     let mut other = state.tabs[0].draft.descriptor.clone();
     other.id = "other-surface".into();
-    state.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, other));
+    let other_tab = state.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, other));
+    state.tabs[1].section = SurfaceSection::Mapping;
     let mut app = interaction_app(state);
-
-    press(&mut app, SurfacePresetAction::EnlargeTexture);
-    let state = app.world().resource::<SurfacePresetEditorState>();
-    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 8.0);
-    assert_eq!(state.tabs[0].draft.baseline.tile_meters, 4.0);
-    assert_eq!(state.tabs[1].draft.descriptor.tile_meters, 4.0);
-    assert!(state.tabs[0].draft.dirty());
-    press(&mut app, SurfacePresetAction::ShrinkTexture);
-    let state = app.world().resource::<SurfacePresetEditorState>();
-    assert!(!state.tabs[0].draft.dirty());
-
-    {
-        let mut state = app.world_mut().resource_mut::<SurfacePresetEditorState>();
-        state.active_field = Some(SurfacePresetField::TileMeters);
-        state.input_buffer = "0".into();
+    let active = app.world_mut().spawn(SurfaceNumericInput(1, SurfacePresetField::TileMeters)).id();
+    let inactive = app.world_mut().spawn(SurfaceNumericInput(other_tab, SurfacePresetField::TileMeters)).id();
+    for (entity, meters, outcome, source, expected) in [
+        (active, 8.0, NumericInputCommitOutcome::Accepted, NumericInputCommitSource::Scrub, 8.0),
+        (inactive, 3.0, NumericInputCommitOutcome::Accepted, NumericInputCommitSource::Text, 8.0),
+        (active, 0.0, NumericInputCommitOutcome::Accepted, NumericInputCommitSource::Text, 8.0),
+        (active, 3.0, NumericInputCommitOutcome::Canceled, NumericInputCommitSource::Text, 8.0),
+        (active, 4.0, NumericInputCommitOutcome::Accepted, NumericInputCommitSource::Scrub, 4.0),
+        (active, 3.125, NumericInputCommitOutcome::Accepted, NumericInputCommitSource::Text, 3.125),
+        (active, 1e-7, NumericInputCommitOutcome::Accepted, NumericInputCommitSource::Text, 1e-7),
+    ] {
+        app.world_mut().write_message(NumericInputCommitted {
+            entity,
+            value: NumericValue::F32(meters),
+            outcome,
+            source,
+            changed: true,
+            edited: true,
+        });
+        app.update();
+        let state = app.world().resource::<SurfacePresetEditorState>();
+        assert_eq!(state.tabs[0].draft.descriptor.tile_meters, expected);
+        assert_eq!(state.tabs[0].draft.baseline.tile_meters, 4.0);
+        assert_eq!(state.tabs[1].draft.descriptor.tile_meters, 4.0);
+        assert_eq!(state.tabs[0].draft.dirty(), expected != 4.0);
+        assert!(!state.busy());
     }
-    press(&mut app, SurfacePresetAction::ShrinkTexture);
-    let state = app.world().resource::<SurfacePresetEditorState>();
-    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 4.0);
-    assert_eq!(state.active_field, Some(SurfacePresetField::TileMeters));
-
-    app.world_mut()
-        .resource_mut::<SurfacePresetEditorState>()
-        .input_buffer = "6".into();
-    press(&mut app, SurfacePresetAction::ShrinkTexture);
-    let state = app.world().resource::<SurfacePresetEditorState>();
-    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 3.0);
-    assert!(state.active_field.is_none());
-    assert!(!state.busy());
     assert!(!app.world().resource::<SceneEditorState>().dirty);
+}
+
+#[test]
+fn numeric_blur_keeps_the_pressed_section_alive_until_release() {
+    let mut app = interaction_app(state(SurfaceSection::Mapping, true));
+    app.init_resource::<ButtonInput<MouseButton>>();
+    let world = app.world_mut();
+    let field = world.spawn(SurfaceNumericInput(1, SurfacePresetField::TileMeters)).id();
+    let section = world.spawn((
+        SurfacePresetButton(SurfacePresetAction::Section(SurfaceSection::Material)),
+        feathrise_editor_ui::EditorButtonClick::default(),
+    )).id();
+    let revision = world.resource::<VegetationPresetEditorState>().ui_revision;
+    world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    world.write_message(NumericInputCommitted {
+        entity: field,
+        value: NumericValue::F32(6.25),
+        outcome: NumericInputCommitOutcome::Accepted,
+        source: NumericInputCommitSource::Text,
+        changed: true,
+        edited: true,
+    });
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(world.resource::<SurfacePresetEditorState>().tabs[0].draft.descriptor.tile_meters, 6.25);
+    // 公共点击绑定相同实体的按下和松开，正文换代必须等到松开再发生。
+    assert_eq!(world.resource::<VegetationPresetEditorState>().ui_revision, revision);
+    world.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    world.entity_mut(section).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    app.update();
+    assert_eq!(app.world().resource::<SurfacePresetEditorState>().tabs[0].section, SurfaceSection::Material);
+    assert!(app.world().resource::<VegetationPresetEditorState>().ui_revision > revision);
+}
+
+#[test]
+fn shared_save_targets_the_active_surface_and_waits_for_its_current_numeric_commit() {
+    use crate::{
+        components::SceneEditorActionButton,
+        types::EditorAction,
+        ui::actions::handle_editor_shortcuts,
+        workbench::WorkbenchHeaderItem,
+    };
+    use feathrise_editor_ui::EditorButtonClick;
+
+    let mut state = state(SurfaceSection::Mapping, true);
+    let mut other = state.tabs[0].draft.descriptor.clone();
+    other.id = "other-draft".into();
+    let other_tab = state.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, other));
+    let mut app = crate::ui::action_availability::test_editor_app(false);
+    app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin)
+        .insert_resource(state)
+        .add_message::<NumericInputCommitted>()
+        .add_message::<SaveSurfacePreset>()
+        .init_resource::<crate::authoring::SurfaceBrushStroke>()
+        .init_resource::<crate::authoring::SurfaceLayerEditTask>()
+        .add_systems(Update, (
+            interaction::handle_buttons.after(handle_editor_shortcuts),
+            crate::ui::world_session::sync_editor_world_controls,
+        ));
+    let world = app.world_mut();
+    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(1);
+    world.resource_mut::<SceneEditorState>().dirty = true;
+    let slot = world.spawn(WorkbenchHeaderItem::Save).id();
+    let save = world.spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default(),
+        Node { display: Display::None, ..default() }, BackgroundColor::default(),
+        UiInteraction::None, ChildOf(slot))).id();
+    let field = world.spawn(SurfaceNumericInput(1, SurfacePresetField::TileMeters)).id();
+    app.update();
+    assert_eq!(app.world().get::<Node>(save).unwrap().display, Display::Flex);
+    assert!(!app.world().entity(save).contains::<bevy::ui::InteractionDisabled>());
+    assert_eq!(app.world().get::<BackgroundColor>(save).unwrap().0, Color::NONE);
+
+    // 测试缺少目录时原保存报错，证明确实到达原事务，也避免写入任何工程数据。
+    for (meters, feedback) in [
+        (6.25, "PBR 地表预设目录尚未加载"),
+        (0.0, "平铺尺寸须为大于 0 的有限米数"),
+    ] {
+        let world = app.world_mut();
+        world.write_message(NumericInputCommitted {
+            entity: field,
+            value: NumericValue::F32(meters),
+            outcome: NumericInputCommitOutcome::Accepted,
+            source: NumericInputCommitSource::Text,
+            changed: true,
+            edited: true,
+        });
+        world.entity_mut(save).insert(EditorButtonClick::triggered());
+        app.update();
+        let presets = app.world().resource::<SurfacePresetEditorState>();
+        assert_eq!(presets.tabs[0].draft.descriptor.tile_meters, 6.25);
+        assert_eq!(presets.tabs[0].draft.baseline.tile_meters, 4.0);
+        assert_eq!(presets.tabs[1].draft.descriptor.tile_meters, 4.0);
+        assert_eq!(presets.status, feedback);
+        assert!(!app.world().resource::<SceneEditorState>().save_requested);
+    }
+    let world = app.world_mut();
+    world.resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(other_tab);
+    world.write_message(SaveSurfacePreset(1));
+    app.update();
+    assert_eq!(app.world().resource::<SurfacePresetEditorState>().status, "平铺尺寸须为大于 0 的有限米数");
+
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::ControlLeft);
+    keys.press(KeyCode::KeyS);
+    drop(keys);
+    app.update();
+    assert_eq!(app.world().resource::<SurfacePresetEditorState>().status, "PBR 地表预设目录尚未加载");
+    assert!(!app.world().resource::<SceneEditorState>().save_requested);
 }
 
 #[test]
@@ -491,39 +638,56 @@ fn section_click_respects_ime_then_commits_latest_official_name() {
 
 #[test]
 fn invalid_pending_number_cannot_hide_its_page_and_valid_input_keeps_ranges() {
-    let mut state = state(SurfaceSection::Mapping, true);
-    state.active_field = Some(SurfacePresetField::TileMeters);
-    state.input_buffer = "0".into();
-    let mut app = interaction_app(state);
-    for value in ["0", "-1", "NaN"] {
-        app.world_mut()
-            .resource_mut::<SurfacePresetEditorState>()
-            .input_buffer = value.into();
+    let mut app = interaction_app(state(SurfaceSection::Mapping, true));
+    let field = app.world_mut().spawn(SurfaceNumericInput(1, SurfacePresetField::CraterResponse)).id();
+    for (value, outcome) in [
+        (2.0, NumericInputCommitOutcome::Accepted),
+        (-1.0, NumericInputCommitOutcome::Accepted),
+        (1.0, NumericInputCommitOutcome::Rejected),
+        (0.5, NumericInputCommitOutcome::Accepted),
+    ] {
+        // 精确输入失焦与点击分区在同一帧收口，非法值必须留下原分区与原稿。
+        app.world_mut().write_message(NumericInputCommitted {
+            entity: field,
+            value: NumericValue::F32(value),
+            outcome,
+            source: NumericInputCommitSource::Text,
+            changed: outcome == NumericInputCommitOutcome::Accepted,
+            edited: true,
+        });
         press(
             &mut app,
             SurfacePresetAction::Section(SurfaceSection::Material),
         );
         let state = app.world().resource::<SurfacePresetEditorState>();
-        assert_eq!(state.tabs[0].section, SurfaceSection::Mapping);
-        assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 4.0);
-        assert_eq!(state.active_field, Some(SurfacePresetField::TileMeters));
-        assert!(!state.tabs[0].draft.dirty());
+        let tab = &state.tabs[0];
+        if value == 0.5 {
+            assert_eq!(tab.section, SurfaceSection::Material);
+            assert_eq!(tab.draft.descriptor.crater_response, value);
+            assert!(tab.draft.dirty());
+        } else {
+            assert_eq!(tab.section, SurfaceSection::Mapping);
+            assert_eq!(tab.draft.descriptor.crater_response, 1.0);
+            assert!(!tab.draft.dirty());
+            assert!(state.status.contains(if outcome == NumericInputCommitOutcome::Rejected {
+                "数值格式无效"
+            } else {
+                "数值超出允许范围"
+            }));
+        }
     }
-    app.world_mut()
-        .resource_mut::<SurfacePresetEditorState>()
-        .input_buffer = "8".into();
-    press(
-        &mut app,
-        SurfacePresetAction::Section(SurfaceSection::Material),
-    );
-    let state = app.world().resource::<SurfacePresetEditorState>();
-    assert_eq!(state.tabs[0].draft.descriptor.tile_meters, 8.0);
-    assert_eq!(state.tabs[0].section, SurfaceSection::Material);
-    assert!(state.active_field.is_none() && state.tabs[0].draft.dirty());
 }
 
 #[test]
 fn asset_browsing_remains_explicit_and_preserves_channel_and_format_rules() {
+    fn paths(descriptor: &SurfacePresetDescriptor) -> [Option<&str>; 3] {
+        [
+            descriptor.base_color_texture_path.as_deref(),
+            descriptor.normal_texture_path.as_deref(),
+            descriptor.arm_height_texture_path.as_deref(),
+        ]
+    }
+
     let state = state(SurfaceSection::Textures, true);
     let before = state.tabs[0].draft.descriptor.clone();
     let mut app = interaction_app(state);
@@ -537,39 +701,18 @@ fn asset_browsing_remains_explicit_and_preserves_channel_and_format_rules() {
             .descriptor,
         before
     );
-    press(
-        &mut app,
-        SurfacePresetAction::ApplySelectedAsset(SurfaceTextureField::BaseColor),
-    );
-    let state = app.world().resource::<SurfacePresetEditorState>();
-    assert_eq!(
-        state.tabs[0]
-            .draft
-            .descriptor
-            .base_color_texture_path
-            .as_deref(),
-        Some("textures/new.PNG")
-    );
-    assert_eq!(
-        state.tabs[0].draft.descriptor.normal_texture_path,
-        before.normal_texture_path
-    );
-    assert_eq!(
-        state.tabs[0].draft.descriptor.arm_height_texture_path,
-        before.arm_height_texture_path
-    );
-    assert_eq!(state.tabs[0].draft.descriptor.id, before.id);
-    press(
-        &mut app,
-        SurfacePresetAction::ClearTexture(SurfaceTextureField::BaseColor),
-    );
-    assert!(
-        app.world().resource::<SurfacePresetEditorState>().tabs[0]
-            .draft
-            .descriptor
-            .base_color_texture_path
-            .is_none()
-    );
+    let mut expected = paths(&before);
+    for (index, channel) in [SurfaceTextureField::BaseColor, SurfaceTextureField::Normal, SurfaceTextureField::ArmHeight].into_iter().enumerate() {
+        press(&mut app, SurfacePresetAction::ApplySelectedAsset(channel));
+        expected[index] = Some("textures/new.PNG");
+        let state = app.world().resource::<SurfacePresetEditorState>();
+        assert_eq!(paths(&state.tabs[0].draft.descriptor), expected);
+        assert_eq!(state.tabs[0].draft.descriptor.id, before.id);
+        press(&mut app, SurfacePresetAction::ClearTexture(channel));
+        expected[index] = None;
+        let state = app.world().resource::<SurfacePresetEditorState>();
+        assert_eq!(paths(&state.tabs[0].draft.descriptor), expected);
+    }
     app.world_mut()
         .resource_mut::<SceneEditorState>()
         .selected_asset = Some("gltf/not-an-image.glb".into());
@@ -589,7 +732,7 @@ fn asset_browsing_remains_explicit_and_preserves_channel_and_format_rules() {
 }
 
 #[test]
-fn primary_style_and_both_status_locations_survive_hover_and_adoption_edges() {
+fn both_status_locations_survive_adoption_edges() {
     let (mut app, _) = page(760.0, 1.0, 1.0, state(SurfaceSection::Textures, true));
     app.add_systems(
         Update,
@@ -606,30 +749,6 @@ fn primary_style_and_both_status_locations_survive_hover_and_adoption_edges() {
         .resource_mut::<SurfacePresetEditorState>()
         .status = "当前保存诊断".into();
     app.update();
-    let save = app
-        .world_mut()
-        .query::<(Entity, &SurfacePresetButton)>()
-        .iter(app.world())
-        .find(|(_, button)| button.0 == SurfacePresetAction::Save)
-        .unwrap()
-        .0;
-    for interaction in [UiInteraction::Hovered, UiInteraction::None] {
-        *app.world_mut().get_mut::<UiInteraction>(save).unwrap() = interaction;
-        app.update();
-        assert_eq!(
-            app.world().get::<BorderColor>(save).unwrap(),
-            &BorderColor::all(crate::ui::theme::COPPER_BORDER)
-        );
-        let expected = if interaction == UiInteraction::None {
-            crate::ui::theme::SELECT_BG
-        } else {
-            crate::ui::theme::SELECT_BG_HOVER
-        };
-        assert_eq!(
-            app.world().get::<BackgroundColor>(save).unwrap().0,
-            expected
-        );
-    }
     assert!(
         app.world_mut()
             .query_filtered::<&Text, With<SurfacePresetStatusText>>()
@@ -683,6 +802,11 @@ fn header_close_retains_dirty_confirmation_and_busy_guard() {
         message: "等待采用".into(),
     });
     press(&mut app, SurfacePresetAction::Cancel);
+    press(&mut app, SurfacePresetAction::CycleProjection);
+    assert_eq!(
+        app.world().resource::<SurfacePresetEditorState>().tabs[0].draft.descriptor.projection,
+        SurfaceProjection::WorldXz
+    );
     assert_eq!(
         app.world()
             .resource::<SurfacePresetEditorState>()

@@ -16,6 +16,7 @@ mod workspace;
 mod workbench_tests;
 
 use bevy::prelude::*;
+use feathrise_editor_surface_model::types::SaveSurfacePreset;
 
 pub(crate) use scene::{surface_preset_feedback, surface_preset_panel};
 pub(crate) use types::SurfacePresetEditorState;
@@ -25,10 +26,13 @@ use crate::SceneEditorSystemSet;
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<SurfacePresetEditorState>()
+        .add_message::<SaveSurfacePreset>()
         .add_systems(
             Update,
             (interaction::handle_text_input, interaction::handle_buttons)
                 .chain()
+                .after(crate::ui::actions::handle_editor_action_buttons)
+                .after(crate::ui::actions::handle_editor_shortcuts)
                 .in_set(SceneEditorSystemSet::Input),
         )
         .add_systems(

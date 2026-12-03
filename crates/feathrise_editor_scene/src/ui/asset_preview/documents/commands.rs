@@ -60,21 +60,27 @@ pub(super) fn bind(
     documents: DocumentCommands,
     mut buttons: Query<(Entity, &SceneEditorActionButton, &mut EditorButtonClick, Option<&mut SharedDocumentTarget>)>,
 ) {
-    let target = documents.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document)
-        .then(|| documents.documents.as_deref()?.ui_layout_target()).flatten();
-    let glb = documents.glb().zip(documents.animation.as_deref())
-        .map(|((tab, _, _), animation)| (tab, animation.source_revision()));
+    let active = documents.workspace.as_ref().map(|workspace| workspace.active_tab);
+    let next = SharedDocumentTarget {
+        ui_layout: active.is_none_or(|tab| tab == PresetWorkspaceTab::Document)
+            .then(|| documents.documents.as_deref()?.ui_layout_target()).flatten(),
+        glb: documents.glb().zip(documents.animation.as_deref())
+            .map(|((tab, _, _), animation)| (tab, animation.source_revision())),
+        surface_tab: match active {
+            Some(PresetWorkspaceTab::Surface(tab)) => Some(tab),
+            _ => None,
+        },
+    };
     for (entity, action, mut click, binding) in &mut buttons {
         if !matches!(action.0, EditorAction::Save | EditorAction::Undo | EditorAction::Redo) { continue; }
         if let Some(mut binding) = binding {
-            if binding.0 != target || binding.1 != glb {
+            if *binding != next {
                 click.invalidate();
-                binding.0 = target.clone();
-                binding.1 = glb;
+                *binding = next.clone();
             }
         } else {
-            if target.is_some() || glb.is_some() { click.invalidate(); }
-            commands.entity(entity).insert(SharedDocumentTarget(target.clone(), glb));
+            if next != SharedDocumentTarget::default() { click.invalidate(); }
+            commands.entity(entity).insert(next.clone());
         }
     }
 }
@@ -267,6 +273,23 @@ pub(super) fn install(app: &mut App) {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn shared_header_expires_pressed_save_when_the_surface_tab_changes() {
+        let mut app = App::new();
+        app.init_resource::<VegetationPresetEditorState>().add_systems(Update, bind);
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(1);
+        let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default())).id();
+        app.update();
+
+        app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
+        app.update();
+        assert!(app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+        // 在旧标签上按下的公共保存按钮不能写入刚切换的新标签。
+        app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Surface(2);
+        app.update();
+        assert!(!app.world().get::<EditorButtonClick>(save).unwrap().is_clicked());
+    }
 
     #[test]
     fn glb_header_history_stays_with_active_author_source() {
