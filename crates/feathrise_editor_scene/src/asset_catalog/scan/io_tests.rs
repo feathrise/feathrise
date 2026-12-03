@@ -104,7 +104,7 @@ fn model_filter_reads_small_json_even_when_the_glb_bin_exceeds_the_rigging_limit
     drop(file);
     let snapshot = scan_directory(fixture.root.clone(), String::new(), DirectoryQuery {
         context: 1, scope: FolderScope::Assets, asset_root: None,
-        filters: &DirectoryFilters { kind: AssetTypeFilter::Model, ..Default::default() }, reveal_file: None,
+        filters: &DirectoryFilters { kind: AssetTypeFilter::Model, ..Default::default() }, reveal_file: None, watch_folder: false,
     }, &test_directory_worker()).unwrap();
     assert_eq!(listed_paths(&snapshot), ["large.glb"]);
 }
@@ -134,7 +134,7 @@ fn type_filters_keep_registered_asset_paths_and_source_clip_indices() {
     let project_worker = test_directory_worker();
     let project = |kind| scan_directory(fixture.root.clone(), String::new(), DirectoryQuery {
         context: 1, scope: FolderScope::ProjectFiles, asset_root: Some(&asset_root),
-        filters: &DirectoryFilters { kind, ..Default::default() }, reveal_file: None,
+        filters: &DirectoryFilters { kind, ..Default::default() }, reveal_file: None, watch_folder: false,
     }, &project_worker).unwrap();
     assert_eq!(listed_paths(&project(Asset)), ["content"], "登记根不是硬编码的 assets");
     assert_eq!(listed_paths(&project(Skeleton)), ["content"], "构建和回收目录不参与后代匹配");
@@ -143,7 +143,7 @@ fn type_filters_keep_registered_asset_paths_and_source_clip_indices() {
     let assets_worker = test_directory_worker();
     let assets = |folder: &str, kind, filename: &str| scan_directory(asset_root.clone(), folder.to_owned(), DirectoryQuery {
         context: 1, scope: FolderScope::Assets, asset_root: None,
-        filters: &DirectoryFilters { kind, filename: filename.to_owned() }, reveal_file: None,
+        filters: &DirectoryFilters { kind, filename: filename.to_owned() }, reveal_file: None, watch_folder: false,
     }, &assets_worker).unwrap();
     assert_eq!(listed_paths(&assets("", Skeleton, "")), ["roles"]);
     assert_eq!(listed_paths(&assets("roles", Skeleton, "")), ["roles/rig"]);
@@ -172,7 +172,7 @@ fn native_file_events_refresh_added_replaced_and_deleted_glb_matches() {
     let worker = test_directory_worker();
     let filters = DirectoryFilters { kind: AssetTypeFilter::Animation, ..Default::default() };
     let scan = || scan_directory(fixture.root.clone(), String::new(), DirectoryQuery {
-        context: 2, scope: FolderScope::Assets, asset_root: None, filters: &filters, reveal_file: None,
+        context: 2, scope: FolderScope::Assets, asset_root: None, filters: &filters, reveal_file: None, watch_folder: false,
     }, &worker).unwrap();
     let initial = scan();
     assert!(initial.entries.is_empty());

@@ -31,6 +31,12 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         b"cinematic-author-v1",
     )?;
     crate::native_validation::prepare_workspace_fixture(&root, &name)?;
+    let tree_probe = root.join("assets/scenes/M1-EMPTY/场景切换验收.cinematic.json");
+    let probe = feathrise_cinematic::Cinematic::new("scene_tree_scope_probe", "场景切换验收");
+    write_new(&tree_probe, &serde_json::to_vec(&probe).map_err(|e| e.to_string())?)?;
+    let menu_probe_path = tree_probe.with_file_name("演出菜单验收.cinematic.json");
+    let menu_probe = feathrise_cinematic::Cinematic::new("scene_tree_menu_probe", "演出菜单验收");
+    write_new(&menu_probe_path, &serde_json::to_vec(&menu_probe).map_err(|e| e.to_string())?)?;
     // 预置一条不同的事件，使“打开规则页”与“定位新绑定”在真窗口中可区分。
     let existing_rule = json!({"id":"existing_watch","when":{"event":"quest.completed","target":"old_watch"},
         "actions":[{"request":"quest.start","target":"next_watch"}]});
@@ -145,6 +151,21 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         proof["asset_sha256"] = json!(sha256(&bytes));
     }
     let settings = fs::read(work.join("cinematic-settings.png")).map_err(|e| e.to_string())?;
+    let tree = fs::read(work.join("cinematic-tree.png")).map_err(|e| e.to_string())?;
+    if proof["edit"]["scene_tree_screenshot"]["sha256"] != sha256(&tree)
+        || !tree.starts_with(b"\x89PNG\r\n\x1a\n") || proof["reopen"]["scene_tree_reopen_verified"] != true
+        || tree_probe.exists() || tree_probe.with_file_name("更名验收.cinematic.json").exists()
+    {
+        return Err("场景树新建显示、切换、外部文件刷新或双击重开的证据缺失".into());
+    }
+    let menu = fs::read(work.join("cinematic-properties-menu.png")).map_err(|e| e.to_string())?;
+    if !menu.starts_with(b"\x89PNG\r\n\x1a\n")
+        || proof["reopen"]["properties_menu_screenshot"]["sha256"] != sha256(&menu)
+        || proof["reopen"]["properties_menu_verified"] != true
+        || menu_probe_path.exists() || menu_probe_path.with_file_name("演出菜单改名.cinematic.json").exists()
+    {
+        return Err("剧情演出属性、右键菜单或文件事务的证据缺失".into());
+    }
     if proof["edit"]["draft_save_blocked"] != true
         || proof["edit"]["shared_viewport_verified"] != true
         || proof["edit"]["preview_camera_navigation_locked"] != true

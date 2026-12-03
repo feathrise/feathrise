@@ -300,7 +300,7 @@ fn rename_accepts_scanned_directory_with_an_allocated_index() {
     }
     let snapshot = (crate::directory_operations().create)().scan(fixture.path("source"), String::new(),
         DirectoryQuery { context: 1, scope: FolderScope::ProjectFiles, asset_root: None,
-            filters: &DirectoryFilters::default(), reveal_file: None },
+            filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false },
     ).unwrap();
     let entry = snapshot.entries.iter().find(|entry| entry.asset_path == "selected").unwrap();
     let stamp = entry.metadata.stamp;

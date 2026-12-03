@@ -53,7 +53,7 @@ impl DirectoryWorker {
         self.dirty.store(false, Ordering::Release);
     }
 
-    pub(super) fn prepare(&self, cache: &mut DirectoryCache, location: ScanLocation, typed: bool) {
+    pub(super) fn prepare(&self, cache: &mut DirectoryCache, location: ScanLocation, watch: Option<RecursiveMode>) {
         let moved = cache.location.as_ref() != Some(&location);
         if moved {
             // 同工程切目录可复用文件修订，但子树标记仅在实际监听期间可复用。
@@ -75,9 +75,9 @@ impl DirectoryWorker {
             cache.folders.clear();
             cache.glbs = GlbMetadataCache::default();
         }
-        if typed && cache.watch.is_none() {
+        if let Some(mode) = watch.filter(|_| cache.watch.is_none()) {
             cache.watch =
-                DirectoryWatch::start(cache.location.as_ref().unwrap(), Arc::clone(&self.dirty));
+                DirectoryWatch::start(cache.location.as_ref().unwrap(), mode, Arc::clone(&self.dirty));
         }
         cache.invalidate_changes();
     }
@@ -150,7 +150,7 @@ struct ChangedPath {
 }
 
 impl DirectoryWatch {
-    fn start(location: &ScanLocation, dirty: Arc<AtomicBool>) -> Option<Self> {
+    fn start(location: &ScanLocation, mode: RecursiveMode, dirty: Arc<AtomicBool>) -> Option<Self> {
         let (send, changes) = sync_channel(128);
         let overflow = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&overflow);
@@ -194,7 +194,7 @@ impl DirectoryWatch {
         };
         let mut watcher = RecommendedWatcher::new(on_change, notify::Config::default().with_follow_symlinks(false)).ok()?;
         watcher
-            .watch(&location.folder, RecursiveMode::Recursive)
+            .watch(&location.folder, mode)
             .ok()?;
         Some(Self {
             _watcher: watcher,

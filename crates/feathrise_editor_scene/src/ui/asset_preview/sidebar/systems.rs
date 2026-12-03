@@ -42,6 +42,9 @@ pub(super) fn directory_feedback(catalog: &EditorAssetCatalog) -> (&str, bool) {
 }
 
 pub(super) fn kind_label(path: &str) -> String {
+    if feathrise_cinematic::is_cinematic_path(std::path::Path::new(path)) {
+        return "剧情演出".into();
+    }
     let kind = match preview_file_kind(path) {
         AssetPreviewFileKind::Image => "图片 / 纹理",
         AssetPreviewFileKind::Model => "模型",

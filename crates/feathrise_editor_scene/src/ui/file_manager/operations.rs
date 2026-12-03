@@ -177,9 +177,17 @@ pub(super) fn control(
                     state.notice = "请先完成输入法候选或等待粘贴完成，再确认文件名".into(); continue;
                 }
                 if let Some(prompt) = &mut state.prompt {
-                    if prompt.action == FileAction::NewController {
-                        let Some(name) = animation_controller_filename(&prompt.value) else {
-                            state.notice = if english { "Enter a name for the animation state machine" } else { "请输入动画状态机名称" }.into();
+                    let rename_cinematic = prompt.action == FileAction::Rename
+                        && prompt.sources.first().is_some_and(feathrise_cinematic::is_cinematic_path);
+                    if rename_cinematic || prompt.action == FileAction::NewController {
+                        let file_type = if rename_cinematic { FileAction::NewCinematic } else { FileAction::NewController };
+                        let Some(name) = typed_filename(file_type, &prompt.value) else {
+                            state.notice = match (rename_cinematic, english) {
+                                (true, true) => "Enter a name for the cinematic",
+                                (true, false) => "请输入剧情演出名称",
+                                (false, true) => "Enter a name for the animation state machine",
+                                (false, false) => "请输入动画状态机名称",
+                            }.into();
                             continue;
                         };
                         prompt.value = name;
@@ -315,13 +323,15 @@ fn new_entry_name(action: FileAction, english: bool) -> &'static str {
     }
 }
 
-fn animation_controller_filename(title: &str) -> Option<String> {
+fn typed_filename(file_type: FileAction, title: &str) -> Option<String> {
     let title = title.trim();
-    let suffix = ".animation_controller.json";
-    if title.is_empty() || title.eq_ignore_ascii_case(suffix) { return None; }
-    // 名称输入由创建类型补齐复合后缀，已有完整文件名保持原样。
-    Some(if creation_extension_matches(FileAction::NewController, title) { title.to_owned() }
-        else { format!("{title}{suffix}") })
+    let extension = file_type.extension()?;
+    if title.is_empty() || title.strip_prefix('.').is_some_and(|name| name.eq_ignore_ascii_case(extension)) {
+        return None;
+    }
+    // 演出改名和状态机命名支持直接填标题，完整的复合后缀用于原文件识别流程。
+    Some(if creation_extension_matches(file_type, title) { title.to_owned() }
+        else { format!("{title}.{extension}") })
 }
 
 pub(super) fn creation_extension_matches(action: FileAction, value: &str) -> bool {

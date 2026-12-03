@@ -3,6 +3,7 @@
 //! 本模块只建立可供后续作者动作使用的稳定网格选择，不直接修改水域或摆放数据。
 
 mod cache; // 展开需求驱动的Scene0强句柄、有界轮询和热更缓存。
+mod cinematic_files;
 pub(crate) mod content; // 场景引用和独立标签共用的 GLB 文件目录与稳定资源身份。
 pub(crate) mod mounted;
 pub(crate) mod main_file;
@@ -31,6 +32,7 @@ pub(crate) use tree_visibility::{SceneTreeEyeUpdate, TreeEyeInput, TreeEyePress}
 pub(crate) use tree_range::TreeModifiers;
 pub(crate) use tree_reveal::{TreeReveal, matches_object};
 pub(crate) fn install_tree_navigation(app: &mut App) {
+    cinematic_files::install(app);
     tree_reveal::install(app);
     tree_search::install(app);
     tree_range::install(app);
@@ -120,6 +122,8 @@ impl EditorGltfMeshSelection {
 pub(crate) enum EditorGltfBrowserEntryKind {
     /// 主文件或其中一个引用文件的真实内容行。
     FileContent(mounted::FileRow),
+    /// 随所属场景列出的作者文档；输入先核对行修订，再用目录快照的真实路径和文件戳。
+    Cinematic(usize),
     Group {
         name: String, collapsed: bool, expandable: bool, count: usize, first_member: Option<usize>,
         toggles: GroupToggleSummary,
@@ -320,6 +324,7 @@ pub(crate) struct EditorGltfBrowserState {
     pub(super) picked_file: Option<mounted::FileRow>,
     clip_target: Option<crate::ui::scene_context_menu::SceneObjectTarget>,
     outside_scene_tab: bool,
+    cinematics: cinematic_files::CinematicFiles,
     pub(super) source_glb_edits: crate::authoring::source_glbs::SourceGlbEdits,
     /// 文件夹与引用 GLB 默认收起，箭头改变当前场景的展开偏好。
     pub(super) expanded_groups: BTreeSet<String>,

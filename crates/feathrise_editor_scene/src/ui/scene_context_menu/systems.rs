@@ -9,6 +9,7 @@ use crate::{
     },
     components::SceneEditorRoot,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    ui::file_manager::{FileAction, FileManagerCommand, FileManagerState, OpenManagedFile},
     ui::scene_motion::OpenSceneAnimation,
     ui::{asset_preview::{AssetPreviewState, tree_eyes::AssetTreeEyes, gltf_tree::{Slot as AssetSlot, TreeView}},
         gltf_browser::{EditorGltfBrowserState, SceneEditorGltfBrowserRow, SceneTreeContents,
@@ -27,6 +28,8 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick};
+use feathrise_editor_project_browser_model::file_operations::{FileEntryStamp, FileSources};
+use std::path::Path;
 
 const TREE_DOUBLE_CLICK_SECONDS: f64 = 0.36; // 沿用原场景对象的双击间隔，独立于玩法虚拟时间。
 
@@ -50,6 +53,8 @@ pub(crate) struct MenuContext<'w, 's> {
     subscene_move: Option<Res<'w, crate::viewport::subscenes::SubsceneTransformState>>,
     multi: Option<Res<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
     browser: Option<Res<'w, EditorGltfBrowserState>>,
+    host: Option<Res<'w, crate::workbench::WorkbenchModel>>,
+    file_manager: Option<Res<'w, FileManagerState>>,
     asset: TreeView<'w>,
     search: Option<Res<'w, crate::ui::sidebars::scene_tree_search::SceneTreeSearchUi>>,
     batch: Option<Res<'w, crate::authoring::placement_batch::PlacementBatchState>>,
@@ -78,6 +83,21 @@ impl MenuContext<'_, '_> {
 
     pub(crate) fn asset_enabled(&self, editor: &SceneEditorState) -> bool {
         self.base_enabled(editor) && self.asset.menu_active(editor)
+    }
+
+    fn cinematic_enabled(&self, editor: &SceneEditorState) -> bool {
+        // 中央文档标签保留当前场景树，演出仍可从原行操作。
+        self.asset.path().is_none() && self.base_enabled(editor)
+            && self.workspace.as_ref().is_none_or(|workspace| matches!(workspace.active_tab,
+                feathrise_editor_core::PresetWorkspaceTab::Scene | feathrise_editor_core::PresetWorkspaceTab::Document))
+            && self.host.as_ref().is_none_or(|host| host.visible && !host.modal && !host.busy)
+            && self.file_manager.as_ref().is_none_or(|files| !files.owns_mouse())
+    }
+
+    fn cinematic_row(&self, row: Entity, editor: &SceneEditorState) -> Option<(u64, &Path, FileEntryStamp)> {
+        let glyph = self.glb_rows.get(row).ok()?;
+        let file = self.browser.as_deref()?.cinematic_row_file(glyph, editor, &self.session, self.host.as_deref())?;
+        Some((glyph.entries_revision, &file.path, file.stamp))
     }
 
     fn base_enabled(&self, editor: &SceneEditorState) -> bool {
@@ -152,6 +172,9 @@ pub(super) fn valid_target<F: QueryFilter>(
     rows: &Query<MenuRows, F>,
 ) -> bool {
     match target {
+        MenuTarget::Cinematic { row, revision, path, stamp } => context.cinematic_enabled(editor)
+            && rows.get(*row).is_ok_and(|(_, _, _, node, _)| node.display != Display::None)
+            && context.cinematic_row(*row, editor) == Some((*revision, path.as_path(), *stamp)),
         MenuTarget::Asset { row, binding, selected, file, .. } => context.asset_enabled(editor)
             && file.as_ref().is_none_or(|file| context.asset.file_binding_matches(file))
             && (if selected.is_some() || file.is_some() { context.asset.menu_row(*binding) } else { context.asset.menu_branch(*binding) })
@@ -199,7 +222,10 @@ pub(super) fn control_menu(
         return;
     }
     let escape = keyboard.just_pressed(KeyCode::Escape) && !(menu.renaming && context.composing());
-    let close = !(context.enabled(&editor) || context.asset_enabled(&editor))
+    let is_scene = context.enabled(&editor);
+    let is_asset = context.asset_enabled(&editor);
+    let cinematic_enabled = context.cinematic_enabled(&editor);
+    let close = !(is_scene || is_asset || cinematic_enabled)
         || keyboard.just_pressed(KeyCode::F12)
         || had_menu
             && (escape
@@ -297,7 +323,7 @@ pub(super) fn control_menu(
             if action == SceneMenuAction::NewGlbContent {
                 // 子菜单保留本次右键冻结的 GLB，展开列表不分派任何作者命令。
                 if !menu.creating { menu.creating = true; }
-            } else if action.requests_name() {
+            } else if action.requests_name() && !matches!(target, MenuTarget::Cinematic { .. }) {
                 if let Ok((entity, mut input)) = inputs.single_mut() {
                     let initial = match (action, target.source().map(|source| &source.object)) {
                         (SceneMenuAction::Rename, Some(object)) => object.name.as_str(),
@@ -344,7 +370,6 @@ pub(super) fn control_menu(
         return;
     }
     let Some((_, window)) = window else { return; };
-    let is_asset = context.asset_enabled(&editor);
     let bound = |(entity, row, slot, node, _): (Entity, &SceneObjectRow, Option<&AssetSlot>, &Node, &UiInteraction)| {
         if node.display == Display::None { return None; }
         if is_asset {
@@ -358,6 +383,10 @@ pub(super) fn control_menu(
             return (selected.is_some() || branch || file.is_some())
                 .then_some(MenuTarget::Asset { row: entity, binding, branch, selected, file });
         }
+        if cinematic_enabled && let Some((revision, path, stamp)) = context.cinematic_row(entity, &editor) {
+            return Some(MenuTarget::Cinematic { row: entity, revision, path: path.to_owned(), stamp });
+        }
+        if !is_scene { return None; }
         let glyph = context.glb_rows.get(entity).ok();
         let browser = context.browser.as_deref();
         let object = current_row_target(row, node, glyph, browser, &editor, &context.session)?;
@@ -375,7 +404,8 @@ pub(super) fn control_menu(
         // 真实按下与后续移动可能同帧到达。两种标签都按原按下点检查裁剪、遮挡并定位菜单。
         let tree = context.tree.single().ok().map(|(entity, _, _)| entity);
         let within = tree.is_some_and(|tree| press.hit.contains(origin, tree))
-            || rows.iter().any(|(entity, row, slot, _, _)| (row.0.is_some() || slot.and_then(slot_identity).is_some()) && press.hit.contains(origin, entity));
+            || rows.iter().any(|(entity, row, slot, _, _)| (row.0.is_some() || slot.and_then(slot_identity).is_some()
+                || cinematic_enabled && context.cinematic_row(entity, &editor).is_some()) && press.hit.contains(origin, entity));
         if !within { return; }
         let owner = |entity| {
             if Some(entity) == tree { return Some(entity); }
@@ -384,12 +414,12 @@ pub(super) fn control_menu(
             (rows.contains(control) && press.controls.get(control).is_ok_and(|disabled| !disabled)).then_some(control)
         };
         let Some(entity) = press.hit.target_at(origin, |e| owner(e).is_some()).and_then(owner) else { return; };
-        if Some(entity) == tree && !is_asset {
+        if Some(entity) == tree && is_scene && !is_asset {
             context.blank_tree_target(&editor, |e, _| press.hit.contains(origin, e))
         } else { rows.get(entity).ok().and_then(bound) }
     } else {
         rows.iter().filter(|row| *row.4 == UiInteraction::Hovered).find_map(bound)
-            .or_else(|| if is_asset { None } else { context.blank_tree_target(&editor, |_, cursor| cursor.cursor_over()) })
+            .or_else(|| if is_scene && !is_asset { context.blank_tree_target(&editor, |_, cursor| cursor.cursor_over()) } else { None })
     };
     let cursor = origin.as_ref().map(|press| press.position * window.scale_factor()).or_else(|| window.physical_cursor_position());
     let Some(cursor) = cursor else { return; };
@@ -424,10 +454,12 @@ pub(super) fn queue_tree_double_click(
     time: Res<Time<Real>>,
     mut scroll: MessageReader<MouseWheel>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
-    mut rows: Query<(Entity, &SceneObjectRow, &Node, &mut EditorButtonClick,
-        Option<&crate::ui::asset_preview::gltf_tree::Slot>, Option<&feathrise_editor_animation_model::request::GlbTreeRow>), Changed<EditorButtonClick>>,
+    mut rows: Query<(Entity, Option<&SceneObjectRow>, &Node, &mut EditorButtonClick,
+        Option<&crate::ui::asset_preview::gltf_tree::Slot>, Option<&feathrise_editor_animation_model::request::GlbTreeRow>),
+        (Changed<EditorButtonClick>, Or<(With<SceneObjectRow>, With<SceneEditorGltfBrowserRow>)>)>,
     mut menu: ResMut<SceneContextMenuState>,
     mut animation: MessageWriter<OpenSceneAnimation>,
+    mut files: Option<ResMut<Messages<OpenManagedFile>>>,
 ) {
     let scrolled = !scroll.is_empty();
     scroll.clear();
@@ -437,16 +469,17 @@ pub(super) fn queue_tree_double_click(
     let other_buttons = [MouseButton::Right, MouseButton::Middle];
     let context = contexts.p0();
     let central_glb = context.asset.path().is_some();
-    let enabled = if central_glb { context.asset_enabled(&editor) } else { context.enabled(&editor) };
+    let objects_enabled = if central_glb { context.asset_enabled(&editor) } else { context.enabled(&editor) };
+    let files_enabled = files.is_some() && context.cinematic_enabled(&editor);
     let interrupted = scrolled || guard.blocked() || menu.owns_mouse() || context.composing()
-        || !enabled
+        || !(objects_enabled || files_enabled)
         || mouse.any_pressed(other_buttons) || other_buttons.into_iter().any(|button| mouse.just_released(button))
         || keyboard.any_just_pressed([KeyCode::Escape, KeyCode::F12])
         || keyboard.any_pressed([
             KeyCode::ShiftLeft, KeyCode::ShiftRight, KeyCode::ControlLeft, KeyCode::ControlRight,
             KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight,
         ]);
-    if menu.tree_focus_queued && (interrupted || mouse.just_pressed(MouseButton::Left)) {
+    if menu.tree_focus_queued && (interrupted || !objects_enabled || mouse.just_pressed(MouseButton::Left)) {
         menu.queued = None; // 已开始的新手势优先，旧双击不能在下一静默帧再抢镜头。
         menu.tree_focus_queued = false;
     }
@@ -464,12 +497,17 @@ pub(super) fn queue_tree_double_click(
     let previous = menu.bypass_change_detection().last_tree_click.take();
     let Some((target, mut click, slot)) = rows.iter_mut().find_map(|(row, binding, node, click, slot, source)| {
         if !click.is_clicked() || node.display == Display::None { return None; }
+        if files_enabled && let Some((revision, path, _)) = context.cinematic_row(row, &editor)
+        {
+            return Some((TreeClickTarget::Cinematic { row, revision, path: path.to_owned() }, click, slot));
+        }
+        if !objects_enabled { return None; }
         if central_glb {
             let source = source.filter(|s| s.item.kind == feathrise_editor_animation_model::data::ContentKind::Animation)?;
             let (rev, raw, _, _) = slot?.bound?;
             return Some((TreeClickTarget::Asset { row, binding: (rev, raw), source: source.clone() }, click, slot));
         }
-        let object = current_row_target(binding, node, context.glb_rows.get(row).ok(), context.browser.as_deref(), &editor, &context.session)?;
+        let object = current_row_target(binding?, node, context.glb_rows.get(row).ok(), context.browser.as_deref(), &editor, &context.session)?;
         (matches!(object.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::MainFileAnimation(_))
             || object.allows(SceneMenuAction::Focus) || (matches!(object.key, SceneObjectKey::SourceGlbAnimation { .. })
                     && object.allows(SceneMenuAction::EditSourceGlbAnimation)))
@@ -479,6 +517,9 @@ pub(super) fn queue_tree_double_click(
         && (0.0..=TREE_DOUBLE_CLICK_SECONDS).contains(&(seconds - then))) {
         click.invalidate(); // 双击接管第二次释放，避免同一释放同时触发单击选择。
         match target {
+            TreeClickTarget::Cinematic { path, .. } => {
+                if let Some(files) = files.as_deref_mut() { files.write(OpenManagedFile { path }); }
+            }
             TreeClickTarget::Asset { source, .. } => {
                 if let Some(slot) = slot { contexts.p1().open_clip(slot, &source); }
             }
@@ -511,6 +552,8 @@ pub(super) fn dispatch(
     rows: Query<MenuRows>,
     mut menu: ResMut<SceneContextMenuState>,
     mut branch_actions: MessageWriter<BranchCommand>,
+    (mut open_files, mut file_commands): (Option<ResMut<Messages<OpenManagedFile>>>,
+        Option<ResMut<Messages<FileManagerCommand>>>),
 ) {
     if menu.ready.is_some() {
         menu.ready = None;
@@ -551,6 +594,20 @@ pub(super) fn dispatch(
         return;
     }
     match target {
+        MenuTarget::Cinematic { path, stamp, .. } => match action {
+            SceneMenuAction::OpenCinematic => {
+                if let Some(open_files) = open_files.as_deref_mut() { open_files.write(OpenManagedFile { path }); }
+            }
+            SceneMenuAction::Rename | SceneMenuAction::Delete => {
+                // 同一文件事务使用打开菜单时的文件戳，统一处理草稿、重名、确认和回收。
+                if let Some(commands) = file_commands.as_deref_mut() {
+                    let directory = path.parent().map(Path::to_owned);
+                    let action = if action == SceneMenuAction::Rename { FileAction::Rename } else { FileAction::Delete };
+                    commands.write(FileManagerCommand { action, path: directory, sources: FileSources::single(path, stamp) });
+                }
+            }
+            _ => {}
+        },
         MenuTarget::Author { source, .. } => menu.ready = Some(SceneObjectRequest { target: source.object, action, name }),
         MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
             menu.batch_ready = Some((target, action, name));
@@ -669,7 +726,6 @@ pub(super) fn new_cinematic(
     session: Res<EditorAuthoringSession>,
     mut files: MessageWriter<crate::ui::file_manager::FileManagerCommand>,
 ) {
-    use crate::ui::file_manager::{FileAction, FileManagerCommand};
     if !menu.ready.as_ref().is_some_and(|request| request.action == SceneMenuAction::NewCinematic
         && request.target.allows(request.action) && request.target.current(&editor, &session))
     { return; }

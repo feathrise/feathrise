@@ -258,6 +258,7 @@ fn directory(
             asset_root: asset_root.as_deref(),
             filters: &filters,
             reveal_file: reveal,
+            watch_folder: false,
         },
     )?;
     // 完整排序的行号只在 IO 线程寻找一次。查不到时不发布新目录或假选择。
