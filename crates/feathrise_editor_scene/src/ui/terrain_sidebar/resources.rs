@@ -39,7 +39,7 @@ impl TerrainSidebarPage {
 }
 
 #[derive(Resource)]
-pub(super) struct TerrainSidebarState {
+pub(crate) struct TerrainSidebarState {
     pub(super) page: TerrainSidebarPage,
     pub(super) sculpt_tool: EditorTool,
 }

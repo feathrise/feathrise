@@ -82,6 +82,7 @@ pub(crate) fn install(app: &mut bevy::prelude::App) {
                 .in_set(crate::SceneEditorSystemSet::Tasks)
                 .after(crate::ui::terrain_objects::poll_objects)
                 .after(crate::viewport::apply_layer_candidate) // 先采用本帧新选择，旧画布完成时才能判断网格是否仍拥有属性栏。
+                .after(crate::ui::terrain_sidebar::prepare_surface_canvas)
                 .before(super::terrain_ground::capture_objects),
         );
 }

@@ -30,25 +30,25 @@ pub(super) struct LayoutCapture {
     pending: Option<(async_channel::Receiver<Result<(), String>>, LayoutProof)>,
 }
 
+pub(super) fn owned_output_directory(project: &Path) -> Result<PathBuf, String> {
+    let project = project.canonicalize().map_err(|error| error.to_string())?;
+    let fixture = project.parent().ok_or("地表验收缺少独占根")?;
+    let name = fixture.file_name().and_then(|name| name.to_str()).ok_or("地表验收缺少归属名")?;
+    let directory = std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR")
+        .and_then(|path| std::fs::canonicalize(path).ok())
+        .ok_or("地表验收缺少自有截图目录")?;
+    let owner = std::fs::read_to_string(fixture.join(".ccc-surface-authoring-owner"))
+        .map_err(|error| format!("读取地表夹具归属失败：{error}"))?;
+    if owner.trim() != name || !directory.starts_with(fixture) || directory.starts_with(&project) {
+        return Err("地表验收需要本轮独占工程与独立截图目录".into());
+    }
+    Ok(directory)
+}
+
 impl LayoutCapture {
     pub(super) fn from_env(project: &Path) -> Result<Self, String> {
-        let project = project.canonicalize().map_err(|error| error.to_string())?;
-        let fixture = project.parent().ok_or("地表布局验收缺少独占根")?;
-        let name = fixture
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or("地表布局验收缺少归属名")?;
-        let directory = std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR")
-            .and_then(|path| std::fs::canonicalize(path).ok())
-            .ok_or("地表布局验收缺少自有截图目录")?;
-        let owner = std::fs::read_to_string(fixture.join(".ccc-surface-authoring-owner"))
-            .map_err(|error| format!("读取地表布局夹具归属失败：{error}"))?;
-        if owner.trim() != name || !directory.starts_with(fixture) || directory.starts_with(&project)
-        {
-            return Err("地表布局验收需要本轮独占工程与独立截图目录".into());
-        }
         Ok(Self {
-            directory,
+            directory: owned_output_directory(project)?,
             wide_size: None,
             stable_frames: 0,
             pending: None,

@@ -1,5 +1,6 @@
 //! 显式验收仅访问原按钮和原系统顺序；生产门面不公开私有UI组件或相机系统参数。
 use crate::{
+    authoring::EditorAuthoringSession,
     components::{SceneEditorActionButton, SceneEditorBrushSlider, SceneEditorBrushSliderKind},
     resources::SceneEditorState,
     types::EditorTool,
@@ -63,6 +64,65 @@ pub fn press_surface_brush_mode(world: &mut World) -> Result<Option<Entity>, Str
         .entity_mut(entity)
         .insert(feathrise_editor_ui::EditorButtonClick::triggered());
     Ok(Some(entity))
+}
+
+/// 首开专项只使用此页签，不调用视口编辑、拾取或地形选中入口。
+pub fn surface_page_button(world: &mut World) -> Option<Entity> {
+    crate::ui::terrain_sidebar::surface_page_button(world)
+}
+
+fn require_untouched_surface_startup(world: &World) -> Result<&EditorAuthoringSession, String> {
+    let session = world.resource::<EditorAuthoringSession>();
+    let editor = world.resource::<SceneEditorState>();
+    if editor.dirty || !session.undo.is_empty() || editor.save_requested
+        || world.resource::<crate::viewport::LayerCandidateState>().selected.is_some()
+        || world.resource::<crate::viewport::modes::ViewportModeState>().mode != ViewportMode::Select
+    {
+        return Err("首开专项的视口选择、模式或作者状态已变化".into());
+    }
+    Ok(session)
+}
+
+pub fn check_surface_startup_before_open(world: &World) -> Result<(), String> {
+    let session = require_untouched_surface_startup(world)?;
+    let draft = session.draft.as_ref().ok_or("首开专项缺少原场景草稿")?;
+    let Some([terrain]) = draft.manifest.terrains.as_deref() else {
+        return Err("首开专项需要唯一独立地形".into());
+    };
+    if !terrain.enabled || terrain.surface_path.is_none()
+        || draft.terrain_documents.active.is_some() || draft.terrain_documents.loading
+        || draft.surface.is_some() || world.resource::<SceneEditorState>().terrain_canvas_target.is_some()
+    {
+        return Err("首开专项需要有已保存地表、尚未载入作者画布的初始场景".into());
+    }
+    Ok(())
+}
+
+pub fn observe_surface_startup(world: &mut World) -> Result<Option<serde_json::Value>, String> {
+    let session = require_untouched_surface_startup(world)?;
+    let Some(draft) = session.draft.as_ref() else { return Ok(None); };
+    let Some(canvas) = draft.terrain_documents.active.as_ref() else { return Ok(None); };
+    let Some(surface) = draft.surface.as_ref() else { return Ok(None); };
+    let [layer] = surface.layers.as_slice() else {
+        return Err("首开专项需要恰好一条已保存地表层".into());
+    };
+    if layer.preset_id != "wet_soil" || canvas.definition.surface_path.is_none()
+        || draft.surface_indices.is_none() || draft.surface_weights.is_none()
+    {
+        return Err("首开专项未载入湿泥定义与成对作者源".into());
+    }
+    let (scene, revision, terrain, layer_id) = (
+        draft.scene_id.clone(), session.surface_revision, canvas.definition.id.clone(), layer.id.clone(),
+    );
+    let row = crate::ui::surface_layers::visible_layer_text(world, &scene, revision, &layer_id);
+    Ok(row.map(|label| serde_json::json!({
+        "initial_canvas_unfocused": true,
+        "scene_id": scene.as_str(),
+        "terrain_id": terrain.as_str(),
+        "layer_id": layer_id,
+        "preset_id": "wet_soil",
+        "visible_row": label,
+    })))
 }
 
 /// 只读取绘制系统实际消费的地表半径及其公共滑块实体，禁止用验收状态覆盖数值。

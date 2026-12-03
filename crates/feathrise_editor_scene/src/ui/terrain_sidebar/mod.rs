@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use crate::SceneEditorSystemSet;
 
 pub(crate) use scene::terrain_tools_panel;
+pub(crate) use systems::prepare_surface_canvas;
 pub(crate) use volume_brush::spawn_types as spawn_volume_brush_types;
 
 #[cfg(feature = "validation")]
@@ -38,6 +39,14 @@ pub(crate) fn install(app: &mut App) {
                 .after(SceneEditorSystemSet::Input)
                 .before(crate::viewport::modes::sync_mode)
                 .before(SceneEditorSystemSet::Tasks),
+        )
+        .add_systems(
+            Update,
+            prepare_surface_canvas
+                .after(crate::authoring::poll_draft_load)
+                .after(crate::ui::terrain_objects::poll_objects)
+                .after(crate::viewport::apply_layer_candidate)
+                .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(
             Update,

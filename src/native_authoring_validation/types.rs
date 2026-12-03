@@ -55,6 +55,9 @@ pub(crate) struct AuthoringReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) brush_radius_after: Option<f32>,
     #[cfg(feature = "validation")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) surface_layer_startup: Option<serde_json::Value>,
+    #[cfg(feature = "validation")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) layout_captures: Vec<super::layout::LayoutProof>,
     #[cfg(feature = "validation")]
@@ -68,6 +71,7 @@ pub(super) enum Phase {
     Waiting,
     OpenSculptModule,
     OpenSurfaceBrush,
+    WaitSurfaceLayers,
     WaitBrushField,
     WaitBrushRadius,
     Select,

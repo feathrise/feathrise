@@ -26,7 +26,13 @@ use std::{
 pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf) {
     let edit = std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHORING").as_deref() == Ok("1");
     #[cfg(feature = "validation")]
-    let (layout_capture, layout_error) = if edit && std::env::var(layout::ENABLED).as_deref() == Ok("1") {
+    let surface_layer_startup = std::env::var("FEATHRISE_SURFACE_LAYER_STARTUP_VALIDATION").as_deref() == Ok("1");
+    #[cfg(not(feature = "validation"))]
+    let surface_layer_startup = false;
+    #[cfg(feature = "validation")]
+    let (layout_capture, layout_error) = if surface_layer_startup {
+        (None, layout::owned_output_directory(&project_root).err())
+    } else if edit && std::env::var(layout::ENABLED).as_deref() == Ok("1") {
         match layout::LayoutCapture::from_env(&project_root) {
             Ok(capture) => (Some(capture), None),
             Err(error) => (None, Some(error)),
@@ -45,8 +51,14 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     app.insert_resource(NativeAuthoringValidation {
         report: AuthoringReport {
             schema: 2,
-            scope: "ordinary_surface_text_edit_save_close_reopen",
-            mode: if edit {
+            scope: if surface_layer_startup {
+                "surface_author_layer_first_open_without_viewport_selection"
+            } else {
+                "ordinary_surface_text_edit_save_close_reopen"
+            },
+            mode: if surface_layer_startup {
+                "ordinary_surface_startup_observation"
+            } else if edit {
                 "ordinary_surface_edit_save_close"
             } else {
                 "ordinary_surface_catalog_reopen_observation"
@@ -57,6 +69,8 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
             error: layout_error,
             brush_radius_before: None,
             brush_radius_after: None,
+            #[cfg(feature = "validation")]
+            surface_layer_startup: None,
             #[cfg(feature = "validation")]
             layout_captures: Vec::new(),
             #[cfg(feature = "validation")]
@@ -90,6 +104,10 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
 impl NativeAuthoringValidation {
     pub(crate) fn report(&self) -> &AuthoringReport {
         &self.report
+    }
+    #[cfg(feature = "validation")]
+    pub(crate) fn checks_surface_layer_startup(&self) -> bool {
+        self.report.mode == "ordinary_surface_startup_observation"
     }
     fn advance(&mut self, phase: Phase) {
         self.phase = phase;
@@ -132,6 +150,12 @@ fn drive_tile_gesture(world: &mut World) {
 }
 
 #[cfg(feature = "validation")]
+fn pulse_existing_button(world: &mut World, fixture: &mut NativeAuthoringValidation, entity: Entity) {
+    world.entity_mut(entity).insert(feathrise_editor_ui::EditorButtonClick::triggered());
+    fixture.pulse = Some(Pulse { entity, synthetic: false });
+}
+
+#[cfg(feature = "validation")]
 /// 与原场景夹具串行：保存交接后才编辑普通地表，全部IO仍使用生产后台事务。
 pub(crate) fn drive(world: &mut World, start: bool) {
     const EXACT_METERS: f32 = 6.25;
@@ -155,6 +179,13 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             }
             // 只有首次进入依赖场景就绪；预设页按原行为暂停场景相机，后续不能以该相机门挂住自己。
             fixture.started = Instant::now();
+            if fixture.checks_surface_layer_startup() {
+                match scene_validation::check_surface_startup_before_open(world) {
+                    Ok(()) => fixture.advance(Phase::OpenSculptModule),
+                    Err(error) => fixture.fail(error),
+                }
+                return;
+            }
             let mut presets = Vec::with_capacity(Domain::ALL.len());
             for domain in Domain::ALL {
                 match domains::catalog(world, domain) {
@@ -207,6 +238,34 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             ));
             return;
         }
+        if fixture.phase == Phase::OpenSculptModule {
+            if !domains::input_blocked(world) && let Some(entity) = scene_validation::sculpt_module_button(world) {
+                pulse_existing_button(world, &mut fixture, entity);
+                fixture.advance(Phase::OpenSurfaceBrush);
+            }
+            return;
+        }
+        if fixture.checks_surface_layer_startup() {
+            match fixture.phase {
+                Phase::OpenSurfaceBrush => {
+                    if !domains::input_blocked(world) && let Some(entity) = scene_validation::surface_page_button(world) {
+                        pulse_existing_button(world, &mut fixture, entity);
+                        fixture.advance(Phase::WaitSurfaceLayers);
+                    }
+                }
+                Phase::WaitSurfaceLayers => match scene_validation::observe_surface_startup(world) {
+                    Ok(Some(proof)) => {
+                        fixture.report.surface_layer_startup = Some(proof);
+                        fixture.report.complete = true;
+                        fixture.advance(Phase::Complete);
+                    }
+                    Ok(None) => {}
+                    Err(error) => fixture.fail(error),
+                },
+                _ => {}
+            }
+            return;
+        }
         let domain = Domain::ALL[fixture.index];
         let id = fixture.report.presets[fixture.index].stable_id.clone();
         let expected = fixture.report.presets[fixture.index]
@@ -215,20 +274,6 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             .expect("编辑模式冻结预期名称");
         let step = (|| -> Result<(), String> {
             match fixture.phase {
-                Phase::OpenSculptModule => {
-                    if !domains::input_blocked(world)
-                        && let Some(entity) = scene_validation::sculpt_module_button(world)
-                    {
-                        world
-                            .entity_mut(entity)
-                            .insert(feathrise_editor_ui::EditorButtonClick::triggered());
-                        fixture.pulse = Some(Pulse {
-                            entity,
-                            synthetic: false,
-                        });
-                        fixture.advance(Phase::OpenSurfaceBrush);
-                    }
-                }
                 Phase::OpenSurfaceBrush => {
                     if !domains::input_blocked(world)
                         && let Some(entity) = scene_validation::press_surface_brush_mode(world)?

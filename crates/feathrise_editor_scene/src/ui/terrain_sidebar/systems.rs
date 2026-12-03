@@ -12,6 +12,7 @@ use super::{components::*, resources::*};
 use crate::authoring::{
     EditorAuthoringSession, PuddleAuthoringState, SurfaceBrushStroke, SurfaceLayerEditTask,
     TerrainExternalChangeState, TerrainPreviewState,
+    terrain_documents::{TerrainDocumentTask, request_focus},
 };
 use crate::components::SceneEditorViewport;
 use crate::resources::{
@@ -20,6 +21,7 @@ use crate::resources::{
 };
 use crate::types::{EditorTool, EditorView};
 use crate::ui::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
+use crate::ui::terrain_objects::TerrainObjectsEditorState;
 use crate::ui::text_input::EditorTextInputGuard;
 use crate::ui::theme as colors;
 use crate::viewport::modes::{ViewportMode, ViewportModeState};
@@ -89,6 +91,47 @@ pub(super) fn handle_tabs(
         state.page = tab.0;
         crate::ui::actions::request_terrain_tool(state.requested_action(), &mut editor);
         // 不强行打开编辑模式，不重置画布、选择或参数。切工具的原收笔路径继续收口已受理样本。
+    }
+}
+
+pub(crate) fn prepare_surface_canvas(
+    editor: Res<SceneEditorState>,
+    sidebar: Res<SceneEditorSidebarState>,
+    state: Res<TerrainSidebarState>,
+    session: Res<EditorAuthoringSession>,
+    mut selection: ResMut<TerrainObjectsEditorState>,
+    mut documents: ResMut<TerrainDocumentTask>,
+    mut opened_for: Local<Option<feathrise_scene_content::SceneId>>,
+) {
+    if !editor.open || state.page != TerrainSidebarPage::Surface
+        || !sidebar.tool_page_visible(EditorLeftSidebarTab::Terrain)
+    {
+        *opened_for = None;
+        return;
+    }
+    let Some(draft) = session.draft.as_ref().filter(|draft| {
+        editor.selected_scene_id.as_ref() == Some(&draft.scene_id)
+            && selection.scene_id.as_ref() == Some(&draft.scene_id)
+    }) else { return; };
+    if opened_for.as_ref() == Some(&draft.scene_id) || editor.close_requested || editor.save_requested
+        || editor.new_scene_dialog_open || editor.scene_transition_in_progress
+        || editor.scene_switch_confirmation.is_some() || editor.pending_scene_transition.is_some()
+        || session.saving || selection.busy()
+    {
+        return;
+    }
+    // 每次打开只准备一次，用户在视口清空选择后不会被侧栏立即重新选中。
+    *opened_for = Some(draft.scene_id.clone());
+    if selection.selected.is_some() || draft.terrain_documents.active.is_some()
+        || documents.requested.is_some() || documents.vegetation.is_some() || documents.vegetation_ready.is_some()
+    {
+        return;
+    }
+    if let Some([object]) = draft.manifest.terrains.as_deref()
+        && object.enabled && object.surface_path.is_some() && !selection.hidden.contains(&object.id)
+    {
+        // 只为唯一地表来源准备原作者画布，场景树、视口点选和编辑模式仍由原入口控制。
+        request_focus(&mut documents, &mut selection, draft, &object.id);
     }
 }
 
