@@ -40,6 +40,7 @@ const PROJECT_BRANCH: [&str; 3] = ["编辑器工程归档", "编辑器工作树"
 const RUST_BRANCH: [&str; 3] = ["Rust 工程归档", "Rust 工作树", "深层 Rust 工程"];
 const CACHE_BRANCH: &str = "仅含忽略工程";
 const ORDINARY_DIRECTORY: &str = "普通目录";
+const NEW_PROJECT_BRANCH: [&str; 3] = [ORDINARY_DIRECTORY, "新增工作树", "新增深层工程"];
 const ORDINARY_FILE: &str = "README.txt";
 const BROKEN_DIRECTORY: &str = "无效工程";
 const BROKEN_NOTICE: &str = "工程清单 TOML 无效";
@@ -76,7 +77,10 @@ enum Step {
     CaptureFilterMenu,
     ChooseFilter(Filter, FilterRows),
     EnterNested { level: usize, clicked: bool },
+    AddNestedManifest,
     BackFromNested(usize),
+    RefreshNested,
+    CheckNestedRefresh,
     EnterProject { clicked: bool },
     Cancel,
     VerifyCancel,
@@ -121,7 +125,7 @@ struct Run {
     mouse: Option<(Entity, bool)>,
     commands: MessageCursor<WorkspaceCommand>,
     command_seen: bool,
-    capture: Option<async_channel::Receiver<Result<(), String>>>,
+    capture: Option<async_channel::Receiver<Result<bool, String>>>,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -236,7 +240,7 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
     .map_err(io)?;
     fs::write(project.join(ORDINARY_FILE), "project picker fixture\n").map_err(io)?;
     fs::write(project.join(OWNER), std::process::id().to_string()).map_err(io)?;
-    fs::create_dir(parent.join(ORDINARY_DIRECTORY)).map_err(io)?;
+    fs::create_dir_all(parent.join(NEW_PROJECT_BRANCH.into_iter().collect::<PathBuf>())).map_err(io)?;
     fs::write(parent.join(ORDINARY_FILE), "ordinary picker fixture\n").map_err(io)?;
     fs::create_dir(parent.join(RUST_DIRECTORY)).map_err(io)?;
     fs::copy(project.join("Cargo.toml"), parent.join(RUST_DIRECTORY).join("Cargo.toml")).map_err(io)?;
@@ -480,6 +484,11 @@ fn issue_click(world: &mut World, run: &mut Run) {
             type_drive_address(world, run, window, panel, stage);
             return;
         }
+        Step::RefreshNested if panel.is_some() => {
+            press_key(world, window, KeyCode::F5, Key::F5);
+            run.step = Step::CheckNestedRefresh;
+            return;
+        }
         _ => {}
     }
     let (target, next) = match run.step {
@@ -503,7 +512,7 @@ fn issue_click(world: &mut World, run: &mut Run) {
         Step::EnterNested { level, clicked } => (
             find_picker_button(world, panel, PROJECT_BRANCH[level]),
             if !clicked { Step::EnterNested { level, clicked: true } }
-            else if level + 1 == PROJECT_BRANCH.len() { Step::BackFromNested(PROJECT_BRANCH.len()) }
+            else if level + 1 == PROJECT_BRANCH.len() { Step::AddNestedManifest }
             else { Step::EnterNested { level: level + 1, clicked: false } },
         ),
         Step::BackFromNested(level) if level > 0 => {
@@ -643,7 +652,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     if run.started.elapsed() > Duration::from_secs(75) {
         return Err("等待原页面、公共文件窗或宿主工程回执超时".into());
     }
-    let broken = run.directory.join("Projects").join(BROKEN_DIRECTORY);
+    let parent = run.directory.join("Projects");
+    let broken = parent.join(BROKEN_DIRECTORY);
+    let manifest = crate::project::TOML_DESCRIPTOR;
+    let new_manifest = || parent.join(NEW_PROJECT_BRANCH.into_iter().collect::<PathBuf>()).join(manifest);
     let expected = match run.step {
         Step::WaitFailure => Some(&broken),
         Step::WaitOpened => Some(&run.junction),
@@ -689,7 +701,31 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
             run.step = next;
         }
-        Step::BackFromNested(0) if filter_matches(world, panel, run, Filter::Project, FilterRows::Parent) => {
+        Step::AddNestedManifest if find_picker_button(world, panel, manifest).is_some() => {
+            // 深层清单命中此前未命中的分支，本层清单则用来确认后退实际重读了父目录。
+            let source = run.fixture.root.join(manifest);
+            fs::copy(&source, new_manifest()).map_err(io)?;
+            fs::copy(source, parent.join(manifest)).map_err(io)?;
+            run.step = Step::BackFromNested(PROJECT_BRANCH.len());
+        }
+        Step::BackFromNested(0)
+            if find_picker_button(world, panel, manifest).is_some()
+                && find_picker_button(world, panel, &run.fixture.name).is_some() =>
+        {
+            if !filter_matches(world, panel, run, Filter::Project, FilterRows::Parent) {
+                return Err("后退重读父目录时应复用子树筛选结果，普通目录须等 F5 才显示".into());
+            }
+            fs::remove_file(parent.join(manifest)).map_err(io)?;
+            run.step = Step::RefreshNested;
+        }
+        Step::CheckNestedRefresh
+            if find_picker_button(world, panel, manifest).is_none()
+                && find_picker_button(world, panel, &run.fixture.name).is_some() =>
+        {
+            if find_picker_button(world, panel, ORDINARY_DIRECTORY).is_none() {
+                return Err("按 F5 刷新后仍未找到新建深层清单所在的分支".into());
+            }
+            fs::remove_file(new_manifest()).map_err(io)?;
             run.step = Step::OpenFilter(Filter::Rust, FilterRows::Parent);
         }
         Step::CaptureFilterMenu if ["工程", "Rust 项目", "全部"].into_iter().all(|label| {
@@ -770,6 +806,7 @@ fn publish_report(world: &mut World, run: &Run) -> Result<(), String> {
             "ignored_directories": IGNORED_DIRECTORIES,
             "nested_feathrise": PROJECT_BRANCH, "nested_rust": RUST_BRANCH,
             "nested_feathrise_manifest_visited": true, "ignored_only_branch": CACHE_BRANCH,
+            "back_reused_subtree_cache": true, "f5_discovered_nested_feathrise": NEW_PROJECT_BRANCH,
             "menu": FILTER_SCREENSHOT, "project": PROJECT_SCREENSHOT, "rust": RUST_SCREENSHOT, "all": ALL_SCREENSHOT},
         "drives": {"visible": run.drives, "start": run.start_drive, "entered": run.entered_drive,
             "confirmed": run.start_drive, "back_to_computer": true, "cancel_kept_start_page": true, "filter": "all",
@@ -783,7 +820,7 @@ fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String>
         return match receiver.try_recv() {
             Ok(result) => {
                 run.capture = None;
-                result.map(|()| true)
+                result
             }
             Err(async_channel::TryRecvError::Empty) => Ok(false),
             Err(async_channel::TryRecvError::Closed) => Err("GPU 截图回执丢失".into()),
@@ -800,10 +837,16 @@ fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String>
             let path = path.clone();
             IoTaskPool::get()
                 .spawn(async move {
-                    let result = image
-                        .try_into_dynamic()
-                        .map_err(io)
-                        .and_then(|image| image.to_rgb8().save(path).map_err(io));
+                    let result = image.try_into_dynamic().map_err(io).and_then(|image| {
+                        let image = image.to_rgb8();
+                        let mut pixels = image.pixels();
+                        // 首个 GPU 回读可能只有清屏色，留在当前步骤等待真正绘制的画面。
+                        if pixels.next().is_none_or(|first| pixels.all(|pixel| pixel == first)) {
+                            return Ok(false);
+                        }
+                        image.save(path).map_err(io)?;
+                        Ok(true)
+                    });
                     let _ = sender.send(result).await;
                 })
                 .detach();

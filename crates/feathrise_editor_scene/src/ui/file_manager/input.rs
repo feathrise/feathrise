@@ -411,7 +411,7 @@ pub(super) fn control(
         if let Some(search) = search {
             if let Some(window) = state.active_mut(search.window) {
                 let value = input.value().to_string();
-                if focus.get() == Some(entity) && value != window.filter { window.filter = value; window.refresh(); }
+                if focus.get() == Some(entity) && value != window.filter { window.filter = value; window.rescan(); }
             }
         }
     }

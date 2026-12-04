@@ -300,7 +300,7 @@ fn rename_accepts_scanned_directory_with_an_allocated_index() {
     }
     let snapshot = (crate::directory_operations().create)().scan(fixture.path("source"), String::new(),
         DirectoryQuery { context: 1, scope: FolderScope::ProjectFiles, asset_root: None,
-            filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false, cancelled: None },
+            filters: &DirectoryFilters::default(), reveal_file: None, refresh: false, watch_folder: false, cancelled: None },
     ).unwrap();
     let entry = snapshot.entries.iter().find(|entry| entry.asset_path == "selected").unwrap();
     let stamp = entry.metadata.stamp;
@@ -335,7 +335,7 @@ fn project_discovery_preserves_nested_project_paths() {
     let list = |folder: &str, manifest_names| {
         worker.scan(fixture.path("source"), folder.into(), DirectoryQuery {
             context: 1, scope: FolderScope::ProjectDiscovery { manifest_names }, asset_root: None,
-            filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false, cancelled: None,
+            filters: &DirectoryFilters::default(), reveal_file: None, refresh: false, watch_folder: false, cancelled: None,
         }).unwrap().entries.into_iter().map(|entry| entry.display_name).collect::<Vec<_>>()
     };
     let feathrise = &["feathrise.toml", "editor-project.json"];
@@ -346,6 +346,88 @@ fn project_discovery_preserves_nested_project_paths() {
     assert_eq!(list("", &["Cargo.toml"]), ["rust-workspaces", "Cargo.toml"]);
     assert_eq!(list("", &[]), ["ignored", "old-workspaces", "ordinary", "rust-workspaces", "workspaces", "Cargo.toml"]);
     assert!(list("ignored", &[]).is_empty());
+}
+
+#[test]
+fn project_discovery_reuses_completed_subtrees_until_a_scoped_refresh() {
+    use feathrise_editor_project_browser_model::{DirectoryFilters, DirectoryQuery, FolderScope};
+
+    let fixture = Fixture::new();
+    let retired = fixture.path("source/history/retired/deep/feathrise.toml");
+    let added = fixture.path("source/history/new/deep/feathrise.toml");
+    let sibling = fixture.path("source/sibling/feathrise.toml");
+    let rust = fixture.path("source/history/rust/deep/Cargo.toml");
+    for path in [&retired, &added, &sibling, &rust] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    for path in [&retired, &sibling, &rust] {
+        fs::write(path, []).unwrap();
+    }
+    let worker = (crate::directory_operations().create)();
+    // 浮窗每次用当前目录作扫描根，仍应复用同一工作器已判定的绝对路径。
+    let list = |folder: &str, manifest_names, refresh, filename: &str| {
+        worker.scan(fixture.path("source").join(folder), String::new(), DirectoryQuery {
+            context: 1,
+            scope: FolderScope::ProjectDiscovery { manifest_names },
+            asset_root: None,
+            filters: &DirectoryFilters { filename: filename.to_owned(), ..Default::default() },
+            reveal_file: None,
+            refresh,
+            watch_folder: false,
+            cancelled: None,
+        }).unwrap().entries.into_iter().map(|entry| entry.display_name).collect::<Vec<_>>()
+    };
+    let feathrise = &["feathrise.toml", "editor-project.json"];
+    assert_eq!(list("history", feathrise, true, ""), ["retired"]);
+    assert!(list("sibling", feathrise, false, "readme").is_empty());
+    assert!(!worker.is_watching());
+
+    // 两种外部变化作为确定性证据，避免用扫描耗时猜测是否重读了磁盘。
+    fs::remove_file(&retired).unwrap();
+    fs::remove_file(&sibling).unwrap();
+    fs::write(&added, []).unwrap();
+    assert_eq!(list("", &["Cargo.toml"], false, ""), ["history"]);
+    assert_eq!(list("", &[], false, ""), ["history", "sibling"]);
+    assert_eq!(list("", feathrise, false, ""), ["history", "sibling"]);
+    assert_eq!(list("history", feathrise, false, ""), ["retired"]);
+    assert_eq!(list("history", feathrise, true, ""), ["new"]);
+
+    fs::remove_file(&added).unwrap();
+    fs::remove_file(&rust).unwrap();
+    assert_eq!(list("history", &[], true, ""), ["new", "retired", "rust"]);
+    assert!(list("", &["Cargo.toml"], false, "").is_empty());
+    assert_eq!(list("", feathrise, false, ""), ["sibling"]);
+    assert!(list("", feathrise, true, "").is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn project_discovery_refreshes_the_old_branch_when_a_directory_becomes_a_junction() {
+    use feathrise_editor_project_browser_model::{DirectoryFilters, DirectoryQuery, FolderScope};
+
+    let fixture = Fixture::new();
+    let original = fixture.path("source/browse/real");
+    fs::create_dir_all(original.join("game")).unwrap();
+    fs::write(original.join("game/feathrise.toml"), []).unwrap();
+    let worker = (crate::directory_operations().create)();
+    let list = |path, refresh| {
+        worker.scan(path, String::new(), DirectoryQuery {
+            context: 1,
+            scope: FolderScope::ProjectDiscovery { manifest_names: &["feathrise.toml"] },
+            asset_root: None,
+            filters: &DirectoryFilters::default(),
+            reveal_file: None,
+            refresh,
+            watch_folder: false,
+            cancelled: None,
+        }).unwrap().entries.into_iter().map(|entry| entry.display_name).collect::<Vec<_>>()
+    };
+    assert_eq!(list(fixture.path("source"), false), ["browse"]);
+
+    fs::rename(&original, fixture.path("old-real")).unwrap();
+    make_test_junction(&original, &fixture.path("destination"));
+    assert!(list(original, true).is_empty());
+    assert!(list(fixture.path("source"), false).is_empty());
 }
 
 #[test]
@@ -581,21 +663,26 @@ fn case_only_rename_keeps_content_and_never_replaces_a_different_file() {
 #[cfg(windows)]
 #[test]
 fn directory_junction_at_leaf_or_inside_selected_tree_is_rejected_without_touching_target() {
-    use std::os::windows::process::CommandExt;
     let fixture = Fixture::new();
     fs::write(fixture.path("destination/author.txt"), b"junction target stays").unwrap();
     let junction = fixture.path("source/junction");
-    // mklink/J仅创建本轮临时目录内的联接；它不需要开发者模式，覆盖Windows真实reparse目录行为。
-    let result = std::process::Command::new("cmd").args(["/D", "/C"])
-        .raw_arg(format!("mklink /J \"{}\" \"{}\"", junction.display(), fixture.path("destination").display()))
-        .creation_flags(0x0800_0000).output().unwrap();
-    assert!(result.status.success(), "无法创建本轮联接夹具（{}）：{} {}", result.status, String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    make_test_junction(&junction, &fixture.path("destination"));
     for selected in [junction, fixture.path("source")] {
         let (_, result) = execute(fixture.request(FileOperation::Copy { sources: vec![selected].into(), destination: fixture.path("destination"), conflict: ConflictPolicy::Fail }), false);
         assert!(result.is_err(), "叶子和中间目录联接均不得作为普通目录遍历");
     }
     assert_eq!(fs::read(fixture.path("destination/author.txt")).unwrap(), b"junction target stays");
     assert!(!fixture.path("destination/source").exists());
+}
+
+#[cfg(windows)]
+fn make_test_junction(junction: &Path, target: &Path) {
+    use std::os::windows::process::CommandExt;
+    // mklink/J仅创建本轮临时目录内的联接。它无需开发者模式，能覆盖Windows真实reparse目录行为。
+    let result = std::process::Command::new("cmd").args(["/D", "/C"])
+        .raw_arg(format!("mklink /J \"{}\" \"{}\"", junction.display(), target.display()))
+        .creation_flags(0x0800_0000).output().unwrap();
+    assert!(result.status.success(), "无法创建本轮联接夹具（{}）：{} {}", result.status, String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
 }
 
 #[cfg(windows)]

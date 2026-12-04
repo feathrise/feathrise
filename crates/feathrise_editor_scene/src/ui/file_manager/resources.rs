@@ -205,7 +205,7 @@ impl FileManagerState {
         self.windows.push(FileWindow { id, location: location.clone(), requested: location.clone(), rect, restored_rect: rect,
             minimized: false, maximized: false, entries: Default::default(), selection: Default::default(), history: vec![location], history_index: 0,
             first: 0, thumbnail_wheel: 0., loading: true, error: None, filter: String::new(), revision: 1,
-            picker, scanned_revision: 0, keep_scroll: false, refresh_after_scan: false, anchor: None, last_click: None });
+            picker, scanned_revision: 0, keep_scroll: false, force_refresh: false, refresh_after_scan: false, anchor: None, last_click: None });
         self.focused = Some(id);
         id
     }

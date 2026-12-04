@@ -65,6 +65,7 @@ pub(crate) struct FileWindow {
     pub(super) picker: Option<FilePicker>,
     pub(super) scanned_revision: u64,
     pub(super) keep_scroll: bool,
+    pub(super) force_refresh: bool,
     pub(super) refresh_after_scan: bool,
     pub(super) anchor: Option<usize>,
     pub(super) last_click: Option<(PathBuf, f64)>,
@@ -146,6 +147,8 @@ impl FileWindow {
             if self.history.len() > 128 { self.history.remove(0); }
             self.history_index = self.history.len().saturating_sub(1);
         }
+        // 同一目录的筛选输入可以合并待刷新的请求，切换目录则不带走刷新。
+        self.force_refresh &= self.requested == location;
         self.requested = location;
         self.revision = self.revision.wrapping_add(1);
         self.loading = true;
@@ -162,9 +165,14 @@ impl FileWindow {
         self.thumbnail_wheel = 0.;
     }
 
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn rescan(&mut self) {
         self.navigate_to(self.requested.clone(), false);
         self.keep_scroll = self.location == self.requested;
+    }
+
+    pub(super) fn refresh(&mut self) {
+        self.rescan();
+        self.force_refresh = true;
     }
     pub(super) fn select_picker_entry(&mut self, index: usize) {
         let Some(entry) = self.entries.get(index) else { return; };

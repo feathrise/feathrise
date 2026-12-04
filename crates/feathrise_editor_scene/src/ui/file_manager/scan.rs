@@ -106,7 +106,7 @@ pub(super) fn start(
             session.reveal = None; // 用户已导航或修改筛选，旧定位不参与新快照。
         }
         let reveal = session.reveal.as_ref().map(|(_, path)| path.clone());
-        session.worker.request_refresh();
+        let refresh = window.force_refresh || !window.is_project_picker();
         let worker = session.worker.clone();
         let filters = DirectoryFilters {
             kind: session.filter.asset_type(),
@@ -141,7 +141,7 @@ pub(super) fn start(
                         path
                     };
                     directory(&path, project, asset_root, worker, context, filters, selection,
-                        reveal.as_deref(), mode, &worker_cancelled)
+                        reveal.as_deref(), mode, refresh, &worker_cancelled)
                 }
                 FileLocation::Drives => drive_list(),
             }
@@ -183,6 +183,7 @@ pub(super) fn poll(
         let window = state.active_mut(scan.window).unwrap();
         let picker = window.is_picker();
         window.loading = false;
+        window.force_refresh = false;
         let session = browsers.sessions.get_mut(&scan.window);
         match result {
             Ok(snapshot) => {
@@ -293,6 +294,7 @@ fn directory(
     selection: FileSources,
     reveal: Option<&str>,
     mode: ScanMode,
+    refresh: bool,
     cancelled: &AtomicBool,
 ) -> Result<BrowserSnapshot, String> {
     if !path.is_absolute() {
@@ -331,7 +333,7 @@ fn directory(
         .to_string_lossy()
         .replace('\\', "/");
     let mut snapshot = worker.scan(
-        root.clone(),
+        if project_picker { path.clone() } else { root.clone() },
         folder.clone(),
         DirectoryQuery {
             context,
@@ -343,6 +345,7 @@ fn directory(
             asset_root: asset_root.as_deref(),
             filters: &filters,
             reveal_file: reveal,
+            refresh,
             watch_folder: false,
             cancelled: Some(cancelled),
         },

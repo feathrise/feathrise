@@ -18,6 +18,8 @@ use notify::{
 use feathrise_editor_project_browser_model::{FolderScope, hidden_path};
 use super::filter::{GlbMetadataCache, ResourceTypes};
 
+const MAX_CACHED_FOLDERS: usize = 32_768;
+
 #[derive(Clone, Default)]
 pub(super) struct DirectoryWorker {
     state: Arc<Mutex<DirectoryCache>>,
@@ -53,10 +55,19 @@ impl DirectoryWorker {
         self.dirty.store(false, Ordering::Release);
     }
 
-    pub(super) fn prepare(&self, cache: &mut DirectoryCache, location: ScanLocation, watch: Option<RecursiveMode>) {
+    pub(super) fn prepare(
+        &self, cache: &mut DirectoryCache, location: ScanLocation, watch: Option<RecursiveMode>,
+        refresh: bool, refresh_alias: Option<&Path>,
+    ) {
+        let discovery = matches!(location.scope, FolderScope::ProjectDiscovery { .. });
         let moved = cache.location.as_ref() != Some(&location);
         if moved {
-            // 同工程切目录可复用文件修订，但子树标记仅在实际监听期间可复用。
+            // 工程选择的绝对路径可跨目录复用，同一窗口中按清单档位区分。
+            if !discovery || cache.location.as_ref().is_none_or(|old| {
+                old.context != location.context || !matches!(old.scope, FolderScope::ProjectDiscovery { .. })
+            }) {
+                cache.folders.clear();
+            }
             if cache
                 .location
                 .as_ref()
@@ -67,14 +78,22 @@ impl DirectoryWorker {
                 cache.invalidate_changes();
             }
             cache.watch = None;
-            cache.folders.clear();
-            cache.location = Some(location);
         }
-        if self.refresh.swap(false, Ordering::AcqRel) {
-            // 显式刷新也能处理不支持原生监听的文件系统及时间戳未变的外部替换。
-            cache.folders.clear();
-            cache.glbs = GlbMetadataCache::default();
+        if self.refresh.swap(false, Ordering::AcqRel) || refresh {
+            if discovery {
+                // 外部变化会影响本子树和它的祖先，两档清单都重新核对，旁支继续复用。
+                for folders in cache.folders.values_mut() {
+                    invalidate_folder_types(folders, &location.folder, true);
+                    if let Some(alias) = refresh_alias {
+                        invalidate_folder_types(folders, alias, true);
+                    }
+                }
+            } else {
+                cache.folders.clear();
+                cache.glbs = GlbMetadataCache::default();
+            }
         }
+        cache.location = Some(location);
         if let Some(mode) = watch.filter(|_| cache.watch.is_none()) {
             cache.watch =
                 DirectoryWatch::start(cache.location.as_ref().unwrap(), mode, Arc::clone(&self.dirty));
@@ -97,22 +116,45 @@ pub(super) struct DirectoryCache {
     location: Option<ScanLocation>,
     watch: Option<DirectoryWatch>,
     pub(super) glbs: GlbMetadataCache,
-    folders: HashMap<PathBuf, (bool, ResourceTypes)>,
+    folders: HashMap<FolderScope, FolderTypes>,
 }
+
+type FolderTypes = HashMap<PathBuf, (bool, ResourceTypes)>;
 
 impl DirectoryCache {
     pub(super) fn folder_types(&self, path: &Path, with_glb: bool) -> Option<ResourceTypes> {
         self.folders
+            .get(&self.location.as_ref()?.scope)?
             .get(path)
             .filter(|(complete, _)| *complete || !with_glb)
             .map(|(_, types)| *types)
     }
 
     pub(super) fn remember_folder(&mut self, path: PathBuf, with_glb: bool, types: ResourceTypes) {
-        // 无监听时下一次扫描重读目录。缓存只影响成本，任何目录均可参与匹配。
-        if self.watch.is_some() && self.folders.len() < 32_768 {
-            self.folders.insert(path, (with_glb, types));
+        let location = self.location.as_ref().unwrap();
+        let scope = location.scope;
+        let discovery = matches!(scope, FolderScope::ProjectDiscovery { manifest_names } if !manifest_names.is_empty());
+        if !discovery && self.watch.is_none() { return; }
+        let folders = self.folders.entry(scope).or_default();
+        if folders.len() >= MAX_CACHED_FOLDERS && !folders.contains_key(&path) {
+            if !discovery || path != location.folder { return; }
+            // 保留已有项供大目录下次复用，仍为用户当前浏览的目录留一个位置。
+            let evicted = folders.keys().next().unwrap().clone();
+            folders.remove(&evicted);
         }
+        folders.insert(path, (with_glb, types));
+    }
+
+    pub(super) fn remember_discovery_listing(&mut self, path: &Path, has_manifest: bool) {
+        let scope = self.location.as_ref().unwrap().scope;
+        if self.folder_types(path, false).map(ResourceTypes::has_matching_manifest) != Some(has_manifest)
+            && let Some(folders) = self.folders.get_mut(&scope)
+        {
+            // 当前层直接读到的新判断可能改变祖先，祖先下次按真正可递归的分支汇总。
+            for parent in path.ancestors().skip(1) { folders.remove(parent); }
+        }
+        let types = if has_manifest { ResourceTypes::MATCHING_MANIFEST } else { ResourceTypes::default() };
+        self.remember_folder(path.to_path_buf(), false, types);
     }
 
     fn invalidate_changes(&mut self) {
@@ -125,16 +167,19 @@ impl DirectoryCache {
         }
         // 收件有固定容量和单次读取上限，快速改写不会把后台目录扫描饿死。
         for change in watch.changes.try_iter().take(128) {
-            for parent in change.path.ancestors() {
-                self.folders.remove(parent);
-            }
-            if change.subtree {
-                // 同名目录删掉再创建时，旧目录后代的命中位和片段不能被误用。
-                self.folders
-                    .retain(|path, _| !path.starts_with(&change.path));
+            if let Some(folders) = self.folders.get_mut(&self.location.as_ref().unwrap().scope) {
+                invalidate_folder_types(folders, &change.path, change.subtree);
             }
             self.glbs.invalidate(&change.path, change.subtree);
         }
+    }
+}
+
+fn invalidate_folder_types(folders: &mut FolderTypes, path: &Path, subtree: bool) {
+    for parent in path.ancestors() { folders.remove(parent); }
+    if subtree {
+        // 同名目录删掉再创建时，旧目录后代的命中位不能被误用。
+        folders.retain(|folder, _| !folder.starts_with(path));
     }
 }
 

@@ -445,7 +445,7 @@ pub(super) fn control(
                     ) else { continue; };
                     if session.filter != filter && let Some(window) = files.active_mut(choice.window) {
                         session.filter = filter;
-                        window.refresh();
+                        window.rescan();
                     }
                 }
                 PopupKind::Clips { path, .. } => {

@@ -73,6 +73,15 @@ pub(super) fn scan_directory(
             .filter(|asset_root| asset_root.starts_with(&root)),
         FolderScope::ProjectDiscovery { .. } => None,
     };
+    let refresh_alias = if query.refresh && matches!(scope, FolderScope::ProjectDiscovery { .. }) {
+        // 原目录若变成联接，仍要清除它作为真实子目录时留在父层的旧判断。
+        let original = if current_folder.is_empty() { source } else { source.join(&current_folder) };
+        original.parent().zip(original.file_name()).and_then(|(parent, name)| {
+            Some(parent.canonicalize().ok()?.join(name))
+        }).filter(|alias| alias != &folder)
+    } else {
+        None
+    };
     worker.run(|cache| {
         let watch = if matches!(scope, FolderScope::ProjectDiscovery { .. }) {
             None // 工程选择可从磁盘根发起，只按请求读取，不订阅整棵目录树。
@@ -83,7 +92,7 @@ pub(super) fn scan_directory(
         };
         worker.prepare(cache, ScanLocation {
             context: query.context, root: root.clone(), folder: folder.clone(), scope, asset_root: asset_root.clone(),
-        }, watch);
+        }, watch, query.refresh, refresh_alias.as_deref());
         let source = CheckedFolder { root: &root, asset_root: asset_root.as_deref(), scope, cancelled: query.cancelled };
         source.snapshot(&folder, query.filters, query.reveal_file, cache)
     })
@@ -225,6 +234,7 @@ impl CheckedFolder<'_> {
         let with_glb = filter.needs_glb_metadata();
         let reveal_path = reveal_file.map(|path| self.root.join(path));
         let manifest_names = self.manifest_names();
+        let mut has_manifest = directory_has_manifest(folder, manifest_names);
         for entry in self.read(folder, true)? {
             check_cancelled(self.cancelled)?;
             let is_directory = entry.metadata.is_dir();
@@ -238,6 +248,8 @@ impl CheckedFolder<'_> {
                         self.subtree_types(entry.path.clone(), false, cache)?.has_matching_manifest()
                     };
                     if !matches { continue; }
+                    // 本层可以显示联接，父目录的递归判断只汇总真实后代。
+                    has_manifest |= !entry.is_link;
                 }
                 if filter == AssetTypeFilter::Asset
                     && self.asset_root.is_none_or(|root| {
@@ -304,6 +316,9 @@ impl CheckedFolder<'_> {
                 })
                 .then_with(|| left.asset_path.cmp(&right.asset_path)) // 同折叠名称按完整路径稳定排序，定位页码不随机变化。
         });
+        if !manifest_names.is_empty() {
+            cache.remember_discovery_listing(folder, has_manifest);
+        }
         Ok(snapshot)
     }
 
@@ -338,6 +353,7 @@ impl CheckedFolder<'_> {
         }
         let manifest_names = self.manifest_names();
         if directory_has_manifest(&path, manifest_names) {
+            cache.remember_folder(path, with_glb, ResourceTypes::MATCHING_MANIFEST);
             return Ok(ResourceTypes::MATCHING_MANIFEST);
         }
         // 后序汇总，每层只缓存匹配位，能在一次解析中为多种筛选保存完整祖先路径。
@@ -351,11 +367,12 @@ impl CheckedFolder<'_> {
             if let Some(entry) = entries.next() {
                 if entry.metadata.is_dir() {
                     // 工程查找只需要证明这一枝存在清单，命中后无需遍历剩余目录或读取清单正文。
-                    if directory_has_manifest(&entry.path, manifest_names) {
-                        return Ok(ResourceTypes::MATCHING_MANIFEST);
-                    }
                     if let Some(cached) = cache.folder_types(&entry.path, with_glb) {
+                        if cached.has_matching_manifest() { break; }
                         types.merge(cached);
+                    } else if directory_has_manifest(&entry.path, manifest_names) {
+                        cache.remember_folder(entry.path, with_glb, ResourceTypes::MATCHING_MANIFEST);
+                        break;
                     } else {
                         stack.push((
                             self.read(&entry.path, false)?.into_iter(),
@@ -375,7 +392,11 @@ impl CheckedFolder<'_> {
                 parent.merge(types);
             }
         }
-        unreachable!("目录遍历至少有一个根")
+        // 只为找到清单的实际祖先链记录命中，早停后未检查的旁支继续按需扫描。
+        for (_, path, _) in stack.into_iter().rev() {
+            cache.remember_folder(path, with_glb, ResourceTypes::MATCHING_MANIFEST);
+        }
+        Ok(ResourceTypes::MATCHING_MANIFEST)
     }
 }
 

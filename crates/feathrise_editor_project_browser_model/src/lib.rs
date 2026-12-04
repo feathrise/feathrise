@@ -87,7 +87,7 @@ pub fn hidden_author_directory(name: &str) -> bool {
 }
 
 /// 两个浏览视图共用目录IO、路径边界、分类与排序；只由来源决定隐藏项和诊断名称。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FolderScope {
     Assets,
     ProjectFiles,
@@ -163,6 +163,8 @@ pub struct DirectoryQuery<'a> {
     pub asset_root: Option<&'a Path>,
     pub filters: &'a DirectoryFilters,
     pub reveal_file: Option<&'a str>,
+    /// 跟随本次请求，过期任务不能替新目录消费刷新。
+    pub refresh: bool,
     /// 无需递归筛选的场景目录也可监听本层文件变化。
     pub watch_folder: bool,
     /// 后台读取在单项 IO 之间检查；换代的任务仍持有原槽直到返回。
