@@ -38,11 +38,12 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
     let embedded = crate::workspace_window::EmbedTarget::from_env()?.is_some();
     // 相同工程仅允许一个作者写实例；锁句柄一直存活到真实App退出，残留文件不构成永久锁。
     let _writer_lease = crate::native_project_lease::NativeProjectLease::acquire(&project)?;
-    // 启动器传入的target可能是相对路径，必须先固定，不能随下面的工程cwd改变含义。
+    // 构建缓存和打开工程页沿用启动目录，作者切换 cwd 后相对路径仍要与主宿主一致。
+    let launch_directory = std::env::current_dir();
     let target = if target.is_absolute() {
         target
     } else {
-        std::env::current_dir()
+        launch_directory.as_ref()
             .map_err(|error| format!("无法确定构建缓存位置：{error}"))?
             .join(target)
     };
@@ -61,6 +62,9 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
     feathrise_runtime::prepare_vulkan_environment();
 
     let mut app = App::new();
+    if let Ok(directory) = launch_directory {
+        app.insert_resource(crate::workspace_ui::WorkspaceLaunchDirectory(directory));
+    }
     #[cfg(feature = "validation")]
     feathrise_editor_scene::standalone::install_rigging_validation(&mut app, &project.root, &asset_root)?;
     if let Some(error) = &preferences_error {

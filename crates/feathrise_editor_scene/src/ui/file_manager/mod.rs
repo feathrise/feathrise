@@ -23,6 +23,8 @@ pub(crate) use file_identity::{ExternalFileAuthors, FileWriteReservations, recei
 #[cfg(test)]
 pub(crate) use file_identity::apply_receipt_for_tests;
 pub(crate) use messages::{CancelFileTask, ExtraRequest, FileManagerCommand, FileManagerContextRequest, FileManagerExternalDrag, OpenAnimationPicker, OpenFileWindow, OpenManagedFile, PickedSceneGlb};
+pub use messages::PickedProjectPath;
+pub use resources::ProjectPathPicker;
 pub(crate) use resources::{FileManagerState, FixedFileSelection};
 pub(crate) use types::{ExtraAction, FileAction, ProjectMotionTarget};
 
@@ -32,21 +34,31 @@ use bevy::prelude::*;
 pub(crate) struct FileManagerInput;
 
 pub(crate) fn install(app: &mut App) {
-    browser::install(app);
+    install_windows(app);
+    browser::install_author_tools(app);
+    app.init_resource::<FileWriteReservations>().init_resource::<reference_sessions::Pending>()
+        .add_systems(Update, (operations::control, file_identity::settle, reference_sessions::adopt, operations::cancel).chain()
+            .after(input::control).in_set(FileManagerInput).in_set(crate::SceneEditorSystemSet::Input))
+        .add_systems(Update, operations::poll.after(scan::poll).before(scan::start).in_set(crate::SceneEditorSystemSet::Tasks));
+    super::project_browser::install_file_manager_bridge(app);
+}
+
+/// 空工作台与完整作者工作台共用文件窗；整理与资产作者服务只由完整编辑器装配。
+pub(crate) fn install_windows(app: &mut App) {
+    browser::install_windows(app);
     app.init_resource::<FileManagerState>().init_resource::<FixedFileSelection>()
-        .init_resource::<FileWriteReservations>().init_resource::<reference_sessions::Pending>()
         .add_message::<OpenFileWindow>().add_message::<OpenManagedFile>().add_message::<OpenAnimationPicker>().add_message::<PickedSceneGlb>()
+        .add_message::<PickedProjectPath>()
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<CancelFileTask>()
         .add_message::<FileManagerContextRequest>()
         .add_message::<ExtraRequest>()
         .add_systems(PreUpdate, input::track_pointer.after(bevy::ui::ui_focus_system))
-        .add_systems(Update, (input::control, operations::control, file_identity::settle, reference_sessions::adopt, operations::cancel).chain()
+        .add_systems(Update, input::control
             .after(bevy::text::apply_text_edits)
             .before(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .in_set(FileManagerInput).in_set(crate::SceneEditorSystemSet::Input))
-        .add_systems(Update, (scan::poll, operations::poll, scan::start).chain().in_set(crate::SceneEditorSystemSet::Tasks))
+        .add_systems(Update, (scan::poll, scan::start).chain().in_set(crate::SceneEditorSystemSet::Tasks))
         .add_systems(Update, (scene::mount, presentation::sync).chain().in_set(crate::SceneEditorSystemSet::Presentation))
         .add_systems(PostUpdate, context_menu::place
             .after(bevy::ui::widget::measure_text_system).before(bevy::ui::UiSystems::Layout));
-    super::project_browser::install_file_manager_bridge(app);
 }

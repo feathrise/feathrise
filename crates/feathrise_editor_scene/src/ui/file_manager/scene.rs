@@ -42,6 +42,7 @@ pub(super) fn mount(
     tasks: Query<(Entity, &FileTaskButton)>,
     strips: Query<Entity, With<FileWindowStrip>>,
     dialogs: Query<(), With<NameDialog>>,
+    project_backdrop: Query<Entity, With<ProjectPickerBackdrop>>,
     state: Res<FileManagerState>,
     assets: Res<AssetServer>,
 ) {
@@ -49,6 +50,17 @@ pub(super) fn mount(
     let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
     let folder_image: Handle<Image> = assets.load("icons/editor/tree_folder.png");
     let file_image: Handle<Image> = assets.load("icons/editor/tree_file.png");
+    // 工程选择沿用模态表单行为。遮挡层放在普通文件窗上方，保留当前选择窗的拖动和缩放。
+    match (state.project_picker_id().is_some() && !state.suspended, project_backdrop.single().ok()) {
+        (true, None) => {
+            commands.entity(root).with_child((ProjectPickerBackdrop, WorkbenchFloatingPanel, GlobalZIndex(424),
+                FocusPolicy::Block, UiInteraction::default(), RelativeCursorPosition::default(),
+                Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100),
+                    left: px(0), top: px(0), ..default() }));
+        }
+        (false, Some(entity)) => { commands.entity(entity).despawn(); }
+        _ => {}
+    }
     if dialogs.is_empty() {
         let arrow = assets.load(crate::ui::menu_style::ARROW_ICON);
         commands.entity(root).with_children(|parent| {
@@ -93,9 +105,10 @@ pub(super) fn mount(
     for window in &state.windows {
         if !windows.iter().any(|(_, existing)| existing.id == window.id) {
             let id = window.id;
+            let project_picker = window.is_project_picker();
             commands.entity(root).with_children(|parent| {
                 parent.spawn((FileWindowRoot { id }, WorkbenchFloatingPanel, UiInteraction::default(), FocusPolicy::Block,
-                    GlobalZIndex(423), ZIndex(0), Node { position_type: PositionType::Absolute, width: px(window.rect.width()), height: px(window.rect.height()),
+                    GlobalZIndex(if project_picker { 425 } else { 423 }), ZIndex(0), Node { position_type: PositionType::Absolute, width: px(window.rect.width()), height: px(window.rect.height()),
                         left: px(window.rect.min.x), top: px(window.rect.min.y), flex_direction: FlexDirection::Column, border: UiRect::all(px(1)),
                         border_radius: BorderRadius::all(px(3)), overflow: Overflow::clip(), ..default() },
                     BackgroundColor(colors::PANEL_BG), BorderColor::all(colors::COPPER_BORDER_WEAK)))
@@ -106,7 +119,7 @@ pub(super) fn mount(
                             .with_children(|header| {
                                 header.spawn(icon(folder_image.clone()));
                                 header.spawn((WindowTitle(id), label("文件", &font), Node { flex_grow: 1., min_width: px(0), overflow: Overflow::clip_x(), ..default() }));
-                                button(header, &font, Some(id), FileAction::Minimize);
+                                if !project_picker { button(header, &font, Some(id), FileAction::Minimize); }
                                 button(header, &font, Some(id), FileAction::Maximize);
                                 button(header, &font, Some(id), FileAction::Close);
                             });
@@ -142,8 +155,9 @@ pub(super) fn mount(
                         panel.spawn((Node { width: percent(100), height: px(26), flex_shrink: 0.,
                             align_items: AlignItems::Center, padding: UiRect::horizontal(px(8)), column_gap: px(6), ..default() },))
                             .with_children(|footer| {
-                                footer.spawn((WindowStatus(id), label("", &font), Node { flex_grow: 1., min_width: px(0),
-                                    overflow: Overflow::clip_x(), ..default() }));
+                                // 文字作为子节点裁剪，长名称或错误路径不会绘到确认和取消按钮下面。
+                                footer.spawn((Node { flex_grow: 1., min_width: px(0), overflow: Overflow::clip_x(), ..default() }, Pickable::IGNORE))
+                                    .with_child((WindowStatus(id), label("", &font)));
                                 button(footer, &font, Some(id), FileAction::ChooseClip);
                                 button(footer, &font, Some(id), FileAction::CancelPicker);
                             });

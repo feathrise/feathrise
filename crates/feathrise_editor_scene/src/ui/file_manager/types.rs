@@ -47,6 +47,8 @@ impl FileWindow {
 
     pub(super) fn is_glb_picker(&self) -> bool { matches!(&self.picker, Some(FilePicker::Glb(_))) }
 
+    pub(super) fn is_project_picker(&self) -> bool { matches!(&self.picker, Some(FilePicker::Project { .. })) }
+
     pub(crate) fn surface_texture_target(&self) -> Option<SurfaceTextureTarget> {
         match self.picker.as_ref()? {
             FilePicker::SurfaceTexture { target, .. } => Some(*target),
@@ -71,6 +73,7 @@ impl FileWindow {
             FilePicker::Animation(picker) => &picker.target.asset_root,
             FilePicker::Glb(root) => root,
             FilePicker::Relink { root, .. } | FilePicker::SurfaceTexture { root, .. } => root,
+            FilePicker::Project { .. } => return None,
         })
     }
 
@@ -121,8 +124,14 @@ impl FileWindow {
 
     pub(super) fn selected_picker_index(&self) -> Option<usize> {
         let index = self.anchor?;
-        let file = self.entries.get(index)?;
-        (!self.loading && self.error.is_none() && !file.directory && self.selection.contains(&file.path)).then_some(index)
+        let entry = self.entries.get(index)?;
+        (!self.loading && self.error.is_none() && self.selection.contains(&entry.path)).then_some(index)
+    }
+
+    pub(super) fn project_picker_path(&self) -> Option<&Path> {
+        if !self.is_project_picker() || self.loading || self.error.is_some() { return None; }
+        // 行选中时使用该候选。双击目录后清空行选择，可以直接确认当前目录。
+        Some(self.selected_picker_index().map_or(self.path.as_path(), |index| &self.entries[index].path))
     }
     pub(super) fn visible_capacity(&self) -> usize { (((self.rect.height() - FILE_LIST_CHROME_HEIGHT).max(FILE_ROW_HEIGHT) / FILE_ROW_HEIGHT).floor() as usize).clamp(1, FILE_ROW_SLOTS) }
 
@@ -150,6 +159,7 @@ pub(super) enum FilePicker {
     Glb(PathBuf),
     Relink { root: PathBuf, missing: String },
     SurfaceTexture { root: PathBuf, target: SurfaceTextureTarget },
+    Project { fallback: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

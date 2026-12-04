@@ -1,8 +1,8 @@
 //! 浮窗只提交已核验的浏览意图；选择与原属性、参考骨架和唯一中央预览保持相同合同。
 
 use super::super::{
-    components::{FileManagerButton, FileRow, FileWindowRoot},
-    messages::PickedSceneGlb,
+    components::{FileManagerButton, FileRow, FileWindowRoot, ProjectPickerBackdrop},
+    messages::{PickedProjectPath, PickedSceneGlb},
     resources::FileManagerState,
     types::FileAction,
 };
@@ -59,6 +59,7 @@ pub(super) struct Controls<'w, 's> {
     >,
     popup_scrolls: Query<'w, 's, (&'static BrowserPopupViewport, &'static mut ScrollPosition)>,
     roots: Query<'w, 's, &'static FileWindowRoot>,
+    project_backdrop: Query<'w, 's, (), With<ProjectPickerBackdrop>>,
     floating: crate::workbench::WorkbenchFloatingPanels<'w, 's>,
     parents: Query<'w, 's, &'static ChildOf>,
     ime: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
@@ -75,11 +76,12 @@ pub(super) fn control(
     mouse: Res<ButtonInput<MouseButton>>,
     focus: Res<InputFocus>,
     mut wheels: MessageReader<MouseWheel>,
-    mut clips: MessageWriter<PickProjectAnimationClip>,
+    mut clips: Option<ResMut<Messages<PickProjectAnimationClip>>>,
     mut cine: Option<ResMut<Messages<crate::ui::asset_preview::documents::cinematic::PickCinematicClip>>>,
     mut controller: Option<ResMut<Messages<crate::ui::asset_preview::documents::animation_controller::PickControllerClip>>>,
     mut glbs: MessageWriter<PickedSceneGlb>,
-    mut textures: MessageWriter<PickedSurfaceTexture>,
+    mut textures: Option<ResMut<Messages<PickedSurfaceTexture>>>,
+    mut project_paths: MessageWriter<PickedProjectPath>,
     mut file_commands: MessageWriter<super::super::FileManagerCommand>,
     search_state: Option<Res<AssetSearchState>>,
     mut navigation: MessageReader<BrowserNavigate>,
@@ -236,11 +238,17 @@ pub(super) fn control(
         && !controls.ime.as_ref().is_some_and(|guard| guard.block_shortcuts)
         && !focus.get().is_some_and(|entity| controls.inputs.contains(entity))
         && browsers.popup.is_none()).then_some(focused).flatten();
+    let over_picker_backdrop = foreground.is_some_and(|entity| controls.project_backdrop.contains(entity));
     if let Some(window) = confirm_button.or(confirm_key).and_then(|id| files.active(id))
         .filter(|window| !window.minimized && window.is_picker() && files.focused == Some(window.id)
-            && (foreground.is_none() || top_hovered == Some(window.id)))
+            && (foreground.is_none() || top_hovered == Some(window.id) || window.is_project_picker() && over_picker_backdrop))
     {
-        if let Some(missing) = window.relink_missing() && browsers.picker_replacement(window).is_some() {
+        if let Some(path) = window.project_picker_path() {
+            let id = window.id;
+            project_paths.write(PickedProjectPath(path.to_path_buf()));
+            files.close(id);
+            files.release_guard = true;
+        } else if let Some(missing) = window.relink_missing() && browsers.picker_replacement(window).is_some() {
             let id = window.id;
             file_commands.write(super::super::FileManagerCommand { action: FileAction::Relink,
                 path: Some(window.picker_asset_root().unwrap().join(missing)), sources: window.selection.clone() });
@@ -248,14 +256,14 @@ pub(super) fn control(
             files.release_guard = true;
         } else if let Some(path) = browsers.picker_glb(window) {
             glbs.write(PickedSceneGlb { window: window.id, path: path.into() });
-        } else if let Some(target) = window.surface_texture_target()
+        } else if let Some(textures) = textures.as_deref_mut() && let Some(target) = window.surface_texture_target()
             && let Some(path) = browsers.picker_image(window)
         {
             let id = window.id;
             textures.write(PickedSurfaceTexture { target, path: path.to_owned() });
             files.close(id);
             files.release_guard = true;
-        } else if let Some((path, clip)) = browsers.picker_clip(window) {
+        } else if let Some(clips) = clips.as_deref_mut() && let Some((path, clip)) = browsers.picker_clip(window) {
             let path = path.to_owned();
             let index = clip.index;
             let target = window.animation_picker().unwrap().target.clone();
@@ -451,7 +459,7 @@ pub(super) fn control(
                     if let Some(index) = index {
                         if let Some(picker) = files.active_mut(open.window).and_then(|window| window.animation_picker_mut()) {
                             picker.clip = Some(first + choice.slot);
-                        } else {
+                        } else if let Some(clips) = clips.as_deref_mut() {
                             let path = path.clone();
                             browsers.clip_intent = Some((path.clone(), index));
                             clips.write(PickProjectAnimationClip {

@@ -22,8 +22,8 @@ pub(crate) struct FolderPicker {
 }
 
 impl FolderPicker {
-    pub fn start(owner: usize, initial: PathBuf, new: bool) -> Result<Self, String> {
-        Self::spawn(owner, initial, if new { "new" } else { "directory" })
+    pub fn start_parent(owner: usize, initial: PathBuf) -> Result<Self, String> {
+        Self::spawn(owner, initial, "new")
     }
 
     pub fn start_plugin(owner: usize, initial: PathBuf) -> Result<Self, String> {
@@ -214,7 +214,6 @@ pub(crate) fn run_helper() -> Result<bool, String> {
         Some("plugin") => "选择插件文件",
         Some("project-icon") => super::PROJECT_ICON_TITLE,
         Some("blender") => "选择 Blender 程序",
-        Some("directory") => "选择已有工程目录",
         Some("new") => "选择新工程的父目录",
         Some("export") => "选择工程导出目录",
         _ => return Err("未知系统选择用途".into()),

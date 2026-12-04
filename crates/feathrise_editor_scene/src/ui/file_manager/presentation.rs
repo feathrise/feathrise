@@ -45,13 +45,15 @@ pub(super) fn sync(world: &mut World) {
             } else { 0. };
             capacities.push((window.id, capacity, grid.is_some(), top, logical_height + trailing));
             if window.is_picker() {
-                let label = world.get_resource::<super::browser::BrowserSessions>()
+                let label = window.project_picker_path()
+                    .map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned());
+                let label = label.or_else(|| world.get_resource::<super::browser::BrowserSessions>()
                     .and_then(|browser| {
                         if window.relink_missing().is_some() { return browser.picker_replacement(window).map(str::to_owned); }
                         if window.is_glb_picker() { return browser.picker_glb(window).map(str::to_owned); }
                         if window.surface_texture_target().is_some() { return browser.picker_image(window).map(str::to_owned); }
                         browser.picker_clip(window).map(|(path, clip)| format!("{} · {}", std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy(), clip.label))
-                    });
+                    }));
                 picker_labels.push((window.id, label));
             }
         }
@@ -168,8 +170,9 @@ pub(super) fn sync(world: &mut World) {
             Or<(With<WindowTitle>, With<WindowStatus>, With<ButtonLabel>, With<NameDialogTitle>, With<DragLabel>, With<RowLabel>, With<TaskTitle>, With<NameDialogBodyText>, With<FileSearchHint>)>>();
         for (mut text, mut color, title, status, button, dialog_title, drag_label, row_label, parent, task_title, dialog_body, search_hint) in texts.iter_mut(world) {
             let wanted = if let Some(title) = title {
-                state.active(title.0).map(|window| format!("{} — {}", window.path.file_name().unwrap_or_default().to_string_lossy(),
+                state.active(title.0).map(|window| format!("{} — {}", window.path.file_name().unwrap_or(window.path.as_os_str()).to_string_lossy(),
                     if window.relink_missing().is_some() { FileAction::SelectRelinkTarget.label(english) }
+                    else if window.is_project_picker() { if english { "Choose Project" } else { "选择工程" } }
                     else if window.is_glb_picker() { if english { "Choose GLB" } else { "选择 GLB" } }
                     else if window.surface_texture_target().is_some() { if english { "Choose Image" } else { "选择图片" } }
                     else if window.animation_picker().is_some() { if english { "Choose Animation" } else { "选择动画" } }

@@ -91,6 +91,7 @@ pub fn hidden_author_directory(name: &str) -> bool {
 pub enum FolderScope {
     Assets,
     ProjectFiles,
+    ProjectDiscovery,
 }
 
 impl FolderScope {
@@ -98,12 +99,14 @@ impl FolderScope {
         match self {
             Self::Assets => "assets",
             Self::ProjectFiles => "工程",
+            Self::ProjectDiscovery => "浏览目录",
         }
     }
     pub fn entry_label(self) -> &'static str {
         match self {
             Self::Assets => "资产",
             Self::ProjectFiles => "工程文件",
+            Self::ProjectDiscovery => "文件",
         }
     }
 }
@@ -129,6 +132,7 @@ pub fn hidden_project_path(root: &Path, path: &Path) -> bool {
 pub fn hidden_path(root: &Path, path: &Path, scope: FolderScope) -> bool {
     match scope {
         FolderScope::ProjectFiles => hidden_project_path(root, path),
+        FolderScope::ProjectDiscovery => false,
         FolderScope::Assets => path.strip_prefix(root).is_ok_and(|relative| {
             relative
                 .components()

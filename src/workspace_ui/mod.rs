@@ -5,6 +5,8 @@ mod about;
 mod about_tests;
 #[cfg(feature = "validation")]
 mod about_validation;
+#[cfg(all(feature = "validation", windows))]
+mod open_browse_validation;
 #[cfg(feature = "validation")]
 mod plugin_validation;
 #[cfg(all(feature = "validation", windows))]
@@ -25,6 +27,10 @@ pub(crate) use resources::{AboutState, WorkspaceModel, WorkspaceProbe};
 pub(crate) use types::{Page, ProjectOpenStage, RecentEntry, WorkspaceField, WorkspaceProject};
 
 use bevy::prelude::*;
+
+/// 作者进程继承的宿主启动目录，供打开工程页解释相对路径。
+#[derive(Resource)]
+pub(crate) struct WorkspaceLaunchDirectory(pub std::path::PathBuf);
 
 /// 后端在Input之后读取本帧意图，在Presentation之前发布工作快照。
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -104,6 +110,8 @@ impl Plugin for WorkspaceUiPlugin {
         install_text_boundary(app, full_author);
         #[cfg(feature = "validation")]
         about_validation::install(app);
+        #[cfg(all(feature = "validation", windows))]
+        open_browse_validation::install(app);
         #[cfg(feature = "validation")]
         plugin_validation::install(app);
         #[cfg(feature = "validation")]

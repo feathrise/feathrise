@@ -27,10 +27,8 @@ pub(crate) struct FolderPicker {
 }
 
 impl FolderPicker {
-    pub fn start(owner: usize, initial: PathBuf, new: bool) -> Result<Self, String> {
-        Self::start_named(owner, initial,
-            if new { "选择新工程的父目录" } else { "选择已有工程目录" },
-            if new { "选择父目录" } else { "选择工程目录" }, None)
+    pub fn start_parent(owner: usize, initial: PathBuf) -> Result<Self, String> {
+        Self::start_named(owner, initial, "选择新工程的父目录", "选择父目录", None)
     }
 
     /// 导出只选择目录；沿用同一受控STA、所属窗口取消和取消优先的完成轮询。

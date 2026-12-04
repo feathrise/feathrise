@@ -90,6 +90,8 @@ pub(super) fn control(
     }
     if state.suspended {
         if let Some(prompt) = &mut state.prompt { prompt.initialized = false; }
+        // 系统失焦或上层弹框撤走后，模态工程选择仍然拥有 Enter 和 Esc。
+        state.focused = state.project_picker_id();
         state.suspended = false;
     }
     let inverse = controls.roots.single().map_or(1., |node| node.inverse_scale_factor);
@@ -193,7 +195,7 @@ pub(super) fn control(
     }
     if mouse.get_just_pressed().next().is_some() {
         if let Some(id) = top { state.raise(id); }
-        else if !over_strip && state.gesture.is_none() {
+        else if !over_strip && state.gesture.is_none() && state.project_picker_id().is_none() {
             state.focused = None;
             if controls.inputs.iter().any(|(entity, path, search, _)| focus.get() == Some(entity) && (path.is_some() || search.is_some())) { focus.clear(); }
         }

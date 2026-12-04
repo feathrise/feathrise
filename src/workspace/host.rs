@@ -404,7 +404,7 @@ fn handle(
             use crate::folder_picker::FolderPicker;
             // 系统模态框归持续存在的顶层窗口；来源PID只用于回填身份。
             // 给它子HWND会被Windows提升到顶层owner，破坏原取消器的精确owner匹配。
-            match FolderPicker::start(parent, initial, field != WorkspaceField::OpenPath) {
+            match FolderPicker::start_parent(parent, initial) {
                 Ok(picker) => {
                     host.picker = Some(Picker {
                         picker,

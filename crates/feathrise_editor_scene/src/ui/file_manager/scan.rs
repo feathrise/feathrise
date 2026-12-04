@@ -6,9 +6,9 @@ use super::{
         resources::{BrowserScan, BrowserSession, BrowserSnapshot},
     },
     resources::FileManagerState,
-    types::FileEntry,
+    types::{FileEntry, FilePicker},
 };
-use crate::ui::asset_shortcuts::AssetVisited;
+use crate::ui::{asset_shortcuts::AssetVisited, external_files::platform_path};
 use bevy::{
     prelude::*,
     tasks::{IoTaskPool, futures::check_ready},
@@ -17,7 +17,15 @@ use feathrise_editor_project_browser_model::{
     AssetTypeFilter, DirectoryFilters, DirectoryOperations, DirectoryQuery, DirectoryWorker, FolderScope,
     file_operations::{FileDirectory, FileSources},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Files,
+    AssetPicker,
+    SurfaceTextures,
+    ProjectPicker,
+}
 
 pub(super) fn start(
     mut state: ResMut<FileManagerState>,
@@ -85,6 +93,10 @@ pub(super) fn start(
         };
         let id = window.id;
         let revision = window.revision;
+        let initial_fallback = match window.picker.as_ref() {
+            Some(FilePicker::Project { fallback }) if window.scanned_revision == 0 => Some(fallback.clone()),
+            _ => None,
+        };
         window.scanned_revision = revision;
         let requested = window.requested_path.clone();
         let selection = window.selection.clone();
@@ -99,20 +111,28 @@ pub(super) fn start(
             kind: session.kind,
             filename: window.filter.clone(),
         };
-        let assets_only = window.is_picker();
-        let surface_textures_only = window.surface_texture_target().is_some();
+        let mode = match window.picker.as_ref() {
+            Some(FilePicker::Project { .. }) => ScanMode::ProjectPicker,
+            Some(FilePicker::SurfaceTexture { .. }) => ScanMode::SurfaceTextures,
+            Some(_) => ScanMode::AssetPicker,
+            None => ScanMode::Files,
+        };
         let picker_root = window.picker_asset_root().map(std::path::Path::to_path_buf);
         let context = state.context;
-        let project = state.project.clone();
-        let asset_root = picker_root
-            .or_else(|| browsers.asset_root.clone());
+        // 工程选择允许跨工程浏览，即使当前打开的工程刚好覆盖该目录。
+        let (project, asset_root) = if mode == ScanMode::ProjectPicker {
+            (None, None)
+        } else {
+            (state.project.clone(), picker_root.or_else(|| browsers.asset_root.clone()))
+        };
         browsers.tasks.push((
             id,
             IoTaskPool::get().spawn(async move {
-                let result = directory(
-                    &requested, project, asset_root, worker, context, filters, selection, reveal.as_deref(), assets_only,
-                    surface_textures_only,
-                );
+                let scan_path = initial_fallback.as_deref()
+                    .map_or_else(|| Ok(requested.clone()), |fallback| project_start_directory(&requested, fallback));
+                let result = scan_path.and_then(|path| directory(
+                    &path, project, asset_root, worker, context, filters, selection, reveal.as_deref(), mode,
+                ));
                 BrowserScan {
                     window: id,
                     revision,
@@ -166,7 +186,15 @@ pub(super) fn poll(
                 {
                     visits.write(AssetVisited { path, is_directory: true });
                 }
-                window.path = result.requested.clone();
+                if window.is_project_picker() {
+                    let directory = platform_path(&snapshot.root);
+                    // 首次回执采用可浏览的父目录。后退、地址栏及再次刷新沿用同一个实际路径。
+                    window.requested_path.clone_from(&directory);
+                    window.history[window.history_index].clone_from(&directory);
+                    window.path = directory;
+                } else {
+                    window.path = result.requested.clone();
+                }
                 window.selection = snapshot.selection;
                 // 加载期间仍能在旧快照中滚动。采用时才把现有滚动及 Shift 锚点映射到新行。
                 let restored = |index| window.entries.get(index)
@@ -208,6 +236,14 @@ pub(super) fn poll(
     }
 }
 
+fn project_start_directory(initial: &Path, fallback: &Path) -> Result<PathBuf, String> {
+    [initial, fallback, Path::new(".")].into_iter()
+        .filter(|path| !path.as_os_str().is_empty())
+        .filter_map(|path| std::path::absolute(path).ok())
+        .find_map(|path| path.ancestors().find(|directory| directory.is_dir()).map(Path::to_path_buf))
+        .ok_or_else(|| "找不到可浏览的起始目录".into())
+}
+
 fn directory(
     path: &PathBuf,
     project: Option<PathBuf>,
@@ -217,16 +253,17 @@ fn directory(
     filters: DirectoryFilters,
     selection: FileSources,
     reveal: Option<&str>,
-    assets_only: bool,
-    surface_textures_only: bool,
+    mode: ScanMode,
 ) -> Result<BrowserSnapshot, String> {
     if !path.is_absolute() {
         return Err("目录地址必须为绝对路径".into());
     }
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("无法打开 {}：{error}", path.display()))?;
-    if metadata.file_type().is_symlink() {
-        return Err("请直接打开真实目录，文件窗口不跟随目录符号链接".into());
+    if mode != ScanMode::ProjectPicker {
+        let metadata = std::fs::symlink_metadata(path)
+            .map_err(|error| format!("无法打开 {}：{error}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err("请直接打开真实目录，文件窗口不跟随目录符号链接".into());
+        }
     }
     let requested = path.canonicalize().map_err(|error| error.to_string())?;
     let asset_root = asset_root.and_then(|root| root.canonicalize().ok());
@@ -234,7 +271,7 @@ fn directory(
     let assets = asset_root
         .as_ref()
         .is_some_and(|root| requested.starts_with(root));
-    if assets_only && !assets {
+    if matches!(mode, ScanMode::AssetPicker | ScanMode::SurfaceTextures) && !assets {
         return Err("请选择当前工程资产目录内的文件".into());
     }
     if reveal.is_some() && !assets {
@@ -257,7 +294,9 @@ fn directory(
         folder.clone(),
         DirectoryQuery {
             context,
-            scope: if assets {
+            scope: if mode == ScanMode::ProjectPicker {
+                FolderScope::ProjectDiscovery
+            } else if assets {
                 FolderScope::Assets
             } else {
                 FolderScope::ProjectFiles
@@ -268,10 +307,15 @@ fn directory(
             watch_folder: false,
         },
     )?;
-    if surface_textures_only {
+    if mode == ScanMode::SurfaceTextures {
         // 在原目录任务里剔除地表作者派生器不能解码的格式，保留可导航的目录。
         snapshot.entries.retain(|entry| entry.is_directory
             || feathrise_editor_surface_model::types::is_surface_texture_path(std::path::Path::new(&entry.asset_path)));
+    }
+    if mode == ScanMode::ProjectPicker {
+        snapshot.entries.retain(|entry| entry.is_directory || feathrise_project::DESCRIPTOR_FILE_NAMES.iter().any(|name| {
+            if cfg!(windows) { entry.display_name.eq_ignore_ascii_case(name) } else { entry.display_name == *name }
+        }));
     }
     // 完整排序的行号只在 IO 线程寻找一次。查不到时不发布新目录或假选择。
     let reveal_index = reveal.map(|path| {

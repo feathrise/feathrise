@@ -76,6 +76,10 @@ impl Default for FileManagerState {
 }
 
 impl FileManagerState {
+    pub(super) fn project_picker_id(&self) -> Option<u64> {
+        self.windows.iter().find(|window| window.is_project_picker()).map(|window| window.id)
+    }
+
     pub(crate) fn work_pending(world: &World) -> bool {
         // 粘贴已经受理，正在等待前次文件移动的回执。工程需保留到它提交并真正结束。
         world.get_resource::<Self>().is_some_and(|state| state.pending_paste.is_some())
@@ -238,6 +242,34 @@ impl FileManagerState {
         self.allowed_roots.retain(|root| !root.starts_with(&path));
         if self.allowed_roots.len() < 32 {
             self.allowed_roots.push(path);
+        }
+    }
+}
+
+/// 打开工程表单在所在工作台调用共用文件窗，不必把浏览交给宿主进程或系统对话框。
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ProjectPathPicker<'w> {
+    files: Option<ResMut<'w, FileManagerState>>,
+}
+
+impl ProjectPathPicker<'_> {
+    pub fn is_open(&self) -> bool {
+        self.files.as_ref().is_some_and(|files| files.project_picker_id().is_some())
+    }
+
+    pub fn open(&mut self, initial: PathBuf, fallback: PathBuf) {
+        let Some(files) = self.files.as_deref_mut() else { return; };
+        if let Some(id) = files.project_picker_id() {
+            files.raise(id);
+        } else {
+            files.open_window(initial, Some(FilePicker::Project { fallback }));
+        }
+    }
+
+    pub fn close(&mut self) {
+        if let Some(files) = self.files.as_deref_mut() && let Some(id) = files.project_picker_id() {
+            files.close(id);
+            files.release_guard = true;
         }
     }
 }

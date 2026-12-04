@@ -15,6 +15,9 @@ pub(crate) struct OpenAnimationPicker {
 }
 #[derive(Message)]
 pub(crate) struct PickedSceneGlb { pub(crate) window: u64, pub(crate) path: String }
+/// 选择窗只回传磁盘路径。工程校验、迁移和切换继续由宿主打开流程执行。
+#[derive(Message)]
+pub struct PickedProjectPath(pub PathBuf);
 #[derive(Message)]
 pub(crate) struct OpenManagedFile { pub(crate) path: PathBuf }
 #[derive(Message)]

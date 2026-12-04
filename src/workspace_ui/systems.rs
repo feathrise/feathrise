@@ -15,7 +15,7 @@ use bevy::{
     window::{FileDragAndDrop, Ime, PrimaryWindow, RawHandleWrapper},
 };
 use feathrise_editor_scene::workbench::{
-    WorkbenchCentralPageHost, WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchProjectOpenProgress,
+    PickedProjectPath, ProjectPathPicker, WorkbenchCentralPageHost, WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchProjectOpenProgress,
 };
 use feathrise_editor_ui::colors as c;
 
@@ -45,6 +45,8 @@ pub(super) fn adopt(
     mut state: ResMut<Presentation>,
     mut fields: Query<(&Input, &mut EditableText)>,
     host: Res<WorkbenchHostPageState>,
+    mut picker: ProjectPathPicker,
+    mut picked: MessageReader<PickedProjectPath>,
 ) {
     if state.native_tab_revision != host.native_tab_revision {
         state.native_tab_revision = host.native_tab_revision;
@@ -84,6 +86,13 @@ pub(super) fn adopt(
     if state.recent != model.recent {
         state.recent = model.recent.clone();
         state.recent_revision = state.recent_revision.wrapping_add(1);
+    }
+    // 工程或页面已经换代时关闭浏览窗，旧选择不得改写新页面的路径。
+    if state.page != Page::Open || model.busy {
+        picker.close();
+        picked.clear();
+    } else if let Some(path) = picked.read().last() {
+        state.fills.push((WorkspaceField::OpenPath, path.0.to_string_lossy().into_owned()));
     }
     let fills = std::mem::take(&mut state.fills);
     for (field, value) in fills {
@@ -128,10 +137,12 @@ fn submit_create(state: &mut Presentation, out: &mut MessageWriter<WorkspaceComm
 
 pub(super) fn input(
     model: Res<WorkspaceModel>,
-    about: Res<AboutState>,
-    close: Option<Res<crate::native_project_close::NativeProjectCloseState>>,
-    export: Option<Res<crate::project_export::ui::ExportOverlayState>>,
-    plugins: Option<Res<crate::native_plugins::management::PluginManagerState>>,
+    overlays: (
+        Res<AboutState>,
+        Option<Res<crate::native_project_close::NativeProjectCloseState>>,
+        Option<Res<crate::project_export::ui::ExportOverlayState>>,
+        Option<Res<crate::native_plugins::management::PluginManagerState>>,
+    ),
     mut state: ResMut<Presentation>,
     fields: Query<(Entity, &Input, &EditableText)>,
     buttons: Query<
@@ -157,11 +168,19 @@ pub(super) fn input(
     mut focus: ResMut<InputFocus>,
     mut host: ResMut<WorkbenchHostPageState>,
     mut out: MessageWriter<WorkspaceCommand>,
+    mut picker: ProjectPathPicker,
+    launch_directory: Option<Res<WorkspaceLaunchDirectory>>,
 ) {
+    let (about, close, export, plugins) = overlays;
     // 开始/新建/打开页与作者页共用模态输入门，取消后的静默释放帧也不能执行底层旧点击。
     if about.captures_input() {
         state.menu = false;
         host.menu_open = true;
+        ime.clear();
+        return;
+    }
+    // Enter/Esc 在选择期间属于浮窗，不能先提交表单或吃掉下游的快捷键。
+    if picker.is_open() {
         ime.clear();
         return;
     }
@@ -253,8 +272,17 @@ pub(super) fn input(
                 Action::Browse(field) if !model.busy => {
                     let value = match field {
                         WorkspaceField::NewParent => &state.parent,
-                        WorkspaceField::OpenPath => &state.open_path,
                         WorkspaceField::DefaultDirectory => &state.default_directory,
+                        WorkspaceField::OpenPath => {
+                            let path = std::path::Path::new(state.open_path.trim());
+                            let initial = match &launch_directory {
+                                Some(directory) if !path.as_os_str().is_empty() => directory.0.join(path),
+                                _ => path.to_path_buf(),
+                            };
+                            picker.open(initial, model.default_directory.as_str().into());
+                            focus.clear();
+                            return;
+                        }
                     };
                     out.write(WorkspaceCommand::Browse { field, initial: value.into() });
                 }
@@ -744,7 +772,7 @@ mod tests {
             page: Page::Open, start_open: false, ..default()
         }).insert_resource(WorkspaceModel {
             project: Some(WorkspaceProject { root, name: "已保存工程名".into() }), ..default()
-        }).init_resource::<WorkbenchHostPageState>().add_systems(Update, adopt);
+        }).init_resource::<WorkbenchHostPageState>().add_message::<PickedProjectPath>().add_systems(Update, adopt);
         app.update();
         let state = app.world().resource::<Presentation>();
         assert_eq!(state.project.as_ref().unwrap().name, "已保存工程名");
@@ -1014,6 +1042,7 @@ mod tests {
                 ..default()
             })
             .init_resource::<WorkbenchHostPageState>()
+            .add_message::<PickedProjectPath>()
             .add_systems(Update, adopt);
         let parent = app
             .world_mut()
@@ -1063,6 +1092,7 @@ mod tests {
                 ..default()
             })
             .init_resource::<WorkbenchHostPageState>()
+            .add_message::<PickedProjectPath>()
             .add_systems(Update, adopt);
         let parent = app
             .world_mut()

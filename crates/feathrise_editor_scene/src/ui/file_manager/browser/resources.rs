@@ -63,6 +63,7 @@ pub(crate) struct BrowserSessions {
 impl BrowserSessions {
     fn picker_asset<'a>(&'a self, window: &FileWindow) -> Option<(&'a BrowserSession, &'a str)> {
         let index = window.selected_picker_index()?;
+        if window.entries.get(index)?.directory { return None; }
         let session = self.sessions.get(&window.id).filter(|session| session.applied == window.revision && session.assets)?;
         Some((session, &session.entries.get(index)?.asset_path))
     }

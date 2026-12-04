@@ -69,6 +69,7 @@ pub(super) fn scan_directory(
         FolderScope::Assets => Some(root.clone()),
         FolderScope::ProjectFiles => query.asset_root.and_then(|path| path.canonicalize().ok())
             .filter(|asset_root| asset_root.starts_with(&root)),
+        FolderScope::ProjectDiscovery => None,
     };
     worker.run(|cache| {
         let watch = if query.filters.kind != AssetTypeFilter::All {
@@ -94,6 +95,7 @@ struct ScanEntry {
     path: PathBuf,
     display_name: String,
     metadata: Metadata,
+    is_link: bool,
 }
 
 impl CheckedFolder<'_> {
@@ -102,39 +104,52 @@ impl CheckedFolder<'_> {
         let root = self.root;
         let root_label = scope.root_label();
         let entry_label = scope.entry_label();
+        let discovery = scope == FolderScope::ProjectDiscovery;
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(folder)
             .map_err(|error| format!("读取{entry_label}目录{}失败：{error}", folder.display()))?
         {
             // 完整目录不设置产品数量上限；IO、排序与真实内存申请仍全部留在唯一后台槽。
-            let entry = entry.map_err(|error| format!("读取目录项失败：{error}"))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) if discovery => continue,
+                Err(error) => return Err(format!("读取目录项失败：{error}")),
+            };
             let display_name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
             if matches!(scope, FolderScope::ProjectFiles) && hidden_project_path(&root, &path) {
                 continue; // 不枚举构建产物或Git内部目录，含同名链接与worktree的.git文件。
             }
-            let metadata = if cfg!(windows) && visible_layer {
+            let metadata = if discovery || cfg!(windows) && visible_layer {
                 // 枚举缓存中的修改时间可能滞后。可操作行使用与文件任务预检一致的路径元数据。
                 std::fs::symlink_metadata(&path)
             } else {
                 entry.metadata()
-            }
-            .map_err(|error| format!("读取{}元数据失败：{error}", path.display()))?;
+            };
+            let mut metadata = match metadata {
+                Ok(metadata) => metadata,
+                Err(_) if discovery => continue,
+                Err(error) => return Err(format!("读取{}元数据失败：{error}", path.display())),
+            };
             // 递归筛选不跟随重解析点，避免循环、重复目录和目录范围意外扩张。
-            if !visible_layer && is_link(&metadata) {
-                continue;
+            let is_link = is_link(&metadata);
+            if is_link {
+                if !visible_layer { continue; }
+                if discovery {
+                    // 显式选择可以进入有效链接，当前行仍交回链接原路径给宿主校验。
+                    let Ok(target) = std::fs::metadata(&path) else { continue; };
+                    metadata = target;
+                }
             }
-            let resolved = path
-                .canonicalize()
-                .map_err(|error| format!("解析{}失败：{error}", path.display()))?;
-            if !resolved.starts_with(&root) {
-                return Err(format!(
-                    "{entry_label}目录项越过{root_label}根：{}",
-                    path.display()
-                ));
-            }
-            if matches!(scope, FolderScope::ProjectFiles) && hidden_project_path(&root, &resolved) {
-                continue; // 工程内链接也不能用别名暴露构建、Git或作者回收目录。
+            // 工程选择只交回路径，宿主打开时另行校验；只读浏览磁盘时避免逐项打开受保护目录。
+            if !discovery {
+                let resolved = path.canonicalize().map_err(|error| format!("解析{}失败：{error}", path.display()))?;
+                if !resolved.starts_with(root) {
+                    return Err(format!("{entry_label}目录项越过{root_label}根：{}", path.display()));
+                }
+                if (scope == FolderScope::ProjectFiles || !visible_layer) && hidden_path(root, &resolved, scope) {
+                    continue; // 目录别名同样受原浏览范围的隐藏项规则约束。
+                }
             }
             let is_directory = metadata.is_dir();
             if !is_directory && !metadata.is_file() {
@@ -146,12 +161,6 @@ impl CheckedFolder<'_> {
             {
                 continue; // 资产浏览器不暴露已从catalog移除的场景私有文件。
             }
-            if !visible_layer
-                && matches!(scope, FolderScope::Assets)
-                && hidden_path(root, &resolved, scope)
-            {
-                continue;
-            }
             entries.try_reserve(1).map_err(|error| {
                 format!(
                     "{entry_label}目录{}无法分配完整条目列表：{error}",
@@ -162,6 +171,7 @@ impl CheckedFolder<'_> {
                 path,
                 display_name,
                 metadata,
+                is_link,
             });
         }
         Ok(entries)
@@ -191,7 +201,7 @@ impl CheckedFolder<'_> {
                     continue; // 目录与登记根没有交集，里面不会有登记资产。
                 }
                 if filter != AssetTypeFilter::All
-                    && (is_link(&entry.metadata)
+                    && (entry.is_link
                         || !self
                             .subtree_types(entry.path.clone(), with_glb, cache)?
                             .matches(filter))

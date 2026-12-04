@@ -18,6 +18,7 @@ mod tests;
 mod types;
 
 pub use crate::types::EditorAction;
+pub use crate::ui::file_manager::{PickedProjectPath, ProjectPathPicker};
 pub use components::{
     WorkbenchFloatingPanel, WorkbenchHeader, WorkbenchHeaderItem, WorkbenchProjectLogButton,
 };
@@ -98,6 +99,10 @@ impl Plugin for WorkbenchUiPlugin {
                     .after(bevy::transform::TransformSystems::Propagate), // 连续目录定位先滚到绝对条目，再由可见行池完成实际布局。
             );
         crate::ui::theme::install(app);
+        crate::ui::file_manager::install_windows(app);
+        // 无工程也可编辑浮窗地址。只复用候选事件保护，文本仍由宿主安装的官方系统处理。
+        app.init_resource::<EditorTextInputGuard>()
+            .add_systems(PreUpdate, crate::ui::text_input::collect_ime_guard.after(bevy::input::InputSystems));
         crate::ui::scene_sidebar::install_workbench_menu(app);
         crate::ui::status_bar::install(app);
         crate::ui::context_help::install(app);

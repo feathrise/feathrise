@@ -27,18 +27,19 @@ impl SharedThumbnailDemand {
 
 #[derive(SystemParam)]
 pub(crate) struct SharedThumbnails<'w> {
-    state: Res<'w, ThumbnailState>,
+    state: Option<Res<'w, ThumbnailState>>,
 }
 
 impl SharedThumbnails<'_> {
     pub(crate) fn image(&self, path: &str) -> Option<Handle<Image>> {
-        match &self.state.cache.get(path)?.result {
+        match &self.state.as_ref()?.cache.get(path)?.result {
             ThumbnailResult::Ready(image) => Some(image.clone()),
             _ => None,
         }
     }
 
     pub(crate) fn failed(&self, path: &str) -> bool {
-        self.state.cache.get(path).is_some_and(|entry| matches!(entry.result, ThumbnailResult::Failed(_)))
+        self.state.as_ref().and_then(|state| state.cache.get(path))
+            .is_some_and(|entry| matches!(entry.result, ThumbnailResult::Failed(_)))
     }
 }

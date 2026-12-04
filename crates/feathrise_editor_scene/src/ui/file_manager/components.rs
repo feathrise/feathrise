@@ -6,6 +6,9 @@ use std::path::PathBuf;
 
 #[derive(Component)]
 pub(crate) struct FileWindowRoot { pub(crate) id: u64 }
+
+#[derive(Component)]
+pub(super) struct ProjectPickerBackdrop;
 #[derive(Component)]
 pub(crate) struct FileTitleBar { pub(crate) window: u64 }
 #[derive(Component)]
