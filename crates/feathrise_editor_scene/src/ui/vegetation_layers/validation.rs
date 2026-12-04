@@ -47,6 +47,7 @@ enum Step {
 struct Run {
     output: PathBuf,
     reopen: bool,
+    batch: bool,
     started: Instant,
     terrain: TerrainId,
     step: Step,
@@ -58,8 +59,8 @@ struct Run {
     usages: serde_json::Map<String, serde_json::Value>,
 }
 
-pub fn install(app: &mut App, output: PathBuf, reopen: bool) {
-    app.insert_resource(Run { output, reopen, started: Instant::now(), terrain: TerrainId::parse("starter-ground").unwrap(),
+pub fn install(app: &mut App, output: PathBuf, reopen: bool, batch: bool) {
+    app.insert_resource(Run { output, reopen, batch, started: Instant::now(), terrain: TerrainId::parse("starter-ground").unwrap(),
         step: Step::Open, pending: None, undo_before: 0, save_before: 0, preview_sample_baseline: 0,
         failure: String::new(), usages: Default::default() }).add_systems(Last, drive);
 }
@@ -75,10 +76,10 @@ fn drive(world: &mut World) {
         };
         let report = match result {
             Ok(false) => return,
-            Ok(true) => json!({"passed":true, "reopen":run.reopen, "pid":std::process::id(),
+            Ok(true) => json!({"passed":true, "reopen":run.reopen, "batch":run.batch, "pid":std::process::id(),
                 "window":world.get::<Window>(window).map(|window| &window.title),
                 "save_sequence":world.resource::<EditorAuthoringSession>().successful_save_sequence,
-                "original_blade_windows_bound":true, "autumn_blade_windows_bound":true,
+                "original_blade_windows_bound":!run.batch, "autumn_blade_windows_bound":true,
                 "usage_locations":run.usages,
                 "gpu":gpu_diagnostic(world)}),
             Err(error) if !matches!(run.step, Step::FailureImage) => {
@@ -140,15 +141,15 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
             if !terrain_documents::canvas_writable(session, world.resource::<SceneEditorState>()) { return Ok(false); }
             run.undo_before = session.undo.len();
             run.save_before = session.successful_save_sequence;
+            if run.reopen || run.batch { select_layer(world, &run.terrain)?; }
             if run.reopen {
-                select_layer(world, &run.terrain)?;
                 run.step = Step::Begin;
             } else {
                 run.step = Step::Usage(usage::Step::Tool(usage::Phase::Before));
             }
         }
         Step::Begin => {
-            if !bindings_ready(world, run, run.reopen)? || !gpu_preview_ready(world, run.reopen)
+            if !bindings_ready(world, run, run.reopen)? || !gpu_preview_ready(world, run, run.reopen)
                 || !property_shows(world, if run.reopen { "秋草" } else { "普通草" }) {
                 return Ok(false);
             }
@@ -174,6 +175,7 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
                 || !bindings_ready(world, run, false)? {
                 return Err("仅选择候选时改变了图层或历史".into());
             }
+            if !gpu_preview_ready(world, run, false) { return Ok(false); }
             request_screenshot(world, run.output.join("picker.png"));
             run.step = Step::Apply;
         }
@@ -183,8 +185,8 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
                 && press(world, run, window, EditorAction::VegetationConfirmPresetChange) { run.step = Step::CaptureApplied; }
         }
         Step::CaptureApplied => {
-            if bindings_ready(world, run, true)? && gpu_preview_ready(world, true)
-                && property_shows(world, "秋草") && world.resource::<SceneEditorState>().dirty
+            if bindings_ready(world, run, true)? && gpu_preview_ready(world, run, true)
+                && (run.batch || property_shows(world, "秋草")) && world.resource::<SceneEditorState>().dirty
                 && world.resource::<EditorAuthoringSession>().undo.len() == run.undo_before + 1
             {
                 // 在撤销和保存前记录实时画面，防止把磁盘重载带来的变化当成实时采用。
@@ -202,7 +204,7 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
             }
         }
         Step::Redo => {
-            if bindings_ready(world, run, false)? && gpu_preview_ready(world, false) && property_shows(world, "普通草")
+            if bindings_ready(world, run, false)? && gpu_preview_ready(world, run, false) && property_shows(world, "普通草")
                 && world.resource::<EditorAuthoringSession>().undo.len() == run.undo_before
                 && press(world, run, window, EditorAction::Redo) { run.step = Step::Save; }
         }
@@ -225,7 +227,7 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
                     run.step = Step::WaitPreview;
                 }
             } else if !session.saving && bindings_ready(world, run, true)?
-                && gpu_preview_ready(world, true) && property_shows(world, "秋草")
+                && gpu_preview_ready(world, run, true) && property_shows(world, "秋草")
             {
                 // 保存后的场景重载可以重建历史基线。只在发出保存前证明重做归还了这条记录。
                 if world.resource::<EditorAuthoringSession>().undo.len() != run.undo_before + 1 {
@@ -236,7 +238,7 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
         }
         Step::WaitPreview => {
             if world.resource::<GpuBladeGpuReadbackStats>().sample_sequence > run.preview_sample_baseline
-                && bindings_ready(world, run, true)? && gpu_preview_ready(world, true) && property_shows(world, "秋草")
+                && bindings_ready(world, run, true)? && gpu_preview_ready(world, run, true) && property_shows(world, "秋草")
             {
                 let name = if run.reopen { "reopen.png" } else { "swapped.png" };
                 request_screenshot(world, run.output.join(name));
@@ -245,7 +247,7 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
         }
         Step::FinalImage => if let Some(result) = screenshot_result(world) {
             result?;
-            if gpu_preview_ready(world, true) { return Ok(true); }
+            if gpu_preview_ready(world, run, true) { return Ok(true); }
             run.step = Step::WaitPreview;
         },
         Step::FailureImage => {
@@ -258,12 +260,13 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
 }
 
 /// 本夹具只含这两块草地。对照当前密度修订和两套草窗，避免上一帧的读回替新预设记账。
-fn gpu_preview_ready(world: &World, replaced: bool) -> bool {
+fn gpu_preview_ready(world: &World, run: &Run, replaced: bool) -> bool {
     let Some(draft) = world.resource::<EditorAuthoringSession>().draft.as_ref() else { return false; };
     let gpu = world.resource::<GpuBladeGpuReadbackStats>();
     let revision = world.resource::<DynamicBladeDraft>().revision_for_scene(&draft.scene_id);
-    let profiles = if replaced { 2 } else { 1 };
-    let windows = profiles * 4;
+    let profiles = if replaced && !run.batch { 2 } else { 1 };
+    // 应用后普通草仍保留正式输出。批量把它的密度清零，草窗可读回但生成零实例。
+    let windows = if replaced { 8 } else { 4 };
     gpu.source_revision > 0 && revision == Some(gpu.source_revision)
         && gpu.sampled_windows as usize == windows && gpu.sampled_output_valid_mask == (1 << windows) - 1
         && gpu.by_profile.iter().filter(|profile| profile.rendered_instances > 0).count() == profiles
@@ -322,7 +325,12 @@ fn bindings_ready(world: &mut World, run: &Run, replaced: bool) -> Result<bool, 
     let [target, neighbor] = layers.as_slice() else { return Err("应保留两张原作者层".into()); };
     if target.id != TARGET || neighbor.id != NEIGHBOR { return Err("原作者层身份已变化".into()); }
     let profile = |id: &str| vegetation.layers.iter().find(|layer| layer.id == id).and_then(|layer| layer.runtime_profile.as_deref());
-    if profile(&neighbor.output_layer_id) != Some(ORDINARY) { return Err("未选图层的预设被改写".into()); }
+    if target.group_id != "base" || neighbor.group_id != if run.batch { "east-bank" } else { "base" } {
+        return Err("原作者层的分组已变化".into());
+    }
+    if profile(&neighbor.output_layer_id) != Some(if replaced && run.batch { AUTUMN } else { ORDINARY }) {
+        return Ok(false);
+    }
     if profile(&target.output_layer_id) != Some(if replaced { AUTUMN } else { ORDINARY }) { return Ok(false); }
     let first = target.output_layer_id.clone();
     let second = neighbor.output_layer_id.clone();

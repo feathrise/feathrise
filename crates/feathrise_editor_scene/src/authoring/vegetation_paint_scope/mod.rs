@@ -13,6 +13,7 @@ pub(crate) use tests::painted_draft;
 pub(crate) use model::apply_history;
 pub(crate) use resources::{VegetationPaintSettings, VegetationPaintState};
 pub(crate) use types::{PaintScope, VegetationPaintChange};
+pub(crate) use types::VegetationValues;
 
 pub(crate) fn install(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;

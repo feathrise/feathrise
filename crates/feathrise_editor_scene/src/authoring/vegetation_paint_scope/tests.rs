@@ -310,7 +310,7 @@ fn cross_mesh_history_restores_all_members_and_keeps_newer_mesh_pose() {
             .iter()
             .map(|id| {
                 (
-                    id.clone(),
+                    Some(id.clone()),
                     (
                         transaction.before[id].clone(),
                         VegetationValues::capture(&transaction.documents[id]),
@@ -354,6 +354,7 @@ fn cross_mesh_history_restores_all_members_and_keeps_newer_mesh_pose() {
         37.
     );
     for (id, (_, after)) in &change.canvases {
+        let id = id.as_ref().unwrap();
         let values = if draft
             .terrain_documents
             .active
@@ -668,7 +669,7 @@ fn cross_mesh_locked_target_is_excluded_and_late_source_generation_is_discarded(
         panic!()
     };
     assert_eq!(change.canvases.len(), 1);
-    assert!(!change.canvases.contains_key(&other));
+    assert!(!change.canvases.contains_key(&Some(other)));
 
     let mut app = input_app();
     until(&mut app, |a| {

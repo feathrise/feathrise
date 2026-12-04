@@ -6,8 +6,9 @@ mod model_layers; // 模型样本随作者层结构一起在后台变换和原�
 mod numeric_input; // 五个连续作者参数共享专业数值框与拖动事务。
 mod operations; // 纯作者值变换、Arc浅快照与统一撤销命令。
 mod preset_change;
-pub(crate) use preset_change::VegetationPresetChange;
-pub(in crate::ui) use preset_change::{PresetChangeNode, sync_preset_change_panel};
+pub(crate) use preset_change::{PresetChangeWork, VegetationPresetChange};
+pub(super) use preset_change::{batch_canvas_locked, poll_batch_change};
+pub(in crate::ui) use preset_change::{PresetChangeNode, PresetChangeSelection, sync_preset_change_panel};
 pub(crate) use operations::vegetation_canvas_unavailable; // 预设选择、底栏反馈和建层入口共用当前画布身份门。
 mod systems; // 静态按钮、固定行池和正式profile选择接线。
 mod scene_menu;

@@ -584,14 +584,19 @@ impl EditorAuthoringSession {
         }
     }
 
+    /// 已按各画布登记脏责任的场景级事务只发布一次结构修订。
+    pub(crate) fn mark_vegetation_structure_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
+        self.vegetation_structure_revision = self.vegetation_structure_revision.wrapping_add(1);
+        self.vegetation_revision = self.vegetation_revision.wrapping_add(1);
+        self.mark_changed(editor);
+    }
+
     /// 图层增删、组关系或编译参数变化使全部当前作者源和正式输出进入同一新修订。
     pub fn mark_vegetation_authoring_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
-        self.vegetation_structure_revision = self.vegetation_structure_revision.wrapping_add(1);
-        self.vegetation_revision = self.vegetation_revision.wrapping_add(1); // 结构换代仍拒绝旧编译；纯刷印可连续显示完整结果。
-        self.mark_changed(editor); // 图层结构属于场景作者JSON，必须进入统一保存门。
+        self.mark_vegetation_structure_changed(editor);
         if let Some(draft) = self.draft.as_mut() {
             super::terrain_documents::root_vegetation::mark_registration(draft);
         }

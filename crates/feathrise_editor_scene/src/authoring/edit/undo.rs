@@ -1217,14 +1217,18 @@ pub(crate) fn apply_undo_redo(
     if matches!(&command, EditorCommand::CourtyardBatch(change) if change.model_vegetation.is_some()) {
         session.vegetation_revision = session.vegetation_revision.wrapping_add(1);
     }
-    let vegetation_authoring_changed =
-        matches!(&command, EditorCommand::VegetationAuthoringChanged(_))
-            || matches!(&command, EditorCommand::VegetationPaintChanged(change) if !change.canvases.is_empty()); // 仅组元数据不改变植被编译身份。
-    let cross_compiled=if let EditorCommand::VegetationPaintChanged(change)=&command {
-        if let Some(state)=vegetation_cross.as_deref_mut() {state.refresh(change);}
-        session.vegetation_cross_busy=!change.canvases.is_empty();
-        !change.canvases.is_empty()
-    } else {false};
+    let vegetation_authoring_changed = matches!(&command, EditorCommand::VegetationAuthoringChanged(_));
+    let mut scene_vegetation_compiled = None;
+    if let EditorCommand::VegetationPaintChanged(change) = &command && !change.canvases.is_empty() {
+        if let Some(state) = vegetation_cross.as_deref_mut() {
+            state.refresh(change);
+            session.vegetation_cross_busy = state.busy();
+        }
+        let active = session.draft.as_ref().and_then(|draft| draft.terrain_documents.active.as_ref())
+            .map(|identity| identity.definition.id.clone());
+        scene_vegetation_compiled = Some(change.canvases.contains_key(&active)
+            || session.vegetation_compiled_revision == session.vegetation_revision);
+    }
     let water_stroke = match &command {
         EditorCommand::WaterStrokeSnapshot(change) => {
             Some((change.layer_id.clone(), change.terrain.is_some()))
@@ -1302,9 +1306,11 @@ pub(crate) fn apply_undo_redo(
         crate::authoring::model_vegetation::mark_changed(&mut session, &mut editor);
     } else if vegetation_authoring_changed {
         session.mark_vegetation_authoring_changed(&mut editor); // 撤销/重做同样走single-flight编译与保存链路。
-        if cross_compiled {
-            session.vegetation_compiled_revision=session.vegetation_revision;
-            session.vegetation_compiled_structure_revision=session.vegetation_structure_revision;
+    } else if let Some(compiled) = scene_vegetation_compiled {
+        session.mark_vegetation_structure_changed(&mut editor);
+        if compiled {
+            session.vegetation_compiled_revision = session.vegetation_revision;
+            session.vegetation_compiled_structure_revision = session.vegetation_structure_revision;
         }
     } else if let Some((layer_id, terrain_changed)) = water_stroke {
         session.mark_water_stroke_changed(

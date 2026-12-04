@@ -146,12 +146,17 @@ pub(super) fn publish(
                 Some((id.clone(), canvas))
             })
             .collect::<Vec<_>>();
+        let terrains = draft.manifest.terrains.clone();
         state.refresh_work = Some((
             draft.scene_id.clone(),
             session.vegetation_revision,
             AsyncComputeTaskPool::get().spawn(async move {
+                // 停用网格没有运行时发布目标，作者数据和保存仍由画布持有。
+                let enabled = terrains.as_ref().map(|objects| objects.iter().filter(|object| object.enabled)
+                    .map(|object| &object.id).collect::<std::collections::BTreeSet<_>>());
                 values
                     .iter()
+                    .filter(|(id, _)| enabled.as_ref().is_none_or(|ids| ids.contains(id)))
                     .map(|(id, canvas)| worker::prepare_images(id, canvas))
                     .collect()
             }),

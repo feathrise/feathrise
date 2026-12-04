@@ -25,7 +25,7 @@ use super::allocation::{
     VegetationBlankLayerAllocation, request_vegetation_blank_layer_allocation, request_model_layer,
 }; // 新建层先在唯一后台槽完成整张空白R8。
 use super::operations::{apply_vegetation_authoring_action, is_vegetation_authoring_action}; // 其余结构按钮共享一次受检原子采用。
-use super::VegetationPresetChange;
+use super::{PresetChangeWork, VegetationPresetChange};
 
 pub(crate) const VEGETATION_LAYER_ROW_COUNT: usize = 6; // 固定池最多显示六行，更多层随选择自动翻页。
 const VEGETATION_LAYER_ROW_HEIGHT: f32 = 20.0; // 单行高度与场景编辑器正式作者列表密度一致。
@@ -330,6 +330,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
     preset_editor: Res<VegetationPresetEditorState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut scrolls: Query<(&SceneEditorSidebarPage, &mut ScrollPosition)>,
+    mut batch: Option<ResMut<PresetChangeWork>>,
 ) {
     if editor.vegetation_preset_change.as_ref().is_some_and(|request| {
         !request.matches(&editor, &session) || !sidebar.tool_page_visible(EditorLeftSidebarTab::Vegetation)
@@ -344,7 +345,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             continue;
         }
         if button.0 == EditorAction::VegetationCancelPresetChange {
-            if editor.vegetation_preset_change.take().is_some() {
+            if editor.vegetation_preset_change.take().is_some_and(|request| !request.is_batch()) {
                 sidebar.reveal_scene_properties();
             }
             continue;
@@ -408,6 +409,16 @@ pub(crate) fn handle_vegetation_authoring_buttons(
         let changing_preset = button.0 == EditorAction::VegetationConfirmPresetChange;
         if changing_preset && preset_editor.saved_play_pending() {
             editor.status = "植被预设库正在写入或加载，请稍后再应用".into();
+            continue;
+        }
+        if changing_preset && editor.vegetation_preset_change.as_ref().is_some_and(VegetationPresetChange::is_batch) {
+            if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
+                editor.status = "请等当前植被笔划或保存完成后再更换预设".into();
+            } else if let Some(batch) = batch.as_deref_mut()
+                && let Err(error) = batch.start(&mut editor, &session, preset_registry.as_deref())
+            {
+                editor.status = error;
+            }
             continue;
         }
         if button.0 == EditorAction::VegetationAddLayer {

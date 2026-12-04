@@ -1,6 +1,6 @@
-//! 全局库的只读使用位置列表；点击结果交给原场景进入与场景树选择事务。
+//! 全局库使用位置列表，定位与勾选各用独立按钮，选中稳定身份后复用更换预设流程。
 
-use std::collections::BTreeSet;
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::{IoTaskPool, Task, futures::check_ready},
     text::FontSourceTemplate, ui::RelativeCursorPosition, window::PrimaryWindow};
@@ -16,8 +16,9 @@ use crate::{SceneEditorSystemSet, authoring::{AuthoringRetirement, EditorAuthori
     ui::{gltf_browser::TreeReveal, list_layout::*, preset_reference_check::CHECKS_PER_FRAME, scene::FONT_PATH,
         scene_context_menu::SceneObjectKey, scene_documents::SceneDocuments,
         scene_layers::{LayerInventory, VegetationCatalogAssets}, scene_sidebar::tree_row_colors,
-        sidebars::{EditorLeftSidebarTab, EditorNavigatorTab, SceneEditorSidebarState},
-        terrain_objects::PanelWorkspaceGate, theme as colors}};
+        sidebars::{EditorLeftSidebarTab, EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarPage, SceneEditorSidebarState},
+        terrain_objects::PanelWorkspaceGate, theme as colors,
+        vegetation_layers::{PresetChangeSelection, VegetationPresetChange, batch_canvas_locked}}};
 
 #[derive(PartialEq, Eq)]
 struct ScanKey {
@@ -28,6 +29,7 @@ struct ScanKey {
     active_scene: Option<SceneId>,
     vegetation_revision: u64,
     terrain_revision: u64,
+    paint_groups_address: usize,
     parked_count: usize,
 }
 
@@ -60,6 +62,7 @@ impl Sources<'_> {
             active_scene: draft.map(|draft| draft.scene_id.clone()),
             vegetation_revision: self.session.vegetation_structure_revision,
             terrain_revision: self.session.terrain_revision,
+            paint_groups_address: draft.map_or(0, |draft| Arc::as_ptr(&draft.manifest.vegetation_paint_groups) as *const () as usize),
             // 停放内容经切图交接或移出，标签的逐帧后台维护不改变引用来源。
             parked_count: documents.map_or(0, |docs| docs.parked.len()),
         })
@@ -73,7 +76,7 @@ struct Locate {
 }
 
 #[derive(Resource, Default)]
-struct State {
+pub(in crate::ui) struct State {
     open: bool,
     key: Option<ScanKey>,
     generation: u64,
@@ -82,12 +85,21 @@ struct State {
     scan: Option<(u64, Task<Result<References, String>>)>,
     result: Option<Result<References, String>>,
     locate: Option<Locate>,
+    checked: BTreeSet<usize>,
+    pending_batch: Option<PresetChangeSelection>,
+}
+
+impl State {
+    pub(in crate::ui) fn disk_revision(&self) -> u64 { self.disk_revision }
 }
 
 pub(super) fn install(app: &mut App) {
+    use crate::ui::vegetation_layers::{PresetChangeWork, poll_batch_change};
     app.init_resource::<State>()
+        .init_resource::<PresetChangeWork>()
         .add_systems(Update, input.after(super::interaction::handle_buttons).in_set(SceneEditorSystemSet::Input))
-        .add_systems(Update, (poll, navigate.after(crate::ui::scene_documents::restore_scene_document_selection))
+        .add_systems(Update, (poll, poll_batch_change.after(poll),
+            navigate.after(poll).after(crate::ui::scene_documents::restore_scene_document_selection))
             .in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, present.in_set(SceneEditorSystemSet::Presentation));
 }
@@ -95,6 +107,13 @@ pub(super) fn install(app: &mut App) {
 fn in_library(editor: &SceneEditorState, sidebar: &SceneEditorSidebarState) -> bool {
     editor.open && !editor.close_requested && editor.vegetation_preset_change.is_none()
         && sidebar.tool_page_visible(EditorLeftSidebarTab::Vegetation)
+}
+
+fn can_check(usage: &Usage, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
+    usage.editable && editor.selected_scene_id.as_ref() == Some(&usage.scene)
+        && session.draft.as_ref().is_some_and(|draft|
+            crate::authoring::layer_categories::edit_error(draft, true).is_none()
+            && !batch_canvas_locked(editor, draft, usage.terrain.as_ref()))
 }
 
 fn input(mut commands: Commands, buttons: Query<(&PresetEditorButton, &EditorButtonClick), Changed<EditorButtonClick>>,
@@ -109,6 +128,7 @@ fn input(mut commands: Commands, buttons: Query<(&PresetEditorButton, &EditorBut
             editor.status = "请先选中库中已保存的植被预设".into();
         } else {
             state.open = !state.open;
+            state.checked.clear();
             // 公共交互门会读取工作区；输入收口后再清除原删除确认。
             commands.queue(|world: &mut World| {
                 world.resource_mut::<VegetationPresetEditorState>().delete_confirmation_id = None;
@@ -118,10 +138,35 @@ fn input(mut commands: Commands, buttons: Query<(&PresetEditorButton, &EditorBut
     }
     if !state.open || state.key != sources.key(&editor, state.disk_revision) { return; }
     let Some(Ok(result)) = state.result.as_ref() else { return; };
-    let Some(usage) = rows.iter().find_map(|(slot, click)| {
+    if buttons.iter().any(|(button, click)| button.0 == PresetEditorAction::BatchChangeUsages && click.is_clicked()) {
+        let Some((scene, preset)) = editor.selected_scene_id.as_ref().zip(sources.selected(&editor)) else { return; };
+        let mut layers = BTreeMap::<_, BTreeSet<_>>::new();
+        for index in &state.checked {
+            let Some(row) = result.usages.get(*index).filter(|row| can_check(row, &editor, &sources.session)) else {
+                editor.status = "已勾选的图层状态变化，请重新勾选".into();
+                state.checked.clear();
+                return;
+            };
+            layers.entry(row.terrain.clone()).or_default().insert(row.id.clone());
+        }
+        if !layers.is_empty() {
+            state.pending_batch = Some(PresetChangeSelection { scene: scene.clone(), source: preset.id.clone(),
+                disk_revision: state.disk_revision, layers });
+        }
+        return;
+    }
+    let Some((slot, index, usage)) = rows.iter().find_map(|(slot, click)| {
         let (generation, index) = slot.bound?;
-        (generation == state.generation && click.is_clicked()).then(|| result.usages.get(index)).flatten()
-    }).cloned() else { return; };
+        (generation == state.generation && click.is_clicked())
+            .then(|| result.usages.get(index).map(|row| (slot, index, row))).flatten()
+    }) else { return; };
+    if slot.check {
+        if can_check(usage, &editor, &sources.session) && !state.checked.remove(&index) {
+            state.checked.insert(index);
+        }
+        return;
+    }
+    let usage = usage.clone();
     commands.queue(move |world: &mut World| {
         if world.resource::<SceneEditorState>().selected_scene_id.as_ref() != Some(&usage.scene)
             && let Err(error) = crate::standalone::request_open_scene(world, usage.scene.as_str())
@@ -146,6 +191,8 @@ fn poll(mut state: ResMut<State>, sources: Sources, editor: Res<SceneEditorState
     if key != state.key {
         state.key = key;
         state.generation = state.generation.wrapping_add(1);
+        state.checked.clear();
+        state.pending_batch = None;
         if let Some(old) = state.capture.take() { retire.push(old); }
         if let Some(old) = state.result.take() { retire.push(old); }
     }
@@ -177,7 +224,24 @@ fn file_changed<A: Asset>(events: &mut MessageReader<AssetEvent<A>>) -> bool {
 fn navigate(mut state: ResMut<State>, mut editor: ResMut<SceneEditorState>, session: Res<EditorAuthoringSession>,
     inventory: Res<LayerInventory>, assets: VegetationCatalogAssets, mut reveal: ResMut<TreeReveal>,
     mut sidebar: ResMut<SceneEditorSidebarState>, mut layout: ResMut<SceneEditorLayoutState>,
-    mut workspace: ResMut<VegetationPresetEditorState>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    mut workspace: ResMut<VegetationPresetEditorState>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut pages: Query<(&SceneEditorSidebarPage, &mut ScrollPosition)>) {
+    if let Some(selection) = state.pending_batch.take() {
+        match VegetationPresetChange::begin_batch(&editor, &session, selection)
+            .and_then(|request| show_scene(&mut workspace, &mut windows).map(|()| request))
+        {
+            Ok(request) => {
+                editor.vegetation_preset_change = Some(request);
+                if let Some((_, mut scroll)) = pages.iter_mut().find(|(page, _)|
+                    page.0 == EditorSidebarTab::Left(EditorLeftSidebarTab::Vegetation))
+                {
+                    scroll.y = 0.0;
+                }
+            }
+            Err(error) => editor.status = error,
+        }
+        return;
+    }
     let Some(mut request) = state.locate.take() else { return; };
     let usage = &request.usage;
     if !editor.open || editor.close_requested { return; }
@@ -216,10 +280,7 @@ fn navigate(mut state: ResMut<State>, mut editor: ResMut<SceneEditorState>, sess
         else { editor.status = "该植被图层已变化，请重新查看使用位置".into(); }
         return;
     };
-    if workspace.active_tab != PresetWorkspaceTab::Scene
-        && let Err(error) = commit_pending_input(&mut workspace, &mut windows)
-            .and_then(|()| activate_tab(&mut workspace, PresetWorkspaceTab::Scene, &mut windows))
-    {
+    if let Err(error) = show_scene(&mut workspace, &mut windows) {
         editor.status = error;
         return;
     }
@@ -231,6 +292,13 @@ fn navigate(mut state: ResMut<State>, mut editor: ResMut<SceneEditorState>, sess
     }); // 原树负责展开、滚动和触发真实行选择，冷画布也沿用同一入口。
 }
 
+fn show_scene(workspace: &mut VegetationPresetEditorState, windows: &mut Query<&mut Window, With<PrimaryWindow>>)
+    -> Result<(), String> {
+    if workspace.active_tab == PresetWorkspaceTab::Scene { return Ok(()); }
+    commit_pending_input(workspace, windows)?;
+    activate_tab(workspace, PresetWorkspaceTab::Scene, windows)
+}
+
 #[derive(Clone, Component, Default)]
 struct UsagePanel;
 #[derive(Clone, Component, Default)]
@@ -240,13 +308,20 @@ struct UsageList;
 #[derive(Clone, Component, Default)]
 struct UsageContent;
 #[derive(Clone, Component)]
-struct UsageSlot { slot: usize, bound: Option<(u64, usize)> }
+struct UsageRow(usize);
+#[derive(Clone, Component)]
+struct UsageSlot { check: bool, bound: Option<(u64, usize)> }
+#[derive(Clone, Component, Default)]
+struct UsageBatchButton;
 
 fn present(state: Res<State>, sources: Sources, editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>,
-    mut panel: Query<&mut Node, (With<UsagePanel>, Without<UsageList>, Without<UsageContent>, Without<UsageSlot>)>,
-    mut list: Query<(&mut Node, &mut ScrollPosition), (With<UsageList>, Without<UsageContent>, Without<UsageSlot>)>,
-    mut content: Query<&mut Node, (With<UsageContent>, Without<UsageSlot>)>,
-    mut rows: Query<(&mut UsageSlot, &mut Node, &mut EditorButtonClick, &UiInteraction, &mut BackgroundColor, &mut BorderColor, &Children)>,
+    mut panel: Query<&mut Node, (With<UsagePanel>, Without<UsageList>, Without<UsageContent>, Without<UsageRow>, Without<UsageSlot>)>,
+    mut list: Query<(&mut Node, &mut ScrollPosition), (With<UsageList>, Without<UsageContent>, Without<UsageRow>, Without<UsageSlot>)>,
+    mut content: Query<&mut Node, (With<UsageContent>, Without<UsageRow>, Without<UsageSlot>)>,
+    mut rows: Query<(&UsageRow, &mut Node, &Children), Without<UsageSlot>>,
+    mut buttons: Query<(&mut UsageSlot, &mut Node, &mut EditorButtonClick, &UiInteraction, &mut BackgroundColor, &mut BorderColor, &Children)>,
+    mut batch: Query<&mut Node, (With<UsageBatchButton>, Without<UsagePanel>, Without<UsageList>,
+        Without<UsageContent>, Without<UsageRow>, Without<UsageSlot>)>,
     mut labels: Query<&mut Text>, status: Query<Entity, With<UsageStatus>>, mut shown: Local<Option<(u64, usize)>>,
 ) {
     let Ok(mut panel) = panel.single_mut() else { return; };
@@ -258,13 +333,18 @@ fn present(state: Res<State>, sources: Sources, editor: Res<SceneEditorState>, s
     let published = state.result.as_ref().filter(|_| state.key == sources.key(&editor, state.disk_revision));
     let result = published.and_then(|result| result.as_ref().ok());
     let count = result.map_or(0, |result| result.usages.len());
+    let selected = if result.is_some() { state.checked.len() } else { 0 };
+    if let Ok(mut node) = batch.single_mut() {
+        let display = if selected > 0 { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
     if let Ok(entity) = status.single() && let Ok(mut text) = labels.get_mut(entity) {
         let message = match (preset, published) {
             (None, _) => "请先选中库中已保存的植被预设".into(),
             (Some(preset), None) => format!("正在查找「{}」的使用位置…", preset.label),
             (_, Some(Err(error))) => format!("无法查看使用位置：{error}"),
             (Some(preset), Some(Ok(_))) if count == 0 => format!("「{}」未找到使用图层", preset.label),
-            (Some(preset), Some(Ok(_))) => format!("「{}」的使用位置 · {count} 个图层", preset.label),
+            (Some(preset), Some(Ok(_))) => format!("「{}」的使用位置 · {count} 个图层\n勾选当前场景可编辑图层 · 已选 {selected} 个", preset.label),
         };
         text.set_if_neq(Text::new(message));
     }
@@ -275,27 +355,39 @@ fn present(state: Res<State>, sources: Sources, editor: Res<SceneEditorState>, s
         *shown = identity;
         fit_scene_object_list(count, reset, None, &mut list, &mut content, &mut scroll)
     } else { ((scroll.y / SCENE_OBJECT_ROW_PITCH).floor() as usize).saturating_sub(1) };
-    for (mut slot, mut node, mut click, interaction, mut fill, mut border, children) in &mut rows {
-        let index = start + slot.slot;
+    for (slot, mut node, controls) in &mut rows {
+        let index = start + slot.0;
         let row = result.and_then(|result| result.usages.get(index));
-        let binding = row.map(|_| (state.generation, index));
-        if slot.bound != binding {
-            click.invalidate(); // 换预设或换绑虚拟行时释放上一条结果的按压。
-            slot.bound = binding;
-            if let Some(row) = row {
-                for (child, value) in children.iter().zip([&row.label, &row.location]) {
-                    if let Ok(mut text) = labels.get_mut(child) { text.0.clone_from(value); }
+        let display = if row.is_some() { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+        let top = px(index as f32 * SCENE_OBJECT_ROW_PITCH);
+        if row.is_some() && node.top != top { node.top = top; }
+        for control in controls.iter() {
+            let Ok((mut button, mut node, mut click, interaction, mut fill, mut border, children)) = buttons.get_mut(control)
+                else { continue; };
+            let bound = row.filter(|row| !button.check || can_check(row, &editor, &sources.session))
+                .map(|_| (state.generation, index));
+            if button.bound != bound {
+                click.invalidate(); // 两个热区各自失效旧按压，滚动换绑后不能定位或勾选上一行。
+                button.bound = bound;
+                if !button.check && let Some(row) = row {
+                    for (child, value) in children.iter().zip([&row.label, &row.location]) {
+                        if let Ok(mut text) = labels.get_mut(child) { text.0.clone_from(value); }
+                    }
                 }
             }
+            let display = if bound.is_some() { Display::Flex } else { Display::None };
+            if node.display != display { node.display = display; }
+            if bound.is_none() { continue; }
+            let checked = button.check && state.checked.contains(&index);
+            if button.check && let Some(child) = children.first() && let Ok(mut text) = labels.get_mut(*child) {
+                let mark = if checked { "✓" } else { "" };
+                if text.as_str() != mark { text.0 = mark.into(); }
+            }
+            let (background, outline) = tree_row_colors(checked, false, *interaction);
+            fill.set_if_neq(BackgroundColor(background));
+            border.set_if_neq(outline);
         }
-        let display = if binding.is_some() { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-        if binding.is_none() { continue; }
-        let top = px(index as f32 * SCENE_OBJECT_ROW_PITCH);
-        if node.top != top { node.top = top; }
-        let (background, outline) = tree_row_colors(false, false, *interaction);
-        fill.set_if_neq(BackgroundColor(background));
-        border.set_if_neq(outline);
     }
 }
 
@@ -306,16 +398,27 @@ fn caption(color: Color, size: f32) -> impl Scene {
 
 fn row(slot: usize) -> impl Scene {
     bsn! {
-        InteractionButton ~{UsageSlot { slot, bound: None }} ~{Name::new("植被预设使用位置结果")}
+        ~{UsageRow(slot)}
         Node { display: Display::None, position_type: PositionType::Absolute, left: px(0), width: percent(100), height: px(24),
-            padding: UiRect::horizontal(px(5)), column_gap: px(6), border: UiRect::all(px(1)),
-            align_items: AlignItems::Center, border_radius: BorderRadius::all(px(3)), overflow: Overflow::clip_x() }
-        BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+            column_gap: px(3), align_items: AlignItems::Center }
         Children [
-            @caption(colors::TEXT_PRIMARY, metrics::FONT_CONTROL) TextLayout::no_wrap()
-            Node { min_width: px(0), overflow: Overflow::clip_x() }--
-            @caption(colors::TEXT_MUTED, metrics::FONT_HINT) TextLayout::no_wrap()
-            Node { min_width: px(0), overflow: Overflow::clip_x() }
+            InteractionButton ~{UsageSlot { check: true, bound: None }} ~{Name::new("勾选植被使用位置")}
+            Node { display: Display::None, width: px(21), height: px(21), flex_shrink: 0.0,
+                align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+                border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)) }
+            BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+            Children [ @caption(colors::TEXT_PRIMARY, metrics::FONT_CONTROL) ]--
+            InteractionButton ~{UsageSlot { check: false, bound: None }} ~{Name::new("植被预设使用位置结果")}
+            Node { flex_grow: 1.0, min_width: px(0), height: percent(100),
+                padding: UiRect::horizontal(px(5)), column_gap: px(6), border: UiRect::all(px(1)),
+                align_items: AlignItems::Center, border_radius: BorderRadius::all(px(3)), overflow: Overflow::clip_x() }
+            BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+            Children [
+                @caption(colors::TEXT_PRIMARY, metrics::FONT_CONTROL) TextLayout::no_wrap()
+                Node { max_width: percent(55), flex_shrink: 0.0, overflow: Overflow::clip_x() }--
+                @caption(colors::TEXT_MUTED, metrics::FONT_HINT) TextLayout::no_wrap()
+                Node { min_width: px(0), overflow: Overflow::clip_x() }
+            ]
         ]
     }
 }
@@ -332,7 +435,10 @@ pub(super) fn panel() -> impl Scene {
             Node { width: percent(100), min_width: px(0) } TextLayout { linebreak: LineBreak::WordOrCharacter }--
             UsageList SceneObjectListScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
             Node { display: Display::None, width: percent(100), overflow: Overflow::scroll_y(), flex_shrink: 0.0 }
-            Children [UsageContent Node { width: percent(100), flex_shrink: 0.0 } Children [{rows}]]
+            Children [UsageContent Node { width: percent(100), flex_shrink: 0.0 } Children [{rows}]]--
+            UsageBatchButton
+            Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
+            Children [ @super::scene::preset_button("批量更换预设", PresetEditorAction::BatchChangeUsages) ]
         ]
     }
 }
@@ -343,7 +449,12 @@ pub(crate) fn usage_list_open(world: &World) -> bool {
 }
 
 #[cfg(feature = "validation")]
-pub(crate) fn usage_probe(world: &mut World, preset: &str, layer: Option<&str>)
+pub(crate) fn usage_checked_count(world: &World) -> usize {
+    world.resource::<State>().checked.len()
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn usage_probe(world: &mut World, preset: &str, layer: Option<(&str, bool)>)
     -> Result<Option<(Vec<String>, Option<Entity>)>, String> {
     let state = world.resource::<State>();
     if state.key.as_ref().is_none_or(|key| key.preset != preset) { return Ok(None); }
@@ -352,8 +463,9 @@ pub(crate) fn usage_probe(world: &mut World, preset: &str, layer: Option<&str>)
     let rows = result.usages.iter().map(|row| format!("{}/{}/{}", row.scene,
         row.terrain.as_ref().map_or("root", |terrain| terrain.as_str()), row.id)).collect();
     let generation = state.generation;
-    let bound = layer.and_then(|layer| result.usages.iter().position(|row| row.id == layer)).map(|index| (generation, index));
-    let entity = bound.and_then(|bound| crate::ui::file_manager_validation::visible(world,
-        |slot: &UsageSlot| slot.bound == Some(bound)));
+    let bound = layer.and_then(|(layer, check)| result.usages.iter().position(|row| row.id == layer)
+        .map(|index| ((generation, index), check)));
+    let entity = bound.and_then(|(bound, check)| crate::ui::file_manager_validation::visible(world,
+        |slot: &UsageSlot| slot.check == check && slot.bound == Some(bound)));
     Ok(Some((rows, entity)))
 }

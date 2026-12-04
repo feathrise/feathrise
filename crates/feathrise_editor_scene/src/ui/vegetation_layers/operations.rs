@@ -4,7 +4,7 @@ use std::collections::BTreeMap; // 图层结构命令使用稳定ID到Arc画布�
 use std::sync::Arc; // 复制图层先共享只读像素，首次落笔时才写时复制整图。
 
 use feathrise_scene_content::{
-    SceneVegetationAuthoring, SceneVegetationLayer, VegetationPresetRegistry,
+    SceneVegetationAuthoring, SceneVegetationLayer, VegetationPresetDescriptor, VegetationPresetRegistry,
 }; // 公共格式与开发者预设目录共同负责稳定引用，UI不建立第二套内容枚举。
 
 use crate::authoring::{EditorAuthoringSession, EditorCommand, EditorSceneDraft, VegetationAuthoringChange}; // 每次结构操作以完整描述和Arc表的一条命令撤销。
@@ -179,15 +179,11 @@ pub(super) fn prepare_vegetation_authoring_action(
         None // 非新建动作绝不借目录热更改写场景正式输出集合。
     };
     let mutation = if let Some(preset) = replacement {
-        let output_id = ensure_preset_output(&preset.id, &folder, &mut after_outputs, preset_registry)?;
         let index = editor.selected_vegetation_layer; // 已按原场景、画布和作者ID复核，不能退回相邻层。
-        let layer = &mut after.layers[index];
-        if layer.output_layer_id == output_id {
+        if replace_preset_outputs(preset, &folder, &mut after_outputs, &mut after, [index])? == 0 {
             unchanged(Some(index), "所选图层已使用该预设")
         } else {
-            // 只改正式输出引用。同预设的其他作者层、当前R8与模型表面锚点继续各归原ID。
-            layer.output_layer_id = output_id;
-            changed(Some(index), format!("已将图层“{}”更换为预设“{}”", layer.label, preset.label))
+            changed(Some(index), format!("已将图层“{}”更换为预设“{}”", after.layers[index].label, preset.label))
         }
     } else if let Some(pixels) = blank_pixels {
         add_blank_layer_with_pixels(
@@ -337,13 +333,39 @@ fn ensure_preset_output(
     let preset = registry
         .resolve(preset_id)
         .ok_or_else(|| format!("开发者植被预设{preset_id}不存在或最近热更无效"))?;
-    if let Some(existing) = outputs.iter().find(|output| {
-        output.runtime_profile.as_deref().is_some_and(|profile| {
-            registry
-                .resolve(profile)
-                .is_some_and(|resolved| resolved.id == preset.id)
-        })
-    }) {
+    ensure_resolved_preset_output(preset, folder, outputs)
+}
+
+pub(super) fn output_uses_preset(output: &SceneVegetationLayer, preset: &VegetationPresetDescriptor) -> bool {
+    output.runtime_profile.as_ref().is_some_and(|profile| *profile == preset.id || preset.aliases.contains(profile))
+}
+
+/// 单层和批量均只重写正式输出引用。作者ID、R8、模型锚点和分组仍由原图层持有。
+pub(super) fn replace_preset_outputs(
+    preset: &VegetationPresetDescriptor,
+    folder: &str,
+    outputs: &mut Vec<SceneVegetationLayer>,
+    authoring: &mut SceneVegetationAuthoring,
+    indices: impl IntoIterator<Item = usize>,
+) -> Result<usize, String> {
+    let output_id = ensure_resolved_preset_output(preset, folder, outputs)?;
+    let mut changed = 0;
+    for index in indices {
+        let layer = &mut authoring.layers[index];
+        if layer.output_layer_id != output_id {
+            layer.output_layer_id.clone_from(&output_id);
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+fn ensure_resolved_preset_output(
+    preset: &VegetationPresetDescriptor,
+    folder: &str,
+    outputs: &mut Vec<SceneVegetationLayer>,
+) -> Result<String, String> {
+    if let Some(existing) = outputs.iter().find(|output| output_uses_preset(output, preset)) {
         return Ok(existing.id.clone()); // 历史别名输出继续复用，场景不产生同一内容的第二张正式图。
     }
     let candidate = preset.create_scene_layer(folder); // 只从已完整校验的原子目录快照派生场景纯值。

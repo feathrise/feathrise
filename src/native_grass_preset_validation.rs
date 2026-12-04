@@ -16,15 +16,18 @@ const OWNER: &str = ".grass-preset-owner";
 pub(super) enum Scenario {
     Grass,
     Mesh,
-    Layer,
+    Layer { batch: bool },
 }
 
 pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>, scenario: Scenario) -> Result<(), String> {
     let mesh = scenario == Scenario::Mesh;
+    let layer = matches!(scenario, Scenario::Layer { .. });
+    let batch = scenario == (Scenario::Layer { batch: true });
     let name = fixture_project_name(match scenario {
         Scenario::Grass => "草预设编辑验收",
         Scenario::Mesh => "模型预设编辑验收",
-        Scenario::Layer => "植被图层换预设验收",
+        Scenario::Layer { batch: false } => "植被图层换预设验收",
+        Scenario::Layer { batch: true } => "植被预设批量更换验收",
     });
     let root = project_template::create_with_control(&work.join("project"), &name, repository, control)?;
     fixture::prepare(&root, &name)?;
@@ -86,7 +89,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
             }
         }
     }
-    if scenario == Scenario::Layer {
+    if layer {
         let mut autumn = preset.clone();
         autumn.id = "validation-autumn-grass".into();
         autumn.output_id.clone_from(&autumn.id);
@@ -103,9 +106,9 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     let catalog_bytes = serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?;
     fs::write(&catalog_path, &catalog_bytes).map_err(|e| e.to_string())?;
     fs::write(work.join(OWNER), name.as_bytes()).map_err(|e| e.to_string())?;
-    let layer_files = (scenario == Scenario::Layer).then(|| {
+    let layer_files = layer.then(|| {
         seed_usage_scene(&assets)?;
-        seed_layer_fixture(&assets, &catalog)
+        seed_layer_fixture(&assets, &catalog, batch)
     }).transpose()?;
     run_window(work, &root, target, control, steps, false, scenario)?;
     if let Some(files) = layer_files {
@@ -126,7 +129,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
         if fs::read(catalog_path).map_err(|e| e.to_string())? != catalog_bytes {
             return Err("更换图层预设改写了全局目录".into());
         }
-        steps.push(json!({"stage":"layer_preset_disk","passed":true,"files_checked":files.len(),"catalog_unchanged":true}));
+        steps.push(json!({"stage":"layer_preset_disk","passed":true,"batch":batch,"files_checked":files.len(),"catalog_unchanged":true}));
         return run_window(work, &root, target, control, steps, true, scenario);
     }
     // 父进程从首窗回执取实际副本 ID，以原始夹具独立构造预期值，逐字段核对源项与副本。
@@ -155,7 +158,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
 }
 
 /// 两块互不相交的已绘制源共用一次正式输出，落盘后两块须各自归属对应预设。
-fn seed_layer_fixture(assets: &Path, catalog: &VegetationPresetCatalogAsset) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+fn seed_layer_fixture(assets: &Path, catalog: &VegetationPresetCatalogAsset, batch: bool) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let folder = feathrise_project::seed::SAMPLE_TERRAIN_FOLDER;
     let document = assets.join(folder).join(SCENE_VEGETATION_FILE_NAME);
     let mut vegetation: SceneVegetationAsset = serde_json::from_slice(&fs::read(&document).map_err(|e| e.to_string())?)
@@ -163,6 +166,13 @@ fn seed_layer_fixture(assets: &Path, catalog: &VegetationPresetCatalogAsset) -> 
     let authoring = vegetation.authoring.as_mut().ok_or("夹具缺少植被作者画布")?;
     let ordinary = catalog.presets[0].create_scene_layer(folder);
     let autumn = catalog.presets[1].create_scene_layer(folder);
+    if batch {
+        // 用两组核对批量更换不合并作者分组。两个来源保持可分别比较的原始像素。
+        let mut east = authoring.groups.iter().find(|group| group.id == "base").ok_or("夹具缺少基础分组")?.clone();
+        east.id = "east-bank".into();
+        east.label = "东岸组".into();
+        authoring.groups.push(east);
+    }
     let [width, height] = ordinary.resolution;
     let mut files = Vec::new();
     for (west, id, label) in [(true, "layer-west", "西侧草地"), (false, "layer-east", "东侧草地")] {
@@ -177,7 +187,7 @@ fn seed_layer_fixture(assets: &Path, catalog: &VegetationPresetCatalogAsset) -> 
         fs::write(&source, &pixels).map_err(|e| e.to_string())?;
         files.push((source, pixels));
         authoring.layers.push(SceneVegetationAuthorLayer {
-            id: id.into(), label: label.into(), group_id: "base".into(),
+            id: id.into(), label: label.into(), group_id: if batch && !west { "east-bank" } else { "base" }.into(),
             output_layer_id: ordinary.id.clone(), density_source_path: path,
             resolution: ordinary.resolution, enabled: true, locked: false,
             opacity: 1.0, priority: 0, weight: 1.0,
@@ -191,8 +201,15 @@ fn seed_layer_fixture(assets: &Path, catalog: &VegetationPresetCatalogAsset) -> 
     authoring.validate(&vegetation.layers)?;
     fs::write(&document, serde_json::to_vec_pretty(&vegetation).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     // 单独构造预期保存文档与两张输出。原作者源及同组兄弟不应被更换事务写坏。
-    vegetation.authoring.as_mut().unwrap().layers[0].output_layer_id.clone_from(&autumn.id);
-    for (output, pixels) in [(&autumn, files[0].1.clone()), (&ordinary, files[1].1.clone())] {
+    let replaced = if batch { 2 } else { 1 };
+    for layer in &mut vegetation.authoring.as_mut().unwrap().layers[..replaced] {
+        layer.output_layer_id.clone_from(&autumn.id);
+    }
+    let (autumn_pixels, ordinary_pixels) = if batch {
+        let empty = vec![0; combined.len()];
+        (combined, empty)
+    } else { (files[0].1.clone(), files[1].1.clone()) };
+    for (output, pixels) in [(&autumn, autumn_pixels), (&ordinary, ordinary_pixels)] {
         let texture = feathrise_editor_assets::ktx2::encode_r8(&pixels, output.resolution)?;
         files.push((assets.join(&output.density_source_path), pixels));
         files.push((assets.join(&output.density_texture_path), texture));
@@ -229,7 +246,7 @@ fn run_window(work: &Path, root: &Path, target: &Path, control: &BuildControl, s
     let kind = match scenario {
         Scenario::Grass => "grass",
         Scenario::Mesh => "mesh",
-        Scenario::Layer => "layer",
+        Scenario::Layer { .. } => "layer",
     };
     let label = if reopen { "reopen" } else { "window" };
     let output = work.join(label);
@@ -237,10 +254,14 @@ fn run_window(work: &Path, root: &Path, target: &Path, control: &BuildControl, s
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     child.args(["--native-editor", "--project"]).arg(root).arg("--target-dir").arg(target)
         .env_remove(SCENARIO).env(MESH_SCENARIO, if scenario == Scenario::Mesh { "1" } else { "0" })
-        .env(LAYER_SCENARIO, if scenario == Scenario::Layer { "1" } else { "0" })
+        .env(LAYER_SCENARIO, match scenario {
+            Scenario::Layer { batch: false } => "1",
+            Scenario::Layer { batch: true } => "batch",
+            _ => "0",
+        })
         .env(WINDOW, &output).env(REOPEN, if reopen { "1" } else { "0" });
     isolate_author_command(&mut child, &output)?;
-    let deadline = if scenario == Scenario::Layer { 130 } else { 105 };
+    let deadline = if matches!(scenario, Scenario::Layer { .. }) { 130 } else { 105 };
     let result = build_process::run(&child, control, Some(Duration::from_secs(deadline)), tail)?;
     fs::write(work.join(format!("{kind}-preset-{label}.log")), format!("{}\n{}", result.stdout, result.stderr)).map_err(|e| e.to_string())?;
     let receipt: Value = serde_json::from_slice(&fs::read(output.join(format!("{kind}-preset.json")))
@@ -261,8 +282,8 @@ pub(crate) fn install(app: &mut bevy::prelude::App, project: &project::Project, 
     { return Err("预设窗口夹具的工程或隔离状态归属无效".into()); }
     app.insert_resource(bevy::winit::WinitSettings::continuous());
     let reopen = std::env::var(REOPEN).as_deref() == Ok("1");
-    if std::env::var(LAYER_SCENARIO).as_deref() == Ok("1") {
-        feathrise_editor_scene::standalone::install_vegetation_layer_change_validation(app, output, reopen);
+    if let Ok(mode @ ("1" | "batch")) = std::env::var(LAYER_SCENARIO).as_deref() {
+        feathrise_editor_scene::standalone::install_vegetation_layer_change_validation(app, output, reopen, mode == "batch");
     } else {
         feathrise_editor_scene::standalone::install_grass_preset_validation(app, output,
             reopen, std::env::var(MESH_SCENARIO).as_deref() == Ok("1"));

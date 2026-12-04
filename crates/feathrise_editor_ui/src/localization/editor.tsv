@@ -438,6 +438,9 @@ label.change-vegetation-preset	更换预设	Change Preset
 label.apply-vegetation-preset-change	应用更换	Apply Change
 vegetation.change.choose	为“{layer}”选择新预设。	Choose a new preset for “{layer}”.
 vegetation.change.candidate	“{layer}”将使用“{preset}”。	Apply “{preset}” to “{layer}”.
+vegetation.change.batch.choose	为当前场景的 {count} 个图层选择新预设。	Choose a new preset for {count} layers in the current scene.
+vegetation.change.batch.candidate	当前场景的 {count} 个图层将使用“{preset}”。	Apply “{preset}” to {count} layers in the current scene.
+vegetation.change.batch.pending	正在准备更换 {count} 个图层…	Preparing changes for {count} layers…
 label.duplicate-layer	复制图层	Duplicate Layer
 label.move-layer-up	上移图层	Move Layer Up
 label.move-layer-down	下移图层	Move Layer Down

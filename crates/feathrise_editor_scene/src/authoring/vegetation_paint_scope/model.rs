@@ -3,10 +3,11 @@ use super::{
     super::{EditorSceneDraft, terrain_documents::TerrainCanvas},
     types::*,
 };
+use feathrise_scene_content::TerrainId;
 use std::sync::Arc;
 
 impl VegetationValues {
-    pub(super) fn capture(canvas: &TerrainCanvas) -> Self {
+    pub(crate) fn capture(canvas: &TerrainCanvas) -> Self {
         Self {
             definition: canvas.vegetation.clone(),
             authors: canvas.vegetation_author_densities.clone(),
@@ -60,26 +61,41 @@ pub(crate) fn apply_history(
     change: &VegetationPaintChange,
     undo: bool,
 ) -> Result<(), String> {
-    for id in change.canvases.keys() {
-        if !draft
-            .terrain_documents
-            .active
-            .as_ref()
-            .is_some_and(|a| a.definition.id == *id)
-            && !draft.terrain_documents.values.contains_key(id)
-        {
-            return Err(format!("跨网格历史的作者画布{}已失效", id.as_str()));
+    let store = &draft.terrain_documents;
+    let active = store.active.as_ref().map(|identity| &identity.definition.id);
+    for terrain in change.canvases.keys() {
+        let available = active == terrain.as_ref() || match terrain {
+            Some(id) => store.values.contains_key(id),
+            None => store.root_vegetation.is_some(),
+        };
+        if !available {
+            let name = terrain.as_ref().map_or("场景根画布", TerrainId::as_str);
+            return Err(format!("植被历史的作者画布{name}已失效"));
         }
     }
     // 只恢复植被；地形姿态由自己的历史控制，移动后撤销刷草不会把网格移回原处。
-    for (id, (before, after)) in &change.canvases {
-        install_values(draft, id, if undo { before } else { after });
+    for (terrain, (before, after)) in &change.canvases {
+        let values = if undo { before } else { after };
+        if let Some(id) = terrain {
+            install_values(draft, id, values);
+        } else if let Some(root) = &mut draft.terrain_documents.root_vegetation {
+            values.install(Arc::make_mut(root));
+        } else {
+            let mut root = TerrainCanvas::default();
+            root.swap(draft);
+            values.install(&mut root);
+            root.swap(draft);
+            super::super::terrain_documents::root_vegetation::mark_registration(draft);
+        }
     }
-    draft.manifest.vegetation_paint_groups = if undo {
-        change.before_groups.clone()
+    let groups = if undo {
+        &change.before_groups
     } else {
-        change.after_groups.clone()
+        &change.after_groups
     };
-    draft.terrain_documents.paint_groups_dirty = true;
+    if !Arc::ptr_eq(&draft.manifest.vegetation_paint_groups, groups) {
+        draft.manifest.vegetation_paint_groups = groups.clone();
+        draft.terrain_documents.paint_groups_dirty = true;
+    }
     Ok(())
 }

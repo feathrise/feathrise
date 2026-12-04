@@ -445,7 +445,7 @@ fn record_history(state: &mut VegetationPaintState, session: &mut EditorAuthorin
             .iter()
             .map(|id| {
                 (
-                    id.clone(),
+                    Some(id.clone()),
                     (
                         transaction.before[id].clone(),
                         VegetationValues::capture(&transaction.documents[id]),

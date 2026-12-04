@@ -21,7 +21,7 @@ mod workspace; // 中央标签条与活动分区的动态、有限实体构造�
 #[cfg(feature = "validation")]
 pub(crate) mod validation;
 #[cfg(feature = "validation")]
-pub(crate) use usage::{usage_list_open, usage_probe};
+pub(crate) use usage::{usage_checked_count, usage_list_open, usage_probe};
 #[cfg(test)]
 pub(crate) use workspace::{install_workspace_tab_fixture, set_workspace_tab_fixture_context};
 #[cfg(test)]
@@ -178,6 +178,8 @@ pub(crate) fn install(app: &mut App) {
                 .in_set(SceneEditorSystemSet::Presentation),
         ); // 备注真实光标滚动由官方EditableText.viewport负责。
 }
+
+pub(in crate::ui) use usage::State as VegetationUsageState;
 
 // 共享会话保持唯一嵌入状态；只在真实修改后标记Changed，避免稳定帧整树回显。
 pub fn edit_shared_workspace(

@@ -1,10 +1,10 @@
 //! 删除保护与使用位置共用的植被引用读取，按场景和画布合并未保存的作者定义。
 
-use std::{collections::{BTreeMap, BTreeSet}, ops::Bound::{Excluded, Unbounded}, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, ops::Bound::{Excluded, Unbounded}, path::Path, sync::Arc};
 
 use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check};
 use feathrise_scene_content::{
-    SCENE_SCHEMA_VERSION, SceneId, SceneVegetationAsset, SceneVegetationLayer, TerrainId,
+    SCENE_SCHEMA_VERSION, SceneId, SceneVegetationAsset, SceneVegetationLayer, SceneVegetationPaintGroup, TerrainId,
     VegetationPresetDescriptor, authoring_io::read_json_file,
 };
 
@@ -28,6 +28,7 @@ pub(super) struct Usage {
     pub id: String,
     pub index: usize,
     pub legacy_output: bool,
+    pub editable: bool,
     pub label: String,
     pub location: String,
 }
@@ -36,6 +37,7 @@ struct Layer {
     id: String,
     index: usize,
     legacy_output: bool,
+    locked: bool,
     label: String,
 }
 
@@ -58,7 +60,7 @@ impl CanvasScan {
                     self.matching_outputs.insert(output.id.clone());
                 } else {
                     self.layers.push(Layer { id: output.id.clone(), index: self.output,
-                        legacy_output: true, label: output.label.clone() });
+                        legacy_output: true, locked: false, label: output.label.clone() });
                 }
             }
             self.output += 1;
@@ -69,7 +71,7 @@ impl CanvasScan {
                 *budget -= 1;
                 if self.matching_outputs.contains(&layer.output_layer_id) {
                     self.layers.push(Layer { id: layer.id.clone(), index: self.author,
-                        legacy_output: false, label: layer.label.clone() });
+                        legacy_output: false, locked: layer.locked, label: layer.label.clone() });
                 }
                 self.author += 1;
             }
@@ -92,6 +94,7 @@ struct Canvas {
 struct SceneSources {
     name: String,
     canvases: Vec<Canvas>,
+    groups: Arc<[SceneVegetationPaintGroup]>,
 }
 
 type Drafts = BTreeMap<SceneId, SceneSources>;
@@ -120,6 +123,7 @@ impl DraftCapture {
             {
                 let sources = self.drafts.entry(draft.scene_id.clone()).or_insert_with(|| SceneSources {
                     name: draft.manifest.display_name.clone(), canvases: Vec::new(),
+                    groups: draft.manifest.vegetation_paint_groups.clone(),
                 });
                 let store = &draft.terrain_documents;
                 if self.canvas == 0 {
@@ -189,8 +193,12 @@ pub(super) fn scan_scene_references(root: &Path, names: &BTreeSet<String>,
                 .chain(manifest.terrains.iter().flat_map(|terrains| terrains.iter()).filter_map(|object| {
                     Some(canvas(Some(object.id.clone()), object.display_name.clone(), object.vegetation_path.clone()?))
                 })).collect();
-            (SceneSources { name: entry.display_name, canvases }, referenced)
+            (SceneSources { name: entry.display_name, canvases, groups: manifest.vegetation_paint_groups.clone() }, referenced)
         };
+        // 固定预设成员在使用列表仍可定位。后台一次索引，虚拟行回显无需在帧内扫分组。
+        let frozen_members: BTreeSet<_> = sources.groups.iter()
+            .flat_map(|group| group.members.iter().map(|(terrain, id)| (terrain, id.as_str())))
+            .collect();
         let mut checked = BTreeSet::new();
         for canvas in sources.canvases {
             let layers = match canvas.source {
@@ -214,9 +222,11 @@ pub(super) fn scan_scene_references(root: &Path, names: &BTreeSet<String>,
                 CanvasSource::Live(scan) => scan.layers,
             };
             for layer in layers {
+                let editable = !layer.legacy_output && !layer.locked && canvas.terrain.as_ref()
+                    .is_none_or(|terrain| !frozen_members.contains(&(terrain, layer.id.as_str())));
                 references.usages.push(Usage { scene: entry.id.clone(), terrain: canvas.terrain.clone(),
-                    id: layer.id, index: layer.index, legacy_output: layer.legacy_output, label: layer.label,
-                    location: format!("{} / {}", sources.name, canvas.name) });
+                    id: layer.id, index: layer.index, legacy_output: layer.legacy_output, editable, label: layer.label,
+                    location: format!("{} / {}", canvas.name, sources.name) });
             }
         }
         if referenced { references.scenes.push(format!("{}({})", sources.name, entry.id)); }
