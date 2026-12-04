@@ -1,21 +1,22 @@
-//! 从受检Asset构造可立即通过正式目录校验的Blade与Mesh默认规格。
+//! 从受检资产新建植被规格，或从已保存的完整规格派生独立副本。
 
 use std::path::Path; // 显示名称与稳定英文ID基名来自所选资产文件名。
 
 use feathrise_scene_content::{
     BladePresetAppearance, BladePresetBounds, BladePresetLod, BladePresetMotion,
     BladePresetUltraLodBudget, BladePresetViewLod, MeshPresetLod, ResolvedVegetationPresetCatalog,
-    VEGETATION_PRESET_SCHEMA_VERSION, VegetationPresetCatalogAsset, VegetationPresetCollision,
+    SceneVegetationKind, VEGETATION_PRESET_SCHEMA_VERSION, VegetationPresetCatalogAsset, VegetationPresetCollision,
     VegetationPresetDescriptor, VegetationPresetRuntime, stable_vegetation_identity,
 }; // 默认值最终仍进入公共强类型校验，不在编辑器维护第二套宽松格式。
 
 use super::types::InspectedAsset; // GLTF分帧检查得到的真实primitive与材质标签。
 
 /// 从所选资产和当前目录构造一个稳定且不碰撞的技术ID。
-pub(super) fn unique_preset_id(
+fn unique_preset_id<'a>(
     asset_path: &str,
-    existing: &[VegetationPresetDescriptor],
+    existing: impl Clone + IntoIterator<Item = &'a VegetationPresetDescriptor>,
     timestamp_millis: u128,
+    kind: SceneVegetationKind,
 ) -> String {
     let stem = Path::new(asset_path)
         .file_stem()
@@ -37,21 +38,45 @@ pub(super) fn unique_preset_id(
     if slug.is_empty() {
         slug.push_str("preset"); // 中文文件名继续使用时间身份，显示名仍完整保留中文。
     }
-    let base = format!("{slug}-{timestamp_millis}");
+    available_name(format!("{slug}-{timestamp_millis}"), "-", |name| {
+        let layer = stable_vegetation_identity("layer", name);
+        let prototype = (kind == SceneVegetationKind::Mesh).then(|| stable_vegetation_identity("prototype", name));
+        existing.clone().into_iter().any(|preset| {
+            preset.id == name || preset.output_id == name || preset.aliases.iter().any(|alias| alias == name)
+                || preset.resolved_runtime_layer_id() == layer
+                || prototype.is_some_and(|id| preset.resolved_prototype_id() == Some(id))
+        })
+    })
+}
+
+fn available_name(base: String, separator: &str, occupied: impl Fn(&str) -> bool) -> String {
     let mut candidate = base.clone();
     let mut suffix = 2_u64;
-    while name_is_occupied(&candidate, existing) {
-        candidate = format!("{base}-{suffix}");
+    while occupied(&candidate) {
+        candidate = format!("{base}{separator}{suffix}");
         suffix = suffix.saturating_add(1); // 不设置预设数量上限；极端溢出仍保持最后值而不回绕。
     }
     candidate
 }
 
-/// 返回规范ID或历史别名是否已经占用名称。
-fn name_is_occupied(candidate: &str, existing: &[VegetationPresetDescriptor]) -> bool {
-    existing.iter().any(|preset| {
-        preset.id == candidate || preset.aliases.iter().any(|alias| alias == candidate)
-    })
+/// 复制作者参数和资源引用。旧别名仍归源预设，密度输出、运行时层与 Mesh 原型由新 ID 独立派生。
+pub(super) fn duplicate_preset<'a>(
+    source: &VegetationPresetDescriptor,
+    existing: impl Iterator<Item = &'a VegetationPresetDescriptor> + Clone,
+    timestamp_millis: u128,
+) -> VegetationPresetDescriptor {
+    let id = unique_preset_id(&source.author_asset_path, existing.clone(), timestamp_millis, source.kind());
+    let labels: std::collections::HashSet<_> = existing.map(|preset| preset.label.as_str()).collect();
+    let label = available_name(format!("{} 副本", source.label), " ", |name| labels.contains(name));
+    VegetationPresetDescriptor {
+        output_id: id.clone(),
+        id,
+        label,
+        aliases: Vec::new(),
+        runtime_layer_id: None,
+        prototype_id: None,
+        ..source.clone()
+    }
 }
 
 /// 取面向作者的默认名称；中文文件名无需转写。
@@ -65,9 +90,9 @@ fn display_name(asset_path: &str) -> String {
 }
 
 /// 生成新数据Blade预设；一份GLB少于四个primitive时安全复用最后一档。
-pub(super) fn new_blade_preset(
+pub(super) fn new_blade_preset<'a>(
     inspected: &InspectedAsset,
-    existing: &[VegetationPresetDescriptor],
+    existing: impl Clone + IntoIterator<Item = &'a VegetationPresetDescriptor>,
     timestamp_millis: u128,
 ) -> Result<VegetationPresetDescriptor, String> {
     if let Some(error) = inspected.blade_error.as_deref() {
@@ -77,7 +102,7 @@ pub(super) fn new_blade_preset(
         .blade_mesh_paths
         .first()
         .ok_or_else(|| "所选GLB没有可供Blade使用的零变换Mesh primitive".to_owned())?;
-    let id = unique_preset_id(&inspected.source_path, existing, timestamp_millis);
+    let id = unique_preset_id(&inspected.source_path, existing, timestamp_millis, SceneVegetationKind::Blade);
     let spacing = 0.1_f32;
     let mesh_path = |index: usize| {
         inspected
@@ -190,15 +215,15 @@ fn default_blade_appearance() -> BladePresetAppearance {
 }
 
 /// 生成新通用Mesh预设；所选GLB的全部primitive共同组成近档。
-pub(super) fn new_mesh_preset(
+pub(super) fn new_mesh_preset<'a>(
     inspected: &InspectedAsset,
-    existing: &[VegetationPresetDescriptor],
+    existing: impl Clone + IntoIterator<Item = &'a VegetationPresetDescriptor>,
     timestamp_millis: u128,
 ) -> Result<VegetationPresetDescriptor, String> {
     if inspected.mesh_parts.is_empty() {
         return Err("所选GLB没有可用Mesh primitive".to_owned());
     }
-    let id = unique_preset_id(&inspected.source_path, existing, timestamp_millis);
+    let id = unique_preset_id(&inspected.source_path, existing, timestamp_millis, SceneVegetationKind::Mesh);
     let descriptor = VegetationPresetDescriptor {
         id: id.clone(),
         aliases: Vec::new(),
@@ -272,6 +297,31 @@ mod tests {
         assert_eq!(first.id, "preset-42");
         assert_eq!(second.id, "preset-42-2");
         assert_eq!(first.label, "杨树");
+    }
+
+    #[test]
+    fn copies_reserve_names_outputs_and_runtime_ids_across_saved_and_open_presets() {
+        let mut tree = new_mesh_preset(&inspected(), &[], 1).unwrap();
+        tree.runtime_layer_id = Some(stable_vegetation_identity("layer", "preset-42"));
+        tree.output_id = "preset-42-2".into();
+        tree.aliases.push("preset-42-3".into());
+        tree.prototype_id = Some(stable_vegetation_identity("prototype", "preset-42-4"));
+        tree.seed = Some(u64::MAX);
+        let first = duplicate_preset(&tree, [&tree].into_iter(), 42);
+        let second = duplicate_preset(&tree, [&tree, &first].into_iter(), 42);
+        assert_eq!((&*first.id, &*first.label), ("preset-42-5", "杨树 副本"));
+        assert_eq!((&*second.id, &*second.label), ("preset-42-6", "杨树 副本 2"));
+        assert_eq!(first.runtime, tree.runtime);
+        assert_eq!(first.seed, tree.seed);
+        let source_layer = tree.create_scene_layer("map");
+        let copy_layer = first.create_scene_layer("map");
+        assert_ne!(source_layer.density_source_path, copy_layer.density_source_path);
+        assert_ne!(source_layer.prototype_id, copy_layer.prototype_id);
+        let catalog = ResolvedVegetationPresetCatalog::build(&VegetationPresetCatalogAsset {
+            schema_version: VEGETATION_PRESET_SCHEMA_VERSION,
+            presets: vec![tree.clone(), second, first],
+        }).unwrap();
+        assert_eq!(catalog.resolve("preset-42-3"), Some(&tree));
     }
 
     #[test]

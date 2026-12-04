@@ -223,7 +223,7 @@ fn spawn_tabs(
                 }
                 for tab in &state.tabs {
                     let active = state.active_tab == PresetWorkspaceTab::Vegetation(tab.id);
-                    let dirty = if tab.draft.dirty() { "*" } else { "" };
+                    let dirty = if tab.draft.needs_save() { "*" } else { "" };
                     spawn_preset_tab(
                         tabs,                                                // 继续按当前打开顺序加入中央标签条。
                         font, // 与编辑正文共用项目字体。

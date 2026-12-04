@@ -30,6 +30,7 @@ use crate::{
 mod model;
 
 const PRESET: &str = "hn01_ordinary_grass";
+pub const COPY_PRESET_VALIDATION: &str = "FEATHRISE_VEGETATION_PRESET_COPY_VALIDATION";
 const NEAR: &str = "scene/验收/Blade叶片.glb";
 const MID: &str = "scene/验收/Blade中档.glb";
 const RADIUS: PresetField = PresetField::BladeLod { lod: 1, field: BladeLodField::OuterRadius };
@@ -37,7 +38,7 @@ const MESH_PATH: PresetField = PresetField::BladeLod { lod: 1, field: BladeLodFi
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    Tool, Preset, Open, Lod, NearPreview, Mid, MidPreview, ModelImage, Locate(u8), Located(u8), LocatedImage, Coverage,
+    Tool, Preset, Open, Opened, Lod, NearPreview, Mid, MidPreview, ModelImage, Locate(u8), Located(u8), LocatedImage, Coverage,
     Edit, CheckCoverage, CoverageImage, Save, Adopted, FailureImage, Mesh(model::Step),
 }
 
@@ -47,6 +48,8 @@ struct Run {
     output: PathBuf,
     reopen: bool,
     mesh: bool,
+    duplicate: bool,
+    target_id: String,
     step: Step,
     click: Option<(Entity, bool)>,
     panel: Option<Entity>,
@@ -59,6 +62,7 @@ struct Run {
 pub fn install(app: &mut App, output: PathBuf, reopen: bool, mesh: bool) {
     app.insert_resource(Run {
         started: Instant::now(), output, reopen, mesh, step: Step::Tool, click: None,
+        duplicate: std::env::var(COPY_PRESET_VALIDATION).as_deref() == Ok("1"), target_id: String::new(),
         panel: None, registry_revision: 0, reveal_revision: 0, evidence: Default::default(), error: String::new(),
     }).add_systems(Last, drive);
 }
@@ -98,7 +102,7 @@ fn drive(world: &mut World) {
 fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
     let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else { return Ok(false); };
     use Step::*;
-    let preset = if run.mesh { "hn01_tree" } else { PRESET };
+    let source_id = if run.mesh { "hn01_tree" } else { PRESET };
     match run.step {
         Tool => {
             if !world.resource::<SceneEditorState>().open { return Ok(false); }
@@ -109,14 +113,34 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
         Preset => {
             let Some(registry) = world.get_resource::<VegetationPresetRegistry>() else { return Ok(false); };
-            let Some(index) = registry.presets().iter().position(|preset| preset.id == if run.mesh { "hn01_tree" } else { PRESET }) else { return Ok(false); };
+            // 副本专项首窗从源行复制，重开时从只有源项和副本的夹具目录重新选择副本。
+            let Some((index, preset)) = registry.presets().iter().enumerate().find(|(_, preset)| {
+                if run.duplicate && run.reopen { preset.id != source_id } else { preset.id == source_id }
+            }) else { return Ok(false); };
+            run.target_id.clone_from(&preset.id);
             run.registry_revision = registry.revision;
             if press(world, run, window, Action::SelectCatalogPreset(index)) { run.step = Open; }
         }
         Open => {
-            if world.resource::<SceneEditorState>().vegetation_selected_preset_id.as_deref() == Some(preset)
-                && press(world, run, window, Action::EditSelected)
-            { run.step = if run.mesh { Mesh(model::Step::Near) } else { Lod }; }
+            let action = if run.duplicate && !run.reopen { Action::DuplicateSelected } else { Action::EditSelected };
+            if world.resource::<SceneEditorState>().vegetation_selected_preset_id.as_deref() == Some(&run.target_id)
+                && press(world, run, window, action)
+            { run.step = Opened; }
+        }
+        Opened => {
+            let state = world.resource::<VegetationPresetEditorState>();
+            let Some(draft) = state.active_draft() else { return Ok(false); };
+            if run.duplicate {
+                let registry = world.resource::<VegetationPresetRegistry>();
+                if draft.descriptor.id == source_id
+                    || draft.needs_save() == run.reopen
+                    || registry.resolve(&draft.descriptor.id).is_some() != run.reopen
+                { return Err("副本草稿身份、保存状态或目录登记时机错误".into()); }
+                run.evidence.insert("copy_id".into(), json!(draft.descriptor.id));
+                if !run.reopen { run.target_id.clone_from(&draft.descriptor.id); }
+            }
+            if draft.descriptor.id != run.target_id { return Err("预设标签与目标目录项不匹配".into()); }
+            run.step = if run.mesh { Mesh(model::Step::Near) } else { Lod };
         }
         Lod => {
             if press(world, run, window, Action::SelectSection(PresetEditorSection::BladeLod)) {
@@ -209,7 +233,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             let registry = world.resource::<VegetationPresetRegistry>();
             let state = world.resource::<VegetationPresetEditorState>();
             if registry.revision > run.registry_revision && !state.busy()
-                && state.active_draft().is_some_and(|draft| !draft.dirty() && registry.resolve(preset) == Some(&draft.descriptor))
+                && state.active_draft().is_some_and(|draft| !draft.needs_save() && registry.resolve(&run.target_id) == Some(&draft.descriptor))
             {
                 run.evidence.insert("save_receipt".into(), json!({"status":state.status, "registry_revision":registry.revision}));
                 return Ok(true);

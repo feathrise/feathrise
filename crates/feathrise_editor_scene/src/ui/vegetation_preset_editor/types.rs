@@ -18,7 +18,7 @@ use bevy::asset::AssetId; // 节点访问身份不依赖句柄内存地址。
 use bevy::gltf::{Gltf, GltfMesh, GltfNode}; // 根资产与分帧节点、网格检查任务。
 use bevy::prelude::*; // Component、Handle、Resource、Task 与 Transform。
 use bevy::tasks::Task; // 全局目录写入始终占用唯一 IO 任务槽。
-use feathrise_scene_content::{BladePresetLod, MeshPresetPart, VegetationPresetDescriptor, VegetationPresetRuntime}; // 草稿直接复用正式数据格式。
+use feathrise_scene_content::{BladePresetLod, MeshPresetPart, VegetationPresetDescriptor, VegetationPresetRegistry, VegetationPresetRuntime}; // 草稿直接复用正式数据格式。
 
 /// 新建或编辑的身份模式；编辑永远冻结原稳定 ID。
 #[derive(Clone, Debug)]
@@ -79,6 +79,11 @@ impl PresetDraft {
 
     pub(super) fn invalidate_dirty(&mut self) {
         self.dirty.take();
+    }
+
+    /// 新建草稿在首次保存之前始终需要保存，即使作者尚未改动副本内容。
+    pub(super) fn needs_save(&self) -> bool {
+        matches!(self.mode, PresetDraftMode::Create) || self.dirty()
     }
 
     pub(super) fn blade_lod(&self) -> Option<(usize, &BladePresetLod)> {
@@ -221,7 +226,7 @@ impl VegetationPresetEditorState {
     pub(crate) fn exit_blocker(&self) -> Option<&'static str> {
         if self.busy() { return Some("植被预设的检查、写入或热采用尚未完成"); }
         if self.active_field.is_some() { return Some("植被预设字段尚未完成，请先Enter提交或Esc取消"); }
-        self.tabs.iter().any(|tab| matches!(tab.draft.mode, PresetDraftMode::Create) || tab.draft.dirty())
+        self.tabs.iter().any(|tab| tab.draft.needs_save())
             .then_some("存在未保存的植被预设，请先保存或使用原标签关闭确认丢弃")
     }
 
@@ -330,8 +335,14 @@ impl VegetationPresetEditorState {
     }
 
     pub(in crate::ui) fn active_preset_needs_save(&self) -> Option<bool> {
-        let draft = self.active_draft()?;
-        Some(matches!(draft.mode, PresetDraftMode::Create) || draft.dirty())
+        self.active_draft().map(PresetDraft::needs_save)
+    }
+
+    /// 新建与复制同时避开已保存项和各标签预留的身份，连续打开的草稿可按任意顺序保存。
+    pub(super) fn known_presets<'a>(&'a self, registry: &'a VegetationPresetRegistry)
+        -> impl Iterator<Item = &'a VegetationPresetDescriptor> + Clone
+    {
+        registry.presets().iter().chain(self.tabs.iter().map(|tab| &tab.draft.descriptor))
     }
 
     /// 返回活动预设草稿的可变引用。

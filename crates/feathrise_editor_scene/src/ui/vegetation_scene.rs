@@ -91,7 +91,7 @@ pub(super) fn vegetation_authoring_panel() -> impl Scene {
             flex_shrink: 0.0, // 内容交给外层滚动，不压缩按钮和提示。
         }
         Children [
-            @crate::ui::context_help::help_button("植被预设库", "使用已有预设：在全局库选择。新建预设：先在左侧资产选择GLB，再点击新建。预设库与当前场景图层是不同的编辑对象。")--
+            @crate::ui::context_help::help_button("植被预设库", "从 GLB 新建时，先在资产栏选择文件。要制作变体，在全局库选中预设，点击「复制为新预设」，编辑后用顶栏保存。保存后的预设可用于各场景图层。")--
             @vegetation_preset_editor_panel()--
 
                 SceneEditorVegetationPresetListTitle

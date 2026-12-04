@@ -149,7 +149,9 @@ fn dispatch_action(
         PresetEditorAction::CreateMesh => {
             begin_create(state, editor, asset_server, InspectionPurpose::CreateMesh)
         }
-        PresetEditorAction::EditSelected => begin_edit(state, editor, registry),
+        PresetEditorAction::EditSelected | PresetEditorAction::DuplicateSelected => {
+            open_selected(state, editor, registry, action == PresetEditorAction::DuplicateSelected)
+        }
         PresetEditorAction::DeleteSelected => begin_delete(state, editor, registry, session),
         PresetEditorAction::ActivateSceneTab => activate_tab(state, PresetWorkspaceTab::Scene, windows),
         PresetEditorAction::ActivatePresetTab(id) => {
@@ -228,11 +230,12 @@ fn begin_create(
     )
 }
 
-/// 从连续目录选择克隆正式描述；重复编辑同一 ID 直接聚焦已有标签。
-fn begin_edit(
+/// 预设库中的操作都以当前选中且已采用的版本为来源，其他标签的未保存编辑归原标签所有。
+fn open_selected(
     state: &mut VegetationPresetEditorState,
     editor: &SceneEditorState,
     registry: Option<&VegetationPresetRegistry>,
+    duplicate: bool,
 ) -> Result<(), String> {
     if state.busy() {
         return Err("已有预设任务正在进行".to_owned());
@@ -241,18 +244,18 @@ fn begin_edit(
     let id = editor
         .vegetation_selected_preset_id
         .as_deref()
-        .ok_or_else(|| "请先点击左栏一个预设，再选择编辑".to_owned())?;
-    let preset = registry
+        .ok_or_else(|| "请先在全局预设库选择一个预设".to_owned())?;
+    let source = registry
         .resolve(id)
-        .ok_or_else(|| format!("所选预设 {id} 已不存在"))?
-        .clone();
+        .ok_or_else(|| format!("所选预设 {id} 已不存在"))?;
+    let (mode, preset) = if duplicate {
+        let copy = super::defaults::duplicate_preset(source, state.known_presets(registry), timestamp_millis());
+        (PresetDraftMode::Create, copy)
+    } else {
+        (PresetDraftMode::Edit { original_id: source.id.clone() }, source.clone())
+    };
     let label = preset.label.clone();
-    state.open_draft(PresetDraft::new(
-        PresetDraftMode::Edit {
-            original_id: preset.id.clone(),
-        },
-        preset,
-    ));
+    state.open_draft(PresetDraft::new(mode, preset));
     state.status = format!("已打开“{label}”。在中央标签编辑参数，完成后点击顶栏「保存」。");
     Ok(())
 }
@@ -339,7 +342,7 @@ fn close_tab(
             field_value(&state.tabs[index].draft.descriptor, field)
                 .is_ok_and(|value| value != state.input_buffer)
         }); // 未按提交的备注也属于待丢弃修改，不能绕过二次关闭确认。
-    if (state.tabs[index].draft.dirty() || pending_dirty) && !state.tabs[index].close_confirmation {
+    if (state.tabs[index].draft.needs_save() || pending_dirty) && !state.tabs[index].close_confirmation {
         // 已提交草稿和未提交字符共同决定关闭保护。
         for tab in &mut state.tabs {
             tab.close_confirmation = tab.id == tab_id;
@@ -552,6 +555,28 @@ mod tests {
                 .expect("普通草必须通过运行时同一份目录校验"), // 不绕过正式数据约束。
             last_error: None,           // 成功目录没有沿用上版诊断。
         }
+    }
+
+    #[test]
+    fn duplicate_opens_a_new_draft_from_the_library_selection() {
+        let registry = ordinary_grass_registry();
+        let source = &registry.presets()[0];
+        let mut editor = SceneEditorState::default();
+        let mut state = VegetationPresetEditorState::default();
+        assert!(open_selected(&mut state, &editor, Some(&registry), true).is_err());
+        assert!(state.tabs.is_empty());
+        editor.vegetation_selected_preset_id = Some(source.id.clone());
+        open_selected(&mut state, &editor, Some(&registry), false).unwrap();
+        state.active_draft_mut().unwrap().descriptor.label = "另一个未保存名称".into();
+        open_selected(&mut state, &editor, Some(&registry), true).unwrap();
+        let copy = state.active_draft().unwrap();
+        assert!(matches!(copy.mode, PresetDraftMode::Create) && copy.needs_save());
+        assert_eq!(copy.descriptor.label, format!("{} 副本", source.label));
+        assert_eq!(copy.descriptor.runtime, source.runtime);
+        assert!(registry.resolve(&copy.descriptor.id).is_none());
+        assert_eq!(editor.vegetation_selected_preset_id.as_ref(), Some(&source.id));
+        assert_eq!(state.tabs[0].draft.descriptor.label, "另一个未保存名称");
+        assert!(!state.busy());
     }
 
     #[test]

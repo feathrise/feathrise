@@ -312,10 +312,7 @@ pub(super) fn sync_document_badge(
     if text.as_str() != label {
         **text = label.to_owned();
     }
-    color.0 = if draft.dirty()
-        || editing
-        || matches!(draft.mode, PresetDraftMode::Create)
-    {
+    color.0 = if draft.needs_save() || editing {
         colors::TEXT_ACCENT
     } else {
         colors::TEXT_MUTED
