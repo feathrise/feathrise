@@ -31,6 +31,7 @@ pub struct SurfaceTreeStartup {
     click: Option<TreeRowClick>,
     preset: Option<preset::PresetValidation>,
     mode: StartupMode,
+    measure_preset_open: bool,
     waiting_for: &'static str,
 }
 
@@ -55,8 +56,8 @@ impl SurfaceTreeStartup {
         Self { mode: StartupMode::Reopen, ..default() }
     }
 
-    pub fn with_preset() -> Self {
-        Self { mode: StartupMode::Preset, ..default() }
+    pub fn with_preset(measure_preset_open: bool) -> Self {
+        Self { mode: StartupMode::Preset, measure_preset_open, ..default() }
     }
 
     /// 读活动样面实际材质层表，供鼠标释放前核对数值拖动。
@@ -110,7 +111,7 @@ impl SurfaceTreeStartup {
             if let Some(mut proof) = proof {
                 if self.mode == StartupMode::Preset {
                     proof["tree_input"] = json!("editor_button_click");
-                    self.preset = Some(preset::PresetValidation::new(proof));
+                    self.preset = Some(preset::PresetValidation::new(proof, self.measure_preset_open));
                 } else {
                     click.toggles = Some(ToggleValidation::begin(world, proof)?);
                 }

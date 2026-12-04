@@ -19,6 +19,7 @@ use std::{
         Mutex,
         mpsc::{self, Receiver, TryRecvError},
     },
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,8 +67,14 @@ pub(super) struct Capture {
 
 type CaptureResult = Result<Option<Readback>, String>;
 
+pub(super) enum Candidate<'a> {
+    Bound(&'a [Option<String>; 3], Option<&'a Readback>),
+    WetSoil(Option<&'a [Option<String>; 3]>, Option<&'a Readback>),
+}
+
 #[derive(Clone)]
 pub(super) struct Readback {
+    pub(super) observed_at: Instant,
     filename: &'static str,
     size: [u32; 2],
     flat: Vec<[u8; 3]>,
@@ -89,6 +96,14 @@ impl Readback {
             difference(&self.slope, &other.slope),
         ]
     }
+
+    /// 湿泥在平地和陡坡上的多数探针应呈暖棕色，避免中性贴图的光照起伏误过关。
+    fn shows_wet_soil(&self) -> bool {
+        [&self.flat, &self.slope].into_iter().all(|pixels| {
+            pixels.iter().filter(|[red, _, blue]| red.saturating_sub(*blue) >= 8).count() * 2
+                > pixels.len()
+        })
+    }
 }
 
 impl Capture {
@@ -97,9 +112,8 @@ impl Capture {
         world: &mut World,
         tab: u64,
         expected: LayerValues,
-        sources: &[Option<String>; 3],
+        candidate: Candidate<'_>,
         filename: &'static str,
-        changed_from: Option<&Readback>,
     ) -> Result<Option<Readback>, String> {
         if let Some(receiver) = self.pending.as_mut() {
             let result = match receiver
@@ -115,6 +129,10 @@ impl Capture {
             self.ready_frames = 0;
             return result;
         }
+        let (sources, changed_from, require_wet_soil) = match candidate {
+            Candidate::Bound(sources, previous) => (Some(sources), previous, false),
+            Candidate::WetSoil(sources, previous) => (sources, previous, true),
+        };
         let Some((target, probes)) = frame(world, tab, expected, sources) else {
             self.ready_frames = 0;
             return Ok(None);
@@ -131,6 +149,7 @@ impl Capture {
         // 读回画布自己的 GPU 图像，排除文件窗口、按钮高亮和鼠标位置对取证的影响。
         let (sender, receiver) = mpsc::sync_channel(1);
         world.spawn(Screenshot::image(target)).observe(move |event: On<ScreenshotCaptured>| {
+            let observed_at = Instant::now(); // PNG 编码和落盘耗时不计入 GPU 回读时点。
             let capture = event.image.clone();
             let probes = probes.clone();
             let path = directory.join(filename);
@@ -145,11 +164,12 @@ impl Capture {
                     }).collect::<Option<Vec<_>>>();
                     let flat = sample(&probes[0]).ok_or("地表样面平地探针超出 RTT")?;
                     let slope = sample(&probes[1]).ok_or("地表样面陡坡探针超出 RTT")?;
-                    let result = Readback { filename, size: [pixels.width(), pixels.height()], flat, slope };
+                    let result = Readback { observed_at, filename, size: [pixels.width(), pixels.height()], flat, slope };
                     // 像素量化仅差一档可能来自抖动，清屏或未绘制帧也不能作为证明。
                     if range(&result.flat) <= 1 || range(&result.slope) <= 1
                         // 湿泥陡坡应能辨认纹理，少量明亮网格或背景误入不能让近黑画面通过。
                         || median_brightness(&result.slope) * 3 <= median_brightness(&result.flat)
+                        || (require_wet_soil && !result.shows_wet_soil())
                         || previous.as_ref().is_some_and(|before| before.difference(&result)[1] <= 1.0)
                     {
                         return Ok(None);
@@ -169,10 +189,13 @@ fn frame(
     world: &World,
     tab: u64,
     expected: LayerValues,
-    sources: &[Option<String>; 3],
+    sources: Option<&[Option<String>; 3]>,
 ) -> Option<(Handle<Image>, [Vec<Vec2>; 2])> {
     let model = world.get_resource::<WorkspacePreviewModel>()?;
-    if !sources_current(world, tab, sources) || live_layer(world, tab)? != expected {
+    let material = active_material(world, tab)?;
+    if sources.is_some_and(|expected| material.sources.as_ref() != Some(expected))
+        || read_layer(world, &material.layer_table, 0)? != expected
+    {
         return None;
     }
     let preview = world.get_resource::<AssetPreviewState>()?;

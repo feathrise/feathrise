@@ -5,6 +5,7 @@ use super::sample::{self, Capture, LayerValues, Readback};
 use crate::ui::{
     asset_thumbnails::validation_cached_thumbnail,
     file_manager::{FileAction, FileManagerButton, FileManagerState, FileRow},
+    file_manager_validation::fixture_focus,
 };
 use bevy::{prelude::*, tasks::futures::check_ready, ui::InteractionDisabled};
 use feathrise_editor_surface_model::{
@@ -85,6 +86,8 @@ impl Validation {
     }
 
     pub(super) fn advance(&mut self, world: &mut World, tab_id: u64) -> Result<bool, String> {
+        // 自动验收以夹具窗口的焦点事件驱动公共文件窗口，方便原生窗口在后台完成选图。
+        fixture_focus(world);
         self.step = match self.step {
             Step::Project(mode, frame) => {
                 let Some(button) = surface_button(world, Action::SetProjection(mode)) else { return Ok(false); };
@@ -102,7 +105,9 @@ impl Validation {
                 }
                 let layer = LayerValues { tile_meters: self.meters, projection: mode.code() as f32 };
                 let filename = if mode == Triplanar { TRIPLANAR } else { WORLD_XZ };
-                let Some(readback) = self.capture.drive(world, tab_id, layer, &self.sources, filename, self.triplanar.as_ref())?
+                // 两种投影都等湿泥覆盖平地和陡坡，再用前一张湿泥截图比较坡面像素。
+                let candidate = sample::Candidate::WetSoil(Some(&self.sources), self.triplanar.as_ref());
+                let Some(readback) = self.capture.drive(world, tab_id, layer, candidate, filename)?
                 else { return Ok(false); };
                 if mode == Triplanar {
                     self.triplanar = Some(readback);
@@ -165,7 +170,9 @@ impl Validation {
                     let mut sources = self.sources.clone();
                     sources[0] = Some(self.candidate.clone());
                     let layer = LayerValues { tile_meters: self.meters, projection: WorldXz.code() as f32 };
-                    let Some(readback) = self.capture.drive(world, tab_id, layer, &sources, REPLACED_SOURCE, self.world_xz.as_ref())?
+                    let Some(readback) = self.capture.drive(
+                        world, tab_id, layer, sample::Candidate::Bound(&sources, self.world_xz.as_ref()), REPLACED_SOURCE,
+                    )?
                     else { return Ok(false); };
                     self.replaced_source = Some(readback);
                     Step::Open(true, 0)

@@ -1,4 +1,4 @@
-//! 地表预设的固定米制样块。用正式索引 PBR 材质显示单层草稿，贴图由保存链路派生。
+//! 地表预设的固定米制样块。用正式索引 PBR 材质显示单层草稿，贴图沿用保存链路。
 
 use std::path::Path;
 
@@ -102,9 +102,9 @@ pub(super) fn sample_weight_map() -> Image {
     )
 }
 
-pub(super) fn sample_layer_table(preset: &SurfacePresetDescriptor) -> ShaderBuffer {
-    // 草稿数组只含当前预设，三路都读取同一切片零。
-    ShaderBuffer::from(vec![indexed_surface_layer(preset, 0)])
+pub(super) fn sample_layer_table(preset: &SurfacePresetDescriptor, slice: u32) -> ShaderBuffer {
+    // 地表局部层始终为零，三路纹理共用同一个正式数组切片。草稿的单层数组使用切片零。
+    ShaderBuffer::from(vec![indexed_surface_layer(preset, slice)])
 }
 
 pub(super) fn sample_material(
