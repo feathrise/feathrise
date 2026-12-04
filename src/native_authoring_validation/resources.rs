@@ -6,9 +6,15 @@ use super::domains::TileGesture;
 #[cfg(feature = "validation")]
 use super::layout::LayoutCapture;
 #[cfg(feature = "validation")]
-use feathrise_editor_scene::game_authoring::scene_api::validation::SurfaceTreeStartup;
+use feathrise_editor_scene::game_authoring::scene_api::validation::{ActiveSurfaceMaterial, SurfaceTreeStartup};
 use bevy::prelude::Resource;
 use std::time::Instant;
+
+#[cfg(feature = "validation")]
+pub(super) struct SurfaceSaveTiming {
+    pub(super) clicked: Instant,
+    pub(super) material_before: ActiveSurfaceMaterial,
+}
 
 /// 仅验收入口安装；正常编辑器不构造此资源，也没有自动改作者内容的系统。
 #[derive(Resource)]
@@ -28,6 +34,10 @@ pub(crate) struct NativeAuthoringValidation {
     pub(super) surface_tree_startup: Option<SurfaceTreeStartup>,
     #[cfg(feature = "validation")]
     pub(super) surface_paint: bool,
+    #[cfg(feature = "validation")]
+    pub(super) measure_surface_save: bool,
+    #[cfg(feature = "validation")]
+    pub(super) surface_save_timing: Option<SurfaceSaveTiming>,
     pub(super) started: Instant,
     pub(super) phase_frames: u16,
 }

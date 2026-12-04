@@ -34,6 +34,8 @@ fn feedback_keeps_disk_publication_pending_and_observes_adoption_failure_without
             deleted: false,
             tab_id: None,
             message: "已完整采用地表目录".into(),
+            #[cfg(feature = "validation")]
+            published_at: std::time::Instant::now(),
         }))),
         ..default()
     });

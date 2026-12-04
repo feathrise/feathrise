@@ -146,6 +146,8 @@ pub struct SurfaceCatalogWriteResult {
     pub deleted: bool,
     pub tab_id: Option<u64>,
     pub message: String,
+    #[cfg(feature = "validation")]
+    pub published_at: std::time::Instant,
 }
 
 #[derive(Debug)]

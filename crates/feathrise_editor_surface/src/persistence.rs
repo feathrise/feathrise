@@ -1,6 +1,7 @@
 //! 全局 PBR 地表目录、内容寻址纹理数组和场景引用保护事务。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
@@ -10,7 +11,7 @@ use image::imageops::FilterType;
 use feathrise_scene_content::{
     SCENE_SURFACE_SCHEMA_VERSION, SceneSurfaceAsset, ResolvedSurfacePresetCatalog, SURFACE_PRESET_CATALOG_ASSET_PATH,
     SURFACE_PRESET_SCHEMA_VERSION, SurfacePresetCatalogAsset, SurfacePresetDescriptor,
-    SurfacePresetRegistry, authoring_io::read_json_file,
+    SurfacePresetRegistry, authoring_io::{bytes_hash, read_json_file},
 };
 use sha2::{Digest, Sha256};
 use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
@@ -66,10 +67,10 @@ fn start_upsert(
         descriptor,
     };
     let baseline = baseline_catalog(registry);
-    mutate_catalog(baseline.clone(), &mutation)?; // 提前验证结构；即使字段未变也允许重建同路径下已被美术替换的源贴图。
+    mutate_catalog(baseline.clone(), &mutation)?; // 提前验证结构；贴图校验与烘焙都留在后台。
     let baseline_revision = registry.revision;
     let root = workspace_asset_root();
-    state.status = "正在后台重采样贴图并生成内容寻址 PBR 数组…".to_owned();
+    state.status = "正在后台校验贴图并保存地表预设…".to_owned();
     state.save_feedback_target = Some(feedback_target); // 所有原预检通过后才登记反馈，不改变任务输入。
     state.save_feedback_error = None;
     state.write_task = Some(IoTaskPool::get().spawn(async move {
@@ -222,32 +223,20 @@ fn write_catalog_transaction(
         }
     }
     let mut updated = mutate_catalog(disk, &mutation)?;
-    let (base_array, normal_array, arm_height_array) = build_texture_arrays(&root, &updated)?;
-    let digest = array_digest(&base_array, &normal_array, &arm_height_array);
-    updated.base_color_array_path = format!("config/surface_presets/base-{digest}.ktx2");
-    updated.normal_array_path = format!("config/surface_presets/normal-{digest}.ktx2");
-    updated.arm_height_array_path = format!("config/surface_presets/arm-height-{digest}.ktx2");
-    ResolvedSurfacePresetCatalog::build(&updated)?;
-
+    // 纯参数变更复用已证实的数组。草稿未改时，显式保存仍可手动重建派生贴图。
+    let mut files = if updated != baseline && bake_receipt::can_reuse(&root, &baseline, &updated) {
+        Vec::new()
+    } else {
+        prepare_baked_arrays(&root, &mut updated)?
+    };
     let mut catalog_bytes = serde_json::to_vec_pretty(&updated)
         .map_err(|error| format!("序列化地表预设目录失败：{error}"))?;
     catalog_bytes.push(b'\n');
-    // 三张不可变内容寻址数组先于目录发布；若任一步失败，公共事务会恢复全部旧目标。
-    commit_owned_files(vec![
-        (
-            safe_asset_path(&root, &updated.base_color_array_path)?,
-            base_array,
-        ),
-        (
-            safe_asset_path(&root, &updated.normal_array_path)?,
-            normal_array,
-        ),
-        (
-            safe_asset_path(&root, &updated.arm_height_array_path)?,
-            arm_height_array,
-        ),
-        (catalog_path, catalog_bytes),
-    ])?;
+    // 完整烘焙时数组和回执先发布，目录始终最后切换。失败由原公共事务回滚。
+    files.push((catalog_path, catalog_bytes));
+    commit_owned_files(files)?;
+    #[cfg(feature = "validation")]
+    let published_at = std::time::Instant::now(); // 计时以目录文件真正发布成功为界。
     let (preset_id, deleted, message) = match mutation {
         SurfaceCatalogMutation::Upsert {
             original_id: None,
@@ -275,20 +264,51 @@ fn write_catalog_transaction(
         deleted,
         tab_id,
         message,
+        #[cfg(feature = "validation")]
+        published_at,
     })
+}
+
+fn prepare_baked_arrays(
+    root: &Path,
+    catalog: &mut SurfacePresetCatalogAsset,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    let mut sources = BTreeMap::new();
+    let (base, normal, arm_height) = build_texture_arrays(root, catalog, &mut sources)?;
+    let digest = array_digest(&base, &normal, &arm_height);
+    catalog.base_color_array_path = format!("config/surface_presets/base-{digest}.ktx2");
+    catalog.normal_array_path = format!("config/surface_presets/normal-{digest}.ktx2");
+    catalog.arm_height_array_path = format!("config/surface_presets/arm-height-{digest}.ktx2");
+    ResolvedSurfacePresetCatalog::build(catalog)?;
+    let receipt_path = safe_asset_path(root, bake_receipt::PATH)?;
+    // 回执是可重建的编辑器数据，保留占用同路径的目录或特殊文件，仍可完成正式烘焙。
+    let receipt = if bake_receipt::can_write(&receipt_path) {
+        let bytes = bake_receipt::encode(catalog, &sources, [&base, &normal, &arm_height])?;
+        Some((receipt_path, bytes))
+    } else {
+        None
+    };
+    let mut files = bake_receipt::array_paths(catalog)
+        .into_iter()
+        .zip([base, normal, arm_height])
+        .map(|(path, bytes)| Ok((safe_asset_path(root, path)?, bytes)))
+        .collect::<Result<Vec<_>, String>>()?;
+    files.extend(receipt);
+    Ok(files)
 }
 
 fn build_texture_arrays(
     root: &Path,
     catalog: &SurfacePresetCatalogAsset,
+    source_hashes: &mut BTreeMap<String, String>,
 ) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
     let resolution = catalog.texture_resolution;
     // 同一路径常被多个仅乘色或参数不同的预设复用；一次事务只解码、缩放一次，
     // 后续切片克隆已经统一尺寸的 RGBA 数据，避免重复读取 4K 源图拖慢开发者保存。
     let [base, normal, arm_height] = SurfaceTextureSlot::ALL;
-    let bases = build_texture_slices(root, catalog, base)?;
-    let normals = build_texture_slices(root, catalog, normal)?;
-    let arm_heights = build_texture_slices(root, catalog, arm_height)?;
+    let bases = build_texture_slices(root, catalog, base, source_hashes)?;
+    let normals = build_texture_slices(root, catalog, normal, source_hashes)?;
+    let arm_heights = build_texture_slices(root, catalog, arm_height, source_hashes)?;
     Ok((
         encode_rgba8_array(&bases, resolution, base.array_kind())?,
         encode_rgba8_array(&normals, resolution, normal.array_kind())?,
@@ -336,6 +356,7 @@ fn build_texture_slices(
     root: &Path,
     catalog: &SurfacePresetCatalogAsset,
     slot: SurfaceTextureSlot,
+    source_hashes: &mut BTreeMap<String, String>,
 ) -> Result<Vec<Vec<u8>>, String> {
     let mut source_to_slice = BTreeMap::<Option<String>, usize>::new();
     let mut slices = Vec::<Vec<u8>>::with_capacity(catalog.presets.len());
@@ -344,7 +365,13 @@ fn build_texture_slices(
         let slice = if let Some(index) = source_to_slice.get(&key).copied() {
             slices[index].clone() // 数组编码需要每层连续数据，但无需再次解码和Lanczos重采样。
         } else {
-            let slice = load_rgba_slice(root, key.as_deref(), catalog.texture_resolution, slot)?;
+            let slice = load_rgba_slice(
+                root,
+                key.as_deref(),
+                catalog.texture_resolution,
+                slot,
+                Some(source_hashes),
+            )?;
             source_to_slice.insert(key, slices.len());
             slice
         };
@@ -358,6 +385,7 @@ pub(super) fn load_rgba_slice(
     relative: Option<&str>,
     resolution: [u32; 2],
     slot: SurfaceTextureSlot,
+    source_hashes: Option<&mut BTreeMap<String, String>>,
 ) -> Result<Vec<u8>, String> {
     let Some(relative) = relative else {
         let fallback = slot.fallback();
@@ -382,8 +410,24 @@ pub(super) fn load_rgba_slice(
         return Ok(output);
     };
     let path = safe_asset_path(root, relative)?;
-    let image = image::open(&path)
-        .map_err(|error| format!("解码 PBR 源图{}失败：{error}", path.display()))?;
+    let image = if let Some(source_hashes) = source_hashes {
+        // 正式烘焙的摘要来自解码的同一份字节；跨通道读取到不同版本时拒绝混合快照。
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("读取 PBR 源图{}失败：{error}", path.display()))?;
+        let digest = bytes_hash(&bytes);
+        if source_hashes.get(relative).is_some_and(|prior| prior != &digest) {
+            return Err(format!(
+                "PBR 源图{}在烘焙过程中发生变化，请重新保存",
+                path.display()
+            ));
+        }
+        source_hashes.insert(relative.to_owned(), digest);
+        image::ImageFormat::from_path(&path)
+            .and_then(|format| image::ImageReader::with_format(Cursor::new(bytes), format).decode())
+    } else {
+        image::open(&path)
+    }
+    .map_err(|error| format!("解码 PBR 源图{}失败：{error}", path.display()))?;
     let had_alpha = image.color().has_alpha();
     let rgba = image.to_rgba8();
     let mut resized =
@@ -485,6 +529,10 @@ pub(crate) fn poll_catalog_write(
         state.write_task = None;
         match result {
             Ok(result) => {
+                #[cfg(feature = "validation")]
+                {
+                    state.last_write_published = result.tab_id.map(|id| (id, result.published_at));
+                }
                 asset_server.reload(SURFACE_PRESET_CATALOG_ASSET_PATH);
                 state.status = "文件批次已发布，正在等待运行时原子采用新目录…".to_owned();
                 state.adoption = Some(SurfaceCatalogAdoption {
@@ -579,6 +627,123 @@ pub(crate) fn poll_catalog_write(
             &target,
             feathrise_editor_core::EditorStatusKind::Success,
         ); // 只在原有效目录采用分支发布最终成功，落盘阶段保持处理中。
+    }
+}
+
+mod bake_receipt {
+    //! 地表纹理烘焙回执：核对作者源和三张派生数组能否随材质参数一起复用。
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use feathrise_scene_content::{
+        SurfacePresetCatalogAsset,
+        authoring_io::{bytes_hash, file_hash, read_json_file},
+    };
+    use serde_json::{Value, json};
+
+    use super::SurfaceTextureSlot;
+    use crate::helpers::safe_asset_path;
+
+    pub(super) const PATH: &str = "config/surface_presets/.bake-receipt.json";
+    // 解码、重采样、通道回退或 KTX2 编码规则变化时升版，旧回执自动走完整烘焙。
+    const VERSION: u32 = 1;
+
+    pub(super) fn can_write(path: &Path) -> bool {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata.is_file() && !metadata.permissions().readonly(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    pub(super) fn array_paths(catalog: &SurfacePresetCatalogAsset) -> [&str; 3] {
+        [
+            &catalog.base_color_array_path,
+            &catalog.normal_array_path,
+            &catalog.arm_height_array_path,
+        ]
+    }
+
+    fn layout(catalog: &SurfacePresetCatalogAsset) -> Value {
+        let slices: Vec<_> = catalog
+            .presets
+            .iter()
+            .map(|preset| {
+                json!({
+                    "id": preset.id,
+                    "sources": SurfaceTextureSlot::ALL.map(|slot| slot.source(preset)),
+                })
+            })
+            .collect();
+        json!({"resolution": catalog.texture_resolution, "slices": slices})
+    }
+
+    pub(super) fn can_reuse(
+        root: &Path,
+        baseline: &SurfacePresetCatalogAsset,
+        updated: &SurfacePresetCatalogAsset,
+    ) -> bool {
+        let path = root.join(PATH);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return false;
+        }
+        let Ok(receipt) = read_json_file::<Value>(&path) else {
+            return false;
+        };
+        if receipt["version"].as_u64() != Some(u64::from(VERSION))
+            || receipt["layout"] != layout(updated)
+            || receipt["layout"] != layout(baseline)
+        {
+            return false;
+        }
+        // 路径和修改时间不足以识别覆盖源图或损坏的数组。逐个摘要，内存用量不随贴图字节数增长。
+        let sources: BTreeSet<_> = updated
+            .presets
+            .iter()
+            .flat_map(|preset| {
+                SurfaceTextureSlot::ALL.into_iter().filter_map(|slot| slot.source(preset))
+            })
+            .collect();
+        sources
+            .into_iter()
+            .all(|path| hash_matches(root, path, &receipt["source_sha256"][path]))
+            && array_paths(updated)
+                .into_iter()
+                .enumerate()
+                .all(|(slot, path)| {
+                    let array = &receipt["arrays"][slot];
+                    array["path"].as_str() == Some(path)
+                        && hash_matches(root, path, &array["sha256"])
+                })
+    }
+
+    fn hash_matches(root: &Path, path: &str, expected: &Value) -> bool {
+        // 公共摘要工具对缺失文件返回 "missing"，只接受真实摘要。
+        expected.as_str().is_some_and(|expected| {
+            expected.len() == 64
+                && safe_asset_path(root, path)
+                    .and_then(|path| file_hash(&path))
+                    .is_ok_and(|actual| actual == expected)
+        })
+    }
+
+    pub(super) fn encode(
+        catalog: &SurfacePresetCatalogAsset,
+        sources: &BTreeMap<String, String>,
+        arrays: [&[u8]; 3],
+    ) -> Result<Vec<u8>, String> {
+        let arrays: Vec<_> = array_paths(catalog)
+            .into_iter()
+            .zip(arrays)
+            .map(|(path, bytes)| json!({"path": path, "sha256": bytes_hash(bytes)}))
+            .collect();
+        serde_json::to_vec(&json!({
+            "version": VERSION,
+            "layout": layout(catalog),
+            "source_sha256": sources,
+            "arrays": arrays,
+        }))
+        .map_err(|error| format!("序列化地表纹理烘焙回执失败：{error}"))
     }
 }
 
@@ -680,7 +845,8 @@ mod tests {
             catalog.texture_resolution,
         )
         .unwrap();
-        let (base, normal, arm) = build_texture_arrays(&root.0, &catalog).unwrap();
+        let (base, normal, arm) =
+            build_texture_arrays(&root.0, &catalog, &mut BTreeMap::new()).unwrap();
         for (index, (preview, saved)) in preview.into_iter().zip([base, normal, arm]).enumerate() {
             let preview = preview.unwrap();
             let saved = Image::from_buffer(
@@ -793,5 +959,172 @@ mod tests {
                 assert_eq!(std::fs::read(root.0.join(path)).unwrap(), bytes);
             }
         }
+    }
+
+    const SOURCE_IMAGE: &str = "source.png";
+
+    fn source_png(color: [u8; 3]) -> Vec<u8> {
+        use image::{
+            ImageEncoder,
+            codecs::png::{CompressionType, FilterType, PngEncoder},
+        };
+
+        // 固定编码长度，模拟图像内容变化而文件大小保持一致的同路径替换。
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut bytes,
+            CompressionType::Uncompressed,
+            FilterType::NoFilter,
+        )
+        .write_image(&color, 1, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+        bytes
+    }
+
+    fn save_tiling(
+        root: &FixtureRoot,
+        baseline: SurfacePresetCatalogAsset,
+        meters: f32,
+    ) -> SurfacePresetCatalogAsset {
+        let mut descriptor = baseline.presets[0].clone();
+        descriptor.tile_meters = meters;
+        let mutation = SurfaceCatalogMutation::Upsert {
+            original_id: Some(descriptor.id.clone()),
+            descriptor,
+        };
+        write_catalog_transaction(root.0.clone(), baseline, mutation, 1, Some(1)).unwrap();
+        let saved: SurfacePresetCatalogAsset =
+            read_json_file(&root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH)).unwrap();
+        assert_eq!(saved.presets[0].tile_meters, meters);
+        saved
+    }
+
+    fn bake_fixture(root: &FixtureRoot) -> SurfacePresetCatalogAsset {
+        let mut soil = preset("soil");
+        soil.base_color_texture_path = Some(SOURCE_IMAGE.into());
+        let baseline = catalog(vec![soil]);
+        root.write(SOURCE_IMAGE, &source_png([64, 192, 233]));
+        root.write(
+            SURFACE_PRESET_CATALOG_ASSET_PATH,
+            &serde_json::to_vec(&baseline).unwrap(),
+        );
+        save_tiling(root, baseline, 4.0)
+    }
+
+    fn array_files(root: &FixtureRoot, catalog: &SurfacePresetCatalogAsset) -> [PathBuf; 3] {
+        bake_receipt::array_paths(catalog).map(|path| root.0.join(path))
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn mark_old_write(path: &Path) -> std::time::SystemTime {
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+        set_modified(path, old);
+        modified(path) // 回读实际精度，避免依赖文件系统的时间戳粒度。
+    }
+
+    fn set_modified(path: &Path, time: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    #[test]
+    fn parameter_edit_reuses_verified_bake_but_clean_save_rebuilds() {
+        let root = FixtureRoot::new();
+        let baked = bake_fixture(&root);
+        let arrays = array_files(&root, &baked);
+        let receipt = root.0.join(bake_receipt::PATH);
+
+        // 旧工程已有有效数组，却没有来源回执；第一次编辑保存仍须真实发布派生结果。
+        std::fs::remove_file(&receipt).unwrap();
+        let legacy_write = mark_old_write(&arrays[0]);
+        let migrated = save_tiling(&root, baked, 6.25);
+        assert_eq!(array_files(&root, &migrated), arrays);
+        assert_ne!(modified(&arrays[0]), legacy_write);
+
+        // 重烘可能生成完全一致的字节，历史修改时间能证明快径没有提交派生文件。
+        let baked_files = [&arrays[0], &arrays[1], &arrays[2], &receipt];
+        let before = baked_files.map(|path| (mark_old_write(path), std::fs::read(path).unwrap()));
+        let updated = save_tiling(&root, migrated, 8.0);
+        assert_eq!(array_files(&root, &updated), arrays);
+        for (path, (old_write, bytes)) in baked_files.into_iter().zip(before) {
+            assert_eq!(modified(path), old_write, "{} 被重写", path.display());
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+
+        let clean_write = mark_old_write(&arrays[0]);
+        let rebuilt = save_tiling(&root, updated, 8.0);
+        assert_eq!(array_files(&root, &rebuilt), arrays);
+        assert_ne!(modified(&arrays[0]), clean_write);
+    }
+
+    #[test]
+    fn conflicting_receipt_path_allows_full_bake() {
+        let root = FixtureRoot::new();
+        let baked = bake_fixture(&root);
+        let arrays = array_files(&root, &baked);
+        let receipt = root.0.join(bake_receipt::PATH);
+        std::fs::remove_file(&receipt).unwrap();
+        std::fs::create_dir(&receipt).unwrap();
+        let old_write = mark_old_write(&arrays[0]);
+
+        let updated = save_tiling(&root, baked, 6.25);
+        assert_eq!(array_files(&root, &updated), arrays);
+        assert_ne!(modified(&arrays[0]), old_write);
+        assert!(receipt.is_dir());
+    }
+
+    #[test]
+    fn parameter_edit_rebuilds_when_same_path_source_bytes_change() {
+        let root = FixtureRoot::new();
+        let baked = bake_fixture(&root);
+        let [base, ..] = array_files(&root, &baked);
+        let source = root.0.join(SOURCE_IMAGE);
+        let length = std::fs::metadata(&source).unwrap().len();
+        let old_write = modified(&source);
+        root.write(SOURCE_IMAGE, &source_png([241, 32, 16]));
+        assert_eq!(std::fs::metadata(&source).unwrap().len(), length);
+        set_modified(&source, old_write);
+        assert_eq!(modified(&source), old_write);
+
+        let updated = save_tiling(&root, baked, 6.25);
+        let [new_base, ..] = array_files(&root, &updated);
+        assert_ne!(new_base, base);
+        assert_ne!(
+            std::fs::read(new_base).unwrap(),
+            std::fs::read(base).unwrap()
+        );
+    }
+
+    #[test]
+    fn parameter_edit_repairs_corrupt_and_missing_arrays() {
+        let root = FixtureRoot::new();
+        let baked = bake_fixture(&root);
+        let arrays = array_files(&root, &baked);
+        let normal = &arrays[1];
+        let expected = std::fs::read(normal).unwrap();
+        let old_write = modified(normal);
+        let mut corrupted = expected.clone();
+        *corrupted.last_mut().unwrap() ^= 1;
+        std::fs::write(normal, corrupted).unwrap();
+        set_modified(normal, old_write);
+        assert_eq!(modified(normal), old_write);
+
+        let repaired = save_tiling(&root, baked, 6.25);
+        assert_eq!(array_files(&root, &repaired), arrays);
+        assert_eq!(std::fs::read(normal).unwrap(), expected);
+
+        let arm_height = &arrays[2];
+        let expected = std::fs::read(arm_height).unwrap();
+        std::fs::remove_file(arm_height).unwrap();
+        let restored = save_tiling(&root, repaired, 8.0);
+        assert_eq!(array_files(&root, &restored), arrays);
+        assert_eq!(std::fs::read(arm_height).unwrap(), expected);
     }
 }

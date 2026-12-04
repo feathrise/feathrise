@@ -14,6 +14,9 @@ pub struct SurfacePresetEditorState {
     /// 已二次确认且尚未写盘时冻结目录修订，作者草稿游标由场景宿主持有。
     pub delete_preflight: Option<u64>,
     pub write_task: Option<Task<Result<SurfaceCatalogWriteResult, String>>>,
+    /// 只供实窗验收读取后台发布时点，不将主线程下一帧轮询计入写盘。
+    #[cfg(feature = "validation")]
+    pub last_write_published: Option<(u64, std::time::Instant)>,
     pub adoption: Option<SurfaceCatalogAdoption>,
     pub save_feedback_target: Option<feathrise_editor_core::EditorStatusTarget>,
     pub save_feedback_error: Option<std::sync::Arc<str>>,
@@ -31,6 +34,8 @@ impl Default for SurfacePresetEditorState {
             input_buffer: String::new(),
             delete_preflight: None,
             write_task: None,
+            #[cfg(feature = "validation")]
+            last_write_published: None,
             adoption: None,
             save_feedback_target: None,
             save_feedback_error: None,
