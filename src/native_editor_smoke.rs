@@ -44,6 +44,16 @@ pub(super) fn install(
         // 动画专项复用同一份归属核验，不安装 F12 失败恢复事务。
         crate::native_play_recovery_validation::check_owner(project)?;
     }
+    if author_tools
+        && crate::native_validation::scene_tree_validation_mode().as_deref() == Some(crate::native_validation::SCENE_TREE_WIND_ZONE)
+        && std::env::var_os("FEATHRISE_WIND_ZONE_FIXTURE_ASSETS").is_some()
+    {
+        // 帧时对照从第一帧关闭限速，避免帧调度缓存住夹具窗口的初始限速设置。
+        app.insert_resource(bevy::winit::WinitSettings::continuous());
+        let mut settings = app.world_mut().resource_mut::<feathrise_editor_core::EditorSettings>();
+        settings.render.max_fps = 0;
+        settings.render.graphics.vsync = false;
+    }
     let project_root = project.root.clone();
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("无法创建验收输出目录：{error}"))?;

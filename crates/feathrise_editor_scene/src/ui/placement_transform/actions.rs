@@ -12,7 +12,7 @@ use super::{
 use crate::authoring::buildings::BuildingEditRequest; // 建筑旋转只提交意图，不直接绕过后台规则。
 use crate::authoring::{
     EditorAuthoringSession, EditorCommand, PlacementTerrainSampler,
-    set_height_mode_preserving_world_y, spawn_placement_preview,
+    is_builtin_mesh, set_height_mode_preserving_world_y, spawn_placement_preview,
 }; // 高度设置与地形形态切换沿用统一草稿、预览与历史链路。
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 数值手势占用、工具与状态栏。
 use crate::types::EditorTool; // 吸附模式切到Inspect避免同时触发笔刷或新资产放置。
@@ -105,9 +105,10 @@ fn sync_placement_record_world_impl(
         let (_, instance) = roots.get(entity).expect("已核对作者预览归属");
         let previous_target = instance.asset_target();
         let target_changed = previous_target != record.asset_target;
-        // 灯光的渲染组件在根上，网格使用带碰撞的子实体；跨类型替换需要清掉上一套组件。
+        // 内置灯光与风区在根上安装组件，网格使用带碰撞的子实体。跨种类时须重建根。
         let builtin_changed = target_changed && previous_target.is_builtin() && record.asset_target.is_builtin()
-            && crate::authoring::local_lights::is_builtin_mesh(&previous_target) == crate::authoring::local_lights::is_builtin_mesh(&record.asset_target);
+            && (is_builtin_mesh(&previous_target) && is_builtin_mesh(&record.asset_target)
+                || std::mem::discriminant(&previous_target) == std::mem::discriminant(&record.asset_target));
         // 【需求设计】GLB换源和跨来源撤销必须重建实际网格或WorldAsset根，并接过同ID的正式根遮蔽。
         let same_scene_model = previous_target.is_scene0() && record.asset_target.is_scene0();
         if instance.asset_path() != record.asset_path.as_str()
@@ -131,7 +132,7 @@ fn sync_placement_record_world_impl(
             visibility, // 删除/恢复不销毁可撤销预览身份。
             ScenePlacementInstance::new(&draft_scene_id, record),
         ));
-        if previous_target.is_builtin_mesh() && instance.collision_layer() != record.collision_layer {
+        if is_builtin_mesh(&previous_target) && instance.collision_layer() != record.collision_layer {
             feathrise_scene::set_builtin_collision_layer(commands, entity, record.collision_layer);
         }
         if builtin_changed {

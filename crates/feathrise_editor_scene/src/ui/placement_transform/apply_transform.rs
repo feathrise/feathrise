@@ -14,7 +14,7 @@ use feathrise_scene_content::{SceneId, ScenePlacementHeightMode, ScenePlacementR
 use super::{PlacementTransformInputState, PlacementTransformTarget, selected_target};
 use crate::{
     authoring::{
-        EditorAuthoringSession, EditorCommand, EditorSceneDraft,
+        EditorAuthoringSession, EditorCommand, EditorSceneDraft, is_builtin_mesh,
         placement_pose::{placement_rotation, set_placement_rotation},
     },
     components::EditorPlacedAsset,
@@ -113,7 +113,7 @@ impl ApplyGuards<'_> {
         }
         current_record(session, &target)
             .is_some_and(|(_, record)| {
-                crate::authoring::local_lights::is_builtin_mesh(&record.asset_target)
+                is_builtin_mesh(&record.asset_target)
                     && record.courtyard.is_none()
             })
             .then_some(target)

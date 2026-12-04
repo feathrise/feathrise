@@ -24,7 +24,7 @@ pub(crate) fn validation_drag_points(world: &mut World, handle: LightHandle, tar
     let size = camera.size * camera.inverse_scale;
     let inside = |p: Vec2| p.abs().max_element() < 0.36;
     guide.edges(|part, a, b| {
-        if part != handle { return; }
+        if part != Some(handle) { return; }
         let middle = a.lerp(b, 0.65);
         let Some(start) = camera.project(middle).and_then(at_pixel).filter(|p| inside(*p)) else { return; };
         if input::pick_placement_handle(mode, camera, origin, basis, start, false, false, true).is_some() { return; }
@@ -35,7 +35,7 @@ pub(crate) fn validation_drag_points(world: &mut World, handle: LightHandle, tar
             (grip, grip + offset.normalize_or_zero() * (target - guide.range))
         } else {
             let forward = -basis.z_axis;
-            let Some(angles) = guide.cone else { return; };
+            let Shape::Spot(angles) = guide.shape else { return; };
             let angle = angles[usize::from(handle == LightHandle::Outer)];
             let side = if angle == 0.0 { basis.x_axis }
                 else { (offset - forward * offset.dot(forward)).try_normalize().unwrap_or(basis.x_axis) };

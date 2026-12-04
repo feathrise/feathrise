@@ -24,7 +24,8 @@ use crate::ui::gltf_browser::EditorGltfBrowserState; // 完整实例选择和O(1
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_placement_transform_panel(
     mut commands: Commands,               // 增删公共NumericInputDisabled标记。
-    light_panel: Query<Entity, (With<SceneEditorPlacementTransformPanel>, Without<super::scene::LightControlsInstalled>)>,
+    special_controls: Query<(Entity, Has<super::scene::LightControlsInstalled>, Has<super::scene::WindZoneControlsInstalled>),
+        With<SceneEditorPlacementTransformPanel>>,
     editor: Res<SceneEditorState>,          // F12与当前场景状态决定可编辑性。
     browser: Res<EditorGltfBrowserState>, // 当前完整实例选择。
     session: Res<EditorAuthoringSession>, // 当前记录、修订和场景清单。
@@ -104,14 +105,20 @@ pub(crate) fn sync_placement_transform_panel(
     let animation_pose = animation_target.zip(record)
         .and_then(|((workbench, target), record)| workbench.pose_for(record, &target.scene_id));
     let visible = editor.open && record.is_some(); // 重复ID、在途签名和无选择都完整收起。
-    if visible && record.is_some_and(|record| crate::authoring::local_lights::parameters(&record.asset_target).is_some())
-        && let Ok(panel) = light_panel.single() {
-        commands.spawn_scene(super::scene::light_controls()).insert(ChildOf(panel));
-        commands.entity(panel).insert(super::scene::LightControlsInstalled);
+    // 先选中对应对象才安装专用槽，后续属性切换复用同一数值输入树。
+    if editor.open && let Some(record) = record && let Ok((panel, lights_installed, wind_installed)) = special_controls.single() {
+        if !lights_installed && crate::authoring::local_lights::parameters(&record.asset_target).is_some() {
+            commands.spawn_scene(super::scene::light_controls()).insert(ChildOf(panel));
+            commands.entity(panel).insert(super::scene::LightControlsInstalled);
+        }
+        if !wind_installed && crate::authoring::wind_zones::parameters(&record.asset_target).is_some() {
+            commands.spawn_scene(super::scene::wind_zone_controls()).insert(ChildOf(panel));
+            commands.entity(panel).insert(super::scene::WindZoneControlsInstalled);
+        }
     }
     let is_building = record.is_some_and(|record| record.building_preset_id.is_some());
     let is_terrain_patch = record.is_some_and(|record| record.terrain_patch.is_some());
-    let is_cuboid = record.is_some_and(|record| record.asset_target.is_builtin());
+    let is_builtin = record.is_some_and(|record| record.asset_target.is_builtin());
     let collision_state = record.and_then(super::cuboid::collision_state);
     let has_size_recipe = record.is_some_and(|record| matches!(record.asset_target, ScenePlacementAssetTarget::Cuboid { .. }));
     let has_cutout = record.is_some_and(|record| {
@@ -245,7 +252,7 @@ pub(crate) fn sync_placement_transform_panel(
                 && !state.lod_preview_available)
             || (matches!(button.0, PlacementTransformAction::ToggleLodTriangles | PlacementTransformAction::CompareLodOriginal)
                 && preview.is_none())
-            || (is_cuboid && matches!(button.0, PlacementTransformAction::ToggleTerrainPatch | PlacementTransformAction::ToggleTerrainCutout)) {
+            || (is_builtin && matches!(button.0, PlacementTransformAction::ToggleTerrainPatch | PlacementTransformAction::ToggleTerrainCutout)) {
             Display::None
         } else {
             Display::Flex

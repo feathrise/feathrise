@@ -14,7 +14,7 @@ pub(crate) use resources::{BasicShapeState, CuboidCreationRequest};
 pub(crate) use feathrise_editor_animation_model::media::CUBOID_SELECTION;
 
 pub(crate) fn creation_label(target: &feathrise_scene_content::ScenePlacementAssetTarget) -> &'static str {
-    if let Some(label) = super::local_lights::label(target) { return label; }
+    if let Some(label) = super::builtin_effect_label(target) { return label; }
     if matches!(target, feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open()) {
         "平面"
     } else { "立方体" }
@@ -27,7 +27,8 @@ pub(super) fn select_created(
 ) {
     if let Some(candidates) = candidates.as_deref_mut() { candidates.clear_for_scene_tree(); }
     if session.draft.as_ref().and_then(|draft| draft.placements.placements.last())
-        .is_some_and(|record| record.id == id && record.asset_target.is_builtin_mesh())
+        .is_some_and(|record| record.id == id && (super::is_builtin_mesh(&record.asset_target)
+            || super::wind_zones::parameters(&record.asset_target).is_some()))
     {
         browser.reveal_created_builtin(&id, session.placement_structure_revision);
     }

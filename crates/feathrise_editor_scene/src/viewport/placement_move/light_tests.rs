@@ -1,16 +1,18 @@
 //! 用普通移动工具相同的输入所有权与预览根，核对射程、锥角、取消和约束。
 
 use super::*;
+use crate::authoring::local_lights::{self, Parameters, Shape};
 use crate::viewport::placement_move::{LightHandle, validation_drag_points};
 use crate::viewport::modes::ViewportMode;
 use bevy::ecs::system::RunSystemOnce;
 
-fn fixture(spot: bool, inner: f32) -> (App, Entity, Entity) {
+fn spot(inner: f32) -> Shape { Shape::Spot([inner.to_radians(), 35f32.to_radians()]) }
+
+fn fixture(shape: Shape) -> (App, Entity, Entity) {
     let mut lamp = record();
     lamp.asset_path.clear();
     lamp.water_surfaces.clear();
-    lamp.asset_target = crate::authoring::local_lights::target(([0.2, 0.6, 1.0], 670.0, Some(7.0),
-        spot.then_some([inner.to_radians(), 35f32.to_radians()]))).unwrap();
+    lamp.asset_target = local_lights::target(Parameters { color: [0.2, 0.6, 1.0], intensity: 670.0, range: Some(7.0), shape }).unwrap();
     let (mut app, root, node) = app_with_record(lamp.clone());
     app.world_mut().run_system_once(move |mut commands: Commands| {
         assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, lamp.asset_target.clone()));
@@ -35,16 +37,18 @@ fn pull(app: &mut App, node: Entity, handle: LightHandle, goal: f32) -> Vec2 {
 
 fn component_value(app: &App, root: Entity, handle: LightHandle) -> f32 {
     if let Some(light) = app.world().get::<PointLight>(root) { return light.range; }
+    if let Some(light) = app.world().get::<RectLight>(root) { return light.range; }
     let light = app.world().get::<SpotLight>(root).unwrap();
     match handle { LightHandle::Range => light.range, LightHandle::Outer => light.outer_angle.to_degrees(), LightHandle::Inner => light.inner_angle.to_degrees() }
 }
 
 #[test]
 fn local_light_boundaries_preview_live_and_release_only_one_history_in_selection_mode() {
-    if !crate::authoring::local_lights::AVAILABLE { return; }
-    for (spot, handle, goal) in [(false, LightHandle::Range, 9.0), (true, LightHandle::Range, 9.0),
-        (true, LightHandle::Inner, 19.0), (true, LightHandle::Outer, 48.0)] {
-        let (mut app, root, node) = fixture(spot, 10.0);
+    let spot = spot(10.0);
+    for (shape, handle, goal) in [(Shape::Point, LightHandle::Range, 9.0), (spot, LightHandle::Range, 9.0),
+        (spot, LightHandle::Inner, 19.0), (spot, LightHandle::Outer, 48.0), (Shape::DEFAULT_RECT, LightHandle::Range, 9.0)] {
+        if !shape.available() { continue; }
+        let (mut app, root, node) = fixture(shape);
         let before = draft_record(&app).clone();
         let end = pull(&mut app, node, handle, goal);
         let session = app.world().resource::<EditorAuthoringSession>();
@@ -68,7 +72,7 @@ fn local_light_boundaries_preview_live_and_release_only_one_history_in_selection
 fn local_light_boundaries_cancel_on_escape_or_selection_change_and_enforce_cone_limits() {
     if !crate::authoring::local_lights::AVAILABLE { return; }
     for escape in [true, false] {
-        let (mut app, root, node) = fixture(true, 10.0);
+        let (mut app, root, node) = fixture(spot(10.0));
         let before = draft_record(&app).clone();
         let end = pull(&mut app, node, LightHandle::Inner, 55.0);
         let preview = app.world().get::<SpotLight>(root).unwrap();
@@ -86,7 +90,7 @@ fn local_light_boundaries_cancel_on_escape_or_selection_change_and_enforce_cone_
 #[test]
 fn local_light_default_zero_inner_cone_opens_by_dragging_the_axis() {
     if !crate::authoring::local_lights::AVAILABLE { return; }
-    let (mut app, root, node) = fixture(true, 0.0);
+    let (mut app, root, node) = fixture(spot(0.0));
     pull(&mut app, node, LightHandle::Inner, 12.0);
     let angle = app.world().get::<SpotLight>(root).unwrap().inner_angle.to_degrees();
     assert!((angle - 12.0).abs() < 1.0, "零度内锥拖离轴线后得到 {angle}°");
@@ -95,7 +99,7 @@ fn local_light_default_zero_inner_cone_opens_by_dragging_the_axis() {
 #[test]
 fn local_light_spot_cones_pick_and_drag_at_window_pixel_positions_in_move_mode() {
     if !crate::authoring::local_lights::AVAILABLE { return; }
-    let (mut app, root, node) = fixture(true, 8.0);
+    let (mut app, root, node) = fixture(spot(8.0));
     let position = Vec3::new(4.875, 5.5, 0.0);
     let rotation = Quat::from_rotation_x(-45f32.to_radians());
     {
@@ -104,8 +108,8 @@ fn local_light_spot_cones_pick_and_drag_at_window_pixel_positions_in_move_mode()
         lamp.translation = position.to_array();
         lamp.scale = [1.0; 3];
         crate::authoring::placement_pose::set_placement_rotation(lamp, rotation).unwrap();
-        lamp.asset_target = crate::authoring::local_lights::target(([1.0, 1.0, 0.5], 850.0,
-            Some(14.005), Some([8f32.to_radians(), 24f32.to_radians()]))).unwrap();
+        lamp.asset_target = local_lights::target(Parameters { color: [1.0, 1.0, 0.5], intensity: 850.0,
+            range: Some(14.005), shape: Shape::Spot([8f32.to_radians(), 24f32.to_radians()]) }).unwrap();
     }
     let size = UVec2::new(1122, 852);
     let layout = ComputedNode { size: size.as_vec2(), inverse_scale_factor: 1.0 / 1.5, ..default() };

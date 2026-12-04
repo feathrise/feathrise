@@ -242,8 +242,8 @@ pub(crate) fn spawn_placement_preview(
     // 普通 GLB 和静态三维地形的未保存预览只显示模型，碰撞由保存后的正式候选采用。
     // 自动雕刻预览具有独立的完整烘焙/授信协议，不经过这个普通摆放构造入口。
     let root = root_commands.id();
-    if super::local_lights::parameters(&record.asset_target).is_some() {
-        // 作者预览和游戏由同一 SDK 解释光学参数，灯光根沿用原摆放的显隐与手柄。
+    if record.asset_target.is_builtin() && !super::is_builtin_mesh(&record.asset_target) {
+        // 作者预览与游戏使用相同的 SDK 组件；无网格对象不需要刚体或子网格。
         feathrise_scene::spawn_builtin_placement_visual(commands, root, record.asset_target.clone());
         return root;
     }
@@ -381,9 +381,14 @@ pub(super) fn create_builtin_at(
         height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
         yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
     };
-    // 新聚光灯先照亮创建点下方，用户可用同一旋转手柄重新瞄准。
-    if super::local_lights::parameters(&record.asset_target).is_some_and(|light| light.3.is_some()) {
+    // 聚光灯与矩形面光源创建后先照向下方，再用公共旋转手柄瞄准。
+    if super::local_lights::parameters(&record.asset_target)
+        .is_some_and(|light| !matches!(light.shape, super::local_lights::Shape::Point)) {
         super::placement_pose::set_placement_rotation(&mut record, Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).ok()?;
+    }
+    if super::wind_zones::parameters(&record.asset_target).is_some() {
+        // 盒形风区以单位盒为基准，三轴缩放就是以米计的初始范围。
+        record.scale = super::wind_zones::DEFAULT_SIZE;
     }
     let ordinal = session.next_serial.saturating_sub(1);
     std::sync::Arc::make_mut(&mut record.editor).name = if ordinal == 0 { label.into() }

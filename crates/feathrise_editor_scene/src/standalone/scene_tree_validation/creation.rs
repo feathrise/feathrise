@@ -19,7 +19,7 @@ pub(super) const CREATION_MENU_SCREENSHOT: &str = "scene-tree-new-glb-submenu.pn
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Case {
     RootFolder, RootGlb, NestedGlb, SourceFolder, RemoveSourceFolder, RemoveEmptyFolder, RemoveGlb, RemoveCube,
-    ChooseGlb, NewMotion, RemoveMotion, NewMainPlane, NewMainCuboid, NewPointLight, NewSpotLight, NewSourceCuboid, DisposableGlb, DeleteGlbFile,
+    ChooseGlb, NewMotion, RemoveMotion, NewMainPlane, NewMainCuboid, NewPointLight, NewSpotLight, NewRectLight, NewWindZone, NewSourceCuboid, DisposableGlb, DeleteGlbFile,
 }
 
 impl Case {
@@ -35,9 +35,20 @@ impl Case {
             Self::NewMainCuboid | Self::NewSourceCuboid => SceneMenuAction::NewGlbCuboid,
             Self::NewPointLight => SceneMenuAction::NewPointLight,
             Self::NewSpotLight => SceneMenuAction::NewSpotLight,
+            Self::NewRectLight => SceneMenuAction::NewRectLight,
+            Self::NewWindZone => SceneMenuAction::NewWindZone,
             Self::RemoveGlb => SceneMenuAction::RemoveGlb,
             Self::DeleteGlbFile => SceneMenuAction::DeleteGlbFile,
             Self::RemoveEmptyFolder | Self::RemoveCube | Self::RemoveMotion => SceneMenuAction::Delete,
+        }
+    }
+
+    fn light_kind(self) -> Option<lights::Kind> {
+        match self {
+            Self::NewPointLight => Some(lights::Kind::Point),
+            Self::NewSpotLight => Some(lights::Kind::Spot),
+            Self::NewRectLight => Some(lights::Kind::Rect),
+            _ => None,
         }
     }
 
@@ -72,7 +83,7 @@ impl Case {
             },
             Self::RemoveEmptyFolder => folder_row(world, CREATED_CHILD),
             Self::RemoveCube => scene_row(world, cube, false),
-            Self::NewMotion | Self::NewMainPlane | Self::NewMainCuboid | Self::NewPointLight | Self::NewSpotLight => main_scene_row(world),
+            Self::NewMotion | Self::NewMainPlane | Self::NewMainCuboid | Self::NewPointLight | Self::NewSpotLight | Self::NewRectLight | Self::NewWindZone => main_scene_row(world),
             Self::RemoveMotion => {
                 let row = world.query::<(Entity, &SceneObjectRow)>().iter(world).find_map(|(entity, row)|
                     matches!(row.0.as_ref()?.key, SceneObjectKey::MainSceneAnimation(_)).then_some(entity));
@@ -90,6 +101,7 @@ pub(in super::super) enum Stage {
     VerifyCreation(Case, Entity, [u32; 4]), CreationScreenshot(Case), ChooseCreation(Case, u8),
     Action(Case), Name(Case), Applied(Case),
     Light(Case, lights::Step),
+    WindZone(wind_zone::Step),
     RootVisible(Case), ExpandSource(u8), Mode(ViewportMode), Undo(Case), Restored(Case),
     PickDirectory(u8, u8), PickFile(u8), ConfirmFile(u8),
     MoveMesh(u8), MeshMoved, MeshRestored,
@@ -98,6 +110,8 @@ pub(in super::super) enum Stage {
 
 pub(super) fn begin() -> Stage { Stage::CollapseMain(Case::RootFolder, 0) }
 pub(super) fn begin_lights() -> Stage { Stage::Menu(Case::NewPointLight, 0) }
+pub(super) fn begin_rect_light() -> Stage { Stage::Menu(Case::NewRectLight, 0) }
+pub(super) fn begin_wind_zone() -> Stage { Stage::Menu(Case::NewWindZone, 0) }
 
 fn model_row(world: &mut World) -> Option<Entity> {
     named_model_row(world, ROOT_GLB)
@@ -150,7 +164,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 icon
             } else { row };
             if let Some(next) = right_click_tree(world, (!root_case).then_some(row), node, frame)? { Stage::Menu(case, next) }
-            else if matches!(case, NewMotion | NewMainPlane | NewMainCuboid | NewSourceCuboid | NewPointLight | NewSpotLight) { Stage::OpenCreation(case, 0, None) }
+            else if case.light_kind().is_some() || matches!(case, NewMotion | NewMainPlane | NewMainCuboid | NewSourceCuboid | NewWindZone) { Stage::OpenCreation(case, 0, None) }
             else { Stage::Action(case) }
         }
         Stage::OpenCreation(case, frame, before) => {
@@ -268,9 +282,12 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                     if matches!(&record.asset_target, feathrise_scene_content::ScenePlacementAssetTarget::Cuboid { .. })
                         && record.translation == [0.0; 3] && record.terrain_offset == 0.0
                         && record.height_mode == feathrise_scene_content::ScenePlacementHeightMode::FixedHeight),
-                NewPointLight | NewSpotLight => matches!(session.undo.last(), Some(EditorCommand::PlacementAdded(record))
-                    if crate::authoring::local_lights::parameters(&record.asset_target).is_some_and(|p| p.3.is_some() == (case == NewSpotLight))
+                NewPointLight | NewSpotLight | NewRectLight => matches!(session.undo.last(), Some(EditorCommand::PlacementAdded(record))
+                    if case.light_kind().is_some_and(|kind| kind.matches(&record.asset_target))
                     && record.translation == (world.resource::<SceneEditorViewportState>().scene_center + Vec3::Y * 2.0).to_array()),
+                NewWindZone => matches!(session.undo.last(), Some(EditorCommand::PlacementAdded(record))
+                    if crate::authoring::wind_zones::parameters(&record.asset_target) == Some((1.0, 1.0))
+                    && record.scale == crate::authoring::wind_zones::DEFAULT_SIZE),
                 NewSourceCuboid => {
                     // 用原夹具已有偏移的引用，确认写入的是文件坐标而非场景位置。
                     let center = world.resource::<crate::resources::SceneEditorViewportState>().scene_center.to_array();
@@ -308,17 +325,23 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                 RemoveEmptyFolder | RemoveGlb | RemoveCube | NewSourceCuboid => Stage::Undo(case),
                 NewMainPlane => Stage::Menu(NewMainCuboid, 0),
                 NewMainCuboid => Stage::Menu(NewSourceCuboid, 0),
-                NewPointLight | NewSpotLight => Stage::Light(case, lights::Step::Input(0)),
+                NewPointLight | NewSpotLight | NewRectLight => Stage::Light(case, lights::Step::Input(0)),
+                NewWindZone => Stage::WindZone(wind_zone::Step::Input(0)),
                 NewMotion => Stage::MotionLayout,
                 RemoveMotion => Stage::Menu(DisposableGlb, 0),
                 DeleteGlbFile => Stage::Mode(ViewportMode::Move),
             }
         }
         Stage::Light(case, mut input) => {
-            if lights::advance(world, &mut input, case == NewSpotLight, revision, pulse)? {
-                if case == NewSpotLight { return Ok(true); }
+            let kind = case.light_kind().ok_or("灯光验收缺少预期灯具类型")?;
+            if lights::advance(world, &mut input, kind, revision, pulse)? {
+                if case != NewPointLight { return Ok(true); }
                 Stage::Menu(NewSpotLight, 0)
             } else { Stage::Light(case, input) }
+        }
+        Stage::WindZone(mut input) => {
+            if wind_zone::advance(world, &mut input, cube, revision, pulse)? { return Ok(true); }
+            Stage::WindZone(input)
         }
         Stage::RootVisible(case) => {
             // 用户在收起的主文件下创建根级对象，验收只读发布行、根级深度及真实裁切结果。

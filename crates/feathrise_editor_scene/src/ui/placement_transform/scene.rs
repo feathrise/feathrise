@@ -71,12 +71,29 @@ pub(super) fn light_controls() -> impl Scene {
     use PlacementTransformField::Light;
     bsn! { ~{PlacementPropertiesSection::Light} ~{property_panel_layout()}
         Children [
-            @crate::ui::context_help::section_header("局部灯光", "颜色为线性 RGB，光强使用坎德拉。聚光灯朝本地 −Z 轴照射，内、外锥角均为半角。")--
+            @crate::ui::context_help::section_header("局部灯光", "颜色为线性 RGB。点光源、聚光灯使用坎德拉，矩形面光源使用流明。聚光灯与矩形面光源朝本地 −Z 轴照射。聚光锥角为半角，面光源宽高为本地 X/Y 轴缩放前的尺寸。")--
             @placement_axis_row("颜色", [Light(Red), Light(Green), Light(Blue)])--
             @numeric_input_slot(Light(Intensity))--
+            @numeric_input_slot(Light(Power))--
             @numeric_input_slot(Light(Range))--
             @numeric_input_slot(Light(InnerAngle))--
-            @numeric_input_slot(Light(OuterAngle))
+            @numeric_input_slot(Light(OuterAngle))--
+            @numeric_input_slot(Light(Width))--
+            @numeric_input_slot(Light(Height))
+        ] }
+}
+
+#[derive(Component)]
+pub(crate) struct WindZoneControlsInstalled;
+
+pub(super) fn wind_zone_controls() -> impl Scene {
+    use super::WindZoneField;
+    use PlacementTransformField::WindZone;
+    bsn! { ~{PlacementPropertiesSection::WindZone} ~{property_panel_layout()}
+        Children [
+            @crate::ui::context_help::section_header(crate::authoring::wind_zones::LABEL, "风沿本地 −Z 轴的水平投影吹。旋转改变风向，三轴缩放是以米计的风区尺寸。风力为 0–1，过渡宽度是从边界向内混合到局部风力的距离。")--
+            @numeric_input_slot(WindZone(WindZoneField::Strength))--
+            @numeric_input_slot(WindZone(WindZoneField::EdgeFade))
         ] }
 }
 

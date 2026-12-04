@@ -1,6 +1,7 @@
 //! 独占夹具的模型 LOD 实窗验收。用真实细分源和属性按钮取得两张三角线截图及同镜头帧时间。
 
 use super::{LodAction, action, reveal_lod, ui_visible};
+use super::super::frame_timing::FrameSamples;
 use crate::{
     authoring::{EditorAuthoringSession, mesh_edit::{MeshEditAction, MeshEditState}},
     components::SceneEditorActionButton,
@@ -10,8 +11,7 @@ use crate::{
         sidebars::{EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarTabButton}},
 };
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured},
-    tasks::{IoTaskPool, Task, futures::check_ready}, window::{PresentMode, PrimaryWindow},
-    winit::{UpdateMode, WinitSettings}};
+    tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_scene::{MeshLodInspection, MeshLodInspectionSample, author_view::ShadingView};
 use feathrise_scene_content::ScenePlacementRecord;
 use serde_json::{Value, json};
@@ -30,7 +30,6 @@ enum Phase {
     Close, Undo, Reenter,
 }
 
-#[derive(Default)]
 pub(super) struct PreviewFixture {
     phase: Phase,
     source: Option<ScenePlacementRecord>,
@@ -39,8 +38,15 @@ pub(super) struct PreviewFixture {
     revision: u64,
     history: usize,
     observations: usize,
-    frame_times: Vec<f64>,
+    timing: FrameSamples,
     proof: Value,
+}
+
+impl Default for PreviewFixture {
+    fn default() -> Self {
+        Self { phase: Phase::default(), source: None, camera: None, viewport_size: None, revision: 0,
+            history: 0, observations: 0, timing: FrameSamples::new(WARM_FRAMES, MEASURED_FRAMES), proof: Value::Null }
+    }
 }
 
 #[derive(Resource)]
@@ -145,24 +151,19 @@ impl PreviewFixture {
             }
             OriginalTime | LodTime | OriginalRepeat => {
                 self.check_view(world, camera)?;
-                if !benchmark_ready(world)? {
-                    self.observations = 0;
-                    self.frame_times.clear();
-                    return Ok(None);
-                }
                 let wants_original = !matches!(self.phase, LodTime);
                 if !triangle_view && request.is_some_and(|request| request.original == wants_original && !request.triangles)
                     && actual.is_some_and(|sample| if wants_original { sample.displayed_triangles == DENSE_TRIANGLES }
                         else { sample.displayed_triangles == self.proof["lod_triangles"].as_u64().unwrap_or_default() as usize })
                 {
                     let key = match self.phase { LodTime => "lod", OriginalRepeat => "original_repeat", _ => "original" };
-                    if let Some(stats) = self.measure(world)? {
+                    if let Some(stats) = self.timing.observe(world)? {
                         self.proof[key] = stats;
                         let button = if matches!(self.phase, OriginalRepeat) { LodAction::ToggleLodPreview } else { LodAction::CompareLodOriginal };
                         if !click(world, button, pulse) { return Err("性能对照按钮离开了实际属性视区".into()); }
                         self.phase = match self.phase { OriginalTime => LodTime, LodTime => OriginalRepeat, _ => Close };
                     }
-                }
+                } else { self.timing.reset(); }
             }
             Close if request.is_none() && !triangle_view => {
                 if session.revision != self.revision || session.undo.len() != self.history + 1 {
@@ -197,40 +198,10 @@ impl PreviewFixture {
         }
         Ok(())
     }
-
-    fn measure(&mut self, world: &World) -> Result<Option<Value>, String> {
-        self.observations += 1;
-        if self.observations <= WARM_FRAMES { return Ok(None); }
-        let milliseconds = world.resource::<Time<Real>>().delta_secs_f64() * 1000.0;
-        if !milliseconds.is_finite() || milliseconds <= 0.0 {
-            return Err("性能对照缺少有效帧时间".into());
-        }
-        self.frame_times.push(milliseconds);
-        if self.frame_times.len() < MEASURED_FRAMES { return Ok(None); }
-        self.frame_times.sort_by(f64::total_cmp);
-        let median = (self.frame_times[44] + self.frame_times[45]) * 0.5;
-        let result = json!({"frames":MEASURED_FRAMES,"median_ms":median,
-            "p95_ms":self.frame_times[85],"median_fps":1000.0 / median,"continuous_no_vsync":true});
-        self.frame_times.clear();
-        self.observations = 0;
-        Ok(Some(result))
-    }
 }
 
 fn viewport_size(world: &World, camera: Entity) -> Option<UVec2> {
     world.get::<Camera>(camera)?.physical_viewport_size()
-}
-
-fn benchmark_ready(world: &mut World) -> Result<bool, String> {
-    let window = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world)
-        .map_err(|_| "模型LOD帧时间缺少独占真实窗口")?;
-    if window.present_mode != PresentMode::AutoNoVsync {
-        return Err("模型LOD帧时间要求夹具窗口关闭垂直同步".into());
-    }
-    let pacing = world.resource::<WinitSettings>();
-    let active_mode = if window.focused { pacing.focused_mode } else { pacing.unfocused_mode };
-    // 自动编译会让编辑器大幅降帧，等调度恢复连续模式后重新预热与计时。
-    Ok(matches!(active_mode, UpdateMode::Continuous))
 }
 
 fn reduced(sample: MeshLodInspectionSample) -> bool {

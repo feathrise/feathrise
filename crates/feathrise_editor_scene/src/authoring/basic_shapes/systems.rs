@@ -2,7 +2,7 @@
 
 use super::{CUBOID_SELECTION, placement::is_cuboid_selection, resources::BasicShapeState};
 use crate::{
-    authoring::{EditorAuthoringSession, edit},
+    authoring::{EditorAuthoringSession, edit, is_builtin_mesh},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState},
     types::EditorTool,
     ui::{
@@ -97,16 +97,18 @@ pub(super) fn control_menu(
     state.captured_this_frame = true; // 创建按钮的释放不能同时落到视口。
     state.work_plane = None;
     if let Some(position) = request.position {
-        let light = super::super::local_lights::parameters(&request.target).is_some();
+        let is_wind_zone = super::super::wind_zones::parameters(&request.target).is_some();
+        let is_effect = request.target.is_builtin() && !is_builtin_mesh(&request.target);
         if let Some(id) = edit::create_builtin_at(&mut context.commands, &context.asset_server,
             &mut editor, &mut session, request.target, request.layer, position)
         {
             super::select_created(id, &session, &mut context.browser, context.placements.as_deref_mut(), context.candidates.as_deref_mut());
             if let Some(selection) = context.selection.as_deref_mut() { selection.clear_vegetation_selection(); }
             sidebar.reveal_scene_properties();
-            // 灯光没有可拾取的三角面，创建后直接展示原移动手柄，用户可以立即在视口调整位置。
-            mode.mode = if light { ViewportMode::Move } else { ViewportMode::Select };
-            editor.placement_transform_enabled = light;
+            // 无网格对象创建后即可用公共手柄编辑。风区的尺寸与风向也由变换携带。
+            mode.mode = if is_wind_zone { ViewportMode::Transform }
+                else if is_effect { ViewportMode::Move } else { ViewportMode::Select };
+            editor.placement_transform_enabled = is_effect;
             state.placement_target = None;
             state.placement_identity = None;
         }

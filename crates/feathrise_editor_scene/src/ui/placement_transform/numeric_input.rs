@@ -208,7 +208,11 @@ fn set_field_value_with_height_mode(
     value: f32,                                // 共享 UI 控件已经规范化的目标值。
     sampler: Option<&PlacementTerrainSampler>, // 跟随模式的位置字段必须读取当前地形高度。
 ) -> Result<bool, String> {
-    if let PlacementTransformField::Light(light) = field { return light.set(record, value); }
+    match field {
+        PlacementTransformField::Light(light) => return light.set(record, value),
+        PlacementTransformField::WindZone(wind) => return wind.set(record, value),
+        _ => {}
+    }
     let before = record.clone(); // 小型完整记录保证任一采样失败都能原子恢复。
     if field.is_lod() && !field.supported_by(record) {
         return Err("当前LOD策略不是自定义，已拒绝隐藏字段的旧输入".into());

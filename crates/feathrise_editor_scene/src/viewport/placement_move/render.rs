@@ -100,21 +100,25 @@ pub(crate) fn draw_placement_move(
         .filter(|drag| drag.before.id == record.id && drag.author_revision == session.revision);
     let Some(draft) = session.draft.as_ref() else { return; };
     let animated = animation.as_ref().filter(|workbench| workbench.owns(&draft.scene_id, &record.id));
-    let (origin, basis) = if let Some(workbench) = animated {
+    let displayed = preview.map_or(record, |drag| &drag.preview);
+    let (origin, basis, scale) = if let Some(workbench) = animated {
         if !workbench.can_pose(&draft.scene_id, &record.id) { return; }
         let Some(pose) = state.animation_pose(&draft.scene_id, &record.id)
             .or_else(|| workbench.pose_for(record, &draft.scene_id)) else { return; };
-        (Vec3::from_array(pose.translation), frame_scale_basis(pose.rotation_degrees))
+        (Vec3::from_array(pose.translation), frame_scale_basis(pose.rotation_degrees), pose.scale)
     } else {
         let Ok(frame) = crate::authoring::placement_pose::placement_record_frame(draft, record) else { return; };
         let origin = preview.map_or_else(|| frame.as_transform().transform_point(record.translation.into()),
             |drag| drag.preview_world_position());
-        (origin, placement_scale_basis(frame, preview.map_or(record, |drag| &drag.preview)))
+        (origin, placement_scale_basis(frame, displayed), displayed.scale)
     };
     let building = record.building_preset_id.is_some();
-    if local && animated.is_none() && let Some(guide) = super::light::LightGuide::new(origin, basis, preview.map_or(record, |drag| &drag.preview)) {
+    if local && animated.is_none() && let Some(guide) = super::light::LightGuide::new(origin, basis, displayed) {
         let active = preview.map(|drag| drag.handle).or(state.hover);
         guide.draw(camera, &mut canvas, active);
+    }
+    if local && let Some((_, edge_fade)) = crate::authoring::wind_zones::parameters(&displayed.asset_target) {
+        draw_wind_zone(camera, &mut canvas, origin, basis, Vec3::from_array(scale), edge_fade);
     }
     PlacementGizmo {
         camera, origin, basis, building, local, animated: animated.is_some(),
@@ -125,6 +129,47 @@ pub(crate) fn draw_placement_move(
         before_yaw: preview.map(|drag| drag.before.yaw_degrees),
         anchor: (building && preview.is_some()).then_some(record.translation),
     }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+}
+
+fn draw_wind_zone(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, size: Vec3, edge_fade: f32) {
+    let half = size * 0.5;
+    let tint = Color::srgb_u8(107, 218, 224);
+    draw_wind_box(camera, canvas, origin, basis, half, tint);
+    let inner = half - Vec3::splat(edge_fade);
+    if edge_fade > 0.0 && inner.cmpgt(Vec3::ZERO).all() {
+        // 浅色内框标出达到完整风力的位置。过渡宽于任一半边长时，整个盒子都处于过渡带。
+        draw_wind_box(camera, canvas, origin, basis, inner, tint.with_alpha(0.48));
+    }
+
+    // 风摆使用本地 −Z 的水平投影。倾斜盒子的箭头长度由它到朝向上的盒面距离决定。
+    let horizontal = (-basis.z_axis).with_y(0.0);
+    if horizontal.length_squared() <= 1e-12 { return; }
+    let forward = horizontal.normalize();
+    let length = (half / (basis.transpose() * forward).abs()).min_element();
+    let tip = origin + forward * (length * 0.85);
+    let tail = origin - forward * (length * 0.7);
+    let wing = half.min_element() * 0.22;
+    let base = tip - forward * (wing * 1.8);
+    let side = forward.cross(Vec3::Y);
+    canvas.world_line(camera, tail, tip, 2.5, tint);
+    for side in [side, -side, Vec3::Y, Vec3::NEG_Y] {
+        canvas.world_line(camera, base + side * wing, tip, 2.5, tint);
+    }
+}
+
+fn draw_wind_box(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, half: Vec3, tint: Color) {
+    // 单位盒与运行时采样体积一致，用正在预览的公共变换绘制十二条边。
+    let corners: [Vec3; 8] = std::array::from_fn(|index| {
+        let sign = |bit| if index & bit == 0 { -1.0 } else { 1.0 };
+        origin + basis * (half * Vec3::new(sign(1), sign(2), sign(4)))
+    });
+    for (index, corner) in corners.into_iter().enumerate() {
+        for bit in [1, 2, 4] {
+            if index & bit == 0 {
+                canvas.world_line(camera, corner, corners[index | bit], 1.5, tint);
+            }
+        }
+    }
 }
 
 struct PlacementGizmo {

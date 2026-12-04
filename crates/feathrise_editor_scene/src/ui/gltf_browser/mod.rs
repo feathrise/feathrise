@@ -47,6 +47,7 @@ use bevy::prelude::*; // Component、Handle、Resource与WorldAsset。
 use bevy::world_serialization::WorldAsset; // 每个唯一GLB路径强持有Scene0句柄。
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementWaterKind, ScenePlacementWaterSurface}; // 浏览签名缓存文件内目标及失效绑定诊断所需的小型稳定身份。
 
+use crate::authoring::is_builtin_mesh;
 use entries::BrowserEntriesBuild; // 资源只持有可中断的分帧行构建状态。
 use retirement::BrowserRetirement; // 关闭和换代只转移所有权，深容器由后续Update逐项释放。
 use signature::BrowserSignatureBuild; // 资源只持有当前结构代次的分帧签名草稿。
@@ -428,7 +429,7 @@ impl EditorGltfBrowserState {
 
     fn builtin_placement(&self, id: &str) -> Option<&PlacementSignature> {
         self.signature.get(*self.placement_record_indices.get(id)?).filter(|placement|
-            placement.asset_target.is_builtin_mesh() && placement.is_embedded_in(self.main_glb_path.as_deref())
+            is_builtin_mesh(&placement.asset_target) && placement.is_embedded_in(self.main_glb_path.as_deref())
                 && !self.placement_hidden_in_tree(id))
     }
 

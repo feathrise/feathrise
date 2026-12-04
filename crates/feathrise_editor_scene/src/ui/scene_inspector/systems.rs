@@ -208,8 +208,8 @@ pub(crate) fn sync_scene_inspector(
                     }
                 },
             );
-            let local_light = crate::authoring::local_lights::label(&record.asset_target);
-            let kind = if let Some(label) = local_light {
+            let effect = crate::authoring::builtin_effect_label(&record.asset_target);
+            let kind = if let Some(label) = effect {
                 label
             } else if record.asset_target.is_builtin() {
                 "网格"
@@ -226,7 +226,7 @@ pub(crate) fn sync_scene_inspector(
                     "编辑网格 · 自定义拓扑"
                 } else if matches!(record.asset_target, feathrise_scene_content::ScenePlacementAssetTarget::EditableCuboid { .. }) {
                     "编辑网格 · 8点 / 12边 / 6面"
-                } else if local_light.is_some() { locale.text("label.main-scene-glb") }
+                } else if effect.is_some() { locale.text("label.main-scene-glb") }
                 else if record.asset_target.is_builtin() { "内置立方体" } else { &record.asset_path }, record.id
             );
             if let Some(selection) = mesh {
