@@ -78,6 +78,7 @@ mod terrain_live; // 只读宿主采用合同与有限Mesh/Trimesh测试夹具�
 mod vegetation_compile; // 多张作者R8按组规则后台编译为原有固定正式运行时层。
 pub(crate) use vegetation_compile::author_layers_at_world; // 统一视口后台候选只复用纯采样接口。
 mod vegetation_defaults; // 新场景和旧草稿迁移共用六个正式密度层定义。
+pub(crate) use vegetation_defaults::migrated_author_layer_id;
 mod vegetation_layers; // 作者层选择到正式profile、所属组和R8画布的唯一映射入口。
 mod vegetation_editor_visibility;
 pub(crate) use vegetation_layers::hide_layers_in_preview;

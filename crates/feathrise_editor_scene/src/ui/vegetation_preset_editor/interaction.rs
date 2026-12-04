@@ -61,8 +61,8 @@ pub(super) fn handle_buttons(
             editor.status = "植被预设列表已热更，请等待界面同步".into();
             continue;
         }
-        if matches!(action, PresetEditorAction::AssetReference(_)) {
-            continue; // 专用资产系统区分只读定位和写入，不能在这里先提交字符缓冲。
+        if matches!(action, PresetEditorAction::AssetReference(_) | PresetEditorAction::ViewUsages) {
+            continue; // 只读查看与资产定位不在这里提交字符缓冲。
         }
         if matches!(action, PresetEditorAction::Focus(field) if state.active_field == Some(field)) {
             continue;
@@ -202,7 +202,7 @@ fn dispatch_action(
             state.status = "已恢复自动散布种子".to_owned();
             Ok(())
         }
-        PresetEditorAction::AssetReference(_) => Ok(()), // 已由带页拥有者校验的专用系统处理。
+        PresetEditorAction::AssetReference(_) | PresetEditorAction::ViewUsages => Ok(()), // 由各自专用系统处理。
         PresetEditorAction::ApplySelectedAsset => begin_apply_asset(state, editor, asset_server),
         PresetEditorAction::AppendMeshLod => begin_append_mesh(state, editor, asset_server),
         PresetEditorAction::DuplicateMeshLod => mutations::duplicate_mesh_lod(state),
@@ -307,7 +307,7 @@ fn begin_delete(
 }
 
 /// 激活场景或预设标签并清理旧字符焦点。
-fn activate_tab(
+pub(super) fn activate_tab(
     state: &mut VegetationPresetEditorState,
     tab: PresetWorkspaceTab,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,

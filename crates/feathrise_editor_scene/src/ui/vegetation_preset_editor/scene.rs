@@ -92,8 +92,7 @@ pub(crate) fn vegetation_preset_editor_panel() -> impl Scene {
             --
             @two_button_row("新建草本预设", PresetEditorAction::CreateBlade, "新建模型预设", PresetEditorAction::CreateMesh)--
             @two_button_row("编辑所选预设", PresetEditorAction::EditSelected, "删除所选预设", PresetEditorAction::DeleteSelected)-- // 统一所选对象用语。
-            Node { width: percent(100), flex_shrink: 0.0 }
-            Children [@preset_button("复制为新预设", PresetEditorAction::DuplicateSelected)]--
+            @two_button_row("复制为新预设", PresetEditorAction::DuplicateSelected, "查看使用位置", PresetEditorAction::ViewUsages)--
 
                 PresetEditorSummaryText
                 Text("当前预设：尚未选择") @feathrise_editor_ui::localization::label_scene("当前预设：尚未选择")
@@ -108,6 +107,8 @@ pub(crate) fn vegetation_preset_editor_panel() -> impl Scene {
                     min_width: px(0),
                     flex_shrink: 0.0,
                 }
+            --
+            @super::usage::panel()
 
         ]
     }

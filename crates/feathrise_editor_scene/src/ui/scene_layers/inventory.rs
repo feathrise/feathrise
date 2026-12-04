@@ -180,6 +180,28 @@ impl LayerInventory {
         vegetation_at(&self.vegetation_catalog, draft, source, assets)
     }
 
+    /// 定位沿用树的来源索引，等待冷资产就绪后才用当前定义解析作者层下标。
+    pub(in crate::ui) fn vegetation_for_location<'a>(&self, draft: &'a EditorSceneDraft,
+        terrain: Option<&TerrainId>, assets: &'a VegetationCatalogAssets<'_>)
+        -> Result<Option<&'a SceneVegetationAsset>, &'static str> {
+        let missing = "该植被画布已不可用";
+        let Some(id) = terrain else { return vegetation_source(draft, None).map(Some).ok_or(missing); };
+        if self.scene.as_ref() != Some(&draft.scene_id) || self.build.is_some() { return Ok(None); }
+        let Some(index) = self.published.terrain_indices.get(id).copied() else { return Err(missing); };
+        let Some(terrain) = draft.manifest.terrains.as_ref().and_then(|objects| objects.get(index))
+            .filter(|terrain| &terrain.id == id) else { return Ok(None); };
+        if let (Some(asset), _) = self.vegetation_at(draft, Some(index), Some(assets)) { return Ok(Some(asset)); }
+        if complete_canvas(draft, terrain) { return Err(missing); }
+        let Some(path) = terrain.vegetation_path.as_ref() else { return Err(missing); };
+        if let Some(server) = assets.server.as_deref()
+            && let Some(handle) = server.get_handle::<SceneVegetationAsset>(path.clone())
+            && matches!(server.get_load_state(handle.id()), Some(bevy::asset::LoadState::Failed(_)))
+        {
+            return Err(missing);
+        }
+        Ok(None)
+    }
+
     pub(super) fn surface_at<'a>(&self, draft: &'a EditorSceneDraft, source: Option<usize>,
         assets: Option<&'a VegetationCatalogAssets<'_>>)
         -> (Option<&'a SceneSurfaceAsset>, Option<(usize, AssetId<SceneSurfaceAsset>)>) {

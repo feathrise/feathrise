@@ -103,7 +103,10 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     let catalog_bytes = serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?;
     fs::write(&catalog_path, &catalog_bytes).map_err(|e| e.to_string())?;
     fs::write(work.join(OWNER), name.as_bytes()).map_err(|e| e.to_string())?;
-    let layer_files = (scenario == Scenario::Layer).then(|| seed_layer_fixture(&assets, &catalog)).transpose()?;
+    let layer_files = (scenario == Scenario::Layer).then(|| {
+        seed_usage_scene(&assets)?;
+        seed_layer_fixture(&assets, &catalog)
+    }).transpose()?;
     run_window(work, &root, target, control, steps, false, scenario)?;
     if let Some(files) = layer_files {
         for (path, expected) in &files {
@@ -199,6 +202,29 @@ fn seed_layer_fixture(assets: &Path, catalog: &VegetationPresetCatalogAsset) -> 
     Ok(files)
 }
 
+/// 第二张空地图用于停放第一张图的未保存稿；搜索结果必须能从这里带回原作者层。
+fn seed_usage_scene(assets: &Path) -> Result<(), String> {
+    use feathrise_editor_assets::files::{atomic_write_json, read_scene_catalog};
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogEntry,
+        SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset};
+    let id = feathrise_editor_scene::standalone::VEGETATION_USAGE_EMPTY_SCENE;
+    let name = "植被定位空场景";
+    let folder = format!("scenes/{id}");
+    let entry: SceneCatalogEntry = serde_json::from_value(json!({"id":id, "display_name":name, "folder":folder, "published":true}))
+        .map_err(|error| error.to_string())?;
+    let manifest: SceneManifestAsset = serde_json::from_value(json!({
+        "schema_version":SCENE_SCHEMA_VERSION, "id":id, "display_name":name, "runtime_scene":"data_driven",
+        "world_min":[0,0], "world_max":[1,1], "terrains":[], "asset_roots":[folder],
+    })).map_err(|error| error.to_string())?;
+    fs::create_dir(assets.join(&entry.folder)).map_err(|error| error.to_string())?;
+    atomic_write_json(&assets.join(entry.manifest_path()), &manifest)?;
+    atomic_write_json(&assets.join(entry.portals_path()), &ScenePortalsAsset { scene_id: entry.id.clone(), ..Default::default() })?;
+    atomic_write_json(&assets.join(entry.placements_path()), &ScenePlacementsAsset { scene_id: entry.id.clone(), ..Default::default() })?;
+    let mut catalog = read_scene_catalog(assets)?;
+    catalog.scenes.push(entry);
+    atomic_write_json(&assets.join(SCENE_CATALOG_ASSET_PATH), &catalog)
+}
+
 fn run_window(work: &Path, root: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>, reopen: bool, scenario: Scenario) -> Result<(), String> {
     let kind = match scenario {
         Scenario::Grass => "grass",
@@ -214,7 +240,8 @@ fn run_window(work: &Path, root: &Path, target: &Path, control: &BuildControl, s
         .env(LAYER_SCENARIO, if scenario == Scenario::Layer { "1" } else { "0" })
         .env(WINDOW, &output).env(REOPEN, if reopen { "1" } else { "0" });
     isolate_author_command(&mut child, &output)?;
-    let result = build_process::run(&child, control, Some(Duration::from_secs(105)), tail)?;
+    let deadline = if scenario == Scenario::Layer { 130 } else { 105 };
+    let result = build_process::run(&child, control, Some(Duration::from_secs(deadline)), tail)?;
     fs::write(work.join(format!("{kind}-preset-{label}.log")), format!("{}\n{}", result.stdout, result.stderr)).map_err(|e| e.to_string())?;
     let receipt: Value = serde_json::from_slice(&fs::read(output.join(format!("{kind}-preset.json")))
         .map_err(|e| format!("预设窗口缺少回执（退出码 {}）：{e}", result.exit_code))?).map_err(|e| e.to_string())?;

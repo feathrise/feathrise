@@ -104,6 +104,10 @@ impl TreeReveal {
 
     pub(super) fn find(&mut self, scene: Option<SceneId>, target: TreeTarget) { self.request(scene, target, None); }
 
+    pub(in crate::ui) fn find_object(&mut self, scene: SceneId, key: SceneObjectKey) {
+        self.find(Some(scene), TreeTarget::Object(key));
+    }
+
     pub(super) fn search_click(&self) -> Option<Entity> { self.search_click }
 
     pub(crate) fn object(&self) -> Option<(&SceneId, &SceneObjectKey)> {
@@ -182,7 +186,9 @@ fn prepare(
     {
         reveal.pending = None;
     }
-    if sidebar.scene_tree_follow_selection && seen.0 != current {
+    if sidebar.scene_tree_follow_selection && seen.0 != current
+        && reveal.pending.as_ref().is_none_or(|request| request.viewport_ticket.is_some())
+    {
         if let Some(selection) = selection.filter(|selection| Some(&selection.scene_id) == editor.selected_scene_id.as_ref()) {
             let target = match &selection.target {
                 LayerTarget::Placement(id) => Some(TreeTarget::Placement { id: id.clone(),

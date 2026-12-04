@@ -25,7 +25,11 @@ use crate::{
     viewport::LayerCandidateState,
 };
 
+#[path = "validation_usage.rs"]
+mod usage;
+
 pub const LAYER_PRESET_CHANGE_VALIDATION: &str = "FEATHRISE_VEGETATION_LAYER_PRESET_VALIDATION";
+pub use usage::EMPTY_SCENE;
 const ORDINARY: &str = "hn01_ordinary_grass";
 const AUTUMN: &str = "validation-autumn-grass";
 const TARGET: &str = "layer-west";
@@ -36,6 +40,7 @@ const SCENE: &str = "M1-SAMPLE";
 enum Step {
     Open, Focus, Select, Begin, Choose, PickerImage, Apply, CaptureApplied, AppliedImage,
     Undo, Redo, Save, WaitPreview, FinalImage, FailureImage,
+    Usage(usage::Step),
 }
 
 #[derive(Resource)]
@@ -50,19 +55,20 @@ struct Run {
     save_before: u64,
     preview_sample_baseline: u64,
     failure: String,
+    usages: serde_json::Map<String, serde_json::Value>,
 }
 
 pub fn install(app: &mut App, output: PathBuf, reopen: bool) {
     app.insert_resource(Run { output, reopen, started: Instant::now(), terrain: TerrainId::parse("starter-ground").unwrap(),
         step: Step::Open, pending: None, undo_before: 0, save_before: 0, preview_sample_baseline: 0,
-        failure: String::new() }).add_systems(Last, drive);
+        failure: String::new(), usages: Default::default() }).add_systems(Last, drive);
 }
 
 fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
         fixture_focus(world);
         let Ok(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world) else { return; };
-        let result = if run.started.elapsed() > Duration::from_secs(85) {
+        let result = if run.started.elapsed() > Duration::from_secs(110) {
             Err(format!("等待 {:?} 超时：{}", run.step, world.resource::<SceneEditorState>().status))
         } else {
             advance(world, &mut run, window)
@@ -73,6 +79,7 @@ fn drive(world: &mut World) {
                 "window":world.get::<Window>(window).map(|window| &window.title),
                 "save_sequence":world.resource::<EditorAuthoringSession>().successful_save_sequence,
                 "original_blade_windows_bound":true, "autumn_blade_windows_bound":true,
+                "usage_locations":run.usages,
                 "gpu":gpu_diagnostic(world)}),
             Err(error) if !matches!(run.step, Step::FailureImage) => {
                 run.failure = error;
@@ -89,9 +96,11 @@ fn drive(world: &mut World) {
 }
 
 fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
-    if !matches!(run.step, Step::Open | Step::Focus | Step::Select | Step::FailureImage) {
+    if !matches!(run.step, Step::Open | Step::Focus | Step::Select | Step::FailureImage)
+        && world.resource::<SceneEditorState>().selected_scene_id.as_ref().is_some_and(|id| id.as_str() == SCENE)
+        && let Some(mut view) = world.get_resource_mut::<SceneEditorViewportState>()
+    {
         // 初次自动取景可晚于画布采用。固定夹具取景持续到截图，仍由正式相机同步应用。
-        let mut view = world.resource_mut::<SceneEditorViewportState>();
         let center = Vec3::new(0.0, 0.5, 6.0);
         if (view.center, view.extent, view.yaw, view.pitch) != (center, 6.0, 0.0, 0.48) {
             view.center = center;
@@ -101,6 +110,7 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
         }
     }
     match run.step {
+        Step::Usage(step) => usage::advance(world, run, window, step)?,
         Step::Open => {
             let editor = world.resource::<SceneEditorState>();
             if !editor.open { return Ok(false); }
@@ -130,8 +140,12 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
             if !terrain_documents::canvas_writable(session, world.resource::<SceneEditorState>()) { return Ok(false); }
             run.undo_before = session.undo.len();
             run.save_before = session.successful_save_sequence;
-            select_layer(world, &run.terrain)?;
-            run.step = Step::Begin;
+            if run.reopen {
+                select_layer(world, &run.terrain)?;
+                run.step = Step::Begin;
+            } else {
+                run.step = Step::Usage(usage::Step::Tool(usage::Phase::Before));
+            }
         }
         Step::Begin => {
             if !bindings_ready(world, run, run.reopen)? || !gpu_preview_ready(world, run.reopen)
@@ -180,10 +194,12 @@ fn advance(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, Str
         }
         Step::AppliedImage => if let Some(result) = screenshot_result(world) {
             result?;
-            run.step = Step::Undo;
+            run.step = Step::Usage(usage::Step::Tool(usage::Phase::Ordinary));
         },
         Step::Undo => {
-            if press(world, run, window, EditorAction::Undo) { run.step = Step::Redo; }
+            if press(world, run, window, EditorAction::Undo) {
+                run.step = Step::Usage(usage::Step::Tool(usage::Phase::Undone));
+            }
         }
         Step::Redo => {
             if bindings_ready(world, run, false)? && gpu_preview_ready(world, false) && property_shows(world, "普通草")
