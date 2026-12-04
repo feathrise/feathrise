@@ -687,8 +687,9 @@ pub(super) fn advance(
         }
         Step::CreateWindZone(mut stage) => {
             if creation::advance(world, &mut stage, cube, revision, pulse)? {
-                return Ok(Some(json!({"startup":{"wind_zone":
-                    wind_zone::adopted(world).ok_or("风区实际采用失败")?}})));
+                let mut startup = json!({"wind_zone":wind_zone::adopted(world).ok_or("风区实际采用失败")?});
+                if let Some(report) = wind_zone::render::take_report(world) { startup["wind_render"] = report; }
+                return Ok(Some(json!({"startup":startup})));
             }
             *step = Step::CreateWindZone(stage);
         }
@@ -852,10 +853,14 @@ fn startup_tree_visible(world: &mut World, cube: &str) -> Result<bool, String> {
 }
 
 fn request_screenshot(world: &mut World, name: &str) -> Result<(), String> {
+    request_target_screenshot(world, name, Screenshot::primary_window())
+}
+
+fn request_target_screenshot(world: &mut World, name: &str, screenshot: Screenshot) -> Result<(), String> {
     let output = PathBuf::from(std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").ok_or("首屏截图缺少独占目录")?);
     let path = output.join(name);
     // 当前作者阶段保持不变，等实际主窗口完成渲染并写证据再推进。
-    world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
+    world.spawn(screenshot).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
         let image = event.image.clone();
         let path = path.clone();
         commands.insert_resource(StartupScreenshot(IoTaskPool::get().spawn(async move {

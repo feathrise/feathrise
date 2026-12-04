@@ -38,9 +38,9 @@ pub(crate) const SCENE_BEFORE_CLOSE_FILENAME: &str = "map-before-close.json";
 const SCENE_TREE_STARTUP: &str = "FEATHRISE_SCENE_TREE_STARTUP_VALIDATION";
 const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
 const SCENE_TREE_RECT_LIGHT: &str = "rect-light";
-const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
+pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
-fn scene_tree_validation_mode() -> Option<String> {
+pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
         .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE) || is_scene_tree_glb_mode(mode))
 }

@@ -13,10 +13,17 @@ use feathrise_environment::vegetation::blade::{GpuBladeRenderStats, GpuBladeView
 use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::ScenePlacementRecord;
 
+#[path = "wind_zone_render.rs"]
+pub(super) mod render;
+
 const SCREENSHOT: &str = "scene-tree-wind-zone.png";
+const WIDTH: f32 = 7.5;
+const HEIGHT: f32 = 8.0;
+const DEPTH: f32 = 9.5;
+const YAW: f32 = 15.0;
 const POSE: &[(Field, f32)] = &[
-    (Field::TranslationY, 1.75), (Field::RotationY, 35.0),
-    (Field::ScaleX, 7.5), (Field::ScaleY, 4.25), (Field::ScaleZ, 9.5),
+    (Field::TranslationX, 0.0), (Field::TranslationY, 1.75), (Field::RotationY, YAW),
+    (Field::ScaleX, WIDTH), (Field::ScaleY, HEIGHT), (Field::ScaleZ, DEPTH),
 ];
 const STRENGTH: f32 = 0.75;
 const EDGE_FADE: f32 = 1.75;
@@ -24,7 +31,7 @@ const EDGE_FADE: f32 = 1.75;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Step {
     Input(usize), ClickParameter(Entity, u8, usize), TypeParameter(Entity, usize), CommitParameter(usize),
-    Applied(usize), Undo, Redo, Focus(u8, u32), WaitFocus(u32), WaitRenderer(u32), Screenshot,
+    Applied(usize), Undo, Redo, Focus(u8, u32), WaitFocus(u32), WaitRenderer(u32), Screenshot, CompareRender,
 }
 
 fn record(world: &World) -> Option<&ScenePlacementRecord> {
@@ -39,12 +46,16 @@ fn press(world: &mut World, action: EditorAction, pulse: &mut Option<Entity>) ->
     Ok(())
 }
 
-pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64, pulse: &mut Option<Entity>) -> Result<bool, String> {
+pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: &mut u64, pulse: &mut Option<Entity>) -> Result<bool, String> {
     *step = match *step {
         Step::Input(index) => {
             let selected = world.resource::<EditorGltfBrowserState>().selected_placement_id.as_deref();
             if record(world).is_none_or(|record| Some(record.id.as_str()) != selected) {
                 return Err("从场景树创建风区后应自动选中该摆放".into());
+            }
+            if index == 0 && record(world).is_some_and(|record| record.translation[0] == 0.0) {
+                *step = Step::Input(1);
+                return Ok(false);
             }
             let (entity, value) = if let Some(&(field, value)) = POSE.get(index) {
                 let entity = world.query::<(Entity, &Field, &ComputedNode)>().iter(world)
@@ -94,8 +105,8 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64, pu
             let zone = record(world).ok_or("风区草稿消失")?;
             let fade = if *step == Step::Undo { 1.0 } else { EDGE_FADE };
             if wind_zones::parameters(&zone.asset_target) != Some((STRENGTH, fade))
-                || zone.translation[1] != 1.75 || zone.scale != [7.5, 4.25, 9.5]
-                || (zone.yaw_degrees - 35.0).abs() > 0.001
+                || zone.translation[0] != 0.0 || zone.translation[1] != 1.75
+                || zone.scale != [WIDTH, HEIGHT, DEPTH] || (zone.yaw_degrees - YAW).abs() > 0.001
             {
                 return Err("风区的变换、风力或过渡宽度未随编辑与撤销更新".into());
             }
@@ -148,7 +159,12 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64, pu
             };
             result?;
             world.remove_resource::<StartupScreenshot>();
-            return Ok(true);
+            if !render::enabled() { return Ok(true); }
+            render::begin(world, cube)?;
+            Step::CompareRender
+        }
+        Step::CompareRender => {
+            return render::advance(world);
         }
     };
     Ok(false)

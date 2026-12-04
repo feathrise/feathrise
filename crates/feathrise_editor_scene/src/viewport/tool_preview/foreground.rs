@@ -23,7 +23,7 @@ use feathrise_author_tools::TransformPreview;
 pub(crate) struct Foreground(Vec<[f32; 6]>);
 
 impl Foreground {
-    pub(super) fn clear(&mut self) { self.0.clear(); }
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
 
     pub(crate) fn canvas(&mut self, size: Vec2) -> Canvas<'_> { Canvas { vertices: &mut self.0, size } }
 

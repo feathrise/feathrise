@@ -71,7 +71,7 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
     if scene_tree_startup {
         // 完整场景工具链会从空目录新增预设。仅首次打开专项预置作者层。
         write_scene_tree_group(&staging, true)?;
-        write_scene_tree_vegetation(&staging)?;
+        sources.extend(write_scene_tree_vegetation(&staging)?);
         write_scene_tree_water(&staging)?;
     } else if std::env::var("FEATHRISE_MODEL_SURFACE_VALIDATION").as_deref() == Ok("1") {
         sources.extend(copy_model_vegetation_probe(&staging)?);
@@ -295,6 +295,10 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         source.translation[0] = 5.0;
         source.building_preset_id = None;
     }
+    if super::scene_tree_validation_mode().as_deref() == Some(super::SCENE_TREE_WIND_ZONE) {
+        // 把通用坐标探针移到固定机位后面，原点留作草、灌木和风区的共同取样位置。
+        source.translation = [0.0, 0.0, 24.0];
+    }
     if follow { std::sync::Arc::make_mut(&mut source.editor).name = "QXZ 查找样例".into(); }
     let source = source.clone();
     // 跟随专项在同一子文件夹保留两个不同位置的成员，后续真实测试范围选取和整笔移动。
@@ -332,40 +336,71 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
 }
 
 /// 只给场景树专项布置已保存的私有作者层，从首次打开场景就能检查目录，无需先选地形。
-fn write_scene_tree_vegetation(assets: &Path) -> Result<(), String> {
+fn write_scene_tree_vegetation(assets: &Path) -> Result<Vec<Value>, String> {
     use feathrise_scene_content::{
         SCENE_VEGETATION_FILE_NAME, VEGETATION_PRESET_CATALOG_ASSET_PATH, SceneVegetationAsset,
         SceneVegetationAuthorLayer, SceneVegetationKind, VegetationPresetCatalogAsset, VegetationPresetRuntime,
     };
 
-    let mut catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(
-        "../crates/feathrise_editor_scene/tests/fixtures/vegetation_presets.vegetation_presets.json"
-    )).map_err(|error| error.to_string())?;
     let wind_zone = super::scene_tree_validation_mode().as_deref() == Some(super::SCENE_TREE_WIND_ZONE);
-    let grass_id = catalog.presets.iter().find(|preset| preset.kind() == SceneVegetationKind::Blade)
-        .ok_or("场景树夹具缺少 Blade 预设")?.id.clone();
-    catalog.presets.retain(|preset| preset.id == grass_id || (wind_zone && preset.id == "hn01_tree"));
+    // 公开编辑器仍可独立跑场景树烟雾。显式提供样本根才复制项目的真实草叶和灌木。
+    let (mut catalog, sources) = if let Some(root) = std::env::var_os("FEATHRISE_WIND_ZONE_FIXTURE_ASSETS").filter(|_| wind_zone) {
+        copy_wind_zone_vegetation(assets, Path::new(&root))?
+    } else {
+        let mut catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(
+            "../crates/feathrise_editor_scene/tests/fixtures/vegetation_presets.vegetation_presets.json"
+        )).map_err(|error| error.to_string())?;
+        let grass_id = catalog.presets.iter().find(|preset| preset.kind() == SceneVegetationKind::Blade)
+            .ok_or("场景树夹具缺少 Blade 预设")?.id.clone();
+        catalog.presets.retain(|preset| preset.id == grass_id || (wind_zone && preset.id == "hn01_tree"));
+        (catalog, Vec::new())
+    };
+    let real_vegetation = !sources.is_empty();
     let folder = feathrise_project::seed::SAMPLE_TERRAIN_FOLDER;
     let document = assets.join(folder).join(SCENE_VEGETATION_FILE_NAME);
     let mut vegetation: SceneVegetationAsset = serde_json::from_slice(&read_small(&document)?)
         .map_err(|error| error.to_string())?;
     let authoring = vegetation.authoring.as_mut().ok_or("场景树夹具缺少私有植被作者画布")?;
     for preset in &mut catalog.presets {
-        preset.author_asset_path = "scene/probe.glb".into();
+        if wind_zone { preset.resolution = [128, 128]; }
+        if !real_vegetation { preset.author_asset_path = "scene/probe.glb".into(); }
+        let mesh_path = format!("{}#Mesh0/Primitive0", preset.author_asset_path);
         let (id, label) = match &mut preset.runtime {
-            VegetationPresetRuntime::Blade { lods, base_color_texture_path, .. } => {
+            VegetationPresetRuntime::Blade { lods, base_color_texture_path, view_lod, .. } => {
                 *base_color_texture_path = None;
-                for lod in lods { lod.mesh_path = "scene/probe.glb#Mesh0/Primitive0".into(); }
+                if real_vegetation {
+                    // 固定视角只用一档近景叶片，以免风区边缘恰与植被 LOD 切换重合。
+                    lods.truncate(1);
+                    let lod = lods.first_mut().ok_or("风区草叶夹具缺少近景 LOD")?;
+                    lod.grid_side = 129;
+                    lod.spacing = 0.25;
+                    lod.outer_radius = 16.0;
+                    lod.snap_cells = 1;
+                    preset.spacing_meters = lod.spacing;
+                    view_lod.finest_grid_spacing = lod.spacing;
+                    view_lod.residency_radii = vec![lod.outer_radius];
+                    view_lod.pixel_thresholds.clear();
+                    view_lod.residency_transition_widths.clear();
+                }
+                for lod in lods { lod.mesh_path.clone_from(&mesh_path); }
                 ("scene-tree-private-grass", "验收私有植被")
             }
-            VegetationPresetRuntime::Mesh { lods, collision, .. } => {
+            VegetationPresetRuntime::Mesh { lods, collision, ground_embed_depth, .. } => {
                 *collision = Default::default();
+                if real_vegetation {
+                    // 加密散布候选以覆盖两侧及重叠区。较小的冠幅让同机位仍能分辨单株。
+                    preset.spacing_meters = 1.25;
+                    preset.scale_range = [1.75, 1.75];
+                    *ground_embed_depth = 0.0;
+                    lods.truncate(1);
+                }
                 for lod in lods {
                     lod.parts.truncate(1);
                     for part in &mut lod.parts {
-                        part.mesh_path = "scene/probe.glb#Mesh0/Primitive0".into();
-                        // Mesh 预设绑定 GLB 派生的标准 PBR 材质，原标签是 glTF 材质描述。
-                        part.material_path = "scene/probe.glb#Material0/std".into();
+                        part.mesh_path.clone_from(&mesh_path);
+                        // Mesh 预设绑定生产着色使用的标准 PBR 材质。
+                        part.material_path = format!("{}#Material0/std", preset.author_asset_path);
+                        if real_vegetation && let Some(wind) = &mut part.wind { wind.strength = 0.4; }
                     }
                 }
                 ("scene-tree-private-trees", "验收风摆网格")
@@ -383,9 +418,16 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<(), String> {
         let [width, height] = resolution.map(|value| value as usize);
         let mut pixels = vec![0; width * height];
         if wind_zone {
-            // 只给局部风专项种中央植被，使盒内、过渡带和盒外同一视图都能触发对应着色路径。
-            for row in pixels.chunks_exact_mut(width).take(3 * height / 4).skip(height / 4) {
-                row[width / 4..3 * width / 4].fill(255);
+            // 64 米地形的 128 像素密度图每格半米。草在前，灌木在后，沿 X 轴连续跨越盒内外。
+            let (columns, rows) = if preset.kind() == SceneVegetationKind::Blade {
+                (52..76, 65..68) // X −6 至 6，Z 0.5 至 2
+            } else if real_vegetation {
+                (50..78, 58..62) // X −7 至 7，Z −3 至 −1，给随机散布保留两米深度
+            } else {
+                (50..78, 59..62) // X −7 至 7，Z −2.5 至 −1
+            };
+            for row in pixels.chunks_exact_mut(width).take(rows.end).skip(rows.start) {
+                row[columns.clone()].fill(255);
             }
         }
         write_new(&assets.join(&author_path), &pixels)?;
@@ -400,7 +442,33 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<(), String> {
     ] {
         fs::write(path, bytes).map_err(|error| error.to_string())?; // 两份目标均为本轮暂存区已有的空骨架。
     }
-    Ok(())
+    Ok(sources)
+}
+
+/// 只读取显式指定的样本根，将原 GLB 逐字节复制进本轮独占工程。
+fn copy_wind_zone_vegetation(assets: &Path, root: &Path) -> Result<(feathrise_scene_content::VegetationPresetCatalogAsset, Vec<Value>), String> {
+    use feathrise_scene_content::{VEGETATION_PRESET_CATALOG_ASSET_PATH, VegetationPresetCatalogAsset};
+    let mut catalog: VegetationPresetCatalogAsset = serde_json::from_slice(&read_small(&root.join(VEGETATION_PRESET_CATALOG_ASSET_PATH))?)
+        .map_err(|error| error.to_string())?;
+    let selected = [("hn01_ordinary_grass", "scene/wind-grass.glb"), ("hn01_shrub", "scene/wind-shrub.glb")];
+    catalog.presets.retain(|preset| selected.iter().any(|(id, _)| preset.id == *id));
+    let mut sources = Vec::new();
+    for (id, destination) in selected {
+        let preset = catalog.presets.iter_mut().find(|preset| preset.id == id)
+            .ok_or_else(|| format!("风区样本目录缺少预设 {id}"))?;
+        let relative = Path::new(&preset.author_asset_path);
+        if relative.extension().and_then(|value| value.to_str()) != Some("glb")
+            || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(format!("风区样本必须是资产根内的 GLB：{}", relative.display()));
+        }
+        let bytes = read_small(&root.join(relative))?;
+        write_new(&assets.join(destination), &bytes)?;
+        let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        sources.push(json!({"source":root.join(relative),"destination":destination,"bytes":bytes.len(),"sha256":sha256}));
+        preset.author_asset_path = destination.into();
+    }
+    Ok((catalog, sources))
 }
 
 /// 两个不相交的根静水使用真实 R8 和 KTX2，各自能在场景树中领取独立按钮。

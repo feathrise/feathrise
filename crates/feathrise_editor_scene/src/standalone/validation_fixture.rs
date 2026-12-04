@@ -9,6 +9,8 @@ mod geometry_unification;
 mod model_surfaces;
 #[path = "chunk_lod_validation.rs"]
 mod chunk_lod;
+#[path = "scene_tree_validation/wind_zone_timing.rs"]
+mod frame_timing;
 #[path = "plane_validation.rs"]
 mod plane;
 #[cfg(feature = "validation")]

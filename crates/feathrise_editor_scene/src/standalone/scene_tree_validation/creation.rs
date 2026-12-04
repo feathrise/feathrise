@@ -340,7 +340,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
             } else { Stage::Light(case, input) }
         }
         Stage::WindZone(mut input) => {
-            if wind_zone::advance(world, &mut input, revision, pulse)? { return Ok(true); }
+            if wind_zone::advance(world, &mut input, cube, revision, pulse)? { return Ok(true); }
             Stage::WindZone(input)
         }
         Stage::RootVisible(case) => {
