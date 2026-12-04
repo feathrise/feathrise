@@ -103,6 +103,14 @@ impl ProjectLogChannel {
 
 pub(super) struct ProjectLogInbox(pub ProjectLogReceiver);
 
+/// 任务面板折叠终端后仍可轻量显示最后收到的一行。
+pub(crate) struct RecentLine {
+    pub text: String,
+    pub at: std::time::Instant,
+    pub sequence: u64,
+    pub source: LogSource,
+}
+
 pub(super) struct ProjectLogReceiver {
     receiver: mpsc::Receiver<LogEvent>,
     pending_tails: Arc<[Mutex<Option<LogEvent>>; TAIL_SLOTS]>,
@@ -131,6 +139,7 @@ pub(crate) struct ProjectLogState {
     pub(super) generation: u64,
     pub(super) after_sequence: u64,
     pub(super) lines: VecDeque<LogLine>,
+    latest: Option<RecentLine>,
     pub(super) bytes: usize,
     pub(super) trimmed: u64,
     pub(super) dropped: u64,
@@ -160,13 +169,19 @@ pub(crate) struct ProjectLogState {
 }
 
 impl ProjectLogState {
+    pub(super) fn latest_for(&self, sink: &ProjectLogSink) -> Option<&RecentLine> {
+        (self.task_filter == Some(sink.task.kind) && self.filtered_task == sink.task.number
+            && self.owner == sink.channel.owner && self.generation == sink.generation && self.current_task(sink.task))
+            .then_some(self.latest.as_ref())
+            .flatten()
+    }
     pub(super) fn new(channel: &ProjectLogChannel, _project_name: &str) -> Self {
         Self {
             task_filter: None, filtered_task: 0,
             owner: channel.owner.clone(), generation: 0, after_sequence: 0,
             tasks: channel.tasks.clone(),
             current_tasks: std::array::from_fn(|index| channel.tasks[index].load(Ordering::Acquire)),
-            lines: VecDeque::new(), bytes: 0, trimmed: 0, dropped: 0, open: false,
+            lines: VecDeque::new(), latest: None, bytes: 0, trimmed: 0, dropped: 0, open: false,
             keyboard_owned: false, text_pressed: None, follow: true, wrap: true, wrap_layout: LogWrapLayout::default(),
             content_revision: 0, clear_revision: 0, scroll_back: 0, visible_rows: 20, dirty: true,
             tails: std::array::from_fn(|_| None), last_line_sequences: [0; TAIL_SLOTS],
@@ -239,6 +254,7 @@ impl ProjectLogState {
         self.content_revision = self.content_revision.wrapping_add(1);
         self.wrap_layout = LogWrapLayout::default();
         self.lines.clear();
+        self.latest = None;
         self.bytes = 0;
         self.trimmed = 0;
         self.scroll_back = 0;
@@ -269,6 +285,12 @@ impl ProjectLogState {
         if event.kind == LogEventKind::Tail && (event.sequence <= self.last_line_sequences[source]
             || self.tails[source].as_ref().is_some_and(|tail|
                 tail.task == event.task && tail.sequence >= event.sequence)) { return; }
+        if self.task_filter.is_some() && !event.text.trim().is_empty()
+            && self.latest.as_ref().is_none_or(|line| line.sequence < event.sequence) {
+            self.latest = Some(RecentLine {
+                text: event.text.clone(), at: std::time::Instant::now(), sequence: event.sequence, source: event.source,
+            });
+        }
         self.content_revision = self.content_revision.wrapping_add(1);
         let previous_rows = self.row_count();
         let newer_tail = self.tails[source].as_ref().is_some_and(|tail|

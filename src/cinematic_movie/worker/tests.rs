@@ -1,5 +1,23 @@
 //! 正式宿主后台从可移动工程构建游戏、拍摄、编码和发布。只接受本轮新建的夹具工程。
 use super::*;
+use std::sync::Arc;
+
+#[test]
+fn film_progress_uses_the_real_frame_counts_and_encoder_completion() {
+    assert_eq!(capture_frames("FEATHRISE_MOVIE_FRAMES 30/150"), Some((30, 150)));
+    assert_eq!(capture_frames("FEATHRISE_MOVIE_FRAMES 30/0"), None);
+    assert_eq!(capture_frames("FEATHRISE_MOVIE_FRAMES 50/30"), None);
+    let mut frames = Vec::new();
+    let progress = b"frame= 3\r\nprogress=continue\r\nframe= 12\r\nprogress=end\r\n";
+    let receipt = read_encode_progress(progress.as_slice(), 12, |count| frames.push(count)).unwrap();
+    assert_eq!(frames, [3, 12]);
+    assert_eq!(receipt.frames, Some(12));
+    assert!(receipt.ended);
+    let truncated = read_encode_progress(b"frame=7\nprogress=continue\n".as_slice(), 12, |_| {}).unwrap();
+    assert_eq!(truncated.frames, Some(7));
+    assert!(!truncated.ended);
+}
+
 #[test]
 #[ignore = "显式指定自建摄影夹具、Cargo 缓存和解码器，启动真实 GPU 子进程"]
 fn render_saved_project_and_publish_playable_mp4() -> Result<(), String> {
@@ -69,15 +87,12 @@ fn render_saved_project_and_publish_playable_mp4() -> Result<(), String> {
         sound: sound.is_file().then(|| sound.clone()),
         replace: false,
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let report: Report = Arc::new(|phase| eprintln!("{phase:?}"));
     let target = env("FEATHRISE_MOVIE_TEST_TARGET")?;
-    let worker = std::thread::spawn(move || {
-        for phase in rx {
-            eprintln!("{phase:?}")
-        }
-    });
-    let path = export(game.clone(), target.clone(), options(), &control, tx)?;
-    worker.join().map_err(|_| "进度线程退出")?;
+    let ExportResult::Written { path, frames } = export(game.clone(), target.clone(), options(), &control, &report)? else {
+        return Err("夹具导出需要已发布的影片".into());
+    };
+    assert_eq!(frames, if embedded { 18 } else { 42 });
     if let Some((actual, expected)) = cache {
         // 只读取真实导出留下的缓存，不在核验阶段重新调用解析器或释放编码器。
         let (digest, _) = crate::build_artifacts::hash_file(&actual, &control)?;
@@ -96,29 +111,24 @@ fn render_saved_project_and_publish_playable_mp4() -> Result<(), String> {
             target.clone(),
             options(),
             &control,
-            std::sync::mpsc::channel().0
+            &report
         )
         .unwrap_err()
         .contains("已存在")
     );
     let cancelled = BuildControl::default();
     let capture_control = cancelled.clone();
-    let (events, phases) = std::sync::mpsc::channel();
     // 在包准备完、摄影即将开始时取消一次明确允许覆盖的导出；同名合格影片仍需逐字节保留。
-    let stop = std::thread::spawn(move || {
-        for phase in phases {
-            if matches!(phase, Feedback::Status(ref text) if text.contains("逐帧摄影")) {
-                capture_control.cancel();
-                break;
-            }
+    let cancel_in_capture: Report = Arc::new(move |phase| {
+        if phase == Phase::Load {
+            capture_control.cancel();
         }
     });
     let replace = Options {
         replace: true,
         ..options()
     };
-    let cancelled_result = export(game, target, replace, &cancelled, events);
-    stop.join().map_err(|_| "取消线程退出")?;
+    let cancelled_result = export(game, target, replace, &cancelled, &cancel_in_capture);
     assert!(cancelled_result.unwrap_err().contains("取消"));
     assert_eq!(
         baseline,

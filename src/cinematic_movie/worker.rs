@@ -2,11 +2,12 @@
 mod ffmpeg;
 #[cfg(test)]
 mod tests;
-use super::{Feedback, Options};
+use super::{ExportResult, Options, Phase, Report};
 use crate::{
     build_process::{self, BuildControl},
     native_play::{ProjectBuildBackend, ProjectBuildFeatures, prepare_game_with_backend},
     project::Project,
+    project_log::{LogReader, LogSource},
 };
 use feathrise_cinematic::{Cinematic, movie::*};
 use feathrise_editor_core::ProjectBuildProfile;
@@ -15,7 +16,6 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::Sender,
 };
 
 struct Directory(PathBuf);
@@ -48,8 +48,15 @@ pub(super) fn export(
     target: PathBuf,
     options: Options,
     control: &BuildControl,
-    status: Sender<Feedback>,
-) -> Result<PathBuf, String> {
+    report: &Report,
+) -> Result<ExportResult, String> {
+    let log = control.log_sink();
+    let note = |text: &str| {
+        if let Some(log) = &log {
+            log.task_message(text);
+        }
+    };
+    note("检查演出、输出目录和 H.264 编码器");
     let project = project.refresh_for_session()?;
     let root = project
         .context
@@ -117,7 +124,8 @@ pub(super) fn export(
     {
         return Err(format!("配乐文件不存在：{}", sound.display()));
     }
-    let _ = status.send(Feedback::Status("正在准备工程运行程序".into()));
+    report(Phase::Build);
+    note("准备工程运行程序");
     // 离线摄影运行正式游戏进程，不需要 DX 热补丁工具链。
     let prepared = prepare_game_with_backend(
         &project,
@@ -136,22 +144,23 @@ pub(super) fn export(
     if let Some(scene) = &job.scene {
         command.env("EDITOR_SAVED_PLAY_SCENE", scene);
     }
-    let _ = status.send(Feedback::Status("正在游戏场景中逐帧摄影".into()));
+    report(Phase::Load);
+    note("启动拍摄场景，等待摄影回执");
     let reader_control = control.clone();
     let unsupported = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let old = unsupported.clone();
-    let frame_status = status.clone();
+    let frame_progress = report.clone();
+    let runtime_log = log.clone();
     let child = build_process::run(&command, control, None, move |file| {
         let mut protocol = false;
-        for line in BufReader::new(file).lines() {
+        let reader = LogReader::new(file, runtime_log, LogSource::Stdout);
+        for line in BufReader::new(reader).lines() {
             let line = line.map_err(|e| e.to_string())?;
-            if let Some(progress) = line.strip_prefix("FEATHRISE_MOVIE_FRAMES ") {
-                let _ = frame_status.send(Feedback::Status(format!(
-                    "正在游戏场景中摄影 · {progress} 帧"
-                )));
-            }
             if line.trim() == format!("FEATHRISE_MOVIE_PROTOCOL={PROTOCOL}") {
                 protocol = true
+            }
+            if protocol && let Some((frames, total)) = capture_frames(&line) {
+                frame_progress(Phase::Capture { frames, total });
             }
             if line.starts_with("NEW_EDITOR_SAVED_GAME_START ") && !protocol {
                 old.store(true, std::sync::atomic::Ordering::Release);
@@ -169,7 +178,8 @@ pub(super) fn export(
     let receipt: MovieReceipt = serde_json::from_slice(&result).map_err(|e| e.to_string())?;
     if let Some(error) = receipt.error {
         if let Some(choice) = receipt.choice {
-            let _ = status.send(Feedback::Choice(choice));
+            note("等待作者选择本次影片的对白分支");
+            return Ok(ExportResult::Choice(choice));
         }
         return Err(error);
     }
@@ -180,12 +190,11 @@ pub(super) fn export(
     {
         return Err(format!("摄影回执不完整：{}", child.stderr));
     }
+    report(Phase::Encode { frames: 0, total: receipt.frames });
+    note(&format!("摄影完成，收到 {} 帧，开始 H.264 编码", receipt.frames));
     let staging = Directory::create(parent)?;
     let encoded = staging.0.join("movie.mp4");
-    let _ = status.send(Feedback::Status(format!(
-        "正在编码 {} 帧 H.264 视频",
-        receipt.frames
-    )));
+    let encode_progress = report.clone();
     encode(
         &ffmpeg,
         &frames,
@@ -194,12 +203,50 @@ pub(super) fn export(
         receipt.frames,
         options.sound.as_deref(),
         control,
+        move |frames| encode_progress(Phase::Encode { frames, total: receipt.frames }),
     )?;
     control.check()?;
+    report(Phase::Publish);
+    note("编码帧数已核对，正在写入 MP4");
     feathrise_editor_assets::files::publish_staged_file(&encoded, &output, options.replace)
         .map_err(|e| format!("发布 {} 失败：{e}", output.display()))?;
-    Ok(output)
+    note("宣传片 MP4 已写入");
+    Ok(ExportResult::Written { path: output, frames: receipt.frames })
 }
+
+fn capture_frames(line: &str) -> Option<(u64, u64)> {
+    let (frames, total) = line.strip_prefix("FEATHRISE_MOVIE_FRAMES ")?.split_once('/')?;
+    let frames = frames.trim().parse::<u64>().ok()?;
+    let total = total.trim().parse::<u64>().ok()?;
+    (total != 0 && frames <= total).then_some((frames, total))
+}
+
+#[derive(Default)]
+struct EncodeReceipt {
+    frames: Option<u64>,
+    ended: bool,
+}
+
+fn read_encode_progress(
+    reader: impl BufRead,
+    count: u64,
+    mut report: impl FnMut(u64),
+) -> Result<EncodeReceipt, String> {
+    let mut receipt = EncodeReceipt::default();
+    for line in reader.lines() {
+        let line = line.map_err(|error| error.to_string())?;
+        if let Some(frames) = line.strip_prefix("frame=") {
+            receipt.frames = frames.trim().parse().ok();
+            if let Some(frames) = receipt.frames.filter(|&frames| frames <= count) {
+                report(frames);
+            }
+        } else if line == "progress=end" {
+            receipt.ended = true;
+        }
+    }
+    Ok(receipt)
+}
+
 fn encode(
     ffmpeg: &Path,
     frames: &Path,
@@ -208,6 +255,7 @@ fn encode(
     count: u64,
     sound: Option<&Path>,
     control: &BuildControl,
+    report: impl Fn(u64) + Send + 'static,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.args([
@@ -245,17 +293,15 @@ fn encode(
         "mp4",
     ])
     .arg(output);
-    let result = build_process::run(&cmd, control, None, build_process::read_diagnostics)?;
+    // FFmpeg 的 stdout 已是进度协议，沿用原管道边读边报告，完成仍须核对最后一批回执。
+    let result = build_process::run(&cmd, control, None, move |file| {
+        read_encode_progress(BufReader::new(file), count, report)
+    })?;
     if result.exit_code != 0 {
         return Err(format!("FFmpeg 编码失败：{}", result.stderr));
     }
-    let actual = result
-        .stdout
-        .lines()
-        .filter_map(|l| l.strip_prefix("frame="))
-        .last()
-        .and_then(|s| s.trim().parse::<u64>().ok());
-    if actual != Some(count) || !result.stdout.lines().any(|l| l.trim() == "progress=end") {
+    let actual = result.stdout.frames;
+    if actual != Some(count) || !result.stdout.ended {
         return Err(format!(
             "FFmpeg 实际编码 {actual:?} 帧，摄影回执要求 {count} 帧"
         ));

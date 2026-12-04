@@ -160,6 +160,7 @@ fn check_build_slot(failed: bool, control: &BuildControl) -> Result<(), String> 
 
 fn acquire_build_slot(control: &BuildControl) -> Result<BuildSlotGuard<'static, '_>, String> {
     let slot = BUILD_SLOT.get_or_init(|| Mutex::new(false));
+    let mut waiting = false;
     loop {
         control.check()?;
         match slot.try_lock() {
@@ -167,7 +168,15 @@ fn acquire_build_slot(control: &BuildControl) -> Result<BuildSlotGuard<'static, 
                 check_build_slot(*failed, control)?;
                 return Ok(BuildSlotGuard { failed, control });
             }
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if !waiting {
+                    waiting = true;
+                    if let Some(log) = control.log_sink() {
+                        log.task_message("等待编辑器内其他工程构建结束");
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
             Err(std::sync::TryLockError::Poisoned(_)) => return Err("后台构建槽异常，拒绝并行启动第二次 Cargo".into()),
         }
     }

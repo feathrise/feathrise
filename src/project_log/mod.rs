@@ -24,9 +24,10 @@ mod ui_tests;
 #[cfg(test)]
 pub(crate) mod gpu_tests;
 
-pub(crate) use resources::{ProjectLogChannel, ProjectLogState};
+pub(crate) use resources::{ProjectLogChannel, ProjectLogState, RecentLine};
 pub(crate) use stream::{LogDecoder, LogReader, ProjectLogSink};
 pub(crate) use types::{LogSource, LogTaskKind};
+pub(crate) use views::LogViews;
 
 /// 显式验收只观察本次生产日志与实际排版，不注入输出或制造成功状态。
 #[cfg(feature = "validation")]

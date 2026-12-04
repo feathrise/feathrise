@@ -188,9 +188,13 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         return Err("演出设置的真实操作或截图证据缺失".into());
     }
     let export = fs::read(work.join("cinematic-export.png")).map_err(|e| e.to_string())?;
+    let export_failure = fs::read(work.join("cinematic-export-failure.png")).map_err(|e| e.to_string())?;
     if proof["reopen"]["export_input_checked"] != true
         || proof["reopen"]["export_screenshot"]["sha256"] != sha256(&export)
         || !export.starts_with(b"\x89PNG\r\n\x1a\n")
+        || proof["reopen"]["export_failure_verified"] != true
+        || proof["reopen"]["export_failure_screenshot"]["sha256"] != sha256(&export_failure)
+        || !export_failure.starts_with(b"\x89PNG\r\n\x1a\n")
         || root.join("交付验收.mp4").exists()
     {
         return Err("视频面板截图、输入校验或失败后输出保护不符".into());
