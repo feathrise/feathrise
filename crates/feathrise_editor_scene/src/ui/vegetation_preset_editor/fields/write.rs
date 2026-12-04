@@ -202,22 +202,20 @@ fn commit_blade_motion(
     let VegetationPresetRuntime::Blade { motion, .. } = runtime else {
         return Err("当前预设不是数据 Blade".to_owned());
     };
-    let BladePresetMotion::WaterFlow {
-        direction,
-        speed,
-        tip_strength,
-        spatial_scale,
-    } = motion
-    else {
-        return Err("世界风模式没有水流标量".to_owned());
-    };
-    let parsed = parse_f32(value, "水流参数")?;
-    match field {
-        BladeMotionField::DirectionX => direction[0] = parsed,
-        BladeMotionField::DirectionZ => direction[1] = parsed,
-        BladeMotionField::Speed => *speed = parsed,
-        BladeMotionField::TipStrength => *tip_strength = parsed,
-        BladeMotionField::SpatialScale => *spatial_scale = parsed,
+    let parsed = parse_f32(value, "运动参数")?;
+    match (motion, field) {
+        (BladePresetMotion::Wind { swing_speed, .. }, BladeMotionField::SwingSpeed) => {
+            *swing_speed = parsed;
+        }
+        (BladePresetMotion::Wind { max_tip_displacement, .. }, BladeMotionField::MaxTipDisplacementCm) => {
+            *max_tip_displacement = parsed / 100.0; // 厘米输入只在表单边界换算一次。
+        }
+        (BladePresetMotion::WaterFlow { direction, .. }, BladeMotionField::DirectionX) => direction[0] = parsed,
+        (BladePresetMotion::WaterFlow { direction, .. }, BladeMotionField::DirectionZ) => direction[1] = parsed,
+        (BladePresetMotion::WaterFlow { speed, .. }, BladeMotionField::Speed) => *speed = parsed,
+        (BladePresetMotion::WaterFlow { tip_strength, .. }, BladeMotionField::TipStrength) => *tip_strength = parsed,
+        (BladePresetMotion::WaterFlow { spatial_scale, .. }, BladeMotionField::SpatialScale) => *spatial_scale = parsed,
+        _ => return Err("当前运动方式没有该字段".to_owned()),
     }
     Ok(())
 }
@@ -297,13 +295,13 @@ fn commit_mesh_part(
             part.wind
                 .as_mut()
                 .ok_or_else(|| "当前部件未启用风".to_owned())?
-                .strength = parse_f32(value, "风强度")?
+                .strength = parse_f32(value, "弯曲幅度倍率")?
         }
         MeshPartField::WindFrequency => {
             part.wind
                 .as_mut()
                 .ok_or_else(|| "当前部件未启用风".to_owned())?
-                .frequency = parse_f32(value, "风频率")?
+                .frequency = parse_f32(value, "摆动速度倍率")?
         }
     }
     Ok(())

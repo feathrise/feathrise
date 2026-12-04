@@ -185,7 +185,7 @@ pub(super) fn spawn_view(
     }
 }
 
-/// 风/水流驱动和水流标量。
+/// 风或水流驱动，由全部距离档共用。
 pub(super) fn spawn_motion(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -199,7 +199,7 @@ pub(super) fn spawn_motion(
         parent,
         font,
         "Blade 运动",
-        "普通草响应世界风；水草可使用独立水流波形",
+        "随风预设的速度和满风摆幅适用于全部距离档",
     );
     spawn_readonly(parent, font, "当前驱动", motion_name(motion));
     spawn_action_row(
@@ -207,22 +207,27 @@ pub(super) fn spawn_motion(
         font,
         &[("切换风 / 水流", PresetEditorAction::ToggleMotion, 150.0)],
     );
-    if matches!(motion, BladePresetMotion::WaterFlow { .. }) {
-        for (label, field) in [
+    let fields: &[(&str, BladeMotionField)] = match motion {
+        BladePresetMotion::Wind { .. } => &[
+            ("摆动速度倍率", BladeMotionField::SwingSpeed),
+            ("草尖最大摆幅/cm", BladeMotionField::MaxTipDisplacementCm),
+        ],
+        BladePresetMotion::WaterFlow { .. } => &[
             ("水流方向 X", BladeMotionField::DirectionX),
             ("水流方向 Z", BladeMotionField::DirectionZ),
             ("动画速度倍率", BladeMotionField::Speed),
             ("草尖位移/m", BladeMotionField::TipStrength),
             ("空间频率倍率", BladeMotionField::SpatialScale),
-        ] {
-            spawn_field(
-                parent,
-                font,
-                &draft.descriptor,
-                label,
-                PresetField::BladeMotion(field),
-            );
-        }
+        ],
+    };
+    for &(label, field) in fields {
+        spawn_field(
+            parent,
+            font,
+            &draft.descriptor,
+            label,
+            PresetField::BladeMotion(field),
+        );
     }
 }
 
@@ -349,7 +354,7 @@ fn ultra_budget_name(value: BladePresetUltraLodBudget) -> &'static str {
 
 fn motion_name(value: &BladePresetMotion) -> &'static str {
     match value {
-        BladePresetMotion::Wind => "世界统一风 + 近场交互",
+        BladePresetMotion::Wind { .. } => "世界统一风 + 近场交互",
         BladePresetMotion::WaterFlow { .. } => "独立水平水流 + 近场交互",
     }
 }

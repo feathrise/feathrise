@@ -190,8 +190,8 @@ pub(super) fn spawn_part(
             for (label, field_name) in [
                 ("风根高度/m", MeshPartField::WindRootHeight),
                 ("风梢高度/m", MeshPartField::WindTipHeight),
-                ("风强度倍率", MeshPartField::WindStrength),
-                ("风频率倍率", MeshPartField::WindFrequency),
+                ("弯曲幅度倍率", MeshPartField::WindStrength),
+                ("摆动速度倍率", MeshPartField::WindFrequency),
             ] {
                 spawn_field(parent, font, &draft.descriptor, label, field(field_name));
             }

@@ -788,6 +788,68 @@ fn shared_save_dispatches_only_to_the_active_vegetation_tab() {
 }
 
 #[test]
+fn blade_wind_inputs_commit_speed_and_centimeters_to_the_same_preset() {
+    let (mut app, _) = page(
+        760.0,
+        1.0,
+        1.0,
+        state(true, PresetEditorSection::BladeMotion, true),
+    );
+    enable_input(&mut app);
+    press(&mut app, PresetEditorAction::ToggleMotion);
+    let state = app
+        .world_mut()
+        .remove_resource::<VegetationPresetEditorState>()
+        .unwrap();
+    assert!(matches!(
+        &state.active_draft().unwrap().descriptor.runtime,
+        VegetationPresetRuntime::Blade {
+            motion: BladePresetMotion::Wind { .. },
+            ..
+        }
+    ));
+
+    // 布局夹具只在启动时构建表单，将切换后的草稿交回同一构建入口生成随风控件。
+    let (mut app, _) = page(760.0, 1.0, 1.0, state);
+    enable_input(&mut app);
+
+    for (field, value) in [
+        (BladeMotionField::SwingSpeed, 1.75),
+        (BladeMotionField::MaxTipDisplacementCm, 19.0),
+    ] {
+        let world = app.world_mut();
+        let input = world
+            .query_filtered::<(Entity, &PresetNumericField), With<NumericInputConfig>>()
+            .iter(world)
+            .find_map(|(entity, marker)| (marker.0 == PresetField::BladeMotion(field)).then_some(entity))
+            .expect("随风字段必须使用公共数值框");
+        world.write_message(NumericInputCommitted {
+            entity: input,
+            value: NumericValue::F32(value),
+            outcome: NumericInputCommitOutcome::Accepted,
+            source: NumericInputCommitSource::Text,
+            changed: true,
+            edited: true,
+        });
+        app.update();
+    }
+
+    let state = app.world().resource::<VegetationPresetEditorState>();
+    let draft = state.active_draft().unwrap();
+    let VegetationPresetRuntime::Blade { motion, .. } = &draft.descriptor.runtime else {
+        unreachable!();
+    };
+    assert_eq!(
+        *motion,
+        BladePresetMotion::Wind {
+            swing_speed: 1.75,
+            max_tip_displacement: 0.19,
+        },
+    );
+    assert!(draft.dirty());
+}
+
+#[test]
 fn numeric_rejection_keeps_the_draft_and_navigation_flushes_latest_official_name() {
     let (mut app, _) = page(
         760.0,

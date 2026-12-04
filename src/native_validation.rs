@@ -699,13 +699,14 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             serde_json::from_value(environment["local_simulation"].clone()).map_err(|error| error.to_string())?;
         if (simulation.hour - 6.0).abs() > 0.03 || simulation.month != 9 || !simulation.paused
             || simulation.weather_mode_index != 3 || (simulation.weather_transition - 0.5).abs() > 0.01
-            || (simulation.grass_wind_tip_strength - 0.35).abs() > 0.001
+            || simulation.wind_grade != Some(12.34)
             || (local_simulation.hour - 18.0).abs() > 0.03
-            || local_simulation.grass_wind_tip_strength.abs() > 0.001
+            || local_simulation.wind_grade != Some(0.0)
             || environment["inherited_default_verified"] != true
             || environment["shared_controls_hidden"] != true
             || environment["runtime_adopted"] != true
             || environment["local_zero_wind_adopted"] != true
+            || environment["follow_weather_adopted"] != true
             || environment["undo_redo_verified"] != true
             || environment["local_restored"] != true
             || environment["drag_save_verified"] != true
@@ -820,7 +821,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             .and_then(|nodes| nodes.iter().find(|node| node["extras"]["feathrise_id"].as_str() == Some(id)))
             .ok_or("主 GLB 未保存本轮局部风区节点")?;
         let parameters = &node["extras"]["feathrise_wind_zone"];
-        if parameters["strength"] != wind["strength"] || parameters["edge_fade"] != wind["edge_fade"]
+        if parameters["wind_grade"] != wind["wind_grade"] || parameters["edge_fade"] != wind["edge_fade"]
             || !same_wind_zone_pose(node, wind) || node.get("mesh").is_some()
         {
             return Err(format!("局部风区的落盘参数或节点变换不符：{node}"));
@@ -834,7 +835,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let restored = &document["reopened_source_node"]["reopened_wind_zone"];
         if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
             || restored["id"].as_str() != Some(id)
-            || restored["strength"] != wind["strength"] || restored["edge_fade"] != wind["edge_fade"]
+            || restored["wind_grade"] != wind["wind_grade"] || restored["edge_fade"] != wind["edge_fade"]
             || !same_wind_zone_pose(restored, wind)
             || fs::read(&glb_path).map_err(|error| error.to_string())? != saved
         {

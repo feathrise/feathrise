@@ -432,7 +432,7 @@ pub(in crate::ui) fn environment_page() -> impl Scene {
             @library_environment()--
             // 全局方案与独立场景编辑同一组持久参数；共享来源只在上方显示有效值。
             ~{LibraryPanel::Simulation} ~{library::column(Display::None)} Children [
-                @crate::ui::context_help::section_header("时间、天气与草尖摆幅", "参数随当前环境方案保存。引用或继承全局方案的场景统一使用方案配置，制作场景独立副本后可单独修改。")--
+                @crate::ui::context_help::section_header("时间、天气与背景风", "参数随当前环境方案保存。背景风可随天气变化，也可设为 0.00～20.00 级。制作场景独立副本后可单独修改。")--
                 WorldEnvironmentControlsSlot ~{library::column(Display::Flex)}
             ]
         ]

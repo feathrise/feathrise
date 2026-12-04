@@ -36,9 +36,11 @@ pub(crate) struct WeatherPreviewSliderLabel;
 pub(crate) struct WeatherRegionLabel;
 #[derive(Component, Default)]
 pub(crate) struct WeatherApplyImmediateButton;
-#[derive(Component, Default)] // 仅调整当前环境方案的晴天草尖基准摆幅。
-pub(crate) struct GrassWindSlider;
-#[derive(Component, Default)] // 手柄只显示方案基准的厘米档位。
-pub(crate) struct GrassWindSliderThumb;
-#[derive(Component, Default)] // 标签回显方案保存的基准摆幅而非天气风速。
-pub(crate) struct GrassWindSliderLabel;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackgroundWindMode { Weather, Custom }
+#[derive(Component)]
+pub(crate) struct BackgroundWindGradeInput;
+#[derive(Component)]
+pub(crate) struct BackgroundWeatherWindRow;
+#[derive(Component)]
+pub(crate) struct BackgroundWeatherWindLabel;

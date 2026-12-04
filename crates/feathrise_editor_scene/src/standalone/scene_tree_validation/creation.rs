@@ -286,7 +286,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
                     if case.light_kind().is_some_and(|kind| kind.matches(&record.asset_target))
                     && record.translation == (world.resource::<SceneEditorViewportState>().scene_center + Vec3::Y * 2.0).to_array()),
                 NewWindZone => matches!(session.undo.last(), Some(EditorCommand::PlacementAdded(record))
-                    if crate::authoring::wind_zones::parameters(&record.asset_target) == Some((1.0, 1.0))
+                    if crate::authoring::wind_zones::parameters(&record.asset_target) == Some((crate::authoring::wind_zones::DEFAULT_WIND_GRADE, 1.0))
                     && record.scale == crate::authoring::wind_zones::DEFAULT_SIZE),
                 NewSourceCuboid => {
                     // 用原夹具已有偏移的引用，确认写入的是文件坐标而非场景位置。

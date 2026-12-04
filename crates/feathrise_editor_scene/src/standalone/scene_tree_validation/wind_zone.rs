@@ -25,7 +25,7 @@ const POSE: &[(Field, f32)] = &[
     (Field::TranslationX, 0.0), (Field::TranslationY, 1.75), (Field::RotationY, YAW),
     (Field::ScaleX, WIDTH), (Field::ScaleY, HEIGHT), (Field::ScaleZ, DEPTH),
 ];
-const STRENGTH: f32 = 0.75;
+const WIND_GRADE: f32 = 16.25;
 const EDGE_FADE: f32 = 1.75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: 
                     .find_map(|(entity, candidate, layout)| (*candidate == field && !layout.is_empty()).then_some(entity));
                 (entity, value)
             } else if index == POSE.len() {
-                (wind_zone_input_button_for_validation(world, WindZoneField::Strength), STRENGTH)
+                (wind_zone_input_button_for_validation(world, WindZoneField::WindGrade), WIND_GRADE)
             } else {
                 (wind_zone_input_button_for_validation(world, WindZoneField::EdgeFade), EDGE_FADE)
             };
@@ -85,7 +85,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: 
             if world.resource::<ActiveNumericInput>().entity != Some(entity) {
                 return Err("局部风区数值框没有取得文本焦点".into());
             }
-            let text = if index == POSE.len() { STRENGTH } else { EDGE_FADE }.to_string();
+            let text = if index == POSE.len() { WIND_GRADE } else { EDGE_FADE }.to_string();
             key(world, KeyCode::Digit0, Key::Character(text.clone().into()), Some(text))?;
             Step::CommitParameter(index)
         }
@@ -104,11 +104,11 @@ pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: 
             }
             let zone = record(world).ok_or("风区草稿消失")?;
             let fade = if *step == Step::Undo { 1.0 } else { EDGE_FADE };
-            if wind_zones::parameters(&zone.asset_target) != Some((STRENGTH, fade))
+            if wind_zones::parameters(&zone.asset_target) != Some((WIND_GRADE, fade))
                 || zone.translation[0] != 0.0 || zone.translation[1] != 1.75
                 || zone.scale != [WIDTH, HEIGHT, DEPTH] || (zone.yaw_degrees - YAW).abs() > 0.001
             {
-                return Err("风区的变换、风力或过渡宽度未随编辑与撤销更新".into());
+                return Err("风区的变换、风级或过渡宽度未随编辑与撤销更新".into());
             }
             match *step {
                 Step::Applied(_) => { press(world, EditorAction::Undo, pulse)?; Step::Undo }
@@ -170,18 +170,10 @@ pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: 
     Ok(false)
 }
 
-// 旧公开 SDK 可以编译完整验收入口，新 SDK 才能证明实际风区已发布到植被风场。
-#[allow(dead_code)]
-trait LegacyWindZoneValidation {
-    fn has_adopted_wind_zone(&self, _: &World, _: Entity) -> bool { false }
-}
-
-impl LegacyWindZoneValidation for ScenePlacementInstance {}
-
 pub(super) fn adopted(world: &mut World) -> Option<Value> {
     let record = record(world)?;
     let id = record.id.clone();
-    let (strength, edge_fade) = wind_zones::parameters(&record.asset_target)?;
+    let (wind_grade, edge_fade) = wind_zones::parameters(&record.asset_target)?;
     let (translation, rotation, scale) = (record.translation, record.rotation(), record.scale);
     // 等待真实场景的摆放根和已原子采用的植被风区索引。索引修订是各世界自己的时序。
     world.query::<(Entity, &ScenePlacementInstance, &GlobalTransform)>().iter(world)
@@ -192,5 +184,5 @@ pub(super) fn adopted(world: &mut World) -> Option<Value> {
                 && orientation.dot(rotation).abs() > 0.99999 && size.abs_diff_eq(Vec3::from_array(scale), 0.0001)
         })?;
     Some(json!({"id":id, "translation":translation, "rotation":rotation.to_array(),
-        "scale":scale, "strength":strength, "edge_fade":edge_fade}))
+        "scale":scale, "wind_grade":wind_grade, "edge_fade":edge_fade}))
 }

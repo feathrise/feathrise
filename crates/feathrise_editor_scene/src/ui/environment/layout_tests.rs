@@ -30,7 +30,7 @@ fn day_and_night_rgb_channels_share_one_row_without_replacing_numeric_roots() {
         }
     }
     let world = app.world_mut();
-    assert_eq!(world.query_filtered::<Entity, With<NumericInputRoot>>().iter(world).count(), 28);
+    assert_eq!(world.query_filtered::<Entity, With<NumericInputRoot>>().iter(world).count(), 29);
 }
 
 #[test]
@@ -51,11 +51,14 @@ fn environment_reflow_preserves_numeric_roots_and_active_buffer() {
         .resource_mut::<GlobalEnvironmentAuthoringState>()
         .load_error = Some("全局环境来源错误：请检查完整中文资源路径。".repeat(12));
     app.world_mut().resource_mut::<EnvironmentPageState>().page = EnvironmentPage::Library;
+    let mut global = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
+    let profile = global.selected_environment_id.clone().unwrap();
+    global.draft.library.profiles_mut().get_mut(&profile).unwrap().appearance.simulation.wind_grade = Some(12.34);
     settle(&mut app);
     let world = app.world_mut();
     let fields = world.query_filtered::<(Entity, &NumericInputConfig, &NumericInputValue), With<NumericInputRoot>>()
         .iter(world).map(|(entity, config, value)| (entity, *config, *value)).collect::<Vec<_>>();
-    assert_eq!(fields.len(), 28);
+    assert_eq!(fields.len(), 29);
     let slot = world
         .query::<(Entity, &CelestialNumericInputSlot)>()
         .iter(world)
@@ -101,7 +104,8 @@ fn environment_reflow_preserves_numeric_roots_and_active_buffer() {
                     let computed = world.get::<ComputedNode>(*entity).unwrap();
                     let slot = world.get::<ChildOf>(*entity).unwrap().parent();
                     let celestial = world.get::<CelestialNumericInputSlot>(slot);
-                    if world.get::<GlobalEnvironmentNumericInputSlot>(slot).is_none()
+                    if world.get::<BackgroundWindGradeInput>(*entity).is_none()
+                        && world.get::<GlobalEnvironmentNumericInputSlot>(slot).is_none()
                         && celestial.is_none_or(|input| input.0.scope == CelestialNumericScope::Scene)
                     {
                         assert_eq!(computed.size(), Vec2::ZERO); // 页签只隐藏场景根，保留同一实体和输入快照。
@@ -136,7 +140,7 @@ fn environment_reflow_preserves_numeric_roots_and_active_buffer() {
                     .filter(|(_, _, node)| node.height == px(SliderVisual::default().track_height))
                     .map(|(entity, _, _)| entity)
                     .collect::<Vec<_>>();
-                assert_eq!(tracks.len(), 5);
+                assert_eq!(tracks.len(), 4);
                 for entity in tracks {
                     assert_eq!(world.get::<Node>(entity).unwrap().width, percent(100));
                     let computed = world.get::<ComputedNode>(entity).unwrap();
@@ -163,7 +167,7 @@ fn environment_reflow_preserves_numeric_roots_and_active_buffer() {
                         .query_filtered::<Entity, With<NumericInputRoot>>()
                         .iter(world)
                         .count(),
-                    28
+                    29
                 );
             }
         }
@@ -192,7 +196,7 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
     assert_eq!(summary.2.linebreak, bevy::text::LineBreak::AnyCharacter);
     assert!(summary.1.size().x > 0.0 && summary.1.size().x <= 261.0);
     assert!(summary.1.size().y >= feathrise_editor_ui::metrics::FONT_HINT * 6.0);
-    assert!(summary.3.as_str().contains("晴天草尖基准")); // 窄栏的继承摘要自然增高，仍由原单滚动宿主访问。
+    assert!(summary.3.as_str().contains("背景风  随天气")); // 窄栏的继承摘要仍由原单滚动宿主访问。
     let y = |world: &mut World, label: &str| {
         let entity = world
             .query::<(Entity, &Text)>()
@@ -213,7 +217,7 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
     settle(&mut app);
     let world = app.world_mut();
     assert!(y(world, "全局环境库") < y(world, "全局方案"));
-    assert!(y(world, "全局方案") < y(world, "时间、天气与草尖摆幅"));
+    assert!(y(world, "全局方案") < y(world, "时间、天气与背景风"));
     assert!(world.get::<ComputedNode>(debug).unwrap().size().y > 0.0);
     let host_width = world.get::<ComputedNode>(host).unwrap().size().x;
     let visible_tracks = world.query::<(&ComputedNode, &bevy::ui::RelativeCursorPosition, &Node)>()
@@ -221,7 +225,7 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
         .filter(|(computed, _, node)| node.height == px(SliderVisual::default().track_height)
             && (180.0..=host_width + 1.1).contains(&computed.size().x))
         .count();
-    assert_eq!(visible_tracks, 5);
+    assert_eq!(visible_tracks, 4);
 
     app.world_mut().resource_mut::<EnvironmentPageState>().page = EnvironmentPage::Library;
     settle(&mut app);
@@ -261,7 +265,7 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
                 .query_filtered::<Entity, With<NumericInputRoot>>()
                 .iter(world)
                 .count(),
-            28
+            29
         );
     }
     assert_eq!(author(&app), before);

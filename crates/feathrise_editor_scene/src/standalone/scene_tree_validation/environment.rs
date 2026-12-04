@@ -1,29 +1,31 @@
 //! 自有工程环境验收。原控件修改全局和独立配方，引用与保存仍交给生产事务。
 
 use bevy::{input::{ButtonState, keyboard::Key}, prelude::*, tasks::futures::check_ready, ui::RelativeCursorPosition};
-use feathrise_atmosphere::{WeatherDebugOverride, WorldClock};
-use feathrise_environment::vegetation::blade::GpuBladeInteraction;
+use feathrise_atmosphere::{WeatherDebugOverride, WeatherOutput, WorldClock};
+use feathrise_editor_ui::{ActiveNumericInput, NumericInputDisabled, NumericInputFieldButton};
+use feathrise_environment::vegetation::wind::LocalWindWeather;
 use feathrise_scene_content::{
     ActiveEnvironmentSimulation, DEFAULT_ENVIRONMENT_PROFILE_ID, EnvironmentSimulation, SceneEnvironmentSource, SceneId,
-    WorldEnvironmentRegistry, resolve_scene_environment,
+    WorldEnvironmentRegistry, resolve_scene_environment, wind_grade_strength,
 };
 use serde_json::{Value, json};
 
-use super::{StartupScreenshot, click_control, named_button, pointer_context, request_screenshot, ui_visible};
+use super::{StartupScreenshot, click_control, key, named_button, pointer_context, request_screenshot, ui_visible};
 use crate::{
     authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState},
-    standalone::validation_fixture::key_state,
+    standalone::{scene_format_validation::action_button, validation_fixture::key_state},
+    types::EditorAction,
     ui::file_manager_validation::{mouse, move_cursor, pointer_click},
-    world_environment_controls::WorldEnvironmentControlsSlot,
+    world_environment_controls::{BackgroundWindGradeInput, WorldEnvironmentControlsSlot},
 };
 
 const SCREENSHOT: &str = "scene-tree-environment.png";
 const LOCAL_SCREENSHOT: &str = "scene-tree-environment-local.png";
-const GLOBAL_SLIDERS: [(&str, f32); 5] = [
+const GLOBAL_WIND_GRADE: f32 = 12.34;
+const GLOBAL_SLIDERS: [(&str, f32); 4] = [
     ("起始时间", 0.25), ("起始月份", 0.75), ("天气模式", 0.6),
-    ("过渡进度", 0.5), ("草尖摆幅", 1.0),
+    ("过渡进度", 0.5),
 ];
-const LOCAL_SLIDERS: [(&str, f32); 2] = [("起始时间", 0.75), ("草尖摆幅", 0.0)];
 
 pub(in crate::standalone) fn enabled() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("environment")
@@ -32,17 +34,17 @@ pub(in crate::standalone) fn enabled() -> bool {
 fn global_matches(value: &EnvironmentSimulation) -> bool {
     (value.hour - 6.0).abs() < 0.03 && value.month == 9 && value.day == 15 && value.paused
         && value.weather_mode_index == 3 && (value.weather_transition - 0.5).abs() < 0.01
-        && (value.grass_wind_tip_strength - 0.35).abs() < 0.001
+        && value.wind_grade == Some(GLOBAL_WIND_GRADE)
 }
 
 fn local_matches(value: &EnvironmentSimulation) -> bool {
     (value.hour - 18.0).abs() < 0.03 && value.month == 9 && value.day == 15 && value.paused
         && value.weather_mode_index == 3 && (value.weather_transition - 0.5).abs() < 0.01
-        && value.grass_wind_tip_strength.abs() < 0.001
+        && value.wind_grade == Some(0.0)
 }
 
 fn runtime_matches(world: &World, value: &EnvironmentSimulation) -> bool {
-    // 解析结果之外再读正式消费者；暂停时刻可稳定核对，零摆幅必须抵达GPU风参数。
+    // 解析结果之外再读实际天气和供草、网格植被采样的共享背景风。
     world.get_resource::<ActiveEnvironmentSimulation>()
         .is_some_and(|active| active.configuration.as_ref() == Some(value))
         && world.get_resource::<WorldClock>().is_some_and(|clock|
@@ -51,9 +53,11 @@ fn runtime_matches(world: &World, value: &EnvironmentSimulation) -> bool {
         && world.get_resource::<WeatherDebugOverride>().is_some_and(|weather|
             weather.mode_index() == usize::from(value.weather_mode_index)
                 && (weather.preview() - value.weather_transition).abs() < 0.01)
-        && (value.grass_wind_tip_strength != 0.0
-            || world.get_resource::<GpuBladeInteraction>()
-                .is_some_and(|wind| wind.wind_tip_strength() == 0.0))
+        && world.get_resource::<WeatherOutput>().is_some_and(|weather| {
+            value.wind_grade.map_or(weather.wind_grade > 0.0, |grade| weather.wind_grade == grade)
+                && world.get_resource::<LocalWindWeather>()
+                    .is_some_and(|wind| wind.strength == wind_grade_strength(weather.wind_grade))
+        })
 }
 
 fn controls_hidden(world: &mut World) -> bool {
@@ -98,8 +102,9 @@ pub(in crate::standalone) struct Step { phase: Phase, frame: u8, button: Option<
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    Tool, Library, Create, SetDefault, Pause, Global(usize), GlobalDone, Scene, Choose,
-    Bind, Shared, MakeLocal, LocalCopy, Local(usize), DragSave(DragSave), UndoLocal, UndoneLocal, RedoLocal, LocalDone,
+    Tool, Library, Create, SetDefault, Pause, Global(usize), GlobalWeather, GlobalCustom, GlobalDone, Scene, Choose,
+    Bind, Shared, MakeLocal, LocalCopy, DragSave(DragSave), FollowLocal, FollowingLocal, RestoreCustom, RestoredCustom,
+    WindInput(bool), WindType(bool, Entity), WindCommit(bool, usize), WindApplied(bool, usize), UndoLocal, UndoneLocal, RedoLocal, LocalDone,
     LocalScreenshot, Inherit, Default, RestoreLocal, RestoredLocal, InheritAgain, DefaultAgain,
     ChooseAgain, BindAgain, Capture, Screenshot,
 }
@@ -173,14 +178,23 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             return Ok(None);
         }
         Phase::Global(index) => {
-            if index == GLOBAL_SLIDERS.len() { step.next(Phase::GlobalDone); }
+            if index == GLOBAL_SLIDERS.len() { step.next(Phase::GlobalWeather); }
             else { slider(world, step, GLOBAL_SLIDERS[index], Phase::Global(index + 1))?; }
             return Ok(None);
         }
+        Phase::GlobalWeather => {
+            let Some((id, _)) = expected.as_ref() else { return Ok(None); };
+            if !profile_simulation(world, id).is_some_and(|value| value.wind_grade.is_none()
+                && global_matches(&EnvironmentSimulation { wind_grade: Some(GLOBAL_WIND_GRADE), ..value }))
+            { return Err("新建方案未默认随天气，或原时间和天气滑块未写入方案".into()); }
+            step.next(Phase::GlobalCustom);
+            return Ok(None);
+        }
+        Phase::GlobalCustom => ("自定义", Phase::WindInput(false)),
         Phase::GlobalDone => {
             let Some((id, _)) = expected.as_ref() else { return Ok(None); };
             if !profile_simulation(world, id).as_ref().is_some_and(global_matches) {
-                return Err("原滑块未将时间、月份、天气、过渡和草尖摆幅写入全局方案".into());
+                return Err("没有将时间、天气与精确背景风级写入全局方案".into());
             }
             step.next(Phase::Scene);
             return Ok(None);
@@ -214,39 +228,88 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                 draft.manifest.environment.source == SceneEnvironmentSource::Local);
             if !local { return Ok(None); }
             if !scene_simulation(world).as_ref().is_some_and(global_matches) {
-                return Err("制作场景独立副本没有复制全局时间、天气和草尖摆幅".into());
+                return Err("制作场景独立副本没有复制全局时间、天气和背景风级".into());
             }
-            step.next(Phase::Local(0));
-            return Ok(None);
-        }
-        Phase::Local(index) => {
-            if index == LOCAL_SLIDERS.len() { step.next(Phase::UndoLocal); }
-            else if index == 0 {
-                let session = world.resource::<EditorAuthoringSession>();
-                let probe = DragSave { frame: 0, save_before: session.successful_save_sequence,
-                    revision_before: session.revision, undo_before: session.undo.len() };
-                step.next(Phase::DragSave(probe));
-            }
-            else { slider(world, step, LOCAL_SLIDERS[index], Phase::Local(index + 1))?; }
+            let session = world.resource::<EditorAuthoringSession>();
+            step.next(Phase::DragSave(DragSave { frame: 0, save_before: session.successful_save_sequence,
+                revision_before: session.revision, undo_before: session.undo.len() }));
             return Ok(None);
         }
         Phase::DragSave(mut probe) => {
-            if drag_save(world, &mut probe)? { step.next(Phase::Local(1)); }
+            if drag_save(world, &mut probe)? { step.next(Phase::FollowLocal); }
             else { step.phase = Phase::DragSave(probe); }
             return Ok(None);
         }
-        Phase::UndoLocal => ("撤销", Phase::UndoneLocal),
+        Phase::FollowLocal => ("随天气", Phase::FollowingLocal),
+        Phase::FollowingLocal => {
+            let Some(value) = scene_simulation(world) else { return Ok(None); };
+            if value.wind_grade.is_some() || !local_matches(&EnvironmentSimulation { wind_grade: Some(0.0), ..value }) {
+                return Err("切回随天气时没有清除独立场景的显式风级".into());
+            }
+            if !runtime_matches(world, &value) { return Ok(None); }
+            step.next(Phase::RestoreCustom);
+            return Ok(None);
+        }
+        Phase::RestoreCustom | Phase::UndoLocal | Phase::RedoLocal => {
+            let (action, next) = match step.phase {
+                Phase::RestoreCustom => (EditorAction::Undo, Phase::RestoredCustom),
+                Phase::UndoLocal => (EditorAction::Undo, Phase::UndoneLocal),
+                _ => (EditorAction::Redo, Phase::LocalDone),
+            };
+            // 顶栏历史是图标按钮，按原动作身份查找，再用窗口指针完整点击。
+            if let Some(button) = step.button.or_else(|| action_button(world, action)) {
+                click(world, step, button, next)?;
+            }
+            return Ok(None);
+        }
+        Phase::RestoredCustom => {
+            let Some(value) = scene_simulation(world) else { return Ok(None); };
+            if value.wind_grade != Some(GLOBAL_WIND_GRADE) {
+                return Err("撤销随天气没有恢复复制来的精确自定义风级".into());
+            }
+            step.next(Phase::WindInput(true));
+            return Ok(None);
+        }
+        Phase::WindInput(local) => {
+            let Some((root, button)) = wind_input(world)? else { return Ok(None); };
+            click(world, step, button, Phase::WindType(local, root))?;
+            return Ok(None);
+        }
+        Phase::WindType(local, root) => {
+            if world.resource::<ActiveNumericInput>().entity != Some(root) {
+                return Err("背景风级没有取得公共数值框的精确输入焦点".into());
+            }
+            let text = if local { "0.00" } else { "12.34" };
+            let history = world.resource::<EditorAuthoringSession>().undo.len();
+            key(world, KeyCode::Digit0, Key::Character(text.into()), Some(text.into()))?;
+            step.next(Phase::WindCommit(local, history));
+            return Ok(None);
+        }
+        Phase::WindCommit(local, history) => {
+            if world.resource::<EditorAuthoringSession>().undo.len() != history {
+                return Err("精确键入风级时提前形成了作者历史".into());
+            }
+            key(world, KeyCode::Enter, Key::Enter, None)?;
+            step.next(Phase::WindApplied(local, history));
+            return Ok(None);
+        }
+        Phase::WindApplied(local, history) => {
+            if world.resource::<EditorAuthoringSession>().undo.len() != history + 1 {
+                return Err("背景风级精确提交没有形成一笔历史".into());
+            }
+            step.next(if local { Phase::UndoLocal } else { Phase::GlobalDone });
+            return Ok(None);
+        }
         Phase::UndoneLocal => {
             let Some(value) = scene_simulation(world) else { return Ok(None); };
-            let expected = EnvironmentSimulation { grass_wind_tip_strength: 0.35, ..value };
+            let expected = EnvironmentSimulation { wind_grade: Some(GLOBAL_WIND_GRADE), ..value };
             if value != expected || !local_matches(&EnvironmentSimulation {
-                grass_wind_tip_strength: 0.0, ..value
-            }) { return Err("撤销没有单独恢复最后一次草尖摆幅拖动".into()); }
+                wind_grade: Some(0.0), ..value
+            }) { return Err("撤销没有单独恢复最后一次风级输入".into()); }
             if !runtime_matches(world, &value) { return Ok(None); }
             step.next(Phase::RedoLocal);
             return Ok(None);
         }
-        Phase::RedoLocal => ("重做", Phase::LocalDone),
         Phase::LocalDone => {
             let Some((id, _)) = expected.as_ref() else { return Ok(None); };
             if !scene_simulation(world).as_ref().is_some_and(local_matches)
@@ -321,7 +384,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                     "profile_id": id, "profile_name": name, "scene_source": "shared",
                     "simulation": global, "local_simulation": local, "inherited_default_verified": true,
                     "shared_controls_hidden": true, "runtime_adopted": true,
-                    "local_zero_wind_adopted": true, "undo_redo_verified": true,
+                    "local_zero_wind_adopted": true, "follow_weather_adopted": true, "undo_redo_verified": true,
                     "drag_save_verified": true,
                     "local_restored": true, "local_screenshot": LOCAL_SCREENSHOT, "screenshot": SCREENSHOT
                 }}})));
@@ -329,11 +392,23 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             return Ok(None);
         }
     };
-    // 重做在释放帧执行后会禁用原按钮，仍须用按下时的实体完成同一次释放协议。
     if let Some(button) = step.button.or_else(|| named_button(world, label)) {
         click(world, step, button, next)?;
     }
     Ok(None)
+}
+
+fn wind_input(world: &mut World) -> Result<Option<(Entity, Entity)>, String> {
+    let Some(root) = world.query_filtered::<Entity, (With<BackgroundWindGradeInput>, Without<NumericInputDisabled>)>()
+        .single(world).ok() else { return Ok(None); };
+    let button = world.query::<(Entity, &NumericInputFieldButton)>().iter(world)
+        .find_map(|(entity, button)| (button.root == root).then_some(entity))
+        .ok_or("背景风级缺少公共数值输入按钮")?;
+    if !ui_visible(world, button) {
+        crate::standalone::validation_fixture::reveal_property_control(world, button)?;
+        return Ok(None);
+    }
+    Ok(Some((root, button)))
 }
 
 fn slider_pointer(world: &mut World, (label, ratio): (&str, f32)) -> Result<Option<(Entity, bevy::math::DVec2)>, String> {
@@ -410,6 +485,7 @@ fn drag_save(world: &mut World, probe: &mut DragSave) -> Result<bool, String> {
 }
 
 fn click(world: &mut World, step: &mut Step, button: Entity, next: Phase) -> Result<(), String> {
+    // 释放帧执行后可能禁用按钮，仍用按下时的实体完成同一次指针协议。
     step.button = Some(button);
     if let Some(frame) = click_control(world, button, step.frame)? { step.frame = frame; }
     else { step.next(next); }

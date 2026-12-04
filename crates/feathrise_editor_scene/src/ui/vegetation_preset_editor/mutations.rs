@@ -23,7 +23,7 @@ pub(super) fn toggle_motion(state: &mut VegetationPresetEditorState) -> Result<(
         return Err("Mesh 预设没有 Blade 运动来源".to_owned());
     };
     *motion = if matches!(motion, BladePresetMotion::WaterFlow { .. }) {
-        BladePresetMotion::Wind
+        BladePresetMotion::default()
     } else {
         BladePresetMotion::WaterFlow {
             direction: [1.0, 0.0],
@@ -32,7 +32,7 @@ pub(super) fn toggle_motion(state: &mut VegetationPresetEditorState) -> Result<(
             spatial_scale: 0.75,
         }
     };
-    let label = if matches!(motion, BladePresetMotion::Wind) {
+    let label = if matches!(motion, BladePresetMotion::Wind { .. }) {
         "世界风"
     } else {
         "水流"

@@ -6,7 +6,8 @@ use crate::ui::theme as colors;
 use bevy::prelude::*; // BSN静态场景、Commands和字体资产。
 use bevy::text::FontSourceTemplate; // 静态标题与按钮沿用项目中文字体。
 use feathrise_editor_ui::{
-    NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue, spawn_numeric_scrub_field,
+    NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue, spawn_localized_numeric_scrub_field,
+    spawn_numeric_scrub_field,
 }; // 一次复用字符输入、左右拖动、进度填充和统一水墨控件视觉。
 
 use super::{
@@ -91,8 +92,8 @@ pub(super) fn wind_zone_controls() -> impl Scene {
     use PlacementTransformField::WindZone;
     bsn! { ~{PlacementPropertiesSection::WindZone} ~{property_panel_layout()}
         Children [
-            @crate::ui::context_help::section_header(crate::authoring::wind_zones::LABEL, "风沿本地 −Z 轴的水平投影吹。旋转改变风向，三轴缩放是以米计的风区尺寸。风力为 0–1，过渡宽度是从边界向内混合到局部风力的距离。")--
-            @numeric_input_slot(WindZone(WindZoneField::Strength))--
+            @crate::ui::context_help::section_header(crate::authoring::wind_zones::LABEL, "风沿本地 −Z 轴的水平投影吹。旋转改变风向，三轴缩放以米表示风区尺寸。风级范围为 0.00～20.00，0.00 级为静风。过渡宽度是从边界向内混合背景风与局部风的距离。")--
+            @numeric_input_slot(WindZone(WindZoneField::WindGrade))--
             @numeric_input_slot(WindZone(WindZoneField::EdgeFade))
         ] }
 }
@@ -330,7 +331,12 @@ pub(crate) fn setup_placement_transform_numeric_inputs(
         )
         .with_style(style); // 只覆盖尺寸，交互树继续由公共builder拥有。
         commands.entity(slot).with_children(|slot| {
-            let root = spawn_numeric_scrub_field(
+            let spawn_field = if matches!(field, PlacementTransformField::WindZone(_)) {
+                spawn_localized_numeric_scrub_field::<PlacementTransformField>
+            } else {
+                spawn_numeric_scrub_field::<PlacementTransformField>
+            };
+            let root = spawn_field(
                 slot,         // 当前固定槽位的唯一子项。
                 field,        // 字段枚举本身直接作为业务marker。
                 font.clone(), // 标签、数值和单位共享字体强句柄。

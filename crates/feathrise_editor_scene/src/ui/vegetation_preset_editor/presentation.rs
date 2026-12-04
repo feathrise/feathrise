@@ -139,7 +139,7 @@ fn runtime_summary(runtime: &VegetationPresetRuntime, locale: EditorLocale) -> S
 /// 返回运动来源短标签。
 fn motion_name(motion: &BladePresetMotion) -> &'static str {
     match motion {
-        BladePresetMotion::Wind => "随风摆动", // 说明可观察的运动效果。
+        BladePresetMotion::Wind { .. } => "随风摆动", // 说明可观察的运动效果。
         BladePresetMotion::WaterFlow { .. } => "水流",
     }
 }
