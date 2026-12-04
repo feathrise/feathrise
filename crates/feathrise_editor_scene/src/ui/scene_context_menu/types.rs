@@ -117,10 +117,11 @@ pub enum SceneMenuAction {
     BatchMoveFolder,
     CollapseDescendants,
     OpenCinematic,
+    NewRectLight,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 34] = [
+    pub(super) const ALL: [Self; 35] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -135,6 +136,7 @@ impl SceneMenuAction {
         Self::NewGlbPlane,
         Self::NewPointLight,
         Self::NewSpotLight,
+        Self::NewRectLight,
         Self::EditSourceGlbAnimation,
         Self::NewPlacementFolder,
         Self::NewEmptyGlb,
@@ -186,19 +188,27 @@ impl SceneMenuAction {
         matches!(self, Self::NewGlbCuboid | Self::NewGlbPlane)
     }
 
-    pub(crate) fn is_local_light(self) -> bool { matches!(self, Self::NewPointLight | Self::NewSpotLight) }
+    pub(super) fn light_shape(self) -> Option<crate::authoring::local_lights::Shape> {
+        use crate::authoring::local_lights::Shape;
+        match self {
+            Self::NewPointLight => Some(Shape::Point),
+            Self::NewSpotLight => Some(Shape::DEFAULT_SPOT),
+            Self::NewRectLight => Some(Shape::DEFAULT_RECT),
+            _ => None,
+        }
+    }
 
     pub(super) fn is_creation_child(self, target: &SceneObjectTarget) -> bool {
-        self.is_glb_shape() || self.is_local_light() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic)
+        self.is_glb_shape() || self.light_shape().is_some() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic)
             || self == Self::NewSourceGlbAnimation && matches!(target.key, SceneObjectKey::Placement { mesh: None, .. })
     }
 
     pub(super) fn panel_actions(creation: bool) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |action| match action {
-            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewPointLight | Self::NewSpotLight => creation,
+            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane => creation,
             // 源动画在 GLB 根行是子项，仍为独立源网格行保留原菜单入口。
             Self::NewSourceGlbAnimation => true,
-            _ => !creation,
+            _ => action.light_shape().is_some() == creation,
         })
     }
 
@@ -236,6 +246,7 @@ impl SceneMenuAction {
             Self::NewGlbPlane => "平面",
             Self::NewPointLight => "点光源",
             Self::NewSpotLight => "聚光灯",
+            Self::NewRectLight => "矩形面光源",
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
             Self::NewSourceGlbAnimation if creation => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
@@ -439,8 +450,8 @@ impl SceneObjectTarget {
                 || action.is_source_animation() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
         }
         if matches!(self.key, SceneObjectKey::MainFileAnimation(_)) { return false; }
-        if action.is_local_light() {
-            return crate::authoring::local_lights::AVAILABLE && matches!(self.key, SceneObjectKey::MainSceneGlb);
+        if let Some(shape) = action.light_shape() {
+            return shape.available() && matches!(self.key, SceneObjectKey::MainSceneGlb);
         }
         if action == SceneMenuAction::NewCinematic
             || action == SceneMenuAction::NewGlbContent && matches!(self.key, SceneObjectKey::PlacementTreeRoot)
@@ -536,7 +547,8 @@ impl SceneObjectTarget {
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
                     true
                 }
-                SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane | SceneMenuAction::NewPointLight | SceneMenuAction::NewSpotLight => !self.locked && !self.hidden,
+                SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane
+                | SceneMenuAction::NewPointLight | SceneMenuAction::NewSpotLight | SceneMenuAction::NewRectLight => !self.locked && !self.hidden,
                 SceneMenuAction::Rename | SceneMenuAction::RenameSourceNode => !self.locked,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_)) => !self.locked,
                 SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => !self.locked && !self.hidden,

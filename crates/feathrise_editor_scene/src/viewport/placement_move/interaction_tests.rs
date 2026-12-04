@@ -378,11 +378,12 @@ fn mesh_lod_restore_gate_rejects_old_press_but_keeps_document_properties_availab
 #[test]
 fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_history() {
     use bevy::ecs::system::RunSystemOnce;
+    use crate::authoring::local_lights::{self, Shape};
     if !crate::authoring::local_lights::AVAILABLE { return; }
     let mut lamp = record();
     lamp.asset_path.clear();
     lamp.water_surfaces.clear();
-    lamp.asset_target = crate::authoring::local_lights::new(true).unwrap();
+    lamp.asset_target = local_lights::new(Shape::DEFAULT_SPOT).unwrap();
     let (mut app, root, viewport) = app_with_record(lamp.clone());
     let target = lamp.asset_target.clone();
     app.world_mut().run_system_once(move |mut commands: Commands| {

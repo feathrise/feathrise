@@ -197,7 +197,7 @@ impl Visit {
 }
 
 type Drawables<'w, 's> = Query<'w, 's, &'static mut Visibility, (Without<VisibilityGate>,
-    Or<(With<Mesh3d>, With<DirectionalLight>, With<PointLight>, With<SpotLight>)>)>;
+    Or<(With<Mesh3d>, With<DirectionalLight>, With<PointLight>, With<SpotLight>, With<RectLight>)>)>;
 
 fn sync(
     view: TreeView, preview: Res<AssetPreviewState>, mut eyes: ResMut<AssetTreeEyes>,

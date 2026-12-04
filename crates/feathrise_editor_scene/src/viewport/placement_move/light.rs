@@ -1,7 +1,7 @@
-//! 单个作者灯具的米制光域和锥角。绘制与拾取共享相同的边，未选灯具无需遍历或投影。
+//! 单个作者灯具的照射范围、聚光锥和矩形发光面。绘制与拾取共用边，未选灯具无需投影。
 
 use super::{math::MoveCamera, types::{MoveDrag, MoveHandle}};
-use crate::{authoring::local_lights, ui::placement_transform::LightField, viewport::tool_preview::foreground::Canvas};
+use crate::{authoring::local_lights::{self, Shape}, ui::placement_transform::LightField, viewport::tool_preview::foreground::Canvas};
 use bevy::prelude::*;
 use feathrise_scene_content::ScenePlacementRecord;
 use std::{f32::consts::{FRAC_PI_2, TAU}, sync::LazyLock};
@@ -37,7 +37,7 @@ pub(super) struct LightGuide {
     origin: Vec3,
     basis: Mat3,
     range: f32,
-    cone: Option<[f32; 2]>,
+    shape: Shape,
 }
 
 fn ring(center: Vec3, a: Vec3, b: Vec3, mut edge: impl FnMut(Vec3, Vec3)) {
@@ -59,26 +59,46 @@ fn closest(point: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
 
 impl LightGuide {
     pub(super) fn new(origin: Vec3, basis: Mat3, record: &ScenePlacementRecord) -> Option<Self> {
-        let (_, _, range, cone) = local_lights::parameters(&record.asset_target)?;
-        Some(Self { origin, basis, range: range.unwrap_or(20.0), cone })
+        let light = local_lights::parameters(&record.asset_target)?;
+        let shape = match light.shape {
+            // Bevy 根据摆放缩放实算光面宽高，轮廓也必须反映 X/Y 轴缩放。
+            Shape::Rect([width, height]) => Shape::Rect([width * record.scale[0].abs(), height * record.scale[1].abs()]),
+            other => other,
+        };
+        Some(Self { origin, basis, range: light.range.unwrap_or(20.0), shape })
     }
 
-    fn edges(self, mut emit: impl FnMut(LightHandle, Vec3, Vec3)) {
-        let Some([inner, outer]) = self.cone else {
-            for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
-                ring(self.origin, a * self.range, b * self.range, |a, b| emit(LightHandle::Range, a, b));
-            }
-            return;
-        };
+    fn edges(self, mut emit: impl FnMut(Option<LightHandle>, Vec3, Vec3)) {
         let front = -self.basis.z_axis;
+        let [inner, outer] = match self.shape {
+            Shape::Point => {
+                for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
+                    ring(self.origin, a * self.range, b * self.range, |a, b| emit(Some(LightHandle::Range), a, b));
+                }
+                return;
+            }
+            Shape::Rect([width, height]) => {
+                let a = self.basis.x_axis * (width * 0.5);
+                let b = self.basis.y_axis * (height * 0.5);
+                let corners = [self.origin - a - b, self.origin + a - b, self.origin + a + b, self.origin - a + b];
+                for index in 0..corners.len() {
+                    emit(None, corners[index], corners[(index + 1) % corners.len()]);
+                }
+                let tip = self.origin + front * self.range;
+                // 光面边界只示意面积。射程沿法向拖动，正视时拾取仍落在距光心非零的点。
+                emit(Some(LightHandle::Range), self.origin.lerp(tip, 0.05), tip);
+                return;
+            }
+            Shape::Spot(angles) => angles,
+        };
         let sides = [self.basis.x_axis, self.basis.y_axis, -self.basis.x_axis, -self.basis.y_axis];
         // KHR_lights_punctual 的范围是到光源的球面距离。外圈位于球面，内圈缩短以分开 0° 内锥和轴端范围手柄。
         for (handle, angle, distance) in [(LightHandle::Outer, outer, self.range), (LightHandle::Inner, inner, self.range * 0.68)] {
             let (sin, cos) = angle.sin_cos();
             let center = self.origin + front * (distance * cos);
             let radius = distance * sin;
-            ring(center, self.basis.x_axis * radius, self.basis.y_axis * radius, |a, b| emit(handle, a, b));
-            for side in sides { emit(handle, self.origin, center + side * radius); }
+            ring(center, self.basis.x_axis * radius, self.basis.y_axis * radius, |a, b| emit(Some(handle), a, b));
+            for side in sides { emit(Some(handle), self.origin, center + side * radius); }
         }
         // 范围前端的四条球面弧在正视光轴时仍可抓取，便于从任一视角单独调整射程。
         for side in sides {
@@ -86,7 +106,7 @@ impl LightGuide {
             for i in 1..=SEGMENTS / 4 {
                 let (sin, cos) = (outer * i as f32 / (SEGMENTS / 4) as f32).sin_cos();
                 let next = self.origin + (front * cos + side * sin) * self.range;
-                emit(LightHandle::Range, previous, next);
+                emit(Some(LightHandle::Range), previous, next);
                 previous = next;
             }
         }
@@ -94,11 +114,11 @@ impl LightGuide {
 
     pub(super) fn draw(self, camera: MoveCamera, canvas: &mut Canvas, active: Option<MoveHandle>) {
         self.edges(|handle, a, b| {
-            let selected = active == Some(MoveHandle::Light(handle));
-            let color = if selected { Color::WHITE } else { handle.color() };
+            let selected = handle.is_some_and(|handle| active == Some(MoveHandle::Light(handle)));
+            let color = if selected { Color::WHITE } else { handle.map_or_else(|| LightHandle::Outer.color(), LightHandle::color) };
             canvas.world_line(camera, a, b, if selected { 2.5 } else { 1.5 }, color);
         });
-        if self.cone.is_some() && let Some(p) = canvas.point(camera, self.origin - self.basis.z_axis * self.range) {
+        if !matches!(self.shape, Shape::Point) && let Some(p) = canvas.point(camera, self.origin - self.basis.z_axis * self.range) {
             let d = 4.0;
             canvas.quad([p - Vec2::Y*d, p + Vec2::X*d, p + Vec2::Y*d, p - Vec2::X*d], LightHandle::Range.color());
         }
@@ -109,6 +129,7 @@ impl LightGuide {
         let mut nearest = PICK * PICK;
         let mut result = None;
         self.edges(|handle, a, b| {
+            let Some(handle) = handle else { return; };
             let Some((pa, pb)) = camera.project(a).zip(camera.project(b)) else { return; };
             let (distance, t) = closest(cursor * size, pa * size, pb * size);
             if distance < nearest {
@@ -144,16 +165,16 @@ pub(super) fn update(drag: &mut MoveDrag, handle: LightHandle, cursor: Vec2, mov
         drag.preview.asset_target = drag.before.asset_target.clone();
         return Ok(());
     }
-    let (rgb, cd, mut range, mut cone) = local_lights::parameters(&drag.before.asset_target).ok_or("灯具身份已经变化")?;
+    let mut light = local_lights::parameters(&drag.before.asset_target).ok_or("灯具身份已经变化")?;
     let grip = drag.start_point;
     match handle {
         LightHandle::Range => {
             let delta = range_delta(drag.camera, drag.world_origin, grip, drag.start_cursor, cursor).ok_or("当前视角无法计算照射范围")?;
             if !delta.is_finite() { return Err("照射范围无效".into()); }
-            range = Some((range.unwrap_or(20.0) + delta).max(f32::MIN_POSITIVE));
+            light.range = Some((light.range.unwrap_or(20.0) + delta).max(f32::MIN_POSITIVE));
         }
         LightHandle::Inner | LightHandle::Outer => {
-            let angles = cone.as_mut().ok_or("当前灯具缺少聚光锥")?;
+            let Shape::Spot(angles) = &mut light.shape else { return Err("当前灯具缺少聚光锥".into()); };
             let basis = super::input::placement_scale_basis(drag.frame, &drag.before);
             let forward = -basis.z_axis;
             let offset = grip - drag.world_origin;
@@ -195,7 +216,7 @@ pub(super) fn update(drag: &mut MoveDrag, handle: LightHandle, cursor: Vec2, mov
             angles[index] = nearest.ok_or("当前视角无法投影锥角")?.1.clamp(lo, hi);
         }
     }
-    drag.preview.asset_target = local_lights::target((rgb, cd, range, cone))?;
+    drag.preview.asset_target = local_lights::target(light)?;
     Ok(())
 }
 

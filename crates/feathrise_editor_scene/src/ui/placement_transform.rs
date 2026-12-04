@@ -311,7 +311,7 @@ impl PlacementTransformField {
             Self::CuboidRoughness | Self::Light(LightField::Red | LightField::Green | LightField::Blue) => {
                 NumericInputScrubConfig::linear(0.005, 0.001, minimum, maximum, sensitivity)
             }
-            Self::Light(LightField::Intensity) => NumericInputScrubConfig::linear(5.0, 0.1, minimum, maximum, sensitivity),
+            Self::Light(LightField::Intensity | LightField::Power) => NumericInputScrubConfig::linear(5.0, 0.1, minimum, maximum, sensitivity),
             Self::Light(LightField::InnerAngle | LightField::OuterAngle) => NumericInputScrubConfig::linear(
                 ROTATION_UNITS_PER_PIXEL, ROTATION_STEP, minimum, maximum, sensitivity),
             Self::LodScreenError => NumericInputScrubConfig::linear(0.05, 0.1, minimum, maximum, sensitivity),

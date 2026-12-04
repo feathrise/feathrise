@@ -18,13 +18,18 @@ fn selected(world: &World) -> Result<&ScenePlacementRecord, String> {
         .ok_or_else(|| "找不到灯具作者记录".into())
 }
 
-pub(super) fn frame(world: &mut World, spot: bool) -> Result<(), String> {
+pub(super) fn frame(world: &mut World, kind: Kind) -> Result<(), String> {
     let record = selected(world)?;
     let origin = Vec3::from_array(record.translation);
     let forward = crate::authoring::placement_pose::placement_rotation(record) * Vec3::NEG_Z;
     let mut view = world.resource_mut::<SceneEditorViewportState>();
-    view.center = origin + if spot { forward * 5.0 } else { Vec3::ZERO };
-    view.extent = if spot { 35.0 } else { 40.0 };
+    let (offset, extent) = match kind {
+        Kind::Point => (0.0, 40.0),
+        Kind::Spot => (5.0, 35.0),
+        Kind::Rect => (2.0, 16.0),
+    };
+    view.center = origin + forward * offset;
+    view.extent = extent;
     view.yaw = 0.7;
     view.pitch = 0.32;
     Ok(())
@@ -44,10 +49,11 @@ fn input_shows(world: &mut World, handle: LightHandle, expected: f32) -> bool {
 }
 
 fn scene_light_shows(world: &mut World, id: &str, handle: LightHandle, expected: f32) -> bool {
-    world.query::<(&ScenePlacementInstance, Option<&PointLight>, Option<&SpotLight>)>().iter(world).any(|(instance, point, spot)| {
+    world.query::<(&ScenePlacementInstance, Option<&PointLight>, Option<&SpotLight>, Option<&RectLight>)>()
+        .iter(world).any(|(instance, point, spot, rect)| {
         if !instance.is_active() || instance.id() != id { return false; }
         let value = match handle {
-            LightHandle::Range => point.map(|p| p.range).or_else(|| spot.map(|s| s.range)),
+            LightHandle::Range => point.map(|p| p.range).or_else(|| spot.map(|s| s.range)).or_else(|| rect.map(|r| r.range)),
             LightHandle::Inner => spot.map(|s| s.inner_angle.to_degrees()),
             LightHandle::Outer => spot.map(|s| s.outer_angle.to_degrees()),
         };
@@ -55,9 +61,11 @@ fn scene_light_shows(world: &mut World, id: &str, handle: LightHandle, expected:
     })
 }
 
-pub(super) fn advance(world: &mut World, spot: bool, index: usize, phase: u8, revision: &mut u64, pulse: &mut Option<Entity>) -> Result<Step, String> {
-    let (handle, goal) = if !spot { (LightHandle::Range, 9.0) } else {
-        [(LightHandle::Range, 14.0), (LightHandle::Inner, 15.0), (LightHandle::Outer, 32.0)][index]
+pub(super) fn advance(world: &mut World, kind: Kind, index: usize, phase: u8, revision: &mut u64, pulse: &mut Option<Entity>) -> Result<Step, String> {
+    let (handle, goal) = match kind {
+        Kind::Point => (LightHandle::Range, 9.0),
+        Kind::Spot => [(LightHandle::Range, 14.0), (LightHandle::Inner, 15.0), (LightHandle::Outer, 32.0)][index],
+        Kind::Rect => (LightHandle::Range, 8.0),
     };
     let next = Step::Handles(index, phase + 1);
     if phase == 0 {
@@ -106,7 +114,7 @@ pub(super) fn advance(world: &mut World, spot: bool, index: usize, phase: u8, re
             move_cursor(world, window, end.as_dvec2());
             if cursor != Some(end.round()) || !preview.is_some_and(|v| (v - goal).abs() < 0.08) { return Ok(Step::Handles(index, phase)); }
             if !input_shows(world, handle, goal) || !scene_light_shows(world, &id, handle, goal) { return Ok(Step::Handles(index, phase)); }
-            if !spot && index == 0 {
+            if kind == Kind::Point && index == 0 {
                 key(world, KeyCode::Escape, Key::Escape, None)?;
                 return Ok(Step::Handles(index, 7));
             }
@@ -123,8 +131,8 @@ pub(super) fn advance(world: &mut World, spot: bool, index: usize, phase: u8, re
             if phase == 6 {
                 *revision = applied;
                 world.remove_resource::<Stroke>();
-                if spot && index < 2 { return Ok(Step::Handles(index + 1, 0)); }
-                // 只在所有拖动完成后移出画布，让截图呈现三种光域本色。
+                if kind == Kind::Spot && index < 2 { return Ok(Step::Handles(index + 1, 0)); }
+                // 拖动完成后移出画布，让截图呈现未悬停的光域颜色。
                 move_cursor(world, window, Vec2::splat(4.0).as_dvec2());
                 return Ok(Step::WaitRenderer);
             }

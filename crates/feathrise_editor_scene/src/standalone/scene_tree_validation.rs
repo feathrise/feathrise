@@ -149,6 +149,10 @@ fn lights_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("lights")
 }
 
+fn rect_light_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("rect-light")
+}
+
 fn follow_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow")
 }
@@ -188,6 +192,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         return follow::reopened(world);
     }
     if lights_only() { return Some(json!({"reopened_local_lights": lights::rendered(world)?})); }
+    if rect_light_only() { return Some(json!({"reopened_rect_light": lights::rendered_rect(world)?})); }
     let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
     let folders = &draft.object_folders;
     let restored_glbs = [(creation::ROOT_GLB, ""), (creation::NESTED_GLB, creation::ROOT_FOLDER)]
@@ -248,6 +253,9 @@ pub(super) fn advance(
                 *step = if lights_only() {
                     if !crate::authoring::local_lights::AVAILABLE { return Err("当前 SDK 不支持局部灯具验收".into()); }
                     Step::CreateLights(creation::begin_lights())
+                } else if rect_light_only() {
+                    if !crate::authoring::local_lights::RECT_AVAILABLE { return Err("当前 SDK 不支持矩形面光源验收".into()); }
+                    Step::CreateLights(creation::begin_rect_light())
                 } else if choose_glb_only() {
                     Step::CreateObjects(creation::begin())
                 } else if follow_only() {
@@ -657,6 +665,10 @@ pub(super) fn advance(
                 if lights_only() {
                     return Ok(Some(json!({"startup":{"glb_menu":{"local_lights_supported":true},
                         "dragged_local_lights":lights::rendered(world).ok_or("手柄编辑后的实际灯具参数不符")?}})));
+                }
+                if rect_light_only() {
+                    return Ok(Some(json!({"startup":{
+                        "rect_light":lights::rendered_rect(world).ok_or("矩形面光源的实际参数不符")?}})));
                 }
                 Step::SelectSourceMesh
             } else { Step::CreateLights(stage) };

@@ -381,8 +381,9 @@ pub(super) fn create_builtin_at(
         height_mode: ScenePlacementHeightMode::FixedHeight, terrain_offset: 0.0,
         yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
     };
-    // 新聚光灯先照亮创建点下方，用户可用同一旋转手柄重新瞄准。
-    if super::local_lights::parameters(&record.asset_target).is_some_and(|light| light.3.is_some()) {
+    // 聚光灯与矩形面光源创建后先照向下方，再用公共旋转手柄瞄准。
+    if super::local_lights::parameters(&record.asset_target)
+        .is_some_and(|light| !matches!(light.shape, super::local_lights::Shape::Point)) {
         super::placement_pose::set_placement_rotation(&mut record, Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).ok()?;
     }
     let ordinal = session.next_serial.saturating_sub(1);

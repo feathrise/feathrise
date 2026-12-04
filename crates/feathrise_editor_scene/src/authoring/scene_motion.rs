@@ -255,7 +255,7 @@ fn placement_nodes(json: &Value, ids: &HashSet<&str>) -> BTreeMap<usize, String>
         pending.extend(indices(&node["children"]));
         let light = node["extensions"]["KHR_lights_punctual"]["light"].as_u64()
             .and_then(|i| usize::try_from(i).ok()).and_then(|i| json["extensions"]["KHR_lights_punctual"]["lights"][i]["type"].as_str());
-        // SDK 只把默认场景中的具名网格、点/聚光灯或有显式身份的节点读成摆放。
+        // SDK 只把默认场景中的具名网格、可识别灯具或有显式身份的节点读成摆放。
         // 同名空节点、骨骼以及其他场景中复用的节点仍保留原 GLB 身份。
         let id = node["extras"]["feathrise_id"].as_str().map(str::to_owned).or_else(|| {
             let name = node["name"].as_str().filter(|name| !name.is_empty())?;
