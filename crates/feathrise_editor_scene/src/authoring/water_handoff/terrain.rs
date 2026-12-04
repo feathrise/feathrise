@@ -63,7 +63,7 @@ impl WaterFileHandoff {
     /// 只移动已冻结的有序表；实际句柄登记、reload与运行时等待随后逐画布推进。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_terrains(
-        &mut self, server: &AssetServer, scene_id: SceneId, water_revision: u64, terrain_revision: u64,
+        &mut self, server: &AssetServer, scene_id: SceneId, water_revision: u64,
         manifest_path: &str, targets: &mut Vec<TerrainWaterSaveHandoffSnapshot>,
         changed: &mut BTreeSet<TerrainId>, rollback_paths: Option<&[String]>, started_at: Duration,
     ) -> Result<(), String> {
@@ -76,7 +76,7 @@ impl WaterFileHandoff {
         self.pending = Some(PendingWaterFileHandoff {
             gate: WaterFileHandoffGate { purpose: if rollback_paths.is_some() {
                 WaterFileHandoffPurpose::RollbackRestore
-            } else { WaterFileHandoffPurpose::SavePublish }, scene_id, water_revision, terrain_revision,
+            } else { WaterFileHandoffPurpose::SavePublish }, scene_id, water_revision,
                 baseline_generation: 0, started_at, all_inputs_succeeded_frame: None },
             manifest: pending_asset(server, manifest_path), water: None, masks: Vec::new(), textures: Vec::new(),
             dirty_layer_ids: Vec::new(), catalog_registration_required: false,

@@ -110,7 +110,7 @@ impl RetryFixture {
             .collect();
         let mut deleted = app.world().resource::<EditorAuthoringSession>().placement_deletions.snapshots();
         app.world_mut().resource_mut::<WaterFileHandoff>().begin_placement(
-            map.clone(), 7, 7, 11, 20, &mut saved, &mut deleted, std::time::Duration::ZERO,
+            map.clone(), 7, 11, 20, &mut saved, &mut deleted, std::time::Duration::ZERO,
         ).unwrap();
         *app.world_mut().resource_mut::<ScenePlacementRuntimeStatus>() = ScenePlacementRuntimeStatus {
             scene_id: Some(map.clone()),
@@ -178,10 +178,10 @@ impl RetryFixture {
         let mut snapshot = self.snapshot();
         let mut handoff = self.app.world_mut().resource_mut::<WaterFileHandoff>();
         match self.scope {
-            WaterScope::Root => handoff.begin(&server, self.scene_id.clone(), 0, 0, 0,
+            WaterScope::Root => handoff.begin(&server, self.scene_id.clone(), 0, 0,
                 &self.manifest_path, &self.water_path, &[], &[], &[], None, false,
                 std::time::Duration::ZERO).unwrap(),
-            WaterScope::Private => handoff.begin_terrains(&server, self.scene_id.clone(), 0, 0,
+            WaterScope::Private => handoff.begin_terrains(&server, self.scene_id.clone(), 0,
                 &self.manifest_path, &mut snapshot.terrains,
                 &mut BTreeSet::from([TerrainId::parse("private").unwrap()]), None,
                 std::time::Duration::ZERO).unwrap(),
@@ -329,7 +329,7 @@ fn preserve_original_late_gate_batch_and_later_transform(scope: WaterScope, fail
     let foreign = SceneId::parse("MAP-foreign-water-rollback").unwrap();
     let server = fixture.app.world().resource::<AssetServer>().clone();
     let reject = fixture.app.world_mut().resource_mut::<WaterFileHandoff>().begin_rollback(
-        &server, foreign.clone(), 0, 0, 0, &fixture.manifest_path, &fixture.water_path,
+        &server, foreign.clone(), 0, 0, &fixture.manifest_path, &fixture.water_path,
         &[], &[], None, std::time::Duration::ZERO,
     );
     assert!(reject.is_err(), "另一场景不能借水回滚丢弃本图的旧摆放恢复责任");
@@ -487,7 +487,7 @@ fn placement_gate_after_water_publish_takes_over_prior_batch(scope: WaterScope) 
         .map(|(id, root)| PlacementPreviewHandoffSnapshot::capture(fixture.app.world(), &fixture.scene_id, id, *root).unwrap())
         .collect();
     fixture.app.world_mut().resource_mut::<WaterFileHandoff>().begin_placement(
-        fixture.scene_id.clone(), 7, 100, 100, 20, &mut previews, &mut Vec::new(), std::time::Duration::ZERO,
+        fixture.scene_id.clone(), 100, 100, 20, &mut previews, &mut Vec::new(), std::time::Duration::ZERO,
     ).unwrap();
     // 新摆放门真正建立后，旧门可接受的Ready不再拥有清理权，必须越过新完整基线。
     fixture.set_placement_ready(fixture.scene_id.clone(), 8, 12);

@@ -20,7 +20,7 @@ fn pending(map: &SceneId, targets: Vec<TerrainWaterSaveHandoffSnapshot>) -> Pend
     let handle = Handle::default();
     PendingWaterFileHandoff {
         gate: WaterFileHandoffGate { purpose: WaterFileHandoffPurpose::SavePublish, scene_id: map.clone(),
-            water_revision: 7, terrain_revision: 5, baseline_generation: 0, started_at: Duration::ZERO,
+            water_revision: 7, baseline_generation: 0, started_at: Duration::ZERO,
             all_inputs_succeeded_frame: Some(30) },
         manifest: super::super::PendingWaterAsset { id: handle.id(), _handle: handle, succeeded: true },
         water: None, masks: Vec::new(), textures: Vec::new(), dirty_layer_ids: Vec::new(),

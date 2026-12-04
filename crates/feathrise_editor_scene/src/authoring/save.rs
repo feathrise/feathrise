@@ -375,7 +375,7 @@ pub(crate) fn poll_draft_save(
                 if !root_required {
                     if !private_required { return false; }
                     return match water_handoff.begin_terrains(&asset_server, scene_id.clone(), water_revision,
-                        terrain_revision, &snapshot.manifest_asset_path, &mut snapshot.terrains,
+                        &snapshot.manifest_asset_path, &mut snapshot.terrains,
                         &mut terrain_water_changed, None, real_time.elapsed()) {
                         Ok(()) => true,
                         Err(error) => { scene_handoff_start_error = Some(error); false }
@@ -397,7 +397,6 @@ pub(crate) fn poll_draft_save(
                     &asset_server,
                     scene_id.clone(),
                     snapshot.root_water_revision,
-                    terrain_revision,
                     baseline_generation,
                     &snapshot.manifest_asset_path,
                     &snapshot.water_asset_path,
@@ -439,7 +438,6 @@ pub(crate) fn poll_draft_save(
                     placement_handoff_snapshot.as_mut(), // 门完整建立后才移动本批精确Scene0实体。
                     active_scene_id.as_ref(),              // 非当前玩法场景不阻止F12。
                     &scene_id,                             // 保存完成身份。
-                    revision,                            // 保存对应全局作者修订。
                     current_placement_revision,          // 旧Ready不能冒充保存后正式采用。
                     current_placement_attempt_revision,  // 旧Failed同样不能冒充新发布结果。
                     current_placement_progress_revision, // IO期间旧进度不能给新门续命。
@@ -656,7 +654,7 @@ pub(crate) fn poll_draft_save(
                     let baseline_generation = water_handoff_generation_baseline(
                         snapshot.baseline_generation, runtime_water.p1().desired_generation);
                     let result = water_handoff.begin_rollback(&asset_server, snapshot.scene_id.clone(),
-                        snapshot.root_water_revision, snapshot.terrain_revision, baseline_generation,
+                        snapshot.root_water_revision, baseline_generation,
                         &inputs.manifest_path, &inputs.water_path, &inputs.mask_paths, &inputs.texture_paths,
                         inputs.height_path.as_deref(), real_time.elapsed())
                         .and_then(|()| {
@@ -679,7 +677,7 @@ pub(crate) fn poll_draft_save(
                     }
                 } else if !snapshot.terrains.is_empty() {
                     match water_handoff.begin_terrains(&asset_server, snapshot.scene_id.clone(),
-                        snapshot.water_revision, snapshot.terrain_revision, &snapshot.manifest_asset_path,
+                        snapshot.water_revision, &snapshot.manifest_asset_path,
                         &mut snapshot.terrains, &mut std::collections::BTreeSet::new(),
                         Some(&rollback_paths), real_time.elapsed()) {
                         Ok(()) => rollback_gate_started = true,

@@ -60,6 +60,7 @@ pub(super) fn is_vegetation_authoring_action(action: EditorAction) -> bool {
     matches!(
         action,
         EditorAction::VegetationAddLayer
+            | EditorAction::VegetationConfirmPresetChange
             | EditorAction::VegetationDuplicateLayer
             | EditorAction::VegetationDeleteSelected
             | EditorAction::VegetationMoveUp
@@ -125,6 +126,18 @@ pub(super) fn prepare_vegetation_authoring_action(
     if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
         return Err("保存期间不能修改植被作者图层".to_owned());
     }
+    let replacement = if action == EditorAction::VegetationConfirmPresetChange {
+        let request = editor.vegetation_preset_change.as_ref()
+            .filter(|request| request.matches(editor, session))
+            .ok_or("原植被图层已变化，请重新开始更换")?;
+        let draft = session.draft.as_ref().ok_or("场景作者数据尚未就绪")?;
+        let selected = crate::authoring::selected_vegetation_layer(draft, editor.selected_vegetation_layer)
+            .ok_or("选择的作者图层不存在")?;
+        request.validate_layer(draft, selected.author.locked)?;
+        Some(request.candidate(preset_registry).ok_or("请在当前植被预设库中选择新预设")?)
+    } else {
+        None
+    };
     let (folder, before_outputs, before, before_densities, before_models) = {
         let draft = session
             .draft
@@ -165,7 +178,18 @@ pub(super) fn prepare_vegetation_authoring_action(
     } else {
         None // 非新建动作绝不借目录热更改写场景正式输出集合。
     };
-    let mutation = if let Some(pixels) = blank_pixels {
+    let mutation = if let Some(preset) = replacement {
+        let output_id = ensure_preset_output(&preset.id, &folder, &mut after_outputs, preset_registry)?;
+        let index = editor.selected_vegetation_layer; // 已按原场景、画布和作者ID复核，不能退回相邻层。
+        let layer = &mut after.layers[index];
+        if layer.output_layer_id == output_id {
+            unchanged(Some(index), "所选图层已使用该预设")
+        } else {
+            // 只改正式输出引用。同预设的其他作者层、当前R8与模型表面锚点继续各归原ID。
+            layer.output_layer_id = output_id;
+            changed(Some(index), format!("已将图层“{}”更换为预设“{}”", layer.label, preset.label))
+        }
+    } else if let Some(pixels) = blank_pixels {
         add_blank_layer_with_pixels(
             selected,
             selected_output_id.as_deref(), // 目录预设首次使用时已经在局部副本中取得正式输出身份。

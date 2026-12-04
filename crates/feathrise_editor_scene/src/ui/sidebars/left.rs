@@ -16,7 +16,7 @@ use super::super::gameplay_sidebar::gameplay_tools_panel; // 三类玩法工具�
 use super::super::scene_sidebar::scene_page; // 场景页复用原虚拟树与显式作者动作。
 use super::super::terrain_sidebar::terrain_tools_panel; // 顶部雕刻/地表/积水工具页保留唯一正文滚动宿主。
 use super::super::terrain_objects; // 网格创建在工具页，列表在左侧导航，所选属性在右侧检查器。
-use super::super::vegetation_scene::vegetation_authoring_panel; // 植被页复用独立职责面板。
+use super::super::vegetation_scene::{preset_change_panel, vegetation_authoring_panel}; // 植被页复用独立职责面板。
 use super::super::water_scene::water_authoring_panel; // 水域页复用独立职责面板。
 use super::{
     // 左栏页签、层级标题与一次创建页面marker。
@@ -245,6 +245,7 @@ pub(super) fn tools_page() -> impl Scene {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Tools))
         Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0, flex_direction: FlexDirection::Column, overflow: Overflow::clip() }
         Children [
+            @preset_change_panel()--
             @meshes_page()-- @terrain_page()-- @vegetation_page()-- @water_page()--
             crate::game_authoring::DomainToolsHost Node { width:percent(100),min_width:px(0),min_height:px(0),flex_direction:FlexDirection::Column }-- @building_page()-- @gameplay_page()
         ]

@@ -1,18 +1,15 @@
 //! 全局植被预设目录的乐观并发、引用保护与原子写入事务。
 
-use std::collections::BTreeSet; // 删除时规范ID与历史别名形成确定性引用集合。
-
 use bevy::prelude::*; // AssetServer、Res与ECS资源。
 use bevy::tasks::IoTaskPool; // 跨场景扫描和文件写入绝不占用帧主线程。
 use bevy::tasks::futures::check_ready; // Update只做非阻塞任务探测。
-use feathrise_editor_assets::files::{read_scene_catalog, read_scene_manifest_for_reference_check, scene_terrain_document_paths};
 use feathrise_scene_content::{
-    SCENE_SCHEMA_VERSION, SceneVegetationAsset, SceneVegetationLayer,
     ResolvedVegetationPresetCatalog, VEGETATION_PRESET_CATALOG_ASSET_PATH,
     VEGETATION_PRESET_SCHEMA_VERSION, VegetationPresetCatalogAsset, VegetationPresetDescriptor,
-    VegetationPresetRegistry, authoring_io::read_json_file,
+    VegetationPresetRegistry,
 }; // 写入前后复用运行时同一目录校验与场景正式格式。
 
+use super::references::{preset_reference_names, references_preset, scan_scene_references};
 use super::types::{
     CatalogAdoption, CatalogWriteResult, PresetDraftMode, VegetationPresetEditorState,
 }; // UI草稿身份和唯一任务槽。
@@ -90,12 +87,7 @@ pub(super) fn start_delete(
     let names = preset_reference_names(preset);
     if let Some(draft) = session.draft.as_ref()
         && let Some(vegetation) = draft.vegetation.as_ref()
-        && vegetation.layers.iter().any(|layer| {
-            layer
-                .runtime_profile
-                .as_deref()
-                .is_some_and(|profile| names.contains(profile))
-        })
+        && vegetation.layers.iter().any(|layer| references_preset(layer, &names))
     {
         return Err("当前未保存场景仍引用该预设；请先删除对应植被层并保存场景".to_owned());
     }
@@ -206,7 +198,7 @@ fn write_catalog_transaction(
             .iter()
             .find(|preset| preset.id == *id)
             .ok_or_else(|| format!("待删除预设{id}已不存在"))?;
-        let references = scan_scene_references(&root, preset)?;
+        let references = scan_scene_references(&root, &preset_reference_names(preset), None)?.scenes;
         if !references.is_empty() {
             return Err(format!(
                 "不能删除预设{}：仍被{}引用",
@@ -246,50 +238,6 @@ fn write_catalog_transaction(
         tab_id,
         message,
     })
-}
-
-/// 扫描全部目录场景的正式植被层；缺失或损坏文件宁可阻止删除。
-fn scan_scene_references(
-    root: &std::path::Path,
-    preset: &VegetationPresetDescriptor,
-) -> Result<Vec<String>, String> {
-    let catalog = read_scene_catalog(root)?;
-    let names = preset_reference_names(preset);
-    let references_preset = |layer: &SceneVegetationLayer| {
-        layer.runtime_profile.as_deref().is_some_and(|profile| names.contains(profile))
-    };
-    let mut references = Vec::new();
-    for entry in catalog.scenes {
-        let manifest = read_scene_manifest_for_reference_check(root, &entry)?;
-        // 绘制组在首次落笔时由模板新建正式输出，即使尚无成员也持有预设引用。
-        let mut referenced = manifest.vegetation_paint_groups.iter()
-            .any(|group| references_preset(&group.template));
-        let paths = scene_terrain_document_paths(entry.vegetation_path.as_deref(), &manifest,
-            |object| object.vegetation_path.as_deref());
-        for relative in paths {
-            let path = safe_asset_path(root, relative)?;
-            let vegetation: SceneVegetationAsset = read_json_file(&path)
-                .map_err(|error| format!("场景{}植被文件不可用：{error}", entry.id))?;
-            if vegetation.schema_version != SCENE_SCHEMA_VERSION || vegetation.scene_id != entry.id {
-                return Err(format!(
-                    "场景{}植被文件版本或场景身份不一致，不能安全删除预设",
-                    entry.id
-                ));
-            }
-            referenced |= vegetation.layers.iter().any(references_preset);
-        }
-        if referenced {
-            references.push(format!("{}({})", entry.display_name, entry.id));
-        }
-    }
-    Ok(references)
-}
-
-/// 当前规范ID和全部历史别名都属于同一个不可误删引用集合。
-fn preset_reference_names(preset: &VegetationPresetDescriptor) -> BTreeSet<&str> {
-    std::iter::once(preset.id.as_str())
-        .chain(preset.aliases.iter().map(String::as_str))
-        .collect()
 }
 
 /// 非阻塞采用写入结果，并等待AssetServer注册表推进后才开放下一次写入。
@@ -407,7 +355,7 @@ mod tests {
     use feathrise_editor_assets::files::atomic_write_json;
     use feathrise_scene_content::{
         SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneTerrainDescriptor,
-        SceneVegetationPaintGroup, TerrainId,
+        SceneVegetationAsset, SceneVegetationPaintGroup, TerrainId,
     };
     use std::sync::Arc;
 
@@ -536,5 +484,59 @@ mod tests {
             assert!(error.contains("仍被植被场景(EDGE-TEST)引用"), "{error}");
             assert_eq!(files.map(|path| std::fs::read(path).unwrap()), before);
         }
+    }
+
+    #[test]
+    fn model_usage_lists_each_author_layer_and_respects_an_empty_parked_canvas() {
+        use super::super::references::DraftCapture;
+        use crate::{authoring::EditorAuthoringSession, ui::scene_documents::{SceneDocumentSnapshot, SceneDocuments}};
+        use feathrise_scene_content::{SceneVegetationAuthorLayer, SceneVegetationAuthoring};
+
+        let fixture = TestAssetRoot::new();
+        let root = fixture.path();
+        let mut tree = preset("tree");
+        tree.aliases.push("old-tree".into());
+        let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+        let folder = "scenes/usage";
+        let relative = format!("{folder}/{}", feathrise_scene_content::SCENE_VEGETATION_FILE_NAME);
+        let entry: SceneCatalogEntry = serde_json::from_value(serde_json::json!({
+            "id": draft.scene_id, "display_name": "模型引用", "folder": folder, "vegetation_path": relative,
+        })).unwrap();
+        let mut output = tree.create_scene_layer(folder);
+        output.runtime_profile = Some("old-tree".into());
+        let authoring = SceneVegetationAuthoring {
+            groups: vec![serde_json::from_value(serde_json::json!({
+                "id": "base", "label": "共用组", "mode": "additive", "output_merge": "maximum",
+            })).unwrap()],
+            layers: ["forest-west", "forest-east"].into_iter().map(|id| SceneVegetationAuthorLayer {
+                id: id.into(), label: id.into(), group_id: "base".into(), output_layer_id: output.id.clone(),
+                density_source_path: format!("{folder}/vegetation/author/{id}.r8"), resolution: output.resolution,
+                enabled: true, locked: false, opacity: 1.0, priority: 0, weight: 1.0,
+            }).collect(),
+        };
+        authoring.validate(std::slice::from_ref(&output)).unwrap();
+        let mut vegetation = SceneVegetationAsset { scene_id: entry.id.clone(), layers: vec![output],
+            authoring: Some(authoring), ..Default::default() };
+        atomic_write_json(&root.join(&relative), &vegetation).unwrap();
+        atomic_write_json(&root.join(entry.manifest_path()), &draft.manifest).unwrap();
+        atomic_write_json(&root.join(SCENE_CATALOG_ASSET_PATH), &SceneCatalogAsset {
+            scenes: vec![entry.clone()], ..Default::default()
+        }).unwrap();
+
+        let names = preset_reference_names(&tree);
+        let scan = |capture| scan_scene_references(root, &names, Some(capture)).unwrap().usages;
+        let disk = scan(DraftCapture::default());
+        let rows: Vec<_> = disk.iter().map(|row| (row.id.as_str(), row.index, row.legacy_output)).collect();
+        assert_eq!(rows, [("forest-west", 0, false), ("forest-east", 1, false)]);
+
+        vegetation.authoring.as_mut().unwrap().layers.clear();
+        draft.vegetation = Some(vegetation);
+        let parked = EditorAuthoringSession { draft: Some(draft), ..Default::default() };
+        let mut docs = SceneDocuments::default();
+        docs.parked.insert(entry.id, SceneDocumentSnapshot::with_test_session(parked));
+        let mut capture = DraftCapture::default();
+        assert!((0..8).any(|_| capture.advance(&EditorAuthoringSession::default(), Some(&docs), &names, 3)));
+        assert!(scan(capture).is_empty(), "停放画布的空结果也必须覆盖磁盘旧图层");
+        assert_eq!(scan_scene_references(root, &names, None).unwrap().scenes.len(), 1);
     }
 }

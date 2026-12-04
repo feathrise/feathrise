@@ -26,13 +26,14 @@ use super::types::{
     PresetField, PresetWorkspaceTab, SaveVegetationPreset, VegetationPresetEditorState,
 }; // 局部动作、字段、标签与唯一会话状态。
 use crate::authoring::EditorAuthoringSession; // 删除前检查当前未保存场景引用。
+use crate::components::SceneEditorVegetationPresetRow;
 use crate::resources::SceneEditorState; // 当前预设与右侧 Asset 选择来自编辑器会话。
 use crate::ui::actions::{select_vegetation_preset, set_ime_enabled}; // 目录选择与旧作者层按钮复用同一稳定ID激活语义。
 
 /// 处理左栏和中央动态工作区的全部预设按钮。
 #[allow(clippy::too_many_arguments)] // 每个参数属于明确作者门，集中分派保证一次 Interaction 只消费一次。
 pub(super) fn handle_buttons(
-    buttons: Query<(&feathrise_editor_ui::EditorButtonClick, &PresetEditorButton), Changed<feathrise_editor_ui::EditorButtonClick>>,
+    buttons: Query<(&feathrise_editor_ui::EditorButtonClick, &PresetEditorButton, Option<&SceneEditorVegetationPresetRow>), Changed<feathrise_editor_ui::EditorButtonClick>>,
     guard: Res<crate::ui::text_input::EditorTextInputGuard>, // IME同帧确认不能顺带触发按钮事务。
     mut state: ResMut<VegetationPresetEditorState>,
     mut editor: ResMut<SceneEditorState>,
@@ -46,7 +47,7 @@ pub(super) fn handle_buttons(
     if !editor.open {
         return;
     }
-    for (interaction, button) in &buttons {
+    for (interaction, button, catalog_row) in &buttons {
         if !interaction.is_clicked() {
             continue;
         }
@@ -54,8 +55,14 @@ pub(super) fn handle_buttons(
             continue;
         } // 候选确认只交官方输入法。
         let action = button.0;
-        if matches!(action, PresetEditorAction::AssetReference(_)) {
-            continue; // 专用资产系统区分只读定位和写入，不能在这里先提交字符缓冲。
+        if let Some(row) = catalog_row
+            && registry.as_deref().is_none_or(|registry| registry.revision != row.revision)
+        {
+            editor.status = "植被预设列表已热更，请等待界面同步".into();
+            continue;
+        }
+        if matches!(action, PresetEditorAction::AssetReference(_) | PresetEditorAction::ViewUsages) {
+            continue; // 只读查看与资产定位不在这里提交字符缓冲。
         }
         if matches!(action, PresetEditorAction::Focus(field) if state.active_field == Some(field)) {
             continue;
@@ -139,6 +146,10 @@ fn dispatch_action(
                 .presets()
                 .get(index)
                 .ok_or_else(|| "植被预设列表已热更，请等待界面同步".to_owned())?; // 目录换代期间失败关闭，避免索引错选。
+            if let Some(request) = editor.vegetation_preset_change.as_mut() {
+                request.choose(preset, registry.revision);
+                return Ok(()); // 已有目标层也不能借普通目录选择切走原作者层。
+            }
             select_vegetation_preset(editor, session, preset, mesh_profile_requests); // 选择规范ID，并在已有作者层时切到对应画布。
             state.status = editor.status.clone(); // 专用面板与底栏共同回显选择或场景缺失诊断。
             Ok(()) // 目录选择本身不修改预设草稿或磁盘文件。
@@ -191,7 +202,7 @@ fn dispatch_action(
             state.status = "已恢复自动散布种子".to_owned();
             Ok(())
         }
-        PresetEditorAction::AssetReference(_) => Ok(()), // 已由带页拥有者校验的专用系统处理。
+        PresetEditorAction::AssetReference(_) | PresetEditorAction::ViewUsages => Ok(()), // 由各自专用系统处理。
         PresetEditorAction::ApplySelectedAsset => begin_apply_asset(state, editor, asset_server),
         PresetEditorAction::AppendMeshLod => begin_append_mesh(state, editor, asset_server),
         PresetEditorAction::DuplicateMeshLod => mutations::duplicate_mesh_lod(state),
@@ -296,7 +307,7 @@ fn begin_delete(
 }
 
 /// 激活场景或预设标签并清理旧字符焦点。
-fn activate_tab(
+pub(super) fn activate_tab(
     state: &mut VegetationPresetEditorState,
     tab: PresetWorkspaceTab,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,

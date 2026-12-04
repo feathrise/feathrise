@@ -63,11 +63,15 @@ pub(super) fn ensure_vegetation_authoring(
     true
 }
 
+pub(crate) fn migrated_author_layer_id(output_id: &str) -> String {
+    format!("base-{output_id}") // 作者 ID 与正式 ID 不同，避免重新合并时自覆盖。
+}
+
 fn author_layer_for_output(
     output: &SceneVegetationLayer,
     folder_relative: &str,
 ) -> SceneVegetationAuthorLayer {
-    let id = format!("base-{}", output.id); // 作者 ID 与正式 ID 不同，避免重新合并时自覆盖。
+    let id = migrated_author_layer_id(&output.id);
     SceneVegetationAuthorLayer {
         id: id.clone(),                               // 笔刷、撤销和作者 R8 路径共享稳定身份。
         label: format!("{} · 基础", output.label),    // 明确这是可继续拆分的基础作者层。

@@ -43,7 +43,7 @@ fn edit(app: &mut App, revision: u64) {
 }
 fn begin_save(app: &mut App, map: &SceneId, revision: u64) {
     let mut handoff = WaterFileHandoff::default();
-    handoff.begin(app.world().resource::<AssetServer>(), map.clone(), revision, 0, 0,
+    handoff.begin(app.world().resource::<AssetServer>(), map.clone(), revision, 0,
         "scenes/MAP-live-water-save/scene.scene_manifest.json", "scenes/MAP-live-water-save/water.scene_water.json",
         &[], &[], &[], None, false, Duration::ZERO).unwrap();
     assert_eq!(handoff.formal_water_revision_for_canvas(map, None), Some(revision));

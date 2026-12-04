@@ -227,7 +227,6 @@ fn later_placement_gate_remains_frozen_after_an_earlier_cleanup_finishes() {
         handoff
             .begin_placement(
                 scene_id.clone(),
-                8,
                 3,
                 5,
                 0,

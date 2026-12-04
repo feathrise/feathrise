@@ -222,6 +222,7 @@ pub(crate) enum PresetEditorAction {
     CreateMesh,
     EditSelected,
     DuplicateSelected,
+    ViewUsages,
     DeleteSelected,
     ActivateSceneTab,
     ActivatePresetTab(u64),

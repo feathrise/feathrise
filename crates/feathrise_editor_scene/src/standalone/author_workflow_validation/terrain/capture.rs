@@ -209,12 +209,15 @@ pub(super) fn ready(world: &mut World, state: &TerrainWorkflow) -> bool {
                 && preview.material.is_some()
                 && preview.candidate.is_none()
         }
-        Domain::Blade => blade_ready(world, state),
+        Domain::Blade => match (&state.terrain, &state.blade_output) {
+            (Some(terrain), Some(output)) => blade_output_ready(world, terrain, output),
+            _ => false,
+        },
     }
 }
 
 /// 发布不等于显示：只认当前画布的活动实例、同代布局与像素回执及实际目标四窗。
-fn blade_ready(world: &mut World, state: &TerrainWorkflow) -> bool {
+pub(crate) fn blade_output_ready(world: &mut World, terrain: &feathrise_scene_content::TerrainId, output: &str) -> bool {
     use bevy::ecs::system::SystemState;
     use feathrise_environment::vegetation::{VegetationBladeLayer, blade::GpuBladeDensityMap};
     use feathrise_scene::{DynamicVegetationPhase, DynamicVegetationStatus, TerrainObjectResource};
@@ -234,9 +237,6 @@ fn blade_ready(world: &mut World, state: &TerrainWorkflow) -> bool {
     let Some(snapshot) = live.for_scene(&draft.scene_id) else {
         return false;
     };
-    let Some(output) = state.blade_output.as_ref() else {
-        return false;
-    };
     if snapshot.source_revision != session.vegetation_revision
         || !snapshot.densities.contains_key(output)
     {
@@ -246,7 +246,7 @@ fn blade_ready(world: &mut World, state: &TerrainWorkflow) -> bool {
         .definition
         .layers
         .iter()
-        .find(|layer| &layer.id == output)
+        .find(|layer| layer.id == output)
     else {
         return false;
     };
@@ -254,9 +254,6 @@ fn blade_ready(world: &mut World, state: &TerrainWorkflow) -> bool {
         return false;
     };
     let map = draft.scene_id.clone();
-    let Some(terrain) = state.terrain.as_ref() else {
-        return false;
-    };
     let layout = live.layout_revision_for_scene(&map);
     let density = live.revision_for_scene(&map);
     let mut access = SystemState::<TerrainObjectResource<DynamicVegetationStatus>>::new(world);

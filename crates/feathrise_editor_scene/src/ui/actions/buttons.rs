@@ -411,6 +411,9 @@ pub(crate) fn handle_editor_action_buttons(
             EditorAction::VegetationListPreviousPage
             | EditorAction::VegetationListNextPage
             | EditorAction::VegetationAddLayer
+            | EditorAction::VegetationBeginPresetChange
+            | EditorAction::VegetationConfirmPresetChange
+            | EditorAction::VegetationCancelPresetChange
             | EditorAction::VegetationDuplicateLayer
             | EditorAction::VegetationDeleteSelected
             | EditorAction::VegetationMoveUp

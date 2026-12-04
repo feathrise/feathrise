@@ -31,7 +31,6 @@ fn gate(scene_id: &SceneId, success_frame: Option<u32>) -> WaterFileHandoffGate 
         purpose: WaterFileHandoffPurpose::SavePublish,
         scene_id: scene_id.clone(),
         water_revision: 7,
-        terrain_revision: 5,
         baseline_generation: 11,
         started_at: Duration::from_secs(20),
         all_inputs_succeeded_frame: success_frame,
@@ -160,7 +159,6 @@ fn consecutive_begin_cannot_replace_an_inflight_recovery_transaction() {
                 asset_server,
                 next_scene,
                 8,
-                6,
                 12,
                 "scenes/MAP-water-handoff-next/scene.scene_manifest.json",
                 "scenes/MAP-water-handoff-next/water.scene_water.json",
@@ -290,7 +288,6 @@ fn save_publish_pending_blocks_close_after_later_author_revisions() {
 fn placement_gate(scene_id: &SceneId) -> PlacementFileHandoffGate {
     PlacementFileHandoffGate {
         scene_id: scene_id.clone(),
-        author_revision: 19,
         baseline_revision: 7,
         baseline_attempt_revision: 11,
         last_progress_revision: 13,

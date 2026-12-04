@@ -20,7 +20,6 @@ impl WaterFileHandoff {
     pub(crate) fn begin_placement(
         &mut self,
         scene_id: SceneId,
-        author_revision: u64,
         baseline_revision: u64,
         baseline_attempt_revision: u64,
         baseline_progress_revision: u64,
@@ -47,7 +46,6 @@ impl WaterFileHandoff {
         self.placement = Some(PendingPlacementFileHandoff {
             gate: PlacementFileHandoffGate {
                 scene_id,                                             // 当前玩法场景的唯一正式摆放目标。
-                author_revision,           // 成功提示区分保存后继续编辑的作者修订。
                 baseline_revision,         // 新Ready必须严格越过建门时已采用值。
                 baseline_attempt_revision, // 旧Failed不能冒充本次发布失败。
                 last_progress_revision: baseline_progress_revision, // IO期间旧候选进度不能给发布后的门续命。
@@ -67,7 +65,6 @@ impl WaterFileHandoff {
         asset_server: &AssetServer,
         scene_id: SceneId,
         water_revision: u64,
-        terrain_revision: u64,
         baseline_generation: u64,
         manifest_asset_path: &str,
         water_asset_path: &str,
@@ -86,7 +83,6 @@ impl WaterFileHandoff {
             WaterFileHandoffPurpose::SavePublish,
             scene_id,
             water_revision,
-            terrain_revision,
             baseline_generation,
             manifest_asset_path,
             water_asset_path,
@@ -106,7 +102,6 @@ impl WaterFileHandoff {
         asset_server: &AssetServer,
         scene_id: SceneId,
         water_revision: u64,
-        terrain_revision: u64,
         baseline_generation: u64,
         manifest_asset_path: &str,
         water_asset_path: &str,
@@ -121,7 +116,6 @@ impl WaterFileHandoff {
             WaterFileHandoffPurpose::RollbackRestore,
             scene_id,
             water_revision,
-            terrain_revision,
             baseline_generation,
             manifest_asset_path,
             water_asset_path,
@@ -141,7 +135,6 @@ impl WaterFileHandoff {
         purpose: WaterFileHandoffPurpose,
         scene_id: SceneId,
         water_revision: u64,
-        terrain_revision: u64,
         baseline_generation: u64,
         manifest_asset_path: &str,
         water_asset_path: &str,
@@ -181,7 +174,6 @@ impl WaterFileHandoff {
                 purpose,
                 scene_id,
                 water_revision,
-                terrain_revision,
                 baseline_generation,
                 started_at,
                 all_inputs_succeeded_frame: None,

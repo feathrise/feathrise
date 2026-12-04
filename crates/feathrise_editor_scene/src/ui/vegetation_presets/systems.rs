@@ -45,7 +45,7 @@ pub(crate) fn sync_vegetation_preset_list(
     asset_server: Res<AssetServer>, // 新按钮只克隆统一字体句柄，不等待字体IO。
     registry: Option<Res<VegetationPresetRegistry>>, // 缺目录资源时显示等待态并清空旧按钮。
     mut containers: Query<(Entity, &mut Node), With<SceneEditorVegetationPresetList>>, // 唯一连续列表容器。
-    rows: Query<(&SceneEditorVegetationPresetRow, &Children)>, // 已创建按钮的稳定索引与文字子项。
+    mut rows: Query<(&mut SceneEditorVegetationPresetRow, &Children)>, // 已创建按钮的索引、修订与文字子项。
     mut row_texts: Query<
         &mut Text, // 只修改动态按钮的短标签。
         (
@@ -110,7 +110,7 @@ pub(crate) fn sync_vegetation_preset_list(
     rebind_existing_labels(
         registry.as_deref(), // 当前目录缺失时不会存在正数重绑目标。
         &state.rows,         // 只访问缓存实体的固定游标切片。
-        &rows,               // 取得每个按钮唯一文字子项。
+        &mut rows,           // 同一批重绑可见文字与点击修订。
         &mut row_texts,      // 原位替换标签，不重建现有实体。
         &mut rebind_cursor,  // 成功处理后推进有界前缀。
         rebind_target,       // 只重绑修订到达前已存在的按钮。
@@ -185,7 +185,7 @@ fn reconcile_button_count(
 fn rebind_existing_labels(
     registry: Option<&VegetationPresetRegistry>, // 已采用目录是唯一标签来源。
     row_entities: &[Entity],                     // 稳定索引实体向量。
-    rows: &Query<(&SceneEditorVegetationPresetRow, &Children)>, // 行marker和唯一文字子项。
+    rows: &mut Query<(&mut SceneEditorVegetationPresetRow, &Children)>, // 行marker和唯一文字子项。
     row_texts: &mut Query<
         &mut Text, // 只写按钮标签。
         (
@@ -207,7 +207,7 @@ fn rebind_existing_labels(
         let Some(entity) = row_entities.get(index).copied() else {
             break; // 结构尚未补齐时保留游标，下帧继续。
         };
-        let Ok((row, children)) = rows.get(entity) else {
+        let Ok((mut row, children)) = rows.get_mut(entity) else {
             break; // Deferred新增尚未可查询时不越过未验证实体。
         };
         let Some(preset) = registry.presets().get(index) else {
@@ -221,6 +221,7 @@ fn rebind_existing_labels(
                 }
             }
         }
+        row.revision = registry.revision;
         *cursor = index + 1; // 当前按钮完整重绑后才推进公开前缀。
     }
 }
@@ -243,7 +244,7 @@ fn spawn_preset_button_range(
                 .spawn((
                     InteractionButton, // 真实预设行直接接收Interaction。
                     PresetEditorButton(PresetEditorAction::SelectCatalogPreset(index)), // 动作携带当前完整目录的绝对索引，并进入专用预设输入链。
-                    SceneEditorVegetationPresetRow { index }, // 结构测试与标签重绑共享稳定索引。
+                    SceneEditorVegetationPresetRow { index, revision: registry.revision },
                     preset_button_node(), // 每个按钮固定三分之一宽和统一点击高度。
                     BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL), // 普通态使用暗墨按钮底。
                     BorderColor::all(colors::COPPER_BORDER_WEAK), // 一像素弱铜边保持武侠编辑器层级。

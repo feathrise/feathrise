@@ -43,6 +43,10 @@ pub use crate::ui::asset_preview::project_browser_validation::install as install
 #[cfg(feature = "validation")]
 pub use crate::ui::vegetation_preset_editor::validation::{COPY_PRESET_VALIDATION, install as install_grass_preset_validation};
 #[cfg(feature = "validation")]
+pub use crate::ui::vegetation_layers::validation::{LAYER_PRESET_CHANGE_VALIDATION, install as install_vegetation_layer_change_validation};
+#[cfg(feature = "validation")]
+pub use crate::ui::vegetation_layers::validation::EMPTY_SCENE as VEGETATION_USAGE_EMPTY_SCENE;
+#[cfg(feature = "validation")]
 pub use crate::ui::file_manager_validation::{PROJECT_RULES_VALIDATION_PHASES, install as install_file_manager_validation};
 
 pub use exit::exit_blocker;

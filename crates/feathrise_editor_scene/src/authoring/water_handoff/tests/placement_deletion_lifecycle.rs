@@ -60,7 +60,7 @@ fn begin_saved_delete(app: &mut App, map: &SceneId, mut deleted: Vec<PlacementDe
     let status = app.world().resource::<ScenePlacementRuntimeStatus>();
     let (revision, attempt) = (status.revision, status.attempt_revision);
     app.world_mut().resource_mut::<WaterFileHandoff>().begin_placement(
-        map.clone(), 19, revision, attempt, 0, &mut Vec::new(), &mut deleted, Duration::ZERO,
+        map.clone(), revision, attempt, 0, &mut Vec::new(), &mut deleted, Duration::ZERO,
     ).unwrap();
     assert!(deleted.is_empty(), "只有完整建门才接管冻结删除快照");
 }

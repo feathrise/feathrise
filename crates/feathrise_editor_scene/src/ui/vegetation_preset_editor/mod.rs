@@ -13,11 +13,15 @@ mod mutations; // 枚举切换与Mesh LOD/部件结构修改。
 mod persistence; // 乐观并发、全场景引用保护、原子写入与热采用门。
 pub(crate) mod project_close;
 mod presentation; // 固定BSN壳的文字、显隐、焦点和按钮反馈。
+mod references; // 删除检查和使用位置共用的磁盘与画布引用关系。
 mod scene; // 植被页内嵌静态面板，不遮挡右侧Asset浏览器。
 mod types; // 草稿、任务、检查队列和UI marker普通类型。
+mod usage; // 全局库使用位置列表与场景树导航。
 mod workspace; // 中央标签条与活动分区的动态、有限实体构造。
 #[cfg(feature = "validation")]
 pub(crate) mod validation;
+#[cfg(feature = "validation")]
+pub(crate) use usage::{usage_list_open, usage_probe};
 #[cfg(test)]
 pub(crate) use workspace::{install_workspace_tab_fixture, set_workspace_tab_fixture_context};
 #[cfg(test)]
@@ -127,6 +131,7 @@ pub(crate) use feathrise_editor_core::PresetWorkspaceRebuildSet;
 
 /// 安装预设管理资源与三个阶段系统。
 pub(crate) fn install(app: &mut App) {
+    usage::install(app);
     app.init_resource::<VegetationPresetEditorState>()
         .init_resource::<feathrise_editor_core::WorkspaceDomainState>()
         .add_message::<SaveVegetationPreset>()
@@ -137,7 +142,7 @@ pub(crate) fn install(app: &mut App) {
                 interaction::handle_numeric_input, // 数值失焦或松手先于切页与顶栏保存采用。
                 asset_reference::handle_reference_buttons, // 定位不提交输入，显式赋值冻结所属标签/字段。
                 // 顶栏先冻结原标签，再处理正文按钮；同帧切换后接收端会丢弃原标签的保存。
-                interaction::handle_buttons.after(crate::ui::actions::handle_editor_action_buttons),
+                interaction::handle_buttons.after(crate::ui::vegetation_layers::handle_vegetation_authoring_buttons),
                 interaction::handle_save
                     .after(crate::ui::actions::handle_editor_shortcuts),
                 interaction::sync_text_focus, // 明确按钮业务目标后聚焦官方字段。
@@ -165,6 +170,7 @@ pub(crate) fn install(app: &mut App) {
                 workspace::sync_workspace.in_set(PresetWorkspaceRebuildSet), // 正文换代是局部回显的延迟命令屏障。
                 interaction::sync_numeric_availability,
                 presentation::sync_panel, // 正文命令提交后同时同步侧栏和文档诊断。
+                crate::ui::vegetation_layers::sync_preset_change_panel,
                 presentation::sync_document_badge,
                 presentation::sync_button_styles, // 局部按钮不扩大全局EditorAction查询。
             )
