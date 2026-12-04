@@ -1209,6 +1209,9 @@ fn movie_failure(world: &mut World, r: &mut Run, window: Entity) -> Result<bool,
             {
                 return Err("失败回执未显示明确阶段或耗时，或未切走编辑表单".into());
             }
+            if movie_control(world, "CinematicExportRevealOutput").is_some() {
+                return Err("导出失败时出现了成片定位按钮".into());
+            }
             let path = r.work.join("cinematic-export-failure.png");
             let Some(shot) = evidence::capture(world, &mut r.capture, &path)? else { return Ok(false); };
             r.export_failure_shot = Some(shot);

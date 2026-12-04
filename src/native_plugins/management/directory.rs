@@ -1,6 +1,6 @@
 //! 插件目录快捷打开：纯路径供界面显示，创建与文件管理器启动只在后台执行。
 use super::types::{PluginRoots, PluginScope};
-use std::{fs, path::{Component, Path, PathBuf}, process::Command};
+use std::{fs, path::{Component, Path, PathBuf}};
 
 /// 呈现路径时不读磁盘；范围切换使用同一份冻结来源，避免打开另一个工程的目录。
 pub(crate) fn path(roots: &PluginRoots, scope: PluginScope) -> Result<PathBuf, String> {
@@ -16,19 +16,7 @@ pub(crate) fn path(roots: &PluginRoots, scope: PluginScope) -> Result<PathBuf, S
 
 pub(crate) fn open(roots: &PluginRoots, scope: PluginScope) -> Result<(), String> {
     let directory = prepare(&path(roots, scope)?)?;
-    #[cfg(target_os = "windows")]
-    let mut command = Command::new("explorer.exe");
-    #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
-    // 路径作为单独参数交给系统，不拼接shell命令，目录名包含空格或中文也保持完整。
-    // Explorer使用已识别的盘符/UNC表示；文件校验与创建仍使用上面的原始身份路径。
-    #[cfg(target_os = "windows")]
-    command.arg(crate::project::display_path(&directory));
-    #[cfg(not(target_os = "windows"))]
-    command.arg(directory);
-    command.spawn().map(|_| ())
+    feathrise_editor_scene::system_file_browser::open_directory(&directory)
         .map_err(|error| format!("无法打开插件目录：{error}"))
 }
 

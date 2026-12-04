@@ -51,7 +51,10 @@ syn = { version = "=2.0.119", default-features = false, features = ["parsing"] }
 symphonia = { version = "=0.5.5", default-features = false, features = ["ogg", "vorbis", "wav", "pcm", "flac", "mp3"] } # 音频试听先在后台受检解码，不扩展正式Bevy音频feature或在主线程seek。
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Registry"] } # 只读安装记录用于后台识别外部IDE。
+# 后台识别外部 IDE，并通过 Windows Shell 按文件身份精确定位。
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Com", "Win32_UI_Shell_Common",
+] }
 
 [dev-dependencies]
 feathrise_editor_project_browser = { workspace = true }

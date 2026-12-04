@@ -9,6 +9,7 @@ mod helpers;
 mod launcher;
 mod messages;
 mod resources;
+pub mod system_file_browser;
 mod systems;
 mod types;
 #[cfg(test)]
