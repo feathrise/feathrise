@@ -74,13 +74,26 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     fs::write(&catalog_path, serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     fs::write(work.join(OWNER), name.as_bytes()).map_err(|e| e.to_string())?;
     run_window(work, &root, target, control, steps, false, mesh)?;
-    // 跨进程比较完整目录，只允许用户通过正式输入和保存动作修改的字段变化。
-    match &mut catalog.presets[0].runtime {
+    // 父进程从首窗回执取实际副本 ID，以原始夹具独立构造预期值，逐字段核对源项与副本。
+    let duplicate = std::env::var(feathrise_editor_scene::standalone::COPY_PRESET_VALIDATION).as_deref() == Ok("1");
+    let mut expected = catalog.presets[0].clone();
+    if duplicate {
+        let id = steps.last().and_then(|step| step["receipt"]["checks"]["copy_id"].as_str()).ok_or("首窗缺少实际副本 ID")?;
+        if id == expected.id { return Err("副本复用了源预设身份".into()); }
+        expected.id = id.into();
+        expected.output_id = id.into();
+        expected.aliases.clear();
+        expected.runtime_layer_id = None;
+        expected.prototype_id = None;
+        expected.label.push_str(" 副本");
+    }
+    match &mut expected.runtime {
         VegetationPresetRuntime::Blade { lods, .. } => lods[1].outer_radius = 7.0,
         VegetationPresetRuntime::Mesh { lods, .. } => lods[0].end[0] = 74.0,
     }
+    if duplicate { catalog.presets.push(expected); } else { catalog.presets[0] = expected; }
     let saved: VegetationPresetCatalogAsset = serde_json::from_slice(&fs::read(catalog_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    if saved.presets != catalog.presets { return Err("落盘预设与单字段改动预期不一致".into()); }
+    if saved.presets != catalog.presets { return Err("落盘目录与源预设及本轮编辑的预期不一致".into()); }
     steps.push(if mesh { json!({"stage":"mesh_preset_disk","passed":true,"fade_start_m":74}) }
         else { json!({"stage":"grass_preset_disk","passed":true,"outer_radius_m":7}) });
     run_window(work, &root, target, control, steps, true, mesh)

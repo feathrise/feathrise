@@ -553,6 +553,7 @@ fn library_selection_and_scene_creation_target_remain_distinct_and_read_only() {
         "用此预设新建空白层",
         "删除图层",
         "删除所选预设",
+        "复制为新预设",
     ] {
         assert!(
             texts.iter().any(|text| text == label),

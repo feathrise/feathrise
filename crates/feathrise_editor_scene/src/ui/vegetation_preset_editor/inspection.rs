@@ -320,9 +320,9 @@ fn apply_inspected_asset(
                 return Err(format!("当前预设目录无效，不能新建：{error}"));
             }
             let descriptor = if purpose == InspectionPurpose::CreateBlade {
-                new_blade_preset(&inspected, registry.presets(), timestamp_millis())?
+                new_blade_preset(&inspected, state.known_presets(registry), timestamp_millis())?
             } else {
-                new_mesh_preset(&inspected, registry.presets(), timestamp_millis())?
+                new_mesh_preset(&inspected, state.known_presets(registry), timestamp_millis())?
             };
             let label = descriptor.label.clone();
             state.open_draft(PresetDraft::new(PresetDraftMode::Create, descriptor));

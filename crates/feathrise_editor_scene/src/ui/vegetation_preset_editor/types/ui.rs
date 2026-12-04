@@ -221,6 +221,7 @@ pub(crate) enum PresetEditorAction {
     CreateBlade,
     CreateMesh,
     EditSelected,
+    DuplicateSelected,
     DeleteSelected,
     ActivateSceneTab,
     ActivatePresetTab(u64),

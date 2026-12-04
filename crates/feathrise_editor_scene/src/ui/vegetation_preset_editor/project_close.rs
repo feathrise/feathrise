@@ -1,6 +1,6 @@
 //! 工程级收尾读取本域全部草稿，显式保存仍调用唯一原目录事务。
 
-use super::types::{PresetDraftMode, VegetationPresetEditorState};
+use super::types::VegetationPresetEditorState;
 use crate::standalone::project_close::types::{ProjectCloseSnapshot, SaveItem, SaveTarget};
 use bevy::prelude::*;
 use feathrise_scene_content::VegetationPresetRegistry;
@@ -31,7 +31,7 @@ pub(crate) fn collect(
         snapshot.blocked("请先用Enter提交或Esc取消植被预设字段");
     }
     for tab in &state.tabs {
-        if tab.draft.dirty() || matches!(tab.draft.mode, PresetDraftMode::Create) {
+        if tab.draft.needs_save() {
             snapshot.draft(
                 items,
                 SaveTarget::Vegetation(tab.id),
@@ -83,7 +83,7 @@ pub(crate) fn poll(world: &World, id: u64) -> Result<bool, String> {
         .iter()
         .find(|tab| tab.id == id)
         .ok_or("保存期间植被标签已变化；原草稿没有被自动丢弃")?;
-    if tab.draft.dirty() || matches!(tab.draft.mode, PresetDraftMode::Create) {
+    if tab.draft.needs_save() {
         return Err(format!("植被保存未完成：{}", state.status));
     }
     Ok(true)
