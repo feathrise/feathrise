@@ -1,11 +1,11 @@
 //! 工程视口复用原显示控件及GPU实现；信息徽标保留可恢复底板，XYZ仅显示真实控件轮廓。
 use crate::{
     components::{
-        SceneEditorCamera, SceneEditorSelectedPlacementBadge,
-        SceneEditorSelectedPortalBadge, SceneEditorSelectedWaterBadge,
+        SceneEditorSelectedPlacementBadge, SceneEditorSelectedPortalBadge, SceneEditorSelectedWaterBadge,
     },
+    resources::SceneEditorViewportState,
     standalone::embedded_snapshot::EmbeddedSnapshotState,
-    viewport::multi_select::MultiSelectionBadge,
+    viewport::{author_wind_preview_playing, multi_select::MultiSelectionBadge},
 };
 use bevy::prelude::*;
 use feathrise_scene::author_view::{GridView, ShadingView};
@@ -61,18 +61,17 @@ pub struct EmbeddedRenderView {
     pub terrain_grid: bool,
     pub terrain_backfaces: bool,
     pub physics_debug: bool,
+    pub wind_preview: bool,
 }
 
-pub fn capture(world: &mut World) -> Option<EmbeddedRenderView> {
-    let (shading, grid) = world
-        .query_filtered::<(&ShadingView, Option<&GridView>), With<SceneEditorCamera>>()
-        .single(world)
-        .ok()
-        .map(|(shading, grid)| (*shading, grid.copied()))?;
+pub fn capture(world: &World) -> Option<EmbeddedRenderView> {
+    // 与工具栏及相机位姿共用当前作者相机，切换期间忽略尚未退役的相机。
+    let camera = world.get_entity(world.get_resource::<SceneEditorViewportState>()?.camera).ok()?;
+    let shading = camera.get::<ShadingView>()?;
     Some(EmbeddedRenderView {
         shading: shading.options.to_array(),
         wire: shading.wire.to_array(),
-        grid: grid.map(|grid| {
+        grid: camera.get::<GridView>().map(|grid| {
             [
                 grid.origin_stride.to_array(),
                 grid.plane.to_array(),
@@ -92,6 +91,7 @@ pub fn capture(world: &mut World) -> Option<EmbeddedRenderView> {
         physics_debug: world
             .get_resource::<feathrise_editor_core::EditorSettings>()
             .is_some_and(|settings| settings.scene.show_physics_debug),
+        wind_preview: author_wind_preview_playing(camera).unwrap_or_default(),
     })
 }
 

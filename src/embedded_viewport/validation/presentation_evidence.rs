@@ -167,7 +167,7 @@ pub(super) fn record(
 }
 
 /// 最终汇总重新核对实际组件证据，并把每轮基线接回进入预览前已记录的作者阶段。
-pub(super) fn verify_records(steps: &[Value], empty_fixture: bool) -> Result<(), String> {
+pub(super) fn verify_records(steps: &[Value], empty_fixture: bool, wind_preview_only: bool) -> Result<(), String> {
     for step in steps {
         let stage = step["stage"].as_str().ok_or("阶段缺少名称")?;
         verify_transition(&step["author_presentation"], stage)?;
@@ -175,19 +175,22 @@ pub(super) fn verify_records(steps: &[Value], empty_fixture: bool) -> Result<(),
             return Err(format!("{stage}呈现与作者历史证据不属于同一观测"));
         }
     }
-    let mut transitions = vec![
-        (
-            // 工具阶段也会推进作者修订，使用点击预览前最后一个实测作者阶段。
-            if steps.iter().any(|step|step["stage"]=="continuous_previews_completed") { "continuous_previews_completed" } else { "semantic_tools_rendered_and_cleared" },
-            "f12_play_same_world",
-            "f12_edit_same_world_and_paused_ticks",
-        ),
-        (
+    // 用点击预览前最后一个实测作者阶段核对恢复基线，包括专项恢复原选择后的状态。
+    let before_play = if wind_preview_only {
+        super::WIND_PREVIEW_ENABLED
+    } else if steps.iter().any(|step|step["stage"]=="continuous_previews_completed") {
+        "continuous_previews_completed"
+    } else {
+        "semantic_tools_rendered_and_cleared"
+    };
+    let mut transitions = vec![(before_play, "f12_play_same_world", "f12_edit_same_world_and_paused_ticks")];
+    if !wind_preview_only {
+        transitions.push((
             "crash_preserved_unsaved_author_and_history",
             "restart_adopted_same_unsaved_author",
             "recovered_world_returned_to_edit",
-        ),
-    ];
+        ));
+    }
     if empty_fixture {
         transitions.push((
             "resident_game_3d_ready",

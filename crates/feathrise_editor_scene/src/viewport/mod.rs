@@ -48,7 +48,9 @@ mod water_transform; // 移动工具的静水Y轴手柄复用原水位事务，�
 pub(crate) use water_transform::transaction_active as water_transform_transaction_active;
 pub(crate) mod water_plane; // 静水水位平面射线与输入所有权独立于地形查询。
 
-pub(crate) use blade_view::{EditorBladeViewHandoff, handoff_gpu_blade_view};
+pub(crate) use blade_view::{
+    EditorBladeViewHandoff, author_wind_preview, author_wind_preview_playing, handoff_gpu_blade_view,
+};
 pub(crate) use camera_math::framing_extent; // 场景树作者层与原视口共享按方向/投影取景的数学。
 pub use brush_cursor::SceneEditorBrushGizmos;
 pub(crate) use brush_cursor::{

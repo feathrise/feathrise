@@ -27,6 +27,8 @@ impl StandaloneEditorMode {
 #[derive(Resource, Default)]
 pub struct EmbeddedAuthorInput {
     pub(super) blocked: bool,
+    /// 仅工程 3D 需要协商风摆能力。编辑器 3D 由本地场景相机直接播放。
+    pub wind_preview_supported: Option<bool>,
 }
 
 impl EmbeddedAuthorInput {

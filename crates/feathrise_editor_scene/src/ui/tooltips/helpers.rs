@@ -80,6 +80,12 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
             None,
             None,
         ),
+        TooltipAction::Editor(EditorAction::ToggleWindPreview) => (
+            "风摆预览",
+            "播放或暂停当前场景视口的草木风摆。",
+            None,
+            None,
+        ),
         TooltipAction::Editor(EditorAction::FocusSelected) => (
             "聚焦所选",
             "对准已确认的资产、水体或传送点；不采用候选悬停选择。",

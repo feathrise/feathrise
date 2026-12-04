@@ -260,6 +260,58 @@ fn expected_fields(tool: EditorTool, domain_brush: bool) -> Vec<SceneEditorBrush
 }
 
 #[test]
+fn wind_preview_toggle_only_changes_the_current_scene_camera() {
+    use crate::components::SceneEditorCamera;
+    use crate::resources::SceneEditorViewportState;
+    use crate::standalone::EmbeddedAuthorInput;
+    use crate::standalone::viewport_projection::capture_render;
+    use crate::viewport::{author_wind_preview, author_wind_preview_playing, components::ViewportHost};
+    use feathrise_editor_ui::EditorButtonClick;
+    use feathrise_scene::author_view::ShadingView;
+
+    let mut app = crate::ui::action_availability::test_editor_app(true);
+    app.add_systems(Update, super::input::handle);
+    let world = app.world_mut();
+    let shading = ShadingView { options: Vec4::ZERO, wire: Vec4::ZERO };
+    let current = world.spawn((SceneEditorCamera, shading, author_wind_preview(false))).id();
+    let other = world.spawn((SceneEditorCamera, shading, author_wind_preview(false))).id();
+    let paused = author_wind_preview_playing(world.entity(current));
+    assert_ne!(paused, Some(true));
+    world.resource_mut::<SceneEditorViewportState>().camera = current;
+    let button = world.spawn((
+        SceneEditorActionButton(EditorAction::ToggleWindPreview),
+        ViewportHost::Scene,
+    )).id();
+    let revision = world.resource::<EditorAuthoringSession>().revision;
+    assert!(!capture_render(world).unwrap().wind_preview);
+
+    for playing in [true, false] {
+        let world = app.world_mut();
+        world.resource_mut::<SceneEditorState>().suppress_world_pick_this_frame = false;
+        world.entity_mut(button).insert(EditorButtonClick::triggered());
+        app.update();
+        let world = app.world();
+        let expected = paused.map(|_| playing);
+        assert_eq!(capture_render(world).unwrap().wind_preview, expected == Some(true));
+        assert_eq!(author_wind_preview_playing(world.entity(current)), expected);
+        assert_eq!(author_wind_preview_playing(world.entity(other)), paused);
+        let session = world.resource::<EditorAuthoringSession>();
+        assert_eq!(session.revision, revision);
+        assert!(session.undo.is_empty() && session.redo.is_empty());
+        assert!(!world.resource::<SceneEditorState>().dirty);
+    }
+
+    let world = app.world_mut();
+    let mut input = EmbeddedAuthorInput::default();
+    input.wind_preview_supported = Some(false);
+    world.insert_resource(input);
+    world.resource_mut::<SceneEditorState>().suppress_world_pick_this_frame = false;
+    world.entity_mut(button).insert(EditorButtonClick::triggered());
+    app.update();
+    assert!(!capture_render(app.world()).unwrap().wind_preview);
+}
+
+#[test]
 fn narrow_map_toolbar_wraps_all_visible_controls_and_returns_to_one_row() {
     use feathrise_editor_ui::EditorButtonClick;
 
@@ -427,6 +479,7 @@ fn toolbar_keeps_one_row_with_real_chinese_font_scale_and_dpi() {
                         | EditorAction::ViewFront
                         | EditorAction::ViewSide
                         | EditorAction::ToggleOrthographic
+                        | EditorAction::ToggleWindPreview
                         | EditorAction::FocusSelected
                         | EditorAction::FrameScene
                 ));
@@ -437,7 +490,7 @@ fn toolbar_keeps_one_row_with_real_chinese_font_scale_and_dpi() {
                     transform.translation.x + computed.size().x * 0.5 <= views_content_right + 1.01
                 );
             }
-            assert_eq!(views_count, 7); // 方向、投影与取景共用一行；移动属于视口模式组。
+            assert_eq!(views_count, 8); // 方向、投影、取景和风摆预览共用一组；移动属于视口模式组。
             let mut snap_positions: Vec<_> = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<crate::viewport::snapping::SnapButton>>()
                 .iter(world).map(|(node, transform)| {
                     assert!((node.size().y - 26.0 * scale * dpi).abs() <= 1.01);
@@ -576,6 +629,8 @@ fn all_tool_contexts_keep_applicable_field_rules_and_stable_entities() {
 
 #[test]
 fn current_view_highlight_keeps_original_action_bindings() {
+    use crate::viewport::{author_wind_preview, author_wind_preview_playing};
+
     let mut app = page(760.0, 1.0, 1.0, EditorTool::Inspect, false);
     let draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
     let scene_id = draft.scene_id.clone();
@@ -583,8 +638,13 @@ fn current_view_highlight_keeps_original_action_bindings() {
     app.insert_resource(feathrise_scene_content::ActiveDynamicScene { scene_id: Some(scene_id.clone()) });
     app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(scene_id.clone());
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft = Some(draft);
+    let camera = app.world_mut().spawn((
+        crate::components::SceneEditorCamera,
+        author_wind_preview(false),
+    )).id();
+    let wind_supported = author_wind_preview_playing(app.world().entity(camera)).is_some();
     app.insert_resource(crate::resources::SceneEditorViewportState {
-        _image: Handle::default(), camera: Entity::PLACEHOLDER,
+        _image: Handle::default(), camera,
         center: Vec3::ZERO, scene_center: Vec3::ZERO, scene_half_extents: Vec3::ONE,
         extent: 50.0, yaw: 0.0, pitch: 0.5, framed_scene_id: Some(scene_id),
         render_size: UVec2::new(800, 600),
@@ -613,8 +673,9 @@ fn current_view_highlight_keeps_original_action_bindings() {
                 background.0,
                 if button.0 == action {
                     crate::ui::theme::SELECT_BG
-                } else if button.0 == EditorAction::FocusSelected {
-                    crate::ui::theme::SLOT_BG_DISABLED // 当前没有确认对象，聚焦不能冒充普通可用按钮。
+                } else if button.0 == EditorAction::FocusSelected
+                    || (button.0 == EditorAction::ToggleWindPreview && !wind_supported) {
+                    crate::ui::theme::SLOT_BG_DISABLED // 无对象可聚焦，旧 SDK 下也无法播放风摆。
                 } else {
                     crate::ui::theme::BUTTON_DEV_SMALL_NORMAL
                 }

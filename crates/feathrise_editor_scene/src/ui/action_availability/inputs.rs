@@ -12,6 +12,7 @@ use crate::resources::{
     SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState,
     SceneEditorState, SceneEditorViewportState, SceneEditorWorldSession,
 };
+use crate::standalone::EmbeddedAuthorInput;
 use crate::types::{EditorAction, EditorTool};
 use crate::ui::asset_preview::weights::{RequestWeightCommand, WeightCommands};
 use crate::ui::asset_preview::documents::{DocumentCommands, RequestDocumentCommand};
@@ -40,6 +41,7 @@ pub(crate) struct EditorActionInputs<'w> {
     conflict: Option<Res<'w, TerrainExternalChangeState>>,
     terrain_objects: Option<Res<'w, crate::ui::terrain_objects::TerrainObjectsEditorState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
+    embedded_input: Option<Res<'w, EmbeddedAuthorInput>>,
 }
 
 impl EditorActionInputs<'_> {
@@ -92,6 +94,8 @@ impl EditorActionInputs<'_> {
             viewport_ready: viewport.is_some_and(|viewport| {
                 draft.is_some_and(|draft| viewport.framed_scene_id.as_ref() == Some(&draft.scene_id))
             }),
+            wind_preview_unavailable: self.embedded_input.as_ref()
+                .is_some_and(|input| input.wind_preview_supported == Some(false)),
             saving: self.session.saving,
             undo_empty: self.session.undo.is_empty(),
             redo_empty: self.session.redo.is_empty(),

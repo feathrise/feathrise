@@ -24,6 +24,7 @@ pub(in crate::ui) struct EditorActionAvailability {
     pub(in crate::ui) current_scene: bool,
     pub(super) scene_dirty: bool,
     pub(in crate::ui) viewport_ready: bool,
+    pub(super) wind_preview_unavailable: bool,
     pub(in crate::ui) saving: bool,
     pub(in crate::ui) undo_empty: bool,
     pub(in crate::ui) redo_empty: bool,
@@ -73,6 +74,7 @@ impl EditorActionAvailability {
                 | EditorAction::ViewFront
                 | EditorAction::ViewSide
                 | EditorAction::ToggleOrthographic
+                | EditorAction::ToggleWindPreview
                 | EditorAction::FocusSelected
                 | EditorAction::FrameScene
         )
@@ -97,7 +99,8 @@ impl EditorActionAvailability {
             return Some("请先结束当前弹窗或编辑操作");
         }
         if self.mesh_editing && !matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo
-            | EditorAction::ViewPerspective | EditorAction::ViewTop | EditorAction::ViewFront | EditorAction::ViewSide | EditorAction::ToggleOrthographic) {
+            | EditorAction::ViewPerspective | EditorAction::ViewTop | EditorAction::ViewFront | EditorAction::ViewSide
+            | EditorAction::ToggleOrthographic | EditorAction::ToggleWindPreview) {
             return Some("请先按 Tab 返回对象模式");
         }
         if let Some(preset) = &self.preset && action == EditorAction::Save {
@@ -135,6 +138,7 @@ impl EditorActionAvailability {
             | EditorAction::ViewFront
             | EditorAction::ViewSide
             | EditorAction::ToggleOrthographic
+            | EditorAction::ToggleWindPreview
             | EditorAction::FocusSelected
             | EditorAction::FrameScene
                 if !self.viewport_ready =>
@@ -143,6 +147,9 @@ impl EditorActionAvailability {
             }
             EditorAction::FocusSelected if !self.focus_available => {
                 Some("请先选择可聚焦的资产、水体或传送点")
+            }
+            EditorAction::ToggleWindPreview if self.wind_preview_unavailable => {
+                Some("工程 3D 风摆预览需配套 SDK")
             }
             _ => None,
         }

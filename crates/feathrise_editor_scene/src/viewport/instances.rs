@@ -1,6 +1,7 @@
 //! 公共三维视口实例的相机、RTT、尺寸和观察同步；宿主只提供内容及生命周期。
 
 use super::{
+    author_wind_preview,
     components::{ViewportCamera, ViewportCanvas, ViewportHost, ViewportSurface},
     context::Views,
     view_memory::remember_editor_viewport,
@@ -179,6 +180,8 @@ pub(crate) fn setup_editor_viewport(
                 commands.entity(camera).insert((
                     SceneEditorCamera,
                     feathrise_atmosphere::WeatherPreviewCamera,
+                    // 风摆播放标记只归场景离屏相机，开关状态与相机生存期一致。
+                    author_wind_preview(false),
                     feathrise_scene::DynamicClipmapAuthoringView {
                         focus_xz: Vec2::ZERO,
                         focus_y: 0.0,

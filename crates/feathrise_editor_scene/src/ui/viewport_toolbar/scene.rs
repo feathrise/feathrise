@@ -125,6 +125,9 @@ pub(in crate::ui) fn viewport_toolbar() -> impl Scene {
 
 /// 两个宿主使用相同按钮、动作和表现系统，只注入各自的编辑参数。
 pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
+    let wind_preview = (host == ViewportHost::Scene)
+        .then(|| view_button("风摆预览", EditorAction::ToggleWindPreview, host))
+        .into_iter().collect::<Vec<_>>();
     let view_controls = bsn! {
         ViewportViewControls
         @control_group()
@@ -135,7 +138,8 @@ pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
             @view_button("侧视", EditorAction::ViewSide, host)--
             @view_button("正交", EditorAction::ToggleOrthographic, host)--
             @view_button("聚焦所选", EditorAction::FocusSelected, host)--
-            @view_button("查看全图", EditorAction::FrameScene, host)
+            @view_button("查看全图", EditorAction::FrameScene, host)--
+            {wind_preview}
         ]
     };
     let parameters: Box<dyn Scene> = match host {

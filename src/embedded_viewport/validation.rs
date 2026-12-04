@@ -121,6 +121,13 @@ use std::{
 };
 
 const POSITION: [f32; 3] = [7.0, 1.0, -2.0];
+const WIND_PREVIEW_SCENARIO: &str = "wind-preview";
+const WIND_PREVIEW_SCOPE: &str = "resident_project_wind_preview_owned_window_validation";
+const WIND_PREVIEW_ENABLED: &str = "wind_preview_enabled";
+
+fn wind_preview_selected() -> bool {
+    std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok(WIND_PREVIEW_SCENARIO)
+}
 
 pub(crate) fn install(app: &mut App, project_root: &Path) -> Result<(), String> {
     let Some(directory) = std::env::var_os("FEATHRISE_EMBEDDED_SMOKE_DIR").map(PathBuf::from)
@@ -149,6 +156,10 @@ pub(crate) fn install(app: &mut App, project_root: &Path) -> Result<(), String> 
     author::install(app);
     let empty_fixture = orchestration::is_empty_fixture(&project.root)?;
     let live_fixture = live_fixture::selected(&project.root)?;
+    let wind_preview_only = wind_preview_selected();
+    if wind_preview_only && empty_fixture {
+        return Err("工程风摆验收需要含地形的场景夹具".into());
+    }
     println!(
         "FEATHRISE_EMBEDDED_VALIDATION_START {}",
         json!({"project_id":project.id,"host_pid":std::process::id(),"directory":directory})
@@ -163,7 +174,9 @@ pub(crate) fn install(app: &mut App, project_root: &Path) -> Result<(), String> 
         wait_logged: false,
         empty_fixture,
         live_fixture,
+        wind_preview_only,
         live_evidence: None,
+        wind_preview_evidence: None,
         tool_evidence: None,
         preview_toolbar_evidence: None,
         frames: 0,
@@ -242,7 +255,7 @@ fn drive(world: &mut World) {
         // 首次连接和故障重建允许Cargo预算；已连接后的有限夹具业务不能再静默等待半小时。
         let phase_budget = if matches!(plan.phase, Phase::Embedded | Phase::Recovered) {
             Duration::from_secs(1800)
-        } else if plan.phase == Phase::LivePreview {
+        } else if plan.phase == Phase::LivePreview && !plan.wind_preview_only {
             Duration::from_secs(850) // 含独立600秒首次驱动准备；手势阶段仍逐项限时90秒。
         } else {
             Duration::from_secs(120)
@@ -468,7 +481,8 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 plan.current_revision = current.revision;
                 plan.added = Some(current);
                 record(world, plan, "original_redo_applied")?;
-                plan.advance(Phase::Tools);
+                // 风摆专项保留未保存草稿供交接核对，直接进入原显示控件验收。
+                plan.advance(if plan.wind_preview_only { Phase::LivePreview } else { Phase::Tools });
             }
         }
         Phase::Tools => {
@@ -494,16 +508,27 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         }
         Phase::LivePreview => {
             same_world(plan, pid, world_id)?;
-            let cube = plan.steps.iter().find(|step|step["stage"] == "unsaved_cuboid_applied")
-                .and_then(|step|step["author"]["last_added_id"].as_str()).ok_or("连续预览缺少原新建方块ID")?.to_owned();
-            if let Some(evidence) = live_preview::exercise(world, &plan.directory, &cube)? {
+            let stage = if plan.wind_preview_only {
+                // 直接驱动原显示控件。待实际工程采用草稿后，再由同一试玩与返回链取证。
+                if !world.non_send::<super::resources::Runtime>().wind_preview_supported {
+                    return Err("工程 SDK 未声明风摆预览能力".into());
+                }
+                if !current_snapshot_applied(world, revision) { return Ok(()); }
+                let Some(evidence) = view_controls::exercise(world, &plan.directory, true)? else { return Ok(()); };
+                plan.wind_preview_evidence = Some(evidence);
+                WIND_PREVIEW_ENABLED
+            } else {
+                let cube = plan.steps.iter().find(|step|step["stage"] == "unsaved_cuboid_applied")
+                    .and_then(|step|step["author"]["last_added_id"].as_str()).ok_or("连续预览缺少原新建方块ID")?.to_owned();
+                let Some(evidence) = live_preview::exercise(world, &plan.directory, &cube)? else { return Ok(()); };
                 plan.live_evidence = Some(evidence);
-                plan.added = Some(author::probe(world)?);
-                record(world, plan, "continuous_previews_completed")?;
-                plan.ticks_before = ticks;
-                press_preview(world, plan)?;
-                plan.advance(Phase::Playing);
-            }
+                "continuous_previews_completed"
+            };
+            plan.added = Some(author::probe(world)?);
+            record(world, plan, stage)?;
+            plan.ticks_before = ticks;
+            press_preview(world, plan)?;
+            plan.advance(Phase::Playing);
         }
         Phase::Playing
             if playing && observed_mode == Some(Mode::Playing) && ticks > plan.ticks_before + 3 =>
@@ -513,15 +538,16 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             }
             same_world(plan, pid, world_id)?;
             record(world, plan, "f12_play_same_world")?;
-            if let Some(evidence) = preview_toolbar::exercise(world, plan)? {
+            if !plan.wind_preview_only {
+                let Some(evidence) = preview_toolbar::exercise(world, plan)? else { return Ok(()); };
                 plan.preview_toolbar_evidence = Some(evidence);
-                plan.pause_requested_after_frame = frames;
-                plan.game_mouse_release = Some(window_evidence::request_game_return(
-                    plan.region_evidence.as_ref().ok_or("缺少运行窗口取证")?,
-                    pid,
-                )?);
-                plan.advance(Phase::Paused);
             }
+            plan.pause_requested_after_frame = frames;
+            plan.game_mouse_release = Some(window_evidence::request_game_return(
+                plan.region_evidence.as_ref().ok_or("缺少运行窗口取证")?,
+                pid,
+            )?);
+            plan.advance(Phase::Paused);
         }
         Phase::Paused
             if !playing
@@ -561,8 +587,13 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             }
             preserve_author(world, plan)?;
             record(world, plan, "f12_edit_same_world_and_paused_ticks")?;
-            super::terminate_for_validation(world)?;
-            plan.advance(Phase::Crashed);
+            if plan.wind_preview_only {
+                world.write_message(RequestViewportMode(ViewportMode::SavedWorld));
+                plan.advance(Phase::ReturnLocal);
+            } else {
+                super::terminate_for_validation(world)?;
+                plan.advance(Phase::Crashed);
+            }
         }
         Phase::Crashed if !active => {
             if world.resource::<EmbeddedStatus>().error.is_none() {
@@ -843,7 +874,7 @@ fn capture_report(world: &mut World, plan: &mut Plan) {
     if plan.phase == Phase::Capture {
         return;
     }
-    let report = json!({"schema":1,"scope":"resident_project_view_and_preserved_saved_world_comparison",
+    let mut report = json!({"schema":1,"scope":"resident_project_view_and_preserved_saved_world_comparison",
         "passed":plan.error.is_none(),"owner_checked":true,"project_id":plan.project_id,"project_root":plan.project_root,
         "empty_fixture":plan.empty_fixture,
         "live_fixture":plan.live_fixture,"continuous_previews":plan.live_evidence,
@@ -856,6 +887,17 @@ fn capture_report(world: &mut World, plan: &mut Plan) {
         "game_preview_return_input":"owned HWND mouse -> actual Bevy toolbar button -> RequestMode -> ModeApplied",
         "not_verified":["physical native focus and mouse feel","full large-map performance","all unsaved author domains"],
         "host_screenshot_scope":"original editor GPU output after guest teardown; guest screenshots recorded separately"});
+    if plan.wind_preview_only {
+        report["scope"] = json!(WIND_PREVIEW_SCOPE);
+        report["wind_preview"] = json!(plan.wind_preview_evidence);
+        report["not_verified"].as_array_mut().unwrap().extend([
+            json!("semantic tools and terrain handle hover"),
+            json!("continuous brush, numeric and terrain pose previews"),
+            json!("author shading and reference grid display toggles"),
+            json!("game preview mesh grid and collision display toggles"),
+            json!("guest crash recovery and close while playing"),
+        ]);
+    }
     let directory = plan.directory.clone();
     let (sender, receiver) = async_channel::bounded(1);
     plan.completion = Some(receiver);

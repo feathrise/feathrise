@@ -117,6 +117,7 @@ fn run_owned_project_stage(
     fs::create_dir(output).map_err(|error| error.to_string())?;
     let preview_chrome = std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("preview-chrome");
     let native_preview = std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("native-preview");
+    let wind_preview_only = super::wind_preview_selected();
     let build_backend = super::build_backend::active();
     let scene_tree = super::scene_tree::active();
     // 私有RPG装配仅属于这一显式自有夹具；准备完全部源码/字体后才建立运行期资产字节基线。
@@ -185,7 +186,7 @@ fn run_owned_project_stage(
         else if native_preview { super::native_preview_validation::verify(output, &report) }
         else if preview_chrome { verify_preview_chrome(output, &report) }
         else if scene_tree { super::scene_tree::verify(output, &report) }
-        else { verify_guest_evidence(output, &report) };
+        else { verify_guest_evidence(output, &report, wind_preview_only) };
     match &gpu {
         Ok(evidence) => report["game_gpu_evidence"] = json!(evidence),
         Err(error) => {
@@ -289,12 +290,14 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         .and_then(|mut file|file.write_all(&serde_json::to_vec_pretty(&json!({"schema":1,"purpose":"ordinary-author-boundary-validation","work_root":work})).expect("固定owner可编码")))
         .map_err(|error|error.to_string())?;
     let started = Instant::now();
+    let wind_preview_only = super::wind_preview_selected();
     let result = (|| -> Result<Value, String> {
         let repository = crate::project_template_root()
             .canonicalize()
             .map_err(|error| error.to_string())?;
         // 并行验收用工作树名称识别实际窗口，固定目录仍供原夹具归属检查。
-        let name = crate::native_validation::fixture_project_name("常驻工程对比");
+        let purpose = if wind_preview_only { "工程风摆预览验收" } else { "常驻工程对比" };
+        let name = crate::native_validation::fixture_project_name(purpose);
         let root = crate::project_template::create_with_control(
             &work.join("常驻工程对比"),
             &name,
@@ -339,11 +342,13 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
         }
         // 仅此显式validation入口、刚刚独占创建的夹具可切空图；普通产品不消费此开关。
-        if std::env::var("FEATHRISE_EMBEDDED_EMPTY_FIXTURE").as_deref() == Ok("1") {
-            super::empty_fixture::prepare(&root)?;
-        }
-        if std::env::var("FEATHRISE_EMBEDDED_LIVE_PREVIEW").as_deref() == Ok("1") {
-            super::live_fixture::prepare(&root)?;
+        if !wind_preview_only {
+            if std::env::var("FEATHRISE_EMBEDDED_EMPTY_FIXTURE").as_deref() == Ok("1") {
+                super::empty_fixture::prepare(&root)?;
+            }
+            if std::env::var("FEATHRISE_EMBEDDED_LIVE_PREVIEW").as_deref() == Ok("1") {
+                super::live_fixture::prepare(&root)?;
+            }
         }
         run_owned_project(&root, &target, &work.join("embedded-comparison"))
     })();
@@ -357,6 +362,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         Ok("native-preview") => "native_preview_owned_window_validation",
         Ok("preview-chrome") => "preview_chrome_owned_three_level_window_validation",
         Ok("scene-tree") => "resident_project_scene_tree_owned_window_validation",
+        Ok(super::WIND_PREVIEW_SCENARIO) => super::WIND_PREVIEW_SCOPE,
         _ => "resident_dual_mode_owned_window_validation",
     };
     let summary = json!({"schema":1,"scope":scope,"passed":result.is_ok(),
@@ -514,27 +520,50 @@ fn read_guest_capture_stem(
     Ok(Some(value))
 }
 
-fn verify_guest_evidence(output: &Path, report: &Value) -> Result<Vec<Value>, String> {
+fn verify_guest_evidence(output: &Path, report: &Value, wind_preview_only: bool) -> Result<Vec<Value>, String> {
     if report["game_preview_return_input"]
         != "owned HWND mouse -> actual Bevy toolbar button -> RequestMode -> ModeApplied"
     {
         return Err("缺少本轮实际工程预览工具条返回链验收".into());
     }
     let steps = report["steps"].as_array().ok_or("宿主回执缺少阶段数组")?;
-    super::presentation_evidence::verify_records(steps, report["empty_fixture"] == true)?;
-    super::tool_previews::verify(&output.join("game"), &report["semantic_tools"])?;
-    if report["empty_fixture"]!=true {
-        super::handle_hover::verify(&output.join("game"),&report["semantic_tools"]["terrain_hover"])?;
+    let mut wind_identity = if wind_preview_only {
+        let controls = &report["wind_preview"];
+        if report["scope"] != super::WIND_PREVIEW_SCOPE || controls["wind_preview_supported"] != true {
+            return Err("工程风摆专项缺少支持能力或真实按钮回执".into());
+        }
+        super::view_controls::verify(&output.join("game"), controls, true)?;
+        let capture = &controls["proofs"].as_array().into_iter().flatten()
+            .find(|proof| proof["stage"] == super::view_controls::WIND_PREVIEW_STAGE)
+            .ok_or("工程风摆专项缺少作者相机截图")?["capture"];
+        if capture["source"] != "real-project-world" || capture["mode"] != "editing" {
+            return Err("工程风摆专项缺少真实作者相机截图".into());
+        }
+        Some((
+            capture["pid"].as_u64().filter(|pid| *pid > 0).ok_or("作者风摆截图缺少PID")?,
+            capture["world_id"].as_u64().filter(|id| *id > 0).ok_or("作者风摆截图缺少World")?,
+            capture["frame"].as_u64().filter(|frame| *frame > 0).ok_or("作者风摆截图缺少帧号")?,
+        ))
+    } else {
+        None
+    };
+    super::presentation_evidence::verify_records(steps, report["empty_fixture"] == true, wind_preview_only)?;
+    if !wind_preview_only {
+        super::tool_previews::verify(&output.join("game"), &report["semantic_tools"])?;
+        if report["empty_fixture"]!=true {
+            super::handle_hover::verify(&output.join("game"),&report["semantic_tools"]["terrain_hover"])?;
+        }
+        super::preview_toolbar::verify(&output.join("game"), report)?;
     }
-    super::preview_toolbar::verify(&output.join("game"), report)?;
     let new_id = steps
         .iter()
         .find(|step| step["stage"] == "unsaved_cuboid_applied")
         .and_then(|step| step["author"]["last_added_id"].as_str())
         .ok_or("未保存创建没有真实稳定ID")?;
-    if report["live_fixture"] == true {
+    if !wind_preview_only && report["live_fixture"] == true {
         super::live_preview::verify(&output.join("game"), report, new_id)?;
     }
+    let wind_preview = wind_preview_only || report["continuous_previews"]["view_controls"]["wind_preview_supported"] == true;
     let mut evidence = Vec::new();
     let mut stages = vec![
         "resident_game_3d_ready",
@@ -543,9 +572,10 @@ fn verify_guest_evidence(output: &Path, report: &Value) -> Result<Vec<Value>, St
         "original_redo_applied",
         "f12_play_same_world",
         "f12_edit_same_world_and_paused_ticks",
-        "restart_adopted_same_unsaved_author",
-        "recovered_world_returned_to_edit",
     ];
+    if !wind_preview_only {
+        stages.extend(["restart_adopted_same_unsaved_author", "recovered_world_returned_to_edit"]);
+    }
     if report["empty_fixture"] == true {
         stages.extend(["empty_scene_f12_play_same_world", "empty_scene_f12_returned"]);
     }
@@ -567,6 +597,20 @@ fn verify_guest_evidence(output: &Path, report: &Value) -> Result<Vec<Value>, St
         let stem = format!("{pid}-{revision}-{mode}-patch-{epoch}-frame-{frame}");
         let capture = read_guest_capture_stem(&output.join("game"), pid, revision, mode, frame, &stem)?
             .ok_or_else(|| format!("阶段{stage}缺少对应真实运行实例GPU截图"))?;
+        if wind_preview && matches!(stage, "f12_play_same_world" | "f12_edit_same_world_and_paused_ticks") {
+            if capture["author_view"]["requested"]["wind_preview"] != true {
+                return Err(format!("{stage}未保留已开启的风摆作者选择"));
+            }
+            // 首次开启的GPU帧锁定运行身份。进入试玩与返回须来自同一World的更新帧。
+            if let Some((wind_pid, wind_world, wind_frame)) = wind_identity.as_mut() {
+                if u64::from(pid) != *wind_pid || capture["world_id"] != *wind_world || frame <= *wind_frame
+                    || (mode == "playing") != (stage == "f12_play_same_world")
+                {
+                    return Err(format!("{stage}风摆截图与开启阶段的PID、World或帧序不符"));
+                }
+                *wind_frame = frame;
+            }
+        }
         if capture["frame"] != frame || capture["patch_epoch"] != epoch
             || capture["screenshot"] != format!("{stem}.png")
         {

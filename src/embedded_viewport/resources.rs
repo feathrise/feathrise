@@ -172,6 +172,7 @@ pub(super) struct Runtime {
     pub geometry_revision: u64,
     pub camera: Option<CameraState>,
     pub author_view: Option<feathrise_editor_protocol::AuthorViewState>,
+    pub wind_preview_supported: bool,
     pub scene_id: Option<String>,
     pub overlay_generation: u64,
     pub tools_generation: u64,
