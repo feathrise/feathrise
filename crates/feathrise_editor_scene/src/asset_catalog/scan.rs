@@ -36,7 +36,7 @@ pub(super) fn scan_folder(
     scope: FolderScope,
 ) -> Result<Vec<EditorAssetEntry>, String> {
     scan_directory(asset_root, current_folder, DirectoryQuery {
-        context: 0, scope, asset_root: None, filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false,
+        context: 0, scope, asset_root: None, filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false, cancelled: None,
     }, &test_directory_worker()).map(|snapshot| snapshot.entries)
 }
 
@@ -48,7 +48,7 @@ pub(super) fn scan_asset_request(
 ) -> AssetScanResult {
     let snapshot = worker.scan(asset_root, request.folder.clone(), DirectoryQuery {
         context: request.context, scope: FolderScope::Assets, asset_root: None, filters: &request.filters,
-        reveal_file: request.reveal_file.as_deref(), watch_folder: false,
+        reveal_file: request.reveal_file.as_deref(), watch_folder: false, cancelled: None,
     });
     finish_asset_snapshot(request, snapshot)
 }

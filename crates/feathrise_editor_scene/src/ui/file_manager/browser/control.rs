@@ -408,16 +408,13 @@ pub(super) fn control(
     }
     if let Some(open) = browsers.popup.as_ref().cloned() {
         // 轨道捕获后可以在窗外松手。菜单随文件窗焦点保留，外部按下仍由下方判定关闭。
-        let current = files
-            .active(open.window)
-            .filter(|window| focused == Some(window.id) && !window.loading);
-        let valid = current.is_some()
-            && match &open.kind {
-                PopupKind::Filters => true,
-                PopupKind::Clips { revision, .. } => {
-                    current.is_some_and(|window| window.revision == *revision)
-                }
-            };
+        let valid = files.active(open.window).is_some_and(|window| {
+            focused == Some(window.id) && match &open.kind {
+                // 工程扫描期间可以切回「全部」，由新筛选请求取消旧扫描。
+                PopupKind::Filters => !window.loading || window.is_project_picker(),
+                PopupKind::Clips { revision, .. } => !window.loading && window.revision == *revision,
+            }
+        });
         if !valid {
             browsers.release_window = Some(open.window);
             browsers.popup = None;

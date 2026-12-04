@@ -202,7 +202,7 @@ fn read(source: Source, worker: DirectoryWorker, previous: Arc<[CinematicFile]>,
     crate::authoring::safe_asset_path(&source.root, &source.folder)?;
     let snapshot = worker.scan(source.root.clone(), source.folder, DirectoryQuery {
         context: source.context, scope: FolderScope::Assets, asset_root: None,
-        filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: true,
+        filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: true, cancelled: None,
     })?;
     // 只列当前场景目录的直属文件。历史演出即使未写作者场景字段，也能按实际保存位置出现。
     let files: Vec<_> = snapshot.entries.into_iter().filter_map(|entry| {

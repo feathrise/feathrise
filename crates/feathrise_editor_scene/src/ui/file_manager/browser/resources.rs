@@ -14,7 +14,7 @@ use feathrise_editor_project_browser_model::{
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 pub(in crate::ui::file_manager) struct BrowserSession {
@@ -49,7 +49,7 @@ impl BrowserSession {
 pub(crate) struct BrowserSessions {
     pub(in crate::ui::file_manager) asset_root: Option<PathBuf>,
     pub(in crate::ui::file_manager) sessions: BTreeMap<u64, BrowserSession>,
-    pub(in crate::ui::file_manager) tasks: Vec<(u64, Task<BrowserScan>)>,
+    pub(in crate::ui::file_manager) tasks: Vec<BrowserScan>,
     pub(in crate::ui::file_manager) revealed: Option<(u64, u64, usize)>, // 窗口、目录修订和已验证行号仅送出一次属性意图。
     pub(super) popup: Option<BrowserPopup>,
     pub(super) service: Option<ServiceHost>,
@@ -238,7 +238,8 @@ pub(in crate::ui::file_manager) struct BrowserScan {
     pub revision: u64,
     pub context: u64,
     pub requested: FileLocation,
-    pub result: Result<BrowserSnapshot, String>,
+    pub cancelled: Arc<AtomicBool>,
+    pub task: Task<Result<BrowserSnapshot, String>>,
 }
 
 pub(in crate::ui::file_manager) struct BrowserSnapshot {

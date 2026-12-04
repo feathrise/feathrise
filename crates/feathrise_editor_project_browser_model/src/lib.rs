@@ -92,7 +92,7 @@ pub enum FolderScope {
     Assets,
     ProjectFiles,
     ProjectDiscovery {
-        /// 空列表表示显示全部，否则按清单名匹配本层文件及直接含清单的子目录。
+        /// 空列表表示显示全部，否则列出本层清单和通往匹配清单的目录。
         manifest_names: &'static [&'static str],
     },
 }
@@ -165,6 +165,8 @@ pub struct DirectoryQuery<'a> {
     pub reveal_file: Option<&'a str>,
     /// 无需递归筛选的场景目录也可监听本层文件变化。
     pub watch_folder: bool,
+    /// 后台读取在单项 IO 之间检查；换代的任务仍持有原槽直到返回。
+    pub cancelled: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 /// 真正的缓存、监听和目录IO由独立工程浏览库管理。

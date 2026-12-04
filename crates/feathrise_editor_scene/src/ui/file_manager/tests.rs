@@ -3,7 +3,7 @@
 use super::{browser::{BrowserSessions, resources::{BrowserScan, BrowserSnapshot}}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry, FileLocation}};
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::FileDirectory;
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 #[test]
 fn external_file_press_keeps_original_browser_click_until_drag_threshold() {
@@ -69,40 +69,63 @@ fn resized_desktop_keeps_full_normal_window_inside_current_bounds() {
 
 #[test]
 fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window() {
+    use super::browser::resources::BrowserSession;
     use bevy::tasks::IoTaskPool;
+    use feathrise_editor_core::AssetBrowserViewMode;
+
     let mut app = App::new();
     app.add_plugins(MinimalPlugins).init_resource::<FileManagerState>().init_resource::<BrowserSessions>().add_systems(Update, super::scan::poll);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (release_io, waiting_io) = std::sync::mpsc::channel();
     {
         let mut state = app.world_mut().resource_mut::<FileManagerState>();
         state.open(PathBuf::from("C:/fixture/old"));
         let id = state.windows[0].id;
-        let path = state.windows[0].location.clone();
+        let requested = state.windows[0].location.clone();
         let context = state.context;
-        state.windows[0].navigate(PathBuf::from("C:/fixture/new"), true);
         drop(state);
-        app.world_mut().resource_mut::<BrowserSessions>().tasks.push((id, IoTaskPool::get().spawn(async move {
-            BrowserScan { window: id, revision: 1, context, requested: path,
-                result: Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
+        let mut browsers = app.world_mut().resource_mut::<BrowserSessions>();
+        browsers.sessions.insert(id, BrowserSession::new(AssetBrowserViewMode::List));
+        browsers.tasks.push(BrowserScan {
+            window: id, revision: 1, context, requested, cancelled: Arc::clone(&cancelled),
+            task: IoTaskPool::get().spawn(async move {
+                // 模拟取消后仍需等待磁盘调用返回，返回的旧快照必须丢弃。
+                waiting_io.recv().map_err(|error| error.to_string())?;
+                Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
                     files: Arc::new(FileDirectory::new(Path::new("C:/fixture/old"), vec![FileEntry { path: PathBuf::from("C:/fixture/old/stale.txt"), name: "stale.txt".into(), directory: false, bytes: 1 }])),
-                    entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None }) }
-        })));
+                    entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None })
+            }),
+        });
     }
+    app.update();
+    assert!(!cancelled.load(Ordering::Relaxed), "当前请求仍可继续扫描");
+    app.world_mut().resource_mut::<FileManagerState>().windows[0].navigate(PathBuf::from("C:/fixture/new"), true);
+    app.update();
+    assert!(cancelled.load(Ordering::Relaxed), "导航换代必须通知正在扫描的工作器");
+    assert_eq!(app.world().resource::<BrowserSessions>().tasks.len(), 1, "等待磁盘调用返回时仍占用原槽");
+    release_io.send(()).unwrap();
     drain_scans(&mut app);
-    assert!(app.world().resource::<FileManagerState>().windows[0].entries.is_empty());
-    assert_eq!(app.world().resource::<FileManagerState>().windows[0].requested.directory(), Some(Path::new("C:/fixture/new")));
+    let window = &app.world().resource::<FileManagerState>().windows[0];
+    assert!(window.entries.is_empty() && window.loading && window.error.is_none());
+    assert_eq!(window.requested.directory(), Some(Path::new("C:/fixture/new")));
+    let closed_cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut state = app.world_mut().resource_mut::<FileManagerState>();
         let id = state.windows[0].id;
         let context = state.context;
+        let requested = state.windows[0].requested.clone();
         state.windows.clear();
         drop(state);
-        app.world_mut().resource_mut::<BrowserSessions>().tasks.push((id, IoTaskPool::get().spawn(async move {
-            BrowserScan { window: id, revision: 2, context, requested: FileLocation::Directory(PathBuf::from("C:/fixture/new")),
-                result: Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
-                    files: Default::default(), entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None }) }
-        })));
+        app.world_mut().resource_mut::<BrowserSessions>().tasks.push(BrowserScan {
+            window: id, revision: 2, context, requested, cancelled: Arc::clone(&closed_cancelled),
+            task: IoTaskPool::get().spawn(async {
+                Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
+                    files: Default::default(), entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None })
+            }),
+        });
     }
     drain_scans(&mut app);
+    assert!(closed_cancelled.load(Ordering::Relaxed), "关闭浏览窗使该窗的扫描失效");
     assert!(app.world().resource::<FileManagerState>().windows.is_empty(), "关闭浏览窗后迟到扫描不能重新创建窗口");
 }
 
@@ -135,12 +158,15 @@ fn related_refresh_adopts_the_latest_scroll_and_shift_anchor() {
     {
         let mut browsers = app.world_mut().resource_mut::<BrowserSessions>();
         browsers.sessions.insert(id, BrowserSession::new(AssetBrowserViewMode::List));
-        browsers.tasks.push((id, IoTaskPool::get().spawn(async move {
-            BrowserScan { window: id, revision, context, requested: FileLocation::Directory(path.clone()),
-                result: Ok(BrowserSnapshot { root: Some(path), assets: false, asset_folder: None,
+        browsers.tasks.push(BrowserScan {
+            window: id, revision, context, requested: FileLocation::Directory(path.clone()),
+            cancelled: Arc::default(),
+            task: IoTaskPool::get().spawn(async move {
+                Ok(BrowserSnapshot { root: Some(path), assets: false, asset_folder: None,
                     files, entries: Default::default(), animations: Default::default(),
-                    selection: Default::default(), reveal_index: None }) }
-        })));
+                    selection: Default::default(), reveal_index: None })
+            }),
+        });
     }
     drain_scans(&mut app);
     let window = &app.world().resource::<FileManagerState>().windows[0];
@@ -160,10 +186,12 @@ fn failed_directory_does_not_enter_file_operation_roots() {
         let id = state.windows[0].id;
         let context = state.context;
         drop(state);
-        app.world_mut().resource_mut::<BrowserSessions>().tasks.push((id, IoTaskPool::get().spawn(async move {
-            BrowserScan { window: id, revision: 1, context,
-                requested: FileLocation::Directory(PathBuf::from("D:/missing-directory")), result: Err("目录不存在".into()) }
-        })));
+        app.world_mut().resource_mut::<BrowserSessions>().tasks.push(BrowserScan {
+            window: id, revision: 1, context,
+            requested: FileLocation::Directory(PathBuf::from("D:/missing-directory")),
+            cancelled: Arc::default(),
+            task: IoTaskPool::get().spawn(async { Err("目录不存在".into()) }),
+        });
     }
     drain_scans(&mut app);
     let state = app.world().resource::<FileManagerState>();
@@ -192,13 +220,14 @@ fn empty_floating_window_selection_cannot_borrow_fixed_sidebar_file() {
 
 #[test]
 fn ime_commit_guard_blocks_file_keyboard_actions_only_for_guarded_frame() {
-    use super::{messages::{ExtraRequest, FileManagerCommand, FileManagerContextRequest, FileManagerExternalDrag, OpenManagedFile}, resources::FixedFileSelection, types::{FileAction, NamePrompt}};
+    use super::{messages::{ExtraRequest, FileManagerCommand, FileManagerContextRequest, FileManagerExternalDrag, OpenManagedFile, PickedProjectPath}, resources::FixedFileSelection, types::{FileAction, NamePrompt}};
     let mut app = App::new();
     app.init_resource::<FileManagerState>().init_resource::<FixedFileSelection>()
         .init_resource::<bevy::input_focus::InputFocus>().init_resource::<crate::resources::EditorTextInputGuard>()
         .init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<Time<Real>>()
         .insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<OpenManagedFile>()
+        .add_message::<PickedProjectPath>()
         .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>()
         .add_message::<bevy::input::mouse::MouseWheel>().add_systems(Update, super::input::control);
     app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
@@ -272,6 +301,7 @@ fn closing_context_menu_consumes_press_and_same_frame_file_shortcut() {
         .init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<Time<Real>>()
         .insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<OpenManagedFile>()
+        .add_message::<PickedProjectPath>()
         .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>()
         .add_message::<bevy::input::mouse::MouseWheel>().add_systems(Update, super::input::control);
     app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
@@ -309,6 +339,7 @@ fn foreground_popup_blocks_file_rows_and_drop_but_window_gesture_finishes() {
         .init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<Time<Real>>()
         .insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<OpenManagedFile>()
+        .add_message::<PickedProjectPath>()
         .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>().add_message::<MouseWheel>()
         .add_systems(PreUpdate, super::input::track_pointer).add_systems(Update, super::input::control);
     let point = Vec2::new(200., 300.);

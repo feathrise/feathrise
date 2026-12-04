@@ -36,6 +36,9 @@ const OWNER: &str = ".feathrise-open-browse-owner";
 const JUNCTION_NAME: &str = "工程目录联接";
 const LEGACY_MANIFEST: &str = feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME;
 const RUST_DIRECTORY: &str = "纯 Rust 工程";
+const PROJECT_BRANCH: [&str; 3] = ["编辑器工程归档", "编辑器工作树", "深层工程"];
+const RUST_BRANCH: [&str; 3] = ["Rust 工程归档", "Rust 工作树", "深层 Rust 工程"];
+const CACHE_BRANCH: &str = "仅含忽略工程";
 const ORDINARY_DIRECTORY: &str = "普通目录";
 const ORDINARY_FILE: &str = "README.txt";
 const BROKEN_DIRECTORY: &str = "无效工程";
@@ -52,6 +55,13 @@ enum Filter {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum FilterRows {
+    Parent,
+    InsideProject,
+    BeforeDrives,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum MenuPick {
     Escape,
     Broken,
@@ -61,10 +71,12 @@ enum MenuPick {
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Start,
-    CheckFilter(Filter, bool),
-    OpenFilter(Filter, bool),
+    CheckFilter(Filter, FilterRows),
+    OpenFilter(Filter, FilterRows),
     CaptureFilterMenu,
-    ChooseFilter(Filter, bool),
+    ChooseFilter(Filter, FilterRows),
+    EnterNested { level: usize, clicked: bool },
+    BackFromNested(usize),
     EnterProject { clicked: bool },
     Cancel,
     VerifyCancel,
@@ -230,12 +242,19 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
     fs::copy(project.join("Cargo.toml"), parent.join(RUST_DIRECTORY).join("Cargo.toml")).map_err(io)?;
     fs::create_dir(parent.join(BROKEN_DIRECTORY)).map_err(io)?;
     fs::write(parent.join(BROKEN_DIRECTORY).join(crate::project::TOML_DESCRIPTOR), "format = [\n").map_err(io)?;
-    // 忽略目录内也放两种清单，证明三档均按目录名隐藏，而非碰巧没有匹配文件。
+    // 两个归档的上级都没有清单，末级各放一种清单以区分两档的递归命中。
+    for (branch, manifest) in [(PROJECT_BRANCH, crate::project::TOML_DESCRIPTOR), (RUST_BRANCH, "Cargo.toml")] {
+        let leaf = parent.join(branch.into_iter().collect::<PathBuf>());
+        fs::create_dir_all(&leaf).map_err(io)?;
+        fs::copy(project.join(manifest), leaf.join(manifest)).map_err(io)?;
+    }
+    // 三档应隐藏直接忽略项；深层清单也不能让仅含缓存工程的上级出现在工程或 Rust 档。
     for ignored in IGNORED_DIRECTORIES {
-        let ignored = parent.join(ignored);
-        fs::create_dir(&ignored).map_err(io)?;
-        for manifest in [crate::project::TOML_DESCRIPTOR, "Cargo.toml"] {
-            fs::copy(project.join(manifest), ignored.join(manifest)).map_err(io)?;
+        for directory in [parent.join(ignored), parent.join(CACHE_BRANCH).join(ignored).join("工作树")] {
+            fs::create_dir_all(&directory).map_err(io)?;
+            for manifest in [crate::project::TOML_DESCRIPTOR, "Cargo.toml"] {
+                fs::copy(project.join(manifest), directory.join(manifest)).map_err(io)?;
+            }
         }
     }
     Ok(Run {
@@ -363,29 +382,32 @@ fn visible_drives(world: &mut World, panel: Entity) -> Vec<String> {
     drives
 }
 
-fn filter_matches(world: &mut World, panel: Option<Entity>, run: &Run, filter: Filter, in_project: bool) -> bool {
+fn filter_matches(world: &mut World, panel: Option<Entity>, run: &Run, filter: Filter, rows: FilterRows) -> bool {
     let has_project = !matches!(filter, Filter::Rust);
     let has_rust = !matches!(filter, Filter::Project);
     let has_ordinary = matches!(filter, Filter::All);
-    // 在父目录验收普通目录、两种工程目录和联接，在工程内部用同一列表验收清单筛选。
-    let expected = if in_project {
-        [
-            ("assets", has_ordinary),
-            (crate::project::TOML_DESCRIPTOR, has_project),
-            (LEGACY_MANIFEST, has_project),
-            ("Cargo.toml", has_rust),
-            (ORDINARY_FILE, has_ordinary),
-        ]
-    } else {
-        [
-            (run.fixture.name.as_str(), true),
-            (JUNCTION_NAME, true),
-            (RUST_DIRECTORY, has_rust),
-            (ORDINARY_DIRECTORY, has_ordinary),
-            (ORDINARY_FILE, has_ordinary),
-        ]
+    let project_rows = [
+        ("assets", has_ordinary),
+        (crate::project::TOML_DESCRIPTOR, has_project),
+        (LEGACY_MANIFEST, has_project),
+        ("Cargo.toml", has_rust),
+        (ORDINARY_FILE, has_ordinary),
+    ];
+    let parent_rows = [
+        (run.fixture.name.as_str(), true),
+        (JUNCTION_NAME, true),
+        (RUST_DIRECTORY, has_rust),
+        (PROJECT_BRANCH[0], has_project),
+        (RUST_BRANCH[0], has_rust),
+        (CACHE_BRANCH, has_ordinary),
+        (ORDINARY_DIRECTORY, has_ordinary),
+        (ORDINARY_FILE, has_ordinary),
+    ];
+    let expected = match rows {
+        FilterRows::InsideProject => &project_rows[..],
+        FilterRows::Parent | FilterRows::BeforeDrives => &parent_rows[..],
     };
-    expected.into_iter()
+    expected.iter().copied()
         .chain(IGNORED_DIRECTORIES.into_iter().map(|label| (label, false)))
         .all(|(label, expected)| find_picker_button(world, panel, label).is_some() == expected)
 }
@@ -418,7 +440,7 @@ fn type_drive_address(world: &mut World, run: &mut Run, window: Entity, panel: O
     });
     // 原 Ctrl+L 进入地址栏，Ctrl+A 替换目录。输入和 Enter 分帧等到正式文本系统采用。
     match stage {
-        0 if filter_matches(world, panel, run, Filter::Project, false) =>
+        0 if filter_matches(world, panel, run, Filter::All, FilterRows::BeforeDrives) =>
             keyboard(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed, None),
         1 => press_key(world, window, KeyCode::KeyL, Key::Character("l".into())),
         2 if focused_address => press_key(world, window, KeyCode::KeyA, Key::Character("a".into())),
@@ -463,27 +485,47 @@ fn issue_click(world: &mut World, run: &mut Run) {
     let (target, next) = match run.step {
         Step::Start => (
             find_action(world, Action::Open, false),
-            Step::CheckFilter(Filter::Project, false),
+            Step::CheckFilter(Filter::Project, FilterRows::Parent),
         ),
-        Step::OpenFilter(filter, in_project) => (
+        Step::OpenFilter(filter, rows) => (
             find_picker_button(world, panel, "筛选 ▼"),
-            if matches!(filter, Filter::Rust) && !in_project { Step::CaptureFilterMenu }
-            else { Step::ChooseFilter(filter, in_project) },
+            if matches!((filter, rows), (Filter::Rust, FilterRows::Parent)) { Step::CaptureFilterMenu }
+            else { Step::ChooseFilter(filter, rows) },
         ),
-        Step::ChooseFilter(filter, in_project) => {
+        Step::ChooseFilter(filter, rows) => {
             let label = match filter {
                 Filter::Project => "工程",
                 Filter::Rust => "Rust 项目",
                 Filter::All => "全部",
             };
-            (find_picker_button(world, panel, label), Step::CheckFilter(filter, in_project))
+            (find_picker_button(world, panel, label), Step::CheckFilter(filter, rows))
+        }
+        Step::EnterNested { level, clicked } => (
+            find_picker_button(world, panel, PROJECT_BRANCH[level]),
+            if !clicked { Step::EnterNested { level, clicked: true } }
+            else if level + 1 == PROJECT_BRANCH.len() { Step::BackFromNested(PROJECT_BRANCH.len()) }
+            else { Step::EnterNested { level: level + 1, clicked: false } },
+        ),
+        Step::BackFromNested(level) if level > 0 => {
+            // 每一级都等原列表显示其真实子目录或清单，再沿历史返回父级。
+            let expected = PROJECT_BRANCH.get(level).copied().unwrap_or(crate::project::TOML_DESCRIPTOR);
+            let target = if find_picker_button(world, panel, expected).is_some() {
+                find_picker_button(world, panel, "←")
+            } else {
+                None
+            };
+            (target, Step::BackFromNested(level - 1))
         }
         Step::EnterProject { clicked } => (
             find_picker_button(world, panel, &run.fixture.name),
-            if clicked { Step::CheckFilter(Filter::All, true) } else { Step::EnterProject { clicked: true } },
+            if clicked { Step::CheckFilter(Filter::All, FilterRows::InsideProject) }
+            else { Step::EnterProject { clicked: true } },
         ),
         Step::Cancel => (find_picker_button(world, panel, "取消"), Step::VerifyCancel),
-        Step::ReopenStart => (find_action(world, Action::Open, false), Step::AddressDrive(0)),
+        Step::ReopenStart => (
+            find_action(world, Action::Open, false),
+            Step::CheckFilter(Filter::Project, FilterRows::BeforeDrives),
+        ),
         Step::OpenNew => (find_action(world, Action::Show(Page::New), false), Step::ToggleMenu(MenuPick::Escape)),
         Step::ToggleMenu(pick) => (find_action(world, Action::ToggleMenu, false), Step::OpenMenu(pick)),
         Step::OpenMenu(pick) => (find_action(world, Action::Open, true), match pick {
@@ -630,25 +672,31 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         }
     }
     match run.step {
-        Step::CheckFilter(filter, in_project) if filter_matches(world, panel, run, filter, in_project) => {
-            let (next, image) = match (filter, in_project) {
-                (Filter::Project, false) => (Step::OpenFilter(Filter::Rust, false), Some(PROJECT_SCREENSHOT)),
-                (Filter::Rust, false) => (Step::OpenFilter(Filter::All, false), Some(RUST_SCREENSHOT)),
-                (Filter::All, false) => (Step::EnterProject { clicked: false }, Some(ALL_SCREENSHOT)),
-                (Filter::All, true) => (Step::OpenFilter(Filter::Project, true), None),
-                (Filter::Project, true) => (Step::OpenFilter(Filter::Rust, true), None),
-                (Filter::Rust, true) => (Step::Cancel, None),
+        Step::CheckFilter(filter, rows) if filter_matches(world, panel, run, filter, rows) => {
+            let (next, image) = match (filter, rows) {
+                (Filter::Project, FilterRows::Parent) => (Step::EnterNested { level: 0, clicked: false }, Some(PROJECT_SCREENSHOT)),
+                (Filter::Rust, FilterRows::Parent) => (Step::OpenFilter(Filter::All, FilterRows::Parent), Some(RUST_SCREENSHOT)),
+                (Filter::All, FilterRows::Parent) => (Step::EnterProject { clicked: false }, Some(ALL_SCREENSHOT)),
+                (Filter::All, FilterRows::InsideProject) => (Step::OpenFilter(Filter::Project, FilterRows::InsideProject), None),
+                (Filter::Project, FilterRows::InsideProject) => (Step::OpenFilter(Filter::Rust, FilterRows::InsideProject), None),
+                (Filter::Rust, FilterRows::InsideProject) => (Step::Cancel, None),
+                // 真实盘符操作只验证跨盘单层读目录，递归筛选使用本轮受控夹具。
+                (Filter::All, FilterRows::BeforeDrives) => (Step::AddressDrive(0), None),
+                (_, FilterRows::BeforeDrives) => (Step::OpenFilter(Filter::All, FilterRows::BeforeDrives), None),
             };
             if let Some(image) = image && !capture(world, run, image)? {
                 return Ok(false);
             }
             run.step = next;
         }
+        Step::BackFromNested(0) if filter_matches(world, panel, run, Filter::Project, FilterRows::Parent) => {
+            run.step = Step::OpenFilter(Filter::Rust, FilterRows::Parent);
+        }
         Step::CaptureFilterMenu if ["工程", "Rust 项目", "全部"].into_iter().all(|label| {
             find_picker_button(world, panel, label).is_some()
         }) => {
             if capture(world, run, FILTER_SCREENSHOT)? {
-                run.step = Step::ChooseFilter(Filter::Rust, false);
+                run.step = Step::ChooseFilter(Filter::Rust, FilterRows::Parent);
             }
         }
         Step::VerifyCancel if panel.is_none() && page == Page::Start => run.step = Step::ReopenStart,
@@ -720,9 +768,11 @@ fn publish_report(world: &mut World, run: &Run) -> Result<(), String> {
         "author_closed": true, "screenshot": SCREENSHOT,
         "filters": {"default_restored_on_reopen": true, "strict_directory_and_manifest_rows": true,
             "ignored_directories": IGNORED_DIRECTORIES,
+            "nested_feathrise": PROJECT_BRANCH, "nested_rust": RUST_BRANCH,
+            "nested_feathrise_manifest_visited": true, "ignored_only_branch": CACHE_BRANCH,
             "menu": FILTER_SCREENSHOT, "project": PROJECT_SCREENSHOT, "rust": RUST_SCREENSHOT, "all": ALL_SCREENSHOT},
         "drives": {"visible": run.drives, "start": run.start_drive, "entered": run.entered_drive,
-            "confirmed": run.start_drive, "back_to_computer": true, "cancel_kept_start_page": true,
+            "confirmed": run.start_drive, "back_to_computer": true, "cancel_kept_start_page": true, "filter": "all",
             "screenshot": DRIVES_SCREENSHOT}
     });
     fs::write(run.directory.join(REPORT), serde_json::to_vec_pretty(&evidence).map_err(io)?).map_err(io)

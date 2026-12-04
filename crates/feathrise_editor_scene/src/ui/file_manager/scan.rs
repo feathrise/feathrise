@@ -17,7 +17,7 @@ use feathrise_editor_project_browser_model::{
     AssetTypeFilter, DirectoryFilters, DirectoryOperations, DirectoryQuery, DirectoryWorker, FolderScope,
     file_operations::{FileDirectory, FileSources},
 };
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScanMode {
@@ -88,7 +88,7 @@ pub(super) fn start(
     for _ in 0..2_usize.saturating_sub(browsers.tasks.len()) {
         let Some(window) = state.windows.iter_mut().find(|window| {
             window.revision != window.scanned_revision
-                && !browsers.tasks.iter().any(|(id, _)| *id == window.id)
+                && !browsers.tasks.iter().any(|scan| scan.window == window.id)
         }) else {
             break;
         };
@@ -126,28 +126,27 @@ pub(super) fn start(
         } else {
             (state.project.clone(), picker_root.or_else(|| browsers.asset_root.clone()))
         };
-        browsers.tasks.push((
-            id,
-            IoTaskPool::get().spawn(async move {
-                let result = match &requested {
-                    FileLocation::Directory(path) => {
-                        let path = initial_fallback.as_deref()
-                            .map_or_else(|| Ok(path.clone()), |fallback| project_start_directory(path, fallback));
-                        path.and_then(|path| directory(
-                            &path, project, asset_root, worker, context, filters, selection, reveal.as_deref(), mode,
-                        ))
-                    }
-                    FileLocation::Drives => drive_list(),
-                };
-                BrowserScan {
-                    window: id,
-                    revision,
-                    context,
-                    requested,
-                    result,
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let location = requested.clone();
+        let task = IoTaskPool::get().spawn(async move {
+            if worker_cancelled.load(Ordering::Relaxed) {
+                return Err("目录扫描已取消".into());
+            }
+            match location {
+                FileLocation::Directory(path) => {
+                    let path = if let Some(fallback) = initial_fallback {
+                        project_start_directory(&path, &fallback)?
+                    } else {
+                        path
+                    };
+                    directory(&path, project, asset_root, worker, context, filters, selection,
+                        reveal.as_deref(), mode, &worker_cancelled)
                 }
-            }),
-        ));
+                FileLocation::Drives => drive_list(),
+            }
+        });
+        browsers.tasks.push(BrowserScan { window: id, revision, context, requested, cancelled, task });
     }
 }
 
@@ -158,16 +157,20 @@ pub(super) fn poll(
 ) {
     let mut index = 0;
     while index < browsers.tasks.len() {
-        let Some(result) = check_ready(&mut browsers.tasks[index].1) else {
+        let scan = &mut browsers.tasks[index];
+        let current = scan.context == state.context && state.active(scan.window).is_some_and(|window| {
+            window.revision == scan.revision && window.requested == scan.requested
+        });
+        if !current {
+            // 工作器在目录项之间检查取消；阻塞中的磁盘调用仍保留原槽，直到任务实际收口。
+            scan.cancelled.store(true, Ordering::Relaxed);
+        }
+        let Some(result) = check_ready(&mut scan.task) else {
             index += 1;
             continue;
         };
-        drop(browsers.tasks.swap_remove(index));
-        if result.context != state.context
-            || !state.active(result.window).is_some_and(|window| {
-                window.revision == result.revision && window.requested == result.requested
-            })
-        {
+        let scan = browsers.tasks.swap_remove(index);
+        if !current {
             IoTaskPool::get()
                 .spawn(async move {
                     drop(result);
@@ -175,18 +178,18 @@ pub(super) fn poll(
                 .detach();
             continue;
         }
-        let focused = state.focused == Some(result.window);
+        let focused = state.focused == Some(scan.window);
         let visible = !state.suspended;
-        let window = state.active_mut(result.window).unwrap();
+        let window = state.active_mut(scan.window).unwrap();
         let picker = window.is_picker();
         window.loading = false;
-        let session = browsers.sessions.get_mut(&result.window);
-        match result.result {
+        let session = browsers.sessions.get_mut(&scan.window);
+        match result {
             Ok(snapshot) => {
                 let Some(session) = session else { continue; };
                 session.reveal = None;
                 // 只记录真正进入并成功采用的资产子目录，目录刷新与单文件定位不会生成重复目录访问。
-                if visible && !picker && !window.minimized && (session.applied == 0 || window.location != result.requested)
+                if visible && !picker && !window.minimized && (session.applied == 0 || window.location != scan.requested)
                     && snapshot.reveal_index.is_none()
                     && let (Some(path), Some(visits)) = (snapshot.asset_folder, visits.as_mut())
                 {
@@ -199,7 +202,7 @@ pub(super) fn poll(
                     window.history[window.history_index].clone_from(&directory);
                     window.location = directory;
                 } else {
-                    window.location = result.requested.clone();
+                    window.location = scan.requested.clone();
                 }
                 window.selection = snapshot.selection;
                 // 加载期间仍能在旧快照中滚动。采用时才把现有滚动及 Shift 锚点映射到新行。
@@ -218,20 +221,20 @@ pub(super) fn poll(
                 window.error = None;
                 session.root = snapshot.root;
                 session.assets = snapshot.assets;
-                session.applied = result.revision;
+                session.applied = scan.revision;
                 let old_files = std::mem::replace(&mut window.entries, snapshot.files);
                 let old_entries = std::mem::replace(&mut session.entries, snapshot.entries);
                 let old_animations =
                     std::mem::replace(&mut session.animations, snapshot.animations);
                 if focused && !window.minimized && let Some(index) = snapshot.reveal_index {
-                    browsers.revealed = Some((result.window, result.revision, index));
+                    browsers.revealed = Some((scan.window, scan.revision, index));
                 }
                 IoTaskPool::get()
                     .spawn(async move {
                         drop((old_files, old_entries, old_animations));
                     })
                     .detach();
-                if !picker && let FileLocation::Directory(path) = result.requested { state.allow_directory(path); }
+                if !picker && let FileLocation::Directory(path) = scan.requested { state.allow_directory(path); }
             }
             Err(error) => {
                 if let Some(session) = session { session.reveal = None; }
@@ -290,6 +293,7 @@ fn directory(
     selection: FileSources,
     reveal: Option<&str>,
     mode: ScanMode,
+    cancelled: &AtomicBool,
 ) -> Result<BrowserSnapshot, String> {
     if !path.is_absolute() {
         return Err("目录地址必须为绝对路径".into());
@@ -340,6 +344,7 @@ fn directory(
             filters: &filters,
             reveal_file: reveal,
             watch_folder: false,
+            cancelled: Some(cancelled),
         },
     )?;
     if mode == ScanMode::SurfaceTextures {

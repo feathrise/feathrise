@@ -46,7 +46,7 @@ pub(super) fn scan_request(request: ScanRequest) -> ScanResult {
 fn scan_request_with_worker(request: ScanRequest, worker: &DirectoryWorker) -> ScanResult {
     let result = worker.scan(request.project_root.clone(), request.folder.clone(), DirectoryQuery {
         context: request.context, scope: FolderScope::ProjectFiles, asset_root: request.asset_root.as_deref(), filters: &request.filters,
-        reveal_file: None, watch_folder: false,
+        reveal_file: None, watch_folder: false, cancelled: None,
     });
     ScanResult { request, result }
 }

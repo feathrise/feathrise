@@ -15,6 +15,13 @@ use feathrise_editor_project_browser_model::{AnimationClipInfo, AssetTypeFilter}
 pub(super) struct ResourceTypes(u16);
 
 impl ResourceTypes {
+    // 工程发现只需一个清单存在位，在原目录遍历中与各资产类型共用汇总位置。
+    pub(super) const MATCHING_MANIFEST: Self = Self(1 << 15);
+
+    pub(super) fn has_matching_manifest(self) -> bool {
+        self.0 & Self::MATCHING_MANIFEST.0 != 0
+    }
+
     pub(super) fn matches(self, filter: AssetTypeFilter) -> bool {
         filter == AssetTypeFilter::All || self.0 & (1 << filter as u8) != 0
     }

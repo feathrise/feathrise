@@ -300,7 +300,7 @@ fn rename_accepts_scanned_directory_with_an_allocated_index() {
     }
     let snapshot = (crate::directory_operations().create)().scan(fixture.path("source"), String::new(),
         DirectoryQuery { context: 1, scope: FolderScope::ProjectFiles, asset_root: None,
-            filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false },
+            filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false, cancelled: None },
     ).unwrap();
     let entry = snapshot.entries.iter().find(|entry| entry.asset_path == "selected").unwrap();
     let stamp = entry.metadata.stamp;
@@ -311,6 +311,41 @@ fn rename_accepts_scanned_directory_with_an_allocated_index() {
     }), false);
     result.unwrap();
     assert!(fixture.path("source/renamed/file-0255.txt").is_file());
+}
+
+#[test]
+fn project_discovery_preserves_nested_project_paths() {
+    use feathrise_editor_project_browser_model::{DirectoryFilters, DirectoryQuery, FolderScope};
+
+    let fixture = Fixture::new();
+    for file in [
+        "workspaces/my-tree/game/feathrise.toml",
+        "old-workspaces/old-game/editor-project.json",
+        "rust-workspaces/examples/rust-game/Cargo.toml",
+        "ignored/target/nested/feathrise.toml",
+        "ignored/node_modules/nested/Cargo.toml",
+        "ordinary/readme.txt",
+        "Cargo.toml",
+    ] {
+        let path = fixture.path("source").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap(); // 筛选只按清单文件存在性，正文留给打开流程校验。
+    }
+    let worker = (crate::directory_operations().create)();
+    let list = |folder: &str, manifest_names| {
+        worker.scan(fixture.path("source"), folder.into(), DirectoryQuery {
+            context: 1, scope: FolderScope::ProjectDiscovery { manifest_names }, asset_root: None,
+            filters: &DirectoryFilters::default(), reveal_file: None, watch_folder: false, cancelled: None,
+        }).unwrap().entries.into_iter().map(|entry| entry.display_name).collect::<Vec<_>>()
+    };
+    let feathrise = &["feathrise.toml", "editor-project.json"];
+    assert_eq!(list("", feathrise), ["old-workspaces", "workspaces"]);
+    assert_eq!(list("workspaces", feathrise), ["my-tree"]);
+    assert_eq!(list("workspaces/my-tree", feathrise), ["game"]);
+    assert_eq!(list("workspaces/my-tree/game", feathrise), ["feathrise.toml"]);
+    assert_eq!(list("", &["Cargo.toml"]), ["rust-workspaces", "Cargo.toml"]);
+    assert_eq!(list("", &[]), ["ignored", "old-workspaces", "ordinary", "rust-workspaces", "workspaces", "Cargo.toml"]);
+    assert!(list("ignored", &[]).is_empty());
 }
 
 #[test]

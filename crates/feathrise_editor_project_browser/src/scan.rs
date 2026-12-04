@@ -1,6 +1,6 @@
 //! 后台受检扫描，保留类型筛选所需的目录、文件、精确定位及片段顺序。
 
-use std::{fs::Metadata, path::{Path, PathBuf}};
+use std::{fs::Metadata, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}};
 use feathrise_editor_project_browser_model::{
     AssetTypeFilter, DirectoryFilters, DirectoryQuery, DirectorySnapshot, EditorAssetEntry,
     FileEntryMetadata, FolderScope, file_operations::FileEntryStamp, hidden_author_directory, hidden_path, hidden_project_path,
@@ -46,6 +46,7 @@ fn asset_relative_path(root: &Path, path: &Path) -> Result<String, String> {
 pub(super) fn scan_directory(
     source: PathBuf, current_folder: String, query: DirectoryQuery<'_>, worker: &DirectoryWorker,
 ) -> Result<DirectorySnapshot, String> {
+    check_cancelled(query.cancelled)?;
     let scope = query.scope;
     let root_label = scope.root_label();
     let entry_label = scope.entry_label();
@@ -73,7 +74,9 @@ pub(super) fn scan_directory(
         FolderScope::ProjectDiscovery { .. } => None,
     };
     worker.run(|cache| {
-        let watch = if query.filters.kind != AssetTypeFilter::All {
+        let watch = if matches!(scope, FolderScope::ProjectDiscovery { .. }) {
+            None // 工程选择可从磁盘根发起，只按请求读取，不订阅整棵目录树。
+        } else if query.filters.kind != AssetTypeFilter::All {
             Some(notify::RecursiveMode::Recursive)
         } else {
             query.watch_folder.then_some(notify::RecursiveMode::NonRecursive)
@@ -81,7 +84,7 @@ pub(super) fn scan_directory(
         worker.prepare(cache, ScanLocation {
             context: query.context, root: root.clone(), folder: folder.clone(), scope, asset_root: asset_root.clone(),
         }, watch);
-        let source = CheckedFolder { root: &root, asset_root: asset_root.as_deref(), scope };
+        let source = CheckedFolder { root: &root, asset_root: asset_root.as_deref(), scope, cancelled: query.cancelled };
         source.snapshot(&folder, query.filters, query.reveal_file, cache)
     })
 }
@@ -90,6 +93,7 @@ struct CheckedFolder<'a> {
     root: &'a Path,
     asset_root: Option<&'a Path>,
     scope: FolderScope,
+    cancelled: Option<&'a AtomicBool>,
 }
 
 struct ScanEntry {
@@ -100,39 +104,58 @@ struct ScanEntry {
 }
 
 impl CheckedFolder<'_> {
+    fn manifest_names(&self) -> &'static [&'static str] {
+        match self.scope {
+            FolderScope::ProjectDiscovery { manifest_names } => manifest_names,
+            _ => &[],
+        }
+    }
+
     fn read(&self, folder: &Path, visible_layer: bool) -> Result<Vec<ScanEntry>, String> {
+        check_cancelled(self.cancelled)?;
         let scope = self.scope;
         let root = self.root;
         let root_label = scope.root_label();
         let entry_label = scope.entry_label();
         let discovery = matches!(scope, FolderScope::ProjectDiscovery { .. });
+        let manifest_names = self.manifest_names();
         let system_directories = if discovery {
             discovery_system_directories(folder, std::env::consts::OS)
         } else {
             &[]
         };
+        let directory = match std::fs::read_dir(folder) {
+            Ok(directory) => directory,
+            Err(_) if discovery && !visible_layer => return Ok(Vec::new()),
+            Err(error) => return Err(format!("读取{entry_label}目录{}失败：{error}", folder.display())),
+        };
         let mut entries = Vec::new();
-        for entry in std::fs::read_dir(folder)
-            .map_err(|error| format!("读取{entry_label}目录{}失败：{error}", folder.display()))?
-        {
+        for entry in directory {
+            check_cancelled(self.cancelled)?;
             // 完整目录不设置产品数量上限；IO、排序与真实内存申请仍全部留在唯一后台槽。
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(_) if discovery => continue,
                 Err(error) => return Err(format!("读取目录项失败：{error}")),
             };
+            let kind = if discovery { entry.file_type().ok() } else { None };
+            if !visible_layer && kind.is_some_and(|kind| !kind.is_dir()) {
+                continue; // 深层清单另作定点探测，枚举时只收集真实目录。
+            }
             let display_name = entry.file_name().to_string_lossy().into_owned();
-            // 工程选择各档先跳过依赖、缓存和当前平台的系统目录，再读取元数据或探测清单。
-            if discovery && ignored_discovery_directory(&display_name, system_directories)
-                && entry.file_type().is_ok_and(|kind| !kind.is_file())
-            {
+            let matching_file = visible_layer && (manifest_names.is_empty() || matches_file_name(&display_name, manifest_names));
+            // 依赖、缓存和系统目录先剪枝；不匹配的普通文件无需再读取元数据。
+            if kind.is_some_and(|kind| {
+                kind.is_file() && !matching_file
+                    || !kind.is_file() && ignored_discovery_directory(&display_name, system_directories)
+            }) {
                 continue;
             }
             let path = entry.path();
             if matches!(scope, FolderScope::ProjectFiles) && hidden_project_path(&root, &path) {
                 continue; // 不枚举构建产物或Git内部目录，含同名链接与worktree的.git文件。
             }
-            let metadata = if discovery || cfg!(windows) && visible_layer {
+            let metadata = if visible_layer && (discovery || cfg!(windows)) {
                 // 枚举缓存中的修改时间可能滞后。可操作行使用与文件任务预检一致的路径元数据。
                 std::fs::symlink_metadata(&path)
             } else {
@@ -164,19 +187,8 @@ impl CheckedFolder<'_> {
                 }
             }
             let is_directory = metadata.is_dir();
-            if !is_directory && !metadata.is_file() {
+            if !is_directory && (!metadata.is_file() || discovery && !matching_file) {
                 continue;
-            }
-            if let FolderScope::ProjectDiscovery { manifest_names } = scope
-                && !manifest_names.is_empty()
-            {
-                // 清单探测最多访问子目录根的固定文件名，不列出子目录内容，也不解析清单。
-                let matches = if is_directory {
-                    manifest_names.iter().any(|name| path.join(name).is_file())
-                } else {
-                    matches_file_name(&display_name, manifest_names)
-                };
-                if !matches { continue; }
             }
             if matches!(scope, FolderScope::Assets)
                 && is_directory
@@ -212,10 +224,21 @@ impl CheckedFolder<'_> {
         let filter = filters.kind;
         let with_glb = filter.needs_glb_metadata();
         let reveal_path = reveal_file.map(|path| self.root.join(path));
+        let manifest_names = self.manifest_names();
         for entry in self.read(folder, true)? {
+            check_cancelled(self.cancelled)?;
             let is_directory = entry.metadata.is_dir();
             let mut animation = None;
             if is_directory {
+                if !manifest_names.is_empty() {
+                    let matches = if entry.is_link {
+                        // 保留直属联接工程，但递归发现不进入链接，以免走回祖先或跨到其他卷。
+                        directory_has_manifest(&entry.path, manifest_names)
+                    } else {
+                        self.subtree_types(entry.path.clone(), false, cache)?.has_matching_manifest()
+                    };
+                    if !matches { continue; }
+                }
                 if filter == AssetTypeFilter::Asset
                     && self.asset_root.is_none_or(|root| {
                         !entry.path.starts_with(root) && !root.starts_with(&entry.path)
@@ -309,8 +332,13 @@ impl CheckedFolder<'_> {
         with_glb: bool,
         cache: &mut DirectoryCache,
     ) -> Result<ResourceTypes, String> {
+        check_cancelled(self.cancelled)?;
         if let Some(types) = cache.folder_types(&path, with_glb) {
             return Ok(types);
+        }
+        let manifest_names = self.manifest_names();
+        if directory_has_manifest(&path, manifest_names) {
+            return Ok(ResourceTypes::MATCHING_MANIFEST);
         }
         // 后序汇总，每层只缓存匹配位，能在一次解析中为多种筛选保存完整祖先路径。
         let mut stack = vec![(
@@ -319,8 +347,13 @@ impl CheckedFolder<'_> {
             ResourceTypes::default(),
         )];
         while let Some((entries, _, types)) = stack.last_mut() {
+            check_cancelled(self.cancelled)?;
             if let Some(entry) = entries.next() {
                 if entry.metadata.is_dir() {
+                    // 工程查找只需要证明这一枝存在清单，命中后无需遍历剩余目录或读取清单正文。
+                    if directory_has_manifest(&entry.path, manifest_names) {
+                        return Ok(ResourceTypes::MATCHING_MANIFEST);
+                    }
                     if let Some(cached) = cache.folder_types(&entry.path, with_glb) {
                         types.merge(cached);
                     } else {
@@ -344,6 +377,17 @@ impl CheckedFolder<'_> {
         }
         unreachable!("目录遍历至少有一个根")
     }
+}
+
+fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), String> {
+    if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Relaxed)) {
+        return Err("目录扫描已取消".into());
+    }
+    Ok(())
+}
+
+fn directory_has_manifest(path: &Path, names: &[&str]) -> bool {
+    names.iter().any(|name| path.join(name).is_file())
 }
 
 fn ignored_discovery_directory(name: &str, system_directories: &[&str]) -> bool {
