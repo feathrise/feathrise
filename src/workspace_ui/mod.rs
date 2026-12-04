@@ -11,8 +11,6 @@ mod plugin_validation;
 mod recent_validation;
 #[cfg(feature = "validation")]
 mod scale_validation;
-#[cfg(feature = "validation")]
-mod settings_directory_validation;
 mod components;
 mod messages;
 mod resources;
@@ -24,9 +22,7 @@ pub(crate) use messages::WorkspaceCommand;
 #[cfg(all(feature = "validation", windows))]
 pub(crate) use recent_validation::install as install_recent_validation;
 pub(crate) use resources::{AboutState, WorkspaceModel, WorkspaceProbe};
-#[cfg(feature = "validation")]
-pub(crate) use settings_directory_validation::SettingsDirectoryValidation;
-pub(crate) use types::{Page, ProjectOpenStage, RecentEntry, SettingsDirectory, WorkspaceField, WorkspaceProject};
+pub(crate) use types::{Page, ProjectOpenStage, RecentEntry, WorkspaceField, WorkspaceProject};
 
 use bevy::prelude::*;
 
@@ -62,7 +58,6 @@ impl Plugin for WorkspaceUiPlugin {
                     .after(feathrise_editor_core::SceneEditorSystemSet::Presentation),
             )
             .add_systems(Update, scene::mount.before(WorkspaceUiSet::Input))
-            .add_systems(Update, systems::present_settings_directory.in_set(WorkspaceUiSet::Presentation))
             .add_systems(Update, about::mount.before(AboutInput))
             .add_systems(Update, about::input.in_set(AboutInput)
                 .after(feathrise_editor_ui::update_editor_button_clicks)

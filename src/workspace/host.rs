@@ -24,20 +24,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) fn run(initial: Option<PathBuf>, target_override: Option<PathBuf>) -> Result<(), String> {
+pub(crate) fn run(initial: Option<PathBuf>, target_override: Option<PathBuf>, mode: crate::resource_paths::ResourceMode) -> Result<(), String> {
     #[cfg(all(feature = "validation", windows))]
     let placement_validation = crate::window_chrome::placement_validation::prepare(initial.is_some())?;
     trace("准备主窗口环境");
     feathrise_runtime::prepare_vulkan_environment();
-    #[cfg(feature = "validation")]
-    let settings_directory_validation = SettingsDirectoryValidation::prepare(initial.is_some())?;
-    #[cfg(feature = "validation")]
-    let (preferences, error) = match &settings_directory_validation {
-        Some(plan) => super::validation_preferences(plan)?,
-        None => super::preferences()?,
-    };
-    #[cfg(not(feature = "validation"))]
-    let (preferences, error) = super::preferences()?;
+    let (preferences, error) = super::preferences(mode)?;
     let (author_settings, author_error) = author_preferences::load(&preferences);
     let notices = [error, author_error].into_iter().flatten().collect::<Vec<_>>();
     trace("个人设置已读取，开始装配原工作台");
@@ -139,10 +131,6 @@ pub(crate) fn run(initial: Option<PathBuf>, target_override: Option<PathBuf>) ->
     crate::blender_path_picker::install(&mut app);
     #[cfg(feature = "validation")]
     crate::locale_validation::install(&mut app, None)?;
-    #[cfg(feature = "validation")]
-    if let Some(plan) = settings_directory_validation {
-        plan.install(&mut app);
-    }
     crate::native_plugins::management::install_host(&mut app);
     #[cfg(unix)]
     crate::portable_author::host::install(&mut app);
@@ -416,12 +404,7 @@ fn handle(
             use crate::folder_picker::FolderPicker;
             // 系统模态框归持续存在的顶层窗口；来源PID只用于回填身份。
             // 给它子HWND会被Windows提升到顶层owner，破坏原取消器的精确owner匹配。
-            let dialog = if field == WorkspaceField::SettingsDirectory {
-                FolderPicker::start_settings_directory(parent, initial)
-            } else {
-                FolderPicker::start(parent, initial, field != WorkspaceField::OpenPath)
-            };
-            match dialog {
+            match FolderPicker::start(parent, initial, field != WorkspaceField::OpenPath) {
                 Ok(picker) => {
                     host.picker = Some(Picker {
                         picker,
@@ -442,13 +425,6 @@ fn handle(
                 }
                 Err(error) => host.notice(error),
             }
-        }
-        WorkspaceCommand::SaveSettingsDirectory(value) => {
-            let preferences = host.preferences.clone();
-            host.preferences_job = Some(process::update_preferences(preferences, move |preferences| {
-                preferences.set_settings_directory(value.as_deref())
-            }));
-            host.notice("正在保存设置目录…");
         }
         WorkspaceCommand::RemoveRecent(path) => {
             let mut preferences = host.preferences.clone();

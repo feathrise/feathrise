@@ -271,22 +271,6 @@ fn status(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
     button(parent, font, "取消操作", Action::CancelOperation);
 }
 
-fn settings_directory_group(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Presentation) {
-    caption(parent, font, "设置保存目录", 15.);
-    parent.spawn((
-        SettingsDirectoryPaths,
-        caption_bundle(font, "", 12.),
-        TextLayout::linebreak(LineBreak::AnyCharacter),
-    ));
-    field_row(parent, font, Input::SettingsDirectory, WorkspaceField::SettingsDirectory, &state.settings_directory);
-    caption(parent, font, "可填写绝对路径，或填写相对编辑器程序所在目录的路径。重启后生效。", 12.);
-    parent.spawn(Node { column_gap: px(8), row_gap: px(5), flex_wrap: FlexWrap::Wrap, ..default() })
-        .with_children(|row| {
-            button(row, font, "保存目录", Action::SaveSettingsDirectory);
-            button(row, font, "使用用户目录", Action::UseUserSettingsDirectory);
-        });
-}
-
 pub(super) fn mount(
     mut commands: Commands,
     assets: Res<AssetServer>,
@@ -506,12 +490,7 @@ pub(super) fn mount(
                 status(p, &font);
             })
             .id();
-        // 首页和内嵌作者挂入同一个常规设置正文，通过原工作台消息链保存目录。
-        let settings_directory = commands
-            .spawn((SettingsDirectoryGroup, Node { display: Display::None, ..column() }))
-            .with_children(|parent| settings_directory_group(parent, &font, &state))
-            .id();
-        commands.entity(body).insert_children(0, &[group, settings_directory]);
+        commands.entity(body).insert_children(0, &[group]);
     }
 }
 

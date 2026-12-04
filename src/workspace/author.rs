@@ -1,6 +1,6 @@
 //! 原作者实例接入同窗口工程页；进程内仍只绑定一个工程，所有专业作者系统保持原装配。
 use super::types::{AuthorEvent, HostEvent};
-use crate::{workspace_transport::Transport, workspace_ui::*};
+use crate::{user_preferences::Preferences, workspace_transport::Transport, workspace_ui::*};
 use crate::native_project_close::{CloseTarget, NativeProjectCloseState};
 use crate::project_settings::{OpenProjectSettings, ProjectSettingsSaved};
 use bevy::{
@@ -36,7 +36,12 @@ pub(crate) fn send_startup_failure(error: &str) {
     }
 }
 
-pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Result<(), String> {
+pub(crate) fn install(
+    app: &mut App,
+    project: &crate::project::Project,
+    preferences: &Preferences,
+    preferences_error: Option<String>,
+) -> Result<(), String> {
     if crate::workspace_window::EmbedTarget::from_env()?.is_none() {
         return Ok(());
     }
@@ -44,9 +49,9 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Resul
     app.world_mut().resource_mut::<NativeProjectCloseState>().set_target(CloseTarget::Project);
     let token = std::env::var("FEATHRISE_WORKSPACE_TOKEN").map_err(|_| "内嵌作者缺少会话身份")?;
     let transport = Transport::new(std::io::stdin(), std::io::stdout(), token)?;
-    let (preferences, error) = super::preferences()?;
-    let mut model = super::model(&preferences, Some(project));
-    if let Some(error) = error {
+    // 工作台也采用作者启动时读取的快照，此时 cwd 已切到所打开的工程。
+    let mut model = super::model(preferences, Some(project));
+    if let Some(error) = preferences_error {
         model.status = error;
     }
     app.insert_resource(model)

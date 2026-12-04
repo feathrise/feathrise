@@ -6,6 +6,8 @@
 /.cargo/local-dev.toml
 /sdk-source.toml
 /.local/
+# 源码启动的编辑器个人设置随工作树隔离。
+/.feathrise/
 **/__pycache__/
 
 # 正式品牌材料由仓外目录显式提供，不随公开源码提交。

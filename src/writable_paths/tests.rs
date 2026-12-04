@@ -59,11 +59,18 @@ fn missing_local_data_uses_platform_user_home_and_invalid_explicit_value_is_not_
 #[test]
 fn personal_preferences_share_user_root_with_global_plugins() {
     let home = root("home");
-    let file = preferences_file(&home).unwrap();
+    let file = default_preferences_file(ResourceMode::Installed, &home).unwrap();
     assert_eq!(file, home.join(".feathrise/editor.json"));
     assert_eq!(file.parent().unwrap().join("plugins"), home.join(".feathrise/plugins"));
     assert_eq!(file.with_extension("author.json"), home.join(".feathrise/editor.author.json"));
     assert!(preferences_file(Path::new("relative")).is_err());
+}
+
+#[test]
+fn development_preferences_use_the_startup_working_directory() {
+    let startup = std::env::current_dir().unwrap();
+    let file = default_preferences_file(ResourceMode::Development, &root("home")).unwrap();
+    assert_eq!(file, startup.join(".feathrise/editor.json"));
 }
 
 #[test]

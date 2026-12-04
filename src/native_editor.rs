@@ -27,7 +27,7 @@ use feathrise_editor_core::{EditorProjectPaths, bind_editor_project_paths};
 use std::path::PathBuf;
 
 /// 启动工程独占的完整原编辑器；正常入口由持续存在的主窗口呈现，项目数据不写入SDK。
-pub(crate) fn run(project: crate::project::Project, target: PathBuf) -> Result<(), String> {
+pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate::resource_paths::ResourceMode) -> Result<(), String> {
     #[cfg(all(feature = "validation", windows))]
     let scene_format_fixture = crate::scene_format_validation::preflight(&project)?;
     #[cfg(feature = "validation")]
@@ -53,7 +53,8 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf) -> Result<(
         .ok_or("工程未登记默认资产目录")?
         .clone();
     bind_editor_project_paths(EditorProjectPaths::new(&project.root, &asset_root)?)?;
-    // 工程资产解析仍固定cwd；编辑器偏好另从用户配置读取，不能隐式采用游戏settings.json。
+    // 在工程资产切换 cwd 前读取本次启动的偏好，独立作者直启也从启动目录定位。
+    let (preferences, preferences_error) = crate::workspace::preferences(mode)?;
     std::env::set_current_dir(&project.root)
         .map_err(|error| format!("无法进入工程目录：{error}"))?;
 
@@ -62,8 +63,7 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf) -> Result<(
     let mut app = App::new();
     #[cfg(feature = "validation")]
     feathrise_editor_scene::standalone::install_rigging_validation(&mut app, &project.root, &asset_root)?;
-    let (preferences, preferences_error) = crate::workspace::preferences()?;
-    if let Some(error) = preferences_error {
+    if let Some(error) = &preferences_error {
         eprintln!("{error}"); // 损坏偏好只读托底，原文件受身份保护，后续保存不能静默覆盖。
     }
     let (author_preferences, author_preferences_error) = self::preferences::load(&preferences);
@@ -167,7 +167,7 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf) -> Result<(
     });
 
     feathrise_runtime::install_vulkan_surface_guard(&mut app);
-    crate::workspace::install_author(&mut app, &project)?;
+    crate::workspace::install_author(&mut app, &project, &preferences, preferences_error)?;
     #[cfg(windows)]
     {
         crate::environment_diagnostics::rust_install::install(&mut app);

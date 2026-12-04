@@ -24,8 +24,6 @@ pub(super) enum Action {
     Browse(WorkspaceField),
     SaveDefault,
     ResetDefault,
-    SaveSettingsDirectory,
-    UseUserSettingsDirectory,
     CancelOperation,
 }
 
@@ -48,14 +46,7 @@ pub(super) enum Input {
     Parent,
     Open,
     DefaultDirectory,
-    SettingsDirectory,
 }
-
-#[derive(Component)]
-pub(super) struct SettingsDirectoryGroup;
-
-#[derive(Component)]
-pub(super) struct SettingsDirectoryPaths;
 
 #[derive(Component)]
 pub(super) struct PageNode(pub Page);

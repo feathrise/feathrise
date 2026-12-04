@@ -38,7 +38,7 @@ impl AuthorProcess {
                 .as_nanos()
         );
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        // 目录变更在整次重启时生效。切换工程时，新作者继续读宿主已采用的同一份设置。
+        // 作者切换工程 cwd 后仍从宿主启动时采用的同一个位置读写偏好。
         command.env("FEATHRISE_PREFERENCES_FILE", preferences_file);
         #[cfg(unix)]
         let surface = crate::portable_author::HostSession::new(&token)?;
@@ -191,18 +191,11 @@ pub(super) fn open_job(
 }
 
 pub(super) fn save_preferences(
-    preferences: crate::user_preferences::Preferences,
-) -> super::resources::PreferencesJob {
-    update_preferences(preferences, crate::user_preferences::Preferences::save)
-}
-
-pub(super) fn update_preferences(
     mut preferences: crate::user_preferences::Preferences,
-    update: impl FnOnce(&mut crate::user_preferences::Preferences) -> Result<(), String> + Send + 'static,
 ) -> super::resources::PreferencesJob {
     let (sender, result) = std::sync::mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
-        let result = update(&mut preferences).map(|()| preferences);
+        let result = preferences.save().map(|()| preferences);
         let _ = sender.send(result);
     });
     super::resources::PreferencesJob { worker, result }

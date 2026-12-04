@@ -81,13 +81,6 @@ pub(super) fn adopt(
         );
         state.applied_default = Some(model.default_directory.clone());
     }
-    if let Some(directory) = &model.settings_directory
-        && state.applied_settings_directory.as_ref() != Some(&directory.configured)
-    {
-        state.settings_directory.clone_from(&directory.configured);
-        set_field(&mut fields, Input::SettingsDirectory, &state.settings_directory);
-        state.applied_settings_directory = Some(directory.configured.clone());
-    }
     if state.recent != model.recent {
         state.recent = model.recent.clone();
         state.recent_revision = state.recent_revision.wrapping_add(1);
@@ -106,10 +99,6 @@ pub(super) fn adopt(
             WorkspaceField::DefaultDirectory => {
                 state.default_directory = value.clone();
                 Input::DefaultDirectory
-            }
-            WorkspaceField::SettingsDirectory => {
-                state.settings_directory = value.clone();
-                Input::SettingsDirectory
             }
         };
         set_field(&mut fields, kind, &value);
@@ -194,7 +183,6 @@ pub(super) fn input(
             Input::Parent => state.parent = value.to_string(),
             Input::Open => state.open_path = value.to_string(),
             Input::DefaultDirectory => state.default_directory = value.to_string(),
-            Input::SettingsDirectory => state.settings_directory = value.to_string(),
         }
     }
     let action = buttons.iter().find_map(|(action, click, visible)| {
@@ -267,15 +255,8 @@ pub(super) fn input(
                         WorkspaceField::NewParent => &state.parent,
                         WorkspaceField::OpenPath => &state.open_path,
                         WorkspaceField::DefaultDirectory => &state.default_directory,
-                        WorkspaceField::SettingsDirectory => &state.settings_directory,
                     };
-                    let mut initial = std::path::PathBuf::from(value);
-                    if field == WorkspaceField::SettingsDirectory && !initial.is_absolute()
-                        && let Some(directory) = &model.settings_directory
-                    {
-                        initial.clone_from(&directory.current);
-                    }
-                    out.write(WorkspaceCommand::Browse { field, initial });
+                    out.write(WorkspaceCommand::Browse { field, initial: value.into() });
                 }
                 Action::SaveDefault if !model.busy => {
                     out.write(WorkspaceCommand::SaveDefaultDirectory(
@@ -284,12 +265,6 @@ pub(super) fn input(
                 }
                 Action::ResetDefault if !model.busy => {
                     out.write(WorkspaceCommand::SaveDefaultDirectory("~/feathrise".into()));
-                }
-                Action::SaveSettingsDirectory if !model.busy && model.settings_directory.is_some() => {
-                    out.write(WorkspaceCommand::SaveSettingsDirectory(Some(state.settings_directory.clone())));
-                }
-                Action::UseUserSettingsDirectory if !model.busy && model.settings_directory.is_some() => {
-                    out.write(WorkspaceCommand::SaveSettingsDirectory(None));
                 }
                 Action::CancelOperation if model.busy && model.cancellable => {
                     out.write(WorkspaceCommand::CancelOperation);
@@ -475,9 +450,6 @@ pub(super) fn present(
             | Action::Browse(_)
             | Action::SaveDefault
             | Action::ResetDefault => !model.busy,
-            Action::SaveSettingsDirectory | Action::UseUserSettingsDirectory => {
-                !model.busy && model.settings_directory.is_some()
-            }
             Action::CloseProject | Action::SetStartup | Action::ProjectSettings | Action::ExportProject => {
                 !model.busy && model.project.is_some()
             }
@@ -490,32 +462,6 @@ pub(super) fn present(
         }
         if !enabled && !disabled {
             commands.entity(entity).insert(InteractionDisabled);
-        }
-    }
-}
-
-pub(super) fn present_settings_directory(
-    model: Res<WorkspaceModel>,
-    locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    mut groups: Query<&mut Node, With<SettingsDirectoryGroup>>,
-    mut labels: Query<(Ref<SettingsDirectoryPaths>, &mut Text)>,
-) {
-    let display = if model.settings_directory.is_some() { Display::Flex } else { Display::None };
-    for mut node in &mut groups {
-        if node.display != display { node.display = display; }
-    }
-    let Some(directory) = &model.settings_directory else { return };
-    let changed = model.is_changed() || locale.as_ref().is_some_and(|locale| locale.is_changed());
-    let locale = locale.as_deref().copied().unwrap_or_default();
-    for (marker, mut text) in &mut labels {
-        if changed || marker.is_added() {
-            let current = crate::project::display_path(&directory.current);
-            let mut value = format!("{} {current}", locale.editor_label("当前目录"));
-            if let Some(path) = &directory.pending {
-                let path = crate::project::display_path(path);
-                value.push_str(&format!("\n{} {path}", locale.editor_label("重启后使用")));
-            }
-            if text.as_str() != value { **text = value; }
         }
     }
 }

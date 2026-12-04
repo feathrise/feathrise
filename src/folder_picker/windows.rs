@@ -33,10 +33,6 @@ impl FolderPicker {
             if new { "选择父目录" } else { "选择工程目录" }, None)
     }
 
-    pub(crate) fn start_settings_directory(owner: usize, initial: PathBuf) -> Result<Self, String> {
-        Self::start_named(owner, initial, super::SETTINGS_DIRECTORY_TITLE, "选择目录", None)
-    }
-
     /// 导出只选择目录；沿用同一受控STA、所属窗口取消和取消优先的完成轮询。
     pub(crate) fn start_export(owner: usize, initial: PathBuf) -> Result<Self, String> {
         Self::start_named(owner, initial, "选择工程导出目录", "选择输出目录", None)

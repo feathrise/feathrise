@@ -58,11 +58,6 @@ workspace.open_path	工程目录或 feathrise.toml 清单	Project folder or feat
 workspace.empty_template	创建空工程，不附带场景、模型或预设。	Create an empty project with no scenes, models, or presets.
 workspace.create	创建并打开	Create and Open
 workspace.default_dir_help	新建工程的父目录；初始值为 ~/feathrise。已有工程不会移动。	New projects are created here. The default is ~/feathrise.
-workspace.settings_directory	设置保存目录	Settings Directory
-workspace.settings_directory_help	可填写绝对路径，或填写相对编辑器程序所在目录的路径。重启后生效。	Enter an absolute path or a path relative to the editor executable's folder. Takes effect after restart.
-workspace.save_settings_directory	保存目录	Save Directory
-workspace.user_settings_directory	使用用户目录	Use User Directory
-workspace.settings_directory_pending	重启后使用	After Restart
 workspace.view.perspective	斜向视角 3D	Perspective 3D
 workspace.view.top_down	俯视视角 3D	Top-Down 3D
 about.version	版本 {version}	Version {version}
@@ -791,7 +786,6 @@ workspace.open_workbench	打开工程 · 加载工作台…	Opening project · L
 workspace.open_handoff	打开工程 · 等待切换…	Opening project · Waiting to switch…
 workspace.preferences_saved	编辑器个人设置已保存	Editor preferences saved
 workspace.save_default	正在保存默认工程目录…	Saving the default project directory…
-workspace.saving_settings_directory	正在保存设置目录…	Saving the settings directory…
 workspace.remove_recent	正在移除最近记录，工程文件保持原样…	Removing the recent entry…
 workspace.cancel_preparation	正在取消本次准备，当前工程和已发布文件保留	Canceling project preparation. The current project and published files are kept.
 workspace.operation_busy	正在处理当前工程操作，请等待或取消后重试	A project operation is in progress. Wait for it to finish or cancel it and try again.

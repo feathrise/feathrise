@@ -229,11 +229,11 @@ pub fn run() -> Result<(), String> {
         return (|| {
             let project = project::open_for_editor(&root.ok_or("--native-editor需要--project")?)?;
             let target = writable_paths::project_target(&project.root, target_override.as_deref())?;
-            native_editor::run(project, target)
+            native_editor::run(project, target, resource_mode)
         })()
         .inspect_err(|error| workspace::send_author_startup_failure(error));
     }
-    workspace::run(root, target_override)
+    workspace::run(root, target_override, resource_mode)
 }
 pub(crate) fn project_template_root() -> PathBuf {
     feathrise_editor_core::editor_resource_root()

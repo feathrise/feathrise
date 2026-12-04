@@ -1,4 +1,4 @@
-//! 宿主可写位置：构建缓存和个人偏好归用户；工程事务仍由工程本身拥有。
+//! 宿主可写位置：个人偏好跟随启动方式；工程事务仍由工程本身拥有。
 //!
 //! 这里只在启动阶段解析路径，不创建目录、不搬迁缓存，也不把安装资源目录当作写入探测点。
 //! 正常日志使用已有有界管道，临时作者文件继续在工程内原子发布，无需预建无人使用的目录。
@@ -118,10 +118,20 @@ pub(crate) fn user_home() -> Result<PathBuf, String> {
     Ok(home)
 }
 
-/// 用户主目录提供个人配置的默认文件及目录选择入口。
-pub(crate) fn preferences_file(home: &Path) -> Result<PathBuf, String> {
-    validate_absolute(home, "用户主目录")?;
-    Ok(home.join(".feathrise/editor.json"))
+/// 源码启动按工作目录隔离各工作树，分发版按用户主目录保存。
+pub(crate) fn default_preferences_file(mode: ResourceMode, home: &Path) -> Result<PathBuf, String> {
+    match mode {
+        ResourceMode::Development => {
+            let startup = std::env::current_dir().map_err(|error| format!("无法确定编辑器启动目录：{error}"))?;
+            preferences_file(&startup)
+        }
+        ResourceMode::Installed => preferences_file(home),
+    }
+}
+
+pub(crate) fn preferences_file(root: &Path) -> Result<PathBuf, String> {
+    validate_absolute(root, "编辑器设置基目录")?;
+    Ok(root.join(".feathrise/editor.json"))
 }
 
 /// 沿用个人偏好的既有词法约束；不访问目录或改变作者选择的路径。

@@ -21,10 +21,6 @@ const MAX_CAPTURE_ATTEMPTS: u8 = 16;
 const CAPTURE_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const CAPTURE_BUDGET: Duration = Duration::from_secs(8);
 
-pub(super) fn open_settings_button(world: &mut World) -> Option<Entity> {
-    probe::button(world, Target::Open)
-}
-
 fn ensure(condition: bool, message: &str) -> Result<(), String> { condition.then_some(()).ok_or_else(|| message.to_owned()) }
 
 /// 首页报告专用的文件身份投影留在本模块，共享 IO 被窗口验收复用时只编译通用读写。

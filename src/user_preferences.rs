@@ -1,11 +1,8 @@
-//! Feathrise用户级偏好：默认目录、最近工程、主窗口位置及受身份保护的原子保存。
+//! Feathrise个人偏好：默认目录、最近工程、主窗口位置及受身份保护的原子保存。
 //!
 //! 这里只处理有界数据和文件，不依赖Bevy World；调用方应在启动前读取，或把IO放入后台槽。
-//! 偏好始终归当前用户，不读取或写入工程的settings.json，也不会因记录移除删除工程。
+//! 偏好由启动入口指定位置，与各工程的 settings.json 独立。
 
-mod location;
-
-pub(crate) use location::Location;
 use serde::{Deserialize, Serialize};
 use crate::writable_paths::validate_absolute;
 pub(crate) use crate::writable_paths::user_home;
@@ -67,7 +64,6 @@ pub(crate) struct Preferences {
     pub main_window: Option<WindowPlacement>,
     home: PathBuf,
     file: PathBuf,
-    pub(crate) location: Option<Location>,
     load_failed: bool,
     // 保存时核对读取到的完整原文；坏配置或另一实例的新设置不能被默认值静默覆盖。
     original: Option<Vec<u8>>,
@@ -152,7 +148,6 @@ impl Preferences {
             main_window: None,
             home,
             file,
-            location: None,
             load_failed: false,
             original: None,
         })
@@ -160,11 +155,6 @@ impl Preferences {
 
     pub(crate) fn file(&self) -> &Path {
         &self.file
-    }
-
-    pub(crate) fn set_settings_directory(&mut self, value: Option<&str>) -> Result<(), String> {
-        self.location.as_mut().ok_or("当前启动的个人设置文件已固定")?
-            .set_directory(value, &self.home)
     }
 
     #[cfg(any(test, feature = "validation"))]
@@ -312,10 +302,6 @@ impl Preferences {
         }
         Ok(())
     }
-}
-
-pub(crate) fn author_file(preferences: &Path) -> PathBuf {
-    preferences.with_extension("author.json")
 }
 
 pub(crate) fn resolve_directory(value: &str, home: &Path) -> Result<PathBuf, String> {
@@ -558,86 +544,6 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.root);
             }
         }
-    }
-
-    #[test]
-    fn settings_directory_relative_choice_uses_latest_files_and_follows_the_program() {
-        let fixture = Fixture::new();
-        let program = fixture.root.join("编辑器/bin");
-        let target = fixture.root.join("编辑器/我的设置/editor.json");
-        let mut location = Location::load(fixture.config.clone(), program.clone()).unwrap();
-        assert_eq!(location.current_file().unwrap(), fixture.config);
-        location.set_directory(Some("../我的设置"), &fixture.home).unwrap();
-        assert_eq!(location.current_file().unwrap(), fixture.config);
-        assert!(!target.exists());
-
-        let mut current = fixture.load();
-        current.set_default_project_directory("~/新建工程").unwrap();
-        current.record_opened_at("最近工程", &fixture.root.join("最近工程"), 12).unwrap();
-        current.save().unwrap();
-        let author = br#"{"format":1,"editor":{"ui_scale":1.5}}"#;
-        fs::write(author_file(&fixture.config), author).unwrap();
-
-        let mut reopened = Location::load(fixture.config.clone(), program).unwrap();
-        reopened.apply_pending(&fixture.home).unwrap();
-        assert_eq!(reopened.current_file().unwrap(), target);
-        assert_eq!(reopened.configured(), "../我的设置");
-        assert!(reopened.pending_directory().is_none());
-        assert_eq!(fs::read(&target).unwrap(), fs::read(&fixture.config).unwrap());
-        assert_eq!(fs::read(author_file(&target)).unwrap(), author);
-        assert_eq!(fs::read(author_file(&fixture.config)).unwrap(), author);
-
-        let moved = fixture.root.join("迁移后的编辑器/bin");
-        let moved_location = Location::load(fixture.config.clone(), moved).unwrap();
-        assert_eq!(moved_location.current_file().unwrap(), fixture.root.join("迁移后的编辑器/我的设置/editor.json"));
-    }
-
-    #[test]
-    fn settings_directory_fixed_choice_preserves_existing_files_and_restores_user_directory() {
-        let fixture = Fixture::new();
-        let mut original = fixture.load();
-        original.set_default_project_directory("~/原工程目录").unwrap();
-        original.save().unwrap();
-        let target = fixture.root.join("固定 设置/editor.json");
-        let mut existing = Preferences::load_at(&target, &fixture.home).unwrap();
-        existing.set_default_project_directory("~/已有工程目录").unwrap();
-        existing.save().unwrap();
-        let existing_bytes = fs::read(&target).unwrap();
-
-        let program = fixture.root.join("编辑器");
-        let mut selector = Location::load(fixture.config.clone(), program.clone()).unwrap();
-        selector.set_directory(target.parent().unwrap().to_str(), &fixture.home).unwrap();
-        selector.apply_pending(&fixture.home).unwrap();
-        assert_eq!(selector.current_file().unwrap(), target);
-        assert_eq!(fs::read(&target).unwrap(), existing_bytes);
-
-        let mut reopened = Location::load(fixture.config.clone(), program.join("另一处")).unwrap();
-        assert_eq!(reopened.current_file().unwrap(), target);
-        reopened.set_directory(None, &fixture.home).unwrap();
-        reopened.apply_pending(&fixture.home).unwrap();
-        assert_eq!(reopened.current_file().unwrap(), fixture.config);
-        assert_eq!(fixture.load().default_project_directory, original.default_project_directory);
-    }
-
-    #[test]
-    fn settings_directory_damaged_destination_keeps_active_selection_and_allows_retry() {
-        let fixture = Fixture::new();
-        let mut preferences = fixture.load();
-        preferences.save().unwrap();
-        let program = fixture.root.join("编辑器");
-        let target = program.join("设置/editor.json");
-        let mut location = Location::load(fixture.config.clone(), program.clone()).unwrap();
-        location.set_directory(Some("设置"), &fixture.home).unwrap();
-        fs::write(author_file(&target), b"{broken").unwrap();
-        let mut reopened = Location::load(fixture.config.clone(), program).unwrap();
-        assert!(reopened.apply_pending(&fixture.home).is_err());
-        assert_eq!(reopened.current_file().unwrap(), fixture.config);
-        assert_eq!(fs::read(author_file(&target)).unwrap(), b"{broken");
-        assert!(!target.exists());
-        fs::write(author_file(&target), br#"{"format":1,"editor":{}}"#).unwrap();
-        reopened.apply_pending(&fixture.home).unwrap();
-        assert_eq!(reopened.current_file().unwrap(), target);
-        assert_eq!(fs::read(target).unwrap(), fs::read(&fixture.config).unwrap());
     }
 
     #[test]

@@ -25,7 +25,6 @@ pub(crate) enum WorkspaceCommand {
         initial: PathBuf,
     },
     SaveDefaultDirectory(String),
-    SaveSettingsDirectory(Option<String>),
     RemoveRecent(PathBuf),
     SetRecentPinned { path: PathBuf, pinned: bool },
     CancelOperation,

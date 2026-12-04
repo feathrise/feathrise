@@ -1,7 +1,7 @@
-//! 作者偏好使用独立用户文件；数值拖动速度和笔刷参数由当前工程的作者设置持有。
+//! 作者偏好使用独立个人设置文件；数值拖动速度和笔刷参数由当前工程的作者设置持有。
 //! 帧内只收敛固定设置快照和非阻塞轮询，最多一个IO任务加一份最新待存值；关闭等待原槽排空。
 
-use crate::user_preferences::{Preferences, author_file, publish_checked, read_optional};
+use crate::user_preferences::{Preferences, publish_checked, read_optional};
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_core::{EditorSettings, EditorSettingsData};
@@ -102,9 +102,9 @@ impl Store {
     }
 }
 
-/// 显式跟随主窗口的用户配置位置，验收覆盖同样隔离；不把任何工程路径作为设置根。
+/// 同一次启动的主窗口与作者偏好放在同一目录，文件名沿用显式覆盖的名称。
 pub(crate) fn load(preferences: &Preferences) -> (Store, Option<String>) {
-    let file = author_file(preferences.file());
+    let file = preferences.file().with_extension("author.json");
     match Store::load(file.clone()) {
         Ok(store) => (store, None),
         Err(error) => (Store::fallback(file), Some(error)),
