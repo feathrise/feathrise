@@ -1,16 +1,16 @@
 //! 公共视口按钮由实际宿主视图回显；加载中的模型保留工具条但禁用操作。
 
-use bevy::{prelude::*, ui::InteractionDisabled};
+use bevy::{ecs::{resource::IsResource, world::EntityRef}, prelude::*, ui::InteractionDisabled};
 use feathrise_editor_ui::UiInteraction;
 
 use super::components::ViewportToolbarShell;
 use crate::{
-    components::SceneEditorActionButton,
+    components::{SceneEditorActionButton, SceneEditorCamera},
     types::{EditorAction, EditorView},
     ui::{action_availability::EditorActionInputs, asset_preview::{AssetPreviewState, AssetPreviewWorkspace},
         asset_preview::types::AssetPreviewContent,
         theme as colors, vegetation_preset_editor::VegetationPresetEditorState},
-    viewport::{components::ViewportHost, context::Views},
+    viewport::{author_wind_preview_playing, components::ViewportHost, context::Views},
 };
 
 pub(super) fn sync(
@@ -20,10 +20,12 @@ pub(super) fn sync(
     media: Option<Res<AssetPreviewWorkspace>>,
     workspace: Option<Res<VegetationPresetEditorState>>,
     preview: Option<Res<AssetPreviewState>>,
-    mut shells: Query<(&ViewportToolbarShell, &mut Node)>,
+    // 相机整实体读取与 Views 的可变资源及工具栏的可变组件分别通过过滤器互斥。
+    cameras: Query<EntityRef, (With<SceneEditorCamera>, Without<IsResource>)>,
+    mut shells: Query<(&ViewportToolbarShell, &mut Node), Without<SceneEditorCamera>>,
     mut buttons: Query<(Entity, &ViewportHost, &SceneEditorActionButton, &UiInteraction,
-        Has<InteractionDisabled>, &Children, &mut BackgroundColor, &mut BorderColor)>,
-    mut captions: Query<&mut TextColor>,
+        Has<InteractionDisabled>, &Children, &mut BackgroundColor, &mut BorderColor), Without<SceneEditorCamera>>,
+    mut captions: Query<&mut TextColor, Without<SceneEditorCamera>>,
 ) {
     let central_path = media.as_ref().zip(workspace.as_ref()).and_then(|(media, workspace)|
         media.active(workspace.active_tab).then(|| media.expanded.as_ref().map(|entry| entry.path.as_str())).flatten());
@@ -40,9 +42,13 @@ pub(super) fn sync(
         if node.display != display { node.display = display; }
     }
     let availability = inputs.snapshot(views.editor(), views.scene_viewport());
+    let wind_preview = views.camera(ViewportHost::Scene)
+        .and_then(|camera| cameras.get(camera).ok())
+        .and_then(author_wind_preview_playing);
     for (entity, host, button, interaction, disabled, children, mut background, mut border) in &mut buttons {
         let enabled = if *host == ViewportHost::Scene {
             availability.reason(button.0).is_none()
+                && (button.0 != EditorAction::ToggleWindPreview || wind_preview.is_some())
         } else {
             views.available(*host) && (button.0 != EditorAction::FocusSelected || views.has_asset_selection())
         };
@@ -58,6 +64,7 @@ pub(super) fn sync(
             EditorAction::ViewFront => direction == Some(EditorView::Front),
             EditorAction::ViewSide => direction == Some(EditorView::Side),
             EditorAction::ToggleOrthographic => view.is_some_and(|view| view.orthographic),
+            EditorAction::ToggleWindPreview => wind_preview == Some(true),
             _ => false,
         };
         let color = if !enabled { colors::SLOT_BG_DISABLED } else {

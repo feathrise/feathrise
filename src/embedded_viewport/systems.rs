@@ -7,16 +7,42 @@ use crate::viewport_mode::{
     ViewportGeometry, ViewportMode, ViewportModeAvailability, ViewportModeState,
 };
 use bevy::{ecs::message::MessageCursor, prelude::*};
-use feathrise_editor_protocol::{CameraState, Message, Mode, SessionIdentity};
+use feathrise_editor_protocol::{AuthorViewState, CameraState, Message, Mode, SessionIdentity};
 use feathrise_editor_scene::standalone::{
     EmbeddedAuthorInput, RunSavedProject, SavedPlayFeedback, StandaloneEditorMode,
     embedded_snapshot::{self, EmbeddedSnapshotState},
 };
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+// 配套 SDK 的固有接口优先；公开旧锁继续通过原 SetAuthorView 发送完整视图。
+#[allow(dead_code)]
+trait LegacyAuthorView: Sized {
+    const WIND_PREVIEW_CAPABILITY: Option<&'static str> = None;
+
+    fn author_view_defaults() -> Self;
+
+    fn with_wind_preview(self, _: bool) -> Self {
+        self
+    }
+}
+
+impl LegacyAuthorView for AuthorViewState {
+    fn author_view_defaults() -> Self {
+        static DEFAULT_VIEW: OnceLock<AuthorViewState> = OnceLock::new();
+        // 两个 SDK 版本都能读取旧字段。只解码一次，原视图采集会覆盖这些占位值。
+        *DEFAULT_VIEW.get_or_init(|| {
+            serde_json::from_str(
+                r#"{"shading":[0,0,0,0],"wire":[0,0,0,0],"grid":null,
+                    "terrain_flat":false,"terrain_grid":false,"terrain_backfaces":false,"physics_debug":false}"#,
+            )
+            .expect("旧 SDK 作者视图默认字段必须有效")
+        })
+    }
+}
 
 pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSavedProject>>) {
     let selected = world.resource::<ViewportModeState>().selected;
@@ -241,11 +267,10 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
         .get_resource::<crate::native_project_close::NativeProjectCloseState>()
         .is_some_and(|state| state.active());
     // 工程关闭层已有原作者隔离门；让它继续接收保存/取消选择，避免锁住关闭确认。
-    world.resource_mut::<EmbeddedAuthorInput>().set_blocked(
-        runtime.active.is_some()
-            && runtime.waiting_mode.is_some()
-            && !close_owns_input,
-    );
+    let mut author_input = world.resource_mut::<EmbeddedAuthorInput>();
+    author_input.set_blocked(runtime.active.is_some() && runtime.waiting_mode.is_some() && !close_owns_input);
+    author_input.wind_preview_supported = (selected == ViewportMode::EmbeddedWorld)
+        .then_some(status.ready && runtime.wind_preview_supported);
     // 按钮状态只跟真实模式回执变化，发送请求不冒充已经进入游戏。
     if let Some(mut editor) = world.get_resource_mut::<StandaloneEditorMode>() {
         if selected == ViewportMode::EmbeddedWorld || runtime.active.is_some() {
@@ -564,6 +589,7 @@ fn start(
     runtime.geometry_revision = 0;
     runtime.camera = None;
     runtime.author_view = None;
+    runtime.wind_preview_supported = false;
     runtime.scene_id = None;
     runtime.overlay_generation = 0;
     runtime.tools_generation = 0;
@@ -613,6 +639,8 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                 }
                 match frame.message {
                     Message::Ready { pid, world_id, capabilities, .. } => {
+                        runtime.wind_preview_supported = AuthorViewState::WIND_PREVIEW_CAPABILITY
+                            .is_some_and(|required| capabilities.iter().any(|cap| cap == required));
                         runtime.tree.supported = capabilities.iter().any(|cap| cap == super::scene_tree::CAPABILITY);
                         runtime.tree.animation_supported = capabilities.iter().any(|cap| cap == super::scene_tree::ANIMATION_CAPABILITY);
                         runtime.cinematic = super::cinematic::Link::default();
@@ -919,7 +947,9 @@ fn sync_view(
     }
     let display =
         feathrise_editor_scene::standalone::viewport_projection::capture_render(world).map(|view| {
-            feathrise_editor_protocol::AuthorViewState {
+            // 公开旧 SDK 无额外字段；配套 SDK 用同一个消息原子采用原参数和风摆状态。
+            #[allow(clippy::needless_update)]
+            let display = AuthorViewState {
                 shading: view.shading,
                 wire: view.wire,
                 grid: view.grid,
@@ -927,7 +957,9 @@ fn sync_view(
                 terrain_grid: view.terrain_grid,
                 terrain_backfaces: view.terrain_backfaces,
                 physics_debug: view.physics_debug,
-            }
+                ..AuthorViewState::author_view_defaults()
+            };
+            display.with_wind_preview(runtime.wind_preview_supported && view.wind_preview)
         });
     if let Some(view) = display
         && runtime.author_view != Some(view)

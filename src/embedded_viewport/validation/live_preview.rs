@@ -278,7 +278,7 @@ pub(super) fn exercise(
             }
             Phase::Complete=> {
                 if super::current_snapshot_applied(world,world.resource::<super::EmbeddedStatus>().applied_revision) {
-                    let Some(view_controls)=super::view_controls::exercise(world,directory)? else {return Ok(None)};
+                    let Some(view_controls)=super::view_controls::exercise(world,directory,false)? else {return Ok(None)};
                     return Ok(Some(json!({"passed":true,"input":"grass: original RelativeCursorPosition+MouseLeft; numeric: WindowEvent + CursorMoved/MouseButtonInput/KeyboardInput through original PointerInputPlugin and numeric widget",
                         "physical_pointer_or_escape_not_verified":true,"numeric_escape_input_path_verified":true,"terrain_input":"original scene-row selection + MoveCamera + RelativeCursorPosition + MouseLeft + Escape","proofs":driver.proofs,"view_controls":view_controls})));
                 }
@@ -613,7 +613,7 @@ fn compute_prepared(report: &Value) -> bool {
 /// 协调器在进程结束后重新读取独立截图回执，并复核手势边界与历史；不能只相信passed字段。
 pub(super) fn verify(directory: &Path, report: &Value, cube: &str) -> Result<(), String> {
     let proof = &report["continuous_previews"];
-    super::view_controls::verify(directory, &proof["view_controls"])?;
+    super::view_controls::verify(directory, &proof["view_controls"], false)?;
     let entries = proof["proofs"].as_array().ok_or("连续预览缺少原输入阶段")?;
     let find = |name: &str| {
         entries

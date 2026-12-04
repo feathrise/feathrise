@@ -423,6 +423,7 @@ label.top	顶视	Top
 label.front	前视	Front
 label.side	侧视	Side
 label.orthographic	正交	Orthographic
+label.wind-preview	风摆预览	Wind Preview
 label.frame-selection	聚焦所选	Frame Selected
 label.frame-scene	查看全图	Frame Scene
 label.frame-all	查看全部	Frame All
@@ -980,6 +981,7 @@ tooltip.controls.top	从上方观察当前场景，保留当前位置与投影�
 tooltip.controls.front	切换到前方观察方向，不修改场景或所选对象。	Switch to the front view of the current scene.
 tooltip.controls.side	切换到侧方观察方向，不修改场景或所选对象。	Switch to the side view of the current scene.
 tooltip.controls.ortho	在正交与透视投影间切换，观察方向保持不变。	Toggle orthographic and perspective projection while keeping the view direction.
+tooltip.controls.wind_preview	播放或暂停当前场景视口的草木风摆。	Play or pause vegetation wind motion in the current scene viewport.
 tooltip.controls.selection	对准已确认的资产、水体或传送点；不采用候选悬停选择。	Frame the selected asset, water body, or portal.
 tooltip.controls.frame_scene	按当前场景边界取景，保留观察方向与投影模式。	Frame the current scene while keeping the view direction and projection.
 tooltip.mesh.select	选择元素	Select Elements

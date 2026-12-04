@@ -590,6 +590,8 @@ pub enum EditorAction {
     ViewSide,
     /// 独立切换投影，保留当前方向、观察中心和缩放。
     ToggleOrthographic,
+    /// 切换当前场景视口的植被动画预览。
+    ToggleWindPreview,
     /// 复用当前明确选择的完整范围，保持方向与投影。
     FocusSelected,
     /// 按当前观察轴与视口宽高比容纳完整场景。

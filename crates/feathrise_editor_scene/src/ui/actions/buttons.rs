@@ -347,6 +347,7 @@ pub(crate) fn handle_editor_action_buttons(
                 EditorView::Side,
             ),
             EditorAction::ToggleOrthographic => editor.orthographic = !editor.orthographic,
+            EditorAction::ToggleWindPreview => {} // 只由拥有当前相机的场景视口工具栏执行。
             EditorAction::FocusSelected => {
                 editor.viewport_framing_requested =
                     Some(crate::types::EditorViewportFraming::Selected)

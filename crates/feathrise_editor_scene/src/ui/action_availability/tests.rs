@@ -24,7 +24,7 @@ use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_core::EditorShortcutAction;
 
-const SCENE_ACTIONS: [EditorAction; 10] = [
+const SCENE_ACTIONS: [EditorAction; 11] = [
     EditorAction::Save,
     EditorAction::Undo,
     EditorAction::Redo,
@@ -33,6 +33,7 @@ const SCENE_ACTIONS: [EditorAction; 10] = [
     EditorAction::ViewFront,
     EditorAction::ViewSide,
     EditorAction::ToggleOrthographic,
+    EditorAction::ToggleWindPreview,
     EditorAction::FocusSelected,
     EditorAction::FrameScene,
 ];

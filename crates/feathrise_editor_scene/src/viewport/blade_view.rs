@@ -3,11 +3,28 @@
 //! 【功能设计】编辑器打开时把现有玩法相机的`GpuBladeView`原值搬到离屏相机；关闭时原样归还。
 //! 全屏期间始终只有一个正式叶片视图，因此HN-01现有窗口跟随、四级LOD、风场和RenderApp路径全部复用。
 
-use bevy::prelude::*; // Commands、Entity、Query和Resource。
-use feathrise_environment::vegetation::{VegetationMeshBatchView, blade::GpuBladeView};
+use bevy::{ecs::world::EntityRef, prelude::*};
+use feathrise_environment::vegetation::{VegetationMeshBatchView, VegetationPlugin, blade::GpuBladeView};
 
 use crate::components::SceneEditorCamera;
 use crate::resources::SceneEditorState;
+
+// 新 SDK 的固有方法接管相机标记。公开锁中的旧版本返回空 Bundle 和 None，工具栏据此禁用风摆。
+#[allow(dead_code)]
+trait LegacyWindPreview {
+    fn author_wind_preview(_: bool) {}
+    fn author_wind_preview_playing(_: EntityRef<'_>) -> Option<bool> { None }
+}
+
+impl LegacyWindPreview for VegetationPlugin {}
+
+pub(crate) fn author_wind_preview(playing: bool) -> impl Bundle {
+    VegetationPlugin::author_wind_preview(playing)
+}
+
+pub(crate) fn author_wind_preview_playing(camera: EntityRef<'_>) -> Option<bool> {
+    VegetationPlugin::author_wind_preview_playing(camera)
+}
 
 /// 保存被F12暂时移除的玩法相机身份与完整LOD配置。
 #[derive(Resource, Default)]
