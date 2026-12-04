@@ -38,10 +38,11 @@ pub(crate) const SCENE_BEFORE_CLOSE_FILENAME: &str = "map-before-close.json";
 const SCENE_TREE_STARTUP: &str = "FEATHRISE_SCENE_TREE_STARTUP_VALIDATION";
 const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
 const SCENE_TREE_RECT_LIGHT: &str = "rect-light";
+const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT) || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE) || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -53,7 +54,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -111,6 +112,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let scene_tree_startup = scene_tree_mode.is_some();
     let scene_tree_glb = scene_tree_mode.as_deref().is_some_and(is_scene_tree_glb_mode);
     let scene_tree_rect_light = scene_tree_mode.as_deref() == Some(SCENE_TREE_RECT_LIGHT);
+    let scene_tree_wind_zone = scene_tree_mode.as_deref() == Some(SCENE_TREE_WIND_ZONE);
     let animation_edit = std::env::var(ANIMATION_EDIT_VALIDATION).as_deref() == Ok("1");
     let animation_workspaces = std::env::var(animation_workspaces::ENABLE).as_deref() == Ok("1");
     let glb_tree_pose = animation_workspaces && std::env::var(animation_workspaces::GLB_TREE_POSE).as_deref() == Ok("1");
@@ -386,6 +388,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if animation_edit { "native_editor_animation_edit_mode" }
         else if scene_tree_glb { "scene_tree_choose_existing_glb_save_and_reopen" }
         else if scene_tree_rect_light { "scene_tree_rect_light_save_and_reopen" }
+        else if scene_tree_wind_zone { "scene_tree_wind_zone_save_and_reopen" }
         else if scene_tree_startup { "native_editor_scene_tree_startup" }
         else if blender_mesh { "blender_mesh_roundtrip_saved_play_and_reopened_editor" }
         else if export_lifecycle { "saved_project_lifecycle_with_same_project_export" }
@@ -430,6 +433,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if animation_edit { "动画编辑模式窗口验收完成" }
         else if scene_tree_glb { "场景树添加已有 GLB、保存与重开验收完成" }
         else if scene_tree_rect_light { "矩形面光源保存与重开验收完成" }
+        else if scene_tree_wind_zone { "局部风区保存与重开验收完成" }
         else if scene_tree_startup { "首次打开场景树窗口验收完成" }
         else if blender_mesh { "Blender 网格往返窗口验收完成" } else { "双模式窗口验收完成" };
     println!("{label}：{}", report.display());
@@ -802,6 +806,39 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             "screenshot":screenshot,"report":reopened}));
         return Ok(());
     }
+    if mode == SCENE_TREE_WIND_ZONE {
+        // 宿主从独立文件读回普通摆放节点。对照包含位姿和尺寸的标准 TRS 与风区数值。
+        let wind = &startup["wind_zone"];
+        let id = wind["id"].as_str().ok_or("窗口未报告局部风区的摆放身份")?;
+        let node = folder_document["nodes"].as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["extras"]["feathrise_id"].as_str() == Some(id)))
+            .ok_or("主 GLB 未保存本轮局部风区节点")?;
+        let parameters = &node["extras"]["feathrise_wind_zone"];
+        if parameters["strength"] != wind["strength"] || parameters["edge_fade"] != wind["edge_fade"]
+            || !same_wind_zone_pose(node, wind) || node.get("mesh").is_some()
+        {
+            return Err(format!("局部风区的落盘参数或节点变换不符：{node}"));
+        }
+        let screenshot = read_author_screenshot(&output.join("scene-tree-wind-zone.png"))?;
+        steps.push(json!({"stage":"create_edit_and_save_wind_zone","passed":true,
+            "placement_id":id,"saved_node":node,"screenshot":screenshot,"report":observed}));
+        let output = work.join("editor-2");
+        let reopened = reopen_tree(&root, target, &output, control, Some(mode))?;
+        let document = &reopened["current_author_document"];
+        let restored = &document["reopened_source_node"]["reopened_wind_zone"];
+        if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
+            || restored["id"].as_str() != Some(id)
+            || restored["strength"] != wind["strength"] || restored["edge_fade"] != wind["edge_fade"]
+            || !same_wind_zone_pose(restored, wind)
+            || fs::read(&glb_path).map_err(|error| error.to_string())? != saved
+        {
+            return Err(format!("重开未从已保存的 GLB 还原同一个风区：{restored}"));
+        }
+        let screenshot = read_author_screenshot(&output.join("native-editor.png"))?;
+        steps.push(json!({"stage":"reopen_saved_wind_zone","passed":true,"placement_id":id,
+            "screenshot":screenshot,"report":reopened}));
+        return Ok(());
+    }
     let placement = proof["new_placement_id"].as_str().ok_or("保存报告缺少本轮新增摆放 ID")?;
     let saved = feathrise_scene_content::read_scene_placements(&saved, placement_path)?;
     if saved.scene_id.as_str() != "M1-SAMPLE" || !saved.placements.iter().any(|record| record.id == placement) {
@@ -1168,6 +1205,25 @@ fn reopen_tree(root: &Path, target: &Path, output: &Path, control: &BuildControl
     command.env(SCENE_TREE_REOPEN, "1");
     if let Some(mode) = mode { command.env(SCENE_TREE_STARTUP, mode); }
     run_author_window(&command, control, root, output).map(|(_, observed)| observed)
+}
+
+#[cfg(windows)]
+fn same_wind_zone_pose(a: &Value, b: &Value) -> bool {
+    use bevy::math::{Quat, Vec3};
+
+    let read_pose = |node: &Value| -> Option<(Vec3, Quat, Vec3)> {
+        Some((
+            Vec3::from_array(serde_json::from_value(node["translation"].clone()).ok()?),
+            Quat::from_array(serde_json::from_value(node["rotation"].clone()).ok()?),
+            Vec3::from_array(serde_json::from_value(node["scale"].clone()).ok()?),
+        ))
+    };
+    let Some(((position, rotation, scale), (expected_position, expected_rotation, expected_scale))) =
+        read_pose(a).zip(read_pose(b)) else { return false; };
+    // GLB 读回走通用矩阵分解，允许米制与四元数的浮点舍入。
+    let epsilon = 0.0001;
+    position.abs_diff_eq(expected_position, epsilon) && scale.abs_diff_eq(expected_scale, epsilon)
+        && (rotation.abs_diff_eq(expected_rotation, epsilon) || rotation.abs_diff_eq(-expected_rotation, epsilon))
 }
 
 #[cfg(windows)]

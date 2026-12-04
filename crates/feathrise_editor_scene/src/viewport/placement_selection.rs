@@ -13,7 +13,7 @@ use feathrise_scene_content::SceneId; // 同名摆放ID只能在所属场景内�
 
 use super::camera_math::{MAX_EXTENT_METERS, MIN_EXTENT_METERS}; // 双击量程服从既有CAD导航边界。
 use super::content_selection::{LayerCandidateState, LayerTarget}; // 统一候选悬停只覆盖表现，不改场景树选择。
-use crate::authoring::EditorAuthoringSession; // 当前草稿场景身份和精确摆放预览根属于作者权威。
+use crate::authoring::{EditorAuthoringSession, is_builtin_mesh}; // 当前草稿场景身份和精确摆放预览根属于作者权威。
 use crate::resources::SceneEditorState; // 关闭F12时选择表现必须完整隐藏。
 use crate::types::EditorTool; // 编辑模式继续使用场景树正式网格选择。
 use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection}; // Outliner公开完整稳定网格选择。
@@ -267,10 +267,10 @@ pub(super) fn selected_placement_mesh_info(
         }
     } else { displayed_whole_placement(editor.tool, browser, candidates) };
     if let Some(id) = whole {
-        // 灯具使用变换手柄摆放，本身没有可描边的网格；不要启动网格解析或显示“未找到”。
+        // 无网格的内置对象使用视口辅助线，跳过网格描边和来源查找。
         if browser.placement_record_index(id, session.placement_structure_revision)
             .and_then(|index| draft.placements.placements.get(index))
-            .is_some_and(|record| record.id == id && crate::authoring::local_lights::parameters(&record.asset_target).is_some()) {
+            .is_some_and(|record| record.id == id && record.asset_target.is_builtin() && !is_builtin_mesh(&record.asset_target)) {
             return None;
         }
         return Some(SelectedPlacementMeshInfo {

@@ -63,10 +63,6 @@ pub(crate) fn parameters(target: &ScenePlacementAssetTarget) -> Option<Parameter
     Some(Parameters { color, intensity, range, shape: cone.map_or(Shape::Point, Shape::Spot) })
 }
 
-pub(crate) fn is_builtin_mesh(target: &ScenePlacementAssetTarget) -> bool {
-    target.is_builtin() && parameters(target).is_none()
-}
-
 pub(crate) fn target(Parameters { color, intensity, range, shape }: Parameters) -> Result<ScenePlacementAssetTarget, String> {
     match shape {
         Shape::Point => ScenePlacementAssetTarget::from_local_light(color, intensity, range, None),

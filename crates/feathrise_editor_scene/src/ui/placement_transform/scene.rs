@@ -83,6 +83,20 @@ pub(super) fn light_controls() -> impl Scene {
         ] }
 }
 
+#[derive(Component)]
+pub(crate) struct WindZoneControlsInstalled;
+
+pub(super) fn wind_zone_controls() -> impl Scene {
+    use super::WindZoneField;
+    use PlacementTransformField::WindZone;
+    bsn! { ~{PlacementPropertiesSection::WindZone} ~{property_panel_layout()}
+        Children [
+            @crate::ui::context_help::section_header(crate::authoring::wind_zones::LABEL, "风沿本地 −Z 轴的水平投影吹。旋转改变风向，三轴缩放是以米计的风区尺寸。风力为 0–1，过渡宽度是从边界向内混合到局部风力的距离。")--
+            @numeric_input_slot(WindZone(WindZoneField::Strength))--
+            @numeric_input_slot(WindZone(WindZoneField::EdgeFade))
+        ] }
+}
+
 /// 整件与子网格共用按钮壳，业务标记和较窄侧栏的最小列宽由调用处提供。
 pub(in crate::ui) fn property_button(
     label: &str,

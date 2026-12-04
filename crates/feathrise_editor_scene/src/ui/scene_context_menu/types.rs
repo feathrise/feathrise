@@ -118,10 +118,11 @@ pub enum SceneMenuAction {
     CollapseDescendants,
     OpenCinematic,
     NewRectLight,
+    NewWindZone,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 35] = [
+    pub(super) const ALL: [Self; 36] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -137,6 +138,7 @@ impl SceneMenuAction {
         Self::NewPointLight,
         Self::NewSpotLight,
         Self::NewRectLight,
+        Self::NewWindZone,
         Self::EditSourceGlbAnimation,
         Self::NewPlacementFolder,
         Self::NewEmptyGlb,
@@ -199,8 +201,12 @@ impl SceneMenuAction {
     }
 
     pub(super) fn is_creation_child(self, target: &SceneObjectTarget) -> bool {
-        self.is_glb_shape() || self.light_shape().is_some() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic)
+        self.is_glb_shape() || self.is_effect_creation() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic)
             || self == Self::NewSourceGlbAnimation && matches!(target.key, SceneObjectKey::Placement { mesh: None, .. })
+    }
+
+    pub(super) fn is_effect_creation(self) -> bool {
+        self == Self::NewWindZone || self.light_shape().is_some()
     }
 
     pub(super) fn panel_actions(creation: bool) -> impl Iterator<Item = Self> {
@@ -208,7 +214,7 @@ impl SceneMenuAction {
             Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane => creation,
             // 源动画在 GLB 根行是子项，仍为独立源网格行保留原菜单入口。
             Self::NewSourceGlbAnimation => true,
-            _ => action.light_shape().is_some() == creation,
+            _ => action.is_effect_creation() == creation,
         })
     }
 
@@ -247,6 +253,7 @@ impl SceneMenuAction {
             Self::NewPointLight => "点光源",
             Self::NewSpotLight => "聚光灯",
             Self::NewRectLight => "矩形面光源",
+            Self::NewWindZone => crate::authoring::wind_zones::LABEL,
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
             Self::NewSourceGlbAnimation if creation => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
@@ -453,6 +460,9 @@ impl SceneObjectTarget {
         if let Some(shape) = action.light_shape() {
             return shape.available() && matches!(self.key, SceneObjectKey::MainSceneGlb);
         }
+        if action == SceneMenuAction::NewWindZone {
+            return crate::authoring::wind_zones::AVAILABLE && matches!(self.key, SceneObjectKey::MainSceneGlb);
+        }
         if action == SceneMenuAction::NewCinematic
             || action == SceneMenuAction::NewGlbContent && matches!(self.key, SceneObjectKey::PlacementTreeRoot)
         {
@@ -548,7 +558,8 @@ impl SceneObjectTarget {
                     true
                 }
                 SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane
-                | SceneMenuAction::NewPointLight | SceneMenuAction::NewSpotLight | SceneMenuAction::NewRectLight => !self.locked && !self.hidden,
+                | SceneMenuAction::NewPointLight | SceneMenuAction::NewSpotLight | SceneMenuAction::NewRectLight
+                | SceneMenuAction::NewWindZone => !self.locked && !self.hidden,
                 SceneMenuAction::Rename | SceneMenuAction::RenameSourceNode => !self.locked,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_)) => !self.locked,
                 SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => !self.locked && !self.hidden,

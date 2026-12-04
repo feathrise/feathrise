@@ -341,34 +341,58 @@ fn write_scene_tree_vegetation(assets: &Path) -> Result<(), String> {
     let mut catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(
         "../crates/feathrise_editor_scene/tests/fixtures/vegetation_presets.vegetation_presets.json"
     )).map_err(|error| error.to_string())?;
-    catalog.presets.retain(|preset| preset.kind() == SceneVegetationKind::Blade);
-    catalog.presets.truncate(1);
-    let preset = catalog.presets.first_mut().ok_or("场景树夹具缺少 Blade 预设")?;
-    preset.author_asset_path = "scene/probe.glb".into();
-    if let VegetationPresetRuntime::Blade { lods, base_color_texture_path, .. } = &mut preset.runtime {
-        *base_color_texture_path = None;
-        for lod in lods { lod.mesh_path = "scene/probe.glb#Mesh0/Primitive0".into(); }
-    }
+    let wind_zone = super::scene_tree_validation_mode().as_deref() == Some(super::SCENE_TREE_WIND_ZONE);
+    let grass_id = catalog.presets.iter().find(|preset| preset.kind() == SceneVegetationKind::Blade)
+        .ok_or("场景树夹具缺少 Blade 预设")?.id.clone();
+    catalog.presets.retain(|preset| preset.id == grass_id || (wind_zone && preset.id == "hn01_tree"));
     let folder = feathrise_project::seed::SAMPLE_TERRAIN_FOLDER;
-    let output = preset.create_scene_layer(folder);
-    let resolution = output.resolution;
-    let author_path = format!("{folder}/vegetation/scene-tree-private-grass.r8");
     let document = assets.join(folder).join(SCENE_VEGETATION_FILE_NAME);
     let mut vegetation: SceneVegetationAsset = serde_json::from_slice(&read_small(&document)?)
         .map_err(|error| error.to_string())?;
     let authoring = vegetation.authoring.as_mut().ok_or("场景树夹具缺少私有植被作者画布")?;
-    authoring.layers.push(SceneVegetationAuthorLayer {
-        id: "scene-tree-private-grass".into(), label: "验收私有植被".into(),
-        group_id: "base".into(), output_layer_id: output.id.clone(),
-        density_source_path: author_path.clone(), resolution,
-        enabled: true, locked: false, opacity: 1.0, priority: 0, weight: 1.0,
-    });
-    // 保留合法零密度和实际派生纹理，专门验收作者层的目录显示。
-    let pixels = vec![0; resolution[0] as usize * resolution[1] as usize];
-    write_new(&assets.join(&author_path), &pixels)?;
-    write_new(&assets.join(&output.density_source_path), &pixels)?;
-    write_new(&assets.join(&output.density_texture_path), &feathrise_editor_assets::ktx2::encode_r8(&pixels, resolution)?)?;
-    vegetation.layers.push(output);
+    for preset in &mut catalog.presets {
+        preset.author_asset_path = "scene/probe.glb".into();
+        let (id, label) = match &mut preset.runtime {
+            VegetationPresetRuntime::Blade { lods, base_color_texture_path, .. } => {
+                *base_color_texture_path = None;
+                for lod in lods { lod.mesh_path = "scene/probe.glb#Mesh0/Primitive0".into(); }
+                ("scene-tree-private-grass", "验收私有植被")
+            }
+            VegetationPresetRuntime::Mesh { lods, collision, .. } => {
+                *collision = Default::default();
+                for lod in lods {
+                    lod.parts.truncate(1);
+                    for part in &mut lod.parts {
+                        part.mesh_path = "scene/probe.glb#Mesh0/Primitive0".into();
+                        // Mesh 预设绑定 GLB 派生的标准 PBR 材质，原标签是 glTF 材质描述。
+                        part.material_path = "scene/probe.glb#Material0/std".into();
+                    }
+                }
+                ("scene-tree-private-trees", "验收风摆网格")
+            }
+        };
+        let output = preset.create_scene_layer(folder);
+        let resolution = output.resolution;
+        let author_path = format!("{folder}/vegetation/{id}.r8");
+        authoring.layers.push(SceneVegetationAuthorLayer {
+            id: id.into(), label: label.into(),
+            group_id: "base".into(), output_layer_id: output.id.clone(),
+            density_source_path: author_path.clone(), resolution,
+            enabled: true, locked: false, opacity: 1.0, priority: 0, weight: 1.0,
+        });
+        let [width, height] = resolution.map(|value| value as usize);
+        let mut pixels = vec![0; width * height];
+        if wind_zone {
+            // 只给局部风专项种中央植被，使盒内、过渡带和盒外同一视图都能触发对应着色路径。
+            for row in pixels.chunks_exact_mut(width).take(3 * height / 4).skip(height / 4) {
+                row[width / 4..3 * width / 4].fill(255);
+            }
+        }
+        write_new(&assets.join(&author_path), &pixels)?;
+        write_new(&assets.join(&output.density_source_path), &pixels)?;
+        write_new(&assets.join(&output.density_texture_path), &feathrise_editor_assets::ktx2::encode_r8(&pixels, resolution)?)?;
+        vegetation.layers.push(output);
+    }
     authoring.validate(&vegetation.layers)?;
     for (path, bytes) in [
         (document, serde_json::to_vec_pretty(&vegetation).map_err(|error| error.to_string())?),

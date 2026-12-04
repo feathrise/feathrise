@@ -20,6 +20,7 @@ use crate::{
     viewport::modes::{self, ViewportMode, ViewportModeState},
 };
 use bevy::{
+    input::{ButtonState, keyboard::{Key, KeyboardInput}},
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::{IoTaskPool, Task, futures::check_ready},
@@ -40,6 +41,8 @@ mod environment;
 mod follow;
 #[path = "scene_tree_validation/lights.rs"]
 mod lights;
+#[path = "scene_tree_validation/wind_zone.rs"]
+mod wind_zone;
 #[path = "scene_tree_validation/still_water.rs"]
 mod still_water;
 #[path = "scene_tree_validation/surface.rs"]
@@ -74,6 +77,7 @@ pub(super) enum Step {
     Open,
     Environment(environment::Step),
     Follow(follow::Step),
+    CreateWindZone(creation::Stage),
     StartupTreeReady,
     StartupScreenshot,
     StillWater(still_water::Step),
@@ -153,6 +157,10 @@ fn rect_light_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("rect-light")
 }
 
+fn wind_zone_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("wind-zone")
+}
+
 fn follow_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow")
 }
@@ -193,6 +201,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     }
     if lights_only() { return Some(json!({"reopened_local_lights": lights::rendered(world)?})); }
     if rect_light_only() { return Some(json!({"reopened_rect_light": lights::rendered_rect(world)?})); }
+    if wind_zone_only() { return Some(json!({"reopened_wind_zone": wind_zone::adopted(world)?})); }
     let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
     let folders = &draft.object_folders;
     let restored_glbs = [(creation::ROOT_GLB, ""), (creation::NESTED_GLB, creation::ROOT_FOLDER)]
@@ -236,7 +245,7 @@ pub(super) fn advance(
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_)
-        | Step::Environment(_) | Step::Follow(_))
+        | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -256,6 +265,9 @@ pub(super) fn advance(
                 } else if rect_light_only() {
                     if !crate::authoring::local_lights::RECT_AVAILABLE { return Err("当前 SDK 不支持矩形面光源验收".into()); }
                     Step::CreateLights(creation::begin_rect_light())
+                } else if wind_zone_only() {
+                    if !crate::authoring::wind_zones::AVAILABLE { return Err("当前 SDK 不支持局部风区验收".into()); }
+                    Step::CreateWindZone(creation::begin_wind_zone())
                 } else if choose_glb_only() {
                     Step::CreateObjects(creation::begin())
                 } else if follow_only() {
@@ -673,6 +685,13 @@ pub(super) fn advance(
                 Step::SelectSourceMesh
             } else { Step::CreateLights(stage) };
         }
+        Step::CreateWindZone(mut stage) => {
+            if creation::advance(world, &mut stage, cube, revision, pulse)? {
+                return Ok(Some(json!({"startup":{"wind_zone":
+                    wind_zone::adopted(world).ok_or("风区实际采用失败")?}})));
+            }
+            *step = Step::CreateWindZone(stage);
+        }
         Step::SelectSourceMesh => {
             if let Some(row) = click_row(world, MODEL, true) {
                 *pulse = Some(row);
@@ -938,6 +957,15 @@ fn drag_tree_rows(world: &mut World, point: Entity, frame: u8) -> Result<Option<
         return Ok(None);
     }
     Ok(Some(frame + 1))
+}
+
+fn key(world: &mut World, key_code: KeyCode, logical_key: Key, text: Option<String>) -> Result<(), String> {
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|_| "数值输入缺少原编辑窗口")?;
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        crate::standalone::validation_fixture::window_event(world, KeyboardInput { window, key_code, logical_key: logical_key.clone(),
+            text: text.as_deref().filter(|_| state == ButtonState::Pressed).map(Into::into), state, repeat: false });
+    }
+    Ok(())
 }
 
 fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<u8>, String> {

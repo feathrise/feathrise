@@ -414,7 +414,7 @@ pub(crate) fn handle_gltf_browser_input(
             let target = state.placement_record_indices.get(&placement_id)
                 .and_then(|index| state.signature.get(*index))
                 .map(|signature| &signature.asset_target);
-            state.status = if let Some(label) = target.and_then(crate::authoring::local_lights::label) {
+            state.status = if let Some(label) = target.and_then(crate::authoring::builtin_effect_label) {
                 format!("已选{label} · {placement_id}")
             } else if target.is_some_and(|target| target.is_builtin()) {
                 format!("已选网格 · 立方体 · {placement_id}")

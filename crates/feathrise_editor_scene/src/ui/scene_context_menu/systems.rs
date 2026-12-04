@@ -622,7 +622,7 @@ pub(super) fn dispatch(
     }
 }
 
-/// 主 GLB 的网格和灯具共用作者摆放命令，由同一次场景保存写入主文件。
+/// 主 GLB 的网格、灯具和风区共用作者摆放命令，由同一次场景保存写入主文件。
 pub(super) fn queue_main_glb_shape(
     menu: Res<SceneContextMenuState>,
     mut editor: ResMut<SceneEditorState>,
@@ -631,14 +631,14 @@ pub(super) fn queue_main_glb_shape(
     mut shapes: ResMut<crate::authoring::basic_shapes::BasicShapeState>,
 ) {
     let Some(request) = menu.ready.as_ref().filter(|request| {
-        (request.action.is_glb_shape() || request.action.light_shape().is_some()) && request.target.key == SceneObjectKey::MainSceneGlb
+        (request.action.is_glb_shape() || request.action.is_effect_creation()) && request.target.key == SceneObjectKey::MainSceneGlb
             && request.target.current(&editor, &session)
             && request.target.menu_has(request.action, &session)
     }) else { return; };
     if shapes.creation_request.is_some() { return; }
     let light = request.action.light_shape();
     let plane = request.action == SceneMenuAction::NewGlbPlane;
-    let position = if light.is_some() {
+    let position = if request.action.is_effect_creation() {
         viewport.as_deref().map_or(Vec3::ZERO, |viewport| viewport.scene_center) + Vec3::Y * 2.0
     } else if plane {
         // 平面沿用场景中心，需要已经建立的视口。
@@ -653,6 +653,8 @@ pub(super) fn queue_main_glb_shape(
     };
     let target = if let Some(shape) = light {
         crate::authoring::local_lights::new(shape)
+    } else if request.action == SceneMenuAction::NewWindZone {
+        crate::authoring::wind_zones::new()
     } else { crate::ui::terrain_objects::tree_shape_target(plane) };
     match target {
         Ok(target) => {

@@ -73,6 +73,20 @@ pub(crate) fn apply_viewport_framing(
     water.cancel_focus();
     portal.cancel_focus(); // 新导航意图覆盖未完成的旧双击，Home不会随后又被旧定位抢回。
     if request == EditorViewportFraming::Scene { return; } // 不能回退到旧清单矩形。
+    if (request == EditorViewportFraming::TreePlacement || request == EditorViewportFraming::Selected
+        && matches!(editor.tool, EditorTool::Inspect | EditorTool::PlaceAsset))
+        && let Some((_, record)) = super::placement_move::selected_record(&editor, &session, &browser, &candidates, &viewport)
+        && crate::authoring::wind_zones::parameters(&record.asset_target).is_some()
+    {
+        // 盒形风区没有网格 AABB，单位盒的姿态已在作者记录中，可交给同一个相机取景计算。
+        let rotation = Mat3::from_quat(crate::authoring::placement_pose::placement_rotation(record));
+        let half = Vec3::from_array(record.scale) * 0.5;
+        let world_half = rotation.x_axis.abs() * half.x + rotation.y_axis.abs() * half.y + rotation.z_axis.abs() * half.z;
+        viewport.center = record.translation.into();
+        viewport.extent = framing_extent(world_half, viewport.yaw, viewport.pitch, viewport.render_size, editor.orthographic);
+        editor.status = "已聚焦局部风区".into();
+        return;
+    }
     if request == EditorViewportFraming::TreePlacement {
         // 显式树命令已发布摆放身份，不能沿用当前水域等工具记住的旧索引。
         let requested = matches!(candidates.selected.as_ref(), Some(LayerTarget::Placement(id))

@@ -3,6 +3,7 @@
 pub(crate) mod boundary; // 区域空气墙重画、控制点编辑、可视预览和未保存物理覆盖。
 pub(crate) mod basic_shapes; // 内置基础几何体添加、点放预览与显式空场景工作平面。
 pub(crate) mod local_lights;
+pub(crate) mod wind_zones;
 pub(crate) mod mesh_edit; // 独立网格编辑模式：共享顶点、边面选择、局部移动和完整记录历史。
 pub(crate) mod blender_mesh; // 外部建模会话回到同一个作者网格和保存入口。
 pub(crate) mod buildings; // 建筑实例分帧空间索引、后台落点校验和专用Gizmo预览。
@@ -236,3 +237,25 @@ pub(crate) use water_preview::{
     clear_water_previews, poll_water_preview_rebuild, start_water_preview_rebuild,
     suppress_new_runtime_water_surfaces,
 };
+
+/// 各作者入口用同一套规则识别有实际几何的内置摆放。
+pub(crate) fn is_builtin_mesh(target: &feathrise_scene_content::ScenePlacementAssetTarget) -> bool {
+    // 公开锁内的旧 SDK 只有网格类内置对象。新版优先使用固有方法，由 SDK 排除灯光和风区。
+    #[allow(dead_code)]
+    trait LegacyBuiltinMesh {
+        fn is_builtin_mesh(&self) -> bool;
+    }
+
+    impl LegacyBuiltinMesh for feathrise_scene_content::ScenePlacementAssetTarget {
+        fn is_builtin_mesh(&self) -> bool {
+            self.is_builtin()
+        }
+    }
+
+    target.is_builtin_mesh()
+}
+
+/// 无网格的内置对象在树行、创建、属性和动画列表中共用类型名称。
+pub(crate) fn builtin_effect_label(target: &feathrise_scene_content::ScenePlacementAssetTarget) -> Option<&'static str> {
+    local_lights::label(target).or_else(|| wind_zones::parameters(target).map(|_| wind_zones::LABEL))
+}

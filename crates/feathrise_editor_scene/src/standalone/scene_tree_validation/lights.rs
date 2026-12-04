@@ -3,7 +3,6 @@
 use super::*;
 use crate::authoring::local_lights::{self, Shape};
 use crate::ui::placement_transform::{LightField, PlacementTransformField as Field};
-use bevy::input::{ButtonState, keyboard::{Key, KeyboardInput}};
 use feathrise_editor_ui::{ActiveNumericInput, NumericInputConfig, NumericInputDisplayText, format_numeric_value};
 use feathrise_scene::ScenePlacementInstance;
 
@@ -133,15 +132,6 @@ pub(super) fn advance(world: &mut World, step: &mut Step, kind: Kind, revision: 
         }
     }
     Ok(false)
-}
-
-fn key(world: &mut World, key_code: KeyCode, logical_key: Key, text: Option<String>) -> Result<(), String> {
-    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|_| "光强输入缺少原编辑窗口")?;
-    for state in [ButtonState::Pressed, ButtonState::Released] {
-        crate::standalone::validation_fixture::window_event(world, KeyboardInput { window, key_code, logical_key: logical_key.clone(),
-            text: text.as_deref().filter(|_| state == ButtonState::Pressed).map(Into::into), state, repeat: false });
-    }
-    Ok(())
 }
 
 fn inspector_shows_light(world: &mut World, kind: Kind) -> bool {
