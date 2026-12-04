@@ -63,7 +63,6 @@ pub(super) fn begin_placement_handoff(
     snapshot: Option<&mut PlacementSaveHandoffSnapshot>,
     active_scene_id: Option<&SceneId>,
     scene_id: &SceneId,
-    author_revision: u64,
     current_revision: u64,
     current_attempt_revision: u64,
     current_progress_revision: u64,
@@ -78,7 +77,6 @@ pub(super) fn begin_placement_handoff(
     }
     handoff.begin_placement(
         scene_id.clone(),
-        author_revision, // 最终状态提示区分保存后继续编辑。
         snapshot.baseline_revision.max(current_revision), // 建门前任何旧候选完成都不能冒充本次发布后的新Ready。
         snapshot
             .baseline_attempt_revision
@@ -250,7 +248,7 @@ mod tests {
         assert!(preparation.handoff_required);
         let mut handoff = WaterFileHandoff::default();
         assert!(begin_placement_handoff(&mut handoff, &preparation, Some(&mut saved), Some(&map), &map,
-            19, 7, 11, 0, Duration::ZERO).unwrap());
+            7, 11, 0, Duration::ZERO).unwrap());
         assert!(saved.deleted.is_empty(), "只有当前图完整建门才接管删除确认快照");
         assert!(handoff.placement_handoff_in_flight_for(&map));
 
@@ -261,7 +259,7 @@ mod tests {
         };
         let mut inactive_handoff = WaterFileHandoff::default();
         assert!(!begin_placement_handoff(&mut inactive_handoff, &preparation, Some(&mut inactive_saved), Some(&other), &map,
-            19, 7, 11, 0, Duration::ZERO).unwrap());
+            7, 11, 0, Duration::ZERO).unwrap());
         schedule_unclaimed_placement_previews(&mut inactive_handoff, Some(&mut inactive_saved)).unwrap();
         assert_eq!(inactive_saved.deleted.len(), 1, "非当前图不能借同值保存提前确认删除");
         assert_eq!(world.resource::<EditorAuthoringSession>().placement_deletions.snapshots().len(), 1);

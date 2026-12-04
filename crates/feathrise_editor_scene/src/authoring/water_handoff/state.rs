@@ -19,7 +19,6 @@ pub(super) struct WaterFileHandoffGate {
     pub(super) purpose: WaterFileHandoffPurpose,
     pub(super) scene_id: SceneId,
     pub(super) water_revision: u64,
-    pub(super) terrain_revision: u64,
     pub(super) baseline_generation: u64,
     #[allow(dead_code)] // 保留发布开始时间作为诊断元数据，不再以总耗时拒收大水体。
     pub(super) started_at: Duration,
@@ -51,7 +50,6 @@ pub(super) enum WaterFileHandoffDecision {
 #[derive(Clone, Debug)]
 pub(super) struct PlacementFileHandoffGate {
     pub(super) scene_id: SceneId,
-    pub(super) author_revision: u64,
     pub(super) baseline_revision: u64,
     pub(super) baseline_attempt_revision: u64,
     /// 最近一次已经观察到的当前场景真实运行时推进修订。

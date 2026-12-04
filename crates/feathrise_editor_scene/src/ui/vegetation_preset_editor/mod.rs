@@ -137,7 +137,7 @@ pub(crate) fn install(app: &mut App) {
                 interaction::handle_numeric_input, // 数值失焦或松手先于切页与顶栏保存采用。
                 asset_reference::handle_reference_buttons, // 定位不提交输入，显式赋值冻结所属标签/字段。
                 // 顶栏先冻结原标签，再处理正文按钮；同帧切换后接收端会丢弃原标签的保存。
-                interaction::handle_buttons.after(crate::ui::actions::handle_editor_action_buttons),
+                interaction::handle_buttons.after(crate::ui::vegetation_layers::handle_vegetation_authoring_buttons),
                 interaction::handle_save
                     .after(crate::ui::actions::handle_editor_shortcuts),
                 interaction::sync_text_focus, // 明确按钮业务目标后聚焦官方字段。
@@ -165,6 +165,7 @@ pub(crate) fn install(app: &mut App) {
                 workspace::sync_workspace.in_set(PresetWorkspaceRebuildSet), // 正文换代是局部回显的延迟命令屏障。
                 interaction::sync_numeric_availability,
                 presentation::sync_panel, // 正文命令提交后同时同步侧栏和文档诊断。
+                crate::ui::vegetation_layers::sync_preset_change_panel,
                 presentation::sync_document_badge,
                 presentation::sync_button_styles, // 局部按钮不扩大全局EditorAction查询。
             )

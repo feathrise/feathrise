@@ -194,10 +194,15 @@ pub(super) fn sync_button_styles(
     )>,
 ) {
     let catalog_revision = registry.as_deref().map_or(0, |registry| registry.revision);
+    let selected_id = if let Some(request) = &editor.vegetation_preset_change {
+        request.candidate(registry.as_deref()).map(|preset| preset.id.as_str())
+    } else {
+        editor.vegetation_selected_preset_id.as_deref()
+    };
     let full_sync = !cache.initialized
         || cache.revision != state.ui_revision
         || cache.catalog_revision != catalog_revision
-        || cache.selected_id.as_deref() != editor.vegetation_selected_preset_id.as_deref();
+        || cache.selected_id.as_deref() != selected_id;
     if !full_sync && buttons.p0().is_empty() {
         return;
     }
@@ -211,14 +216,14 @@ pub(super) fn sync_button_styles(
         cache.initialized = true;
         cache.revision = state.ui_revision;
         cache.catalog_revision = catalog_revision;
-        cache.selected_id = editor.vegetation_selected_preset_id.clone();
+        cache.selected_id = selected_id.map(str::to_owned);
         for (interaction, marker, kind, mut background, mut border) in &mut buttons.p1() {
             let active = action_active(
                 marker.0,
                 state.active_tab,
                 active_draft,
                 close_confirmation,
-                &editor,
+                selected_id,
                 registry.as_deref(),
             );
             apply_button_style(
@@ -236,7 +241,7 @@ pub(super) fn sync_button_styles(
                 state.active_tab,
                 active_draft,
                 close_confirmation,
-                &editor,
+                selected_id,
                 registry.as_deref(),
             );
             apply_button_style(
@@ -325,14 +330,14 @@ fn action_active(
     active_tab: PresetWorkspaceTab,
     active_draft: Option<&PresetDraft>,
     close_confirmation: Option<u64>,
-    editor: &SceneEditorState,
+    selected_id: Option<&str>,
     registry: Option<&VegetationPresetRegistry>,
 ) -> bool {
     match action {
         PresetEditorAction::SelectCatalogPreset(index) => registry
             .and_then(|registry| registry.presets().get(index))
             .is_some_and(|preset| {
-                editor.vegetation_selected_preset_id.as_deref() == Some(preset.id.as_str())
+                selected_id == Some(preset.id.as_str())
             }), // 目录重排后按规范ID重新求选中态，绝不持久化易漂移的数组索引。
         PresetEditorAction::ActivateSceneTab => active_tab == PresetWorkspaceTab::Scene,
         PresetEditorAction::ActivatePresetTab(tab_id) => {

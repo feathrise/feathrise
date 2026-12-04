@@ -433,6 +433,10 @@ help.painting-select-a-global-preset-create-an	绘制：在全局库选预设 �
 label.create-empty-layer-from-preset	用此预设新建空白层	Create Empty Layer From Preset
 label.delete-layer	删除图层	Delete Layer
 label.selected-layer-properties	所选层属性	Selected Layer Properties
+label.change-vegetation-preset	更换预设	Change Preset
+label.apply-vegetation-preset-change	应用更换	Apply Change
+vegetation.change.choose	为“{layer}”选择新预设。	Choose a new preset for “{layer}”.
+vegetation.change.candidate	“{layer}”将使用“{preset}”。	Apply “{preset}” to “{layer}”.
 label.duplicate-layer	复制图层	Duplicate Layer
 label.move-layer-up	上移图层	Move Layer Up
 label.move-layer-down	下移图层	Move Layer Down

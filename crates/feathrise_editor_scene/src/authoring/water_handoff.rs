@@ -513,16 +513,15 @@ pub(crate) fn poll_water_file_handoff(
     }
 
     if handoff.pending.is_none() && handoff.placement.is_none() {
+        // 正式文件接管也会让作者缓存换代。保存提示以实际脏状态为准。
+        let has_unsaved_changes = editor.dirty || session.has_scene_data_changes();
         if let Some(completed) = completed_water {
             editor.status = if completed.gate.purpose == WaterFileHandoffPurpose::RollbackRestore {
                 format!(
                     "场景{}失败事务的磁盘旧版本已重新载入；当前草稿仍未保存",
                     completed.gate.scene_id
                 )
-            } else if editor.dirty
-                || session.water_revision != completed.terrains.as_ref().map_or(completed.gate.water_revision, |batch| batch.water_revision)
-                || session.terrain_revision != completed.gate.terrain_revision
-            {
+            } else if has_unsaved_changes {
                 format!(
                     "场景{}已保存版本完成正式水域与摆放交接；当前仍有后续修改未保存",
                     completed.gate.scene_id
@@ -534,7 +533,7 @@ pub(crate) fn poll_water_file_handoff(
                 )
             };
         } else if let Some(completed) = completed_placement {
-            editor.status = if editor.dirty || session.revision != completed.gate.author_revision {
+            editor.status = if has_unsaved_changes {
                 format!(
                     "场景{}已保存版本完成正式摆放交接；当前仍有后续修改未保存",
                     completed.gate.scene_id

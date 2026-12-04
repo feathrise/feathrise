@@ -1,6 +1,7 @@
 //! 模型样本和R8作者层的联合事务、真实历史与异步迟到结果回归。
 
 use super::*;
+use crate::ui::vegetation_layers::VegetationPresetChange;
 use feathrise_scene_content::{ModelSurfaceAnchor, ModelSurfaceVegetation, ModelSurfaceVegetationSample, SceneVegetationAsset};
 
 fn session() -> EditorAuthoringSession {
@@ -31,6 +32,85 @@ fn session() -> EditorAuthoringSession {
 
 fn models(session: &EditorAuthoringSession) -> Arc<Vec<Arc<ModelSurfaceVegetation>>> {
     session.draft.as_ref().unwrap().vegetation.as_ref().unwrap().model_surfaces.clone()
+}
+
+fn replacement_catalog() -> VegetationPresetRegistry {
+    use feathrise_scene_content::{ResolvedVegetationPresetCatalog, VegetationPresetCatalogAsset};
+    let mut catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vegetation_presets.vegetation_presets.json"
+    ))).unwrap();
+    catalog.presets.iter_mut().find(|preset| preset.id == "hn01_tree").unwrap()
+        .aliases.push("older-tree".into());
+    VegetationPresetRegistry { catalog: Default::default(), revision: 1,
+        resolved: ResolvedVegetationPresetCatalog::build(&catalog).unwrap(), last_error: None }
+}
+
+#[test]
+fn vegetation_preset_change_preserves_shared_source_and_uses_one_history_command() {
+    let mut session = session();
+    let catalog = replacement_catalog();
+    let tree = catalog.resolve("hn01_tree").unwrap();
+    let mut reused = tree.create_scene_layer("scenes/test");
+    reused.runtime_profile = Some("older-tree".into());
+    let draft = session.draft.as_mut().unwrap();
+    draft.vegetation.as_mut().unwrap().layers.push(reused.clone());
+    let before = draft.vegetation.as_ref().unwrap().authoring.clone().unwrap();
+    let densities = draft.vegetation_author_densities.clone();
+    let mut editor = SceneEditorState { open: true, selected_scene_id: Some(draft.scene_id.clone()), ..Default::default() };
+    let anchors = models(&session);
+    let mut request = VegetationPresetChange::begin(&editor, &session).unwrap();
+    request.choose(tree, catalog.revision);
+    editor.vegetation_preset_change = Some(request);
+    let action = EditorAction::VegetationConfirmPresetChange;
+    assert!(apply_vegetation_authoring_action(action, &mut editor, &mut session, None).is_err());
+    editor.selected_vegetation_layer = 1;
+    assert!(apply_vegetation_authoring_action(action, &mut editor, &mut session, Some(&catalog)).is_err());
+    assert!(session.undo.is_empty()); // 相同源预设、不同作者ID也必须拒绝旧候选。
+    editor.selected_vegetation_layer = 0;
+    apply_vegetation_authoring_action(action, &mut editor, &mut session, Some(&catalog)).unwrap();
+    assert_eq!(session.undo.len(), 1);
+    let mut expected = before.clone();
+    expected.layers[0].output_layer_id.clone_from(&reused.id);
+
+    let (mut app, _, _) = crate::viewport::placement_move::interaction_tests::app();
+    crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
+    app.insert_resource(session).insert_resource(editor);
+    for undo in [None, Some(true), Some(false)] {
+        if let Some(undo) = undo {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.undo_requested = undo;
+            editor.redo_requested = !undo;
+            drop(editor);
+            crate::authoring::drive_undo_redo_to_completion(&mut app);
+        }
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let draft = session.draft.as_ref().unwrap();
+        let vegetation = draft.vegetation.as_ref().unwrap();
+        assert_eq!(vegetation.authoring.as_ref().unwrap(), if undo == Some(true) { &before } else { &expected });
+        assert_eq!(vegetation.layers, [output(), reused.clone()]); // 历史别名的正式输出原样复用。
+        for (id, density) in &densities {
+            assert!(Arc::ptr_eq(density, &draft.vegetation_author_densities[id]));
+        }
+        assert!(Arc::ptr_eq(&anchors, &models(session))); // 表面锚点和密度仍按原作者ID归属。
+    }
+}
+
+#[test]
+fn vegetation_preset_change_rejects_a_stale_catalog_and_existing_output_is_a_noop() {
+    let mut session = session();
+    let mut catalog = replacement_catalog();
+    let mut editor = SceneEditorState { open: true, selected_scene_id: Some(session.draft.as_ref().unwrap().scene_id.clone()), ..Default::default() };
+    let action = EditorAction::VegetationConfirmPresetChange;
+    let mut request = VegetationPresetChange::begin(&editor, &session).unwrap();
+    request.choose(catalog.resolve("hn01_tree").unwrap(), catalog.revision);
+    editor.vegetation_preset_change = Some(request);
+    catalog.revision += 1;
+    assert!(apply_vegetation_authoring_action(action, &mut editor, &mut session, Some(&catalog)).is_err());
+    editor.vegetation_preset_change.as_mut().unwrap()
+        .choose(catalog.resolve("hn01_ordinary_grass").unwrap(), catalog.revision);
+    apply_vegetation_authoring_action(action, &mut editor, &mut session, Some(&catalog)).unwrap();
+    assert!(session.undo.is_empty());
+    assert_eq!(session.vegetation_structure_revision, 0);
 }
 
 #[test]

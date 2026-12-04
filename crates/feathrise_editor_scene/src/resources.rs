@@ -585,6 +585,8 @@ pub struct SceneEditorState {
     pub(crate) vegetation_visibility: VegetationEditorVisibility,
     /// “新空白层”使用的开发者预设稳定 ID；正式输出只在首次使用时延迟创建。
     pub(crate) vegetation_selected_preset_id: Option<String>,
+    /// 更换预设的候选独立于全局库选择，确认前不改变当前作者层与建层目标。
+    pub(crate) vegetation_preset_change: Option<crate::ui::vegetation_layers::VegetationPresetChange>,
     /// 作者植被图层固定行池当前页。
     pub(crate) vegetation_layer_page: usize,
     /// 当前植被覆盖图显示作者源、最终编译结果或组内冲突。
@@ -675,6 +677,7 @@ impl Default for SceneEditorState {
             selected_vegetation_layer: 0,
             vegetation_visibility: VegetationEditorVisibility::default(),
             vegetation_selected_preset_id: None,
+            vegetation_preset_change: None,
             vegetation_layer_page: 0,
             vegetation_preview_mode: VegetationPreviewMode::Source,
             selected_water_layer: 0,

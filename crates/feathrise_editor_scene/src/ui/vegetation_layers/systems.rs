@@ -18,11 +18,14 @@ use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 
 use crate::types::{EditorAction, EditorTool}; // 区分列表分页与结构动作。
 use crate::ui::actions::activate_vegetation_layer; // 选择后仍进入正式LOD/风场profile加载路径。
 use crate::ui::list_layout::FixedRowPoolLayout; // 与场景、场景、资产和水域共享动态固定行池算法。
+use crate::ui::sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarPage, SceneEditorSidebarState};
+use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 
 use super::allocation::{
     VegetationBlankLayerAllocation, request_vegetation_blank_layer_allocation, request_model_layer,
 }; // 新建层先在唯一后台槽完成整张空白R8。
 use super::operations::{apply_vegetation_authoring_action, is_vegetation_authoring_action}; // 其余结构按钮共享一次受检原子采用。
+use super::VegetationPresetChange;
 
 pub(crate) const VEGETATION_LAYER_ROW_COUNT: usize = 6; // 固定池最多显示六行，更多层随选择自动翻页。
 const VEGETATION_LAYER_ROW_HEIGHT: f32 = 20.0; // 单行高度与场景编辑器正式作者列表密度一致。
@@ -324,12 +327,26 @@ pub(crate) fn handle_vegetation_authoring_buttons(
     preset_registry: Option<Res<VegetationPresetRegistry>>,
     mut blank_allocation: ResMut<VegetationBlankLayerAllocation>,
     mut mesh_profile_requests: Option<ResMut<DynamicMeshProfileRequests>>,
+    preset_editor: Res<VegetationPresetEditorState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
+    mut scrolls: Query<(&SceneEditorSidebarPage, &mut ScrollPosition)>,
 ) {
+    if editor.vegetation_preset_change.as_ref().is_some_and(|request| {
+        !request.matches(&editor, &session) || !sidebar.tool_page_visible(EditorLeftSidebarTab::Vegetation)
+    }) {
+        editor.vegetation_preset_change = None; // 换场景、画布、层或退出工具页一律丢弃候选。
+    }
     if numeric_scrub_mouse.blocked() {
         return; // 系统运行本身推进Changed tick，阻塞帧不发布任何图层结构事务。
     }
     for (interaction, button) in &buttons {
         if !interaction.is_clicked() {
+            continue;
+        }
+        if button.0 == EditorAction::VegetationCancelPresetChange {
+            if editor.vegetation_preset_change.take().is_some() {
+                sidebar.reveal_scene_properties();
+            }
             continue;
         }
         if matches!(
@@ -354,7 +371,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             editor.vegetation_layer_page = target_page;
             continue;
         }
-        if !is_vegetation_authoring_action(button.0) {
+        if !is_vegetation_authoring_action(button.0) && button.0 != EditorAction::VegetationBeginPresetChange {
             continue;
         }
         if stroke.active {
@@ -363,6 +380,34 @@ pub(crate) fn handle_vegetation_authoring_buttons(
         }
         if blank_allocation.busy() {
             editor.status = "植被作者层事务仍在后台完成，请稍候".into();
+            continue;
+        }
+        if button.0 == EditorAction::VegetationBeginPresetChange {
+            if !editor.open || editor.scene_transition_in_progress || editor.new_scene_dialog_open {
+                continue;
+            }
+            if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
+                editor.status = "请等当前植被笔划或保存完成后再更换预设".into();
+                continue;
+            }
+            match VegetationPresetChange::begin(&editor, &session) {
+                Ok(request) => {
+                    editor.vegetation_preset_change = Some(request);
+                    sidebar.left = EditorLeftSidebarTab::Vegetation;
+                    sidebar.right = EditorRightSidebarTab::Tools;
+                    for (page, mut scroll) in &mut scrolls {
+                        if page.0 == EditorSidebarTab::Left(EditorLeftSidebarTab::Vegetation) {
+                            scroll.0.y = 0.0;
+                        }
+                    }
+                }
+                Err(error) => editor.status = error,
+            }
+            continue;
+        }
+        let changing_preset = button.0 == EditorAction::VegetationConfirmPresetChange;
+        if changing_preset && preset_editor.saved_play_pending() {
+            editor.status = "植被预设库正在写入或加载，请稍后再应用".into();
             continue;
         }
         if button.0 == EditorAction::VegetationAddLayer {
@@ -398,10 +443,17 @@ pub(crate) fn handle_vegetation_authoring_buttons(
                         mesh_profile_requests.as_deref_mut(),
                     ) {
                         editor.status = outcome.status; // 正式profile可用时回显具体结构变化。
+                    } else if changing_preset {
+                        editor.status = format!("{}；{}", outcome.status, editor.status);
                     }
                 } else {
                     editor.vegetation_layer_page = 0;
                     editor.status = outcome.status;
+                }
+                if changing_preset {
+                    editor.vegetation_preset_change = None;
+                    sidebar.observed_tool = editor.tool; // 显式返回属性，工具跟随不能在同帧把它切回目录。
+                    sidebar.reveal_scene_properties();
                 }
             }
             Err(error) => editor.status = error, // 局部副本失败，当前草稿和撤销栈均保持原样。

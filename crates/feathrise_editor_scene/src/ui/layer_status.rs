@@ -49,7 +49,12 @@ pub(crate) fn sync_editor_layer_status(
     let vegetation_label = vegetation_layer
         .as_ref()
         .map_or("无", |selected| selected.author.label.as_str());
-    // 新建目标统一由上方预设管理摘要显示，所选层卡不再重复解析目录。
+    // 当前预设按作者层的实际输出读取，目录候选或撤销前的选择不能冒充当前绑定。
+    let vegetation_preset = vegetation_layer.as_ref().map_or("无", |selected| {
+        selected.output.runtime_profile.as_deref()
+            .and_then(|id| preset_registry.as_deref()?.resolve(id))
+            .map_or(selected.output.label.as_str(), |preset| preset.label.as_str())
+    });
     let vegetation_group = vegetation_layer.as_ref().map_or_else(
         || "无组".to_owned(),
         |selected| {
@@ -72,7 +77,7 @@ pub(crate) fn sync_editor_layer_status(
         },
     ); // 明确写出当前画布如何进入最终运行时结果。
     let vegetation_value = format!(
-        "所选层：{vegetation_label}\n分组：{vegetation_group}\n预览：{}", // 去除profile和重复新建目标，属性卡只说明当前层。
+        "所选层：{vegetation_label}\n当前预设：{vegetation_preset}\n分组：{vegetation_group}\n预览：{}",
         editor.vegetation_preview_mode.label(),
     );
     let surface_value = if let Some(label) = surface_label {

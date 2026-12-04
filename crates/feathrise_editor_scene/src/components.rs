@@ -299,6 +299,7 @@ pub(crate) struct SceneEditorVegetationPresetList;
 #[derive(Component, Clone, Copy)]
 pub(crate) struct SceneEditorVegetationPresetRow {
     pub(crate) index: usize, // 不再通过页码换算，任意目录位置都能直接选择。
+    pub(crate) revision: u64, // 点击时拒绝用旧标签解析已重排的新目录。
 }
 
 /// 连续预设按钮的唯一子文本实体。

@@ -634,6 +634,9 @@ pub enum EditorAction {
     /// 把植被作者层列表切到后一页并直选该页第一层。
     VegetationListNextPage,
     VegetationAddLayer,
+    VegetationBeginPresetChange,
+    VegetationConfirmPresetChange,
+    VegetationCancelPresetChange,
     VegetationDuplicateLayer,
     /// 删除植被作者层列表当前高亮层。
     VegetationDeleteSelected,

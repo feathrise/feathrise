@@ -50,4 +50,6 @@ fn root_formal_ready_then_private_files_complete_the_same_polling_transaction() 
     assert!(app.world().resource::<WaterFileHandoff>().pending.is_some());
     app.update();
     assert!(!app.world().resource::<WaterFileHandoff>().pending_for(&map, 19, 5));
+    assert!(app.world().resource::<SceneEditorState>().status.contains("已保存；"),
+        "仅文件采用与作者缓存修订不同，干净场景仍应显示保存成功");
 }

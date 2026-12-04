@@ -4,6 +4,8 @@
 //! 不声称覆盖物理鼠标手感；不直接改像素、Mesh或JSON，不安装于普通编辑会话。
 
 mod capture;
+#[cfg(feature = "validation")]
+pub(crate) use capture::blade_output_ready;
 mod drive;
 mod pointer;
 mod resources;
