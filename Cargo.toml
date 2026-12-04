@@ -27,7 +27,7 @@ fsr3_frame_generation = ["dep:feathrise_fsr3_frame_generation", "feathrise_runti
 physics_debug = ["feathrise_runtime/physics_debug"]
 initial_items = ["feathrise_runtime/initial_items"]
 
-validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_runtime/validation"]
+validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_surface/validation", "feathrise_runtime/validation"]
 
 [dependencies]
 feathrise_cinematic = { workspace = true }

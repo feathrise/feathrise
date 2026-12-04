@@ -125,6 +125,11 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         }),
         #[cfg(feature = "validation")]
         surface_paint,
+        #[cfg(feature = "validation")]
+        measure_surface_save: surface_tree_preset
+            && std::env::var("FEATHRISE_SURFACE_PRESET_SAVE_TIMING").as_deref() == Ok("1"),
+        #[cfg(feature = "validation")]
+        surface_save_timing: None,
         started: Instant::now(),
         phase_frames: 0,
     });
@@ -423,7 +428,12 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                     }
                 }
                 Phase::WaitOpen => {
-                    let delta = 96.0;
+                    // 保存计时只经公共滑块精确输入同一个数值。布局验收仍需覆盖实时拖动。
+                    let (delta, next) = if fixture.measure_surface_save && fixture.layout_capture.is_none() {
+                        (0.0, Phase::WaitTileFocus)
+                    } else {
+                        (96.0, Phase::WaitEnlarge)
+                    };
                     if let Some(tab) = domains::tab(world, domain, &id)
                         && let Some(gesture) = domains::TileGesture::new(world, tab.id, MouseButton::Left, delta)
                     {
@@ -437,7 +447,7 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                         fixture.tile_gesture = Some(gesture);
                         let index = fixture.index;
                         fixture.report.presets[index].author_revision_before = tab.revision;
-                        fixture.advance(Phase::WaitEnlarge);
+                        fixture.advance(next);
                     }
                 }
                 Phase::WaitEnlarge | Phase::WaitShrink | Phase::WaitSensitivity => {
@@ -551,9 +561,17 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                     }
                 }
                 Phase::Save => {
+                    let material_before = if fixture.measure_surface_save {
+                        let Some(material) = scene_validation::active_surface_material(world) else { return Ok(()); };
+                        Some(material)
+                    } else { None };
                     if !domains::input_blocked(world)
                         && let Some(pulse) = domains::save(world, domain)
                     {
+                        fixture.surface_save_timing = material_before.map(|material_before| resources::SurfaceSaveTiming {
+                            clicked: Instant::now(),
+                            material_before,
+                        });
                         let index = fixture.index;
                         fixture.report.presets[index].original_save_button_used = true;
                         fixture.pulse = Some(pulse);
@@ -561,6 +579,7 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                     }
                 }
                 Phase::WaitSave => {
+                    record_surface_save_timing(world, &mut fixture, &id, EXACT_METERS);
                     let tab =
                         domains::tab(world, domain, &id).ok_or("保存中的原预设草稿意外关闭")?;
                     let fact = domains::catalog(world, domain, Some(&id))?.ok_or("保存期间原目录尚未就绪")?;
@@ -614,6 +633,10 @@ pub(crate) fn drive(world: &mut World, start: bool) {
                             fixture.report.surface_layer_startup.as_mut().expect("预设直达已确认打开")
                                 ["preset_return"] = returned;
                         }
+                        record_surface_save_timing(world, &mut fixture, &id, EXACT_METERS);
+                        if fixture.surface_save_timing.is_some() {
+                            return Ok(());
+                        }
                         let index = fixture.index;
                         fixture.report.presets[index].tab_closed = true;
                         fixture.tab = None;
@@ -641,6 +664,35 @@ pub(crate) fn drive(world: &mut World, start: bool) {
             fixture.fail(error);
         }
     });
+}
+
+/// 目录异步采用可能早于正式地形。预设页暂停场景相机时也记录返回后才就绪的实际材质。
+#[cfg(feature = "validation")]
+fn record_surface_save_timing(world: &mut World, fixture: &mut NativeAuthoringValidation, id: &str, meters: f32) {
+    let Some(timing) = fixture.surface_save_timing.as_ref() else { return; };
+    let Some((tab, published)) = world.resource::<feathrise_editor_surface_model::SurfacePresetEditorState>()
+        .last_write_published else { return; };
+    if Some(tab) != fixture.tab || published < timing.clicked
+        || world.resource::<feathrise_scene_content::SurfacePresetRegistry>().resolve(id)
+            .is_none_or(|preset| preset.tile_meters != meters)
+    {
+        return;
+    }
+    let Some(material) = scene_validation::active_surface_material(world)
+        .filter(|material| material.2 != timing.material_before.2) else { return; };
+    let applied = Instant::now();
+    let scene_camera = world.resource::<feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorViewportState>().camera;
+    fixture.report.surface_layer_startup.as_mut().expect("地表保存计时需要预设直达")
+        ["preset_save_timing"] = serde_json::json!({
+            "click_to_disk_ms": (published - timing.clicked).as_secs_f64() * 1000.0,
+            "disk_to_scene_material_ms": (applied - published).as_secs_f64() * 1000.0,
+            "scene_material_before": format!("{:?}", timing.material_before.1),
+            "scene_material_after": format!("{:?}", material.1),
+            "surface_generation_before": timing.material_before.0,
+            "surface_generation_after": material.0,
+            "scene_camera_active_at_adoption": world.get::<Camera>(scene_camera).is_some_and(|camera| camera.is_active),
+        });
+    fixture.surface_save_timing = None;
 }
 
 /// 原后台成功回执、当前稳定ID、正式目录新摘要必须同时成立，不能把内存名字变了算作保存。

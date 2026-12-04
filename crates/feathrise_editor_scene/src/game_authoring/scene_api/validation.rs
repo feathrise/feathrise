@@ -8,6 +8,11 @@ use crate::{
 };
 use bevy::{ecs::schedule::IntoSystemSet, prelude::*};
 use feathrise_editor_ui::NumericInputDisabled;
+use feathrise_environment::terrain_surface::{
+    TerrainSurfaceExtension, TerrainSurfacePhase, TerrainSurfaceRenderStats,
+};
+use feathrise_scene::{SparseClipmapSurfaceMaterial, TerrainObjectResource};
+use feathrise_scene_core::residency::SceneInstanceOwner;
 
 pub use crate::{
     standalone::validation_fixture::SurfaceTreeStartup, types::EditorAction,
@@ -49,6 +54,27 @@ pub fn camera_sync_set() -> impl SystemSet {
 /// 当前正式多地形光标的就绪门与点击票据；用于等待真实悬停并解释被取消的按下。
 pub fn ground_cursor_snapshot(world: &World) -> serde_json::Value {
     crate::authoring::terrain_ground::cursor_validation_snapshot(world)
+}
+
+pub type ActiveSurfaceMaterial = (u32, AssetId<SparseClipmapSurfaceMaterial>, TerrainSurfaceExtension);
+
+/// 读取原地形实体上的正式绑定。稀疏 Clipmap 原地更新包装材质，须取实际内层绑定而不能只比较句柄。
+pub fn active_surface_material(world: &mut World) -> Option<ActiveSurfaceMaterial> {
+    use bevy::ecs::system::RunSystemOnce;
+    world.run_system_once(|session: Res<EditorAuthoringSession>,
+        surfaces: TerrainObjectResource<TerrainSurfaceRenderStats>,
+        assets: Res<Assets<SparseClipmapSurfaceMaterial>>,
+        materials: Query<(&SceneInstanceOwner, &MeshMaterial3d<SparseClipmapSurfaceMaterial>),
+            With<feathrise_scene::DynamicSceneTerrainPrimitive>>| {
+        let draft = session.draft.as_ref()?;
+        let terrain = draft.terrain_documents.active.as_ref()?;
+        let (instance, stats) = surfaces.for_saved_object(&draft.scene_id, &terrain.definition.id)?;
+        if stats.phase != TerrainSurfacePhase::Active {
+            return None;
+        }
+        let (_, material) = materials.iter().find(|(owner, _)| owner.0 == instance)?;
+        Some((stats.generation, material.0.id(), assets.get(&material.0)?.base.extension.clone()))
+    }).ok().flatten()
 }
 
 /// 先走真实模块页签，再用真实地表与视口编辑按钮武装笔刷。

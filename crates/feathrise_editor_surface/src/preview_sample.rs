@@ -183,7 +183,7 @@ pub(super) fn prepare_sample_textures(
         let Some(path) = path.as_deref() else {
             continue;
         };
-        let rgba = load_rgba_slice(root, Some(path), resolution, slot)?;
+        let rgba = load_rgba_slice(root, Some(path), resolution, slot, None)?;
         // 复用保存的 Lanczos 源图处理与按语义构建的完整 Mip 链，远处采样也与正式材质一致。
         let kind = slot.array_kind();
         let data = encode_rgba8_array(&[rgba], resolution, kind)?;
