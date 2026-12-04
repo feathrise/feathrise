@@ -47,10 +47,11 @@ fn select_single(state: &mut Workbench, placement: &str, channel: Channel, time:
     retirement.push(std::mem::replace(&mut state.keys, Arc::new(selection)));
 }
 
-fn new_track(target: &Target, timing: SceneMotionTiming, collider: Option<crate::authoring::scene_motion::SceneMotionCollider>) -> SceneMotionTrack {
+fn new_track(target: &Target, timing: SceneMotionTiming, collider: Option<crate::authoring::scene_motion::SceneMotionCollider>, supports_material: bool) -> SceneMotionTrack {
     SceneMotionTrack {
         placement_id: target.placement_id.clone(), duration_seconds: timing.duration_seconds, playback: timing.playback,
-        position: Vec::new(), rotation: Vec::new(), scale: Vec::new(), collider,
+        position: Vec::new(), rotation: Vec::new(), scale: Vec::new(),
+        material: default(), supports_material, collider,
     }
 }
 
@@ -130,7 +131,7 @@ pub(super) fn input(
                 SceneMotionField::Frame => workbench.seek(f64::from(value).round() / fps, after.duration_seconds),
                 SceneMotionField::EndFrame => {
                     let duration = (f64::from(value.max(1.0)).round() / fps) as f32;
-                    let last = motion.tracks().flat_map(|track| [track.position.last(), track.rotation.last(), track.scale.last()].into_iter().flatten())
+                    let last = motion.tracks().flat_map(|track| Channel::ALL.into_iter().filter_map(|channel| channel.keys(track).last()))
                         .map(|key| key.time).fold(0.0, f32::max);
                     if duration < last {
                         editor.status = "片段结束帧需包含最后一个关键帧".into();
@@ -330,18 +331,25 @@ pub(super) fn input(
             }
         }
     }
-    if insert && !workbench.playing && workbench.has_keying_tracks()
+    if insert && !workbench.playing
         && let Some((target, record)) = target.as_ref().zip(selected)
+        && workbench.has_keying_tracks(record)
         && let Some(pose) = workbench.pose_for(record, scene)
     {
-        let collider = match current {
-            Some(track) => track.collider,
-            None => { let Some(collider) = preview::initial_collision(record, scene, &bounds) else { return; }; collider }
+        let values = Channel::ALL.map(|channel| {
+            if workbench.keys_channel(channel) && channel.supported_by(record) { pose.channel_value(channel) } else { None }
+        });
+        // 仅材质关键帧可在网格尚未生成包围盒时写入，碰撞盒由首个变换键建立。
+        let collider = if let Some(track) = current.filter(|track| track.has_transform_keys()) {
+            track.collider
+        } else if Channel::ALL.into_iter().zip(values).any(|(channel, value)| !channel.is_material() && value.is_some()) {
+            let Some(collider) = preview::initial_collision(record, scene, &bounds) else { return; };
+            collider
+        } else {
+            None
         };
-        let values = [pose.translation, pose.rotation_degrees, pose.scale];
         let op = keys::Operation::Insert {
-            base: new_track(target, timing, collider), time: workbench.seconds as f32,
-            values: Channel::ALL.map(|c| workbench.keys_channel(c).then_some(values[c.index()])),
+            base: new_track(target, timing, collider, supports_material(record)), time: workbench.seconds as f32, values,
         };
         keys::start(&mut workbench, &session, op);
     }

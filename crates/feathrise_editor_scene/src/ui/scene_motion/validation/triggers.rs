@@ -65,6 +65,7 @@ pub fn prepare_unbound_clip(path: &Path) -> Result<String, String> {
             ],
             rotation: Vec::new(),
             scale: Vec::new(),
+            material: Default::default(), supports_material: true,
             collider: None,
         }),
     );

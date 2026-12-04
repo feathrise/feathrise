@@ -9,10 +9,11 @@ use crate::{authoring::{AuthoringRetirement, EditorAuthoringSession, EditorComma
 
 type Tracks = Arc<Vec<Arc<SceneMotionTrack>>>;
 pub(super) type Selection = Arc<BTreeMap<String, KeySelection>>;
-type CopiedKeys = BTreeMap<String, [Vec<SceneMotionKey>; 3]>;
+type ChannelValues = [Option<[f32; 3]>; Channel::COUNT];
+type CopiedKeys = BTreeMap<String, [Vec<SceneMotionKey>; Channel::COUNT]>;
 
 pub(super) enum Operation {
-    Insert { base: SceneMotionTrack, time: f32, values: [Option<[f32; 3]>; 3] },
+    Insert { base: SceneMotionTrack, time: f32, values: ChannelValues },
     Delete,
     Move(f32),
     Copy,
@@ -54,7 +55,7 @@ pub(super) struct Pending {
     source: Arc<()>,
     before: Tracks,
     paste_targets: Option<PasteTargets>,
-    pose: Option<(super::Target, f64, [Option<[f32; 3]>; 3])>,
+    pose: Option<(super::Target, f64, ChannelValues)>,
     task: Task<Result<Outcome, String>>,
 }
 
@@ -67,7 +68,7 @@ fn collect_keys(tracks: &Tracks, selected: &Selection) -> Result<CopiedKeys, Str
     let mut result = BTreeMap::new();
     for (id, ranges) in selected.iter() {
         let Ok(index) = tracks.binary_search_by(|track| track.placement_id.cmp(id)) else { continue; };
-        let channels: [_; 3] = Channel::ALL.map(|channel| {
+        let channels = Channel::ALL.map(|channel| {
             channel.keys(&tracks[index]).iter().filter(|key| ranges.contains(channel.index(), key.time)).copied().collect::<Vec<_>>()
         });
         if channels.iter().any(|keys| !keys.is_empty()) { result.insert(id.clone(), channels); }
@@ -129,12 +130,14 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
             }
             selected.insert(base.placement_id.clone(), ranges);
             if !unchanged {
-                let playback = base.playback;
+                let (playback, collider, supports_material) = (base.playback, base.collider, base.supports_material);
                 let tracks = Arc::make_mut(&mut after);
                 let index = found.unwrap_or_else(|i| { tracks.insert(i, Arc::new(base)); i });
                 let track = Arc::make_mut(&mut tracks[index]);
                 track.duration_seconds = duration;
                 track.playback = playback;
+                track.collider = collider;
+                track.supports_material = supports_material;
                 for (channel, value) in Channel::ALL.into_iter().zip(values) {
                     if let Some(value) = value { SceneMotionTrack::insert_key(channel.keys_mut(track), SceneMotionKey { time, value }); }
                 }
@@ -147,7 +150,7 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
                 let track = Arc::make_mut(&mut Arc::make_mut(&mut after)[i]);
                 for (channel, values) in Channel::ALL.into_iter().zip(values) {
                     let target = channel.keys_mut(track);
-                    if target.is_empty() && !values.is_empty() { return Err("当前片段缺少所复制的变换轨道".into()); }
+                    if target.is_empty() && !values.is_empty() { return Err("当前片段缺少所复制的轨道".into()); }
                     if values.is_empty() { continue; }
                     let mut added = values.to_vec();
                     for key in &mut added {
@@ -188,6 +191,7 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
                     }
                 }
                 if track.is_empty() { Arc::make_mut(&mut after).remove(index); }
+                else if !track.has_transform_keys() { track.collider = None; }
             }
             if !touched { return Err("请先选择关键帧".into()); }
         }
@@ -263,9 +267,7 @@ pub(super) fn finish(
                 {
                     // 只清理这次插入的旧姿势；等待后台期间输入的新数值仍属当前草稿。
                     for (channel, value) in Channel::ALL.into_iter().zip(*values) {
-                        let draft = match channel { Channel::Position => &mut state.draft.position,
-                            Channel::Rotation => &mut state.draft.rotation, Channel::Scale => &mut state.draft.scale };
-                        if *draft == value { *draft = None; }
+                        if let Some(value) = value { state.draft.clear_keyed_value(channel, value); }
                     }
                 }
             } else { retirement.push(selected); }
@@ -287,13 +289,14 @@ mod tests {
     fn fixture(id: &str) -> Arc<SceneMotionTrack> {
         let channel = || [1.0, 2.0, 4.0].map(|time| SceneMotionKey { time, value: [time; 3] }).to_vec();
         Arc::new(SceneMotionTrack { placement_id: id.into(), position: channel(), rotation: channel(),
-            scale: Vec::new(), duration_seconds: 6.0, playback: SceneMotionPlayback::Once, collider: None })
+            scale: Vec::new(), material: default(), supports_material: true,
+            duration_seconds: 6.0, playback: SceneMotionPlayback::Once, collider: None })
     }
 
     #[test]
     fn inserting_unchanged_keys_selects_them_without_creating_history() {
         let tracks = Arc::new(vec![fixture("a")]);
-        let op = Operation::Insert { base: (*tracks[0]).clone(), time: 1.0, values: [Some([1.0; 3]), None, None] };
+        let op = Operation::Insert { base: (*tracks[0]).clone(), time: 1.0, values: [Some([1.0; 3]), None, None, None, None] };
         let Outcome::Edited { after, selected } = transaction(tracks.clone(), Default::default(), op, 6.0).unwrap() else { panic!() };
         assert!(Arc::ptr_eq(&tracks, &after));
         assert_eq!(selected["a"], KeySelection::single(0, 1.0));

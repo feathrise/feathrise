@@ -37,6 +37,7 @@ const FAR: &str = "scene-tree-group-0";
 const OTHER: &str = "scene-tree-group-1";
 const COMPANION: &str = "scene-tree-group-2";
 const TOGGLE: &str = "跟随视口选择";
+const COMPACT: &str = "精简显示";
 const SEARCH: &str = "查找场景对象";
 const DIALOG: &str = "查找场景对象浮窗";
 const FIELD: &str = "场景树查找输入";
@@ -64,6 +65,8 @@ pub(in crate::standalone::validation_fixture) enum Step {
     EyeVerify(usize),
     Management(management::Step),
     Asset(asset_follow::Step),
+    EnablePreference { compact: bool, frame: u8 },
+    VerifyPreferences,
 }
 
 // 根隐藏、单项复显、根恢复、右眼键独显、根再次恢复。
@@ -83,6 +86,9 @@ struct AuthoringBaseline {
     redo: usize,
     canvas: [u64; 4],
 }
+
+#[derive(Resource)]
+struct AssetFollowProof(Value);
 
 impl AuthoringBaseline {
     fn capture(session: &EditorAuthoringSession) -> Self {
@@ -105,7 +111,7 @@ pub(super) fn begin(world: &mut World, revision: &mut u64) -> Step {
 }
 
 pub(super) fn enabled(world: &World) -> bool {
-    world.resource::<SceneEditorSidebarState>().scene_tree_follow_selection
+    world.resource::<SceneEditorSidebarState>().scene_tree.follow_selection
 }
 
 pub(super) fn reopened(world: &mut World) -> Option<Value> {
@@ -114,7 +120,8 @@ pub(super) fn reopened(world: &mut World) -> Option<Value> {
     if !management::both_grouped(session, PARENT)
         || ![FAR, COMPANION].into_iter().all(|id| mesh_point(world, id).is_some())
     { return None; }
-    Some(json!({"follow_off": !enabled(world), "nested_parent": nested_parent,
+    let settings = world.resource::<SceneEditorSidebarState>().scene_tree;
+    Some(json!({"scene_tree_settings": settings, "nested_parent": nested_parent,
         "batch_group": PARENT, "batch_members": [FAR, COMPANION]}))
 }
 
@@ -135,7 +142,8 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
     }
     *step = match *step {
         Step::Frame { pass, attempt } => {
-            if enabled(world) != (pass == 1) || world.resource::<SceneEditorSidebarState>().scene_config_expanded {
+            let sidebar = world.resource::<SceneEditorSidebarState>();
+            if enabled(world) != (pass == 1) || sidebar.scene_tree.compact || sidebar.scene_config_expanded {
                 return Err("定位按钮未按预期切换，或点击按钮同时展开了场景配置".into());
             }
             let Some(target) = mesh_point(world, placement(pass)) else { return Ok(None); };
@@ -313,9 +321,38 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
             } else { Step::Management(current) }
         }
         Step::Asset(mut asset) => {
-            let proof = asset_follow::advance(world, &mut asset)?;
-            *step = Step::Asset(asset);
-            let Some(asset) = proof else { return Ok(None); };
+            if let Some(proof) = asset_follow::advance(world, &mut asset)? {
+                world.insert_resource(AssetFollowProof(proof));
+                Step::EnablePreference { compact: false, frame: 0 }
+            } else {
+                Step::Asset(asset)
+            }
+        }
+        Step::EnablePreference { compact, frame } => {
+            // 原普通 GLB 流程已经回到场景；用真实按钮开启两项设置，宿主随后独立核对启动配置。
+            let Some(button) = named(world, if compact { COMPACT } else { TOGGLE }) else { return Ok(None); };
+            // 释放事件先于点击驱动的最后一帧消费，初值只在开始点击时核对。
+            if frame == 0 {
+                let settings = world.resource::<SceneEditorSidebarState>().scene_tree;
+                if settings.follow_selection != compact || settings.compact {
+                    return Err(format!("场景树设置切换前状态不符：{settings:?}"));
+                }
+            }
+            click_control(world, button, frame)?.map_or(
+                if compact { Step::VerifyPreferences } else { Step::EnablePreference { compact: true, frame: 0 } },
+                |frame| Step::EnablePreference { compact, frame },
+            )
+        }
+        Step::VerifyPreferences => {
+            let settings = world.resource::<SceneEditorSidebarState>().scene_tree;
+            if !settings.follow_selection || !settings.compact {
+                return Err(format!("场景树实际按钮未开启两项设置：{settings:?}"));
+            }
+            let current = AuthoringBaseline::capture(world.resource::<EditorAuthoringSession>());
+            if current != *world.resource::<AuthoringBaseline>() {
+                return Err("切换场景树设置不应修改场景对象、画布或撤销历史".into());
+            }
+            let asset = world.remove_resource::<AssetFollowProof>().ok_or("缺少普通 GLB 跟随回执")?.0;
             world.remove_resource::<AuthoringBaseline>();
             return Ok(Some(json!({
                 "off_did_not_expand": true, "viewport_mesh": MESH, "placement": FAR,
@@ -326,7 +363,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step, revision: &mut u64) ->
                 "management": {"expanded_descendants": true, "collapsed_other_branches": true,
                     "ctrl_toggle_and_shift_range": true, "batch_transactions": 5, "undo_and_redo": true,
                     "batch_group": PARENT, "batch_members": [FAR, COMPANION], "screenshot": management::SCREENSHOT},
-                "asset": asset,
+                "asset": asset, "scene_tree_settings": settings,
             })));
         }
     };

@@ -25,7 +25,7 @@ impl Binding {
         context.browser.placement_record_index(&self.placement, session.placement_structure_revision)
             .map_or_else(|| match self.channel {
                 None => RowId::Group(usize::MAX - self.node),
-                Some(c) => RowId::Track(usize::MAX - self.node * 3 - c.index()),
+                Some(c) => RowId::Track(usize::MAX - self.node * Channel::COUNT - c.index()),
             }, |i| row_id(i, self.channel))
     }
 }
@@ -37,7 +37,7 @@ struct Identity {
     clip: String,
     structure: u64,
     placements: u64,
-    unkeyed: Option<String>,
+    unkeyed: Option<(String, bool)>,
 }
 
 impl PartialEq for Identity {
@@ -56,9 +56,15 @@ struct Index {
 impl Index {
     fn build(identity: Identity, tracks: Arc<Vec<Arc<SceneMotionTrack>>>) -> Self {
         // 后台只保留稳定 ID，释放轨道快照后插键无需复制整份轨道指针数组。
-        let mut placements: Vec<_> = tracks.iter().map(|track| track.placement_id.clone()).collect();
-        placements.extend(identity.unkeyed.iter().cloned());
-        let tree = ChannelTree::new((0..placements.len()).flat_map(|node| (0..3).map(move |property| (node, node * 3 + property))));
+        let entries = tracks.iter().map(|track| {
+            (track.placement_id.as_str(), track.supports_material || !track.material.is_empty())
+        }).chain(identity.unkeyed.iter().map(|(id, material)| (id.as_str(), *material)));
+        let placements = entries.clone().map(|(id, _)| id.to_owned()).collect();
+        // 素材未公开静态材质属性时仅显示变换通道。已存在的材质键仍保留可见。
+        let tree = ChannelTree::new(entries.enumerate().flat_map(|(node, (_, has_material))| {
+            Channel::ALL.into_iter().filter(move |channel| has_material || !channel.is_material())
+                .map(move |channel| (node, node * Channel::COUNT + channel.index()))
+        }));
         Self { identity, placements, tree }
     }
 
@@ -107,9 +113,8 @@ impl SceneTimeline {
         self.rows().into_iter().filter_map(|row| {
             let (node, channel, expanded) = match row {
                 ChannelTreeRow::Group { node, expanded } => (node, None, expanded),
-                ChannelTreeRow::Channel(value) => (value / 3, Some(match value % 3 {
-                    0 => Channel::Position, 1 => Channel::Rotation, _ => Channel::Scale,
-                }), false),
+                ChannelTreeRow::Channel(value) =>
+                    (value / Channel::COUNT, Some(Channel::ALL[value % Channel::COUNT]), false),
             };
             Some(Binding { node, placement: self.placement(node)?.to_owned(), channel, expanded })
         }).collect()
@@ -156,7 +161,7 @@ impl SceneTimeline {
 }
 
 pub(super) fn row_id(index: usize, channel: Option<Channel>) -> RowId {
-    channel.map_or(RowId::Group(index), |channel| RowId::Track(index * 3 + channel.index()))
+    channel.map_or(RowId::Group(index), |channel| RowId::Track(index * Channel::COUNT + channel.index()))
 }
 
 /// 行身份使用摆放记录下标，每次命令还要核对场景索引与当前记录，排序和折叠只改变显示位置。
@@ -164,10 +169,13 @@ pub(super) fn record_for_row<'a>(context: &Context, session: &'a EditorAuthoring
     -> Option<(&'a ScenePlacementRecord, Option<Channel>)>
 {
     let (index, channel) = match row {
-        RowId::Group(index) => (index, None), RowId::Track(i) => (i / 3, Some(Channel::ALL[i % 3])),
+        RowId::Group(index) => (index, None),
+        RowId::Track(i) => (i / Channel::COUNT, Some(Channel::ALL[i % Channel::COUNT])),
     };
     let record = session.draft.as_ref()?.placements.placements.get(index)?;
-    context.placement(session, &record.id).filter(|record| Context::can_target(record)).map(|record| (record, channel))
+    context.placement(session, &record.id)
+        .filter(|record| Context::can_target(record) && channel.is_none_or(|channel| channel.supported_by(record)))
+        .map(|record| (record, channel))
 }
 
 pub(super) fn select(
@@ -263,13 +271,14 @@ pub(super) fn build(
     context: Context, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
     workbench: Res<Workbench>, mut timeline: ResMut<SceneTimeline>,
 ) {
-    let selected = context.record(&editor, &session).map(|(_, record)| record.id.as_str());
+    let selected = context.record(&editor, &session).map(|(_, record)| record);
     let wanted = context.scene(&editor, &session).and_then(|scene| {
         let draft = session.draft.as_ref()?;
         let clip = draft.motion.active_clip_id()?;
         if workbench.scene.as_ref() != Some(scene) || workbench.clip_id.as_deref() != Some(clip) { return None; }
         let (structure, tracks) = draft.motion.track_snapshot()?;
-        let unkeyed = selected.filter(|id| draft.motion.get(id).is_none()).map(str::to_owned);
+        let unkeyed = selected.filter(|record| draft.motion.get(&record.id).is_none())
+            .map(|record| (record.id.clone(), super::supports_material(record)));
         Some((Identity { source: draft.motion.source.clone(), scene: scene.clone(), clip: clip.to_owned(), structure,
             placements: session.placement_structure_revision, unkeyed }, tracks, draft.motion.timing().duration_seconds))
     });

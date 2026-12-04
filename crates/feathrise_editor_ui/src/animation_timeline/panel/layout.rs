@@ -24,12 +24,18 @@ fn label(host: Host, caption: Caption) -> impl Scene {
 }
 
 fn button(host: Host, action: Action) -> impl Scene {
+    let icon = action.icon().is_some();
+    let width = if icon { px(26) } else { Val::Auto };
+    let padding = UiRect::horizontal(px(if icon { 0 } else { 6 }));
+    let group_end = matches!(action, Action::Last | Action::ZoomOut | Action::Paste);
+    let margin = UiRect::right(px(if group_end { 5 } else { 0 }));
+    let tone = if action == Action::Play { colors::TEXT_ACCENT } else { colors::TEXT_PRIMARY };
     bsn! { ~{host} ~{Button(action)} InteractionButton
-        Node { height: px(26), padding: UiRect::horizontal(px(6)), flex_shrink: 0.0,
+        Node { height: px(26), width, padding, flex_shrink: 0.0, margin,
             align_items: AlignItems::Center, justify_content: JustifyContent::Center,
             border: px(1), border_radius: BorderRadius::all(px(2)) }
         BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [@label(host, Caption::Action(action))] }
+        Children [@label(host, Caption::Action(action)) TextColor(tone)] }
 }
 
 fn controls(host: Host, actions: &[Action], show_time: bool) -> impl Scene {

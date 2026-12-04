@@ -15,7 +15,6 @@ use super::super::{
     SelectedPlacementViewportState, selected_placement_mesh_info,
 }; // 解析游标、稳定身份和选择快照由功能域根统一定义。
 use crate::authoring::EditorAuthoringSession; // 当前草稿和未保存精确摆放预览根。
-use crate::components::SceneEditorSelectedPlacementHighlight; // 辅助覆盖不属于资产后代预算。
 use crate::resources::SceneEditorState; // 关闭F12时撤销解析与定位请求。
 use crate::types::EditorTool; // 只在选择模式应用候选悬停。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 读取右栏公开稳定网格选择。
@@ -83,7 +82,6 @@ fn advance_lookup(
     world_roots: &Query<(), With<WorldAssetRoot>>,
     primitives: &Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
     nodes: &Query<(&Name, &ChildOf)>,
-    editor_highlights: &Query<(), With<SceneEditorSelectedPlacementHighlight>>,
 ) -> Result<bool, String> {
     let mut budget = LOOKUP_OPERATIONS_PER_FRAME; // 完整场景规模只影响完成帧数，不影响单帧上限。
     while budget > 0 {
@@ -154,9 +152,6 @@ fn advance_lookup(
             continue;
         };
         frame.next_child = frame.next_child.saturating_add(1); // 后续帧不重复读取当前子项。
-        if editor_highlights.contains(entity) {
-            continue; // 精确覆盖属于编辑器辅助子节点，不计入资产层级或递归解析。
-        }
         if world_roots.contains(entity) {
             continue; // 嵌套World拥有独立身份边界，不能穿透或冒充当前placement内容。
         }
@@ -208,7 +203,6 @@ pub(crate) fn resolve_selected_placement_mesh(
     world_roots: Query<(), With<WorldAssetRoot>>,
     primitives: Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
     nodes: Query<(&Name, &ChildOf)>,
-    editor_highlights: Query<(), With<SceneEditorSelectedPlacementHighlight>>,
 ) {
     state.previewing =
         editor.open && editor.tool == EditorTool::Inspect && candidates.hover.is_some() && !state.explicit_focus_pending(); // 只有显式取景优先于临时悬停。
@@ -346,7 +340,6 @@ pub(crate) fn resolve_selected_placement_mesh(
         &world_roots,
         &primitives,
         &nodes,
-        &editor_highlights,
     ) {
         Ok(false) => {
             state.lookup = Some(lookup); // 预算耗尽，下一帧从精确游标继续。
@@ -433,18 +426,16 @@ mod tests {
             Query<(), With<WorldAssetRoot>>,
             Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
             Query<(&Name, &ChildOf)>,
-            Query<(), With<SceneEditorSelectedPlacementHighlight>>,
         )> = SystemState::new(&mut world);
-        let (children, world_roots, primitives, nodes, editor_highlights) = query_state
+        let (children, world_roots, primitives, nodes) = query_state
             .get(&world)
-            .expect("五组只读测试查询应能同时借用World");
+            .expect("四组只读测试查询应能同时借用World");
         let complete = advance_lookup(
             &mut lookup,
             &children,
             &world_roots,
             &primitives,
             &nodes,
-            &editor_highlights,
         )
         .expect("合法小型层级应完成解析");
 
@@ -454,7 +445,7 @@ mod tests {
         assert!(lookup.matches.contains(&second));
         assert!(!lookup.matches.contains(&same_mesh_wrong_path)); // 完整路径隔离同名Mesh。
     }
-    #[test] // 整实例跨网格名、支持无GLTF名字的直接Primitive，并排除编辑器覆盖。
+    #[test] // 整实例跨网格名、支持无GLTF名字的直接Primitive。
     fn whole_instance_lookup_collects_all_meshes_with_bounded_resume() {
         let mut world = World::new(); // 不需要加载GLB即可验证生产DFS。
         let root = world.spawn_empty().id(); // 直接Primitive根没有World票据。
@@ -473,11 +464,6 @@ mod tests {
             ))
             .id(); // 树叶。
         let primitive = world.spawn((Mesh3d::default(), ChildOf(root))).id(); // 无Scene0名称的单独子资产。
-        world.spawn((
-            Mesh3d::default(),
-            SceneEditorSelectedPlacementHighlight,
-            ChildOf(root),
-        )); // 旧覆盖不能递归入选。
         for _ in 0..LOOKUP_OPERATIONS_PER_FRAME {
             world.spawn(ChildOf(root)); // 足够节点证明不会单帧同步完整遍历。
         }
@@ -494,9 +480,8 @@ mod tests {
             Query<(), With<WorldAssetRoot>>,
             Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
             Query<(&Name, &ChildOf)>,
-            Query<(), With<SceneEditorSelectedPlacementHighlight>>,
         )> = SystemState::new(&mut world); // 与生产查询一致。
-        let (children, roots, primitives, nodes, highlights) = query_state.get(&world).unwrap(); // 只读World。
+        let (children, roots, primitives, nodes) = query_state.get(&world).unwrap(); // 只读World。
         assert!(
             !advance_lookup(
                 &mut lookup,
@@ -504,7 +489,6 @@ mod tests {
                 &roots,
                 &primitives,
                 &nodes,
-                &highlights
             )
             .unwrap()
         ); // 第一帧不得超预算完成。
@@ -516,7 +500,6 @@ mod tests {
                 &roots,
                 &primitives,
                 &nodes,
-                &highlights,
             )
             .unwrap()
             {
@@ -525,6 +508,6 @@ mod tests {
             }
         }
         assert!(completed); // 小型固定测试在有限帧内完成。
-        assert_eq!(lookup.matches, vec![trunk, leaves, primitive]); // 同实例所有部件一起高亮且无辅助覆盖污染。
+        assert_eq!(lookup.matches, vec![trunk, leaves, primitive]); // 整实例的全部部件共同参与边框计算。
     }
 }

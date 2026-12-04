@@ -3,6 +3,7 @@
 mod triggers;
 mod walls;
 mod timeline;
+mod material;
 pub use triggers::{prepare_unbound_clip, read_saved_trigger_regions};
 
 use bevy::{
@@ -68,7 +69,7 @@ enum Step {
     RotateTool, BeginTurn, Turn, ReleaseTurn, EditRotationProperty, RestoreRotationProperty,
     RotationTrack, KeyRotation, Undo, Redo, ScaleTrack, ScaleOrigin, KeyScaleOrigin, SeekScalePeak,
     ScaleTool, BeginScale, DragScale, ReleaseScale, KeyScale,
-    First, Play, Playback, Review, Verify, SharedTimeline, Triggers, Walls, Save, ReleaseSave, Receipt, Capture, Finish, FailureImage,
+    First, Play, Playback, Review, Verify, Material, SharedTimeline, Triggers, Walls, Save, ReleaseSave, Receipt, Capture, Finish, FailureImage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +92,7 @@ struct Run {
     scene_glb_tree: Option<Value>,
     checked_tracks: usize,
     property_pose_verified: bool,
+    material: material::Step,
     timeline: timeline::Check,
     timeline_proof: Option<Value>,
     triggers: triggers::Check,
@@ -117,7 +119,8 @@ pub fn install(app: &mut App, directory: PathBuf, reopen: bool) {
         directory, reopen, started: Instant::now(), step: Step::Enter, click: None, ui_click: None,
         menu_click: None, menu_observed: None,
         drag_end: Vec2::ZERO, save_before: 0, clip_to_rename: CLIP_NAME, clip_rename_id: None,
-        scene_glb_tree: None, checked_tracks: 0, property_pose_verified: false, timeline: default(), timeline_proof: None,
+        scene_glb_tree: None, checked_tracks: 0, property_pose_verified: false, material: default(),
+        timeline: default(), timeline_proof: None,
         triggers: default(), walls: default(), wall_baseline: None,
         report: Value::Null,
     }).init_resource::<Pointer>()
@@ -158,6 +161,7 @@ fn drive(world: &mut World) {
                 let preview = world.get_resource::<crate::ui::asset_preview::AssetPreviewState>();
                 let mut failed = json!({"passed":false,"reopened":run.reopen,"placement_id":PLATFORM,
                     "phase":format!("{:?}",run.step),"timeline_step":format!("{:?}",run.timeline),
+                    "material_step":format!("{:?}",run.material),
                     "window_focused":focused,"preview_status":preview.map(|p| p.status.as_str()),
                     "preview_visible":preview.map(|p| p.render_visible),
                     "ui_click":format!("{:?}",run.ui_click), "menu_click":format!("{:?}",run.menu_click),
@@ -396,15 +400,23 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                     return Err("动画行需要双击，并可在未选摆放对象时打开当前场景时间轴".into());
                 }
                 if !first {
-                    if !row.is_some_and(|row| tree_animation_selected(world, row)) { return Ok(false); }
+                    let Some(row) = row.filter(|&row| tree_animation_selected(world, row)) else { return Ok(false); };
                     let field = property_name_field(world);
                     if !field.and_then(|id| world.get::<EditableText>(id))
                         .is_some_and(|text| text.value().to_string() == CLIP_NAME)
                     { return Ok(false); }
+                    let Some(properties) = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>().properties.as_ref()
+                    else { return Ok(false); };
+                    if !properties.fields.iter().any(|(label, value)| *label == "通道" && value == "5 条") {
+                        return Err("重开片段的属性应统计三个变换通道和两个材质通道".into());
+                    }
                     if let Some(proof) = &mut run.scene_glb_tree {
                         proof["single_click_selected_with_timeline_closed"] = json!(true);
                         proof["reloaded_clip_name_in_properties"] = json!(CLIP_NAME);
+                        proof["reloaded_clip_channels"] = json!(5);
                     }
+                    // 首击已经定位到当前行，第二击仍核对实际悬停，直接进入共用按钮的按下阶段。
+                    run.ui_click = Some((row, false));
                 }
             }
             // 同一实际树行走两次原窗口按松，由生产场景树判定双击。
@@ -413,6 +425,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
         }
         SceneTimeline => {
+            // 慢帧或树行换绑可能使一次松开只被视为单击，继续用实际输入等待双击回执。
+            if world.resource::<Workbench>().scene.is_none() {
+                run.step = SecondAnimationClick;
+                return Ok(false);
+            }
             if !timeline_without_placement(world)? { return Ok(false); }
             if !check_track_rows(world, run, true)? { return Ok(false); }
             let Some((row, expanded)) = timeline::reveal_row(world, PLATFORM, None)? else { return Ok(false); };
@@ -712,8 +729,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Review => if commit(world, SceneMotionField::Frame, PEAK_FRAME) { run.step = Verify; },
         Verify => {
             if !at_frame(world, PEAK_FRAME) || !at_peak(world, true) || !at_scale_peak(world) { return Ok(false); }
-            if run.reopen { run.report = verify_report(world, run)?; run.step = Capture; }
-            else { run.step = if shared_timeline_enabled() { SharedTimeline } else { Save }; }
+            run.step = Material;
+        }
+        Material => {
+            if run.reopen {
+                if !material::restored(world) { return Ok(false); }
+                run.report = verify_report(world, run)?;
+                run.step = Capture;
+            } else if material::advance(world, run)? {
+                run.step = if shared_timeline_enabled() { SharedTimeline } else { Save };
+            }
         }
         SharedTimeline => if let Some(proof) = timeline::advance(world, run)? {
             run.timeline_proof = Some(proof);
@@ -835,6 +860,8 @@ fn verify_report(world: &World, run: &Run) -> Result<Value, String> {
     let draft = session.draft.as_ref().ok_or("当前场景草稿丢失")?;
     let track = draft.motion.get(PLATFORM).ok_or("当前场景没有已保存的对象动画")?;
     let record = draft.placements.placements.iter().find(|record| record.id == PLATFORM).ok_or("缺少对象动画夹具")?;
+    material::verify_static(&record.asset_target)?;
+    let material = material::saved_keys(&track.material)?;
     let times = |keys: &[_]| keys.iter().map(|key: &crate::authoring::scene_motion::SceneMotionKey| key.time).collect::<Vec<_>>();
     if draft.motion.dirty || world.resource::<SceneEditorState>().dirty
         || times(&track.position) != [0.0, 0.5, 3.5] || times(&track.rotation) != [0.0, 0.5, 3.5]
@@ -853,7 +880,7 @@ fn verify_report(world: &World, run: &Run) -> Result<Value, String> {
     }
     let pose = preview_transform(world).ok_or("场景动画画面缺少对象")?;
     Ok(json!({"passed":true,"reopened":run.reopen,"scene_id":draft.scene_id,"placement_id":PLATFORM,
-        "track":track,"duration_seconds":4.0,"playback":"ping_pong","auto_play":true,"translation":record.translation,
+        "track":track,"material":material,"duration_seconds":4.0,"playback":"ping_pong","auto_play":true,"translation":record.translation,
         "primary_clip_id":primary_id,"secondary_clip_id":secondary_id,
         "preview_translation":pose.translation(),"preview_rotation":pose.rotation().to_array(),
         "save_sequence":session.successful_save_sequence,"screenshot":"scene-motion.png",
@@ -1037,12 +1064,16 @@ pub fn inspect_saved_glb(path: &Path, id: &str) -> Result<Value, String> {
     let position = channel("translation").ok_or("主 GLB 没有目标对象的位置通道")?;
     let rotation = channel("rotation").ok_or("主 GLB 没有目标对象的旋转通道")?;
     let scale = channel("scale").ok_or("主 GLB 没有目标对象的缩放通道")?;
+    let material = saved.clip_extra(clip.source_index, feathrise_scene_content::SCENE_MOTION_MATERIAL_TRACKS_EXTRA)
+        .and_then(|tracks| tracks.get(id)).ok_or("主 GLB 没有目标对象的材质关键帧")?;
+    let material = serde_json::from_value(material.clone()).map_err(|error| error.to_string())?;
+    let material = material::saved_keys(&material)?;
     if scale.keys.len() != 2 || scale.keys[1].value.first().is_none_or(|value| (*value - END_SCALE_X).abs() > 0.025) {
         return Err("主 GLB 的两个缩放关键帧与视口手柄不一致".into());
     }
     if rotation.keys.iter().any(|key| key.value.len() != 4) { return Err("主 GLB 旋转通道未保存标准四元数".into()); }
     Ok(json!({"clip_name":clip.name,"position_keys":position.keys.len(),"rotation_keys":rotation.keys.len(),"scale_keys":scale.keys.len(),"auto_play":auto_play,
-        "primary_clip_id":primary_id,"secondary_clip_id":secondary_id,
+        "primary_clip_id":primary_id,"secondary_clip_id":secondary_id,"material":material,
         "position_times":position.keys.iter().map(|key|key.time).collect::<Vec<_>>(),
         "rotation_times":rotation.keys.iter().map(|key|key.time).collect::<Vec<_>>(),
         "end_position":position.keys.last().map(|key| &key.value),

@@ -4,15 +4,14 @@ use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::
 use bevy::{prelude::*, text::FontSourceTemplate};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction, metrics::FONT_CONTROL};
 
-use super::{EditorRightSidebarTab, EditorSidebarTab, SceneConfigPage, SceneEditorSidebarPage, SceneEditorSidebarState, FONT_PATH};
+use super::{EditorRightSidebarTab, EditorSidebarTab, SceneConfigPage, SceneEditorSidebarPage, SceneEditorSidebarState, SceneTreeOption, FONT_PATH};
 use crate::ui::scene_sidebar::{TREE_BRANCH_GAP, TREE_ICON_SIZE, load_tree_branch_images, sync_tree_branch_icon, tree_branch_button, tree_branch_fill, tree_row_icon_left};
 use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
 
 #[derive(Clone, Copy, Component)]
 pub(crate) enum SceneConfigAction {
     Toggle,
-    ToggleFollow,
-    ToggleCompact,
+    ToggleTree(SceneTreeOption),
     Select(SceneConfigPage),
 }
 
@@ -89,14 +88,9 @@ pub(crate) fn handle_scene_config_input(
     if let Some((action, _)) = clicks.iter().find(|(_, click)| click.is_clicked()) {
         match action {
             SceneConfigAction::Toggle => sidebar.scene_config_expanded = !sidebar.scene_config_expanded,
-            SceneConfigAction::ToggleFollow => {
+            SceneConfigAction::ToggleTree(option) => {
                 if scene_tree_tools_available(&editor, &authoring, media.as_deref(), workspace.as_deref(), launch.as_deref()) {
-                    sidebar.scene_tree_follow_selection = !sidebar.scene_tree_follow_selection;
-                }
-            }
-            SceneConfigAction::ToggleCompact => {
-                if scene_tree_tools_available(&editor, &authoring, media.as_deref(), workspace.as_deref(), launch.as_deref()) {
-                    sidebar.scene_tree_compact = !sidebar.scene_tree_compact;
+                    option.toggle(&mut sidebar.scene_tree);
                 }
             }
             SceneConfigAction::Select(page) if sidebar.scene_config_expanded &&
@@ -165,8 +159,7 @@ pub(crate) fn sync_scene_config_presentation(
             SceneConfigAction::Select(_) if !ready && glb.is_none() => BackgroundColor(colors::SLOT_BG),
             SceneConfigAction::Select(item) => BackgroundColor(super::sidebar_tab_background(*interaction, page == Some(*item))),
             SceneConfigAction::Toggle => BackgroundColor(super::sidebar_tab_background(*interaction, false)),
-            SceneConfigAction::ToggleFollow => BackgroundColor(super::sidebar_tab_background(*interaction, sidebar.scene_tree_follow_selection)),
-            SceneConfigAction::ToggleCompact => BackgroundColor(super::sidebar_tab_background(*interaction, sidebar.scene_tree_compact)),
+            SceneConfigAction::ToggleTree(option) => BackgroundColor(super::sidebar_tab_background(*interaction, option.enabled(sidebar.scene_tree))),
         };
         fill.set_if_neq(color);
     }
@@ -221,12 +214,12 @@ pub(crate) fn navigation() -> impl Scene {
                 Node { display: Display::None, flex_shrink: 0., column_gap: px(2), align_items: AlignItems::Center }
                 Children [
                     @tree_tool_button("跟随视口选择", TooltipAction::SceneTreeFollow, follow_icon())
-                        ~{SceneConfigAction::ToggleFollow}--
+                        ~{SceneConfigAction::ToggleTree(SceneTreeOption::FollowSelection)}--
                     @tree_tool_button("查找场景对象", TooltipAction::SceneTreeSearch, crate::ui::scene::tree_icon("icons/editor/tool_search.png"))
                         ~{feathrise_editor_ui::ButtonColors::new(colors::PANEL_BG_STRONG, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)}
                         super::scene_tree_search::OpenSceneTreeSearch--
                     @tree_tool_button("精简显示", TooltipAction::SceneTreeCompact, compact_icon())
-                        ~{SceneConfigAction::ToggleCompact}
+                        ~{SceneConfigAction::ToggleTree(SceneTreeOption::Compact)}
                 ]
             ]--
 

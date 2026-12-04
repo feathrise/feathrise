@@ -1,8 +1,9 @@
-//! 主场景 GLB 变换动画的作者投影，采样与标准通道使用原 GLB 动画合同。
+//! 主场景 GLB 动画的作者投影。变换通道沿用标准 GLB，材质曲线与游戏共用。
 
 use bevy::math::{EulerRot, Quat, Vec3};
 use feathrise_editor_animation_model::data::{AnimationDocument, Channel, Clip, Keyframe};
-use feathrise_scene_content::{ScenePlacementsAsset, authoring_io::bytes_hash};
+use feathrise_scene_content::{SceneMotionMaterialTrack, ScenePlacementsAsset, authoring_io::bytes_hash};
+pub use feathrise_scene_content::SceneMotionKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,6 +56,8 @@ struct EmptySceneAnimation {
     timing: SceneMotionTiming,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     regions: Vec<MotionRegion>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    feathrise_material_tracks: feathrise_scene_content::SceneMotionMaterialTracks,
 }
 
 /// 作者数据以主场景的局部米保存，进入与离开分别选择运行时播放指令。
@@ -83,12 +86,6 @@ impl Default for SceneMotionTiming {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct SceneMotionKey {
-    pub time: f32,
-    pub value: [f32; 3],
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneMotionCollider {
     pub center: [f32; 3],
@@ -104,6 +101,10 @@ pub struct SceneMotionTrack {
     /// 面板使用 XYZ 角度。GLB 关键帧和旋转插值使用标准单位四元数。
     pub rotation: Vec<SceneMotionKey>,
     pub scale: Vec<SceneMotionKey>,
+    pub material: SceneMotionMaterialTrack,
+    /// 作者通道树的静态能力，读入时根据摆放类型获得。
+    #[serde(skip)]
+    pub(crate) supports_material: bool,
     pub collider: Option<SceneMotionCollider>,
 }
 
@@ -118,7 +119,11 @@ impl SceneMotionTrack {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.position.is_empty() && self.rotation.is_empty() && self.scale.is_empty()
+        !self.has_transform_keys() && self.material.is_empty()
+    }
+
+    pub(crate) fn has_transform_keys(&self) -> bool {
+        !(self.position.is_empty() && self.rotation.is_empty() && self.scale.is_empty())
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -137,7 +142,7 @@ impl SceneMotionTrack {
         {
             return Err("动画关键帧或碰撞数据无效".into());
         }
-        Ok(())
+        self.material.validate()
     }
 
     pub(crate) fn sample(&self, time: f64, base_position: [f32; 3], base_rotation: [f32; 3], base_scale: [f32; 3])

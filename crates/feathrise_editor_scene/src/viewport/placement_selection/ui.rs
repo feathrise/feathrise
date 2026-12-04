@@ -1,6 +1,5 @@
 //! 当前Scene0网格中央视口徽标的固定节点创建与增量文案同步。
 
-use bevy::gltf::GltfMeshName; // 徽标查询显式排除世界primitive，证明Visibility访问互斥。
 use bevy::picking::Pickable; // 徽标必须完整穿透指针给下方ViewportNode。
 use bevy::prelude::*; // UI节点、文本、颜色、字体和ECS查询。
 use bevy::ui::FocusPolicy; // 徽标不参与现有Interaction焦点命中。
@@ -9,12 +8,12 @@ use crate::ui::theme as colors; // 复用水墨底色、铜金边和数值文字
 use super::SelectedPlacementViewportState; // 文案签名缓存归属于统一选择资源。
 use crate::components::{
     SceneEditorSelectedPlacementBadge, SceneEditorSelectedPlacementBadgeText,
-    SceneEditorSelectedPlacementHighlight, SceneEditorViewport,
+    SceneEditorViewport,
 }; // 固定结构使用marker而不依赖中文Name查询。
 
 const SELECTION_FONT_PATH: &str = "fonts/open_source/noto_sans/cjk/NotoSansCJKsc-VF.otf"; // 与F12其余中文作者文字共享字体。
 
-/// 为中央ViewportNode创建紧凑身份徽标；世界高亮材质在首次真实选择时惰性创建。
+/// 为中央ViewportNode创建紧凑身份徽标。
 pub(crate) fn setup_selected_placement_badge(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -60,7 +59,7 @@ pub(crate) fn setup_selected_placement_badge(
                     font_size: 11.0.into(), // 与静水身份徽标保持同一信息层级。
                     ..default()
                 },
-                TextColor(colors::TEXT_VALUE), // 低饱和淡青绿与精确网格覆盖呼应。
+                TextColor(colors::TEXT_VALUE),
                 Pickable::IGNORE,              // 子文字也不接管指针。
             ));
     });
@@ -71,14 +70,7 @@ pub(super) fn sync_badge(
     visible: bool,
     desired_text: Option<String>,
     state: &mut SelectedPlacementViewportState,
-    badges: &mut Query<
-        &mut Visibility,
-        (
-            With<SceneEditorSelectedPlacementBadge>,
-            Without<SceneEditorSelectedPlacementHighlight>,
-            Without<GltfMeshName>,
-        ),
-    >, // 与生产系统保持同一互斥过滤契约，避免未来退化成B0001。
+    badges: &mut Query<&mut Visibility, With<SceneEditorSelectedPlacementBadge>>,
     texts: &mut Query<&mut Text, With<SceneEditorSelectedPlacementBadgeText>>,
 ) {
     if let Ok(mut visibility) = badges.single_mut() {

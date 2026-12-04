@@ -128,13 +128,16 @@ pub(super) fn controls(
 
 fn action_label(action: Action, state: &PanelState, locale: EditorLocale) -> Cow<'static, str> {
     use Action::*;
+    if let Some((glyph, _)) = action.icon() {
+        return if action == Play && state.playing { "‖" } else { glyph }.into();
+    }
     let label = match action {
-        First => "首帧", PreviousFrame => "前帧", Play if state.playing => "暂停", Play => "播放",
-        NextFrame => "后帧", Last => "末帧", PlaybackMode => state.playback_mode,
+        PlaybackMode => state.playback_mode,
         Fps => return format!("{} fps", state.fps).into(), Speed => return format!("{}×", state.speed).into(),
-        PreviousPage => "前通道", NextPage => "后通道", Fit => "适配", ZoomIn => "＋", ZoomOut => "－",
+        PreviousPage => "前通道", NextPage => "后通道", Fit => "适配",
         PreviousKey => "前键", NextKey => "后键", InsertKey => "插入关键帧", DeleteKeys => "删除关键帧",
         Copy => "复制", Paste => "粘贴", Undo => "撤销", Redo => "重做",
+        First | PreviousFrame | Play | NextFrame | Last | ZoomIn | ZoomOut => unreachable!("图标按钮已处理"),
     };
     locale.editor_label(label).into()
 }

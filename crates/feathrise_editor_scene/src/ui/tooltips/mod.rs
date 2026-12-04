@@ -19,7 +19,7 @@ pub(crate) fn install(app: &mut App) {
     app.init_resource::<resources::EditorTooltipState>()
         .add_systems(
             PostUpdate,
-            (systems::setup_header_targets, systems::sync_tooltip)
+            (systems::setup_control_targets, systems::sync_tooltip)
                 .chain()
                 .before(bevy::ui::UiSystems::Prepare)
                 .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),

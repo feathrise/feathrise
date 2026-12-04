@@ -1,4 +1,4 @@
-//! 场景动画使用公共时间轴，可选轨道插键。位置和旋转数值由对象属性栏编辑。
+//! 场景动画使用公共时间轴，当前帧的变换与材质由对象属性栏编辑。
 
 use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, InteractionDisabled}};
 use feathrise_editor_ui::{
@@ -10,7 +10,7 @@ use feathrise_scene_content::SceneId;
 use crate::{
     authoring::{EditorAuthoringSession, scene_motion::{SceneMotionPlayback, SceneMotionTrack}},
     resources::SceneEditorState,
-    ui::scene::FONT_PATH,
+    ui::{scene::FONT_PATH, tooltips::{EditorTooltipTarget, TooltipAction}},
 };
 use super::{Channel, Context, SceneMotionButton, SceneMotionField, Workbench, keys, overview, preview, tree};
 
@@ -102,10 +102,14 @@ pub(in crate::ui) fn workbench() -> impl Scene {
     use SceneMotionButton::*;
     let header = bsn! {
         @row() Children [
-            ~{Caption::Subject} @label("场景动画", colors::TEXT_PRIMARY)--
+            ~{Caption::Subject} @label("场景动画", colors::TEXT_PRIMARY)
+                TextLayout::no_wrap() Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }--
+            ~{Panel::Options} ~{Caption::Pending} @label("", colors::TEXT_ACCENT)--
             ~{Panel::Create} @button(Add, "新建动画")--
-            ~{Panel::Options} @button(ResetPose, "还原当前帧")-- @button(Close, "关闭动画")--
-            ~{Panel::Options} ~{Caption::Pending} @label("", colors::TEXT_ACCENT)
+            ~{Panel::Options} @button(ResetPose, "还原当前帧")--
+            @button_shell(Close) Node { width: px(26), padding: UiRect::ZERO }
+                ~{EditorTooltipTarget(TooltipAction::TimelineControl("关闭动画"))}
+                Children [@label("×", colors::TEXT_PRIMARY)]
         ]
     };
     let tools = bsn! {
@@ -208,12 +212,12 @@ pub(super) fn project(
     for binding in view.bindings() {
         let id = binding.id(&context, &session);
         let record = context.placement(&session, &binding.placement);
-        let selectable = record.is_some_and(Context::can_target);
+        let selectable = record.is_some_and(|record| Context::can_target(record)
+            && binding.channel.is_none_or(|channel| channel.supported_by(record)));
         let selected = selected.is_some_and(|(_, current)| current.id == binding.placement)
             && binding.channel.is_none_or(|c| workbench.keys_channel(c));
-        let label = binding.channel.map_or_else(|| record.map_or(binding.placement.as_str(), overview::name).to_owned(), |channel| {
-            timeline::channel_caption(match channel { Channel::Position => "translation", Channel::Rotation => "rotation", Channel::Scale => "scale" })
-        });
+        let label = binding.channel.map_or_else(|| record.map_or(binding.placement.as_str(), overview::name).to_owned(),
+            |channel| timeline::channel_caption(channel.path()));
         let keys = binding.channel.zip(motion.shared_track(&binding.placement)).map(|(channel, track)|
             Arc::new(SceneKeys { track, channel, selection: workbench.keys.clone() }) as Arc<dyn PanelKeys>);
         panel.rows.push(PanelRow { id, label, selected, selectable, expanded: binding.channel.is_none().then_some(binding.expanded), keys });
@@ -221,7 +225,8 @@ pub(super) fn project(
     use Action::*;
     let seek = panel.can_seek;
     let edit = panel.editable;
-    let can_insert = selected.is_some_and(|(scene, record)| workbench.can_pose(scene, &record.id)) && workbench.has_keying_tracks();
+    let can_insert = selected.is_some_and(|(scene, record)|
+        workbench.can_pose(scene, &record.id) && workbench.has_keying_tracks(record));
     let chosen = !workbench.keys.is_empty();
     let paste = workbench.clipboard.as_ref().is_some_and(|c| Arc::ptr_eq(&c.source, &motion.source));
     let keyed = selected.and_then(|(_, record)| motion.get(&record.id)).is_some_and(|track|
@@ -256,7 +261,9 @@ fn sync(
     let editing = opened && context.can_edit(&editor, &session) && !state.editing_keys();
     let can_pose = editing && selected.is_some_and(|(scene, record)| state.can_pose(scene, &record.id));
     let can_add = editing && motion.is_some_and(|motion| motion.available()) && !created;
-    let dirty_pose = state.draft.position.is_some() || state.draft.rotation.is_some() || state.draft.scale.is_some();
+    let dirty_transform = state.draft.position.is_some() || state.draft.rotation.is_some() || state.draft.scale.is_some();
+    let dirty_material = !state.draft.material.is_empty();
+    let dirty_pose = dirty_transform || dirty_material;
     for (mut node, panel) in &mut panels {
         if matches!(panel, Panel::Workbench) && let Ok(parent) = parent.single() { node.height = px(dock.height(parent.size().y * parent.inverse_scale_factor())); }
         let visible = match panel { Panel::Entry => show_entry, Panel::CopyId => selected_clip.is_some(), Panel::Workbench => opened, Panel::Create => opened && !created, Panel::Options => created };
@@ -305,6 +312,8 @@ fn sync(
         let value = match caption {
             Caption::Subject => clip_name.to_owned(),
             Caption::AutoPlay => if timing.auto_play { "自动播放" } else { "手动播放" }.into(),
+            Caption::Pending if dirty_material && dirty_transform => "变换与材质待插帧".into(),
+            Caption::Pending if dirty_material => "材质待插帧".into(),
             Caption::Pending if state.draft.scale.is_some() => "变换待插帧".into(),
             Caption::Pending => match (state.draft.position.is_some(), state.draft.rotation.is_some()) {
                 (true, true) => "位置和旋转待插帧", (true, false) => "位置待插帧",

@@ -1,4 +1,4 @@
-//! 视口、构建方式、Debug/Release 和工程特性只读写当前工程的 .feathrise/launch.json。
+//! 工程的视口、构建、导出和场景树设置读写同一个 .feathrise/launch.json。
 //! 最多一个后台写入和一份最新选择；只有成功回执才能更新磁盘身份，失败保留最后有效文件。
 
 use super::{ViewportMode, ViewportModeState};
@@ -6,6 +6,7 @@ use crate::user_preferences::{publish_checked, read_optional};
 use crate::{native_play::{ProjectBuildBackend, ProjectBuildFeatures}, project::{Project, ProjectContext}};
 use crate::project_export::types::ExportOptions;
 use feathrise_editor_core::{ProjectBuildProfile, ProjectLaunchSettings};
+use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeSettings};
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,11 @@ struct Stored {
     default_features: Option<bool>,
     #[serde(default)]
     export: ExportOptions,
+    #[serde(default, skip_serializing_if = "scene_tree_default")]
+    scene_tree: SceneTreeSettings,
 }
+
+fn scene_tree_default(value: &SceneTreeSettings) -> bool { *value == SceneTreeSettings::default() }
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Selection {
@@ -36,6 +41,7 @@ struct Selection {
     backend: ProjectBuildBackend,
     features: ProjectBuildFeatures,
     export: ExportOptions,
+    scene_tree: SceneTreeSettings,
 }
 
 struct Store {
@@ -61,6 +67,7 @@ impl Store {
             backend: stored.backend,
             features: ProjectBuildFeatures::new(stored.default_features.unwrap_or(true), stored.features),
             export: stored.export,
+            scene_tree: stored.scene_tree,
         };
         Ok(Some((selection, bytes)))
     }
@@ -95,6 +102,7 @@ impl Store {
             features: selection.features.names().to_vec(),
             default_features: (!selection.features.default_enabled()).then_some(false),
             export: selection.export.clone(),
+            scene_tree: selection.scene_tree,
         })
         .map_err(|error| error.to_string())?;
         bytes.push(b'\n');
@@ -224,10 +232,12 @@ pub(super) fn install(app: &mut App, project: &Project) -> Completion {
     .insert_resource(selection.features)
     .insert_resource(selection.export.clone())
     .init_resource::<ProjectLaunchSettings>()
+    .init_resource::<SceneEditorSidebarState>()
     .insert_non_send(Runtime(Rc::clone(&state)))
     .add_systems(Last, capture_and_poll);
     // 先于代码监听和首次工程预览恢复，让第一次构建直接采用工程保存的配置。
     app.world_mut().resource_mut::<ProjectLaunchSettings>().profile = selection.profile;
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().scene_tree = selection.scene_tree;
     if !selection.export.destination.is_empty()
         && let Some(mut export) = app.world_mut().get_resource_mut::<crate::project_export::resources::ExportState>() {
         export.destination = selection.export.destination;
@@ -237,13 +247,15 @@ pub(super) fn install(app: &mut App, project: &Project) -> Completion {
 
 fn capture_and_poll(mut mode: ResMut<ViewportModeState>, launch: Res<ProjectLaunchSettings>,
     backend: Res<ProjectBuildBackend>, features: Res<ProjectBuildFeatures>, runtime: NonSend<Runtime>,
-    mut export: ResMut<ExportOptions>, export_state: Option<Res<crate::project_export::resources::ExportState>>) {
+    mut export: ResMut<ExportOptions>, export_state: Option<Res<crate::project_export::resources::ExportState>>,
+    sidebar: Res<SceneEditorSidebarState>) {
     if let Some(export_state) = export_state { export.destination.clone_from(&export_state.destination); }
     let mut state = runtime.0.borrow_mut();
-    state.capture(Selection { mode: mode.selected, profile: launch.profile, backend: *backend, features: features.clone(), export: export.clone() });
+    state.capture(Selection { mode: mode.selected, profile: launch.profile, backend: *backend, features: features.clone(),
+        export: export.clone(), scene_tree: sidebar.scene_tree });
     state.advance();
     if let Some(error) = state.error() {
-        let message = format!("工程启动配置尚未保存：{error}");
+        let message = format!("工程配置尚未保存：{error}");
         if mode.status != message {
             mode.status = message;
         }
@@ -261,6 +273,7 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
         profile: world.resource::<ProjectLaunchSettings>().profile,
         backend: *world.resource::<ProjectBuildBackend>(),
         features: ProjectBuildFeatures::selected(world),
+        scene_tree: world.resource::<SceneEditorSidebarState>().scene_tree,
         export: world.get_resource::<ExportOptions>().cloned().map(|mut options| {
             if let Some(export) = world.get_resource::<crate::project_export::resources::ExportState>() {
                 options.destination.clone_from(&export.destination);
@@ -275,7 +288,7 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
     if state.dirty()
         && let Some(error) = state.error()
     {
-        return Err(format!("工程启动配置未保存：{error}"));
+        return Err(format!("工程配置未保存：{error}"));
     }
     Ok(!state.dirty() && state.job.is_none())
 }

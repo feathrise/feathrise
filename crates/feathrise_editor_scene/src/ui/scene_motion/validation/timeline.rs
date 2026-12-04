@@ -27,16 +27,20 @@ use super::super::{controls, tree::SceneTimeline};
 
 const MODEL: &str = "motions.glb";
 const SCREENSHOT: &str = "scene-timeline-shared.png";
+const PLATFORM_ROWS: usize = 1 + Channel::COUNT;
+const OPEN_ROWS: usize = PLATFORM_ROWS + 4;
+const MODEL_FOLDED_ROWS: usize = PLATFORM_ROWS + 1;
 
 #[derive(Clone, Copy, Debug, Default)]
 enum Step {
     #[default] SelectOther, AwaitOther,
     AimShrink, PressShrink, MoveShrink, ReleaseShrink, Shrunk,
-    Point, Scroll, Scrolled, ScrollToGroup, CollapseGroup, GroupCollapsed, ControlDown, Zoom, Zoomed,
+    Point, Scroll, Scrolled, CollapseGroup, GroupCollapsed, ControlDown, Zoom, Zoomed,
     FastAway, FastBatch, FastVerify, FastSettled,
     SceneViewport, CaptureSceneViewport, AwaitSceneViewport, RevealAsset, AimCapture, PressCapture, ReleaseCapture,
     OpenAsset, AssetOpened, AssetTree, AssetViewport, CaptureAssetViewport, AwaitAssetViewport, AssetDockSwitch, ReturnScene, Returned,
     ExpandGroup, GroupExpanded, Fit, Fitted, AimExpand, PressExpand, MoveExpand, ReleaseExpand, Expanded,
+    FoldPlatform, FoldModel, BothFolded, UnfoldModel, BothUnfolded,
     Capture, AwaitCapture, RestoreTree, SelectPlatform, KeyGestures, Restored,
 }
 
@@ -196,6 +200,12 @@ pub(super) fn reveal_row(world: &mut World, placement: &str, channel: Option<Cha
     Ok(None)
 }
 
+fn reveal_disclosure(world: &mut World, placement: &str, expanded: bool) -> Result<Option<Entity>, String> {
+    if reveal_row(world, placement, None)?.is_none() { return Ok(None); }
+    Ok(super::super::tree::disclosure_for_validation(world, placement)
+        .filter(|(_, current)| *current == expanded).map(|(entity, _)| entity))
+}
+
 pub(super) fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
     let mut check = std::mem::take(&mut run.timeline);
     let result = check.advance(world, run);
@@ -231,8 +241,12 @@ impl Check {
             AwaitOther => {
                 let selected = world.resource::<EditorGltfBrowserState>().selected_placement_id.as_deref() == Some(REFERENCED_MODEL);
                 let timeline = world.resource::<SceneTimeline>();
-                // 已插帧电梯和当前未插帧模型提供八条真实行，不额外改写夹具数据。
-                if selected && timeline.len() == 8 && layout(world).is_some() { self.step = AimShrink; }
+                // 电梯有五条可编辑通道，外部 GLB 摆放保留三个变换通道。
+                if selected && timeline.len() == OPEN_ROWS && layout(world).is_some()
+                    && reveal_row(world, PLATFORM, None)?.is_some()
+                {
+                    self.step = AimShrink;
+                }
             }
             AimShrink | AimExpand => {
                 if world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(None); }
@@ -289,7 +303,7 @@ impl Check {
                     return Err("场景分帧缩小后，松开鼠标没有保留高度".into());
                 }
                 let view = world.resource::<SceneTimeline>().viewport;
-                if layout.rows == 0 || view.page_size == 0 || view.page_size >= 8 { return Ok(None); }
+                if layout.rows == 0 || view.page_size == 0 || view.page_size >= OPEN_ROWS { return Ok(None); }
                 self.small = Some(layout);
                 self.start_span = view.span;
                 self.scroll_before = world.get::<ScrollPosition>(layout.scroller).ok_or("通道缺少滚动位置")?.y;
@@ -307,7 +321,7 @@ impl Check {
                 let Some(layout) = layout(world) else { return Ok(None); };
                 let view = world.resource::<SceneTimeline>().viewport;
                 let scroll = world.get::<ScrollPosition>(layout.scroller).ok_or("通道缺少滚动位置")?.y;
-                if view.page == 0 || scroll <= self.scroll_before || view.page + view.page_size < 8 { return Ok(None); }
+                if view.page == 0 || scroll <= self.scroll_before || view.page + view.page_size < OPEN_ROWS { return Ok(None); }
                 let Some((last, _)) = super::super::tree::row_for_validation(world, REFERENCED_MODEL, Some(Channel::Scale)) else {
                     return Ok(None);
                 };
@@ -318,19 +332,14 @@ impl Check {
                 { return Err("普通滚轮应只滚动通道，播放栏、帧尺和时间范围应保持".into()); }
                 self.scrolled_page = view.page;
                 self.scroll_after = scroll;
-                self.step = ScrollToGroup;
+                self.step = CollapseGroup;
             }
-            ScrollToGroup => { wheel(world, window, 1.0); self.step = CollapseGroup; }
             CollapseGroup => {
-                let Some(layout) = layout(world) else { return Ok(None); };
-                let Some((group, expanded)) = super::super::tree::disclosure_for_validation(world, REFERENCED_MODEL) else {
-                    return Ok(None);
-                };
-                if !expanded || !inside_scroller(world, group, layout.scroller) { return Ok(None); }
-                if click(world, run, Some(group))? { self.step = GroupCollapsed; }
+                let arrow = reveal_disclosure(world, REFERENCED_MODEL, true)?;
+                if click(world, run, arrow)? { self.step = GroupCollapsed; }
             }
             GroupCollapsed => {
-                if world.resource::<SceneTimeline>().len() != 5
+                if world.resource::<SceneTimeline>().len() != MODEL_FOLDED_ROWS
                     || super::super::tree::row_for_validation(world, REFERENCED_MODEL, None).is_none_or(|(_, expanded)| expanded)
                 { return Ok(None); }
                 self.step = ControlDown;
@@ -479,7 +488,8 @@ impl Check {
                 if click(world, run, tab)? { self.step = Returned; }
             }
             Returned => {
-                if !current_scene_timeline(world) || layout(world).is_none() || world.resource::<SceneTimeline>().len() != 5 { return Ok(None); }
+                if !current_scene_timeline(world) || layout(world).is_none()
+                    || world.resource::<SceneTimeline>().len() != MODEL_FOLDED_ROWS { return Ok(None); }
                 if !self.dock_switch.scene_retained(world) { return Err("切回场景时三维视口观察状态发生变化".into()); }
                 let view = world.resource::<SceneTimeline>().viewport;
                 let saved = self.saved_view.ok_or("缺少切换前视区")?;
@@ -495,7 +505,7 @@ impl Check {
                 if click(world, run, group)? { self.step = GroupExpanded; }
             }
             GroupExpanded => {
-                if world.resource::<SceneTimeline>().len() == 8
+                if world.resource::<SceneTimeline>().len() == OPEN_ROWS
                     && super::super::tree::row_for_validation(world, REFERENCED_MODEL, None).is_some_and(|(_, expanded)| expanded)
                 { self.step = Fit; }
             }
@@ -515,6 +525,32 @@ impl Check {
                 let small = self.small.ok_or("缺少缩小布局")?;
                 if layout.rows <= small.rows { return Ok(None); }
                 self.large = Some(layout);
+                self.step = FoldPlatform;
+            }
+            FoldPlatform => {
+                let arrow = reveal_disclosure(world, PLATFORM, true)?;
+                if click(world, run, arrow)? { self.step = FoldModel; }
+            }
+            FoldModel => {
+                if world.resource::<SceneTimeline>().len() != OPEN_ROWS - Channel::COUNT { return Ok(None); }
+                let arrow = reveal_disclosure(world, REFERENCED_MODEL, true)?;
+                if click(world, run, arrow)? { self.step = BothFolded; }
+            }
+            BothFolded => {
+                if world.resource::<SceneTimeline>().len() != 2 { return Ok(None); }
+                let arrow = reveal_disclosure(world, PLATFORM, false)?;
+                if click(world, run, arrow)? { self.step = UnfoldModel; }
+            }
+            UnfoldModel => {
+                if world.resource::<SceneTimeline>().len() != MODEL_FOLDED_ROWS { return Ok(None); }
+                let arrow = reveal_disclosure(world, REFERENCED_MODEL, false)?;
+                if click(world, run, arrow)? { self.step = BothUnfolded; }
+            }
+            BothUnfolded => {
+                if world.resource::<SceneTimeline>().len() != OPEN_ROWS { return Ok(None); }
+                if !at_frame(world, PEAK_FRAME) || world.resource::<Workbench>().clip_id != self.clip {
+                    return Err("连续折叠和展开两个对象组后未保留片段与播放头".into());
+                }
                 self.step = Capture;
             }
             Capture => { request_screenshot(world, run.directory.join(SCREENSHOT)); self.step = AwaitCapture; }
@@ -554,7 +590,7 @@ impl Check {
                         "after_release":self.capture_after_release,"window_scale":self.capture_window_scale,
                         "pointer_inputs_logical":self.capture_events.iter().map(|(action, position)|
                             json!({"action":format!("{action:?}"),"position":[position.x,position.y]})).collect::<Vec<_>>()},
-                    "group_state_retained":true,"key_gestures":self.key_gestures.report(),
+                    "group_state_retained":true,"consecutive_group_folds":true,"key_gestures":self.key_gestures.report(),
                     "shared_scene_tree":self.asset_tree.report(),
                     "shared_viewport":{"asset_without_active_scene":true,"shared_canvas_camera":true,
                         "scene_controls":true,"asset_controls":true,"asset_sidebar_and_center_retained":true,

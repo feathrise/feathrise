@@ -1,7 +1,7 @@
 //! 同一播放头驱动场景中的已插帧对象。预览会在切页时按原根身份还原临时变换。
 
 use bevy::prelude::*;
-use feathrise_scene::ScenePlacementInstance;
+use feathrise_scene::{SceneMotionMaterialOverrides, ScenePlacementInstance};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord};
 use crate::{
     authoring::{EditorAuthoringSession, placement_pose::placement_rotation, scene_motion::{SceneMotionCollider, SceneMotionPlayback, SceneMotionTrack}},
@@ -17,6 +17,7 @@ pub(super) struct PreviewPose {
     parent: Option<Entity>,
     source: Transform,
     applied: Transform,
+    material: bool,
 }
 
 type Roots<'w, 's> = Query<'w, 's, (
@@ -25,7 +26,8 @@ type Roots<'w, 's> = Query<'w, 's, (
 )>;
 
 impl PreviewPose {
-    fn restore(self, roots: &mut Roots) {
+    fn restore(self, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides) {
+        if self.material { materials.apply(self.entity, default()); }
         if let Ok((_, mut transform, parent, _)) = roots.get_mut(self.entity)
             && parent.map(ChildOf::parent) == self.parent
         {
@@ -82,13 +84,17 @@ fn sample(track: Option<&SceneMotionTrack>, seconds: f64, record: &ScenePlacemen
     let base = SceneAnimationFramePose::base(record);
     let Some(track) = track else { return base; };
     let (translation, rotation_degrees, scale) = track.sample(seconds, base.translation, base.rotation_degrees, base.scale);
-    SceneAnimationFramePose { translation, rotation_degrees, scale }
+    SceneAnimationFramePose {
+        translation, rotation_degrees, scale,
+        material: if base.base_material.is_empty() { default() } else { track.material.sample(seconds) },
+        ..base
+    }
 }
 
 fn publish(
     record: &ScenePlacementRecord, scene: &SceneId, pose: SceneAnimationFramePose,
     session: &EditorAuthoringSession, index: &PlacementInstanceIndex, roots: &mut Roots,
-    state: &mut Workbench,
+    state: &mut Workbench, materials: &mut SceneMotionMaterialOverrides,
 ) -> Option<PreviewPose> {
     let root = session.placement_previews.get(&record.id).copied().into_iter()
         .chain(index.roots_for(scene, &record.id).iter().copied()).find(|&entity| roots.get(entity).is_ok_and(
@@ -117,7 +123,8 @@ fn publish(
     if transform.translation != applied.translation { transform.translation = applied.translation; }
     if transform.rotation != applied.rotation { transform.rotation = applied.rotation; }
     if transform.scale != applied.scale { transform.scale = applied.scale; }
-    let pose = PreviewPose { entity: root, parent, source, applied };
+    materials.apply(root, pose.material);
+    let pose = PreviewPose { entity: root, parent, source, applied, material: !pose.material.is_empty() };
     state.current_previews.insert(root, pose);
     Some(pose)
 }
@@ -125,7 +132,7 @@ fn publish(
 pub(super) fn apply(
     context: Context, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
     mut workbench: ResMut<Workbench>, time: Res<Time<Real>>, index: Res<PlacementInstanceIndex>,
-    mut roots: Roots,
+    mut roots: Roots, mut materials: SceneMotionMaterialOverrides,
 ) {
     let scene = context.scene(&editor, &session).filter(|scene| workbench.scene.as_ref() == Some(*scene));
     let Some((scene, motion)) = scene.and_then(|scene| Some((scene, &session.draft.as_ref()?.motion)))
@@ -140,7 +147,7 @@ pub(super) fn apply(
                     && workbench.clip_id.as_deref() == draft.motion.active_clip_id()
             });
         if !resumable { workbench.close(); }
-        for (_, pose) in workbench.previews.drain() { pose.restore(&mut roots); }
+        for (_, pose) in workbench.previews.drain() { pose.restore(&mut roots, &mut materials); }
         workbench.pose = None;
         return;
     };
@@ -165,13 +172,13 @@ pub(super) fn apply(
         if track.is_empty() || selected_id == Some(track.placement_id.as_str()) { continue; }
         let Some(record) = context.placement(&session, &track.placement_id) else { continue; };
         let pose = sample(Some(track), workbench.seconds, record);
-        publish(record, scene, pose, &session, &index, &mut roots, &mut workbench);
+        publish(record, scene, pose, &session, &index, &mut roots, &mut workbench, &mut materials);
     }
     workbench.pose = selected.and_then(|record| {
         let pose = context.moving.animation_pose(scene, &record.id).or_else(|| workbench.pose_for(record, scene))?;
-        publish(record, scene, pose, &session, &index, &mut roots, &mut workbench)
+        publish(record, scene, pose, &session, &index, &mut roots, &mut workbench, &mut materials)
     });
-    for (_, pose) in workbench.previews.drain() { pose.restore(&mut roots); }
+    for (_, pose) in workbench.previews.drain() { pose.restore(&mut roots, &mut materials); }
     let state = &mut *workbench;
     std::mem::swap(&mut state.previews, &mut state.current_previews);
 }
@@ -208,7 +215,7 @@ mod tests {
         workbench.elapsed = 1.0;
         workbench.draft.position = Some([7.0, 8.0, 9.0]);
         std::sync::Arc::make_mut(&mut workbench.keys).insert(record.id.clone(), feathrise_editor_animation_model::types::KeySelection::single(0, 0.5));
-        workbench.keying_tracks.0 = [false, false, true];
+        workbench.keying_tracks.0 = [false, false, true, false, false];
 
         let mut app = App::new();
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
@@ -245,7 +252,7 @@ mod tests {
         assert_eq!(workbench.elapsed, 1.0);
         assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
         assert!(workbench.keys.get("move-test").is_some_and(|keys| keys.contains(0, 0.5)));
-        assert_eq!(workbench.keying_tracks.0, [false, false, true]);
+        assert_eq!(workbench.keying_tracks.0, [false, false, true, false, false]);
         assert!(workbench.previews.is_empty() && workbench.pose.is_none());
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
 

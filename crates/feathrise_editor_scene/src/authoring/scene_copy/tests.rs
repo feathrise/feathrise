@@ -170,7 +170,7 @@ fn full_scene_copy_keeps_motion_binary_and_reuses_only_project_assets() {
             SceneMotionKey { time: 0.0, value: [0.0; 3] },
             SceneMotionKey { time: 1.0, value: [1.0, 0.0, 0.0] },
         ],
-        rotation: Vec::new(), scale: Vec::new(), collider: None,
+        rotation: Vec::new(), scale: Vec::new(), material: Default::default(), supports_material: false, collider: None,
     }));
     let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
     fixture.write(&scene_file, &bytes);

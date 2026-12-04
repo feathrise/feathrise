@@ -29,7 +29,7 @@ fn lane_point(world: &mut World, channel: Channel, time: f32) -> Option<(Entity,
     let button = *world.get::<RowButton>(caption)?;
     let panel = world.query::<(&Host, &PanelState)>().iter(world).find(|(host, _)| **host == Host::Scene)?.1;
     let row = panel.rows.get(button.slot)?;
-    if panel.row_count != 4 || !panel.editable || !row.selectable || Some(row.id) != button.row { return None; }
+    if panel.row_count != PLATFORM_ROWS || !panel.editable || !row.selectable || Some(row.id) != button.row { return None; }
     let view = panel.viewport;
     world.query::<(Entity, &Host, &Lane, &UiGlobalTransform, &ComputedNode, &InheritedVisibility)>().iter(world)
         .find_map(|(entity, host, lane, transform, node, visible)| {
@@ -81,8 +81,8 @@ impl Check {
         self.observe(world);
         match self.step {
             AimBox => {
-                // 从未插帧的探针切回电梯后，树索引异步从八行恢复成四行。等待当前行池完成绑定。
-                if world.resource::<SceneTimeline>().len() != 4 || world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(false); }
+                // 切回电梯后等未插帧模型从通道树移除，且行池绑定到电梯的完整通道。
+                if world.resource::<SceneTimeline>().len() != PLATFORM_ROWS || world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked() { return Ok(false); }
                 let Some((_, point)) = lane_point(world, Channel::Position, 0.25) else { return Ok(false); };
                 let Some((_, end)) = lane_point(world, Channel::Rotation, 0.75) else { return Ok(false); };
                 self.pointer.clear(world.resource::<Messages<PointerInput>>());

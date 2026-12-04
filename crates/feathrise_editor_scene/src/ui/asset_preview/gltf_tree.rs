@@ -615,7 +615,7 @@ fn update(
             world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(obsolete);
         });
     }
-    if let Some((_, Ok(tree))) = state.complete.as_mut() && tree.set_compact(sidebar.scene_tree_compact) {
+    if let Some((_, Ok(tree))) = state.complete.as_mut() && tree.set_compact(sidebar.scene_tree.compact) {
         // 显示序号已经改变，旧行池事件和未完成的范围选区不能换绑到新行。
         state.revision = state.revision.wrapping_add(1);
         state.queued_toggles.clear();
@@ -663,7 +663,7 @@ impl TreeView<'_> {
     }
     pub(crate) fn state(&self) -> Option<&TreeState> { self.state.as_deref() }
     pub(crate) fn follows_selection(&self) -> bool {
-        self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree_follow_selection)
+        self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree.follow_selection)
     }
 
     pub(crate) fn menu_active(&self, editor: &SceneEditorState) -> bool {
@@ -742,7 +742,7 @@ impl TreeView<'_> {
             .then_some((source, rows))
     }
     pub(crate) fn revision(&self) -> u64 { self.state().map_or(0, |state| state.revision) }
-    pub(crate) fn compact(&self) -> bool { self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree_compact) }
+    pub(crate) fn compact(&self) -> bool { self.sidebar.as_ref().is_some_and(|sidebar| sidebar.scene_tree.compact) }
     pub(crate) fn scroll_revision(&self) -> u64 { self.state().map_or(0, |state| state.scroll_revision) }
     pub(crate) fn collapsed(&self) -> bool { self.state().is_some_and(|state| state.root_collapsed) }
 

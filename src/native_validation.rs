@@ -1024,7 +1024,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     let original = fs::read(&source).map_err(|error| error.to_string())?;
     let before = fs::read(&scene).map_err(|error| error.to_string())?;
     let output = work.join("editor-1");
-    let (_, observed) = save_scene_tree(root, target, &output, control, "follow")?;
+    let (project, observed) = save_scene_tree(root, target, &output, control, "follow")?;
     let proof = &observed["author_save"]["scene_tree"]["startup"]["follow"];
     if ["off_did_not_expand", "parents_expanded_and_scrolled", "off_preserved_scroll",
         "magnifier_opened", "ctrl_f_opened_same_dialog"].into_iter().any(|key| proof[key] != true)
@@ -1037,6 +1037,17 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     { return Err(format!("场景树全隐、复显或独显缺少原窗口回执：{eyes}")); }
     if proof["asset"]["scene0_eye"] != true || proof["asset"]["search_selected_node"] != "CoordinateParent" {
         return Err(format!("普通 GLB 缺少公共树查找、眼睛或正式网格显隐回执：{}", proof["asset"]));
+    }
+    let expected_settings = json!({"follow_selection": true, "compact": true});
+    if proof["scene_tree_settings"] != expected_settings {
+        return Err(format!("原窗口未通过实际按钮开启两项场景树设置：{}", proof["scene_tree_settings"]));
+    }
+    // 首窗退出后独立回读工程偏好；场景作者保存回执不能证明这两项设置已经落盘。
+    let launch_path = project.context.checked_launch_settings_file()?;
+    let launch_bytes = fs::read(&launch_path).map_err(|error| format!("无法读取夹具工程启动配置：{error}"))?;
+    let launch: Value = serde_json::from_slice(&launch_bytes).map_err(|error| error.to_string())?;
+    if launch["format"] != 1 || launch["scene_tree"] != expected_settings {
+        return Err(format!("夹具工程启动配置里的场景树设置不符：{}", launch["scene_tree"]));
     }
     let sidebar = &proof["asset"]["sidebar"];
     if ["file_glb_preview", "file_glb_tools_hidden", "main_glb_preview_hidden"]
@@ -1071,15 +1082,17 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     steps.push(json!({"stage":"scene_tree_follow_and_search_in_original_editor","passed":true,
         "report":observed,"follow_screenshot":follow,"search_screenshot":search,
         "asset_follow_screenshot":asset,"batch_menu_screenshot":batch,
-        "file_glb_sidebar_screenshot":file_sidebar,"main_glb_sidebar_screenshot":main_sidebar}));
+        "file_glb_sidebar_screenshot":file_sidebar,"main_glb_sidebar_screenshot":main_sidebar,
+        "saved_scene_tree_settings":launch["scene_tree"]}));
 
     let reopened = reopen_tree(root, target, &work.join("editor-2"), control, Some("follow"))?;
     let proof = &reopened["current_author_document"]["reopened_source_node"];
-    if proof["follow_off"] != true || proof["nested_parent"] != BATCH_GROUP
+    if proof["scene_tree_settings"] != expected_settings || proof["nested_parent"] != BATCH_GROUP
         || proof["batch_group"] != BATCH_GROUP || proof["batch_members"] != json!(BATCH_MEMBERS)
         || reopened["author_save_requested"] != false
         || fs::read(&scene).map_err(|error| error.to_string())? != saved
-    { return Err(format!("重开后定位开关、文件夹层级或批量移动的网格状态不符：{proof}")); }
+        || fs::read(&launch_path).map_err(|error| error.to_string())? != launch_bytes
+    { return Err(format!("重开后场景树设置、文件夹层级或批量移动的网格状态不符：{proof}")); }
     steps.push(json!({"stage":"reopen_scene_tree_follow_fixture","passed":true,"report":reopened}));
     Ok(())
 }
@@ -1134,7 +1147,7 @@ fn run_scene_tree_glb(
     let identity = json!({"id":id,"asset_path":source,"group":GROUP});
     if chosen != &identity || proof["new_placement_id"] != id
         || startup["visible_tree_row"] != true || startup["rendered_instance"] != true
-        || (skinned && startup["skinned_highlight"] != true)
+        || (skinned && startup["skinned_selection_border"] != true)
         || before.placements.iter().any(|record| record.id == id)
     {
         return Err(format!("首窗未将新 GLB 放到目标树行：{chosen}"));
@@ -1172,7 +1185,7 @@ fn run_scene_tree_glb(
     let tree = &document["reopened_source_node"];
     if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
         || tree["chosen_glb"] != identity || tree["visible_tree_row"] != true || tree["rendered_instance"] != true
-        || (skinned && tree["skinned_highlight"] != true)
+        || (skinned && tree["skinned_selection_border"] != true)
         || fs::read(&scene_path).map_err(|error| error.to_string())? != saved_bytes
         || fs::read(&source_path).map_err(|error| error.to_string())? != source_before
     {

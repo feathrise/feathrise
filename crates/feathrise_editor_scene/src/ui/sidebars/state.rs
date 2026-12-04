@@ -143,7 +143,42 @@ impl EditorSidebarHelp {
     }
 }
 
-/// 侧栏纯会话状态；关闭F12后仍保留，但不写场景文件或settings.json。
+/// 场景和普通 GLB 共用的工程级树设置，由独立宿主负责保存。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneTreeSettings {
+    pub follow_selection: bool,
+    pub compact: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneTreeOption { FollowSelection, Compact }
+
+impl SceneTreeOption {
+    pub fn enabled(self, settings: SceneTreeSettings) -> bool {
+        match self {
+            Self::FollowSelection => settings.follow_selection,
+            Self::Compact => settings.compact,
+        }
+    }
+
+    pub fn toggle(self, settings: &mut SceneTreeSettings) {
+        let value = match self {
+            Self::FollowSelection => &mut settings.follow_selection,
+            Self::Compact => &mut settings.compact,
+        };
+        *value = !*value;
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FollowSelection => "跟随视口选择",
+            Self::Compact => "精简显示",
+        }
+    }
+}
+
+/// 侧栏会话状态。宿主只保存其中的场景树设置，页签和面板展开状态留在会话内。
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct SceneEditorSidebarState {
     pub navigator: EditorNavigatorTab, // 左侧导航与工具选择互不抢页。
@@ -153,8 +188,7 @@ pub struct SceneEditorSidebarState {
     pub(crate) weight_available: bool, // 调权只跟随具有草稿身份的中央 GLB。
     pub inspector: EditorInspectorTarget, // 切换工具后返回属性，恢复最后一次显式检查来源。
     pub(crate) scene_config_expanded: bool,
-    pub(crate) scene_tree_follow_selection: bool, // 会话内的视口到树导航偏好。
-    pub(crate) scene_tree_compact: bool, // 地图与独立 GLB 共用的会话显示偏好。
+    pub scene_tree: SceneTreeSettings,
     scene_config_page: SceneConfigPage,
     pub observed_tool: EditorTool,    // 仅工具真正变化时执行一次自动定位。
     /// 新建/编辑场景弹框打开前的左栏页；关闭弹框时恢复，避免模态期间误切到地形。
@@ -172,8 +206,7 @@ impl Default for SceneEditorSidebarState {
             weight_available: false,
             inspector: EditorInspectorTarget::Scene,
             scene_config_expanded: false,
-            scene_tree_follow_selection: false,
-            scene_tree_compact: false,
+            scene_tree: SceneTreeSettings::default(),
             scene_config_page: SceneConfigPage::Preview,
             observed_tool: EditorTool::Inspect,  // 默认查看工具不把首次左页自动改成地形。
             tab_before_new_scene_dialog: None,     // 无弹框时不保留恢复目标。

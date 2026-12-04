@@ -178,6 +178,13 @@ fn set_animation_value(
     } else if let Some(axis) = field.scale_axis() {
         pose.scale[axis] = value;
         workbench.set_scale(&target.scene_id, &target.placement_id, pose.scale)
+    } else if let Some(axis) = field.material_color_axis() {
+        let Some(mut color) = pose.color() else { return false; };
+        // 属性框使用 0–255 的 sRGB，动画曲线使用 0–1 并一次记录完整颜色。
+        color[axis] = value / 255.0;
+        workbench.set_material_color(&target.scene_id, &target.placement_id, color)
+    } else if field == PlacementTransformField::CuboidRoughness {
+        workbench.set_material_roughness(&target.scene_id, &target.placement_id, value)
     } else { false }
 }
 
@@ -470,6 +477,12 @@ pub(crate) fn handle_placement_transform_numeric_input(
             workbench.set_position(&capture.target.scene_id, &capture.target.placement_id, capture.before.translation);
             workbench.set_rotation(&capture.target.scene_id, &capture.target.placement_id, capture.before.rotation_degrees);
             workbench.set_scale(&capture.target.scene_id, &capture.target.placement_id, capture.before.scale);
+            if let Some(color) = capture.before.color() {
+                workbench.set_material_color(&capture.target.scene_id, &capture.target.placement_id, color);
+            }
+            if let Some(roughness) = capture.before.roughness() {
+                workbench.set_material_roughness(&capture.target.scene_id, &capture.target.placement_id, roughness);
+            }
         }
     }
     if state.rejected_scrub.is_some_and(|entity| inputs.get(entity).is_err()) {

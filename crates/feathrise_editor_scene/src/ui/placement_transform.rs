@@ -115,12 +115,26 @@ impl PlacementTransformField {
 
     pub(super) const fn is_animation_pose(self) -> bool {
         self.translation_axis().is_some() || self.animation_rotation_axis().is_some() || self.scale_axis().is_some()
+            || self.material_color_axis().is_some() || matches!(self, Self::CuboidRoughness)
+    }
+
+    pub(super) const fn material_color_axis(self) -> Option<usize> {
+        match self {
+            Self::CuboidColorR => Some(0),
+            Self::CuboidColorG => Some(1),
+            Self::CuboidColorB => Some(2),
+            _ => None,
+        }
     }
 
     pub(super) fn animation_value(self, pose: crate::ui::scene_motion::SceneAnimationFramePose) -> Option<f32> {
         self.translation_axis().map(|axis| pose.translation[axis])
             .or_else(|| self.animation_rotation_axis().map(|axis| pose.rotation_degrees[axis]))
             .or_else(|| self.scale_axis().map(|axis| pose.scale[axis]))
+            .or_else(|| {
+                if self == Self::CuboidRoughness { return pose.roughness(); }
+                self.material_color_axis().zip(pose.color()).map(|(axis, color)| color[axis] * 255.0)
+            })
     }
 
     pub(super) const fn is_lod(self) -> bool {

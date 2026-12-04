@@ -150,7 +150,7 @@ fn prepare(
     let asset_scope = {
         let view = asset.p0();
         view.path().map(|path| {
-            if sidebar.scene_tree_follow_selection && seen.1 != asset_revision
+            if sidebar.scene_tree.follow_selection && seen.1 != asset_revision
                 && let Some(pick) = asset_pick.as_ref().filter(|pick| pick.path == path && pick.tree_revision == view.revision())
             {
                 reveal.request(None, TreeTarget::Asset { path: pick.path.clone(), revision: pick.tree_revision, raw: pick.raw }, asset_revision);
@@ -167,7 +167,7 @@ fn prepare(
         seen.0 = current;
         let Some(request) = reveal.pending.as_mut() else { return; };
         let TreeTarget::Asset { revision, raw, .. } = &mut request.target else { reveal.pending = None; return; };
-        if !available || *revision != live_revision || request.viewport_ticket.is_some() && !sidebar.scene_tree_follow_selection {
+        if !available || *revision != live_revision || request.viewport_ticket.is_some() && !sidebar.scene_tree.follow_selection {
             reveal.pending = None; return;
         }
         if *raw == usize::MAX { request.inner = Some(0); }
@@ -182,11 +182,11 @@ fn prepare(
         reveal.pending = None; seen.0 = current; return;
     }
     if reveal.pending.as_ref().and_then(|request| request.viewport_ticket).is_some_and(|ticket|
-        !sidebar.scene_tree_follow_selection || Some(ticket) != current)
+        !sidebar.scene_tree.follow_selection || Some(ticket) != current)
     {
         reveal.pending = None;
     }
-    if sidebar.scene_tree_follow_selection && seen.0 != current
+    if sidebar.scene_tree.follow_selection && seen.0 != current
         && reveal.pending.as_ref().is_none_or(|request| request.viewport_ticket.is_some())
     {
         if let Some(selection) = selection.filter(|selection| Some(&selection.scene_id) == editor.selected_scene_id.as_ref()) {

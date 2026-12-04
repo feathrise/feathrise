@@ -1,6 +1,6 @@
 //! 仅显式验收启动，用独占工程驱动原生菜单、表单与保存事务，再开新进程复核。
 
-use super::{ProjectSettingsSaved, components::{Action, Field, SettingsIcon, SettingsStatus}};
+use super::{ProjectSettingsSaved, components::{Action, Field, SettingsIcon, SettingsStatus, SettingsTreeLabel}};
 use crate::{
     build_process::{self, BuildControl},
     project::{self, Project, metadata::{self, Edit, IconEdit}},
@@ -14,6 +14,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_core::{EditorLocalePreference, EditorSettings};
+use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeOption, SceneTreeSettings};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,6 +29,7 @@ const INITIAL: &str = "工程设置验收";
 const NAME: &str = "羽立 · 正式工程名称";
 const DESCRIPTION: &str = "从工程设置保存的简介\n保留中文和换行。";
 const SCREENSHOT: &str = "project-settings-saved.png";
+const TREE_ENABLED: SceneTreeSettings = SceneTreeSettings { follow_selection: true, compact: true };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode { Edit, Reopen }
@@ -47,6 +49,10 @@ fn owner(work: &Path, project: &Project) -> Value {
         "root":project.root,"id":project.id})
 }
 
+fn edited_name(initial: &str) -> String {
+    if initial == INITIAL { NAME.into() } else { format!("{initial} · {NAME}") }
+}
+
 pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if !report.is_absolute() || report.exists() { return Err("工程设置验收须使用本轮新的绝对报告路径".into()); }
     fs::create_dir_all(report.parent().ok_or("工程设置验收报告缺少父目录")?)
@@ -63,15 +69,20 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 }
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let initial_name = crate::native_validation::fixture_project_name(INITIAL);
+    let name = edited_name(&initial_name);
     let root = crate::project_template::create_with_control(
-        &work.join("project"), INITIAL, &crate::project_template_root(), &BuildControl::default(),
+        &work.join("project"), &initial_name, &crate::project_template_root(), &BuildControl::default(),
     )?;
     let project = project::open(&root)?;
+    // 旧版配置不带场景树字段，首窗必须默认关闭，再通过工程设置的原按钮写入。
+    let launch = project.context.ensure_launch_settings_file()?;
+    write_new(&launch, br#"{"format":1,"mode":"saved_world","profile":"debug","backend":"cargo"}"#)?;
     let seed = work.join("preexisting-icon.png");
     write_new(&seed, include_bytes!("../../assets/icons/editor/tree_water.png"))?;
     let initial = metadata::read(&project)?;
     let (_, seeded) = metadata::save(&project, &initial, Edit {
-        name: INITIAL.into(), description: String::new(), icon: IconEdit::Import(seed),
+        name: initial_name, description: String::new(), icon: IconEdit::Import(seed),
     })?;
     let icon = seeded.metadata.icon.ok_or("夹具没有已保存的工程图标")?;
     write_json(&work.join(OWNER), &owner(work, &project))?;
@@ -80,15 +91,18 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let reopened = project::open(&root)?;
     let disk = metadata::read(&reopened)?.metadata;
     if reopened.id != project.id || reopened.context.asset_roots != project.context.asset_roots
-        || reopened.name != NAME || disk.name != NAME || disk.description != DESCRIPTION || disk.icon.is_some()
+        || reopened.name != name || disk.name != name || disk.description != DESCRIPTION || disk.icon.is_some()
         || !root.join(&icon).is_file()
     {
         return Err("重新读取工程清单时，名称、简介、图标或原工程身份与验收手势不一致".into());
     }
+    // 配置保存由独立队列完成，清单回执不能代替启动配置的落盘证据。
+    let scene_tree = read_json(&launch)?["scene_tree"].clone();
+    if scene_tree != json!(TREE_ENABLED) { return Err(format!("工程配置缺少两项场景树开关：{scene_tree}")); }
     let screenshot = work.join(Mode::Edit.directory()).join(SCREENSHOT);
     let png = fs::read(&screenshot).map_err(|error| error.to_string())?;
     proof["disk"] = json!({"root":root,"id":reopened.id,"name":disk.name,"description":disk.description,
-        "default_icon":true,"retained_icon_asset":icon});
+        "default_icon":true,"retained_icon_asset":icon,"scene_tree":scene_tree});
     let sha256: String = Sha256::digest(&png).iter().map(|byte| format!("{byte:02x}")).collect();
     proof["screenshot"] = json!({"path":screenshot,"sha256":sha256});
     child(target, work, &reopened, Mode::Reopen, proof)
@@ -166,18 +180,20 @@ fn preflight(project: &Project, output: PathBuf) -> Result<Plan, String> {
     {
         return Err("工程设置验收工程或偏好与插件隔离未通过归属检查".into());
     }
-    Ok(Plan { output, mode, project: project.clone(), stage: Stage::Window, pulse: None,
+    let name = if mode == Mode::Edit { edited_name(&project.name) } else { project.name.clone() };
+    Ok(Plan { output, mode, project: project.clone(), name, stage: Stage::Window, pulse: None,
         started: Instant::now(), receipt: false, done: false })
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Stage { Window, Menu, Fields, Save, Receipt, Capture }
+enum Stage { Window, Menu, Fields, Tree(SceneTreeOption), Save, Receipt, Capture }
 
 #[derive(Resource)]
 struct Plan {
     output: PathBuf,
     mode: Mode,
     project: Project,
+    name: String,
     stage: Stage,
     pulse: Option<Entity>,
     started: Instant,
@@ -193,7 +209,7 @@ fn drive(world: &mut World, mut saves: Local<MessageCursor<ProjectSettingsSaved>
         }
         let saved = saves.read(world.resource::<Messages<ProjectSettingsSaved>>()).any(|event| {
             event.project.id == plan.project.id && event.project.root == plan.project.root
-                && event.project.name == NAME
+                && event.project.name == plan.name
         });
         plan.receipt |= saved;
         let result = if plan.started.elapsed() > Duration::from_secs(100) {
@@ -201,7 +217,8 @@ fn drive(world: &mut World, mut saves: Local<MessageCursor<ProjectSettingsSaved>
         } else { step(world, &mut plan) };
         if matches!(result, Ok(false)) { return; }
         let window = json!({"passed":result.is_ok(),"stage":format!("{:?}",plan.stage),
-            "error":result.as_ref().err(),"saved_receipt":plan.receipt,"mode":plan.mode.directory()});
+            "error":result.as_ref().err(),"saved_receipt":plan.receipt,"mode":plan.mode.directory(),
+            "scene_tree":world.resource::<SceneEditorSidebarState>().scene_tree});
         let written = write_json(&plan.output.join("window.json"), &window);
         plan.done = true;
         if let Err(error) = &result { eprintln!("{error}"); }
@@ -211,6 +228,7 @@ fn drive(world: &mut World, mut saves: Local<MessageCursor<ProjectSettingsSaved>
 }
 
 fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
+    use SceneTreeOption::{Compact, FollowSelection};
     plan.stage = match plan.stage {
         Stage::Window => {
             let mut locale = world.resource_mut::<EditorSettings>();
@@ -239,22 +257,30 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
             let [Some(name), Some(description)] = editable_fields(world) else { return Ok(false); };
             let text = |entity| world.get::<EditableText>(entity).map(|text| text.value().to_string());
             if plan.mode == Mode::Reopen {
-                if text(name).as_deref() != Some(NAME) || text(description).as_deref() != Some(DESCRIPTION)
-                    || icon_visible(world) || !updated_title(world)
+                if text(name).as_deref() != Some(plan.name.as_str()) || text(description).as_deref() != Some(DESCRIPTION)
+                    || icon_visible(world) || !updated_title(world, &plan.name)
                 {
                     return Err("新进程打开工程设置时未还原已保存的名称、简介和默认图标".into());
                 }
-                return Ok(true);
+                return Ok(scene_tree_presented(world, TREE_ENABLED));
             }
-            if text(name).as_deref() != Some(INITIAL) { return Err("原工程名称未加载到表单".into()); }
+            if text(name).as_deref() != Some(plan.project.name.as_str()) { return Err("原工程名称未加载到表单".into()); }
             let Some(reset) = action(world, Action::ResetIcon).filter(|_| icon_visible(world)) else { return Ok(false); };
             // 输入写入真实表单组件，后续采用、校验和写入都由生产系统处理。
-            world.get_mut::<EditableText>(name).unwrap().editor.set_text(NAME);
+            world.get_mut::<EditableText>(name).unwrap().editor.set_text(&plan.name);
             world.get_mut::<EditableText>(description).unwrap().editor.set_text(DESCRIPTION);
             pulse(world, plan, reset);
-            Stage::Save
+            Stage::Tree(FollowSelection)
+        }
+        Stage::Tree(option) => {
+            let expected = SceneTreeSettings { follow_selection: option == Compact, compact: false };
+            if !scene_tree_presented(world, expected) { return Ok(false); }
+            let Some(button) = action(world, Action::SceneTree(option)) else { return Ok(false); };
+            pulse(world, plan, button);
+            if option == FollowSelection { Stage::Tree(Compact) } else { Stage::Save }
         }
         Stage::Save => {
+            if !scene_tree_presented(world, TREE_ENABLED) { return Ok(false); }
             let Some(save) = action(world, Action::Save).filter(|_| !icon_visible(world)) else { return Ok(false); };
             pulse(world, plan, save);
             Stage::Receipt
@@ -262,7 +288,7 @@ fn step(world: &mut World, plan: &mut Plan) -> Result<bool, String> {
         Stage::Receipt => {
             let status = world.query_filtered::<&Text, With<SettingsStatus>>().iter(world)
                 .any(|status| status.as_str() == "工程设置已保存");
-            if !plan.receipt || !status || !updated_title(world) { return Ok(false); }
+            if !plan.receipt || !status || !updated_title(world, &plan.name) { return Ok(false); }
             world.spawn(Screenshot::primary_window()).observe(save_to_disk(plan.output.join(SCREENSHOT)));
             Stage::Capture
         }
@@ -323,7 +349,17 @@ fn icon_visible(world: &mut World) -> bool {
     world.query_filtered::<Entity, With<SettingsIcon>>().iter(world).any(|entity| visible(world, entity))
 }
 
-fn updated_title(world: &mut World) -> bool {
+fn updated_title(world: &mut World, name: &str) -> bool {
     world.query_filtered::<&Window, With<PrimaryWindow>>().iter(world)
-        .any(|window| window.title == format!("{NAME} · Feathrise（羽立）"))
+        .any(|window| window.title == format!("{name} · Feathrise（羽立）"))
+}
+
+fn scene_tree_presented(world: &mut World, expected: SceneTreeSettings) -> bool {
+    world.resource::<SceneEditorSidebarState>().scene_tree == expected
+        && [SceneTreeOption::FollowSelection, SceneTreeOption::Compact].into_iter().all(|option| {
+            let value = if option.enabled(expected) { "开启" } else { "关闭" };
+            let label = format!("{} · {value}", option.label());
+            world.query::<(Entity, &Text, &SettingsTreeLabel)>().iter(world)
+                .any(|(entity, text, marker)| marker.0 == option && text.as_str() == label && visible(world, entity))
+        })
 }

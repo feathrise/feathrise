@@ -214,8 +214,8 @@ pub(crate) fn handle_apply_transform(
         return;
     };
     let work = (|| {
-        if draft.motion.has_track(&record.id) {
-            return Err("此对象已有场景动画关键帧".to_owned());
+        if draft.motion.has_transform_track(&record.id) {
+            return Err("此对象已有场景动画变换关键帧".to_owned());
         }
         let bounds = draft.manifest.world_bounds().ok_or("场景世界范围无效")?;
         let path = if draft.placement_glb_hash.is_some() && draft.motion.has_saved_animation() {

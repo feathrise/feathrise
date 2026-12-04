@@ -459,7 +459,7 @@ fn scene_file_click_shows_author_fields_only_for_placement_and_bound_source_node
     }
     // 视口与时间轴只交接摆放或网格身份；行池须只给具体目标着色。
     for (hit_mesh, follow) in [(false, false), (true, false), (true, true)] {
-        world.resource_mut::<SceneEditorSidebarState>().scene_tree_follow_selection = follow;
+        world.resource_mut::<SceneEditorSidebarState>().scene_tree.follow_selection = follow;
         let mut state = world.resource_mut::<EditorGltfBrowserState>();
         if hit_mesh { state.select_mesh_from_viewport(viewport_mesh.clone().unwrap()); }
         else { state.select_primitive_placement_from_viewport(placement.clone()); }

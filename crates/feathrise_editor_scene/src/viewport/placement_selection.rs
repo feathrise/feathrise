@@ -178,8 +178,6 @@ pub(crate) struct SelectedPlacementViewportState {
     pub(super) lookup: Option<PlacementMeshLookup>, // 每帧只推进固定层级操作数。
     pub(super) source_entities: Vec<Entity>, // 最多64个完整匹配primitive。
     pub(super) resolution: PlacementMeshResolution, // 徽标和定位请求共享同一完成结论。
-    pub(super) highlight_entities: Vec<Entity>, // 覆盖实体池按源primitive槽位复用。
-    pub(super) highlight_material: Option<Handle<StandardMaterial>>, // 全部摆放网格共用唯一淡青材质。
     pub(super) frame: Option<PlacementSelectionFrame>, // 铜金框和双击定位读取同一联合范围。
     pub(super) outline_active: bool, // 橙色投影轮廓接管时，独立编辑器暂停绘制旧包围框。
     pub(super) badge_text: Option<String>,             // 文案不变时不触发Text重排。
@@ -224,7 +222,7 @@ impl SelectedPlacementViewportState {
         self.focus_request = None; // 用户已经切换交互上下文，不再抢回相机。
     }
 
-    /// 选择消失或改变时撤销旧世界解析，但保留可复用覆盖实体和材质。
+    /// 选择消失或改变时撤销旧世界解析和边框范围。
     pub(super) fn reset_resolution(
         &mut self,
         identity: Option<SelectedPlacementMeshIdentity>,
@@ -238,7 +236,7 @@ impl SelectedPlacementViewportState {
         self.instance_id = None; // 旧World票据完整失效。
         self.source_is_author_preview = false; // 新根采用前不冒充作者预览。
         self.lookup = None; // 丢弃轻量跨帧游标，不发布其中半成品。
-        self.source_entities.clear(); // 覆盖同步系统下一步隐藏旧槽。
+        self.source_entities.clear(); // 表现系统不再读取上一组网格。
         self.resolution = resolution; // 徽标立即显示当前明确阶段。
         self.frame = None; // Gizmo与相机不得继续读取旧范围。
         self.outline_active = false;

@@ -18,6 +18,7 @@ mod ui; // BSN静态布局、固定动态行池与交互系统。
 pub use ui::asset_preview::documents::animation_controller::OpenAnimationController;
 pub use ui::collision_layers::OpenCollisionSettings;
 pub use ui::external_files::system_file_browser;
+pub use ui::sidebars::{SceneEditorSidebarState, SceneTreeOption, SceneTreeSettings};
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
 mod world_environment_controls; // 从 F1 迁入的时间、月份和运行时天气调试控件。
 pub mod workbench; // 原工作台的独立装配入口；新旧宿主共用实体树，作者/运行时系统按边界分别接入。
@@ -202,7 +203,7 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<SceneFolderPersistence>() // 归类结构修改使用唯一IoTaskPool写入槽。
             .init_resource::<SceneBrowserIndexState>() // 大目录分帧快照、后台完整树与展开投影原子采用。
             .init_resource::<SceneBrowserDragState>() // 六物理像素阈值及release帧鼠标隔离。
-            .init_resource::<SceneEditorSidebarState>() // 页签、帮助和滚动仅保留在当前进程，不进入settings或场景文件。
+            .init_resource::<SceneEditorSidebarState>()
             .init_resource::<SceneEditorLayoutState>() // 首选宽度和显隐持久化，拖动与专注模式留在本进程。
             .init_resource::<BrushNumericInputState>() // 三个笔刷字段冻结raw起点并隔离模态/外部换代后的迟到Changed。
             .init_resource::<SceneEditorNumericScrubMouseGuard>() // 拖动结束后延迟到三键全松后的静默帧再归还鼠标。
@@ -588,7 +589,7 @@ impl Plugin for SceneEditorPlugin {
                             draw_water_network,
                             draw_selected_water_highlight_frame, // 精确淡青填充外围补充铜金世界范围。
                             draw_selected_portal_marker, // 当前源点以触发外环和高标杆在中央画面中明确定位。
-                            draw_selected_placement_highlight_frame, // Scene0精确覆盖外围补充三维铜金包围框。
+                            draw_selected_placement_highlight_frame, // 摆放选择的原三维铜金范围框。
                             draw_placement_move, // 三轴与XZ方框随模型预览移动；建筑经原校验通过才写作者记录。
                             apply_sparse_terrain_brush
                                 .run_if(scene_editor_numeric_scrub_mouse_available)

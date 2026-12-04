@@ -7,6 +7,63 @@ use feathrise_scene_content::write_scene_placements_glb;
 const PATH: &str = "scenes/TEST/scene.glb";
 
 #[test]
+fn material_clip_round_trips_without_and_with_standard_channels() {
+    use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA, ScenePlacementAssetTarget};
+
+    let path = Path::new(PATH);
+    let (mut placements, _) = scene();
+    placements.placements[0].asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    let id = &placements.placements[0].id;
+    let bytes = write_scene_placements_glb(&placements, PATH, None).unwrap();
+    let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+    motion.create("材质变化").unwrap();
+    let clip = motion.active_clip_id().unwrap().to_owned();
+    let channels = |motion: &SceneMotionDocument| motion.tree_properties_for(&clip).unwrap().1.fields
+        .into_iter().find(|(label, _)| *label == "通道").unwrap().1;
+    let mut track = SceneMotionTrack {
+        placement_id: id.clone(), duration_seconds: 2.0, playback: SceneMotionPlayback::Once,
+        position: Vec::new(), rotation: Vec::new(), scale: Vec::new(), collider: None, supports_material: true,
+        material: SceneMotionMaterialTrack {
+            color: vec![SceneMotionKey { time: 1.0, value: [0.2, 0.4, 0.8] }],
+            roughness: vec![SceneMotionKey { time: 2.0, value: [0.25, 0.0, 0.0] }],
+        },
+    };
+    motion.replace(id, Some(track.clone()));
+    let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
+    let glb = Glb::from_slice(&bytes).unwrap();
+    let json: Value = serde_json::from_slice(&glb.json).unwrap();
+    assert!(json.get("animations").is_none());
+    assert_eq!(json["nodes"][0]["extras"][SCENE_ANIMATION_DRAFT_EXTRA]
+        [SCENE_MOTION_MATERIAL_TRACKS_EXTRA][id], json!(track.material));
+    let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+    assert_eq!(motion.active_clip_id(), Some(clip.as_str()));
+    assert_eq!(motion.get(id), Some(&track));
+    assert!(!motion.has_transform_track(id));
+    assert_eq!(channels(&motion), "2 条");
+
+    track.position.push(SceneMotionKey { time: 0.0, value: [1.0, 2.0, 3.0] });
+    motion.replace(id, Some(track.clone()));
+    let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
+    let glb = Glb::from_slice(&bytes).unwrap();
+    let json: Value = serde_json::from_slice(&glb.json).unwrap();
+    assert!(json["nodes"][0]["extras"].get(SCENE_ANIMATION_DRAFT_EXTRA).is_none());
+    assert_eq!(json["animations"][0]["channels"][0]["target"]["path"], "translation");
+    assert_eq!(json["animations"][0]["extras"][SCENE_MOTION_MATERIAL_TRACKS_EXTRA][id], json!(track.material));
+    let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+    assert_eq!(motion.active_clip_id(), Some(clip.as_str()));
+    assert_eq!(motion.get(id), Some(&track));
+    assert_eq!(channels(&motion), "3 条");
+
+    track.position.clear();
+    motion.replace(id, Some(track.clone()));
+    let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
+    let motion = SceneMotionDocument::from_glb(path, bytes, &placements).unwrap();
+    assert_eq!(motion.clip_count(), 1);
+    assert_eq!(motion.active_clip_id(), Some(clip.as_str()));
+    assert_eq!(motion.get(id), Some(&track));
+}
+
+#[test]
 fn region_survives_empty_and_keyed_clip_saves_and_stays_on_its_original_clip() {
     let path = Path::new(PATH);
     let (placements, bytes) = scene();
@@ -23,7 +80,7 @@ fn region_survives_empty_and_keyed_clip_saves_and_stays_on_its_original_clip() {
     motion.select_clip(&clip);
     motion.replace(target,Some(SceneMotionTrack { placement_id: target.clone(), duration_seconds: 2.0,
         playback: SceneMotionPlayback::Once, position: vec![SceneMotionKey { time: 0.0, value: [0.0;3] }],
-        rotation: Vec::new(),scale: Vec::new(),collider: None }));
+        rotation: Vec::new(),scale: Vec::new(),material: Default::default(), supports_material: false, collider: None }));
     motion.duplicate(&clip).unwrap();
     let copy = motion.active_clip_id().unwrap().to_owned();
     let (saved, _) = motion.encode_glb(path, saved, &placements, false).unwrap();
@@ -81,6 +138,7 @@ fn deleting_saved_scene_motion_preserves_the_other_glb_animation() {
         position: vec![SceneMotionKey { time: 0.0, value: [1.0, 2.0, 3.0] }],
         rotation: Vec::new(),
         scale: Vec::new(),
+        material: Default::default(), supports_material: false,
         collider: None,
     };
     motion.replace(id, Some(track.clone()));
@@ -129,7 +187,7 @@ fn multiple_scene_clips_keep_identity_tracks_and_empty_drafts_through_save_and_r
     let track = |y| SceneMotionTrack {
         placement_id: target.clone(), duration_seconds: 2.0, playback: SceneMotionPlayback::Once,
         position: vec![SceneMotionKey { time: 0.0, value: [0.0, y, 0.0] }],
-        rotation: Vec::new(), scale: Vec::new(), collider: None,
+        rotation: Vec::new(), scale: Vec::new(), material: Default::default(), supports_material: false, collider: None,
     };
     let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
     motion.create("开门").unwrap();
@@ -143,7 +201,7 @@ fn multiple_scene_clips_keep_identity_tracks_and_empty_drafts_through_save_and_r
     motion.create("停靠").unwrap();
     let stopped = motion.active_clip_id().unwrap().to_owned();
     assert!(motion.get(target).is_none());
-    assert!(motion.has_track(target));
+    assert!(motion.has_transform_track(target));
     let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
 
     let mut reopened = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
@@ -194,7 +252,7 @@ fn scene_clip_overview_indexes_only_keyed_tracks_across_history_and_reopen() {
     let track = |id: &str| SceneMotionTrack {
         placement_id: id.into(), duration_seconds: 2.0, playback: SceneMotionPlayback::Once,
         position: vec![SceneMotionKey { time: 0.0, value: [1.0, 2.0, 3.0] }],
-        rotation: Vec::new(), scale: Vec::new(), collider: None,
+        rotation: Vec::new(), scale: Vec::new(), material: Default::default(), supports_material: false, collider: None,
     };
     motion.replace("overview-z", Some(track("overview-z")));
     motion.replace("overview-a", Some(track("overview-a")));

@@ -119,8 +119,8 @@ pub(crate) fn refresh_gltf_browser_cache(
     let previous = state.picked_file.as_ref().map(|row| row.file.clone());
     let invalidated = collect_invalidated_paths(&mut scene_events, &mut state);
     let mut entries_changed = invalidate_cached_paths(&mut state, invalidated);
-    if let Some(sidebar) = sidebar && state.compact_tree != sidebar.scene_tree_compact {
-        state.compact_tree = sidebar.scene_tree_compact;
+    if let Some(sidebar) = sidebar && state.compact_tree != sidebar.scene_tree.compact {
+        state.compact_tree = sidebar.scene_tree.compact;
         entries_changed = true;
     }
     if let Some(draft) = session.draft.as_ref()

@@ -6,8 +6,9 @@ use super::{
     row_has_icon, row_name, scene_row, tree_branch_arrow,
 };
 use crate::authoring::EditorAuthoringSession;
-use crate::components::SceneEditorSelectedPlacementHighlight;
+use crate::viewport::tool_preview::AuthorToolFrame;
 use bevy::{gltf::GltfMeshName, mesh::skinning::SkinnedMesh, prelude::*};
+use feathrise_author_tools::AuthorTool;
 use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 use serde_json::{Value, json};
@@ -81,21 +82,24 @@ pub(super) fn visible_proof(world: &mut World, check: &mut Check) -> Result<Opti
     let skinned = skinned();
     if skinned && check.placement_click < 3 {
         let Some(name) = row_name(world, row) else { return Ok(None) };
-        // 通过生产树行进入选中态，使透明覆盖走实际 PBR 绘制。
+        // 通过生产树行进入选中态，等待作者视口发布真实范围框。
         check.placement_click = click_control(world, name, check.placement_click)?.unwrap_or(3);
         return Ok(None);
     }
-    if skinned && world.resource::<EditorGltfBrowserState>().selected_placement_id.as_deref() != Some(id.as_str()) {
-        return Ok(None);
+    if skinned {
+        let target = format!("placement:M1-SAMPLE/{id}//");
+        if world.resource::<EditorGltfBrowserState>().selected_placement_id.as_deref() != Some(id.as_str())
+            || !world.resource::<AuthorToolFrame>().preview.items.iter().any(|item| {
+                matches!(item, AuthorTool::Selection(border) if border.target == target)
+            })
+        {
+            return Ok(None);
+        }
     }
 
     // 读取实际生成的活动实例及原 GLB 的网格资产，避免将已读入的作者记录当成视口采用。
     let mut instances = world.query::<(Entity, &ScenePlacementInstance)>();
     let mut children = world.query::<&Children>();
-    let mut highlights = world.query_filtered::<
-        (&Mesh3d, &SkinnedMesh, &InheritedVisibility, &ChildOf),
-        With<SceneEditorSelectedPlacementHighlight>,
-    >();
     let meshes = world.resource::<Assets<Mesh>>();
     if !instances.iter(world).any(|(root, instance)| {
         instance.scene_id().as_str() == "M1-SAMPLE"
@@ -104,23 +108,14 @@ pub(super) fn visible_proof(world: &mut World, check: &mut Check) -> Result<Opti
             && instance.asset_target().is_scene0()
             && instance.is_active()
             && children.query(world).iter_descendants(root).any(|entity| {
-                if world.get::<SceneEditorSelectedPlacementHighlight>(entity).is_some() {
+                if !world.get::<Mesh3d>(entity).is_some_and(|mesh| meshes.contains(mesh.0.id())) {
                     return false;
                 }
-                let Some(mesh) = world.get::<Mesh3d>(entity).filter(|mesh| meshes.contains(mesh.0.id())) else {
-                    return false;
-                };
                 if !skinned {
                     return world.get::<GltfMeshName>(entity).is_some_and(|name| name.0 == MESH);
                 }
-                let Some(skin) = world.get::<SkinnedMesh>(entity).filter(|skin| !skin.joints.is_empty()) else {
-                    return false;
-                };
-                highlights.iter(world).any(|(overlay, binding, visibility, parent)| {
-                    visibility.get() && overlay.0 == mesh.0
-                        && world.get::<ChildOf>(entity).is_some_and(|source| source.parent() == parent.parent())
-                        && binding.joints == skin.joints && binding.inverse_bindposes == skin.inverse_bindposes
-                })
+                world.get::<SkinnedMesh>(entity).is_some_and(|skin| !skin.joints.is_empty())
+                    && world.get::<InheritedVisibility>(entity).is_some_and(|visibility| visibility.get())
             })
     }) {
         return Ok(None);
@@ -132,7 +127,7 @@ pub(super) fn visible_proof(world: &mut World, check: &mut Check) -> Result<Opti
         "rendered_instance": true
     });
     if skinned {
-        proof["skinned_highlight"] = Value::Bool(true);
+        proof["skinned_selection_border"] = Value::Bool(true);
     }
     Ok(Some(proof))
 }

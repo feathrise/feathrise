@@ -134,10 +134,6 @@ pub(crate) struct SceneEditorSelectedPlacementBadge;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorSelectedPlacementBadgeText;
 
-/// 复用当前活动Scene0 primitive网格的编辑器专属半透明选择覆盖层。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSelectedPlacementHighlight;
-
 /// 中央视口工具条中的三类通用笔刷滑杆。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SceneEditorBrushSliderKind {

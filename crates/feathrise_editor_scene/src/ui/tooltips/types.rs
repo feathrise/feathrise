@@ -18,6 +18,7 @@ pub(crate) enum TooltipAction {
     SceneTreeSearch,
     SceneTreeCompact,
     SceneTreeName,
+    TimelineControl(&'static str),
     SceneTreeParticipation,
     SceneTreeVisibility,
     SceneTreeLock,

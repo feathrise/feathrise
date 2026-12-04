@@ -1,4 +1,4 @@
-//! 场景动画在原视口摆姿势，再把当前帧写入位置或旋转通道。
+//! 场景动画在原视口预览摆放姿势与材质，再将当前帧写入所选通道。
 
 mod controls;
 mod input;
@@ -12,7 +12,7 @@ pub mod validation;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_core::{EditorHostOverlay, PresetWorkspaceTab};
-use feathrise_scene_content::{SceneId, ScenePlacementRecord};
+use feathrise_scene_content::{SceneId, SceneMotionMaterialSample, ScenePlacementRecord};
 use std::collections::HashMap;
 use crate::{
     SceneEditorSystemSet,
@@ -50,22 +50,52 @@ pub enum SceneMotionField { Frame, EndFrame }
 pub(super) struct OpenSceneAnimation(pub(super) super::scene_context_menu::SceneObjectTarget);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Channel { Position, Rotation, Scale }
+enum Channel { Position, Rotation, Scale, MaterialColor, MaterialRoughness }
 
 impl Channel {
-    const ALL: [Self; 3] = [Self::Position, Self::Rotation, Self::Scale];
+    const COUNT: usize = 5;
+    const ALL: [Self; Self::COUNT] =
+        [Self::Position, Self::Rotation, Self::Scale, Self::MaterialColor, Self::MaterialRoughness];
 
     fn index(self) -> usize {
-        match self { Self::Position => 0, Self::Rotation => 1, Self::Scale => 2 }
+        self as usize
+    }
+
+    fn is_material(self) -> bool {
+        matches!(self, Self::MaterialColor | Self::MaterialRoughness)
+    }
+
+    fn supported_by(self, record: &ScenePlacementRecord) -> bool {
+        !self.is_material() || supports_material(record)
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Position => "translation",
+            Self::Rotation => "rotation",
+            Self::Scale => "scale",
+            Self::MaterialColor => "材质颜色",
+            Self::MaterialRoughness => "材质粗糙度",
+        }
     }
 
     fn keys(self, track: &SceneMotionTrack) -> &[SceneMotionKey] {
-        match self { Self::Position => &track.position, Self::Rotation => &track.rotation, Self::Scale => &track.scale }
+        match self {
+            Self::Position => &track.position, Self::Rotation => &track.rotation, Self::Scale => &track.scale,
+            Self::MaterialColor => &track.material.color, Self::MaterialRoughness => &track.material.roughness,
+        }
     }
 
     fn keys_mut(self, track: &mut SceneMotionTrack) -> &mut Vec<SceneMotionKey> {
-        match self { Self::Position => &mut track.position, Self::Rotation => &mut track.rotation, Self::Scale => &mut track.scale }
+        match self {
+            Self::Position => &mut track.position, Self::Rotation => &mut track.rotation, Self::Scale => &mut track.scale,
+            Self::MaterialColor => &mut track.material.color, Self::MaterialRoughness => &mut track.material.roughness,
+        }
     }
+}
+
+fn supports_material(record: &ScenePlacementRecord) -> bool {
+    !SceneMotionMaterialSample::base(&record.asset_target).is_empty()
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -89,11 +119,36 @@ pub(crate) struct SceneAnimationFramePose {
     pub(crate) translation: [f32; 3],
     pub(crate) rotation_degrees: [f32; 3],
     pub(crate) scale: [f32; 3],
+    material: SceneMotionMaterialSample,
+    base_material: SceneMotionMaterialSample,
 }
 
 impl SceneAnimationFramePose {
     fn base(record: &ScenePlacementRecord) -> Self {
-        Self { translation: record.translation, rotation_degrees: placement_rotation_degrees(record), scale: record.scale }
+        Self {
+            translation: record.translation, rotation_degrees: placement_rotation_degrees(record), scale: record.scale,
+            // 未键控的属性仍显示静态材质。只有曲线或临时编辑需要接管实际渲染材质。
+            material: SceneMotionMaterialSample::default(),
+            base_material: SceneMotionMaterialSample::base(&record.asset_target),
+        }
+    }
+
+    pub(crate) fn color(self) -> Option<[f32; 3]> {
+        self.material.color.or(self.base_material.color)
+    }
+
+    pub(crate) fn roughness(self) -> Option<f32> {
+        self.material.roughness.or(self.base_material.roughness)
+    }
+
+    fn channel_value(self, channel: Channel) -> Option<[f32; 3]> {
+        match channel {
+            Channel::Position => Some(self.translation),
+            Channel::Rotation => Some(self.rotation_degrees),
+            Channel::Scale => Some(self.scale),
+            Channel::MaterialColor => self.color(),
+            Channel::MaterialRoughness => self.roughness().map(|value| [value, 0.0, 0.0]),
+        }
     }
 
     pub(crate) fn rotation(self) -> Quat {
@@ -107,13 +162,27 @@ struct PoseDraft {
     position: Option<[f32; 3]>,
     rotation: Option<[f32; 3]>,
     scale: Option<[f32; 3]>,
+    material: SceneMotionMaterialSample,
 }
 
-/// 旧工作流默认插位置和旋转。缩放可单选，也可用 Ctrl 加入本次插帧。
-struct KeyingTracks([bool; 3]);
+impl PoseDraft {
+    fn clear_keyed_value(&mut self, channel: Channel, value: [f32; 3]) {
+        let same = |draft: &mut [f32; 3]| *draft == value;
+        match channel {
+            Channel::Position => { self.position.take_if(same); }
+            Channel::Rotation => { self.rotation.take_if(same); }
+            Channel::Scale => { self.scale.take_if(same); }
+            Channel::MaterialColor => { self.material.color.take_if(same); }
+            Channel::MaterialRoughness => { self.material.roughness.take_if(|draft| *draft == value[0]); }
+        }
+    }
+}
+
+/// 默认插入位置和旋转。其余通道可单选，也可用 Ctrl 加入本次插帧。
+struct KeyingTracks([bool; Channel::COUNT]);
 
 impl Default for KeyingTracks {
-    fn default() -> Self { Self([true, true, false]) }
+    fn default() -> Self { Self([true, true, false, false, false]) }
 }
 
 /// 帧率只决定帧的显示与吸附。倍率只影响此工作台的预览时钟，两项均不写入场景 GLB。
@@ -165,11 +234,13 @@ impl Workbench {
 
     fn select_track(&mut self, channel: Channel, additive: bool) {
         let tracks = &mut self.keying_tracks.0;
-        if !additive { *tracks = [false; 3]; }
+        if !additive { *tracks = [false; Channel::COUNT]; }
         tracks[channel.index()] = !tracks[channel.index()];
     }
 
-    fn has_keying_tracks(&self) -> bool { self.keying_tracks.0.iter().any(|&selected| selected) }
+    fn has_keying_tracks(&self, record: &ScenePlacementRecord) -> bool {
+        Channel::ALL.into_iter().any(|channel| self.keys_channel(channel) && channel.supported_by(record))
+    }
 
     pub(crate) fn pose_for(&self, record: &ScenePlacementRecord, scene: &SceneId) -> Option<SceneAnimationFramePose> {
         if !self.owns(scene, &record.id) { return None; }
@@ -178,6 +249,11 @@ impl Workbench {
             translation: self.draft.position.unwrap_or(sampled.translation),
             rotation_degrees: self.draft.rotation.unwrap_or(sampled.rotation_degrees),
             scale: self.draft.scale.unwrap_or(sampled.scale),
+            material: SceneMotionMaterialSample {
+                color: self.draft.material.color.or(sampled.material.color),
+                roughness: self.draft.material.roughness.or(sampled.material.roughness),
+            },
+            ..sampled
         })
     }
 
@@ -196,6 +272,20 @@ impl Workbench {
     pub(crate) fn set_scale(&mut self, scene: &SceneId, id: &str, value: [f32; 3]) -> bool {
         if !self.can_pose(scene, id) || value.into_iter().any(|axis| !(0.001..=1_000.0).contains(&axis)) { return false; }
         self.draft.scale = self.sampled.filter(|pose| pose.scale != value).map(|_| value);
+        true
+    }
+
+    pub(crate) fn set_material_color(&mut self, scene: &SceneId, id: &str, value: [f32; 3]) -> bool {
+        if !self.can_pose(scene, id) || value.into_iter().any(|axis| !(0.0..=1.0).contains(&axis)) { return false; }
+        let Some(sampled) = self.sampled.and_then(SceneAnimationFramePose::color) else { return false; };
+        self.draft.material.color = (sampled != value).then_some(value);
+        true
+    }
+
+    pub(crate) fn set_material_roughness(&mut self, scene: &SceneId, id: &str, value: f32) -> bool {
+        if !self.can_pose(scene, id) || !(0.0..=1.0).contains(&value) { return false; }
+        let Some(sampled) = self.sampled.and_then(SceneAnimationFramePose::roughness) else { return false; };
+        self.draft.material.roughness = (sampled != value).then_some(value);
         true
     }
 

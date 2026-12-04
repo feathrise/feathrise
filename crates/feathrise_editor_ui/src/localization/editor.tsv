@@ -600,7 +600,12 @@ animation.mode.exit	退出动画编辑	Exit Animation Editing
 animation.loop.on	循环开	Loop on
 animation.loop.off	循环关	Loop off
 help.select-a-bone-and-pose-it-with	点选骨节，用移动轴或旋转环摆姿势。自动插帧在松开时记录；关闭后需插入姿势或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动，Ctrl+滚轮缩放，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格；Esc取消拖动。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定；模型只用于预览，保存仅写当前动画GLB。外置GLTF只读。	Select a bone and pose it with the translation gizmo or rotation rings. Auto Key records on release. When disabled, insert or restore the pose manually. In Channels, click an arrow to expand or collapse a group, a bone name to select the bone, or a track name to select that property on the bone. Scroll vertically, zoom with Ctrl+scroll, and pan with middle drag or Shift+scroll. Fit shows the full duration. Drag empty space to box select, use Ctrl to change the selection, and drag a diamond to move the selection. With the pointer over the timeline, use Delete, Ctrl+C/V/Z, or Space. Esc cancels a drag. Rotation uses XYZ degrees. Left-click and release without dragging for precise input. Dense keys appear as bands. Zoom in to select individual keys. Keep the animation tab open and bind a character GLB with the same skeleton from Assets. The model is for preview. Save writes the current animation GLB. External GLTF files are read-only.
+label.play-or-pause	播放／暂停	Play / Pause
+label.close-scene-animation	关闭动画	Close Animation
+label.timeline-zoom-in	放大时间轴	Zoom In on Timeline
+label.timeline-zoom-out	缩小时间轴	Zoom Out on Timeline
 label.first-frame	首帧	First Frame
+label.project-scene-tree-autosave	场景树设置（自动保存）	Scene Tree (Auto-saved)
 label.previous-frame	前帧	Previous Frame
 label.next-frame	后帧	Next Frame
 label.last-frame	末帧	Last Frame

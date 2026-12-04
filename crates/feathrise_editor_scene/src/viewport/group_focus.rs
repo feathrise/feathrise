@@ -16,7 +16,6 @@ use super::{
 };
 use crate::{
     authoring::{EditorAuthoringSession, WaterNetworkEditState, placement_deletion::PlacementDeletionIdentity},
-    components::SceneEditorSelectedPlacementHighlight,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
     ui::{
         gltf_browser::EditorGltfBrowserState,
@@ -78,7 +77,7 @@ pub(crate) struct GroupGeometry<'w, 's> {
         Option<&'static Children>, Option<&'static Visibility>, Option<&'static InheritedVisibility>,
         Option<&'static GlobalTransform>, Option<&'static Aabb>,
         Has<Mesh3d>, Has<WorldAssetRoot>, Has<NoAutoAabb>,
-    ), (Without<Disabled>, Without<SceneEditorSelectedPlacementHighlight>)>,
+    ), Without<Disabled>>,
 }
 
 impl GroupScan {

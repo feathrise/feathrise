@@ -86,7 +86,7 @@ fn input(
     if !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right) || mouse.pressed(MouseButton::Middle)
         || !editor.open || editor.close_requested || editor.new_scene_dialog_open || editor.suppress_world_pick_this_frame
-        || (!morph.active() && (!sidebar.scene_tree_follow_selection || !sidebar.scene_tree_visible()))
+        || (!morph.active() && (!sidebar.scene_tree.follow_selection || !sidebar.scene_tree_visible()))
         || matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging) || guard.blocked()
         || !preview.render_visible
         || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })

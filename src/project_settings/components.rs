@@ -12,6 +12,8 @@ pub(super) struct SettingsStatus;
 pub(super) struct SettingsIcon;
 #[derive(Component)]
 pub(super) struct SettingsIconPath;
+#[derive(Component, Clone, Copy)]
+pub(super) struct SettingsTreeLabel(pub feathrise_editor_scene::SceneTreeOption);
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Field {
@@ -25,6 +27,7 @@ pub(super) enum Action {
     Close,
     ChooseIcon,
     ResetIcon,
+    SceneTree(feathrise_editor_scene::SceneTreeOption),
     Save,
     Reload,
 }

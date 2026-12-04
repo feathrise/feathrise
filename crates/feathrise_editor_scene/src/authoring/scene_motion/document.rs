@@ -3,6 +3,7 @@
 use super::*;
 use bevy::gltf::gltf::binary::Glb;
 use feathrise_editor_animation_model::data::new_scene_clip_id;
+use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA as MATERIALS, SceneMotionMaterialTracks};
 use crate::ui::gltf_browser::{main_file::MainFile, mounted::MountedFile};
 
 #[path = "clip_directory.rs"]
@@ -88,6 +89,8 @@ impl SceneMotionDocument {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
+        let material_targets = placements.placements.iter().filter(|record| record.asset_target.is_builtin_mesh())
+            .map(|record| record.id.as_str()).collect();
         let nodes = glb.inspect_glb(|json, _| placement_nodes(json, &ids));
         let file = MainFile::new(file, &nodes);
         let mut clips = Vec::new();
@@ -115,6 +118,8 @@ impl SceneMotionDocument {
                 .and_then(Value::as_str)
                 .filter(|id| valid_text(id))
                 .map_or_else(|| format!("scene-clip-{index}"), str::to_owned);
+            let materials = glb.clip_extra(index, MATERIALS).map(SceneMotionMaterialTracks::deserialize)
+                .transpose().map_err(|error| format!("场景动画材质无效：{error}"))?.unwrap_or_default();
             let duration_seconds = glb
                 .clip_extra(index, DURATION)
                 .and_then(Value::as_f64)
@@ -122,6 +127,7 @@ impl SceneMotionDocument {
                 .filter(|value| value.is_finite() && *value > 0.0)
                 .unwrap_or(0.0)
                 .max(clip.duration())
+                .max(material_end(&materials, &ids)?)
                 .max(1.0 / 30.0);
             let playback = glb
                 .clip_extra(index, PLAYBACK)
@@ -144,7 +150,7 @@ impl SceneMotionDocument {
                 item.regions = Arc::new(regions);
             }
             item.source_id = Some(id.clone());
-            item.tracks = Arc::new(read_tracks(&glb, clip, &nodes, timing));
+            item.tracks = Arc::new(read_tracks(&glb, Some(clip), &nodes, timing, materials, &ids, &material_targets));
             let binding = glb.inspect_glb(|json, _| {
                 EditableClip::read(json, index, |node| nodes.get(&node).map(String::as_str))
             });
@@ -162,14 +168,18 @@ impl SceneMotionDocument {
             if clips.iter().any(|clip| clip.id == id) {
                 return Err("主场景的空动画片段 ID 重复".into());
             }
-            let mut item = SceneClip::empty(id, empty.name, empty.timing);
+            let mut timing = empty.timing;
+            timing.duration_seconds = timing.duration_seconds.max(material_end(&empty.feathrise_material_tracks, &ids)?);
+            let mut item = SceneClip::empty(id, empty.name, timing);
             if empty.regions.iter().any(|r| !r.valid()) { return Err("动画草稿含无效触发区域".into()); }
             item.regions = Arc::new(empty.regions);
+            item.tracks = Arc::new(read_tracks(&glb, None, &nodes, timing, empty.feathrise_material_tracks, &ids, &material_targets));
             clips.push(item);
         }
         let active = (!clips.is_empty()).then_some(0);
         let directory = ClipDirectory::from_file(&file, &original, &clips);
-        let has_saved_animation = !editable_slots.is_empty() || directory.foreign_count() != 0;
+        let has_saved_animation = !editable_slots.is_empty() || directory.foreign_count() != 0
+            || clips.iter().any(|clip| !clip.tracks.is_empty());
         Ok(Self {
             source: Arc::new(()),
             clips,
@@ -209,21 +219,31 @@ impl SceneMotionDocument {
         Some((&clip.id, &clip.name))
     }
 
-    /// 已保存片段沿用文件目录字段；场景改帧或尚未落盘时从当前作者轨道读取身份和时长。
+    /// 复用文件目录字段，场景片段的统计以当前已键控轨道为准，包含 GLB extras 中的材质通道。
     pub(crate) fn tree_clip_properties(&self, index: usize) -> Option<(Option<usize>, feathrise_editor_animation_model::request::GlbTreeProperties)> {
         use feathrise_editor_animation_model::request::GlbTreeProperties;
         let clip = self.clips.get(index)?;
         let source = self.original.get(&clip.id).map(|original| original.source_index);
-        let duration = format!("{:.3} 秒", clip.timing.duration_seconds);
+        let channels: usize = clip.tracks.iter().map(|track| {
+            [&track.position, &track.rotation, &track.scale, &track.material.color, &track.material.roughness]
+                .into_iter().filter(|keys| !keys.is_empty()).count()
+        }).sum();
         let mut properties = source.filter(|_| !clip.keys_changed)
             .and_then(|raw| self.file.as_ref()?.clip_properties(raw))
             .unwrap_or_else(|| GlbTreeProperties {
                 name: clip.name.clone(), kind: "动画片段", section: "片段属性", local: None,
-                fields: vec![("时长", String::new()), ("摆放轨道", format!("{} 条", clip.tracks.len())),
+                fields: vec![("时长", String::new()), ("通道", String::new()), ("摆放轨道", format!("{} 条", clip.tracks.len())),
                     ("片段 ID", clip.id.clone())], action: Some(feathrise_editor_animation_model::request::GlbTreeAction::OpenClip),
             });
         properties.name.clone_from(&clip.name);
-        if let Some((_, time)) = properties.fields.iter_mut().find(|(key, _)| *key == "时长") { *time = duration; }
+        for (field, value) in &mut properties.fields {
+            *value = match *field {
+                "时长" => format!("{:.3} 秒", clip.timing.duration_seconds),
+                "通道" => format!("{channels} 条"),
+                "目标节点" => format!("{} 个", clip.tracks.len()),
+                _ => continue,
+            };
+        }
         Some((source, properties))
     }
     pub(crate) fn tree_properties_for(&self, id: &str) -> Option<(Option<usize>, feathrise_editor_animation_model::request::GlbTreeProperties)> {
@@ -334,11 +354,11 @@ impl SceneMotionDocument {
             .into_iter()
             .flat_map(|clip| clip.tracks.iter().map(Arc::as_ref))
     }
-    /// 烘焙摆放变换必须避开其他尚未保存的动画，不受当前时间轴选择影响。
-    pub(crate) fn has_track(&self, placement: &str) -> bool {
+    /// 烘焙摆放变换前检查所有片段；只有变换曲线会与烘焙冲突。
+    pub(crate) fn has_transform_track(&self, placement: &str) -> bool {
         self.clips
             .iter()
-            .any(|clip| clip.find_track(placement).is_ok())
+            .any(|clip| clip.track(placement).is_some_and(SceneMotionTrack::has_transform_keys))
     }
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn replace(&mut self, placement: &str, track: Option<SceneMotionTrack>) {
@@ -535,6 +555,12 @@ impl SceneMotionDocument {
                 .and_then(|id| bindings.get(id).copied());
             let source_clip = source.and_then(|index| glb_clips.get(&index)).copied();
             let slot = bindings.get(item.id.as_str()).copied();
+            let last_material = item.tracks.iter().filter(|track| ids.contains(track.placement_id.as_str()))
+                .map(|track| track.material.end_seconds()).fold(0.0, f32::max);
+            let duration = item.timing.duration_seconds;
+            if !duration.is_finite() || duration <= 0.0 || duration + 1e-6 < last_material {
+                return Err("场景动画结束帧必须容纳所有关键帧".into());
+            }
             let rebuilt = if item.keys_changed || source.is_none() {
                 let mut clip = Clip {
                     name: item.name.clone(),
@@ -546,8 +572,7 @@ impl SceneMotionDocument {
                         append_track(&mut clip, source_clip, &glb, node, track)?;
                     }
                 }
-                let duration = item.timing.duration_seconds;
-                if !duration.is_finite() || duration <= 0.0 || duration + 1e-6 < clip.duration() {
+                if duration + 1e-6 < clip.duration() {
                     return Err("场景动画结束帧必须容纳所有关键帧".into());
                 }
                 if !clip.channels.is_empty() {
@@ -562,7 +587,7 @@ impl SceneMotionDocument {
             for track in item.tracks.iter() {
                 if let Some(&node) = target_nodes.get(track.placement_id.as_str()) {
                     let collider = colliders.entry(node).or_insert(None);
-                    if collider.is_none() {
+                    if collider.is_none() && track.has_transform_keys() {
                         *collider = track.collider;
                     }
                 }
@@ -590,6 +615,8 @@ impl SceneMotionDocument {
                 let mut empty = Vec::new();
                 let mut encoded = encoded.into_iter();
                 for (item, (slot, source, edited, rebuilt)) in saved.clips.iter().zip(plan) {
+                    let materials: BTreeMap<_, _> = item.tracks.iter().filter(|track| !track.material.is_empty())
+                        .map(|track| (track.placement_id.as_str(), &track.material)).collect();
                     let raw = source.and_then(|index| original.get(index)).cloned();
                     let entry = if edited || source.is_none() {
                         merge_channels(
@@ -602,18 +629,27 @@ impl SceneMotionDocument {
                     };
                     if let Some(mut entry) = entry {
                         update_entry(&mut entry, item)?;
+                        if materials.is_empty() {
+                            entry["extras"].as_object_mut().expect("已准备动画属性").remove(MATERIALS);
+                        } else {
+                            entry["extras"][MATERIALS] = json!(materials);
+                        }
                         if let Some(slot) = slot {
                             replacements.insert(slot, entry);
                         } else {
                             appended.push(entry);
                         }
                     } else {
-                        empty.push(EmptySceneAnimation {
+                        // 纯材质片段也由自身片段 ID 标识。没有节点通道时写入原场景根片段目录。
+                        let mut draft = json!(EmptySceneAnimation {
                             id: Some(item.id.clone()),
                             name: item.name.clone(),
                             timing: item.timing,
                             regions: item.regions.as_ref().clone(),
+                            feathrise_material_tracks: SceneMotionMaterialTracks::new(),
                         });
+                        if !materials.is_empty() { draft[MATERIALS] = json!(materials); }
+                        empty.push(draft);
                     }
                 }
                 let animations: Vec<_> = original
@@ -626,8 +662,9 @@ impl SceneMotionDocument {
                     })
                     .chain(appended)
                     .collect();
-                saved.has_saved_animation = !animations.is_empty();
-                if saved.has_saved_animation {
+                saved.has_saved_animation = !animations.is_empty()
+                    || empty.iter().any(|entry| entry.get(MATERIALS).is_some());
+                if !animations.is_empty() {
                     root.insert("animations".into(), Value::Array(animations));
                 }
 
@@ -692,7 +729,8 @@ impl SceneMotionDocument {
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
         let file = MainFile::new(MountedFile::from_bytes(path, bytes)?, &placement_nodes(&json, &ids));
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
-        saved.has_saved_animation = file.animation_names().next().is_some();
+        saved.has_saved_animation = file.animation_names().next().is_some()
+            || saved.clips.iter().any(|clip| !clip.tracks.is_empty());
         saved.file = Some(file);
         Ok(saved)
     }
@@ -750,14 +788,40 @@ fn load_drafts(json: &Value, scene_id: &str) -> Vec<EmptySceneAnimation> {
     read_empty_clip(json, scene_id).into_iter().collect()
 }
 
+fn material_end(materials: &SceneMotionMaterialTracks, ids: &HashSet<&str>) -> Result<f32, String> {
+    let mut end: f32 = 0.0;
+    for (id, track) in materials.iter().filter(|(id, _)| ids.contains(id.as_str())) {
+        track.validate().map_err(|error| format!("摆放 {id}：{error}"))?;
+        end = end.max(track.end_seconds());
+    }
+    Ok(end)
+}
+
 fn read_tracks(
     glb: &AnimationDocument,
-    clip: &Clip,
+    clip: Option<&Clip>,
     nodes: &BTreeMap<usize, String>,
     timing: SceneMotionTiming,
+    materials: SceneMotionMaterialTracks,
+    ids: &HashSet<&str>,
+    material_targets: &HashSet<&str>,
 ) -> Vec<Arc<SceneMotionTrack>> {
-    let mut tracks = BTreeMap::new();
-    for channel in &clip.channels {
+    let new_track = |id: &str| SceneMotionTrack {
+        placement_id: id.to_owned(),
+        duration_seconds: timing.duration_seconds,
+        playback: timing.playback,
+        position: Vec::new(),
+        rotation: Vec::new(),
+        scale: Vec::new(),
+        material: Default::default(),
+        supports_material: material_targets.contains(id),
+        collider: None,
+    };
+    let mut tracks: BTreeMap<_, _> = materials.into_iter().filter_map(|(id, material)| {
+        (ids.contains(id.as_str()) && !material.is_empty())
+            .then(|| (id.clone(), SceneMotionTrack { material, ..new_track(&id) }))
+    }).collect();
+    for channel in clip.into_iter().flat_map(|clip| &clip.channels) {
         let Some(id) = nodes
             .get(&channel.node)
             .filter(|_| matches!(channel.path.as_str(), "translation" | "rotation" | "scale"))
@@ -766,17 +830,11 @@ fn read_tracks(
         };
         let track = tracks
             .entry(id.clone())
-            .or_insert_with(|| SceneMotionTrack {
-                placement_id: id.clone(),
-                duration_seconds: timing.duration_seconds,
-                playback: timing.playback,
-                position: Vec::new(),
-                rotation: Vec::new(),
-                scale: Vec::new(),
-                collider: glb
-                    .node_extra(channel.node, COLLIDER)
-                    .and_then(|value| SceneMotionCollider::deserialize(value).ok()),
-            });
+            .or_insert_with(|| new_track(id));
+        if !track.has_transform_keys() {
+            track.collider = glb.node_extra(channel.node, COLLIDER)
+                .and_then(|value| SceneMotionCollider::deserialize(value).ok());
+        }
         let keys = match channel.path.as_str() {
             "rotation" => &mut track.rotation,
             "scale" => &mut track.scale,

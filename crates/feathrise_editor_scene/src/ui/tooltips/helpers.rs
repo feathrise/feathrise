@@ -10,6 +10,7 @@ use crate::ui::action_availability::EditorActionAvailability;
 
 pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCopy {
     let (title, description, shortcut, fixed_key) = match action {
+        TooltipAction::TimelineControl(title) => (title, "", None, None),
         TooltipAction::EditRulesRecord => ("编辑", "打开此记录的编辑表单。", None, None),
         TooltipAction::DeleteRulesRecord => ("删除", "删除此记录并保存工程规则。", None, None),
         TooltipAction::RulesPreviousPage => ("上一页", "", None, None),

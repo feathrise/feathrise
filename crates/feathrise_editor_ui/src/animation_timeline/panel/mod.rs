@@ -84,6 +84,22 @@ pub enum Action {
     InsertKey, DeleteKeys, Copy, Paste, Undo, Redo,
 }
 
+impl Action {
+    /// 场景和 GLB 的时间轴使用同一组图标与提示，原命令和键位由动作身份处理。
+    pub fn icon(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::First => ("|◀", "首帧"),
+            Self::PreviousFrame => ("‹", "前帧"),
+            Self::Play => ("▶", "播放／暂停"),
+            Self::NextFrame => ("›", "后帧"),
+            Self::Last => ("▶|", "末帧"),
+            Self::ZoomIn => ("＋", "放大时间轴"),
+            Self::ZoomOut => ("－", "缩小时间轴"),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Action(Action),
@@ -222,6 +238,9 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, (presentation::adopt_navigation, input::interact).chain()
             .after(super::view_input::input).in_set(TimelineViewInputSet::Input)
             .in_set(SceneEditorSystemSet::Input))
-        .add_systems(Update, (presentation::layout_rows, presentation::controls, presentation::labels,
-            presentation::lanes, presentation::markers).after(TimelineViewInputSet::Apply));
+        // 先提交折叠造成的行实体增删，再让控件绑定和写入交互状态。
+        .add_systems(Update, (
+            presentation::layout_rows,
+            (presentation::controls, presentation::labels, presentation::lanes, presentation::markers),
+        ).chain().after(TimelineViewInputSet::Apply));
 }
