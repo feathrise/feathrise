@@ -10,7 +10,7 @@ mod resources;
 
 use super::resources::Host;
 use crate::{
-    workspace_ui::{Page, WorkspaceCommand, WorkspaceField, WorkspaceModel, WorkspaceProbe},
+    workspace_ui::{Page, WorkspaceCommand, WorkspaceModel, WorkspaceProbe},
     workspace_window,
 };
 use bevy::{
@@ -125,7 +125,7 @@ pub(super) fn prepare_created(root: &Path, label: &str) -> Result<(), String> {
     io::prepare_created(Path::new(&directory), root, label)
 }
 
-/// B已接管后仍使用其生产打开页，等待实际诊断完成布局并采集GPU截图。
+/// B已接管后在原作者页等待信息栏完成布局，再采集实际失败回执的GPU截图。
 pub(super) fn install_occupied_capture(app: &mut App, directory: &Path, root: &Path) {
     let Ok(Some(prefix)) = occupied_prefix() else { return };
     let projects = directory.join("Projects");
@@ -136,28 +136,22 @@ pub(super) fn install_occupied_capture(app: &mut App, directory: &Path, root: &P
         return;
     }
     let screenshot = directory.join(OCCUPIED_SCREENSHOT);
-    let attempted_path = crate::project::display_path(&projects.join(fixture_name(Some(&prefix), 'A')));
     app.add_systems(Last, move |world: &mut World, mut captured: Local<bool>| {
         use bevy::{render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::IoTaskPool};
         let model = world.resource::<WorkspaceModel>();
         if *captured || model.busy || !model.status.contains(OCCUPIED_NOTICE) {
             return;
         }
-        if world.resource::<WorkspaceProbe>().page != Page::Open {
-            crate::workspace_ui::show_page(world, Page::Open);
-            crate::workspace_ui::fill_path(world, WorkspaceField::OpenPath, attempted_path.clone());
-            return;
-        }
-        if !crate::workspace_ui::visible_status(world, OCCUPIED_NOTICE) {
+        if world.resource::<WorkspaceProbe>().page != Page::Editor
+            || !feathrise_editor_scene::workbench::workspace_status_visible(world, OCCUPIED_NOTICE)
+        {
             return;
         }
         *captured = true;
         let screenshot = screenshot.clone();
-        world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
+        world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>| {
             let image = event.image.clone();
             let screenshot = screenshot.clone();
-            // GPU已采到提示，恢复工作台以便继续原切换及关闭流程。
-            commands.queue(|world: &mut World| crate::workspace_ui::show_page(world, Page::Editor));
             IoTaskPool::get().spawn(async move {
                 let result = (|| -> Result<(), String> {
                     let pending = screenshot.with_extension("pending.png");
@@ -714,7 +708,7 @@ fn initial_ui_ready(world: &mut World) -> bool {
         && header
         && probe.page == Page::Start
         && probe.project.is_none()
-        && ["Show(New)", "Show(Open)"].iter().all(|action| {
+        && ["Show(New)", "Open"].iter().all(|action| {
             probe.buttons.iter().any(|button| {
                 &button.action == action && button.enabled && visible_rect(button.rect)
             })

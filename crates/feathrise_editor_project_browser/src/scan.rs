@@ -4,6 +4,7 @@ use std::{fs::Metadata, path::{Path, PathBuf}};
 use feathrise_editor_project_browser_model::{
     AssetTypeFilter, DirectoryFilters, DirectoryQuery, DirectorySnapshot, EditorAssetEntry,
     FileEntryMetadata, FolderScope, file_operations::FileEntryStamp, hidden_author_directory, hidden_path, hidden_project_path,
+    is_windows_drive_root, matches_file_name,
 };
 use feathrise_scene_content::SceneAssetKind;
 use super::{filter::{GlbMetadata, ResourceTypes}, watch::{DirectoryCache, DirectoryWorker, ScanLocation}};
@@ -69,7 +70,7 @@ pub(super) fn scan_directory(
         FolderScope::Assets => Some(root.clone()),
         FolderScope::ProjectFiles => query.asset_root.and_then(|path| path.canonicalize().ok())
             .filter(|asset_root| asset_root.starts_with(&root)),
-        FolderScope::ProjectDiscovery => None,
+        FolderScope::ProjectDiscovery { .. } => None,
     };
     worker.run(|cache| {
         let watch = if query.filters.kind != AssetTypeFilter::All {
@@ -104,7 +105,12 @@ impl CheckedFolder<'_> {
         let root = self.root;
         let root_label = scope.root_label();
         let entry_label = scope.entry_label();
-        let discovery = scope == FolderScope::ProjectDiscovery;
+        let discovery = matches!(scope, FolderScope::ProjectDiscovery { .. });
+        let system_directories = if discovery {
+            discovery_system_directories(folder, std::env::consts::OS)
+        } else {
+            &[]
+        };
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(folder)
             .map_err(|error| format!("读取{entry_label}目录{}失败：{error}", folder.display()))?
@@ -116,6 +122,12 @@ impl CheckedFolder<'_> {
                 Err(error) => return Err(format!("读取目录项失败：{error}")),
             };
             let display_name = entry.file_name().to_string_lossy().into_owned();
+            // 工程选择各档先跳过依赖、缓存和当前平台的系统目录，再读取元数据或探测清单。
+            if discovery && ignored_discovery_directory(&display_name, system_directories)
+                && entry.file_type().is_ok_and(|kind| !kind.is_file())
+            {
+                continue;
+            }
             let path = entry.path();
             if matches!(scope, FolderScope::ProjectFiles) && hidden_project_path(&root, &path) {
                 continue; // 不枚举构建产物或Git内部目录，含同名链接与worktree的.git文件。
@@ -154,6 +166,17 @@ impl CheckedFolder<'_> {
             let is_directory = metadata.is_dir();
             if !is_directory && !metadata.is_file() {
                 continue;
+            }
+            if let FolderScope::ProjectDiscovery { manifest_names } = scope
+                && !manifest_names.is_empty()
+            {
+                // 清单探测最多访问子目录根的固定文件名，不列出子目录内容，也不解析清单。
+                let matches = if is_directory {
+                    manifest_names.iter().any(|name| path.join(name).is_file())
+                } else {
+                    matches_file_name(&display_name, manifest_names)
+                };
+                if !matches { continue; }
             }
             if matches!(scope, FolderScope::Assets)
                 && is_directory
@@ -323,6 +346,30 @@ impl CheckedFolder<'_> {
     }
 }
 
+fn ignored_discovery_directory(name: &str, system_directories: &[&str]) -> bool {
+    const COMMON: &[&str] = &["node_modules", "target", ".git", ".next", ".venv", "__pycache__"];
+    matches_file_name(name, COMMON) || matches_file_name(name, system_directories)
+}
+
+fn discovery_system_directories(folder: &Path, os: &str) -> &'static [&'static str] {
+    // Unix 系统名单只在 / 生效，保留用户目录以及 /Volumes、/mnt、/media、/run/media 等挂载入口。
+    match (os, folder == Path::new("/")) {
+        ("windows", _) if is_windows_drive_root(folder) => &[
+            "Windows", "Program Files", "Program Files (x86)", "ProgramData", "Recovery",
+            "PerfLogs", "Documents and Settings", "$Recycle.Bin", "System Volume Information",
+        ],
+        ("macos", true) => &[
+            "Applications", "Library", "System", "bin", "dev", "etc", "private", "sbin", "usr", "var",
+            ".vol", ".fseventsd", ".Spotlight-V100", ".Trashes",
+        ],
+        ("linux", true) => &[
+            "bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "lost+found", "proc",
+            "sbin", "sys", "usr",
+        ],
+        _ => &[],
+    }
+}
+
 fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -354,6 +401,46 @@ mod tests {
     fn author_trash_is_hidden_from_regular_asset_browsing() {
         assert!(hidden_path(Path::new("root"), Path::new("root/.trash"), FolderScope::Assets)); // 删除备份不能被误选为正式场景资产。
         assert!(!hidden_path(Path::new("root"), Path::new("root/terrain"), FolderScope::Assets)); // 普通场景私有目录仍可浏览。
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discovery_ignores_system_names_only_at_windows_drive_roots() {
+        for folder in [r"C:\", r"\\?\D:\"] {
+            let names = discovery_system_directories(Path::new(folder), "windows");
+            assert!(ignored_discovery_directory("programdata", names));
+            assert!(ignored_discovery_directory("$Recycle.Bin", names));
+            assert!(!ignored_discovery_directory("Users", names));
+        }
+        for folder in [r"C:\Users", r"\\server\share\"] {
+            let names = discovery_system_directories(Path::new(folder), "windows");
+            assert!(!ignored_discovery_directory("Windows", names));
+            assert!(ignored_discovery_directory("NODE_MODULES", names));
+        }
+    }
+
+    #[test]
+    fn discovery_ignores_macos_system_names_only_at_root() {
+        let names = discovery_system_directories(Path::new("/"), "macos");
+        assert!(ignored_discovery_directory("System", names));
+        assert!(ignored_discovery_directory(".Spotlight-V100", names));
+        for name in ["Users", "Volumes", "Network", "home", "net", "proc"] {
+            assert!(!ignored_discovery_directory(name, names), "{name}");
+        }
+        assert!(discovery_system_directories(Path::new("/Volumes/work"), "macos").is_empty());
+    }
+
+    #[test]
+    fn discovery_ignores_linux_system_names_only_at_root() {
+        let names = discovery_system_directories(Path::new("/"), "linux");
+        assert!(ignored_discovery_directory("proc", names));
+        assert!(ignored_discovery_directory("lib64", names));
+        for name in ["home", "root", "mnt", "media", "run", "opt", "srv", "var", "Applications"] {
+            assert!(!ignored_discovery_directory(name, names), "{name}");
+        }
+        let names = discovery_system_directories(Path::new("/run/media/user"), "linux");
+        assert!(!ignored_discovery_directory("lib64", names));
+        assert!(ignored_discovery_directory("target", names));
     }
 
     #[test]

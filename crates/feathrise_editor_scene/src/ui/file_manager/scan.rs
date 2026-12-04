@@ -2,11 +2,11 @@
 
 use super::{
     browser::{
-        BrowserSessions,
+        BrowserFilter, BrowserSessions,
         resources::{BrowserScan, BrowserSession, BrowserSnapshot},
     },
     resources::FileManagerState,
-    types::{FileEntry, FilePicker},
+    types::{FileEntry, FileLocation, FilePicker, ProjectFileFilter},
 };
 use crate::ui::{asset_shortcuts::AssetVisited, external_files::platform_path};
 use bevy::{
@@ -24,7 +24,7 @@ enum ScanMode {
     Files,
     AssetPicker,
     SurfaceTextures,
-    ProjectPicker,
+    ProjectPicker(ProjectFileFilter),
 }
 
 pub(super) fn start(
@@ -66,10 +66,11 @@ pub(super) fn start(
             .entry(window.id)
             .or_insert_with(|| {
                 let mut session = BrowserSession::new(view);
-                if window.animation_picker().is_some() { session.kind = AssetTypeFilter::Animation; }
-                if window.is_glb_picker() { session.kind = AssetTypeFilter::Glb; }
+                if window.is_project_picker() { session.filter = BrowserFilter::Project(ProjectFileFilter::Feathrise); }
+                if window.animation_picker().is_some() { session.filter = BrowserFilter::Asset(AssetTypeFilter::Animation); }
+                if window.is_glb_picker() { session.filter = BrowserFilter::Asset(AssetTypeFilter::Glb); }
                 if window.surface_texture_target().is_some() {
-                    session.kind = AssetTypeFilter::Image;
+                    session.filter = BrowserFilter::Asset(AssetTypeFilter::Image);
                     session.view = feathrise_editor_core::AssetBrowserViewMode::Thumbnails;
                 }
                 session
@@ -94,11 +95,11 @@ pub(super) fn start(
         let id = window.id;
         let revision = window.revision;
         let initial_fallback = match window.picker.as_ref() {
-            Some(FilePicker::Project { fallback }) if window.scanned_revision == 0 => Some(fallback.clone()),
+            Some(FilePicker::Project { launch_directory }) if window.scanned_revision == 0 => Some(launch_directory.clone()),
             _ => None,
         };
         window.scanned_revision = revision;
-        let requested = window.requested_path.clone();
+        let requested = window.requested.clone();
         let selection = window.selection.clone();
         let session = browsers.sessions.get_mut(&id).expect("已为每个窗口建立会话");
         if session.reveal.as_ref().is_some_and(|(ticket, _)| *ticket != revision) {
@@ -108,19 +109,19 @@ pub(super) fn start(
         session.worker.request_refresh();
         let worker = session.worker.clone();
         let filters = DirectoryFilters {
-            kind: session.kind,
+            kind: session.filter.asset_type(),
             filename: window.filter.clone(),
         };
-        let mode = match window.picker.as_ref() {
-            Some(FilePicker::Project { .. }) => ScanMode::ProjectPicker,
-            Some(FilePicker::SurfaceTexture { .. }) => ScanMode::SurfaceTextures,
-            Some(_) => ScanMode::AssetPicker,
-            None => ScanMode::Files,
+        let mode = match (window.picker.as_ref(), session.filter) {
+            (Some(FilePicker::Project { .. }), BrowserFilter::Project(filter)) => ScanMode::ProjectPicker(filter),
+            (Some(FilePicker::SurfaceTexture { .. }), _) => ScanMode::SurfaceTextures,
+            (Some(_), _) => ScanMode::AssetPicker,
+            (None, _) => ScanMode::Files,
         };
         let picker_root = window.picker_asset_root().map(std::path::Path::to_path_buf);
         let context = state.context;
         // 工程选择允许跨工程浏览，即使当前打开的工程刚好覆盖该目录。
-        let (project, asset_root) = if mode == ScanMode::ProjectPicker {
+        let (project, asset_root) = if matches!(mode, ScanMode::ProjectPicker(_)) {
             (None, None)
         } else {
             (state.project.clone(), picker_root.or_else(|| browsers.asset_root.clone()))
@@ -128,11 +129,16 @@ pub(super) fn start(
         browsers.tasks.push((
             id,
             IoTaskPool::get().spawn(async move {
-                let scan_path = initial_fallback.as_deref()
-                    .map_or_else(|| Ok(requested.clone()), |fallback| project_start_directory(&requested, fallback));
-                let result = scan_path.and_then(|path| directory(
-                    &path, project, asset_root, worker, context, filters, selection, reveal.as_deref(), mode,
-                ));
+                let result = match &requested {
+                    FileLocation::Directory(path) => {
+                        let path = initial_fallback.as_deref()
+                            .map_or_else(|| Ok(path.clone()), |fallback| project_start_directory(path, fallback));
+                        path.and_then(|path| directory(
+                            &path, project, asset_root, worker, context, filters, selection, reveal.as_deref(), mode,
+                        ))
+                    }
+                    FileLocation::Drives => drive_list(),
+                };
                 BrowserScan {
                     window: id,
                     revision,
@@ -159,7 +165,7 @@ pub(super) fn poll(
         drop(browsers.tasks.swap_remove(index));
         if result.context != state.context
             || !state.active(result.window).is_some_and(|window| {
-                window.revision == result.revision && window.requested_path == result.requested
+                window.revision == result.revision && window.requested == result.requested
             })
         {
             IoTaskPool::get()
@@ -180,20 +186,20 @@ pub(super) fn poll(
                 let Some(session) = session else { continue; };
                 session.reveal = None;
                 // 只记录真正进入并成功采用的资产子目录，目录刷新与单文件定位不会生成重复目录访问。
-                if visible && !picker && !window.minimized && (session.applied == 0 || window.path != result.requested)
+                if visible && !picker && !window.minimized && (session.applied == 0 || window.location != result.requested)
                     && snapshot.reveal_index.is_none()
                     && let (Some(path), Some(visits)) = (snapshot.asset_folder, visits.as_mut())
                 {
                     visits.write(AssetVisited { path, is_directory: true });
                 }
-                if window.is_project_picker() {
-                    let directory = platform_path(&snapshot.root);
-                    // 首次回执采用可浏览的父目录。后退、地址栏及再次刷新沿用同一个实际路径。
-                    window.requested_path.clone_from(&directory);
+                if window.is_project_picker() && let Some(root) = &snapshot.root {
+                    let directory = FileLocation::Directory(platform_path(root));
+                    // 首次回执采用可浏览的父目录，历史和地址栏沿用用户进入时的路径。
+                    window.requested.clone_from(&directory);
                     window.history[window.history_index].clone_from(&directory);
-                    window.path = directory;
+                    window.location = directory;
                 } else {
-                    window.path = result.requested.clone();
+                    window.location = result.requested.clone();
                 }
                 window.selection = snapshot.selection;
                 // 加载期间仍能在旧快照中滚动。采用时才把现有滚动及 Shift 锚点映射到新行。
@@ -225,7 +231,7 @@ pub(super) fn poll(
                         drop((old_files, old_entries, old_animations));
                     })
                     .detach();
-                if !picker { state.allow_directory(result.requested); }
+                if !picker && let FileLocation::Directory(path) = result.requested { state.allow_directory(path); }
             }
             Err(error) => {
                 if let Some(session) = session { session.reveal = None; }
@@ -244,6 +250,36 @@ fn project_start_directory(initial: &Path, fallback: &Path) -> Result<PathBuf, S
         .ok_or_else(|| "找不到可浏览的起始目录".into())
 }
 
+#[cfg(windows)]
+fn drive_list() -> Result<BrowserSnapshot, String> {
+    // 只读取系统盘符位图，不逐盘访问介质或网络。进入某个盘符时才发起真实目录读取。
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    if mask == 0 {
+        return Err(format!("无法读取磁盘列表：{}", std::io::Error::last_os_error()));
+    }
+    let entries = (b'A'..=b'Z').enumerate()
+        .filter(|(index, _)| mask & (1 << *index) != 0)
+        .map(|(_, letter)| {
+            let name = format!("{}:\\", char::from(letter));
+            FileEntry { path: PathBuf::from(&name), name, directory: true, bytes: 0 }
+        }).collect();
+    Ok(BrowserSnapshot {
+        root: None,
+        assets: false,
+        asset_folder: None,
+        files: Arc::new(FileDirectory::new(Path::new(""), entries)),
+        entries: Default::default(),
+        animations: Default::default(),
+        selection: Default::default(),
+        reveal_index: None,
+    })
+}
+
+#[cfg(not(windows))]
+fn drive_list() -> Result<BrowserSnapshot, String> {
+    Err("当前系统没有 Windows 盘符列表".into())
+}
+
 fn directory(
     path: &PathBuf,
     project: Option<PathBuf>,
@@ -258,7 +294,8 @@ fn directory(
     if !path.is_absolute() {
         return Err("目录地址必须为绝对路径".into());
     }
-    if mode != ScanMode::ProjectPicker {
+    let project_picker = matches!(mode, ScanMode::ProjectPicker(_));
+    if !project_picker {
         let metadata = std::fs::symlink_metadata(path)
             .map_err(|error| format!("无法打开 {}：{error}", path.display()))?;
         if metadata.file_type().is_symlink() {
@@ -294,12 +331,10 @@ fn directory(
         folder.clone(),
         DirectoryQuery {
             context,
-            scope: if mode == ScanMode::ProjectPicker {
-                FolderScope::ProjectDiscovery
-            } else if assets {
-                FolderScope::Assets
-            } else {
-                FolderScope::ProjectFiles
+            scope: match mode {
+                ScanMode::ProjectPicker(filter) => FolderScope::ProjectDiscovery { manifest_names: filter.manifest_names() },
+                _ if assets => FolderScope::Assets,
+                _ => FolderScope::ProjectFiles,
             },
             asset_root: asset_root.as_deref(),
             filters: &filters,
@@ -312,18 +347,16 @@ fn directory(
         snapshot.entries.retain(|entry| entry.is_directory
             || feathrise_editor_surface_model::types::is_surface_texture_path(std::path::Path::new(&entry.asset_path)));
     }
-    if mode == ScanMode::ProjectPicker {
-        snapshot.entries.retain(|entry| entry.is_directory || feathrise_project::DESCRIPTOR_FILE_NAMES.iter().any(|name| {
-            if cfg!(windows) { entry.display_name.eq_ignore_ascii_case(name) } else { entry.display_name == *name }
-        }));
-    }
     // 完整排序的行号只在 IO 线程寻找一次。查不到时不发布新目录或假选择。
     let reveal_index = reveal.map(|path| {
         snapshot.entries.iter().position(|entry| !entry.is_directory && entry.asset_path == path)
             .ok_or_else(|| format!("资产定位失败：找不到 assets/{path}"))
     }).transpose()?;
-    let files = Arc::new(FileDirectory::with_stamps(&requested, snapshot.entries.iter().map(|entry| {
-        let full = crate::ui::external_files::platform_path(&root.join(&entry.asset_path));
+    // 文件系统扫描使用解析后的目录，工程选择继续使用导航路径，保留联接和映射盘符。
+    let browser_root = if project_picker { platform_path(path) } else { root };
+    let directory_key = if project_picker { &browser_root } else { &requested };
+    let files = Arc::new(FileDirectory::with_stamps(directory_key, snapshot.entries.iter().map(|entry| {
+        let full = platform_path(&browser_root.join(&entry.asset_path));
         // 与固定栏共用目录读取取得的文件大小和身份，避免排序后再次访问同一条目。
         (FileEntry {
             path: full,
@@ -340,7 +373,7 @@ fn directory(
         selection.rebind(files.clone())
     };
     Ok(BrowserSnapshot {
-        root,
+        root: Some(browser_root),
         assets,
         asset_folder: (assets && !folder.is_empty()).then_some(folder),
         files,

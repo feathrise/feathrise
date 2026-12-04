@@ -26,7 +26,6 @@ pub(super) fn show(state: &mut Presentation, page: Page) {
     match page {
         Page::Start => state.start_open = true,
         Page::New => state.new_open = true,
-        Page::Open => state.open_open = true,
         Page::Editor | Page::Empty => {}
     }
 }
@@ -47,14 +46,16 @@ pub(super) fn adopt(
     host: Res<WorkbenchHostPageState>,
     mut picker: ProjectPathPicker,
     mut picked: MessageReader<PickedProjectPath>,
+    mut out: MessageWriter<WorkspaceCommand>,
 ) {
-    if state.native_tab_revision != host.native_tab_revision {
+    let native_page_changed = state.native_tab_revision != host.native_tab_revision;
+    if native_page_changed {
         state.native_tab_revision = host.native_tab_revision;
         state.page = Page::Editor;
     }
+    let switching = state.project.as_ref().map(|project| &project.root)
+        != model.project.as_ref().map(|project| &project.root);
     if state.project != model.project {
-        let switching = state.project.as_ref().map(|project| &project.root)
-            != model.project.as_ref().map(|project| &project.root);
         state.project.clone_from(&model.project);
         if switching {
             // 同一工程保存新名称时，保留作者当前页面和管理器表单状态。
@@ -87,12 +88,12 @@ pub(super) fn adopt(
         state.recent = model.recent.clone();
         state.recent_revision = state.recent_revision.wrapping_add(1);
     }
-    // 工程或页面已经换代时关闭浏览窗，旧选择不得改写新页面的路径。
-    if state.page != Page::Open || model.busy {
+    // 工程或作者页面换代后丢弃旧选择，正常确认只提交路径给原打开事务。
+    if native_page_changed || switching || model.busy {
         picker.close();
         picked.clear();
     } else if let Some(path) = picked.read().last() {
-        state.fills.push((WorkspaceField::OpenPath, path.0.to_string_lossy().into_owned()));
+        out.write(WorkspaceCommand::Open(path.0.clone()));
     }
     let fills = std::mem::take(&mut state.fills);
     for (field, value) in fills {
@@ -100,10 +101,6 @@ pub(super) fn adopt(
             WorkspaceField::NewParent => {
                 state.parent = value.clone();
                 Input::Parent
-            }
-            WorkspaceField::OpenPath => {
-                state.open_path = value.clone();
-                Input::Open
             }
             WorkspaceField::DefaultDirectory => {
                 state.default_directory = value.clone();
@@ -172,7 +169,14 @@ pub(super) fn input(
     launch_directory: Option<Res<WorkspaceLaunchDirectory>>,
 ) {
     let (about, close, export, plugins) = overlays;
-    // 开始/新建/打开页与作者页共用模态输入门，取消后的静默释放帧也不能执行底层旧点击。
+    let mouse_idle = mouse.get_pressed().next().is_none()
+        && mouse.get_just_pressed().next().is_none()
+        && mouse.get_just_released().next().is_none();
+    if !state.menu && mouse_idle {
+        state.menu_releasing = false;
+        host.menu_open = false;
+    }
+    // 工程页与作者页共用模态输入门，取消后的释放帧也不能执行底层旧点击。
     if about.captures_input() {
         state.menu = false;
         host.menu_open = true;
@@ -180,7 +184,7 @@ pub(super) fn input(
         return;
     }
     // Enter/Esc 在选择期间属于浮窗，不能先提交表单或吃掉下游的快捷键。
-    if picker.is_open() {
+    if picker.captures_input() {
         ime.clear();
         return;
     }
@@ -200,7 +204,6 @@ pub(super) fn input(
         match field {
             Input::Name => state.name = value.to_string(),
             Input::Parent => state.parent = value.to_string(),
-            Input::Open => state.open_path = value.to_string(),
             Input::DefaultDirectory => state.default_directory = value.to_string(),
         }
     }
@@ -221,7 +224,6 @@ pub(super) fn input(
                     match page {
                         Page::Start => state.start_open = false,
                         Page::New => state.new_open = false,
-                        Page::Open => state.open_open = false,
                         _ => {}
                     }
                     if state.page == page {
@@ -238,11 +240,10 @@ pub(super) fn input(
                 Action::Create if !model.busy => submit_create(&mut state, &mut out),
                 Action::SelectGameView(view) if !model.busy => state.game_view = view,
                 Action::Open if !model.busy => {
-                    if state.open_path.trim().is_empty() {
-                        state.error = "请选择工程目录或 feathrise.toml。".into();
-                    } else {
-                        out.write(WorkspaceCommand::Open(state.open_path.trim().into()));
-                    }
+                    state.menu = false;
+                    focus.clear();
+                    let launch = launch_directory.as_deref().map_or_else(|| ".".into(), |directory| directory.0.clone());
+                    picker.open(model.default_directory.as_str().into(), launch);
                 }
                 Action::CloseProject if !model.busy && model.project.is_some() => {
                     state.menu = false;
@@ -273,16 +274,6 @@ pub(super) fn input(
                     let value = match field {
                         WorkspaceField::NewParent => &state.parent,
                         WorkspaceField::DefaultDirectory => &state.default_directory,
-                        WorkspaceField::OpenPath => {
-                            let path = std::path::Path::new(state.open_path.trim());
-                            let initial = match &launch_directory {
-                                Some(directory) if !path.as_os_str().is_empty() => directory.0.join(path),
-                                _ => path.to_path_buf(),
-                            };
-                            picker.open(initial, model.default_directory.as_str().into());
-                            focus.clear();
-                            return;
-                        }
                     };
                     out.write(WorkspaceCommand::Browse { field, initial: value.into() });
                 }
@@ -300,7 +291,7 @@ pub(super) fn input(
                 _ => {}
             }
         }
-        if !model.busy {
+        if !model.busy && !picker.is_open() {
             for (recent, click, visible) in &recents {
                 if visible.get() && click.is_clicked() {
                     let path = recent.path.clone();
@@ -317,12 +308,10 @@ pub(super) fn input(
         }
         if keys.just_pressed(KeyCode::Escape) && state.menu {
             state.menu = false;
-        } else if keys.just_pressed(KeyCode::Enter) && !model.busy && !host.settings_open {
-            if state.page == Page::New {
-                submit_create(&mut state, &mut out);
-            } else if state.page == Page::Open && !state.open_path.trim().is_empty() {
-                out.write(WorkspaceCommand::Open(state.open_path.trim().into()));
-            }
+        } else if state.page == Page::New && keys.just_pressed(KeyCode::Enter)
+            && !model.busy && !host.settings_open && !picker.is_open()
+        {
+            submit_create(&mut state, &mut out);
         }
     } else if action.is_some() {
         state.error = "请先完成或取消输入法候选。".into();
@@ -335,18 +324,9 @@ pub(super) fn input(
         state.menu = false;
     }
     host.active = state.page != Page::Editor;
-    if previous_menu || state.menu {
-        state.menu_releasing = true;
-    }
-    if !state.menu
-        && mouse.get_pressed().next().is_none()
-        && mouse.get_just_pressed().next().is_none()
-        && mouse.get_just_released().next().is_none()
-    {
-        state.menu_releasing = false;
-    }
+    state.menu_releasing = state.menu || !mouse_idle && (previous_menu || state.menu_releasing);
     host.menu_open = state.menu_releasing;
-    if host.active && !host.settings_open {
+    if host.active && !host.settings_open && !picker.is_open() {
         // 官方文本输入已处理原键盘消息；只消费作者快捷键边沿，不重置实际按住的修饰键。
         let edges: Vec<_> = keys
             .get_just_pressed()
@@ -421,7 +401,6 @@ pub(super) fn present(
         let open = match tab.0 {
             Page::Start => state.start_open,
             Page::New => state.new_open,
-            Page::Open => state.open_open,
             _ => false,
         };
         node.display = if open { Display::Flex } else { Display::None };
@@ -497,10 +476,14 @@ pub(super) fn present(
 pub(super) fn follow_native_navigation(
     host: Res<WorkbenchHostPageState>,
     mut state: ResMut<Presentation>,
+    mut picker: ProjectPathPicker,
+    mut picked: ResMut<Messages<PickedProjectPath>>,
 ) {
     if state.native_tab_revision != host.native_tab_revision {
         state.native_tab_revision = host.native_tab_revision;
         state.page = Page::Editor;
+        picker.close();
+        picked.clear();
     }
 }
 
@@ -552,6 +535,7 @@ pub(super) struct PageOverlays<'w> {
     export: Option<Res<'w, crate::project_export::ui::ExportOverlayState>>,
     plugins: Option<Res<'w, crate::native_plugins::management::PluginManagerState>>,
     about: Option<Res<'w, AboutState>>,
+    picker: ProjectPathPicker<'w>,
 }
 
 impl PageOverlays<'_> {
@@ -564,6 +548,7 @@ impl PageOverlays<'_> {
             || self.export.as_ref().is_some_and(|export| export.captures_input())
             || self.plugins.as_ref().is_some_and(|plugins| plugins.captures_input())
             || self.about.as_ref().is_some_and(|about| about.captures_input())
+            || self.picker.captures_input()
     }
 }
 
@@ -769,14 +754,15 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(Presentation {
             project: Some(WorkspaceProject { root: root.clone(), name: "原工程名".into() }),
-            page: Page::Open, start_open: false, ..default()
+            page: Page::New, start_open: false, ..default()
         }).insert_resource(WorkspaceModel {
             project: Some(WorkspaceProject { root, name: "已保存工程名".into() }), ..default()
-        }).init_resource::<WorkbenchHostPageState>().add_message::<PickedProjectPath>().add_systems(Update, adopt);
+        }).init_resource::<WorkbenchHostPageState>().add_message::<PickedProjectPath>()
+            .add_message::<WorkspaceCommand>().add_systems(Update, adopt);
         app.update();
         let state = app.world().resource::<Presentation>();
         assert_eq!(state.project.as_ref().unwrap().name, "已保存工程名");
-        assert_eq!(state.page, Page::Open);
+        assert_eq!(state.page, Page::New);
         assert!(!state.start_open);
     }
 
@@ -850,7 +836,7 @@ mod tests {
         ));
         assert!(drop_frame(&mut app, &[Entity::PLACEHOLDER]).is_empty());
 
-        app.world_mut().resource_mut::<Presentation>().page = Page::Open;
+        app.world_mut().resource_mut::<Presentation>().page = Page::New;
         assert!(drop_frame(&mut app, &[window]).is_empty());
         app.world_mut().resource_mut::<Presentation>().page = Page::Start;
 
@@ -891,7 +877,7 @@ mod tests {
 
     #[test]
     fn unobstructed_workspace_pages_keep_line_pixel_and_hover_scroll() {
-        for page in [Page::Start, Page::New, Page::Open] {
+        for page in [Page::Start, Page::New] {
             let (mut app, body) = scroll_app(page);
             scroll_frame(&mut app, -1., MouseScrollUnit::Line);
             assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 72.);
@@ -1043,6 +1029,7 @@ mod tests {
             })
             .init_resource::<WorkbenchHostPageState>()
             .add_message::<PickedProjectPath>()
+            .add_message::<WorkspaceCommand>()
             .add_systems(Update, adopt);
         let parent = app
             .world_mut()
@@ -1093,6 +1080,7 @@ mod tests {
             })
             .init_resource::<WorkbenchHostPageState>()
             .add_message::<PickedProjectPath>()
+            .add_message::<WorkspaceCommand>()
             .add_systems(Update, adopt);
         let parent = app
             .world_mut()

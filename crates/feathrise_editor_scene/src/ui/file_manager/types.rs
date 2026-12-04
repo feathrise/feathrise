@@ -1,10 +1,11 @@
 //! 文件窗口的浏览快照与手势；所有路径保持真实磁盘身份，不把 GLB 子资产混为文件。
 
 use bevy::prelude::*;
+use feathrise_editor_project_browser_model::{is_windows_drive_root, matches_file_name};
 use feathrise_editor_project_browser_model::file_operations::{FileDirectory, FileSources};
 pub(crate) use feathrise_editor_project_browser_model::file_operations::FileEntry;
 use feathrise_editor_surface_model::types::SurfaceTextureTarget;
-use std::{path::{Component, Path, PathBuf}, sync::Arc};
+use std::{borrow::Cow, path::{Component, Path, PathBuf}, sync::Arc};
 
 pub(super) const FILE_ROW_SLOTS: usize = 64;
 pub(super) const FILE_ROW_HEIGHT: f32 = 26.;
@@ -14,17 +15,46 @@ pub(super) const FILE_LIST_FRAME_HEIGHT: f32 = 36. + 38. + 34. + 26. + 2.;
 // 标题、地址、工具、状态栏和边框占去正文空间，另留出末行底部间距。
 pub(super) const FILE_LIST_CHROME_HEIGHT: f32 = FILE_LIST_FRAME_HEIGHT + 6.;
 
+/// 磁盘列表是导航位置，和真实路径一起进历史，但不能被解释成文件系统目录。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum FileLocation {
+    Directory(PathBuf),
+    Drives,
+}
+
+impl FileLocation {
+    pub(super) fn directory(&self) -> Option<&Path> {
+        match self {
+            Self::Directory(path) => Some(path),
+            Self::Drives => None,
+        }
+    }
+
+    pub(super) fn title(&self, english: bool) -> Cow<'_, str> {
+        match self {
+            Self::Directory(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(),
+            Self::Drives => Cow::Borrowed(if english { "This PC" } else { "此电脑" }),
+        }
+    }
+
+    pub(super) fn address(&self, english: bool) -> String {
+        self.directory().map_or_else(|| self.title(english).into_owned(), |path| {
+            crate::ui::external_files::platform_path(path).to_string_lossy().into_owned()
+        })
+    }
+}
+
 pub(crate) struct FileWindow {
     pub(crate) id: u64,
-    pub(crate) path: PathBuf,
-    pub(crate) requested_path: PathBuf,
+    pub(super) location: FileLocation,
+    pub(super) requested: FileLocation,
     pub(crate) rect: Rect,
     pub(crate) restored_rect: Rect,
     pub(crate) minimized: bool,
     pub(crate) maximized: bool,
     pub(crate) entries: Arc<FileDirectory>,
     pub(crate) selection: FileSources,
-    pub(crate) history: Vec<PathBuf>,
+    pub(super) history: Vec<FileLocation>,
     pub(crate) history_index: usize,
     pub(crate) first: usize,
     pub(super) thumbnail_wheel: f32,
@@ -41,6 +71,11 @@ pub(crate) struct FileWindow {
 }
 
 impl FileWindow {
+    pub(crate) fn directory(&self) -> Option<&Path> { self.location.directory() }
+
+    #[cfg(feature = "validation")]
+    pub(crate) fn requested_directory(&self) -> Option<&Path> { self.requested.directory() }
+
     pub(super) fn is_picker(&self) -> bool { self.picker.is_some() }
 
     pub(crate) fn is_animation_picker(&self) -> bool { self.animation_picker().is_some() }
@@ -87,14 +122,31 @@ impl FileWindow {
     }
 
     pub(super) fn navigate(&mut self, path: PathBuf, history: bool) {
-        if !self.can_browse(&path) { return; }
+        self.navigate_to(FileLocation::Directory(path), history);
+    }
+
+    pub(super) fn navigate_up(&mut self) {
+        let Some(path) = self.directory() else { return; };
+        if let Some(parent) = path.parent() {
+            self.navigate(parent.to_path_buf(), true);
+        } else if self.is_project_picker() && is_windows_drive_root(path) {
+            self.navigate_to(FileLocation::Drives, true);
+        }
+    }
+
+    pub(super) fn navigate_to(&mut self, location: FileLocation, history: bool) {
+        match &location {
+            FileLocation::Directory(path) if self.can_browse(path) => {}
+            FileLocation::Drives if cfg!(windows) && self.is_project_picker() => {}
+            _ => return,
+        }
         if history {
             self.history.truncate(self.history_index + 1);
-            if self.history.last() != Some(&path) { self.history.push(path.clone()); }
+            if self.history.last() != Some(&location) { self.history.push(location.clone()); }
             if self.history.len() > 128 { self.history.remove(0); }
             self.history_index = self.history.len().saturating_sub(1);
         }
-        self.requested_path = path;
+        self.requested = location;
         self.revision = self.revision.wrapping_add(1);
         self.loading = true;
         self.error = None;
@@ -111,8 +163,8 @@ impl FileWindow {
     }
 
     pub(super) fn refresh(&mut self) {
-        self.navigate(self.requested_path.clone(), false);
-        self.keep_scroll = self.path == self.requested_path;
+        self.navigate_to(self.requested.clone(), false);
+        self.keep_scroll = self.location == self.requested;
     }
     pub(super) fn select_picker_entry(&mut self, index: usize) {
         let Some(entry) = self.entries.get(index) else { return; };
@@ -130,13 +182,48 @@ impl FileWindow {
 
     pub(super) fn project_picker_path(&self) -> Option<&Path> {
         if !self.is_project_picker() || self.loading || self.error.is_some() { return None; }
-        // 行选中时使用该候选。双击目录后清空行选择，可以直接确认当前目录。
-        Some(self.selected_picker_index().map_or(self.path.as_path(), |index| &self.entries[index].path))
+        let directory = self.directory();
+        let Some(index) = self.selected_picker_index() else { return directory; };
+        let entry = &self.entries[index];
+        if entry.directory || ProjectFileFilter::Feathrise.matches(&entry.name) {
+            return Some(&entry.path);
+        }
+        // Cargo 清单只定位工程根，正式打开仍校验该目录中的 Feathrise 清单。
+        if ProjectFileFilter::Rust.matches(&entry.name) { directory } else { None }
+    }
+
+    pub(super) fn project_address(&self, value: &str) -> Option<PathBuf> {
+        let Some(FilePicker::Project { launch_directory }) = &self.picker else { return None; };
+        let value = value.trim();
+        if value.is_empty() { return None; }
+        // 作者进程的当前目录可能已经切到工程根，相对输入沿用最初的编辑器启动目录。
+        std::path::absolute(launch_directory.join(value)).ok()
     }
     pub(super) fn visible_capacity(&self) -> usize { (((self.rect.height() - FILE_LIST_CHROME_HEIGHT).max(FILE_ROW_HEIGHT) / FILE_ROW_HEIGHT).floor() as usize).clamp(1, FILE_ROW_SLOTS) }
 
     pub(super) fn clamp_list_first(&self, first: usize) -> usize {
         first.min(self.entries.len().saturating_sub(self.visible_capacity()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectFileFilter {
+    Feathrise,
+    Rust,
+    All,
+}
+
+impl ProjectFileFilter {
+    pub(super) fn manifest_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Feathrise => &feathrise_project::DESCRIPTOR_FILE_NAMES,
+            Self::Rust => &["Cargo.toml"],
+            Self::All => &[],
+        }
+    }
+
+    pub(super) fn matches(self, filename: &str) -> bool {
+        self == Self::All || matches_file_name(filename, self.manifest_names())
     }
 }
 
@@ -159,7 +246,7 @@ pub(super) enum FilePicker {
     Glb(PathBuf),
     Relink { root: PathBuf, missing: String },
     SurfaceTexture { root: PathBuf, target: SurfaceTextureTarget },
-    Project { fallback: PathBuf },
+    Project { launch_directory: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

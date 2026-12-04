@@ -14,6 +14,7 @@ pub(crate) use components::{BrowserChoice, BrowserOverlay, ClipExpander, RowHint
 #[cfg(feature = "validation")]
 pub(crate) use types::BrowserAction;
 pub(crate) use resources::BrowserSessions;
+pub(crate) use types::BrowserFilter;
 pub(super) use scene::spawn_toolbar;
 
 use bevy::prelude::*;

@@ -1394,8 +1394,8 @@ pub(super) fn animation_picker_diagnostics(world: &mut World, assets: &Path) -> 
         "focused": files.focused, "notice": files.notice, "owns_mouse": files.owns_mouse(),
         "windows": files.windows.iter().filter(|window| window.is_animation_picker()).map(|window| json!({
             "id": window.id, "minimized": window.minimized, "loading": window.loading,
-            "path": window.path.strip_prefix(&asset_root).ok().map(|path| path.to_string_lossy()),
-            "requested": window.requested_path.strip_prefix(&asset_root).ok().map(|path| path.to_string_lossy()),
+            "path": window.directory().and_then(|path| path.strip_prefix(&asset_root).ok()).map(|path| path.to_string_lossy()),
+            "requested": window.requested_directory().and_then(|path| path.strip_prefix(&asset_root).ok()).map(|path| path.to_string_lossy()),
             "error": window.error,
             "first": window.first, "revision": window.revision,
             "entries": window.entries.iter().filter(|entry| entry.path.starts_with(&asset_root))

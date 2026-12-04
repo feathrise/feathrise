@@ -19,6 +19,21 @@ mod types;
 
 pub use crate::types::EditorAction;
 pub use crate::ui::file_manager::{PickedProjectPath, ProjectPathPicker};
+
+/// 让主宿主的工程操作回执复用当前作者工作台的信息栏。
+pub fn show_workspace_status(world: &mut World, status: &str) {
+    if let Some(mut editor) = world.get_resource_mut::<crate::resources::SceneEditorState>() {
+        editor.status.clear();
+        editor.status.push_str(status);
+    }
+}
+
+#[cfg(feature = "validation")]
+pub fn workspace_status_visible(world: &mut World, expected: &str) -> bool {
+    world.query_filtered::<(&Text, &ComputedNode, &InheritedVisibility), With<crate::components::SceneEditorStatusText>>()
+        .iter(world)
+        .any(|(text, layout, visible)| visible.get() && !layout.is_empty() && text.as_str().contains(expected))
+}
 pub use components::{
     WorkbenchFloatingPanel, WorkbenchHeader, WorkbenchHeaderItem, WorkbenchProjectLogButton,
 };

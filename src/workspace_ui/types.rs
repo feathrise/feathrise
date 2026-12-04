@@ -23,7 +23,6 @@ pub(crate) enum Page {
     #[default]
     Start,
     New,
-    Open,
     Editor,
     Empty,
 }
@@ -50,7 +49,6 @@ impl ProjectOpenStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum WorkspaceField {
     NewParent,
-    OpenPath,
     DefaultDirectory,
 }
 

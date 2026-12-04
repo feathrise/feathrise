@@ -486,7 +486,7 @@ fn ready_picker(world: &World) -> Option<(u64, PathBuf)> {
     let window = state.windows.iter().find(|window| {
         !window.loading && state.focused == Some(window.id) && state.glb_picker_open(window.id)
     })?;
-    Some((window.id, window.path.clone()))
+    Some((window.id, window.directory()?.to_path_buf()))
 }
 
 fn picker_row(world: &mut World, id: u64, path: &str) -> Option<Entity> {

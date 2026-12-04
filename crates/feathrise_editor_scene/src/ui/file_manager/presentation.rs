@@ -170,7 +170,7 @@ pub(super) fn sync(world: &mut World) {
             Or<(With<WindowTitle>, With<WindowStatus>, With<ButtonLabel>, With<NameDialogTitle>, With<DragLabel>, With<RowLabel>, With<TaskTitle>, With<NameDialogBodyText>, With<FileSearchHint>)>>();
         for (mut text, mut color, title, status, button, dialog_title, drag_label, row_label, parent, task_title, dialog_body, search_hint) in texts.iter_mut(world) {
             let wanted = if let Some(title) = title {
-                state.active(title.0).map(|window| format!("{} — {}", window.path.file_name().unwrap_or(window.path.as_os_str()).to_string_lossy(),
+                state.active(title.0).map(|window| format!("{} — {}", window.location.title(english),
                     if window.relink_missing().is_some() { FileAction::SelectRelinkTarget.label(english) }
                     else if window.is_project_picker() { if english { "Choose Project" } else { "选择工程" } }
                     else if window.is_glb_picker() { if english { "Choose GLB" } else { "选择 GLB" } }
@@ -181,7 +181,7 @@ pub(super) fn sync(world: &mut World) {
                 state.active(task.0).map(|window| {
                     let tint = if window.minimized { colors::TEXT_MUTED } else { colors::TEXT_PRIMARY };
                     if color.0 != tint { color.0 = tint; }
-                    let name = window.path.file_name().unwrap_or(window.path.as_os_str()).to_string_lossy();
+                    let name = window.location.title(english);
                     if state.windows.len() == 1 && window.minimized {
                         let restore = if english { "Restore" } else { "恢复" };
                         format!("{restore} {name}")
@@ -197,13 +197,25 @@ pub(super) fn sync(world: &mut World) {
                         else if english { format!("Choose a replacement for {missing}") } else { format!("为 {missing} 选择替代文件") }
                     } else if window.is_picker() {
                         picker_labels.iter().find(|(id, _)| *id == window.id).and_then(|(_, label)| label.clone())
-                            .unwrap_or_else(|| match (window.is_glb_picker(), window.surface_texture_target().is_some(), english) {
-                                (true, _, true) => "Select a GLB file from the project assets".into(),
-                                (true, _, false) => "选择当前工程的 GLB 文件".into(),
-                                (_, true, true) => "Choose a PNG, JPG or JPEG image".into(),
-                                (_, true, false) => "选择 PNG/JPG/JPEG 图片".into(),
-                                (_, _, true) => "Select a file and click its arrow to see its animations".into(),
-                                (_, _, false) => "选择文件，点击箭头展开动画列表".into(),
+                            .unwrap_or_else(|| {
+                                let hint = if window.is_project_picker() {
+                                    match (&window.location, english) {
+                                        (FileLocation::Drives, true) => "Double-click a drive to open it",
+                                        (FileLocation::Drives, false) => "双击盘符进入磁盘",
+                                        (_, true) => "Select a project directory or manifest",
+                                        (_, false) => "请选择工程目录或清单",
+                                    }
+                                } else {
+                                    match (window.is_glb_picker(), window.surface_texture_target().is_some(), english) {
+                                        (true, _, true) => "Select a GLB file from the project assets",
+                                        (true, _, false) => "选择当前工程的 GLB 文件",
+                                        (_, true, true) => "Choose a PNG, JPG or JPEG image",
+                                        (_, true, false) => "选择 PNG/JPG/JPEG 图片",
+                                        (_, _, true) => "Select a file and click its arrow to see its animations",
+                                        (_, _, false) => "选择文件，点击箭头展开动画列表",
+                                    }
+                                };
+                                hint.into()
                             })
                     }
                     else if english { format!("{} items  ·  {} selected  ·  Drag to move, Ctrl to copy", window.entries.len(), window.selection.len()) }
@@ -280,7 +292,7 @@ pub(super) fn sync(world: &mut World) {
         for (entity, mut input, path, search, name) in inputs.iter_mut(world) {
             if input.is_composing() || !input.pending_edits.is_empty() || input.pending_paste.is_some() { continue; }
             let wanted = if let Some(path) = path {
-                if focus_entity == Some(entity) { None } else { state.active(path.window).map(|window| crate::ui::external_files::platform_path(&window.path).to_string_lossy().into_owned()) }
+                if focus_entity == Some(entity) { None } else { state.active(path.window).map(|window| window.location.address(english)) }
             } else if let Some(search) = search {
                 if focus_entity == Some(entity) { None } else { state.active(search.window).map(|window| window.filter.clone()) }
             } else if name.is_some() {

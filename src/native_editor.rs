@@ -38,7 +38,7 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
     let embedded = crate::workspace_window::EmbedTarget::from_env()?.is_some();
     // 相同工程仅允许一个作者写实例；锁句柄一直存活到真实App退出，残留文件不构成永久锁。
     let _writer_lease = crate::native_project_lease::NativeProjectLease::acquire(&project)?;
-    // 构建缓存和打开工程页沿用启动目录，作者切换 cwd 后相对路径仍要与主宿主一致。
+    // 构建缓存和工程选择沿用启动目录，作者切换 cwd 后相对路径仍要与主宿主一致。
     let launch_directory = std::env::current_dir();
     let target = if target.is_absolute() {
         target

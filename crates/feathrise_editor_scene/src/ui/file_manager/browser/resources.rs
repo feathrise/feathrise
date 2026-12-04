@@ -1,7 +1,7 @@
 //! 每个文件窗口独立保存浏览语义；目录任务仍共享两个在途槽，不复制资产加载器。
 
 use super::super::types::{
-    FILE_LIST_CHROME_HEIGHT, FILE_LIST_PADDING, FILE_ROW_SLOTS, FileWindow,
+    FILE_LIST_CHROME_HEIGHT, FILE_LIST_PADDING, FILE_ROW_SLOTS, FileLocation, FileWindow,
 };
 use super::types::*;
 use crate::ui::asset_thumbnails::{TILE_GAP, TILE_HEIGHT};
@@ -9,7 +9,7 @@ use bevy::{prelude::*, tasks::Task};
 use feathrise_editor_core::AssetBrowserViewMode;
 use feathrise_editor_surface_model::types::is_surface_texture_path;
 use feathrise_editor_project_browser_model::{
-    AnimationClipInfo, AssetTypeFilter, DirectoryAnimations, DirectoryWorker, EditorAssetEntry,
+    AnimationClipInfo, DirectoryAnimations, DirectoryWorker, EditorAssetEntry,
 };
 use std::{
     collections::BTreeMap,
@@ -18,10 +18,10 @@ use std::{
 };
 
 pub(in crate::ui::file_manager) struct BrowserSession {
-    pub kind: AssetTypeFilter,
+    pub filter: BrowserFilter,
     pub view: AssetBrowserViewMode,
     pub worker: DirectoryWorker,
-    pub root: PathBuf,
+    pub root: Option<PathBuf>,
     pub assets: bool,
     pub entries: Arc<[EditorAssetEntry]>,
     pub animations: DirectoryAnimations,
@@ -32,7 +32,7 @@ pub(in crate::ui::file_manager) struct BrowserSession {
 impl BrowserSession {
     pub fn new(view: AssetBrowserViewMode) -> Self {
         Self {
-            kind: AssetTypeFilter::All,
+            filter: Default::default(),
             view,
             worker: Default::default(),
             root: Default::default(),
@@ -61,6 +61,10 @@ pub(crate) struct BrowserSessions {
 }
 
 impl BrowserSessions {
+    pub(super) fn filter(&self, id: u64) -> BrowserFilter {
+        self.sessions.get(&id).map_or_else(BrowserFilter::default, |session| session.filter)
+    }
+
     fn picker_asset<'a>(&'a self, window: &FileWindow) -> Option<(&'a BrowserSession, &'a str)> {
         let index = window.selected_picker_index()?;
         if window.entries.get(index)?.directory { return None; }
@@ -142,8 +146,8 @@ impl BrowserSessions {
         let id = self.search_window()?;
         let session = self.sessions.get(&id).filter(|session| session.assets)?;
         let window = state.windows.iter().find(|window| window.id == id)?;
-        let path = crate::ui::external_files::platform_path(&window.path);
-        let root = crate::ui::external_files::platform_path(&session.root);
+        let path = crate::ui::external_files::platform_path(window.location.directory()?);
+        let root = crate::ui::external_files::platform_path(session.root.as_deref()?);
         Some(
             path.strip_prefix(root)
                 .ok()?
@@ -233,12 +237,12 @@ pub(in crate::ui::file_manager) struct BrowserScan {
     pub window: u64,
     pub revision: u64,
     pub context: u64,
-    pub requested: PathBuf,
+    pub requested: FileLocation,
     pub result: Result<BrowserSnapshot, String>,
 }
 
 pub(in crate::ui::file_manager) struct BrowserSnapshot {
-    pub root: PathBuf,
+    pub root: Option<PathBuf>,
     pub assets: bool,
     pub asset_folder: Option<String>,
     pub files: Arc<feathrise_editor_project_browser_model::file_operations::FileDirectory>,

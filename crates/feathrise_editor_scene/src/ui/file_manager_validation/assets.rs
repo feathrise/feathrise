@@ -13,7 +13,7 @@ use crate::{
         asset_preview::{AssetPreviewWorkspace, AssetSearchState},
         asset_shortcuts::{AssetShortcuts, ShortcutRoot},
         file_manager::browser::{
-            BrowserAction, BrowserButton, BrowserChoice, BrowserOverlay, BrowserSessions,
+            BrowserAction, BrowserButton, BrowserChoice, BrowserFilter, BrowserOverlay, BrowserSessions,
             ClipExpander, RowHint,
         },
         sidebars::{
@@ -754,7 +754,7 @@ fn filter(
     }
     if *step == 1 {
         let choice = visible(world, |choice: &BrowserChoice| {
-            choice.window == id && choice.filter == Some(kind)
+            choice.window == id && choice.filter == Some(BrowserFilter::Asset(kind))
         });
         if click(world, &mut run.click, window, choice) {
             *step = 2;

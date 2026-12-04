@@ -1,8 +1,7 @@
 //! 文件窗浏览工具、锚定菜单和唯一原服务面板的挂载点。
 
-use super::types::BrowserAction;
+use super::types::{BrowserAction, BrowserFilter};
 use bevy::prelude::*;
-use feathrise_editor_project_browser_model::AssetTypeFilter;
 
 #[derive(Component)]
 pub(crate) struct BrowserButton {
@@ -26,7 +25,7 @@ pub(super) struct BrowserPopupContent(pub(super) u64);
 pub(crate) struct BrowserChoice {
     pub(crate) window: u64,
     pub(crate) slot: usize,
-    pub(crate) filter: Option<AssetTypeFilter>,
+    pub(crate) filter: Option<BrowserFilter>,
     pub(crate) clip: Option<usize>,
 }
 #[derive(Component)]

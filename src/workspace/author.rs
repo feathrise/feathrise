@@ -112,6 +112,10 @@ fn receive(world: &mut World) {
                 model.project.clone_from(&current.project);
                 sync_recent_name(&mut model);
                 model.revision = current.revision.wrapping_add(1);
+                if !model.busy && !model.status.is_empty() && (current.busy || current.status != model.status) {
+                    // 从工程菜单提交后仍留在作者页，最终回执由现有工作台信息栏显示。
+                    feathrise_editor_scene::workbench::show_workspace_status(world, &model.status);
+                }
                 world.insert_resource(model);
             }
             HostEvent::FillPath { field, value } => fill_path(world, field, value),

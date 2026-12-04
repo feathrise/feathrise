@@ -1,15 +1,13 @@
-//! 在本轮独占的无工程工作台验证打开页和公共文件浮窗的真实鼠标交互。
+//! 在本轮独占的工作台验证直接打开公共文件浮窗、筛选和工程交接。
 
-use super::{
-    Page, WorkspaceCommand, WorkspaceField, WorkspaceLaunchDirectory, WorkspaceModel,
-    WorkspaceProbe, components::Action,
-};
+use super::{Page, WorkspaceCommand, WorkspaceModel, WorkspaceProbe, components::{Action, MenuNode}};
 use bevy::{
     ecs::message::MessageCursor,
     input::{
         ButtonState,
-        keyboard::{Key, KeyboardInput},
+        keyboard::{Key, KeyboardInput, NativeKeyCode},
     },
+    input_focus::InputFocus,
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::IoTaskPool,
@@ -28,33 +26,72 @@ use std::{
 };
 
 const SCREENSHOT: &str = "open-project-picker.png";
+const DRIVES_SCREENSHOT: &str = "open-project-drives.png";
+const FILTER_SCREENSHOT: &str = "open-project-filter.png";
+const PROJECT_SCREENSHOT: &str = "open-project-filter-project.png";
+const RUST_SCREENSHOT: &str = "open-project-filter-rust.png";
+const ALL_SCREENSHOT: &str = "open-project-filter-all.png";
 const REPORT: &str = "open-project-picker.json";
+const OWNER: &str = ".feathrise-open-browse-owner";
 const JUNCTION_NAME: &str = "工程目录联接";
+const LEGACY_MANIFEST: &str = feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME;
+const RUST_DIRECTORY: &str = "纯 Rust 工程";
+const ORDINARY_DIRECTORY: &str = "普通目录";
+const ORDINARY_FILE: &str = "README.txt";
+const BROKEN_DIRECTORY: &str = "无效工程";
+const BROKEN_NOTICE: &str = "工程清单 TOML 无效";
+const COMPUTER: &str = "此电脑";
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const IGNORED_DIRECTORIES: [&str; 6] = ["node_modules", "target", ".git", ".next", ".venv", "__pycache__"];
 
 #[derive(Clone, Copy, Debug)]
-enum Selection {
-    Directory,
-    Manifest,
+enum Filter {
+    Project,
+    Rust,
+    All,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MenuPick {
+    Escape,
+    Broken,
     Junction,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    OpenPage,
-    Browse(Selection),
-    UpToJunction,
-    Select(Selection),
-    CaptureJunction,
-    Confirm(Selection),
-    Read(Selection),
-    WaitRelativeManifest,
-    BrowseCancel,
+    Start,
+    CheckFilter(Filter, bool),
+    OpenFilter(Filter, bool),
+    CaptureFilterMenu,
+    ChooseFilter(Filter, bool),
+    EnterProject { clicked: bool },
     Cancel,
     VerifyCancel,
-    BrowseEscape,
+    ReopenStart,
+    AddressDrive(u8),
+    OpenNew,
+    ToggleMenu(MenuPick),
+    OpenMenu(MenuPick),
     Escape,
     VerifyEscape,
+    SelectBroken,
+    ConfirmBroken,
+    WaitFailure,
+    SelectJunction,
+    CaptureJunction,
+    ConfirmJunction,
+    WaitOpened,
+    WaitClosed,
+    UpFromDrive,
+    CaptureDrives,
+    EnterDrive { clicked: bool },
+    BackFromDrive,
+    SelectDriveForConfirm,
+    ConfirmDrive,
+    BackFromConfirmedDrive,
+    CancelDrives,
+    VerifyDriveCancel,
 }
 
 #[derive(Resource)]
@@ -62,10 +99,16 @@ struct Run {
     directory: PathBuf,
     fixture: crate::project::Project,
     junction: PathBuf,
+    failure: String,
+    start_drive: String,
+    system_drive: Option<String>,
+    entered_drive: String,
+    drives: Vec<String>,
     step: Step,
     started: Instant,
     mouse: Option<(Entity, bool)>,
     commands: MessageCursor<WorkspaceCommand>,
+    command_seen: bool,
     capture: Option<async_channel::Receiver<Result<(), String>>>,
 }
 
@@ -75,10 +118,17 @@ pub(super) fn install(app: &mut App) {
     else {
         return;
     };
+    if let Some(project) = &app.world().resource::<WorkspaceModel>().project {
+        let root = directory.canonicalize().expect("浏览专项验收目录身份失效");
+        let parent = std::env::var("FEATHRISE_WORKSPACE_PARENT_PID").expect("浏览专项作者缺少宿主身份");
+        assert!(project.root.parent() == Some(root.join("Projects").as_path())
+            && fs::read_to_string(project.root.join(OWNER)).is_ok_and(|owner| owner == parent),
+            "仅本轮夹具的作者可以执行自动关闭收尾");
+        crate::native_project_close::install_workspace_validation_close(app);
+        return;
+    }
     let run = fixture(app.world(), &directory).expect("打开工程浏览专项的独占目录或隔离配置不符");
-    // 模拟作者继承的宿主启动目录，进程 cwd 保持独立，用同一个浏览入口验证相对地址。
-    app.insert_resource(WorkspaceLaunchDirectory(run.directory.clone()))
-        .insert_resource(run)
+    app.insert_resource(run)
         .add_systems(First, input.before(bevy::picking::PickingSystems::Input))
         .add_systems(Last, drive);
 }
@@ -92,14 +142,17 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         return Err("浏览专项必须从自有无工程工作台启动".into());
     }
     let directory = directory.canonicalize().map_err(io)?;
-    if std::env::current_dir()
-        .map_err(io)?
-        .canonicalize()
-        .map_err(io)?
-        == directory
-    {
-        return Err("相对路径验收要求进程 cwd 和注入的启动目录各自独立".into());
-    }
+    let start_drive = directory
+        .ancestors()
+        .last()
+        .map(crate::project::display_path)
+        .filter(|drive| is_drive_root(drive))
+        .ok_or("验收夹具须位于带盘符的 Windows 目录")?;
+    // 用系统盘构造独立的预期盘符，双盘机器应验证不同盘符的交互。
+    let system_drive = std::env::var("SystemDrive")
+        .ok()
+        .map(|drive| format!("{drive}\\"))
+        .filter(|drive| is_drive_root(drive) && Path::new(drive).is_dir());
     let parent = directory.join("Projects");
     let preferences =
         PathBuf::from(std::env::var_os("FEATHRISE_PREFERENCES_FILE").ok_or("必须隔离个人设置")?);
@@ -111,14 +164,18 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         || fs::read(plugins.join(".feathrise-plugin-fixture-owner")).map_err(io)?
             != b"feathrise-single-binary-validation-v1"
         || parent.canonicalize().map_err(io)? != parent
-        || directory.join(SCREENSHOT).try_exists().map_err(io)?
-        || directory.join(REPORT).try_exists().map_err(io)?
         || Path::new(&world.resource::<WorkspaceModel>().default_directory)
             .canonicalize()
             .map_err(io)?
             != parent
     {
         return Err("浏览专项须从本轮 Projects 和隔离的 editor.json / 插件目录启动".into());
+    }
+    for artifact in [SCREENSHOT, DRIVES_SCREENSHOT, FILTER_SCREENSHOT, PROJECT_SCREENSHOT,
+        RUST_SCREENSHOT, ALL_SCREENSHOT, REPORT] {
+        if directory.join(artifact).try_exists().map_err(io)? {
+            return Err("浏览专项需要没有旧截图或报告的独占目录".into());
+        }
     }
     let name = std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").map_err(io)?;
     if !matches!(
@@ -148,6 +205,7 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         }
     }
     fs::create_dir(project.join("assets")).map_err(io)?;
+    feathrise_project::seed::create_empty(&project.join("assets"))?;
     fs::create_dir(project.join("src")).map_err(io)?;
     fs::write(project.join("src/main.rs"), "fn main() {}\n").map_err(io)?;
     fs::write(
@@ -155,23 +213,55 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         "[package]\nname = \"open_browse_fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )
     .map_err(io)?;
-    let descriptor = toml::to_string(&json!({"format": 2, "id": "f1edc5bb-9722-4eda-a56f-fef02ba21286",
-        "name": name, "cargo_manifest": "Cargo.toml", "package": "open_browse_fixture", "asset_roots": ["assets"]})).map_err(io)?;
+    let project_data = json!({"format": 2, "id": "f1edc5bb-9722-4eda-a56f-fef02ba21286",
+        "name": name, "cargo_manifest": "Cargo.toml", "package": "open_browse_fixture", "asset_roots": ["assets"]});
+    let descriptor = toml::to_string(&project_data).map_err(io)?;
     fs::write(project.join(crate::project::TOML_DESCRIPTOR), descriptor).map_err(io)?;
+    fs::write(
+        project.join(LEGACY_MANIFEST),
+        serde_json::to_vec(&project_data).map_err(io)?,
+    )
+    .map_err(io)?;
+    fs::write(project.join(ORDINARY_FILE), "project picker fixture\n").map_err(io)?;
+    fs::write(project.join(OWNER), std::process::id().to_string()).map_err(io)?;
+    fs::create_dir(parent.join(ORDINARY_DIRECTORY)).map_err(io)?;
+    fs::write(parent.join(ORDINARY_FILE), "ordinary picker fixture\n").map_err(io)?;
+    fs::create_dir(parent.join(RUST_DIRECTORY)).map_err(io)?;
+    fs::copy(project.join("Cargo.toml"), parent.join(RUST_DIRECTORY).join("Cargo.toml")).map_err(io)?;
+    fs::create_dir(parent.join(BROKEN_DIRECTORY)).map_err(io)?;
+    fs::write(parent.join(BROKEN_DIRECTORY).join(crate::project::TOML_DESCRIPTOR), "format = [\n").map_err(io)?;
+    // 忽略目录内也放两种清单，证明三档均按目录名隐藏，而非碰巧没有匹配文件。
+    for ignored in IGNORED_DIRECTORIES {
+        let ignored = parent.join(ignored);
+        fs::create_dir(&ignored).map_err(io)?;
+        for manifest in [crate::project::TOML_DESCRIPTOR, "Cargo.toml"] {
+            fs::copy(project.join(manifest), ignored.join(manifest)).map_err(io)?;
+        }
+    }
     Ok(Run {
         directory,
         fixture: crate::project::open(&project)?,
         junction,
-        step: Step::OpenPage,
+        failure: String::new(),
+        entered_drive: start_drive.clone(),
+        drives: Vec::new(),
+        start_drive,
+        system_drive,
+        step: Step::Start,
         started: Instant::now(),
         mouse: None,
         commands: default(),
+        command_seen: false,
         capture: None,
     })
 }
 
 fn io(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+fn is_drive_root(value: &str) -> bool {
+    matches!(value.as_bytes(), [letter, b':', b'\\'] if letter.is_ascii_alphabetic())
 }
 
 fn visible(world: &World, entity: Entity) -> bool {
@@ -206,12 +296,14 @@ fn enabled_button(world: &World, entity: Entity) -> bool {
     visible(world, entity) && world.get::<InteractionDisabled>(entity).is_none()
 }
 
-fn find_action(world: &mut World, action: Action) -> Option<Entity> {
+fn find_action(world: &mut World, action: Action, in_menu: bool) -> Option<Entity> {
     world
         .query::<(Entity, &Action)>()
         .iter(world)
         .find_map(|(entity, candidate)| {
-            (*candidate == action && enabled_button(world, entity)).then_some(entity)
+            (*candidate == action && enabled_button(world, entity)
+                && ancestors(world, entity).any(|entity| world.get::<MenuNode>(entity).is_some()) == in_menu)
+                .then_some(entity)
         })
 }
 
@@ -242,12 +334,109 @@ fn find_picker_button(world: &mut World, panel: Option<Entity>, label: &str) -> 
         })
 }
 
+fn picker_address(world: &mut World, panel: Option<Entity>, address: &str) -> bool {
+    let Some(panel) = panel else { return false };
+    world
+        .query::<(Entity, &EditableText)>()
+        .iter(world)
+        .any(|(entity, input)| {
+            visible(world, entity)
+                && ancestors(world, entity).any(|entity| entity == panel)
+                && input.value().to_string().eq_ignore_ascii_case(address)
+        })
+}
+
+fn visible_drives(world: &mut World, panel: Entity) -> Vec<String> {
+    let mut drives: Vec<_> = world
+        .query::<(Entity, &Text)>()
+        .iter(world)
+        .filter_map(|(entity, text)| {
+            let label = text.as_str();
+            (is_drive_root(label)
+                && visible(world, entity)
+                && ancestors(world, entity).any(|entity| entity == panel))
+            .then(|| label.to_owned())
+        })
+        .collect();
+    drives.sort_unstable();
+    drives.dedup();
+    drives
+}
+
+fn filter_matches(world: &mut World, panel: Option<Entity>, run: &Run, filter: Filter, in_project: bool) -> bool {
+    let has_project = !matches!(filter, Filter::Rust);
+    let has_rust = !matches!(filter, Filter::Project);
+    let has_ordinary = matches!(filter, Filter::All);
+    // 在父目录验收普通目录、两种工程目录和联接，在工程内部用同一列表验收清单筛选。
+    let expected = if in_project {
+        [
+            ("assets", has_ordinary),
+            (crate::project::TOML_DESCRIPTOR, has_project),
+            (LEGACY_MANIFEST, has_project),
+            ("Cargo.toml", has_rust),
+            (ORDINARY_FILE, has_ordinary),
+        ]
+    } else {
+        [
+            (run.fixture.name.as_str(), true),
+            (JUNCTION_NAME, true),
+            (RUST_DIRECTORY, has_rust),
+            (ORDINARY_DIRECTORY, has_ordinary),
+            (ORDINARY_FILE, has_ordinary),
+        ]
+    };
+    expected.into_iter()
+        .chain(IGNORED_DIRECTORIES.into_iter().map(|label| (label, false)))
+        .all(|(label, expected)| find_picker_button(world, panel, label).is_some() == expected)
+}
+
 fn input(world: &mut World) {
     let Some(mut run) = world.remove_resource::<Run>() else {
         return;
     };
     issue_click(world, &mut run);
     world.insert_resource(run);
+}
+
+fn keyboard(world: &mut World, window: Entity, key_code: KeyCode, logical_key: Key,
+    state: ButtonState, text: Option<&str>) {
+    let key = KeyboardInput { window, key_code, logical_key, state, text: text.map(Into::into), repeat: false };
+    world.write_message::<WindowEvent>(key.clone().into());
+    world.write_message(key);
+}
+
+fn press_key(world: &mut World, window: Entity, key_code: KeyCode, logical_key: Key) {
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        keyboard(world, window, key_code, logical_key.clone(), state, None);
+    }
+}
+
+fn type_drive_address(world: &mut World, run: &mut Run, window: Entity, panel: Option<Entity>, stage: u8) {
+    let focused_address = world.resource::<InputFocus>().get().is_some_and(|entity| {
+        world.get::<EditableText>(entity).is_some()
+            && ancestors(world, entity).any(|ancestor| Some(ancestor) == panel)
+    });
+    // 原 Ctrl+L 进入地址栏，Ctrl+A 替换目录。输入和 Enter 分帧等到正式文本系统采用。
+    match stage {
+        0 if filter_matches(world, panel, run, Filter::Project, false) =>
+            keyboard(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed, None),
+        1 => press_key(world, window, KeyCode::KeyL, Key::Character("l".into())),
+        2 if focused_address => press_key(world, window, KeyCode::KeyA, Key::Character("a".into())),
+        3 => keyboard(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released, None),
+        4 => {
+            let code = KeyCode::Unidentified(NativeKeyCode::Unidentified);
+            let key = Key::Character(run.start_drive.as_str().into());
+            keyboard(world, window, code, key.clone(), ButtonState::Pressed, Some(&run.start_drive));
+            keyboard(world, window, code, key, ButtonState::Released, None);
+        }
+        5 if focused_address && picker_address(world, panel, &run.start_drive) => {
+            press_key(world, window, KeyCode::Enter, Key::Enter);
+            run.step = Step::UpFromDrive;
+            return;
+        }
+        _ => return,
+    }
+    run.step = Step::AddressDrive(stage + 1);
 }
 
 fn issue_click(world: &mut World, run: &mut Run) {
@@ -258,56 +447,100 @@ fn issue_click(world: &mut World, run: &mut Run) {
         return;
     };
     let panel = selector(world);
-    if matches!(run.step, Step::Escape) {
-        if panel.is_some() {
-            // 用真实键盘消息确认 Esc 只取消浮窗，原打开页及路径继续保留。
-            for state in [ButtonState::Pressed, ButtonState::Released] {
-                let key = KeyboardInput {
-                    window,
-                    key_code: KeyCode::Escape,
-                    logical_key: Key::Escape,
-                    state,
-                    text: None,
-                    repeat: false,
-                };
-                world.write_message::<WindowEvent>(key.clone().into());
-                world.write_message(key);
-            }
+    match run.step {
+        Step::Escape if panel.is_some() => {
+            // 真实 Esc 只取消浮窗，后续仍应在从菜单打开时可见的原新建页。
+            press_key(world, window, KeyCode::Escape, Key::Escape);
             run.step = Step::VerifyEscape;
+            return;
         }
-        return;
+        Step::AddressDrive(stage) if panel.is_some() => {
+            type_drive_address(world, run, window, panel, stage);
+            return;
+        }
+        _ => {}
     }
-    let browse = Action::Browse(WorkspaceField::OpenPath);
     let (target, next) = match run.step {
-        Step::OpenPage => (
-            find_action(world, Action::Show(Page::Open)),
-            Step::Browse(Selection::Directory),
+        Step::Start => (
+            find_action(world, Action::Open, false),
+            Step::CheckFilter(Filter::Project, false),
         ),
-        Step::Browse(Selection::Junction) => (find_action(world, browse), Step::UpToJunction),
-        Step::Browse(selection) => (find_action(world, browse), Step::Select(selection)),
-        Step::UpToJunction
-            if find_picker_button(world, panel, crate::project::TOML_DESCRIPTOR).is_some() =>
+        Step::OpenFilter(filter, in_project) => (
+            find_picker_button(world, panel, "筛选 ▼"),
+            if matches!(filter, Filter::Rust) && !in_project { Step::CaptureFilterMenu }
+            else { Step::ChooseFilter(filter, in_project) },
+        ),
+        Step::ChooseFilter(filter, in_project) => {
+            let label = match filter {
+                Filter::Project => "工程",
+                Filter::Rust => "Rust 项目",
+                Filter::All => "全部",
+            };
+            (find_picker_button(world, panel, label), Step::CheckFilter(filter, in_project))
+        }
+        Step::EnterProject { clicked } => (
+            find_picker_button(world, panel, &run.fixture.name),
+            if clicked { Step::CheckFilter(Filter::All, true) } else { Step::EnterProject { clicked: true } },
+        ),
+        Step::Cancel => (find_picker_button(world, panel, "取消"), Step::VerifyCancel),
+        Step::ReopenStart => (find_action(world, Action::Open, false), Step::AddressDrive(0)),
+        Step::OpenNew => (find_action(world, Action::Show(Page::New), false), Step::ToggleMenu(MenuPick::Escape)),
+        Step::ToggleMenu(pick) => (find_action(world, Action::ToggleMenu, false), Step::OpenMenu(pick)),
+        Step::OpenMenu(pick) => (find_action(world, Action::Open, true), match pick {
+            MenuPick::Escape => Step::Escape,
+            MenuPick::Broken => Step::SelectBroken,
+            MenuPick::Junction => Step::SelectJunction,
+        }),
+        Step::SelectBroken => (find_picker_button(world, panel, BROKEN_DIRECTORY), Step::ConfirmBroken),
+        Step::ConfirmBroken => (find_picker_button(world, panel, "选择"), Step::WaitFailure),
+        Step::SelectJunction => (find_picker_button(world, panel, JUNCTION_NAME), Step::CaptureJunction),
+        Step::ConfirmJunction => (find_picker_button(world, panel, "选择"), Step::WaitOpened),
+        Step::UpFromDrive
+            if picker_address(world, panel, &run.start_drive)
+                && find_picker_button(world, panel, "选择").is_some() =>
+        {
+            (find_picker_button(world, panel, "↑"), Step::CaptureDrives)
+        }
+        Step::EnterDrive { clicked } => (
+            find_picker_button(world, panel, &run.entered_drive),
+            if clicked {
+                Step::BackFromDrive
+            } else {
+                Step::EnterDrive { clicked: true }
+            },
+        ),
+        Step::BackFromDrive
+            if picker_address(world, panel, &run.entered_drive)
+                && find_picker_button(world, panel, "选择").is_some() =>
         {
             (
-                find_picker_button(world, panel, "↑"),
-                Step::Select(Selection::Junction),
+                find_picker_button(world, panel, "←"),
+                Step::SelectDriveForConfirm,
             )
         }
-        Step::Select(selection) => {
-            let (label, next) = match selection {
-                Selection::Directory => (run.fixture.name.as_str(), Step::Confirm(selection)),
-                Selection::Manifest => (crate::project::TOML_DESCRIPTOR, Step::Confirm(selection)),
-                Selection::Junction => (JUNCTION_NAME, Step::CaptureJunction),
-            };
-            (find_picker_button(world, panel, label), next)
-        }
-        Step::Confirm(selection) => (
-            find_picker_button(world, panel, "选择"),
-            Step::Read(selection),
+        Step::SelectDriveForConfirm if picker_address(world, panel, COMPUTER) => (
+            find_picker_button(world, panel, &run.start_drive),
+            Step::ConfirmDrive,
         ),
-        Step::BrowseCancel => (find_action(world, browse), Step::Cancel),
-        Step::Cancel => (find_picker_button(world, panel, "取消"), Step::VerifyCancel),
-        Step::BrowseEscape => (find_action(world, browse), Step::Escape),
+        Step::ConfirmDrive if picker_address(world, panel, COMPUTER) => (
+            find_picker_button(world, panel, "选择"),
+            Step::BackFromConfirmedDrive,
+        ),
+        Step::BackFromConfirmedDrive
+            if picker_address(world, panel, &run.start_drive)
+                && find_picker_button(world, panel, "选择").is_some() =>
+        {
+            (find_picker_button(world, panel, "←"), Step::CancelDrives)
+        }
+        Step::CancelDrives
+            if picker_address(world, panel, COMPUTER)
+                && find_picker_button(world, panel, &run.entered_drive).is_some() =>
+        {
+            (
+                find_picker_button(world, panel, "取消"),
+                Step::VerifyDriveCancel,
+            )
+        }
         _ => return,
     };
     if crate::locale_validation::click_entity(
@@ -359,100 +592,155 @@ fn print_state(world: &mut World, run: &Run) {
         .collect();
     let probe = world.resource::<WorkspaceProbe>();
     eprintln!(
-        "打开页 {:?}，表单 {:?}，鼠标 {:?}，浮窗地址/筛选 {:?}，浮窗可见文字 {:?}",
-        probe.page, probe.fields, run.mouse, inputs, texts
+        "页面 {:?}，宿主状态 {:?}，鼠标 {:?}，浮窗地址/筛选 {:?}，浮窗可见文字 {:?}",
+        probe.page, world.resource::<WorkspaceModel>().status, run.mouse, inputs, texts
     );
 }
 
 fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
-    if run.started.elapsed() > Duration::from_secs(45) {
-        return Err("等待原打开页、文件浮窗或回填超时".into());
+    if run.started.elapsed() > Duration::from_secs(75) {
+        return Err("等待原页面、公共文件窗或宿主工程回执超时".into());
     }
-    if run
-        .commands
-        .read(world.resource::<Messages<WorkspaceCommand>>())
-        .any(|command| {
-            matches!(
-                command,
-                WorkspaceCommand::Open(_)
-                    | WorkspaceCommand::Browse {
-                        field: WorkspaceField::OpenPath,
-                        ..
-                    }
-            )
-        })
-        || world.resource::<WorkspaceModel>().project.is_some()
-    {
-        return Err("本次选择必须经内置浮窗回填，不能提交打开工程或系统浏览".into());
+    let broken = run.directory.join("Projects").join(BROKEN_DIRECTORY);
+    let expected = match run.step {
+        Step::WaitFailure => Some(&broken),
+        Step::WaitOpened => Some(&run.junction),
+        _ => None,
+    };
+    for command in run.commands.read(world.resource::<Messages<WorkspaceCommand>>()) {
+        match command {
+            WorkspaceCommand::Open(path) if !run.command_seen && expected.is_some_and(|expected|
+                crate::project::display_path(path).eq_ignore_ascii_case(&crate::project::display_path(expected))) => {
+                run.command_seen = true;
+            }
+            WorkspaceCommand::Open(_) | WorkspaceCommand::Browse { .. } =>
+                return Err(format!("浮窗发出了意外的工程命令：{command:?}")),
+            _ => {}
+        }
     }
     let panel = selector(world);
-    let field = |path: &Path, world: &World| {
-        let probe = world.resource::<WorkspaceProbe>();
-        probe.page == Page::Open
-            && probe.fields.iter().any(|field| {
-                field.field == "Open" && field.value == crate::project::display_path(path)
-            })
-    };
-    let manifest = run.fixture.root.join(crate::project::TOML_DESCRIPTOR);
-    let relative_manifest = manifest.strip_prefix(&run.directory).map_err(io)?;
+    let page = world.resource::<WorkspaceProbe>().page;
+    if panel.is_some() {
+        let from_menu = matches!(run.step, Step::Escape | Step::VerifyEscape | Step::SelectBroken
+            | Step::ConfirmBroken | Step::WaitFailure | Step::SelectJunction | Step::CaptureJunction
+            | Step::ConfirmJunction | Step::WaitOpened);
+        let expected_page = if from_menu { Page::New } else { Page::Start };
+        if page != expected_page {
+            return Err(format!("打开公共文件窗时切走了原页面 {expected_page:?}：{page:?}"));
+        }
+    }
     match run.step {
-        Step::CaptureJunction if find_picker_button(world, panel, "选择").is_some() => {
-            if capture(world, run)? {
-                run.step = Step::Confirm(Selection::Junction);
+        Step::CheckFilter(filter, in_project) if filter_matches(world, panel, run, filter, in_project) => {
+            let (next, image) = match (filter, in_project) {
+                (Filter::Project, false) => (Step::OpenFilter(Filter::Rust, false), Some(PROJECT_SCREENSHOT)),
+                (Filter::Rust, false) => (Step::OpenFilter(Filter::All, false), Some(RUST_SCREENSHOT)),
+                (Filter::All, false) => (Step::EnterProject { clicked: false }, Some(ALL_SCREENSHOT)),
+                (Filter::All, true) => (Step::OpenFilter(Filter::Project, true), None),
+                (Filter::Project, true) => (Step::OpenFilter(Filter::Rust, true), None),
+                (Filter::Rust, true) => (Step::Cancel, None),
+            };
+            if let Some(image) = image && !capture(world, run, image)? {
+                return Ok(false);
+            }
+            run.step = next;
+        }
+        Step::CaptureFilterMenu if ["工程", "Rust 项目", "全部"].into_iter().all(|label| {
+            find_picker_button(world, panel, label).is_some()
+        }) => {
+            if capture(world, run, FILTER_SCREENSHOT)? {
+                run.step = Step::ChooseFilter(Filter::Rust, false);
             }
         }
-        Step::Read(Selection::Directory) if panel.is_none() && field(&run.fixture.root, world) => {
-            super::fill_path(
-                world,
-                WorkspaceField::OpenPath,
-                relative_manifest.to_string_lossy().into_owned(),
-            );
-            run.step = Step::WaitRelativeManifest;
+        Step::VerifyCancel if panel.is_none() && page == Page::Start => run.step = Step::ReopenStart,
+        Step::VerifyDriveCancel if panel.is_none() && page == Page::Start => run.step = Step::OpenNew,
+        Step::VerifyEscape if panel.is_none() && page == Page::New => run.step = Step::ToggleMenu(MenuPick::Broken),
+        Step::WaitFailure if panel.is_none() && page == Page::New && run.command_seen => {
+            let model = world.resource::<WorkspaceModel>();
+            if model.project.is_some() {
+                return Err("坏清单已被采用为当前工程".into());
+            }
+            if !model.busy && model.status.contains(BROKEN_NOTICE)
+                && super::visible_status(world, BROKEN_NOTICE) {
+                run.failure = world.resource::<WorkspaceModel>().status.clone();
+                run.command_seen = false;
+                run.step = Step::ToggleMenu(MenuPick::Junction);
+            }
         }
-        Step::WaitRelativeManifest if field(relative_manifest, world) => {
-            run.step = Step::Browse(Selection::Manifest)
+        Step::CaptureJunction if find_picker_button(world, panel, "选择").is_some() => {
+            if capture(world, run, SCREENSHOT)? {
+                run.step = Step::ConfirmJunction;
+            }
         }
-        Step::Read(Selection::Manifest) if panel.is_none() && field(&manifest, world) => {
-            run.step = Step::BrowseCancel
+        Step::WaitOpened if panel.is_none() && run.command_seen && page == Page::Editor => {
+            let model = world.resource::<WorkspaceModel>();
+            if let Some(project) = &model.project && !model.busy {
+                if project.root != run.fixture.root || project.name != run.fixture.name {
+                    return Err(format!("宿主采用了其他工程：{project:?}"));
+                }
+                // 核对真实采用回执和原主窗口标题后，通知宿主按生产关闭协议清理自有作者。
+                let window = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).map_err(io)?;
+                if window.title.starts_with(&run.fixture.name) {
+                    run.step = Step::WaitClosed;
+                    world.write_message(WorkspaceCommand::CloseProject);
+                }
+            }
         }
-        Step::VerifyCancel if panel.is_none() && field(&manifest, world) => {
-            run.step = Step::BrowseEscape
+        Step::WaitClosed if page == Page::Start => {
+            let model = world.resource::<WorkspaceModel>();
+            if model.project.is_none() && !model.busy && model.status.contains("工程已关闭") {
+                publish_report(world, run)?;
+                return Ok(true);
+            }
         }
-        Step::VerifyEscape if panel.is_none() && field(&manifest, world) => {
-            run.step = Step::Browse(Selection::Junction)
-        }
-        Step::Read(Selection::Junction) if panel.is_none() && field(&run.junction, world) => {
-            let window = world
-                .query_filtered::<&Window, With<PrimaryWindow>>()
-                .single(world)
-                .map_err(io)?;
-            let evidence = json!({"passed": true, "project": run.fixture.root, "name": run.fixture.name,
-                "pid": std::process::id(), "window_title": window.title,
-                "directory_populated": true, "manifest_populated": true, "relative_launch_directory_resolved": true,
-                "cancel_preserved_manifest": true, "escape_preserved_manifest": true,
-                "junction": run.junction, "junction_path_populated": true, "screenshot": SCREENSHOT});
-            fs::write(
-                run.directory.join(REPORT),
-                serde_json::to_vec_pretty(&evidence).map_err(io)?,
-            )
-            .map_err(io)?;
-            return Ok(true);
+        Step::CaptureDrives
+            if picker_address(world, panel, COMPUTER)
+                && find_picker_button(world, panel, &run.start_drive).is_some()
+                && run.system_drive.as_ref().is_none_or(|drive| find_picker_button(world, panel, drive).is_some()) =>
+        {
+            if capture(world, run, DRIVES_SCREENSHOT)? {
+                run.drives = visible_drives(world, panel.expect("已找到盘符页"));
+                run.entered_drive = run.system_drive.as_ref()
+                    .filter(|drive| !drive.eq_ignore_ascii_case(&run.start_drive))
+                    .cloned().unwrap_or_else(|| run.start_drive.clone());
+                run.step = Step::EnterDrive { clicked: false };
+            }
         }
         _ => {}
     }
     Ok(false)
 }
 
-fn capture(world: &mut World, run: &mut Run) -> Result<bool, String> {
+fn publish_report(world: &mut World, run: &Run) -> Result<(), String> {
+    let window = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).map_err(io)?;
+    let evidence = json!({
+        "passed": true, "project": run.fixture.root, "name": run.fixture.name,
+        "pid": std::process::id(), "window_title_after_close": window.title,
+        "start_and_menu_open_picker_directly": true, "cancel_and_escape_keep_current_page": true,
+        "broken_open_status": run.failure, "junction": run.junction, "junction_opened": true,
+        "author_closed": true, "screenshot": SCREENSHOT,
+        "filters": {"default_restored_on_reopen": true, "strict_directory_and_manifest_rows": true,
+            "ignored_directories": IGNORED_DIRECTORIES,
+            "menu": FILTER_SCREENSHOT, "project": PROJECT_SCREENSHOT, "rust": RUST_SCREENSHOT, "all": ALL_SCREENSHOT},
+        "drives": {"visible": run.drives, "start": run.start_drive, "entered": run.entered_drive,
+            "confirmed": run.start_drive, "back_to_computer": true, "cancel_kept_start_page": true,
+            "screenshot": DRIVES_SCREENSHOT}
+    });
+    fs::write(run.directory.join(REPORT), serde_json::to_vec_pretty(&evidence).map_err(io)?).map_err(io)
+}
+
+fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
     if let Some(receiver) = &run.capture {
         return match receiver.try_recv() {
-            Ok(result) => result.map(|()| true),
+            Ok(result) => {
+                run.capture = None;
+                result.map(|()| true)
+            }
             Err(async_channel::TryRecvError::Empty) => Ok(false),
             Err(async_channel::TryRecvError::Closed) => Err("GPU 截图回执丢失".into()),
         };
     }
     let (sender, receiver) = async_channel::bounded(1);
-    let path = run.directory.join(SCREENSHOT);
+    let path = run.directory.join(name);
     // 只读取原主窗口渲染结果，图片编码在 IO 线程完成。
     world
         .spawn(Screenshot::primary_window())

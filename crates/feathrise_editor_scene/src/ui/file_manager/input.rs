@@ -72,7 +72,7 @@ pub(super) fn control(
     mut contexts: MessageReader<FileManagerContextRequest>,
     mut extras: MessageWriter<ExtraRequest>,
     mut requests: MessageWriter<FileManagerCommand>,
-    mut open_files: MessageWriter<OpenManagedFile>,
+    (mut open_files, mut project_paths): (MessageWriter<OpenManagedFile>, MessageWriter<PickedProjectPath>),
     mut wheels: MessageReader<MouseWheel>,
     mut title_click: Local<Option<(u64, f64)>>,
     browser: Option<Res<super::browser::BrowserSessions>>,
@@ -222,8 +222,9 @@ pub(super) fn control(
                         if row.window != id || !cursor.cursor_over() { return None; }
                         row.current_index(window)
                     });
-                    let target = super::context_menu::target_for_window(window, index, position);
-                    super::context_menu::open(&mut state, target);
+                    if let Some(target) = super::context_menu::target_for_window(window, index, position) {
+                        super::context_menu::open(&mut state, target);
+                    }
                     focus.clear();
                     return;
                 }
@@ -351,7 +352,7 @@ pub(super) fn control(
             window.entries.get(row.current_index(window)?)
                 .filter(|entry| entry.directory)
                 .map(|entry| entry.path.clone())
-        }).or_else(|| Some(window.path.clone()))
+        }).or_else(|| window.directory().map(std::path::Path::to_path_buf))
     }).or_else(|| (foreground.is_none() && fixed.hovered).then(|| fixed.hover_destination.clone().unwrap_or_else(|| fixed.directory.clone())));
     if let Some(drag) = &mut state.drag {
         // 目标随前景与指针更新。覆层和窗口外释放都不能复用上一帧的目录。
@@ -384,11 +385,27 @@ pub(super) fn control(
         if input.is_composing() || !input.pending_edits.is_empty() || input.pending_paste.is_some() { continue; }
         if let Some(path) = path {
             if !ime_blocked && focus.get() == Some(entity) && keys.just_pressed(KeyCode::Enter) {
-                let target = std::path::PathBuf::from(input.value().to_string());
-                if target.is_absolute() {
-                    if let Some(window) = state.active_mut(path.window) { window.navigate(target, true); }
-                    focus.clear();
-                } else { state.notice = "请输入完整的本地目录地址".into(); }
+                let Some(window) = state.active_mut(path.window) else { continue; };
+                let value = input.value().to_string();
+                let target = if window.is_project_picker() {
+                    window.project_address(&value)
+                } else {
+                    Some(std::path::PathBuf::from(value))
+                };
+                let Some(target) = target.filter(|path| path.is_absolute()) else {
+                    state.notice = "请输入有效的本地目录地址".into();
+                    continue;
+                };
+                focus.clear();
+                if window.is_project_picker() && target.file_name().and_then(|name| name.to_str())
+                    .is_some_and(|name| ProjectFileFilter::Feathrise.matches(name))
+                {
+                    // 手填清单与列表选中清单交回同一条路径消息，实际校验仍由宿主执行。
+                    project_paths.write(PickedProjectPath(target));
+                    state.close_project_picker();
+                    return;
+                }
+                window.navigate(target, true);
             }
         }
         if let Some(search) = search {
@@ -440,12 +457,14 @@ fn handle_action(state: &mut FileManagerState, id: u64, action: FileAction, requ
             if window.maximized { window.restored_rect = window.rect; window.rect = bounds; }
             else { window.rect = window.restored_rect; }
         }
-        FileAction::Back => { if window.history_index > 0 { window.history_index -= 1; window.navigate(window.history[window.history_index].clone(), false); } }
-        FileAction::Forward => { if window.history_index + 1 < window.history.len() { window.history_index += 1; window.navigate(window.history[window.history_index].clone(), false); } }
-        FileAction::Up => { if let Some(parent) = window.path.parent() { let parent = parent.to_path_buf(); window.navigate(parent, true); } }
+        FileAction::Back => { if window.history_index > 0 { window.history_index -= 1; window.navigate_to(window.history[window.history_index].clone(), false); } }
+        FileAction::Forward => { if window.history_index + 1 < window.history.len() { window.history_index += 1; window.navigate_to(window.history[window.history_index].clone(), false); } }
+        FileAction::Up => window.navigate_up(),
         FileAction::Refresh => window.refresh(),
         _ if !window.loading && !window.is_picker() => {
-            requests.write(FileManagerCommand { action, path: Some(window.path.clone()), sources: window.selection.clone() });
+            if let Some(path) = window.directory() {
+                requests.write(FileManagerCommand { action, path: Some(path.to_path_buf()), sources: window.selection.clone() });
+            }
         }
         _ if window.loading => { state.notice = "请等待当前目录加载完成".into(); }
         _ => {}

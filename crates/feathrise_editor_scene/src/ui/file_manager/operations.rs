@@ -427,7 +427,7 @@ pub(super) fn poll(mut state: ResMut<FileManagerState>, service: Option<Res<File
         }
         for window in &mut state.windows {
             // 不抢占在途导航或定位；这次结果采用后再刷新受影响的目录。
-            window.refresh_after_scan |= receipt.affects_directory(&window.requested_path);
+            window.refresh_after_scan |= window.requested.directory().is_some_and(|path| receipt.affects_directory(path));
         }
         if receipt.kind == FileOperationKind::Relink && receipt.repaired_documents != 0 {
             state.notice = format!("任务 #{}：重新关联完成，已更新 {} 份引用文件", receipt.id, receipt.repaired_documents);

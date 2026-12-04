@@ -4,7 +4,7 @@ use super::super::{
     components::{FileManagerButton, FileRow, FileWindowRoot, ProjectPickerBackdrop},
     messages::{PickedProjectPath, PickedSceneGlb},
     resources::FileManagerState,
-    types::FileAction,
+    types::{FileAction, FileLocation},
 };
 use super::{components::*, resources::*, types::*};
 use crate::{
@@ -169,7 +169,7 @@ pub(super) fn control(
             let view = controls.settings.as_ref().map_or(AssetBrowserViewMode::List, |settings| settings.asset_browser_view_mode);
             BrowserSession::new(view)
         });
-        session.kind = Default::default();
+        session.filter = Default::default();
         // 扫描返回完整目标前保留旧选择；成功后同时采用目录、唯一选择和滚动位置。
         session.reveal = (!is_directory).then(|| (window.revision, path.clone()));
         browsers.release_window = Some(id);
@@ -239,15 +239,19 @@ pub(super) fn control(
         && !focus.get().is_some_and(|entity| controls.inputs.contains(entity))
         && browsers.popup.is_none()).then_some(focused).flatten();
     let over_picker_backdrop = foreground.is_some_and(|entity| controls.project_backdrop.contains(entity));
-    if let Some(window) = confirm_button.or(confirm_key).and_then(|id| files.active(id))
-        .filter(|window| !window.minimized && window.is_picker() && files.focused == Some(window.id)
+    if let Some(window) = confirm_button.or(confirm_key).and_then(|id| files.active_mut(id))
+        .filter(|window| !window.minimized && window.is_picker() && focused == Some(window.id)
             && (foreground.is_none() || top_hovered == Some(window.id) || window.is_project_picker() && over_picker_backdrop))
     {
         if let Some(path) = window.project_picker_path() {
-            let id = window.id;
-            project_paths.write(PickedProjectPath(path.to_path_buf()));
-            files.close(id);
-            files.release_guard = true;
+            let path = path.to_path_buf();
+            if window.location == FileLocation::Drives {
+                // 盘符页的确认进入磁盘，只有目录或工程清单会交给打开流程。
+                window.navigate(path, true);
+            } else {
+                project_paths.write(PickedProjectPath(path));
+                files.close_project_picker();
+            }
         } else if let Some(missing) = window.relink_missing() && browsers.picker_replacement(window).is_some() {
             let id = window.id;
             file_commands.write(super::super::FileManagerCommand { action: FileAction::Relink,
@@ -288,9 +292,7 @@ pub(super) fn control(
         if !click.is_clicked() || top_hovered != Some(button.window) {
             continue;
         }
-        if files.active(button.window).is_some_and(|window| window.is_picker())
-            && button.action != BrowserAction::View
-        {
+        if !files.active(button.window).is_some_and(|window| button.action.available_in(window)) {
             continue;
         }
         match button.action {
@@ -440,11 +442,12 @@ pub(super) fn control(
             }
             match &open.kind {
                 PopupKind::Filters => {
-                    let Some(filter) = choice.filter.filter(|filter| FILTERS.get(first + choice.slot) == Some(filter)) else { continue; };
-                    if let Some(session) = browsers.sessions.get_mut(&choice.window) {
-                        session.kind = filter;
-                    }
-                    if let Some(window) = files.active_mut(choice.window) {
+                    let Some(session) = browsers.sessions.get_mut(&choice.window) else { continue; };
+                    let Some(filter) = choice.filter.filter(|filter|
+                        session.filter.options().get(first + choice.slot) == Some(filter)
+                    ) else { continue; };
+                    if session.filter != filter && let Some(window) = files.active_mut(choice.window) {
+                        session.filter = filter;
                         window.refresh();
                     }
                 }

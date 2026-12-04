@@ -128,7 +128,7 @@ pub(super) fn mount(
                             button(navigation, &font, Some(id), FileAction::Back);
                             button(navigation, &font, Some(id), FileAction::Forward);
                             button(navigation, &font, Some(id), FileAction::Up);
-                            input(navigation, &font, PathInput { window: id }, &crate::ui::external_files::platform_path(&window.path).to_string_lossy());
+                            input(navigation, &font, PathInput { window: id }, &window.location.address(false));
                             button(navigation, &font, Some(id), FileAction::Refresh);
                         });
                         super::browser::spawn_toolbar(panel, &font, id);

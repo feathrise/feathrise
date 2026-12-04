@@ -151,8 +151,8 @@ fn field_row(
         });
 }
 
-fn form(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, new: bool, state: &Presentation) {
-    caption(parent, font, if new { "新建工程" } else { "打开工程" }, 19.);
+fn new_project_form(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, state: &Presentation) {
+    caption(parent, font, "新建工程", 19.);
     parent
         .spawn(Node {
             width: px(560),
@@ -160,70 +160,42 @@ fn form(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, new: bool, state
             ..column()
         })
         .with_children(|form| {
-            if new {
-                caption(form, font, "工程名称", 13.);
-                input(form, font, Input::Name, &state.name, 128);
-                caption(form, font, "初始视角", 13.);
-                form.spawn(Node {
-                    column_gap: px(8),
+            caption(form, font, "工程名称", 13.);
+            input(form, font, Input::Name, &state.name, 128);
+            caption(form, font, "初始视角", 13.);
+            form.spawn(Node {
+                column_gap: px(8),
+                ..default()
+            })
+            .with_children(|row| {
+                for view in [
+                    feathrise_runtime::GameView::ThirdPerson,
+                    feathrise_runtime::GameView::FixedTopDown,
+                ] {
+                    button(row, font, view.label(), Action::SelectGameView(view));
+                }
+            });
+            caption(form, font, "父目录", 13.);
+            field_row(form, font, Input::Parent, WorkspaceField::NewParent, &state.parent);
+            caption(form, font, "将创建于", 12.);
+            form.spawn((
+                TargetText,
+                Text::new(""),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: 13.0.into(),
                     ..default()
-                })
-                .with_children(|row| {
-                    for view in [
-                        feathrise_runtime::GameView::ThirdPerson,
-                        feathrise_runtime::GameView::FixedTopDown,
-                    ] {
-                        button(row, font, view.label(), Action::SelectGameView(view));
-                    }
-                });
-            }
-            caption(
-                form,
-                font,
-                if new {
-                    "父目录"
-                } else {
-                    "工程目录或 feathrise.toml 清单"
                 },
-                13.,
-            );
-            field_row(
-                form,
-                font,
-                if new { Input::Parent } else { Input::Open },
-                if new {
-                    WorkspaceField::NewParent
-                } else {
-                    WorkspaceField::OpenPath
+                TextColor(c::TEXT_MUTED),
+                Node {
+                    width: percent(100),
+                    min_width: px(0),
+                    padding: UiRect::all(px(8)),
+                    ..default()
                 },
-                if new { &state.parent } else { &state.open_path },
-            );
-            if new {
-                caption(form, font, "将创建于", 12.);
-                form.spawn((
-                    TargetText,
-                    Text::new(""),
-                    TextFont {
-                        font: font.clone().into(),
-                        font_size: 13.0.into(),
-                        ..default()
-                    },
-                    TextColor(c::TEXT_MUTED),
-                    Node {
-                        width: percent(100),
-                        min_width: px(0),
-                        padding: UiRect::all(px(8)),
-                        ..default()
-                    },
-                    BackgroundColor(c::INPUT_BG),
-                ));
-                caption(
-                    form,
-                    font,
-                    "创建空工程，不附带场景、模型或预设。",
-                    12.,
-                );
-            }
+                BackgroundColor(c::INPUT_BG),
+            ));
+            caption(form, font, "创建空工程，不附带场景、模型或预设。", 12.);
             form.spawn(Node {
                 column_gap: px(8),
                 row_gap: px(6),
@@ -231,22 +203,8 @@ fn form(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, new: bool, state
                 ..default()
             })
             .with_children(|row| {
-                button(
-                    row,
-                    font,
-                    if new {
-                        "创建并打开"
-                    } else {
-                        "打开工程"
-                    },
-                    if new { Action::Create } else { Action::Open },
-                );
-                button(
-                    row,
-                    font,
-                    "取消",
-                    Action::CloseTab(if new { Page::New } else { Page::Open }),
-                );
+                button(row, font, "创建并打开", Action::Create);
+                button(row, font, "取消", Action::CloseTab(Page::New));
             });
             status(form, font);
         });
@@ -317,7 +275,7 @@ pub(super) fn mount(
             .with_children(|menu| {
                 button(menu, &font, "开始页", Action::Show(Page::Start));
                 button(menu, &font, "新建工程…", Action::Show(Page::New));
-                button(menu, &font, "打开工程…", Action::Show(Page::Open));
+                button(menu, &font, "打开工程…", Action::Open);
                 button(menu, &font, "当前场景设为启动场景", Action::SetStartup);
                 button(menu, &font, "工程设置", Action::ProjectSettings);
                 button(menu, &font, "导出工程…", Action::ExportProject);
@@ -344,7 +302,6 @@ pub(super) fn mount(
                 for (page, label) in [
                     (Page::Start, "开始"),
                     (Page::New, "新建工程"),
-                    (Page::Open, "打开工程"),
                 ] {
                     root.spawn((
                         TabNode(page),
@@ -368,7 +325,7 @@ pub(super) fn mount(
     }
     for body in &bodies {
         commands.entity(body).with_children(|host| {
-            for page in [Page::Start, Page::New, Page::Open, Page::Empty] {
+            for page in [Page::Start, Page::New, Page::Empty] {
                 host.spawn((
                     PageNode(page), feathrise_editor_ui::EditorScrollArea,
                     RelativeCursorPosition::default(),
@@ -427,7 +384,7 @@ pub(super) fn mount(
                                 .with_children(|start| {
                                     caption(start, &font, "开始", 17.);
                                     button(start, &font, "新建工程…", Action::Show(Page::New));
-                                    button(start, &font, "打开工程…", Action::Show(Page::Open));
+                                    button(start, &font, "打开工程…", Action::Open);
                                     caption(start, &font, "拖入工程文件夹即可打开", 12.);
                                 });
                             columns
@@ -444,11 +401,11 @@ pub(super) fn mount(
                         });
                         status(p, &font);
                     }
-                    Page::New => form(p, &font, true, &state),
-                    Page::Open => form(p, &font, false, &state),
+                    Page::New => new_project_form(p, &font, &state),
                     Page::Empty => {
                         caption(p, &font, "尚未打开工程", 17.);
                         button(p, &font, "开始页", Action::Show(Page::Start));
+                        status(p, &font);
                     }
                     Page::Editor => {}
                 });

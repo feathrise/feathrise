@@ -263,10 +263,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let state = world.resource::<FileManagerState>();
             let Some(browser) = state.windows.iter().find(|browser| !browser.loading) else { return Ok(None); };
             run.source_window = Some(browser.id);
-            run.steps.insert("fixed_sidebar_entry".into(), json!({"source":"Files页目录空白右键的真实NewWindow菜单项", "window":browser.id,"initial_path":browser.path}));
-            if same_path(&browser.path, &run.project.join("assets")) { Stage::EnterSource }
-            else if same_path(&browser.path, &run.project) { Stage::EnterAssets }
-            else { return Err(format!("固定文件栏新窗没有打开当前工程目录：{}", browser.path.display())); }
+            let directory = browser.directory().ok_or("固定文件栏新窗没有打开目录")?;
+            run.steps.insert("fixed_sidebar_entry".into(), json!({"source":"Files页目录空白右键的真实NewWindow菜单项", "window":browser.id,"initial_path":directory}));
+            if same_path(Some(directory), &run.project.join("assets")) { Stage::EnterSource }
+            else if same_path(Some(directory), &run.project) { Stage::EnterAssets }
+            else { return Err(format!("固定文件栏新窗没有打开当前工程目录：{}", directory.display())); }
         }
         Stage::EnterAssets => {
             let path = run.project.join("assets");
@@ -284,7 +285,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::SourceReady => {
             let state = world.resource::<FileManagerState>();
-            let Some(browser) = state.windows.iter().find(|browser| same_path(&browser.path, &run.source) && !browser.loading) else { return Ok(None); };
+            let Some(browser) = state.windows.iter().find(|browser| same_path(browser.directory(), &run.source) && !browser.loading) else { return Ok(None); };
             if browser.entries.len() != 4 { return Ok(None); }
             run.source_window = Some(browser.id);
             if visible(world, |_: &FileWindowStrip| true).is_some() { return Err("单个可见文件窗仍显示窗口按钮".into()); }
@@ -329,7 +330,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::SecondReady => {
             let state = world.resource::<FileManagerState>();
-            let Some(browser) = state.windows.iter().find(|browser| browser.id != source && same_path(&browser.path, &run.source) && !browser.loading) else { return Ok(None); };
+            let Some(browser) = state.windows.iter().find(|browser| browser.id != source && same_path(browser.directory(), &run.source) && !browser.loading) else { return Ok(None); };
             run.target_window = Some(browser.id);
             Stage::TargetUp
         }
@@ -594,8 +595,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let state = world.resource::<FileManagerState>();
             let browser = state.windows.iter().find(|browser| browser.id == target).ok_or("最小化错误地关闭了浏览会话")?;
             if !browser.minimized { return Ok(None); }
-            if !same_path(&browser.path, &run.destination) { return Err("最小化丢失文件目录状态".into()); }
-            run.steps.insert("minimize_keeps_session".into(), json!({"window":target,"path":browser.path}));
+            if !same_path(browser.directory(), &run.destination) { return Err("最小化丢失文件目录状态".into()); }
+            run.steps.insert("minimize_keeps_session".into(), json!({"window":target,"path":browser.directory()}));
             Stage::RestoreTask
         }
         Stage::RestoreTask => {
@@ -607,7 +608,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let state = world.resource::<FileManagerState>();
             let browser = state.windows.iter().find(|browser| browser.id == target).ok_or("任务栏恢复窗口缺失")?;
             if browser.minimized || state.focused != Some(target) { return Ok(None); }
-            if !same_path(&browser.path, &run.destination) || Some(browser.rect) != run.restored { return Err("任务栏恢复没有保留目录和窗口矩形".into()); }
+            if !same_path(browser.directory(), &run.destination) || Some(browser.rect) != run.restored { return Err("任务栏恢复没有保留目录和窗口矩形".into()); }
             run.steps.insert("taskbar_restore".into(), windows_proof(world));
             Stage::CaptureRestored
         }
@@ -620,7 +621,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::VerifyClose => {
             let state = world.resource::<FileManagerState>();
             if state.windows.iter().any(|browser| browser.id == target) { return Ok(None); }
-            if !state.windows.iter().any(|browser| browser.id == source && same_path(&browser.path, &run.source)) { return Err("关闭目标窗口连带关闭或改写了另一浏览会话".into()); }
+            if !state.windows.iter().any(|browser| browser.id == source && same_path(browser.directory(), &run.source)) { return Err("关闭目标窗口连带关闭或改写了另一浏览会话".into()); }
             if !run.blocked_seen { return Err("文件窗口交互期间没有观察到原场景鼠标保护门".into()); }
             run.steps.insert("close_independent_window".into(), json!(true));
             Stage::SingleMinimize
@@ -641,7 +642,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::SingleRestored => {
             let state = world.resource::<FileManagerState>();
             if state.focused != Some(source) || state.windows[0].minimized { return Ok(None); }
-            if browser_rect(world, source) != run.rect_before || !same_path(&state.windows[0].path, &run.source) {
+            if browser_rect(world, source) != run.rect_before || !same_path(state.windows[0].directory(), &run.source) {
                 return Err("单窗口恢复丢失原目录或浮窗位置".into());
             }
             if visible(world, |_: &FileWindowStrip| true).is_some() { return Ok(None); }
@@ -799,7 +800,7 @@ fn cancel_file_copy(world: &mut World, run: &mut Run, window: Entity) -> Result<
 
 fn select_cancel_sources(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
     let path = run.project.join("file-cancel-fixture");
-    let id = world.resource::<FileManagerState>().windows.iter().find(|browser| same_path(&browser.path, &path))
+    let id = world.resource::<FileManagerState>().windows.iter().find(|browser| same_path(browser.directory(), &path))
         .map(|browser| browser.id).ok_or("未找到用于大批全选的原浮窗")?;
     if !path_ready(world, id, &path) || !activate(world, run, window, id) { return Ok(false); }
     match run.typed {
@@ -845,14 +846,16 @@ fn file_receipt_page(world: &mut World, run: &Run, page: usize) -> Result<Option
 }
 
 fn path_ready(world: &World, id: u64, path: &Path) -> bool {
-    world.get_resource::<FileManagerState>().is_some_and(|state| state.windows.iter().any(|browser| browser.id == id && same_path(&browser.path, path) && !browser.loading))
+    world.get_resource::<FileManagerState>().is_some_and(|state| state.windows.iter().any(|browser| browser.id == id && same_path(browser.directory(), path) && !browser.loading))
 }
 
-fn same_path(left: &Path, right: &Path) -> bool { crate::ui::external_files::platform_path(left) == crate::ui::external_files::platform_path(right) }
+fn same_path(left: Option<&Path>, right: &Path) -> bool {
+    left.is_some_and(|left| crate::ui::external_files::platform_path(left) == crate::ui::external_files::platform_path(right))
+}
 
 fn windows_proof(world: &World) -> Value {
     world.get_resource::<FileManagerState>().map_or(Value::Null, |state| json!({"focused":state.focused,"notice":state.notice,
-        "windows":state.windows.iter().map(|browser| json!({"id":browser.id,"path":browser.path,"rect":rect_proof(browser.rect),
+        "windows":state.windows.iter().map(|browser| json!({"id":browser.id,"path":browser.directory(),"rect":rect_proof(browser.rect),
             "minimized":browser.minimized,"maximized":browser.maximized,"loading":browser.loading,"error":browser.error,
             "selected":browser.selection.iter().collect::<Vec<_>>(),"entries":browser.entries.iter().map(|entry| &entry.name).collect::<Vec<_>>() })).collect::<Vec<_>>() }))
 }

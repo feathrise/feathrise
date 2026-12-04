@@ -1121,7 +1121,7 @@ fn file_window_shows_source(world: &mut World) -> Result<bool, String> {
     let files = world.resource::<FileManagerState>();
     let Some(window) = files.windows.iter().find(|window| {
         files.focused == Some(window.id) && !window.minimized && !window.loading
-            && Some(window.path.as_path()) == path.parent()
+            && window.directory() == path.parent()
             && window.selection.len() == 1 && window.selection.contains(&path)
     }) else { return Ok(false); };
     let window = window.id;

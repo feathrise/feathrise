@@ -1,6 +1,6 @@
 //! 文件窗状态的边界回归；真实按钮、后台文件和 GPU 由显式 validation 场景验证。
 
-use super::{browser::{BrowserSessions, resources::{BrowserScan, BrowserSnapshot}}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry}};
+use super::{browser::{BrowserSessions, resources::{BrowserScan, BrowserSnapshot}}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry, FileLocation}};
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::FileDirectory;
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -30,7 +30,7 @@ fn directory_history_and_selection_are_independent_per_window() {
     let second = state.windows[1].id;
     state.raise(state.windows[0].id);
     assert_eq!(state.windows[0].id, second, "前后顺序改变不能重置另一个窗口路径");
-    assert_eq!(state.windows[0].path, PathBuf::from("C:/fixture/target"));
+    assert_eq!(state.windows[0].location.directory(), Some(Path::new("C:/fixture/target")));
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn reopen_surface_texture_picker_restores_the_same_window_and_slot() {
     let window = &state.windows[0];
     assert!(!window.minimized);
     assert_eq!(window.surface_texture_target(), Some(request.target));
-    assert_eq!(window.path, Path::new("C:/fixture/assets/textures"));
+    assert_eq!(window.location.directory(), Some(Path::new("C:/fixture/assets/textures")));
 }
 
 #[test]
@@ -76,20 +76,20 @@ fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window()
         let mut state = app.world_mut().resource_mut::<FileManagerState>();
         state.open(PathBuf::from("C:/fixture/old"));
         let id = state.windows[0].id;
-        let path = state.windows[0].path.clone();
+        let path = state.windows[0].location.clone();
         let context = state.context;
         state.windows[0].navigate(PathBuf::from("C:/fixture/new"), true);
         drop(state);
         app.world_mut().resource_mut::<BrowserSessions>().tasks.push((id, IoTaskPool::get().spawn(async move {
             BrowserScan { window: id, revision: 1, context, requested: path,
-                result: Ok(BrowserSnapshot { root: PathBuf::from("C:/fixture"), assets: false, asset_folder: None,
+                result: Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
                     files: Arc::new(FileDirectory::new(Path::new("C:/fixture/old"), vec![FileEntry { path: PathBuf::from("C:/fixture/old/stale.txt"), name: "stale.txt".into(), directory: false, bytes: 1 }])),
                     entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None }) }
         })));
     }
     drain_scans(&mut app);
     assert!(app.world().resource::<FileManagerState>().windows[0].entries.is_empty());
-    assert_eq!(app.world().resource::<FileManagerState>().windows[0].requested_path, PathBuf::from("C:/fixture/new"));
+    assert_eq!(app.world().resource::<FileManagerState>().windows[0].requested.directory(), Some(Path::new("C:/fixture/new")));
     {
         let mut state = app.world_mut().resource_mut::<FileManagerState>();
         let id = state.windows[0].id;
@@ -97,8 +97,8 @@ fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window()
         state.windows.clear();
         drop(state);
         app.world_mut().resource_mut::<BrowserSessions>().tasks.push((id, IoTaskPool::get().spawn(async move {
-            BrowserScan { window: id, revision: 2, context, requested: PathBuf::from("C:/fixture/new"),
-                result: Ok(BrowserSnapshot { root: PathBuf::from("C:/fixture"), assets: false, asset_folder: None,
+            BrowserScan { window: id, revision: 2, context, requested: FileLocation::Directory(PathBuf::from("C:/fixture/new")),
+                result: Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
                     files: Default::default(), entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None }) }
         })));
     }
@@ -136,8 +136,8 @@ fn related_refresh_adopts_the_latest_scroll_and_shift_anchor() {
         let mut browsers = app.world_mut().resource_mut::<BrowserSessions>();
         browsers.sessions.insert(id, BrowserSession::new(AssetBrowserViewMode::List));
         browsers.tasks.push((id, IoTaskPool::get().spawn(async move {
-            BrowserScan { window: id, revision, context, requested: path.clone(),
-                result: Ok(BrowserSnapshot { root: path, assets: false, asset_folder: None,
+            BrowserScan { window: id, revision, context, requested: FileLocation::Directory(path.clone()),
+                result: Ok(BrowserSnapshot { root: Some(path), assets: false, asset_folder: None,
                     files, entries: Default::default(), animations: Default::default(),
                     selection: Default::default(), reveal_index: None }) }
         })));
@@ -162,7 +162,7 @@ fn failed_directory_does_not_enter_file_operation_roots() {
         drop(state);
         app.world_mut().resource_mut::<BrowserSessions>().tasks.push((id, IoTaskPool::get().spawn(async move {
             BrowserScan { window: id, revision: 1, context,
-                requested: PathBuf::from("D:/missing-directory"), result: Err("目录不存在".into()) }
+                requested: FileLocation::Directory(PathBuf::from("D:/missing-directory")), result: Err("目录不存在".into()) }
         })));
     }
     drain_scans(&mut app);
@@ -248,14 +248,14 @@ fn context_target_preserves_selected_group_and_blank_uses_current_directory() {
         FileEntry { path: file, name: "notes.txt".into(), directory: false, bytes: 0 },
     ]));
     window.selection.select(&window.entries, 0..2, false);
-    let multiple = super::context_menu::target_for_window(window, Some(0), Vec2::new(800., 600.));
+    let multiple = super::context_menu::target_for_window(window, Some(0), Vec2::new(800., 600.)).unwrap();
     assert_eq!(multiple.sources.len(), 2, "右键多选组内的目录不能把整理范围缩成一项");
     assert_eq!(multiple.open_directory, directory);
     window.selection.clear();
-    let single = super::context_menu::target_for_window(window, Some(0), Vec2::ZERO);
+    let single = super::context_menu::target_for_window(window, Some(0), Vec2::ZERO).unwrap();
     assert_eq!(single.open_directory, folder, "单目录的新窗口入口冻结所点目录");
     assert_eq!(single.directory, directory, "粘贴和新建目标仍为当前窗口目录");
-    let blank = super::context_menu::target_for_window(window, None, Vec2::ZERO);
+    let blank = super::context_menu::target_for_window(window, None, Vec2::ZERO).unwrap();
     assert!(blank.sources.is_empty());
     assert!(window.selection.is_empty());
     assert_eq!(blank.open_directory, directory);

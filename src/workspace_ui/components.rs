@@ -44,7 +44,6 @@ pub(super) enum RecentActionKind {
 pub(super) enum Input {
     Name,
     Parent,
-    Open,
     DefaultDirectory,
 }
 

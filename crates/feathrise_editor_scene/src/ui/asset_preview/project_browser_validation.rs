@@ -1115,9 +1115,10 @@ fn picker_directory(world: &World, run: &Run) -> Result<Option<u64>, String> {
     }
     if let Some(error) = &picker.error { return Err(format!("动画选择窗目录读取失败：{error}")); }
     if picker.loading { return Ok(None); }
+    let directory = picker.directory().ok_or("动画选择窗应位于实际资产目录")?;
     let platform_path = crate::ui::external_files::platform_path;
-    if platform_path(&picker.path) != platform_path(&run.assets) {
-        return Err(format!("左侧位于工程根时，动画选择窗应从资产根开始，实际为 {}", picker.path.display()));
+    if platform_path(directory) != platform_path(&run.assets) {
+        return Err(format!("左侧位于工程根时，动画选择窗应从资产根开始，实际为 {}", directory.display()));
     }
     let entries: Vec<_> = picker.entries.iter().filter(|entry| !entry.directory)
         .map(|entry| entry.name.as_str()).collect();

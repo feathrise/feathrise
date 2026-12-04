@@ -49,24 +49,25 @@ mod tests {
         let viewport = world.spawn((BrowserPopupViewport(id), ScrollPosition::default())).id();
         let contents = world.spawn((BrowserPopupContent(id), Node::default())).id();
         let choice = world.spawn((BrowserChoice { window: id, slot: 2, filter: None, clip: None },
-            Node::default(), EditorButtonClick::default())).with_child((ChoiceLabel, Text::new(""))).id();
+            Node::default(), EditorButtonClick::default(), UiInteraction::default(), BackgroundColor::default()))
+            .with_child((ChoiceLabel, Text::new(""))).id();
         let open = || Some(BrowserPopup { window: id, anchor, kind: PopupKind::Filters, first: None });
         world.resource_mut::<BrowserSessions>().popup = open();
         app.update();
         assert_eq!(app.world().get::<Node>(overlay).unwrap().height, px(86));
         assert_eq!(app.world().get::<Node>(contents).unwrap().height, px(232));
-        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(AssetTypeFilter::Glb));
+        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(BrowserFilter::Asset(AssetTypeFilter::Glb)));
 
         app.world_mut().get_mut::<ScrollPosition>(viewport).unwrap().y = 100_000.;
         app.update();
         assert_eq!(app.world().get::<ScrollPosition>(viewport).unwrap().y, 156.);
-        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(AssetTypeFilter::Video));
+        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(BrowserFilter::Asset(AssetTypeFilter::Video)));
         assert_eq!(app.world().get::<Node>(choice).unwrap().top, px(208));
 
         app.world_mut().resource_mut::<BrowserSessions>().popup = open();
         app.update();
         assert_eq!(app.world().get::<ScrollPosition>(viewport).unwrap().y, 0.);
-        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(AssetTypeFilter::Glb));
+        assert_eq!(app.world().get::<BrowserChoice>(choice).unwrap().filter, Some(BrowserFilter::Asset(AssetTypeFilter::Glb)));
     }
 }
 
@@ -189,7 +190,7 @@ pub(super) fn sync_rows(
                 image_size,
                 hint,
                 rebound: row.is_changed(),
-                clips: session.kind == AssetTypeFilter::Animation
+                clips: session.filter == BrowserFilter::Asset(AssetTypeFilter::Animation)
                     && path.is_some_and(|path| {
                         session
                             .animations
@@ -370,25 +371,23 @@ pub(super) fn sync_toolbar(
             continue;
         }
         if let Ok(button) = buttons.get(parent.parent()) {
-            let kind = browsers
-                .sessions
-                .get(&button.window)
-                .map_or(Default::default(), |session| session.kind);
-            text.0 = format!("{} ▼", type_label(kind, english));
+            let filter = browsers.filter(button.window);
+            let label = if matches!(filter, BrowserFilter::Project(_)) {
+                if english { "Filter" } else { "筛选" }
+            } else {
+                filter.label(english)
+            };
+            text.set_if_neq(Text::new(format!("{label} ▼")));
         }
     }
     for (icon, mut image) in &mut icons {
         image.image = assets.load(icon.0);
     }
     for (button, interaction, mut background, mut border, mut node) in &mut appearance {
-        let visible = !files.active(button.window).is_some_and(|window| window.is_picker())
-            || button.action == BrowserAction::View;
+        let visible = files.active(button.window).is_some_and(|window| button.action.available_in(window));
         node.display = if visible { Display::Flex } else { Display::None };
         let selected = match button.action {
-            BrowserAction::Filter => browsers
-                .sessions
-                .get(&button.window)
-                .is_some_and(|session| session.kind != AssetTypeFilter::All),
+            BrowserAction::Filter => browsers.filter(button.window).narrows_results(),
             BrowserAction::View => browsers
                 .sessions
                 .get(&button.window)
@@ -432,6 +431,8 @@ pub(super) fn sync_popup(
             &mut Node,
             &Children,
             &mut EditorButtonClick,
+            &UiInteraction,
+            &mut BackgroundColor,
         ),
         (Without<BrowserOverlay>, Without<BrowserPopupContent>),
     >,
@@ -439,6 +440,8 @@ pub(super) fn sync_popup(
     anchors: Query<(&UiGlobalTransform, &ComputedNode)>,
 ) {
     let english = locale.as_deref().copied() == Some(EditorLocale::English);
+    let active_filter = browsers.popup.as_ref().map(|popup| browsers.filter(popup.window));
+    let filter_options = active_filter.map_or(&[][..], BrowserFilter::options);
     let clip_options = browsers.popup.as_ref().and_then(|popup| match &popup.kind {
         PopupKind::Filters => None,
         PopupKind::Clips { path, .. } => browsers.sessions.get(&popup.window)?.animations.get(path),
@@ -448,7 +451,7 @@ pub(super) fn sync_popup(
         let (transform, computed) = anchors.get(popup.anchor).ok()?;
         if computed.is_empty() { return None; }
         let total = match &popup.kind {
-            PopupKind::Filters => FILTERS.len(),
+            PopupKind::Filters => filter_options.len(),
             PopupKind::Clips { .. } => clip_options?.len(),
         };
         let capacity = (((window.rect.height() - 150.).max(POPUP_ROW_HEIGHT) / POPUP_PITCH).floor() as usize)
@@ -496,15 +499,15 @@ pub(super) fn sync_popup(
             node.height = px(*height);
         }
     }
-    for (mut choice, mut node, children, mut click) in &mut choices {
+    for (mut choice, mut node, children, mut click, interaction, mut background) in &mut choices {
         let index = visible.start + choice.slot;
         let open = layout.as_ref()
             .map(|(popup, ..)| *popup)
             .filter(|popup| popup.window == choice.window && visible.contains(&index));
         let value = open.and_then(|open| match &open.kind {
-                PopupKind::Filters => FILTERS
+                PopupKind::Filters => filter_options
                     .get(index)
-                    .map(|filter| (type_label(*filter, english), Some(*filter), None)),
+                    .map(|filter| (filter.label(english), Some(*filter), None)),
                 PopupKind::Clips { .. } => clip_options
                     .and_then(|clips| clips.get(index))
                     .map(|clip| (clip.label.as_str(), None, Some(clip.index))),
@@ -518,6 +521,15 @@ pub(super) fn sync_popup(
         if choice.filter != filter { choice.filter = filter; }
         if choice.clip != clip { choice.clip = clip; }
         if node.display != display { node.display = display; }
+        if value.is_some() {
+            let color = match *interaction {
+                UiInteraction::Pressed => colors::SELECT_BG_PRESSED,
+                UiInteraction::Hovered => colors::SELECT_BG_HOVER,
+                _ if filter.is_some() && filter == active_filter => colors::SELECT_BG,
+                _ => colors::BUTTON_DEV_SMALL_NORMAL,
+            };
+            background.set_if_neq(BackgroundColor(color));
+        }
         let top = px(index as f32 * POPUP_PITCH);
         if display == Display::Flex && node.top != top { node.top = top; }
         for child in children {

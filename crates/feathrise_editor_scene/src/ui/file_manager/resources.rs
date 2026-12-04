@@ -201,8 +201,9 @@ impl FileManagerState {
         let size = Vec2::new(690., 460.).min(self.movement_bounds.size());
         let offset = (self.windows.len() % 5) as f32 * 26.;
         let rect = clamp_rect(Rect::from_corners(self.bounds.min + Vec2::splat(offset), self.bounds.min + Vec2::splat(offset) + size), self.movement_bounds);
-        self.windows.push(FileWindow { id, path: path.clone(), requested_path: path.clone(), rect, restored_rect: rect,
-            minimized: false, maximized: false, entries: Default::default(), selection: Default::default(), history: vec![path], history_index: 0,
+        let location = FileLocation::Directory(path);
+        self.windows.push(FileWindow { id, location: location.clone(), requested: location.clone(), rect, restored_rect: rect,
+            minimized: false, maximized: false, entries: Default::default(), selection: Default::default(), history: vec![location], history_index: 0,
             first: 0, thumbnail_wheel: 0., loading: true, error: None, filter: String::new(), revision: 1,
             picker, scanned_revision: 0, keep_scroll: false, refresh_after_scan: false, anchor: None, last_click: None });
         self.focused = Some(id);
@@ -218,6 +219,12 @@ impl FileManagerState {
         }
         if self.gesture.as_ref().is_some_and(|gesture| gesture.window == id) {
             self.gesture = None;
+        }
+    }
+    pub(super) fn close_project_picker(&mut self) {
+        if let Some(id) = self.project_picker_id() {
+            self.close(id);
+            self.release_guard = true;
         }
     }
     pub(crate) fn finish_animation_picker(&mut self, target: &ProjectMotionTarget) {
@@ -246,7 +253,7 @@ impl FileManagerState {
     }
 }
 
-/// 打开工程表单在所在工作台调用共用文件窗，不必把浏览交给宿主进程或系统对话框。
+/// 工程入口在所在工作台打开共用文件窗，确认后交回原工程打开事务。
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ProjectPathPicker<'w> {
     files: Option<ResMut<'w, FileManagerState>>,
@@ -257,19 +264,22 @@ impl ProjectPathPicker<'_> {
         self.files.as_ref().is_some_and(|files| files.project_picker_id().is_some())
     }
 
-    pub fn open(&mut self, initial: PathBuf, fallback: PathBuf) {
+    pub fn captures_input(&self) -> bool {
+        self.is_open() || self.files.as_ref().is_some_and(|files| files.release_guard)
+    }
+
+    pub fn open(&mut self, initial: PathBuf, launch_directory: PathBuf) {
         let Some(files) = self.files.as_deref_mut() else { return; };
         if let Some(id) = files.project_picker_id() {
             files.raise(id);
         } else {
-            files.open_window(initial, Some(FilePicker::Project { fallback }));
+            files.open_window(initial, Some(FilePicker::Project { launch_directory }));
         }
     }
 
     pub fn close(&mut self) {
-        if let Some(files) = self.files.as_deref_mut() && let Some(id) = files.project_picker_id() {
-            files.close(id);
-            files.release_guard = true;
+        if let Some(files) = self.files.as_deref_mut() {
+            files.close_project_picker();
         }
     }
 }

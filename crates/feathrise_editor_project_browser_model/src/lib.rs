@@ -91,7 +91,10 @@ pub fn hidden_author_directory(name: &str) -> bool {
 pub enum FolderScope {
     Assets,
     ProjectFiles,
-    ProjectDiscovery,
+    ProjectDiscovery {
+        /// 空列表表示显示全部，否则按清单名匹配本层文件及直接含清单的子目录。
+        manifest_names: &'static [&'static str],
+    },
 }
 
 impl FolderScope {
@@ -99,16 +102,29 @@ impl FolderScope {
         match self {
             Self::Assets => "assets",
             Self::ProjectFiles => "工程",
-            Self::ProjectDiscovery => "浏览目录",
+            Self::ProjectDiscovery { .. } => "浏览目录",
         }
     }
     pub fn entry_label(self) -> &'static str {
         match self {
             Self::Assets => "资产",
             Self::ProjectFiles => "工程文件",
-            Self::ProjectDiscovery => "文件",
+            Self::ProjectDiscovery { .. } => "文件",
         }
     }
+}
+
+pub fn matches_file_name(filename: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| if cfg!(windows) { filename.eq_ignore_ascii_case(name) } else { filename == *name })
+}
+
+pub fn is_windows_drive_root(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    matches!(parts.next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.next().is_none()
 }
 
 pub fn hidden_project_entry(name: &str) -> bool {
@@ -132,7 +148,7 @@ pub fn hidden_project_path(root: &Path, path: &Path) -> bool {
 pub fn hidden_path(root: &Path, path: &Path, scope: FolderScope) -> bool {
     match scope {
         FolderScope::ProjectFiles => hidden_project_path(root, path),
-        FolderScope::ProjectDiscovery => false,
+        FolderScope::ProjectDiscovery { .. } => false,
         FolderScope::Assets => path.strip_prefix(root).is_ok_and(|relative| {
             relative
                 .components()

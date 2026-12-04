@@ -86,8 +86,9 @@ impl FileDirectory {
     }
 
     fn build(path: &Path, entries: Vec<FileEntry>, stamps: Vec<FileEntryStamp>) -> Self {
-        let names = entries.iter().enumerate().filter_map(|(index, entry)| {
-            Some((name_key(entry.path.file_name()?), index))
+        let names = entries.iter().enumerate().map(|(index, entry)| {
+            // 磁盘根没有文件名，用完整根路径作为索引键，保留与普通文件行相同的选区命中。
+            (name_key(entry.path.file_name().unwrap_or(entry.path.as_os_str())), index)
         });
         let mut names: Vec<_> = names.collect();
         names.sort_unstable();
@@ -101,7 +102,7 @@ impl FileDirectory {
     }
 
     pub fn index_of(&self, path: &Path) -> Option<usize> {
-        self.matching_name(&name_key(path.file_name()?)).iter().find_map(|&(_, index)| {
+        self.matching_name(&name_key(path.file_name().unwrap_or(path.as_os_str()))).iter().find_map(|&(_, index)| {
             (self.entries[index].path == path).then_some(index)
         })
     }

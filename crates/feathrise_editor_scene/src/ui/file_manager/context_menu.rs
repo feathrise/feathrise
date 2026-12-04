@@ -19,7 +19,8 @@ pub(super) fn open(state: &mut FileManagerState, target: FileManagerContextReque
     state.release_guard = true;
 }
 
-pub(super) fn target_for_window(window: &mut FileWindow, index: Option<usize>, position: Vec2) -> FileManagerContextRequest {
+pub(super) fn target_for_window(window: &mut FileWindow, index: Option<usize>, position: Vec2) -> Option<FileManagerContextRequest> {
+    let directory = window.directory()?.to_path_buf();
     if let Some(index) = index.filter(|index| *index < window.entries.len()) {
         let entry = &window.entries[index];
         // 右键已选项保留多选；右键未选项只选这一项，Ctrl/Shift 不改写右键语义。
@@ -38,8 +39,8 @@ pub(super) fn target_for_window(window: &mut FileWindow, index: Option<usize>, p
     } else if sources.is_empty() { Some(true) } else { None };
     let open_directory = if is_directory == Some(true) && sources.len() == 1 {
         sources.first().unwrap().to_path_buf()
-    } else { window.path.clone() };
-    FileManagerContextRequest { position, directory: window.path.clone(), sources, open_directory, is_directory }
+    } else { directory.clone() };
+    Some(FileManagerContextRequest { position, directory, sources, open_directory, is_directory })
 }
 
 pub(super) fn enabled(action: FileContextAction, state: &FileManagerState) -> bool {

@@ -1,4 +1,4 @@
-//! 复用原工作台的开始、新建、打开标签及用户级默认工程目录设置。
+//! 复用原工作台的开始页、新建工程页、工程选择窗及默认工程目录设置。
 
 mod about;
 #[cfg(test)]
@@ -28,7 +28,7 @@ pub(crate) use types::{Page, ProjectOpenStage, RecentEntry, WorkspaceField, Work
 
 use bevy::prelude::*;
 
-/// 作者进程继承的宿主启动目录，供打开工程页解释相对路径。
+/// 作者进程继承的宿主启动目录，供工程选择窗解释相对路径。
 #[derive(Resource)]
 pub(crate) struct WorkspaceLaunchDirectory(pub std::path::PathBuf);
 
