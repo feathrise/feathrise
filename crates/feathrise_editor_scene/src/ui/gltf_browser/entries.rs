@@ -4,7 +4,7 @@ mod status; // 稳定态摘要与深行构建游标分离，避免主实现越�
 
 use std::collections::BTreeMap; // 单实例最多64项水绑定先渐进建立稳定身份索引。
 use crate::ui::asset_icons;
-use super::{main_file::{MainRows, MainStep}, mounted::FileRow};
+use super::{main_file::{MainRows, MainStep}, mounted::{FileRow, MountedFile}};
 
 use super::helpers::{asset_file_name, revalidate_selection, water_kind_label}; // 行文字和选择校验复用稳定身份规则。
 use super::retirement::{BrowserRetiredGeneration, BrowserRetirementBudget, BrowserRetirementStep}; // 发布旧树和取消草稿都进入同一有界退役队列。
@@ -55,7 +55,7 @@ enum BrowserEntryBuildStage {
     /// GLB 目录按源文件的层级遍历，每个引用有自己的折叠状态。
     FileContent(usize),
     MainPlacement,
-    DraftGeometry(usize),
+    DraftBuiltin(usize),
     /// 真实网格已从索引移除命中项，逐条发布剩余失效绑定。
     MissingWaterBinding,
 }
@@ -66,8 +66,8 @@ pub(super) struct BrowserEntriesBuild {
     cinematic_index: usize,
     main_root: Option<MainRows>,
     main_placement: MainRows,
-    draft_geometry_root: usize,
-    draft_geometry_raw: usize,
+    draft_builtin_root: usize,
+    draft_builtin_raw: usize,
     /// 请求时的行修订；完成时与最新修订不一致则丢弃并从新状态重建。
     revision: u64,
     /// 请求时活动摆放结构代次；签名原子换代后旧任务不得采用。
@@ -93,8 +93,8 @@ impl BrowserEntriesBuild {
             cinematic_index: 0,
             main_root: state.main_file.as_ref().map(|file| file.rows(None)),
             main_placement: MainRows::default(),
-            draft_geometry_root: 0,
-            draft_geometry_raw: 0,
+            draft_builtin_root: 0,
+            draft_builtin_raw: 0,
             revision: state.entries_revision, // 锁定当前最新行请求修订。
             signature_revision: state.observation.placement_structure_revision, // 锁定当前活动签名身份。
             placement_index: 0,                       // 下一次从第一个实例根开始。
@@ -225,10 +225,10 @@ fn main_file_entry(state: &EditorGltfBrowserState, row: FileRow, depth: usize, b
         kind: EditorGltfBrowserEntryKind::FileContent(row), depth, selection: None })
 }
 
-fn draft_geometry_entry(state: &EditorGltfBrowserState, main: &super::main_file::MainFile, id: &str,
+fn draft_builtin_entry(state: &EditorGltfBrowserState, file: &std::sync::Arc<MountedFile>, id: &str,
     raw: usize, depth: usize, budget: &mut EntryBuildFrameBudget) -> Option<(EditorGltfBrowserEntry, usize)> {
-    let row = FileRow::draft_builtin(main, id, raw, state);
-    let index = &main.draft_geometry.index;
+    let row = FileRow::draft_builtin(file, id, raw, state)?;
+    let index = &file.index;
     let next = if state.compact_tree && !index.view_has_children(raw, true) { index.subtree_end(raw)? } else { row.next() };
     let depth = depth + index.view_depth(raw, state.compact_tree)?;
     Some((main_file_entry(state, row, depth, budget)?, next))
@@ -313,21 +313,21 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
         }
         if let Some(mut cursor) = build.main_root {
             if let Some(main) = &state.main_file && main.file.index.scene_zero().end == cursor.raw
-                && let Some(&index) = build.projection.draft_geometry_roots.get(build.draft_geometry_root)
+                && let Some(&index) = build.projection.draft_builtin_roots.get(build.draft_builtin_root)
             {
                 let Some(placement) = state.signature.get(index) else {
-                    build.draft_geometry_root += 1;
-                    build.draft_geometry_raw = 0;
+                    build.draft_builtin_root += 1;
+                    build.draft_builtin_raw = 0;
                     operations += 1;
                     continue;
                 };
-                let id = &placement.placement_id;
-                let Some((entry, next)) = draft_geometry_entry(state, main, id, build.draft_geometry_raw, 0, &mut copy_budget) else { break; };
+                let file = main.draft_builtin(&placement.asset_target);
+                let Some((entry, next)) = draft_builtin_entry(state, file, &placement.placement_id, build.draft_builtin_raw, 0, &mut copy_budget) else { break; };
                 build.push_object(state, entry);
-                build.draft_geometry_raw = next;
-                if next == main.draft_geometry.index.len() {
-                    build.draft_geometry_root += 1;
-                    build.draft_geometry_raw = 0;
+                build.draft_builtin_raw = next;
+                if next == file.index.len() {
+                    build.draft_builtin_root += 1;
+                    build.draft_builtin_raw = 0;
                 }
                 operations += 1;
                 rows += 1;
@@ -381,7 +381,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                     if let Some((_, raw)) = native {
                         build.main_placement = main.subtree(raw);
                         build.stage = BrowserEntryBuildStage::MainPlacement;
-                    } else { build.stage = BrowserEntryBuildStage::DraftGeometry(0); }
+                    } else { build.stage = BrowserEntryBuildStage::DraftBuiltin(0); }
                     continue;
                 }
                 let expandable = native.map_or_else(|| placement.asset_target.is_scene0(),
@@ -522,12 +522,13 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                 rows += build.entries.len() - before;
                 if done { advance_to_next_placement(&mut build); }
             }
-            BrowserEntryBuildStage::DraftGeometry(raw) => {
+            BrowserEntryBuildStage::DraftBuiltin(raw) => {
                 let Some(main) = &state.main_file else { advance_to_next_placement(&mut build); continue; };
-                let Some((entry, next)) = draft_geometry_entry(state, main, &placement.placement_id, raw, group_depth, &mut copy_budget) else { break; };
+                let file = main.draft_builtin(&placement.asset_target);
+                let Some((entry, next)) = draft_builtin_entry(state, file, &placement.placement_id, raw, group_depth, &mut copy_budget) else { break; };
                 build.push_object(state, entry);
-                if next == main.draft_geometry.index.len() { advance_to_next_placement(&mut build); }
-                else { build.stage = BrowserEntryBuildStage::DraftGeometry(next); }
+                if next == file.index.len() { advance_to_next_placement(&mut build); }
+                else { build.stage = BrowserEntryBuildStage::DraftBuiltin(next); }
                 operations += 1;
                 rows += 1;
             }

@@ -114,7 +114,8 @@ impl AuthorEdit {
                         let id = record.placement_id.clone();
                         self.changed |= browser.set_placement_expanded(&id, expand);
                         self.changed |= browser.set_file_baseline(Some(id), baseline);
-                    } else if browser.builtin_placement(&record.placement_id).is_some() {
+                    } else if crate::authoring::is_builtin_mesh(&record.asset_target)
+                        && browser.builtin_placement(&record.placement_id).is_some() {
                         let id = record.placement_id.clone();
                         self.changed |= browser.set_builtin_expanded(&id, expand);
                     }

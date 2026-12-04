@@ -267,8 +267,8 @@ fn placement_file_row(browser: &EditorGltfBrowserState, id: &str, mesh: Option<&
         return if let Some(raw) = main.raw_for_placement(id) {
             Some(FileRow::at(&main.file, None, raw, browser))
         } else {
-            browser.builtin_placement(id)?;
-            Some(FileRow::draft_builtin(main, id, 0, browser))
+            let builtin = browser.builtin_placement(id)?;
+            FileRow::draft_builtin(main.draft_builtin(&builtin.asset_target), id, 0, browser)
         };
     }
     let mesh = mesh?;
