@@ -7,6 +7,7 @@ use crate::{
     project_log::{LogDecoder, LogSource, LogTaskKind, ProjectLogChannel, ProjectLogSink},
 };
 use bevy::prelude::*;
+use bevy::tasks::{IoTaskPool, Task, futures::check_ready};
 use feathrise_cinematic::movie::{MovieChoicePrompt, MovieSettings};
 use feathrise_editor_documents_model::cinematic_export::OpenCinematicExport;
 use std::{
@@ -66,6 +67,8 @@ struct MovieTask {
     phase: Phase,
     log: Option<ProjectLogSink>,
     finished: Option<(Duration, Finished)>,
+    revealing: Option<Task<Result<(), String>>>,
+    reveal_error: Option<String>,
 }
 
 impl MovieTask {
@@ -162,6 +165,8 @@ fn launch(state: &mut MoviePanel, options: Options, channel: Option<&ProjectLogC
         phase: Phase::Check,
         log,
         finished: None,
+        revealing: None,
+        reveal_error: None,
     };
     // 构建和编码要阻塞等子进程，单个导出工作线程不占用编辑器用于读取地图与资产的 Bevy IO 池。
     let spawned = std::thread::Builder::new()
@@ -188,6 +193,14 @@ fn launch(state: &mut MoviePanel, options: Options, channel: Option<&ProjectLogC
 }
 
 fn poll(mut state: ResMut<MoviePanel>) {
+    // 定位属于当前成功回执。关闭回执后，迟到的系统结果不会写入下一次导出。
+    if let Some(task) = state.bypass_change_detection().task.as_mut()
+        && let Some(result) = task.revealing.as_mut().and_then(check_ready)
+    {
+        task.revealing = None;
+        task.reveal_error = result.err();
+        state.set_changed();
+    }
     let Some(job) = &state.running else {
         return;
     };

@@ -199,9 +199,8 @@ pub(super) fn open(root: &Path, request: &OpenExternalFile, available: &mut Dete
             let folder = if path.is_dir() { path.as_path() } else {
                 path.parent().ok_or_else(|| "资产没有所在文件夹".to_owned())?
             };
-            let mut command = folder_command(folder);
-            quiet(&mut command);
-            command.spawn().map_err(|error| format!("无法打开所在文件夹：{error}"))?;
+            super::system_file_browser::open_directory(folder)
+                .map_err(|error| format!("无法打开所在文件夹：{error}"))?;
             Ok(format!("已请求打开 {} 的所在文件夹", request.path))
         }
         _ => unreachable!("编辑器动作已按结构化身份处理"),
@@ -215,9 +214,8 @@ pub(super) fn open_project_file(root: &Path, request: &OpenExternalFile, availab
     let path = checked_path(&root, &request.path)?;
     if matches!(request.action, ExternalFileAction::Folder) {
         let folder = if path.is_dir() { path.as_path() } else { path.parent().ok_or("文件没有父目录")? };
-        let mut command = folder_command(folder);
-        quiet(&mut command);
-        command.spawn().map_err(|error| format!("无法打开所在文件夹：{error}"))?;
+        super::system_file_browser::open_directory(folder)
+            .map_err(|error| format!("无法打开所在文件夹：{error}"))?;
         return Ok(format!("已请求打开 {} 的所在文件夹", request.path));
     }
     let editor = request.action.editor().ok_or("请选择明确的外部编辑器")?;
@@ -234,7 +232,7 @@ pub(super) fn open_project_file(root: &Path, request: &OpenExternalFile, availab
         if request.has_draft { " · 外部读取磁盘版本，内置草稿保留" } else { "" }))
 }
 
-fn quiet(command: &mut Command) {
+pub(super) fn quiet(command: &mut Command) {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -248,16 +246,4 @@ pub(super) fn code_command() -> Result<Command, String> {
     let available = super::discovery::discover();
     let launcher = available.launchers[ExternalEditor::VsCode as usize].as_ref().ok_or_else(|| "未找到 VS Code".to_owned())?;
     editor_command(ExternalEditor::VsCode, launcher)
-}
-
-fn folder_command(folder: &Path) -> Command {
-    #[cfg(windows)]
-    let mut command = Command::new(std::env::var_os("WINDIR")
-        .map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from).join("explorer.exe"));
-    #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
-    command.arg(platform_path(folder));
-    command
 }

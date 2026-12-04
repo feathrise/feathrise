@@ -17,6 +17,7 @@ mod types; // 工具、视图、动作和后台结果普通类型。
 mod ui; // BSN静态布局、固定动态行池与交互系统。
 pub use ui::asset_preview::documents::animation_controller::OpenAnimationController;
 pub use ui::collision_layers::OpenCollisionSettings;
+pub use ui::external_files::system_file_browser;
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
 mod world_environment_controls; // 从 F1 迁入的时间、月份和运行时天气调试控件。
 pub mod workbench; // 原工作台的独立装配入口；新旧宿主共用实体树，作者/运行时系统按边界分别接入。

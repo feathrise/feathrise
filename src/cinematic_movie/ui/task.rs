@@ -31,7 +31,7 @@ pub(super) fn elapsed(header: &mut ChildSpawnerCommands, font: &Handle<Font>) {
 }
 
 pub(super) fn footer_note(footer: &mut ChildSpawnerCommands, font: &Handle<Font>) {
-    footer.spawn((Readout::Footer, text(font, 12., c::TEXT_MUTED), Node {
+    footer.spawn((Readout::Footer, Name::new("CinematicExportFooter"), text(font, 12., c::TEXT_MUTED), Node {
         display: Display::None, flex_grow: 1., min_width: px(0), ..default()
     }));
 }
@@ -210,11 +210,15 @@ pub(in crate::cinematic_movie) fn refresh_task(
                 Some(Finished::Export(ExportResult::Written { path, .. })) => crate::project::display_path(path),
                 _ => String::new(),
             },
-            Readout::Footer => match outcome {
-                None => "导出成功后写入目标文件".into(),
-                Some(Finished::Failed(_) | Finished::Cancelled) => "保留已有影片与作者草稿".into(),
-                _ => String::new(),
-            },
+            Readout::Footer => {
+                // 文件后来被移动或系统打开失败时，单独提示定位结果并保留发布回执。
+                color.set_if_neq(TextColor(if task.reveal_error.is_some() { c::DANGER_TEXT } else { c::TEXT_MUTED }));
+                match outcome {
+                    None => "导出成功后写入目标文件".into(),
+                    Some(Finished::Failed(_) | Finished::Cancelled) => "保留已有影片与作者草稿".into(),
+                    _ => task.reveal_error.clone().unwrap_or_default(),
+                }
+            }
         };
         if matches!(readout, Readout::Elapsed | Readout::Footer) { display(&mut node, !value.is_empty()); }
         if text.0 != value { text.0 = value; }

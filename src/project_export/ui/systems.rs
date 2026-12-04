@@ -128,11 +128,8 @@ fn open_directory(world: &mut World) {
     if world.resource::<ExportOverlayState>().open_directory.is_some() { return; }
     let Some(directory) = world.resource::<ExportState>().receipt.as_ref().map(|receipt| receipt.directory.clone()) else { return; };
     world.resource_mut::<ExportOverlayState>().open_directory = Some(IoTaskPool::get().spawn(async move {
-        #[cfg(target_os = "windows")]
-        let mut command = std::process::Command::new("explorer.exe");
-        #[cfg(not(target_os = "windows"))]
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(directory).spawn().map(|_| ()).map_err(|error| format!("无法打开输出目录：{error}"))
+        feathrise_editor_scene::system_file_browser::open_directory(&directory)
+            .map_err(|error| format!("无法打开输出目录：{error}"))
     }));
 }
 

@@ -40,6 +40,7 @@ pub(super) enum Action {
     Close,
     Back,
     Retry,
+    RevealOutput,
     Logs,
 }
 #[derive(Component)]
@@ -231,6 +232,7 @@ fn export_form(panel: &mut ChildSpawnerCommands, font: &Handle<Font>, output: &s
                 (Action::Export, "CinematicExportStart", "导出 MP4"),
                 (Action::Back, "CinematicExportBack", "返回设置"),
                 (Action::Retry, "CinematicExportRetry", "重新导出"),
+                (Action::RevealOutput, "CinematicExportRevealOutput", "在文件夹中显示"),
             ] {
                 button(row, font, action, name, title);
             }
@@ -256,7 +258,7 @@ fn button(
     name: &'static str,
     title: &str,
 ) {
-    let style = feathrise_editor_ui::dialog_button_style(matches!(action, Action::Export | Action::Retry));
+    let style = feathrise_editor_ui::dialog_button_style(matches!(action, Action::Export | Action::Retry | Action::RevealOutput));
     parent.spawn((
         action,
         Name::new(name),
@@ -427,6 +429,19 @@ pub(super) fn actions(
             {
                 let options = task.options.clone();
                 launch(&mut state, options, channel.as_deref());
+            }
+        }
+        Action::RevealOutput => {
+            if let Some(task) = &mut state.task
+                && task.revealing.is_none()
+                && let Some(Finished::Export(ExportResult::Written { path, .. })) = task.outcome()
+            {
+                // 采用发布回执的实际路径，将文件检查和系统窗口启动交给后台。
+                let path = path.clone();
+                task.reveal_error = None;
+                task.revealing = Some(IoTaskPool::get().spawn(async move {
+                    feathrise_editor_scene::system_file_browser::reveal_file(&path)
+                }));
             }
         }
         _ => {}
@@ -601,6 +616,7 @@ pub(super) fn refresh(
             Action::Options | Action::Replace | Action::Export => settings,
             Action::Back => outcome.is_some() && !written,
             Action::Retry => retry,
+            Action::RevealOutput => written,
             Action::Logs => !settings,
         });
     }
@@ -621,6 +637,8 @@ pub(super) fn refresh(
             Action::Export => "导出 MP4",
             Action::Back => "返回设置",
             Action::Retry => "重新导出",
+            Action::RevealOutput if state.task.as_ref().is_some_and(|task| task.revealing.is_some()) => "正在定位…",
+            Action::RevealOutput => "在文件夹中显示",
             Action::Logs if state.logs_open => "收起任务日志",
             Action::Logs => "展开任务日志",
         };
