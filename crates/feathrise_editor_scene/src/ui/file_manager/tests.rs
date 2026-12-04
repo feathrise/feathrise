@@ -1,9 +1,9 @@
 //! 文件窗状态的边界回归；真实按钮、后台文件和 GPU 由显式 validation 场景验证。
 
-use super::{browser::{BrowserSessions, resources::{BrowserScan, BrowserSnapshot}}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry, FileLocation}};
+use super::{browser::{BrowserSessions, resources::{BrowserScan, BrowserScanProgress, BrowserSnapshot}}, resources::{FileManagerState, clamp_rect}, types::{FileDrag, FileEntry, FileLocation}};
 use bevy::prelude::*;
 use feathrise_editor_project_browser_model::file_operations::FileDirectory;
-use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
 #[test]
 fn external_file_press_keeps_original_browser_click_until_drag_threshold() {
@@ -77,6 +77,7 @@ fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window()
     app.add_plugins(MinimalPlugins).init_resource::<FileManagerState>().init_resource::<BrowserSessions>().add_systems(Update, super::scan::poll);
     let cancelled = Arc::new(AtomicBool::new(false));
     let (release_io, waiting_io) = std::sync::mpsc::channel();
+    let progress = Arc::new(Mutex::new(BrowserScanProgress::default()));
     {
         let mut state = app.world_mut().resource_mut::<FileManagerState>();
         state.open(PathBuf::from("C:/fixture/old"));
@@ -88,6 +89,7 @@ fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window()
         browsers.sessions.insert(id, BrowserSession::new(AssetBrowserViewMode::List));
         browsers.tasks.push(BrowserScan {
             window: id, revision: 1, context, requested, cancelled: Arc::clone(&cancelled),
+            progress: Some(progress.clone()),
             task: IoTaskPool::get().spawn(async move {
                 // 模拟取消后仍需等待磁盘调用返回，返回的旧快照必须丢弃。
                 waiting_io.recv().map_err(|error| error.to_string())?;
@@ -100,8 +102,12 @@ fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window()
     app.update();
     assert!(!cancelled.load(Ordering::Relaxed), "当前请求仍可继续扫描");
     app.world_mut().resource_mut::<FileManagerState>().windows[0].navigate(PathBuf::from("C:/fixture/new"), true);
+    progress.lock().unwrap().latest = Some(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture/old")),
+        assets: false, asset_folder: None, files: Default::default(), entries: Default::default(),
+        animations: Default::default(), selection: Default::default(), reveal_index: None });
     app.update();
     assert!(cancelled.load(Ordering::Relaxed), "导航换代必须通知正在扫描的工作器");
+    assert!(!app.world().resource::<FileManagerState>().windows[0].rows_ready(), "换代后旧中途快照也不能启用列表");
     assert_eq!(app.world().resource::<BrowserSessions>().tasks.len(), 1, "等待磁盘调用返回时仍占用原槽");
     release_io.send(()).unwrap();
     drain_scans(&mut app);
@@ -118,6 +124,7 @@ fn late_directory_result_cannot_replace_new_navigation_or_revive_closed_window()
         drop(state);
         app.world_mut().resource_mut::<BrowserSessions>().tasks.push(BrowserScan {
             window: id, revision: 2, context, requested, cancelled: Arc::clone(&closed_cancelled),
+            progress: None,
             task: IoTaskPool::get().spawn(async {
                 Ok(BrowserSnapshot { root: Some(PathBuf::from("C:/fixture")), assets: false, asset_folder: None,
                     files: Default::default(), entries: Default::default(), animations: Default::default(), selection: Default::default(), reveal_index: None })
@@ -160,7 +167,7 @@ fn related_refresh_adopts_the_latest_scroll_and_shift_anchor() {
         browsers.sessions.insert(id, BrowserSession::new(AssetBrowserViewMode::List));
         browsers.tasks.push(BrowserScan {
             window: id, revision, context, requested: FileLocation::Directory(path.clone()),
-            cancelled: Arc::default(),
+            cancelled: Arc::default(), progress: None,
             task: IoTaskPool::get().spawn(async move {
                 Ok(BrowserSnapshot { root: Some(path), assets: false, asset_folder: None,
                     files, entries: Default::default(), animations: Default::default(),
@@ -172,6 +179,388 @@ fn related_refresh_adopts_the_latest_scroll_and_shift_anchor() {
     let window = &app.world().resource::<FileManagerState>().windows[0];
     assert_eq!(window.entries[window.first].name, "c.txt");
     assert_eq!(window.entries[window.anchor.unwrap()].name, "b.txt");
+}
+
+#[test]
+fn partial_project_rows_are_interactive_and_keep_path_selection_when_final_scan_arrives() {
+    use super::{browser::resources::BrowserSession, resources::ProjectPathPicker};
+    use bevy::{ecs::system::SystemState, tasks::IoTaskPool};
+    use feathrise_editor_core::AssetBrowserViewMode;
+
+    let requested_path = PathBuf::from("C:/fixture/link/missing");
+    let path = PathBuf::from("C:/fixture/link");
+    let snapshot = |names: &[&str]| BrowserSnapshot {
+        root: Some(path.clone()), assets: false, asset_folder: None,
+        files: Arc::new(FileDirectory::new(&path, names.iter().map(|name| FileEntry {
+            path: path.join(name), name: (*name).to_owned(), directory: true, bytes: 0,
+        }).collect())),
+        entries: Default::default(), animations: Default::default(),
+        selection: Default::default(), reveal_index: None,
+    };
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins).init_resource::<FileManagerState>().init_resource::<BrowserSessions>()
+        .add_systems(Update, super::scan::poll);
+    let mut picker = SystemState::<ProjectPathPicker>::new(app.world_mut());
+    picker.get_mut(app.world_mut()).unwrap().open(requested_path.clone(), path.clone());
+    let state = app.world().resource::<FileManagerState>();
+    let id = state.windows[0].id;
+    let context = state.context;
+    let progress = Arc::new(Mutex::new(BrowserScanProgress::default()));
+    let (final_out, final_result) = std::sync::mpsc::channel();
+    let mut browsers = app.world_mut().resource_mut::<BrowserSessions>();
+    browsers.sessions.insert(id, BrowserSession::new(AssetBrowserViewMode::List));
+    browsers.tasks.push(BrowserScan {
+        window: id, revision: 1, context, requested: FileLocation::Directory(requested_path.clone()),
+        cancelled: Arc::default(), progress: Some(progress.clone()),
+        task: IoTaskPool::get().spawn(async move { final_result.recv().map_err(|error| error.to_string()) }),
+    });
+
+    // 只采用最新中途快照。可选导航行与加载状态同时存在，纠正地址也不让扫描请求换代。
+    progress.lock().unwrap().latest = Some(snapshot(&["b"]));
+    progress.lock().unwrap().latest = Some(snapshot(&["b", "c", "d"]));
+    app.update();
+    {
+        let mut state = app.world_mut().resource_mut::<FileManagerState>();
+        let window = &mut state.windows[0];
+        assert!(window.loading && window.rows_ready());
+        assert_eq!(window.directory(), Some(path.as_path()));
+        assert_eq!(window.history[window.history_index].directory(), Some(path.as_path()));
+        assert_eq!(window.requested.directory(), Some(requested_path.as_path()));
+        assert_eq!(window.entries.len(), 3);
+        window.select_picker_entry(1);
+        assert_eq!(window.project_picker_path(), Some(path.join("c").as_path()));
+    }
+    {
+        let mut progress = progress.lock().unwrap();
+        assert!(progress.retired.take().is_some());
+        progress.latest = Some(snapshot(&["a", "b", "c", "d"]));
+    }
+    app.update();
+    {
+        let mut state = app.world_mut().resource_mut::<FileManagerState>();
+        let window = &mut state.windows[0];
+        assert!(window.loading && window.rows_ready());
+        assert_eq!((window.first, window.anchor), (0, Some(2)), "顶部跟随新行，已选项沿用路径");
+        window.first = 3;
+    }
+
+    final_out.send(snapshot(&["0", "a", "b", "c", "d"])).unwrap_or_else(|_| panic!("最终结果槽丢失"));
+    drain_scans(&mut app);
+    let window = &app.world().resource::<FileManagerState>().windows[0];
+    assert!(!window.loading && !window.partial);
+    assert_eq!(window.requested.directory(), Some(path.as_path()));
+    assert_eq!((window.first, window.anchor), (4, Some(3)));
+    assert_eq!(window.project_picker_path(), Some(path.join("c").as_path()));
+}
+
+#[test]
+fn project_picker_reuses_finished_and_inflight_directories_until_explicit_refresh() {
+    use super::{browser::BrowserFilter, resources::ProjectPathPicker, types::ProjectFileFilter};
+    use bevy::ecs::system::SystemState;
+    use feathrise_editor_project_browser_model::{DirectoryBackend, DirectoryOperations, DirectoryQuery,
+        DirectorySnapshot, EditorAssetEntry, FolderScope};
+    use std::sync::{OnceLock, mpsc};
+
+    // 通过正式工作器入口记录每一次读取。仅本测试使用该工厂；磁盘阻塞由通道释放，测试提前退出也会唤醒工作器。
+    type Preview = &'static [&'static str];
+    #[derive(Default)]
+    struct DirectoryProbe {
+        reads: Mutex<Vec<(PathBuf, &'static [&'static str], bool)>>,
+        pause_next: Mutex<Option<mpsc::Receiver<Option<Preview>>>>,
+        next_preview: Mutex<Option<Preview>>,
+        published: std::sync::atomic::AtomicU64,
+    }
+    impl DirectoryBackend for DirectoryProbe {
+        fn take_changed(&self) -> bool { false }
+        fn is_watching(&self) -> bool { false }
+        fn request_refresh(&self) {}
+        fn clear(&self) {}
+        fn scan(&self, root: PathBuf, folder: String, query: DirectoryQuery<'_>) -> Result<DirectorySnapshot, String> {
+            self.scan_with_progress(root, folder, query, &mut |_| {})
+        }
+        fn scan_with_progress(&self, root: PathBuf, folder: String, query: DirectoryQuery<'_>,
+            publish: &mut dyn FnMut(DirectorySnapshot)) -> Result<DirectorySnapshot, String>
+        {
+            let FolderScope::ProjectDiscovery { manifest_names } = query.scope else { return Err("丢失工程筛选".into()); };
+            let path = root.join(folder);
+            let number = {
+                let mut reads = self.reads.lock().unwrap();
+                reads.push((path.clone(), manifest_names, query.refresh));
+                reads.len() as u64
+            };
+            let rows: &[&str] = if !path.ends_with("AppData") { &["AppData"] }
+                else if manifest_names == ProjectFileFilter::Rust.manifest_names() { &["Cargo.toml"] } else { &["Local", "Roaming"] };
+            let snapshot = |names: &[&str]| DirectorySnapshot {
+                entries: names.iter().map(|&name| EditorAssetEntry {
+                    asset_path: name.into(), display_name: name.into(), is_directory: name != "Cargo.toml",
+                    kind: feathrise_scene_content::SceneAssetKind::Unsupported,
+                    metadata: feathrise_editor_project_browser_model::FileEntryMetadata { bytes: number, ..default() },
+                }).collect(),
+                ..default()
+            };
+            // 行中携带读取序号，可直接查出旧回执覆盖、不同筛选串用或悄悄发起的同目录重读。
+            let gate = self.pause_next.lock().unwrap().take();
+            if let Some(gate) = gate {
+                let mut preview = self.next_preview.lock().unwrap().take().or(Some(&rows[..1]));
+                while let Some(names) = preview {
+                    publish(snapshot(names));
+                    self.published.store(number, Ordering::Release);
+                    preview = gate.recv().map_err(|error| error.to_string())?;
+                }
+            }
+            Ok(snapshot(rows))
+        }
+    }
+    static PROBE: OnceLock<Arc<DirectoryProbe>> = OnceLock::new();
+    let probe = PROBE.get_or_init(Default::default);
+    let pause_read = || {
+        let (release, gate) = mpsc::channel();
+        *probe.pause_next.lock().unwrap() = Some(gate);
+        release
+    };
+    let mut app = project_navigation_app(DirectoryOperations { create: || PROBE.get().unwrap().clone() });
+    let parent = crate::ui::external_files::platform_path(&std::env::temp_dir());
+    let child = parent.join("AppData");
+    let mut picker = SystemState::<ProjectPathPicker>::new(app.world_mut());
+    picker.get_mut(app.world_mut()).unwrap().open(parent.clone(), parent.clone());
+    let id = app.world().resource::<FileManagerState>().windows[0].id;
+    let enter = |app: &mut App| {
+        let mut files = app.world_mut().resource_mut::<FileManagerState>();
+        let window = files.active_mut(id).unwrap();
+        let index = window.entries.index_of(&child).unwrap();
+        window.select_picker_entry(index);
+        assert_eq!(window.project_picker_path(), Some(child.as_path()));
+        window.navigate(child.clone(), true);
+        app.update();
+    };
+    let up = |app: &mut App| {
+        app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().navigate_up();
+        app.update();
+    };
+    let filter = |app: &mut App, filter| {
+        app.world_mut().resource_mut::<BrowserSessions>().sessions.get_mut(&id).unwrap().filter = BrowserFilter::Project(filter);
+        app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().rescan();
+        app.update();
+    };
+    let refresh = |app: &mut App| {
+        app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().refresh();
+        app.update();
+    };
+    let visible = |app: &App, path: &Path, names: &[&str], number, complete| {
+        let window = app.world().resource::<FileManagerState>().active(id).unwrap();
+        assert_eq!(window.directory(), Some(path));
+        assert!(window.rows_ready() && window.error.is_none());
+        assert_eq!(!window.loading, complete);
+        assert_eq!(window.entries.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), names);
+        assert!(window.entries.iter().all(|row| row.bytes == number));
+    };
+
+    // 单线程工作池先读完父级以便子级开始；双线程池额外覆盖两个目录均在查找时的来回切换。
+    let parent_release = (bevy::tasks::IoTaskPool::get().thread_num() >= 2).then(pause_read);
+    app.update();
+    if parent_release.is_some() {
+        drive_until(&mut app, |app| app.world().resource::<FileManagerState>().active(id).unwrap().partial);
+    } else {
+        drain_scans(&mut app);
+    }
+    let child_release = pause_read();
+    enter(&mut app);
+    if let Some(release) = parent_release {
+        up(&mut app);
+        visible(&app, &parent, &["AppData"], 1, false);
+        enter(&mut app);
+        release.send(None).unwrap();
+    }
+    // 父目录的扫描保持到真实回执，子目录即使先在工作池排队也只发起一次读取。
+    drive_until(&mut app, |app| {
+        let window = app.world().resource::<FileManagerState>().active(id).unwrap();
+        window.directory() == Some(child.as_path()) && window.partial && window.entries.first().is_some_and(|row| row.name == "Local")
+    });
+    up(&mut app);
+    drive_until(&mut app, |app| !app.world().resource::<FileManagerState>().active(id).unwrap().loading);
+    visible(&app, &parent, &["AppData"], 1, true);
+    enter(&mut app);
+    visible(&app, &child, &["Local"], 2, false);
+    child_release.send(None).unwrap();
+    drain_scans(&mut app);
+    visible(&app, &child, &["Local", "Roaming"], 2, true);
+
+    // 完整父子列表往返后仍在导航当帧可用，且没有后台重读。切换档位再切回也走同一导航入口。
+    up(&mut app);
+    visible(&app, &parent, &["AppData"], 1, true);
+    enter(&mut app);
+    visible(&app, &child, &["Local", "Roaming"], 2, true);
+    assert!(app.world().resource::<BrowserSessions>().tasks.is_empty());
+    filter(&mut app, ProjectFileFilter::Rust);
+    drain_scans(&mut app);
+    visible(&app, &child, &["Cargo.toml"], 3, true);
+    filter(&mut app, ProjectFileFilter::Feathrise);
+    visible(&app, &child, &["Local", "Roaming"], 2, true);
+
+    // F5 之后父目录、子目录和其他档位重新读取，旧行即使同名也不可作为新结果复活。
+    up(&mut app);
+    refresh(&mut app);
+    drain_scans(&mut app);
+    visible(&app, &parent, &["AppData"], 4, true);
+    enter(&mut app);
+    drain_scans(&mut app);
+    visible(&app, &child, &["Local", "Roaming"], 5, true);
+    filter(&mut app, ProjectFileFilter::Rust);
+    drain_scans(&mut app);
+    visible(&app, &child, &["Cargo.toml"], 6, true);
+
+    // 离开查找中的父级后，在子级按 F5。随后抵达的父级旧结果也不可进入导航缓存。
+    filter(&mut app, ProjectFileFilter::Feathrise);
+    up(&mut app);
+    let stale_parent = pause_read();
+    filter(&mut app, ProjectFileFilter::Rust);
+    drive_until(&mut app, |app| app.world().resource::<FileManagerState>().active(id).unwrap().partial);
+    visible(&app, &parent, &["AppData"], 7, false);
+    enter(&mut app);
+    visible(&app, &child, &["Cargo.toml"], 6, true);
+    refresh(&mut app);
+    stale_parent.send(None).unwrap();
+    drain_scans(&mut app);
+    visible(&app, &child, &["Cargo.toml"], 8, true);
+    up(&mut app);
+    drain_scans(&mut app);
+    visible(&app, &parent, &["AppData"], 9, true);
+    let project = ProjectFileFilter::Feathrise.manifest_names();
+    let rust = ProjectFileFilter::Rust.manifest_names();
+    assert_eq!(*probe.reads.lock().unwrap(), [
+        (parent.clone(), project, false), (child.clone(), project, false), (child.clone(), rust, false),
+        (parent.clone(), project, true), (child.clone(), project, false), (child.clone(), rust, false),
+        (parent.clone(), rust, false), (child.clone(), rust, true), (parent.clone(), rust, false),
+    ]);
+
+    // 父级已显示 AppData 时把它抢占；恢复后的首批恰有同样多的行，却只含 Other。
+    // 单槽进入子级即抢占，双槽再进入一个冷目录以触发同一条调度路径。
+    let previous = pause_read();
+    refresh(&mut app);
+    drive_until(&mut app, |app| app.world().resource::<FileManagerState>().active(id).unwrap().partial);
+    let extra = (bevy::tasks::IoTaskPool::get().thread_num() >= 2).then(pause_read);
+    enter(&mut app);
+    if let Some(extra) = extra {
+        drive_until(&mut app, |app| app.world().resource::<FileManagerState>().active(id).unwrap().partial);
+        app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().navigate(parent.join("Sibling"), true);
+        app.update();
+        extra.send(None).unwrap();
+    }
+    assert!(app.world().resource::<BrowserSessions>().tasks.iter().any(|scan|
+        scan.requested.directory() == Some(parent.as_path()) && scan.cancelled.load(Ordering::Relaxed)));
+    previous.send(None).unwrap();
+    drain_scans(&mut app);
+    let resumed_read = probe.reads.lock().unwrap().len() as u64 + 1;
+    *probe.next_preview.lock().unwrap() = Some(&["Other"]);
+    let resume = pause_read();
+    app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().navigate(parent.clone(), true);
+    app.update();
+    visible(&app, &parent, &["AppData"], 10, false);
+    app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().select_picker_entry(0);
+    drive_until(&mut app, |_| probe.published.load(Ordering::Acquire) == resumed_read);
+    app.update();
+    visible(&app, &parent, &["AppData"], 10, false);
+    assert_eq!(app.world().resource::<FileManagerState>().active(id).unwrap().project_picker_path(), Some(child.as_path()));
+    resume.send(Some(&["AppData", "Other"])).unwrap();
+    drive_until(&mut app, |app| app.world().resource::<FileManagerState>().active(id).unwrap().entries.len() == 2);
+    visible(&app, &parent, &["AppData", "Other"], resumed_read, false);
+    resume.send(None).unwrap();
+    drain_scans(&mut app);
+    visible(&app, &parent, &["AppData"], resumed_read, true);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "手动只读验证当前 Windows 用户目录和 AppData 的实际导航"]
+fn windows_user_profile_and_appdata_reuse_the_displayed_lists() {
+    use super::{browser::{BrowserFilter, resources::BrowserSession}, resources::ProjectPathPicker, types::ProjectFileFilter};
+    use bevy::ecs::system::SystemState;
+    use feathrise_editor_core::AssetBrowserViewMode;
+    use std::time::Instant;
+
+    // 仅在真实磁盘读取或取消始终不返回时结束测试；回访是否即时以导航当帧的列表和任务断言为准。
+    const DISK_WAIT_SECONDS: u64 = 60;
+    let idle = |app: &App| app.world().resource::<BrowserSessions>().tasks.is_empty();
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").expect("本机验证需要 USERPROFILE"));
+    let app_data = profile.join("AppData");
+    assert!(profile.is_absolute() && app_data.is_dir());
+    let mut app = project_navigation_app(feathrise_editor_project_browser::directory_operations());
+    let mut picker = SystemState::<ProjectPathPicker>::new(app.world_mut());
+    picker.get_mut(app.world_mut()).unwrap().open(profile.clone(), profile.clone());
+    let id = app.world().resource::<FileManagerState>().windows[0].id;
+    // 直接在“全部”档开始。该档只枚举直属目录项，验证仅浏览目录，不改动真实文件。
+    let mut session = BrowserSession::new(AssetBrowserViewMode::List);
+    session.filter = BrowserFilter::Project(ProjectFileFilter::All);
+    app.world_mut().resource_mut::<BrowserSessions>().sessions.insert(id, session);
+    let enter = |app: &mut App| {
+        let mut files = app.world_mut().resource_mut::<FileManagerState>();
+        let window = files.active_mut(id).unwrap();
+        window.select_picker_entry(window.entries.index_of(&app_data).expect("用户目录应显示 AppData"));
+        assert_eq!(window.project_picker_path(), Some(app_data.as_path()));
+        window.navigate(app_data.clone(), true);
+        app.update();
+    };
+    let rows = |app: &App, expected: &Path| {
+        let window = app.world().resource::<FileManagerState>().active(id).unwrap();
+        assert!(window.rows_ready() && !window.loading && window.error.is_none(),
+            "目录 {} 未完成，loading={}，错误 {:?}", expected.display(), window.loading, window.error);
+        assert_eq!(window.directory(), Some(expected));
+        assert!(app.world().resource::<BrowserSessions>().tasks.is_empty(), "完整目录又创建了扫描任务");
+        Arc::clone(&window.entries)
+    };
+    app.update();
+    drive_for(&mut app, DISK_WAIT_SECONDS, idle);
+    let profile_rows = rows(&app, &profile);
+    enter(&mut app);
+    drive_for(&mut app, DISK_WAIT_SECONDS, idle);
+    let app_data_rows = rows(&app, &app_data);
+    assert!(app_data_rows.index_of(&app_data.join("Local")).is_some());
+
+    let back = Instant::now();
+    app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().navigate_up();
+    app.update();
+    assert!(Arc::ptr_eq(&profile_rows, &rows(&app, &profile)));
+    let back = back.elapsed();
+    let reentry = Instant::now();
+    enter(&mut app);
+    assert!(Arc::ptr_eq(&app_data_rows, &rows(&app, &app_data)));
+    eprintln!("USERPROFILE 和 AppData 往返各复用一份原列表，新增扫描任务 0；单次 ECS 更新耗时 {:?}、{:?}", back, reentry.elapsed());
+
+    // “工程”档只等首批已确认结果，即使首批为空也可通过地址往返；关闭浮窗后终止剩余查找。
+    app.world_mut().resource_mut::<BrowserSessions>().sessions.get_mut(&id).unwrap().filter =
+        BrowserFilter::Project(ProjectFileFilter::Feathrise);
+    app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().rescan();
+    let ready = |app: &App, path: &Path| {
+        let window = app.world().resource::<FileManagerState>().active(id).unwrap();
+        window.rows_ready() && window.error.is_none() && window.directory() == Some(path)
+    };
+    drive_for(&mut app, DISK_WAIT_SECONDS, |app| ready(app, &app_data));
+    app.world_mut().resource_mut::<FileManagerState>().active_mut(id).unwrap().navigate_up();
+    drive_for(&mut app, DISK_WAIT_SECONDS, |app| ready(app, &profile));
+    let last_cold = app.world().resource::<FileManagerState>().active(id).unwrap().revision;
+    let slots = bevy::tasks::IoTaskPool::get().thread_num().clamp(1, 2);
+    for path in [&app_data, &profile, &app_data] {
+        let mut files = app.world_mut().resource_mut::<FileManagerState>();
+        let window = files.active_mut(id).unwrap();
+        if path == &profile {
+            window.navigate_up();
+        } else if let Some(index) = window.entries.index_of(path) {
+            window.select_picker_entry(index);
+            window.navigate(window.project_picker_path().unwrap().to_owned(), true);
+        } else {
+            let path = window.project_address(path.to_str().unwrap()).unwrap();
+            window.navigate(path, true);
+        }
+        app.update();
+        assert!(ready(&app, path), "严格筛选回访应当帧恢复已查询的目录");
+        if slots == 2 {
+            assert!(app.world().resource::<BrowserSessions>().tasks.iter().all(|scan| scan.revision <= last_cold),
+                "严格筛选回访启动了另一个目录读取");
+        }
+    }
+    picker.get_mut(app.world_mut()).unwrap().close();
+    drive_for(&mut app, DISK_WAIT_SECONDS, idle);
+    eprintln!("工程档首批结果可用后往返三次均当帧恢复，扫描槽数 {slots}，关闭后剩余读取已结束");
 }
 
 #[test]
@@ -189,7 +578,7 @@ fn failed_directory_does_not_enter_file_operation_roots() {
         app.world_mut().resource_mut::<BrowserSessions>().tasks.push(BrowserScan {
             window: id, revision: 1, context,
             requested: FileLocation::Directory(PathBuf::from("D:/missing-directory")),
-            cancelled: Arc::default(),
+            cancelled: Arc::default(), progress: None,
             task: IoTaskPool::get().spawn(async { Err("目录不存在".into()) }),
         });
     }
@@ -500,11 +889,32 @@ fn animation_picker_confines_navigation_and_clears_stale_candidates() {
     assert!(state.active(ordinary).is_some());
 }
 
+fn project_navigation_app(operations: feathrise_editor_project_browser_model::DirectoryOperations) -> App {
+    use bevy::tasks::{IoTaskPool, TaskPoolBuilder};
+    // 分别以 --exact 运行时可指定单工作器。Bevy 任务池为进程共享，其他用例初始化后不能替换。
+    if std::env::var("FEATHRISE_TEST_SINGLE_IO").as_deref() == Ok("1") {
+        let io = IoTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(1).build());
+        assert_eq!(io.thread_num(), 1, "单工作器导航回归应在独立测试进程执行");
+    }
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins).init_resource::<FileManagerState>().init_resource::<BrowserSessions>()
+        .insert_resource(operations).add_systems(Update, (super::scan::poll, super::scan::start).chain());
+    app
+}
+
 fn drain_scans(app: &mut App) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while !app.world().resource::<BrowserSessions>().tasks.is_empty() && std::time::Instant::now() < deadline {
+    drive_until(app, |app| app.world().resource::<BrowserSessions>().tasks.is_empty());
+}
+
+fn drive_until(app: &mut App, ready: impl Fn(&App) -> bool) {
+    drive_for(app, 2, ready);
+}
+
+fn drive_for(app: &mut App, timeout_seconds: u64, ready: impl Fn(&App) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_seconds);
+    while !ready(app) && std::time::Instant::now() < deadline {
         app.update();
         std::thread::yield_now();
     }
-    assert!(app.world().resource::<BrowserSessions>().tasks.is_empty(), "测试扫描任务未按预算完成");
+    assert!(ready(app), "等待测试后台任务或目录行超时");
 }

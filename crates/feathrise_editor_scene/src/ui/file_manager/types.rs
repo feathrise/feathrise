@@ -8,6 +8,7 @@ use feathrise_editor_surface_model::types::SurfaceTextureTarget;
 use std::{borrow::Cow, path::{Component, Path, PathBuf}, sync::Arc};
 
 pub(super) const FILE_ROW_SLOTS: usize = 64;
+pub(super) const FILE_HISTORY_LIMIT: usize = 128;
 pub(super) const FILE_ROW_HEIGHT: f32 = 26.;
 pub(super) const FILE_LIST_PADDING: f32 = 8.;
 pub(super) const FILE_RESIZE_EDGE: f32 = 5.;
@@ -59,6 +60,7 @@ pub(crate) struct FileWindow {
     pub(crate) first: usize,
     pub(super) thumbnail_wheel: f32,
     pub(crate) loading: bool,
+    pub(super) partial: bool, // 当前请求已有确定的工程行，搜索尚未结束。
     pub(crate) error: Option<String>,
     pub(crate) filter: String,
     pub(crate) revision: u64,
@@ -73,6 +75,11 @@ pub(crate) struct FileWindow {
 
 impl FileWindow {
     pub(crate) fn directory(&self) -> Option<&Path> { self.location.directory() }
+
+    pub(super) fn display_location(&self) -> &FileLocation {
+        // 首访也立即切换地址；目录内容和确认操作只绑定已采用的对应结果。
+        if self.is_project_picker() && !self.rows_ready() { &self.requested } else { &self.location }
+    }
 
     #[cfg(feature = "validation")]
     pub(crate) fn requested_directory(&self) -> Option<&Path> { self.requested.directory() }
@@ -127,7 +134,8 @@ impl FileWindow {
     }
 
     pub(super) fn navigate_up(&mut self) {
-        let Some(path) = self.directory() else { return; };
+        // 路径切换尚未返回首批结果时，也能撤回到目标的父目录或盘符页。
+        let Some(path) = self.display_location().directory() else { return; };
         if let Some(parent) = path.parent() {
             self.navigate(parent.to_path_buf(), true);
         } else if self.is_project_picker() && is_windows_drive_root(path) {
@@ -144,7 +152,7 @@ impl FileWindow {
         if history {
             self.history.truncate(self.history_index + 1);
             if self.history.last() != Some(&location) { self.history.push(location.clone()); }
-            if self.history.len() > 128 { self.history.remove(0); }
+            if self.history.len() > FILE_HISTORY_LIMIT { self.history.remove(0); }
             self.history_index = self.history.len().saturating_sub(1);
         }
         // 同一目录的筛选输入可以合并待刷新的请求，切换目录则不带走刷新。
@@ -152,6 +160,7 @@ impl FileWindow {
         self.requested = location;
         self.revision = self.revision.wrapping_add(1);
         self.loading = true;
+        self.partial = false;
         self.error = None;
         self.last_click = None;
         self.keep_scroll = false;
@@ -166,7 +175,9 @@ impl FileWindow {
     }
 
     pub(super) fn rescan(&mut self) {
-        self.navigate_to(self.requested.clone(), false);
+        // 首批结果可能纠正了起始目录，此时显式刷新或换筛选要沿用已展示的路径。
+        let location = if self.partial { &self.location } else { &self.requested };
+        self.navigate_to(location.clone(), false);
         self.keep_scroll = self.location == self.requested;
     }
 
@@ -185,11 +196,13 @@ impl FileWindow {
     pub(super) fn selected_picker_index(&self) -> Option<usize> {
         let index = self.anchor?;
         let entry = self.entries.get(index)?;
-        (!self.loading && self.error.is_none() && self.selection.contains(&entry.path)).then_some(index)
+        (self.rows_ready() && self.error.is_none() && self.selection.contains(&entry.path)).then_some(index)
     }
 
+    pub(super) fn rows_ready(&self) -> bool { !self.loading || self.partial }
+
     pub(super) fn project_picker_path(&self) -> Option<&Path> {
-        if !self.is_project_picker() || self.loading || self.error.is_some() { return None; }
+        if !self.is_project_picker() || !self.rows_ready() || self.error.is_some() { return None; }
         let directory = self.directory();
         let Some(index) = self.selected_picker_index() else { return directory; };
         let entry = &self.entries[index];

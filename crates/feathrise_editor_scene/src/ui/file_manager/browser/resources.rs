@@ -1,7 +1,7 @@
 //! 每个文件窗口独立保存浏览语义；目录任务仍共享两个在途槽，不复制资产加载器。
 
 use super::super::types::{
-    FILE_LIST_CHROME_HEIGHT, FILE_LIST_PADDING, FILE_ROW_SLOTS, FileLocation, FileWindow,
+    FILE_LIST_CHROME_HEIGHT, FILE_LIST_PADDING, FILE_ROW_SLOTS, FileLocation, FileWindow, ProjectFileFilter,
 };
 use super::types::*;
 use crate::ui::asset_thumbnails::{TILE_GAP, TILE_HEIGHT};
@@ -12,9 +12,9 @@ use feathrise_editor_project_browser_model::{
     AnimationClipInfo, DirectoryAnimations, DirectoryWorker, EditorAssetEntry,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 pub(in crate::ui::file_manager) struct BrowserSession {
@@ -27,6 +27,8 @@ pub(in crate::ui::file_manager) struct BrowserSession {
     pub animations: DirectoryAnimations,
     pub applied: u64,
     pub reveal: Option<(u64, String)>, // 收藏定位只随指定版本的目录请求发布，普通刷新不借用原文件。
+    pub project_pages: VecDeque<ProjectPage>,
+    pub invalidated_at: Option<u64>,
 }
 
 impl BrowserSession {
@@ -41,6 +43,8 @@ impl BrowserSession {
             animations: Default::default(),
             applied: 0,
             reveal: None,
+            project_pages: VecDeque::new(),
+            invalidated_at: None,
         }
     }
 }
@@ -239,9 +243,40 @@ pub(in crate::ui::file_manager) struct BrowserScan {
     pub context: u64,
     pub requested: FileLocation,
     pub cancelled: Arc<AtomicBool>,
+    pub progress: Option<Arc<Mutex<BrowserScanProgress>>>,
     pub task: Task<Result<BrowserSnapshot, String>>,
 }
 
+/// 一次只保留最新待发快照和一个换出的目录。换出的数据由原工作器释放。
+#[derive(Default)]
+pub(in crate::ui::file_manager) struct BrowserScanProgress {
+    pub latest: Option<BrowserSnapshot>,
+    pub retired: Option<(Option<BrowserRows>, Option<BrowserSnapshot>)>,
+}
+
+pub(in crate::ui::file_manager) type BrowserRows = (Arc<feathrise_editor_project_browser_model::file_operations::FileDirectory>,
+    Arc<[EditorAssetEntry]>, DirectoryAnimations);
+
+/// 目录页记住实际展示过的行和产生它们的任务。导航只切换前台页，同一查询可接回仍在运行的任务。
+pub(in crate::ui::file_manager) struct ProjectPage {
+    pub context: u64,
+    pub location: FileLocation,
+    pub filter: ProjectFileFilter,
+    pub filename: String,
+    pub ticket: u64,
+    pub snapshot: Option<BrowserSnapshot>,
+    pub complete: bool,
+}
+
+impl ProjectPage {
+    pub fn matches(&self, context: u64, window: &FileWindow, filter: BrowserFilter) -> bool {
+        self.context == context && filter == BrowserFilter::Project(self.filter) && self.filename == window.filter
+            && (self.location == window.requested || self.snapshot.as_ref().and_then(|s| s.root.as_deref())
+                .is_some_and(|root| window.requested.directory() == Some(root)))
+    }
+}
+
+#[derive(Clone)] // 工程页的两份行索引共享 Arc，动画表为空，切换目录无需遍历文件行。
 pub(in crate::ui::file_manager) struct BrowserSnapshot {
     pub root: Option<PathBuf>,
     pub assets: bool,

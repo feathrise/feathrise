@@ -183,6 +183,14 @@ pub trait DirectoryBackend: Send + Sync {
         folder: String,
         query: DirectoryQuery<'_>,
     ) -> Result<DirectorySnapshot, String>;
+
+    /// 工程浮窗可先操作已经确认的行。普通读取方只取完整结果，沿用同一目录扫描。
+    fn scan_with_progress(
+        &self, root: PathBuf, folder: String, query: DirectoryQuery<'_>,
+        _publish: &mut dyn FnMut(DirectorySnapshot),
+    ) -> Result<DirectorySnapshot, String> {
+        self.scan(root, folder, query)
+    }
 }
 
 #[derive(Resource, Clone, Copy)]
@@ -229,5 +237,13 @@ impl DirectoryWorker {
             .as_ref()
             .ok_or("工程目录扫描工作器尚未初始化")?
             .scan(root, folder, query)
+    }
+
+    pub fn scan_with_progress(
+        &self, root: PathBuf, folder: String, query: DirectoryQuery<'_>,
+        publish: &mut dyn FnMut(DirectorySnapshot),
+    ) -> Result<DirectorySnapshot, String> {
+        self.0.as_ref().ok_or("工程目录扫描工作器尚未初始化")?
+            .scan_with_progress(root, folder, query, publish)
     }
 }

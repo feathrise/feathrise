@@ -202,7 +202,7 @@ pub(super) fn control(
     }
     for (list, _, scroll) in &controls.lists {
         if scroll.y == list.projected_y || !scroll.y.is_finite() || service_open(list.window) { continue; }
-        let Some(window) = state.active_mut(list.window).filter(|window| !window.minimized && !window.loading) else { continue; };
+        let Some(window) = state.active_mut(list.window).filter(|window| !window.minimized && window.rows_ready()) else { continue; };
         // 拖出滚动区后仍接收当前滑块的位置。滚轮、定位与滑块共写同一个整行索引。
         window.first = if let Some(grid) = browser.as_ref().and_then(|browser| browser.thumbnail_grid(window)) {
             let row = (scroll.y / super::browser::resources::ThumbnailGrid::ROW_PITCH).round() as usize;
@@ -292,7 +292,7 @@ pub(super) fn control(
     }
     for (row, cursor, _, click) in &controls.rows {
         if top != Some(row.window) || service_open(row.window) || !cursor.cursor_over() { continue; }
-        let Some(window) = state.active_mut(row.window).filter(|window| !window.loading) else { continue; };
+        let Some(window) = state.active_mut(row.window).filter(|window| window.rows_ready()) else { continue; };
         let Some(index) = row.current_index(window) else { continue; };
         let Some(entry) = window.entries.get(index).cloned() else { continue; };
         // 选择窗只维护本地单选，拖动、双击文件和修饰键都不能接管原模型属性或整理文件。

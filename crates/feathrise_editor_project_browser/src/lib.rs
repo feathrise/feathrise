@@ -52,6 +52,13 @@ impl DirectoryBackend for watch::DirectoryWorker {
         folder: String,
         query: DirectoryQuery<'_>,
     ) -> Result<DirectorySnapshot, String> {
-        scan::scan_directory(root, folder, query, self)
+        scan::scan_directory(root, folder, query, self, None)
+    }
+
+    fn scan_with_progress(
+        &self, root: PathBuf, folder: String, query: DirectoryQuery<'_>,
+        publish: &mut dyn FnMut(DirectorySnapshot),
+    ) -> Result<DirectorySnapshot, String> {
+        scan::scan_directory(root, folder, query, self, Some(publish))
     }
 }

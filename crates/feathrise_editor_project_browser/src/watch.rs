@@ -1,7 +1,7 @@
 //! 目录扫描槽内的文件监听与子树缓存，主线程只读取原子刷新标记。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -15,10 +15,10 @@ use notify::{
     event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind},
 };
 
-use feathrise_editor_project_browser_model::{FolderScope, hidden_path};
+use feathrise_editor_project_browser_model::{DirectoryQuery, FolderScope, hidden_path};
 use super::filter::{GlbMetadataCache, ResourceTypes};
 
-const MAX_CACHED_FOLDERS: usize = 32_768;
+pub(super) const MAX_CACHED_FOLDERS: usize = 32_768;
 
 #[derive(Clone, Default)]
 pub(super) struct DirectoryWorker {
@@ -41,32 +41,28 @@ impl DirectoryWorker {
         self.watching.load(Ordering::Acquire)
     }
 
-    /// 该锁只由已占用目录扫描槽的 IO 任务使用。监视器安装、析构和缓存回收也留在同一任务。
-    pub(super) fn run<T>(&self, operation: impl FnOnce(&mut DirectoryCache) -> T) -> T {
-        let mut cache = self.state.lock().expect("目录缓存仅由原扫描槽持有");
-        let result = operation(&mut cache);
-        self.watching
-            .store(cache.watch.is_some(), Ordering::Release);
-        result
-    }
-
     pub(super) fn clear(&self) {
-        self.run(|cache| *cache = DirectoryCache::default());
+        *self.state.lock().unwrap() = DirectoryCache::default();
+        self.watching.store(false, Ordering::Release);
         self.dirty.store(false, Ordering::Release);
     }
 
-    pub(super) fn prepare(
-        &self, cache: &mut DirectoryCache, location: ScanLocation, watch: Option<RecursiveMode>,
-        refresh: bool, refresh_alias: Option<&Path>,
-    ) {
+    pub(super) fn run<T>(
+        &self, location: ScanLocation, watch: Option<RecursiveMode>, query: &DirectoryQuery, refresh_alias: Option<&Path>,
+        operation: impl FnOnce(&mut ScanCache<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut cache = self.state.lock().unwrap();
+        // 解析目标路径期间也可能发生换代，已取消的请求不能再替新目录重置缓存。
+        super::scan::check_cancelled(query.cancelled)?;
+        let scope = location.scope;
         let discovery = matches!(location.scope, FolderScope::ProjectDiscovery { .. });
         let moved = cache.location.as_ref() != Some(&location);
         if moved {
-            // 工程选择的绝对路径可跨目录复用，同一窗口中按清单档位区分。
+            cache.folders.clear();
             if !discovery || cache.location.as_ref().is_none_or(|old| {
                 old.context != location.context || !matches!(old.scope, FolderScope::ProjectDiscovery { .. })
             }) {
-                cache.folders.clear();
+                cache.projects.clear();
             }
             if cache
                 .location
@@ -79,14 +75,14 @@ impl DirectoryWorker {
             }
             cache.watch = None;
         }
-        if self.refresh.swap(false, Ordering::AcqRel) || refresh {
+        if self.refresh.swap(false, Ordering::AcqRel) || query.refresh {
             if discovery {
-                // 外部变化会影响本子树和它的祖先，两档清单都重新核对，旁支继续复用。
-                for folders in cache.folders.values_mut() {
-                    invalidate_folder_types(folders, &location.folder, true);
-                    if let Some(alias) = refresh_alias {
-                        invalidate_folder_types(folders, alias, true);
-                    }
+                // 两档都换一代。旧任务只握有已取空的槽，即使在 F5 之后收尾也不能写回旧判断。
+                for slot in cache.projects.values_mut() {
+                    let mut folders = slot.lock().unwrap().take().unwrap();
+                    folders.invalidate(&location.folder);
+                    if let Some(alias) = refresh_alias { folders.invalidate(alias); }
+                    *slot = Arc::new(Mutex::new(Some(folders)));
                 }
             } else {
                 cache.folders.clear();
@@ -99,6 +95,19 @@ impl DirectoryWorker {
                 DirectoryWatch::start(cache.location.as_ref().unwrap(), mode, Arc::clone(&self.dirty));
         }
         cache.invalidate_changes();
+        self.watching.store(cache.watch.is_some(), Ordering::Release);
+        if let FolderScope::ProjectDiscovery { manifest_names } = scope {
+            let folders = if manifest_names.is_empty() { ScanFolders::Unwatched } else {
+                ScanFolders::Discovery(cache.projects.entry(scope)
+                    .or_insert_with(|| Arc::new(Mutex::new(Some(ManifestFolders::default())))).clone())
+            };
+            // 同窗中父目录可继续查找，子目录可立即开始。磁盘读取、排序及进度回调均在锁外。
+            drop(cache);
+            return operation(&mut ScanCache { folders, glbs: &mut GlbMetadataCache::default() });
+        }
+        let DirectoryCache { folders, glbs, watch, .. } = &mut *cache;
+        let folders = if watch.is_some() { ScanFolders::Watched(folders) } else { ScanFolders::Unwatched };
+        operation(&mut ScanCache { folders, glbs })
     }
 }
 
@@ -112,51 +121,100 @@ pub(super) struct ScanLocation {
 }
 
 #[derive(Default)]
-pub(super) struct DirectoryCache {
+struct DirectoryCache {
     location: Option<ScanLocation>,
     watch: Option<DirectoryWatch>,
-    pub(super) glbs: GlbMetadataCache,
-    folders: HashMap<FolderScope, FolderTypes>,
+    glbs: GlbMetadataCache,
+    folders: FolderTypes,
+    projects: HashMap<FolderScope, Arc<Mutex<Option<ManifestFolders>>>>,
 }
 
 type FolderTypes = HashMap<PathBuf, (bool, ResourceTypes)>;
 
-impl DirectoryCache {
+pub(super) struct ScanCache<'a> {
+    folders: ScanFolders<'a>,
+    pub(super) glbs: &'a mut GlbMetadataCache,
+}
+
+enum ScanFolders<'a> {
+    Unwatched,
+    Watched(&'a mut FolderTypes),
+    Discovery(Arc<Mutex<Option<ManifestFolders>>>),
+}
+
+impl ScanCache<'_> {
     pub(super) fn folder_types(&self, path: &Path, with_glb: bool) -> Option<ResourceTypes> {
-        self.folders
-            .get(&self.location.as_ref()?.scope)?
-            .get(path)
-            .filter(|(complete, _)| *complete || !with_glb)
-            .map(|(_, types)| *types)
+        match &self.folders {
+            ScanFolders::Unwatched => None,
+            ScanFolders::Watched(folders) => folders.get(path)
+                .filter(|(complete, _)| *complete || !with_glb).map(|(_, types)| *types),
+            ScanFolders::Discovery(slot) => slot.lock().unwrap().as_ref()?.get(path)
+                .map(|found| if found { ResourceTypes::MATCHING_MANIFEST } else { ResourceTypes::default() }),
+        }
     }
 
     pub(super) fn remember_folder(&mut self, path: PathBuf, with_glb: bool, types: ResourceTypes) {
-        let location = self.location.as_ref().unwrap();
-        let scope = location.scope;
-        let discovery = matches!(scope, FolderScope::ProjectDiscovery { manifest_names } if !manifest_names.is_empty());
-        if !discovery && self.watch.is_none() { return; }
-        let folders = self.folders.entry(scope).or_default();
-        if folders.len() >= MAX_CACHED_FOLDERS && !folders.contains_key(&path) {
-            if !discovery || path != location.folder { return; }
-            // 保留已有项供大目录下次复用，仍为用户当前浏览的目录留一个位置。
-            let evicted = folders.keys().next().unwrap().clone();
-            folders.remove(&evicted);
+        match &mut self.folders {
+            ScanFolders::Watched(folders) if folders.len() < MAX_CACHED_FOLDERS || folders.contains_key(&path) => {
+                folders.insert(path, (with_glb, types));
+            }
+            ScanFolders::Discovery(slot) => {
+                if let Some(folders) = slot.lock().unwrap().as_mut() {
+                    folders.remember(path, types.has_matching_manifest(), false);
+                }
+            }
+            _ => {}
         }
-        folders.insert(path, (with_glb, types));
     }
 
     pub(super) fn remember_discovery_listing(&mut self, path: &Path, has_manifest: bool) {
-        let scope = self.location.as_ref().unwrap().scope;
-        if self.folder_types(path, false).map(ResourceTypes::has_matching_manifest) != Some(has_manifest)
-            && let Some(folders) = self.folders.get_mut(&scope)
-        {
-            // 当前层直接读到的新判断可能改变祖先，祖先下次按真正可递归的分支汇总。
-            for parent in path.ancestors().skip(1) { folders.remove(parent); }
+        if let ScanFolders::Discovery(slot) = &self.folders && let Some(folders) = slot.lock().unwrap().as_mut() {
+            folders.remember(path.to_path_buf(), has_manifest, true);
         }
-        let types = if has_manifest { ResourceTypes::MATCHING_MANIFEST } else { ResourceTypes::default() };
-        self.remember_folder(path.to_path_buf(), false, types);
+    }
+}
+
+#[derive(Default)]
+struct ManifestFolders {
+    found: HashSet<PathBuf>,
+    empty: HashSet<PathBuf>,
+}
+
+impl ManifestFolders {
+    fn get(&self, path: &Path) -> Option<bool> {
+        if self.found.contains(path) { Some(true) } else { self.empty.contains(path).then_some(false) }
     }
 
+    fn remember(&mut self, path: PathBuf, found: bool, listing: bool) {
+        let previous = self.get(&path);
+        if previous == Some(found) { return; }
+        if listing {
+            // 新命中推翻祖先的未命中；原命中消失才会推翻正向证明。其他分支的证据仍可立即导航。
+            for parent in path.ancestors().skip(1) {
+                if found { self.empty.remove(parent); } else if previous == Some(true) { self.found.remove(parent); }
+            }
+        }
+        self.found.remove(&path);
+        self.empty.remove(&path);
+        if self.found.len() + self.empty.len() >= MAX_CACHED_FOLDERS {
+            if !listing && !found { return; }
+            // AppData 等大目录积累大量空枝后，仍要留下通往清单的路径，进入子目录可直接显示它。
+            let victims = if self.empty.is_empty() { &mut self.found } else { &mut self.empty };
+            let evicted = victims.iter().next().unwrap().clone();
+            victims.remove(&evicted);
+        }
+        if found { self.found.insert(path); } else { self.empty.insert(path); }
+    }
+
+    fn invalidate(&mut self, path: &Path) {
+        for folders in [&mut self.found, &mut self.empty] {
+            for parent in path.ancestors() { folders.remove(parent); }
+            folders.retain(|folder| !folder.starts_with(path));
+        }
+    }
+}
+
+impl DirectoryCache {
     fn invalidate_changes(&mut self) {
         let Some(watch) = &self.watch else {
             return;
@@ -167,9 +225,7 @@ impl DirectoryCache {
         }
         // 收件有固定容量和单次读取上限，快速改写不会把后台目录扫描饿死。
         for change in watch.changes.try_iter().take(128) {
-            if let Some(folders) = self.folders.get_mut(&self.location.as_ref().unwrap().scope) {
-                invalidate_folder_types(folders, &change.path, change.subtree);
-            }
+            invalidate_folder_types(&mut self.folders, &change.path, change.subtree);
             self.glbs.invalidate(&change.path, change.subtree);
         }
     }
@@ -187,6 +243,26 @@ struct DirectoryWatch {
     _watcher: RecommendedWatcher,
     changes: Receiver<ChangedPath>,
     overflow: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_keeps_the_manifest_witness_when_empty_branches_fill_the_cache() {
+        let mut folders = ManifestFolders {
+            empty: (0..MAX_CACHED_FOLDERS).map(|index| PathBuf::from(format!("empty/{index}"))).collect(),
+            ..Default::default()
+        };
+        let witness = Path::new("wcz/AppData/Roaming/project");
+        for directory in witness.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+            folders.remember(directory.to_owned(), true, false);
+        }
+        assert_eq!(folders.found.len() + folders.empty.len(), MAX_CACHED_FOLDERS);
+        assert!(witness.ancestors().filter(|path| !path.as_os_str().is_empty())
+            .all(|path| folders.get(path) == Some(true)));
+    }
 }
 
 struct ChangedPath {

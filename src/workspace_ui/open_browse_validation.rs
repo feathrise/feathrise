@@ -31,13 +31,17 @@ const FILTER_SCREENSHOT: &str = "open-project-filter.png";
 const PROJECT_SCREENSHOT: &str = "open-project-filter-project.png";
 const RUST_SCREENSHOT: &str = "open-project-filter-rust.png";
 const ALL_SCREENSHOT: &str = "open-project-filter-all.png";
+const CACHED_SCREENSHOT: &str = "open-project-appdata-cached.png";
+const REFRESHED_SCREENSHOT: &str = "open-project-appdata-refreshed.png";
 const REPORT: &str = "open-project-picker.json";
 const OWNER: &str = ".feathrise-open-browse-owner";
 const JUNCTION_NAME: &str = "工程目录联接";
 const LEGACY_MANIFEST: &str = feathrise_project::LEGACY_DESCRIPTOR_FILE_NAME;
 const RUST_DIRECTORY: &str = "纯 Rust 工程";
-const PROJECT_BRANCH: [&str; 3] = ["编辑器工程归档", "编辑器工作树", "深层工程"];
+const PROJECT_BRANCH: [&str; 3] = ["wcz", "AppData", "Roaming"];
 const RUST_BRANCH: [&str; 3] = ["Rust 工程归档", "Rust 工作树", "深层 Rust 工程"];
+const OLD_PROJECT: &str = "改名前工程";
+const RENAMED_PROJECT: &str = "改名后工程";
 const CACHE_BRANCH: &str = "仅含忽略工程";
 const ORDINARY_DIRECTORY: &str = "普通目录";
 const NEW_PROJECT_BRANCH: [&str; 3] = [ORDINARY_DIRECTORY, "新增工作树", "新增深层工程"];
@@ -45,6 +49,9 @@ const ORDINARY_FILE: &str = "README.txt";
 const BROKEN_DIRECTORY: &str = "无效工程";
 const BROKEN_NOTICE: &str = "工程清单 TOML 无效";
 const COMPUTER: &str = "此电脑";
+const READING_FOLDER: [&str; 2] = ["正在读取目录…", "Reading folder…"];
+const SCAN_PENDING: [&str; 6] = [READING_FOLDER[0], READING_FOLDER[1], "正在查找工程…", "Searching for projects…",
+    "已有条目可选，正在后台查找更多…", "Listed items are ready. Searching for more…"];
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const IGNORED_DIRECTORIES: [&str; 6] = ["node_modules", "target", ".git", ".next", ".venv", "__pycache__"];
 
@@ -77,7 +84,11 @@ enum Step {
     CaptureFilterMenu,
     ChooseFilter(Filter, FilterRows),
     EnterNested { level: usize, clicked: bool },
-    AddNestedManifest,
+    CheckChildEntry(Instant),
+    ChangeVisitedFolders,
+    BackToParent,
+    CheckParentReturn(Instant),
+    CheckLeaf,
     BackFromNested(usize),
     RefreshNested,
     CheckNestedRefresh,
@@ -122,6 +133,9 @@ struct Run {
     drives: Vec<String>,
     step: Step,
     started: Instant,
+    first_child_entry: Option<Duration>,
+    parent_return: Option<Duration>,
+    child_reentry: Option<Duration>,
     mouse: Option<(Entity, bool)>,
     commands: MessageCursor<WorkspaceCommand>,
     command_seen: bool,
@@ -188,7 +202,7 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         return Err("浏览专项须从本轮 Projects 和隔离的 editor.json / 插件目录启动".into());
     }
     for artifact in [SCREENSHOT, DRIVES_SCREENSHOT, FILTER_SCREENSHOT, PROJECT_SCREENSHOT,
-        RUST_SCREENSHOT, ALL_SCREENSHOT, REPORT] {
+        RUST_SCREENSHOT, ALL_SCREENSHOT, CACHED_SCREENSHOT, REFRESHED_SCREENSHOT, REPORT] {
         if directory.join(artifact).try_exists().map_err(io)? {
             return Err("浏览专项需要没有旧截图或报告的独占目录".into());
         }
@@ -240,7 +254,7 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
     .map_err(io)?;
     fs::write(project.join(ORDINARY_FILE), "project picker fixture\n").map_err(io)?;
     fs::write(project.join(OWNER), std::process::id().to_string()).map_err(io)?;
-    fs::create_dir_all(parent.join(NEW_PROJECT_BRANCH.into_iter().collect::<PathBuf>())).map_err(io)?;
+    fs::create_dir(parent.join(ORDINARY_DIRECTORY)).map_err(io)?;
     fs::write(parent.join(ORDINARY_FILE), "ordinary picker fixture\n").map_err(io)?;
     fs::create_dir(parent.join(RUST_DIRECTORY)).map_err(io)?;
     fs::copy(project.join("Cargo.toml"), parent.join(RUST_DIRECTORY).join("Cargo.toml")).map_err(io)?;
@@ -252,6 +266,16 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         fs::create_dir_all(&leaf).map_err(io)?;
         fs::copy(project.join(manifest), leaf.join(manifest)).map_err(io)?;
     }
+    // 复现 wcz 与 AppData 往返。Local 和 LocalLow 的多层空分支用于检查严格筛选。
+    let app_data = parent.join(PROJECT_BRANCH[0]).join(PROJECT_BRANCH[1]);
+    for branch in ["Local", "LocalLow"] {
+        for index in 0..12 {
+            fs::create_dir_all(app_data.join(branch).join(format!("应用-{index}")).join("缓存/数据")).map_err(io)?;
+        }
+    }
+    fs::create_dir_all(app_data.join(NEW_PROJECT_BRANCH.into_iter().collect::<PathBuf>())).map_err(io)?;
+    fs::create_dir(app_data.join(OLD_PROJECT)).map_err(io)?;
+    fs::copy(project.join(LEGACY_MANIFEST), app_data.join(OLD_PROJECT).join(LEGACY_MANIFEST)).map_err(io)?;
     // 三档应隐藏直接忽略项；深层清单也不能让仅含缓存工程的上级出现在工程或 Rust 档。
     for ignored in IGNORED_DIRECTORIES {
         for directory in [parent.join(ignored), parent.join(CACHE_BRANCH).join(ignored).join("工作树")] {
@@ -272,6 +296,9 @@ fn fixture(world: &World, directory: &Path) -> Result<Run, String> {
         system_drive,
         step: Step::Start,
         started: Instant::now(),
+        first_child_entry: None,
+        parent_return: None,
+        child_reentry: None,
         mouse: None,
         commands: default(),
         command_seen: false,
@@ -367,6 +394,22 @@ fn picker_address(world: &mut World, panel: Option<Entity>, address: &str) -> bo
                 && ancestors(world, entity).any(|entity| entity == panel)
                 && input.value().to_string().eq_ignore_ascii_case(address)
         })
+}
+
+fn picker_has_status(world: &mut World, panel: Option<Entity>, labels: &[&str]) -> bool {
+    let Some(panel) = panel else { return false; };
+    world.query::<(Entity, &Text)>().iter(world).any(|(entity, text)| {
+        labels.contains(&text.as_str())
+            && visible(world, entity)
+            && ancestors(world, entity).any(|ancestor| ancestor == panel)
+    })
+}
+
+fn picker_directory_ready(world: &mut World, panel: Option<Entity>, directory: &Path, row: &str) -> bool {
+    picker_address(world, panel, &crate::project::display_path(directory))
+        && find_picker_button(world, panel, row).is_some()
+        // 计时到目标地址和行都可操作的那一帧，剩余分支可以继续在后台查找。
+        && !picker_has_status(world, panel, &READING_FOLDER)
 }
 
 fn visible_drives(world: &mut World, panel: Entity) -> Vec<String> {
@@ -510,16 +553,21 @@ fn issue_click(world: &mut World, run: &mut Run) {
             (find_picker_button(world, panel, label), Step::CheckFilter(filter, rows))
         }
         Step::EnterNested { level, clicked } => (
-            find_picker_button(world, panel, PROJECT_BRANCH[level]),
+            // 首次离开 wcz 前等该层完成，区分复访已有列表和接回尚未结束的查找。
+            if level == 1 && run.parent_return.is_none() && picker_has_status(world, panel, &SCAN_PENDING) { None }
+            else { find_picker_button(world, panel, PROJECT_BRANCH[level]) },
             if !clicked { Step::EnterNested { level, clicked: true } }
-            else if level + 1 == PROJECT_BRANCH.len() { Step::AddNestedManifest }
+            else if level == 1 { Step::CheckChildEntry(Instant::now()) }
+            else if level + 1 == PROJECT_BRANCH.len() { Step::CheckLeaf }
             else { Step::EnterNested { level: level + 1, clicked: false } },
         ),
+        Step::BackToParent => (find_picker_button(world, panel, "↑"), Step::CheckParentReturn(Instant::now())),
         Step::BackFromNested(level) if level > 0 => {
-            // 每一级都等原列表显示其真实子目录或清单，再沿历史返回父级。
+            // ↑ 导航也进入历史。最后从 wcz 回外层时按 ↑，其余层继续验证历史返回。
+            let folder = run.directory.join("Projects").join(PROJECT_BRANCH[..level].iter().collect::<PathBuf>());
             let expected = PROJECT_BRANCH.get(level).copied().unwrap_or(crate::project::TOML_DESCRIPTOR);
-            let target = if find_picker_button(world, panel, expected).is_some() {
-                find_picker_button(world, panel, "←")
+            let target = if picker_directory_ready(world, panel, &folder, expected) {
+                find_picker_button(world, panel, if level == 1 { "↑" } else { "←" })
             } else {
                 None
             };
@@ -653,9 +701,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         return Err("等待原页面、公共文件窗或宿主工程回执超时".into());
     }
     let parent = run.directory.join("Projects");
+    let user = parent.join(PROJECT_BRANCH[0]);
+    let app_data = user.join(PROJECT_BRANCH[1]);
     let broken = parent.join(BROKEN_DIRECTORY);
     let manifest = crate::project::TOML_DESCRIPTOR;
-    let new_manifest = || parent.join(NEW_PROJECT_BRANCH.into_iter().collect::<PathBuf>()).join(manifest);
+    let new_manifest = || app_data.join(NEW_PROJECT_BRANCH.into_iter().collect::<PathBuf>()).join(manifest);
     let expected = match run.step {
         Step::WaitFailure => Some(&broken),
         Step::WaitOpened => Some(&run.junction),
@@ -683,8 +733,19 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             return Err(format!("打开公共文件窗时切走了原页面 {expected_page:?}：{page:?}"));
         }
     }
+    // 从鼠标释放起逐帧检查：已完成的父子目录哪怕只显示一帧刷新也算失败。
+    let revisiting = matches!(run.step, Step::CheckParentReturn(_))
+        || matches!(run.step, Step::EnterNested { level: 1, .. } if run.parent_return.is_some())
+        || matches!(run.step, Step::CheckChildEntry(_) if run.first_child_entry.is_some());
+    if revisiting && picker_has_status(world, panel, &SCAN_PENDING) {
+        return Err("复访已完成的 wcz 或 AppData 时，窗口又显示了读取或查找状态".into());
+    }
     match run.step {
-        Step::CheckFilter(filter, rows) if filter_matches(world, panel, run, filter, rows) => {
+        // 严格筛选检查包含不可见断言，需要等当前分支查找完毕。
+        Step::CheckFilter(filter, rows)
+            if !picker_has_status(world, panel, &SCAN_PENDING)
+                && filter_matches(world, panel, run, filter, rows) =>
+        {
             let (next, image) = match (filter, rows) {
                 (Filter::Project, FilterRows::Parent) => (Step::EnterNested { level: 0, clicked: false }, Some(PROJECT_SCREENSHOT)),
                 (Filter::Rust, FilterRows::Parent) => (Step::OpenFilter(Filter::All, FilterRows::Parent), Some(RUST_SCREENSHOT)),
@@ -701,32 +762,73 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             }
             run.step = next;
         }
-        Step::AddNestedManifest if find_picker_button(world, panel, manifest).is_some() => {
-            // 深层清单命中此前未命中的分支，本层清单则用来确认后退实际重读了父目录。
+        Step::CheckChildEntry(started)
+            if picker_directory_ready(world, panel, &app_data, PROJECT_BRANCH[2]) =>
+        {
+            if run.first_child_entry.is_none() {
+                run.first_child_entry = Some(started.elapsed());
+                run.step = Step::ChangeVisitedFolders;
+            } else {
+                run.child_reentry.get_or_insert_with(|| started.elapsed());
+                if find_picker_button(world, panel, OLD_PROJECT).is_none()
+                    || [RENAMED_PROJECT, ORDINARY_DIRECTORY, manifest].into_iter()
+                        .any(|label| find_picker_button(world, panel, label).is_some()) {
+                    return Err("再次进入 AppData 时应仍显示改名前的目录和刷新前的工程列表".into());
+                }
+                if capture(world, run, CACHED_SCREENSHOT)? { run.step = Step::RefreshNested; }
+            }
+        }
+        Step::ChangeVisitedFolders if !picker_has_status(world, panel, &SCAN_PENDING)
+            && find_picker_button(world, panel, OLD_PROJECT).is_some() =>
+        {
+            if ["Local", "LocalLow", ORDINARY_DIRECTORY, manifest].into_iter()
+                .any(|label| find_picker_button(world, panel, label).is_some()) {
+                return Err("AppData 初始工程列表包含无工程分支或额外清单".into());
+            }
+            // 两层都已完整浏览后从磁盘改名并新增清单，可直接观察复访是否偷读当前层或重扫子树。
+            fs::rename(app_data.join(OLD_PROJECT), app_data.join(RENAMED_PROJECT)).map_err(io)?;
             let source = run.fixture.root.join(manifest);
-            fs::copy(&source, new_manifest()).map_err(io)?;
-            fs::copy(source, parent.join(manifest)).map_err(io)?;
+            for path in [user.join(manifest), app_data.join(manifest), new_manifest()] {
+                fs::copy(&source, path).map_err(io)?;
+            }
+            run.step = Step::BackToParent;
+        }
+        Step::CheckParentReturn(started)
+            if picker_directory_ready(world, panel, &user, PROJECT_BRANCH[1]) =>
+        {
+            if find_picker_button(world, panel, manifest).is_some() {
+                return Err("按 ↑ 返回 wcz 时意外显示了外部新增的直属清单".into());
+            }
+            run.parent_return = Some(started.elapsed());
+            run.step = Step::EnterNested { level: 1, clicked: false };
+        }
+        Step::CheckLeaf if picker_directory_ready(world, panel, &app_data.join(PROJECT_BRANCH[2]), manifest) => {
             run.step = Step::BackFromNested(PROJECT_BRANCH.len());
         }
         Step::BackFromNested(0)
-            if find_picker_button(world, panel, manifest).is_some()
-                && find_picker_button(world, panel, &run.fixture.name).is_some() =>
+            if !picker_has_status(world, panel, &SCAN_PENDING)
+                && picker_directory_ready(world, panel, &parent, &run.fixture.name) =>
         {
             if !filter_matches(world, panel, run, Filter::Project, FilterRows::Parent) {
-                return Err("后退重读父目录时应复用子树筛选结果，普通目录须等 F5 才显示".into());
+                return Err("逐层退回后，夹具根目录的工程筛选结果不符".into());
             }
-            fs::remove_file(parent.join(manifest)).map_err(io)?;
-            run.step = Step::RefreshNested;
+            run.step = Step::OpenFilter(Filter::Rust, FilterRows::Parent);
         }
         Step::CheckNestedRefresh
-            if find_picker_button(world, panel, manifest).is_none()
-                && find_picker_button(world, panel, &run.fixture.name).is_some() =>
+            if !picker_has_status(world, panel, &SCAN_PENDING)
+                && picker_directory_ready(world, panel, &app_data, manifest) =>
         {
-            if find_picker_button(world, panel, ORDINARY_DIRECTORY).is_none() {
-                return Err("按 F5 刷新后仍未找到新建深层清单所在的分支".into());
+            if find_picker_button(world, panel, ORDINARY_DIRECTORY).is_none()
+                || find_picker_button(world, panel, RENAMED_PROJECT).is_none()
+                || find_picker_button(world, panel, OLD_PROJECT).is_some() {
+                return Err("按 F5 后，深层新增工程或目录改名没有准确反映到 AppData 列表".into());
             }
-            fs::remove_file(new_manifest()).map_err(io)?;
-            run.step = Step::OpenFilter(Filter::Rust, FilterRows::Parent);
+            if capture(world, run, REFRESHED_SCREENSHOT)? {
+                for path in [user.join(manifest), app_data.join(manifest), new_manifest()] {
+                    fs::remove_file(path).map_err(io)?;
+                }
+                run.step = Step::EnterNested { level: 2, clicked: false };
+            }
         }
         Step::CaptureFilterMenu if ["工程", "Rust 项目", "全部"].into_iter().all(|label| {
             find_picker_button(world, panel, label).is_some()
@@ -796,6 +898,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
 
 fn publish_report(world: &mut World, run: &Run) -> Result<(), String> {
     let window = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).map_err(io)?;
+    let (Some(first_child_entry), Some(parent_return), Some(child_reentry)) =
+        (run.first_child_entry, run.parent_return, run.child_reentry)
+    else {
+        return Err("父子目录导航计时未完成".into());
+    };
+    let parent = run.directory.join("Projects").join(PROJECT_BRANCH[0]);
     let evidence = json!({
         "passed": true, "project": run.fixture.root, "name": run.fixture.name,
         "pid": std::process::id(), "window_title_after_close": window.title,
@@ -806,8 +914,20 @@ fn publish_report(world: &mut World, run: &Run) -> Result<(), String> {
             "ignored_directories": IGNORED_DIRECTORIES,
             "nested_feathrise": PROJECT_BRANCH, "nested_rust": RUST_BRANCH,
             "nested_feathrise_manifest_visited": true, "ignored_only_branch": CACHE_BRANCH,
-            "back_reused_subtree_cache": true, "f5_discovered_nested_feathrise": NEW_PROJECT_BRANCH,
+            "f5_discovered_nested_feathrise": NEW_PROJECT_BRANCH,
             "menu": FILTER_SCREENSHOT, "project": PROJECT_SCREENSHOT, "rust": RUST_SCREENSHOT, "all": ALL_SCREENSHOT},
+        "navigation": {
+            "parent": crate::project::display_path(&parent),
+            "child": crate::project::display_path(&parent.join(PROJECT_BRANCH[1])),
+            "ready_rows": {"parent": PROJECT_BRANCH[1], "child": PROJECT_BRANCH[2]},
+            "parent_return_without_loading": true, "child_reentry_without_loading": true,
+            "parent_and_child_kept_previous_listing": true,
+            "f5_renamed_directory": {"removed": OLD_PROJECT, "shown": RENAMED_PROJECT},
+            "before_f5": CACHED_SCREENSHOT, "after_f5": REFRESHED_SCREENSHOT,
+            "first_entry_ms": first_child_entry.as_secs_f64() * 1_000.,
+            "parent_return_ms": parent_return.as_secs_f64() * 1_000.,
+            "child_reentry_ms": child_reentry.as_secs_f64() * 1_000.,
+        },
         "drives": {"visible": run.drives, "start": run.start_drive, "entered": run.entered_drive,
             "confirmed": run.start_drive, "back_to_computer": true, "cancel_kept_start_page": true, "filter": "all",
             "screenshot": DRIVES_SCREENSHOT}

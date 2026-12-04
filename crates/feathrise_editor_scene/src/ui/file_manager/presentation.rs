@@ -138,7 +138,8 @@ pub(super) fn sync(world: &mut World) {
             let index = window.first + row.slot;
             let (capacity, thumbnail) = capacities.iter().find(|(id, ..)| *id == window.id)
                 .map_or_else(|| (window.visible_capacity(), false), |(_, capacity, thumbnail, ..)| (*capacity, *thumbnail));
-            let entry = (row.slot < capacity).then(|| window.entries.get(index)).flatten();
+            let entry = (row.slot < capacity && (!window.is_project_picker() || window.rows_ready()))
+                .then(|| window.entries.get(index)).flatten();
             let path = entry.map(|entry| entry.path.clone());
             let index = entry.map(|_| index);
             if row.path != path || row.revision != window.revision || row.index != index {
@@ -170,7 +171,7 @@ pub(super) fn sync(world: &mut World) {
             Or<(With<WindowTitle>, With<WindowStatus>, With<ButtonLabel>, With<NameDialogTitle>, With<DragLabel>, With<RowLabel>, With<TaskTitle>, With<NameDialogBodyText>, With<FileSearchHint>)>>();
         for (mut text, mut color, title, status, button, dialog_title, drag_label, row_label, parent, task_title, dialog_body, search_hint) in texts.iter_mut(world) {
             let wanted = if let Some(title) = title {
-                state.active(title.0).map(|window| format!("{} — {}", window.location.title(english),
+                state.active(title.0).map(|window| format!("{} — {}", window.display_location().title(english),
                     if window.relink_missing().is_some() { FileAction::SelectRelinkTarget.label(english) }
                     else if window.is_project_picker() { if english { "Choose Project" } else { "选择工程" } }
                     else if window.is_glb_picker() { if english { "Choose GLB" } else { "选择 GLB" } }
@@ -190,6 +191,12 @@ pub(super) fn sync(world: &mut World) {
             } else if let Some(status) = status {
                 state.active(status.0).map(|window| {
                     if let Some(error) = &window.error { error.clone() }
+                    else if window.partial {
+                        match (window.entries.is_empty(), english) {
+                            (true, false) => "正在查找工程…", (true, true) => "Searching for projects…",
+                            (false, false) => "已有条目可选，正在后台查找更多…", (false, true) => "Listed items are ready. Searching for more…",
+                        }.into()
+                    }
                     else if window.loading { if english { "Reading folder…".into() } else { "正在读取目录…".into() } }
                     else if let Some(missing) = window.relink_missing() {
                         let selected = picker_labels.iter().find(|(id, _)| *id == window.id).and_then(|(_, label)| label.as_deref());
@@ -292,7 +299,7 @@ pub(super) fn sync(world: &mut World) {
         for (entity, mut input, path, search, name) in inputs.iter_mut(world) {
             if input.is_composing() || !input.pending_edits.is_empty() || input.pending_paste.is_some() { continue; }
             let wanted = if let Some(path) = path {
-                if focus_entity == Some(entity) { None } else { state.active(path.window).map(|window| window.location.address(english)) }
+                if focus_entity == Some(entity) { None } else { state.active(path.window).map(|window| window.display_location().address(english)) }
             } else if let Some(search) = search {
                 if focus_entity == Some(entity) { None } else { state.active(search.window).map(|window| window.filter.clone()) }
             } else if name.is_some() {

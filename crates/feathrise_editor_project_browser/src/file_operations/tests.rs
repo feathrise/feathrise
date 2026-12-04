@@ -324,6 +324,7 @@ fn project_discovery_preserves_nested_project_paths() {
         "rust-workspaces/examples/rust-game/Cargo.toml",
         "ignored/target/nested/feathrise.toml",
         "ignored/node_modules/nested/Cargo.toml",
+        "manifest-name-directory/deep/feathrise.toml/README",
         "ordinary/readme.txt",
         "Cargo.toml",
     ] {
@@ -344,8 +345,147 @@ fn project_discovery_preserves_nested_project_paths() {
     assert_eq!(list("workspaces/my-tree", feathrise), ["game"]);
     assert_eq!(list("workspaces/my-tree/game", feathrise), ["feathrise.toml"]);
     assert_eq!(list("", &["Cargo.toml"]), ["rust-workspaces", "Cargo.toml"]);
-    assert_eq!(list("", &[]), ["ignored", "old-workspaces", "ordinary", "rust-workspaces", "workspaces", "Cargo.toml"]);
+    // 深层目录恰好与清单同名时，可在「全部」浏览，但不能判定为工程。
+    assert_eq!(list("", &[]), ["ignored", "manifest-name-directory", "old-workspaces", "ordinary", "rust-workspaces", "workspaces", "Cargo.toml"]);
     assert!(list("ignored", &[]).is_empty());
+}
+
+#[test]
+fn project_discovery_can_enter_a_confirmed_row_before_siblings_finish() {
+    use feathrise_editor_project_browser_model::{DirectoryFilters, DirectoryQuery, FolderScope};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fixture = Fixture::new();
+    for file in ["known/game/feathrise.toml", "direct/feathrise.toml",
+        "pending/deep/game/feathrise.toml", "empty/notes.txt", "editor-project.json"] {
+        let path = fixture.path("source").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    }
+    let worker = (crate::directory_operations().create)();
+    let cancelled = AtomicBool::new(false);
+    let filters = DirectoryFilters::default();
+    let query = || DirectoryQuery {
+        context: 1, scope: FolderScope::ProjectDiscovery { manifest_names: &["feathrise.toml", "editor-project.json"] },
+        asset_root: None, filters: &filters, reveal_file: None, refresh: false,
+        watch_folder: false, cancelled: Some(&cancelled),
+    };
+    worker.scan(fixture.path("source/known"), String::new(), query()).unwrap();
+    let mut first = Vec::new();
+    // 模拟点击第一批中的目录。若完整扫描先结束，就无法在回调中取消未查分支。
+    let result = worker.scan_with_progress(fixture.path("source"), String::new(), query(), &mut |snapshot| {
+        first = snapshot.entries.into_iter().map(|entry| entry.display_name).collect();
+        cancelled.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(first, ["direct", "known", "editor-project.json"]);
+    assert!(result.is_err());
+
+    cancelled.store(false, Ordering::Relaxed);
+    let complete = worker.scan(fixture.path("source"), String::new(), query()).unwrap();
+    assert_eq!(complete.entries.iter().map(|entry| entry.display_name.as_str()).collect::<Vec<_>>(),
+        ["direct", "known", "pending", "editor-project.json"]);
+    // 再次返回，所有直属分支均已判定，一次即能交付最终结果。
+    worker.scan_with_progress(fixture.path("source"), String::new(), query(), &mut |_| {
+        panic!("已判定的目录不应再次进入递归查找");
+    }).unwrap();
+}
+
+#[test]
+fn project_discovery_finds_shallow_siblings_before_finishing_a_deep_branch() {
+    use feathrise_editor_project_browser_model::{DirectoryFilters, DirectoryQuery, FolderScope};
+
+    let fixture = Fixture::new();
+    let root = fixture.path("source/AppData");
+    for folder in ["Local", "LocalLow", "Roaming", "backups", "tools"] { fs::create_dir_all(root.join(folder)).unwrap(); }
+    let branches = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    // 按本机枚举顺序让前四枝都很深，最后一枝的浅层清单不需要排在它们后面。
+    for (index, branch) in branches.iter().enumerate() {
+        let path = branch.join(if index + 1 == branches.len() { "project" } else { "a/b/c/d/game" });
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("feathrise.toml"), []).unwrap();
+    }
+    let worker = (crate::directory_operations().create)();
+    let filters = DirectoryFilters::default();
+    let query = DirectoryQuery {
+        context: 1, scope: FolderScope::ProjectDiscovery { manifest_names: &["feathrise.toml"] },
+        asset_root: None, filters: &filters, reveal_file: None, refresh: false, watch_folder: false, cancelled: None,
+    };
+    let mut first_match = None;
+    let finished = worker.scan_with_progress(root, String::new(), query, &mut |snapshot| {
+        if let Some(row) = snapshot.entries.first() { first_match.get_or_insert(row.display_name.clone()); }
+    }).unwrap();
+    assert_eq!(first_match.as_deref(), branches.last().unwrap().file_name().unwrap().to_str());
+    assert_eq!(finished.entries.len(), branches.len());
+}
+
+#[test]
+fn project_discovery_opens_a_proven_child_while_parent_is_still_scanning() {
+    use feathrise_editor_project_browser_model::{DirectoryFilters, DirectoryQuery, FolderScope};
+    use std::{sync::mpsc, time::Duration};
+
+    let fixture = Fixture::new();
+    let home = fixture.path("source/wcz");
+    // 两枝都包含深层清单。无论文件系统用何种顺序枚举，都能在第一枝公布后暂停父查询。
+    for branch in ["AppData", "other"] {
+        for folder in ["Local/unmatched", "LocalLow/unmatched", "Roaming/project"] {
+            fs::create_dir_all(home.join(branch).join(folder)).unwrap();
+        }
+        fs::write(home.join(branch).join("Roaming/project/feathrise.toml"), []).unwrap();
+    }
+    let filters = DirectoryFilters::default();
+    let query = |refresh| DirectoryQuery {
+        context: 1, scope: FolderScope::ProjectDiscovery { manifest_names: &["feathrise.toml"] },
+        asset_root: None, filters: &filters, reveal_file: None, refresh, watch_folder: false, cancelled: None,
+    };
+    let worker = (crate::directory_operations().create)();
+    let (paused, selected) = mpsc::channel();
+    let (resume, paused_parent) = mpsc::channel();
+    let (completed, result) = mpsc::channel();
+    std::thread::scope(|threads| {
+        let root = home.clone();
+        let parent_worker = &worker;
+        let parent = threads.spawn(move || {
+            let mut gate = Some((paused, paused_parent));
+            parent_worker.scan_with_progress(root, String::new(), query(false), &mut |snapshot| {
+                if let Some(row) = snapshot.entries.first() && let Some((paused, release)) = gate.take() {
+                    paused.send(row.display_name.clone()).unwrap();
+                    release.recv().unwrap();
+                }
+            }).unwrap();
+        });
+        let selected = selected.recv_timeout(Duration::from_secs(10)).unwrap();
+        let sibling = if selected == "AppData" { "other" } else { "AppData" };
+        let sibling_manifest = home.join(sibling).join("Roaming/project/feathrise.toml");
+        let child = home.join(&selected);
+        fs::create_dir(child.join("unvisited")).unwrap();
+        let child_root = home.clone();
+        let stale_path = sibling_manifest.clone();
+        let child_worker = &worker;
+        threads.spawn(move || {
+            let mut first = None;
+            child_worker.scan_with_progress(child, String::new(), query(false), &mut |snapshot| {
+                first.get_or_insert(snapshot.entries);
+            }).unwrap();
+            // 旧父查询尚未处理另一枝。F5 看到删除后，旧任务稍后即使再找到清单也不能写回。
+            fs::remove_file(&stale_path).unwrap();
+            let refreshed = child_worker.scan(child_root, String::new(), query(true)).unwrap();
+            fs::write(stale_path, []).unwrap();
+            completed.send((first, refreshed)).unwrap();
+        });
+        // 通道确认两次查询均在原父任务暂停时完成；超时只防回归造成测试进程死锁。
+        let other_queries = result.recv_timeout(Duration::from_secs(10));
+        resume.send(()).unwrap();
+        parent.join().unwrap();
+        let (first, refreshed) = other_queries.expect("父任务的进度回调阻塞了子目录或 F5");
+        let first = first.expect("应该先交付已有证明的子目录");
+        assert_eq!(first.iter().map(|row| row.display_name.as_str()).collect::<Vec<_>>(), ["Roaming"]);
+        assert_eq!(refreshed.entries.len(), 1);
+        assert_eq!(refreshed.entries[0].display_name, selected);
+        fs::remove_file(sibling_manifest).unwrap();
+        let current = worker.scan(home.clone(), String::new(), query(false)).unwrap();
+        assert_eq!(current.entries.len(), 1, "旧父查询不能污染 F5 后的子树判断");
+        assert_eq!(current.entries[0].display_name, selected);
+    });
 }
 
 #[test]
