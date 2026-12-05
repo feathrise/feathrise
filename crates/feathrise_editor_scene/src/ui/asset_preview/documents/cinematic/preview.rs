@@ -2,16 +2,19 @@
 use super::{view::Subtitle, *};
 use crate::{
     authoring::EditorAuthoringSession, resources::SceneEditorViewportState,
-    ui::placement_water::PlacementInstanceIndex,
+    ui::{
+        gltf_browser::EditorGltfBrowserState, placement_water::PlacementInstanceIndex,
+        scene_motion::preview::Roots,
+    },
 };
 use feathrise_cinematic::{CameraPose, Pose};
-use feathrise_scene::ScenePlacementInstance;
+use feathrise_scene::SceneMotionMaterialOverrides;
 mod objects;
 /// 宿主只得到已校验文档的不可变原字节与当前时刻，嵌入工程按协议呈现真实游戏演员。
 #[derive(Resource, Default)]
 pub struct CinematicPreview {
     pub active: Option<CinematicPreviewFrame>,
-    pub(crate) restoring_scene: bool,
+    pub(crate) scene_overridden: bool,
 }
 pub struct CinematicPreviewFrame {
     pub bytes: Arc<Vec<u8>>,
@@ -35,10 +38,16 @@ struct TargetPose {
     instance: Option<String>,
     pose: Pose,
 }
+struct SceneAnimationAt {
+    track: usize,
+    elapsed: f64,
+    activated_at: f32,
+}
 struct Picture {
     time: f32,
     camera: Option<CameraPose>,
     objects: Vec<TargetPose>,
+    animations: Vec<SceneAnimationAt>,
     subtitle: String,
 }
 #[derive(Resource, Default)]
@@ -78,6 +87,14 @@ fn prepare(t: &Timeline, time: f32) -> Picture {
             })
         })
         .collect();
+    let mut animations: Vec<_> = t.scene_animation.iter().enumerate().filter_map(|(track, animation)| {
+        let sample = animation.sample(time)?;
+        Some(SceneAnimationAt { track, elapsed: f64::from(sample.seconds), activated_at: sample.activated_at })
+    }).collect();
+    // 同一物件有多个片段时，最近启动或继续的片段优先。同刻以声明顺序决胜。
+    animations.sort_unstable_by(|a, b| {
+        b.activated_at.total_cmp(&a.activated_at).then_with(|| b.track.cmp(&a.track))
+    });
     let subtitle = sample
         .dialogue
         .iter()
@@ -92,6 +109,7 @@ fn prepare(t: &Timeline, time: f32) -> Picture {
         time,
         camera: sample.camera,
         objects,
+        animations,
         subtitle,
     }
 }
@@ -102,19 +120,21 @@ pub(crate) fn apply(
     mut state: ResMut<Preview>,
     editor: Res<crate::resources::SceneEditorState>,
     session: Option<Res<EditorAuthoringSession>>,
+    browser: Option<Res<EditorGltfBrowserState>>,
     idx: Option<Res<PlacementInstanceIndex>>,
     vp: Option<Res<SceneEditorViewportState>>,
     mut cameras: Query<
         (&mut Transform, &mut Projection),
         With<crate::components::SceneEditorCamera>,
     >,
-    mut roots: Query<
-        (&ScenePlacementInstance, &mut Transform),
-        Without<crate::components::SceneEditorCamera>,
-    >,
+    mut roots: Roots,
+    mut materials: SceneMotionMaterialOverrides,
     mut subtitle: Query<(&mut Text, &mut Visibility), With<Subtitle>>,
 ) {
-    let timeline = if editor.open && (s.sampling || s.previewing) && active(&docs).as_ref() == s.key.as_ref() {
+    let timeline = if editor.open && !editor.close_requested && !editor.scene_transition_in_progress
+        && editor.pending_scene_transition.is_none() && (s.sampling || s.previewing)
+        && active(&docs).as_ref() == s.key.as_ref()
+    {
         s.timeline.as_ref()
     } else {
         None
@@ -181,14 +201,13 @@ pub(crate) fn apply(
         state.camera = Some((v.camera, *transform, projection.clone()));
         apply_camera(cam, &mut transform, &mut projection);
     }
-    let scene = session
-        .as_deref()
-        .and_then(|session| session.draft.as_ref())
-        .map(|draft| &draft.scene_id);
+    let scene = session.as_deref().zip(idx.as_deref()).map(|(session, index)| objects::Scene {
+        session, index, browser: browser.as_deref(),
+    });
     state
         .objects
-        .apply(current.as_ref(), scene, idx.as_deref(), &mut roots);
-    public.restoring_scene = timeline.is_none() && state.objects.has_overrides();
+        .apply(current.as_ref(), scene, &mut roots, &mut materials);
+    public.scene_overridden = state.objects.has_overrides();
     let value = current.as_ref().map_or("", |(_, p)| p.subtitle.as_str());
     for (mut text, mut visibility) in &mut subtitle {
         if text.as_str() != value {

@@ -22,6 +22,7 @@ pub struct TimelineViewInput {
     pub duration: f32,
     pub fps: u32,
     pub rows: usize,
+    pub(crate) first_row_extra: f32,
     pub viewport: Viewport,
     pub changed: bool,
     pub wheel_owned: bool,
@@ -36,16 +37,40 @@ pub struct TimelineViewInput {
 impl Default for TimelineViewInput {
     fn default() -> Self {
         Self { identity: 0, available: false, can_start: false, allow_shortcuts: false,
-            duration: 0.0, fps: 30, rows: 0, viewport: Viewport::new(0.0, 30),
+            duration: 0.0, fps: 30, rows: 0, first_row_extra: 0.0, viewport: Viewport::new(0.0, 30),
             changed: false, wheel_owned: false, mouse_owned: false, panning: false,
             pan_finished: false, last_identity: 0, remainder: 0.0, projected_y: None }
     }
 }
 
 impl TimelineViewInput {
+    pub(super) fn visible_rows(&self, height: f32, page: usize) -> usize {
+        viewport_capacity(height - if page == 0 { self.first_row_extra } else { 0.0 })
+    }
+
+    pub(super) fn page_size(&self, height: f32) -> usize {
+        let full = self.visible_rows(height, 1);
+        if self.rows > self.visible_rows(height, 0) {
+            full.min(self.rows.saturating_sub(1).max(1))
+        } else {
+            full
+        }
+    }
+
+    fn top_for_page(&self, page: usize) -> f32 {
+        page as f32 * ROW_HEIGHT + if page == 0 { 0.0 } else { self.first_row_extra }
+    }
+
+    pub(super) fn content_height(&self, height: f32) -> f32 {
+        let last = self.rows.saturating_sub(self.page_size(height));
+        let top = self.top_for_page(last);
+        // 给最后一行留出完整空间，同时保留较高的首行用于分镜卡片。
+        (self.top_for_page(self.rows)).max(top + height)
+    }
+
     /// 行池和原生滚动位置共用整行偏移；下次输入据此识别滑块写入。
     pub fn project_rows(&mut self, scroll: &mut ScrollPosition, page: usize) -> f32 {
-        let top = page as f32 * ROW_HEIGHT;
+        let top = self.top_for_page(page);
         self.projected_y = Some(top);
         if scroll.y != top { scroll.y = top; }
         top
@@ -150,9 +175,11 @@ pub(super) fn input(
         if !target.can_start { continue; }
         let before = target.viewport;
         let mut view = before;
+        let height = node.size().y * node.inverse_scale_factor();
         if let Some(offset) = row_offset {
-            view.page_size = viewport_capacity(node.size().y * node.inverse_scale_factor());
-            view.page = (offset / ROW_HEIGHT).round() as usize;
+            view.page_size = target.page_size(height);
+            let after_first = ((offset - target.first_row_extra) / ROW_HEIGHT).round().max(1.0) as usize;
+            view.page = if offset >= target.top_for_page(1) * 0.5 { after_first } else { 0 };
             view.clamp_page(target.rows);
             target.remainder = 0.0;
         }
@@ -164,7 +191,7 @@ pub(super) fn input(
             } else if shift && !ctrl {
                 view.pan(target.duration, target.fps, -wheel * 0.1);
             } else if over_list && !ctrl && !shift {
-                view.page_size = viewport_capacity(node.size().y * node.inverse_scale_factor());
+                view.page_size = target.page_size(height);
                 view.scroll(wheel, target.rows, &mut target.remainder);
             }
         }

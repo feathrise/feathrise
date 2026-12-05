@@ -1,27 +1,41 @@
 //! 编辑器本地场景只按已登记的摆放 ID 更新。应用和恢复均摊到帧；快速拖帧只保留一个正处理的样本。
 use super::*;
+use crate::ui::scene_motion::{placement_record, preview::{self, PreviewPose}};
 use feathrise_scene_content::SceneId;
-use std::time::{Duration, Instant};
+use std::{collections::HashSet, time::{Duration, Instant}};
 
-struct Original {
-    entity: Entity,
-    before: Transform,
-    applied: Transform,
+#[derive(Clone, Copy)]
+pub(super) struct Scene<'a> {
+    pub(super) session: &'a EditorAuthoringSession,
+    pub(super) index: &'a PlacementInstanceIndex,
+    pub(super) browser: Option<&'a EditorGltfBrowserState>,
 }
-type Roots<'w, 's, 'a, 'b> = Query<
-    'w,
-    's,
-    (&'a ScenePlacementInstance, &'b mut Transform),
-    Without<crate::components::SceneEditorCamera>,
->;
+
+struct Pass {
+    picture: Arc<Picture>,
+    animation: usize,
+    track: usize,
+    object: usize,
+    animated: HashSet<Entity>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Source {
+    film: usize,
+    roots: u64,
+    placements: u64,
+    motion: Option<usize>,
+}
+
+const BUDGET: Duration = Duration::from_micros(500);
 
 #[derive(Default)]
 pub(super) struct ObjectPreview {
-    key: Option<(usize, u32, u64)>,
+    key: Option<(Source, u32)>,
     scene: Option<SceneId>,
-    pass: Option<(Arc<Picture>, usize)>,
-    previous: Vec<Original>,
-    applied: Vec<Original>,
+    pass: Option<Pass>,
+    previous: Vec<PreviewPose>,
+    applied: Vec<PreviewPose>,
 }
 impl ObjectPreview {
     pub(super) fn has_overrides(&self) -> bool {
@@ -31,20 +45,24 @@ impl ObjectPreview {
     pub(super) fn apply(
         &mut self,
         frame: Option<&(Arc<Timeline>, Arc<Picture>)>,
-        scene: Option<&SceneId>,
-        index: Option<&PlacementInstanceIndex>,
-        roots: &mut Roots<'_, '_, '_, '_>,
+        scene: Option<Scene<'_>>,
+        roots: &mut Roots,
+        materials: &mut SceneMotionMaterialOverrides,
     ) {
-        let desired = frame.zip(scene).zip(index);
-        let identity = desired.map(|(((film, pic), _), idx)| {
-            (
-                Arc::as_ptr(film) as usize,
-                pic.time.to_bits(),
-                idx.membership_revision(),
-            )
+        let draft = scene.and_then(|scene| scene.session.draft.as_ref());
+        let scene_id = draft.map(|draft| &draft.scene_id);
+        let desired = frame.zip(scene).zip(draft);
+        let identity = desired.map(|(((film, pic), scene), draft)| {
+            let source = Source {
+                film: Arc::as_ptr(film) as usize,
+                roots: scene.index.membership_revision(),
+                placements: scene.session.placement_structure_revision,
+                motion: draft.motion.main_file().map(|file| Arc::as_ptr(file) as usize),
+            };
+            (source, pic.time.to_bits())
         });
         let interrupted =
-            identity.map(|k| k.0) != self.key.map(|k| k.0) || scene != self.scene.as_ref();
+            identity.map(|k| k.0) != self.key.map(|k| k.0) || scene_id != self.scene.as_ref();
         if interrupted {
             self.pass = None;
         }
@@ -55,50 +73,69 @@ impl ObjectPreview {
             .pop()
             .or_else(|| interrupted.then(|| self.applied.pop()).flatten())
         {
-            if let Ok((_, mut t)) = roots.get_mut(o.entity)
-                && *t == o.applied
-            {
-                *t = o.before;
-            }
-            if started.elapsed() >= Duration::from_micros(500) {
+            o.restore(roots, materials);
+            if started.elapsed() >= BUDGET {
                 return;
             }
         }
         if self.pass.is_none() && (self.key != identity || interrupted) {
             self.key = identity;
-            self.scene = scene.cloned();
+            self.scene = scene_id.cloned();
             std::mem::swap(&mut self.previous, &mut self.applied);
-            self.pass = frame
-                .filter(|_| desired.is_some())
-                .map(|(_, p)| (p.clone(), 0));
+            self.pass = desired.map(|(((_, picture), _), _)| Pass {
+                picture: picture.clone(), animation: 0, track: 0, object: 0, animated: HashSet::new(),
+            });
             if !self.previous.is_empty() {
                 return;
             }
         }
-        let (Some((pic, cursor)), Some(id), Some(index)) = (&mut self.pass, scene, index) else {
+        let (Some(pass), Some((((film, _), scene), draft))) = (&mut self.pass, desired) else {
             return;
         };
-        while let Some(o) = pic.objects.get(*cursor) {
-            *cursor += 1;
+        let id = &draft.scene_id;
+        if let Some(browser) = scene.browser {
+            while let Some(at) = pass.picture.animations.get(pass.animation) {
+                let track = &film.film.scene_animations[at.track];
+                if track.instance.is_none()
+                    && let Some((timing, tracks)) = draft.motion.cinematic_clip(&track.clip_id)
+                {
+                    let seconds = timing.playback.time(at.elapsed, timing.duration_seconds);
+                    while let Some(track) = tracks.get(pass.track) {
+                        pass.track += 1;
+                        if let Some(record) = placement_record(browser, scene.session, &track.placement_id)
+                            && let Some(root) = preview::root_for(record, id, scene.session, scene.index, roots)
+                            && !pass.animated.contains(&root)
+                        {
+                            let pose = preview::sample(Some(track), seconds, record);
+                            if let Some(applied) = preview::publish_animation(record, pose, root, None, roots, materials) {
+                                pass.animated.insert(root);
+                                self.applied.push(applied);
+                            }
+                        }
+                        if started.elapsed() >= BUDGET { return; }
+                    }
+                }
+                pass.animation += 1;
+                pass.track = 0;
+                if started.elapsed() >= BUDGET { return; }
+            }
+        }
+        // 显式物件轨的姿势盖在场景动画之上。归还时逆序撤去两层，材质仍由片段驱动。
+        while let Some(o) = pass.picture.objects.get(pass.object) {
+            pass.object += 1;
             if o.instance
                 .as_deref()
                 .is_none_or(|instance| instance == id.as_str())
             {
-                for &entity in index.roots_for(id, &o.target) {
-                    if let Ok((owner, mut tr)) = roots.get_mut(entity)
+                for &entity in scene.index.roots_for(id, &o.target) {
+                    if let Ok((owner, transform, parent, _)) = roots.get_mut(entity)
                         && owner.is_active()
                     {
-                        let pose = as_transform(o.pose);
-                        self.applied.push(Original {
-                            entity,
-                            before: *tr,
-                            applied: pose,
-                        });
-                        *tr = pose;
+                        self.applied.push(PreviewPose::absolute(entity, transform, parent, as_transform(o.pose)));
                     }
                 }
             }
-            if started.elapsed() >= Duration::from_micros(500) {
+            if started.elapsed() >= BUDGET {
                 return;
             }
         }

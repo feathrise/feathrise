@@ -5,7 +5,7 @@ mod input;
 mod keys;
 mod name;
 mod overview;
-mod preview;
+pub(in crate::ui) mod preview;
 mod tree;
 #[cfg(feature = "validation")]
 pub mod validation;
@@ -364,7 +364,7 @@ impl Context<'_> {
             || self.host_page.as_ref().is_some_and(|page| page.active) || self.mesh_edit.active()
             || self.media.as_ref().is_some_and(|media| media.central_active)
             || self.documents.as_ref().is_some_and(|docs| docs.cinematic_in_scene(editor, self.workspace.active_tab))
-            || self.cinematic.as_ref().is_some_and(|preview| preview.restoring_scene)
+            || self.cinematic.as_ref().is_some_and(|preview| preview.scene_overridden)
         { return None; }
         let draft = session.draft.as_ref()?;
         (editor.selected_scene_id.as_ref() == Some(&draft.scene_id)).then_some(&draft.scene_id)
@@ -384,15 +384,21 @@ impl Context<'_> {
     }
 
     fn placement<'a>(&self, session: &'a EditorAuthoringSession, id: &str) -> Option<&'a ScenePlacementRecord> {
-        if self.browser.duplicate_placement_ids.contains(id) { return None; }
-        let index = self.browser.placement_record_index(id, session.placement_structure_revision)?;
-        session.draft.as_ref()?.placements.placements.get(index).filter(|record| record.id == id)
+        placement_record(&self.browser, session, id)
     }
 
     fn can_edit(&self, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
         !session.saving && !editor.new_scene_dialog_open && !editor.scene_switch_confirmation_open()
             && !self.moving.owns_mouse() && self.host.as_ref().is_none_or(|host| !host.active)
     }
+}
+
+pub(in crate::ui) fn placement_record<'a>(
+    browser: &EditorGltfBrowserState, session: &'a EditorAuthoringSession, id: &str,
+) -> Option<&'a ScenePlacementRecord> {
+    if browser.duplicate_placement_ids.contains(id) { return None; }
+    let index = browser.placement_record_index(id, session.placement_structure_revision)?;
+    session.draft.as_ref()?.placements.placements.get(index).filter(|record| record.id == id)
 }
 
 pub(crate) fn install(app: &mut App) {

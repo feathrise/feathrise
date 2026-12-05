@@ -12,7 +12,7 @@ use feathrise_editor_core::{
     SceneEditorNumericScrubMouseGuard, animation_timeline::ROW_HEIGHT,
 };
 use crate::{EditorButtonClick, UiPointerHit, animation_timeline::{TimelineDockPointer, cursor_time}};
-use super::{Action, Button, Command, DragPreview, Host, Lane, PanelInput, PanelState, RowButton, RowId, Target};
+use super::{Action, Button, Command, DragPreview, Host, Lane, Marker, PanelInput, PanelState, RowButton, RowId, Target};
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +36,7 @@ pub(super) struct Controls<'w, 's> {
     buttons: Query<'w, 's, (&'static Host, &'static Target, &'static EditorButtonClick, Option<&'static Button>, Option<&'static RowButton>),
         (Changed<EditorButtonClick>, Without<InteractionDisabled>)>,
     parents: Query<'w, 's, &'static ChildOf>,
+    markers: Query<'w, 's, &'static Marker>,
     hit: UiPointerHit<'w, 's>,
 }
 
@@ -44,11 +45,13 @@ impl Controls<'_, '_> {
         std::iter::once(entity).chain(self.parents.iter_ancestors(entity)).find(|id| self.lanes.contains(*id))
     }
 
-    fn lane_at(&self, location: &Location) -> Option<Entity> {
+    fn lane_at(&self, location: &Location) -> Option<(Entity, Option<Marker>)> {
         if !self.lanes.iter().any(|(entity, ..)| self.hit.contains(location, entity)) { return None; }
         // 菱形和文字位于轨道上方。只把这些子节点归还给自己的轨道，覆盖的菜单仍拦截输入。
         let hit = self.hit.target_at(location, |entity| self.lane_of(entity).is_some())?;
-        self.lane_of(hit)
+        let marker = std::iter::once(hit).chain(self.parents.iter_ancestors(hit))
+            .find_map(|entity| self.markers.get(entity).ok().copied());
+        Some((self.lane_of(hit)?, marker))
     }
 }
 
@@ -65,17 +68,29 @@ fn snap(value: f32, fps: u32) -> f32 {
 }
 
 impl Capture {
-    fn update(self, panel: &PanelState, preview: &mut DragPreview, at: Vec2, release: bool) -> Option<Command> {
+    fn cancel(self, host: Host, commands: &mut MessageWriter<PanelInput>) {
+        if host == Host::Cinematic && matches!(self.gesture, Gesture::Move) {
+            commands.write(PanelInput { host, identity: self.target.identity.unwrap(), command: Command::PreviewMove(None) });
+        }
+    }
+
+    fn update(self, host: Host, panel: &PanelState, preview: &mut DragPreview, at: Vec2, release: bool) -> Option<Command> {
         let view = panel.viewport;
         let time = cursor_time(view.start, view.span, at.x).max(0.0);
+        let seconds = host == Host::Cinematic;
+        let round = |value| if seconds { value } else { snap(value, panel.fps) };
         match self.gesture {
-            Gesture::Scrub => Some(Command::Seek(snap(time, panel.fps))),
+            Gesture::Scrub => Some(Command::Seek(round(time))),
             Gesture::Deselect => None,
             Gesture::Move => {
-                // 以逻辑像素判断轻点抖动；正式移动和预览使用相同的整帧差值。
+                // 以逻辑像素过滤点击抖动。编帧使用整帧，演出保持秒级位置与持续时间。
                 let delta = at.x - self.origin.x;
-                preview.delta = if (delta * self.size.x).abs() < 4.0 { 0.0 } else { snap(delta * view.span, panel.fps) };
-                (release && preview.delta != 0.0).then_some(Command::MoveKeys(preview.delta))
+                let next = if (delta * self.size.x).abs() < 4.0 { 0.0 } else { round(delta * view.span) };
+                let changed = next != preview.delta;
+                preview.delta = next;
+                if release && next != 0.0 { Some(Command::MoveKeys(next)) }
+                else if seconds && (release || changed) { Some(Command::PreviewMove((!release).then_some(next))) }
+                else { None }
             }
             Gesture::Box { first, additive } => {
                 let end_row = (first as f32 + 0.5 + at.y * self.size.y / ROW_HEIGHT)
@@ -145,14 +160,17 @@ pub(super) fn interact(
 
     // 在没有鼠标消息的帧也检查片段、轨道及编辑权限。失焦、切标签或行复用会撤销临时预览。
     if let Some(active) = *capture {
-        let keep = panels.get_mut(active.panel).is_ok_and(|(_, _, mut panel, mut preview, visible)| {
+        let keep = panels.get_mut(active.panel).is_ok_and(|(_, host, mut panel, mut preview, visible)| {
             let keep = focused && !escape && visible.get() && panel.can_start && panel.can_seek
                 && (panel.editable || matches!(active.gesture, Gesture::Scrub))
                 && controls.hit.has_visible_layout(active.lane)
                 && controls.lanes.get(active.lane).is_ok_and(|(_, _, lane, target, node)|
                     *target == active.target && valid_row(&panel, *lane, *target)
                         && node.size() * node.inverse_scale_factor() == active.size);
-            if !keep { *preview = DragPreview::default(); }
+            if !keep {
+                active.cancel(*host, &mut commands);
+                *preview = DragPreview::default();
+            }
             panel.mouse_owned = true;
             panel.held |= keep;
             keep
@@ -166,7 +184,8 @@ pub(super) fn interact(
             let mut send = |command| { commands.write(PanelInput { host: *host, identity, command }); };
             // 导航已按真实可见的帧尺、名称列和轨道判定悬停。姿势工具与属性栏保留自己的按键。
             if panel.allow_shortcuts && panel.wheel_owned && let Some(keys) = keys.as_deref_mut() {
-                if let Some((key, action)) = document_shortcut(keys, settings.as_deref(), panel.shared_document_commands) {
+                if *host != Host::Cinematic
+                    && let Some((key, action)) = document_shortcut(keys, settings.as_deref(), panel.shared_document_commands) {
                     // 空历史、只读或忙碌时仍消费边沿，保护同屏场景的历史。
                     keys.clear_just_pressed(key);
                     if !blocked && !occupied {
@@ -181,7 +200,8 @@ pub(super) fn interact(
                     }
                 }
                 for (key, control, shift, action) in SHORTCUTS {
-                    if (EditorKeyBinding { key, control, shift, alt: false }).just_pressed(keys) {
+                    if (*host != Host::Cinematic || action == Action::Play)
+                        && (EditorKeyBinding { key, control, shift, alt: false }).just_pressed(keys) {
                         // 忙碌或只读的时间轴也消费本地按键，防止 Delete 或撤销落入场景。
                         keys.clear_just_pressed(key);
                         if !blocked && !occupied && panel.can_start && let Some(cmd) = panel.action_command(action) {
@@ -217,14 +237,16 @@ pub(super) fn interact(
             let Ok((_, host, mut panel, mut preview, ..)) = panels.get_mut(active.panel) else { continue; };
             let release = matches!(event.action, PointerAction::Release(PointerButton::Primary));
             if matches!(event.action, PointerAction::Cancel) {
+                active.cancel(*host, &mut commands);
                 *preview = DragPreview::default();
                 panel.held = false;
                 *capture = None;
             } else if release || matches!(event.action, PointerAction::Move { .. }) {
                 let at = controls.hit.normalized(&event.location, active.lane);
-                if let Some(at) = at && let Some(command) = active.update(&panel, &mut preview, at, release) {
+                if let Some(at) = at && let Some(command) = active.update(*host, &panel, &mut preview, at, release) {
                     commands.write(PanelInput { host: *host, identity: active.target.identity.unwrap(), command });
                 }
+                if at.is_none() { active.cancel(*host, &mut commands); }
                 if release || at.is_none() {
                     *preview = DragPreview::default();
                     panel.held = false;
@@ -236,7 +258,7 @@ pub(super) fn interact(
         if !focused || escape || blocked || occupied || !matches!(event.action, PointerAction::Press(PointerButton::Primary))
             || mouse.as_ref().is_some_and(|mouse| [MouseButton::Right, MouseButton::Middle].into_iter()
                 .any(|button| mouse.pressed(button) || mouse.just_released(button))) { continue; }
-        let Some(entity) = controls.lane_at(&event.location) else { continue; };
+        let Some((entity, hit)) = controls.lane_at(&event.location) else { continue; };
         let Ok((_, host, lane, target, node)) = controls.lanes.get(entity) else { continue; };
         let Some((panel_entity, _, mut panel, mut preview, visible)) = panels.iter_mut().find(|(_, id, ..)| *id == host) else { continue; };
         if !visible.get() || !panel.can_start || !panel.can_seek || !valid_row(&panel, *lane, *target) { continue; }
@@ -245,23 +267,31 @@ pub(super) fn interact(
         let time = cursor_time(panel.viewport.start, panel.viewport.span, origin.x).max(0.0);
         let identity = target.identity.unwrap();
         let mut send = |command| { commands.write(PanelInput { host: *host, identity, command }); };
+        let cinematic = *host == Host::Cinematic;
         let gesture = if let Some(slot) = lane.0.filter(|_| panel.editable) {
             let row = &panel.rows[slot];
             let key = row.keys.as_ref().and_then(|keys| {
-                let i = keys.nearest(time, 8.0 / size.x * panel.viewport.span)?;
+                // 持续条、动作标签和分镜可以直接命中已显示的标记，仍核对当前行与数据身份。
+                let drawn = if cinematic { hit.filter(|marker| marker.row_id == Some(row.id))
+                    .and_then(|marker| marker.index.filter(|&i| i < keys.len() && marker.time == Some(keys.time(i)))) }
+                    else { None };
+                let i = drawn.or_else(|| keys.nearest(time, 8.0 / size.x * panel.viewport.span))?;
                 Some((i, keys.time(i), keys.selected(i)))
             });
             if let Some((index, time, selected)) = key {
-                send(Command::PickKey { row: row.id, index, time, additive: ctrl });
+                let additive = ctrl && !cinematic;
+                send(Command::PickKey { row: row.id, index, time, additive });
                 // Ctrl 减选后仍占有该次鼠标，但拖开不能带走留在选区的其他键。
-                if ctrl && selected { Gesture::Deselect } else { Gesture::Move }
+                if additive && selected { Gesture::Deselect } else { Gesture::Move }
+            } else if cinematic {
+                Gesture::Scrub
             } else {
                 if panel.playing { send(Command::Seek(panel.position)); }
                 Gesture::Box { first: slot, additive: ctrl }
             }
         } else { Gesture::Scrub };
         let active = Capture { panel: panel_entity, lane: entity, target: *target, origin, size, gesture };
-        if let Some(command) = active.update(&panel, &mut preview, origin, false) { send(command); }
+        if let Some(command) = active.update(*host, &panel, &mut preview, origin, false) { send(command); }
         preview.holding = true;
         panel.held = true;
         panel.mouse_owned = true;
@@ -270,7 +300,8 @@ pub(super) fn interact(
     }
     // 丢失原始 release 的窗口不提交批量移动，下一次点击可以重新捕获。
     if mouse.as_ref().is_some_and(|mouse| !mouse.pressed(MouseButton::Left)) && let Some(active) = capture.take()
-        && let Ok((_, _, mut panel, mut preview, ..)) = panels.get_mut(active.panel) {
+        && let Ok((_, host, mut panel, mut preview, ..)) = panels.get_mut(active.panel) {
+        active.cancel(*host, &mut commands);
         *preview = DragPreview::default();
         panel.held = false;
     }

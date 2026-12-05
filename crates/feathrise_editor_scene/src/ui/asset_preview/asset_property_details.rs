@@ -68,7 +68,7 @@ struct ModelJson {
 enum FormatDetails {
     Model(ModelCounts),
     Image(u32, u32),
-    Cinematic { name: String, id: String, duration: f32, counts: [usize; 4] },
+    Cinematic { name: String, id: String, duration: f32, counts: [usize; 5] },
 }
 
 enum Header {
@@ -249,7 +249,7 @@ fn parse_header(header: Header) -> Result<FormatDetails, String> {
             let film = feathrise_cinematic::Cinematic::from_slice(&bytes)?;
             Ok(FormatDetails::Cinematic {
                 name: film.name, id: film.id, duration: film.duration,
-                counts: [film.camera.len(), film.actors.len(), film.objects.len(), film.dialogue.len()],
+                counts: [film.camera.len(), film.scene_animations.len(), film.actors.len(), film.objects.len(), film.dialogue.len()],
             })
         }
         Header::None => unreachable!("空文件头无额外格式属性"),
@@ -313,11 +313,11 @@ fn present(
                     Some(FormatDetails::Image(width, height)) => value.push_str(&format!(
                         "\n{} · {width} × {height} px", if zh { "图像尺寸" } else { "Image dimensions" }
                     )),
-                    Some(FormatDetails::Cinematic { name, id, duration, counts: [camera, actors, objects, dialogue] }) => {
+                    Some(FormatDetails::Cinematic { name, id, duration, counts: [camera, animation, actors, objects, dialogue] }) => {
                         value.push_str(&if zh {
-                            format!("\n演出名称 · {name}\n演出 ID · {id}\n时长 · {duration:.2} 秒\n机位 {camera} · 角色 {actors} · 物件 {objects} · 对白 {dialogue}")
+                            format!("\n演出名称 · {name}\n演出 ID · {id}\n时长 · {duration:.2} 秒\n机位 {camera} · 动画 {animation} · 角色 {actors} · 物件 {objects} · 对白 {dialogue}")
                         } else {
-                            format!("\nCinematic name · {name}\nCinematic ID · {id}\nDuration · {duration:.2} s\nCamera keys {camera} · Actors {actors} · Objects {objects} · Dialogue {dialogue}")
+                            format!("\nCinematic name · {name}\nCinematic ID · {id}\nDuration · {duration:.2} s\nCamera keys {camera} · Animation {animation} · Actors {actors} · Objects {objects} · Dialogue {dialogue}")
                         });
                     }
                     None => {}

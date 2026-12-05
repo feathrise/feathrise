@@ -1,9 +1,9 @@
 //! 角色和场景共用时间轴绘制与鼠标换算。片段、选区和写入由各作者域持有。
 
-use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}};
+use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_core::animation_timeline::{DEFAULT_DOCK_HEIGHT, ROW_HEIGHT, SPLITTER_HEIGHT};
 use feathrise_ui_widgets::{NumericInputPalette, NumericScrubFieldOptions, NumericScrubFieldPalette};
-use crate::{InteractionButton, UiInteraction, colors};
+use crate::{InteractionButton, UiInteraction, colors, metrics};
 
 mod dock_input;
 pub mod icons;
@@ -291,19 +291,38 @@ fn ruler_label_node(index: usize) -> Node {
     Node { top: px(3), margin, justify_content, ..tick_position(index) }
 }
 
+#[derive(Component, Clone, Copy, Default)]
+struct MarkerVisual;
+
 pub fn key_marker() -> impl Scene {
+    key_marker_scene(false)
+}
+
+fn key_marker_scene(with_label: bool) -> impl Scene {
     let rotation = UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4));
+    let mut visuals: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
+        MarkerVisual Pickable::IGNORE ~{FocusPolicy::Pass} ~{rotation}
+        Node { width: px(8), height: px(8), flex_shrink: 0.0 }
+        BackgroundColor(TEXT)
+    })];
+    // 演出的色条和命令标签共用原标记槽，普通动画行只创建菱形。
+    if with_label {
+        visuals.push(Box::new(bsn! {
+            MarkerVisual Pickable::IGNORE ~{FocusPolicy::Pass} Text("") TextLayout::no_wrap()
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
+                font_size: px(metrics::FONT_CONTROL) }
+            TextColor(Color::BLACK) BackgroundColor(Color::NONE)
+            Node { display: Display::None, width: percent(100), height: percent(100),
+                align_items: AlignItems::Center, justify_content: JustifyContent::Center, overflow: Overflow::clip() }
+        }));
+    }
     bsn! { Pickable::IGNORE ~{FocusPolicy::Pass}
         Node { display: Display::None, position_type: PositionType::Absolute,
             left: percent(0), top: percent(50), width: px(KEY_WIDTH), height: px(24),
             margin: UiRect { left: px(-KEY_WIDTH / 2.0), top: px(-12), ..UiRect::ZERO },
             overflow: Overflow::clip_x(), align_items: AlignItems::Center,
             justify_content: JustifyContent::Center }
-        Children [
-            Pickable::IGNORE ~{FocusPolicy::Pass} ~{rotation}
-            Node { width: px(8), height: px(8), flex_shrink: 0.0 }
-            BackgroundColor(TEXT)
-        ]
+        Children [{visuals}]
     }
 }
 

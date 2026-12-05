@@ -1,10 +1,10 @@
 //! 根据当前宿主的文档投影呈现控件。只读取可见通道与可见关键帧槽，窗口变化不复制动画数据。
 
 use bevy::{prelude::*, ui::InteractionDisabled};
-use feathrise_editor_core::animation_timeline::{ROW_HEIGHT, Viewport, viewport_capacity};
+use feathrise_editor_core::animation_timeline::{ROW_HEIGHT, Viewport};
 use crate::{EditorButtonClick, UiInteraction, localization::EditorLocale};
 use crate::animation_timeline::{
-    self as timeline, ChannelCaption, ChannelContent, ChannelRows, Channels, KEY_SLOTS, KEY_WIDTH,
+    self as timeline, ChannelCaption, ChannelContent, ChannelRows, Channels, KEY_SLOTS, KEY_WIDTH, MarkerVisual,
     TICKS, TICK_WIDTH, TimelineGuide, TimelineViewInput, disclosure_text, icons::Icon,
 };
 use super::{Action, Button, Command, DragPreview, Host, Lane, Marker, PanelInput, PanelKeys, PanelState, Row, RowButton, Target};
@@ -28,9 +28,10 @@ pub(super) fn prepare_navigation(
         target.duration = state.duration;
         target.fps = state.fps;
         target.rows = state.row_count;
+        target.first_row_extra = host.first_row_extra();
         let mut viewport = state.viewport;
         if node.size().y > 0.0 {
-            viewport.page_size = viewport_capacity(node.size().y * node.inverse_scale_factor());
+            viewport.page_size = target.page_size(node.size().y * node.inverse_scale_factor());
             viewport.clamp_page(state.row_count);
         }
         target.viewport = viewport;
@@ -64,7 +65,7 @@ pub(super) fn layout_rows(
     for (host, node, mut scroll, mut input) in &mut lists {
         let height = node.size().y * node.inverse_scale_factor();
         let Some(state) = state_for(host, &panels).filter(|s| s.identity.is_some() && height > 0.0) else { continue };
-        let capacity = viewport_capacity(height);
+        let capacity = input.visible_rows(height, state.viewport.page);
         let needed = capacity.min(state.row_count);
         let top = input.project_rows(&mut scroll, state.viewport.page);
         for (entity, owner, mut layout, is_rows) in &mut containers {
@@ -80,9 +81,7 @@ pub(super) fn layout_rows(
                     commands.spawn_scene(layout::row(*host, slot)).insert(ChildOf(entity));
                 }
             } else {
-                // 末页保留不足一行的余高，使最后一条通道能完整滚入视口。
-                let padding = (height - capacity as f32 * ROW_HEIGHT).max(0.0);
-                let total = px(state.row_count as f32 * ROW_HEIGHT + padding);
+                let total = px(input.content_height(height));
                 if layout.height != total { layout.height = total; }
             }
         }
@@ -178,6 +177,15 @@ pub(super) fn ruler_tick(view: Viewport, fps: u32, index: usize) -> Option<(f32,
     show.then(|| (frame, ((frame - start) / span).clamp(0.0, 1.0)))
 }
 
+fn tick_for(host: Host, state: &PanelState, index: usize) -> Option<(f32, f32)> {
+    if host == Host::Cinematic {
+        let ratio = index as f32 / 8.0;
+        Some((state.viewport.start + state.viewport.span * ratio, ratio))
+    } else {
+        ruler_tick(state.viewport, state.fps, index)
+    }
+}
+
 pub(super) fn labels(
     panels: Query<(&Host, &PanelState)>, locale: Option<Res<EditorLocale>>,
     mut labels: Query<(&Host, &Caption, &mut Text, &mut TextColor)>,
@@ -185,13 +193,20 @@ pub(super) fn labels(
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (host, label, mut text, mut color) in &mut labels {
         let Some(state) = state_for(host, &panels).filter(|state| state.identity.is_some()) else { continue };
+        let seconds = *host == Host::Cinematic;
         let value: Cow<'_, str> = match *label {
+            Caption::Action(Action::PreviousKey) if seconds => locale.editor_label("上一项").into(),
+            Caption::Action(Action::NextKey) if seconds => locale.editor_label("下一项").into(),
             Caption::Action(action) => action_label(action, state, locale),
+            Caption::Time if seconds => format!("{:.2} / {:.2} {}", state.position, state.duration,
+                locale.editor_label("秒")).into(),
             Caption::Time => format!("{:.0} / {:.0} {}", state.position * state.fps as f32,
                 state.duration * state.fps as f32, locale.editor_label("帧")).into(),
-            Caption::Heading => locale.editor_label("通道 / 关键帧").into(),
-            Caption::Tick(index) => ruler_tick(state.viewport, state.fps, index)
-                .map_or(Cow::Borrowed(""), |(frame, _)| format!("{frame:.0}").into()),
+            Caption::Heading => locale.editor_label(if seconds { "轨道 / 秒" } else { "通道 / 关键帧" }).into(),
+            Caption::Tick(index) => tick_for(*host, state, index).map_or(Cow::Borrowed(""), |(time, _)| {
+                let precision = if !seconds { 0 } else if state.viewport.span < 0.8 { 2 } else { 1 };
+                format!("{time:.precision$}").into()
+            }),
             Caption::Row(slot, disclosure) => state.rows.get(slot).map_or("", |row| {
                 if disclosure { row.expanded.map_or("", disclosure_text) } else { &row.label }
             }).into(),
@@ -219,7 +234,7 @@ pub(super) fn lanes(
             }
         }
         let ratio = |seconds: f32| (seconds - state.viewport.start) / state.viewport.span;
-        let tick_ratios = TICKS.map(|index| ruler_tick(state.viewport, state.fps, index).map(|(_, x)| x));
+        let tick_ratios = TICKS.map(|index| tick_for(*host, state, index).map(|(_, x)| x));
         let playhead = ratio(state.position);
         for (owner, mut node, row, selection, tick, guide, icon, section) in &mut geometry {
             if owner != host { continue; }
@@ -227,6 +242,9 @@ pub(super) fn lanes(
                 show(&mut node, state.identity.is_some());
             } else if let Some(Row(slot)) = row {
                 show(&mut node, state.identity.is_some() && *slot < state.rows.len());
+                let first = *slot == 0 && state.viewport.page == 0;
+                let height = px(ROW_HEIGHT + if first { host.first_row_extra() } else { 0.0 });
+                if node.height != height { node.height = height; }
             } else if let Some(SelectionBox(slot)) = selection {
                 let area = drag.area.filter(|&(from, to, _, _)| (from.min(to)..=from.max(to)).contains(slot));
                 show(&mut node, area.is_some());
@@ -271,13 +289,19 @@ pub(super) fn lanes(
 struct Sample { index: usize, width: f32 }
 
 #[derive(Default)]
-pub(super) struct KeyWindow { samples: Vec<Sample> }
+pub(super) struct KeyWindow { samples: Vec<Sample>, width: f32 }
 
 impl KeyWindow {
     fn sample(&mut self, keys: &dyn PanelKeys, view: Viewport, width: f32) {
+        self.width = width;
         self.samples.clear();
-        let bins = ((width / KEY_WIDTH) as usize).clamp(1, KEY_SLOTS);
         let range = keys.visible(view.start, view.start + view.span);
+        // 横向缩放后，跨过视口左边缘的持续条仍有一个可见槽。
+        if let Some(index) = keys.overlapping(view.start).filter(|index| *index < range.start) {
+            self.samples.push(Sample { index, width: KEY_WIDTH });
+        }
+        let bins = ((width / KEY_WIDTH) as usize).clamp(1, KEY_SLOTS - self.samples.len());
+        let preferred = keys.preferred();
         let mut index = range.start;
         let mut first = (index < range.end).then(|| keys.time(index));
         for bin in 0..bins {
@@ -290,7 +314,9 @@ impl KeyWindow {
                     keys.partition(edge, false).min(range.end)
                 } else { index + 1 };
             let clustered = next > index + 1;
-            let representative = if index != range.start && next == range.end { next - 1 } else { index };
+            let representative = preferred.filter(|preferred| (index..next).contains(preferred)).unwrap_or_else(|| {
+                if index != range.start && next == range.end { next - 1 } else { index }
+            });
             self.samples.push(Sample { index: representative, width: if clustered { 5.0 } else { KEY_WIDTH } });
             index = next;
             first = (index < range.end).then(|| keys.time(index));
@@ -300,7 +326,8 @@ impl KeyWindow {
 
 pub(super) fn markers(
     panels: Query<(&Host, &PanelState, &DragPreview)>, lanes: Query<(&Host, &Lane, &ComputedNode)>,
-    mut markers: Query<(&Host, &mut Marker, &mut Node, &Children)>, mut colors: Query<&mut BackgroundColor>,
+    mut markers: Query<(&Host, &mut Marker, &mut Node, &Children)>,
+    mut visuals: Query<(&mut Node, &mut BackgroundColor, Option<&mut Text>), (With<MarkerVisual>, Without<Marker>)>,
     mut windows: Local<Vec<KeyWindow>>,
 ) {
     for (host, state, drag) in &panels {
@@ -320,19 +347,57 @@ pub(super) fn markers(
             let window = windows[..state.rows.len()].get(marker.row);
             let sample = window.and_then(|w| w.samples.get(marker.slot));
             let index = sample.map(|sample| sample.index);
-            let keys = state.rows.get(marker.row).and_then(|row| row.keys.as_ref());
-            let key = keys.zip(index).map(|(keys, index)| (keys.time(index), keys.selected(index)));
-            let time = key.map(|(time, _)| time);
-            if marker.index != index || marker.time != time { marker.index = index; marker.time = time; }
-            show(&mut node, key.is_some() && state.identity.is_some());
-            if let (Some((time, selected)), Some(sample)) = (key, sample) {
-                let width = sample.width;
-                let position = time + if selected { drag.delta } else { 0.0 };
-                // 菱形按中心定位，边界键和播放头不会再错开半个标记宽。
-                let left = percent(((position - view.start) / view.span).clamp(0.0, 1.0) * 100.0);
-                if node.left != left { node.left = left; }
-                if node.width != px(width) { node.width = px(width); node.margin.left = px(-width / 2.0); }
-                if let Some(mut color) = children.first().and_then(|id| colors.get_mut(*id).ok()) {
+            let row = state.rows.get(marker.row);
+            let keys = row.and_then(|row| row.keys.as_ref());
+            let time = keys.zip(index).map(|(keys, index)| keys.time(index));
+            let row_id = row.map(|row| row.id);
+            if marker.index != index || marker.time != time || marker.row_id != row_id {
+                marker.index = index;
+                marker.time = time;
+                marker.row_id = row_id;
+            }
+            show(&mut node, time.is_some() && state.identity.is_some());
+            let (Some(keys), Some(time), Some(window), Some(Sample { index, width })) = (keys, time, window, sample.copied())
+            else { continue };
+            let selected = keys.selected(index);
+            let style = keys.style(index);
+            let width = style.as_ref().map_or(width, |style| style.width).min(window.width);
+            let position = keys.preview_time(index).unwrap_or(time + if selected { drag.delta } else { 0.0 });
+            let ratio = (position - view.start) / view.span;
+            let start = ratio * window.width;
+            let span = (keys.end(index) - time) / view.span * window.width;
+            let (left, width, margin) = if span > 0.0 {
+                let left = start.clamp(0.0, window.width - width);
+                (left / window.width, (start + span - left).clamp(width, window.width - left), 0.0)
+            } else {
+                // 标签完整留在轨道内，普通菱形继续以真实帧位为中心。
+                let left = if style.is_some() {
+                    start.clamp(width / 2.0, window.width - width / 2.0) / window.width
+                } else {
+                    ratio.clamp(0.0, 1.0)
+                };
+                (left, width, -width / 2.0)
+            };
+            let left = percent(left * 100.0);
+            if node.left != left { node.left = left; }
+            if node.width != px(width) { node.width = px(width); }
+            if node.margin.left != px(margin) { node.margin.left = px(margin); }
+            if *host == Host::Cinematic {
+                // 只有镜头缩略图可以跨出标记，其他轨道的名称随区间裁剪。
+                let camera = state.viewport.page == 0 && marker.row == 0;
+                let overflow = if camera { Overflow::visible() } else { Overflow::clip() };
+                if node.overflow != overflow { node.overflow = overflow; }
+            }
+            for child in children.iter() {
+                let Ok((mut glyph, mut color, label)) = visuals.get_mut(child) else { continue; };
+                if let Some(mut label) = label {
+                    show(&mut glyph, style.is_some());
+                    if let Some(style) = &style {
+                        color.set_if_neq(BackgroundColor(if selected { timeline::ACCENT } else { style.color }));
+                        if label.0 != style.label.as_ref() { label.0 = style.label.as_ref().into(); }
+                    }
+                } else {
+                    show(&mut glyph, style.is_none());
                     color.set_if_neq(BackgroundColor(if selected { timeline::ACCENT } else { timeline::TEXT }));
                 }
             }

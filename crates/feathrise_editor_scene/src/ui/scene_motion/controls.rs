@@ -146,7 +146,8 @@ pub(in crate::ui) fn workbench() -> impl Scene {
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update, (spawn_fields, preview::apply, sync).chain()
         .after(crate::viewport::placement_move::handle_placement_move)
-        .after(crate::ui::asset_preview::documents::cinematic::apply_preview)
+        // 接管同一个渲染根前，让场景时间轴先归还原姿态。
+        .before(crate::ui::asset_preview::documents::cinematic::apply_preview)
         .in_set(crate::SceneEditorSystemSet::Presentation));
 }
 

@@ -5,6 +5,7 @@ mod drag;
 mod model;
 mod policy;
 mod preview;
+mod scene_animation;
 mod thumbnails;
 #[cfg(test)]
 mod tests;
@@ -133,10 +134,10 @@ impl Studio {
                 at: self.cursor.to_string(),
                 ..default()
             };
-            self.draft.kind = if lane == Lane::Dialogue {
-                Kind::Subtitle
-            } else {
-                Kind::Pose
+            self.draft.kind = match lane {
+                Lane::Animation => Kind::SceneAnimation,
+                Lane::Dialogue => Kind::Subtitle,
+                _ => Kind::Pose,
             };
             if lane != Lane::Actor {
                 self.draft.form.target.clear();
@@ -373,6 +374,7 @@ fn sync(
 }
 pub(super) fn install(app: &mut App) {
     use crate::SceneEditorSystemSet;
+    use feathrise_editor_ui::animation_timeline::TimelineViewInputSet;
     app.init_resource::<Studio>()
         .init_resource::<feathrise_editor_core::animation_timeline::DockLayout>()
         .add_message::<PickCinematicClip>()
@@ -380,13 +382,16 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, controls::capture_input
             .after(bevy::text::apply_text_edits)
             .before(SceneEditorSystemSet::Input))
+        .add_systems(Update, drag::prepare
+            .in_set(TimelineViewInputSet::Prepare)
+            .in_set(SceneEditorSystemSet::Input))
         .add_systems(
             Update,
             (
-                drag::drag,
+                drag::apply.in_set(TimelineViewInputSet::Apply),
                 controls::input,
                 controls::picker,
-                controls::seek,
+                scene_animation::picker,
             )
                 .chain()
                 .before(super::interaction::actions)
@@ -399,7 +404,7 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (view::mount, view::display, view::form, policy::display, view::markers, drag::display)
+            (view::mount, view::display, view::form, policy::display)
                 .chain()
                 .after(super::presentation::sync)
                 .in_set(SceneEditorSystemSet::Presentation),

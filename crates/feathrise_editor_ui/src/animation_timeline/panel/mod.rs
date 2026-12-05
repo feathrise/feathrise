@@ -1,4 +1,4 @@
-//! 场景摆放和 GLB 骨骼共用的完整动画面板。宿主提供当前页的轨道视图，接收带片段身份的编辑命令。
+//! 场景摆放、GLB 骨骼和剧情演出共用的时间轴。宿主提供轨道视图并接收带文档身份的编辑命令。
 
 mod input;
 mod layout;
@@ -9,21 +9,40 @@ pub use layout::panel;
 
 use bevy::prelude::*;
 use feathrise_editor_core::{EditorShortcutAction, animation_timeline::Viewport};
-use std::{ops::Range, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 use super::icons::Icon;
 
-/// 相同面板可挂在场景工作区和模型工作区。选区、历史和保存目标都属于各自的文档。
+/// 三个宿主共用面板。选区、历史和保存目标都属于各自的文档。
 #[derive(Component, Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Host { Scene, Glb }
+pub enum Host { Scene, Glb, Cinematic }
+
+impl Host {
+    fn first_row_extra(self) -> f32 {
+        if self == Self::Cinematic { 29.0 } else { 0.0 }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RowId { Group(usize), Track(usize) }
+
+/// 持续条和命令仍通过同一个标记池显示。标签可以直接借用宿主的素材名称。
+pub struct KeyStyle<'a> {
+    pub label: Cow<'a, str>,
+    pub color: Color,
+    pub width: f32,
+}
 
 /// 原轨道的有序只读视图。二分命中访问真实键；分配给显示的菱形只与视口宽度有关。
 pub trait PanelKeys: Send + Sync + 'static {
     fn len(&self) -> usize;
     fn time(&self, index: usize) -> f32;
     fn selected(&self, index: usize) -> bool;
+
+    fn end(&self, index: usize) -> f32 { self.time(index) }
+    fn overlapping(&self, _time: f32) -> Option<usize> { None }
+    fn preferred(&self) -> Option<usize> { None }
+    fn style(&self, _index: usize) -> Option<KeyStyle<'_>> { None }
+    fn preview_time(&self, _index: usize) -> Option<f32> { None }
 
     fn is_empty(&self) -> bool { self.len() == 0 }
 
@@ -61,10 +80,14 @@ pub fn step_to_key<'a, Id, T: 'a>(
             else { keys.partition_point(|key| time_of(key) < position).checked_sub(1)? };
         Some((id, index, time_of(keys.get(index)?)))
     }).min_by(|a, b| if forward { a.2.total_cmp(&b.2) } else { b.2.total_cmp(&a.2) })?;
-    if !(viewport.start..=viewport.start + viewport.span).contains(&target.2) {
-        viewport.start = (target.2 - viewport.span * 0.5).max(0.0);
-    }
+    reveal_time(viewport, target.2);
     Some(target)
+}
+
+pub fn reveal_time(viewport: &mut Viewport, time: f32) {
+    if !(viewport.start..=viewport.start + viewport.span).contains(&time) {
+        viewport.start = (time - viewport.span * 0.5).max(0.0);
+    }
 }
 
 #[derive(Clone)]
@@ -111,6 +134,7 @@ pub enum Command {
     SelectRow { row: RowId, disclosure: bool, additive: bool },
     PickKey { row: RowId, index: usize, time: f32, additive: bool },
     SelectRange { rows: Vec<RowId>, start: f32, end: f32, additive: bool },
+    PreviewMove(Option<f32>),
     MoveKeys(f32),
     SetViewport(Viewport),
 }
@@ -217,6 +241,7 @@ pub struct RowButton {
 #[derive(Component, Clone, Copy)]
 pub struct Marker {
     pub row: usize,
+    pub row_id: Option<RowId>,
     pub slot: usize,
     pub index: Option<usize>,
     pub time: Option<f32>,
@@ -228,6 +253,10 @@ struct Target { identity: Option<u64>, row: Option<RowId> }
 
 #[derive(Component, Default)]
 struct DragPreview { delta: f32, area: Option<(usize, usize, f32, f32)>, holding: bool }
+
+/// 分镜等宿主内容使用已布局且更新过绑定的公共标记。
+#[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PanelPresentation;
 
 pub(super) fn install(app: &mut App) {
     use feathrise_editor_core::SceneEditorSystemSet;
@@ -243,5 +272,5 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, (
             presentation::layout_rows,
             (presentation::controls, presentation::labels, presentation::lanes, presentation::markers),
-        ).chain().after(TimelineViewInputSet::Apply));
+        ).chain().after(TimelineViewInputSet::Apply).in_set(PanelPresentation));
 }

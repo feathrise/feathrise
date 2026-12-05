@@ -1,4 +1,4 @@
-//! 从真实键列命中与按像素抽样是两件事。两个入口必须使用相同的帧位、选择及显示规则。
+//! 核对共享面板的真实键命中、像素抽样和各宿主的标记投影。
 
 use super::*;
 
@@ -83,8 +83,8 @@ fn both_hosts_change_marker_width_only_when_density_changes() {
         let lane = app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {
             size: Vec2::new(400.0, 24.0), inverse_scale_factor: 1.0, ..default()
         })).id();
-        let marker = app.world_mut().spawn((host, Marker { row: 0, slot: 0, time: None, index: None },
-            Node::default(), children![BackgroundColor::default()])).id();
+        let marker = app.world_mut().spawn((host, Marker { row: 0, row_id: None, slot: 0, time: None, index: None },
+            Node::default(), children![(super::super::MarkerVisual, Node::default(), BackgroundColor::default())])).id();
         tracks.push((lane, marker));
     }
     let geometry = |app: &App, id: Entity| {
@@ -123,7 +123,8 @@ fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
         size: Vec2::new(140.0, 24.0), inverse_scale_factor: 1.0, ..default()
     }));
     let markers: Vec<_> = (0..4).map(|slot| app.world_mut().spawn((host,
-        Marker { row: 0, slot, index: None, time: None }, Node::default(), children![BackgroundColor::default()]
+        Marker { row: 0, row_id: None, slot, index: None, time: None }, Node::default(),
+        children![(super::super::MarkerVisual, Node::default(), BackgroundColor::default())]
     )).id()).collect();
     app.update();
     let times: Vec<_> = markers.iter().map(|&id| app.world().get::<Marker>(id).unwrap().time).collect();
@@ -131,4 +132,60 @@ fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
     // 首末键的中心与帧尺共用百分比位置，密集键也不会向轨道内偏移半宽。
     assert_eq!(app.world().get::<Node>(markers[0]).unwrap().left, percent(0));
     assert_eq!(app.world().get::<Node>(markers[2]).unwrap().left, percent(100));
+}
+
+#[test]
+fn cinematic_span_clips_at_the_viewport_and_reuses_the_slot_for_a_diamond() {
+    use super::super::MarkerVisual;
+
+    struct Clip;
+    impl PanelKeys for Clip {
+        fn len(&self) -> usize { 1 }
+        fn time(&self, _: usize) -> f32 { 0.5 }
+        fn end(&self, _: usize) -> f32 { 2.0 }
+        fn selected(&self, _: usize) -> bool { false }
+        fn overlapping(&self, time: f32) -> Option<usize> { (0.5..2.0).contains(&time).then_some(0) }
+        fn style(&self, _: usize) -> Option<KeyStyle<'_>> {
+            Some(KeyStyle { label: "播放".into(), color: Color::WHITE, width: 14.0 })
+        }
+    }
+
+    let mut app = App::new();
+    app.add_systems(Update, presentation::markers);
+    let host = Host::Cinematic;
+    let panel = app.world_mut().spawn((host, PanelState {
+        identity: Some(1), viewport: Viewport { start: 1.0, span: 2.0, page: 0, page_size: 1 },
+        rows: vec![PanelRow { id: RowId::Track(4), label: String::new(), selected: false, selectable: true,
+            expanded: None, keys: Some(Arc::new(Clip)) }], ..default()
+    })).id();
+    app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {
+        size: Vec2::new(140.0, 24.0), inverse_scale_factor: 1.0, ..default()
+    }));
+    let marker = app.world_mut().spawn((host, Marker { row: 0, row_id: None, slot: 0, index: None, time: None },
+        Node::default(), children![
+            (MarkerVisual, Node::default(), BackgroundColor::default()),
+            (MarkerVisual, Node::default(), BackgroundColor::default(), Text::default()),
+        ])).id();
+    let children = app.world().get::<Children>(marker).unwrap();
+    let (diamond, label) = (children[0], children[1]);
+
+    app.update();
+    let world = app.world();
+    assert_eq!(world.get::<Marker>(marker).unwrap().row_id, Some(RowId::Track(4)));
+    assert_eq!(world.get::<Node>(marker).unwrap().left, percent(0));
+    assert_eq!(world.get::<Node>(marker).unwrap().width, px(70));
+    assert_eq!(world.get::<Node>(diamond).unwrap().display, Display::None);
+    assert_eq!(world.get::<Text>(label).unwrap().0, "播放");
+    assert_eq!(world.get::<Node>(label).unwrap().display, Display::Flex);
+
+    let mut state = app.world_mut().get_mut::<PanelState>(panel).unwrap();
+    state.rows[0].id = RowId::Track(2);
+    state.rows[0].keys = Some(Arc::new(Times(vec![1.0])));
+    app.update();
+    let world = app.world();
+    assert_eq!(world.get::<Marker>(marker).unwrap().row_id, Some(RowId::Track(2)));
+    assert_eq!(world.get::<Node>(marker).unwrap().left, percent(0));
+    assert_eq!(world.get::<Node>(marker).unwrap().margin.left, px(-7));
+    assert_eq!(world.get::<Node>(diamond).unwrap().display, Display::Flex);
+    assert_eq!(world.get::<Node>(label).unwrap().display, Display::None);
 }

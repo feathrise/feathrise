@@ -1,4 +1,4 @@
-//! 两个宿主共用的动画面板布局。文档专属的片段设置、姿势工具与属性通过三个插槽挂载。
+//! 三个宿主共用时间轴布局，文档专有控件由插槽挂载。
 
 use bevy::{prelude::*, text::FontSourceTemplate, ui::FocusPolicy};
 use feathrise_editor_core::{FONT_PATH, animation_timeline::ROW_HEIGHT, editor_font_template};
@@ -65,10 +65,22 @@ fn tool_row() -> Node {
 
 fn playbar(host: Host) -> impl Scene {
     use Action::*;
-    bsn! { ~{host} ClipSection Playbar ~{tool_row()}
+    let cinematic = host == Host::Cinematic;
+    let (transport, options): (&[Action], &[Action]) = if cinematic {
+        (&[Play, PreviousKey, NextKey], &[Fit, ZoomIn, ZoomOut])
+    } else {
+        (&[First, PreviousFrame, Play, NextFrame, Last], &[PlaybackMode, Fps, Speed])
+    };
+    let mut row = tool_row();
+    if cinematic {
+        // 演出标题与常用操作同排折行，保留带分镜缩略图的首轨高度。
+        row.width = Val::Auto;
+        row.max_width = percent(100);
+    }
+    bsn! { ~{host} ClipSection Playbar ~{row}
         Children [
-            @button_group(host, &[First, PreviousFrame, Play, NextFrame, Last], false)--
-            @button_group(host, &[PlaybackMode, Fps, Speed], true)
+            @button_group(host, transport, cinematic)--
+            @button_group(host, options, !cinematic)
         ] }
 }
 
@@ -104,8 +116,8 @@ pub(super) fn row(host: Host, slot: usize) -> impl Scene {
         BackgroundColor(Color::srgba(0.3, 0.65, 0.95, 0.2)) BorderColor::all(Color::srgb(0.3, 0.65, 0.95)) };
     let mut contents: Vec<Box<dyn Scene>> = vec![Box::new(selection)];
     contents.extend((0..timeline::KEY_SLOTS).map(|key| {
-        Box::new(bsn! { ~{host} ~{Marker { row: slot, slot: key, index: None, time: None }}
-            @timeline::key_marker() }) as Box<dyn Scene>
+        Box::new(bsn! { ~{host} ~{Marker { row: slot, row_id: None, slot: key, index: None, time: None }}
+            @timeline::key_marker_scene(host == Host::Cinematic) }) as Box<dyn Scene>
     }));
     bsn! { ~{host} ~{Row(slot)} @timeline::channel_row_shell()
         Children [@timeline::channel_caption_controls(row_button(host, slot, true), row_button(host, slot, false))--
@@ -124,10 +136,18 @@ fn grid(host: Host) -> impl Scene {
 }
 
 pub fn panel(host: Host, header: impl Scene, tools: impl Scene, footer: impl Scene) -> impl Scene {
+    let mut sections: Vec<Box<dyn Scene>> = if host == Host::Cinematic {
+        vec![Box::new(bsn! { ~{tool_row()} Children [@header-- @playbar(host)-- @tools] })]
+    } else {
+        vec![Box::new(header), Box::new(playbar(host)), Box::new(tools)]
+    };
+    sections.push(Box::new(grid(host)));
+    if host != Host::Cinematic { sections.push(Box::new(operations(host))); }
+    sections.push(Box::new(footer));
     bsn! { ~{host} PanelState::default() ~{timeline::TimelineViewRoot}
         Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
             flex_direction: FlexDirection::Column, row_gap: px(5), padding: UiRect::all(px(7)),
             border: px(1), border_radius: BorderRadius::all(px(4)) }
         BackgroundColor(timeline::PANEL_BG) BorderColor::all(timeline::GRID)
-        Children [@header-- @playbar(host)-- @tools-- @grid(host)-- @operations(host)-- @footer] }
+        Children [{sections}] }
 }

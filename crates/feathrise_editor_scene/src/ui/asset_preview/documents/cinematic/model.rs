@@ -1,28 +1,42 @@
 //! 演出轨道的可见索引、表单与编辑。解析、全量排序与序列化仅在后台执行。
 use bevy::math::{EulerRot, Quat};
-use feathrise_cinematic::{CameraKey, Cinematic, Clip, DialogueCue, MotionTrack, Pose, PoseKey};
+use feathrise_cinematic::{
+    CameraKey, Cinematic, Clip, DialogueCue, MotionTrack, Pose, PoseKey, PreparedSceneAnimationTrack,
+    SceneAnimationAction, SceneAnimationCue, SceneAnimationTrack,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum Lane {
     #[default]
     Camera,
+    Animation,
     Actor,
     Object,
     Dialogue,
 }
-pub(super) const LANES: [Lane; 4] = [Lane::Camera, Lane::Actor, Lane::Object, Lane::Dialogue];
+pub(super) const LANES: [Lane; 5] = [
+    Lane::Camera, Lane::Animation, Lane::Actor, Lane::Object, Lane::Dialogue,
+];
 impl Lane {
     pub fn index(self) -> usize {
         self as usize
     }
     pub fn label(self) -> &'static str {
-        ["镜头", "角色", "物件", "对白"][self.index()]
+        ["镜头", "场景动画", "角色", "物件", "对白"][self.index()]
+    }
+}
+pub(super) fn scene_animation_action_label(action: SceneAnimationAction) -> &'static str {
+    match action {
+        SceneAnimationAction::Play => "播放",
+        SceneAnimationAction::Pause => "暂停",
+        SceneAnimationAction::Resume => "继续",
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Camera(usize),
+    SceneAnimation(usize, usize),
     Pose(Lane, usize, usize),
     Clip(Lane, usize, usize),
     Dialogue(usize),
@@ -31,6 +45,7 @@ impl Item {
     fn lane(self) -> Lane {
         match self {
             Self::Camera(_) => Lane::Camera,
+            Self::SceneAnimation(..) => Lane::Animation,
             Self::Pose(lane, ..) | Self::Clip(lane, ..) => lane,
             Self::Dialogue(_) => Lane::Dialogue,
         }
@@ -40,6 +55,7 @@ impl Item {
 pub(super) enum Kind {
     #[default]
     Pose,
+    SceneAnimation,
     Clip,
     Subtitle,
     Yarn,
@@ -50,23 +66,41 @@ pub(super) struct Marker {
     pub end: f32,
     pub item: Item,
 }
+
+pub(super) struct SceneAnimationBand {
+    pub cue: usize,
+    pub end: f32,
+}
+
 pub(super) struct Timeline {
     pub film: Cinematic,
     pub bytes: Arc<Vec<u8>>,
-    pub lanes: [Vec<Marker>; 4],
+    pub lanes: [Vec<Marker>; LANES.len()],
+    pub interval_ends: [Vec<f32>; LANES.len()],
+    pub scene_animation: Vec<PreparedSceneAnimationTrack>,
+    pub scene_animation_bands: Vec<Vec<SceneAnimationBand>>,
 }
 pub(super) fn decode(source: &str) -> Result<Cinematic, String> {
     Cinematic::from_slice(source.as_bytes())
 }
 impl Timeline {
     pub fn new(film: Cinematic, bytes: Arc<Vec<u8>>) -> Self {
-        let mut lanes: [Vec<Marker>; 4] = Default::default();
+        let mut lanes: [Vec<Marker>; LANES.len()] = Default::default();
         for (i, k) in film.camera.iter().enumerate() {
-            lanes[0].push(Marker {
+            lanes[Lane::Camera.index()].push(Marker {
                 at: k.time,
                 end: k.time,
                 item: Item::Camera(i),
             });
+        }
+        for (i, track) in film.scene_animations.iter().enumerate() {
+            for (j, cue) in track.cues.iter().enumerate() {
+                lanes[Lane::Animation.index()].push(Marker {
+                    at: cue.time,
+                    end: cue.time,
+                    item: Item::SceneAnimation(i, j),
+                });
+            }
         }
         for (lane, tracks) in [(Lane::Actor, &film.actors), (Lane::Object, &film.objects)] {
             for (i, track) in tracks.iter().enumerate() {
@@ -87,7 +121,7 @@ impl Timeline {
             }
         }
         for (i, k) in film.dialogue.iter().enumerate() {
-            lanes[3].push(Marker {
+            lanes[Lane::Dialogue.index()].push(Marker {
                 at: k.time,
                 end: k.time + k.duration,
                 item: Item::Dialogue(i),
@@ -96,12 +130,36 @@ impl Timeline {
         for lane in &mut lanes {
             lane.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
-        Self { film, lanes, bytes }
+        // 持续片段可能从可视范围左侧开始，公共时间轴用累计末端在有序索引中定位。
+        let interval_ends = std::array::from_fn(|index| {
+            lanes[index].iter().scan(0.0_f32, |end, marker| {
+                *end = end.max(marker.end);
+                Some(*end)
+            }).collect()
+        });
+        let (scene_animation, scene_animation_bands) = film.scene_animations.iter().map(|track| {
+            let prepared = track.prepare();
+            let mut bands: Vec<SceneAnimationBand> = Vec::new();
+            let mut previous = None;
+            // 直接使用运行时采样的播放状态和激活时刻，重复暂停等无效动作不截断区间。
+            for (index, cue) in track.cues.iter().enumerate() {
+                let state = prepared.sample(cue.time).map(|sample| (sample.playing, sample.activated_at));
+                if state == previous { continue; }
+                if let Some(last) = bands.last_mut() { last.end = cue.time; }
+                if state.is_some() { bands.push(SceneAnimationBand { cue: index, end: film.duration }); }
+                previous = state;
+            }
+            (prepared, bands)
+        }).unzip();
+        Self { film, lanes, interval_ends, bytes, scene_animation, scene_animation_bands }
     }
     /// 标签由当前固定槽读取，成千上万的关键帧不重复保存同一目标名或字幕文本。
     pub fn label(&self, item: Item) -> std::borrow::Cow<'_, str> {
         match item {
             Item::Camera(i) => format!("机位 {}", i + 1).into(),
+            Item::SceneAnimation(i, j) => {
+                scene_animation_action_label(self.film.scene_animations[i].cues[j].action).into()
+            }
             Item::Pose(l, i, _) => tracks(&self.film, l)[i].target.as_str().into(),
             Item::Clip(l, i, j) => tracks(&self.film, l)[i].clips[j].name.as_str().into(),
             Item::Dialogue(i) => {
@@ -129,6 +187,7 @@ pub(super) struct Form {
     pub fov: String,
     pub smooth: bool,
     pub wait: bool,
+    pub scene_action: SceneAnimationAction,
 }
 impl Default for Form {
     fn default() -> Self {
@@ -144,6 +203,7 @@ impl Default for Form {
             fov: "60".into(),
             smooth: true,
             wait: false,
+            scene_action: SceneAnimationAction::default(),
         }
     }
 }
@@ -170,6 +230,10 @@ fn show(v: [f32; 3]) -> String {
     format!("{}, {}, {}", v[0], v[1], v[2])
 }
 impl Form {
+    pub fn bind_scene_animation(&mut self, track: &SceneAnimationTrack) {
+        self.target.clone_from(&track.clip_id);
+        self.instance = track.instance.clone().unwrap_or_default();
+    }
     pub fn with_pose(&mut self, pose: &Pose) {
         let (x, y, z) = Quat::from_array(pose.rotation).to_euler(EulerRot::XYZ);
         self.rotation = show([x.to_degrees(), y.to_degrees(), z.to_degrees()]);
@@ -194,6 +258,13 @@ impl Form {
                 form.fov = k.fov_y_degrees.to_string();
                 form.smooth = k.smooth;
                 Kind::Pose
+            }
+            Item::SceneAnimation(i, j) => {
+                let track = &f.scene_animations[i];
+                form.bind_scene_animation(track);
+                form.at = track.cues[j].time.to_string();
+                form.scene_action = track.cues[j].action;
+                Kind::SceneAnimation
             }
             Item::Pose(l, i, j) | Item::Clip(l, i, j) => {
                 let tr = &tracks(f, l)[i];
@@ -272,6 +343,12 @@ fn remove(f: &mut Cinematic, item: Item) {
         Item::Camera(i) => {
             f.camera.remove(i);
         }
+        Item::SceneAnimation(i, j) => {
+            f.scene_animations[i].cues.remove(j);
+            if f.scene_animations[i].cues.is_empty() {
+                f.scene_animations.remove(i);
+            }
+        }
         Item::Dialogue(i) => {
             f.dialogue.remove(i);
         }
@@ -288,6 +365,32 @@ fn remove(f: &mut Cinematic, item: Item) {
             }
         }
     }
+}
+fn set_scene_animation(
+    f: &mut Cinematic,
+    form: Form,
+    replace: Option<Item>,
+    time: f32,
+) -> Item {
+    let clip_id = form.target;
+    let instance = (!form.instance.is_empty()).then_some(form.instance);
+    let binding = |track: &SceneAnimationTrack| track.clip_id == clip_id && track.instance == instance;
+    if let Some(item @ Item::SceneAnimation(track, cue)) = replace {
+        // 修改同一片段上的最后一个键时仍保留轨道次序。
+        if binding(&f.scene_animations[track]) {
+            f.scene_animations[track].cues.remove(cue);
+        } else {
+            remove(f, item);
+        }
+    }
+    let index = f.scene_animations.iter().position(binding).unwrap_or_else(|| {
+        f.scene_animations.push(SceneAnimationTrack { clip_id, instance, cues: Vec::new() });
+        f.scene_animations.len() - 1
+    });
+    let cues = &mut f.scene_animations[index].cues;
+    let point = cues.partition_point(|cue| cue.time < time);
+    cues.insert(point, SceneAnimationCue { time, action: form.scene_action });
+    Item::SceneAnimation(index, point)
 }
 // 原文档的键已按时间排序。重插只移动一个键，并保留同一时刻对白间的原有顺序。
 fn move_key<T>(keys: &mut Vec<T>, index: usize, time: f32, at: impl Fn(&mut T) -> &mut f32) -> usize {
@@ -310,6 +413,9 @@ impl Edit {
             }
             Self::Move { item, time } => Some(match item {
                 Item::Camera(i) => Item::Camera(move_key(&mut f.camera, i, time, |k| &mut k.time)),
+                Item::SceneAnimation(i, j) => Item::SceneAnimation(
+                    i, move_key(&mut f.scene_animations[i].cues, j, time, |cue| &mut cue.time),
+                ),
                 Item::Dialogue(i) => Item::Dialogue(move_key(&mut f.dialogue, i, time, |k| &mut k.time)),
                 Item::Pose(l, i, j) => {
                     let v = &mut tracks_mut(f, l)[i].keys;
@@ -341,7 +447,7 @@ impl Edit {
                 replace,
                 camera,
             } => {
-                if let Some(item) = replace {
+                if lane != Lane::Animation && let Some(item) = replace {
                     remove(f, item);
                 }
                 let time = number(&form.at)?;
@@ -358,7 +464,9 @@ impl Edit {
                         };
                         f.camera.push(key);
                         f.camera.sort_by(|a, b| a.time.total_cmp(&b.time));
+                        None
                     }
+                    Lane::Animation => Some(set_scene_animation(f, form, replace, time)),
                     Lane::Actor | Lane::Object => {
                         let tracks = tracks_mut(f, lane);
                         let target = form.target.trim();
@@ -392,6 +500,7 @@ impl Edit {
                             });
                             tr.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
                         }
+                        None
                     }
                     Lane::Dialogue => {
                         let id = if form.target.trim().is_empty() {
@@ -409,9 +518,9 @@ impl Edit {
                             wait: form.wait,
                         });
                         f.dialogue.sort_by(|a, b| a.time.total_cmp(&b.time));
+                        None
                     }
                 }
-                None
             }
         };
         f.validate()?;
