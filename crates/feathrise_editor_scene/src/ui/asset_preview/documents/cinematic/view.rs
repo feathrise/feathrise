@@ -316,11 +316,12 @@ fn timeline(p: &mut ChildSpawnerCommands, h: &Handle<Font>) {
         r.spawn((Clock, Text::default(), font(h, 12.), TextColor(c::TEXT_VALUE)));
     });
     for lane in std::iter::once(None).chain(super::model::LANES.map(Some)) {
+        let camera_lane = lane == Some(Lane::Camera);
         p.spawn(Node {
             width: percent(100),
-            height: px(22),
+            height: px(if camera_lane { super::thumbnails::ROW_HEIGHT } else { 22. }),
             flex_shrink: 0.,
-            align_items: AlignItems::Center,
+            align_items: if camera_lane { AlignItems::Start } else { AlignItems::Center },
             ..default()
         })
         .with_children(|r| {
@@ -352,7 +353,7 @@ fn timeline(p: &mut ChildSpawnerCommands, h: &Handle<Font>) {
                     ));
                     if let Some(lane) = lane {
                         for slot in 0..axis::KEY_SLOTS {
-                            axis_row
+                            let mut marker = axis_row
                                 .spawn((
                                     MarkerWidget {
                                         lane,
@@ -367,22 +368,25 @@ fn timeline(p: &mut ChildSpawnerCommands, h: &Handle<Font>) {
                                         top: px(3),
                                         min_width: px(5),
                                         height: px(14),
-                                        overflow: Overflow::clip(),
+                                        overflow: if camera_lane { Overflow::visible() } else { Overflow::clip() },
                                         padding: UiRect::horizontal(px(2)),
                                         border: UiRect::right(px(1)),
                                         ..default()
                                     },
                                     BackgroundColor(c::TEXT_ACCENT),
                                     BorderColor::all(c::TRACK_BG),
-                                ))
-                                .with_child((
-                                    MarkerCaption,
-                                    Text::default(),
-                                    font(h, 9.),
-                                    TextLayout::no_wrap(),
-                                    TextColor(Color::BLACK),
-                                    Pickable::IGNORE,
                                 ));
+                            marker.with_child((
+                                MarkerCaption,
+                                Text::default(),
+                                font(h, 9.),
+                                TextLayout::no_wrap(),
+                                TextColor(Color::BLACK),
+                                Pickable::IGNORE,
+                            ));
+                            if camera_lane {
+                                marker.insert(ZIndex(0)).with_child(super::thumbnails::card());
+                            }
                         }
                     } else {
                         for i in 0..=8 {
@@ -486,7 +490,7 @@ pub(super) fn display(
 pub(super) fn field_value(s: &Studio, k: Field) -> &str {
     let f = &s.draft.form;
     match k {
-        Field::At => &f.at,
+        Field::At => s.drag_preview.as_ref().map_or(f.at.as_str(), |preview| preview.field.as_str()),
         Field::Length => &f.length,
         Field::Target => &f.target,
         Field::Instance => &f.instance,
@@ -533,6 +537,7 @@ pub(super) fn form(
     mut commands: Commands,
     mut s: ResMut<Studio>,
     mut version: Local<Option<(u64, bool, bool, bool)>>,
+    mut painted_time: Local<Option<f32>>,
     mut inputs: Query<(Entity, &Field, &mut EditableText, Has<bevy::ui::InteractionDisabled>)>,
     mut labels: Query<(&Label, &mut Text), (Without<OptionLabel>, Without<PropertyTitle>)>,
     mut rows: Query<(&FieldRow, &mut Node), Without<Action>>,
@@ -542,18 +547,16 @@ pub(super) fn form(
     mut properties: Query<&mut ScrollPosition, With<PropertiesHost>>,
 ) {
     let state = (s.form_revision, s.has_form_edits(), s.previewing, s.busy());
-    if s.timeline.is_none() || *version == Some(state) {
+    let redraw = *version != Some(state);
+    let drag_time = s.drag_preview.as_ref().map(|preview| preview.time);
+    if s.timeline.is_none() || !redraw && *painted_time == drag_time {
         return;
     }
     *version = Some(state);
-    for mut title in &mut titles {
-        let label = if s.draft.settings { "演出设置" } else { s.draft.lane.label() };
-        if title.as_str() != label {
-            title.0 = label.into();
-            if let Ok(mut scroll) = properties.single_mut() { scroll.y = 0.; }
-        }
-    }
+    *painted_time = drag_time;
     for (entity, k, mut input, disabled) in &mut inputs {
+        // 试拖仅更改时间控件的显示，需要提交的表单与基线仍由实际文档持有。
+        if !redraw && *k != Field::At { continue; }
         // 事务接收确认后的输入。等待后台回执时保持字段可见，采用或报错后恢复输入。
         if s.busy() && !disabled {
             commands.entity(entity).insert(bevy::ui::InteractionDisabled);
@@ -565,7 +568,15 @@ pub(super) fn form(
             crate::ui::text_input::replace_single_line_value(&mut input, value, None);
         }
     }
+    if !redraw { return; }
     s.rendered_form = Some(s.form_revision);
+    for mut title in &mut titles {
+        let label = if s.draft.settings { "演出设置" } else { s.draft.lane.label() };
+        if title.as_str() != label {
+            title.0 = label.into();
+            if let Ok(mut scroll) = properties.single_mut() { scroll.y = 0.; }
+        }
+    }
     for (row, mut n) in &mut rows {
         n.display = if label(row.0, &s).is_some() {
             Display::Flex
@@ -613,6 +624,10 @@ pub(super) fn form(
         **text = format!("{l} {}", if v { "✓" } else { "–" });
     }
 }
+pub(super) fn marker_left(time: f32, duration: f32) -> Val {
+    percent((100. * time / duration.max(f32::EPSILON)).min(99.))
+}
+
 pub(super) fn markers(
     s: Res<Studio>,
     mut markers: Query<
@@ -654,7 +669,18 @@ pub(super) fn markers(
         let i = if m.len() <= axis::KEY_SLOTS {
             w.slot
         } else {
-            m.partition_point(|k| k.at < total * (w.slot as f32 / axis::KEY_SLOTS as f32))
+            let start = total * (w.slot as f32 / axis::KEY_SLOTS as f32);
+            let end = total * ((w.slot + 1) as f32 / axis::KEY_SLOTS as f32);
+            let selected = s.draft.selected_marker;
+            // 镜头密集时保留公共行池，上一项／下一项选中的机位进入所属槽并显示该机位的分镜。
+            if w.lane == Lane::Camera && m.get(selected).is_some_and(|marker| {
+                s.draft.selection == Some(marker.item) && marker.at >= start
+                    && (marker.at < end || w.slot + 1 == axis::KEY_SLOTS)
+            }) {
+                selected
+            } else {
+                m.partition_point(|k| k.at < start)
+            }
         };
         let marker = m.get(i).filter(|v| {
             m.len() <= axis::KEY_SLOTS
@@ -676,7 +702,7 @@ pub(super) fn markers(
             }
             w.index = i;
             n.display = Display::Flex;
-            n.left = percent((100. * v.at / total).min(99.));
+            n.left = marker_left(v.at, total);
             n.width = if v.end > v.at {
                 percent(100. * (v.end - v.at) / total)
             } else {

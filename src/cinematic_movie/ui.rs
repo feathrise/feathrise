@@ -8,6 +8,7 @@ use bevy::{
     input_focus::{InputFocus, tab_navigation::TabIndex},
     text::EditableText,
     ui::{FocusPolicy, RelativeCursorPosition},
+    window::{PrimaryWindow, RawHandleWrapper},
 };
 use feathrise_editor_scene::workbench::WorkbenchHeader;
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction, colors as c};
@@ -35,6 +36,7 @@ pub(super) enum Section {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Options,
+    BrowseOutput,
     Export,
     Replace,
     Close,
@@ -81,6 +83,7 @@ pub(super) fn open(
     mut commands: Commands,
     mut requests: MessageReader<OpenCinematicExport>,
     mut state: ResMut<MoviePanel>,
+    picker: NonSend<MovieOutputPicker>,
     header: Query<Entity, With<WorkbenchHeader>>,
     mut existing: Query<&mut Node, With<Panel>>,
     mut entries: Query<(&Field, &mut EditableText)>,
@@ -90,17 +93,12 @@ pub(super) fn open(
     let Some(request) = requests.read().last().cloned() else {
         return;
     };
-    if state.running.is_some() {
+    // 另存为只属于打开它的表单，等待原生窗口关闭后才接纳其他演出。
+    if state.running.is_some() || picker.0.is_some() {
         return;
     }
     let Ok(header) = header.single() else { return };
-    let stem = request
-        .asset_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("宣传片")
-        .trim_end_matches(".cinematic.json");
-    let output = crate::project::display_path(&state.project.root.join(format!("{stem}.mp4")));
+    let output = crate::project::display_path(&state.project.root.join(movie_filename(&request.name)));
     let font = feathrise_editor_core::editor_font(&assets, feathrise_editor_core::FONT_PATH);
     let scene = request.scene.clone().unwrap_or_default();
     state.document = Some(request);
@@ -338,11 +336,16 @@ fn field_row(
             BackgroundColor(c::INPUT_BG),
             BorderColor::all(c::COPPER_BORDER_WEAK),
         ));
+        if field == Field::File {
+            button(row, font, Action::BrowseOutput, "CinematicExportBrowseOutput", "浏览…");
+        }
     });
 }
 
 pub(super) fn actions(
     mut state: ResMut<MoviePanel>,
+    mut picker: NonSendMut<MovieOutputPicker>,
+    windows: Query<&RawHandleWrapper, With<PrimaryWindow>>,
     buttons: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
     fields: Query<(Entity, &Field, &EditableText)>,
     mut panels: Query<&mut Node, With<Panel>>,
@@ -379,6 +382,10 @@ pub(super) fn actions(
         keys.clear_just_released(key);
     }
     let Some(action) = action else { return };
+    if let Some(dialog) = &picker.0 {
+        if action == Action::Close { dialog.cancel(); }
+        return;
+    }
     if state.task.is_none() && fields.iter().any(|(_, _, t)| {
         t.is_composing() || t.pending_paste.is_some() || !t.pending_edits.is_empty()
     }) {
@@ -408,6 +415,24 @@ pub(super) fn actions(
             state.task = None;
         }
         Action::Options if state.task.is_none() => state.advanced = !state.advanced,
+        Action::BrowseOutput if state.task.is_none() => {
+            let owner = windows.single().ok().and_then(crate::workspace_window::primary_hwnd).unwrap_or(0);
+            let raw = fields.iter().find(|(_, field, _)| **field == Field::File)
+                .map(|(_, _, field)| field.value().to_string()).unwrap_or_default();
+            let path = state.project.root.join(if raw.trim().is_empty() {
+                movie_filename(&state.document.as_ref().unwrap().name)
+            } else {
+                PathBuf::from(raw.trim())
+            });
+            let initial = PathBuf::from(crate::project::display_path(&path));
+            match FolderPicker::start_movie_save(owner, initial) {
+                Ok(dialog) => {
+                    picker.0 = Some(dialog);
+                    state.form_error.clear();
+                }
+                Err(error) => state.form_error = error,
+            }
+        }
         Action::Replace if state.task.is_none() => state.replace = !state.replace,
         Action::Export if state.task.is_none() => {
             let values = fields
@@ -446,6 +471,43 @@ pub(super) fn actions(
         }
         _ => {}
     }
+}
+
+pub(super) fn poll_picker(
+    mut state: ResMut<MoviePanel>,
+    mut picker: NonSendMut<MovieOutputPicker>,
+    mut fields: Query<(&Field, &mut EditableText)>,
+) {
+    let Some(result) = picker.0.as_mut().and_then(FolderPicker::poll) else { return; };
+    picker.0 = None;
+    state.set_changed();
+    if state.document.is_none() || state.task.is_some() {
+        return;
+    }
+    match result {
+        Ok(Some(path)) => {
+            // 系统对话框只回填路径。导出、扩展名检查和覆盖仍走原有提交流程。
+            let mut path = PathBuf::from(path);
+            if path.extension().is_none() { path.set_extension("mp4"); }
+            if let Some((_, mut entry)) = fields.iter_mut().find(|(field, _)| **field == Field::File) {
+                entry.clear();
+                entry.editor.set_text(&crate::project::display_path(&path));
+            }
+        }
+        Ok(None) => {}
+        Err(error) => state.form_error = error,
+    }
+}
+
+fn movie_filename(title: &str) -> PathBuf {
+    // 演出标题可含路径分隔符等字符，转换后只生成工程目录下的一个文件名。
+    let title = title.replace(|c: char| c.is_control() || r#"\/<>:"|?*"#.contains(c), "_");
+    let title = title.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if PathBuf::from(title).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+        return title.into();
+    }
+    let title = if title.is_empty() { "宣传片" } else { title };
+    format!("{title}.mp4").into()
 }
 
 pub(super) fn scroll(
@@ -578,6 +640,7 @@ pub(super) fn select_choice(
 
 pub(super) fn refresh(
     state: Res<MoviePanel>,
+    picker: NonSend<MovieOutputPicker>,
     mut query: Query<&mut Text, With<Status>>,
     mut labels: Query<(&ButtonLabel, &mut Text), Without<Status>>,
     mut groups: Query<(&Section, &mut Node)>,
@@ -613,7 +676,7 @@ pub(super) fn refresh(
     for (action, mut node) in &mut buttons {
         display(&mut node, match action {
             Action::Close => true,
-            Action::Options | Action::Replace | Action::Export => settings,
+            Action::Options | Action::BrowseOutput | Action::Replace | Action::Export => settings,
             Action::Back => outcome.is_some() && !written,
             Action::Retry => retry,
             Action::RevealOutput => written,
@@ -627,6 +690,8 @@ pub(super) fn refresh(
     }
     for (ButtonLabel(action), mut t) in &mut labels {
         let title = match action {
+            Action::BrowseOutput if picker.0.is_some() => "正在选择…",
+            Action::BrowseOutput => "浏览…",
             Action::Options if state.advanced => "收起高级设置",
             Action::Options => "高级设置",
             Action::Replace if state.replace => "允许覆盖：开",

@@ -2,6 +2,8 @@
 
 const PROJECT_ICON_TITLE: &str = "选择工程图标 / Select Project Icon";
 const PROJECT_ICON_FILTER: &str = "图像 / Images (PNG, JPG, JPEG)";
+const MOVIE_SAVE_TITLE: &str = "选择宣传片保存位置";
+const MOVIE_SAVE_FILTER: &str = "MP4 视频 (*.mp4)";
 
 #[cfg(windows)]
 mod windows;

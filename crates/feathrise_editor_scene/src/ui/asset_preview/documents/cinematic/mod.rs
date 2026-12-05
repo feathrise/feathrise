@@ -5,6 +5,7 @@ mod drag;
 mod model;
 mod policy;
 mod preview;
+mod thumbnails;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "validation")]
@@ -83,6 +84,7 @@ pub(crate) struct Studio {
     sampling: bool,
     previewing: bool,
     draft: FormDraft,
+    drag_preview: Option<drag::Preview>,
     // 只停放有未应用输入的表单，跟着文档代次及修订复用原文档会话的上限。
     parked: Vec<(Identity, FormDraft, f32)>,
     form_revision: u64,
@@ -109,6 +111,11 @@ impl Studio {
                     self.refresh();
                 }
             }
+        }
+    }
+    fn cancel_drag(&mut self) {
+        if let Some(preview) = self.drag_preview.take() {
+            self.seek(preview.original);
         }
     }
     fn select(&mut self, lane: Lane, item: Option<Item>) {
@@ -270,6 +277,7 @@ fn sync(
         s.park_form(&mut docs);
         s.key = None;
         s.timeline = None;
+        s.drag_preview = None;
         s.notice.clear();
         s.sampling = false;
         s.previewing = false;
@@ -301,6 +309,7 @@ fn sync(
                             ..job.key
                         });
                         s.timeline = Some(prepared.timeline);
+                        s.drag_preview = None;
                         if !same {
                             s.cursor = 0.;
                             s.sampling = false;
@@ -308,15 +317,20 @@ fn sync(
                             s.playing = false;
                         }
                         let lane = if same { s.draft.lane } else { Lane::Camera };
-                        // 撤销与重载都可能改变键数组下标。选择始终跟随本次采用的修订。
-                        s.select(lane, None);
+                        // 拖动后的键可能跨过另一个键。只采用后台新修订明确回传的选择。
+                        if let Some((lane, index, item)) = prepared.moved {
+                            s.select(lane, Some(item));
+                            s.draft.selected_marker = index;
+                        } else {
+                            s.select(lane, None);
+                            s.notice.clear();
+                        }
                         if let Some(i) = s.parked.iter().position(|(key, _, _)| Some(key) == s.key.as_ref()) {
                             let (_, draft, cursor) = s.parked.swap_remove(i);
                             s.draft = draft;
                             s.cursor = cursor;
                             s.refresh();
                         }
-                        s.notice.clear(); // 草稿和存盘结果均以原文档回执为准。
                     }
                 }
                 Err(e) => {
@@ -324,6 +338,7 @@ fn sync(
                         docs.cinematic_forms.retain(|key| *key != job.key);
                     }
                     if key.as_ref() == Some(&job.key) {
+                        s.cancel_drag();
                         s.notice = e;
                         if !job.editing {
                             s.key = Some(job.key);
@@ -384,12 +399,13 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (view::mount, view::display, view::form, policy::display, view::markers)
+            (view::mount, view::display, view::form, policy::display, view::markers, drag::display)
                 .chain()
                 .after(super::presentation::sync)
                 .in_set(SceneEditorSystemSet::Presentation),
         )
         .add_systems(PostUpdate, view::dock_target.after(bevy::ui::UiSystems::PostLayout));
     preview::install(app);
+    thumbnails::install(app);
     binding::install(app);
 }

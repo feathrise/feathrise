@@ -3,6 +3,7 @@ mod ui;
 mod worker;
 use crate::{
     build_process::BuildControl,
+    folder_picker::FolderPicker,
     project::Project,
     project_log::{LogDecoder, LogSource, LogTaskKind, ProjectLogChannel, ProjectLogSink},
 };
@@ -97,6 +98,9 @@ pub(crate) struct MoviePanel {
     running: Option<Running>,
 }
 
+#[derive(Default)]
+struct MovieOutputPicker(Option<FolderPicker>);
+
 impl MoviePanel {
     pub(crate) fn captures_input(&self) -> bool {
         self.document.is_some()
@@ -111,6 +115,7 @@ pub(crate) struct CinematicMoviePlugin(pub Project, pub PathBuf);
 impl Plugin for CinematicMoviePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<OpenCinematicExport>()
+            .init_non_send::<MovieOutputPicker>()
             .insert_resource(MoviePanel {
                 project: self.0.clone(),
                 target: self.1.clone(),
@@ -127,6 +132,7 @@ impl Plugin for CinematicMoviePlugin {
                 (
                     ui::open,
                     ui::actions,
+                    ui::poll_picker,
                     ui::scroll,
                     ui::select_choice,
                     poll,
@@ -231,6 +237,11 @@ fn poll(mut state: ResMut<MoviePanel>) {
     }
 }
 pub(crate) fn ready_to_exit(world: &mut World) -> bool {
+    if let Some(picker) = world.get_non_send::<MovieOutputPicker>().and_then(|state| state.0.as_ref()) {
+        // 原关闭事务授权后，等待系统对话框归还窗口再退出。
+        picker.cancel();
+        return false;
+    }
     if let Some(state) = world.get_resource::<MoviePanel>()
         && let Some(job) = &state.running
     {

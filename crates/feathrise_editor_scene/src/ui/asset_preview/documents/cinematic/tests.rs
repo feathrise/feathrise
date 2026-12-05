@@ -1,5 +1,5 @@
 use super::model::*;
-use feathrise_cinematic::{Cinematic, RepeatPolicy};
+use feathrise_cinematic::{CameraKey, Cinematic, RepeatPolicy};
 use std::sync::Arc;
 
 fn motion(lane: Lane, target: &str, time: &str, position: &str) -> Edit {
@@ -64,6 +64,29 @@ fn author_edits_preserve_policy_identity_interpolation_and_disk_newlines() {
             .objects
             .is_empty()
     );
+}
+
+#[test]
+fn moving_a_camera_key_selects_its_new_index_and_rejects_duplicate_time() {
+    let mut film = Cinematic::new("cut_gate", "门前相遇");
+    film.camera = [0., 2., 4.]
+        .map(|time| CameraKey {
+            time,
+            pose: Default::default(),
+            fov_y_degrees: 40. + time,
+            smooth: false,
+        })
+        .to_vec();
+    let source: Arc<str> = serde_json::to_string(&film).unwrap().into();
+    let edit = |time| Some(Edit::Move { item: Item::Camera(2), time });
+    let prepared = prepare(source.clone(), edit(1.), false).unwrap();
+
+    assert_eq!(prepared.moved, Some((Lane::Camera, 1, Item::Camera(1))));
+    let keys = &prepared.timeline.film.camera;
+    assert_eq!(keys.iter().map(|key| key.time).collect::<Vec<_>>(), [0., 1., 2.]);
+    assert_eq!(keys[1].fov_y_degrees, 44.);
+    assert_eq!(decode(&prepared.text.unwrap().0).unwrap().camera[1].time, 1.);
+    assert!(prepare(source, edit(2.), false).is_err());
 }
 
 #[test]

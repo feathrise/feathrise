@@ -22,7 +22,7 @@ mod types;
 pub(crate) use presentation::{spawn_thumbnail_nodes, grid_layout};
 pub(crate) use constants::{TILE_HEIGHT, TILE_GAP};
 pub(crate) use shared::{SharedThumbnailDemand, SharedThumbnails};
-pub(in crate::ui) use components::ViewModeButton;
+pub(in crate::ui) use components::{RenderReceipt, ThumbnailViewProbe, ViewModeButton};
 
 #[derive(SystemSet, Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) struct SharedDemandSet;

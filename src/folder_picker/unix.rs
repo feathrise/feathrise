@@ -44,6 +44,10 @@ impl FolderPicker {
         Self::spawn(owner, initial, "export")
     }
 
+    pub(crate) fn start_movie_save(owner: usize, initial: PathBuf) -> Result<Self, String> {
+        Self::spawn(owner, initial, "movie-save")
+    }
+
     fn spawn(owner: usize, initial: PathBuf, kind: &'static str) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -216,6 +220,7 @@ pub(crate) fn run_helper() -> Result<bool, String> {
         Some("blender") => "选择 Blender 程序",
         Some("new") => "选择新工程的父目录",
         Some("export") => "选择工程导出目录",
+        Some("movie-save") => super::MOVIE_SAVE_TITLE,
         _ => return Err("未知系统选择用途".into()),
     };
     thread::Builder::new()
@@ -227,13 +232,16 @@ pub(crate) fn run_helper() -> Result<bool, String> {
             std::process::exit(0);
         })
         .map_err(|error| format!("无法建立选择器生命周期：{error}"))?;
-    let initial = initial
+    // 另存为的初始值同时包含建议的目录和文件名。
+    let movie_name = if kind == "movie-save" { initial.file_name() } else { None };
+    let directory = if kind == "movie-save" { initial.parent().unwrap_or(&initial) } else { &initial };
+    let directory = directory
         .ancestors()
         .find(|path| path.is_dir())
-        .unwrap_or(&initial);
+        .unwrap_or(directory);
     let mut dialog = rfd::FileDialog::new()
         .set_title(title)
-        .set_directory(initial);
+        .set_directory(directory);
     #[cfg(target_os = "linux")]
     if let Some(parent) = x11_parent() {
         dialog = dialog.set_parent(&parent);
@@ -251,6 +259,11 @@ pub(crate) fn run_helper() -> Result<bool, String> {
         dialog.add_filter(super::PROJECT_ICON_FILTER, &["png", "jpg", "jpeg"]).pick_file()
     } else if kind == "blender" {
         dialog.pick_file()
+    } else if kind == "movie-save" {
+        if let Some(name) = movie_name {
+            dialog = dialog.set_file_name(name.to_string_lossy());
+        }
+        dialog.add_filter(super::MOVIE_SAVE_FILTER, &["mp4"]).save_file()
     } else {
         dialog.pick_folder()
     };

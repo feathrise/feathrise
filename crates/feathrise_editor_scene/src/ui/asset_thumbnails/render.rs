@@ -1,6 +1,7 @@
 //! RenderApp在绘制提交后确认实际GPU资产与已编译管线，不按固定等待帧盲拍。
 
-use super::components::ThumbnailProbe;
+use super::components::{ThumbnailProbe, ThumbnailViewProbe};
+use bevy::camera::NormalizedRenderTarget;
 use bevy::core_pipeline::{
     core_3d::{AlphaMask3d, Opaque3d, Transparent3d},
     deferred::{AlphaMask3dDeferred, Opaque3dDeferred},
@@ -16,6 +17,7 @@ use bevy::render::render_phase::{
 };
 use bevy::render::{
     Render, RenderApp, RenderSystems,
+    camera::ExtractedCamera,
     erased_render_asset::ErasedRenderAssets,
     extract_component::ExtractComponentPlugin,
     mesh::RenderMesh,
@@ -23,14 +25,43 @@ use bevy::render::{
     render_resource::{CachedPipelineState, PipelineCache},
     sync_world::MainEntity,
     texture::GpuImage,
+    view::ViewTarget,
 };
 use std::sync::atomic::Ordering;
 
 pub(super) fn install(app: &mut App) {
-    app.add_plugins(ExtractComponentPlugin::<ThumbnailProbe>::default());
+    app.add_plugins((
+        ExtractComponentPlugin::<ThumbnailProbe>::default(),
+        ExtractComponentPlugin::<ThumbnailViewProbe>::default(),
+    ));
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.add_systems(Render, observe_render.in_set(RenderSystems::Cleanup));
+        render.add_systems(
+            Render,
+            (observe_render, observe_thumbnail_views).in_set(RenderSystems::Cleanup),
+        );
     } // 逻辑测试没有RenderApp时不会虚构GPU成功。
+}
+
+fn observe_thumbnail_views(
+    views: Query<(&ExtractedCamera, &ViewTarget, &ThumbnailViewProbe)>,
+    cache: Res<PipelineCache>,
+) {
+    for (camera, output, probe) in &views {
+        if probe.receipt.ready.load(Ordering::Acquire) {
+            continue;
+        }
+        // Cleanup 已提交本帧。新视图会触发材质、地形、光照和输出管线特化，
+        // 排空渲染器已有的编译队列后再确认，不另外遍历场景及可见实体。
+        probe.receipt.observe(
+            target_written(camera, output, &probe.target)
+                && cache.waiting_pipelines().next().is_none(),
+        );
+    }
+}
+
+fn target_written(camera: &ExtractedCamera, output: &ViewTarget, target: &Handle<Image>) -> bool {
+    matches!(&camera.target, Some(NormalizedRenderTarget::Image(image)) if image.handle == *target)
+        && output.needs_present()
 }
 
 #[allow(clippy::too_many_arguments)] // 六种正式绘制阶段只读取唯一256px相机的至多256网格。
@@ -43,7 +74,12 @@ fn observe_render(
     pipelines: Res<SpecializedMaterialPipelineCache>,
     prepass: Res<SpecializedPrepassMaterialPipelineCache>,
     cache: Res<PipelineCache>,
-    lighting: Query<(&MainEntity, &DeferredLightingPipeline)>,
+    views: Query<(
+        &MainEntity,
+        &ExtractedCamera,
+        &ViewTarget,
+        Option<&DeferredLightingPipeline>,
+    )>,
     opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
     masked: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
     deferred: Res<ViewBinnedRenderPhases<Opaque3dDeferred>>,
@@ -55,8 +91,15 @@ fn observe_render(
         if probe.receipt.ready.load(Ordering::Acquire) {
             continue;
         }
+        let Some((_, camera, output, lighting)) = views
+            .iter()
+            .find(|(entity, _, _, _)| entity.id() == probe.camera)
+        else {
+            continue;
+        };
         let material = materials.get(probe.material.id().untyped());
         let mut complete = images.get(&probe.target).is_some()
+            && target_written(camera, output, &probe.target)
             && meshes.get(&probe.mesh).is_some()
             && material.is_some()
             && instances
@@ -117,19 +160,10 @@ fn observe_render(
                             .is_some_and(|phase| binned_contains(phase, *entity));
                 }
             }
-            complete &= lighting
-                .iter()
-                .find(|(entity, _)| entity.id() == probe.camera)
-                .is_some_and(|(_, pipeline)| compiled(&cache, pipeline.pipeline_id, probe));
+            complete &=
+                lighting.is_some_and(|pipeline| compiled(&cache, pipeline.pipeline_id, probe));
         }
-        if complete && found && queued {
-            let observed = probe.receipt.frames.fetch_add(1, Ordering::AcqRel);
-            if observed >= 1 {
-                probe.receipt.ready.store(true, Ordering::Release);
-            }
-        } else {
-            probe.receipt.frames.store(0, Ordering::Release);
-        }
+        probe.receipt.observe(complete && found && queued);
     }
 }
 

@@ -53,13 +53,26 @@ fn spawn_camera(
     host: ViewportHost,
     layers: RenderLayers,
 ) -> (Entity, Handle<Image>) {
+    let (camera, image) = spawn_offscreen_camera(commands, images, UVec2::ONE, layers, false);
+    commands.entity(camera).insert(ViewportCamera(host));
+    (camera, image)
+}
+
+/// 交互视口与短时截图共用离屏目标和三维渲染配置，只有交互实例注册输入宿主。
+pub(crate) fn spawn_offscreen_camera(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    size: UVec2,
+    layers: RenderLayers,
+    is_active: bool,
+) -> (Entity, Handle<Image>) {
     let image = images.add(Image {
         data: None,
         texture_descriptor: TextureDescriptor {
             label: Some("editor_viewport_target"),
             size: Extent3d {
-                width: 1,
-                height: 1,
+                width: size.x,
+                height: size.y,
                 depth_or_array_layers: 1,
             },
             dimension: TextureDimension::D2,
@@ -73,28 +86,17 @@ fn spawn_camera(
         },
         ..default()
     });
-    let clear_color = ClearColorConfig::Custom(Color::srgb(0.16, 0.18, 0.17));
     let mut transform = Transform::default();
     let mut projection = Projection::Perspective(default());
     ViewportView::default().apply(1.0, &mut transform, &mut projection);
     let camera = commands
         .spawn((
             Name::new("公共三维编辑视口相机"),
-            ViewportCamera(host),
             SceneEditorOwnedEntity,
             feathrise_scene_core::view::DeferredRasterAuxiliaryCamera,
             Camera3d::default(),
             Hdr,
-            Camera {
-                order: -3,
-                is_active: false,
-                clear_color,
-                output_mode: CameraOutputMode::Write {
-                    blend_state: None,
-                    clear_color,
-                },
-                ..default()
-            },
+            offscreen_camera(is_active),
             RenderTarget::from(image.clone()),
             projection,
             transform,
@@ -102,6 +104,17 @@ fn spawn_camera(
         ))
         .id();
     (camera, image)
+}
+
+fn offscreen_camera(is_active: bool) -> Camera {
+    let clear_color = ClearColorConfig::Custom(Color::srgb(0.16, 0.18, 0.17));
+    Camera {
+        order: -3,
+        is_active,
+        clear_color,
+        output_mode: CameraOutputMode::Write { blend_state: None, clear_color },
+        ..default()
+    }
 }
 
 pub(crate) fn setup_editor_viewport(
