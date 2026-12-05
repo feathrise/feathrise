@@ -1079,6 +1079,8 @@ label.action-required	需处理	Action Required
 label.failed	失败	Failed
 label.vegetation-layers	植被图层	Vegetation Layers
 label.surface-author-layers	地表作者层	Surface Authoring Layers
+label.fill-vegetation-layer	填充植被层	Fill Vegetation Layer
+label.no-fill-vegetation-presets	没有可用的植被预设	No vegetation presets available
 label.mesh-objects	网格对象	Mesh Objects
 label.main-scene-glb	主场景 · scene.glb	Main Scene · scene.glb
 label.main-scene-no-animations	暂无动画	No animations

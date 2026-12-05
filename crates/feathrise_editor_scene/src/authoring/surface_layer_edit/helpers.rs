@@ -284,3 +284,25 @@ pub(crate) fn apply_surface_authoring_change(
     draft.surface_dirty = true; // 统一保存继续写作者两图与配对KTX2。
     Ok(()) // 后续由既有撤销入口统一推进作者和地表修订。
 } // 原子历史恢复结束。
+/// 读取一个局部作者层的权重。相同材质可以来自不同作者层，形状只由选中的局部索引决定。
+pub(crate) fn surface_layer_weights<'a>(
+    indices: &'a [u8], weights: &'a [u8], resolution: [u32; 2], selected: usize,
+) -> Result<impl Iterator<Item = u8> + 'a, String> {
+    let count = (resolution[0] as usize).checked_mul(resolution[1] as usize)
+        .ok_or("地表尺寸溢出")?;
+    if count == 0 || count.checked_mul(16) != Some(indices.len())
+        || count.checked_mul(4) != Some(weights.len())
+    {
+        return Err("地表索引和权重尺寸不匹配".into());
+    }
+    let selected = u32::try_from(selected).map_err(|_| "作者层索引溢出")?;
+    Ok(indices.chunks_exact(16).zip(weights.chunks_exact(4)).map(move |(indices, weights)| {
+        indices.chunks_exact(4).zip(weights).fold(0u8, |weight, (index, &value)| {
+            if u32::from_le_bytes(index.try_into().expect("四槽索引每槽四字节")) == selected {
+                weight.saturating_add(value) // 兼容旧源中同一作者层占用多个槽的像素。
+            } else {
+                weight
+            }
+        })
+    }))
+}

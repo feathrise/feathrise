@@ -36,6 +36,7 @@ const TREE_DOUBLE_CLICK_SECONDS: f64 = 0.36; // 沿用原场景对象的双击�
 #[derive(SystemParam)]
 pub(crate) struct MenuContext<'w, 's> {
     pub session: Res<'w, EditorAuthoringSession>,
+    pub(super) presets: Option<Res<'w, feathrise_scene_content::VegetationPresetRegistry>>,
     sidebars: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     settings: Option<Res<'w, crate::resources::SceneEditorSettingsState>>,
@@ -202,8 +203,8 @@ pub(super) fn control_menu(
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     rows: Query<MenuRows>,
-    actions: Query<(&MenuButton, &UiInteraction, Ref<EditorButtonClick>, &Node, Has<NewGlbPopupItem>)>,
-    panels: Query<(&Node, &RelativeCursorPosition, Has<NewGlbPopup>), Or<(With<Popup>, With<NewGlbPopup>)>>,
+    actions: Query<(&MenuButton, &UiInteraction, Ref<EditorButtonClick>, &Node, Option<&SubmenuItem>)>,
+    panels: Query<(&Node, &RelativeCursorPosition, Has<SubmenuPopup>), Or<(With<Popup>, With<SubmenuPopup>)>>,
     rename_buttons: Query<
         (&UiInteraction, Ref<EditorButtonClick>, Has<RenameConfirm>, Has<RenameCancel>),
         Or<(With<RenameConfirm>, With<RenameCancel>)>,
@@ -238,7 +239,7 @@ pub(super) fn control_menu(
     if close {
         menu.target = None;
         menu.renaming = false;
-        menu.creating = false;
+        menu.set_submenu(None);
         if inputs.iter().any(|(entity, _)| focus.get() == Some(entity)) {
             focus.clear();
         }
@@ -294,7 +295,7 @@ pub(super) fn control_menu(
                     return;
                 }
                 let target = menu.target.take().unwrap();
-                menu.queued = Some((target, action, name));
+                menu.queued = Some((target, action, MenuArgument::Name(name)));
                 menu.renaming = false;
                 focus.clear();
                 keyboard.clear_just_pressed(KeyCode::Enter);
@@ -302,27 +303,34 @@ pub(super) fn control_menu(
             }
             return;
         }
-        let hovered_main = actions.iter().find_map(|(button, interaction, _, node, side)| {
-            (!side && node.display != Display::None && *interaction != UiInteraction::None).then_some(button.0)
-        });
-        if let Some(action) = hovered_main {
+        // 点开的植被子菜单保持展开，鼠标移到下方预设时可以斜穿主菜单。
+        if menu.submenu != Some(SceneMenuAction::FillVegetation)
+            && let Some(action) = actions.iter().find_map(|(button, interaction, _, node, side)| {
+                (side.is_none() && node.display != Display::None && *interaction != UiInteraction::None).then_some(button.0)
+            })
+        {
             let target = menu.target.as_ref().unwrap();
             let open = action == SceneMenuAction::NewGlbContent && target.allows(action)
-                && menu.shows_action(target, action, &context.session, false);
-            if menu.creating != open { menu.creating = open; }
+                && menu.shows_action(target, action, &context.session, None);
+            menu.set_submenu(open.then_some(action));
         } // 越过两个面板的边框时保留展开。悬停其他主菜单命令才收起。
         let target = menu.target.as_ref().unwrap();
-        let action = actions.iter().find_map(|(button, _, click, node, side)| {
+        let clicked = actions.iter().find_map(|(button, _, click, node, item)| {
             let action = button.0;
             (node.display != Display::None && click.is_changed() && click.is_clicked()
-                && target.allows(action) && menu.shows_action(target, action, &context.session, side))
-                .then_some(action)
+                && target.allows(action) && menu.shows_action(target, action, &context.session, item)
+                && match item {
+                    Some(SubmenuItem::VegetationPreset(preset)) => preset.as_ref()
+                        .is_some_and(|preset| preset.current(context.presets.as_deref())),
+                    _ => true,
+                })
+                .then_some((action, item))
         });
-        if let Some(action) = action {
+        if let Some((action, item)) = clicked {
             // 菜单项按住只显示反馈，完整动作在同一项内松开并复核冻结目标后登记。
-            if action == SceneMenuAction::NewGlbContent {
-                // 子菜单保留本次右键冻结的 GLB，展开列表不分派任何作者命令。
-                if !menu.creating { menu.creating = true; }
+            if item.is_none() && action.opens_submenu() {
+                // 填充植被只在此处点击展开，保留右键冻结的地表作者行。
+                menu.set_submenu(Some(action));
             } else if action.requests_name() && !matches!(target, MenuTarget::Cinematic { .. }) {
                 if let Ok((entity, mut input)) = inputs.single_mut() {
                     let initial = match (action, target.source().map(|source| &source.object)) {
@@ -335,26 +343,30 @@ pub(super) fn control_menu(
                     set_name(&mut input, initial);
                     focus.set(entity, FocusCause::Navigated);
                     menu.renaming = true;
-                    menu.creating = false;
+                    menu.set_submenu(None);
                     menu.reset_scroll = true;
                     menu.name_action = Some(action);
                 }
             } else {
+                let argument = match item {
+                    Some(SubmenuItem::VegetationPreset(Some(preset))) => MenuArgument::VegetationPreset(preset.clone()),
+                    _ => MenuArgument::None,
+                };
                 let target = menu.target.take().unwrap();
-                menu.queued = Some((target, action, String::new()));
-                menu.creating = false;
+                menu.queued = Some((target, action, argument));
+                menu.set_submenu(None);
                 focus.clear();
             }
         } else if mouse.just_pressed(MouseButton::Left)
             && !panels.iter().any(|(node, cursor, side)| {
-                node.display != Display::None && (!side || menu.creating) && cursor.cursor_over()
+                node.display != Display::None && (!side || menu.submenu.is_some()) && cursor.cursor_over()
             })
             && actions.iter().all(|(_, interaction, _, node, side)| {
-                *interaction == UiInteraction::None || node.display == Display::None || side && !menu.creating
+                *interaction == UiInteraction::None || node.display == Display::None || side.is_some() && menu.submenu.is_none()
             })
         {
             menu.target = None; // 外部按下只关闭；不能提前吞掉菜单项等待松开的手势。
-            menu.creating = false;
+            menu.set_submenu(None);
         }
         return;
     }
@@ -439,7 +451,7 @@ pub(super) fn control_menu(
     };
     menu.anchor = anchor;
     menu.target = Some(target);
-    menu.creating = false;
+    menu.set_submenu(None);
     menu.reset_scroll = true;
     menu.captured_this_frame = true;
     focus.clear(); // 菜单持有输入时让后台文本框失焦。
@@ -527,7 +539,7 @@ pub(super) fn queue_tree_double_click(
                 animation.write(OpenSceneAnimation(source.object));
             }
             TreeClickTarget::Scene(source) => {
-                menu.queued = Some((MenuTarget::Author { source, branch: false }, SceneMenuAction::Focus, String::new()));
+                menu.queued = Some((MenuTarget::Author { source, branch: false }, SceneMenuAction::Focus, MenuArgument::None));
                 menu.tree_focus_queued = true;
             }
         }
@@ -558,6 +570,7 @@ pub(super) fn dispatch(
     if menu.ready.is_some() {
         menu.ready = None;
     }
+    if menu.vegetation_fill_ready.is_some() { menu.vegetation_fill_ready = None; }
     if menu.asset_ready.is_some() { menu.asset_ready = None; }
     if menu.batch_ready.is_some() { menu.batch_ready = None; }
     if menu.asset_batch_ready.is_some() { menu.asset_batch_ready = None; }
@@ -581,8 +594,20 @@ pub(super) fn dispatch(
     {
         return;
     }
-    let (target, action, name) = menu.queued.take().unwrap();
+    let (target, action, argument) = menu.queued.take().unwrap();
     menu.tree_focus_queued = false;
+    if action == SceneMenuAction::FillVegetation {
+        if let (MenuTarget::Author { source, .. }, MenuArgument::VegetationPreset(preset)) = (target, argument)
+            && source.object.allows(action) && preset.current(context.presets.as_deref())
+        {
+            menu.vegetation_fill_ready = Some((source.object, preset));
+        }
+        return;
+    }
+    let name = match argument {
+        MenuArgument::Name(name) => name,
+        _ => String::new(),
+    };
     if let Some(operation) = action.branch_operation() {
         let subject = match target {
             MenuTarget::Author { source, branch: true } | MenuTarget::Batch { source, branch: true, .. } =>

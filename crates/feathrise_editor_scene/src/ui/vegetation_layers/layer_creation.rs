@@ -11,6 +11,25 @@ use feathrise_scene_content::{
 
 use super::operations::{LocalMutation, changed}; // 创建完成值仍由主事务统一校验和采用。
 
+pub(super) enum NewLayerCanvas {
+    Blank(Vec<u8>),
+    Surface {
+        pixels: Vec<u8>,
+        resolution: [u32; 2],
+        source_name: String,
+        preset_id: String,
+    },
+}
+
+impl NewLayerCanvas {
+    pub(super) fn surface_preset(&self) -> Option<&str> {
+        match self {
+            Self::Surface { preset_id, .. } => Some(preset_id),
+            Self::Blank(_) => None,
+        }
+    }
+}
+
 pub(super) fn add_blank_layer(
     selected: Option<usize>,
     new_layer_output_id: Option<&str>,
@@ -20,27 +39,27 @@ pub(super) fn add_blank_layer(
     densities: &mut BTreeMap<String, Arc<Vec<u8>>>,
 ) -> Result<LocalMutation, String> {
     let count = blank_layer_pixel_count(selected, new_layer_output_id, outputs, authoring)?;
-    add_blank_layer_with_pixels(
+    add_layer_with_canvas(
         selected,
         new_layer_output_id,
         folder,
         outputs,
         authoring,
         densities,
-        vec![0; count], // 仅供纯函数测试与非交互调用；生产按钮始终传入后台完成值。
+        NewLayerCanvas::Blank(vec![0; count]), // 纯函数测试与非交互调用。
     )
 }
 
-/// 使用后台已经完整清零的 R8 缓冲原子建立作者层。
+/// 使用后台完成的 R8 原子建层，地表来源保留原分辨率，正式输出交给现有编译器采样。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn add_blank_layer_with_pixels(
+pub(super) fn add_layer_with_canvas(
     selected: Option<usize>,
     new_layer_output_id: Option<&str>,
     folder: &str,
     outputs: &[SceneVegetationLayer],
     authoring: &mut SceneVegetationAuthoring,
     densities: &mut BTreeMap<String, Arc<Vec<u8>>>,
-    pixels: Vec<u8>,
+    canvas: NewLayerCanvas,
 ) -> Result<LocalMutation, String> {
     if authoring.groups.is_empty() {
         authoring.groups.push(make_group(authoring.groups.len())); // 全空作者图仍可从一个有效组重新开始。
@@ -51,28 +70,33 @@ pub(super) fn add_blank_layer_with_pixels(
         .map(|layer| layer.group_id.clone())
         .unwrap_or_else(|| authoring.groups[0].id.clone());
     let id = unique_layer_id(authoring, &output.id);
-    let count = pixel_count(output.resolution)?;
-    if pixels.len() != count {
-        return Err(format!(
-            "后台空白画布长度{}与预设{}分辨率像素数{}不一致",
-            pixels.len(),
-            output.id,
-            count
-        )); // 迟到或错误身份完成值不得形成描述与R8长度不一致的半套层。
-    }
     let ordinal = authoring
         .layers
         .iter()
         .filter(|layer| layer.output_layer_id == output.id)
         .count()
         + 1;
+    let (pixels, resolution, label, status) = match canvas {
+        NewLayerCanvas::Blank(pixels) => (
+            pixels, output.resolution, format!("{} · 区域 {ordinal}", output.label),
+            format!("已新建“{}”空白作者图层", output.label),
+        ),
+        NewLayerCanvas::Surface { pixels, resolution, source_name, .. } => (
+            pixels, resolution, format!("{source_name} · {}", output.label),
+            format!("已从“{source_name}”新建“{}”植被层", output.label),
+        ),
+    };
+    let count = pixel_count(resolution)?;
+    if pixels.len() != count {
+        return Err(format!("后台作者画布长度{}与分辨率像素数{count}不一致", pixels.len()));
+    }
     let layer = SceneVegetationAuthorLayer {
         id: id.clone(),
-        label: format!("{} · 区域 {ordinal}", output.label), // 即使尚未提供重命名输入，列表也能明确区分多张区域图。
+        label,
         group_id,
         output_layer_id: output.id.clone(), // 正式profile的四级LOD、风场和贴地规格保持原样。
         density_source_path: format!("{}/vegetation/author/{id}.r8", folder.trim_end_matches('/')),
-        resolution: output.resolution,
+        resolution,
         enabled: true,
         locked: false,
         opacity: 1.0,
@@ -82,10 +106,7 @@ pub(super) fn add_blank_layer_with_pixels(
     let index = selected.map_or(authoring.layers.len(), |value| value + 1);
     authoring.layers.insert(index, layer); // 新层紧跟当前层，便于区域拆分后连续比较。
     densities.insert(id, Arc::new(pixels)); // 后台完整缓冲直接进入Arc，主线程不再清零整张画布。
-    Ok(changed(
-        Some(index),
-        format!("已新建“{}”空白作者图层", output.label),
-    ))
+    Ok(changed(Some(index), status))
 }
 
 /// 返回当前新建动作真实目标输出的像素数；不分配画布也不修改作者结构。

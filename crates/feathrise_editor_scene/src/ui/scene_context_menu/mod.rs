@@ -14,7 +14,7 @@ pub(crate) use focus::select_target as select_target_for_tests; // 保存回归�
 pub use resources::SceneContextMenuState;
 pub(crate) use systems::MenuContext;
 pub use types::SceneMenuAction;
-pub(crate) use types::{SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
+pub(crate) use types::{FillVegetationPreset, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
 
 /// 自有验收从本帧真实地形树行冻结完整目标，再由原菜单分派和唯一选择出口接管模型/地形身份。
 #[cfg(any(test, feature = "validation"))]
@@ -40,8 +40,23 @@ pub(crate) fn queue_blender_action_for_validation(world: &mut World, id: &str) -
 
 #[cfg(feature = "validation")]
 pub(crate) fn visible_action_for_validation(world: &mut World, action: SceneMenuAction) -> Option<Entity> {
-    let buttons: Vec<_> = world.query::<(Entity, &components::MenuButton, &ComputedNode)>().iter(world)
-        .filter_map(|(entity, button, layout)| (button.0 == action && !layout.is_empty()).then_some(entity)).collect();
+    visible_menu_button(world, |button, item| button.0 == action
+        && !matches!(item, Some(components::SubmenuItem::VegetationPreset(_))))
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn visible_fill_preset_for_validation(world: &mut World, id: &str) -> Option<Entity> {
+    visible_menu_button(world, |_, item| matches!(item,
+        Some(components::SubmenuItem::VegetationPreset(Some(preset))) if preset.id == id))
+}
+
+#[cfg(feature = "validation")]
+fn visible_menu_button(
+    world: &mut World, matches: impl Fn(&components::MenuButton, Option<&components::SubmenuItem>) -> bool,
+) -> Option<Entity> {
+    let buttons: Vec<_> = world.query::<(Entity, &components::MenuButton, Option<&components::SubmenuItem>, &ComputedNode)>()
+        .iter(world).filter_map(|(entity, button, item, layout)|
+            (!layout.is_empty() && matches(button, item)).then_some(entity)).collect();
     let mut nodes = world.query::<(&Node, Option<&ChildOf>)>();
     let nodes = nodes.query(world);
     buttons.into_iter().find(|&button| crate::viewport::modes::controls_visible(button, &nodes))
@@ -50,9 +65,9 @@ pub(crate) fn visible_action_for_validation(world: &mut World, action: SceneMenu
 /// 验收读取生产菜单面板实体及实际布局。主菜单在打开侧面板前也能测量。
 #[cfg(feature = "validation")]
 pub(crate) fn scene_menu_panels_for_validation(world: &mut World) -> Option<(Entity, Option<Entity>)> {
-    use components::{NewGlbPopup, Popup};
-    let panels: Vec<_> = world.query_filtered::<(Entity, Has<NewGlbPopup>, &ComputedNode),
-        Or<(With<Popup>, With<NewGlbPopup>)>>().iter(world)
+    use components::{SubmenuPopup, Popup};
+    let panels: Vec<_> = world.query_filtered::<(Entity, Has<SubmenuPopup>, &ComputedNode),
+        Or<(With<Popup>, With<SubmenuPopup>)>>().iter(world)
         .filter_map(|(entity, side, layout)| (!layout.is_empty()).then_some((entity, side))).collect();
     let mut nodes = world.query::<(&Node, Option<&ChildOf>)>();
     let nodes = nodes.query(world);
@@ -110,7 +125,7 @@ fn queue_visible_scene_action(
     if menu.queued.is_some() {
         return Ok(false);
     }
-    menu.queued = Some((types::MenuTarget::author(row, target), action, String::new()));
+    menu.queued = Some((types::MenuTarget::author(row, target), action, types::MenuArgument::None));
     Ok(true)
 }
 
@@ -147,7 +162,7 @@ pub fn queue_domain_action_for_validation(
     if menu.queued.is_some() {
         return Ok(false);
     }
-    menu.queued = Some((types::MenuTarget::author(row, target), action, name.into()));
+    menu.queued = Some((types::MenuTarget::author(row, target), action, types::MenuArgument::Name(name.into())));
     Ok(true)
 }
 

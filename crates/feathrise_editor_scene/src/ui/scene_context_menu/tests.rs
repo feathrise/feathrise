@@ -186,7 +186,7 @@ fn fixture() -> Fixture {
                 BackgroundColor::default(),
                 BorderColor::default(),
             ));
-        if side { item.insert(NewGlbPopupItem); }
+        if side { item.insert(SubmenuItem::GlbCreation); }
         item.add_child(child);
     }
     app.world_mut().spawn((
@@ -223,7 +223,7 @@ fn fixture() -> Fixture {
     ));
     app.world_mut().spawn((RenamePanel, Node::default()));
     let popup = app.world_mut().spawn((Popup, Node::default(), ScrollPosition::default())).id();
-    app.world_mut().spawn((NewGlbPopup, Node::default(), ScrollPosition::default()));
+    app.world_mut().spawn((SubmenuPopup::default(), Node::default(), ScrollPosition::default()));
     let backdrop = app.world_mut().spawn((Backdrop, Node::default())).id();
     let mut fixture = Fixture {
         app,
@@ -834,7 +834,7 @@ fn glb_creation_submenu_opens_on_hover_and_dispatches_with_the_frozen_row() {
     let main = popup_size(test.app.world());
     let side = {
         let world = test.app.world_mut();
-        world.query_filtered::<Entity, With<NewGlbPopup>>().single(world).unwrap()
+        world.query_filtered::<Entity, With<SubmenuPopup>>().single(world).unwrap()
     };
     assert_eq!(test.app.world().get::<Node>(side).unwrap().display, Display::None);
     let hover = |app: &mut App, action: Option<SceneMenuAction>| {
@@ -849,7 +849,7 @@ fn glb_creation_submenu_opens_on_hover_and_dispatches_with_the_frozen_row() {
         step(app);
     };
     hover(&mut test.app, Some(SceneMenuAction::NewGlbContent));
-    assert!(test.app.world().resource::<SceneContextMenuState>().creating);
+    assert_eq!(test.app.world().resource::<SceneContextMenuState>().submenu, Some(SceneMenuAction::NewGlbContent));
     let side_node = test.app.world().get::<Node>(side).unwrap();
     assert_eq!(side_node.display, Display::Flex);
     let (Val::Px(x), Val::Px(width), Val::Px(main_x)) = (side_node.left, side_node.width, main[0]) else { panic!() };
@@ -903,20 +903,20 @@ fn main_glb_shape_queue_uses_local_origin_for_cuboid_and_scene_center_for_plane(
 }
 
 #[test]
-fn glb_creation_submenu_positions_against_the_parent_and_clamps_to_the_window() {
+fn submenu_positions_against_the_parent_and_clamps_to_the_window() {
     let viewport = Vec2::new(500., 300.);
     let desired = Vec2::new(104., 88.);
     let main = Rect::from_corners(Vec2::new(8., 10.), Vec2::new(192., 300.));
-    let right = super::scene::creation_submenu_rect(main, viewport, 43., desired);
+    let right = super::scene::submenu_rect(main, viewport, 43., desired);
     assert_eq!(right.min, Vec2::new(191., 43.));
-    let following_scroll = super::scene::creation_submenu_rect(main, viewport, 21., desired);
+    let following_scroll = super::scene::submenu_rect(main, viewport, 21., desired);
     assert_eq!(following_scroll.min, Vec2::new(191., 21.));
     let main = Rect::from_corners(Vec2::new(312., 20.), Vec2::new(496., 298.));
-    let left = super::scene::creation_submenu_rect(main, viewport, 260., desired);
+    let left = super::scene::submenu_rect(main, viewport, 260., desired);
     assert_eq!(left.max.x, main.min.x + 1.);
     assert_eq!(left.max.y, 296.);
     let small = Vec2::new(80., 50.);
-    let clipped = super::scene::creation_submenu_rect(main, small, 12., desired);
+    let clipped = super::scene::submenu_rect(main, small, 12., desired);
     assert_eq!(clipped, Rect::from_corners(Vec2::ZERO, small));
 }
 

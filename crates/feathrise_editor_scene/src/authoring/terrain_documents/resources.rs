@@ -3,7 +3,7 @@ use super::TerrainCanvas;
 use bevy::{prelude::*, tasks::Task};
 use feathrise_scene_content::{SceneId, SceneSurfaceAsset, SceneTerrainObject, SceneVegetationAsset, TerrainId};
 use std::sync::{Arc, Weak};
-use crate::ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget};
+use crate::ui::scene_context_menu::{FillVegetationPreset, SceneObjectKey, SceneObjectTarget};
 pub(super) struct Pending {
     pub scene_id: SceneId,
     pub revision: u64,
@@ -33,16 +33,17 @@ pub(crate) struct TreeLayerRequest {
     pub selection_ticket: Option<u64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum TreeLayerAction {
     Select,
     Focus,
     Visibility,
     Author(crate::types::EditorAction),
+    FillVegetation(FillVegetationPreset),
 }
 
 impl TreeLayerAction {
-    pub fn selects(self) -> bool { matches!(self, Self::Select | Self::Focus) }
+    pub fn selects(&self) -> bool { matches!(self, Self::Select | Self::Focus) }
 }
 
 impl TreeLayerRequest {
@@ -79,7 +80,8 @@ impl TreeLayerRequest {
     fn layer<'a>(&self, surface: Option<&'a SceneSurfaceAsset>,
         vegetation: Option<&'a SceneVegetationAsset>) -> Option<(&'a String, bool)> {
         match &self.target.key {
-            SceneObjectKey::Surface { index, id, .. } if self.action == TreeLayerAction::Select => {
+            SceneObjectKey::Surface { index, id, .. }
+                if matches!(self.action, TreeLayerAction::Select | TreeLayerAction::FillVegetation(_)) => {
                 let layer = surface?.layers.get(*index).filter(|layer| &layer.id == id)?;
                 Some((&layer.label, false))
             }

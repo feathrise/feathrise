@@ -5,7 +5,7 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     types::EditorAction,
     ui::{
-        scene_context_menu::{MenuContext, SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRow},
+        scene_context_menu::{FillVegetationPreset, MenuContext, SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRow},
         scene_layers::{LayerCategoryVisibility, SceneLayerEyeTarget, SceneLayerEyesRequest,
             VegetationCatalogAssets, VegetationRowToggle, request_cold_layer, vegetation_source},
         scene_sidebar::TreeRowToggle,
@@ -16,10 +16,12 @@ use crate::{
 };
 use bevy::prelude::*;
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_scene_content::VegetationPresetRegistry;
 
 enum LayerAction {
     Authoring(EditorAction),
     Visibility,
+    FillFromSurface(FillVegetationPreset),
 }
 
 pub(in crate::ui) fn input(
@@ -36,6 +38,7 @@ pub(in crate::ui) fn input(
     buttons: Query<(&EditorButtonClick, &VegetationRowToggle, &ChildOf), Changed<EditorButtonClick>>,
     rows: Query<&SceneObjectRow>,
     catalog: VegetationCatalogAssets,
+    presets: Option<Res<VegetationPresetRegistry>>,
     candidates: Option<Res<LayerCandidateState>>,
     eyes: (Option<Res<LayerCategoryVisibility>>, Option<ResMut<SceneLayerEyesRequest>>),
 ) {
@@ -70,14 +73,58 @@ pub(in crate::ui) fn input(
         .and_then(|documents| documents.tree_layer_ready.take_if(|intent| !intent.action.selects()))
         .filter(|intent| intent.selection_ticket == candidates.as_deref().map(LayerCandidateState::selection_ticket));
     let deferred_action = deferred.as_ref().and_then(|intent| {
-        let action = match intent.action {
-            TreeLayerAction::Author(edit) => LayerAction::Authoring(edit),
+        let action = match &intent.action {
+            TreeLayerAction::Author(edit) => LayerAction::Authoring(*edit),
             TreeLayerAction::Visibility => LayerAction::Visibility,
+            TreeLayerAction::FillVegetation(preset) => LayerAction::FillFromSurface(preset.clone()),
             _ => return None,
         };
         Some((&intent.target, action))
     });
-    let Some((target, action)) = menu_action.or(inline).or(deferred_action) else { return; };
+    let fill = menu.vegetation_fill_ready.as_ref().map(|(target, preset)| (target, LayerAction::FillFromSurface(preset.clone())));
+    let Some((target, action)) = fill.or(menu_action).or(inline).or(deferred_action) else { return; };
+    if let LayerAction::FillFromSurface(preset) = action {
+        let SceneObjectKey::Surface { terrain, cold, .. } = &target.key else { return; };
+        if !preset.current(presets.as_deref()) {
+            editor.status = "植被预设库已变化，请从填充植被层菜单重新选择".into();
+            return;
+        }
+        let (source_guard, session) = authoring.p1();
+        if !target.current(&editor, &session) {
+            editor.status = "地表作者层已变化，请从场景树重新操作".into();
+            return;
+        }
+        if source_guard.busy(&session) {
+            editor.status = "当前画布正在完成编辑，请稍候再填充植被".into();
+            return;
+        }
+        let before = session.revision;
+        let (mut session, mut terrains, mut documents, _) = authoring.p2();
+        if cold.is_some() {
+            if let Some(documents) = documents.as_deref_mut() {
+                request_cold_layer(target.clone(), &mut editor, &session, &catalog, documents,
+                    candidates.as_deref(), TreeLayerAction::FillVegetation(preset));
+            }
+            return;
+        }
+        // 右键菜单冻结地表行，二级菜单冻结所选预设。恢复同一地形画布后才开始取形。
+        if let Err(error) = crate::ui::water_feature_list::focus_author_source(
+            &mut editor, &mut session, terrain.as_ref(), false, terrains.as_deref_mut(), documents.as_deref_mut(),
+        ) {
+            editor.status = error;
+            return;
+        }
+        if before != session.revision { authoring.p1().0.retarget_terrain_canvas(); }
+        let (session, _, _, mut allocation) = authoring.p2();
+        if let Some(allocation) = allocation.as_deref_mut()
+            && let Err(error) = super::allocation::request_from_surface(
+                &mut editor, &session, presets.as_deref(), allocation, &target.key, preset.id,
+            )
+        {
+            editor.status = error;
+        }
+        return;
+    }
     let SceneObjectKey::Vegetation {
         index,
         output: false,
@@ -99,6 +146,7 @@ pub(in crate::ui) fn input(
         let action = match action {
             LayerAction::Authoring(edit) => TreeLayerAction::Author(edit),
             LayerAction::Visibility => TreeLayerAction::Visibility,
+            LayerAction::FillFromSurface(_) => unreachable!("已由地表作者层入口处理"),
         };
         let (session, _, mut documents, _) = authoring.p2();
         if let Some(documents) = documents.as_deref_mut() {
