@@ -26,9 +26,10 @@ use super::{
     components::SurfaceNumericInput,
     fields::TileSensitivityText,
     interaction::commit_number,
+    persistence::SurfaceTextureSlot,
     preview::{PreviewCanvas, PreviewCaption},
     preview_sample::*,
-    preview_textures::{self, SampleTextures, TextureSource, UploadProbe},
+    preview_textures::{self, SampleTextures, SavedSource, TextureSource, UploadProbe},
     types::{SurfacePresetEditorState, SurfacePresetField},
 };
 
@@ -76,6 +77,7 @@ pub(super) fn register(app: &mut App) {
 struct SampleAssets<'w> {
     fallback: Res<'w, TerrainSurfaceFallbackImages>,
     device: Res<'w, RenderDevice>,
+    asset_server: Res<'w, AssetServer>,
     images: ResMut<'w, Assets<Image>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     standard: ResMut<'w, Assets<StandardMaterial>>,
@@ -113,6 +115,7 @@ struct SampleInstance {
     root: Entity,
     material: Handle<TerrainSurfaceMaterial>,
     table: Handle<ShaderBuffer>,
+    texture_slice: u32,
     grid: Entity,
     grid_material: Handle<TileGrid>,
     grid_visible: bool,
@@ -129,7 +132,7 @@ impl SampleInstance {
         grid_visible: bool,
     ) -> Self {
         let layers = RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER);
-        let table = assets.tables.add(sample_layer_table(&descriptor));
+        let table = assets.tables.add(sample_layer_table(&descriptor, 0));
         let material = assets.surface.add(sample_material(
             &assets.fallback,
             geometry.weight.clone(),
@@ -177,6 +180,7 @@ impl SampleInstance {
             root,
             material,
             table,
+            texture_slice: 0,
             grid,
             grid_material,
             grid_visible,
@@ -238,6 +242,7 @@ fn sync_sample(
                 None,
                 &geometry.neutral,
                 &assets.device,
+                &assets.asset_server,
                 &mut assets.images,
                 &mut probe,
             );
@@ -272,7 +277,7 @@ fn sync_sample(
     });
     if sample.descriptor != descriptor {
         if let Some(mut table) = assets.tables.get_mut(&sample.table) {
-            *table = sample_layer_table(&descriptor);
+            *table = sample_layer_table(&descriptor, sample.texture_slice);
         }
         if sample.descriptor.tile_meters != descriptor.tile_meters
             && let Some(mut grid) = assets.grids.get_mut(&sample.grid_material)
@@ -288,34 +293,32 @@ fn sync_sample(
             .try_insert(grid_visibility(sample.grid_visible));
     }
 
-    let source = TextureSource {
-        root: sample.root,
-        paths: sample_texture_paths(&sample.descriptor),
-        resolution: registry
-            .as_ref()
-            .map(|registry| registry.resolved.texture_resolution())
-            .filter(|resolution| !resolution.contains(&0))
-            .unwrap_or([256, 256]),
-    };
-    if let Some((channels, sources)) = textures.advance(
+    let source = texture_source(sample.root, &sample.descriptor, registry.as_deref());
+    if let Some(binding) = textures.advance(
         Some(source),
         &geometry.neutral,
         &assets.device,
+        &assets.asset_server,
         &mut assets.images,
         &mut probe,
     ) && let Some(mut material) = assets.surface.get_mut(&sample.material)
     {
+        if sample.texture_slice != binding.slice {
+            // 三路数组共用一个切片号。换数组时一并换表，旧 GPU 绑定继续读取旧表。
+            sample.texture_slice = binding.slice;
+            sample.table = assets.tables.add(sample_layer_table(&sample.descriptor, binding.slice));
+        }
         *material = sample_material(
             &assets.fallback,
             geometry.weight.clone(),
-            channels,
+            binding.handles,
             sample.table.clone(),
         );
         commands
             .entity(sample.root)
             .try_insert(SurfaceSampleMaterial {
                 layer_table: sample.table.clone(),
-                sources: Some(sources),
+                sources: binding.sources,
             });
     }
 
@@ -333,4 +336,33 @@ fn sync_sample(
         };
         text.0 = format!("8 m × 8 m · 每边 {count} 次\n{phase}\n前沿刻线间距 1 m");
     }
+}
+
+fn texture_source(
+    root: Entity,
+    descriptor: &SurfacePresetDescriptor,
+    registry: Option<&SurfacePresetRegistry>,
+) -> TextureSource {
+    let paths = sample_texture_paths(descriptor);
+    let resolution = registry
+        .map(|registry| registry.resolved.texture_resolution())
+        .filter(|resolution| !resolution.contains(&0))
+        .unwrap_or([256, 256]);
+    let saved = registry.and_then(|registry| {
+        let catalog = &registry.resolved;
+        let stored = catalog.resolve(&descriptor.id)?;
+        // 参数改动不影响数组。换图或清空一路时使用整组草稿数组，避免读错正式切片。
+        if stored.id != descriptor.id || SurfaceTextureSlot::ALL.into_iter().zip(&paths)
+            .any(|(slot, path)| slot.source(stored) != path.as_deref())
+        {
+            return None;
+        }
+        let (base, normal, arm) = catalog.array_paths();
+        Some(SavedSource {
+            preset: stored.id.clone(),
+            slice: catalog.texture_slice(&stored.id)?,
+            arrays: [base, normal, arm].map(str::to_owned),
+        })
+    });
+    TextureSource { root, paths, resolution, saved }
 }

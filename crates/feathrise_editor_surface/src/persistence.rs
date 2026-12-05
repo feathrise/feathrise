@@ -630,7 +630,7 @@ pub(crate) fn poll_catalog_write(
     }
 }
 
-mod bake_receipt {
+pub(super) mod bake_receipt {
     //! 地表纹理烘焙回执：核对作者源和三张派生数组能否随材质参数一起复用。
 
     use std::collections::{BTreeMap, BTreeSet};
@@ -664,18 +664,28 @@ mod bake_receipt {
         ]
     }
 
+    fn slice_layout(id: &str, sources: [Option<&str>; 3]) -> Value {
+        json!({"id": id, "sources": sources})
+    }
+
     fn layout(catalog: &SurfacePresetCatalogAsset) -> Value {
         let slices: Vec<_> = catalog
             .presets
             .iter()
             .map(|preset| {
-                json!({
-                    "id": preset.id,
-                    "sources": SurfaceTextureSlot::ALL.map(|slot| slot.source(preset)),
-                })
+                slice_layout(&preset.id, SurfaceTextureSlot::ALL.map(|slot| slot.source(preset)))
             })
             .collect();
         json!({"resolution": catalog.texture_resolution, "slices": slices})
+    }
+
+    fn read_current(root: &Path) -> Option<Value> {
+        let path = root.join(PATH);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return None;
+        }
+        let receipt = read_json_file::<Value>(&path).ok()?;
+        (receipt["version"].as_u64() == Some(u64::from(VERSION))).then_some(receipt)
     }
 
     pub(super) fn can_reuse(
@@ -683,42 +693,55 @@ mod bake_receipt {
         baseline: &SurfacePresetCatalogAsset,
         updated: &SurfacePresetCatalogAsset,
     ) -> bool {
-        let path = root.join(PATH);
-        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-            return false;
-        }
-        let Ok(receipt) = read_json_file::<Value>(&path) else {
+        let Some(receipt) = read_current(root) else {
             return false;
         };
-        if receipt["version"].as_u64() != Some(u64::from(VERSION))
-            || receipt["layout"] != layout(updated)
-            || receipt["layout"] != layout(baseline)
-        {
+        if receipt["layout"] != layout(updated) || receipt["layout"] != layout(baseline) {
             return false;
         }
-        // 路径和修改时间不足以识别覆盖源图或损坏的数组。逐个摘要，内存用量不随贴图字节数增长。
-        let sources: BTreeSet<_> = updated
-            .presets
-            .iter()
-            .flat_map(|preset| {
-                SurfaceTextureSlot::ALL.into_iter().filter_map(|slot| slot.source(preset))
-            })
-            .collect();
+        let sources = updated.presets.iter().flat_map(|preset| {
+            SurfaceTextureSlot::ALL.into_iter().filter_map(|slot| slot.source(preset))
+        });
+        sources_match(root, &receipt, sources) && arrays_match(root, &receipt, array_paths(updated))
+    }
+
+    /// 坡面预览在后台只校验当前正式切片及其三路来源，避免读取其他预设源图。
+    pub(crate) fn preview_slice_matches(
+        root: &Path,
+        resolution: [u32; 2],
+        slice: u32,
+        id: &str,
+        sources: &[Option<String>; 3],
+        arrays: &[String; 3],
+    ) -> bool {
+        let (Some(receipt), Ok(slice)) = (read_current(root), usize::try_from(slice)) else {
+            return false;
+        };
+        let layout = &receipt["layout"];
+        let sources = sources.each_ref().map(Option::as_deref);
+        layout["resolution"] == json!(resolution)
+            && layout["slices"][slice] == slice_layout(id, sources)
+            && sources_match(root, &receipt, sources.into_iter().flatten())
+            && arrays_match(root, &receipt, arrays.each_ref().map(String::as_str))
+    }
+
+    fn sources_match<'a>(root: &Path, receipt: &Value, sources: impl Iterator<Item = &'a str>) -> bool {
+        let hashes = &receipt["source_sha256"];
         sources
+            .collect::<BTreeSet<_>>()
             .into_iter()
-            .all(|path| hash_matches(root, path, &receipt["source_sha256"][path]))
-            && array_paths(updated)
-                .into_iter()
-                .enumerate()
-                .all(|(slot, path)| {
-                    let array = &receipt["arrays"][slot];
-                    array["path"].as_str() == Some(path)
-                        && hash_matches(root, path, &array["sha256"])
-                })
+            .all(|path| hash_matches(root, path, &hashes[path]))
+    }
+
+    fn arrays_match(root: &Path, receipt: &Value, paths: [&str; 3]) -> bool {
+        paths.into_iter().enumerate().all(|(slot, path)| {
+            let array = &receipt["arrays"][slot];
+            array["path"].as_str() == Some(path) && hash_matches(root, path, &array["sha256"])
+        })
     }
 
     fn hash_matches(root: &Path, path: &str, expected: &Value) -> bool {
-        // 公共摘要工具对缺失文件返回 "missing"，只接受真实摘要。
+        // 完整流式摘要识别同路径覆盖与等长损坏；公共工具对缺失文件返回 "missing"。
         expected.as_str().is_some_and(|expected| {
             expected.len() == 64
                 && safe_asset_path(root, path)
@@ -1126,5 +1149,49 @@ mod tests {
         let restored = save_tiling(&root, repaired, 8.0);
         assert_eq!(array_files(&root, &restored), arrays);
         assert_eq!(std::fs::read(arm_height).unwrap(), expected);
+    }
+
+    #[test]
+    fn preview_checks_the_requested_slice_and_its_current_source() {
+        let root = FixtureRoot::new();
+        let other_source = "stone.png";
+        let mut stone = preset("stone");
+        stone.base_color_texture_path = Some(other_source.into());
+        let mut soil = preset("soil");
+        soil.base_color_texture_path = Some(SOURCE_IMAGE.into());
+        let baseline = catalog(vec![stone, soil]);
+        root.write(other_source, &source_png([72, 72, 72]));
+        root.write(SOURCE_IMAGE, &source_png([64, 192, 233]));
+        root.write(
+            SURFACE_PRESET_CATALOG_ASSET_PATH,
+            &serde_json::to_vec(&baseline).unwrap(),
+        );
+        let baked = save_tiling(&root, baseline, 4.0);
+        let arrays = bake_receipt::array_paths(&baked).map(str::to_owned);
+        let sources = [Some(SOURCE_IMAGE.into()), None, None];
+        let matches = |slice| {
+            bake_receipt::preview_slice_matches(
+                &root.0,
+                baked.texture_resolution,
+                slice,
+                "soil",
+                &sources,
+                &arrays,
+            )
+        };
+        assert!(matches(1));
+        assert!(!matches(0));
+
+        // 其他预设的源图缺失不影响这个切片；自己的同路径等长替换仍会使回执失配。
+        std::fs::remove_file(root.0.join(other_source)).unwrap();
+        assert!(matches(1));
+        let source = root.0.join(SOURCE_IMAGE);
+        let old_length = std::fs::metadata(&source).unwrap().len();
+        let written_at = modified(&source);
+        root.write(SOURCE_IMAGE, &source_png([241, 32, 16]));
+        set_modified(&source, written_at);
+        assert_eq!(std::fs::metadata(&source).unwrap().len(), old_length);
+        assert_eq!(modified(&source), written_at);
+        assert!(!matches(1));
     }
 }

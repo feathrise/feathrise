@@ -35,7 +35,10 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     #[cfg(not(feature = "validation"))]
     let (surface_layer_startup, surface_tree_startup, surface_tree_toggles, surface_tree_reopen, surface_tree_preset) =
         (false, false, false, false, false);
-    let edit = surface_tree_preset || std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHORING").as_deref() == Ok("1");
+    let measure_surface_open = surface_tree_preset
+        && std::env::var("FEATHRISE_SURFACE_PRESET_OPEN_TIMING").as_deref() == Ok("1");
+    let edit = !measure_surface_open
+        && (surface_tree_preset || std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHORING").as_deref() == Ok("1"));
     #[cfg(feature = "validation")]
     let (layout_capture, layout_error) = if surface_layer_startup {
         (None, layout::owned_output_directory(&project_root).err())
@@ -50,7 +53,7 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     #[cfg(not(feature = "validation"))]
     let layout_error = None;
     #[cfg(feature = "validation")]
-    let surface_paint = surface_tree_preset && layout_error.is_none()
+    let surface_paint = surface_tree_preset && !measure_surface_open && layout_error.is_none()
         && std::env::var("FEATHRISE_SURFACE_PRESET_PAINT_VALIDATION").as_deref() == Ok("1");
     #[cfg(feature = "validation")]
     if surface_paint {
@@ -65,7 +68,9 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     app.insert_resource(NativeAuthoringValidation {
         report: AuthoringReport {
             schema: 2,
-            scope: if surface_tree_preset {
+            scope: if measure_surface_open {
+                "surface_preset_first_textured_preview"
+            } else if surface_tree_preset {
                 "surface_author_layer_scene_tree_preset_entry"
             } else if surface_tree_reopen {
                 "surface_author_layer_scene_tree_controls_reopened"
@@ -78,7 +83,9 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
             } else {
                 "ordinary_surface_text_edit_save_close_reopen"
             },
-            mode: if surface_tree_preset {
+            mode: if measure_surface_open {
+                "ordinary_surface_tree_preset_open_timing"
+            } else if surface_tree_preset {
                 "ordinary_surface_tree_preset_edit_save"
             } else if surface_tree_startup {
                 "ordinary_surface_tree_startup_observation"
@@ -115,7 +122,7 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         layout_capture,
         #[cfg(feature = "validation")]
         surface_tree_startup: surface_tree_startup.then(|| if surface_tree_preset {
-            scene_validation::SurfaceTreeStartup::with_preset()
+            scene_validation::SurfaceTreeStartup::with_preset(measure_surface_open)
         } else if surface_tree_reopen {
             scene_validation::SurfaceTreeStartup::reopen()
         } else if surface_tree_toggles {
@@ -126,7 +133,7 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         #[cfg(feature = "validation")]
         surface_paint,
         #[cfg(feature = "validation")]
-        measure_surface_save: surface_tree_preset
+        measure_surface_save: surface_tree_preset && !measure_surface_open
             && std::env::var("FEATHRISE_SURFACE_PRESET_SAVE_TIMING").as_deref() == Ok("1"),
         #[cfg(feature = "validation")]
         surface_save_timing: None,
@@ -151,7 +158,7 @@ impl NativeAuthoringValidation {
     #[cfg(feature = "validation")]
     pub(crate) fn checks_surface_layer_startup(&self) -> bool {
         matches!(self.report.mode, "ordinary_surface_startup_observation" | "ordinary_surface_tree_startup_observation"
-            | "ordinary_surface_tree_preset_edit_save")
+            | "ordinary_surface_tree_preset_edit_save" | "ordinary_surface_tree_preset_open_timing")
     }
     fn advance(&mut self, phase: Phase) {
         self.phase = phase;
