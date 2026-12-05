@@ -146,7 +146,7 @@ pub(super) fn new_blade_preset<'a>(
             lods,
             appearance: default_blade_appearance(),
             base_color_texture_path: None,
-            motion: BladePresetMotion::Wind,
+            motion: BladePresetMotion::default(),
             bounds: BladePresetBounds {
                 max_blade_height: 0.9,
                 max_horizontal_sweep: 0.78,

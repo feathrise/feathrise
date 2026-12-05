@@ -1,7 +1,7 @@
 //! 预设编辑与图层更换共用独占工程、窗口归属、磁盘回读与重开流程。
 use super::*;
 use feathrise_scene_content::{
-    SCENE_VEGETATION_FILE_NAME, SceneVegetationAsset, SceneVegetationAuthorLayer,
+    BladePresetMotion, SCENE_VEGETATION_FILE_NAME, SceneVegetationAsset, SceneVegetationAuthorLayer,
     VEGETATION_PRESET_CATALOG_ASSET_PATH, VegetationPresetCatalogAsset, VegetationPresetRuntime,
 };
 
@@ -143,14 +143,17 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
         expected.label.push_str(" 副本");
     }
     match &mut expected.runtime {
-        VegetationPresetRuntime::Blade { lods, .. } => lods[1].outer_radius = 7.0,
+        VegetationPresetRuntime::Blade { lods, motion, .. } => {
+            lods[1].outer_radius = 7.0;
+            *motion = BladePresetMotion::Wind { swing_speed: 1.25, max_tip_displacement: 0.24 };
+        }
         VegetationPresetRuntime::Mesh { lods, .. } => lods[0].end[0] = 74.0,
     }
     if duplicate { catalog.presets.push(expected); } else { catalog.presets[0] = expected; }
     let saved: VegetationPresetCatalogAsset = serde_json::from_slice(&fs::read(catalog_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if saved.presets != catalog.presets { return Err("落盘目录与源预设及本轮编辑的预期不一致".into()); }
     steps.push(if mesh { json!({"stage":"mesh_preset_disk","passed":true,"fade_start_m":74}) }
-        else { json!({"stage":"grass_preset_disk","passed":true,"outer_radius_m":7}) });
+        else { json!({"stage":"grass_preset_disk","passed":true,"outer_radius_m":7,"swing_speed":1.25,"max_tip_cm":24}) });
     run_window(work, &root, target, control, steps, true, scenario)
 }
 

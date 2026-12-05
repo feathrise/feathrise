@@ -82,9 +82,11 @@ pub(crate) enum BladeViewGroup {
     ResidencyTransitionWidths,
 }
 
-/// 水流运动的可编辑标量；世界风没有额外目录标量。
+/// 随风与水流各自可编辑的预设标量。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BladeMotionField {
+    SwingSpeed,
+    MaxTipDisplacementCm,
     DirectionX,
     DirectionZ,
     Speed,

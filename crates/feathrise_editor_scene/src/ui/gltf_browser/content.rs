@@ -84,15 +84,19 @@ pub(crate) struct Index {
 }
 
 impl Index {
-    /// 草稿网格沿用正式目录的节点、网格和图元结构。数字只在这份模板内寻址。
-    pub(super) fn builtin_geometry() -> Self {
+    /// 草稿沿用正式目录的节点结构，只有内置网格才有网格和图元子行。
+    pub(super) fn builtin(has_mesh: bool) -> Self {
         let cancel = AtomicBool::new(false);
         let mut rows = Vec::new();
         Build::push(&mut rows, Kind::Node, 0, "", 0);
-        let mesh = Mesh { name: String::new(), primitives: vec![properties::Primitive::default()] };
-        Build::mesh(&mut rows, 0, &mesh, 1, &cancel).expect("固定的内置网格目录有效");
-        let mut index = Self::new(rows, &cancel).expect("固定的内置网格目录有效");
-        index.details.primitives.push(mesh.primitives);
+        let mut primitives = Vec::new();
+        if has_mesh {
+            let mesh = Mesh { name: String::new(), primitives: vec![properties::Primitive::default()] };
+            Build::mesh(&mut rows, 0, &mesh, 1, &cancel).expect("固定的内置网格目录有效");
+            primitives.push(mesh.primitives);
+        }
+        let mut index = Self::new(rows, &cancel).expect("固定的内置节点目录有效");
+        index.details.primitives = primitives;
         index
     }
 

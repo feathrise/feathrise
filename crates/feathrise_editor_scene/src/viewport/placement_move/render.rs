@@ -117,8 +117,8 @@ pub(crate) fn draw_placement_move(
         let active = preview.map(|drag| drag.handle).or(state.hover);
         guide.draw(camera, &mut canvas, active);
     }
-    if local && let Some((_, edge_fade)) = crate::authoring::wind_zones::parameters(&displayed.asset_target) {
-        draw_wind_zone(camera, &mut canvas, origin, basis, Vec3::from_array(scale), edge_fade);
+    if local && let Some((wind_grade, edge_fade)) = crate::authoring::wind_zones::parameters(&displayed.asset_target) {
+        draw_wind_zone(camera, &mut canvas, origin, basis, Vec3::from_array(scale), wind_grade, edge_fade);
     }
     PlacementGizmo {
         camera, origin, basis, building, local, animated: animated.is_some(),
@@ -131,19 +131,19 @@ pub(crate) fn draw_placement_move(
     }.draw(mode.mode, pointer, &mut tools, &mut canvas);
 }
 
-fn draw_wind_zone(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, size: Vec3, edge_fade: f32) {
+fn draw_wind_zone(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, size: Vec3, wind_grade: f32, edge_fade: f32) {
     let half = size * 0.5;
     let tint = Color::srgb_u8(107, 218, 224);
     draw_wind_box(camera, canvas, origin, basis, half, tint);
     let inner = half - Vec3::splat(edge_fade);
     if edge_fade > 0.0 && inner.cmpgt(Vec3::ZERO).all() {
-        // 浅色内框标出达到完整风力的位置。过渡宽于任一半边长时，整个盒子都处于过渡带。
+        // 浅色内框标出达到完整风级的位置。过渡宽于任一半边长时，整个盒子都处于过渡带。
         draw_wind_box(camera, canvas, origin, basis, inner, tint.with_alpha(0.48));
     }
 
-    // 风摆使用本地 −Z 的水平投影。倾斜盒子的箭头长度由它到朝向上的盒面距离决定。
+    // 0 级静风仍显示体积和过渡，只有存在有效气流时才画方向箭头。
     let horizontal = (-basis.z_axis).with_y(0.0);
-    if horizontal.length_squared() <= 1e-12 { return; }
+    if wind_grade == 0.0 || horizontal.length_squared() <= 1e-12 { return; }
     let forward = horizontal.normalize();
     let length = (half / (basis.transpose() * forward).abs()).min_element();
     let tip = origin + forward * (length * 0.85);

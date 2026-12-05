@@ -1,12 +1,14 @@
-//! 环境方案滑块端点映射、草地风摆与格式化纯函数。
+//! 环境方案滑块端点映射及环境和局部风区共用的风级输入规格。
 
-use feathrise_environment::vegetation::blade::GPU_GRASS_MAX_WIND_TIP_STRENGTH; // 草地风摆沿用运行时GPU安全上限。
+use feathrise_editor_ui::{NumericInputScrubConfig, NumericInputSpec, NumericValue};
+use feathrise_scene_content::MAX_WIND_GRADE;
 
 pub(super) const WORLD_SLIDER_TRACK_WIDTH: f32 = 260.0;
 pub(super) const WORLD_SLIDER_THUMB_WIDTH: f32 = 14.0;
 pub(super) const WORLD_SLIDER_TRAVEL: f32 = WORLD_SLIDER_TRACK_WIDTH - WORLD_SLIDER_THUMB_WIDTH;
 pub(super) const WEATHER_MODE_COUNT: usize = 6;
-pub(super) const GRASS_WIND_MAX_CENTIMETERS: f32 = GPU_GRASS_MAX_WIND_TIP_STRENGTH * 100.0; // 原F1控件的零至三十五厘米范围不变。
+pub(super) const DEFAULT_WEATHER_WIND_GRADE: f32 = 2.0;
+const WIND_GRADE_STEP: f32 = 0.01;
 
 pub(super) fn normalized_ratio(value: f32) -> f32 {
     if value.is_finite() {
@@ -57,24 +59,24 @@ pub(super) fn weather_preview_thumb_left(preview: f32) -> f32 {
     normalized_ratio(preview) * WORLD_SLIDER_TRAVEL
 }
 
-/// 晴天基准摆幅以厘米步进写入环境方案，实际草尖幅度由天气桥派生。
-pub(super) fn grass_wind_strength_from_ratio(ratio: f32) -> f32 {
-    (normalized_ratio(ratio) * GRASS_WIND_MAX_CENTIMETERS).round() / 100.0 // 保留原F1的一厘米吸附精度。
+/// 环境和风区提交相同范围、精度的作者风级。
+pub(crate) fn wind_grade_input_spec() -> NumericInputSpec {
+    NumericInputSpec::f32(2)
+        .with_min(NumericValue::F32(0.0))
+        .with_max(NumericValue::F32(MAX_WIND_GRADE))
+        .with_step(NumericValue::F32(WIND_GRADE_STEP))
+        .with_step_buttons(false)
+        .with_live_update(false)
+        .with_replace_on_first_key(true)
 }
 
-pub(super) fn grass_wind_thumb_left(strength: f32) -> f32 {
-    let safe_strength = if strength.is_finite() {
-        strength.clamp(0.0, GPU_GRASS_MAX_WIND_TIP_STRENGTH) // 损坏设置不传播到布局。
-    } else {
-        0.0 // 无效设置时手柄回到左端。
-    };
-    safe_strength / GPU_GRASS_MAX_WIND_TIP_STRENGTH * WORLD_SLIDER_TRAVEL // 复用右栏260px滑块行程。
+pub(crate) fn wind_grade_scrub(sensitivity: f32) -> NumericInputScrubConfig {
+    NumericInputScrubConfig::linear(0.1, WIND_GRADE_STEP, 0.0, MAX_WIND_GRADE, sensitivity)
 }
 
-pub(crate) fn format_grass_wind_strength(strength: f32) -> String {
-    let centimeters =
-        grass_wind_thumb_left(strength) / WORLD_SLIDER_TRAVEL * GRASS_WIND_MAX_CENTIMETERS; // 标签与手柄使用相同钳制后的设置值。
-    format!("{centimeters:.0} cm") // 与原F1标签保持相同的整数厘米单位。
+pub(super) fn authored_weather_wind_grade(grade: f32) -> f32 {
+    // 天气的连续值可有更多小数。切换到作者输入时落在数据允许的百分之一档位。
+    (grade.clamp(0.0, MAX_WIND_GRADE) * 100.0).round() / 100.0
 }
 
 pub(crate) fn format_hour(hour: f32) -> String {
@@ -108,19 +110,12 @@ mod tests {
         assert_eq!(centered_cursor_x_to_ratio(0.5), 1.0);
     }
 
-    #[test] // 迁移后草地风摆仍在原有安全端点内按一厘米吸附。
-    fn grass_wind_slider_keeps_f1_range_and_steps() {
-        assert_eq!(grass_wind_strength_from_ratio(0.0), 0.0); // 左端关闭草地风摆。
-        assert_eq!(grass_wind_strength_from_ratio(0.5), 0.18); // 半轨四舍五入到十八厘米。
-        assert_eq!(
-            grass_wind_strength_from_ratio(1.0),
-            GPU_GRASS_MAX_WIND_TIP_STRENGTH
-        ); // 右端达到渲染端安全上限。
-        assert_eq!(grass_wind_strength_from_ratio(f32::NAN), 0.0); // 无效输入安全回退。
-        assert_eq!(
-            grass_wind_thumb_left(GPU_GRASS_MAX_WIND_TIP_STRENGTH),
-            WORLD_SLIDER_TRAVEL
-        ); // 最右端手柄完全可达。
-        assert_eq!(format_grass_wind_strength(0.16), "16 cm"); // 保留原来的厘米标签。
+    #[test]
+    fn wind_grade_input_uses_shared_limits_and_preserves_hundredths() {
+        let spec = wind_grade_input_spec();
+        assert_eq!(spec.min, Some(NumericValue::F32(0.0)));
+        assert_eq!(spec.max, Some(NumericValue::F32(20.0)));
+        assert_eq!(spec.decimals, 2);
+        assert_eq!(authored_weather_wind_grade(6.249), 6.25);
     }
 }

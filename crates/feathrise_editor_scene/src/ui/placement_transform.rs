@@ -282,6 +282,9 @@ impl PlacementTransformField {
     }
 
     pub(super) fn spec(self, bounds: Option<Rect>, editing_animation: bool) -> NumericInputSpec {
+        if self == Self::WindZone(WindZoneField::WindGrade) {
+            return crate::world_environment_controls::wind_grade_input_spec();
+        }
         let (minimum, maximum) = self.limits(bounds, editing_animation);
         NumericInputSpec::f32(self.decimals())
             .with_min(NumericValue::F32(minimum)) // 精确输入复用正式下界。
@@ -330,8 +333,8 @@ impl PlacementTransformField {
             Self::CuboidColorR | Self::CuboidColorG | Self::CuboidColorB => {
                 NumericInputScrubConfig::linear(1.0, 1.0, minimum, maximum, sensitivity)
             }
-            Self::CuboidRoughness | Self::Light(LightField::Red | LightField::Green | LightField::Blue)
-            | Self::WindZone(WindZoneField::Strength) => {
+            Self::WindZone(WindZoneField::WindGrade) => crate::world_environment_controls::wind_grade_scrub(sensitivity),
+            Self::CuboidRoughness | Self::Light(LightField::Red | LightField::Green | LightField::Blue) => {
                 NumericInputScrubConfig::linear(0.005, 0.001, minimum, maximum, sensitivity)
             }
             Self::Light(LightField::Intensity | LightField::Power) => NumericInputScrubConfig::linear(5.0, 0.1, minimum, maximum, sensitivity),

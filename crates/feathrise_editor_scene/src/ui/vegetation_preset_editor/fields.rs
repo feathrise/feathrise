@@ -48,6 +48,7 @@ pub(super) fn numeric_field(
             let value = field_value(descriptor, field).ok()?.parse().ok()?;
             let speed = if matches!(field, PresetField::MeshLod { .. }
                 | PresetField::BladeLod { field: BladeLodField::InnerRadius | BladeLodField::OuterRadius, .. }
+                | PresetField::BladeMotion(BladeMotionField::MaxTipDisplacementCm)
                 | PresetField::MeshPart { field: MeshPartField::YawDegrees, .. }) { 0.1 } else { 0.01 };
             (
                 NumericValue::F32(value),
@@ -146,21 +147,28 @@ pub(super) fn field_value(
             let VegetationPresetRuntime::Blade { motion, .. } = &descriptor.runtime else {
                 return Err("当前预设不是数据 Blade".to_owned());
             };
-            let BladePresetMotion::WaterFlow {
-                direction,
-                speed,
-                tip_strength,
-                spatial_scale,
-            } = motion
-            else {
-                return Err("世界风模式没有水流标量".to_owned());
-            };
-            match field {
-                BladeMotionField::DirectionX => direction[0],
-                BladeMotionField::DirectionZ => direction[1],
-                BladeMotionField::Speed => *speed,
-                BladeMotionField::TipStrength => *tip_strength,
-                BladeMotionField::SpatialScale => *spatial_scale,
+            match (motion, field) {
+                (BladePresetMotion::Wind { swing_speed, .. }, BladeMotionField::SwingSpeed) => {
+                    *swing_speed
+                }
+                (
+                    BladePresetMotion::Wind { max_tip_displacement, .. },
+                    BladeMotionField::MaxTipDisplacementCm,
+                ) => *max_tip_displacement * 100.0, // 表单用厘米，目录与运行时保留米制。
+                (BladePresetMotion::WaterFlow { direction, .. }, BladeMotionField::DirectionX) => {
+                    direction[0]
+                }
+                (BladePresetMotion::WaterFlow { direction, .. }, BladeMotionField::DirectionZ) => {
+                    direction[1]
+                }
+                (BladePresetMotion::WaterFlow { speed, .. }, BladeMotionField::Speed) => *speed,
+                (BladePresetMotion::WaterFlow { tip_strength, .. }, BladeMotionField::TipStrength) => {
+                    *tip_strength
+                }
+                (BladePresetMotion::WaterFlow { spatial_scale, .. }, BladeMotionField::SpatialScale) => {
+                    *spatial_scale
+                }
+                _ => return Err("当前运动方式没有该字段".to_owned()),
             }
             .to_string()
         }

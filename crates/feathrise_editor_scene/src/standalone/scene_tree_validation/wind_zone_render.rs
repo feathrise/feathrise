@@ -112,7 +112,7 @@ pub(super) fn begin(world: &mut World, cube: &str) -> Result<(), String> {
         camera, camera_pose: transform.into(), view_size,
         case: Case::Background, phase: Phase::TogglePreview { playing: true, click: Some(0) },
         timing: FrameSamples::new(30, STEADY_FRAMES),
-        capture_index: 0, next_capture: 0.0, edit_count: 0, edit_value: STRENGTH, wind_revision_before_edit: 0,
+        capture_index: 0, next_capture: 0.0, edit_count: 0, edit_value: WIND_GRADE, wind_revision_before_edit: 0,
         report: json!({"position":transform.translation.to_array(), "rotation":transform.rotation.to_array(),
             "viewport_px":view_size.to_array(), "cases":{}, "capture_interval_seconds":CAPTURE_INTERVAL}),
     });
@@ -163,8 +163,8 @@ impl Run {
         let ready = if self.case == Case::Background {
             world.get::<InheritedVisibility>(self.original).is_some_and(|visibility| !visibility.get())
         } else {
-            let strength = if self.case == Case::Shelter { 0.0 } else { STRENGTH };
-            world.get::<LocalWindZone>(self.original).is_some_and(|zone| zone.strength == strength && zone.edge_fade == EDGE_FADE)
+            let wind_grade = if self.case == Case::Shelter { 0.0 } else { WIND_GRADE };
+            world.get::<LocalWindZone>(self.original).is_some_and(|zone| zone.wind_grade == wind_grade && zone.edge_fade == EDGE_FADE)
                 && self.active(world, self.original)
         };
         ready && self.opposite.is_none_or(|entity| self.active(world, entity))
@@ -174,9 +174,8 @@ impl Run {
 
     fn wind_time(&self, world: &World) -> f64 {
         let weather = world.resource::<LocalWindWeather>();
-        // 本专项固定晴天背景风，将共享 Shader 相位换算为便于核对的时刻。
-        self.virtual_time.as_secs_f64() + f64::from(weather.author_seconds)
-            + f64::from(weather.background_phase_offset) / f64::from(weather.background_speed)
+        // 草叶和带风网格从同一份预览时间读取材质相位。
+        self.virtual_time.as_secs_f64() + f64::from(weather.seconds_offset)
     }
 
     fn tick(&mut self, world: &mut World) -> Result<bool, String> {
@@ -218,8 +217,9 @@ impl Run {
                 }
                 if let Some(timing) = self.timing.observe(world)? {
                     let weather = world.resource::<WeatherOutput>();
-                    let background = json!({"strength":weather.wind, "direction_xz":weather.wind_direction.to_array()});
-                    if !(weather.wind > 0.0 && weather.wind_direction.dot(Vec2::X) > 0.999)
+                    let background = json!({"wind_grade":weather.wind_grade, "strength":weather.wind_strength(),
+                        "direction_xz":weather.wind_direction.to_array()});
+                    if !(weather.wind_grade > 0.0 && weather.wind_direction.dot(Vec2::X) > 0.999)
                         || (!self.report["weather"].is_null() && self.report["weather"] != background)
                     {
                         return Err(format!("风区对照的背景风未保持相同晴天东风：{background}"));
@@ -262,7 +262,7 @@ impl Run {
                     return Err("关闭风摆预览后，实际植被风相位没有冻结在当前姿态".into());
                 }
                 if world.resource::<Time<Real>>().elapsed_secs_f64() >= until
-                    && record(world).is_some_and(|record| wind_zones::parameters(&record.asset_target) == Some((STRENGTH, EDGE_FADE)))
+                    && record(world).is_some_and(|record| wind_zones::parameters(&record.asset_target) == Some((WIND_GRADE, EDGE_FADE)))
                     && adopted(world).is_some()
                 {
                     self.report["preview_toolbar"] = json!({
@@ -284,13 +284,13 @@ impl Run {
         self.case = match self.case {
             Case::Background => {
                 world.entity_mut(self.original).insert(self.original_visibility);
-                let field = strength_field(world)?;
+                let field = wind_grade_field(world)?;
                 commit(world, field, 0.0, NumericInputCommitSource::Text, true);
                 Case::Shelter
             }
             Case::Shelter => {
-                let field = strength_field(world)?;
-                commit(world, field, STRENGTH, NumericInputCommitSource::Text, true);
+                let field = wind_grade_field(world)?;
+                commit(world, field, WIND_GRADE, NumericInputCommitSource::Text, true);
                 Case::Side
             }
             Case::Side => {
@@ -320,12 +320,12 @@ impl Run {
     }
 
     fn edit(&mut self, world: &mut World) -> Result<(), String> {
-        let entity = strength_field(world)?;
+        let entity = wind_grade_field(world)?;
         if self.edit_count != 0 {
-            if record(world).and_then(|r| wind_zones::parameters(&r.asset_target)).map(|(strength, _)| strength)
+            if record(world).and_then(|r| wind_zones::parameters(&r.asset_target)).map(|(wind_grade, _)| wind_grade)
                 != Some(self.edit_value)
             {
-                return Err("连续调风力没有通过原属性拖动事务更新作者数据".into());
+                return Err("连续调风级没有通过原属性拖动事务更新作者数据".into());
             }
             if let Some(timing) = self.timing.observe(world)? {
                 eprintln!("风区连续调参帧间隔 {timing}");
@@ -333,14 +333,14 @@ impl Run {
                 self.report["edit_updates"] = self.edit_count.into();
                 self.report["edit_wind_revision_advance"] = world.resource::<LocalWindField>().revision()
                     .wrapping_sub(self.wind_revision_before_edit).into();
-                // 结束原属性拖动事务，让保存重开继续核对初次设置的风力。
-                commit(world, entity, STRENGTH, NumericInputCommitSource::Scrub, false);
+                // 结束原属性拖动事务，让保存重开继续核对首次录入的风级。
+                commit(world, entity, WIND_GRADE, NumericInputCommitSource::Scrub, false);
                 world.despawn(self.opposite.take().ok_or("反向风区丢失")?);
                 self.phase = Phase::TogglePreview { playing: false, click: Some(0) };
                 return Ok(());
             }
         }
-        self.edit_value = 0.55 + (self.edit_count % 20) as f32 * 0.01;
+        self.edit_value = (1400 + self.edit_count % 20) as f32 / 100.0;
         world.write_message(NumericInputChanged { entity, value: NumericValue::F32(self.edit_value) });
         self.edit_count += 1;
         Ok(())
@@ -356,8 +356,8 @@ fn screenshot_ready(world: &mut World) -> Result<bool, String> {
     Ok(true)
 }
 
-fn strength_field(world: &mut World) -> Result<Entity, String> {
-    wind_zone_input_button_for_validation(world, WindZoneField::Strength).ok_or("对照缺少原风力属性控件".into())
+fn wind_grade_field(world: &mut World) -> Result<Entity, String> {
+    wind_zone_input_button_for_validation(world, WindZoneField::WindGrade).ok_or("对照缺少原风级属性控件".into())
 }
 
 fn commit(world: &mut World, entity: Entity, value: f32, source: NumericInputCommitSource, changed: bool) {

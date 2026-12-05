@@ -1,4 +1,4 @@
-//! 时间、天气和草尖摆幅复用场景与方案库的保存、预览和撤销事务。
+//! 时间、天气和背景风复用场景与方案库的保存、预览和撤销事务。
 
 use feathrise_atmosphere::{WeatherDebugOverride, WorldClock};
 use feathrise_editor_core::EditorSettings;
@@ -22,7 +22,7 @@ pub(crate) fn simulation_from_runtime(
         paused: settings.environment.world_time_paused,
         weather_mode_index: weather.mode_index() as u8,
         weather_transition: weather.preview(),
-        grass_wind_tip_strength: settings.environment.grass_wind_tip_strength,
+        wind_grade: None,
     }
 }
 
@@ -110,7 +110,7 @@ impl SimulationDrag {
                 let Some(after) = session.draft.as_ref().map(|draft| draft.manifest.environment.clone()) else { return };
                 let mut before = after.clone();
                 before.simulation = self.before;
-                commit_environment_change(session, editor, before, after, "场景时间、天气与草尖摆幅已更新");
+                commit_environment_change(session, editor, before, after, "场景时间、天气与背景风已更新");
             }
             SimulationTarget::Profile(id) => {
                 let Some(after) = global.draft.library.profiles.get(&id).cloned() else { return };
@@ -121,5 +121,30 @@ impl SimulationDrag {
                 }
             }
         }
+    }
+}
+
+impl super::types::SimulationInputState {
+    /// 滑块、风级拖动与文字提交都写同一份模拟快照，沿用场景和方案的撤销事务。
+    pub(super) fn write(
+        &mut self,
+        target: &SimulationTarget,
+        value: EnvironmentSimulation,
+        wind_entity: Option<bevy::prelude::Entity>,
+        session: &mut EditorAuthoringSession,
+        global: &mut GlobalEnvironmentAuthoringState,
+        editor: &mut SceneEditorState,
+    ) -> bool {
+        let before = target.value(session, global);
+        if before == Some(value) { return false; }
+        if let Err(error) = value.validate() { editor.status = error; return false; }
+        let drag = self.drag.get_or_insert_with(|| SimulationDrag {
+            version: target.version(session, global), dirty_before: target.dirty(session, global),
+            target: target.clone(), before, latest: value, wind_entity,
+        });
+        target.write(Some(value), session, global);
+        drag.latest = value;
+        editor.dirty = true;
+        true
     }
 }

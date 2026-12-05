@@ -7,11 +7,11 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_ui::ActiveNumericInput;
-use feathrise_scene_content::VegetationPresetRegistry;
+use feathrise_scene_content::{BladePresetMotion, VegetationPresetRegistry, VegetationPresetRuntime};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
-use super::{VegetationPresetEditorState, types::{AssetReferenceAction, BladeLodField, BladeLodPreview, PresetEditorAction as Action, PresetEditorButton, PresetEditorSection, PresetField, PresetNumericField}};
+use super::{VegetationPresetEditorState, types::{AssetReferenceAction, BladeLodField, BladeLodPreview, BladeMotionField, PresetEditorAction as Action, PresetEditorButton, PresetEditorSection, PresetField, PresetNumericField}};
 use crate::{
     components::{AssetRowBinding, SceneEditorActionButton},
     resources::{EditorAssetCatalog, SceneEditorState},
@@ -35,11 +35,14 @@ const NEAR: &str = "scene/验收/Blade叶片.glb";
 const MID: &str = "scene/验收/Blade中档.glb";
 const RADIUS: PresetField = PresetField::BladeLod { lod: 1, field: BladeLodField::OuterRadius };
 const MESH_PATH: PresetField = PresetField::BladeLod { lod: 1, field: BladeLodField::MeshPath };
+const WIND_SPEED: PresetField = PresetField::BladeMotion(BladeMotionField::SwingSpeed);
+const WIND_TIP: PresetField = PresetField::BladeMotion(BladeMotionField::MaxTipDisplacementCm);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Tool, Preset, Open, Opened, Lod, NearPreview, Mid, MidPreview, ModelImage, Locate(u8), Located(u8), LocatedImage, Coverage,
-    Edit, CheckCoverage, CoverageImage, Save, Adopted, FailureImage, Mesh(model::Step),
+    Edit, CheckCoverage, CoverageImage, Wind, WindSpeed, WindTip, CheckWind, WindImage,
+    Save, Adopted, FailureImage, Mesh(model::Step),
 }
 
 #[derive(Resource)]
@@ -219,6 +222,42 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             run.step = CoverageImage;
         }
         CoverageImage => {
+            if let Some(result) = screenshot_result(world) {
+                result?;
+                run.step = Wind;
+            }
+        }
+        Wind => {
+            if press(world, run, window, Action::SelectSection(PresetEditorSection::BladeMotion)) {
+                run.step = if run.reopen { CheckWind } else { WindSpeed };
+            }
+        }
+        WindSpeed => {
+            if enter_numeric_value(world, run, window, WIND_SPEED, &[
+                (KeyCode::Digit1, "1"), (KeyCode::Period, "."), (KeyCode::Digit2, "2"), (KeyCode::Digit5, "5"),
+            ]) {
+                run.step = WindTip;
+            }
+        }
+        WindTip => {
+            if enter_numeric_value(world, run, window, WIND_TIP, &[(KeyCode::Digit2, "2"), (KeyCode::Digit4, "4")]) {
+                run.step = CheckWind;
+            }
+        }
+        CheckWind => {
+            let state = world.resource::<VegetationPresetEditorState>();
+            let Some(draft) = state.active_draft() else { return Ok(false); };
+            let VegetationPresetRuntime::Blade { motion, .. } = &draft.descriptor.runtime else {
+                return Err("草本预设失去正式运动配置".into());
+            };
+            // 用正式草稿核对厘米输入和米制数据的边界，重开后走同一表单回读。
+            let expected = BladePresetMotion::Wind { swing_speed: 1.25, max_tip_displacement: 0.24 };
+            if *motion != expected || draft.dirty() == run.reopen { return Ok(false); }
+            run.evidence.insert("wind".into(), json!({"swing_speed":1.25, "max_tip_cm":24}));
+            request_screenshot(world, run.output.join("grass-wind-parameters.png"));
+            run.step = WindImage;
+        }
+        WindImage => {
             if let Some(result) = screenshot_result(world) {
                 result?;
                 if run.reopen { return Ok(true); }

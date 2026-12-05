@@ -1,11 +1,13 @@
 //! 主场景沿用文件目录。仅把 SDK 已识别的摆放节点交给场景的摆放行，保留其余原生层级。
 
 use super::{content::{Index, Kind}, mounted::{BuiltinPart, MountedFile}};
+use feathrise_scene_content::ScenePlacementAssetTarget;
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
 pub(crate) struct MainFile {
     pub(super) file: Arc<MountedFile>,
-    pub(super) draft_geometry: Arc<MountedFile>,
+    draft_geometry: Arc<MountedFile>,
+    draft_node: Arc<MountedFile>,
     native_start: usize,
     by_raw: HashMap<usize, Arc<str>>,
     by_id: HashMap<Arc<str>, Option<usize>>,
@@ -36,8 +38,14 @@ impl MainFile {
         for id in nodes.values() {
             if !by_id.contains_key(id.as_str()) { by_id.insert(Arc::from(id.as_str()), None); }
         }
-        let draft_geometry = MountedFile::new(file.path.clone(), Arc::new(Index::builtin_geometry()));
-        Arc::new(Self { file, draft_geometry, native_start, by_raw, by_id, owners })
+        let draft_geometry = MountedFile::new(file.path.clone(), Arc::new(Index::builtin(true)));
+        let draft_node = MountedFile::new(file.path.clone(), Arc::new(Index::builtin(false)));
+        Arc::new(Self { file, draft_geometry, draft_node, native_start, by_raw, by_id, owners })
+    }
+
+    pub(super) fn draft_builtin(&self, target: &ScenePlacementAssetTarget) -> &Arc<MountedFile> {
+        // 灯具和风区保存为无网格节点，创建后先用同结构的叶节点绑定作者记录。
+        if crate::authoring::is_builtin_mesh(target) { &self.draft_geometry } else { &self.draft_node }
     }
 
     pub(super) fn raw_for_placement(&self, id: &str) -> Option<usize> { self.by_id.get(id).copied().flatten() }
@@ -51,7 +59,7 @@ impl MainFile {
     }
     pub(super) fn owner(&self, raw: usize) -> Option<&str> { self.owners.get(raw)?.as_deref() }
 
-    /// 内置节点只有一份直属网格和一个图元。版本交接时必须按当前目录核对每一层。
+    /// 内置网格只有一份直属网格和一个图元。版本交接时必须按当前目录核对每一层。
     pub(super) fn builtin_raw(&self, id: &str, part: BuiltinPart) -> Option<usize> {
         let index = &self.file.index;
         let node = self.raw_for_placement(id)?;

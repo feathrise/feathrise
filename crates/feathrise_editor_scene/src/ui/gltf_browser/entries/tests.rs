@@ -285,6 +285,60 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
     compact_roundtrip(&mut state);
 }
 
+#[test]
+fn rect_light_keeps_its_node_and_toggles_across_save() {
+    use super::super::{content::Kind, main_file::MainFile, placement_toggle_record};
+    use crate::authoring::{EditorAuthoringSession, local_lights, test_heightfield_draft};
+    use serde_json::json;
+
+    if !local_lights::RECT_AVAILABLE { return; }
+    let mut placement = placement_signature(0);
+    placement.asset_path.clear();
+    placement.asset_target = local_lights::new(local_lights::Shape::DEFAULT_RECT).unwrap();
+    std::sync::Arc::make_mut(&mut placement.editor).name = "矩形面光源.001".into();
+    let id = placement.placement_id.clone();
+    let path = "scenes/test/scene.glb";
+    let main_file = |document, nodes| {
+        MainFile::new(CachedGltfAsset::test_file(path, document).file.unwrap(), &nodes)
+    };
+    let mut state = EditorGltfBrowserState {
+        main_glb_path: Some(path.into()),
+        main_file: Some(main_file(json!({"scenes":[{"nodes":[0]}], "nodes":[{"name":"原场景节点"}]}), Default::default())),
+        placement_record_indices: [(id.clone(), 0)].into(),
+        signature: vec![placement.clone()],
+        ..Default::default()
+    };
+    let mut draft = test_heightfield_draft(vec![0; 121].into());
+    let mut record = crate::viewport::placement_move::interaction_tests::record();
+    record.id = id.clone();
+    record.asset_target = placement.asset_target;
+    record.editor = placement.editor;
+    record.asset_path.clear();
+    draft.placements.placements.push(record);
+    let session = EditorAuthoringSession { draft: Some(draft), ..Default::default() };
+
+    let publish_light_row = |state: &mut EditorGltfBrowserState| {
+        request_visible_entries_rebuild(state);
+        state.retirement.advance_frame();
+        assert!(advance_visible_entries_build(state));
+        assert_eq!(state.entries.len(), 2, "面光源只占一个节点行");
+        let entry = &state.entries[1];
+        assert_eq!(entry.display_name, "矩形面光源.001");
+        assert_eq!(entry.depth, 0);
+        let EditorGltfBrowserEntryKind::FileContent(row) = &entry.kind else { panic!("面光源应使用节点行"); };
+        assert_eq!(row.file.index.get(row.raw).unwrap().kind, Kind::Node);
+        assert_eq!(row.collapsed, None);
+        assert_eq!(placement_toggle_record(state, &session, &entry.kind).map(|(_, record)| record.id.as_str()), Some(id.as_str()));
+        row.clone()
+    };
+    let before = publish_light_row(&mut state);
+    let saved = main_file(json!({"scenes":[{"nodes":[0,1]}],
+        "nodes":[{"name":"原场景节点"},{"name":"矩形面光源.001"}]}), [(1, id.clone())].into());
+    assert!(state.set_main_file(Some(&saved)));
+    let after = publish_light_row(&mut state);
+    assert!(before.reloaded(&state, false).unwrap().same_row(&after));
+}
+
 fn mesh_entry(index: usize) -> EditorGltfBrowserEntry {
     EditorGltfBrowserEntry {
         kind: EditorGltfBrowserEntryKind::MissingWaterBinding, // 旧绑定行携带完整稳定路径。

@@ -122,7 +122,7 @@ pub(crate) struct FileRow {
     pub(super) instance: Option<String>,
     pub(super) raw: usize,
     pub(super) collapsed: Option<bool>,
-    /// 内置网格各层和作者摆放一起换代，不以 GLB 的网格编号、节点号或行号作身份。
+    /// 内置节点各层和作者摆放一起换代，不以 GLB 的网格编号、节点号或行号作身份。
     pub(super) builtin: Option<(String, BuiltinPart)>,
     draft_builtin: bool,
 }
@@ -174,10 +174,10 @@ impl FileRow {
     pub(crate) fn current(&self, state: &super::EditorGltfBrowserState) -> bool {
         if self.file.index.tree_depth(self.raw).is_none() { return false; }
         if let Some((id, _)) = &self.builtin {
-            if state.builtin_placement(id).is_none() { return false; }
+            let Some(placement) = state.builtin_placement(id) else { return false; };
             if self.draft_builtin {
                 return state.main_file.as_ref().is_some_and(|main|
-                    Arc::ptr_eq(&main.draft_geometry, &self.file) && main.raw_for_placement(id).is_none());
+                    Arc::ptr_eq(main.draft_builtin(&placement.asset_target), &self.file) && main.raw_for_placement(id).is_none());
             }
         }
         self.adopted(state).is_some_and(|file| Arc::ptr_eq(file, &self.file))
@@ -185,11 +185,11 @@ impl FileRow {
 
     pub(super) fn reloaded(&self, state: &super::EditorGltfBrowserState, released_source_pick: bool) -> Option<Self> {
         if let Some((id, part)) = &self.builtin {
-            state.builtin_placement(id)?;
+            let placement = state.builtin_placement(id)?;
             let main = state.main_file.as_ref().filter(|main| main.file.path == self.file.path)?;
             return if main.raw_for_placement(id).is_some() {
                 Some(Self::at(&main.file, None, main.builtin_raw(id, *part)?, state))
-            } else { Some(Self::draft_builtin(main, id, part.slot(), state)) };
+            } else { Self::draft_builtin(main.draft_builtin(&placement.asset_target), id, part.slot(), state) };
         }
         let file = self.adopted(state).filter(|file| file.path == self.file.path)?;
         let old = self.file.index.get(self.raw)?;
@@ -222,9 +222,9 @@ impl FileRow {
         Self { file: file.clone(), instance, raw, collapsed, builtin: None, draft_builtin: false }
     }
 
-    pub(super) fn draft_builtin(main: &super::main_file::MainFile, id: &str, raw: usize, state: &super::EditorGltfBrowserState) -> Self {
-        let part = BuiltinPart::from_kind(main.draft_geometry.index.get(raw).unwrap().kind).unwrap();
-        Self::builtin(&main.draft_geometry, id, part, raw, true, state)
+    pub(super) fn draft_builtin(file: &Arc<MountedFile>, id: &str, raw: usize, state: &super::EditorGltfBrowserState) -> Option<Self> {
+        let part = BuiltinPart::from_kind(file.index.get(raw)?.kind)?;
+        Some(Self::builtin(file, id, part, raw, true, state))
     }
 
     fn builtin(file: &Arc<MountedFile>, id: &str, part: BuiltinPart, raw: usize,

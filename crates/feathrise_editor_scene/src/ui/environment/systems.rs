@@ -239,10 +239,14 @@ pub(crate) fn sync_editor_environment_text(
             let weather = simulation.weather_mode_index.checked_sub(1)
                 .and_then(|index| feathrise_atmosphere::WeatherKind::ALL.get(index as usize))
                 .map_or(locale.text("label.auto"), |kind| locale.editor_label(kind.display_name()));
-            format!("\n方案起始时间 {} · {}月{}日\n时间暂停 {} · 天气 {weather} · 过渡 {:.0}%\n晴天草尖基准 {}",
+            let wind = simulation.wind_grade.map_or_else(
+                || locale.text("world.wind.follow").to_owned(),
+                |grade| locale.format("world.wind.custom_grade", &[("grade", format!("{grade:.2}"))]),
+            );
+            let wind = locale.format("world.wind.summary", &[("wind", wind)]);
+            format!("\n方案起始时间 {} · {}月{}日\n时间暂停 {} · 天气 {weather} · 过渡 {:.0}%\n{wind}",
                 crate::world_environment_controls::format_hour(simulation.hour), simulation.month, simulation.day,
-                if simulation.paused { "开" } else { "关" }, simulation.weather_transition * 100.0,
-                crate::world_environment_controls::format_grass_wind_strength(simulation.grass_wind_tip_strength))
+                if simulation.paused { "开" } else { "关" }, simulation.weather_transition * 100.0)
         });
         format!("昼夜与天气计算值\n补光 {:.0} · 反射 {:.0} cd/m²{skybox}\n环境昼夜系数 {:.0}%（不含天气）{simulation}",
             values.diffuse, values.specular, values.day_night_factor * 100.0)

@@ -1,4 +1,4 @@
-//! 环境方案起始时间、月份、天气和草尖摆幅控件生成。
+//! 环境方案起始时间、月份、天气和背景风控件生成。
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -6,16 +6,17 @@ use feathrise_atmosphere::WorldClock;
 use feathrise_editor_core::EditorSettings;
 use crate::ui::theme as colors;
 use feathrise_editor_ui::{
-    SliderTick, SliderVisual, TextButtonStyle, menu_button_style, spawn_custom_text_button_with_text_marker,
-    spawn_slider_with_visual,
+    NumericInputDisabled, NumericScrubFieldOptions, NumericScrubFieldStyle, NumericValue, SliderTick, SliderVisual,
+    TextButtonStyle, menu_button_style, spawn_custom_text_button_with_text_marker,
+    spawn_localized_numeric_scrub_field, spawn_slider_with_visual,
 };
 use feathrise_editor_ui::localization::{LocalizedText, editor_label};
 
 use super::components::*;
 use super::helpers::{
-    GRASS_WIND_MAX_CENTIMETERS, WORLD_SLIDER_THUMB_WIDTH, WORLD_SLIDER_TRACK_WIDTH,
-    WORLD_SLIDER_TRAVEL, format_grass_wind_strength, format_hour, grass_wind_thumb_left,
-    hour_thumb_left, month_thumb_left, weather_mode_thumb_left, weather_preview_thumb_left,
+    DEFAULT_WEATHER_WIND_GRADE, WORLD_SLIDER_THUMB_WIDTH, WORLD_SLIDER_TRACK_WIDTH,
+    WORLD_SLIDER_TRAVEL, format_hour, hour_thumb_left, month_thumb_left, weather_mode_thumb_left,
+    weather_preview_thumb_left, wind_grade_input_spec, wind_grade_scrub,
 };
 use crate::ui::scene::FONT_PATH;
 
@@ -143,29 +144,6 @@ const WEATHER_PREVIEW_TICKS: [SliderTick; 5] = [
     },
 ];
 
-const GRASS_WIND_TICKS: [SliderTick; 5] = [
-    SliderTick {
-        px: 0.0,    // 无风摆位于轨道左端。
-        label: "0", // 零厘米。
-    }, // 无风摆位于轨道左端。
-    SliderTick {
-        px: WORLD_SLIDER_TRAVEL * 10.0 / GRASS_WIND_MAX_CENTIMETERS, // 按安全上限定位十厘米刻度。
-        label: "10",                                                 // 轻风摆。
-    }, // 十厘米轻风摆。
-    SliderTick {
-        px: WORLD_SLIDER_TRAVEL * 20.0 / GRASS_WIND_MAX_CENTIMETERS, // 按安全上限定位二十厘米刻度。
-        label: "20",                                                 // 中等摆幅。
-    }, // 二十厘米中档。
-    SliderTick {
-        px: WORLD_SLIDER_TRAVEL * 30.0 / GRASS_WIND_MAX_CENTIMETERS, // 按安全上限定位三十厘米刻度。
-        label: "30",                                                 // 强风摆。
-    }, // 三十厘米强风摆。
-    SliderTick {
-        px: WORLD_SLIDER_TRAVEL, // 手柄右端完整可达。
-        label: "35",             // GPU允许的最大厘米摆幅。
-    }, // 与GPU安全上限一致。
-]; // 沿用原F1厘米刻度，但宽度与F12天气栏一致。
-
 fn slider_visual() -> SliderVisual {
     SliderVisual {
         track_width: WORLD_SLIDER_TRACK_WIDTH,
@@ -194,7 +172,7 @@ fn spawn_value_row<M: Component>(
     font: Handle<Font>,
     title: &'static str,
     value: String,
-) {
+) -> Entity {
     parent
         .spawn(Node {
             width: percent(100),
@@ -240,7 +218,7 @@ fn spawn_value_row<M: Component>(
                     ..default()
                 },
             ));
-        });
+        }).id()
 }
 
 fn spawn_slider_block<Label: Component, Track: Component, Thumb: Component>(
@@ -378,40 +356,44 @@ pub(crate) fn setup_world_environment_controls(
                         world_button_style(false),
                     );
                 });
-            // 【功能设计】原F1摆幅成为晴天基准，实际风向、摆幅和速度均由同帧天气桥统一派生。
-            spawn_slider_block(
-                parent,               // 放在天气操作下方，避免与天空和天体作者参数混排。
-                GrassWindSliderLabel, // 初始兼容值随后由当前方案的正式回显覆盖。
-                GrassWindSlider,      // 拖动轨道沿用F12统一天气控件。
-                GrassWindSliderThumb, // 手柄同帧跟随安全钳制的厘米档位。
-                font.clone(),         // 复用环境页中文字体。
-                "草尖摆幅",           // 晴天基准随当前环境方案保存。
-                format_grass_wind_strength(settings.environment.grass_wind_tip_strength), // 旧场景无模拟配置时沿用编辑器偏好。
-                grass_wind_thumb_left(settings.environment.grass_wind_tip_strength), // 初始位置由同帧方案同步确定。
-                &GRASS_WIND_TICKS, // 零至三十五厘米的原安全刻度。
-            ); // 此控件只影响植被晴天基准摆幅，不改天气输出。
-            parent.spawn((
-                feathrise_editor_ui::localization::editor_label("晴天基准值 · 实际摆幅随天气变化"), // 区分方案基准与当前天气派生值。
-                TextFont {
-                    font: font.into(),     // 保留环境页中文字体。
-                    font_size: feathrise_editor_ui::metrics::FONT_CONTROL.into(), // 小号说明不抢天气状态主信息。
-                    ..default()            // 其余字体值沿用公共默认。
-                }, // 与右栏提示文案保持紧凑。
-                TextColor(colors::TEXT_MUTED),                // 提示文字使用既有暗墨铜金色板。
-                TextLayout {
-                    linebreak: bevy::text::LineBreak::AnyCharacter,
-                    ..default()
-                },
-                Node {
-                    width: percent(100), // 随右侧天气栏宽度伸缩。
-                    min_width: px(0),
-                    flex_shrink: 0.0,
-                    margin: UiRect::bottom(px(4)), // 与下方段落留出少量间距。
-                    ..default()                    // 布局其余字段使用公共默认。
-                }, // 给下方内容保留少量间距。
-            )); // 完成草地风摆作用域说明。
+            spawn_background_wind_controls(parent, font);
         });
     }
+}
+
+fn spawn_background_wind_controls(parent: &mut ChildSpawnerCommands, font: Handle<Font>) {
+    const ROW_HEIGHT: f32 = 24.0;
+    // 两种模式使用同一行位置。随天气时显示实际风级，自定义时才开放同单位精确编辑。
+    parent.spawn(Node {
+        width: percent(100), min_width: px(0), column_gap: px(4.0),
+        margin: UiRect::bottom(px(4.0)), ..default()
+    }).with_children(|row| {
+        for (mode, label) in [(BackgroundWindMode::Weather, "随天气"), (BackgroundWindMode::Custom, "自定义")] {
+            spawn_custom_text_button_with_text_marker(
+                row, mode, LocalizedText::label(label), font.clone(), label, world_button_style(false),
+            );
+        }
+    });
+    let weather = spawn_value_row(
+        parent, BackgroundWeatherWindLabel, font.clone(), "背景风级", "—".to_owned(),
+    );
+    parent.commands().entity(weather).insert(BackgroundWeatherWindRow).entry::<Node>().and_modify(|mut node| {
+        node.height = px(ROW_HEIGHT);
+        node.margin = UiRect::ZERO;
+    });
+    let custom = spawn_localized_numeric_scrub_field(
+        parent, BackgroundWindGradeInput, font,
+        NumericScrubFieldOptions::new(
+            "背景风级", "", NumericValue::F32(DEFAULT_WEATHER_WIND_GRADE),
+            wind_grade_input_spec(), wind_grade_scrub(1.0),
+        ).with_style(NumericScrubFieldStyle { height: ROW_HEIGHT, ..default() }),
+    );
+    parent.commands().entity(custom).insert(NumericInputDisabled).entry::<Node>().and_modify(|mut node| {
+        node.width = percent(100);
+        node.min_width = px(0);
+        node.max_width = percent(100);
+        node.display = Display::None;
+    });
 }
 
 type WorldSliderTrackFilter = Or<(
@@ -419,10 +401,9 @@ type WorldSliderTrackFilter = Or<(
     With<WorldMonthSlider>,
     With<WeatherModeSlider>,
     With<WeatherPreviewSlider>,
-    With<GrassWindSlider>,
 )>;
 
-/// 五条原轨道与其固定刻度只在创建帧同比例转为百分比；保持260/14的原鼠标映射比例。
+/// 时间和天气轨道与固定刻度只在创建帧同比例转为百分比。
 pub(crate) fn setup_world_environment_slider_layout(
     mut commands: Commands,
     tracks: Query<

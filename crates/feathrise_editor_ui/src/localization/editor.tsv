@@ -88,7 +88,6 @@ label.current-preset-none-selected	当前预设：尚未选择	Current Preset: N
 label.surface-presets-waiting-for-catalog	地表预设 · 等待目录	Surface Presets · Waiting for catalog
 label.select-a-preset-and-create-a-scene	选择预设后显式新建场景层；新建或编辑预设在中央标签完成	Select a preset and create a scene layer. Create or edit presets in the center tabs.
 label.run	启动	Run
-label.clear-weather-baseline-actual-range-varies-with	晴天基准值 · 实际摆幅随天气变化	Clear-weather baseline · Actual range varies with weather
 label.find-again	重新查找	Find Again
 label.search-contents-ctrl-shift-f	内容搜索 Ctrl+Shift+F	Search Contents
 label.scope-assets-recursive	范围：assets/（递归）	Scope: assets/ (recursive)
@@ -545,7 +544,6 @@ label.use-selected-asset	使用所选资源	Use Selected Asset
 label.clear-asset	清除资源	Clear Asset
 label.world-debug	世界调试	Debug
 label.world-debug-current-run	世界调试 · 当前运行	World Debug · Current Run
-help.time-month-and-weather-overrides-apply-to	时刻、月份与天气覆盖只调整当前运行。时间暂停及晴天草尖基准摆幅沿用全局设置保存，不写入当前场景环境参数。	Time, month, and weather overrides apply to the current run. Paused time and clear-weather grass tip motion are saved in global settings.
 label.global-defaults-all-dynamic-scenes	全局默认 · 所有动态场景	Global Defaults · All Dynamic Scenes
 help.scene-properties-inherit-these-settings-unless-overridden	场景未启用覆盖的属性跟随此处。全局草稿与场景草稿由顶部保存统一提交。	Scene properties inherit these settings unless overridden. The top toolbar Save action commits global and scene drafts together.
 label.basic-information	基础资料	Basic Information
@@ -1742,7 +1740,13 @@ world.weather.mode	天气模式	Weather Mode
 world.weather.transition	过渡进度	Transition
 world.weather.apply	立即应用	Apply Now
 world.weather.reroll	重新随机天气	Randomize Weather
-world.grass_sway	草尖摆幅	Grass Tip Sway
+world.simulation.title	时间、天气与背景风	Time, Weather, and Background Wind
+world.wind.grade	背景风级	Background Wind Grade
+world.wind.follow	随天气	Follow Weather
+world.wind.local_grade	风级	Wind Grade
+world.wind.custom_grade	自定义 {grade} 级	Custom {grade}
+world.wind.summary	背景风  {wind}	Background Wind  {wind}
+world.wind.edge_fade	过渡宽度	Blend Width
 status.source.plugin_workbench	插件工作台	Plugin Workbench
 status.source.surface_preset	地表预设	Surface Preset
 status.source.batch_save	批量保存	Batch Save
