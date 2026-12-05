@@ -51,6 +51,30 @@ use std::{
 
 mod tree;
 
+impl WeightEditor {
+    /// 只在当前已显示的动作容器核对其 Mesh3d 实际使用的草稿网格。
+    pub(crate) fn pose_repair_drawn(&self, world: &World) -> bool {
+        use super::super::animation::{AnimationPreviewRuntime, WeightBinding};
+        self.session.as_ref().and_then(|session| {
+            world.get_resource::<AnimationPreviewRuntime>()?
+                .weight_frame_root(world.get_resource::<WeightBinding>()?, &session.key.path)
+        }).is_some_and(|root| super::preview::drawn(world, root, false))
+    }
+
+    /// 角色动作实窗夹具只读当前图元，核对选中的关节、顶点和真正改为该骨骼独占的权重。
+    pub(crate) fn pose_repair_observation(&self) -> Option<(usize, usize, usize)> {
+        let session = self.session.as_ref().filter(|session| !session.stale && !self.busy())?;
+        let surface = session.doc.surface(session.surface);
+        let draft = &session.drafts[session.surface];
+        let assigned = draft.selection.iter().filter(|&&vertex| {
+            let vertex = vertex as usize;
+            surface.original[vertex].weight(session.joint) < 1.0
+                && draft.weights[vertex].weight(session.joint) == 1.0
+        }).count();
+        Some((surface.skin.joints[usize::from(session.joint)].node, draft.selection.len(), assigned))
+    }
+}
+
 const MODEL: &str = "人形_已绑骨.glb";
 const UNBOUND: &str = "人形.glb";
 const MULTI_SURFACE_MODEL: &str = "沈照雪-蓝色衣服-tripo.glb";

@@ -46,6 +46,8 @@ pub struct GlbTreeSelection {
     pub path: Option<PathBuf>,
     pub item: Option<ContentItem>,
     pub properties: Option<GlbTreeProperties>,
+    /// 外部动作的节点号需等角色绑定发布后转换。换片段可以沿用同一张请求票，因此一并核对片段号。
+    pub pending_rig_node: Option<(u64, usize, usize)>,
     pub open: bool,
     pub revision: u64,
     anchor: Option<ContentItem>,
@@ -56,9 +58,13 @@ pub struct GlbTreeSelection {
 impl GlbTreeSelection {
     /// 画布和时间轴的主动选骨共用文件节点身份，由当前 GLB 目录补上与树行相同的属性。
     pub fn inspect_animation_node(&mut self, animation: &crate::resources::AnimationEditorState) {
-        if animation.rig_preview.is_some() { return; }
         let Some((path, node)) = animation.source().zip(animation.current().and_then(|s| s.selected_node)) else { return; };
-        self.select(path.to_owned(), Some(ContentItem { kind: ContentKind::Node, id: node }), false, false, false);
+        if let Some(rig) = &animation.rig_preview {
+            self.select(rig.request.asset_root.join(&rig.request.host_path), None, false, false, false);
+            self.pending_rig_node = Some((rig.ticket, rig.request.clip_index, node));
+        } else {
+            self.select(path.to_owned(), Some(ContentItem { kind: ContentKind::Node, id: node }), false, false, false);
+        }
     }
 
     pub fn pending_node(&self, path: &Path) -> Option<usize> {
@@ -76,6 +82,7 @@ impl GlbTreeSelection {
     }
 
     pub fn select(&mut self, path: PathBuf, item: Option<ContentItem>, ctrl: bool, shift: bool, open: bool) {
+        self.pending_rig_node = None;
         if self.path.as_ref() != Some(&path) || item.is_none() {
             self.spans.clear();
             self.anchor = None;
@@ -114,6 +121,11 @@ impl GlbTreeSelection {
     }
 
     pub fn has_items(&self) -> bool { !self.spans.is_empty() }
+
+    pub fn single_item(&self) -> Option<ContentItem> {
+        let item = self.item?;
+        matches!(self.spans.as_slice(), [span] if span.kind == item.kind && span.first == item.id && span.last == item.id).then_some(item)
+    }
 
     pub fn only_animations(&self) -> bool {
         self.has_items() && self.spans.iter().all(|s| s.kind == ContentKind::Animation)

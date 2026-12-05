@@ -49,12 +49,12 @@ fn row() -> impl Scene {
     bsn! { Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, column_gap: px(3) } }
 }
 
-pub(super) fn entry() -> impl Scene {
+pub(super) fn entry(action: Action) -> impl Scene {
     bsn! {
-        Entry
+        ~{Entry(action)}
         Node { display: Display::None, max_width: percent(100), flex_direction: FlexDirection::Column,
             row_gap: px(3), flex_shrink: 0.0 } // 模型操作并排；属性栏较窄时整项换行。
-        Children [@button(Action::Open)--@label(Label::EntryNotice)]
+        Children [@button(action)--@label(Label::EntryNotice)]
     }
 }
 
@@ -87,6 +87,7 @@ pub(super) fn sidebar_page() -> impl Scene {
         }
         Children [
             @label(Label::Target)--
+            @row() ~{Entry(Action::FinishPose)} Children [@button(Action::FinishPose)]--
             @label(Label::Notice)--
             @label(Label::Geometry)--
             @label(Label::Joint)--

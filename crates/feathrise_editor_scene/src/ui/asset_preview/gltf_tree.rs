@@ -488,6 +488,42 @@ fn animation_rows<'a>(
     }
 }
 
+/// 骨骼属性和修权点击共用当前标签的树选区。权重始终使用角色节点号，动作源只用来核对选骨。
+#[derive(SystemParam)]
+pub(super) struct PoseWeightSelection<'w> {
+    tree: Option<Res<'w, TreeState>>,
+    pick: Option<ResMut<'w, GlbTreeSelection>>,
+    documents: Option<Res<'w, DocumentState>>,
+    media: Option<Res<'w, AssetPreviewWorkspace>>,
+    preview: Option<Res<'w, AssetPreviewState>>,
+    workspace: Option<Res<'w, VegetationPresetEditorState>>,
+    binding: Option<Res<'w, super::animation::WeightBinding>>,
+}
+
+impl PoseWeightSelection<'_> {
+    pub(super) fn binding(&self) -> Option<&super::animation::WeightBinding> { self.binding.as_deref() }
+
+    pub(super) fn restore(&mut self, animation: &super::animation::AnimationEditorState) {
+        if let Some(pick) = self.pick.as_deref_mut() { pick.inspect_animation_node(animation); }
+    }
+
+    pub(super) fn joint(&self, animation: &super::animation::AnimationEditorState) -> Option<usize> {
+        let tree = self.tree.as_deref()?;
+        let pick = self.pick.as_deref()?;
+        let source = tree.selected.as_ref()?;
+        if !current_source(tree, self.documents.as_deref()?, self.media.as_deref()?, self.preview.as_deref()?, self.workspace.as_deref()?)
+            || pick.path.as_deref() != Some(source.absolute.as_path()) || pick.properties.is_none()
+        { return None; }
+        let ContentItem { kind: feathrise_editor_animation_model::data::ContentKind::Node, id } = pick.single_item()? else { return None; };
+        let rows = tree.result()?.as_ref().ok()?;
+        let raw = rows.node_row(id)?;
+        let row = rows.get(raw)?;
+        if !matches!(row.kind, data::Kind::Joint) || !rows.is_scene_zero_row(raw) { return None; }
+        let source_node = animation_rows(tree, animation, self.binding())?.node(row)?;
+        (animation.current()?.selected_node == Some(source_node)).then_some(row.index)
+    }
+}
+
 fn animation_row_input(
     mut state: ResMut<TreeState>,
     selection: Option<Res<GlbTreeSelection>>,
@@ -550,7 +586,7 @@ fn update(
         .and_then(|path| Some((root, path, preview.model.as_ref()?.generation)));
     let pending_pick = wanted.is_some_and(|(root, path, _)| selection.as_ref().is_some_and(|pick|
         pick.path.as_deref().is_some_and(|absolute| absolute.strip_prefix(root).ok() == Some(Path::new(path))
-            && pick.pending_node(absolute).is_some())));
+            && (pick.pending_node(absolute).is_some() || pick.pending_rig_node.is_some()))));
     let visible = pending_pick || (sidebar.scene_tree_visible() && layout.as_ref().is_none_or(|layout| layout.content_shown()));
     let same_display = state.complete.as_ref().is_some_and(|(source, _)| source.root == root && Some(source.path.as_str()) == file);
     let requested = file.filter(|_| visible || same_display);
@@ -1001,12 +1037,38 @@ impl TreeInput<'_> {
 }
 
 /// 画布和轨道的显式选骨与树行共用单项检查；目录在后台建成后只需一次节点下标查询。
-fn inspect_picked_node(mut tree: TreeInput, mut editor: ResMut<SceneEditorState>, mut sidebar: ResMut<SceneEditorSidebarState>) {
-    let Some(selection) = tree.selection.as_deref().filter(|s| s.properties.is_none() && s.item.is_some()) else { return; };
-    let Some(state) = tree.state.as_deref() else { return; };
-    let Some(node) = state.selected.as_ref().and_then(|source| selection.pending_node(&source.absolute)) else { return; };
+fn inspect_picked_node(
+    mut tree: TreeInput, mut editor: ResMut<SceneEditorState>, mut sidebar: ResMut<SceneEditorSidebarState>,
+    animation: Option<Res<super::animation::AnimationEditorState>>, binding: Option<Res<super::animation::WeightBinding>>,
+    runtime: Option<Res<super::animation::AnimationPreviewRuntime>>, indices: Query<&feathrise_editor_animation_model::types::EmbeddedNodeIndex>,
+) {
+    let Some(selection) = tree.selection.as_deref().filter(|s| s.properties.is_none() && (s.item.is_some() || s.pending_rig_node.is_some())) else { return; };
     if !tree.allowed(&editor) || !tree.current() || sidebar.right == EditorRightSidebarTab::Weights { return; }
+    let Some(state) = tree.state.as_deref() else { return; };
+    let Some(source) = state.selected.as_ref().filter(|source| selection.path.as_ref() == Some(&source.absolute)) else { return; };
+    let node = if let Some((ticket, clip, node)) = selection.pending_rig_node {
+        let Some(animation) = animation.as_deref().filter(|a| a.rig_preview.as_ref().is_some_and(|rig|
+            rig.ticket == ticket && rig.request.clip_index == clip && rig.request.model_path == source.path)
+            && a.current().and_then(|s| s.selected_node) == Some(node)) else {
+            tree.selection.as_mut().unwrap().pending_rig_node = None;
+            return;
+        };
+        let (Some(binding), Some(runtime)) = (binding.as_deref(), runtime.as_deref()) else { return; };
+        if !matches!(animation_rows(state, animation, Some(binding)), Some(AnimationBoneRows::Mapped(Some(_))))
+            || runtime.weight_frame_root(binding, &source.path).is_none()
+        { return; }
+        // 已显示角色的骨实体同时持有加载器写入的真实 glTF 编号，不扫描骨架也不依赖两份文件节点同序。
+        let Some(index) = binding.node(runtime.front, node).and_then(|entity| indices.get(entity).ok()) else { return; };
+        index.0
+    } else {
+        let Some(node) = selection.pending_node(&source.absolute) else { return; };
+        node
+    };
     let Some(raw) = state.result().and_then(|tree| tree.as_ref().ok()).and_then(|tree| tree.node_row(node)) else { return; };
+    if selection.pending_rig_node.is_some() {
+        let item = ContentItem { kind: feathrise_editor_animation_model::data::ContentKind::Node, id: node };
+        tree.selection.as_mut().unwrap().select(source.absolute.clone(), Some(item), false, false, false);
+    }
     tree.inspect_row(raw, &mut editor, &mut sidebar, true, false);
 }
 
@@ -1280,6 +1342,7 @@ mod selection_tests {
 
     #[test]
     fn glb_tree_selection_restores_matching_properties_and_preserves_weight_and_animation_picks() {
+        use bevy::ecs::system::RunSystemOnce;
         let path = "models/A.glb";
         let documents = DocumentState::default();
         let root = documents.asset_root().to_owned();
@@ -1345,13 +1408,16 @@ mod selection_tests {
         };
 
         let presented = |app: &mut App| {
-            use bevy::ecs::system::RunSystemOnce;
             app.world_mut().run_system_once(|view: TreeView, editor: Res<SceneEditorState>| {
                 (view.len(), view.root_selected(&editor), (0..view.len()).filter(|&i| view.row(i).is_some_and(|row| row.selected)).count())
             }).unwrap()
         };
+        let weight_joint = |app: &mut App| app.world_mut().run_system_once(|pick: PoseWeightSelection, animation: Res<AnimationEditorState>| {
+            pick.joint(&animation)
+        }).unwrap();
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
         assert_eq!(presented(&mut app), (4, true, 0), "动画会话虽有初始骨骼，树中只高亮正在检查的文件");
+        assert_eq!(weight_joint(&mut app), None);
         app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("models/B.glb".into());
         app.world_mut().resource_mut::<SceneEditorSidebarState>().reveal_asset_properties();
         click(&mut app, 5, 1);
@@ -1363,6 +1429,7 @@ mod selection_tests {
         click(&mut app, 5, 4);
         assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Assets);
         assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().selected_node, Some(1));
+        assert_eq!(weight_joint(&mut app), Some(1), "修权直接使用当前角色树的骨骼编号");
 
         let draft = {
             use feathrise_editor_animation_model::types::PoseProperty;
@@ -1380,6 +1447,7 @@ mod selection_tests {
             let session = app.world().resource::<AnimationEditorState>().current().unwrap();
             assert_eq!((session.selected_node, session.channel, session.key), (None, None, None), "数据行与文件根必须撤下前一骨骼的可写目标");
             assert!(session.pose == draft && session.clip == 0 && session.position == 0.25, "查看数据行保留当前帧的整组临时姿势");
+            assert_eq!(weight_joint(&mut app), None);
             app.world_mut().entity_mut(row).remove::<SceneTreeRootRow>();
         }
         click(&mut app, 5, 1);
@@ -1446,5 +1514,43 @@ mod selection_tests {
         let pick = app.world().resource::<GlbTreeSelection>();
         assert_eq!(pick.item, Some(ContentItem { kind: ContentKind::Animation, id: 0 }));
         assert!(pick.properties.as_ref().unwrap().fields.contains(&("通道", "1 条".into())), "换代后仍检查所选动画并采用其新属性");
+
+        // 外部动作源节点 0 映射到角色节点 1。画布/时间轴选骨和结束修权应恢复同一行。
+        use feathrise_editor_animation_model::{request::{PreviewRigAnimation, RigPreviewRequest}, types::{BindingIdentity, EmbeddedNodeIndex}};
+        let motion = root.join("motions/turn.glb");
+        let (revision, request) = {
+            let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+            animation.sessions.insert(motion.clone(), Session::new(test_document()));
+            animation.rig_preview = Some(RigPreviewRequest { ticket: 12, source: motion.clone(), ready: true, failed: false,
+                request: PreviewRigAnimation { model_path: path.into(), animation_path: "motions/turn.glb".into(), clip_index: 0,
+                    host_path: path.into(), host_generation: 9, host_tab: 4, asset_root: root, recheck_source: false } });
+            animation.current_mut().unwrap().select_node(0);
+            (animation.source_revision(), animation.model_binding_revision)
+        };
+        let restore = |app: &mut App| app.world_mut().run_system_once(|mut pick: PoseWeightSelection, animation: Res<AnimationEditorState>| {
+            pick.restore(&animation);
+        }).unwrap();
+        restore(&mut app);
+        app.update();
+        assert_eq!(weight_joint(&mut app), None, "尚无角色绑定时保留选骨请求，不能把源节点 0 当作角色节点");
+        let joint = app.world_mut().spawn(EmbeddedNodeIndex(1)).id();
+        let mut binding = super::super::animation::WeightBinding {
+            identity: Some(BindingIdentity { source: motion, revision, request, model: path.into(), retarget: true, embedded_generation: None }),
+            active: true, mapping: Some(SkeletonMapping { names: [("不同骨骼".into(), 0)].into_iter().collect(),
+                embedded_nodes: default(), retarget: None }), ..default()
+        };
+        binding.banks[0].root = Some(joint);
+        binding.banks[0].nodes.insert(0, joint);
+        for bank in &mut binding.banks { bank.scanned = true; }
+        app.insert_resource(binding).insert_resource(super::super::animation::AnimationPreviewRuntime {
+            in_place_hidden_scene: Some(Entity::PLACEHOLDER), ..default()
+        });
+        app.update();
+        assert_eq!(weight_joint(&mut app), Some(1));
+        assert_eq!(app.world().resource::<GlbTreeSelection>().properties.as_ref().unwrap().name, "不同骨骼");
+        restore(&mut app);
+        app.world_mut().resource_mut::<AnimationEditorState>().rig_preview.as_mut().unwrap().request.clip_index += 1;
+        app.update();
+        assert_eq!(weight_joint(&mut app), None, "过期的选骨请求不得改变新动作的树选区");
     }
 }

@@ -1,7 +1,9 @@
 //! 挂载蒙皮权重右栏，构造画布选骨入口，并用原会话回显工具状态。
 
 use feathrise_editor_glb_model::weights::Tool;
-use super::super::{animation::AnimationEditorState, rigging::RiggingState};
+use super::super::{
+    animation::{AnimationEditorState, AnimationPreviewRuntime}, gltf_tree::PoseWeightSelection, rigging::RiggingState,
+};
 use super::{
     resources::{Session, WeightEditor},
     systems::{Gate, Target},
@@ -88,6 +90,8 @@ pub(super) fn tr(
 fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &'static str {
     let (zh, en) = match action {
         Action::Open => ("编辑蒙皮权重", "Edit skin weights"),
+        Action::OpenFromPose => ("在此帧修权", "Edit weights at this frame"),
+        Action::FinishPose => ("完成并返回动作", "Finish and return to animation"),
         Action::Discard if session.is_some_and(Session::dirty) => ("丢弃草稿", "Discard draft"),
         Action::Discard => ("关闭工具", "Close tool"),
         Action::OpenSaved => ("打开另存模型", "Open saved model"),
@@ -137,6 +141,8 @@ pub(super) fn present(
     sidebar: Res<SceneEditorSidebarState>,
     locale: Option<Res<EditorLocale>>,
     animation: Option<Res<AnimationEditorState>>,
+    motion_preview: Option<Res<AnimationPreviewRuntime>>,
+    selection: PoseWeightSelection,
     rigging: Option<Res<RiggingState>>,
     gltfs: Option<Res<Assets<Gltf>>>,
     mut buttons: Query<(
@@ -148,7 +154,7 @@ pub(super) fn present(
         Has<InteractionDisabled>,
     )>,
     mut roots: Query<
-        (&mut Node, Has<Entry>, Has<EditControls>),
+        (&mut Node, Option<&Entry>, Has<EditControls>),
         Or<(With<Entry>, With<BoneToolRail>, With<EditControls>)>,
     >,
     mut labels: Query<(&Label, &mut Text)>,
@@ -158,6 +164,14 @@ pub(super) fn present(
         && target
             .entry(rigging.as_deref(), gltfs.as_deref())
             .is_some_and(|path| editor.selected_asset.as_deref() == Some(path));
+    let pose_entry = entry && animation.as_deref().is_some_and(|animation|
+        animation.can_begin_pose_weights() && selection.joint(animation).is_some());
+    let frame_ready = pose_entry && match (animation.as_deref(), motion_preview.as_deref(), selection.binding(), target.path()) {
+        (Some(animation), Some(motion), Some(binding), Some(path)) => {
+            motion.displayed_weight_frame(animation, binding, path).is_some()
+        }
+        _ => false,
+    };
     let session = state
         .session
         .as_ref()
@@ -173,8 +187,16 @@ pub(super) fn present(
     let returning = animation.as_ref().is_some_and(|animation| animation.weight_rest_active());
     let editable = session.is_some_and(|session| !session.stale && !session.original) && !motion;
     let editing = session.is_some_and(|session| session.tool != Tool::Bone);
-    for (mut node, is_entry, is_edit) in &mut roots {
-        let visible = if is_entry { entry } else if is_edit { editing } else { rail };
+    let finish = rail && state.pose_return.as_ref().is_some_and(|entry|
+        animation.as_deref().is_some_and(|animation| animation.can_return_to_pose(entry.bookmark.frame)));
+    for (mut node, group, is_edit) in &mut roots {
+        let visible = match group.map(|entry| entry.0) {
+            Some(Action::Open) => entry,
+            Some(Action::OpenFromPose) => pose_entry,
+            Some(Action::FinishPose) => finish,
+            _ if is_edit => editing,
+            _ => rail,
+        };
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
@@ -184,6 +206,8 @@ pub(super) fn present(
         let enabled = !working
             && match *action {
                 Action::Open => entry && gate.can_press(&editor),
+                Action::OpenFromPose => frame_ready && gate.can_press(&editor),
+                Action::FinishPose => finish && gate.can_press(&editor),
                 Action::Discard => session.is_some(),
                 Action::OpenSaved => {
                     session.is_some_and(|session| session.saved_path.is_some() && !session.dirty())
@@ -236,7 +260,7 @@ pub(super) fn present(
     }
     for (&label, mut text) in &mut labels {
         let next = match label {
-            Label::Button(Action::Rest) if returning && state.problem.is_some() => {
+            Label::Button(Action::Rest) if returning && (state.problem.is_some() || state.pose_return.is_some()) => {
                 tr(locale, "返回问题帧", "Return to issue").into()
             }
             Label::Button(Action::Rest) if returning => {
@@ -249,9 +273,19 @@ pub(super) fn present(
                 tr(locale, "框选问题帧", "Box on pose").into()
             }
             Label::Button(action) => caption(action, session, locale).to_owned(),
-            Label::EntryNotice if entry && session.is_none() => state.notice.clone(),
+            Label::EntryNotice if pose_entry && state.notice.is_empty() && session.is_some_and(Session::dirty) => tr(
+                locale,
+                "已保留权重草稿。在权重页点击「保存」可另存模型。",
+                "Weight changes are kept in the draft. Save in the weights panel to write a model copy.",
+            ).into(),
+            Label::EntryNotice if (entry && session.is_none()) || pose_entry => state.notice.clone(),
             Label::EntryNotice => String::new(),
             Label::Notice if !state.notice.is_empty() => state.notice.clone(),
+            Label::Notice if motion && state.pose_return.is_some() && session.is_some_and(|s| s.tool == Tool::Box) => tr(
+                locale,
+                "在当前姿势框选顶点，松开后进入静置修权。",
+                "Drag around vertices on this pose. Release to edit their weights in the rest pose.",
+            ).into(),
             Label::Notice if motion && editing => tr(
                 locale,
                 "选择「框选问题帧」后在画布框选，进入静置修权。",

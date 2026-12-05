@@ -358,6 +358,82 @@ mod tests {
     }
 
     #[test]
+    fn pose_weights_return_restores_the_displayed_frame_and_writable_source_joint() {
+        use crate::{preview::for_input_tests_at, resources::BindingState, types::{BindingIdentity, ModelBank, SkeletonMapping}};
+
+        for external in [false, true] {
+            let model = "hero_rigged.glb";
+            let source = Path::new("assets").join(if external { "walk.glb" } else { model });
+            let mut editor = AnimationEditorState {
+                active: Some(Path::new("assets").join(model)), visible: true,
+                embedded_motion: !external, ..default()
+            };
+            if external {
+                select(&mut editor, request("walk.glb", 0), source.clone());
+                let ticket = editor.rig_preview.as_ref().unwrap().ticket;
+                adopt(&mut editor, ticket, Ok(Some(Session::new(test_document()))));
+            } else {
+                editor.sessions.insert(source.clone(), Session::new(test_document()));
+                assert!(editor.select_current_clip());
+            }
+            assert!(editor.enter_animation_edit());
+            editor.select_pose_node(1);
+            editor.seek(1.0);
+            let doc = editor.document_snapshot().unwrap();
+            let mut preview = for_input_tests_at(doc.clone(), editor.active_clip(), 0.5, None);
+            preview.in_place_hidden_scene = Some(Entity::PLACEHOLDER);
+            let binding = BindingState {
+                identity: Some(BindingIdentity { source, revision: editor.source_revision(),
+                    request: editor.model_binding_revision, model: model.into(), retarget: external,
+                    embedded_generation: (!external).then_some(1) }),
+                mapping: Some(SkeletonMapping { names: default(), retarget: None, embedded_nodes: default() }),
+                banks: std::array::from_fn(|_| ModelBank { root: Some(Entity::PLACEHOLDER), scanned: true, ..default() }),
+                active: true, ..default()
+            };
+            assert!(editor.can_begin_pose_weights());
+            assert!(preview.freeze_weight_frame(&mut editor, &binding, model).is_none(), "暂停跳帧须等实际发布");
+            editor.playing = true;
+            let (frame, _) = preview.freeze_weight_frame(&mut editor, &binding, model).unwrap();
+            assert_eq!(editor.position(), 0.5);
+            editor.sync_animation_scope(PresetWorkspaceTab::AssetPreview, true, true);
+            assert!(editor.show_weight_rest(frame));
+            assert!(editor.weight_rest_active() && !editor.editable());
+            assert!(editor.resume_weight_frame(frame));
+            editor.seek(1.0);
+            editor.select_pose_node(0);
+            assert!(editor.restore_pose_weights(frame, 1));
+            assert_eq!(editor.position(), frame.time);
+            assert_eq!(editor.current().unwrap().selected_node, Some(1));
+            assert!(editor.editable() && !editor.playing && !editor.current().unwrap().dirty());
+
+            preview.published_pose = for_input_tests_at(doc.clone(), editor.active_clip(), 4.5, None).published_pose;
+            editor.playing = true;
+            let (beyond_clip, _) = preview.freeze_weight_frame(&mut editor, &binding, model).unwrap();
+            assert_eq!(editor.position(), 4.5);
+            editor.seek(0.0);
+            assert!(editor.restore_pose_weights(beyond_clip, 1));
+            assert_eq!(editor.position(), 4.5, "已显示过的帧可以在最后一个键以外");
+            editor.seek(frame.time);
+            editor.current_mut().unwrap().set_pose(1, Transform::from_xyz(2.0, 0.0, 0.0), PoseProperty::Translation);
+            let draft = editor.current().unwrap().pose.clone();
+            assert!(preview.freeze_weight_frame(&mut editor, &binding, model).is_none(), "不能用尚未显示的临时姿势修权");
+            preview.published_pose = for_input_tests_at(doc, editor.active_clip(), frame.time, draft.clone()).published_pose;
+            assert!(preview.freeze_weight_frame(&mut editor, &binding, model).is_some());
+            editor.sync_animation_scope(PresetWorkspaceTab::AssetPreview, true, true);
+            assert!(editor.restore_pose_weights(frame, 1));
+            assert!(editor.current().unwrap().pose == draft);
+            editor.model_binding_revision += 1;
+            assert!(!editor.restore_pose_weights(frame, 1));
+            assert!(preview.freeze_weight_frame(&mut editor, &binding, model).is_none());
+            editor.model_binding_revision -= 1;
+            let session = editor.current_mut().unwrap();
+            let replacement = session.document.clips[1].clone();
+            std::sync::Arc::make_mut(&mut session.document).clips[0] = replacement;
+            assert!(!editor.can_return_to_pose(frame), "同一列表行被另一动作占用时不可恢复");
+        }
+    }
+
+    #[test]
     fn rig_request_requires_its_model_tab_project_generation_and_complete_scene() {
         let request = request("walk.glb", 0);
         let mut media = AssetPreviewWorkspace {

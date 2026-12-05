@@ -1,6 +1,6 @@
 //! 预览、已选片段与显式动画编辑分开记录，编辑权限绑定当前作者来源和工作区。
 
-use crate::resources::AnimationEditorState;
+use crate::resources::{AnimationEditorState, WeightFrame};
 use feathrise_editor_core::PresetWorkspaceTab;
 
 #[derive(Default)]
@@ -70,6 +70,38 @@ impl AnimationEditorState {
         self.playing = false;
         self.changed();
         true
+    }
+
+    /// 临时姿势留在同一作者会话；画布手势松开、真实姿态发布后才可从选中骨进入修权。
+    pub fn can_begin_pose_weights(&self) -> bool {
+        self.editing_animation() && !self.busy() && !self.owns_mouse()
+            && self.weight_frame(self.position()).is_some()
+            && self.current().is_some_and(|session| !session.source_changed
+                && session.selected_node.is_some_and(|node| session.document.can_animate_node(node)))
+    }
+
+    /// 修权时可临时浏览同一动作的其他时间。换动作、模型绑定或源文件后书签失效。
+    pub fn can_return_to_pose(&self, frame: WeightFrame) -> bool {
+        self.weight_frame(frame.time) == Some(frame) && self.can_edit_selected()
+            && self.current().is_some_and(|session| !session.source_changed
+                && (session.pose.is_none() || session.position == frame.time))
+    }
+
+    pub fn restore_pose_weights(&mut self, frame: WeightFrame, source_node: usize) -> bool {
+        if self.busy() || !self.can_return_to_pose(frame) {
+            return false;
+        }
+        let Some(session) = self.current_mut().filter(|session| session.document.can_animate_node(source_node)) else {
+            return false;
+        };
+        // 允许在片段末尾以外摆姿。修权期间平移时间尺不应把这个已显示过的帧截回时长终点。
+        session.position = frame.time;
+        // 权重树可以另选关节。动画仍以源骨骼定位，未换骨时保留原通道、关键帧选区和滚动位置。
+        if session.selected_node != Some(source_node) {
+            self.select_pose_node(source_node);
+        }
+        self.weight_rest = None;
+        self.enter_animation_edit()
     }
 
     pub fn exit_animation_edit(&mut self) {

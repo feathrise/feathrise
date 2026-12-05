@@ -541,13 +541,42 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
     let mut command = author_window_command(&root, target, &output, true)?;
     command.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
         .env(ANIMATION_EDIT_VALIDATION, "1");
-    for option in ["FEATHRISE_CURVE_VALIDATION", "FEATHRISE_GLB_COMPOSITION_VALIDATION", "FEATHRISE_MATERIAL_SLOT_VALIDATION", "FEATHRISE_TIMELINE_TREE_VALIDATION", "FEATHRISE_CLIP_TIMING_VALIDATION"] {
+    let timeline_mode = std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").unwrap_or_default();
+    if matches!(timeline_mode.as_str(), "1" | "pose-weights") {
+        command.env("FEATHRISE_TIMELINE_TREE_VALIDATION", &timeline_mode);
+    }
+    for option in ["FEATHRISE_CURVE_VALIDATION", "FEATHRISE_GLB_COMPOSITION_VALIDATION", "FEATHRISE_MATERIAL_SLOT_VALIDATION", "FEATHRISE_CLIP_TIMING_VALIDATION"] {
         if std::env::var(option).as_deref() == Ok("1") {
             command.env(option, "1");
         }
     }
     let (project, observed) = run_author_window(&command, control, &root, &output)?;
     let workflow = &observed["animation_edit"];
+    let repair_screenshot = if matches!(timeline_mode.as_str(), "1" | "pose-weights") {
+        let repair = &workflow["animation_assets"]["timeline_tree"]["pose_weight_repair"];
+        if repair["bone"] != "LeftUpperArm" || repair["assigned_vertices"].as_u64().unwrap_or(0) == 0
+            || repair["draft_preserved"] != true || repair["draft_mesh_drawn"] != true || repair["editable_on_return"] != true
+            || repair["inserted_and_undid_key"] != true || repair["position"] != repair["published_time"]
+            || repair["camera_restored"] != true || repair["before_extent"] == repair["zoomed_extent"]
+            || repair["before_extent"] != repair["returned_extent"]
+        { return Err(format!("左上臂修权及同帧继续编辑回执不完整：{repair}")); }
+        // 此夹具仅在 JSON 中增加滚动测试用节点。权重和动画都没有请求保存，二进制数据应保持源样。
+        let original = include_bytes!("../crates/feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb");
+        let saved = fs::read(project.context.asset_roots[0].join("scene/timeline-validation.glb")).map_err(|e| e.to_string())?;
+        let original = bevy::gltf::gltf::binary::Glb::from_slice(original).map_err(|e| e.to_string())?;
+        let saved = bevy::gltf::gltf::binary::Glb::from_slice(&saved).map_err(|e| e.to_string())?;
+        if original.bin != saved.bin { return Err("修权往返覆盖了夹具源 GLB".into()); }
+        let screenshot = read_author_screenshot(&output.join("animation-pose-weight-return.png"))?;
+        if timeline_mode == "pose-weights" {
+            if workflow["complete"] != true || workflow["animation_assets"]["timeline_tree"]["fixture_tab_closed"] != true {
+                return Err("修权结束后角色夹具未完成关闭".into());
+            }
+            steps.push(json!({"stage":"pose_weight_repair_in_original_editor","passed":true,
+                "window":repair,"screenshot":screenshot,"source_binary_unchanged":true}));
+            return Ok(());
+        }
+        Some(screenshot)
+    } else { None };
     if std::env::var("FEATHRISE_CLIP_TIMING_VALIDATION").as_deref() == Ok("1") {
         let assets = &workflow["animation_assets"];
         let timing = &assets["clip_timing"];
@@ -577,6 +606,7 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
         }
         let mut screenshots = ["animation-clip-trim.png", "animation-clip-scale.png"].into_iter()
             .map(|file| read_author_screenshot(&output.join(file))).collect::<Result<Vec<_>, _>>()?;
+        screenshots.extend(repair_screenshot);
         if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
             let tree = &assets["timeline_tree"];
             let edit = &tree["edit_mode"];
@@ -646,6 +676,7 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
             return Err(format!("时间轴通道树缺少滚动、缩放或适配回执：{tree}"));
         }
         screenshots.push(read_author_screenshot(&output.join("animation-timeline-tree.png"))?);
+        screenshots.extend(repair_screenshot);
     }
     if std::env::var("FEATHRISE_CURVE_VALIDATION").as_deref() == Ok("1") {
         let curve = &workflow["animation_assets"]["curve_tangent"];

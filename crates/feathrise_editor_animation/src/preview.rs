@@ -456,6 +456,14 @@ pub(super) fn drive(
     }
 
     let request = (editor.revision(), editor.active_clip(), pose_request_time(&editor));
+    if in_place_ready && !editor.playing && !runtime.applying && runtime.complete
+        && runtime.applied.is_some_and(|previous| previous != request)
+        && runtime.published_pose.as_ref().is_some_and(|pose| pose.can_start_edit(&editor))
+    {
+        // 修权交接会换输入权限，已发布的同一文档、片段、时间和临时姿势可直接复用原容器。
+        // 绑定或文档换代时上方已撤销 applied，不能在新模型上复用旧姿态。
+        runtime.applied = Some(request);
+    }
     // 播放时保留上一完整姿态；暂停定位只接受播放头指定结果。
     let accepts = |(revision, clip, time)| {
         revision == request.0 && clip == request.1

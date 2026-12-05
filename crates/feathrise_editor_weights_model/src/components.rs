@@ -7,8 +7,10 @@ use bevy::prelude::Component;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
+    OpenFromPose,
     Discard,
     OpenSaved,
+    FinishPose,
     Rest,
     Compare,
     Heat,
@@ -38,8 +40,8 @@ pub enum Label {
     Button(Action),
 }
 
-#[derive(Component, Clone, Default)]
-pub struct Entry;
+#[derive(Component, Clone, Copy)]
+pub struct Entry(pub Action);
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct EditControls;

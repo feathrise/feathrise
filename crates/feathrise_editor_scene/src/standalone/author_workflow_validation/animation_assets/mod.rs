@@ -7,6 +7,15 @@ mod types;
 
 use bevy::prelude::*;
 
+fn timeline_fixture_enabled() -> bool {
+    matches!(std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref(), Ok("1" | "pose-weights"))
+}
+
+#[cfg(feature = "validation")]
+fn pose_weights_only() -> bool {
+    std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("pose-weights")
+}
+
 pub(super) fn install(app: &mut App) {
     if std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS").as_deref() == Ok("1")
         && std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").is_some()

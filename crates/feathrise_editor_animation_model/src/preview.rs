@@ -115,20 +115,39 @@ impl PreviewRuntime {
         self.retired.skeletons.extend(self.candidate_skeleton.take());
     }
 
-    /// 框选从 GPU 已显示的容器起手，冻结该容器并废弃还在准备的下一姿态。
+    /// 属性入口和画布点击均以已发布的模型帧为准。相同模型路径也可能已经收到新的绑定请求。
+    pub fn displayed_weight_frame(
+        &self,
+        editor: &AnimationEditorState,
+        binding: &BindingState,
+        path: &str,
+    ) -> Option<(WeightFrame, Entity)> {
+        let time = self.published_weight_time(editor)?;
+        let identity = binding.identity.as_ref()?;
+        if editor.source() != Some(identity.source.as_path())
+            || identity.revision != editor.source_revision() || identity.request != editor.model_binding_revision
+            || !editor.playing && editor.position() != time
+        {
+            return None;
+        }
+        Some((editor.weight_frame(time)?, self.weight_frame_root(binding, path)?))
+    }
+
+    /// 冻结正在显示的帧。隐藏容器未写完的姿态和骨架不能沿用冻结后的时间戳。
     pub fn freeze_weight_frame(
         &mut self,
         editor: &mut AnimationEditorState,
         binding: &BindingState,
         path: &str,
     ) -> Option<(WeightFrame, Entity)> {
-        let time = self.published_weight_time(editor)?;
-        if !editor.playing && editor.position() != time {
-            return None;
+        let (frame, root) = self.displayed_weight_frame(editor, binding, path)?;
+        editor.pause_weight_comparison(Some(frame.time));
+        if let Some(published) = &self.published_pose
+            && self.pose.as_ref().is_none_or(|pose| !Arc::ptr_eq(pose, published))
+        {
+            self.retired.poses.extend(self.pose.replace(published.clone()));
+            self.discard_candidate_skeleton();
         }
-        let frame = editor.weight_frame(time)?;
-        let root = self.weight_frame_root(binding, path)?;
-        editor.pause_weight_comparison(Some(time));
         self.applying = false;
         self.applied = Some((editor.revision(), editor.active_clip(), pose_request_time(editor)));
         Some((frame, root))

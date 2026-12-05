@@ -143,6 +143,16 @@ impl Session {
         }
     }
 
+    /// 场景树和动作属性都按模型节点找权重槽，优先保留正在编辑的图元。
+    pub fn locate_joint(&self, model_node: usize) -> Option<(usize, u16)> {
+        let locate = |surface: usize| {
+            let joints = &self.doc.surface(surface).skin.joints;
+            let slot = joints.iter().position(|joint| joint.node == model_node)?;
+            Some((surface, u16::try_from(slot).ok()?))
+        };
+        locate(self.surface).or_else(|| (0..self.doc.surface_count()).find_map(locate))
+    }
+
     pub fn dirty(&self) -> bool {
         self.drafts
             .iter()
@@ -273,6 +283,14 @@ pub(super) enum WorkPhase {
     },
 }
 
+/// 框选、切骨和转动视图都可以继续进行；完成时回到从动作属性进入的那一刻。
+pub(super) struct PoseReturn {
+    pub key: Key,
+    pub bookmark: Bookmark,
+    pub source_node: usize,
+    pub model_node: usize,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct WeightEditor {
     pub(super) session: Option<Session>,
@@ -281,6 +299,7 @@ pub(crate) struct WeightEditor {
     pub(super) stroke: Option<Stroke>,
     pub(super) capture: Option<Capture>,
     pub(super) problem: Option<Bookmark>,
+    pub(super) pose_return: Option<PoseReturn>,
     pub(super) notice: String,
     pub(super) refresh: bool,
     pub(super) revision: u64,

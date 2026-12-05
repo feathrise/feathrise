@@ -265,7 +265,9 @@ pub(crate) fn asset_properties_page(
     weight_scenes: &feathrise_editor_weights_model::WeightPanelScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
 ) -> impl Scene + use<> {
-    let weight_entry = (weight_scenes.entry)();
+    use feathrise_editor_weights_model::components::Action;
+    let weight_entry = (weight_scenes.entry)(Action::Open);
+    let pose_weight_entry = (weight_scenes.entry)(Action::OpenFromPose);
     let bind_model = (animation_scenes.binding_properties_host)();
     let animation_properties = (animation_scenes.properties_host)();
     bsn! {
@@ -277,6 +279,7 @@ pub(crate) fn asset_properties_page(
         Children [
             AssetSummaryHome Node { width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }
             Children [@item_summary()]--
+            @pose_weight_entry--
             @super::super::morph_author::panel()--
             AssetFileProperties Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column, row_gap: px(4) }

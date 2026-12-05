@@ -6,5 +6,5 @@ use bevy::prelude::{Resource, Scene};
 #[derive(Resource, Clone, Copy)]
 pub struct WeightPanelScenes {
     pub panel: fn() -> Box<dyn Scene>,
-    pub entry: fn() -> Box<dyn Scene>,
+    pub entry: fn(crate::components::Action) -> Box<dyn Scene>,
 }

@@ -148,7 +148,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 }
                 Phase::ReadOnlyScreenshot => {
                     if !bridge::input_ready(world) || !mode_captured(world)? { return Ok(()); }
-                    if cfg!(feature="validation") && std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
+                    if cfg!(feature="validation") && super::timeline_fixture_enabled() {
                         reveal_asset(world, TIMELINE_ANIMATION)?;
                         state.phase = Phase::TimelineTree;
                     } else {
@@ -159,8 +159,14 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 #[cfg(feature = "validation")]
                 Phase::TimelineTree => {
                     if timeline_tree::advance(world, &mut state, &paths)? {
-                        reveal_asset(world, ANIMATION)?;
-                        state.phase = Phase::ReopenAnimation;
+                        if super::pose_weights_only() {
+                            state.report = Some(json!({"passed":true, "timeline_tree":state.timeline_tree_proof}));
+                            state.pulse = Some(crate::standalone::validation_fixture::request_scene_tab(world)?);
+                            state.phase = Phase::ReturnAfterFocusedValidation;
+                        } else {
+                            reveal_asset(world, ANIMATION)?;
+                            state.phase = Phase::ReopenAnimation;
+                        }
                     }
                 }
                 Phase::ReopenAnimation => {
@@ -261,11 +267,11 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                         state.report = Some(json!({"passed":true, "source_asset_root":paths.assets,
                             "clip_timing":proof, "timeline_tree":state.timeline_tree_proof, "sha256_on_open":state.disk_before}));
                         state.pulse = Some(crate::standalone::validation_fixture::request_scene_tab(world)?);
-                        state.phase = Phase::ReturnAfterClipTiming;
+                        state.phase = Phase::ReturnAfterFocusedValidation;
                     }
                 }
                 #[cfg(feature = "validation")]
-                Phase::ReturnAfterClipTiming => {
+                Phase::ReturnAfterFocusedValidation => {
                     if crate::standalone::preview_ready_for(world, "M1-SAMPLE") {
                         state.phase = Phase::Complete;
                     }

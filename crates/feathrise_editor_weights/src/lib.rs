@@ -17,6 +17,6 @@ impl Plugin for WeightPanelPlugin {
 pub fn scenes() -> WeightPanelScenes {
     WeightPanelScenes {
         panel: || Box::new(scene::sidebar_page()),
-        entry: || Box::new(scene::entry()),
+        entry: |action| Box::new(scene::entry(action)),
     }
 }

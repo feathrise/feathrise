@@ -182,6 +182,10 @@ fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
         assert!(binding.ready() && !binding.active);
 
         app.world_mut().resource_mut::<AnimationHost>().geometry_owns_viewport = false;
+        if embedded {
+            // 交还动画写权限也会推进界面修订；同帧同草稿应立即重新显示已发布的容器。
+            app.world_mut().resource_mut::<AnimationEditorState>().changed();
+        }
         app.update();
         assert_eq!(app.world().get::<Visibility>(scene), Some(&Visibility::Hidden));
         assert_eq!(app.world().get::<Visibility>(motion), Some(&Visibility::Inherited));

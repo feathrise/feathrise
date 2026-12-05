@@ -791,10 +791,17 @@ impl AnimationEditorState {
     }
 
     pub fn weight_frame(&self, time: f32) -> Option<WeightFrame> {
-        (self.visible && (self.in_place_rig_preview() || self.embedded_motion) && self.current().is_some()).then(|| WeightFrame {
+        if !time.is_finite() || time < 0.0 || !self.visible
+            || !(self.in_place_rig_preview() || self.embedded_motion)
+        {
+            return None;
+        }
+        let session = self.current()?;
+        Some(WeightFrame {
             source_revision: self.source_revision,
             binding_request: self.model_binding_revision,
-            clip: self.active_clip(),
+            // 片段增删会压紧列表，书签随动作的稳定身份失效或保留。
+            clip: session.document.clips.get(session.clip)?.source_index,
             time,
         })
     }
@@ -833,8 +840,11 @@ impl AnimationEditorState {
     }
 
     pub fn pause_weight_comparison(&mut self, published: Option<f32>) {
-        if let Some(time) = published {
-            self.seek(time);
+        if let Some(time) = published.filter(|time| time.is_finite() && *time >= 0.0)
+            && let Some(session) = self.current_mut().filter(|session| session.pose.is_none())
+        {
+            // 冻结已显示的精确时间；普通 seek 的可视区上限只约束交互定位。
+            session.position = time;
         }
         if self.playing || published.is_some() {
             self.playing = false;

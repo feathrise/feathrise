@@ -11,6 +11,7 @@ use super::{
         types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
     },
     panel::Action,
+    posed::Bookmark,
     resources::*,
 };
 use crate::{
@@ -151,29 +152,62 @@ impl Gate<'_> {
     }
 }
 
+fn reveal_weights(sidebar: &mut SceneEditorSidebarState) {
+    sidebar.weight_available = true;
+    sidebar.right = EditorRightSidebarTab::Weights;
+    sidebar.navigator = EditorNavigatorTab::SceneTree;
+}
+
+fn activate_weights(state: &mut WeightEditor, sidebar: &mut SceneEditorSidebarState) {
+    if let Some(entry) = &state.pose_return {
+        let session = state.session.as_mut().expect("调权文档已就绪");
+        let Some((surface, joint)) = session.locate_joint(entry.model_node) else {
+            state.pose_return = None;
+            state.notice = "所选骨骼没有可编辑的蒙皮图元".into();
+            return;
+        };
+        session.original = false;
+        session.set_tool(Tool::Box);
+        state.select_joint(surface, joint);
+        state.notice.clear();
+    }
+    reveal_weights(sidebar);
+}
+
+fn can_open(state: &mut WeightEditor, root: &Path, path: &str) -> bool {
+    if let Some(session) = &state.session
+        && (session.stale || session.key.root != root || session.key.path != path)
+        && session.dirty()
+    {
+        state.notice = format!("请先保存或丢弃 {} 的调权草稿", session.key.path);
+        state.opening = None;
+        state.bump();
+        return false;
+    }
+    true
+}
+
 fn open(
     state: &mut WeightEditor,
     key: Key,
+    pose_return: Option<PoseReturn>,
     assets: &AssetServer,
     sidebar: &mut SceneEditorSidebarState,
     operations: WeightOperations,
 ) {
-    if let Some(session) = state.session.as_mut() {
-        if session.key.root == key.root && session.key.path == key.path && !session.stale {
-            session.key = key;
-            sidebar.weight_available = true;
-            sidebar.right = EditorRightSidebarTab::Weights;
-            sidebar.navigator = EditorNavigatorTab::SceneTree;
-            state.opening = None;
-            state.bump();
-            return;
+    if !can_open(state, &key.root, &key.path) { return; }
+    if let Some(session) = state.session.as_mut()
+        && session.key.root == key.root && session.key.path == key.path && !session.stale
+    {
+        if pose_return.is_some() || session.key.tab != key.tab {
+            state.problem = None;
         }
-        if session.dirty() {
-            state.notice = format!("请先保存或丢弃 {} 的调权草稿", session.key.path);
-            state.opening = None;
-            state.bump();
-            return;
-        }
+        session.key = key;
+        state.pose_return = pose_return;
+        activate_weights(state, sidebar);
+        state.opening = None;
+        state.bump();
+        return;
     }
     let retired = state.session.take();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -196,10 +230,13 @@ fn open(
         phase: WorkPhase::Compute(task),
     });
     state.opening = None;
+    state.pose_return = pose_return;
+    state.problem = None;
     state.notice = "正在读取蒙皮并建立选点索引…".into();
-    sidebar.weight_available = true;
-    sidebar.right = EditorRightSidebarTab::Weights;
-    sidebar.navigator = EditorNavigatorTab::SceneTree;
+    // 属性入口等数据确认骨骼有可编辑图元再切页，加载失败时作者仍在原动作里。
+    if state.pose_return.is_none() {
+        reveal_weights(sidebar);
+    }
     state.bump();
 }
 
@@ -288,7 +325,8 @@ pub(super) fn actions(
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut editor: ResMut<SceneEditorState>,
     mut animation: Option<ResMut<AnimationEditorState>>,
-    motion: Option<Res<AnimationPreviewRuntime>>,
+    mut motion: Option<ResMut<AnimationPreviewRuntime>>,
+    mut selection: gltf_tree::PoseWeightSelection,
     mut navigation: ResMut<AssetPreviewNavigation>,
     assets: Option<Res<AssetServer>>,
     gltfs: Option<Res<Assets<Gltf>>>,
@@ -313,12 +351,37 @@ pub(super) fn actions(
             .key()
             .filter(|key| &key.root == root && &key.path == path && gate.source_available(key))
     {
-        open(&mut state, key, &assets, &mut sidebar, *operations);
+        open(&mut state, key, None, &assets, &mut sidebar, *operations);
         return;
     }
     let action = buttons
         .iter()
         .find_map(|(action, click)| click.is_clicked().then_some(*action));
+    if action == Some(Action::OpenFromPose) {
+        let Some(key) = target.key().filter(|key| gate.source_available(key)) else { return };
+        let (Some(animation), Some(motion), Some(binding)) =
+            (animation.as_deref_mut(), motion.as_deref_mut(), selection.binding()) else { return };
+        if sidebar.right != EditorRightSidebarTab::Assets || editor.selected_asset.as_deref() != Some(key.path.as_str())
+            || !animation.can_begin_pose_weights()
+        {
+            return;
+        }
+        let Some(model_node) = selection.joint(animation) else { return };
+        let Some(source_node) = animation.current().and_then(|session| session.selected_node) else { return };
+        // 其他模型有未保存草稿时，当前动作应继续按原状态播放。
+        if !can_open(&mut state, &key.root, &key.path) { return; }
+        let Some((frame, _)) = motion.freeze_weight_frame(animation, binding, &key.path) else {
+            state.notice = "请等待当前动作帧显示后再修权".into();
+            state.bump();
+            return;
+        };
+        let entry = PoseReturn {
+            key: key.clone(), model_node, source_node,
+            bookmark: Bookmark { frame, view: navigation.view },
+        };
+        open(&mut state, key, Some(entry), &assets, &mut sidebar, *operations);
+        return;
+    }
     if action == Some(Action::Open) {
         let Some(path) = target.entry(rigging.as_deref(), gltfs.as_deref()) else {
             return;
@@ -332,15 +395,7 @@ pub(super) fn actions(
             .as_deref()
             .and_then(|rig| rig.generated_weights_target(target.root(), &target.preview))
         {
-            if state
-                .session
-                .as_ref()
-                .is_some_and(|session| session.dirty() && session.key.path != path)
-            {
-                state.notice = "请先保存或丢弃当前调权草稿".into();
-                state.bump();
-                return;
-            }
+            if !can_open(&mut state, target.root(), path) { return; }
             let path = path.to_owned();
             state.opening = Some((target.root().to_owned(), path.clone()));
             editor.selected_asset = Some(path.clone());
@@ -349,14 +404,37 @@ pub(super) fn actions(
             return;
         }
         if let Some(key) = target.key().filter(|key| gate.source_available(key)) {
-            open(&mut state, key, &assets, &mut sidebar, *operations);
+            open(&mut state, key, None, &assets, &mut sidebar, *operations);
         }
         return;
     }
     if sidebar.right != EditorRightSidebarTab::Weights {
         return;
     }
-    let problem = state.problem;
+    if action == Some(Action::FinishPose) {
+        let Some(entry) = state.pose_return.as_ref().filter(|entry| {
+            target.matches(&entry.key) && gate.source_available(&entry.key)
+                && state.session.as_ref().is_some_and(|s| !s.stale && s.key == entry.key)
+        }) else { return };
+        if let Some(animation) = animation.as_deref_mut()
+            && animation.restore_pose_weights(entry.bookmark.frame, entry.source_node)
+        {
+            selection.restore(animation);
+            navigation.view = entry.bookmark.view;
+            navigation.drag = None;
+            if let Some(session) = &mut state.session {
+                session.original = false;
+            }
+            state.pose_return = None;
+            state.problem = None;
+            state.notice.clear();
+            sidebar.reveal_asset_properties();
+            state.bump();
+        }
+        return;
+    }
+    let entry = state.pose_return.as_ref().map(|entry| entry.bookmark);
+    let problem = state.problem.or(entry);
     let Some(session) = state
         .session
         .as_mut()
@@ -366,17 +444,7 @@ pub(super) fn actions(
     };
     if let Some(pick) = pick {
         let found = match pick {
-            TreePick::Joint(node) => {
-                let locate = |surface: usize| {
-                    session.doc.surface(surface)
-                        .skin
-                        .joints
-                        .iter()
-                        .position(|joint| joint.node == node)
-                        .map(|joint| (surface, joint as u16))
-                };
-                locate(session.surface).or_else(|| (0..session.doc.surface_count()).find_map(locate))
-            }
+            TreePick::Joint(node) => session.locate_joint(node),
             TreePick::Mesh(mesh) => session
                 .doc
                 .surfaces()
@@ -395,10 +463,11 @@ pub(super) fn actions(
     }
     let Some(action) = action else { return };
     match action {
-        Action::Open => {}
+        Action::Open | Action::OpenFromPose | Action::FinishPose => {}
         Action::Discard => {
             let retired = state.session.take();
             state.problem = None;
+            state.pose_return = None;
             if let Some(animation) = animation.as_deref_mut()
                 && let Some(frame) = animation.weight_rest
             {
@@ -440,6 +509,13 @@ pub(super) fn actions(
                     }
                 } else if let Some(frame) = animation.weight_rest.filter(|_| animation.weight_rest_active()) {
                     animation.resume_weight_frame(frame);
+                } else if entry.is_some() {
+                    // 作者在权重页另看了同一片段的其他时间，静置时仍需保留原地绑定以便完成后返回。
+                    if let Some((frame, _)) = selection.binding().zip(motion.as_deref_mut())
+                        .and_then(|(binding, motion)| motion.freeze_weight_frame(animation, binding, &session.key.path))
+                    {
+                        animation.show_weight_rest(frame);
+                    }
                 } else {
                     let published = motion.as_ref().and_then(|motion| motion.published_weight_time(animation));
                     animation.weight_rest_pose(published);
@@ -566,7 +642,8 @@ pub(super) fn poll(
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut gltf_events: MessageReader<AssetEvent<Gltf>>,
     mut catalog: Option<ResMut<EditorAssetCatalog>>,
-    sidebar: Res<SceneEditorSidebarState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
+    selection: gltf_tree::PoseWeightSelection,
     mut animation: Option<ResMut<AnimationEditorState>>,
 ) {
     let mut stale = false;
@@ -592,6 +669,28 @@ pub(super) fn poll(
         state.bump();
     }
     let target_changed = state.session.as_ref().is_none_or(|session| session.stale || !target.matches(&session.key));
+    if let Some(entry) = &state.pose_return {
+        let pending = state.session.is_none();
+        let current = target.matches(&entry.key) && animation.as_deref().is_some_and(|animation| {
+            if pending {
+                // 读取期间仍可操作原属性；切换骨骼、帧或标签后，迟到的读取不得抢回视图。
+                sidebar.right == EditorRightSidebarTab::Assets && animation.can_begin_pose_weights()
+                    && animation.matches_weight_frame(entry.bookmark.frame)
+                    && selection.joint(animation) == Some(entry.model_node)
+            } else {
+                !target_changed && sidebar.right == EditorRightSidebarTab::Weights
+                    && animation.can_return_to_pose(entry.bookmark.frame)
+            }
+        });
+        if !current {
+            if pending && let Some(work) = &state.work {
+                work.cancel.store(true, Ordering::Release);
+                state.notice.clear();
+            }
+            state.pose_return = None;
+            state.bump();
+        }
+    }
     if (target_changed || sidebar.right != EditorRightSidebarTab::Weights)
         && let Some(animation) = animation.as_deref_mut()
         && let Some(frame) = animation.weight_rest
@@ -610,12 +709,22 @@ pub(super) fn poll(
         }
         state.problem = None;
     }
+    let cancelled_open = state.session.is_none() && state.work.as_ref().is_some_and(|work| work.cancel.load(Ordering::Acquire));
     if let Some((key, saving, result, peer_heat)) = poll_work(&mut state.work, meshes.as_deref_mut()) {
+        if cancelled_open {
+            // 计算可能早于取消完成。整份读取结果留在后台释放，不能覆盖新选择或显示过期的提示。
+            AsyncComputeTaskPool::get().spawn(async move { drop(result) }).detach();
+            state.bump();
+            return;
+        }
         match result {
-            Ok(Outcome::Open { key, gltf, doc }) if target.root() == key.root => {
+            Ok(Outcome::Open { key, gltf, doc }) if target.matches(&key) => {
                 state.session = Some(Session::new(key, gltf, doc));
                 state.refresh = true;
                 state.notice.clear();
+                if state.pose_return.is_some() {
+                    activate_weights(&mut state, &mut sidebar);
+                }
             }
             Ok(Outcome::Apply { result, reason }) => {
                 if let Reason::Problem(problem) = &reason {
@@ -730,6 +839,9 @@ pub(super) fn poll(
             }
             Ok(_) => {}
             Err(error) => {
+                if state.session.is_none() {
+                    state.pose_return = None;
+                }
                 if saving {
                     state.save_receipt =
                         Some((key.root.join(&key.path), Err(error.clone())));

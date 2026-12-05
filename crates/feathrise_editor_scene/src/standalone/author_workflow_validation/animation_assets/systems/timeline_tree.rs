@@ -13,6 +13,8 @@ use feathrise_editor_ui::animation_timeline::{
     ChannelCaption, ChannelDisclosure, ChannelName, Channels, SELECTED, TimelineGrid, TimelineViewRoot,
 };
 
+mod pose_repair;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Step {
     #[default]
@@ -68,6 +70,8 @@ struct Check {
     selected_channel: Option<usize>,
     edit_pass: bool,
     edit_selection: Option<Value>,
+    repair: Option<pose_repair::Run>,
+    repair_proof: Option<Value>,
     step_started: Option<(Step, Instant)>,
     held_position: f32,
     count: usize,
@@ -193,9 +197,27 @@ fn wheel(world: &mut World, window: Entity, y: f32) {
 pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -> Result<bool, String> {
     world.init_resource::<Check>();
     world.resource_scope(|world, mut check: Mut<Check>| {
+        // 蒙皮页可暂时隐藏时间轴，修权阶段直接驱动自己的窗口控件。
+        if let Some(repair) = check.repair.as_mut() {
+            if let Some(proof) = repair.advance(world, fixture)? {
+                if super::super::pose_weights_only() {
+                    fixture.timeline_tree_proof = Some(json!({"fixture":TIMELINE_ANIMATION, "pose_weight_repair":proof}));
+                    check.step = Step::CloseTab;
+                } else {
+                    check.repair_proof = Some(proof);
+                }
+                check.repair = None;
+                check.step_started = None;
+            }
+            return Ok(false);
+        }
         if let Some((previous, started)) = check.step_started && previous == check.step {
             if started.elapsed() > Duration::from_secs(25) {
-                return Err(format!("角色通道窗口停在 {:?}，编辑回合 {}；{}", check.step, check.edit_pass, bridge::diagnostic(world)));
+                let rows = world.resource::<AnimationEditorState>().current()
+                    .map(|session| (session.page, session.page_size, session.selected_node, session.visible_tree_rows()));
+                let tree = crate::ui::asset_preview::gltf_tree::validation_rows(world);
+                return Err(format!("角色通道窗口停在 {:?}，编辑回合 {}，可见轨道 {:?}，左树 {:?}，点击 {:?}；{}",
+                    check.step, check.edit_pass, rows, tree, fixture.click, bridge::diagnostic(world)));
             }
         } else {
             check.step_started = Some((check.step, Instant::now()));
@@ -242,6 +264,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let selected_name = selected_node.and_then(|index| session.document.nodes.get(index)).map(|node| node.name.clone());
         let editable = author.editable();
         let surface = session.document.nodes.iter().position(|node| node.name == "FixtureSurface");
+        let left_arm = session.document.nodes.iter().position(|node| node.name == "LeftUpperArm");
         let Some(ui) = controls(world) else { return Ok(false); };
         let Some(playback) = center(world, ui.playback) else { return Ok(false); };
         let Some(ruler) = center(world, ui.ruler) else { return Ok(false); };
@@ -262,6 +285,11 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.top_label = label;
                 check.node = node;
                 check.count = count;
+                // 定向修权沿用相同的角色、选片及点骨操作，分隔条和滚动仍由完整通道树专项单独验证。
+                if super::super::pose_weights_only() {
+                    check.step = Step::OpenRoleTree;
+                    return Ok(false);
+                }
                 let Some(dock) = feathrise_editor_animation::timeline_dock_probe(world) else { return Ok(false); };
                 check.dock_before = Vec2::new(dock.canvas_height, dock.timeline_height);
                 check.visible_before = visible_rows;
@@ -313,8 +341,16 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 }
             }
             Step::SelectBone => {
-                let Some(ChannelTreeRow::Group { node, .. }) = rows.get(2) else { return Ok(false); };
                 if playing || position <= 0.0 { return Ok(false); }
+                if super::super::pose_weights_only() {
+                    // 时间轴可能仅显示根骨和它的第一条通道，左侧 GLB 骨骼行仍可直接选中同一关节。
+                    let node = left_arm.ok_or("角色夹具缺少左上臂")?;
+                    check.selected_bone = node;
+                    check.held_position = position;
+                    if click_tree_item(world, fixture, ContentKind::Node, node)? { check.step = Step::BoneSelected; }
+                    return Ok(false);
+                }
+                let Some(ChannelTreeRow::Group { node, .. }) = rows.get(2) else { return Ok(false); };
                 if !joints.iter().any(|joint| joint.node == *node) || !joints.iter().any(|joint| joint.node == check.node) {
                     return Err("名称点击验收缺少两个真实蒙皮关节".into());
                 }
@@ -333,6 +369,9 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     return Ok(false);
                 }
                 check.selected_channel = selected_channel;
+                if check.edit_pass {
+                    check.repair = Some(pose_repair::Run::start(world, check.selected_bone)?);
+                }
                 check.step = Step::Collapse;
             }
             Step::Collapse => {
@@ -524,6 +563,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     "bone_name_selected":check.selected_bone,"track_name_selected":check.node,
                     "skin_joints":joints.len(),"selection_playhead":check.held_position,"disclosure_preserved_selection":true,
                     "edit_mode":check.edit_selection,
+                    "pose_weight_repair":check.repair_proof,
                     "collapsed_and_expanded":true,"scroll_before":check.page,"scroll_after":page,
                     "scroll_y_before":check.scroll_y,"scroll_y_after":world.get::<ScrollPosition>(ui.viewport).map(|scroll|scroll.y),
                     "row_label_before":check.label,"row_label_after":row_label(world, ui.group),

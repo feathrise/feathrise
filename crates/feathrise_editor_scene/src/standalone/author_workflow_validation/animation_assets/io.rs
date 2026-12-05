@@ -22,7 +22,7 @@ const LIMIT: u64 = 2 * 1024 * 1024;
 pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     check_owner(paths)?;
     let animation = read_asset(paths, ANIMATION)?;
-    if std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("1") {
+    if super::timeline_fixture_enabled() {
         write_timeline_fixture(paths)?;
     }
     let model = read_asset(paths, MODEL)?;
