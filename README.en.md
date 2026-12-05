@@ -95,28 +95,20 @@ The current editor source and the default scene project template use Bevy 0.20.1
 | [0.20.1](https://crates.io/crates/bevy/0.20.1) | [0.2.0-preview.1](https://github.com/feathrise/feathrise/releases/tag/0.2.0-preview.1) | [0.2.0](https://crates.io/crates/feathrise_runtime/0.2.0) · [GitHub Release](https://github.com/feathrise/feathrise_runtime/releases/tag/0.2.0) |
 | [0.19.1](https://crates.io/crates/bevy/0.19.1) | [0.1.0-preview.2](https://github.com/feathrise/feathrise/releases/tag/0.1.0-preview.2), [0.1.0-preview.1](https://github.com/feathrise/feathrise/releases/tag/0.1.0-preview.1) | [0.1.0](https://crates.io/crates/feathrise_runtime/0.1.0) |
 
-Source builds default to the embedded configuration and lockfile for pinned public Git revisions. Cargo fetches the SDK and patches on the first build. Use the editor and SDK that match the format of older projects. [SDK sources](docs/使用说明.md#sdk-来源)
+The editor repository's root `Cargo.toml` and `Cargo.lock` pin its public dependencies. A source build reads the manifest and seed lockfile for new projects from `templates/empty`. The single-EXE distribution uses the template and lockfile embedded during packaging. Use the editor and SDK that match the format of older projects. [SDK sources](docs/使用说明.md#sdk-来源)
 
 ## Run from Source
 
 Install Rust/Cargo 1.97.1 or later. On Windows, install the MSVC x64/x86 build tools and the Windows SDK as well. The build uses `rust-lld` from the Rust toolchain as its linker.
 
-Clone the editor repository from GitHub to work on the editor and its bundled template. Cargo fetches the locked public SDK and patches on the first build.
+The public lockfile in this checkout pins SDK `0.3.0` (`fb5efca`). That revision lacks the scene environment APIs used by the editor, so `cargo check --locked -p feathrise_host` fails in a standalone checkout. Build and run the current source with the matching SDK and patches using [local development across repositories](#local-development-across-repositories). [Verification details](docs/开发与验收.md#依赖与本地源码)
+
+The [empty project template](templates/empty) is a standalone Cargo project with its own lockfile. Its default features passed a check with public dependencies. Run these commands from the editor repository's parent directory.
 
 ```powershell
 git clone https://github.com/feathrise/feathrise.git
-Set-Location feathrise
-cargo check --locked -p feathrise_host
-cargo run --locked
+cargo check --locked --manifest-path feathrise/templates/empty/Cargo.toml --target-dir feathrise/target
 ```
-
-The [empty project template](templates/empty) is a standalone Cargo project. Check it directly from the public checkout with the following command.
-
-```powershell
-cargo check --locked --manifest-path templates/empty/Cargo.toml --target-dir target
-```
-
-The editor reads this template directly when built from source. New projects get their own Cargo lockfile by default and fetch missing dependencies on the first build.
 
 ### Local Development Across Repositories
 
@@ -128,16 +120,16 @@ feathrise_runtime/
 feathrise_patches/
 ```
 
-To work on all three together, clone the [SDK](https://github.com/feathrise/feathrise_runtime) and [patches](https://github.com/feathrise/feathrise_patches) repositories from GitHub. In `feathrise/`, copy the example configurations and resolve the local dependencies.
+To work on all three together, clone the [SDK](https://github.com/feathrise/feathrise_runtime) and [patches](https://github.com/feathrise/feathrise_patches) repositories from GitHub. In `feathrise/`, copy the example configuration and resolve the local dependencies.
 
 ```powershell
 Copy-Item .cargo/local-sdk.example.toml .cargo/local-dev.toml
-Copy-Item sdk-source.local.example.toml sdk-source.toml
 cargo fetch
+cargo check --locked -p feathrise_host
 cargo run --locked
 ```
 
-`.cargo/local-dev.toml` selects the separate `.local/sdk/Cargo.lock` for the local SDK. Cargo commands and IDEs use this lockfile for local development. The root `Cargo.lock` pins the public Git dependencies. `sdk-source.toml` selects the dependency source for newly created projects. [Local configuration migration](docs/开发与验收.md#本地源码覆盖) · [Windows CI](docs/ci.md) · [SDK sources](docs/使用说明.md#sdk-来源)
+`.cargo/local-dev.toml` selects the separate `.local/sdk/Cargo.lock` for local development. Cargo commands, IDEs, and projects created by the source build share the enabled SDK and patch paths. The root `Cargo.lock` pins the public Git dependencies. Use `sdk-source.toml` to explicitly select a separate dependency source for new projects. The single-EXE distribution uses its embedded template. [Local configuration migration](docs/开发与验收.md#本地源码覆盖) · [Windows CI](docs/ci.md) · [SDK sources](docs/使用说明.md#sdk-来源)
 
 The development build produces `target/debug/feathrise.exe` from the `feathrise_host` Cargo package. Users can run a prebuilt editor. Building a project requires the Rust/Cargo toolchain used by that project.
 

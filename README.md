@@ -99,28 +99,20 @@ Windows 单文件预览版编入 `raytracing`。DLSS 与 FSR 通过 Cargo 特性
 | [0.20.1](https://crates.io/crates/bevy/0.20.1) | [0.2.0-preview.1](https://github.com/feathrise/feathrise/releases/tag/0.2.0-preview.1) | [0.2.0](https://crates.io/crates/feathrise_runtime/0.2.0) · [GitHub Release](https://github.com/feathrise/feathrise_runtime/releases/tag/0.2.0) |
 | [0.19.1](https://crates.io/crates/bevy/0.19.1) | [0.1.0-preview.2](https://github.com/feathrise/feathrise/releases/tag/0.1.0-preview.2)、[0.1.0-preview.1](https://github.com/feathrise/feathrise/releases/tag/0.1.0-preview.1) | [0.1.0](https://crates.io/crates/feathrise_runtime/0.1.0) |
 
-源码构建默认使用内嵌的公开 Git 固定提交配方和锁，首次编译时由 Cargo 获取 SDK 和补丁。旧版工程使用与自身格式对应的编辑器和 SDK。[SDK 来源](docs/使用说明.md#sdk-来源)
+编辑器源码的公开依赖由仓库根 `Cargo.toml` 与 `Cargo.lock` 固定。源码版新建工程读取 `templates/empty` 的清单与种子锁，单 EXE 使用打包时内嵌的模板与锁。旧版工程使用与自身格式对应的编辑器和 SDK。[SDK 来源](docs/使用说明.md#sdk-来源)
 
 ## 从源码启动
 
 需要 Rust/Cargo 1.97.1 或更高版本，Windows 还需要 MSVC x64/x86 工具与 Windows SDK。链接器使用 Rust 工具链中的 `rust-lld`。
 
-从 GitHub 检出编辑器仓库即可开发编辑器及随仓模板。第一次需要 Cargo 获取锁定的公开 SDK 和补丁。
+当前检出的公开锁固定 SDK `0.3.0`（`fb5efca`）。该提交缺少编辑器使用的场景环境接口，独立检出执行 `cargo check --locked -p feathrise_host` 会失败。构建和启动当前源码时，按[本地源码联调](#本地源码联调)使用配套 SDK 和补丁。[验证范围](docs/开发与验收.md#依赖与本地源码)
+
+[空工程模板](templates/empty) 是带独立锁的 Cargo 工程，默认特性已通过公开依赖检查。在编辑器仓库的父目录执行以下命令。
 
 ```powershell
 git clone https://github.com/feathrise/feathrise.git
-Set-Location feathrise
-cargo check --locked -p feathrise_host
-cargo run --locked
+cargo check --locked --manifest-path feathrise/templates/empty/Cargo.toml --target-dir feathrise/target
 ```
-
-[空工程模板](templates/empty) 是独立的 Cargo 工程，公开检出可直接检查：
-
-```powershell
-cargo check --locked --manifest-path templates/empty/Cargo.toml --target-dir target
-```
-
-源码版直接读取这份模板。默认新建工程带自己的 Cargo 锁，首次构建获取缺少的依赖。
 
 ### 本地源码联调
 
@@ -137,6 +129,7 @@ feathrise_patches/
 ```powershell
 Copy-Item .cargo/local-sdk.example.toml .cargo/local-dev.toml
 cargo fetch
+cargo check --locked -p feathrise_host
 cargo run --locked
 ```
 
