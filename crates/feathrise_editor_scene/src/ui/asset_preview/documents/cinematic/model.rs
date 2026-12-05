@@ -27,6 +27,15 @@ pub(super) enum Item {
     Clip(Lane, usize, usize),
     Dialogue(usize),
 }
+impl Item {
+    fn lane(self) -> Lane {
+        match self {
+            Self::Camera(_) => Lane::Camera,
+            Self::Pose(lane, ..) | Self::Clip(lane, ..) => lane,
+            Self::Dialogue(_) => Lane::Dialogue,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum Kind {
     #[default]
@@ -280,30 +289,37 @@ fn remove(f: &mut Cinematic, item: Item) {
         }
     }
 }
+// 原文档的键已按时间排序。重插只移动一个键，并保留同一时刻对白间的原有顺序。
+fn move_key<T>(keys: &mut Vec<T>, index: usize, time: f32, at: impl Fn(&mut T) -> &mut f32) -> usize {
+    let mut key = keys.remove(index);
+    *at(&mut key) = time;
+    let next = keys.iter_mut().enumerate().position(|(i, key)| {
+        let previous = *at(key);
+        previous > time || previous == time && i >= index
+    }).unwrap_or(keys.len());
+    keys.insert(next, key);
+    next
+}
+
 impl Edit {
-    pub fn apply(self, f: &mut Cinematic) -> Result<(), String> {
-        match self {
-            Self::Remove(item) => remove(f, item),
-            Self::Move { item, time } => match item {
-                Item::Camera(i) => {
-                    f.camera[i].time = time;
-                    f.camera.sort_by(|a, b| a.time.total_cmp(&b.time));
-                }
-                Item::Dialogue(i) => {
-                    f.dialogue[i].time = time;
-                    f.dialogue.sort_by(|a, b| a.time.total_cmp(&b.time));
-                }
+    fn apply(self, f: &mut Cinematic) -> Result<Option<Item>, String> {
+        let moved = match self {
+            Self::Remove(item) => {
+                remove(f, item);
+                None
+            }
+            Self::Move { item, time } => Some(match item {
+                Item::Camera(i) => Item::Camera(move_key(&mut f.camera, i, time, |k| &mut k.time)),
+                Item::Dialogue(i) => Item::Dialogue(move_key(&mut f.dialogue, i, time, |k| &mut k.time)),
                 Item::Pose(l, i, j) => {
                     let v = &mut tracks_mut(f, l)[i].keys;
-                    v[j].time = time;
-                    v.sort_by(|a, b| a.time.total_cmp(&b.time));
+                    Item::Pose(l, i, move_key(v, j, time, |k| &mut k.time))
                 }
                 Item::Clip(l, i, j) => {
                     let v = &mut tracks_mut(f, l)[i].clips;
-                    v[j].time = time;
-                    v.sort_by(|a, b| a.time.total_cmp(&b.time));
+                    Item::Clip(l, i, move_key(v, j, time, |k| &mut k.time))
                 }
-            },
+            }),
             Self::Settings {
                 name,
                 duration,
@@ -316,6 +332,7 @@ impl Edit {
                 f.control_camera = control_camera;
                 f.control_player = control_player;
                 policy.apply(f)?;
+                None
             }
             Self::Set {
                 lane,
@@ -394,14 +411,17 @@ impl Edit {
                         f.dialogue.sort_by(|a, b| a.time.total_cmp(&b.time));
                     }
                 }
+                None
             }
-        }
-        f.validate().map_err(|e| e.to_string())
+        };
+        f.validate()?;
+        Ok(moved)
     }
 }
 pub(super) struct Prepared {
     pub timeline: Arc<Timeline>,
     pub text: Option<(Arc<str>, Vec<Arc<str>>)>,
+    pub moved: Option<(Lane, usize, Item)>,
 }
 pub(super) fn prepare(
     source: Arc<str>,
@@ -409,8 +429,8 @@ pub(super) fn prepare(
     crlf: bool,
 ) -> Result<Prepared, String> {
     let mut f = decode(&source)?;
-    let text = if let Some(edit) = edit {
-        edit.apply(&mut f)?;
+    let (text, moved) = if let Some(edit) = edit {
+        let moved = edit.apply(&mut f)?;
         let source = serde_json::to_string_pretty(&f).map_err(|e| e.to_string())? + "\n";
         let source: Arc<str> = source.into();
         let bytes: Arc<str> = if crlf {
@@ -418,9 +438,9 @@ pub(super) fn prepare(
         } else {
             source.clone()
         };
-        Some((source, vec![bytes]))
+        (Some((source, vec![bytes])), moved)
     } else {
-        None
+        (None, None)
     };
     let bytes = Arc::new(
         text.as_ref()
@@ -428,8 +448,11 @@ pub(super) fn prepare(
             .as_bytes()
             .to_vec(),
     );
-    Ok(Prepared {
-        timeline: Arc::new(Timeline::new(f, bytes)),
-        text,
-    })
+    let timeline = Arc::new(Timeline::new(f, bytes));
+    let moved = moved.and_then(|item| {
+        let lane = item.lane();
+        timeline.lanes[lane.index()].iter().position(|marker| marker.item == item)
+            .map(|index| (lane, index, item))
+    });
+    Ok(Prepared { timeline, text, moved })
 }

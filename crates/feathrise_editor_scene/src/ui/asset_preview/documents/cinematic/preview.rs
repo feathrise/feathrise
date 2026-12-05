@@ -55,6 +55,16 @@ fn as_transform(p: Pose) -> Transform {
         scale: p.scale.into(),
     }
 }
+/// 试播与分镜沿用同一机位定义，包含单位化旋转和以度存储的垂直视角。
+pub(super) fn apply_camera(cam: CameraPose, transform: &mut Transform, projection: &mut Projection) {
+    *transform = as_transform(cam.pose);
+    let mut perspective = match &*projection {
+        Projection::Perspective(p) => p.clone(),
+        _ => default(),
+    };
+    perspective.fov = cam.fov_y_degrees.to_radians();
+    *projection = Projection::Perspective(perspective);
+}
 fn prepare(t: &Timeline, time: f32) -> Picture {
     let sample = t.film.sample(time);
     let objects = sample
@@ -169,13 +179,7 @@ pub(crate) fn apply(
         && let Ok((mut transform, mut projection)) = cameras.get_mut(v.camera)
     {
         state.camera = Some((v.camera, *transform, projection.clone()));
-        *transform = as_transform(cam.pose);
-        let mut p = match &*projection {
-            Projection::Perspective(p) => p.clone(),
-            _ => default(),
-        };
-        p.fov = cam.fov_y_degrees.to_radians();
-        *projection = Projection::Perspective(p);
+        apply_camera(cam, &mut transform, &mut projection);
     }
     let scene = session
         .as_deref()

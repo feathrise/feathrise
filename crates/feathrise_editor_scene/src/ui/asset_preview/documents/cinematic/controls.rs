@@ -21,6 +21,7 @@ pub(super) fn capture_input(
     s.pending_text = false;
     for (kind, input) in &fields {
         if label(*kind, &s).is_none() { continue; }
+        if *kind == Field::At && s.drag_preview.is_some() { continue; }
         if super::super::ui_layout::input_pending(&input) {
             s.pending_text = true;
             continue;
@@ -175,6 +176,7 @@ pub(super) fn input(
                     feathrise_editor_documents_model::cinematic_export::OpenCinematicExport {
                         asset_root: docs.root.clone(),
                         asset_path: d.disk.path.clone(),
+                        name: t.film.name.clone(),
                         scene: authoring
                             .as_ref()
                             .and_then(|session| session.draft.as_ref())
@@ -384,7 +386,9 @@ pub(super) fn seek(
     mut drag: Local<Option<Entity>>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
-    if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) || !mouse.pressed(MouseButton::Left) {
+    if s.drag_preview.is_some() || active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref())
+        || !mouse.pressed(MouseButton::Left)
+    {
         *drag = None;
         return;
     }

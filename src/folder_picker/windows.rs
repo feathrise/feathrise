@@ -26,18 +26,25 @@ pub(crate) struct FolderPicker {
     cancel: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy)]
+enum Selection {
+    Directory,
+    Open(&'static str, &'static str),
+    SaveMovie,
+}
+
 impl FolderPicker {
     pub fn start_parent(owner: usize, initial: PathBuf) -> Result<Self, String> {
-        Self::start_named(owner, initial, "选择新工程的父目录", "选择父目录", None)
+        Self::start_named(owner, initial, "选择新工程的父目录", "选择父目录", Selection::Directory)
     }
 
     /// 导出只选择目录；沿用同一受控STA、所属窗口取消和取消优先的完成轮询。
     pub(crate) fn start_export(owner: usize, initial: PathBuf) -> Result<Self, String> {
-        Self::start_named(owner, initial, "选择工程导出目录", "选择输出目录", None)
+        Self::start_named(owner, initial, "选择工程导出目录", "选择输出目录", Selection::Directory)
     }
     /// 单文件插件仍复用同一STA和归属取消；平台／架构另由静态读取器校验。
     pub fn start_plugin(owner: usize, initial: PathBuf) -> Result<Self, String> {
-        Self::start_named(owner, initial, "选择插件文件", "选择插件", Some(("Feathrise 插件 (*.dll)", "*.dll")))
+        Self::start_named(owner, initial, "选择插件文件", "选择插件", Selection::Open("Feathrise 插件 (*.dll)", "*.dll"))
     }
     pub(crate) fn start_project_icon(owner: usize, initial: PathBuf) -> Result<Self, String> {
         // 内嵌工作台也以顶层窗口为所有者，关闭设置页时取消器可以找到同一个对话框。
@@ -46,7 +53,7 @@ impl FolderPicker {
             return Err("窗口尚未准备好 / Project window is not ready".into());
         }
         Self::start_named(owner as usize, initial, super::PROJECT_ICON_TITLE, "选择 / Select",
-            Some((super::PROJECT_ICON_FILTER, "*.png;*.jpg;*.jpeg")))
+            Selection::Open(super::PROJECT_ICON_FILTER, "*.png;*.jpg;*.jpeg"))
     }
     pub(crate) fn start_blender(owner: usize, initial: PathBuf) -> Result<Self, String> {
         // 内嵌作者窗的系统对话框归顶层窗口，取消器也使用同一原生所有者。
@@ -54,9 +61,17 @@ impl FolderPicker {
         if owner.is_null() {
             return Err("当前窗口尚未准备好，请重新选择 Blender 程序。".into());
         }
-        Self::start_named(owner as usize, initial, "选择 Blender 程序", "选择程序", Some(("可执行文件 (*.exe)", "*.exe")))
+        Self::start_named(owner as usize, initial, "选择 Blender 程序", "选择程序", Selection::Open("可执行文件 (*.exe)", "*.exe"))
     }
-    fn start_named(owner: usize, initial: PathBuf, title: &'static str, label: &'static str, filter: Option<(&'static str, &'static str)>) -> Result<Self, String> {
+    pub(crate) fn start_movie_save(owner: usize, initial: PathBuf) -> Result<Self, String> {
+        // 内嵌作者窗使用顶层所有者，关闭时可复用同一 STA 取消流程。
+        let owner = unsafe { GetAncestor(owner as NativeHwnd, GA_ROOT) };
+        if owner.is_null() {
+            return Err("当前窗口尚未准备好，可直接填写输出文件。".into());
+        }
+        Self::start_named(owner as usize, initial, super::MOVIE_SAVE_TITLE, "保存", Selection::SaveMovie)
+    }
+    fn start_named(owner: usize, initial: PathBuf, title: &'static str, label: &'static str, selection: Selection) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let thread_id = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -66,7 +81,7 @@ impl FolderPicker {
             .name("new-editor-folder".into())
             .spawn(move || {
                 tid.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
-                let result = std::panic::catch_unwind(|| choose(owner, &initial, title, label, filter, &cancelled))
+                let result = std::panic::catch_unwind(|| choose(owner, &initial, title, label, selection, &cancelled))
                     .unwrap_or_else(|_| Err("系统选择器异常，请重试。".into()));
                 let _ = sender.send(result);
             })
@@ -119,7 +134,7 @@ fn choose(
     initial: &std::path::Path,
     title: &str,
     label: &str,
-    filter: Option<(&str, &str)>,
+    selection: Selection,
     cancel: &AtomicBool,
 ) -> Result<Option<String>, String> {
     unsafe {
@@ -136,16 +151,20 @@ fn choose(
         }
         let _apartment = Apartment;
         let operation = || -> windows::core::Result<Option<String>> {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetOptions(
-                dialog.GetOptions()?
-                    | if filter.is_some() { FOS_FILEMUSTEXIST } else { FOS_PICKFOLDERS }
-                    | FOS_FORCEFILESYSTEM
-                    | FOS_PATHMUSTEXIST
-                    | FOS_NOCHANGEDIR
-                    | FOS_DONTADDTORECENT,
-            )?;
+            let class = match selection {
+                Selection::SaveMovie => &FileSaveDialog,
+                _ => &FileOpenDialog,
+            };
+            let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+            let mut flags = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST
+                | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT;
+            let filter = match selection {
+                Selection::Directory => { flags |= FOS_PICKFOLDERS; None }
+                Selection::Open(name, pattern) => { flags |= FOS_FILEMUSTEXIST; Some((name, pattern)) }
+                // 这里只选择目标。覆盖授权仍由宣传片面板的「允许覆盖」控制。
+                Selection::SaveMovie => { flags &= !FOS_OVERWRITEPROMPT; Some((super::MOVIE_SAVE_FILTER, "*.mp4")) }
+            };
+            dialog.SetOptions(flags)?;
             if let Some((filter_name, filter_pattern)) = filter {
                 let filter_name = wide(filter_name);
                 let filter_pattern = wide(filter_pattern);
@@ -158,6 +177,17 @@ fn choose(
             dialog.SetTitle(PCWSTR(title.as_ptr()))?;
             let label = wide(label);
             dialog.SetOkButtonLabel(PCWSTR(label.as_ptr()))?;
+            let initial = if matches!(selection, Selection::SaveMovie) {
+                let extension = wide("mp4");
+                dialog.SetDefaultExtension(PCWSTR(extension.as_ptr()))?;
+                if let Some(name) = initial.file_name() {
+                    let name = wide(&name.to_string_lossy());
+                    dialog.SetFileName(PCWSTR(name.as_ptr()))?;
+                }
+                initial.parent().unwrap_or(initial)
+            } else {
+                initial
+            };
             // 默认~/feathrise可能尚未创建；从最近存在的父目录浏览，避免系统退回无关的文档目录。
             // 目录检查留在本STA后台线程，不能放进工作台每帧输入处理。
             let initial = initial
