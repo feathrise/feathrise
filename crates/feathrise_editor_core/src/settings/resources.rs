@@ -1,5 +1,6 @@
-//! 编辑器用户偏好、数值拖动手感及界面倍率；与游戏配置文件分离。
+//! 编辑器个人偏好与工程输入设置；与游戏配置文件分离。
 use super::*;
+use bevy::input::mouse::MouseScrollUnit;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -410,6 +411,64 @@ impl Default for SceneBrushPreferences {
             vegetation: SceneBrushSettings::default(),
         }
     }
+}
+
+/// 固定栏和普通浮窗共用打开方式。工程缺少字段时，单击选中、双击或 Enter 打开。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileActivationSettings {
+    pub single_click_files: bool,
+    pub single_click_directories: bool,
+}
+
+/// 只由当前工程的作者窗口加载和保存，切换工程时随作者窗口换代。
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectInputSettings {
+    pub file_activation: FileActivationSettings,
+    /// 仅调整鼠标轮档，保留设备给出的像素滚动量。
+    pub wheel_scroll_multiplier: f32,
+}
+
+impl Default for ProjectInputSettings {
+    fn default() -> Self {
+        Self {
+            file_activation: FileActivationSettings::default(),
+            wheel_scroll_multiplier: DEFAULT_WHEEL_SCROLL_MULTIPLIER,
+        }
+    }
+}
+
+pub const MIN_WHEEL_SCROLL_MULTIPLIER: f32 = 0.2;
+pub const DEFAULT_WHEEL_SCROLL_MULTIPLIER: f32 = 1.0;
+pub const MAX_WHEEL_SCROLL_MULTIPLIER: f32 = 20.0;
+
+pub fn sanitize_wheel_scroll_multiplier(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_WHEEL_SCROLL_MULTIPLIER, MAX_WHEEL_SCROLL_MULTIPLIER)
+    } else {
+        DEFAULT_WHEEL_SCROLL_MULTIPLIER
+    }
+}
+
+/// 保留各面板在倍率 1 下的档距和设备的像素增量，返回内容移动方向的位移。
+pub fn editor_scroll_delta(
+    settings: Option<&ProjectInputSettings>,
+    unit: MouseScrollUnit,
+    amount: f32,
+    line_step: f32,
+) -> f32 {
+    if !amount.is_finite() {
+        return 0.0;
+    }
+    -amount
+        * match unit {
+            MouseScrollUnit::Line => line_step * settings.map_or(
+                DEFAULT_WHEEL_SCROLL_MULTIPLIER,
+                |settings| settings.wheel_scroll_multiplier,
+            ),
+            MouseScrollUnit::Pixel => 1.0,
+        }
 }
 
 #[derive(Resource, Clone, Debug, PartialEq)]

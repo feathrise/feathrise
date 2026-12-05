@@ -5,6 +5,7 @@ mod assets;
 mod asset_references;
 mod blender;
 mod project_rules;
+mod wheel;
 pub(crate) use project_rules::{replace_validation_field, reveal_rules_control};
 use asset_references::ReferenceSample;
 
@@ -53,9 +54,10 @@ enum Stage {
     DeleteSelect, DeleteCommand, DeleteConfirm, DeleteWait,
     DragWindow, ResizeWindow, CaptureDesktop, Maximize, VerifyMaximize, RestoreSize,
     Minimize, VerifyMinimize, RestoreTask, VerifyRestore, CaptureRestored, CloseWindow, VerifyClose,
-    SingleMinimize, SingleRestore, SingleRestored, OpenCrowded, SwitchCrowded, CaptureCrowded, SelectCancelSources, CloseCrowded,
+    SingleMinimize, SingleRestore, SingleRestored, OpenCrowded, SwitchCrowded, CaptureCrowded,
+    ListWheel(usize), SetWheelSpeed(bool), ReadWheelSpeed, SelectCancelSources, CloseCrowded,
     OpenFileDetails, StartCancelCopy, CancelCopy, ReadFileReceipt, ReadNextFileReceiptPage, CloseFileDetails, Assets,
-    OpenReferenceScene(bool), VerifyReferenceScene(bool), Complete,
+    OpenReferenceScene(bool), VerifyReferenceScene(bool), SaveWheelForReopen, ReopenWheel, Complete,
 }
 
 #[derive(Resource)]
@@ -70,6 +72,8 @@ struct Run {
     stage_started: Instant,
     stage: Stage,
     click: Option<(Entity, bool)>,
+    first_directory_click: bool,
+    second_directory_click_at: Option<Instant>,
     right: Option<(DVec2, u8)>,
     menu_step: u8,
     pointer: Option<DVec2>,
@@ -81,7 +85,7 @@ struct Run {
     restored: Option<Rect>,
     blocked_seen: bool,
     capture: Option<evidence::CaptureTask>,
-    new_files: Option<evidence::DiskTask>,
+    disk_read: Option<evidence::DiskTask>,
     blender: Option<blender::Task>,
     steps: Map<String, Value>,
     screenshots: Map<String, Value>,
@@ -117,13 +121,17 @@ pub fn install(app: &mut App, work: PathBuf, project: PathBuf) -> Result<(), Str
     }
     // 归属仍使用 canonical 身份核验；浏览行遵循展示路径，统一移除 Windows 扩展前缀再比较。
     let project = crate::ui::external_files::platform_path(&project);
+    let reopen = std::env::var("FEATHRISE_FILE_INPUT_REOPEN_VALIDATION").as_deref() == Ok("1");
+    let work = if reopen { work.join("input-reopen") } else { work };
     let now = Instant::now();
     app.insert_resource(Run {
         source: project.join("assets/整理来源"), destination: project.join("assets/整理目标"), work, project,
-        source_window: None, target_window: None, started: now, stage_started: now, stage: Stage::OpenSource,
-        click: None, right: None, menu_step: 0, pointer: None, drag: None, typed: 0, receipt: 0,
+        source_window: None, target_window: None, started: now, stage_started: now,
+        stage: if reopen { Stage::ReopenWheel } else { Stage::OpenSource },
+        click: None, first_directory_click: false, second_directory_click_at: None,
+        right: None, menu_step: 0, pointer: None, drag: None, typed: 0, receipt: 0,
         cancel_sources: FileSources::default(), rect_before: None, restored: None,
-        blocked_seen: false, capture: None, new_files: None, blender: None, steps: Map::new(), screenshots: Map::new(),
+        blocked_seen: false, capture: None, disk_read: None, blender: None, steps: Map::new(), screenshots: Map::new(),
     }).add_systems(PreUpdate, hold_pointer.before(bevy::ui::UiSystems::Focus))
         .add_systems(Update, fixture_focus.before(crate::SceneEditorSystemSet::Input))
         .add_systems(Last, drive);
@@ -262,26 +270,33 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::FixedRootReady => {
             let state = world.resource::<FileManagerState>();
             let Some(browser) = state.windows.iter().find(|browser| !browser.loading) else { return Ok(None); };
-            run.source_window = Some(browser.id);
-            let directory = browser.directory().ok_or("固定文件栏新窗没有打开目录")?;
-            run.steps.insert("fixed_sidebar_entry".into(), json!({"source":"Files页目录空白右键的真实NewWindow菜单项", "window":browser.id,"initial_path":directory}));
-            if same_path(Some(directory), &run.project.join("assets")) { Stage::EnterSource }
-            else if same_path(Some(directory), &run.project) { Stage::EnterAssets }
+            let id = browser.id;
+            let directory = browser.directory().ok_or("固定文件栏新窗没有打开目录")?.to_path_buf();
+            let Some(refresh) = visible(world, |button: &FileManagerButton| {
+                button.window == Some(id) && button.action == FileAction::Refresh
+            }) else { return Ok(None); };
+            let shared_icon = super::asset_icons::REFRESH;
+            let image = world.get::<Children>(refresh).into_iter().flat_map(|children| children.iter())
+                .find_map(|entity| world.get::<ImageNode>(entity));
+            if !image.and_then(|image| image.image.path()).is_some_and(|path| path.path() == Path::new(shared_icon)) {
+                return Err("浮窗刷新按钮没有使用共用的刷新图标".into());
+            }
+            run.source_window = Some(id);
+            run.steps.insert("floating_refresh_icon".into(), json!(shared_icon));
+            run.steps.insert("fixed_sidebar_entry".into(), json!({"source":"Files页目录空白右键的真实NewWindow菜单项", "window":id,"initial_path":directory}));
+            if same_path(Some(&directory), &run.project.join("assets")) { Stage::EnterSource }
+            else if same_path(Some(&directory), &run.project) { Stage::EnterAssets }
             else { return Err(format!("固定文件栏新窗没有打开当前工程目录：{}", directory.display())); }
         }
         Stage::EnterAssets => {
             let path = run.project.join("assets");
-            if path_ready(world, source, &path) { return Ok(Some(Stage::EnterSource)); }
-            let row = visible(world, |row: &FileRow| row.window == source && row.path.as_deref() == Some(path.as_path()));
-            click(world, &mut run.click, window, row);
-            return Ok(None);
+            if !open_directory(world, run, window, source, &path)? { return Ok(None); }
+            Stage::EnterSource
         }
         Stage::EnterSource => {
-            if path_ready(world, source, &run.source) { return Ok(Some(Stage::SourceReady)); }
             let path = run.source.clone();
-            let row = visible(world, |row: &FileRow| row.window == source && row.path.as_deref() == Some(path.as_path()));
-            click(world, &mut run.click, window, row);
-            return Ok(None);
+            if !open_directory(world, run, window, source, &path)? { return Ok(None); }
+            Stage::SourceReady
         }
         Stage::SourceReady => {
             let state = world.resource::<FileManagerState>();
@@ -339,19 +354,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::TargetEnter
         }
         Stage::TargetEnter => {
-            if !path_ready(world, target, &run.project.join("assets")) { return Ok(None); }
             let path = run.destination.clone();
-            let row = visible(world, |row: &FileRow| row.window == target && row.path.as_deref() == Some(path.as_path()));
-            if !click(world, &mut run.click, window, row) { return Ok(None); }
+            if !open_directory(world, run, window, target, &path)? { return Ok(None); }
             Stage::TargetReady
         }
         Stage::TargetReady => {
-            if !path_ready(world, target, &run.destination) {
-                let path = run.destination.clone();
-                let row = visible(world, |row: &FileRow| row.window == target && row.path.as_deref() == Some(path.as_path()));
-                click(world, &mut run.click, window, row);
-                return Ok(None);
-            }
             if !path_ready(world, source, &run.source) { return Err("第二个窗口导航改写了首窗目录".into()); }
             run.steps.insert("independent_navigation".into(), windows_proof(world));
             Stage::CopySelect
@@ -513,7 +520,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::NameNewGlb => { if !name_prompt(world, run, window, "中文空场景.glb")? { return Ok(None); } Stage::NewGlbWait }
         Stage::NewGlbWait => { if !receipt(world, run, FileOperationKind::CreateFile, "create_glb_file")? { return Ok(None); } Stage::VerifyNewFiles }
         Stage::VerifyNewFiles => {
-            let Some(proof) = evidence::new_files(&mut run.new_files, &run.destination)? else { return Ok(None); };
+            let Some(proof) = evidence::new_files(&mut run.disk_read, &run.destination)? else { return Ok(None); };
             run.steps.insert("new_files_reread".into(), proof);
             Stage::RenameSelect
         }
@@ -568,7 +575,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::CaptureDesktop
         }
         Stage::CaptureDesktop => {
+            let Some(glyph) = window_caption_icon(world, target, 4)? else { return Ok(None); };
             let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join("files-desktop.png"))? else { return Ok(None); };
+            run.steps.insert("normal_window_maximize_icon".into(), glyph);
             run.screenshots.insert("files-desktop.png".into(), proof);
             Stage::Maximize
         }
@@ -577,7 +586,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let state = world.resource::<FileManagerState>();
             let Some(browser) = state.windows.iter().find(|browser| browser.id == target) else { return Ok(None); };
             if !browser.maximized || browser.rect.size().distance(state.bounds.size()) > 2. { return Ok(None); }
-            run.steps.insert("maximize".into(), json!({"rect":rect_proof(browser.rect),"bounds":rect_proof(state.bounds)}));
+            let (rect, bounds) = (browser.rect, state.bounds);
+            let Some(glyph) = window_caption_icon(world, target, 8)? else { return Ok(None); };
+            let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join("files-maximized.png"))? else { return Ok(None); };
+            run.screenshots.insert("files-maximized.png".into(), proof);
+            run.steps.insert("maximize".into(), json!({"rect":rect_proof(rect),"bounds":rect_proof(bounds),"restore_icon":glyph}));
             Stage::RestoreSize
         }
         Stage::RestoreSize => {
@@ -588,7 +601,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let state = world.resource::<FileManagerState>();
             let browser = state.windows.iter().find(|browser| browser.id == target).ok_or("还原窗口缺失")?;
             if browser.maximized || Some(browser.rect) != run.restored { return Err("最大化还原没有恢复普通窗口矩形".into()); }
+            let Some(glyph) = window_caption_icon(world, target, 4)? else { return Ok(None); };
             if !button(world, run, window, Some(target), FileAction::Minimize) { return Ok(None); }
+            run.steps.insert("restored_window_maximize_icon".into(), glyph);
             Stage::VerifyMinimize
         }
         Stage::VerifyMinimize => {
@@ -670,7 +685,31 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::CaptureCrowded => {
             let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join("files-status-crowded.png"))? else { return Ok(None); };
             run.screenshots.insert("files-status-crowded.png".into(), proof);
-            Stage::SelectCancelSources
+            Stage::ListWheel(3)
+        }
+        Stage::ListWheel(rows) => {
+            // 复用全选夹具的长列表，在实窗分别测量倍率 1 和 2 的一档位移。
+            let Some(id) = active_cancel_window(world, run, window)? else { return Ok(None); };
+            let Some(proof) = wheel::measure_list(world, run, window, id, rows)? else { return Ok(None); };
+            let (step, next) = if rows == 3 {
+                ("floating_list_wheel_100", Stage::SetWheelSpeed(true))
+            } else {
+                ("floating_list_wheel_200", Stage::ReadWheelSpeed)
+            };
+            run.steps.insert(step.into(), proof);
+            next
+        }
+        Stage::SetWheelSpeed(double) => {
+            let (text, expected) = if double { ("2", 2.0) } else { ("1", 1.0) };
+            if !wheel::set_speed(world, run, window, text, expected) { return Ok(None); }
+            if double { Stage::ListWheel(6) } else { Stage::SelectCancelSources }
+        }
+        Stage::ReadWheelSpeed => {
+            let file = run.project.join(".feathrise/launch.json");
+            let Some(proof) = evidence::saved_wheel_speed(&mut run.disk_read, &file, 2.0)? else { return Ok(None); };
+            run.steps.insert("wheel_scroll_preference".into(), proof);
+            // 后续缩略图用例保持一档一卡片行，通过同一输入框恢复默认倍率。
+            Stage::SetWheelSpeed(false)
         }
         Stage::SelectCancelSources => {
             if !select_cancel_sources(world, run, window)? { return Ok(None); }
@@ -732,7 +771,22 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if !["fixture-model", "fixture-missing"].iter().all(|wanted| instances.iter(world)
                 .any(|instance| instance.scene_id().as_str() == id && instance.id() == *wanted && instance.asset_path() == moved)) { return Ok(None); }
             run.steps.entry("reopened_reference_scenes").or_insert_with(|| json!({}))[id] = json!(moved);
-            if second { Stage::Complete } else { Stage::OpenReferenceScene(true) }
+            if second { Stage::SaveWheelForReopen } else { Stage::OpenReferenceScene(true) }
+        }
+        Stage::SaveWheelForReopen => {
+            if !wheel::set_speed(world, run, window, "2.75", 2.75) { return Ok(None); }
+            Stage::Complete
+        }
+        Stage::ReopenWheel => {
+            if !wheel::open_settings(world, run, window) { return Ok(None); }
+            let Some(field) = wheel::field(world, run, window) else { return Ok(None); };
+            let Some(value) = wheel::displayed_speed(world, field) else { return Ok(None); };
+            if value != 2.75 { return Err(format!("新进程的滚轮步幅回显为 {value}，应为 2.75")); }
+            let name = "wheel-scroll-reopened.png";
+            let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join(name))? else { return Ok(None); };
+            run.screenshots.insert(name.into(), proof);
+            run.steps.insert("wheel_scroll_reopened".into(), json!(value));
+            Stage::Complete
         }
         Stage::Complete => return Ok(None),
     };
@@ -798,11 +852,15 @@ fn cancel_file_copy(world: &mut World, run: &mut Run, window: Entity) -> Result<
     Ok(false)
 }
 
-fn select_cancel_sources(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
+fn active_cancel_window(world: &mut World, run: &mut Run, window: Entity) -> Result<Option<u64>, String> {
     let path = run.project.join("file-cancel-fixture");
     let id = world.resource::<FileManagerState>().windows.iter().find(|browser| same_path(browser.directory(), &path))
         .map(|browser| browser.id).ok_or("未找到用于大批全选的原浮窗")?;
-    if !path_ready(world, id, &path) || !activate(world, run, window, id) { return Ok(false); }
+    Ok((path_ready(world, id, &path) && activate(world, run, window, id)).then_some(id))
+}
+
+fn select_cancel_sources(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
+    let Some(id) = active_cancel_window(world, run, window)? else { return Ok(false); };
     match run.typed {
         0 => key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed),
         1 => key(world, window, KeyCode::KeyA, Key::Character("a".into())),
@@ -847,6 +905,36 @@ fn file_receipt_page(world: &mut World, run: &Run, page: usize) -> Result<Option
 
 fn path_ready(world: &World, id: u64, path: &Path) -> bool {
     world.get_resource::<FileManagerState>().is_some_and(|state| state.windows.iter().any(|browser| browser.id == id && same_path(browser.directory(), path) && !browser.loading))
+}
+
+fn open_directory(world: &mut World, run: &mut Run, window: Entity, id: u64, path: &Path) -> Result<bool, String> {
+    let parent = path.parent().ok_or("验收目录缺少上级")?;
+    let state = world.resource::<FileManagerState>();
+    let Some(browser) = state.windows.iter().find(|browser| browser.id == id) else { return Ok(false); };
+    if let Some(released) = run.second_directory_click_at {
+        if !browser.loading && same_path(browser.directory(), path) {
+            run.second_directory_click_at = None;
+            return Ok(true);
+        }
+        if browser.loading || released.elapsed() < Duration::from_millis(650) { return Ok(false); }
+        // 慢帧可能超过系统的双击窗口，重新执行两次实际点击后再观察。
+        run.second_directory_click_at = None;
+    }
+    let still_in_parent = !browser.loading && same_path(browser.directory(), parent)
+        && same_path(browser.requested_directory(), parent);
+    if run.first_directory_click {
+        if !still_in_parent || !browser.selection.contains(path) {
+            return Err(format!("浮窗单击后应保留原目录并选中 {}", path.display()));
+        }
+        run.steps.entry("floating_single_click_selects_directory")
+            .or_insert_with(|| json!({"directory":parent,"selected":path}));
+    } else if !still_in_parent { return Ok(false); }
+    let row = visible(world, |row: &FileRow| row.window == id && row.path.as_deref() == Some(path));
+    if click(world, &mut run.click, window, row) {
+        if run.first_directory_click { run.second_directory_click_at = Some(Instant::now()); }
+        run.first_directory_click = !run.first_directory_click;
+    }
+    Ok(false)
 }
 
 fn same_path(left: Option<&Path>, right: &Path) -> bool {
@@ -908,7 +996,7 @@ pub(crate) fn fixed_blank_position(world: &mut World) -> Option<DVec2> {
     let entity = visible(world, |page: &super::project_browser::ProjectBrowserContent| page.0 == view)?;
     let node = world.get::<ComputedNode>(entity)?;
     let center = world.get::<UiGlobalTransform>(entity)?.translation;
-    // 当前目录路径文字属于文件正文，位置避开刷新按钮、文件行和文本输入框。
+    // 路径栏在滚动区外，正文顶部摘要没有行交互，可用于验证空白右键。
     Some((center - node.size() * 0.5 + Vec2::new(18., 8.)).as_dvec2())
 }
 
@@ -1058,6 +1146,28 @@ pub(crate) fn pointer_click(
 fn button(world: &mut World, run: &mut Run, window: Entity, id: Option<u64>, action: FileAction) -> bool {
     let target = visible(world, |button: &FileManagerButton| button.window == id && button.action == action);
     click(world, &mut run.click, window, target)
+}
+
+fn window_caption_icon(world: &mut World, id: u64, expected_strokes: usize) -> Result<Option<Value>, String> {
+    let Some(button) = visible(world, |button: &FileManagerButton| {
+        button.window == Some(id) && button.action == FileAction::Maximize
+    }) else { return Ok(None); };
+    let mut icons = world.get::<Children>(button).into_iter().flat_map(|children| children.iter())
+        .filter(|&entity| world.get::<Node>(entity).is_some_and(|node| node.display != Display::None));
+    let Some(icon) = icons.next() else { return Ok(None); };
+    if icons.next().is_some() { return Err("浮窗标题栏同时显示了两种最大化字形".into()); }
+    let layout = world.get::<ComputedNode>(icon).ok_or("标题栏字形缺少布局")?;
+    let center = world.get::<UiGlobalTransform>(icon).ok_or("标题栏字形缺少实际位置")?.translation;
+    let strokes = world.get::<Children>(icon).into_iter().flat_map(|children| children.iter()).filter_map(|entity| {
+        let node = world.get::<ComputedNode>(entity)?;
+        let position = world.get::<UiGlobalTransform>(entity)?.translation;
+        world.get::<BackgroundColor>(entity)?;
+        (node.size().min_element() > 0.).then_some(json!({"center":(position - center).to_array(),"size":node.size().to_array()}))
+    }).collect::<Vec<_>>();
+    if strokes.len() != expected_strokes {
+        return Err(format!("浮窗标题栏需要 {expected_strokes} 条可见图标线段，实际为 {}", strokes.len()));
+    }
+    Ok(Some(json!({"size":layout.size().to_array(),"strokes":strokes})))
 }
 
 fn name_prompt(world: &mut World, run: &mut Run, window: Entity, value: &str) -> Result<bool, String> {

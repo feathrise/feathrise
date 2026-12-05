@@ -8,6 +8,7 @@ pub(crate) mod asset_shortcuts; // 项目内资产收藏和最近访问，不保
 pub(crate) mod asset_preview; // 右侧资产行选择后的二维纹理与独立GLB/GLTF离屏预览。
 mod asset_icons; // 文件视图和场景树共享 GLB 图标与扩展名识别。
 pub(crate) mod project_browser; // 同一浏览入口的资产与工程文件视图，原资产业务保持独立。
+pub(crate) mod file_activation; // 固定和浮动文件行共用点击开启规则。
 pub(crate) mod file_manager; // 编辑器桌面的独立文件窗口，共用受检后台整理任务。
 #[cfg(feature = "validation")]
 pub(crate) mod file_manager_validation;

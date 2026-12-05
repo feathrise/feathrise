@@ -15,13 +15,14 @@ use bevy::{
     ecs::system::SystemParam,
     input::{
         keyboard::KeyCode,
-        mouse::{MouseScrollUnit, MouseWheel},
+        mouse::MouseWheel,
     },
     input_focus::{FocusCause, InputFocus},
     prelude::*,
     text::EditableText,
     ui::RelativeCursorPosition,
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 
 #[derive(SystemParam)]
 pub(in super::super) struct SearchGate<'w> {
@@ -467,6 +468,7 @@ pub(super) fn input(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
     layout: Option<Res<SceneEditorLayoutState>>,
@@ -481,16 +483,10 @@ pub(super) fn scroll(
     if state.wheel_owned {
         state.wheel_owned = false;
     }
+    let settings = settings.as_deref();
     let delta: f32 = wheels
         .read()
-        .map(|event| {
-            -event.y
-                * if event.unit == MouseScrollUnit::Line {
-                    super::constants::ROW_HEIGHT * 3.0
-                } else {
-                    1.0
-                }
-        })
+        .map(|event| editor_scroll_delta(settings, event.unit, event.y, super::constants::ROW_HEIGHT * 3.0))
         .sum();
     let hosted = gate.floating.as_ref().is_some_and(|browser| browser.search_window().is_some());
     let browser_input = state.open && !gate.browser_blocked(&editor)

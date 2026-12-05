@@ -4,26 +4,10 @@ use super::{
     types::Glyph,
 };
 use bevy::prelude::*;
-use feathrise_editor_ui::colors as c;
+use feathrise_editor_ui::window_caption_icons::{WindowCaptionIcon, icon_frame, stroke};
 
 fn line(world: &mut World, parent: Entity, x: f32, y: f32, width: f32, height: f32, angle: f32) {
-    let entity = world
-        .spawn((
-            IconStroke,
-            Pickable::IGNORE,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(x),
-                top: px(y),
-                width: px(width),
-                height: px(height),
-                ..default()
-            },
-            UiTransform::from_rotation(Rot2::radians(angle)),
-            BackgroundColor(c::TEXT_PRIMARY),
-        ))
-        .id();
-    world.entity_mut(parent).add_child(entity);
+    world.spawn((IconStroke, stroke(x, y, width, height, angle), ChildOf(parent)));
 }
 fn outline(world: &mut World, parent: Entity, x: f32, y: f32, width: f32, height: f32) {
     for (x, y, w, h) in [
@@ -37,18 +21,8 @@ fn outline(world: &mut World, parent: Entity, x: f32, y: f32, width: f32, height
 }
 pub(super) fn spawn(world: &mut World, parent: Entity, glyph: Glyph) -> Entity {
     let icon = world
-        .spawn((
-            Icon(glyph),
-            Pickable::IGNORE,
-            Node {
-                width: px(16),
-                height: px(16),
-                flex_shrink: 0.,
-                ..default()
-            },
-        ))
+        .spawn((Icon(glyph), Pickable::IGNORE, icon_frame(), ChildOf(parent)))
         .id();
-    world.entity_mut(parent).add_child(icon);
     draw(world, icon, glyph);
     icon
 }
@@ -60,17 +34,21 @@ pub(super) fn draw(world: &mut World, icon: Entity, glyph: Glyph) {
         }
     }
     world.entity_mut(icon).insert(Icon(glyph));
+    let caption = match glyph {
+        Glyph::Minimize => Some(WindowCaptionIcon::Minimize),
+        Glyph::Maximize => Some(WindowCaptionIcon::Maximize),
+        Glyph::Restore => Some(WindowCaptionIcon::Restore),
+        Glyph::Close => Some(WindowCaptionIcon::Close),
+        _ => None,
+    };
+    if let Some(caption) = caption {
+        for stroke in caption.strokes() {
+            world.spawn((IconStroke, stroke, ChildOf(icon)));
+        }
+        return;
+    }
     match glyph {
-        Glyph::Minimize => line(world, icon, 3., 8., 10., 1., 0.),
-        Glyph::Maximize => outline(world, icon, 3., 3., 10., 10.),
-        Glyph::Restore => {
-            outline(world, icon, 5., 2., 9., 9.);
-            outline(world, icon, 2., 5., 9., 9.);
-        }
-        Glyph::Close => {
-            line(world, icon, 2., 7.5, 12., 1., std::f32::consts::FRAC_PI_4);
-            line(world, icon, 2., 7.5, 12., 1., -std::f32::consts::FRAC_PI_4);
-        }
+        Glyph::Minimize | Glyph::Maximize | Glyph::Restore | Glyph::Close => unreachable!("标题栏字形已共用绘制"),
         Glyph::Save => {
             outline(world, icon, 2., 2., 12., 12.);
             outline(world, icon, 5., 2., 6., 4.);

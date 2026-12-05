@@ -1,10 +1,11 @@
-//! 工程3D启动编译复用原启动按钮提供停止；保留当前模式，明确切换才在真实收口后返回作者3D。
+//! 两种3D模式共用原启动按钮的停止交互与表现；工程3D可在真实收口后明确切回作者3D。
 
-use super::{RequestViewportMode, ViewportMode, ViewportModeState, components::CompilationLaunchDisabled,
+use super::{RequestViewportMode, ViewportMode, ViewportModeState, components::{LaunchStatus, LaunchStopDisabled},
     resources::CompilationReturn};
 use bevy::{prelude::*, ui::InteractionDisabled};
-use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchInterruption, ProjectLaunchLabel};
-use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchIcon, ProjectLaunchInterruption, ProjectLaunchLabel, ProjectLaunchSettings};
+use feathrise_editor_scene::standalone::{StandaloneEditorMode, cancel_waiting_saved_play, current_saved_play_request};
+use feathrise_editor_ui::{EditorButtonClick, colors};
 
 pub(super) fn stop_and_return(world: &mut World) -> bool {
     stop(world, true)
@@ -31,10 +32,14 @@ fn stop(world: &mut World, return_to_editor: bool) -> bool {
 
 /// 必须先于原场景按钮分派消费边沿，否则同一按钮会把停止误作预览或关闭作者界面。
 pub(super) fn input(world: &mut World) {
-    let stopping = world.resource::<CompilationReturn>().selection_revision.is_some();
-    let stoppable = world.resource::<ViewportModeState>().selected == ViewportMode::EmbeddedWorld
-        && crate::embedded_viewport::can_stop_compilation(world);
-    if !stopping && !stoppable { return; }
+    use ProjectLaunchInterruption::*;
+    let projected = world.get_resource::<ProjectLaunchInterruption>().copied().unwrap_or_default();
+    // 已显示的停止按钮固定表达取消意图，同帧出现进程回执或任务结束也不能把它当作启动。
+    let phase = match projected {
+        CanStopWaitingLaunch(_) | CanStopLaunch | StoppingLaunch => projected,
+        _ => project_compilation_phase(world),
+    };
+    if phase == None { return; }
     let buttons: Vec<_> = world.query_filtered::<(Entity, &EditorButtonClick), With<ProjectLaunchButton>>()
         .iter(world).filter_map(|(entity, click)| click.is_clicked().then_some(entity)).collect();
     let blocked = world.get_resource::<feathrise_editor_core::EditorHostOverlay>().is_some_and(|overlay|overlay.active)
@@ -49,7 +54,17 @@ pub(super) fn input(world: &mut World) {
         if let Some(mut click) = world.get_mut::<EditorButtonClick>(button) { click.invalidate(); }
         clicked |= allowed;
     }
-    if clicked && !blocked && !stopping { stop(world, false); }
+    if !clicked || blocked { return; }
+    match phase {
+        CanStopCompilation => { stop(world, false); }
+        CanStopWaitingLaunch(revision) => cancel_waiting_saved_play(world, revision),
+        CanStopLaunch => {
+            let mut request = current_saved_play_request(world, world.resource::<ProjectLaunchSettings>().profile);
+            request.stop_only = true;
+            world.write_message(request);
+        }
+        _ => {}
+    }
 }
 
 /// 只停止时不发布模式请求；明确切回才重放目标，清理失败继续由原门阻止。
@@ -71,17 +86,34 @@ pub(super) fn return_when_stopped(world: &mut World) {
     }
 }
 
-/// 复用原64像素按钮；四字停止文案隐藏三角图标，状态变化不移动相邻配置和布局入口。
+fn project_compilation_phase(world: &World) -> ProjectLaunchInterruption {
+    use ProjectLaunchInterruption::*;
+    if world.resource::<ViewportModeState>().selected != ViewportMode::EmbeddedWorld { return None; }
+    if world.resource::<CompilationReturn>().selection_revision.is_some() { StoppingCompilation }
+    else if crate::embedded_viewport::can_stop_compilation(world) { CanStopCompilation }
+    else { None }
+}
+
+/// 原64像素按钮复用同一个图标槽；四字文案沿用不带图标的紧凑布局。
 pub(super) fn present(world: &mut World) {
-    let stopping = world.resource::<CompilationReturn>().selection_revision.is_some();
-    let stoppable = world.resource::<ViewportModeState>().selected == ViewportMode::EmbeddedWorld
-        && crate::embedded_viewport::can_stop_compilation(world);
-    let interruption = if stopping { ProjectLaunchInterruption::StoppingCompilation }
-        else if stoppable { ProjectLaunchInterruption::CanStopCompilation } else { ProjectLaunchInterruption::None };
+    use ProjectLaunchInterruption::*;
+    let interruption = match world.resource::<ViewportModeState>().selected {
+        ViewportMode::EmbeddedWorld => project_compilation_phase(world),
+        ViewportMode::SavedWorld => {
+            if world.get_resource::<crate::native_play::NativePlayStatus>()
+                .is_some_and(|status| status.active && status.stopping_preparation) { StoppingLaunch }
+            else if crate::native_play::saved_launch_preparing(world) { CanStopLaunch }
+            else {
+                world.get_resource::<StandaloneEditorMode>()
+                    .and_then(StandaloneEditorMode::pending_launch_revision)
+                    .map_or(None, CanStopWaitingLaunch)
+            }
+        }
+    };
+    let stopping = matches!(interruption, StoppingLaunch | StoppingCompilation);
     let changed = *world.resource::<ProjectLaunchInterruption>() != interruption;
     world.resource_mut::<ProjectLaunchInterruption>().set_if_neq(interruption);
-    let caption = interruption.action_label();
-    let label = caption.unwrap_or_else(||world.resource::<feathrise_editor_core::ProjectLaunchSettings>().action_label());
+    let label = interruption.action_label().unwrap_or_else(||world.resource::<ProjectLaunchSettings>().action_label());
     let label = world.get_resource::<feathrise_editor_ui::localization::EditorLocale>()
         .copied().unwrap_or_default().editor_label(label);
     for mut text in world.query_filtered::<&mut Text, With<ProjectLaunchLabel>>().iter_mut(world) {
@@ -89,23 +121,31 @@ pub(super) fn present(world: &mut World) {
     }
     let buttons: Vec<_> = world.query_filtered::<Entity, With<ProjectLaunchButton>>().iter(world).collect();
     for button in buttons {
-        // 同一实体的动作已经变了：按住旧“预览”或旧“停止”不能在松开时执行新语义。
+        // 同一按钮的动作或目标换代后，作废此前按下，释放只能对应原动作和目标。
         if changed && let Some(mut click) = world.get_mut::<EditorButtonClick>(button) { click.invalidate(); }
-        let owned = world.get::<CompilationLaunchDisabled>(button).is_some();
+        let owned = world.get::<LaunchStopDisabled>(button).is_some();
         if stopping && world.get::<InteractionDisabled>(button).is_none() {
             // 原场景表现系统可在Update撤销Close按钮的禁用；每帧布局前重投影，输入仍独立消费。
-            world.entity_mut(button).insert((InteractionDisabled, CompilationLaunchDisabled));
+            world.entity_mut(button).insert((InteractionDisabled, LaunchStopDisabled));
         } else if !stopping && owned {
-            world.entity_mut(button).remove::<(InteractionDisabled, CompilationLaunchDisabled)>();
+            world.entity_mut(button).remove::<(InteractionDisabled, LaunchStopDisabled)>();
         }
-        let glyphs: Vec<_> = world.get::<Children>(button).into_iter().flatten().copied()
-            .filter(|child| world.get::<Text>(*child).is_some_and(|text|text.as_str() == "▶")).collect();
-        for glyph in glyphs {
-            if let Some(mut node) = world.get_mut::<Node>(glyph) {
-                let display = if caption.is_some() { Display::None } else { Display::Flex };
-                if node.display != display { node.display = display; }
-            }
-        }
+    }
+    let (symbol, display, tint) = match interruption {
+        None => ("▶", Display::Flex, colors::TEXT_GREEN),
+        CanStopWaitingLaunch(_) | CanStopLaunch => ("■", Display::Flex, colors::TEXT_PRIMARY),
+        _ => ("■", Display::None, colors::TEXT_PRIMARY),
+    };
+    for (mut text, mut node, mut color) in world
+        .query_filtered::<(&mut Text, &mut Node, &mut TextColor), With<ProjectLaunchIcon>>().iter_mut(world) {
+        if text.as_str() != symbol { **text = symbol.into(); }
+        if node.display != display { node.display = display; }
+        if color.0 != tint { color.0 = tint; }
+    }
+    // 等待亮段与停止按钮使用同一个启动阶段，代码采用不会点亮普通启动入口。
+    let display = if matches!(interruption, CanStopWaitingLaunch(_) | CanStopLaunch) { Display::Flex } else { Display::None };
+    for mut node in world.query_filtered::<&mut Node, With<LaunchStatus>>().iter_mut(world) {
+        if node.display != display { node.display = display; }
     }
 }
 

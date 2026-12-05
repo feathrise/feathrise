@@ -1,6 +1,7 @@
 //! F12壳层纯输入与滚动换算回归。
 
 use super::*;
+use bevy::input::mouse::MouseScrollUnit;
 
 #[test]
 fn native_asset_scrollbar_cancels_pending_location() {
@@ -46,11 +47,17 @@ fn editor_shell_refresh_preserves_another_text_fields_ime() {
 
 #[test]
 fn left_panel_scroll_uses_down_as_positive_for_wheel_and_touchpad() {
-    assert_eq!(
-        editor_scroll_delta(MouseScrollUnit::Line, -1.0),
-        EDITOR_SCROLL_LINE_HEIGHT
-    );
-    assert_eq!(editor_scroll_delta(MouseScrollUnit::Pixel, -12.0), 12.0);
+    for multiplier in [0.2, 1.0, 2.0, 20.0] {
+        let settings = ProjectInputSettings { wheel_scroll_multiplier: multiplier, ..default() };
+        assert_eq!(
+            editor_scroll_delta(Some(&settings), MouseScrollUnit::Line, -1.0, EDITOR_SCROLL_LINE_HEIGHT),
+            EDITOR_SCROLL_LINE_HEIGHT * multiplier
+        );
+        assert_eq!(
+            editor_scroll_delta(Some(&settings), MouseScrollUnit::Pixel, -12.0, EDITOR_SCROLL_LINE_HEIGHT),
+            12.0
+        );
+    }
 }
 
 #[test]

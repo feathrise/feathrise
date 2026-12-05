@@ -13,7 +13,7 @@ use crate::types::EditorAssetEntry; // UI 固定行池读取当前完整目录�
 pub struct EditorAssetCatalog {
     /// 独立宿主提供显式工程代次和根；一体入口不设置，保持原来源规则。
     pub(super) hosted_source: Option<(u64, Option<std::path::PathBuf>)>,
-    pub(super) last_click: Option<super::types::TimedAssetFileClick>,
+    pub(super) last_click: Option<crate::ui::file_activation::FileActivationClick<(usize, u64, u64)>>,
     /// 相对 assets 根的当前已显示目录；定位完成前不会提前改写。
     pub(crate) current_folder: String,
     /// 最后成功采用的目录身份；普通点击/上级会提前改导航目录，不能据此判断是否换目录。

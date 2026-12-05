@@ -348,7 +348,7 @@ impl Plugin for SceneEditorPlugin {
                     ui::scene_documents::handle_scene_document_buttons,
                     ui::scene_switch_dialog::scroll_scene_switch_body, // 矮窗口只滚动说明，操作按钮始终可见。
                     ui::editor_settings::handle_settings_input,
-                    (ui::editor_settings::handle_snap_inputs, ui::editor_settings::handle_mesh_lod_inputs).chain(),
+                    (ui::editor_settings::handle_snap_inputs, ui::editor_settings::handle_mesh_lod_inputs, ui::editor_settings::handle_wheel_scroll_input).chain(),
                     ui::editor_settings::scroll_settings_body, // 偏好正文与吸附数值框复用新版滚动布局。
                     ui::shortcut_settings::scroll_shortcut_settings,
                     handle_scene_folder_dialog_input, // 模态关闭后把本帧所有权留给归类域，阻止底层补触发。
@@ -474,7 +474,7 @@ impl Plugin for SceneEditorPlugin {
                 (
                     setup_selected_water_badge, // 中央视口左上角只创建一次当前水域对象身份徽标。
                     setup_selected_portal_badge, // 传送工具复用第一信息位显示当前源点名称和坐标。
-                    (setup_selected_placement_badge, ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, viewport::multi_select::setup_multi_selection_ui).chain(), // 固定槽初始化不扩大外层系统元组。
+                    (setup_selected_placement_badge, ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, ui::editor_settings::setup_wheel_scroll_input, viewport::multi_select::setup_multi_selection_ui).chain(), // 固定槽初始化不扩大外层系统元组。
                     (
                         frame_selected_scene,
                         viewport::content_framing::frame_content,
@@ -777,7 +777,7 @@ impl Plugin for SceneEditorPlugin {
             )) // 暖恢复的相机、RTT 与资源提取使用同一帧布局，空布局不触发目标重分配。
             .add_systems(
                 PostUpdate,
-                (ui::editor_settings::sync_settings_panel, ui::editor_settings::sync_snap_inputs, ui::editor_settings::sync_mesh_lod_inputs)
+                (ui::editor_settings::sync_settings_panel, ui::editor_settings::sync_snap_inputs, ui::editor_settings::sync_mesh_lod_inputs, ui::editor_settings::sync_wheel_scroll_input)
                     .before(bevy::ui::UiSystems::Prepare),
             )
             .add_systems(

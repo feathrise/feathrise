@@ -3,10 +3,11 @@
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, resources::*, search::{LogSearch, SearchDirection}};
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel}, input_focus::{FocusCause, InputFocus}, prelude::*,
+    input::mouse::MouseWheel, input_focus::{FocusCause, InputFocus}, prelude::*,
     ui::RelativeCursorPosition, window::PrimaryWindow,
     text::{EditableText, FontCx, LayoutCx, LineBreak, TextLayoutInfo},
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_scene::workbench::{WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchProjectLogButton};
 use feathrise_editor_ui::EditorButtonClick;
 use std::sync::atomic::Ordering;
@@ -43,7 +44,7 @@ pub(super) fn collect(
 
 pub(super) fn control(
     (mut state, mut search): (ResMut<ProjectLogState>, ResMut<LogSearch>),
-    channel: Option<Res<ProjectLogChannel>>,
+    (channel, settings): (Option<Res<ProjectLogChannel>>, Option<Res<ProjectInputSettings>>),
     toggles: Query<&EditorButtonClick, With<WorkbenchProjectLogButton>>,
     buttons: Query<(&LogAction, &EditorButtonClick)>,
     input: (ResMut<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
@@ -174,15 +175,18 @@ pub(super) fn control(
             }
         }
     }
+    let settings = settings.as_deref();
     for wheel in wheels.read() {
         if !state.open || !hovered { continue; }
         for (cursor, node, mut scroll) in &mut panes {
             if !cursor.cursor_over() || node.is_empty() { continue; }
-            let multiplier = if wheel.unit == MouseScrollUnit::Line { 3. } else { 1. / LINE_HEIGHT };
-            let rows = (wheel.y * multiplier).round() as isize;
+            let delta = editor_scroll_delta(settings, wheel.unit, wheel.y, 3. * LINE_HEIGHT);
+            let rows = (-delta / LINE_HEIGHT).round() as isize;
             if rows > 0 { state.scroll_back = state.scroll_back.saturating_add(rows as usize); state.follow = false; }
             if rows < 0 { state.scroll_back = state.scroll_back.saturating_sub(rows.unsigned_abs()); state.follow = state.scroll_back == 0; }
-            scroll.x = if state.wrap { 0. } else { (scroll.x - wheel.x * multiplier * LINE_HEIGHT).max(0.) };
+            scroll.x = if state.wrap { 0. } else {
+                (scroll.x + editor_scroll_delta(settings, wheel.unit, wheel.x, 3. * LINE_HEIGHT)).max(0.)
+            };
         }
     }
     if reading || (state.open && hovered && focus.get().is_none()) {

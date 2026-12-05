@@ -62,9 +62,14 @@ pub(super) fn mount_rows(
 pub(super) fn views(
     state: Res<ProjectBrowserState>,
     mut contents: Query<(&ProjectBrowserContent, &mut Node)>,
+    mut paths: Query<(&DirectoryPath, &mut Node), Without<ProjectBrowserContent>>,
 ) {
     for (content, mut node) in &mut contents {
         let display = if content.0 == state.view { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+    for (path, mut node) in &mut paths {
+        let display = if path.0 == state.view { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
 }
@@ -135,37 +140,45 @@ pub(super) fn files(
     for (mut text, mut color, directory, count, feedback, selection) in &mut fields {
         let value = if directory.is_some() { folder.as_str() } else if count.is_some() { summary.as_str() }
             else if feedback.is_some() { status }
-            else if selection.is_some() { selected.unwrap_or_else(|| locale.text("label.double-click-a-text-file-to-open")) } else { continue; };
+            else if selection.is_some() { selected.unwrap_or_else(|| locale.text("file.activation.enter_hint")) } else { continue; };
         if text.0 != value { text.0 = value.to_owned(); }
         if feedback.is_some() { color.set_if_neq(TextColor(if error.is_some() { colors::TEXT_ACCENT } else { colors::TEXT_MUTED })); }
     }
 }
 
 pub(super) fn action_feedback(
+    mut commands: Commands,
     catalog: Res<EditorProjectFileCatalog>,
     assets: Res<crate::asset_catalog::EditorAssetCatalog>,
     browser: Res<ProjectBrowserState>,
-    mut buttons: Query<(&DirectoryActionButton, &UiInteraction, &mut Node, &mut EditorButtonClick, &mut BackgroundColor, &mut BorderColor)>,
+    mut buttons: Query<(Entity, &DirectoryActionButton, &UiInteraction, &mut EditorButtonClick,
+        &mut BackgroundColor, &mut BorderColor, &Children, Has<bevy::ui::InteractionDisabled>)>,
+    mut labels: Query<&mut TextColor>,
 ) {
-    for (button, interaction, mut node, mut click, mut background, mut border) in &mut buttons {
-        let up = button.action == ProjectFileAction::Up;
-        let enabled = match (button.view, button.action) {
+    for (entity, button, interaction, mut click, mut background, mut border, children, disabled) in &mut buttons {
+        let enabled = match (browser.view, button.0) {
             (ProjectBrowserView::ProjectFiles, ProjectFileAction::Up) => !catalog.current_folder.is_empty(),
             (ProjectBrowserView::Assets, ProjectFileAction::Up) => !assets.current_folder.is_empty() || browser.asset_prefix.is_some(),
             (ProjectBrowserView::ProjectFiles, ProjectFileAction::Refresh) => catalog.project_root().is_some(),
             (ProjectBrowserView::Assets, ProjectFileAction::Refresh) => true,
         };
-        if up {
-            let display = if enabled && browser.view == button.view { Display::Flex } else { Display::None };
-            if node.display != display {
-                node.display = display;
-                click.invalidate(); // 跨目录来源切换时，旧行的按下不能在新正文接收释放。
+        if enabled == disabled {
+            let mut button = commands.entity(entity);
+            if enabled { button.remove::<bevy::ui::InteractionDisabled>(); }
+            else { button.insert(bevy::ui::InteractionDisabled); }
+            click.invalidate(); // 上级可用性变化后，释放不能继承旧目录的按下。
+        }
+        if button.0 == ProjectFileAction::Up {
+            for child in children {
+                if let Ok(mut color) = labels.get_mut(*child) {
+                    color.set_if_neq(TextColor(if enabled { colors::TEXT_PRIMARY } else { colors::TEXT_MUTED }));
+                }
             }
         }
         background.set_if_neq(BackgroundColor(match (*interaction, enabled) {
             (UiInteraction::Pressed, true) => colors::SELECT_BG_PRESSED,
             (UiInteraction::Hovered, true) => colors::SELECT_BG_HOVER,
-            (_, true) if !up => colors::BUTTON_DEV_SMALL_NORMAL,
+            (_, true) => colors::BUTTON_DEV_SMALL_NORMAL,
             _ => colors::PANEL_BG,
         }));
         border.set_if_neq(BorderColor::all(if enabled && *interaction != UiInteraction::None { colors::COPPER_BORDER } else { colors::COPPER_BORDER_WEAK }));

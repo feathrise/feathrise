@@ -139,7 +139,8 @@ fn launch_button() -> impl Scene {
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            Text("▶") Pickable::IGNORE
+            Text("▶") Pickable::IGNORE feathrise_editor_core::ProjectLaunchIcon
+            Node { width: px(ui_metrics::FONT_CONTROL) }
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_GREEN)
         --

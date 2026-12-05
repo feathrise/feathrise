@@ -1,9 +1,9 @@
 //! 文件窗口复用作者字体、暗色面板和释放点击；每窗固定六十四行，不随目录大小增加实体。
 
-use super::{components::*, resources::FileManagerState, types::{FILE_LIST_PADDING, FILE_RESIZE_EDGE, FILE_ROW_HEIGHT, FILE_ROW_SLOTS, FileAction}};
-use crate::{components::SceneEditorRoot, ui::{scene::FONT_PATH, theme as colors}, workbench::WorkbenchFloatingPanel};
+use super::{components::*, resources::FileManagerState, types::{FILE_LIST_PADDING, FILE_RESIZE_EDGE, FILE_ROW_HEIGHT, FILE_ROW_SLOTS, FileAction, FileWindow}};
+use crate::{components::SceneEditorRoot, types::EditorAction, ui::{scene::FONT_PATH, theme as colors, tooltips::{EditorTooltipTarget, TooltipAction}}, workbench::WorkbenchFloatingPanel};
 use bevy::{math::BVec2, prelude::*, ui::{FocusPolicy, IgnoreScroll, RelativeCursorPosition}, input_focus::tab_navigation::TabIndex};
-use feathrise_editor_ui::{InteractionButton, UiInteraction, metrics};
+use feathrise_editor_ui::{InteractionButton, UiInteraction, metrics, window_caption_icons::{WindowCaptionIcon, icon_frame}};
 
 pub(super) fn label(value: &str, font: &Handle<Font>) -> impl Bundle {
     (Text::new(value), TextFont { font: font.clone().into(), font_size: metrics::FONT_CONTROL.into(), ..default() },
@@ -16,13 +16,32 @@ fn icon(image: Handle<Image>) -> impl Bundle {
         Node { width: px(16), height: px(16), flex_shrink: 0., ..default() }, Pickable::IGNORE, FocusPolicy::Pass)
 }
 
-fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, window: Option<u64>, action: FileAction) {
+fn button_frame<'a>(parent: &'a mut ChildSpawnerCommands, window: Option<u64>, action: FileAction, padding: f32) -> EntityCommands<'a> {
     parent.spawn((InteractionButton, FileManagerButton { window, action },
         Node { height: px(26), min_width: px(26), flex_shrink: 0., align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center, padding: UiRect::horizontal(px(6)), border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center, padding: UiRect::horizontal(px(padding)), border: UiRect::all(px(1)),
             border_radius: BorderRadius::all(px(3)), ..default() },
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL), BorderColor::all(colors::COPPER_BORDER_WEAK)))
+}
+
+fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, window: Option<u64>, action: FileAction) {
+    button_frame(parent, window, action, 6.)
         .with_child((ButtonLabel(action), label(action.label(false), font)));
+}
+
+fn maximize_button(parent: &mut ChildSpawnerCommands, window: &FileWindow) {
+    button_frame(parent, Some(window.id), FileAction::Maximize, 0.)
+        .with_children(|button| {
+            // 两种字形共用一个点击区域及 16px 图标槽。
+            for (maximized, glyph) in [(false, WindowCaptionIcon::Maximize), (true, WindowCaptionIcon::Restore)] {
+                let mut node = icon_frame();
+                if maximized != window.maximized { node.display = Display::None; }
+                button.spawn((FileWindowMaximizeIcon { window: window.id, maximized }, node, Pickable::IGNORE))
+                    .with_children(|icon| {
+                        for stroke in glyph.strokes() { icon.spawn(stroke); }
+                    });
+            }
+        });
 }
 
 fn input(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, marker: impl Bundle, value: &str) -> Entity {
@@ -50,6 +69,7 @@ pub(super) fn mount(
     let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
     let folder_image: Handle<Image> = assets.load("icons/editor/tree_folder.png");
     let file_image: Handle<Image> = assets.load("icons/editor/tree_file.png");
+    let refresh_image: Handle<Image> = assets.load(crate::ui::asset_icons::REFRESH);
     // 工程选择沿用模态表单行为。遮挡层放在普通文件窗上方，保留当前选择窗的拖动和缩放。
     match (state.project_picker_id().is_some() && !state.suspended, project_backdrop.single().ok()) {
         (true, None) => {
@@ -120,16 +140,20 @@ pub(super) fn mount(
                                 header.spawn(icon(folder_image.clone()));
                                 header.spawn((WindowTitle(id), label("文件", &font), Node { flex_grow: 1., min_width: px(0), overflow: Overflow::clip_x(), ..default() }));
                                 if !project_picker { button(header, &font, Some(id), FileAction::Minimize); }
-                                button(header, &font, Some(id), FileAction::Maximize);
+                                maximize_button(header, window);
                                 button(header, &font, Some(id), FileAction::Close);
                             });
                         panel.spawn((Node { width: percent(100), height: px(38), flex_shrink: 0., align_items: AlignItems::Center,
                             column_gap: px(4), padding: UiRect::horizontal(px(8)), ..default() },)).with_children(|navigation| {
                             button(navigation, &font, Some(id), FileAction::Back);
                             button(navigation, &font, Some(id), FileAction::Forward);
-                            button(navigation, &font, Some(id), FileAction::Up);
+                            button_frame(navigation, Some(id), FileAction::Up, 6.)
+                                .insert(EditorTooltipTarget(TooltipAction::Editor(EditorAction::AssetFolderUp)))
+                                .with_child((ButtonLabel(FileAction::Up), label(FileAction::Up.label(false), &font)));
                             input(navigation, &font, PathInput { window: id }, &window.location.address(false));
-                            button(navigation, &font, Some(id), FileAction::Refresh);
+                            button_frame(navigation, Some(id), FileAction::Refresh, 0.)
+                                .insert(EditorTooltipTarget(TooltipAction::Editor(EditorAction::RefreshAssets)))
+                                .with_child(icon(refresh_image.clone()));
                         });
                         super::browser::spawn_toolbar(panel, &font, id);
                         panel.spawn((FileList { window: id, projected_y: 0. }, feathrise_editor_ui::EditorScrollArea,

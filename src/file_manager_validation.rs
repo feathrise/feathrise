@@ -12,6 +12,7 @@ use std::{
 };
 
 const ENV: &str = "FEATHRISE_FILE_MANAGER_VALIDATION";
+const INPUT_REOPEN_ENV: &str = "FEATHRISE_FILE_INPUT_REOPEN_VALIDATION";
 const OWNER: &str = ".file-manager-owner.json";
 const PURPOSE: &str = "owned-file-manager-validation";
 const COPY_BYTES: &[u8] = b"feathrise-file-manager-copy-v1\n";
@@ -237,6 +238,21 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("移动、回收删除或新建目录的最终磁盘结构不符".into());
     }
+    let steps = &proof["window"]["steps"];
+    let default_wheel = &steps["floating_list_wheel_100"];
+    let double_wheel = &steps["floating_list_wheel_200"];
+    let saved = read_json(&root.join(".feathrise/launch.json"))?;
+    let personal = work.join("isolated-preferences.author.json");
+    let personal = if personal.exists() { read_json(&personal)? } else { Value::Null };
+    if default_wheel["window"].as_u64().is_none() || default_wheel["window"] != double_wheel["window"]
+        || default_wheel["rows_per_notch"] != 3 || double_wheel["rows_per_notch"] != 6
+        || default_wheel["returned_first"] != 0 || double_wheel["returned_first"] != 0
+        || steps["wheel_scroll_preference"]["multiplier"] != 2.0
+        || saved["input"]["wheel_scroll_multiplier"] != 2.75
+        || personal["editor"].get("wheel_scroll_multiplier").is_some()
+    {
+        return Err("浮窗一档滚动、返回首行或设置档位的实际落盘证据不符".into());
+    }
     if proof["window"]["steps"]["single_window_status_restore"] != true
         || proof["window"]["steps"]["compressed_file_buttons"].as_array().is_none_or(|buttons| buttons.len() != 8)
         || proof["window"]["steps"]["file_cancel_receipt"]["cancelled"] != true
@@ -319,7 +335,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("缺少移动后的 Scene0 引用及系统剪贴板回读".into());
     }
-    for name in ["files-context-menu.png", "files-new-submenu.png", "files-desktop.png", "files-restored.png", "files-reference-preview.png", "files-relink-preview.png",
+    for name in ["files-context-menu.png", "files-new-submenu.png", "files-desktop.png", "files-maximized.png", "files-restored.png", "files-reference-preview.png", "files-relink-preview.png",
         "files-moved-asset-reference.png",
         "files-status-single.png", "files-status-crowded.png",
         "files-status-file-receipt.png",
@@ -331,6 +347,23 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     for (name, capture) in captures {
         verify_screenshot(work, capture, name)?;
     }
+    // 同一工程换用新进程和独立的个人偏好，只从正式工程配置恢复输入框数值。
+    let output = work.join("input-reopen");
+    fs::create_dir(&output).map_err(|error| error.to_string())?;
+    command.env(INPUT_REOPEN_ENV, "1");
+    crate::native_validation::isolate_author_command(&mut command, &output)?;
+    let child = build_process::run(&command, &BuildControl::default(), Some(Duration::from_secs(45)), tail)?;
+    write_new(&output.join("process.log"), format!("{}\n{}", child.stdout, child.stderr).as_bytes())?;
+    let reopened = read_json(&output.join("window.json"))?;
+    proof["input_reopen"] = reopened;
+    let reopened = &proof["input_reopen"];
+    if child.exit_code != 0 || reopened["passed"] != true || reopened["title"] != proof["window"]["title"]
+        || reopened["pid"] == proof["window"]["pid"] || reopened["steps"]["wheel_scroll_reopened"] != 2.75
+    {
+        return Err(format!("独立进程没有恢复工程滚轮步幅：{}", reopened["error"]));
+    }
+    let screenshot = "wheel-scroll-reopened.png";
+    verify_screenshot(&output, &reopened["screenshots"][screenshot], screenshot)?;
     proof["context_menu_verified"] = json!(true);
     Ok(())
 }
@@ -371,16 +404,19 @@ fn verify_empty_glb(bytes: &[u8]) -> Result<Value, String> {
 
 pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
     let Some(work) = std::env::var_os(ENV).map(PathBuf::from) else { return Ok(None); };
+    let reopen = std::env::var(INPUT_REOPEN_ENV).as_deref() == Ok("1");
+    let output = if reopen { work.join("input-reopen") } else { work.clone() };
     if !work.is_absolute() || work.canonicalize().ok().as_ref() != Some(&work)
         || project.root != work.join("project")
         || project.context.asset_roots != [project.root.join("assets")]
         || read_json(&work.join(OWNER))? != owner(project, &work)
-        || work.join("window.json").exists()
+        || output.canonicalize().ok().as_ref() != Some(&output) || output.join("window.json").exists()
+        || (reopen && read_json(&work.join("window.json"))?["passed"] != true)
         || std::env::var_os("FEATHRISE_PREFERENCES_FILE").as_deref()
-            != Some(work.join("isolated-preferences.json").as_os_str())
+            != Some(output.join("isolated-preferences.json").as_os_str())
         || std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS").as_deref()
-            != Some(work.join("isolated-global-plugins").as_os_str())
-        || fs::read(work.join("isolated-global-plugins/.feathrise-plugin-fixture-owner")).ok().as_deref()
+            != Some(output.join("isolated-global-plugins").as_os_str())
+        || fs::read(output.join("isolated-global-plugins/.feathrise-plugin-fixture-owner")).ok().as_deref()
             != Some(b"feathrise-single-binary-validation-v1")
     {
         return Err("文件管理自动验收未通过工程、偏好与插件的夹具归属校验".into());

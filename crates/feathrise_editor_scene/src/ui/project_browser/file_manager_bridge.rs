@@ -2,10 +2,11 @@
 
 use super::{ProjectBrowserContent, ProjectBrowserState, ProjectBrowserView, ProjectFileRow, ProjectFileViewport};
 use crate::{
-    asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog},
+    asset_catalog::{EditorAssetCatalog, activate_asset_entry, project_files::EditorProjectFileCatalog},
     components::{AssetRowBinding, SceneEditorAssetRow},
-    resources::SceneEditorState,
-    ui::file_manager::{FileManagerExternalDrag, FixedFileSelection},
+    resources::{EditorTextInputGuard, SceneEditorState},
+    ui::{asset_preview::{OpenAssetPreview, OpenProjectDocument, rigging::RigReferenceInput},
+        file_manager::{FileManagerExternalDrag, FixedFileSelection}},
     workbench::{WorkbenchFloatingPanels, WorkbenchModel},
 };
 use bevy::{prelude::*, ui::RelativeCursorPosition};
@@ -13,21 +14,47 @@ use feathrise_editor_project_browser_model::file_operations::FileSources;
 use feathrise_editor_ui::UiInteraction;
 use std::path::Path;
 
-/// 固定文件栏的键盘入口只在其实际悬停且没有文本焦点时消费，避免抢走中央源码的文本剪贴板。
+/// Enter 归实际选中过行的固定栏，文件整理快捷键沿用悬停资格；文本和浮窗保留各自的输入。
 pub(super) fn fixed_shortcuts(
     fixed: Option<Res<FixedFileSelection>>,
     manager: Option<Res<crate::ui::file_manager::FileManagerState>>,
     focus: Option<Res<bevy::input_focus::InputFocus>>,
+    ime: Option<Res<EditorTextInputGuard>>,
     text: Query<(), With<bevy::text::EditableText>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut requests: MessageWriter<crate::ui::file_manager::FileManagerCommand>,
+    (mut files, mut assets, mut editor): (ResMut<EditorProjectFileCatalog>, ResMut<EditorAssetCatalog>, ResMut<SceneEditorState>),
+    (mut open_document, mut open_asset): (Option<ResMut<Messages<OpenProjectDocument>>>, Option<ResMut<Messages<OpenAssetPreview>>>),
+    mut reference: RigReferenceInput,
 ) {
-    let Some(fixed) = fixed.filter(|fixed| fixed.hovered && !fixed.loading && !fixed.directory.as_os_str().is_empty()) else { return; };
+    let Some(fixed) = fixed.filter(|fixed| !fixed.loading && !fixed.directory.as_os_str().is_empty()) else { return; };
     if manager.as_ref().is_some_and(|manager| manager.owns_keyboard())
+        || ime.as_ref().is_some_and(|guard| guard.block_shortcuts)
         || focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| text.contains(entity)) { return; }
     use crate::ui::file_manager::FileAction;
     let control = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+    if fixed.keyboard_focused && !control && !shift && !alt
+        && let Some(key) = [KeyCode::Enter, KeyCode::NumpadEnter].into_iter().find(|key| keys.just_pressed(*key))
+        && let Some((revision, index)) = fixed.row
+        && fixed.selected.len() == 1 {
+        let matches = |entry: &&crate::types::EditorAssetEntry| {
+            Path::new(&entry.asset_path).file_name().is_some_and(|name| fixed.selected.contains(&fixed.directory.join(name)))
+        };
+        if fixed.asset_view && !assets.is_loading() && assets.applied_revision == revision
+            && let Some(entry) = assets.entries.get(index).filter(matches).cloned() {
+            if entry.is_directory || !reference.select(&entry.asset_path) {
+                activate_asset_entry(&mut assets, &mut editor, &entry, open_asset.as_deref_mut());
+            }
+            keys.clear_just_pressed(key);
+        } else if !fixed.asset_view && !files.is_loading() && files.applied_revision == revision
+            && files.entries.get(index).is_some_and(|entry| matches(&entry)) {
+            super::input::select_project_entry(&mut files, index, true, open_document.as_deref_mut());
+            keys.clear_just_pressed(key);
+        }
+    }
+    if !fixed.hovered { return; }
     let candidates = [(KeyCode::KeyC, control.then_some(FileAction::Copy)),
         (KeyCode::KeyX, control.then_some(FileAction::Cut)), (KeyCode::KeyV, control.then_some(FileAction::Paste)),
         (KeyCode::KeyN, control.then_some(if shift { FileAction::NewFolder } else { FileAction::NewWindow })),
@@ -71,12 +98,13 @@ pub(super) fn sync_fixed_selection(
         && page.is_some_and(|(_, cursor, _, _)| cursor.cursor_over);
     fixed.hovered = hovered;
     fixed.hover_destination = None;
-    if !active { return; }
+    if !active { fixed.keyboard_focused = false; return; }
+    if mouse.get_just_pressed().next().is_some() { fixed.keyboard_focused = hovered; }
     let asset_root = hosted.as_ref().and_then(|model| model.asset_root.clone())
         .unwrap_or_else(feathrise_editor_core::workspace_asset_root);
     let (root, directory, selected) = match browser.view {
         ProjectBrowserView::ProjectFiles => {
-            let Some(root) = files.project_root() else { fixed.directory.clear(); fixed.selected.clear(); return; };
+            let Some(root) = files.project_root() else { fixed.directory.clear(); fixed.selected.clear(); fixed.row = None; return; };
             (root, root.join(&files.current_folder), files.selected_file.as_ref()
                 .filter(|identity| identity.context == files.source_context().unwrap_or(0))
                 .map(|identity| root.join(&identity.relative_path)))
@@ -123,7 +151,7 @@ pub(super) fn sync_fixed_selection(
             project_rows.iter().find_map(|(row, interaction, visible)| {
                 (visible.get() && *interaction != UiInteraction::None
                     && row.revision == files.applied_revision && super::window::current(&viewport, row, scroll))
-                    .then(|| row.entry_index.and_then(|index| files.entries.get(index)))
+                    .then(|| row.entry_index.and_then(|index| files.entries.get(index).map(|entry| (index, entry))))
                     .flatten()
             })
         }),
@@ -133,16 +161,17 @@ pub(super) fn sync_fixed_selection(
                 .filter(|index| binding.is_some_and(|binding| binding.revision == assets.applied_revision
                     && binding.viewport_revision == assets.viewport_revision && binding.index == Some(*index)
                     && row.slot < assets.visible_count && *index == assets.visible_start + row.slot))
-                .and_then(|index| assets.entries.get(index))).flatten()
+                .and_then(|index| assets.entries.get(index).map(|entry| (index, entry)))).flatten()
         }),
         _ => None,
     };
-    fixed.hover_destination = entry.filter(|entry| entry.is_directory).map(|entry| root.join(&entry.asset_path));
+    fixed.hover_destination = entry.filter(|(_, entry)| entry.is_directory).map(|(_, entry)| root.join(&entry.asset_path));
     let right = mouse.just_pressed(MouseButton::Right);
     let left = mouse.just_pressed(MouseButton::Left);
     // 按下冻结物理路径和目录扫描时的身份，拖放阈值及释放仍由桌面统一处理。
     if left || right {
-        fixed.selected = entry.map(|entry| FileSources::single(root.join(&entry.asset_path), entry.metadata.stamp)).unwrap_or_default();
+        fixed.row = entry.map(|(index, _)| (revision, index));
+        fixed.selected = entry.map(|(_, entry)| FileSources::single(root.join(&entry.asset_path), entry.metadata.stamp)).unwrap_or_default();
     }
     if right {
         let open_directory = fixed.hover_destination.clone().unwrap_or_else(|| fixed.directory.clone());
@@ -154,7 +183,7 @@ pub(super) fn sync_fixed_selection(
         {
             contexts.write(crate::ui::file_manager::FileManagerContextRequest { position,
                 directory: fixed.directory.clone(), sources: fixed.selected.clone(), open_directory,
-                is_directory: Some(entry.is_none_or(|entry| entry.is_directory)) });
+                is_directory: Some(entry.is_none_or(|(_, entry)| entry.is_directory)) });
         }
     }
     if left && !fixed.selected.is_empty() && let Some(mut drags) = drags {

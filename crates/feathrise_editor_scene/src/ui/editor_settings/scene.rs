@@ -35,6 +35,7 @@ pub(super) fn settings_panel(build_optimization: bool) -> impl Scene {
         Box::new(viewport_group()) as Box<dyn Scene>,
         Box::new(super::mesh_lod::panel()),
         Box::new(scale_group()),
+        Box::new(wheel_scroll_group()),
         Box::new(theme_group()),
         Box::new(snapping_group()),
         Box::new(layout_group()),
@@ -248,6 +249,17 @@ fn viewport_group() -> impl Scene {
         Children [
             @help_header("视口显示", "开启时按钮高亮；父场景与子场景生效，退出编辑后仍保留。")--
             @settings_button("显示地形背面", EditorSettingsAction::ToggleTerrainBackfaces, 148.0)
+        ]
+    }
+}
+
+fn wheel_scroll_group() -> impl Scene {
+    bsn! {
+        SettingsGroup ~{group_node()}
+        BackgroundColor(colors::PANEL_BG_SECTION) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Children [
+            @help_header("滚轮步幅", "设置面板每格滚轮的移动倍率，范围 0.2 至 20，默认 1。打开工程后可修改，随工程保存。")--
+            @super::wheel_scroll::slot()
         ]
     }
 }

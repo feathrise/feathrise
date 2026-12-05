@@ -3,7 +3,7 @@
 use feathrise_editor_ui::UiInteraction;
 use bevy::{
     ecs::system::SystemParam,
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     prelude::*,
     text::{EditableText, TextLayoutInfo},
     ui::RelativeCursorPosition,
@@ -16,8 +16,10 @@ use super::{
 };
 use crate::{
     resources::*,
+    ui::systems::EDITOR_SCROLL_LINE_HEIGHT,
     ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 
 #[derive(SystemParam)]
 pub(in super::super) struct InputContext<'w, 's> {
@@ -26,6 +28,7 @@ pub(in super::super) struct InputContext<'w, 's> {
     guard: Res<'w, SceneEditorNumericScrubMouseGuard>,
     numeric: Option<Res<'w, feathrise_editor_ui::ActiveNumericInputScrub>>,
     settings: Option<Res<'w, SceneEditorSettingsState>>,
+    preferences: Option<Res<'w, ProjectInputSettings>>,
     browser: Option<Res<'w, SceneBrowserState>>,
     deletion: Option<Res<'w, SceneDeletionTask>>,
     external: Option<Res<'w, crate::TerrainExternalChangeState>>,
@@ -52,18 +55,11 @@ pub(in super::super) fn handle_input(
     state.wheel_owned = false;
     let window = context.windows.single().ok();
     // 即使被模态或鼠标门阻塞也消费消息，恢复时不重放旧滚轮。
+    let preferences = context.preferences.as_deref();
     let delta: f32 = wheels
         .read()
-        .filter(|event| {
-            window.is_some_and(|(entity, _)| event.window == entity) && event.y.is_finite()
-        })
-        .map(|event| {
-            -event.y
-                * match event.unit {
-                    MouseScrollUnit::Line => 27.0,
-                    MouseScrollUnit::Pixel => 1.0,
-                }
-        })
+        .filter(|event| window.is_some_and(|(entity, _)| event.window == entity))
+        .map(|event| editor_scroll_delta(preferences, event.unit, event.y, EDITOR_SCROLL_LINE_HEIGHT))
         .sum();
     let enabled = state.shown
         && documents.visible

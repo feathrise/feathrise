@@ -16,8 +16,7 @@ pub(super) fn publish_saved_play(
     }
     if mode.external_play_active {
         // 原游戏/构建已经在运行时再次F12只负责停止，不能被另一笔作者保存等待吞掉。
-        mode.pending = false;
-        mode.waiting_save_sequence = None;
+        mode.cancel_waiting();
         play.write(RunSavedProject {
             profile: launch.as_ref().map_or(default(), |settings| settings.profile),
             scene_id: None,

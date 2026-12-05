@@ -5,7 +5,8 @@ use super::{components::*, resources::*};
 use super::super::resources::CodeIterationState;
 use super::super::types::CodeIterationPhase;
 use crate::compiler_diagnostics::{CompilerDiagnostic, DiagnosticLevel};
-use bevy::{input::mouse::{MouseScrollUnit, MouseWheel}, input_focus::InputFocus, prelude::*, ui::{InteractionDisabled, RelativeCursorPosition}};
+use bevy::{input::mouse::MouseWheel, input_focus::InputFocus, prelude::*, ui::{InteractionDisabled, RelativeCursorPosition}};
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_scene::{standalone::OpenProjectSourceLocation,
     workbench::{WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchModel}};
 use feathrise_editor_ui::{EditorButtonClick, colors as c, localization::EditorLocale};
@@ -18,6 +19,7 @@ pub(super) fn current(row: &DiagnosticRow, state: &CodeIterationState, view: &Di
 pub(super) fn control(
     mut state: ResMut<CodeIterationState>, view: Res<DiagnosticsOverlayState>,
     model: Option<Res<WorkbenchModel>>,
+    settings: Option<Res<ProjectInputSettings>>,
     blockers: (
         Option<Res<crate::native_project_close::NativeProjectCloseState>>,
         Option<Res<crate::native_plugins::management::PluginManagerState>>,
@@ -44,14 +46,15 @@ pub(super) fn control(
     }
     let hovered = panels.hovered().is_some_and(|entity| overlays.contains(entity))
         && !host_overlay.is_some_and(|overlay| overlay.active);
+    let settings = settings.as_deref();
     for wheel in wheels.read() {
         if !state.diagnostics_open || !hovered { continue; }
         for (cursor, node, mut scroll) in &mut panes {
             if cursor.cursor_over() && !node.is_empty() {
-                let unit = if wheel.unit == MouseScrollUnit::Line { ROW_HEIGHT * 3. } else { 1. };
+                let delta = editor_scroll_delta(settings, wheel.unit, wheel.y, ROW_HEIGHT * 3.);
                 let height = node.content_box().height() * node.inverse_scale_factor();
                 let maximum = (state.diagnostics.len() as f32 * ROW_HEIGHT - height).max(0.);
-                scroll.y = (scroll.y - wheel.y * unit).clamp(0., maximum);
+                scroll.y = (scroll.y + delta).clamp(0., maximum);
             }
         }
     }

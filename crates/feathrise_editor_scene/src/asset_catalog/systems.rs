@@ -14,6 +14,7 @@ use super::scan::scan_asset_request; // 纯后台扫描、排序和精确目标�
 use super::types::AssetScanRequest; // 后台冻结完整目录身份，不再只返回一个松散修订。
 use crate::components::{SceneEditorAssetRow, AssetRowBinding}; // 固定行保存当前条目索引。
 use crate::resources::{EditorAssetCatalog, SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 当前目录、鼠标所有权、在途任务和选择状态。
+use crate::ui::{asset_preview::OpenAssetPreview, file_activation::opens_row};
 use crate::ui::sidebars::SceneEditorSidebarState; // 用户离开左侧资产页后旧定位不能抢回。
 
 /// 返回当前工作树唯一assets绝对路径。
@@ -134,7 +135,7 @@ pub(crate) fn poll_asset_scan(
     }
 }
 
-/// 点击目录进入下一层；点击文件按用途选择，不允许把音频等未知文件刷入场景。
+/// 选择文件按用途打开属性；目录导航和中央标签只由共享的开启手势触发。
 pub(crate) fn handle_asset_row_clicks(
     rows: Query<(&feathrise_editor_ui::EditorButtonClick, &SceneEditorAssetRow, Option<&AssetRowBinding>), Changed<feathrise_editor_ui::EditorButtonClick>>,
     viewport: crate::ui::rows::AssetViewport,
@@ -146,9 +147,9 @@ pub(crate) fn handle_asset_row_clicks(
     mut preview_focus: Option<ResMut<crate::ui::asset_preview::AssetPreviewFocus>>, // 独立目录测试可不安装预览；正式编辑器始终共享此资源。
     workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>, // 浏览归属于当前标签，保留其未保存草稿。
     time: Option<Res<Time<Real>>>, // 编辑器暂停不影响双击时间窗；无时钟的最小目录测试仍可单击。
-    mut opens: Option<ResMut<Messages<crate::ui::asset_preview::OpenAssetPreview>>>,
+    mut opens: Option<ResMut<Messages<OpenAssetPreview>>>,
     mut visits: Option<ResMut<Messages<crate::ui::asset_shortcuts::AssetVisited>>>,
-    hosted: Option<Res<crate::workbench::WorkbenchModel>>,
+    (hosted, settings): (Option<Res<crate::workbench::WorkbenchModel>>, Option<Res<feathrise_editor_core::ProjectInputSettings>>),
     mut reference: crate::ui::asset_preview::rigging::RigReferenceInput,
     mut tree: Option<ResMut<feathrise_editor_animation_model::request::GlbTreeSelection>>,
 ) {
@@ -160,7 +161,10 @@ pub(crate) fn handle_asset_row_clicks(
         catalog.last_click = None;
         return; // 数值拖动和关闭期间推进 Changed tick，但不补选、导航或取消新请求。
     }
-    if !viewport.is_current(&catalog) { catalog.last_click = None; return; }
+    if (catalog.is_loading() && catalog.reveal.is_none()) || !viewport.is_current(&catalog) {
+        catalog.last_click = None;
+        return;
+    }
     for (interaction, row, binding) in &rows {
         if !interaction.is_clicked() {
             continue;
@@ -177,13 +181,11 @@ pub(crate) fn handle_asset_row_clicks(
             continue;
         };
         cancel_asset_reveal(&mut catalog); // 主动点击任何真实文件或目录都优先于尚未完成的反向定位。
+        let identity = (index, catalog.applied_revision, catalog.viewport_revision);
+        let activate = opens_row(&mut catalog.last_click, identity, time.as_ref().map(|time| time.elapsed_secs_f64()),
+            entry.is_directory, settings.as_deref(), interaction.is_modified());
         if entry.is_directory {
-            catalog.last_click = None;
-            catalog.current_folder = entry.asset_path;
-            catalog.filename_filter.clear();
-            catalog.page = 0;
-            catalog.requested_revision = catalog.requested_revision.wrapping_add(1);
-            editor.status = format!("正在打开 assets/{}", catalog.current_folder);
+            if activate { activate_asset_entry(&mut catalog, &mut editor, &entry, opens.as_deref_mut()); }
             continue;
         }
         if editor.pending_scene_transition.is_none() && !editor.new_scene_dialog_open
@@ -201,19 +203,7 @@ pub(crate) fn handle_asset_row_clicks(
         if let Some(visits) = visits.as_mut() {
             visits.write(crate::ui::asset_shortcuts::AssetVisited { path: entry.asset_path.clone(), is_directory: false });
         }
-        if let Some(time) = time.as_ref() {
-            let now = time.elapsed_secs_f64();
-            let double = catalog.last_click.as_ref().is_some_and(|previous| {
-                previous.path == entry.asset_path && previous.revision == catalog.applied_revision
-                    && previous.viewport_revision == catalog.viewport_revision && (0.0..=0.4).contains(&(now - previous.seconds))
-            });
-            catalog.last_click = if double { None } else { Some(super::types::TimedAssetFileClick {
-                path: entry.asset_path.clone(), revision: catalog.applied_revision, viewport_revision: catalog.viewport_revision, seconds: now,
-            }) }; // 双击后第三下重新开始，不把三连击算成连续两次打开。
-            if double && let Some(opens) = opens.as_mut() {
-                opens.write(crate::ui::asset_preview::OpenAssetPreview { path: entry.asset_path.clone() });
-            }
-        }
+        if activate { activate_asset_entry(&mut catalog, &mut editor, &entry, opens.as_deref_mut()); }
         if let (Some(focus), Some(workspace)) = (preview_focus.as_mut(), workspace.as_ref()) {
             focus.browse(workspace.active_tab); // 包括重选同一GLB；装备/角色编辑页不能吞掉显式文件预览。
         }
@@ -268,5 +258,24 @@ pub(crate) fn handle_asset_row_clicks(
                 editor.status = format!("{}不是可刷场景的模型、纹理或作者数据", entry.asset_path);
             }
         }
+    }
+}
+
+/// 双击和 Enter 共用原资产目录申请与中央文档消息。
+pub(crate) fn activate_asset_entry(
+    catalog: &mut EditorAssetCatalog,
+    editor: &mut SceneEditorState,
+    entry: &crate::types::EditorAssetEntry,
+    opens: Option<&mut Messages<OpenAssetPreview>>,
+) {
+    catalog.last_click = None;
+    if entry.is_directory {
+        catalog.current_folder.clone_from(&entry.asset_path);
+        catalog.filename_filter.clear();
+        catalog.page = 0;
+        catalog.requested_revision = catalog.requested_revision.wrapping_add(1);
+        editor.status = format!("正在打开 assets/{}", catalog.current_folder);
+    } else if let Some(opens) = opens {
+        opens.write(OpenAssetPreview { path: entry.asset_path.clone() });
     }
 }

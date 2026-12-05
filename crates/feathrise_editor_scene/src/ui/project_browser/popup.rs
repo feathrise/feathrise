@@ -1,4 +1,4 @@
-//! 类型菜单和动画展开共用一个锚定浮层；动作点击只接受当前目录与原片段身份。
+//! 文件类型、点击方式和动画展开共用一个锚定浮层；动作只接受当前目录与原片段身份。
 
 mod scene;
 
@@ -7,17 +7,51 @@ use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::{AssetRowBinding, SceneEditorLeftPanelScroll},
     resources::SceneEditorState,
-    ui::{asset_preview::PickProjectAnimationClip, rows::AssetViewport},
+    ui::{asset_preview::PickProjectAnimationClip, rows::AssetViewport, systems::EDITOR_SCROLL_LINE_HEIGHT},
 };
 use bevy::{input::mouse::MouseWheel, prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_core::{FileActivationSettings, ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use std::path::PathBuf;
 
 pub(super) use scene::{bind_expanders, mount, show};
+pub(super) use scene::activation_button;
 pub(crate) use scene::spawn_expander;
 
 #[derive(Component)]
 pub(crate) struct ProjectTypeFilterOption(pub(crate) AssetTypeFilter);
+
+#[derive(Component, Clone, Default)]
+pub(super) struct FileActivationTrigger;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileActivationOption { directory: bool, single: bool }
+
+impl FileActivationOption {
+    // 文件和目录是两组独立偏好，改变其中一组不重置另一组。
+    const ALL: [Self; 4] = [
+        Self { directory: false, single: false }, Self { directory: false, single: true },
+        Self { directory: true, single: false }, Self { directory: true, single: true },
+    ];
+
+    fn label(self, locale: EditorLocale) -> &'static str {
+        locale.text(match (self.directory, self.single) {
+            (false, false) => "file.activation.open_double",
+            (false, true) => "file.activation.open_single",
+            (true, false) => "file.activation.enter_double",
+            (true, true) => "file.activation.enter_single",
+        })
+    }
+
+    fn selected(self, settings: FileActivationSettings) -> bool {
+        self.single == if self.directory { settings.single_click_directories } else { settings.single_click_files }
+    }
+
+    fn apply(self, settings: &mut FileActivationSettings) {
+        if self.directory { settings.single_click_directories = self.single; }
+        else { settings.single_click_files = self.single; }
+    }
+}
 
 #[derive(Component, Default)]
 pub(crate) struct ProjectAnimationExpand(pub(crate) Option<AssetRowBinding>);
@@ -55,6 +89,7 @@ impl ClipSource {
 
 enum PopupKind {
     Filter(FilterScope),
+    Activation,
     Clips(ClipSource),
 }
 
@@ -94,15 +129,19 @@ pub(super) fn control(
     keys: Res<ButtonInput<KeyCode>>,
     mut wheels: MessageReader<MouseWheel>,
     viewport: AssetViewport,
-    triggers: Query<(Entity, &EditorButtonClick), (With<ProjectTypeFilterButton>, Changed<EditorButtonClick>)>,
+    mut project_input: Option<ResMut<ProjectInputSettings>>,
+    triggers: Query<(Entity, &EditorButtonClick, Has<FileActivationTrigger>),
+        (Or<(With<ProjectTypeFilterButton>, With<FileActivationTrigger>)>, Changed<EditorButtonClick>)>,
     expanders: Query<(Entity, &ProjectAnimationExpand, &EditorButtonClick), Changed<EditorButtonClick>>,
     choices: Query<(&Node, Ref<EditorButtonClick>,
-        Option<&ProjectTypeFilterOption>, Option<&ProjectAnimationClip>),
-        Or<(With<ProjectTypeFilterOption>, With<ProjectAnimationClip>)>>,
+        Option<&ProjectTypeFilterOption>, Option<&ProjectAnimationClip>, Option<&FileActivationOption>),
+        Or<(With<ProjectTypeFilterOption>, With<ProjectAnimationClip>, With<FileActivationOption>)>>,
     panel: Query<&RelativeCursorPosition, With<Choices>>,
     mut scrolls: Query<&mut ScrollPosition, (With<scene::ChoiceViewport>, Without<SceneEditorLeftPanelScroll>)>,
 ) {
-    let delta = wheels.read().map(|event| super::super::systems::editor_scroll_delta(event.unit, event.y)).sum::<f32>();
+    let delta = wheels.read()
+        .map(|event| editor_scroll_delta(project_input.as_deref(), event.unit, event.y, EDITOR_SCROLL_LINE_HEIGHT))
+        .sum::<f32>();
     let was_open = popup.open.is_some();
     if popup.captured != was_open { popup.captured = was_open; }
     if !gate.context_available(&editor) || keys.just_pressed(KeyCode::F12) {
@@ -114,6 +153,7 @@ pub(super) fn control(
         let length = match &open.kind {
             PopupKind::Filter(scope) if browser.view == scope.view
                 && files.source_context() == scope.context && files.project_root() == Some(scope.root.as_path()) => super::filter::FILTERS.len(),
+            PopupKind::Activation if project_input.is_some() => FileActivationOption::ALL.len(),
             PopupKind::Clips(source) if source.current(&browser, &catalog) && viewport.is_current(&catalog) =>
                 catalog.animation_clips(&source.path).len(),
             _ => 0,
@@ -126,18 +166,27 @@ pub(super) fn control(
         }
         let Ok(mut scroll) = scrolls.single_mut() else { return; };
         let first = scene::first_option(scroll.y);
-        for (node, click, filter, clip) in &choices {
+        for (node, click, filter, clip, activation) in &choices {
             // 原生轨道可能先于虚拟行换绑更新位置，旧行的释放不能提交新动作。
             if open.first != Some(first) || node.display == Display::None || !click.is_changed() || !click.is_clicked() {
                 continue;
             }
-            match (&open.kind, filter, clip) {
-                (PopupKind::Filter(_), Some(filter), _) => {
+            match (&open.kind, filter, clip, activation) {
+                (PopupKind::Filter(_), Some(filter), _, _) => {
                     browser.set_type_filter(filter.0, &mut files, &mut catalog);
                     popup.open = None;
                     return;
                 }
-                (PopupKind::Clips(source), _, Some(clip)) => {
+                (PopupKind::Activation, _, _, Some(choice)) => {
+                    if let Some(settings) = project_input.as_deref_mut()
+                        && !choice.selected(settings.file_activation)
+                    {
+                        choice.apply(&mut settings.file_activation);
+                    }
+                    popup.open = None;
+                    return;
+                }
+                (PopupKind::Clips(source), _, Some(clip), _) => {
                     let index = catalog.animation_clips(&source.path).get(first + clip.slot)
                         .map(|clip| clip.index).filter(|index| Some(*index) == clip.clip_index);
                     if let Some(index) = index
@@ -161,12 +210,15 @@ pub(super) fn control(
         return;
     }
     if !gate.available(&editor) { return; }
-    if let Some((anchor, _)) = triggers.iter().find(|(_, click)| click.is_clicked())
-        && let Some(root) = files.project_root()
-    {
-        popup.open = Some(OpenPopup::new(anchor, PopupKind::Filter(FilterScope {
-            view: browser.view, root: root.to_path_buf(), context: files.source_context(),
-        })));
+    if let Some((anchor, _, activation)) = triggers.iter().find(|(_, click, _)| click.is_clicked()) {
+        let kind = if activation {
+            project_input.is_some().then_some(PopupKind::Activation)
+        } else {
+            files.project_root().map(|root| PopupKind::Filter(FilterScope {
+                view: browser.view, root: root.to_path_buf(), context: files.source_context(),
+            }))
+        };
+        popup.open = kind.map(|kind| OpenPopup::new(anchor, kind));
         return;
     }
     for (anchor, button, click) in &expanders {

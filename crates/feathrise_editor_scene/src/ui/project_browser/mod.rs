@@ -24,8 +24,8 @@ pub(crate) use popup::{ProjectBrowserPopup, spawn_expander};
 #[cfg(feature = "validation")]
 pub(crate) use popup::{ProjectAnimationClip, ProjectAnimationExpand, ProjectTypeFilterOption};
 pub(crate) use resources::{ProjectBrowserState, ProjectFileViewport};
-pub(crate) use scene::{files_panel, parent_directory_row};
-pub(in crate::ui) use scene::{asset_folder_path, refresh_button, toolbar_button};
+pub(crate) use scene::files_panel;
+pub(in crate::ui) use scene::{directory_toolbar, refresh_button, toolbar_button};
 pub(crate) use types::ProjectBrowserView;
 
 use bevy::prelude::*;

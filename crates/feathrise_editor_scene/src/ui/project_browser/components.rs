@@ -10,10 +10,10 @@ pub(crate) struct ProjectBrowserContent(pub(crate) ProjectBrowserView);
 pub(super) struct ProjectFileActionButton(pub(super) ProjectFileAction);
 
 #[derive(Component, Clone, Copy, Default)]
-pub(super) struct DirectoryActionButton {
-    pub(super) view: ProjectBrowserView,
-    pub(super) action: ProjectFileAction,
-}
+pub(super) struct DirectoryActionButton(pub(super) ProjectFileAction);
+
+#[derive(Component, Clone, Copy, Default)]
+pub(super) struct DirectoryPath(pub(super) ProjectBrowserView);
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct ProjectFileList {

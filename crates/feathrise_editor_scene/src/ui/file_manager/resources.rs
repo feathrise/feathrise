@@ -13,6 +13,9 @@ use feathrise_editor_project_browser_model::file_operations::ReferencePreview;
 pub(crate) struct FixedFileSelection {
     pub(crate) directory: PathBuf,
     pub(crate) selected: FileSources,
+    /// Enter 仅能开启按下时冻结且仍在同一目录快照中的单一行。
+    pub(crate) row: Option<(u64, usize)>,
+    pub(crate) keyboard_focused: bool,
     pub(crate) hovered: bool,
     pub(crate) hover_destination: Option<PathBuf>,
     pub(crate) asset_view: bool,
@@ -204,7 +207,7 @@ impl FileManagerState {
         let location = FileLocation::Directory(path);
         self.windows.push(FileWindow { id, location: location.clone(), requested: location.clone(), rect, restored_rect: rect,
             minimized: false, maximized: false, entries: Default::default(), selection: Default::default(), history: vec![location], history_index: 0,
-            first: 0, thumbnail_wheel: 0., loading: true, partial: false, error: None, filter: String::new(), revision: 1,
+            first: 0, wheel_row_remainder: 0., loading: true, partial: false, error: None, filter: String::new(), revision: 1,
             picker, scanned_revision: 0, keep_scroll: false, force_refresh: false, refresh_after_scan: false, anchor: None, last_click: None });
         self.focused = Some(id);
         id

@@ -3,12 +3,13 @@
 use super::super::resources::FileManagerState;
 use super::{components::*, resources::BrowserSessions};
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     input_focus::InputFocus,
     prelude::*,
     ui::RelativeCursorPosition,
 };
 use feathrise_editor_documents_model::search::components::{ReferencePanel, SearchAction, SearchBody, SearchResults};
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::EditorButtonClick;
 
 /// 固定栏点击相同服务的工具时取回表单；其它工具仍可与浮窗服务同时使用。
@@ -125,6 +126,7 @@ pub(super) fn mount(world: &mut World) {
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     browser: Res<BrowserSessions>,
     results: Query<&RelativeCursorPosition, With<SearchResults>>,
     mut panels: Query<
@@ -144,16 +146,10 @@ pub(super) fn scroll(
         ),
     >,
 ) {
+    let settings = settings.as_deref();
     let delta: f32 = wheels
         .read()
-        .map(|wheel| {
-            -wheel.y
-                * if wheel.unit == MouseScrollUnit::Line {
-                    30.
-                } else {
-                    1.
-                }
-        })
+        .map(|wheel| editor_scroll_delta(settings, wheel.unit, wheel.y, 30.))
         .sum();
     if !browser.accepts_service_mouse()
         || delta == 0.

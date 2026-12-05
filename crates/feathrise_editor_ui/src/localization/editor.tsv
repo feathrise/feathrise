@@ -646,6 +646,8 @@ help.changes-apply-immediately-and-save-automatically-done	更改即时生效并
 label.reset-scale	重置缩放	Reset Scale
 label.restore-defaults	恢复默认	Restore Defaults
 label.ui-scale	界面缩放	UI Scale
+label.wheel-scroll-step	滚轮步幅	Wheel Scroll Step
+help.wheel-scroll-step	设置面板每格滚轮的移动倍率，范围 0.2 至 20，默认 1。打开工程后可修改，随工程保存。	Set the scroll distance multiplier per mouse wheel notch, from 0.2 to 20. The default is 1. Changes are available while a project is open and saved with it.
 label.build-optimization	编译优化	Build Optimization
 label.editor-fps-limit	日常帧率上限	Normal Frame Rate Limit
 label.editor-fps-unlimited	不限	Unlimited
@@ -700,13 +702,13 @@ label.list	列表	List
 label.thumbnails	缩略图	Thumbnails
 tooltip.project.parent_folder	返回当前目录的上一级。	Go to the parent folder.
 tooltip.project.refresh_folder	重新读取当前目录。	Reload the current folder.
-tooltip.project.toggle_thumbnails	在缩略图和列表视图间切换。	Switch between thumbnails and list view.
+tooltip.project.toggle_thumbnails	在资产目录中可切换缩略图和列表视图。	Switch between thumbnails and list view in asset folders.
 tooltip.project.asset_search	查找文件内容，或展开当前的资产引用结果。	Search file contents or expand the current asset references.
 tooltip.project.asset_missing	检查场景和配置引用的资产。再次点击收起结果。	Check assets referenced by scenes and configuration files. Click again to collapse the results.
 tooltip.project.asset_favorites	右键文件或文件夹加入收藏。展开后可定位收藏项和检查路径。	Right-click a file or folder to add it to Favorites. Expand to locate favorites or check their paths.
 tooltip.project.asset_recent	查看最近打开的文件和目录。展开后可定位条目或清空记录。	View recently opened files and folders. Expand to locate an item or clear the history.
 label.project-tools	工程工具	Project Tools
-help.project-tools	内容搜索按文字查找文件内容，可按文件类型筛选。按 Ctrl+Shift+F 打开，按 Enter 搜索。\n缺失检查核对场景和配置引用的资产路径。再次点击可收起结果。\n收藏显示已收藏的文件和目录。右键文件或目录可以加入收藏。\n最近访问列出近期访问的文件和目录，点击条目可定位。\n刷新会重新读取当前目录。\n缩略图可在列表和缩略卡片之间切换。\n点击文件行或卡片主体查看属性。点击动画文件上的箭头展开片段。	Content Search finds text in files and can filter by file type. Press Ctrl+Shift+F to open it and Enter to search.\nMissing Asset Check verifies asset paths referenced by scenes and configuration files. Click again to collapse the results.\nFavorites shows bookmarked files and folders. Right-click a file or folder to add it.\nRecent Visits lists recently visited files and folders. Click an entry to locate it.\nRefresh reloads the current folder.\nThumbnails switches between list and thumbnail views.\nClick a file row or card body to view its properties. Click the arrow on an animation file to list its clips.
+help.project-tools	内容搜索按文字查找文件内容，可按文件类型筛选。按 Ctrl+Shift+F 打开，按 Enter 搜索。\n缺失检查核对场景和配置引用的资产路径。再次点击可收起结果。\n收藏显示已收藏的文件和目录。右键文件或目录可以加入收藏。\n最近访问列出近期访问的文件和目录，点击条目可定位。\n刷新会重新读取当前目录。\n缩略图按钮在资产目录中切换列表和缩略卡片。\n点击文件行或卡片主体查看属性。点击动画文件上的箭头展开片段。	Content Search finds text in files and can filter by file type. Press Ctrl+Shift+F to open it and Enter to search.\nMissing Asset Check verifies asset paths referenced by scenes and configuration files. Click again to collapse the results.\nFavorites shows bookmarked files and folders. Right-click a file or folder to add it.\nRecent Visits lists recently visited files and folders. Click an entry to locate it.\nRefresh reloads the current folder.\nThe Thumbnails button switches between list and thumbnail views in asset folders.\nClick a file row or card body to view its properties. Click the arrow on an animation file to list its clips.
 label.vegetation-painting-scope	植被绘制范围	Vegetation Painting Scope
 label.current-mesh-current-layer	当前网格 · 当前作者层	Current Mesh · Current Layer
 label.across-meshes-painting-group	跨网格 · 绘制组	Across Meshes · Painting Group
@@ -1240,6 +1242,12 @@ project.files.requires_project	请先打开工程后浏览目录	Open a project 
 project.files.loading	正在读取工程目录…	Reading project files…
 project.files.empty	当前目录没有匹配文件	No matching files in this folder
 project.filter.trigger	筛选	Filter
+file.activation.trigger	点击 ▼	Click ▼
+file.activation.open_double	双击打开	Double-click to open
+file.activation.open_single	单击打开	Single-click to open
+file.activation.enter_double	双击进入	Double-click to enter
+file.activation.enter_single	单击进入	Single-click to enter
+file.activation.enter_hint	Enter 打开选中的条目	Press Enter to open the selection
 project.filter.all	全部	All
 project.filter.assets	资产	Assets
 project.filter.glb	GLB	GLB
@@ -1323,6 +1331,8 @@ asset.menu.add_favorite	收藏	Add to Favorites
 asset.menu.remove_favorite	取消收藏	Remove from Favorites
 scene.directory.count	场景 · 显示{visible}项 / 共{total}项{progress}	Scenes · Showing {visible} of {total}{progress}
 scene.directory.rebuilding	 · 整理中	 · Updating…
+toolbar.stop_launch.help	取消本次工程启动，保留未保存的草稿和历史。	Cancel the current project launch. Unsaved drafts and history are kept.
+toolbar.stopping_launch.help	正在等待本次工程启动及后台任务退出，未保存草稿和历史保留。	Waiting for the launch and its background tasks to exit. Unsaved drafts and history are kept.
 toolbar.stop_build.help	停止本次工程3D编译，保留当前视口模式、未保存草稿和历史。	Stop the current Project 3D build. The viewport mode, unsaved drafts, and history are kept.
 toolbar.stopping_build.help	正在等待本次编译及后台任务退出，未保存草稿和历史保留。	Waiting for the build and its background task to exit. Unsaved drafts and history are kept.
 mesh.selection.hint	在左侧场景树或视口选择网格，右侧查看属性。	Select a mesh in the Scene Tree or 3D Viewport to see its properties.

@@ -2,7 +2,9 @@
 
 use super::{components::*, messages::*, resources::*, types::*};
 use crate::{components::SceneEditorRoot, resources::{SceneEditorState, SceneEditorSettingsState}, workbench::WorkbenchFloatingPanels};
+use crate::ui::file_activation::opens_row;
 use bevy::{ecs::system::SystemParam, input::{mouse::{MouseWheel, MouseScrollUnit}}, input_focus::{InputFocus, FocusCause}, prelude::*, text::EditableText, ui::RelativeCursorPosition, window::PrimaryWindow};
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 
 #[derive(SystemParam)]
@@ -44,6 +46,7 @@ pub(super) fn track_pointer(
 #[derive(SystemParam)]
 pub(super) struct Controls<'w, 's> {
     reference: crate::ui::asset_preview::rigging::RigReferenceInput<'w>,
+    preferences: Option<Res<'w, ProjectInputSettings>>,
     floating: WorkbenchFloatingPanels<'w, 's>,
     window_roots: Query<'w, 's, &'static FileWindowRoot>,
     strips: Query<'w, 's, (), With<FileWindowStrip>>,
@@ -77,9 +80,13 @@ pub(super) fn control(
     mut title_click: Local<Option<(u64, f64)>>,
     browser: Option<Res<super::browser::BrowserSessions>>,
 ) {
-    let (wheel_lines, wheel_pixels) = wheels.read().fold((0., 0.), |(lines, pixels), wheel| match wheel.unit {
-        MouseScrollUnit::Line => (lines - wheel.y, pixels),
-        MouseScrollUnit::Pixel => (lines, pixels - wheel.y),
+    let settings = controls.preferences.as_deref();
+    let (wheel_lines, wheel_pixels) = wheels.read().fold((0., 0.), |(lines, pixels), wheel| {
+        let delta = editor_scroll_delta(settings, wheel.unit, wheel.y, 1.);
+        match wheel.unit {
+            MouseScrollUnit::Line => (lines + delta, pixels),
+            MouseScrollUnit::Pixel => (lines, pixels + delta),
+        }
     });
     let wheel_delta = wheel_lines * 3. + wheel_pixels / FILE_ROW_HEIGHT;
     if !gate.available() {
@@ -210,7 +217,7 @@ pub(super) fn control(
         } else {
             window.clamp_list_first((scroll.y / FILE_ROW_HEIGHT).round() as usize)
         };
-        window.thumbnail_wheel = 0.;
+        window.wheel_row_remainder = 0.;
         window.last_click = None;
     }
     if mouse.just_pressed(MouseButton::Right) {
@@ -266,7 +273,7 @@ pub(super) fn control(
                 if let Some(grid) = browser.as_ref().and_then(|browser| browser.thumbnail_grid(window)) {
                     grid.scroll(window, wheel_lines, wheel_pixels);
                 } else {
-                    window.first = window.clamp_list_first((window.first as f32 + wheel_delta).max(0.) as usize);
+                    window.scroll_rows(wheel_delta, 1, window.clamp_list_first(usize::MAX));
                 }
                 window.last_click = None;
             }
@@ -301,15 +308,14 @@ pub(super) fn control(
                 window.select_picker_entry(index);
                 focus.clear();
             }
-            if click.is_clicked() {
-                let double = window.last_click.as_ref().is_some_and(|(old, seconds)|
-                    old == &entry.path && time.elapsed_secs_f64() - seconds <= 0.4);
-                window.last_click = if double { None } else { Some((entry.path.clone(), time.elapsed_secs_f64())) };
-                if double && entry.directory { window.navigate(entry.path, true); }
+            if click.is_clicked() && opens_row(&mut window.last_click, (index, row.revision),
+                Some(time.elapsed_secs_f64()), entry.directory, None, click.is_modified()) && entry.directory {
+                window.navigate(entry.path, true);
             }
             continue;
         }
         if mouse.just_pressed(MouseButton::Left) {
+            if control || shift || alt { window.last_click = None; }
             if shift {
                 let anchor = window.anchor.unwrap_or(index);
                 let range = anchor.min(index)..anchor.max(index) + 1;
@@ -327,20 +333,20 @@ pub(super) fn control(
             }
             focus.clear();
         }
-        if click.is_clicked() && !state.drag.as_ref().is_some_and(|drag| drag.dragging) {
+        if click.is_clicked() {
+            let dragged = state.drag.as_ref().is_some_and(|drag| drag.dragging
+                || point.is_some_and(|point| point.distance(drag.origin) >= 5.));
             let window = state.active_mut(row.window).unwrap();
-            if !control && !shift {
-                window.selection.select(&window.entries, index..index + 1, false);
-                window.anchor = Some(index);
+            // 一次已开始的多选或拖放即使在释放帧松开修饰键，也不能触发打开或收窄选择。
+            if dragged || click.is_modified() {
+                window.last_click = None;
+                continue;
             }
-            let double = window.last_click.as_ref().is_some_and(|(old, seconds)| old == &entry.path && time.elapsed_secs_f64() - seconds <= 0.4);
-            window.last_click = if double { None } else { Some((entry.path.clone(), time.elapsed_secs_f64())) };
-            if double {
-                if entry.directory { window.navigate(entry.path, true); }
-                else if !browser.as_ref().and_then(|browser| browser.asset_path(row.window, index))
-                    .is_some_and(|path| controls.reference.select(path)) {
-                    open_files.write(OpenManagedFile { path: entry.path });
-                }
+            window.selection.select(&window.entries, index..index + 1, false);
+            window.anchor = Some(index);
+            if opens_row(&mut window.last_click, (index, row.revision), Some(time.elapsed_secs_f64()),
+                entry.directory, controls.preferences.as_deref(), false) {
+                activate_window_entry(window, index, browser.as_deref(), &mut controls.reference, &mut open_files);
             }
         }
     }
@@ -421,6 +427,13 @@ pub(super) fn control(
             if let Some((entity, ..)) = controls.inputs.iter().find(|(_, path, _, _)| path.is_some_and(|path| path.window == id)) { focus.set(entity, FocusCause::Navigated); }
         }
         if editing || ime_blocked { return; }
+        if !control && !shift && !alt && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter))
+            && state.gesture.is_none() && state.drag.is_none()
+            && let Some(window) = state.active_mut(id).filter(|window| !window.minimized && window.rows_ready() && !window.is_picker())
+            && let Some(index) = window.anchor.filter(|index| window.selection.len() == 1
+                && window.entries.get(*index).is_some_and(|entry| window.selection.contains(&entry.path))) {
+            activate_window_entry(window, index, browser.as_deref(), &mut controls.reference, &mut open_files);
+        }
         let action = if control && shift && keys.just_pressed(KeyCode::KeyN) { Some(FileAction::NewFolder) }
             else if control && keys.just_pressed(KeyCode::KeyN) { Some(FileAction::NewWindow) }
             else if control && keys.just_pressed(KeyCode::KeyC) { Some(FileAction::Copy) }
@@ -440,6 +453,22 @@ pub(super) fn control(
                 window.selection.select(&window.entries, 0..window.entries.len(), false);
             }
         }
+    }
+}
+
+fn activate_window_entry(
+    window: &mut FileWindow,
+    index: usize,
+    browser: Option<&super::browser::BrowserSessions>,
+    reference: &mut crate::ui::asset_preview::rigging::RigReferenceInput,
+    files: &mut MessageWriter<OpenManagedFile>,
+) {
+    let Some(entry) = window.entries.get(index) else { return; };
+    window.last_click = None;
+    if entry.directory {
+        window.navigate(entry.path.clone(), true);
+    } else if !browser.and_then(|browser| browser.asset_path(window.id, index)).is_some_and(|path| reference.select(path)) {
+        files.write(OpenManagedFile { path: entry.path.clone() });
     }
 }
 

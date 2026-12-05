@@ -8,6 +8,7 @@ pub(super) struct CapturedButton {
     pub parent: Option<Entity>,
     pub camera: Option<Entity>,
     pub generation: u64,
+    pub modified: bool,
 }
 
 #[derive(Resource, Default)]

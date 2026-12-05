@@ -42,6 +42,7 @@ pub(crate) struct EditorButtonInputGuard<'w> {
     preset_saves: PresetSaveCommands<'w>,
     sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<'w, crate::resources::SceneEditorLayoutState>>,
+    project_browser: Option<Res<'w, crate::ui::project_browser::ProjectBrowserState>>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
     standalone_play: crate::standalone::StandalonePlayRequest<'w>, // 与F12共用独立模式试玩入口，一体模式保持原关闭门。
 }
@@ -107,9 +108,10 @@ pub(crate) fn handle_editor_action_buttons(
         }
         if matches!(button.0, EditorAction::RefreshAssets | EditorAction::AssetFolderUp | EditorAction::AssetPreviousPage | EditorAction::AssetNextPage)
             && (input_guard.sidebar.as_ref().is_some_and(|sidebar| !sidebar.assets_browser_visible())
-                || input_guard.layout.as_ref().is_some_and(|layout| !layout.content_shown()))
+                || input_guard.layout.as_ref().is_some_and(|layout| !layout.content_shown())
+                || input_guard.project_browser.as_ref().is_some_and(|browser| !browser.assets_visible()))
         {
-            continue; // 左侧浏览器隐藏后丢弃目录按钮旧边沿，不影响右侧属性或其他全局命令。
+            continue; // 工程目录由文件目录系统接管同一个按钮，资产路径只消费当前资产目录的点击。
         }
         // 禁用组件是上一轮表现结果；业务必须读取本帧真实状态，防止刚阻塞或刚恢复时错发/漏发。
         if EditorActionAvailability::supports(button.0) {

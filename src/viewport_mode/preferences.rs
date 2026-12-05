@@ -1,11 +1,11 @@
-//! 工程的视口、构建、导出和场景树设置读写同一个 .feathrise/launch.json。
+//! 工程的视口、构建、导出、场景树和输入设置读写同一个 .feathrise/launch.json。
 //! 最多一个后台写入和一份最新选择；只有成功回执才能更新磁盘身份，失败保留最后有效文件。
 
 use super::{ViewportMode, ViewportModeState};
 use crate::user_preferences::{publish_checked, read_optional};
 use crate::{native_play::{ProjectBuildBackend, ProjectBuildFeatures}, project::{Project, ProjectContext}};
 use crate::project_export::types::ExportOptions;
-use feathrise_editor_core::{ProjectBuildProfile, ProjectLaunchSettings};
+use feathrise_editor_core::{ProjectBuildProfile, ProjectInputSettings, ProjectLaunchSettings, sanitize_wheel_scroll_multiplier};
 use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeSettings};
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
@@ -30,11 +30,19 @@ struct Stored {
     export: ExportOptions,
     #[serde(default, skip_serializing_if = "scene_tree_default")]
     scene_tree: SceneTreeSettings,
+    // 缺少输入设置的旧工程使用默认点击方式和 100% 滚轮步幅。
+    #[serde(default)]
+    input: ProjectInputSettings,
 }
 
 fn scene_tree_default(value: &SceneTreeSettings) -> bool { *value == SceneTreeSettings::default() }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+fn normalized_input(mut input: ProjectInputSettings) -> ProjectInputSettings {
+    input.wheel_scroll_multiplier = sanitize_wheel_scroll_multiplier(input.wheel_scroll_multiplier);
+    input
+}
+
+#[derive(Clone, Default, PartialEq)]
 struct Selection {
     mode: ViewportMode,
     profile: ProjectBuildProfile,
@@ -42,6 +50,7 @@ struct Selection {
     features: ProjectBuildFeatures,
     export: ExportOptions,
     scene_tree: SceneTreeSettings,
+    input: ProjectInputSettings,
 }
 
 struct Store {
@@ -68,6 +77,7 @@ impl Store {
             features: ProjectBuildFeatures::new(stored.default_features.unwrap_or(true), stored.features),
             export: stored.export,
             scene_tree: stored.scene_tree,
+            input: normalized_input(stored.input),
         };
         Ok(Some((selection, bytes)))
     }
@@ -103,6 +113,7 @@ impl Store {
             default_features: (!selection.features.default_enabled()).then_some(false),
             export: selection.export.clone(),
             scene_tree: selection.scene_tree,
+            input: selection.input,
         })
         .map_err(|error| error.to_string())?;
         bytes.push(b'\n');
@@ -128,7 +139,9 @@ struct State {
 }
 
 impl State {
-    fn capture(&mut self, selection: Selection) {
+    fn capture(&mut self, mut selection: Selection) {
+        // 比较规范化后的步幅，异常浮点值不会被误判为每帧都产生变化。
+        selection.input = normalized_input(selection.input);
         if self.current != selection {
             self.current = selection;
             self.revision = self.revision.wrapping_add(1).max(1);
@@ -231,6 +244,7 @@ pub(super) fn install(app: &mut App, project: &Project) -> Completion {
     .insert_resource(selection.backend)
     .insert_resource(selection.features)
     .insert_resource(selection.export.clone())
+    .insert_resource(selection.input)
     .init_resource::<ProjectLaunchSettings>()
     .init_resource::<SceneEditorSidebarState>()
     .insert_non_send(Runtime(Rc::clone(&state)))
@@ -248,11 +262,11 @@ pub(super) fn install(app: &mut App, project: &Project) -> Completion {
 fn capture_and_poll(mut mode: ResMut<ViewportModeState>, launch: Res<ProjectLaunchSettings>,
     backend: Res<ProjectBuildBackend>, features: Res<ProjectBuildFeatures>, runtime: NonSend<Runtime>,
     mut export: ResMut<ExportOptions>, export_state: Option<Res<crate::project_export::resources::ExportState>>,
-    sidebar: Res<SceneEditorSidebarState>) {
+    sidebar: Res<SceneEditorSidebarState>, input: Res<ProjectInputSettings>) {
     if let Some(export_state) = export_state { export.destination.clone_from(&export_state.destination); }
     let mut state = runtime.0.borrow_mut();
     state.capture(Selection { mode: mode.selected, profile: launch.profile, backend: *backend, features: features.clone(),
-        export: export.clone(), scene_tree: sidebar.scene_tree });
+        export: export.clone(), scene_tree: sidebar.scene_tree, input: *input });
     state.advance();
     if let Some(error) = state.error() {
         let message = format!("工程配置尚未保存：{error}");
@@ -274,6 +288,7 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
         backend: *world.resource::<ProjectBuildBackend>(),
         features: ProjectBuildFeatures::selected(world),
         scene_tree: world.resource::<SceneEditorSidebarState>().scene_tree,
+        input: *world.resource::<ProjectInputSettings>(),
         export: world.get_resource::<ExportOptions>().cloned().map(|mut options| {
             if let Some(export) = world.get_resource::<crate::project_export::resources::ExportState>() {
                 options.destination.clone_from(&export.destination);
@@ -387,6 +402,45 @@ mod tests {
         assert_eq!(reopened.selection.profile, ProjectBuildProfile::Debug);
         assert_eq!(reopened.selection.backend, ProjectBuildBackend::Native);
         assert_eq!(Store::for_project(&other.project).unwrap().selection.export, ExportOptions::default());
+        assert!(!other.project.root.join(".feathrise/launch.json").exists());
+    }
+
+    #[test]
+    fn project_input_autosaves_and_restores_per_project() {
+        let first = ProjectFixture::new();
+        let other = ProjectFixture::new();
+        let path = first.project.context.ensure_launch_settings_file().unwrap();
+        fs::write(&path, br#"{"format":1,"profile":"release"}"#).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+        let completion = install(&mut app, &first.project);
+        assert_eq!(*app.world().resource::<ProjectInputSettings>(), ProjectInputSettings::default());
+
+        // 仅改变滚轮步幅也应启动正常的后台保存。
+        let mut expected = ProjectInputSettings { wheel_scroll_multiplier: 2.0, ..default() };
+        app.insert_resource(expected);
+        app.update();
+        assert!(completion.0.borrow().job.is_some());
+        completion.finish().unwrap();
+
+        let mut reopened = App::new();
+        let completion = install(&mut reopened, &first.project);
+        assert_eq!(*reopened.world().resource::<ProjectInputSettings>(), expected);
+        assert_eq!(reopened.world().resource::<ProjectLaunchSettings>().profile, ProjectBuildProfile::Release);
+
+        // 最后一帧前的点击方式变更由关工程时的原异步收口捕获。
+        expected.file_activation.single_click_directories = true;
+        reopened.insert_resource(expected);
+        assert!(!ready_to_exit(reopened.world_mut(), false).unwrap());
+        completion.finish().unwrap();
+        assert!(ready_to_exit(reopened.world_mut(), false).unwrap());
+        assert_eq!(Store::for_project(&first.project).unwrap().selection.input, expected);
+
+        let mut other_app = App::new();
+        let completion = install(&mut other_app, &other.project);
+        assert_eq!(*other_app.world().resource::<ProjectInputSettings>(), ProjectInputSettings::default());
+        completion.finish().unwrap();
         assert!(!other.project.root.join(".feathrise/launch.json").exists());
     }
 

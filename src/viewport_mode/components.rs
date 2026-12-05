@@ -28,7 +28,7 @@ pub(super) struct LaunchBorderMounted;
 
 /// 仅标记停止阶段由宿主施加的禁用，结束后不能撤销其他功能原有的禁用资格。
 #[derive(Component)]
-pub(super) struct CompilationLaunchDisabled;
+pub(super) struct LaunchStopDisabled;
 
 /// 固定数量的重叠小段合成沿圆角边框移动的亮段，不生成逐帧实体或资产。
 #[derive(Component)]

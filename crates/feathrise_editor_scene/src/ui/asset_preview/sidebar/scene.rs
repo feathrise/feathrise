@@ -22,7 +22,7 @@ use crate::ui::sidebars::{
 use crate::ui::theme as colors;
 use crate::ui::asset_thumbnails::ViewModeButton;
 use crate::ui::project_browser::{
-    ProjectBrowserContent, ProjectBrowserView, asset_folder_path, parent_directory_row, refresh_button, toolbar_button,
+    ProjectBrowserContent, ProjectBrowserView, directory_toolbar, refresh_button, toolbar_button,
 };
 use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
 use super::super::{components::AssetPreviewWorkspaceAction, types::AssetPreviewAction};
@@ -142,13 +142,17 @@ pub(crate) fn assets_page(scenes: &feathrise_editor_documents_model::DocumentSce
             flex_grow: 1.0, flex_direction: FlexDirection::Column, row_gap: px(4), overflow: Overflow::clip() }
         Children [
             @crate::ui::project_browser::filter_toolbar()--
-            @assets_view(scenes)--
+            @file_tools()--
+            @directory_toolbar()--
+            @super::super::asset_search_panel(scenes)-- // 两种目录保留同一套搜索表单和访问记录面板。
+            @crate::ui::asset_shortcuts::panel()--
+            @assets_view()--
             @crate::ui::project_browser::files_panel()
         ]
     }
 }
 
-fn asset_tools() -> impl Scene {
+fn file_tools() -> impl Scene {
     const ICON_WIDTH: f32 = 22.0;
     const HELP: &str = concat!(
         "内容搜索按文字查找文件内容，可按文件类型筛选。按 Ctrl+Shift+F 打开，按 Enter 搜索。\n",
@@ -156,7 +160,7 @@ fn asset_tools() -> impl Scene {
         "收藏显示已收藏的文件和目录。右键文件或目录可以加入收藏。\n",
         "最近访问列出近期访问的文件和目录，点击条目可定位。\n",
         "刷新会重新读取当前目录。\n",
-        "缩略图可在列表和缩略卡片之间切换。\n",
+        "缩略图按钮在资产目录中切换列表和缩略卡片。\n",
         "点击文件行或卡片主体查看属性。点击动画文件上的箭头展开片段。",
     );
     bsn! {
@@ -169,7 +173,7 @@ fn asset_tools() -> impl Scene {
             @toolbar_button("icons/editor/tool_missing_assets.png", ICON_WIDTH)
                 ~{SearchAction::MissingAssets} ~{EditorTooltipTarget(TooltipAction::AssetMissingCheck)}--
             @crate::ui::asset_shortcuts::toolbar_buttons()--
-            @refresh_button(ProjectBrowserView::Assets, ICON_WIDTH)--
+            @refresh_button(ICON_WIDTH)--
             @toolbar_button("icons/editor/tree_image.png", ICON_WIDTH)
                 ViewModeButton ~{EditorTooltipTarget(TooltipAction::AssetThumbnails)}--
             @crate::ui::context_help::help_button("工程工具", HELP)
@@ -178,7 +182,7 @@ fn asset_tools() -> impl Scene {
 }
 
 /// 登记资产目录继续借用原行池与功能；离开目录只隐藏，不销毁任何选择或草稿。
-fn assets_view(scenes: &feathrise_editor_documents_model::DocumentScenes) -> impl Scene + use<> {
+fn assets_view() -> impl Scene {
     bsn! {
         ProjectBrowserContent(ProjectBrowserView::Assets)
         SceneEditorLeftPanelScroll RelativeCursorPosition::default() ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
@@ -186,18 +190,12 @@ fn assets_view(scenes: &feathrise_editor_documents_model::DocumentScenes) -> imp
             min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
             padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
         Children [
-            @asset_tools()--
-            @asset_folder_path()--
-            @super::super::asset_search_panel(scenes)-- // 固定跨文件搜索表单随资产页迁移，保留只读定位和替换入口。
-            @crate::ui::asset_shortcuts::panel()--
-
                 SceneEditorAssetListTitle Text("工程 · 等待目录") @feathrise_editor_ui::localization::label_scene("工程 · 等待目录") ~{FocusPolicy::Pass}
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
                 TextLayout { linebreak: LineBreak::AnyCharacter } TextColor(colors::TEXT_MUTED)
                 Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
             --
             @field(SidebarField::DirectoryFeedback, "等待目录同步")--
-            @parent_directory_row(ProjectBrowserView::Assets)--
 
                 SceneEditorAssetList
                 Node { display: Display::None, width: percent(100), min_width: px(0), height: px(0),

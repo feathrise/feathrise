@@ -223,17 +223,8 @@ impl ThumbnailGrid {
     }
 
     pub fn scroll(self, window: &mut FileWindow, lines: f32, pixels: f32) {
-        // 滚轮每刻度一行，触控板的小幅像素滚动累计到整行再重排。
-        let delta = window.thumbnail_wheel + lines + pixels / Self::ROW_PITCH;
-        if !delta.is_finite() { return; }
-        let last_row = self.last_row(window.entries.len());
-        let row = (window.first / self.columns).saturating_add_signed(delta as isize).min(last_row);
-        window.first = row * self.columns;
-        window.thumbnail_wheel = if (row == 0 && delta < 0.) || (row == last_row && delta > 0.) {
-            0.
-        } else {
-            delta.fract()
-        };
+        // 100% 时一档滚一行。触控板像素按卡片行距换算后共用整行累计。
+        window.scroll_rows(lines + pixels / Self::ROW_PITCH, self.columns, self.last_row(window.entries.len()));
     }
 }
 
