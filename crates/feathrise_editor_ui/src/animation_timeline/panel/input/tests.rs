@@ -20,12 +20,17 @@ struct Fixture {
     app: App,
     window: Entity,
     roots: [Entity; 2],
+    hosts: [Host; 2],
 }
 
 const HOSTS: [Host; 2] = [Host::Scene, Host::Glb];
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_hosts(HOSTS)
+    }
+
+    fn for_hosts(hosts: [Host; 2]) -> Self {
         let mut app = App::new();
         app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
             .add_message::<PointerInput>().add_message::<PanelInput>()
@@ -36,8 +41,8 @@ impl Fixture {
         let window = app.world_mut().spawn((Window { focused: true, ..default() }, PrimaryWindow)).id();
         let camera = app.world_mut().spawn((Camera::default(), RenderTarget::Window(WindowRef::Entity(window)))).id();
         let mut stack = Vec::new();
-        let roots = HOSTS.map(|host| {
-            let index = usize::from(host == Host::Glb);
+        let roots = std::array::from_fn(|index| {
+            let host = hosts[index];
             let identity = Some(index as u64 + 1);
             let rows = [(RowId::Group(0), None), (RowId::Track(0), Some(&[0.5, 1.0][..])),
                 (RowId::Track(1), Some(&[0.75][..]))].map(|(id, keys)| PanelRow {
@@ -61,7 +66,7 @@ impl Fixture {
         });
         app.insert_resource(UiStack { partition: vec![0..stack.len()], uinodes: stack });
         app.update(); // 由 Bevy 传播真实的目标相机。
-        Self { app, window, roots }
+        Self { app, window, roots, hosts }
     }
 
     fn event(&mut self, index: usize, x: f32, y: f32, action: PointerAction) {
@@ -78,10 +83,32 @@ impl Fixture {
         self.app.world_mut().resource_mut::<TimelineDockPointer>().owned_this_frame = false;
         self.app.update();
         self.app.world_mut().resource_mut::<Messages<PanelInput>>().drain().map(|msg| {
-            assert_eq!((msg.host, msg.identity), (HOSTS[index], index as u64 + 1));
+            assert_eq!((msg.host, msg.identity), (self.hosts[index], index as u64 + 1));
             msg.command
         }).collect()
     }
+}
+
+#[test]
+fn cinematic_keeps_fractional_seconds_and_cancels_uncommitted_preview() {
+    let mut f = Fixture::for_hosts([Host::Cinematic, Host::Glb]);
+    f.press(0, 50.0, 72.0);
+    f.movement(0, 75.5, 72.0);
+    let events = f.update(0);
+    assert!(matches!(events.as_slice(), [
+        Command::PickKey { index: 0, .. }, Command::PreviewMove(Some(delta))
+    ] if (*delta - 0.255).abs() < 0.0001));
+
+    f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+    f.release(0, 90.0, 72.0);
+    assert_eq!(f.update(0), [Command::PreviewMove(None)]);
+    assert!(!f.app.world().get::<DragPreview>(f.roots[0]).unwrap().holding);
+
+    let mut f = Fixture::for_hosts([Host::Cinematic, Host::Glb]);
+    f.press(0, 23.5, 72.0);
+    f.release(0, 23.5, 72.0);
+    assert!(matches!(f.update(0).as_slice(), [Command::Seek(start), Command::Seek(end)]
+        if (*start - 0.235).abs() < 0.0001 && start == end));
 }
 
 #[test]

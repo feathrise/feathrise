@@ -64,6 +64,17 @@ pub(crate) fn prepare_workspace_fixture(root: &Path, label: &str) -> Result<(), 
     fixture::prepare(root, label)
 }
 
+pub(crate) fn prepare_cinematic_workspace_fixture(root: &Path, label: &str) -> Result<String, String> {
+    fixture::prepare(root, label)?;
+    let assets = root.join("assets");
+    let mut placements = fixture::read_sample_placements(&assets)?;
+    let (bytes, clip) = feathrise_editor_scene::standalone::seed_cinematic_animation(
+        &mut placements, fixture::MODEL_SURFACE_SOURCE,
+    )?;
+    fixture::write_sample_scene_glb(&assets, &placements, Some(&bytes))?;
+    Ok(clip)
+}
+
 /// 调用方先核验夹具归属。需要 DX 的专项用工程共享配置声明前提。
 #[cfg(windows)]
 pub(crate) fn seed_dx_launch_for_fixture(project: &crate::project::Project) -> Result<(), String> {

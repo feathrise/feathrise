@@ -206,7 +206,7 @@ pub fn key_marker() -> impl Scene {
             justify_content: JustifyContent::Center }
         BackgroundColor(Color::NONE)
         Children [
-            Text("◆") ~{FocusPolicy::Pass}
+            Text("◆") TextLayout::no_wrap() ~{FocusPolicy::Pass}
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
                 font_size: px(metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_VALUE)

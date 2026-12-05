@@ -5,14 +5,14 @@ use feathrise_scene::{SceneMotionMaterialOverrides, ScenePlacementInstance};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord};
 use crate::{
     authoring::{EditorAuthoringSession, placement_pose::placement_rotation, scene_motion::{SceneMotionCollider, SceneMotionPlayback, SceneMotionTrack}},
-    resources::SceneEditorState,
+    components::SceneEditorCamera, resources::SceneEditorState,
     ui::placement_water::PlacementInstanceIndex,
     viewport::SelectedPlacementViewportState,
 };
 use super::{Context, SceneAnimationFramePose, Target, Workbench};
 
 #[derive(Clone, Copy)]
-pub(super) struct PreviewPose {
+pub(in crate::ui) struct PreviewPose {
     pub(super) entity: Entity,
     parent: Option<Entity>,
     source: Transform,
@@ -20,13 +20,21 @@ pub(super) struct PreviewPose {
     material: bool,
 }
 
-type Roots<'w, 's> = Query<'w, 's, (
+pub(in crate::ui) type Roots<'w, 's> = Query<'w, 's, (
     &'static ScenePlacementInstance, &'static mut Transform, Option<&'static ChildOf>,
-    &'static InheritedVisibility,
-)>;
+    Option<&'static InheritedVisibility>,
+), Without<SceneEditorCamera>>;
 
 impl PreviewPose {
-    fn restore(self, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides) {
+    pub(in crate::ui) fn absolute(
+        entity: Entity, mut transform: Mut<Transform>, parent: Option<&ChildOf>, applied: Transform,
+    ) -> Self {
+        let source = *transform;
+        transform.set_if_neq(applied);
+        Self { entity, parent: parent.map(ChildOf::parent), source, applied, material: false }
+    }
+
+    pub(in crate::ui) fn restore(self, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides) {
         if self.material { materials.apply(self.entity, default()); }
         if let Ok((_, mut transform, parent, _)) = roots.get_mut(self.entity)
             && parent.map(ChildOf::parent) == self.parent
@@ -80,7 +88,7 @@ pub(super) fn initial_collision(
     Some(Some(SceneMotionCollider { center: center.to_array(), half_extents: half_extents.to_array() }))
 }
 
-fn sample(track: Option<&SceneMotionTrack>, seconds: f64, record: &ScenePlacementRecord) -> SceneAnimationFramePose {
+pub(in crate::ui) fn sample(track: Option<&SceneMotionTrack>, seconds: f64, record: &ScenePlacementRecord) -> SceneAnimationFramePose {
     let base = SceneAnimationFramePose::base(record);
     let Some(track) = track else { return base; };
     let (translation, rotation_degrees, scale) = track.sample(seconds, base.translation, base.rotation_degrees, base.scale);
@@ -91,20 +99,25 @@ fn sample(track: Option<&SceneMotionTrack>, seconds: f64, record: &ScenePlacemen
     }
 }
 
-fn publish(
-    record: &ScenePlacementRecord, scene: &SceneId, pose: SceneAnimationFramePose,
-    session: &EditorAuthoringSession, index: &PlacementInstanceIndex, roots: &mut Roots,
-    state: &mut Workbench, materials: &mut SceneMotionMaterialOverrides,
-) -> Option<PreviewPose> {
-    let root = session.placement_previews.get(&record.id).copied().into_iter()
+pub(in crate::ui) fn root_for(
+    record: &ScenePlacementRecord, scene: &SceneId, session: &EditorAuthoringSession,
+    index: &PlacementInstanceIndex, roots: &Roots,
+) -> Option<Entity> {
+    session.placement_previews.get(&record.id).copied().into_iter()
         .chain(index.roots_for(scene, &record.id).iter().copied()).find(|&entity| roots.get(entity).is_ok_and(
             |(instance, _, _, inherited)| instance.is_active() && instance.scene_id() == scene
-                && instance.id() == record.id && inherited.get()))?;
+                && instance.id() == record.id && inherited.is_none_or(|visible| visible.get())))
+}
+
+/// 场景动画工作台和演出试播共用摆放姿态与材质的写入。原父节点保持不变。
+pub(in crate::ui) fn publish_animation(
+    record: &ScenePlacementRecord, pose: SceneAnimationFramePose, root: Entity,
+    previous: Option<PreviewPose>, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides,
+) -> Option<PreviewPose> {
     let (_, mut transform, parent, _) = roots.get_mut(root).ok()?;
     let parent = parent.map(ChildOf::parent);
-    let previous = state.previews.remove(&root).filter(|pose| pose.parent == parent);
     let mut source = *transform;
-    if let Some(previous) = previous {
+    if let Some(previous) = previous.filter(|pose| pose.parent == parent) {
         if source.translation == previous.applied.translation { source.translation = previous.source.translation; }
         if source.rotation == previous.applied.rotation { source.rotation = previous.source.rotation; }
         if source.scale == previous.applied.scale { source.scale = previous.source.scale; }
@@ -117,16 +130,26 @@ fn publish(
         scale: source.scale * (Vec3::from_array(pose.scale) / Vec3::from_array(base.scale)),
     };
     if !applied.translation.is_finite() || !applied.rotation.is_finite() || !applied.scale.is_finite() {
-        if let Some(previous) = previous { state.previews.insert(root, previous); }
         return None;
     }
     if transform.translation != applied.translation { transform.translation = applied.translation; }
     if transform.rotation != applied.rotation { transform.rotation = applied.rotation; }
     if transform.scale != applied.scale { transform.scale = applied.scale; }
     materials.apply(root, pose.material);
-    let pose = PreviewPose { entity: root, parent, source, applied, material: !pose.material.is_empty() };
-    state.current_previews.insert(root, pose);
-    Some(pose)
+    Some(PreviewPose { entity: root, parent, source, applied, material: !pose.material.is_empty() })
+}
+
+fn publish(
+    record: &ScenePlacementRecord, scene: &SceneId, pose: SceneAnimationFramePose,
+    session: &EditorAuthoringSession, index: &PlacementInstanceIndex, roots: &mut Roots,
+    state: &mut Workbench, materials: &mut SceneMotionMaterialOverrides,
+) -> Option<PreviewPose> {
+    let root = root_for(record, scene, session, index, roots)?;
+    let previous = state.previews.get(&root).copied();
+    let applied = publish_animation(record, pose, root, previous, roots, materials)?;
+    state.previews.remove(&root);
+    state.current_previews.insert(root, applied);
+    Some(applied)
 }
 
 pub(super) fn apply(

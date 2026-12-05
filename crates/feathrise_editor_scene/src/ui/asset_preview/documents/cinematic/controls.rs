@@ -1,8 +1,8 @@
 //! 原生表单、轨道选区与任意时间试播。每次确认只产生一笔异步文档历史。
 use super::{model::*, view::*, *};
-use bevy::{input_focus::InputFocus, text::EditableText, ui::RelativeCursorPosition};
+use bevy::{input_focus::InputFocus, text::EditableText};
 use feathrise_cinematic::{CameraKey, Pose};
-use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+use feathrise_editor_ui::EditorButtonClick;
 pub(super) fn control_pose(t: &Transform) -> Pose {
     Pose {
         translation: t.translation.to_array(),
@@ -68,7 +68,6 @@ pub(super) fn input(
     mut docs: ResMut<DocumentState>,
     mut focus: ResMut<InputFocus>,
     actions: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
-    markers: Query<(&MarkerWidget, &EditorButtonClick), Changed<EditorButtonClick>>,
     vp: Option<Res<crate::resources::SceneEditorViewportState>>,
     authoring: Option<Res<crate::authoring::EditorAuthoringSession>>,
     camera: Query<(&Transform, &Projection)>,
@@ -96,27 +95,6 @@ pub(super) fn input(
     if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) {
         return;
     }
-    if let Some((m, _)) = markers.iter().find(|(_, c)| c.is_clicked())
-        && let Some(item) = s
-            .timeline
-            .as_ref()
-            .and_then(|t| t.lanes[m.lane.index()].get(m.index))
-            .map(|m| m.item)
-    {
-        sidebar.reveal_cinematic_properties();
-        if s.pending_text || s.busy() || s.has_form_edits() && s.draft.selection != Some(item) {
-            s.notice = FORM_NOTICE.into();
-            return;
-        }
-        if s.has_form_edits() {
-            let at = s.timeline.as_ref().unwrap().lanes[m.lane.index()][m.index].at;
-            s.seek(at);
-            return;
-        }
-        s.select(m.lane, Some(item));
-        s.draft.selected_marker = m.index;
-        return;
-    }
     let Some(a) = action else {
         return;
     };
@@ -124,13 +102,12 @@ pub(super) fn input(
         s.notice = "请先确认当前输入再操作".into();
         return;
     }
-    if matches!(a, Action::Settings | Action::Lane(_) | Action::Previous | Action::Next | Action::UseSelection) {
+    if matches!(a, Action::Settings | Action::UseSelection) {
         sidebar.reveal_cinematic_properties();
     }
     focus.clear();
     let result = (|| -> Result<(), String> {
-        if s.has_form_edits() && matches!(a, Action::Lane(_) | Action::Settings | Action::Export
-            | Action::Remove | Action::Previous | Action::Next)
+        if s.has_form_edits() && matches!(a, Action::Settings | Action::Export | Action::Remove)
         {
             return Err(FORM_NOTICE.into());
         }
@@ -142,15 +119,6 @@ pub(super) fn input(
             return Err("演出编辑正在处理，请稍候".into());
         }
         match a {
-            Action::Lane(l) => s.select(l, None),
-            Action::Play => {
-                // 构图时的播放头可能停在刚编辑的末个镜头。开始试播从头播放，已试播的帧则原地继续。
-                if !s.playing && (!s.previewing || s.cursor >= t.film.duration) {
-                    s.cursor = 0.;
-                }
-                s.playing = !s.playing;
-                s.previewing = true;
-            }
             Action::PreviewFrame => {
                 s.playing = false;
                 s.previewing = true;
@@ -186,6 +154,11 @@ pub(super) fn input(
             }
             Action::Settings => show_settings(&mut s, &t),
             Action::Discard if s.draft.settings => show_settings(&mut s, &t),
+            Action::Discard if s.draft.lane == Lane::Animation && s.draft.selection.is_none() => {
+                s.draft.form = s.draft.baseline.clone();
+                s.refresh();
+                s.notice.clear();
+            }
             Action::Discard => {
                 let (lane, item, marker, cursor) = (s.draft.lane, s.draft.selection, s.draft.selected_marker, s.cursor);
                 s.select(lane, item);
@@ -219,6 +192,10 @@ pub(super) fn input(
                 s.draft.form.wait = !s.draft.form.wait;
                 s.refresh();
             }
+            Action::SceneAnimationAction(action) => {
+                s.draft.form.scene_action = action;
+                s.refresh();
+            }
             Action::Policy(action) => {
                 if s.draft.settings {
                     s.draft.policy.act(action);
@@ -236,31 +213,6 @@ pub(super) fn input(
                 };
                 s.refresh();
             }
-            Action::Previous | Action::Next => {
-                let lane = s.draft.lane;
-                let data = &t.lanes[lane.index()];
-                if data.is_empty() {
-                    return Err("此轨道还没有内容".into());
-                }
-                let i = if let Some(i) = s
-                    .draft.selection
-                    .map(|_| s.draft.selected_marker)
-                    .filter(|i| *i < data.len())
-                {
-                    if a == Action::Next {
-                        (i + 1) % data.len()
-                    } else {
-                        (i + data.len() - 1) % data.len()
-                    }
-                } else if a == Action::Next {
-                    data.partition_point(|m| m.at < s.cursor)
-                        .min(data.len() - 1)
-                } else {
-                    data.partition_point(|m| m.at <= s.cursor).saturating_sub(1)
-                };
-                s.select(lane, Some(data[i].item));
-                s.draft.selected_marker = i;
-            }
             Action::UseSelection => {
                 s.draft.form.target = selected
                     .as_ref()
@@ -271,6 +223,9 @@ pub(super) fn input(
             Action::New | Action::Replace | Action::Capture => {
                 let draft = &s.draft;
                 let mut form = draft.form.clone();
+                if draft.lane == Lane::Animation {
+                    scene_animation::check_binding(authoring.as_deref(), &t.film, &form)?;
+                }
                 let baseline = &draft.baseline;
                 let pose_edited = form.position != baseline.position
                     || form.rotation != baseline.rotation
@@ -326,7 +281,7 @@ pub(super) fn input(
                 let item = s.draft.selection.ok_or("请先选定要删除的标记")?;
                 start(&mut s, &docs, Some(Edit::Remove(item)))?;
             }
-            Action::PickClip | Action::Close => {}
+            Action::PickClip | Action::PickSceneAnimation | Action::Close => {}
         };
         Ok(())
     })();
@@ -377,39 +332,4 @@ pub(super) fn picker(
             target,
         });
     }
-}
-pub(super) fn seek(
-    mut s: ResMut<Studio>,
-    docs: Res<DocumentState>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    rows: Query<(Entity, &LaneWidget, &UiInteraction, &RelativeCursorPosition)>,
-    mut drag: Local<Option<Entity>>,
-    mut sidebar: ResMut<SceneEditorSidebarState>,
-) {
-    if s.drag_preview.is_some() || active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref())
-        || !mouse.pressed(MouseButton::Left)
-    {
-        *drag = None;
-        return;
-    }
-    if drag.is_none() && mouse.just_pressed(MouseButton::Left) {
-        *drag = rows
-            .iter()
-            .find(|(_, _, input, pos)| **input == UiInteraction::Pressed && pos.cursor_over())
-            .map(|r| r.0);
-    }
-    let Some(entity) = *drag else { return };
-    let Ok((_, lane, _, pos)) = rows.get(entity) else {
-        return;
-    };
-    let Some(normal) = pos.normalized else { return };
-    let Some(t) = &s.timeline else { return };
-    let at = feathrise_editor_ui::animation_timeline::cursor_time(0., t.film.duration, normal.x);
-    if let Some(l) = lane.0
-        && s.draft.lane != l && !s.has_form_edits() && !s.pending_text && !s.busy()
-    {
-        s.select(l, None);
-        sidebar.reveal_cinematic_properties();
-    }
-    s.seek(at);
 }

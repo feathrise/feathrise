@@ -8,6 +8,8 @@ use view::{Action as UiAction, Field as UiField};
 
 enum Step {
     Action(UiAction),
+    SelectLane(Lane),
+    PreviousKey,
     Field(UiField, &'static str),
     Capture,
     Applied,
@@ -67,17 +69,18 @@ const STEPS: &[Step] = &[
     Applied,
     Save,
     Saved,
-    Action(UiAction::Lane(Lane::Dialogue)),
+    SelectLane(Lane::Dialogue),
     Field(UiField::At, "0"),
     Action(UiAction::Go),
     Action(UiAction::Discard),
-    Action(UiAction::Previous),
+    PreviousKey,
     Action(UiAction::Wait),
     Action(UiAction::Replace),
     Save,
     Saved,
     Complete,
 ];
+pub(super) const END: usize = POLICY_START + STEPS.len();
 
 pub(super) fn check_policy(film: &feathrise_cinematic::Cinematic) -> Result<(), String> {
     let expected = json!({
@@ -111,6 +114,8 @@ pub(super) fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, St
     };
     match step {
         Action(a) => Ok(action(world, r, w, *a)),
+        SelectLane(lane) => Ok(select_lane(world, r, w, *lane)),
+        PreviousKey => Ok(panel_action(world, r, w, timeline_panel::Action::PreviousKey)),
         Field(field, value) => {
             let Some(entity) = visible(world, |f: &view::Field| f == field) else {
                 return Ok(false);
@@ -147,8 +152,7 @@ pub(super) fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, St
             if !film.dialogue[0].wait {
                 return Err("字幕等待控件未写入演出".into());
             }
-            finish(world, r, None);
-            Ok(false)
+            Ok(true)
         }
     }
 }

@@ -51,6 +51,27 @@ impl SceneClip {
     }
 }
 
+/// 剧情演出按稳定 ID 复用最后一次落盘的姿态轨道。未保存的动画改动继续在动画面板独立编辑。
+#[derive(Clone)]
+struct SavedCinematicClip {
+    id: String,
+    name: String,
+    timing: SceneMotionTiming,
+    tracks: Tracks,
+}
+
+fn saved_cinematic_clips(clips: &[SceneClip]) -> Arc<Vec<SavedCinematicClip>> {
+    let mut playable: Vec<_> = clips.iter().filter(|clip| !clip.tracks.is_empty())
+        .map(|clip| SavedCinematicClip {
+            id: clip.id.clone(),
+            name: clip.name.clone(),
+            timing: clip.timing,
+            tracks: clip.tracks.clone(),
+        }).collect();
+    playable.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    Arc::new(playable)
+}
+
 /// 历史共享轨道，不复制整份 GLB；插入和删除保留目录位置。
 #[derive(Clone)]
 pub struct SceneMotionClipChange {
@@ -69,6 +90,7 @@ pub(crate) struct SceneMotionDocument {
     file: Option<Arc<MainFile>>,
     /// 已读取的文件提供索引和再绑定依据，删除草稿仍须移除对应的原片段。
     original: Arc<BTreeMap<String, EditableClip>>,
+    saved_cinematic_clips: Arc<Vec<SavedCinematicClip>>,
     has_saved_animation: bool,
     available: bool,
     pub(crate) dirty: bool,
@@ -180,6 +202,7 @@ impl SceneMotionDocument {
         let directory = ClipDirectory::from_file(&file, &original, &clips);
         let has_saved_animation = !editable_slots.is_empty() || directory.foreign_count() != 0
             || clips.iter().any(|clip| !clip.tracks.is_empty());
+        let saved_cinematic_clips = saved_cinematic_clips(&clips);
         Ok(Self {
             source: Arc::new(()),
             clips,
@@ -187,6 +210,7 @@ impl SceneMotionDocument {
             file: Some(file),
             directory,
             original: Arc::new(original),
+            saved_cinematic_clips,
             has_saved_animation,
             available: true,
             dirty: false,
@@ -253,6 +277,29 @@ impl SceneMotionDocument {
         self.clips
             .iter()
             .map(|clip| (clip.id.as_str(), clip.name.as_str()))
+    }
+
+    pub(crate) fn cinematic_clip_count(&self) -> usize {
+        self.saved_cinematic_clips.len()
+    }
+
+    pub(crate) fn cinematic_clip_at(&self, index: usize) -> Option<(&str, &str)> {
+        let clip = self.saved_cinematic_clips.get(index)?;
+        Some((&clip.id, &clip.name))
+    }
+
+    fn saved_cinematic_clip(&self, id: &str) -> Option<&SavedCinematicClip> {
+        let index = self.saved_cinematic_clips.binary_search_by(|clip| clip.id.as_str().cmp(id)).ok()?;
+        self.saved_cinematic_clips.get(index)
+    }
+
+    pub(crate) fn cinematic_clip_name(&self, id: &str) -> Option<&str> {
+        self.saved_cinematic_clip(id).map(|clip| clip.name.as_str())
+    }
+
+    pub(crate) fn cinematic_clip(&self, id: &str) -> Option<(SceneMotionTiming, &[Arc<SceneMotionTrack>])> {
+        let clip = self.saved_cinematic_clip(id)?;
+        Some((clip.timing, clip.tracks.as_slice()))
     }
     fn index(&self, id: &str) -> Option<usize> {
         self.clips.iter().position(|clip| clip.id == id)
@@ -718,6 +765,7 @@ impl SceneMotionDocument {
         let file = MainFile::new(MountedFile::from_bytes(path, &bytes)?, &nodes);
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.file = Some(file);
+        saved.saved_cinematic_clips = saved_cinematic_clips(&saved.clips);
         Ok((bytes, saved))
     }
 

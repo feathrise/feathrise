@@ -30,7 +30,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         &work.join(".cinematic-author-fixture"),
         b"cinematic-author-v1",
     )?;
-    crate::native_validation::prepare_workspace_fixture(&root, &name)?;
+    let clip = crate::native_validation::prepare_cinematic_workspace_fixture(&root, &name)?;
     let tree_probe = root.join("assets/scenes/M1-EMPTY/场景切换验收.cinematic.json");
     let probe = feathrise_cinematic::Cinematic::new("scene_tree_scope_probe", "场景切换验收");
     write_new(&tree_probe, &serde_json::to_vec(&probe).map_err(|e| e.to_string())?)?;
@@ -85,6 +85,15 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         }
         let bytes = fs::read(&asset).map_err(|e| e.to_string())?;
         let f = feathrise_cinematic::Cinematic::from_slice(&bytes).map_err(|e| e.to_string())?;
+        use feathrise_cinematic::SceneAnimationAction::{Play, Pause, Resume};
+        if window["scene_animation_verified"] != true
+            || !matches!(f.scene_animations.as_slice(), [track] if track.clip_id == clip
+                && track.instance.is_none() && track.cues.len() == 3
+                && track.cues.iter().zip([(0.5, Play), (1.25, Pause), (2.5, Resume)])
+                    .all(|(cue, (time, action))| cue.time == time && cue.action == action))
+        {
+            return Err("独立回读的场景动画片段或播放、暂停、继续时刻不符".into());
+        }
         let actor = f.actors.first().filter(|t| {
             t.target == "guard_point#0"
                 && t.keys.len() == 1
@@ -108,7 +117,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             || f.dialogue[1].yarn.as_deref() != Some("GuardDelivery")
             || !f.dialogue[0].wait
         {
-            return Err("独立回读的四轨属性与实际作者输入不一致".into());
+            return Err("独立回读的演出轨道属性与实际作者输入不一致".into());
         }
         let policy = json!({"repeat":f.repeat,"conditions":f.conditions,"on_finish":f.on_finish});
         if policy != json!({
@@ -147,7 +156,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         if !image.starts_with(b"\x89PNG\r\n\x1a\n")
             || window["screenshot"]["sha256"] != sha256(&image)
         {
-            return Err("四轨窗口截图校验不符".into());
+            return Err("演出时间轴窗口截图校验不符".into());
         }
         proof["asset_id"] = json!(f.id);
         proof["asset_sha256"] = json!(sha256(&bytes));

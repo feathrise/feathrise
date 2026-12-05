@@ -1,8 +1,8 @@
-//! 场景底部四轨时间轴和右栏属性。关键帧沿用公共时间轴的取时与绘制组件。
+//! 剧情演出停靠在场景底部，时间轴复用公共面板，属性位于原右栏。
 use super::{model::*, *};
 use bevy::{
     prelude::*,
-    text::{EditableText, LineHeight},
+    text::{EditableText, FontSourceTemplate, LineHeight},
     ui::{FocusPolicy, RelativeCursorPosition},
 };
 use feathrise_editor_ui::{InteractionButton, animation_timeline as axis, colors as c};
@@ -20,33 +20,17 @@ pub(super) struct PropertyTitle;
 pub(super) struct PropertiesBody;
 #[derive(Component)]
 pub(crate) struct Subtitle;
-#[derive(Component)]
+#[derive(Component, Clone, Copy, Default)]
 pub(super) struct Status;
-#[derive(Component)]
+#[derive(Component, Clone, Copy, Default)]
 pub(super) struct Clock;
-#[derive(Component)]
-pub(super) struct Tick(usize);
-#[derive(Component)]
-pub(super) struct MarkerCaption;
-#[derive(Component)]
-pub(super) struct LaneWidget(pub Option<Lane>);
-#[derive(Component)]
-pub(super) struct Playhead;
-#[derive(Component)]
-pub(super) struct MarkerWidget {
-    pub lane: Lane,
-    pub index: usize,
-    pub slot: usize,
-}
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
-    Play,
     PreviewFrame,
     Stop,
     Export,
     Close,
     Settings,
-    Lane(Lane),
     New,
     Replace,
     Remove,
@@ -55,8 +39,6 @@ pub(super) enum Action {
     Clip,
     Subtitle,
     Yarn,
-    Previous,
-    Next,
     Smooth,
     Wait,
     ControlCamera,
@@ -65,6 +47,8 @@ pub(super) enum Action {
     Discard,
     UseSelection,
     PickClip,
+    PickSceneAnimation,
+    SceneAnimationAction(feathrise_cinematic::SceneAnimationAction),
     Go,
     Policy(super::policy::Action),
 }
@@ -96,7 +80,7 @@ const FIELDS: [Field; 9] = [
 pub(super) struct FieldRow(pub Field);
 #[derive(Component)]
 pub(super) struct Label(Field);
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub(super) struct OptionLabel(pub(super) Action);
 pub(super) fn font(h: &Handle<Font>, size: f32) -> TextFont {
     TextFont {
@@ -117,29 +101,23 @@ pub(super) fn row() -> Node {
         ..default()
     }
 }
-pub(super) fn button(p: &mut ChildSpawnerCommands, h: &Handle<Font>, label: &str, action: Action) {
-    p.spawn((
-        InteractionButton,
-        action,
-        FocusPolicy::Block,
-        Node {
-            height: px(22),
-            align_items: AlignItems::Center,
-            padding: UiRect::horizontal(px(5)),
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(3)),
-            ..default()
-        },
-        BackgroundColor(c::SLOT_BG),
-        BorderColor::all(c::COPPER_BORDER_WEAK),
-    ))
-    .with_child((
-        OptionLabel(action),
-        Text::new(label),
-        font(h, 11.),
-        TextColor(c::TEXT_PRIMARY),
-        Pickable::IGNORE,
-    ));
+fn timeline_font(size: f32) -> impl Scene {
+    bsn! { TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
+        font_size: px(size) } }
+}
+
+fn action_button(label: &str, action: Action) -> impl Scene + use<> {
+    let caption = Text::new(label);
+    bsn! { InteractionButton ~{action} ~{FocusPolicy::Block}
+        Node { height: px(22), align_items: AlignItems::Center, padding: UiRect::horizontal(px(5)),
+            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(c::SLOT_BG) BorderColor::all(c::COPPER_BORDER_WEAK)
+        Children [~{OptionLabel(action)} ~{caption} @timeline_font(11.) TextColor(c::TEXT_PRIMARY) Pickable::IGNORE] }
+}
+
+pub(super) fn button(p: &mut ChildSpawnerCommands, _font: &Handle<Font>, label: &str, action: Action) {
+    let parent = p.target_entity();
+    p.commands().spawn_scene(action_button(label, action)).insert(ChildOf(parent));
 }
 pub(super) fn field(p: &mut ChildSpawnerCommands, h: &Handle<Font>, kind: Field) {
     p.spawn((FieldRow(kind), row())).with_children(|r| {
@@ -188,10 +166,8 @@ pub(crate) fn dock() -> impl Scene {
         Panel @axis::dock() Children [
             Splitter @axis::dock_splitter()--
             @axis::dock_body() Children [
-                TimelineHost ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
-                Node { width: percent(100), min_width: px(0), min_height: px(0), flex_grow: 1.0,
-                    flex_direction: FlexDirection::Column, padding: UiRect::all(px(4)),
-                    row_gap: px(3), overflow: Overflow::scroll_y() }
+                TimelineHost Node { width: percent(100), min_width: px(0), min_height: px(0),
+                    flex_grow: 1.0, flex_direction: FlexDirection::Column }
             ]
         ]
     }
@@ -224,7 +200,7 @@ pub(super) fn mount(
     if timelines.is_empty() && properties.is_empty() && viewports.is_empty() { return; }
     let h = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
     for host in &timelines {
-        commands.entity(host).with_children(|p| timeline(p, &h));
+        commands.spawn_scene(timeline()).insert(ChildOf(host));
     }
     for host in &properties {
         commands.entity(host).with_children(|p| properties_fields(p, &h));
@@ -251,6 +227,7 @@ pub(super) fn mount(
 
 fn properties_fields(form: &mut ChildSpawnerCommands, h: &Handle<Font>) {
     form.spawn((PropertyTitle, Text::default(), font(h, 12.), TextColor(c::TEXT_PRIMARY)));
+    super::scene_animation::mount(form, h);
     form.spawn(row()).with_children(|r| {
         for (name, action) in [
             ("变换", Action::Pose),
@@ -279,139 +256,29 @@ fn properties_fields(form: &mut ChildSpawnerCommands, h: &Handle<Font>) {
     form.commands().spawn_scene(super::binding::panel()).insert(ChildOf(host));
 }
 
-fn timeline(p: &mut ChildSpawnerCommands, h: &Handle<Font>) {
-    p.spawn(row()).with_children(|r| {
-        for (name, action) in [
-            ("播放 / 暂停", Action::Play),
-            ("试播当前帧", Action::PreviewFrame),
-            ("退出试播", Action::Stop),
-            ("演出设置", Action::Settings),
-            ("导出视频…", Action::Export),
-            ("关闭时间轴", Action::Close),
-        ] {
-            button(r, h, name, action);
-        }
-        let host = r.target_entity();
-        r.commands().spawn_scene(super::binding::toggle_button()).insert(ChildOf(host));
-        r.commands().spawn_scene(super::binding::create_button()).insert(ChildOf(host));
-    });
-    p.spawn(row()).with_children(|r| {
-        for (name, action) in [
-            ("记录视口机位", Action::Capture),
-            ("新增", Action::New),
-            ("更新选中", Action::Replace),
-            ("删除选中", Action::Remove),
-            ("应用设置", Action::ApplySettings),
-            ("放弃输入", Action::Discard),
-            ("采用所选物件", Action::UseSelection),
-            ("选择已有动作…", Action::PickClip),
-            ("定位时间", Action::Go),
-            ("上一项", Action::Previous),
-            ("下一项", Action::Next),
-        ] {
-            button(r, h, name, action);
-        }
-    });
-    p.spawn(row()).with_children(|r| {
-        r.spawn((Clock, Text::default(), font(h, 12.), TextColor(c::TEXT_VALUE)));
-    });
-    for lane in std::iter::once(None).chain(super::model::LANES.map(Some)) {
-        let camera_lane = lane == Some(Lane::Camera);
-        p.spawn(Node {
-            width: percent(100),
-            height: px(if camera_lane { super::thumbnails::ROW_HEIGHT } else { 22. }),
-            flex_shrink: 0.,
-            align_items: if camera_lane { AlignItems::Start } else { AlignItems::Center },
-            ..default()
-        })
-        .with_children(|r| {
-            r.spawn(Node {
-                width: px(58),
-                ..default()
-            })
-            .with_children(|side| {
-                if let Some(lane) = lane {
-                    button(side, h, lane.label(), Action::Lane(lane));
-                } else {
-                    side.spawn((
-                        Text::new("时间 / 秒"),
-                        font(h, 10.),
-                        TextColor(c::TEXT_MUTED),
-                    ));
-                }
-            });
-            let parent = r.target_entity();
-            r.commands()
-                .spawn_scene(axis::lane(lane.is_none()))
-                .insert((LaneWidget(lane), ChildOf(parent)))
-                .with_children(|axis_row| {
-                    let canvas = axis_row.target_entity();
-                    axis_row.commands().spawn_scene(axis::playhead()).insert((
-                        Playhead,
-                        ZIndex(4),
-                        ChildOf(canvas),
-                    ));
-                    if let Some(lane) = lane {
-                        for slot in 0..axis::KEY_SLOTS {
-                            let mut marker = axis_row
-                                .spawn((
-                                    MarkerWidget {
-                                        lane,
-                                        index: usize::MAX,
-                                        slot,
-                                    },
-                                    InteractionButton,
-                                    FocusPolicy::Block,
-                                    Node {
-                                        display: Display::None,
-                                        position_type: PositionType::Absolute,
-                                        top: px(3),
-                                        min_width: px(5),
-                                        height: px(14),
-                                        overflow: if camera_lane { Overflow::visible() } else { Overflow::clip() },
-                                        padding: UiRect::horizontal(px(2)),
-                                        border: UiRect::right(px(1)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(c::TEXT_ACCENT),
-                                    BorderColor::all(c::TRACK_BG),
-                                ));
-                            marker.with_child((
-                                MarkerCaption,
-                                Text::default(),
-                                font(h, 9.),
-                                TextLayout::no_wrap(),
-                                TextColor(Color::BLACK),
-                                Pickable::IGNORE,
-                            ));
-                            if camera_lane {
-                                marker.insert(ZIndex(0)).with_child(super::thumbnails::card());
-                            }
-                        }
-                    } else {
-                        for i in 0..=8 {
-                            axis_row
-                                .spawn((
-                                    axis::tick_node(i),
-                                    BorderColor::all(c::COPPER_BORDER_WEAK),
-                                    Pickable::IGNORE,
-                                ))
-                                .with_child((
-                                    Tick(i),
-                                    Text::default(),
-                                    font(h, 10.),
-                                    TextColor(c::TEXT_MUTED),
-                                    Pickable::IGNORE,
-                                ));
-                        }
-                    }
-                });
-        });
-    }
-    p.spawn((
-        Status, Text::default(), font(h, 11.), TextColor(c::TEXT_MUTED),
-        Node { min_height: px(17), flex_shrink: 0.0, ..default() },
-    ));
+fn timeline() -> impl Scene {
+    let title = bsn! { Clock Text::default() @timeline_font(12.) TextColor(c::TEXT_VALUE)
+        TextLayout::no_wrap() Node { max_width: px(220), overflow: Overflow::clip_x() } };
+    let mut toolbar_layout = row();
+    toolbar_layout.width = Val::Auto;
+    toolbar_layout.max_width = percent(100);
+    let mut actions: Vec<Box<dyn Scene>> = [
+        ("试播当前帧", Action::PreviewFrame), ("退出试播", Action::Stop),
+        ("导出视频…", Action::Export), ("演出设置", Action::Settings), ("关闭时间轴", Action::Close),
+    ].into_iter().map(|(label, action)| Box::new(action_button(label, action)) as Box<dyn Scene>).collect();
+    actions.push(Box::new(super::binding::toggle_button()));
+    actions.push(Box::new(super::binding::create_button()));
+    let toolbar = bsn! { ~{toolbar_layout} Children [{actions}] };
+    let mut edit: Vec<Box<dyn Scene>> = [
+        ("记录视口机位", Action::Capture), ("新增", Action::New), ("更新选中", Action::Replace),
+        ("删除选中", Action::Remove), ("应用设置", Action::ApplySettings), ("放弃输入", Action::Discard),
+        ("采用所选物件", Action::UseSelection), ("选择已有动作…", Action::PickClip), ("定位时间", Action::Go),
+    ].into_iter().map(|(label, action)| Box::new(action_button(label, action)) as Box<dyn Scene>).collect();
+    edit.push(Box::new(bsn! { Status Text::default() @timeline_font(11.) TextColor(c::TEXT_MUTED)
+        TextLayout::no_wrap() Node { min_width: px(0), flex_basis: px(110), flex_grow: 1.0,
+            min_height: px(16), padding: UiRect::horizontal(px(4)), overflow: Overflow::clip_x() } }));
+    let footer = bsn! { ~{row()} Children [{edit}] };
+    axis::panel::panel(axis::panel::Host::Cinematic, title, toolbar, footer)
 }
 
 pub(super) fn dock_target(
@@ -470,11 +337,8 @@ pub(super) fn display(
                 .join(" · ")
         } else if let Some(t) = &s.timeline {
             format!(
-                "{}    {:.2} / {:.2} 秒    {}    {}",
+                "{}  ·  {}",
                 t.film.name,
-                s.cursor,
-                t.film.duration,
-                s.draft.lane.label(),
                 if s.playing { "播放中" } else if s.previewing { "镜头试播" } else { "自由构图" }
             )
         } else if doc.error.is_empty() {
@@ -513,9 +377,9 @@ pub(super) fn label(k: Field, s: &Studio) -> Option<&'static str> {
     }
     match k {
         Field::At => Some("时间 秒"),
-        Field::Length => (s.draft.kind != Kind::Pose).then_some("时长 秒"),
+        Field::Length => matches!(s.draft.kind, Kind::Clip | Kind::Subtitle | Kind::Yarn).then_some("时长 秒"),
         Field::Target => match s.draft.lane {
-            Lane::Camera => None,
+            Lane::Camera | Lane::Animation => None,
             Lane::Dialogue => Some("台词 ID"),
             _ => Some("目标 ID"),
         },
@@ -598,6 +462,9 @@ pub(super) fn form(
             Action::Capture => !s.previewing && !s.draft.settings && s.draft.lane == Lane::Camera,
             Action::Discard => s.has_form_edits(),
             Action::PickClip => !s.draft.settings && s.draft.kind == Kind::Clip,
+            Action::PickSceneAnimation | Action::SceneAnimationAction(_) => {
+                !s.draft.settings && s.draft.lane == Lane::Animation
+            }
             Action::UseSelection => !s.draft.settings && s.draft.lane == Lane::Object,
             Action::Pose | Action::Clip => {
                 !s.draft.settings && matches!(s.draft.lane, Lane::Actor | Lane::Object)
@@ -619,108 +486,17 @@ pub(super) fn form(
             Action::Wait => ("等待对白", s.draft.form.wait),
             Action::ControlCamera => ("接管镜头", s.draft.control_camera),
             Action::ControlPlayer => ("接管玩家", s.draft.control_player),
+            Action::SceneAnimationAction(action) => {
+                let label = scene_animation_action_label(action);
+                **text = if s.draft.form.scene_action == action {
+                    format!("{label} ✓")
+                } else {
+                    label.into()
+                };
+                continue;
+            }
             _ => continue,
         };
         **text = format!("{l} {}", if v { "✓" } else { "–" });
-    }
-}
-pub(super) fn marker_left(time: f32, duration: f32) -> Val {
-    percent((100. * time / duration.max(f32::EPSILON)).min(99.))
-}
-
-pub(super) fn markers(
-    s: Res<Studio>,
-    mut markers: Query<
-        (
-            &mut MarkerWidget,
-            &mut Node,
-            &mut BackgroundColor,
-            &Children,
-        ),
-        Without<Playhead>,
-    >,
-    mut heads: Query<&mut Node, (With<Playhead>, Without<MarkerWidget>)>,
-    mut ticks: Query<(&Tick, &mut Text), Without<MarkerCaption>>,
-    mut captions: Query<&mut Text, With<MarkerCaption>>,
-    mut painted: Local<Option<(usize, Option<Item>)>>,
-) {
-    let Some(t) = &s.timeline else { return };
-    let total = t.film.duration.max(f32::EPSILON);
-    for mut n in &mut heads {
-        let left = percent(100. * s.cursor / total);
-        if n.left != left {
-            n.left = left;
-        }
-    }
-    let key = (Arc::as_ptr(t) as usize, s.draft.selection);
-    if *painted == Some(key) {
-        return;
-    }
-    *painted = Some(key);
-    for (tick, mut text) in &mut ticks {
-        let sec = total * tick.0 as f32 / 8.;
-        let label = format!("{sec:.1}");
-        if text.as_str() != label {
-            **text = label;
-        }
-    }
-    for (mut w, mut n, mut color, children) in &mut markers {
-        let m = &t.lanes[w.lane.index()];
-        let i = if m.len() <= axis::KEY_SLOTS {
-            w.slot
-        } else {
-            let start = total * (w.slot as f32 / axis::KEY_SLOTS as f32);
-            let end = total * ((w.slot + 1) as f32 / axis::KEY_SLOTS as f32);
-            let selected = s.draft.selected_marker;
-            // 镜头密集时保留公共行池，上一项／下一项选中的机位进入所属槽并显示该机位的分镜。
-            if w.lane == Lane::Camera && m.get(selected).is_some_and(|marker| {
-                s.draft.selection == Some(marker.item) && marker.at >= start
-                    && (marker.at < end || w.slot + 1 == axis::KEY_SLOTS)
-            }) {
-                selected
-            } else {
-                m.partition_point(|k| k.at < start)
-            }
-        };
-        let marker = m.get(i).filter(|v| {
-            m.len() <= axis::KEY_SLOTS
-                || w.slot + 1 == axis::KEY_SLOTS
-                || v.at < total * ((w.slot + 1) as f32 / axis::KEY_SLOTS as f32)
-        });
-        if let Some(v) = marker {
-            if let Some(&child) = children.first()
-                && let Ok(mut caption) = captions.get_mut(child)
-            {
-                let label = if v.end > v.at {
-                    t.label(v.item).chars().take(48).collect::<String>()
-                } else {
-                    String::new()
-                };
-                if caption.as_str() != label {
-                    **caption = label;
-                }
-            }
-            w.index = i;
-            n.display = Display::Flex;
-            n.left = marker_left(v.at, total);
-            n.width = if v.end > v.at {
-                percent(100. * (v.end - v.at) / total)
-            } else {
-                px(7)
-            };
-            color.0 = if s.draft.selection == Some(v.item) {
-                c::TEXT_ACCENT
-            } else {
-                [
-                    Color::srgb(0.38, 0.65, 0.93),
-                    Color::srgb(0.32, 0.75, 0.51),
-                    Color::srgb(0.88, 0.60, 0.35),
-                    Color::srgb(0.70, 0.54, 0.88),
-                ][w.lane.index()]
-            };
-        } else {
-            w.index = usize::MAX;
-            n.display = Display::None;
-        }
     }
 }

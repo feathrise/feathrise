@@ -83,7 +83,7 @@ fn both_hosts_change_marker_width_only_when_density_changes() {
         let lane = app.world_mut().spawn((host, Lane(Some(0)), ComputedNode {
             size: Vec2::new(400.0, 24.0), inverse_scale_factor: 1.0, ..default()
         })).id();
-        let marker = app.world_mut().spawn((host, Marker { row: 0, slot: 0, time: None, index: None },
+        let marker = app.world_mut().spawn((host, Marker { row: 0, row_id: None, slot: 0, time: None, index: None },
             Node::default(), children![TextColor::default()])).id();
         tracks.push((lane, marker));
     }
@@ -123,7 +123,7 @@ fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
         size: Vec2::new(140.0, 24.0), inverse_scale_factor: 1.0, ..default()
     }));
     let markers: Vec<_> = (0..4).map(|slot| app.world_mut().spawn((host,
-        Marker { row: 0, slot, index: None, time: None }, Node::default(), children![TextColor::default()]
+        Marker { row: 0, row_id: None, slot, index: None, time: None }, Node::default(), children![TextColor::default()]
     )).id()).collect();
     app.update();
     let times: Vec<_> = markers.iter().map(|&id| app.world().get::<Marker>(id).unwrap().time).collect();

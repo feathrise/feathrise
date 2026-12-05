@@ -283,7 +283,7 @@ pub(super) fn input(
             Command::MoveKeys(delta) if !workbench.playing && *delta != 0.0 => {
                 keys::start(&mut workbench, &session, keys::Operation::Move(*delta));
             }
-            Command::MoveKeys(_) | Command::DocumentShortcut(_) => {}
+            Command::PreviewMove(_) | Command::MoveKeys(_) | Command::DocumentShortcut(_) => {}
             Command::Action(action) => match action {
                 Action::Play => {
                     let seconds = workbench.seconds;
