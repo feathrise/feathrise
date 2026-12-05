@@ -2,6 +2,8 @@
 
 #[path = "key_gestures.rs"]
 mod key_gestures;
+#[path = "timeline_style.rs"]
+mod style;
 #[path = "viewport.rs"]
 mod viewport;
 #[path = "workspace_tree.rs"]
@@ -27,6 +29,8 @@ use super::super::{controls, tree::SceneTimeline};
 
 const MODEL: &str = "motions.glb";
 const SCREENSHOT: &str = "scene-timeline-shared.png";
+const REDESIGN_SCREENSHOT: &str = "scene-timeline-redesigned.png";
+const MATERIAL_KEY_TIME: f32 = 3.5;
 const PLATFORM_ROWS: usize = 1 + Channel::COUNT;
 const OPEN_ROWS: usize = PLATFORM_ROWS + 4;
 const MODEL_FOLDED_ROWS: usize = PLATFORM_ROWS + 1;
@@ -41,7 +45,8 @@ enum Step {
     OpenAsset, AssetOpened, AssetTree, AssetViewport, CaptureAssetViewport, AwaitAssetViewport, AssetDockSwitch, ReturnScene, Returned,
     ExpandGroup, GroupExpanded, Fit, Fitted, AimExpand, PressExpand, MoveExpand, ReleaseExpand, Expanded,
     FoldPlatform, FoldModel, BothFolded, UnfoldModel, BothUnfolded,
-    Capture, AwaitCapture, RestoreTree, SelectPlatform, KeyGestures, Restored,
+    Capture, AwaitCapture, RestoreTree, SelectPlatform, SelectMaterial, SeekMaterialPreview, PickMaterialKey,
+    CaptureRedesign, AwaitRedesign, RestoreKeyRows, KeyGestures, Restored,
 }
 
 #[derive(Debug, Default)]
@@ -76,6 +81,9 @@ pub(super) struct Check {
     capture_cursor: MessageCursor<PointerInput>,
     capture_events: Vec<(PointerAction, Vec2)>,
     clip: Option<String>,
+    scene_style: Option<Value>,
+    asset_style: Option<Value>,
+    color_key_style: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,7 +202,8 @@ pub(super) fn reveal_row(world: &mut World, placement: &str, channel: Option<Cha
         let window = window(world)?;
         point(world, window, scroller);
         if world.get::<RelativeCursorPosition>(scroller).is_some_and(RelativeCursorPosition::cursor_over) {
-            wheel(world, window, direction);
+            // 一格滚轮跨三行。逐行查找可以在窄面板中抵达只露出两行的目标。
+            wheel(world, window, direction / 3.0);
         }
     }
     Ok(None)
@@ -478,6 +487,8 @@ impl Check {
                 self.step = CaptureAssetViewport;
             },
             CaptureAssetViewport => {
+                let Some(style) = style::measure(world, shared::panel::Host::Glb)? else { return Ok(None); };
+                self.asset_style = Some(style);
                 request_screenshot(world, run.directory.join("glb-workspace-shared.png"));
                 self.step = AwaitAssetViewport;
             }
@@ -563,7 +574,43 @@ impl Check {
             SelectPlatform => {
                 let scene = feathrise_scene_content::SceneId::parse(SCENE)?;
                 let row = visible_placement_row(world, &scene, PLATFORM).map(|(row, _)| row);
-                if click(world, run, row)? { self.step = KeyGestures; }
+                if click(world, run, row)? { self.step = SelectMaterial; }
+            }
+            SelectMaterial => {
+                if !platform_selected(world) { return Ok(None); }
+                let row = reveal_row(world, PLATFORM, Some(Channel::MaterialColor))?.map(|(entity, _)| entity);
+                if click(world, run, row)? { self.step = SeekMaterialPreview; }
+            }
+            SeekMaterialPreview => {
+                if !world.resource::<Workbench>().keys_channel(Channel::MaterialColor) { return Ok(None); }
+                // 先离开目标帧，点击菱形后必须由原轨道把播放头送回 105 帧。
+                if commit(world, SceneMotionField::Frame, END_FRAME * 0.5) { self.step = PickMaterialKey; }
+            }
+            PickMaterialKey => {
+                if run.click.is_none() && !at_frame(world, END_FRAME * 0.5) { return Ok(None); }
+                let Some((row, _)) = super::super::tree::row_for_validation(world, PLATFORM, Some(Channel::MaterialColor)) else { return Ok(None); };
+                let Some(marker) = style::material_key(world, row, MATERIAL_KEY_TIME) else { return Ok(None); };
+                let position = world.get::<UiGlobalTransform>(marker).ok_or("缺少材质关键帧的实际点击位置")?.translation;
+                // 点击实际菱形中心，由公共轨道命中逻辑选择关键帧并定位播放头。
+                if pointer_click(world, &mut run.click, window, position.as_dvec2(), MouseButton::Left) {
+                    self.step = CaptureRedesign;
+                }
+            }
+            CaptureRedesign => {
+                let selected = world.resource::<Workbench>().keys.get(PLATFORM)
+                    .is_some_and(|keys| keys.contains(Channel::MaterialColor.index(), MATERIAL_KEY_TIME));
+                if !selected || !at_frame(world, PEAK_FRAME) || world.resource::<DockLayout>().dragging() { return Ok(None); }
+                let Some((row, _)) = super::super::tree::row_for_validation(world, PLATFORM, Some(Channel::MaterialColor)) else { return Ok(None); };
+                let Some(marker) = style::material_key(world, row, MATERIAL_KEY_TIME) else { return Ok(None); };
+                let Some(style) = style::measure(world, shared::panel::Host::Scene)? else { return Ok(None); };
+                self.color_key_style = Some(style::measure_material_key(world, marker)?);
+                self.scene_style = Some(style);
+                request_screenshot(world, run.directory.join(REDESIGN_SCREENSHOT));
+                self.step = AwaitRedesign;
+            }
+            AwaitRedesign => if let Some(result) = screenshot_result(world) { result?; self.step = RestoreKeyRows; },
+            RestoreKeyRows => {
+                if reveal_row(world, PLATFORM, Some(Channel::Position))?.is_some() { self.step = KeyGestures; }
             }
             KeyGestures => {
                 if platform_selected(world) && self.key_gestures.advance(world, window)? { self.step = Restored; }
@@ -591,6 +638,8 @@ impl Check {
                         "pointer_inputs_logical":self.capture_events.iter().map(|(action, position)|
                             json!({"action":format!("{action:?}"),"position":[position.x,position.y]})).collect::<Vec<_>>()},
                     "group_state_retained":true,"consecutive_group_folds":true,"key_gestures":self.key_gestures.report(),
+                    "shared_panel_style":{"scene":self.scene_style,"glb":self.asset_style,"selected_material_key":self.color_key_style,
+                        "scene_screenshot":REDESIGN_SCREENSHOT,"glb_screenshot":"glb-workspace-shared.png"},
                     "shared_scene_tree":self.asset_tree.report(),
                     "shared_viewport":{"asset_without_active_scene":true,"shared_canvas_camera":true,
                         "scene_controls":true,"asset_controls":true,"asset_sidebar_and_center_retained":true,

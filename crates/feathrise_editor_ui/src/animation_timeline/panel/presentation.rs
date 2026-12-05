@@ -2,10 +2,13 @@
 
 use bevy::{prelude::*, ui::InteractionDisabled};
 use feathrise_editor_core::animation_timeline::{ROW_HEIGHT, Viewport, viewport_capacity};
-use crate::{EditorButtonClick, UiInteraction, colors, localization::EditorLocale};
-use crate::animation_timeline::{ChannelContent, ChannelRows, Channels, KEY_SLOTS, TICK_WIDTH, TimelineViewInput, disclosure_text};
+use crate::{EditorButtonClick, UiInteraction, localization::EditorLocale};
+use crate::animation_timeline::{
+    self as timeline, ChannelCaption, ChannelContent, ChannelRows, Channels, KEY_SLOTS, KEY_WIDTH,
+    TICKS, TICK_WIDTH, TimelineGuide, TimelineViewInput, disclosure_text, icons::Icon,
+};
 use super::{Action, Button, Command, DragPreview, Host, Lane, Marker, PanelInput, PanelKeys, PanelState, Row, RowButton, Target};
-use super::layout::{self, Caption, ClipSection, Playhead, SelectionBox, Tick};
+use super::layout::{self, Caption, ClipSection, SelectionBox, Tick};
 use std::borrow::Cow;
 
 fn state_for<'a>(host: &Host, panels: &'a Query<(&Host, &PanelState)>) -> Option<&'a PanelState> {
@@ -95,6 +98,8 @@ pub(super) fn controls(
     mut commands: Commands, panels: Query<(&Host, &PanelState)>,
     mut buttons: Query<(Entity, &Host, Option<&Button>, Option<&mut RowButton>, &mut Target,
         &mut EditorButtonClick, &mut Node, &mut Visibility, &UiInteraction, &mut BackgroundColor, Has<InteractionDisabled>)>,
+    rows: Query<(&Host, &Row, &Children)>,
+    mut captions: Query<&mut BackgroundColor, (With<ChannelCaption>, Without<EditorButtonClick>)>,
 ) {
     for (entity, host, button, row, mut target, mut click, mut node, mut visibility, interaction, mut color, disabled) in &mut buttons {
         let Some(state) = state_for(host, &panels) else { continue };
@@ -118,19 +123,30 @@ pub(super) fn controls(
             if enabled { commands.entity(entity).remove::<InteractionDisabled>(); }
             else { commands.entity(entity).insert(InteractionDisabled); }
         }
-        let tone = if !enabled { colors::SLOT_BG_DISABLED } else if *interaction == UiInteraction::Pressed {
-            colors::SELECT_BG_PRESSED
-        } else if *interaction == UiInteraction::Hovered { colors::SELECT_BG_HOVER }
-        else if selected { colors::SELECT_BG } else { colors::SLOT_BG };
+        let tone = if button.is_some() {
+            timeline::control_background(enabled, *interaction, selected)
+        } else if enabled && *interaction != UiInteraction::None {
+            timeline::SELECTED.with_alpha(0.38)
+        } else {
+            Color::NONE
+        };
         color.set_if_neq(BackgroundColor(tone));
+    }
+    // 选中状态属于整条名称列，展开和选中仍由两个独立的点击区域接收。
+    for (host, row, children) in &rows {
+        let selected = state_for(host, &panels).and_then(|state| state.rows.get(row.0))
+            .is_some_and(|row| row.selected);
+        for child in children.iter() {
+            if let Ok(mut color) = captions.get_mut(child) {
+                color.set_if_neq(BackgroundColor(if selected { timeline::SELECTED } else { Color::NONE }));
+                break;
+            }
+        }
     }
 }
 
 fn action_label(action: Action, state: &PanelState, locale: EditorLocale) -> Cow<'static, str> {
     use Action::*;
-    if let Some((glyph, _)) = action.icon() {
-        return if action == Play && state.playing { "‖" } else { glyph }.into();
-    }
     let label = match action {
         PlaybackMode => state.playback_mode,
         Fps => return format!("{} fps", state.fps).into(), Speed => return format!("{}×", state.speed).into(),
@@ -164,10 +180,10 @@ pub(super) fn ruler_tick(view: Viewport, fps: u32, index: usize) -> Option<(f32,
 
 pub(super) fn labels(
     panels: Query<(&Host, &PanelState)>, locale: Option<Res<EditorLocale>>,
-    mut labels: Query<(&Host, &Caption, &mut Text)>,
+    mut labels: Query<(&Host, &Caption, &mut Text, &mut TextColor)>,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
-    for (host, label, mut text) in &mut labels {
+    for (host, label, mut text, mut color) in &mut labels {
         let Some(state) = state_for(host, &panels).filter(|state| state.identity.is_some()) else { continue };
         let value: Cow<'_, str> = match *label {
             Caption::Action(action) => action_label(action, state, locale),
@@ -181,14 +197,18 @@ pub(super) fn labels(
             }).into(),
         };
         if text.0 != value { text.0 = value.into_owned(); }
+        if let Caption::Action(action) = *label {
+            color.set_if_neq(TextColor(if state.enabled(action) { timeline::TEXT } else { timeline::DISABLED_TEXT }));
+        }
     }
 }
 
 pub(super) fn lanes(
     panels: Query<(&Host, &PanelState, &DragPreview)>,
     mut lanes: Query<(&Host, &Lane, &ComputedNode, &mut Target)>,
-    mut geometry: Query<(&Host, &mut Node, Option<&Row>, Option<&SelectionBox>, Option<&Tick>, Has<Playhead>, Has<ClipSection>),
-        Or<(With<Row>, With<SelectionBox>, With<Tick>, With<Playhead>, With<ClipSection>)>>,
+    mut geometry: Query<(&Host, &mut Node, Option<&Row>, Option<&SelectionBox>, Option<&Tick>,
+        Option<&TimelineGuide>, Option<&Icon>, Has<ClipSection>),
+        Or<(With<Row>, With<SelectionBox>, With<Tick>, With<TimelineGuide>, With<Icon>, With<ClipSection>)>>,
 ) {
     for (host, state, drag) in &panels {
         let mut ruler_width = 0.0;
@@ -199,7 +219,9 @@ pub(super) fn lanes(
             }
         }
         let ratio = |seconds: f32| (seconds - state.viewport.start) / state.viewport.span;
-        for (owner, mut node, row, selection, tick, playhead, section) in &mut geometry {
+        let tick_ratios = TICKS.map(|index| ruler_tick(state.viewport, state.fps, index).map(|(_, x)| x));
+        let playhead = ratio(state.position);
+        for (owner, mut node, row, selection, tick, guide, icon, section) in &mut geometry {
             if owner != host { continue; }
             if section {
                 show(&mut node, state.identity.is_some());
@@ -215,11 +237,11 @@ pub(super) fn lanes(
                     if node.width != percent((to - from) * 100.0) { node.width = percent((to - from) * 100.0); }
                 }
             } else if let Some(Tick(index)) = tick {
-                let tick = ruler_tick(state.viewport, state.fps, *index);
+                let tick = tick_ratios[*index / 2];
                 let fits = match *index { 0 => ruler_width > 0.0, 8 => ruler_width >= TICK_WIDTH * 2.0,
                     4 => ruler_width >= TICK_WIDTH * 4.0, _ => ruler_width >= TICK_WIDTH * 8.0 };
                 show(&mut node, state.identity.is_some() && tick.is_some() && fits);
-                if let Some((_, ratio)) = tick {
+                if let Some(ratio) = tick {
                     if *index == 8 {
                         let right = percent((1.0 - ratio) * 100.0);
                         if node.right != right { node.right = right; }
@@ -228,10 +250,18 @@ pub(super) fn lanes(
                         if node.left != left { node.left = left; }
                     }
                 }
-            } else if playhead {
-                let x = ratio(state.position);
-                show(&mut node, state.identity.is_some() && (0.0..=1.0).contains(&x));
-                if node.left != percent(x * 100.0) { node.left = percent(x * 100.0); }
+            } else if let Some(guide) = guide {
+                let x = match guide.index {
+                    Some(index) => tick_ratios[index / 2],
+                    None => (0.0..=1.0).contains(&playhead).then_some(playhead),
+                };
+                show(&mut node, state.identity.is_some() && x.is_some());
+                if let Some(x) = x {
+                    let left = percent(x * 100.0);
+                    if node.left != left { node.left = left; }
+                }
+            } else if let Some(icon) = icon {
+                show(&mut node, match icon { Icon::Play => !state.playing, Icon::Pause => state.playing, _ => true });
             }
         }
     }
@@ -241,13 +271,12 @@ pub(super) fn lanes(
 struct Sample { index: usize, width: f32 }
 
 #[derive(Default)]
-pub(super) struct KeyWindow { samples: Vec<Sample>, width: f32 }
+pub(super) struct KeyWindow { samples: Vec<Sample> }
 
 impl KeyWindow {
     fn sample(&mut self, keys: &dyn PanelKeys, view: Viewport, width: f32) {
-        self.width = width;
         self.samples.clear();
-        let bins = ((width / 14.0) as usize).clamp(1, KEY_SLOTS);
+        let bins = ((width / KEY_WIDTH) as usize).clamp(1, KEY_SLOTS);
         let range = keys.visible(view.start, view.start + view.span);
         let mut index = range.start;
         let mut first = (index < range.end).then(|| keys.time(index));
@@ -262,7 +291,7 @@ impl KeyWindow {
                 } else { index + 1 };
             let clustered = next > index + 1;
             let representative = if index != range.start && next == range.end { next - 1 } else { index };
-            self.samples.push(Sample { index: representative, width: if clustered { 5.0 } else { 14.0 } });
+            self.samples.push(Sample { index: representative, width: if clustered { 5.0 } else { KEY_WIDTH } });
             index = next;
             first = (index < range.end).then(|| keys.time(index));
         }
@@ -271,7 +300,7 @@ impl KeyWindow {
 
 pub(super) fn markers(
     panels: Query<(&Host, &PanelState, &DragPreview)>, lanes: Query<(&Host, &Lane, &ComputedNode)>,
-    mut markers: Query<(&Host, &mut Marker, &mut Node, &Children)>, mut colors: Query<&mut TextColor>,
+    mut markers: Query<(&Host, &mut Marker, &mut Node, &Children)>, mut colors: Query<&mut BackgroundColor>,
     mut windows: Local<Vec<KeyWindow>>,
 ) {
     for (host, state, drag) in &panels {
@@ -296,15 +325,15 @@ pub(super) fn markers(
             let time = key.map(|(time, _)| time);
             if marker.index != index || marker.time != time { marker.index = index; marker.time = time; }
             show(&mut node, key.is_some() && state.identity.is_some());
-            if let (Some((time, selected)), Some(window), Some(sample)) = (key, window, sample) {
+            if let (Some((time, selected)), Some(sample)) = (key, sample) {
                 let width = sample.width;
-                let half = (width / 2.0 / window.width).min(0.5);
                 let position = time + if selected { drag.delta } else { 0.0 };
-                let left = percent(((position - view.start) / view.span).clamp(half, 1.0 - half) * 100.0);
+                // 菱形按中心定位，边界键和播放头不会再错开半个标记宽。
+                let left = percent(((position - view.start) / view.span).clamp(0.0, 1.0) * 100.0);
                 if node.left != left { node.left = left; }
                 if node.width != px(width) { node.width = px(width); node.margin.left = px(-width / 2.0); }
                 if let Some(mut color) = children.first().and_then(|id| colors.get_mut(*id).ok()) {
-                    color.set_if_neq(TextColor(if selected { colors::TEXT_ACCENT } else { colors::TEXT_VALUE }));
+                    color.set_if_neq(BackgroundColor(if selected { timeline::ACCENT } else { timeline::TEXT }));
                 }
             }
         }

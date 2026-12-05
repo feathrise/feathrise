@@ -10,6 +10,7 @@ pub use layout::panel;
 use bevy::prelude::*;
 use feathrise_editor_core::{EditorShortcutAction, animation_timeline::Viewport};
 use std::{ops::Range, sync::Arc};
+use super::icons::Icon;
 
 /// 相同面板可挂在场景工作区和模型工作区。选区、历史和保存目标都属于各自的文档。
 #[derive(Component, Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -86,15 +87,15 @@ pub enum Action {
 
 impl Action {
     /// 场景和 GLB 的时间轴使用同一组图标与提示，原命令和键位由动作身份处理。
-    pub fn icon(self) -> Option<(&'static str, &'static str)> {
+    pub fn icon(self) -> Option<(Icon, &'static str)> {
         Some(match self {
-            Self::First => ("|◀", "首帧"),
-            Self::PreviousFrame => ("‹", "前帧"),
-            Self::Play => ("▶", "播放／暂停"),
-            Self::NextFrame => ("›", "后帧"),
-            Self::Last => ("▶|", "末帧"),
-            Self::ZoomIn => ("＋", "放大时间轴"),
-            Self::ZoomOut => ("－", "缩小时间轴"),
+            Self::First => (Icon::First, "首帧"),
+            Self::PreviousFrame => (Icon::PreviousFrame, "前帧"),
+            Self::Play => (Icon::Play, "播放／暂停"),
+            Self::NextFrame => (Icon::NextFrame, "后帧"),
+            Self::Last => (Icon::Last, "末帧"),
+            Self::ZoomIn => (Icon::ZoomIn, "放大时间轴"),
+            Self::ZoomOut => (Icon::ZoomOut, "缩小时间轴"),
             _ => return None,
         })
     }

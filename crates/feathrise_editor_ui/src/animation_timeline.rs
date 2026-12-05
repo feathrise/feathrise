@@ -1,10 +1,12 @@
 //! 角色和场景共用时间轴绘制与鼠标换算。片段、选区和写入由各作者域持有。
 
-use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, RelativeCursorPosition}};
-use feathrise_editor_core::{FONT_PATH, animation_timeline::{DEFAULT_DOCK_HEIGHT, ROW_HEIGHT, SPLITTER_HEIGHT}};
-use crate::{InteractionButton, UiInteraction, colors, metrics};
+use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}};
+use feathrise_editor_core::animation_timeline::{DEFAULT_DOCK_HEIGHT, ROW_HEIGHT, SPLITTER_HEIGHT};
+use feathrise_ui_widgets::{NumericInputPalette, NumericScrubFieldOptions, NumericScrubFieldPalette};
+use crate::{InteractionButton, UiInteraction, colors};
 
 mod dock_input;
+pub mod icons;
 pub mod panel;
 mod resources;
 mod view_input;
@@ -23,9 +25,30 @@ pub struct DockTarget {
 
 pub const KEY_SLOTS: usize = 64;
 const TICK_WIDTH: f32 = 34.0;
+const KEY_WIDTH: f32 = 14.0;
+const TICKS: [usize; 5] = [0, 2, 4, 6, 8];
+pub const CONTROL_HEIGHT: f32 = 27.0;
 
-/// 两种作者工作台使用同一套分组符号和通道缩进。
+const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+// 时间轴由两种工作台共用。轨道、播放头与关键帧采用同一套确认稿颜色。
+const PANEL_BG: Color = rgb(36, 36, 36);
+const RULER_BG: Color = rgb(32, 32, 32);
+pub const SELECTED: Color = rgb(55, 73, 84);
+const PRESSED: Color = rgb(64, 84, 96);
+const DISABLED_BG: Color = rgb(43, 43, 43);
+const DISABLED_TEXT: Color = rgb(150, 150, 151);
+pub const CONTROL_BG: Color = rgb(48, 49, 49);
+pub const GRID: Color = rgb(65, 66, 67);
+pub const TEXT: Color = rgb(226, 227, 228);
+pub const MUTED: Color = rgb(180, 181, 183);
+pub const ACCENT: Color = rgb(226, 183, 114);
+
+/// 两种作者工作台使用同一套分组符号。缩进由通道名称列的布局控制。
 pub fn disclosure_text(expanded: bool) -> &'static str {
+    // 使用编辑器字体已经覆盖的三角字符，窄体三角在部分字库中会显示缺字方框。
     if expanded { "▼" } else { "▶" }
 }
 
@@ -37,7 +60,42 @@ pub fn channel_caption(path: &str) -> String {
         "weights" => "形态键",
         _ => path,
     };
-    format!("    {name}")
+    name.to_owned()
+}
+
+pub fn control_node(icon: bool) -> Node {
+    Node {
+        height: px(CONTROL_HEIGHT), width: if icon { px(CONTROL_HEIGHT) } else { Val::Auto },
+        padding: UiRect::horizontal(px(if icon { 0 } else { 6 })),
+        flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+        border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)),
+        ..default()
+    }
+}
+
+pub fn control_background(enabled: bool, interaction: UiInteraction, selected: bool) -> Color {
+    match (enabled, interaction, selected) {
+        (false, _, _) => DISABLED_BG,
+        (true, UiInteraction::Pressed, _) => PRESSED,
+        (true, UiInteraction::Hovered, _) | (true, _, true) => SELECTED,
+        _ => CONTROL_BG,
+    }
+}
+
+/// 数值框复用 SDK 的拖动、精确输入和提交协议，只替换时间轴配色。
+pub fn spawn_frame_scrub_field<M: Component>(
+    parent: &mut ChildSpawnerCommands, marker: M, font: Handle<Font>, options: NumericScrubFieldOptions,
+) -> Entity {
+    feathrise_ui_widgets::spawn_numeric_scrub_field_with_palette(parent, marker, font, options,
+        NumericScrubFieldPalette {
+            input: NumericInputPalette {
+                normal_bg: CONTROL_BG, normal_border: GRID, hovered_bg: SELECTED,
+                active_bg: CONTROL_BG, active_border: ACCENT,
+                disabled_bg: DISABLED_BG, disabled_border: GRID,
+            },
+            fill: SELECTED, label: MUTED, value: TEXT, unit: MUTED,
+            shadow: TextShadow { offset: Vec2::ZERO, color: Color::NONE },
+        })
 }
 
 // 场景和模型各自附加宿主标记，公共标记同时让布局和验收定位同一结构。
@@ -49,6 +107,13 @@ pub struct DockSplitter;
 pub struct DockBody;
 #[derive(Component, Clone, Copy, Default)]
 pub struct Ruler;
+#[derive(Component, Clone, Copy, Default)]
+pub struct TimelineGrid;
+#[derive(Component, Clone, Copy)]
+pub struct TimelineGuide {
+    /// 帧尺和轨道的分隔线使用同一刻度序号。播放头没有刻度序号。
+    pub index: Option<usize>,
+}
 #[derive(Component, Clone, Copy, Default)]
 pub struct ChannelRow;
 #[derive(Component, Clone, Copy, Default)]
@@ -99,7 +164,9 @@ pub fn dock_body() -> impl Scene {
 
 pub fn ruler_shell() -> impl Scene {
     bsn! { Ruler
-        Node { width: percent(100), min_width: px(0), height: px(ROW_HEIGHT), flex_shrink: 0.0 }
+        Node { width: percent(100), min_width: px(0), height: px(ROW_HEIGHT), flex_shrink: 0.0,
+            border: UiRect::bottom(px(1)) }
+        BackgroundColor(RULER_BG) BorderColor::all(GRID)
     }
 }
 
@@ -121,16 +188,16 @@ pub fn channel_row_shell() -> impl Scene {
     bsn! { ChannelRow
         Node { display: Display::None, width: percent(100), min_width: px(0), height: px(ROW_HEIGHT),
             flex_shrink: 0.0, border: UiRect::bottom(px(1)) }
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
+        BorderColor::all(GRID)
     }
 }
 
 pub fn caption_cell() -> impl Scene {
     bsn! { ChannelCaption
-        Node { width: px(152), min_width: px(92), max_width: percent(42), height: percent(100),
-            flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::horizontal(px(5)),
-            overflow: Overflow::clip_x(), border: UiRect::right(px(1)) }
-        BackgroundColor(colors::PANEL_BG_STRONG) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Node { width: percent(25), min_width: px(111), max_width: px(170), height: percent(100),
+            flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::horizontal(px(7)),
+            column_gap: px(4), overflow: Overflow::clip_x() }
+        BackgroundColor(Color::NONE)
     }
 }
 
@@ -138,14 +205,14 @@ pub fn caption_cell() -> impl Scene {
 pub fn channel_caption_controls(disclosure: impl Scene, name: impl Scene) -> impl Scene {
     bsn! { @caption_cell()
         Children [
-            ChannelDisclosure InteractionButton @disclosure
-            Node { width: px(20), height: percent(100), flex_shrink: 0.0,
+            ChannelDisclosure InteractionButton crate::theme::EditorNoButtonBackground @disclosure
+            Node { width: px(12), height: percent(100), flex_shrink: 0.0,
                 align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-            BackgroundColor(colors::SLOT_BG)--
-            ChannelName InteractionButton @name
+            BackgroundColor(Color::NONE)--
+            ChannelName InteractionButton crate::theme::EditorNoButtonBackground @name
             Node { height: percent(100), flex_grow: 1.0, min_width: px(0),
                 align_items: AlignItems::Center, overflow: Overflow::clip_x() }
-            BackgroundColor(colors::SLOT_BG)
+            BackgroundColor(Color::NONE)
         ]
     }
 }
@@ -174,6 +241,18 @@ pub fn cursor_time(window_start: f32, window_span: f32, centered_x: f32) -> f32 
     window_start + (centered_x + 0.5) * window_span
 }
 
+fn guide(index: Option<usize>) -> impl Scene {
+    let playhead = index.is_none();
+    let width = if playhead { 2.0 } else { 1.0 };
+    let color = if playhead { ACCENT } else { GRID };
+    // 延伸到下一行的边线，播放头滚动时仍贯穿帧尺和可见轨道。
+    bsn! { ~{TimelineGuide { index }} Pickable::IGNORE ~{FocusPolicy::Pass}
+        Node { position_type: PositionType::Absolute, left: percent(0), top: px(0), bottom: px(-1),
+            width: px(width), margin: UiRect::left(px(-width * 0.5)) }
+        BackgroundColor(color)
+    }
+}
+
 pub fn playhead() -> impl Scene {
     bsn! { ~{FocusPolicy::Pass}
         Node { position_type: PositionType::Absolute, left: percent(0), top: px(0),
@@ -182,47 +261,80 @@ pub fn playhead() -> impl Scene {
     }
 }
 
-pub fn tick_node(index: usize) -> Node {
-    // 首末帧采用同一时间映射；边缘刻度的文字仍在画布内。
-    let last = index == 8;
+fn tick_position(index: usize) -> Node {
     Node {
         position_type: PositionType::Absolute,
-        left: if last { Val::Auto } else { percent(index as f32 * 12.5) },
-        right: if last { px(0) } else { Val::Auto },
-        top: px(0), bottom: px(0), width: px(TICK_WIDTH),
-        border: if last { UiRect::right(px(1)) } else { UiRect::left(px(1)) },
-        padding: UiRect::horizontal(px(3)),
-        justify_content: if last { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
-        overflow: Overflow::clip_x(),
+        left: if index == 8 { Val::Auto } else { percent(index as f32 * 12.5) },
+        right: if index == 8 { px(0) } else { Val::Auto },
+        width: px(TICK_WIDTH), overflow: Overflow::clip_x(),
         ..default()
     }
 }
 
+pub fn tick_node(index: usize) -> Node {
+    let last = index == 8;
+    Node {
+        top: px(0), bottom: px(0), padding: UiRect::horizontal(px(3)),
+        border: if last { UiRect::right(px(1)) } else { UiRect::left(px(1)) },
+        justify_content: if last { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+        ..tick_position(index)
+    }
+}
+
+fn ruler_label_node(index: usize) -> Node {
+    // 首末帧的文字留在画布内，竖线仍落在真实的时间位置。
+    let (margin, justify_content) = match index {
+        0 => (UiRect::left(px(4)), JustifyContent::FlexStart),
+        8 => (UiRect::right(px(4)), JustifyContent::FlexEnd),
+        _ => (UiRect::left(px(-TICK_WIDTH / 2.0)), JustifyContent::Center),
+    };
+    Node { top: px(3), margin, justify_content, ..tick_position(index) }
+}
+
 pub fn key_marker() -> impl Scene {
-    bsn! { UiInteraction::default() ~{FocusPolicy::Pass}
+    let rotation = UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4));
+    bsn! { Pickable::IGNORE ~{FocusPolicy::Pass}
         Node { display: Display::None, position_type: PositionType::Absolute,
-            left: percent(0), top: px(2), width: px(14), height: px(20),
-            margin: UiRect::left(px(-7)), overflow: Overflow::clip_x(), align_items: AlignItems::Center,
+            left: percent(0), top: percent(50), width: px(KEY_WIDTH), height: px(24),
+            margin: UiRect { left: px(-KEY_WIDTH / 2.0), top: px(-12), ..UiRect::ZERO },
+            overflow: Overflow::clip_x(), align_items: AlignItems::Center,
             justify_content: JustifyContent::Center }
-        BackgroundColor(Color::NONE)
         Children [
-            Text("◆") ~{FocusPolicy::Pass}
-            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                font_size: px(metrics::FONT_CONTROL) }
-            TextColor(colors::TEXT_VALUE)
+            Pickable::IGNORE ~{FocusPolicy::Pass} ~{rotation}
+            Node { width: px(8), height: px(8), flex_shrink: 0.0 }
+            BackgroundColor(TEXT)
         ]
     }
 }
 
+fn lane_node() -> Node {
+    Node {
+        position_type: PositionType::Relative, flex_grow: 1.0, flex_basis: px(0),
+        min_width: px(0), height: percent(100),
+        ..default()
+    }
+}
+
+fn lane_shell(node: Node) -> impl Scene {
+    bsn! { TimelineLane RelativeCursorPosition::default() UiInteraction::default() ~{FocusPolicy::Block} ~{node} }
+}
+
 pub fn lane(ruler: bool) -> impl Scene {
     let node = Node {
-        position_type: PositionType::Relative, flex_grow: 1.0, flex_basis: px(0),
-        min_width: px(0), height: percent(100), overflow: Overflow::clip(),
+        overflow: Overflow::clip(),
         border: if ruler { UiRect::bottom(px(1)) } else { UiRect::ZERO },
-        ..default()
+        ..lane_node()
     };
     let background = if ruler { colors::PANEL_BG_STRONG } else { colors::TRACK_BG };
-    bsn! { TimelineLane RelativeCursorPosition::default() UiInteraction::default() ~{FocusPolicy::Block}
-        ~{node} BackgroundColor(background) BorderColor::all(colors::COPPER_BORDER_WEAK)
-    }
+    bsn! { @lane_shell(node) BackgroundColor(background) BorderColor::all(colors::COPPER_BORDER_WEAK) }
+}
+
+fn panel_lane(host: panel::Host, mut overlay: Vec<Box<dyn Scene>>) -> impl Scene {
+    // 两侧留出菱形的半宽，首末键的中心仍落在帧尺的真实位置。
+    let node = Node { margin: UiRect::horizontal(px(5)), ..lane_node() };
+    let mut contents: Vec<Box<dyn Scene>> = TICKS.into_iter()
+        .map(|index| Box::new(bsn! { ~{host} @guide(Some(index)) }) as Box<dyn Scene>).collect();
+    contents.push(Box::new(bsn! { ~{host} @guide(None) }));
+    contents.append(&mut overlay);
+    bsn! { @lane_shell(node) Children [{contents}] }
 }

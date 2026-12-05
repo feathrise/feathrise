@@ -8,7 +8,10 @@ use bevy::{
     ui_widgets::{ControlOrientation, Scrollbar, ScrollbarDragState},
 };
 use feathrise_editor_animation_model::resources::ChannelTreeRow;
-use feathrise_editor_ui::animation_timeline::{ChannelDisclosure, ChannelName};
+use feathrise_editor_core::animation_timeline::ROW_HEIGHT;
+use feathrise_editor_ui::animation_timeline::{
+    ChannelCaption, ChannelDisclosure, ChannelName, Channels, SELECTED, TimelineGrid, TimelineViewRoot,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Step {
@@ -102,18 +105,24 @@ struct Controls {
 fn controls(world: &mut World) -> Option<Controls> {
     let (ruler, _) = bridge::timeline_ruler(world)?;
     let playback = bridge::original_button(world, bridge::AnimationCommand::TogglePlayback)?;
-    let panel = world.get::<ChildOf>(world.get::<ChildOf>(ruler)?.parent())?.parent();
-    // 帧尺和通道视区是同一面板的相邻节点，首个滚动宿主是通道列表。
-    let viewport = world.get::<Children>(panel)?.iter().find(|child| {
-        world.get::<ScrollPosition>(*child).is_some()
-            && world.get::<Node>(*child).is_some_and(|node| node.overflow.y == OverflowAxis::Scroll)
-    })?;
+    let grid = ancestor::<TimelineGrid>(world, ruler)?;
+    let panel = ancestor::<TimelineViewRoot>(world, grid)?;
+    // 网格里的帧尺和通道共用横向范围，操作栏仍在整个面板下方。
+    let viewport = world.get::<Children>(grid)?.iter().find(|child| world.get::<Channels>(*child).is_some())?;
     let content = *world.get::<Children>(viewport)?.first()?;
     let rows = *world.get::<Children>(content)?.first()?;
     let row = *world.get::<Children>(rows)?.first()?;
     let parts = world.get::<Children>(row)?;
     Some(Controls { viewport, group: row_control::<ChannelName>(world, rows, 0)?,
         disclosure: row_control::<ChannelDisclosure>(world, rows, 0)?, track: *parts.get(1)?, playback, ruler, panel, rows })
+}
+
+fn ancestor<C: Component>(world: &World, mut entity: Entity) -> Option<Entity> {
+    while let Some(parent) = world.get::<ChildOf>(entity) {
+        entity = parent.parent();
+        if world.get::<C>(entity).is_some() { return Some(entity); }
+    }
+    None
 }
 
 fn row_control<C: Component>(world: &World, rows: Entity, slot: usize) -> Option<Entity> {
@@ -244,7 +253,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                     return Ok(false);
                 };
                 let viewport = world.get::<ComputedNode>(ui.viewport).ok_or("通道视区缺少实际布局")?;
-                if count != 22 || page != 0 || viewport.size().y < 24.0 / viewport.inverse_scale_factor()
+                if count != 22 || page != 0 || viewport.size().y < ROW_HEIGHT / viewport.inverse_scale_factor()
                     || !crate::standalone::validation_fixture::ui_visible(world, ui.group)
                 {
                     return Ok(false);
@@ -403,11 +412,14 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 let Some(published_time) = pose.map(|p| p.time) else { return Ok(false); };
                 if !bone_property_visible(world, window, name, &mut check.wheel_point) { return Ok(false); }
                 let attribute = row_control::<ChannelName>(world, ui.rows, 1).ok_or("位置通道缺少名称")?;
-                // 移开悬停，实际选中色和属性文字必须在同一帧都可见。
+                // 移开悬停，检查名称按钮所在整列的选中色和实际属性文字。
                 crate::ui::file_manager_validation::move_cursor(world, window, ruler.as_dvec2());
-                let highlighted = [ui.group, attribute].into_iter().all(|id|
-                    crate::standalone::validation_fixture::ui_visible(world, id) &&
-                    world.get::<BackgroundColor>(id).is_some_and(|c| c.0 == feathrise_editor_ui::colors::SELECT_BG));
+                let highlighted = [ui.group, attribute].into_iter().all(|id| {
+                    crate::standalone::validation_fixture::ui_visible(world, id)
+                        && ancestor::<ChannelCaption>(world, id)
+                            .and_then(|caption| world.get::<BackgroundColor>(caption))
+                            .is_some_and(|color| color.0 == SELECTED)
+                });
                 if !highlighted { return Ok(false); }
                 let track_name = row_label(world, attribute).ok_or("位置轨道缺少文字")?;
                 if row_label(world, ui.group).as_deref() != Some(name) || track_name.trim() != "位置" { return Err("界面显示的骨骼或轨道与实际选中身份不符".into()); }

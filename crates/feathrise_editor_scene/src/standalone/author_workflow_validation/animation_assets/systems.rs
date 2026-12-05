@@ -202,8 +202,10 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     let author = world.resource::<AnimationEditorState>();
                     if author.editable() { return Err("选择动作不应自动进入编辑".into()); }
                     if !author.can_edit_selected() || !bridge::input_ready(world) { return Ok(()); }
-                    state.pulse = command(world, &mut state, bridge::AnimationCommand::FirstFrame)?;
-                    state.phase = Phase::PauseSelectedClip;
+                    // 切回动画文件后，等待当前工具栏按钮可点击，再通过窗口释放事件定位首帧。
+                    if click_animation_button(world, &mut state, bridge::AnimationCommand::FirstFrame)? {
+                        state.phase = Phase::PauseSelectedClip;
+                    }
                 }
                 Phase::PauseSelectedClip => {
                     let author = world.resource::<AnimationEditorState>();

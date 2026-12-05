@@ -30,10 +30,10 @@ impl Fixture {
             let target = TimelineViewInput { identity, available: true, can_start: true, allow_shortcuts: true,
                 duration: 2.0, fps: 30, rows: 20, viewport: Viewport::new(2.0, 30), ..default() };
             targets.push(app.world_mut().spawn((target, ChildOf(dock), InheritedVisibility::VISIBLE,
-                ComputedNode { size: Vec2::new(500.0, 48.0), inverse_scale_factor: 1.0, ..default() },
+                ComputedNode { size: Vec2::new(500.0, 2.0 * ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
                 RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) })).id());
             lanes.push(app.world_mut().spawn((TimelineLane, ChildOf(dock), InheritedVisibility::VISIBLE,
-                ComputedNode { size: Vec2::new(350.0, 24.0), inverse_scale_factor: 1.0, ..default() },
+                ComputedNode { size: Vec2::new(350.0, ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
                 RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) })).id());
         }
         Self { app, window, roots: roots.try_into().unwrap(), targets: targets.try_into().unwrap(), lanes: lanes.try_into().unwrap() }
@@ -128,7 +128,7 @@ fn native_scrollbar_rebinds_visible_rows_outside_the_track_and_releases_on_clip_
     let mut scroll = ScrollPosition::default();
     world.get_mut::<TimelineViewInput>(entity).unwrap().project_rows(&mut scroll, 0);
     // ScrollbarPlugin 直接写这个偏移，公共输入应在鼠标已经离开轨道时继续采用它。
-    scroll.y = 113.0;
+    scroll.y = 4.7 * ROW_HEIGHT;
     world.entity_mut(entity).insert(scroll);
     let track = world.spawn((ChildOf(entity), Scrollbar::new(entity, bevy::ui_widgets::ControlOrientation::Vertical, 24.0))).id();
     let thumb = world.spawn((ChildOf(track), ScrollbarDragState::default())).id();

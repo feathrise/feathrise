@@ -84,7 +84,7 @@ fn both_hosts_change_marker_width_only_when_density_changes() {
             size: Vec2::new(400.0, 24.0), inverse_scale_factor: 1.0, ..default()
         })).id();
         let marker = app.world_mut().spawn((host, Marker { row: 0, slot: 0, time: None, index: None },
-            Node::default(), children![TextColor::default()])).id();
+            Node::default(), children![BackgroundColor::default()])).id();
         tracks.push((lane, marker));
     }
     let geometry = |app: &App, id: Entity| {
@@ -123,9 +123,12 @@ fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
         size: Vec2::new(140.0, 24.0), inverse_scale_factor: 1.0, ..default()
     }));
     let markers: Vec<_> = (0..4).map(|slot| app.world_mut().spawn((host,
-        Marker { row: 0, slot, index: None, time: None }, Node::default(), children![TextColor::default()]
+        Marker { row: 0, slot, index: None, time: None }, Node::default(), children![BackgroundColor::default()]
     )).id()).collect();
     app.update();
     let times: Vec<_> = markers.iter().map(|&id| app.world().get::<Marker>(id).unwrap().time).collect();
     assert_eq!(times, [Some(0.0), Some(1.4), Some(2.0), None]);
+    // 首末键的中心与帧尺共用百分比位置，密集键也不会向轨道内偏移半宽。
+    assert_eq!(app.world().get::<Node>(markers[0]).unwrap().left, percent(0));
+    assert_eq!(app.world().get::<Node>(markers[2]).unwrap().left, percent(100));
 }

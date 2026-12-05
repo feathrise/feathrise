@@ -23,6 +23,11 @@ struct Fixture {
 }
 
 const HOSTS: [Host; 2] = [Host::Scene, Host::Glb];
+const RULER_Y: f32 = ROW_HEIGHT * 0.5;
+const GROUP_LOWER_Y: f32 = ROW_HEIGHT * 1.8;
+const FIRST_TRACK_Y: f32 = ROW_HEIGHT * 2.5;
+const SECOND_TRACK_START_Y: f32 = ROW_HEIGHT * 3.0 + 1.0;
+const SECOND_TRACK_Y: f32 = ROW_HEIGHT * 3.5;
 
 impl Fixture {
     fn new() -> Self {
@@ -54,7 +59,7 @@ impl Fixture {
                 let lane = app.world_mut().spawn((host, Lane(line.checked_sub(1)), Target { identity, row },
                     Node::default(), ChildOf(root), InheritedVisibility::VISIBLE,
                     ComputedNode { size: Vec2::new(200.0, ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
-                    UiGlobalTransform::from_xy(100.0 + index as f32 * 300.0, 24.0 + line as f32 * ROW_HEIGHT))).id();
+                    UiGlobalTransform::from_xy(100.0 + index as f32 * 300.0, RULER_Y + line as f32 * ROW_HEIGHT))).id();
                 stack.push(lane);
             }
             root
@@ -88,10 +93,10 @@ impl Fixture {
 fn both_hosts_pick_the_pressed_key_and_commit_only_the_release_delta() {
     for host in 0..2 {
         let mut f = Fixture::new();
-        f.press(host, 50., 72.);
-        f.movement(host, 84., 72.);
-        f.release(host, 100., 72.);
-        f.movement(host, 160., 72.);
+        f.press(host, 50., FIRST_TRACK_Y);
+        f.movement(host, 84., FIRST_TRACK_Y);
+        f.release(host, 100., FIRST_TRACK_Y);
+        f.movement(host, 160., FIRST_TRACK_Y);
         assert_eq!(f.update(host), [Command::PickKey { row: RowId::Track(0), index: 0, time: 0.5, additive: false },
             Command::MoveKeys(0.5)]);
         assert!(f.app.world().resource::<TimelineDockPointer>().owned_this_frame);
@@ -104,13 +109,13 @@ fn control_box_spans_the_actual_rows_and_keeps_the_selection_additive() {
     for host in 0..2 {
         let mut f = Fixture::new();
         f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
-        f.press(host, 175., 55.); // 分组行下半段，终点落在第二条轨道的上边缘。
-        f.movement(host, 25., 85.);
+        f.press(host, 175., GROUP_LOWER_Y);
+        f.movement(host, 25., SECOND_TRACK_START_Y);
         assert!(f.update(host).is_empty());
         let preview = f.app.world().get::<DragPreview>(f.roots[host]).unwrap();
         assert!(preview.holding);
         assert_eq!(preview.area, Some((0, 2, 0.25, 1.75)));
-        f.release(host, 25., 85.);
+        f.release(host, 25., SECOND_TRACK_START_Y);
         assert_eq!(f.update(host), [Command::SelectRange {
             rows: vec![RowId::Track(0), RowId::Track(1)], start: 0.25, end: 1.75, additive: true }]);
     }
@@ -121,13 +126,13 @@ fn holding_the_mouse_across_frames_retains_the_box_until_release() {
     let mut f = Fixture::new();
     f.app.init_resource::<ButtonInput<MouseButton>>();
     f.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-    f.press(0, 25.0, 72.0);
+    f.press(0, 25.0, FIRST_TRACK_Y);
     assert!(f.update(0).is_empty());
-    f.movement(0, 90.0, 96.0);
+    f.movement(0, 90.0, SECOND_TRACK_Y);
     assert!(f.update(0).is_empty());
     assert!(f.app.world().get::<DragPreview>(f.roots[0]).unwrap().holding);
     f.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
-    f.release(0, 90.0, 96.0);
+    f.release(0, 90.0, SECOND_TRACK_Y);
     let result = f.update(0);
     assert!(matches!(result.as_slice(), [Command::SelectRange { rows, .. }]
         if rows == &[RowId::Track(0), RowId::Track(1)]));
@@ -138,14 +143,14 @@ fn source_rebinding_or_busy_state_discards_drag_and_late_release_over_the_other_
     for host in 0..2 {
         for rebind in [true, false] {
             let mut f = Fixture::new();
-            f.press(host, 50., 72.);
+            f.press(host, 50., FIRST_TRACK_Y);
             assert!(matches!(f.update(host).as_slice(), [Command::PickKey { .. }]));
-            f.movement(host, 100., 72.);
+            f.movement(host, 100., FIRST_TRACK_Y);
             assert!(f.update(host).is_empty());
             assert_eq!(f.app.world().get::<DragPreview>(f.roots[host]).unwrap().delta, 0.5);
             let mut panel = f.app.world_mut().get_mut::<PanelState>(f.roots[host]).unwrap();
             if rebind { panel.identity = Some(42); } else { panel.can_start = false; }
-            f.release(1 - host, 130., 72.);
+            f.release(1 - host, 130., FIRST_TRACK_Y);
             assert!(f.update(host).is_empty());
             assert!(f.app.world().resource::<TimelineDockPointer>().owned_this_frame);
             assert!(!f.app.world().get::<DragPreview>(f.roots[host]).unwrap().holding);
@@ -157,11 +162,11 @@ fn source_rebinding_or_busy_state_discards_drag_and_late_release_over_the_other_
 fn locked_keys_cannot_start_a_move_or_join_a_cross_track_selection() {
     let mut f = Fixture::new();
     f.app.world_mut().get_mut::<PanelState>(f.roots[0]).unwrap().rows[1].selectable = false;
-    f.press(0, 50., 72.);
-    f.release(0, 100., 72.);
+    f.press(0, 50., FIRST_TRACK_Y);
+    f.release(0, 100., FIRST_TRACK_Y);
     assert!(f.update(0).is_empty());
-    f.press(0, 175., 55.);
-    f.release(0, 25., 85.);
+    f.press(0, 175., GROUP_LOWER_Y);
+    f.release(0, 25., SECOND_TRACK_START_Y);
     assert_eq!(f.update(0), [Command::SelectRange {
         rows: vec![RowId::Track(1)], start: 0.25, end: 1.75, additive: false }]);
 }
@@ -173,8 +178,8 @@ fn dragging_a_control_deselected_key_preserves_the_remaining_keys() {
         f.app.world_mut().get_mut::<PanelState>(f.roots[host]).unwrap().rows[1].keys =
             Some(Arc::new(Keys(&[0.5, 1.0], Some(0))));
         f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
-        f.press(host, 50., 72.);
-        f.release(host, 135., 72.);
+        f.press(host, 50., FIRST_TRACK_Y);
+        f.release(host, 135., FIRST_TRACK_Y);
         assert_eq!(f.update(host), [Command::PickKey {
             row: RowId::Track(0), index: 0, time: 0.5, additive: true }]);
         assert!(f.app.world().resource::<TimelineDockPointer>().owned_this_frame);
@@ -195,8 +200,8 @@ fn keyboard_focus_consumes_busy_shortcuts_and_insert_does_not_steal_a_ruler_clic
         assert!(!f.app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Delete));
         f.app.world_mut().get_mut::<PanelState>(f.roots[host]).unwrap().can_start = true;
         f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyI);
-        f.press(host, 50., 24.);
-        f.release(host, 100., 24.);
+        f.press(host, 50., RULER_Y);
+        f.release(host, 100., RULER_Y);
         assert_eq!(f.update(host), [Command::Action(Action::InsertKey), Command::Seek(0.5), Command::Seek(1.0)]);
     }
 }

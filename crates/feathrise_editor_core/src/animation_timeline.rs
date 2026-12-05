@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use bevy::prelude::Resource;
 
-pub const ROW_HEIGHT: f32 = 24.0;
+pub const ROW_HEIGHT: f32 = 29.0;
 pub const DEFAULT_DOCK_HEIGHT: f32 = 280.0;
 pub const SPLITTER_HEIGHT: f32 = 6.0;
 const MIN_DOCK_HEIGHT: f32 = 96.0;
@@ -270,8 +270,8 @@ mod tests {
         view.scroll(-1.0, 12, &mut 0.0);
         assert_eq!(view.page, 3);
         // 非整行高度按完整行分页，确保最后一行能完整滚入视口。
-        assert_eq!(viewport_capacity(50.0), 2);
-        assert_eq!(viewport_capacity(480.0), 20);
+        assert_eq!(viewport_capacity(60.0), 2);
+        assert_eq!(viewport_capacity(480.0), 16);
     }
 
     #[test]

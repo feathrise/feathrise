@@ -1,10 +1,10 @@
 //! 场景动画使用公共时间轴，当前帧的变换与材质由对象属性栏编辑。
 
-use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, InteractionDisabled}};
+use bevy::{prelude::*, text::{FontSourceTemplate, FontWeight}, ui::{FocusPolicy, InteractionDisabled}};
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, InteractionButton, NumericInputDisabled, NumericInputScrubConfig,
     NumericInputSetValue, NumericInputSpec, NumericInputValue, NumericScrubFieldOptions, NumericScrubFieldStyle,
-    NumericValue, UiInteraction, animation_timeline as timeline, colors, metrics, spawn_numeric_scrub_field,
+    NumericValue, UiInteraction, animation_timeline as timeline, colors, metrics,
 };
 use feathrise_scene_content::SceneId;
 use crate::{
@@ -14,7 +14,10 @@ use crate::{
 };
 use super::{Channel, Context, SceneMotionButton, SceneMotionField, Workbench, keys, overview, preview, tree};
 
-use feathrise_editor_ui::animation_timeline::panel::{self, Action, Host, PanelKeys, PanelRow, PanelState};
+use feathrise_editor_ui::animation_timeline::{
+    icons::{Icon, icon},
+    panel::{self, Action, Host, PanelKeys, PanelRow, PanelState},
+};
 use std::sync::Arc;
 
 #[derive(Component, Clone, Copy)]
@@ -66,9 +69,11 @@ fn button(action: SceneMotionButton, text: &str) -> impl Scene {
     bsn! { @button_shell(action) Children [@label(text, colors::TEXT_PRIMARY)] }
 }
 
-fn changing_button(action: SceneMotionButton, text: &str, caption: Caption) -> impl Scene {
-    bsn! { @button_shell(action)
-        Children [~{caption} @label(text, colors::TEXT_PRIMARY)]
+fn dock_button(action: SceneMotionButton, icon: bool, content: impl Scene) -> impl Scene {
+    bsn! {
+        InteractionButton ~{action} ~{timeline::control_node(icon)}
+        BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
+        Children [@content]
     }
 }
 
@@ -87,7 +92,7 @@ pub(in crate::ui) fn entry() -> impl Scene {
 
 fn slot(field: SceneMotionField) -> impl Scene {
     bsn! { ~{Slot(field)}
-        Node { flex_grow: 1.0, flex_basis: px(84), min_width: px(0), height: px(26) }
+        Node { flex_grow: 1.0, flex_basis: px(99), min_width: px(0), height: px(timeline::CONTROL_HEIGHT) }
     }
 }
 
@@ -100,21 +105,33 @@ fn row() -> impl Scene {
 
 pub(in crate::ui) fn workbench() -> impl Scene {
     use SceneMotionButton::*;
+    // 长片名在可用宽度内显示，窄窗口换行时操作组仍靠右。
     let header = bsn! {
-        @row() Children [
-            ~{Caption::Subject} @label("场景动画", colors::TEXT_PRIMARY)
-                TextLayout::no_wrap() Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }--
-            ~{Panel::Options} ~{Caption::Pending} @label("", colors::TEXT_ACCENT)--
-            ~{Panel::Create} @button(Add, "新建动画")--
-            ~{Panel::Options} @button(ResetPose, "还原当前帧")--
-            @button_shell(Close) Node { width: px(26), padding: UiRect::ZERO }
-                ~{EditorTooltipTarget(TooltipAction::TimelineControl("关闭动画"))}
-                Children [@label("×", colors::TEXT_PRIMARY)]
+        @row() Node { flex_shrink: 0.0, row_gap: px(4) }
+        Children [
+            ~{Caption::Subject} @label("场景动画", timeline::TEXT)
+                TextFont { font_size: px(metrics::FONT_BODY), weight: FontWeight::BOLD }
+                TextLayout::no_wrap()
+                Node { flex_grow: 1.0, flex_basis: px(82), min_width: px(0), overflow: Overflow::clip_x() }--
+            Node { align_items: AlignItems::Center, justify_content: JustifyContent::FlexEnd,
+                flex_wrap: FlexWrap::Wrap, row_gap: px(4), column_gap: px(4), min_width: px(0),
+                max_width: percent(100), margin: UiRect::left(Val::Auto) }
+            Children [
+                // 提示与右侧按钮共用换行区域，避免待插帧文字竖排挤占通道。
+                ~{Panel::Options} ~{Caption::Pending} @label("", timeline::ACCENT)
+                    Node { flex_shrink: 0.0 } TextLayout::no_wrap()--
+                ~{Panel::Create} @dock_button(Add, false, label("新建动画", timeline::TEXT))--
+                ~{Panel::Options} @dock_button(ResetPose, false, label("还原当前帧", timeline::TEXT))--
+                @dock_button(Close, true, icon(Icon::Close, timeline::TEXT))
+                    ~{EditorTooltipTarget(TooltipAction::TimelineControl("关闭动画"))}
+            ]
         ]
     };
+    let auto_play = bsn! { ~{Caption::AutoPlay} @label("手动播放", timeline::TEXT) };
     let tools = bsn! {
-        ~{Panel::Options} @row() Children [
-            @changing_button(ToggleAutoPlay, "手动播放", Caption::AutoPlay)--
+        ~{Panel::Options} @row() Node { flex_shrink: 0.0, column_gap: px(9), row_gap: px(5) }
+        Children [
+            @dock_button(ToggleAutoPlay, false, auto_play)--
             @slot(SceneMotionField::Frame)-- @slot(SceneMotionField::EndFrame)
         ]
     };
@@ -139,17 +156,17 @@ fn spawn_fields(mut commands: Commands, assets: Res<AssetServer>, slots: Query<(
         let spec = NumericInputSpec::f32(0).with_step(NumericValue::F32(1.0)).with_step_buttons(false)
             .with_live_update(false).with_replace_on_first_key(true).with_min(NumericValue::F32(minimum));
         let options = NumericScrubFieldOptions::new(
-            field.label(), "帧", NumericValue::F32(0.0), spec,
+            field.label(), "", NumericValue::F32(0.0), spec,
             NumericInputScrubConfig::linear(4.0, 1.0, minimum, f32::MAX / 2.0, 1.0),
         ).with_style(NumericScrubFieldStyle {
-            width: 120.0, height: 26.0, border_radius: 2.0, column_gap: 3.0,
-            label_font_size: metrics::FONT_CONTROL, value_font_size: metrics::FONT_CONTROL, unit_font_size: 9.0,
+            width: 99.0, height: timeline::CONTROL_HEIGHT, border_radius: 3.0, column_gap: 3.0,
+            label_font_size: metrics::FONT_CONTROL, value_font_size: metrics::FONT_CONTROL,
+            ..default()
         });
         let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
         commands.entity(slot).with_children(|slot| {
-            let root = spawn_numeric_scrub_field(slot, field, font, options);
+            let root = timeline::spawn_frame_scrub_field(slot, field, font, options);
             slot.commands().entity(root).insert(NumericInputDisabled)
-                .remove::<feathrise_editor_ui::NumericInputScrubSettingsKey>()
                 .entry::<Node>().and_modify(|mut node| {
                     node.width = percent(100);
                     node.min_width = px(0);
@@ -283,10 +300,13 @@ fn sync(
             else { commands.entity(entity).insert(InteractionDisabled); }
         }
         let selected = matches!(*button, ToggleAutoPlay) && timing.auto_play;
-        let color = if !enabled { colors::SLOT_BG_DISABLED } else if *interaction == UiInteraction::Pressed {
-            colors::SELECT_BG_PRESSED
-        } else if *interaction == UiInteraction::Hovered { colors::SELECT_BG_HOVER }
-        else if selected { colors::SELECT_BG } else { colors::SLOT_BG };
+        let color = match *button {
+            Add | ResetPose | Close | ToggleAutoPlay => timeline::control_background(enabled, *interaction, selected),
+            _ if !enabled => colors::SLOT_BG_DISABLED,
+            _ if *interaction == UiInteraction::Pressed => colors::SELECT_BG_PRESSED,
+            _ if *interaction == UiInteraction::Hovered => colors::SELECT_BG_HOVER,
+            _ => colors::SLOT_BG,
+        };
         if background.0 != color { background.0 = color; }
     }
     for (entity, field, current, disabled, binding) in &fields {

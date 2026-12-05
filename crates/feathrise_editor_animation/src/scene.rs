@@ -161,7 +161,8 @@ fn rig_tools() -> impl Scene {
 fn curve_footer() -> impl Scene {
     bsn! {
         AnimationChannelFooter SceneEditorPresetWorkspaceScroll ScrollPosition::default() feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default()
-        Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(26),
+        // 停靠区缩短时让曲线区先收缩，保证轨道和底部操作栏留在面板内。
+        Node { width: percent(100), min_width: px(0), height: px(52), min_height: px(0),
             flex_shrink: 1.0, overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
         Children [
             ~{AnimationWriteControls::MorphValues}
