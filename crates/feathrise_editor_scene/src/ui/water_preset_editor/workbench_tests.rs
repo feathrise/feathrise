@@ -186,7 +186,8 @@ pub(super) fn interaction_app(state: WaterPresetEditorState) -> App {
             open: true,
             ..default()
         });
-    app.init_resource::<InputFocus>()
+    app.init_resource::<Time<Real>>()
+        .init_resource::<InputFocus>()
         .init_resource::<EditorTextInputGuard>()
         .init_resource::<crate::authoring::EditorAuthoringSession>()
         .add_systems(Update, interaction::handle_buttons);
@@ -241,7 +242,7 @@ fn four_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                 let host_width = world.get::<ComputedNode>(host).unwrap().size().x;
                 let mut fields = Vec::new();
                 let mut navigation_count = 0;
-                let mut primary_count = 0;
+                let mut preview_controls = 0;
                 let mut textures = 0;
                 for (button, kind, computed, transform) in world
                     .query::<(
@@ -262,8 +263,8 @@ fn four_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                             <= host_at + host_width * 0.5 + 1.01
                     );
                     match button.0 {
-                        WaterPresetAction::Focus(field) => {
-                            fields.push(field);
+                        WaterPresetAction::FocusName => {
+                            fields.push(WaterPresetField::Label);
                             assert!(computed.size().x <= form_width + 1.01);
                             assert!(computed.size().y >= 24.0 * scale * dpi - 1.01);
                         }
@@ -271,13 +272,18 @@ fn four_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                             navigation_count += 1;
                             assert_eq!(kind, Some(&WaterButtonKind::Navigation));
                         }
-                        WaterPresetAction::Save => {
-                            primary_count += 1;
-                            assert_eq!(kind, Some(&WaterButtonKind::Primary));
+                        WaterPresetAction::TogglePlayback | WaterPresetAction::TogglePreview => {
+                            preview_controls += 1;
                         }
                         WaterPresetAction::ApplySelectedAsset(_) => textures += 1,
                         _ => {}
                     }
+                }
+                for (binding, computed, _, _) in world.query::<(&super::WaterNumericField, &ComputedNode,
+                    &feathrise_editor_ui::NumericInputScrubConfig, &feathrise_editor_ui::NumericInputEditState)>().iter(world) {
+                    assert!(computed.size().x > 0.0 && computed.size().x <= form_width + 1.01);
+                    assert!(computed.size().y >= 24.0 * scale * dpi - 1.01);
+                    fields.push(binding.field);
                 }
                 let expected = match section {
                     WaterSection::Appearance => vec![
@@ -325,10 +331,10 @@ fn four_sections_fit_real_font_width_scale_and_dpi_without_mutating_authors() {
                 assert_eq!(fields.len(), expected.len());
                 assert!(expected.iter().all(|field| fields.contains(field)));
                 assert_eq!(
-                    (navigation_count, primary_count, textures),
+                    (navigation_count, preview_controls, textures),
                     (
                         4,
-                        1,
+                        2,
                         if section == WaterSection::Normals {
                             2
                         } else {
@@ -430,7 +436,7 @@ fn section_change_respects_ime_guard_and_reads_latest_confirmed_name() {
     let name = app
         .world_mut()
         .spawn((
-            WaterPresetButton(WaterPresetAction::Focus(WaterPresetField::Label)),
+            WaterPresetButton(WaterPresetAction::FocusName),
             EditableText::new("最后确认的湖面名称"),
         ))
         .id();
@@ -535,7 +541,7 @@ fn micro_normal_adoption_is_explicit_and_isolated_per_layer() {
 }
 
 #[test]
-fn header_diagnostics_primary_style_and_busy_badge_remain_in_sync() {
+fn header_shows_save_diagnostics_and_busy_state_without_duplicate_commands() {
     let (mut app, _) = page(760.0, 1.0, 1.0, state(WaterSection::Appearance, true));
     app.add_systems(
         Update,
@@ -559,23 +565,7 @@ fn header_diagnostics_primary_style_and_busy_badge_remain_in_sync() {
         .map(|text| text.0.clone())
         .collect();
     assert_eq!(statuses, vec!["微法线资源加载失败"; 2]);
-    let save = world
-        .query::<(Entity, &WaterPresetButton)>()
-        .iter(world)
-        .find(|(_, button)| button.0 == WaterPresetAction::Save)
-        .unwrap()
-        .0;
-    for (interaction, expected) in [
-        (UiInteraction::Hovered, crate::ui::theme::SELECT_BG_HOVER),
-        (UiInteraction::None, crate::ui::theme::SELECT_BG),
-    ] {
-        app.world_mut().entity_mut(save).insert(interaction);
-        app.update();
-        assert_eq!(
-            app.world().get::<BackgroundColor>(save).unwrap().0,
-            expected
-        );
-    }
+    assert!(!world.query::<&Text>().iter(world).any(|text| matches!(text.as_str(), "保存水体" | "关闭标签")));
     app.world_mut()
         .resource_mut::<WaterPresetEditorState>()
         .adoption = Some(WaterCatalogAdoption {
@@ -612,17 +602,17 @@ fn header_diagnostics_primary_style_and_busy_badge_remain_in_sync() {
 fn close_retains_busy_gate_and_dirty_discard_confirmation() {
     let fresh = state(WaterSection::Appearance, false);
     assert_eq!(
-        workspace::draft_badge(&fresh.tabs[0].draft, false),
+        workspace::draft_badge(&fresh.tabs[0].draft, fresh.needs_save(&fresh.tabs[0], PresetWorkspaceTab::Water(1)), false),
         "新建 · 未保存"
     );
     let mut state = state(WaterSection::Material, true);
     assert_eq!(
-        workspace::draft_badge(&state.tabs[0].draft, false),
+        workspace::draft_badge(&state.tabs[0].draft, false, false),
         "已保存"
     );
     state.tabs[0].draft.descriptor.reflectance = 0.7;
     assert_eq!(
-        workspace::draft_badge(&state.tabs[0].draft, false),
+        workspace::draft_badge(&state.tabs[0].draft, true, false),
         "未保存"
     );
     state.adoption = Some(WaterCatalogAdoption {
@@ -633,18 +623,60 @@ fn close_retains_busy_gate_and_dirty_discard_confirmation() {
         message: "等待采用".into(),
     });
     let mut app = interaction_app(state);
-    press(&mut app, WaterPresetAction::Cancel);
+    press(&mut app, WaterPresetAction::CloseTab(1));
     assert!(!app.world().resource::<WaterPresetEditorState>().tabs[0].close_confirmation);
     app.world_mut()
         .resource_mut::<WaterPresetEditorState>()
         .adoption = None;
-    press(&mut app, WaterPresetAction::Cancel);
+    press(&mut app, WaterPresetAction::CloseTab(1));
     assert!(app.world().resource::<WaterPresetEditorState>().tabs[0].close_confirmation);
-    press(&mut app, WaterPresetAction::Cancel);
+    press(&mut app, WaterPresetAction::CloseTab(1));
     assert!(
         app.world()
             .resource::<WaterPresetEditorState>()
             .tabs
             .is_empty()
     );
+}
+
+#[test]
+fn public_shortcut_saves_the_active_water_input_without_requesting_a_scene_save() {
+    use bevy::ecs::message::MessageCursor;
+    let mut app = crate::ui::action_availability::test_editor_app(true);
+    app.add_message::<SaveWaterPreset>();
+    let mut water = state(WaterSection::Appearance, true);
+    water.active_field = Some(WaterPresetField::BaseColor(3));
+    water.input_buffer = "0.42".into();
+    app.insert_resource(water);
+    let root = app.world_mut().spawn(super::WaterNumericField { tab: 1, field: WaterPresetField::BaseColor(3) }).id();
+    app.world_mut().resource_mut::<feathrise_editor_ui::ActiveNumericInput>().entity = Some(root);
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Water(1);
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::ControlLeft);
+    keys.press(KeyCode::KeyS);
+    app.update();
+    let mut cursor = MessageCursor::<SaveWaterPreset>::default();
+    assert_eq!(cursor.read(app.world().resource::<Messages<SaveWaterPreset>>()).map(|r| r.0).collect::<Vec<_>>(), [1]);
+    assert!(!app.world().resource::<SceneEditorState>().save_requested);
+}
+
+#[test]
+fn stale_save_or_ime_does_not_commit_input_and_invalid_input_stays_open() {
+    let mut water = state(WaterSection::Appearance, true);
+    water.active_field = Some(WaterPresetField::BaseColor(3));
+    water.input_buffer = "1e".into();
+    let mut app = interaction_app(water);
+    app.add_message::<SaveWaterPreset>().add_systems(Update, interaction::handle_save);
+    for (id, composing) in [(99, false), (1, true), (1, false)] {
+        app.world_mut().resource_mut::<EditorTextInputGuard>().block_shortcuts = composing;
+        app.world_mut().write_message(SaveWaterPreset(id));
+        app.update();
+        let state = app.world().resource::<WaterPresetEditorState>();
+        assert_eq!(state.input_buffer, "1e");
+        assert_eq!(state.active_field, Some(WaterPresetField::BaseColor(3)));
+        assert!(!state.tabs[0].draft.dirty() && !state.busy());
+        assert_eq!(state.status.contains("数值格式无效"), !composing && id == 1);
+    }
+    press(&mut app, WaterPresetAction::CloseTab(1));
+    assert!(app.world().resource::<WaterPresetEditorState>().tabs[0].close_confirmation);
 }

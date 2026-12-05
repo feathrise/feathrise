@@ -39,7 +39,22 @@ pub(super) struct WaterTab {
     pub(super) draft: WaterDraft,
     pub(super) section: WaterSection, // 每份文档独立记忆分区，不进入作者描述或脏标记。
     pub(super) close_confirmation: bool,
+    pub(super) preview_collapsed: bool,
+    pub(super) color_picker_open: bool,
+    // 暂停只冻结本标签的样品时间，继续播放时从原相位接上。
+    pub(super) paused_at: Option<f32>,
+    pub(super) time_offset: f32,
 }
+
+impl WaterTab {
+    pub(super) fn sample_time(&self, now: f32) -> f32 {
+        self.paused_at.unwrap_or(now - self.time_offset)
+    }
+}
+
+/// 顶栏和 Ctrl+S 冻结发起命令时的水体文档身份。
+#[derive(Message)]
+pub(in crate::ui) struct SaveWaterPreset(pub u64);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum WaterSection {
@@ -85,11 +100,12 @@ pub(crate) enum WaterPresetAction {
     ActivateTab(u64),
     CloseTab(u64),
     Section(WaterSection),
-    Focus(WaterPresetField),
+    FocusName,
     ApplySelectedAsset(usize),
     ClearTexture(usize),
-    Save,
-    Cancel,
+    TogglePreview,
+    TogglePlayback,
+    ToggleColorPicker,
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -260,18 +276,39 @@ impl WaterPresetEditorState {
         self.active_field.is_some()
     }
 
+    /// 标签星号、页头、公共保存与关闭确认共同识别尚未按回车的输入。
+    pub(super) fn needs_save(&self, tab: &WaterTab, active: PresetWorkspaceTab) -> bool {
+        matches!(tab.draft.mode, WaterDraftMode::Create) || tab.draft.dirty()
+            || (active == PresetWorkspaceTab::Water(tab.id) && self.active_field.is_some_and(|field|
+                self.input_buffer != super::fields::field_value(&tab.draft.descriptor, field)))
+    }
+
+    pub(in crate::ui) fn save_status(&self, active: PresetWorkspaceTab) -> Option<(bool, Option<&'static str>, bool)> {
+        let tab = self.active_water_tab(active)?;
+        let draft = &tab.draft;
+        let dirty = self.needs_save(tab, active);
+        let saving = (self.write_task.is_some() || self.adoption.is_some())
+            && self.save_feedback_target.as_ref().is_some_and(|target| target.id.as_ref() == draft.descriptor.id);
+        let reason = if self.busy() { Some("水体预设正在处理目录或等待采用") }
+            else if !dirty { Some("当前水体预设没有未保存变更") } else { None };
+        Some((dirty, reason, saving))
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.delete_preflight.is_some() || self.write_task.is_some() || self.adoption.is_some()
     }
 
     pub(super) fn active_draft(&self, active: PresetWorkspaceTab) -> Option<&WaterDraft> {
+        self.active_water_tab(active).map(|tab| &tab.draft)
+    }
+
+    pub(super) fn active_water_tab(&self, active: PresetWorkspaceTab) -> Option<&WaterTab> {
         let PresetWorkspaceTab::Water(id) = active else {
             return None;
         };
         self.tabs
             .iter()
             .find(|tab| tab.id == id)
-            .map(|tab| &tab.draft)
     }
 
     pub(super) fn active_draft_mut(
@@ -313,6 +350,10 @@ impl WaterPresetEditorState {
             draft,
             section: WaterSection::default(),
             close_confirmation: false,
+            preview_collapsed: false,
+            color_picker_open: false,
+            paused_at: None,
+            time_offset: 0.0,
         });
         self.touch_ui();
         id

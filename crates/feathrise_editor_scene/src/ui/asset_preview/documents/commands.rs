@@ -67,7 +67,7 @@ pub(super) fn bind(
         visual_document: documents.visual_document().map(Document::source_key),
         glb: documents.glb().zip(documents.animation.as_deref())
             .map(|((tab, _, _), animation)| (tab, animation.source_revision())),
-        preset_tab: active.filter(|tab| matches!(tab, PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_))),
+        preset_tab: active.filter(|tab| matches!(tab, PresetWorkspaceTab::Surface(_) | PresetWorkspaceTab::Vegetation(_) | PresetWorkspaceTab::Water(_))),
     };
     for (entity, action, mut click, binding) in &mut buttons {
         if !matches!(action.0, EditorAction::Save | EditorAction::Undo | EditorAction::Redo) { continue; }
@@ -315,6 +315,8 @@ mod tests {
             PresetWorkspaceTab::Surface(2),
             PresetWorkspaceTab::Vegetation(2), // 不同种类的标签可能有相同数字 ID。
             PresetWorkspaceTab::Vegetation(3),
+            PresetWorkspaceTab::Water(3),
+            PresetWorkspaceTab::Water(4),
             PresetWorkspaceTab::Scene,
         ] {
             app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());

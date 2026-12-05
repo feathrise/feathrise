@@ -6,6 +6,14 @@ use super::{AssetPreviewNavigation, types::*};
 
 pub(crate) use feathrise_editor_core::EmbeddedPreviewHost;
 
+/// 正文可给公共视口提供开场视角与画布高度，后续操作仍由同一个视口控制器管理。
+#[derive(Component)]
+pub(crate) struct EmbeddedPreviewView {
+    pub(crate) initial: feathrise_editor_core::viewport::ViewportView,
+    pub(crate) height: f32,
+    pub(crate) scene_lighting: bool,
+}
+
 /// 普通资产浏览暂时借走视口时，正文原位保留操作提示。
 #[derive(Component)]
 pub(crate) struct EmbeddedPreviewIdle;

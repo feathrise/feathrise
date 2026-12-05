@@ -8,7 +8,6 @@ use bevy::ui::FocusPolicy;
 use feathrise_scene_content::WaterPresetDescriptor;
 
 use super::components::WaterButtonKind;
-use super::fields::field_value;
 use super::types::{
     WaterPresetAction, WaterPresetButton, WaterPresetEditorState, WaterPresetField,
 };
@@ -58,10 +57,8 @@ pub(super) fn action_button(
     action: WaterPresetAction,
     kind: WaterButtonKind,
     selected: bool,
-) {
+) -> Entity {
     let navigation = kind == WaterButtonKind::Navigation;
-    let primary = kind == WaterButtonKind::Primary;
-    let emphasized = primary || selected;
     parent
         .spawn((
             InteractionButton,
@@ -69,7 +66,7 @@ pub(super) fn action_button(
             kind,
             FocusPolicy::Block,
             Node {
-                min_height: Val::Px(if primary { 26.0 } else { 24.0 }),
+                min_height: Val::Px(24.0),
                 max_width: Val::Percent(100.0),
                 flex_shrink: 0.0,
                 align_items: AlignItems::Center,
@@ -83,14 +80,14 @@ pub(super) fn action_button(
                 border_radius: BorderRadius::all(Val::Px(if navigation { 0.0 } else { 3.0 })),
                 ..default()
             }, // 顶部页签只用底线；按钮按文字自然测宽，窄窗口整枚换行。
-            BackgroundColor(if emphasized {
+            BackgroundColor(if selected {
                 colors::SELECT_BG
             } else if navigation {
                 Color::NONE
             } else {
                 colors::BUTTON_DEV_SMALL_NORMAL
             }),
-            BorderColor::all(if emphasized {
+            BorderColor::all(if selected {
                 colors::COPPER_BORDER
             } else if navigation {
                 Color::NONE
@@ -104,7 +101,7 @@ pub(super) fn action_button(
             TextColor(colors::TEXT_PRIMARY),
             TextLayout::no_wrap(),
             FocusPolicy::Pass,
-        ));
+        )).id()
 }
 
 /// 分组仅有标题与一条弱分隔线，不嵌套游戏菜单面板。
@@ -145,16 +142,15 @@ pub(super) fn field(
     parent: &mut ChildSpawnerCommands,
     face: &Handle<Font>,
     state: &WaterPresetEditorState,
-    descriptor: &WaterPresetDescriptor,
+    tab: &super::types::WaterTab,
     label: &str,
     field: WaterPresetField,
 ) {
-    let active = state.active_field == Some(field);
-    let value = if active {
-        state.input_buffer.clone()
-    } else {
-        field_value(descriptor, field)
-    };
+    if !field.accepts_text() {
+        super::numeric::spawn(parent, face, tab, field, label);
+        return;
+    }
+    let label_width = 96.0;
     parent
         .spawn(Node {
             min_width: Val::Px(0.0),
@@ -170,53 +166,55 @@ pub(super) fn field(
         .with_children(|column| {
             column.spawn((feathrise_editor_ui::localization::editor_label(label), text_font(face, ui_metrics::FONT_CONTROL), TextColor(colors::TEXT_MUTED),
                 TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-                Node { width: Val::Px(96.0), height: Val::Px(ui_metrics::label_height(label, 96.0)), min_width: Val::Px(0.0), flex_shrink: 0.0, ..default() }));
-            let mut input = column.spawn((
-                InteractionButton,
-                WaterPresetButton(WaterPresetAction::Focus(field)),
-                Node {
-                    width: Val::Px(0.0),
-                    flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_width: Val::Px(0.0),
-                    height: Val::Px(24.0),
-                    flex_shrink: 1.0,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::all(Val::Px(3.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BackgroundColor(colors::INPUT_BG),
-                BorderColor::all(if active {
-                    colors::COPPER_BORDER
-                } else {
-                    colors::COPPER_BORDER_WEAK
-                }),
-            ));
-            if field.accepts_text() {
-                input.insert((
-                    EditorTextInput,
-                    EditableText {
-                        max_characters: Some(96),
-                        allow_newlines: false,
-                        ..EditableText::new(&value)
-                    },
-                    EditableTextFilter::new(|character| !character.is_control()),
-                    TextLayout::no_wrap(),
-                    text_font(face, 11.0),
-                    TextColor(colors::TEXT_VALUE),
-                )); // 官方光标、选区、IME及名称约束原样保留，稳定帧不替换实体。
-            } else {
-                input.with_child((
-                    Text::new(value),
-                    text_font(face, 11.0),
-                    TextColor(colors::TEXT_VALUE),
-                    TextLayout::no_wrap(),
-                    FocusPolicy::Pass,
-                )); // 继续走原数值缓冲与Enter/Tab验证，不改变数值算法或键位。
-            }
+                Node { width: Val::Px(label_width), height: Val::Px(ui_metrics::label_height(label, label_width)), min_width: Val::Px(0.0), flex_shrink: 0.0, ..default() }));
+            name_input(column, face, state, &tab.draft.descriptor);
         });
+}
+
+/// 调色与普通分区共享正式数值/名称控件及其输入协议。
+fn name_input(
+    parent: &mut ChildSpawnerCommands,
+    face: &Handle<Font>,
+    state: &WaterPresetEditorState,
+    descriptor: &WaterPresetDescriptor,
+) {
+    let field = WaterPresetField::Label;
+    let active = state.active_field == Some(field);
+    let value = if active { state.input_buffer.as_str() } else { &descriptor.label };
+    parent.spawn((
+        InteractionButton,
+        WaterPresetButton(WaterPresetAction::FocusName),
+        Node {
+            width: Val::Px(0.0),
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            height: Val::Px(24.0),
+            flex_shrink: 1.0,
+            align_items: AlignItems::Center,
+            padding: UiRect::all(Val::Px(3.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BackgroundColor(colors::INPUT_BG),
+        BorderColor::all(if active {
+            colors::COPPER_BORDER
+        } else {
+            colors::COPPER_BORDER_WEAK
+        }),
+    )).insert((
+            EditorTextInput,
+            EditableText {
+                max_characters: Some(96),
+                allow_newlines: false,
+                ..EditableText::new(value)
+            },
+            EditableTextFilter::new(|character| !character.is_control()),
+            TextLayout::no_wrap(),
+            text_font(face, 11.0),
+            TextColor(colors::TEXT_VALUE),
+    ));
 }
 
 /// 作者源保持只读路径与明确采用/清空操作；浏览文件不隐式写草稿。

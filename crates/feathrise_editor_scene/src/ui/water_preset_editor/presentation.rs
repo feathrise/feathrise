@@ -137,32 +137,41 @@ pub(super) fn sync_panel(
     }
 }
 
-/// 正文换代与忙碌边沿才更新文档状态，稳定帧不扫描水体标签。
+/// 输入只更新本标签的值、星号与页头。编辑中保留数字控件和样品挂载实体。
 pub(super) fn sync_document_badge(
     state: Res<WaterPresetEditorState>,
     workspace: Res<VegetationPresetEditorState>,
     mut seen: Local<Option<(u64, u64, bool)>>,
-    mut badges: Query<(&mut Text, &mut TextColor), With<WaterDocumentBadge>>,
+    mut badges: Query<(Entity, &mut TextColor), With<WaterDocumentBadge>>,
+    names: Query<Entity, With<super::components::WaterDocumentName>>,
+    mut name_inputs: Query<&mut bevy::text::EditableText, With<WaterPresetButton>>,
+    buttons: Query<(&WaterPresetButton, &Children), With<feathrise_editor_ui::workspace_tabs::WorkspaceTabButton>>,
+    mut texts: Query<&mut Text>,
 ) {
     let signature = (state.ui_revision, workspace.ui_revision, state.busy());
-    if *seen == Some(signature) {
-        return;
-    }
-    let Ok((mut text, mut color)) = badges.single_mut() else {
-        return; // 正文尚未提交时不消费修订，下一帧继续同步。
-    };
+    if *seen == Some(signature) { return; }
+    let Some(tab) = state.active_water_tab(workspace.active_tab) else { return; };
+    let Ok((badge, mut color)) = badges.single_mut() else { return; };
     *seen = Some(signature);
-    if let Some(draft) = state.active_draft(workspace.active_tab) {
-        let label = super::workspace::draft_badge(draft, state.busy());
-        if text.as_str() != label {
-            text.0 = label.to_owned();
+    let dirty = state.needs_save(tab, workspace.active_tab);
+    let mut set = |entity, value: &str| {
+        if let Ok(mut text) = texts.get_mut(entity) && text.as_str() != value {
+            text.0 = value.to_owned();
         }
-        color.0 = if draft.dirty() {
-            colors::TEXT_ACCENT
-        } else {
-            colors::TEXT_MUTED
-        };
+    };
+    set(badge, super::workspace::draft_badge(&tab.draft, dirty, state.busy()));
+    color.0 = if dirty { colors::TEXT_ACCENT } else { colors::TEXT_MUTED };
+    if let Ok(name) = names.single() { set(name, &tab.draft.descriptor.label); }
+    if state.active_field != Some(super::types::WaterPresetField::Label)
+        && let Ok(mut input) = name_inputs.single_mut() && input.value() != tab.draft.descriptor.label.as_str() {
+        input.editor_mut().set_text(&tab.draft.descriptor.label); // 失焦后反映正式去空白的名称。
     }
+    for (button, children) in &buttons {
+        if button.0 == WaterPresetAction::ActivateTab(tab.id) && let Some(title) = children.first() {
+            set(*title, &super::workspace::tab_title(tab, dirty));
+        }
+    }
+
 }
 
 #[derive(Default)]
@@ -254,7 +263,7 @@ fn apply_style(
             .iter()
             .find(|tab| tab.id == id)
             .is_some_and(|tab| tab.close_confirmation),
-        WaterPresetAction::Focus(field) => state.active_field == Some(field),
+        WaterPresetAction::FocusName => state.active_field == Some(super::types::WaterPresetField::Label),
         WaterPresetAction::Section(section) => {
             let PresetWorkspaceTab::Water(id) = workspace.active_tab else {
                 return;
@@ -267,15 +276,6 @@ fn apply_style(
         }
         _ => false,
     };
-    if kind == WaterButtonKind::Primary {
-        background.0 = if *interaction == UiInteraction::None {
-            colors::SELECT_BG
-        } else {
-            colors::SELECT_BG_HOVER
-        };
-        *border = BorderColor::all(colors::COPPER_BORDER);
-        return; // 主保存在悬停结束后仍保持强调。
-    }
     if kind == WaterButtonKind::Navigation {
         background.0 = match interaction {
             UiInteraction::Pressed | UiInteraction::Hovered => colors::SELECT_BG_HOVER,

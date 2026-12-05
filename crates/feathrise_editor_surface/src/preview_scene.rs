@@ -234,7 +234,7 @@ fn sync_sample(
         && let Some(old) = instance.take()
     {
         commands.entity(old.root).try_despawn();
-        commands.remove_resource::<WorkspacePreviewModel>();
+        WorkspacePreviewModel::release(&mut commands, old.root);
     }
     let Some(tab) = active else {
         if let Some(geometry) = geometry {

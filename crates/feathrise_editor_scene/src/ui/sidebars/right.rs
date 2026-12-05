@@ -51,8 +51,7 @@ pub(crate) fn scene_page() -> impl Scene {
                         ]
                 ]
             --
-            crate::game_authoring::DomainPreviewHost Node { width:percent(100),min_width:px(0),flex_direction:FlexDirection::Column }--
-            @crate::ui::water_preset_editor::water_live_preview_host() // 水体编辑使用场景页最下方独立10m×50m样品河面。
+            crate::game_authoring::DomainPreviewHost Node { width:percent(100),min_width:px(0),flex_direction:FlexDirection::Column }
         ]
     }
 }

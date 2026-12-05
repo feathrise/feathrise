@@ -1,13 +1,12 @@
 //! 水体预设独立样品的无窗口回归测试。
 
-use bevy::camera::visibility::RenderLayers; // 验证当前世界方向光只额外取得样品专层。
 use bevy::mesh::VertexAttributeValues; // 核对样品真实米制范围与正式水Shader顶点色。
-use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_WATER_PRESET_PREVIEW_LAYER; // 固定专层不得污染原层。
 use feathrise_scene_content::{WaterMacroWave, WaterMicroNormalLayer}; // 构造合法完整水体描述。
 
-use super::environment::preview_light_layers; // 测试启停只增删样品层。
-use super::navigation::{WaterPresetLivePreviewNavigation, test_apply_navigation}; // 测试轨道、平移和缩放数学。
 use super::scene::build_preview_water_mesh; // 测试正式创建入口而非复制夹具。
+use crate::resources::SceneEditorLayoutState;
+use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
+use crate::ui::water_preset_editor::types::WaterDraftMode;
 use super::*; // 访问父模块草稿投影、资源和显隐系统。
 use crate::ui::water_preset_editor::types::{WaterDraft, WaterPresetField}; // 构造编辑标签与合法数值输入。
 
@@ -39,77 +38,27 @@ fn descriptor() -> WaterPresetDescriptor {
 }
 
 #[test]
-fn hidden_inspector_stops_water_camera_without_discarding_the_draft_or_active_tab() {
-    let mut app = App::new();
-    app.insert_resource(SceneEditorState {
-        open: true,
-        ..default()
-    })
-    .init_resource::<SceneEditorLayoutState>()
-    .init_resource::<SceneEditorSidebarState>()
-    .init_resource::<WaterPresetLivePreviewRuntime>()
-    .init_resource::<VegetationPresetEditorState>()
-    .add_systems(Update, sync_live_preview_visibility);
-    let (state, tab_id) = editing_state();
-    let original = state.tabs[0].draft.descriptor.clone();
-    app.insert_resource(state);
-    app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
-        .active_tab = PresetWorkspaceTab::Water(tab_id);
-    let camera = app
-        .world_mut()
-        .spawn((Camera::default(), WaterPresetLivePreviewCamera))
-        .id();
-    let sample = app
-        .world_mut()
-        .spawn((Visibility::Inherited, WaterPresetLivePreviewRenderable))
-        .id();
+fn central_sample_survives_inspector_changes_and_stops_when_folded_or_inactive() {
+    let (state, id) = editing_state();
+    let mut app = super::super::workbench_tests::interaction_app(state);
+    app.init_resource::<SceneEditorLayoutState>()
+        .init_resource::<WaterPresetLivePreviewRuntime>()
+        .init_resource::<SceneEditorSidebarState>()
+        .add_systems(Update, sync_live_preview_visibility.after(super::super::interaction::handle_buttons));
+    app.world_mut().spawn((WaterPresetLivePreviewViewport(id), Node::default()));
+    let mount = app.world_mut().query_filtered::<Entity, With<WaterPresetLivePreviewViewport>>().single(app.world()).unwrap();
+    app.world_mut().resource_mut::<SceneEditorLayoutState>().toggle(crate::types::EditorLayoutAction::Focus);
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
     app.update();
-    assert!(app.world().get::<Camera>(camera).unwrap().is_active);
-    app.world_mut()
-        .resource_mut::<SceneEditorLayoutState>()
-        .toggle(crate::types::EditorLayoutAction::Focus);
-    app.update();
-    assert!(!app.world().get::<Camera>(camera).unwrap().is_active);
-    assert_eq!(
-        app.world().get::<Visibility>(sample),
-        Some(&Visibility::Hidden)
-    );
-    app.world_mut()
-        .resource_mut::<SceneEditorLayoutState>()
-        .toggle(crate::types::EditorLayoutAction::Focus);
-    for (visible, fits) in [(false, true), (true, false), (true, true)] {
-        {
-            let mut layout = app.world_mut().resource_mut::<SceneEditorLayoutState>();
-            layout.inspector_visible = visible;
-            layout.inspector_fits = fits;
-        }
-        app.update();
-        assert_eq!(
-            app.world().get::<Camera>(camera).unwrap().is_active,
-            visible && fits
-        );
-        assert_eq!(
-            app.world().get::<Visibility>(sample),
-            Some(&if visible && fits {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            })
-        );
-        assert_eq!(
-            app.world()
-                .resource::<WaterPresetLivePreviewRuntime>()
-                .active_tab,
-            Some(tab_id)
-        );
+    assert!(app.world().get::<Node>(mount).unwrap().display == Display::Flex);
+    assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Assets);
+    for (action, visible) in [(WaterPresetAction::TogglePreview, false), (WaterPresetAction::TogglePreview, true)] {
+        super::super::workbench_tests::press(&mut app, action);
+        assert_eq!(app.world().get::<Node>(mount).unwrap().display == Display::Flex, visible);
     }
-    assert_eq!(
-        app.world().resource::<WaterPresetEditorState>().tabs[0]
-            .draft
-            .descriptor,
-        original
-    );
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Scene;
+    app.update();
+    assert_eq!(app.world().get::<Node>(mount).unwrap().display, Display::None);
 }
 
 /// 建立一个真实“编辑所选”标签并返回其稳定ID。
@@ -132,7 +81,7 @@ fn valid_numeric_buffer_previews_without_committing_the_draft() {
     state.active_field = Some(WaterPresetField::WaveAmplitude(0)); // 模拟第一组波浪数值框。
     state.input_buffer = "0.75".to_owned(); // 合法但尚未提交的字符缓冲。
 
-    let (_, preview) = active_edit_candidate(&state, PresetWorkspaceTab::Water(tab_id))
+    let (_, preview) = active_edit_candidate(&state, PresetWorkspaceTab::Water(tab_id), None)
         .expect("编辑标签应产生样品候选");
 
     assert_eq!(preview.macro_waves[0].amplitude_meters, 0.75); // 样品立即显示合法字符值。
@@ -146,7 +95,7 @@ fn invalid_numeric_buffer_keeps_the_last_complete_draft_value() {
     state.active_field = Some(WaterPresetField::WaveAmplitude(0)); // 模拟第一组波浪数值框。
     state.input_buffer = "99".to_owned(); // 超出正式范围的中间字符。
 
-    let (_, preview) = active_edit_candidate(&state, PresetWorkspaceTab::Water(tab_id))
+    let (_, preview) = active_edit_candidate(&state, PresetWorkspaceTab::Water(tab_id), None)
         .expect("无效中间态应保留上一完整样品候选");
 
     assert_eq!(preview.macro_waves[0].amplitude_meters, 0.1); // 样品不采用半套非法值。
@@ -190,10 +139,6 @@ fn workbench_section_switch_keeps_sample_identity_and_manual_sidebar_choice() {
                 .chain()
                 .after(crate::ui::water_preset_editor::interaction::handle_buttons),
         );
-    let camera = app
-        .world_mut()
-        .spawn((Camera::default(), WaterPresetLivePreviewCamera))
-        .id();
     let material = app
         .world_mut()
         .resource_mut::<Assets<DynamicWaterMaterial>>()
@@ -206,18 +151,14 @@ fn workbench_section_switch_keeps_sample_identity_and_manual_sidebar_choice() {
         sync_live_preview_material.after(sync_live_preview_draft),
     );
     app.update();
+    let mount = app.world_mut().spawn((WaterPresetLivePreviewViewport(tab_id), Node::default())).id();
+    app.update();
     let revision = app.world().resource::<WaterPresetLivePreview>().revision;
     let snapshot = app
         .world()
         .resource::<WaterPresetLivePreview>()
         .snapshot
         .clone();
-    assert_eq!(
-        app.world()
-            .resource::<WaterPresetLivePreviewRuntime>()
-            .active_tab,
-        Some(tab_id)
-    );
     app.world_mut()
         .resource_mut::<SceneEditorSidebarState>()
         .right = EditorRightSidebarTab::Assets;
@@ -235,7 +176,7 @@ fn workbench_section_switch_keeps_sample_identity_and_manual_sidebar_choice() {
             app.world().resource::<SceneEditorSidebarState>().right,
             EditorRightSidebarTab::Assets
         );
-        assert!(!app.world().get::<Camera>(camera).unwrap().is_active);
+        assert!(app.world().get::<Node>(mount).unwrap().display == Display::Flex);
         assert_eq!(
             app.world()
                 .resource::<WaterPresetLivePreviewRuntime>()
@@ -258,6 +199,7 @@ fn workbench_section_switch_keeps_sample_identity_and_manual_sidebar_choice() {
         let mut state = app.world_mut().resource_mut::<WaterPresetEditorState>();
         state.active_field = Some(WaterPresetField::WaveAmplitude(0));
         state.input_buffer = "0.75".into();
+        state.touch_ui();
     }
     app.update();
     let numeric_revision = app.world().resource::<WaterPresetLivePreview>().revision;
@@ -315,87 +257,24 @@ fn sample_mesh_is_exactly_ten_by_fifty_meters_and_has_vertex_colors() {
         panic!("样品水面必须提供Float32x4顶点色"); // 水Shader读取岸带与波谷权重。
     };
     assert_eq!(colors.len(), positions.len()); // 每个顶点都有完整颜色输入。
-    assert!(colors.iter().all(|color| *color == [1.0; 4])); // 固定样品不伪造岸带衰减。
+    assert!(colors.iter().any(|c| c[3] == 0.0)); // 岸边不再保留整幅波浪。
+    assert!(colors.iter().any(|c| c[3] > 0.0 && c[3] < 1.0));
+    assert!(colors.iter().zip(positions).all(|(c, p)|
+        c[..3] == [1.0; 3] && (c[3] - (5.0 - p[0].abs()).clamp(0.0, 1.0)).abs() < 1e-5));
 }
 
 #[test]
-fn preview_camera_supports_orbit_pan_and_zoom_without_touching_the_scene() {
-    let mut navigation = WaterPresetLivePreviewNavigation::default(); // 初始完整取景。
-    let (initial_center, initial_distance, initial_yaw, initial_pitch) = navigation.test_values(); // 冻结四个观察自由度。
-
-    test_apply_navigation(
-        &mut navigation,       // 只修改样品会话状态。
-        Vec2::new(18.0, -9.0), // 模拟右键水平及向上拖动。
-        Vec2::new(12.0, 7.0),  // 模拟中键屏幕平移。
-        2.0,                   // 正滚轮放大。
-        190.0,                 // 与右栏默认画布高度一致。
-    );
-    let (center, distance, yaw, pitch) = navigation.test_values(); // 读取最终纯相机状态。
-
-    assert!(distance < initial_distance); // 正滚轮必须拉近相机。
-    assert_ne!(yaw, initial_yaw); // 水平右拖必须改变方位。
-    assert!(pitch < initial_pitch); // 向上右拖必须降低俯仰并允许看向底侧。
-    assert_ne!(center, initial_center); // 中键拖动必须移动观察中心。
-}
-
-#[test]
-fn current_celestial_lights_gain_only_the_preview_layer_while_visible() {
-    let original = RenderLayers::from_layers(&[0, 3, 11]); // 模拟当前场景已有场景与角色光照层。
-    let active = preview_light_layers(&original, true); // 打开右侧样品场景。
-
-    assert!(active.intersects(&RenderLayers::layer(0))); // 默认场景层保持不变。
-    assert!(active.intersects(&RenderLayers::layer(3))); // 既有角色层保持不变。
-    assert!(active.intersects(&RenderLayers::layer(11))); // 其他既有层保持不变。
-    assert!(active.intersects(&RenderLayers::layer(SCENE_EDITOR_WATER_PRESET_PREVIEW_LAYER))); // 当前太阳/月亮新增唯一样品层。
-
-    let inactive = preview_light_layers(&active, false); // 切页或关闭预览。
-    assert_eq!(inactive, original); // 精确移除样品层且不破坏当前场景原光照层。
-}
-
-#[test]
-fn entering_edit_tab_reveals_scene_once_without_stealing_manual_sidebar_choice() {
-    let mut app = App::new(); // 最小ECS应用不启动渲染器。
-    app.init_resource::<SceneEditorState>() // 提供F12显隐状态。
-        .init_resource::<SceneEditorSidebarState>() // 提供右栏页签状态。
-        .init_resource::<WaterPresetLivePreviewRuntime>() // 记录首次自动切页边沿。
-        .init_resource::<VegetationPresetEditorState>() // 共享中央工作区活动标签。
-        .add_systems(Update, sync_live_preview_visibility); // 运行真实显隐系统。
-    app.world_mut().resource_mut::<SceneEditorState>().open = true; // 模拟F12已经打开。
-    let (state, tab_id) = editing_state(); // 建立“编辑所选”水体标签。
-    app.insert_resource(state); // 安装水体编辑状态。
-    app.world_mut()
-        .resource_mut::<VegetationPresetEditorState>()
-        .active_tab = PresetWorkspaceTab::Water(tab_id); // 选中水体标签。
-    let panel = app
-        .world_mut()
-        .spawn((
-            WaterPresetLivePreviewPanel, // 真实父根marker。
-            Node {
-                display: Display::None, // 首帧尚未显示。
-                ..default()             // 其他布局字段不参与回归。
-            },
-        ))
-        .id();
-    app.world_mut()
-        .resource_mut::<SceneEditorSidebarState>()
-        .right = EditorRightSidebarTab::Assets; // 进入标签前作者停留在资产页。
-
-    app.update(); // 新标签边沿应揭示一次场景页。
-    assert_eq!(
-        app.world().resource::<SceneEditorSidebarState>().right,
-        EditorRightSidebarTab::Scene
-    ); // 首次进入自动展示样品。
-    assert_eq!(
-        app.world().get::<Node>(panel).unwrap().display,
-        Display::Flex
-    ); // 样品宿主参与右栏布局。
-
-    app.world_mut()
-        .resource_mut::<SceneEditorSidebarState>()
-        .right = EditorRightSidebarTab::Environment; // 作者随后主动检查环境页。
-    app.update(); // 稳定标签不得抢回场景页。
-    assert_eq!(
-        app.world().resource::<SceneEditorSidebarState>().right,
-        EditorRightSidebarTab::Environment
-    ); // 保留用户手动页签选择。
+fn paused_sample_keeps_its_phase_and_new_drafts_have_a_preview() {
+    let mut state = WaterPresetEditorState::default();
+    let id = state.open_draft(WaterDraft::new(WaterDraftMode::Create, descriptor()));
+    let mut app = super::super::workbench_tests::interaction_app(state);
+    let active = PresetWorkspaceTab::Water(id);
+    assert!(active_edit_candidate(app.world().resource::<WaterPresetEditorState>(), active, None).is_some());
+    app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(3));
+    super::super::workbench_tests::press(&mut app, WaterPresetAction::TogglePlayback);
+    let tab = &app.world().resource::<WaterPresetEditorState>().tabs[0];
+    assert_eq!(tab.sample_time(8.0), 3.0);
+    app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(5));
+    super::super::workbench_tests::press(&mut app, WaterPresetAction::TogglePlayback);
+    assert_eq!(app.world().resource::<WaterPresetEditorState>().tabs[0].sample_time(9.0), 4.0);
 }

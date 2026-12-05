@@ -7,7 +7,6 @@ use feathrise_editor_ui::ActiveNumericInputScrub; // 共享 UI 控件提供当�
 
 use super::asset_context_menu::AssetContextMenuState; // 菜单活动和关闭帧也不得向下透传鼠标。
 use super::asset_preview::AssetPreviewNavigation;
-use super::water_preset_editor::WaterPresetLivePreviewNavigation; // 水体样品拖出画布后仍独占当前手势。
 use crate::resources::{SceneBrowserDragState, SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 所有作者鼠标手势共享静默帧释放门。
 use crate::workbench::{WorkbenchFloatingPanel, WorkbenchFloatingPanels};
 
@@ -40,7 +39,6 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>, // 唯一场景编辑器级鼠标所有权状态。
     preview: (Option<Res<AssetPreviewNavigation>>, Option<Res<super::asset_preview::AudioPreviewState>>, Option<Res<super::asset_preview::AnimationEditorState>>, Option<Res<super::asset_preview::rigging::RiggingState>>, Option<Res<super::asset_preview::weights::WeightEditor>>, Option<Res<crate::viewport::navigation::ViewportNavigationState>>), // 所有三维实例、图片、时间轴和内容工具共用释放门。
     minimap: Option<Res<super::asset_preview::DocumentMinimapState>>,
-    water_preview: Option<Res<WaterPresetLivePreviewNavigation>>, // 独立测试可不安装水体预览插件。
     asset_menu: (Option<Res<AssetContextMenuState>>, Option<Res<super::scene_context_menu::SceneContextMenuState>>, Option<Res<super::scene_sidebar::SceneDirectoryMenuState>>, Option<Res<super::project_browser::ProjectBrowserPopup>>), // 目录、场景和资产菜单共用关闭点击及松键帧隔离。
     tab_menu: (Option<Res<super::asset_preview::AssetTabMenuState>>, Option<Res<super::file_manager::FileManagerState>>, Option<Res<ButtonInput<KeyCode>>>), // 文件标签菜单、桌面文件手势与键盘焦点共用释放门。
     layout: Option<Res<SceneEditorLayoutState>>, // 分隔条与布局按钮不能把同次点击穿透到刚移动的场景画布。
@@ -103,9 +101,6 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
             || preview.3.as_ref().is_some_and(|rigging| rigging.owns_mouse())
             || preview.4.as_ref().is_some_and(|weights| weights.owns_mouse())
             || minimap.as_ref().is_some_and(|minimap| minimap.owns_mouse()) // 小地图拖出代码栏也不能改场景。
-            || water_preview
-                .as_ref()
-                .is_some_and(|preview| preview.dragging())
             || asset_menu.0.as_ref().is_some_and(|menu| menu.owns_mouse())
             || asset_menu.1.as_ref().is_some_and(|menu| menu.owns_mouse())
             || asset_menu.2.as_ref().is_some_and(|menu| menu.owns_mouse())

@@ -61,6 +61,7 @@ pub(super) fn sync_asset_preview_selection(
     constructed: (
         Res<crate::game_authoring::ExternalAssetPreviewRequest>,
         Option<Res<feathrise_editor_core::WorkspacePreviewModel>>,
+        Query<&super::EmbeddedPreviewView>,
     ),
     tool_hosts: Query<&crate::game_authoring::DomainToolPreviewHost>,
     workspace: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>, // 活动角色标签与资源预览互斥。
@@ -80,7 +81,7 @@ pub(super) fn sync_asset_preview_selection(
     mut controller_host: Local<Option<Entity>>,
 ) {
     let (sidebar, layout, media, documents, tree, browser) = sidebar_layout;
-    let (external, workspace_model) = constructed;
+    let (external, workspace_model, initial_views) = constructed;
     let (preview_canvas, center_hosts, controller_hosts, preset_scroll) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
@@ -153,6 +154,10 @@ pub(super) fn sync_asset_preview_selection(
         if embedded_root.is_some() {
             // 样块以自己的平铺刻度作为参照，默认关闭公共世界网格。
             navigation.snapping.show_grid = false;
+            if let Some(view) = embedded_root.and_then(|root| initial_views.get(root).ok()) {
+                navigation.view = view.initial;
+                navigation.framed = true;
+            }
         }
         if let Some(root) = state.scene_root() {
             if state.embedded_root == Some(root) {

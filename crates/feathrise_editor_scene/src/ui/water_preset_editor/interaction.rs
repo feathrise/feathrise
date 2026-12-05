@@ -22,14 +22,13 @@ use crate::types::EditorTool;
 use crate::ui::actions::set_ime_enabled;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
 
-const MAX_NUMBER_CHARS: usize = 64;
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_buttons(
     buttons: Query<(Entity, &feathrise_editor_ui::EditorButtonClick, &WaterPresetButton), Changed<feathrise_editor_ui::EditorButtonClick>>, // 点击目标就是官方输入实体。
     fields: Query<&EditableText, With<WaterPresetButton>>, // 检查当前真实候选状态。
     guard: Res<EditorTextInputGuard>,                      // 候选确认所在帧不允许按钮提前保存。
     mut input_focus: ResMut<InputFocus>,                   // 切换业务字段时同步官方焦点。
+    clock: Res<Time<Real>>,
     mut state: ResMut<WaterPresetEditorState>,
     mut workspace: ResMut<VegetationPresetEditorState>,
     mut editor: ResMut<SceneEditorState>,
@@ -46,7 +45,23 @@ pub(super) fn handle_buttons(
             continue;
         }
         let action = button.0;
-        if matches!(action, WaterPresetAction::Focus(WaterPresetField::Label))
+        if matches!(action, WaterPresetAction::TogglePreview | WaterPresetAction::TogglePlayback) {
+            // 查看样品是文档内的显示操作，保留正在编辑的字段与未完成的输入。
+            if let PresetWorkspaceTab::Water(id) = workspace.active_tab
+                && let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id)
+            {
+                if action == WaterPresetAction::TogglePreview {
+                    tab.preview_collapsed = !tab.preview_collapsed;
+                } else if let Some(phase) = tab.paused_at.take() {
+                    tab.time_offset = clock.elapsed_secs() - phase;
+                } else {
+                    tab.paused_at = Some(tab.sample_time(clock.elapsed_secs()));
+                }
+                state.touch_ui();
+            }
+            continue;
+        }
+        if matches!(action, WaterPresetAction::FocusName)
             && state.active_field == Some(WaterPresetField::Label)
         {
             // 重复点击仅移动官方光标。
@@ -57,7 +72,7 @@ pub(super) fn handle_buttons(
             && (guard.block_shortcuts || fields.iter().any(EditableText::is_composing))
             && !matches!(
                 action,
-                WaterPresetAction::Cancel | WaterPresetAction::CloseTab(_)
+                WaterPresetAction::CloseTab(_)
             )
         {
             // 候选不能提前进入草稿。
@@ -77,21 +92,17 @@ pub(super) fn handle_buttons(
         }
         if !matches!(
             action,
-            WaterPresetAction::Cancel | WaterPresetAction::CloseTab(_)
+            WaterPresetAction::CloseTab(_)
         ) && let Err(error) = commit_pending_input(
             &mut state,
             workspace.active_tab,
-            &mut workspace,
             &mut windows,
         ) {
             state.status = error;
             editor.status = state.status.clone();
-            if action == WaterPresetAction::Save {
-                state.record_save_warning(&mut editor, workspace.active_tab);
-            }
             continue;
         }
-        if !matches!(action, WaterPresetAction::Focus(WaterPresetField::Label)) {
+        if !matches!(action, WaterPresetAction::FocusName | WaterPresetAction::CloseTab(_)) {
             input_focus.clear();
         } // 验证成功或取消后才释放焦点，错误继续保留名称编辑。
         if let Err(error) = dispatch_action(
@@ -104,12 +115,8 @@ pub(super) fn handle_buttons(
             &mut windows,
         ) {
             state.status = error;
-            if action == WaterPresetAction::Save {
-                editor.status = state.status.clone();
-                state.record_save_warning(&mut editor, workspace.active_tab);
-            }
         }
-        if matches!(action, WaterPresetAction::Focus(WaterPresetField::Label))
+        if matches!(action, WaterPresetAction::FocusName)
             && state.active_field == Some(WaterPresetField::Label)
         {
             // 名称成功激活后才设置官方焦点。
@@ -140,21 +147,69 @@ fn dispatch_action(
         WaterPresetAction::ActivateTab(id) => activate_tab(state, workspace, id, windows),
         WaterPresetAction::CloseTab(id) => close_tab(state, workspace, id, windows),
         WaterPresetAction::Section(section) => switch_section(state, workspace, section),
-        WaterPresetAction::Focus(field) => focus_field(state, workspace, field, windows),
+        WaterPresetAction::FocusName => focus_name(state, workspace, windows),
         WaterPresetAction::ApplySelectedAsset(layer) => {
             set_texture(state, workspace, editor, layer, false)
         }
         WaterPresetAction::ClearTexture(layer) => {
             set_texture(state, workspace, editor, layer, true)
         }
-        WaterPresetAction::Save => save_draft(state, workspace, registry),
-        WaterPresetAction::Cancel => {
-            let PresetWorkspaceTab::Water(id) = workspace.active_tab else {
-                return Err("当前不是水体预设标签".to_owned());
-            };
-            close_tab(state, workspace, id, windows)
+        WaterPresetAction::ToggleColorPicker => {
+            if let PresetWorkspaceTab::Water(id) = workspace.active_tab
+                && let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id)
+            {
+                tab.color_picker_open = !tab.color_picker_open;
+                state.touch_ui();
+            }
+            Ok(())
         }
+        WaterPresetAction::TogglePreview | WaterPresetAction::TogglePlayback => unreachable!(),
     }
+}
+
+/// 公共保存接收时复核标签。合法的待提交字段与当前草稿一起进入原目录写入事务。
+pub(super) fn handle_save(
+    mut requests: MessageReader<super::SaveWaterPreset>,
+    numeric: (Option<Res<feathrise_editor_ui::ActiveNumericInput>>, Query<&super::WaterNumericField>,
+        Option<ResMut<Messages<feathrise_editor_ui::NumericInputSetValue>>>),
+    guard: Res<EditorTextInputGuard>,
+    fields: Query<(Entity, &EditableText), With<WaterPresetButton>>,
+    mut focus: ResMut<InputFocus>,
+    mut state: ResMut<WaterPresetEditorState>,
+    workspace: Res<VegetationPresetEditorState>,
+    mut editor: ResMut<SceneEditorState>,
+    registry: Option<Res<WaterPresetRegistry>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    let active = workspace.active_tab;
+    let requested = requests.read().any(|request| active == PresetWorkspaceTab::Water(request.0));
+    requests.clear();
+    if !requested || !editor.open || state.busy() || guard.block_shortcuts { return; }
+    let name = fields.single().ok();
+    if state.active_field == Some(WaterPresetField::Label) && let Some((_, field)) = name {
+        if field.is_composing() { return; }
+        state.input_buffer = field.value().to_string();
+    }
+    state.delete_confirmation_id = None;
+    let result = commit_pending_input(&mut state, active, &mut windows)
+        .and_then(|()| {
+            if name.is_some_and(|(entity, _)| focus.get() == Some(entity)) { focus.clear(); }
+            save_draft(&mut state, &workspace, registry.as_deref())
+        });
+    // Ctrl+S 可在公共数值框仍持有精确输入时发生。成功后归还该控件，避免重开旧缓冲。
+    let (owner, bindings, updates) = numeric;
+    if result.is_ok() && let Some(entity) = owner.and_then(|input| input.entity)
+        && let Ok(binding) = bindings.get(entity) && active == PresetWorkspaceTab::Water(binding.tab)
+        && let Some(value) = state.active_draft(active).and_then(|d| super::fields::number(&d.descriptor, binding.field))
+        && let Some(mut updates) = updates {
+        updates.write(feathrise_editor_ui::NumericInputSetValue { entity,
+            value: feathrise_editor_ui::NumericValue::F32(value), cancel_edit: true });
+    }
+    if let Err(error) = result {
+        state.status = error;
+        state.record_save_warning(&mut editor, active);
+    }
+    editor.status = state.status.clone();
 }
 
 fn select_preset(
@@ -352,7 +407,7 @@ fn close_tab(
         .iter()
         .position(|tab| tab.id == id)
         .ok_or_else(|| "目标水体预设标签已关闭".to_owned())?;
-    if state.tabs[index].draft.dirty() && !state.tabs[index].close_confirmation {
+    if state.needs_save(&state.tabs[index], workspace.active_tab) && !state.tabs[index].close_confirmation {
         for tab in &mut state.tabs {
             tab.close_confirmation = tab.id == id;
         }
@@ -363,8 +418,8 @@ fn close_tab(
         touch(state, workspace);
         return Ok(());
     }
-    clear_input(state, windows);
     let active = workspace.active_tab == PresetWorkspaceTab::Water(id);
+    if active { clear_input(state, windows); }
     let closed = state.tabs.remove(index);
     if active {
         workspace.active_tab = state
@@ -405,12 +460,12 @@ fn switch_section(
     Ok(())
 }
 
-fn focus_field(
+fn focus_name(
     state: &mut WaterPresetEditorState,
     workspace: &mut VegetationPresetEditorState,
-    field: WaterPresetField,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
+    let field = WaterPresetField::Label;
     let value = state
         .active_draft(workspace.active_tab)
         .map(|draft| field_value(&draft.descriptor, field))
@@ -418,9 +473,7 @@ fn focus_field(
     state.active_field = Some(field);
     state.input_buffer = value;
     set_ime_enabled(windows, field.accepts_text());
-    if !field.accepts_text() {
-        touch(state, workspace);
-    } // 中文聚焦不销毁官方编辑器实体。
+    state.touch_ui(); // 焦点与数值在原控件上刷新，保留相机和输入实体。
     Ok(())
 }
 
@@ -446,13 +499,11 @@ fn save_draft(
 }
 
 pub(super) fn handle_text_input(
-    // 官方组件编辑中文，本系统保留业务提交与数值输入。
-    mut keyboard_inputs: MessageReader<KeyboardInput>, // 只处理业务键和数值字符。
-    fields: Query<(Entity, &EditableText), With<WaterPresetButton>>, // 当前真实名称控件。
-    modal_browser: Option<Res<crate::resources::SceneBrowserState>>, // 文件夹模态必须阻止底层字段快捷键。
-    numeric: Option<Res<feathrise_editor_ui::ActiveNumericInput>>, // 专业数值弹框独占自己的输入。
-    official_inputs: Query<(), With<EditableText>>, // 判断焦点是否已交给其他官方文本域。
-    guard: Res<EditorTextInputGuard>,               // 候选 Commit 帧不重复执行提交键。
+    mut keyboard_inputs: MessageReader<KeyboardInput>,
+    fields: Query<(Entity, &EditableText), With<WaterPresetButton>>,
+    modal_browser: Option<Res<crate::resources::SceneBrowserState>>,
+    numeric: Option<Res<feathrise_editor_ui::ActiveNumericInput>>,
+    guard: Res<EditorTextInputGuard>,
     mut input_focus: ResMut<InputFocus>,            // 结束会话时释放官方焦点。
     mut state: ResMut<WaterPresetEditorState>,      // 当前字段缓冲与草稿。
     mut workspace: ResMut<VegetationPresetEditorState>, // 共享标签身份。
@@ -460,10 +511,11 @@ pub(super) fn handle_text_input(
     mut windows: Query<&mut Window, With<PrimaryWindow>>, // 数值仍沿用原 IME 开关。
 ) {
     // 每帧处理唯一活动字段。
-    let Some(field) = state.active_field else {
+    // 数字的读键、退格、取消与拖动完全由公共控件处理。
+    if state.active_field != Some(WaterPresetField::Label) {
         keyboard_inputs.clear();
         return;
-    }; // 不重放无焦点字符。
+    }
     if !editor.open || state.active_draft(workspace.active_tab).is_none() || state.busy() {
         // 会话失效立即退出。
         if fields
@@ -476,31 +528,23 @@ pub(super) fn handle_text_input(
         keyboard_inputs.clear(); // 丢弃失效事件。
         return; // 不能把旧候选提交到新标签。
     } // 只有有效草稿能继续输入。
-    let mut composing = false; // 数值没有中文组合态。
-    if field.accepts_text() {
-        // 文字只从官方组件读取。
-        let Ok((entity, editable)) = fields.single() else {
-            keyboard_inputs.clear();
-            return;
-        }; // 重建期间不猜测目标。
-        state.input_buffer = editable.value().to_string(); // 即使鼠标已切换焦点，也先读回官方本帧刚应用的最终文字。
-        if input_focus.get() != Some(entity) {
-            keyboard_inputs.clear();
-            return;
-        } // 焦点交给其他输入框后，本域不得消费它的快捷键。
-        composing = editable.is_composing() || guard.block_shortcuts; // 候选帧及确认帧都让位输入法。
-    } // 光标、选区与剪贴板均由官方处理。
+    let Ok((entity, editable)) = fields.single() else { keyboard_inputs.clear(); return; };
+    let confirmed = editable.value();
+    if confirmed != state.input_buffer.as_str() {
+        state.input_buffer = confirmed.to_string();
+        state.touch_ui();
+    }
+    if input_focus.get() != Some(entity) { keyboard_inputs.clear(); return; }
+    let composing = editable.is_composing() || guard.block_shortcuts;
     if editor.new_scene_dialog_open // 新建场景模态独占确认与取消键。
         || modal_browser.as_ref().is_some_and(|browser| browser.dialog.is_some()) // 文件夹模态不能提交底层预设。
         || numeric.as_ref().is_some_and(|input| input.entity.is_some()) // 专业数值输入不得串写旧字段。
-        || (!field.accepts_text() && input_focus.get().is_some_and(|entity| official_inputs.contains(entity)))
     // 旧数值字段不消费新中文焦点的快捷键。
     {
         // 保留字段缓冲，等待用户显式返回或取消会话。
         keyboard_inputs.clear(); // 当前消息仅属于上层输入目标。
         return; // 不提交、取消或改写底层草稿。
     } // 无模态且确实持有输入权限时才执行业务键。
-    let before = state.input_buffer.clone(); // 数值只在变化时刷新显示。
     let mut submit = false; // 原 Enter、Tab 提交语义。
     let mut cancel = false; // 原 Escape 取消语义。
     for input in keyboard_inputs.read() {
@@ -512,10 +556,6 @@ pub(super) fn handle_text_input(
             // 不再自行拼接中文或普通文本。
             (Key::Enter | Key::Tab, _) => submit = true, // 提交完整字段。
             (Key::Escape, _) => cancel = true,           // 放弃本次修改。
-            (Key::Backspace, _) if !field.accepts_text() => {
-                state.input_buffer.pop();
-            } // 仅数值保持旧退格。
-            (_, Some(text)) if !field.accepts_text() => push_number(&mut state.input_buffer, text), // 仅数值保持旧过滤。
             _ => {} // 文字编辑由官方系统接收。
         } // 当前事件完成。
     } // 所有事件已消费。
@@ -524,36 +564,27 @@ pub(super) fn handle_text_input(
         match commit_pending_input(
             &mut state,
             workspace.active_tab,
-            &mut workspace,
             &mut windows,
         ) {
             // 保留非空名称和数值范围检查。
             Ok(()) => {
-                if field.accepts_text() {
-                    input_focus.clear();
-                }
+                input_focus.clear();
                 state.status = "字段已提交到当前草稿".to_owned();
             } // 成功后释放焦点。
             Err(error) => state.status = error, // 错误保留输入供用户修正。
         } // 提交结果处理完成。
     } else if cancel {
         // 取消不修改正式草稿。
-        if field.accepts_text() {
-            input_focus.clear();
-        } // 释放官方焦点。
+        input_focus.clear();
         clear_input(&mut state, &mut windows); // 丢弃未提交缓冲。
         state.status = "已放弃本次字符修改".to_owned(); // 保留原提示。
         touch(&mut state, &mut workspace); // 重新显示草稿原值。
-    } else if !field.accepts_text() && before != state.input_buffer {
-        // 中文打字不允许重建整棵表单树。
-        touch(&mut state, &mut workspace); // 只刷新原数值输入显示。
-    } // 无变化不递增显示修订。
+    }
 } // 官方文本业务同步结束。
 
-fn commit_pending_input(
+pub(super) fn commit_pending_input(
     state: &mut WaterPresetEditorState,
     active: PresetWorkspaceTab,
-    workspace: &mut VegetationPresetEditorState,
     windows: &mut Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result<(), String> {
     let Some(field) = state.active_field else {
@@ -565,7 +596,7 @@ fn commit_pending_input(
         .ok_or_else(|| "活动水体预设标签已不存在".to_owned())?;
     commit_field(&mut draft.descriptor, field, input.trim())?;
     clear_input(state, windows);
-    touch(state, workspace);
+    state.touch_ui();
     Ok(())
 }
 
@@ -576,17 +607,6 @@ fn clear_input(
     state.active_field = None;
     state.input_buffer.clear();
     set_ime_enabled(windows, false);
-}
-
-fn push_number(target: &mut String, value: &str) {
-    if target.len() >= MAX_NUMBER_CHARS {
-        return;
-    }
-    target.extend(
-        value
-            .chars()
-            .filter(|character| character.is_ascii_digit() || ".-+eE".contains(*character)),
-    );
 }
 
 fn touch(state: &mut WaterPresetEditorState, workspace: &mut VegetationPresetEditorState) {

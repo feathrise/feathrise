@@ -229,7 +229,7 @@ pub(crate) fn sync_editor_action_button_styles(
         let managed = EditorActionAvailability::supports(button.0);
         let should_disable = availability.reason(button.0).is_some()
             || (spline_unsupported && super::water_actions::spline_edit_action(button.0, editor.tool));
-        let saving_surface = button.0 == EditorAction::Save && availability.surface_save_in_progress();
+        let saving_preset = button.0 == EditorAction::Save && availability.preset_save_in_progress();
         if should_disable != disabled {
             if should_disable {
                 commands.entity(entity).insert(InteractionDisabled);
@@ -238,7 +238,7 @@ pub(crate) fn sync_editor_action_button_styles(
             }
         }
         if managed && let Some(children) = children {
-            let color = if should_disable && !saving_surface {
+            let color = if should_disable && !saving_preset {
                 colors::TEXT_MUTED
             } else {
                 colors::TEXT_PRIMARY
@@ -255,7 +255,7 @@ pub(crate) fn sync_editor_action_button_styles(
                 WorkbenchHeaderItem::Save | WorkbenchHeaderItem::Undo | WorkbenchHeaderItem::Redo));
         if header_action {
             let feedback = match button.0 {
-                EditorAction::Save if saving_surface => {
+                EditorAction::Save if saving_preset => {
                     // 写盘和热采用共用保存动画，禁用按钮在等待期间仍保留琥珀色。
                     let seconds = time.as_ref().map_or(0.0, |time| time.elapsed_secs());
                     let wave = 0.5 + 0.5 * (seconds * std::f32::consts::TAU / 1.4).sin();
@@ -332,6 +332,7 @@ pub(crate) fn sync_editor_action_button_styles(
 /// 顶栏和快捷键向同一个活动预设分派保存，具体目录事务由所属预设编辑器处理。
 #[derive(SystemParam)]
 struct PresetSaveCommands<'w> {
+    water: Option<ResMut<'w, Messages<super::water_preset_editor::SaveWaterPreset>>>,
     surface: Option<ResMut<'w, Messages<SaveSurfacePreset>>>,
     vegetation: Option<ResMut<'w, Messages<SaveVegetationPreset>>>,
 }
@@ -342,6 +343,9 @@ impl PresetSaveCommands<'_> {
         let Some(tab) = availability.preset_save_tab() else { return false; };
         if availability.reason(action).is_none() {
             match tab {
+                PresetWorkspaceTab::Water(id) => {
+                    if let Some(messages) = &mut self.water { messages.write(super::water_preset_editor::SaveWaterPreset(id)); }
+                }
                 PresetWorkspaceTab::Surface(id) => {
                     if let Some(messages) = &mut self.surface { messages.write(SaveSurfacePreset(id)); }
                 }
@@ -364,6 +368,8 @@ pub(crate) struct EditorShortcutInputContext<'w, 's> {
     focus: Option<Res<'w, InputFocus>>,
     fields: Query<'w, 's, (), With<super::text_input::EditorTextInput>>,
     native_text: Query<'w, 's, (), With<bevy::text::EditableText>>,
+    water_numbers: Query<'w, 's, &'static super::water_preset_editor::WaterNumericField>,
+    water_fields: Query<'w, 's, (), With<super::water_preset_editor::WaterPresetButton>>,
     text_guard: Option<Res<'w, super::text_input::EditorTextInputGuard>>,
     mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
     mode: Option<ResMut<'w, crate::viewport::modes::ViewportModeState>>,
@@ -426,24 +432,29 @@ pub(crate) fn handle_editor_shortcuts(
     let mut viewport_request = None;
     {
         let (mut editor, mut input) = dispatch.p0();
+        let focus = input.focus.as_ref().and_then(|focus| focus.get());
+        let water_number = active_numeric_input.entity.and_then(|id| input.water_numbers.get(id).ok())
+            .is_some_and(|binding| preset_editor.active_tab == PresetWorkspaceTab::Water(binding.tab));
+        let water_field = water_number || water_preset_editor.text_input_active()
+            && matches!(preset_editor.active_tab, PresetWorkspaceTab::Water(_))
+            && focus.is_none_or(|entity| input.water_fields.contains(entity));
         if !editor.open
             || editor.close_requested
             || editor.scene_transition_in_progress
             || editor.pending_scene_transition.is_some()
             || editor.scene_switch_confirmation.is_some()
-            || input.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| input.fields.contains(entity))
-            || input.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| input.native_text.contains(entity))
+            || !water_field && focus.is_some_and(|e| input.fields.contains(e) || input.native_text.contains(e))
             || input.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts)
             || scene_characters.as_ref().is_some_and(|state|state.text_input_active)
             || editor.new_scene_dialog_open
-            || active_numeric_input.entity.is_some()
+            || active_numeric_input.entity.is_some() && !water_number
             || numeric_scrub_mouse.blocked()
             || editor.water_level_input_target.is_some()
             || deletion.busy()
             || water_edit.dragging()
             || preset_editor.text_input_active()
             || surface_preset_editor.text_input_active()
-            || water_preset_editor.text_input_active()
+            || water_preset_editor.text_input_active() && !water_field
             || building_preset_editor.text_input_active()
         {
             return;
@@ -454,6 +465,7 @@ pub(crate) fn handle_editor_shortcuts(
                 .map(|(_, command)| command)
         });
         for action in EditorShortcutAction::ALL {
+            if water_field && action != EditorShortcutAction::Save { continue; }
             let timeline_owns_action = timeline_command == Some(action);
             if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
             if let Some(command) = EditorActionAvailability::shortcut_action(action) {

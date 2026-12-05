@@ -93,6 +93,17 @@ pub struct WorkspacePreviewModel {
     pub root: Entity,
 }
 
+impl WorkspacePreviewModel {
+    /// 延迟释放只针对原展示根，同帧接管画布的新文档不可被旧文档清空。
+    pub fn release(commands: &mut Commands, root: Entity) {
+        commands.queue(move |world: &mut World| {
+            if world.get_resource::<Self>().is_some_and(|source| source.root == root) {
+                world.remove_resource::<Self>();
+            }
+        });
+    }
+}
+
 #[derive(Resource, Debug, Default)]
 pub struct SceneEditorNumericScrubMouseGuard {
     blocked: bool, // `true`表示本帧除已持有数值/预览拖动者外的作者鼠标入口都必须丢弃输入。

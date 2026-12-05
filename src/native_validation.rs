@@ -133,6 +133,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         && std::env::var(animation_workspaces::SHARED_TIMELINE).as_deref() == Ok("1");
     let export_lifecycle = std::env::var_os("FEATHRISE_NATIVE_EXPORT").as_deref() == Some(std::ffi::OsStr::new("1"));
     let blender_mesh = std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1");
+    let water_preset = std::env::var(feathrise_editor_scene::standalone::WATER_PRESET_VALIDATION).as_deref() == Ok("1");
     let grass_preset = std::env::var(grass_preset::SCENARIO).as_deref() == Ok("1");
     let model_preset = std::env::var(grass_preset::MESH_SCENARIO).as_deref() == Ok("1");
     let layer_mode = std::env::var(grass_preset::LAYER_SCENARIO);
@@ -141,8 +142,9 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let material_fill = std::env::var(grass_preset::FILL_SCENARIO).as_deref() == Ok("1");
     let mut steps = Vec::new();
     let result = (|| -> Result<(), String> {
-        if material_fill || layer_preset || grass_preset || model_preset {
-            let scenario = if material_fill { grass_preset::Scenario::MaterialFill }
+        if water_preset || material_fill || layer_preset || grass_preset || model_preset {
+            let scenario = if water_preset { grass_preset::Scenario::Water }
+                else if material_fill { grass_preset::Scenario::MaterialFill }
                 else if layer_preset { grass_preset::Scenario::Layer { batch: batch_preset } }
                 else if model_preset { grass_preset::Scenario::Mesh }
                 else { grass_preset::Scenario::Grass };
@@ -397,7 +399,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let after = protected_files(&repository)?;
     let unchanged = before == after;
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
-    let scope = if batch_preset { "vegetation_batch_preset_change_undo_save_reopen" }
+    let scope = if water_preset { "water_preset_live_preview_save_reopen" }
+        else if batch_preset { "vegetation_batch_preset_change_undo_save_reopen" }
         else if layer_preset { "vegetation_layer_preset_change_undo_save_reopen" }
         else if model_preset { "mesh_preset_lod_parts_collision_save_reopen" }
         else if grass_preset { "grass_preset_primitive_coverage_save_reopen" }
@@ -421,8 +424,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
-        "resident_mode_comparison_included":!layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
-        "excluded_scope":if layer_preset || model_preset || grass_preset || glb_tree_pose || wall_line || motion_triggers { "independent game, packaged export, physical input" }
+        "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !blender_mesh && !export_lifecycle,
+        "excluded_scope":if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
@@ -444,7 +447,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if control.cleanup_failed() {
         return Err("验收进程收口未确认".into());
     }
-    let label = if batch_preset { "批量更换植被预设、撤销、保存重开验收完成" }
+    let label = if water_preset { "静水预设实时预览与保存重开验收完成" }
+        else if batch_preset { "批量更换植被预设、撤销、保存重开验收完成" }
         else if layer_preset { "植被图层更换预设、撤销、保存重开验收完成" }
         else if model_preset { "模型预设距离档、部件与碰撞预览保存重开验收完成" }
         else if grass_preset { "草预设图元、覆盖范围与保存重开验收完成" }

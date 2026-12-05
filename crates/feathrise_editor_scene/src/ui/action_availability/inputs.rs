@@ -31,6 +31,7 @@ pub(crate) struct EditorActionInputs<'w> {
     weights: WeightCommands<'w>,
     documents: DocumentCommands<'w>,
     surface: Option<Res<'w, SurfacePresetEditorState>>,
+    water: Option<Res<'w, crate::ui::water_preset_editor::WaterPresetEditorState>>,
     browser: Option<Res<'w, EditorGltfBrowserState>>,
     candidates: Option<Res<'w, LayerCandidateState>>,
     deletion: Option<Res<'w, SceneDeletionTask>>,
@@ -119,6 +120,7 @@ impl EditorActionInputs<'_> {
                     state.saving_preset(&draft.descriptor.id),
                 )
             }
+            PresetWorkspaceTab::Water(_) => self.water.as_deref()?.save_status(tab)?,
             PresetWorkspaceTab::Vegetation(_) => (
                 workspace.active_preset_needs_save()?,
                 workspace.busy().then_some("植被预设正在处理资源、保存或等待采用"),

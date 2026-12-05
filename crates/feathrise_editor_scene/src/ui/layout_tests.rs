@@ -274,23 +274,10 @@ fn editor_layout_sync_queries_are_disjoint_and_skill_hides_only_scene_context() 
         app.world().get::<Text>(scene_label).unwrap().as_str(),
         "预览"
     );
-    for tab in [
-        PresetWorkspaceTab::Domain("test.author", 17),
-        PresetWorkspaceTab::Water(17),
-    ] {
-        app.world_mut()
-            .resource_mut::<VegetationPresetEditorState>()
-            .active_tab = tab;
-        app.update();
-        assert_eq!(
-            app.world().get::<Node>(context).unwrap().display,
-            Display::None
-        );
-        assert_eq!(
-            app.world().get::<Text>(scene_label).unwrap().as_str(),
-            "预览"
-        );
-    } // 应用与静水独立预览都隐藏整份场景上下文，不增加相机或重复属性树。
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::Water(17);
+    app.update();
+    assert_eq!(app.world().get::<Node>(context).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Text>(scene_label).unwrap().as_str(), "属性");
     app.world_mut()
         .resource_mut::<SceneEditorLayoutState>()
         .toggle(EditorLayoutAction::Focus);

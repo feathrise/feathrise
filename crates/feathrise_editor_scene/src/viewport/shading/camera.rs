@@ -53,6 +53,8 @@ pub(super) fn sync_source_environment(
     cameras: Query<(Entity, &ViewportCamera, &Camera, &Projection, Option<&ShadingView>, Option<&SourceSky>,
         Has<AtmosphereSettings>, Has<Hdr>)>,
     atmospheres: Query<(), With<Atmosphere>>,
+    source_views: Query<&crate::ui::asset_preview::EmbeddedPreviewView>,
+    world: crate::resources::SceneEditorWorldSession,
     mut media_assets: Option<ResMut<Assets<ScatteringMedium>>>,
     world_lights: Query<(&WorldCelestialLight, &DirectionalLight, &Transform), Without<AssetPreviewLight>>,
     mut source_light: Query<(&mut DirectionalLight, &mut Transform), (With<AssetPreviewLight>, Without<ViewportCamera>)>,
@@ -82,6 +84,10 @@ pub(super) fn sync_source_environment(
             let (color, illuminance, rotation) = sun.map_or(
                 (Color::WHITE, 13_000.0, Quat::from_euler(EulerRot::YXZ, -0.75, -0.85, 0.0)),
                 |(_, light, transform)| (light.color, light.illuminance, transform.rotation));
+            // 样品接入真实天体光时归还固定资产灯，避免叠加；空工程仍使用正常工作灯。
+            let use_scene_light = world.ready() && preview.as_ref().and_then(|p| p.embedded_root)
+                .and_then(|root| source_views.get(root).ok()).is_some_and(|view| view.scene_lighting);
+            let illuminance = if use_scene_light { 0.0 } else { illuminance };
             if light.color != color || light.illuminance != illuminance { light.color = color; light.illuminance = illuminance; }
             if transform.rotation != rotation { transform.rotation = rotation; }
         }

@@ -96,6 +96,7 @@ pub(super) fn sync_asset_preview_presentation(
     >,
     mut images: Query<&mut ImageNode, With<AssetPreviewImage>>,
     mut model_viewports: Query<&mut Visibility, With<AssetPreviewModelViewport>>,
+    embedded_views: Query<&super::EmbeddedPreviewView>,
     mut previous_expanded: Local<Option<(bool, bool, bool, bool, bool)>>,
 ) {
     let expanded = documents.as_ref().is_some_and(|documents| documents.panel_in_center());
@@ -172,8 +173,11 @@ pub(super) fn sync_asset_preview_presentation(
             let display = if has_canvas { Display::Flex } else { Display::None };
             if node.display != display { node.display = display; }
             // 文档多两行工具栏并需要可编辑正文高度；图片/模型沿用原画布预算。
-            let square = state.embedded_root.is_some();
-            let minimum = if square {
+            let fixed = state.embedded_root.and_then(|root| embedded_views.get(root).ok());
+            let square = state.embedded_root.is_some() && fixed.is_none();
+            let height = fixed.map_or(canvas_layout.height, |v| px(v.height));
+            if node.height != height { node.height = height; }
+            let minimum = if square || fixed.is_some() {
                 px(0)
             } else if central {
                 canvas_layout.min_height
@@ -191,7 +195,7 @@ pub(super) fn sync_asset_preview_presentation(
                 px(170)
             };
             if node.min_height != minimum { node.min_height = minimum; }
-            let grow = if square || compact && !central { 0.0 } else { canvas_layout.flex_grow };
+            let grow = if square || fixed.is_some() || compact && !central { 0.0 } else { canvas_layout.flex_grow };
             if node.flex_grow != grow { node.flex_grow = grow; } // 侧栏音频只占控件实际高度，中央保持完整宿主。
             let aspect = square.then_some(1.0);
             if node.aspect_ratio != aspect { node.aspect_ratio = aspect; }

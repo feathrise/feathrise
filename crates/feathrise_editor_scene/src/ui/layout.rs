@@ -256,8 +256,7 @@ pub(crate) fn sync_editor_layout(
     if state.inspector_fits != layout.inspector.is_some() {
         state.inspector_fits = layout.inspector.is_some();
     }
-    let author_preview = matches!(workspace.active_tab, PresetWorkspaceTab::Domain(_, id) if id != 0)
-        || matches!(workspace.active_tab, PresetWorkspaceTab::Water(id) if id != 0);
+    let author_preview = matches!(workspace.active_tab, PresetWorkspaceTab::Domain(_, id) if id != 0);
     for (pane, mut node) in &mut panes {
         let size = match pane.0 {
             EditorPane::Content => layout.content,
