@@ -35,7 +35,7 @@ pub(super) fn validate_vegetation(
                 }
                 let (before, after) = change
                     .canvases
-                    .get(terrain)
+                    .get(&Some(terrain.clone()))
                     .ok_or("原植被原子历史不含目标网格")?;
                 let before = before
                     .authors
@@ -172,7 +172,7 @@ mod tests {
             after_groups: Arc::default(),
             canvases: Default::default(),
         };
-        let (before, after) = change.canvases.entry(terrain.clone()).or_default();
+        let (before, after) = change.canvases.entry(Some(terrain.clone())).or_default();
         before.authors.insert("grass".into(), Arc::new(vec![0]));
         after.authors.insert("grass".into(), pixels.clone());
         let command = EditorCommand::VegetationPaintChanged(Box::new(change.clone()));
@@ -183,7 +183,7 @@ mod tests {
         assert!(validate_vegetation(&command, &terrain, "grass", &Arc::new(vec![17])).is_err());
         change
             .canvases
-            .entry(TerrainId::parse("other").unwrap())
+            .entry(Some(TerrainId::parse("other").unwrap()))
             .or_default();
         assert!(
             validate_vegetation(

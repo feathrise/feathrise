@@ -124,11 +124,13 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let blender_mesh = std::env::var("FEATHRISE_BLENDER_MESH_VALIDATION").as_deref() == Ok("1");
     let grass_preset = std::env::var(grass_preset::SCENARIO).as_deref() == Ok("1");
     let model_preset = std::env::var(grass_preset::MESH_SCENARIO).as_deref() == Ok("1");
-    let layer_preset = std::env::var(grass_preset::LAYER_SCENARIO).as_deref() == Ok("1");
+    let layer_mode = std::env::var(grass_preset::LAYER_SCENARIO);
+    let batch_preset = layer_mode.as_deref() == Ok("batch");
+    let layer_preset = matches!(layer_mode.as_deref(), Ok("1" | "batch"));
     let mut steps = Vec::new();
     let result = (|| -> Result<(), String> {
         if layer_preset || grass_preset || model_preset {
-            let scenario = if layer_preset { grass_preset::Scenario::Layer }
+            let scenario = if layer_preset { grass_preset::Scenario::Layer { batch: batch_preset } }
                 else if model_preset { grass_preset::Scenario::Mesh }
                 else { grass_preset::Scenario::Grass };
             return grass_preset::run(&work, &repository, &target, &control, &mut steps, scenario);
@@ -382,7 +384,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let after = protected_files(&repository)?;
     let unchanged = before == after;
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
-    let scope = if layer_preset { "vegetation_layer_preset_change_undo_save_reopen" }
+    let scope = if batch_preset { "vegetation_batch_preset_change_undo_save_reopen" }
+        else if layer_preset { "vegetation_layer_preset_change_undo_save_reopen" }
         else if model_preset { "mesh_preset_lod_parts_collision_save_reopen" }
         else if grass_preset { "grass_preset_primitive_coverage_save_reopen" }
         else if glb_tree_pose { "glb_tree_inspector_and_viewport_pose_reopen" }
@@ -428,7 +431,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if control.cleanup_failed() {
         return Err("验收进程收口未确认".into());
     }
-    let label = if layer_preset { "植被图层更换预设、撤销、保存重开验收完成" }
+    let label = if batch_preset { "批量更换植被预设、撤销、保存重开验收完成" }
+        else if layer_preset { "植被图层更换预设、撤销、保存重开验收完成" }
         else if model_preset { "模型预设距离档、部件与碰撞预览保存重开验收完成" }
         else if grass_preset { "草预设图元、覆盖范围与保存重开验收完成" }
         else if glb_tree_pose { "GLB 双入口树、属性与骨骼姿势保存重开验收完成" }

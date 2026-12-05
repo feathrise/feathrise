@@ -34,7 +34,8 @@ pub(crate) struct VegetationValues {
 pub struct VegetationPaintChange {
     pub(crate) before_groups: Arc<[SceneVegetationPaintGroup]>,
     pub(crate) after_groups: Arc<[SceneVegetationPaintGroup]>,
-    pub(crate) canvases: BTreeMap<TerrainId, (VegetationValues, VegetationValues)>,
+    // None 是场景根画布。批量更换可和地形私有画布共同形成一次历史。
+    pub(crate) canvases: BTreeMap<Option<TerrainId>, (VegetationValues, VegetationValues)>,
 }
 impl VegetationPaintChange {
     /// 完整R8历史共用现有预算，按Arc身份计费，不在帧路径扫描像素。

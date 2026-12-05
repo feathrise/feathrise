@@ -15,7 +15,7 @@ use crate::components::{SceneEditorPresetTabScroll, SceneEditorPresetWorkspaceSc
 use crate::ui::scene::FONT_PATH; // 复用已验证中文字体路径。
 
 /// 构造预设管理与标签条共用的紧凑铜边按钮。
-fn preset_button(label: &str, action: PresetEditorAction) -> impl Scene {
+pub(super) fn preset_button(label: &str, action: PresetEditorAction) -> impl Scene {
     bsn! {
         InteractionButton
         PresetEditorButton(action)

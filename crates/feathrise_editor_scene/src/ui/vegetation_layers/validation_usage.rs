@@ -10,7 +10,7 @@ use crate::{
         scene_context_menu::{SceneObjectKey, SceneObjectRow},
         scene_motion::validation::{request_screenshot, screenshot_result}, scene_sidebar::tree_row_colors,
         sidebars::{EditorLeftSidebarTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
-        vegetation_preset_editor::{PresetEditorAction, PresetEditorButton, usage_list_open, usage_probe}},
+        vegetation_preset_editor::{PresetEditorAction, PresetEditorButton, usage_checked_count, usage_list_open, usage_probe}},
     viewport::{LayerCandidateState, LayerTarget},
 };
 use bevy::prelude::*;
@@ -29,7 +29,10 @@ impl Phase {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Step { Tool(Phase), Preset(Phase), Open(Phase), Results(Phase), Listed, Locate(Phase), Located(Phase), Park, Away, Returned }
+pub(super) enum Step {
+    Tool(Phase), Preset(Phase), Open(Phase), Results(Phase), Listed, Check(usize), Checked, Batch,
+    Locate(Phase), Located(Phase), Park, Away, Returned,
+}
 
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<(), String> {
     let next = match step {
@@ -61,11 +64,20 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Step::Results(phase) => {
             let Some((actual, _)) = usage_probe(world, phase.preset(), None)? else { return Ok(()); };
-            let layers: &[&str] = match phase { Phase::Ordinary => &[NEIGHBOR], Phase::Autumn => &[TARGET], _ => &[TARGET, NEIGHBOR] };
+            let layers: &[&str] = match (phase, run.batch) {
+                (Phase::Ordinary, true) => &[],
+                (Phase::Ordinary, false) => &[NEIGHBOR],
+                (Phase::Autumn, false) => &[TARGET],
+                _ => &[TARGET, NEIGHBOR],
+            };
             let expected: Vec<_> = layers.iter().map(|layer| format!("{SCENE}/{}/{layer}", run.terrain.as_str())).collect();
             if actual != expected { return Err(format!("{phase:?} 使用位置应为 {expected:?}，实际 {actual:?}")); }
             run.usages.insert(format!("{phase:?}"), json!(actual));
-            if matches!(phase, Phase::Before) {
+            if run.batch && matches!(phase, Phase::Ordinary) {
+                Step::Preset(Phase::Autumn)
+            } else if run.batch && matches!(phase, Phase::Before) {
+                Step::Check(0)
+            } else if matches!(phase, Phase::Before) {
                 request_screenshot(world, run.output.join("usage-list.png"));
                 Step::Listed
             } else { Step::Locate(phase) }
@@ -75,8 +87,31 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             result?;
             Step::Locate(Phase::Before)
         }
+        Step::Check(index) => {
+            let layer = [TARGET, NEIGHBOR][index];
+            let button = usage_probe(world, ORDINARY, Some((layer, true)))?.and_then(|(_, button)| button);
+            if !click(world, &mut run.pending, window, button) { return Ok(()); }
+            if index == 0 {
+                Step::Check(1)
+            } else {
+                Step::Checked
+            }
+        }
+        Step::Checked => {
+            if usage_checked_count(world) != 2 || !super::gpu_preview_ready(world, run, false) { return Ok(()); }
+            request_screenshot(world, run.output.join("usage-checked.png"));
+            Step::Batch
+        }
+        Step::Batch => {
+            if let Some(result) = screenshot_result(world) { result?; }
+            if !run.output.join("usage-checked.png").is_file() { return Ok(()); }
+            let button = visible(world, |button: &PresetEditorButton| button.0 == PresetEditorAction::BatchChangeUsages);
+            if !click(world, &mut run.pending, window, button) { return Ok(()); }
+            run.step = super::Step::Choose;
+            return Ok(());
+        }
         Step::Locate(phase) => {
-            let target = usage_probe(world, phase.preset(), Some(phase.layer()))?.and_then(|(_, target)| target);
+            let target = usage_probe(world, phase.preset(), Some((phase.layer(), false)))?.and_then(|(_, target)| target);
             if !click(world, &mut run.pending, window, target) { return Ok(()); }
             Step::Located(phase)
         }

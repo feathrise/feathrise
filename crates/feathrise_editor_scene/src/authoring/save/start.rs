@@ -129,6 +129,9 @@ pub(crate) fn start_draft_save(
     // 最先轮询：请求撤销、切换场景或其他领域仍在等待时，也不能遗弃持有旧源的后台任务。
     if readiness.terrain_objects.as_ref().is_some_and(|state| state.busy()) { return; } // 对象完整采用前不冻结过期集合。
     if readiness.vegetation_cross.as_ref().is_some_and(|state| state.busy()) {return;} // 本笔与全部成员图片收口前保留保存意图。
+    if editor.vegetation_preset_change.as_ref().is_some_and(|request| request.is_applying()) {
+        return; // 已确认的批量更换完成后，再由公共保存冻结全部作者画布。
+    }
     let requires_water_evidence = session.draft.as_ref()
         .is_some_and(|draft| draft.placement_water_surface_count != 0);
     let scene_event_progress = consume_relevant_world_asset_events(

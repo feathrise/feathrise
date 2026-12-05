@@ -380,7 +380,7 @@ pub(super) fn history(world: &World, state: &TerrainWorkflow) -> Result<(String,
             let (before, after) = state
                 .terrain
                 .as_ref()
-                .and_then(|terrain| change.canvases.get(terrain))
+                .and_then(|terrain| change.canvases.get(&Some(terrain.clone())))
                 .ok_or("Blade历史缺少原网格")?;
             let layer = state
                 .blade_layer

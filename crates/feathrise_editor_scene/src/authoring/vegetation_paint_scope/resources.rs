@@ -43,6 +43,6 @@ impl VegetationPaintState {
             || self.refresh_staging.is_some()
     }
     pub(crate) fn refresh(&mut self, change: &VegetationPaintChange) {
-        self.refresh.extend(change.canvases.keys().cloned());
+        self.refresh.extend(change.canvases.keys().flatten().cloned());
     }
 }

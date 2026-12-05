@@ -213,7 +213,7 @@ pub(crate) use vegetation_compile::{
 };
 #[cfg(test)]
 pub(crate) use vegetation_compile::VegetationCompileSource; // 空图捕获回归核对真实编译来源门，不公开内部编译模块。
-pub(crate) use vegetation_compile::density_canvas_is_active; // 跨模块停放和预览等待共用二维载体资格，不暴露编译器实现。
+pub(crate) use vegetation_compile::{compile_vegetation_authoring, density_canvas_is_active}; // 批量作者操作和预览共用正式编译及二维载体资格。
 pub(crate) use vegetation_layers::selected_vegetation_layer;
 pub(crate) use vegetation_paint::apply_vegetation_brush;
 pub(crate) use water_defaults::{default_water_asset, default_water_layer};
