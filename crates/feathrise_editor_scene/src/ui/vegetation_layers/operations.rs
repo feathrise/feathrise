@@ -12,7 +12,7 @@ use crate::resources::SceneEditorState; // 修改后进入统一脏状态与后�
 use crate::types::EditorAction; // 静态BSN按钮到结构变换的稳定枚举。
 
 use super::layer_creation::{
-    add_blank_layer, add_blank_layer_with_pixels, blank_layer_pixel_count, duplicate_layer,
+    NewLayerCanvas, add_blank_layer, add_layer_with_canvas, blank_layer_pixel_count, duplicate_layer,
     make_group,
 }; // 生产新层采用后台完整R8；纯变换测试仍可复用同步便捷入口。
 
@@ -84,19 +84,19 @@ pub(super) fn apply_vegetation_authoring_action(
     apply_vegetation_authoring_action_inner(action, editor, session, preset_registry, None)
 }
 
-/// 使用 single-flight 后台完成的空白 R8 执行新建层事务。
-pub(super) fn apply_vegetation_authoring_action_with_blank(
+/// 空白和地表填充共用后台 R8 的新建层事务。
+pub(super) fn apply_vegetation_authoring_action_with_canvas(
     editor: &mut SceneEditorState,
     session: &mut EditorAuthoringSession,
     preset_registry: Option<&VegetationPresetRegistry>,
-    pixels: Vec<u8>,
+    canvas: NewLayerCanvas,
 ) -> Result<VegetationMutationOutcome, String> {
     apply_vegetation_authoring_action_inner(
         EditorAction::VegetationAddLayer,
         editor,
         session,
         preset_registry,
-        Some(pixels),
+        Some(canvas),
     )
 }
 
@@ -105,10 +105,10 @@ fn apply_vegetation_authoring_action_inner(
     editor: &mut SceneEditorState,
     session: &mut EditorAuthoringSession,
     preset_registry: Option<&VegetationPresetRegistry>,
-    blank_pixels: Option<Vec<u8>>,
+    canvas: Option<NewLayerCanvas>,
 ) -> Result<VegetationMutationOutcome, String> {
     let prepared = prepare_vegetation_authoring_action(
-        action, editor, session, preset_registry, blank_pixels,
+        action, editor, session, preset_registry, canvas,
     )?;
     if prepared.change.as_ref().is_some_and(|change| change.model_vegetation.is_some()) {
         return Err("模型植被图层复制和删除必须经过后台完整样本事务".into());
@@ -121,7 +121,7 @@ pub(super) fn prepare_vegetation_authoring_action(
     editor: &SceneEditorState,
     session: &EditorAuthoringSession,
     preset_registry: Option<&VegetationPresetRegistry>,
-    blank_pixels: Option<Vec<u8>>,
+    canvas: Option<NewLayerCanvas>,
 ) -> Result<PreparedVegetationMutation, String> {
     if session.saving || session.vegetation_cross_busy || session.model_vegetation_busy {
         return Err("保存期间不能修改植被作者图层".to_owned());
@@ -168,9 +168,9 @@ pub(super) fn prepare_vegetation_authoring_action(
     let selected = (!after.layers.is_empty())
         .then(|| editor.selected_vegetation_layer.min(after.layers.len() - 1));
     let selected_output_id = if action == EditorAction::VegetationAddLayer {
-        editor
-            .vegetation_selected_preset_id
-            .as_deref()
+        // 地表填充使用二级菜单冻结的预设。普通新建仍取植被工具当前的预设。
+        canvas.as_ref().and_then(NewLayerCanvas::surface_preset)
+            .or(editor.vegetation_selected_preset_id.as_deref())
             .map(|preset_id| {
                 ensure_preset_output(preset_id, &folder, &mut after_outputs, preset_registry)
             })
@@ -185,15 +185,15 @@ pub(super) fn prepare_vegetation_authoring_action(
         } else {
             changed(Some(index), format!("已将图层“{}”更换为预设“{}”", after.layers[index].label, preset.label))
         }
-    } else if let Some(pixels) = blank_pixels {
-        add_blank_layer_with_pixels(
+    } else if let Some(canvas) = canvas {
+        add_layer_with_canvas(
             selected,
             selected_output_id.as_deref(), // 目录预设首次使用时已经在局部副本中取得正式输出身份。
             &folder,
             &after_outputs,
             &mut after,
             &mut after_densities,
-            pixels,
+            canvas,
         )?
     } else {
         mutate_authoring(

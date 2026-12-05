@@ -2,15 +2,18 @@
 
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
+use feathrise_editor_ui::localization::EditorLocale;
+use feathrise_scene_content::VegetationPresetRegistry;
 use super::{
     components::*, resources::SceneContextMenuState, systems::{MenuContext, MenuRows, valid_target},
-    types::{SceneMenuAction, MenuTarget},
+    types::{FillVegetationPreset, SceneMenuAction, MenuTarget},
 };
 use crate::{authoring::EditorAuthoringSession, components::SceneEditorRoot, resources::SceneEditorState,
     ui::{asset_context_menu::helpers::sized_menu_rect, menu_style::{self, PANEL_BORDER, PANEL_INSET, ROW_HEIGHT}, theme as colors}};
 use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}};
 
 const CREATION_WIDTH: f32 = 86.;
+const PRESET_WIDTH: f32 = 208.;
 
 fn label(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, text: &str, color: Color) {
     parent.spawn(menu_style::label(
@@ -32,10 +35,10 @@ fn spawn_actions(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, creatio
     for action in SceneMenuAction::panel_actions(creation) {
         let color = if action == SceneMenuAction::DeleteGlbFile { colors::DANGER_TEXT } else { colors::TEXT_PRIMARY };
         let mut item = parent.spawn((MenuButton(action), menu_style::item()));
-        if creation { item.insert(NewGlbPopupItem); }
+        if creation { item.insert(SubmenuItem::GlbCreation); }
         item.with_children(|parent| {
             label(parent, font, "", color);
-            if action == SceneMenuAction::NewGlbContent {
+            if action.opens_submenu() {
                 parent.spawn(menu_style::arrow(arrow));
             }
         });
@@ -49,7 +52,7 @@ fn available_actions<'a>(
 }
 
 /// 子菜单与主菜单相邻一个边框像素。窄窗口优先留给父菜单更多命中面积。
-pub(super) fn creation_submenu_rect(main: Rect, viewport: Vec2, parent_top: f32, desired: Vec2) -> Rect {
+pub(super) fn submenu_rect(main: Rect, viewport: Vec2, parent_top: f32, desired: Vec2) -> Rect {
     let right_edge = main.max.x - PANEL_BORDER;
     let left_edge = main.min.x + PANEL_BORDER;
     let room_right = (viewport.x - 4. - right_edge).max(0.);
@@ -61,6 +64,48 @@ pub(super) fn creation_submenu_rect(main: Rect, viewport: Vec2, parent_top: f32,
     };
     // 通用定位会加上光标避让边距。这里传面板边线而非光标，抵消该偏移。
     sized_menu_rect(Vec2::new(x, parent_top) - Vec2::splat(4.), viewport, desired)
+}
+
+fn sync_preset_rows(
+    commands: &mut Commands, panel: Entity, popup: &mut SubmenuPopup,
+    catalog: Option<&VegetationPresetRegistry>, locale: EditorLocale, open: bool,
+) {
+    let revision = catalog.map(|catalog| catalog.revision);
+    if open && popup.preset_rows.is_some_and(|(shown, language, _)| (shown, language) == (revision, locale)) {
+        return;
+    }
+    if let Some((_, _, rows)) = popup.preset_rows.take() {
+        commands.entity(rows).despawn();
+    }
+    if !open { return; }
+
+    // 只在展开和目录换代时创建行。目录顺序、名称和规范 ID 都直接读取植被库快照。
+    let rows = commands.spawn((ChildOf(panel), Node {
+        width: percent(100.),
+        flex_direction: FlexDirection::Column,
+        row_gap: px(menu_style::row_pitch() - ROW_HEIGHT),
+        flex_shrink: 0.,
+        ..default()
+    })).with_children(|parent| {
+        let mut spawn = |name: &str, preset: Option<FillVegetationPreset>| {
+            let disabled = preset.is_none();
+            let mut button = parent.spawn((MenuButton(SceneMenuAction::FillVegetation),
+                SubmenuItem::VegetationPreset(preset), menu_style::item()));
+            if disabled { button.insert(bevy::ui::InteractionDisabled); }
+            button.with_child(menu_style::label(Text::new(name), &popup.font, colors::TEXT_PRIMARY));
+        };
+        match catalog {
+            Some(catalog) if !catalog.presets().is_empty() => {
+                for preset in catalog.presets() {
+                    spawn(&preset.label, Some(FillVegetationPreset {
+                        id: preset.id.clone(), catalog_revision: catalog.revision,
+                    }));
+                }
+            }
+            _ => spawn(locale.editor_label("没有可用的植被预设"), None),
+        }
+    }).id();
+    popup.preset_rows = Some((revision, locale, rows));
 }
 
 pub(super) fn setup(
@@ -170,7 +215,8 @@ pub(super) fn setup(
                                 });
                         });
                     // 侧面板与主面板为同级，主菜单自身的尺寸与滚动布局不会因展开变化。
-                    overlay.spawn((NewGlbPopup, popup_node(true), feathrise_editor_ui::EditorScrollArea, ZIndex(1), ScrollPosition::default(),
+                    overlay.spawn((SubmenuPopup { font: font.clone(), ..default() }, popup_node(true),
+                        feathrise_editor_ui::EditorScrollArea, ZIndex(1), ScrollPosition::default(),
                         RelativeCursorPosition::default(), BackgroundColor(colors::PANEL_BG_STRONG),
                         BorderColor::all(colors::COPPER_BORDER_WEAK), FocusPolicy::Block))
                         .with_children(|panel| spawn_actions(panel, &font, true, &arrow));
@@ -189,15 +235,15 @@ pub(super) fn sync(
         (
             Without<Backdrop>,
             Without<Popup>,
-            Without<NewGlbPopup>,
+            Without<SubmenuPopup>,
             Without<MenuButton>,
             Without<RenamePanel>,
         ),
     >,
     mut panels: Query<
-        (&mut Node, Has<Backdrop>, Has<NewGlbPopup>, Option<&mut ScrollPosition>),
+        (Entity, &mut Node, Has<Backdrop>, Option<&mut SubmenuPopup>, Option<&mut ScrollPosition>),
         (
-            Or<(With<Backdrop>, With<Popup>, With<NewGlbPopup>)>,
+            Or<(With<Backdrop>, With<Popup>, With<SubmenuPopup>)>,
             Without<MenuButton>,
             Without<RenamePanel>,
             Without<SceneObjectRow>,
@@ -213,12 +259,12 @@ pub(super) fn sync(
             &mut BorderColor,
             &Children,
             Has<bevy::ui::InteractionDisabled>,
-            Has<NewGlbPopupItem>,
+            Option<&SubmenuItem>,
         ),
         (
             Without<Backdrop>,
             Without<Popup>,
-            Without<NewGlbPopup>,
+            Without<SubmenuPopup>,
             Without<RenamePanel>,
             Without<SceneObjectRow>,
         ),
@@ -229,7 +275,7 @@ pub(super) fn sync(
             With<RenamePanel>,
             Without<Backdrop>,
             Without<Popup>,
-            Without<NewGlbPopup>,
+            Without<SubmenuPopup>,
             Without<MenuButton>,
             Without<SceneObjectRow>,
         ),
@@ -250,7 +296,7 @@ pub(super) fn sync(
     if !valid && menu.target.is_some() {
         menu.target = None;
         menu.renaming = false;
-        menu.creating = false;
+        menu.set_submenu(None);
         if inputs.iter().any(|entity| focus.get() == Some(entity)) {
             focus.clear();
         }
@@ -268,30 +314,43 @@ pub(super) fn sync(
         .map_or((Vec2::ZERO, 1.), |(root, _)| (root.size() * root.inverse_scale_factor(), root.inverse_scale_factor()));
     let main = sized_menu_rect(menu.anchor, viewport, desired);
     let main_scroll = if reset_scroll { 0. } else {
-        panels.iter().find_map(|(_, backdrop, creation, scroll)| {
-            (!backdrop && !creation).then(|| scroll.map_or(0., |scroll| scroll.y))
+        panels.iter().find_map(|(_, _, backdrop, side, scroll)| {
+            (!backdrop && side.is_none()).then(|| scroll.map_or(0., |scroll| scroll.y))
         }).unwrap_or(0.).clamp(0., (desired.y - main.height()).max(0.))
     };
-    let creation = target.filter(|_| valid && menu.creating && !menu.renaming).and_then(|target| {
+    let catalog = context.presets.as_deref();
+    let submenu = target.filter(|_| valid && !menu.renaming).and_then(|target| {
+        let action = menu.submenu?;
         let row = available_actions(target, &context.session, false)
-            .position(|action| action == SceneMenuAction::NewGlbContent)?;
+            .position(|candidate| candidate == action)?;
         // 与 Bevy 布局一样把滚动偏移向下取整到物理像素，尺寸变化时仅调整侧面板。
         let offset = (main_scroll / inverse_scale).floor() * inverse_scale;
         let top = main.min.y + PANEL_INSET + row as f32 * menu_style::row_pitch() - offset;
-        let rows = available_actions(target, &context.session, true).count();
+        let (width, rows) = if action == SceneMenuAction::FillVegetation {
+            (PRESET_WIDTH, catalog.map_or(1, |catalog| catalog.presets().len().max(1)))
+        } else {
+            (CREATION_WIDTH, available_actions(target, &context.session, true).count())
+        };
         let height = menu_style::panel_height(rows);
         (rows > 0 && top + ROW_HEIGHT > main.min.y && top < main.max.y)
-            .then(|| (creation_submenu_rect(main, viewport, top, Vec2::new(CREATION_WIDTH, height)), height))
+            .then(|| (submenu_rect(main, viewport, top, Vec2::new(width, height)), height))
     });
-    if menu.creating && creation.is_none() { menu.creating = false; }
+    if submenu.is_none() { menu.set_submenu(None); }
     let target = menu.target.as_ref();
-    for (mut node, backdrop, side, scroll) in &mut panels {
-        let rect = if side { creation.map(|(rect, _)| rect) } else { valid.then_some(main) };
+    for (entity, mut node, backdrop, side, scroll) in &mut panels {
+        let is_side = side.is_some();
+        let rect = if is_side { submenu.map(|(rect, _)| rect) } else { valid.then_some(main) };
         let display = if rect.is_some() { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
+        if let Some(mut popup) = side {
+            let open = menu.submenu == Some(SceneMenuAction::FillVegetation);
+            if open || popup.preset_rows.is_some() {
+                sync_preset_rows(&mut commands, entity, &mut popup, catalog, locale, open);
+            }
+        }
         if let Some(mut scroll) = scroll {
-            let y = if !valid || reset_scroll { 0. } else if side {
-                creation.map_or(0., |(rect, height)| scroll.y.clamp(0., (height - rect.height()).max(0.)))
+            let y = if !valid || reset_scroll { 0. } else if is_side {
+                submenu.map_or(0., |(rect, height)| scroll.y.clamp(0., (height - rect.height()).max(0.)))
             } else { main_scroll };
             if scroll.y != y { scroll.y = y; }
         }
@@ -329,7 +388,11 @@ pub(super) fn sync(
         let visible = !menu.renaming && target.is_some_and(|target| {
             menu.shows_action(target, action.0, &context.session, side)
         });
-        let enabled = visible && target.is_some_and(|target| target.allows(action.0));
+        let is_preset = matches!(side, Some(SubmenuItem::VegetationPreset(_)));
+        // 收起时侧面板已隐藏，预设行会整组销毁。不要给同帧退役的子实体排队写组件。
+        if is_preset && !visible { continue; }
+        let enabled = visible && target.is_some_and(|target| target.allows(action.0))
+            && !matches!(side, Some(SubmenuItem::VegetationPreset(None)));
         let display = if visible {
             Display::Flex
         } else {
@@ -348,7 +411,7 @@ pub(super) fn sync(
                 .entity(entity)
                 .insert(bevy::ui::InteractionDisabled);
         }
-        let interaction = if menu.creating && action.0 == SceneMenuAction::NewGlbContent && *interaction == UiInteraction::None {
+        let interaction = if side.is_none() && menu.submenu == Some(action.0) && *interaction == UiInteraction::None {
             UiInteraction::Hovered
         } else {
             *interaction
@@ -356,10 +419,11 @@ pub(super) fn sync(
         let (color, outline) = menu_style::item_colors(enabled, interaction);
         background.set_if_neq(BackgroundColor(color));
         border.set_if_neq(outline);
+        if is_preset { continue; }
         for child in children {
             if let Ok(mut text) = texts.get_mut(*child) {
                 let label = target.map_or("", |target| {
-                    locale.editor_label(action.0.label(target.source().map(|source| &source.object), side))
+                    locale.editor_label(action.0.label(target.source().map(|source| &source.object), side.is_some()))
                 });
                 if text.0 != label {
                     text.0 = label.into();
@@ -387,9 +451,9 @@ pub(super) fn scroll(
             &Node,
             &RelativeCursorPosition,
             &mut ScrollPosition,
-            Has<NewGlbPopup>,
+            Has<SubmenuPopup>,
         ),
-        Or<(With<Popup>, With<NewGlbPopup>)>,
+        Or<(With<Popup>, With<SubmenuPopup>)>,
     >,
 ) {
     let (lines, pixels) =
@@ -402,7 +466,7 @@ pub(super) fn scroll(
     if menu.target.is_none() || (lines == 0. && pixels == 0.) { return; }
     // 极窄窗口可能需要部分重叠，滚轮优先交给位于顶层的侧面板。
     for side in [true, false] {
-        if side && !menu.creating { continue; }
+        if side && menu.submenu.is_none() { continue; }
         for (layout, node, cursor, mut position, creation) in &mut popups {
             if creation != side || node.display == Display::None || !cursor.cursor_over() { continue; }
             let maximum = ((layout.content_size().y - layout.size().y) * layout.inverse_scale_factor()).max(0.);

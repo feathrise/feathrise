@@ -119,10 +119,11 @@ pub enum SceneMenuAction {
     OpenCinematic,
     NewRectLight,
     NewWindZone,
+    FillVegetation,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 36] = [
+    pub(super) const ALL: [Self; 37] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -147,6 +148,7 @@ impl SceneMenuAction {
         Self::EditInBlender,
         Self::Rename,
         Self::RenameSourceNode,
+        Self::FillVegetation,
         Self::Copy,
         Self::RemoveGlb,
         Self::DeleteGlbFile,
@@ -218,6 +220,10 @@ impl SceneMenuAction {
         })
     }
 
+    pub(super) fn opens_submenu(self) -> bool {
+        matches!(self, Self::NewGlbContent | Self::FillVegetation)
+    }
+
     pub(super) fn requests_name(self) -> bool {
         matches!(self, Self::Rename | Self::RenameSourceNode | Self::NewPlacementFolder | Self::NewEmptyGlb | Self::NewSourceFolder | Self::BatchMoveFolder)
     }
@@ -237,6 +243,7 @@ impl SceneMenuAction {
             Self::Rename | Self::RenameSourceNode => "重命名",
             Self::Copy if target.is_none_or(|target| !matches!(target.key, SceneObjectKey::Placement { .. })) => "复制副本",
             Self::Copy => "复制",
+            Self::FillVegetation => "填充植被层",
             Self::Delete | Self::DeleteSourceFolder | Self::DeleteGlbFile => "删除",
             Self::RemoveGlb => "移除",
             Self::Visibility if target.is_some_and(|target| target.hidden) => "显示",
@@ -452,6 +459,9 @@ impl SceneObjectTarget {
 
     fn supports(&self, action: SceneMenuAction) -> bool {
         if action.is_branch() || action.is_batch() || action == SceneMenuAction::OpenCinematic { return false; }
+        if action == SceneMenuAction::FillVegetation {
+            return matches!(self.key, SceneObjectKey::Surface { .. });
+        }
         if let SceneObjectKey::SourceGlbData { file, .. } = &self.key {
             return matches!(action, SceneMenuAction::Focus | SceneMenuAction::RevealGlb)
                 || action.is_source_animation() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
@@ -552,7 +562,7 @@ impl SceneObjectTarget {
                 SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic => false,
-                SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock
+                SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {
                     true
@@ -663,4 +673,25 @@ pub(crate) struct SceneObjectRequest {
     pub target: SceneObjectTarget,
     pub action: SceneMenuAction,
     pub name: String,
+}
+
+/// 菜单项以植被库的规范 ID 绑定显示内容，换代后旧点击不能创建另一份预设。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FillVegetationPreset {
+    pub id: String,
+    pub catalog_revision: u64,
+}
+
+impl FillVegetationPreset {
+    pub(crate) fn current(&self, catalog: Option<&feathrise_scene_content::VegetationPresetRegistry>) -> bool {
+        catalog.is_some_and(|catalog| catalog.revision == self.catalog_revision && catalog.resolve(&self.id).is_some())
+    }
+}
+
+#[derive(Default)]
+pub(super) enum MenuArgument {
+    #[default]
+    None,
+    Name(String),
+    VegetationPreset(FillVegetationPreset),
 }

@@ -6,6 +6,7 @@ mod systems; // 冻结输入、非阻塞轮询与同修订原子采用。
 mod types; // 完整地表前后快照与后台结果普通类型。
 
 pub(super) use helpers::apply_surface_authoring_change; // 统一撤销系统恢复同一份定义和两张作者图。
+pub(crate) use helpers::surface_layer_weights; // 选层覆盖和植被建层读取同一份四槽作者权重。
 pub(crate) use resources::SurfaceLayerEditTask; // 插件只注册一个有界后台资源。
 pub(super) use systems::start_surface_materialization_if_shared; // 笔刷和局部撤销共用后台独立写侧。
 pub(crate) use systems::{poll_surface_layer_edit, start_surface_layer_delete}; // UI提交稳定层身份，插件持续轮询。

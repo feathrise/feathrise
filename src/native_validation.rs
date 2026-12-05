@@ -138,10 +138,12 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let layer_mode = std::env::var(grass_preset::LAYER_SCENARIO);
     let batch_preset = layer_mode.as_deref() == Ok("batch");
     let layer_preset = matches!(layer_mode.as_deref(), Ok("1" | "batch"));
+    let material_fill = std::env::var(grass_preset::FILL_SCENARIO).as_deref() == Ok("1");
     let mut steps = Vec::new();
     let result = (|| -> Result<(), String> {
-        if layer_preset || grass_preset || model_preset {
-            let scenario = if layer_preset { grass_preset::Scenario::Layer { batch: batch_preset } }
+        if material_fill || layer_preset || grass_preset || model_preset {
+            let scenario = if material_fill { grass_preset::Scenario::MaterialFill }
+                else if layer_preset { grass_preset::Scenario::Layer { batch: batch_preset } }
                 else if model_preset { grass_preset::Scenario::Mesh }
                 else { grass_preset::Scenario::Grass };
             return grass_preset::run(&work, &repository, &target, &control, &mut steps, scenario);

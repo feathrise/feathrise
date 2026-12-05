@@ -1,6 +1,10 @@
 //! 单个临时菜单与至多一个明确操作；不持有整图或另建保存状态。
 
-use super::types::{MenuTarget, SceneMenuAction, SceneObjectKey, SceneObjectRequest, SceneObjectTarget, TreeClickTarget};
+use super::{
+    components::SubmenuItem,
+    types::{FillVegetationPreset, MenuArgument, MenuTarget, SceneMenuAction, SceneObjectKey,
+        SceneObjectRequest, SceneObjectTarget, TreeClickTarget},
+};
 use crate::ui::asset_preview::gltf_tree::TreeItemBinding;
 use bevy::prelude::*;
 
@@ -9,15 +13,16 @@ pub struct SceneContextMenuState {
     pub(super) target: Option<MenuTarget>,
     pub(super) anchor: Vec2,
     pub(super) renaming: bool,
-    pub(super) creating: bool,
+    pub(super) submenu: Option<SceneMenuAction>,
     pub(super) reset_scroll: bool,
     pub(super) name_action: Option<SceneMenuAction>,
     pub(super) captured_this_frame: bool,
     /// 关闭点击先等待原鼠标静默门，随后只发布一帧，不能在其他场景补执行。
-    pub(super) queued: Option<(MenuTarget, SceneMenuAction, String)>,
+    pub(super) queued: Option<(MenuTarget, SceneMenuAction, MenuArgument)>,
     pub(super) last_tree_click: Option<(TreeClickTarget, f64)>,
     pub(super) tree_focus_queued: bool,
     pub(crate) ready: Option<SceneObjectRequest>,
+    pub(crate) vegetation_fill_ready: Option<(SceneObjectTarget, FillVegetationPreset)>,
     /// 独立 GLB 与主场景共用菜单派发时机；文件作者在同一输入帧消费已核对的目标。
     pub(crate) asset_ready: Option<(TreeItemBinding, SceneMenuAction)>,
     pub(super) batch_ready: Option<(super::batch::BatchTarget, SceneMenuAction, String)>,
@@ -42,9 +47,21 @@ impl SceneContextMenuState {
 
     pub(super) fn shows_action(
         &self, target: &MenuTarget, action: SceneMenuAction,
-        session: &crate::authoring::EditorAuthoringSession, in_creation_panel: bool,
+        session: &crate::authoring::EditorAuthoringSession, item: Option<&SubmenuItem>,
     ) -> bool {
-        (!in_creation_panel || self.creating) && target.shows(action, session, in_creation_panel)
+        match item {
+            None => target.shows(action, session, false),
+            Some(SubmenuItem::GlbCreation) => self.submenu == Some(SceneMenuAction::NewGlbContent)
+                && target.shows(action, session, true),
+            Some(SubmenuItem::VegetationPreset(_)) => self.submenu == Some(SceneMenuAction::FillVegetation)
+                && target.shows(action, session, false),
+        }
+    }
+
+    pub(super) fn set_submenu(&mut self, action: Option<SceneMenuAction>) {
+        if self.submenu != action {
+            self.submenu = action;
+        }
     }
 
     pub(crate) fn rebind_loaded_vegetation(&mut self, target: &SceneObjectTarget, revision: u64) {
@@ -77,7 +94,7 @@ impl SceneContextMenuState {
 
     /// 后台采用若推进作者修订，须等菜单编辑与已冻结的点击分派完成。
     pub(crate) fn has_pending_interaction(&self) -> bool {
-        self.owns_mouse() || self.queued.is_some() || self.ready.is_some() || self.asset_ready.is_some()
+        self.owns_mouse() || self.queued.is_some() || self.ready.is_some() || self.vegetation_fill_ready.is_some() || self.asset_ready.is_some()
             || self.batch_ready.is_some() || self.asset_batch_ready.is_some()
     }
 }

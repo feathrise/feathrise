@@ -308,35 +308,16 @@ fn build_overlay(
     source: [u32; 2],
     selected: usize,
 ) -> Result<(Image, bool), String> {
-    let count = (source[0] as usize)
-        .checked_mul(source[1] as usize)
-        .ok_or("地表尺寸溢出")?; // 防御非法源。
-    if count == 0
-        || count.checked_mul(16) != Some(indices.len())
-        || count.checked_mul(4) != Some(weights.len())
-    {
-        return Err("地表索引和权重尺寸不匹配".to_owned());
-    } // 必须配对完整。
-    let selected = u32::try_from(selected).map_err(|_| "作者层索引溢出")?; // 不截断局部索引。
+    let mut layer_weights = crate::authoring::surface_layer_weights(indices, weights, source, selected)?;
     let scale = source[0].max(source[1]).div_ceil(512).max(1); // 最大512²，保持窄图比例。
     let output = [source[0].div_ceil(scale), source[1].div_ceil(scale)]; // 覆盖最后边界像素。
     let mut coverage = vec![0u8; output[0] as usize * output[1] as usize]; // 固定至多256KiB。
     for y in 0..source[1] {
         // 全部源只读取一次。
         for x in 0..source[0] {
-            let pixel = (y as usize * source[0] as usize) + x as usize; // 避免u32乘法溢出。
-            let mut contribution = 0u16; // 防御重复槽位贡献累加。
-            for channel in 0..4 {
-                // 正式top-four配对格式。
-                let offset = pixel * 16 + channel * 4; // RGBA32Uint小端。
-                let layer =
-                    u32::from_le_bytes(indices[offset..offset + 4].try_into().expect("已验证长度")); // 绝不能按预设身份合并。
-                if layer == selected {
-                    contribution += weights[pixel * 4 + channel] as u16;
-                } // 零权重槽不会产生覆盖。
-            }
+            let contribution = layer_weights.next().expect("已核对地表源长度");
             let target = (y / scale) as usize * output[0] as usize + (x / scale) as usize; // 最大池化保留细窄地皮。
-            coverage[target] = coverage[target].max(contribution.min(255) as u8); // 混合权重决定强度。
+            coverage[target] = coverage[target].max(contribution); // 混合权重决定强度。
         }
     }
     let nonempty = coverage.iter().any(|value| *value > 0); // 空作者层不高亮。

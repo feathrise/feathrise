@@ -203,7 +203,7 @@ fn clipmap_blade_and_mesh_creation_work_without_height_cache() {
         vegetation_blank_layer_pixel_count(&editor, &session, None).unwrap(),
         4
     ); // Blade后台分配入口可用。
-    apply_vegetation_authoring_action_with_blank(&mut editor, &mut session, None, vec![0; 4])
+    apply_vegetation_authoring_action_with_canvas(&mut editor, &mut session, None, NewLayerCanvas::Blank(vec![0; 4]))
         .unwrap(); // 完整创建并记录撤销。
     let count = session
         .draft
@@ -232,7 +232,7 @@ fn clipmap_blade_and_mesh_creation_work_without_height_cache() {
         vegetation_blank_layer_pixel_count(&editor, &session, None).unwrap(),
         4
     ); // Mesh同样只在后台分配R8。
-    apply_vegetation_authoring_action_with_blank(&mut editor, &mut session, None, vec![0; 4])
+    apply_vegetation_authoring_action_with_canvas(&mut editor, &mut session, None, NewLayerCanvas::Blank(vec![0; 4]))
         .expect("Clipmap应允许新建Mesh作者层");
     apply_vegetation_authoring_action(
         EditorAction::VegetationDuplicateLayer,

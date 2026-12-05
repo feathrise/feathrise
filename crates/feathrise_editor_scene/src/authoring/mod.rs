@@ -87,6 +87,7 @@ mod vegetation_load; // 正式输出与独立作者R8在IO任务中按兼容规�
 mod vegetation_paint; // 独立作者R8笔刷、写时复制和撤销差分收口。
 pub(crate) mod model_vegetation; // 静态模型稀疏表面笔刷复用根图层及统一历史。
 pub(crate) mod vegetation_paint_scope; // 场景级绘制组与跨网格整笔事务。
+pub(crate) use surface_layer_edit::surface_layer_weights;
 pub(crate) mod water_canvas; // 静水独立源范围、姿态与写保护，不要求地形网格或高度页。
 mod water_defaults; // 新场景和旧动态草稿迁移共用单层河水R8画布。
 mod water_handoff; // 保存后等待R8事件与正式动态水新代次原子Ready的关闭门。

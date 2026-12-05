@@ -89,7 +89,7 @@ pub(in crate::ui) fn request_cold_layer(
         editor.status = format!("当前高度作者源尚未保存，请保存后再选择该{label}");
         return;
     }
-    if action == TreeLayerAction::Select && documents.tree_layer.as_ref().is_some_and(|pending|
+    if intent.action == TreeLayerAction::Select && documents.tree_layer.as_ref().is_some_and(|pending|
         pending.target == intent.target && pending.action == TreeLayerAction::Focus)
     {
         intent.action = TreeLayerAction::Focus;

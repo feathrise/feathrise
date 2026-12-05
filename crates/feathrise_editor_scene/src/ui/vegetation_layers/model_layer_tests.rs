@@ -46,6 +46,28 @@ fn replacement_catalog() -> VegetationPresetRegistry {
 }
 
 #[test]
+fn surface_fill_uses_menu_preset_when_another_preset_is_selected() {
+    let mut session = session();
+    let mut editor = SceneEditorState {
+        vegetation_selected_preset_id: Some("hn01_ordinary_grass".into()),
+        ..Default::default()
+    };
+    let catalog = replacement_catalog();
+    let pixels = vec![0, 64, 0, 128, 255, 0];
+    let outcome = apply_vegetation_authoring_action_with_canvas(
+        &mut editor, &mut session, Some(&catalog), NewLayerCanvas::Surface {
+            pixels: pixels.clone(), resolution: [3, 2], source_name: "河岸".into(), preset_id: "hn01_tree".into(),
+        },
+    ).unwrap();
+    let draft = session.draft.as_ref().unwrap();
+    let layer = crate::authoring::selected_vegetation_layer(draft, outcome.selected.unwrap()).unwrap();
+    assert_eq!(layer.output.runtime_profile.as_deref(), Some("hn01_tree"));
+    assert_eq!(layer.author.resolution, [3, 2]);
+    assert_eq!(draft.vegetation_author_densities[&layer.author.id].as_slice(), pixels);
+    assert_eq!(session.undo.len(), 1);
+}
+
+#[test]
 fn vegetation_preset_change_preserves_shared_source_and_uses_one_history_command() {
     let mut session = session();
     let catalog = replacement_catalog();

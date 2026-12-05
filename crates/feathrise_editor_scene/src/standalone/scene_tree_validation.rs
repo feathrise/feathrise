@@ -48,6 +48,9 @@ mod still_water;
 #[path = "scene_tree_validation/surface.rs"]
 mod surface;
 pub use surface::SurfaceTreeStartup;
+#[path = "scene_tree_validation/surface_fill.rs"]
+mod surface_fill;
+pub use surface_fill::install as install_surface_layer_fill_validation;
 
 const MODEL: &str = "sample-model";
 const ASSET_PATH: &str = "scene/probe.glb";
