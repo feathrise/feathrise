@@ -1542,8 +1542,8 @@ fn gpu_document_sidebar(
         let selection = app.world().get::<EditableText>(source).unwrap()
             .editor.raw_selection().text_range();
         use bevy::input::mouse::MouseScrollUnit::{Line, Pixel};
-        use feathrise_editor_core::ProjectInputSettings;
-        let original_multiplier = app.world().resource::<ProjectInputSettings>().wheel_scroll_multiplier;
+        use feathrise_editor_core::EditorSettings;
+        let original_multiplier = app.world().resource::<EditorSettings>().wheel_scroll_multiplier;
         // 原生文本偏移按物理像素记账，一档实际位移换回界面的逻辑像素比较。
         for (unit, y, multiplier, logical_pixels) in [
             (Line, -1.0, 1.0, Some(27.0)),
@@ -1553,7 +1553,7 @@ fn gpu_document_sidebar(
             (Pixel, 117.0, original_multiplier, None),
             (Pixel, -1_000_000.0, original_multiplier, None),
         ] {
-            app.world_mut().resource_mut::<ProjectInputSettings>().wheel_scroll_multiplier = multiplier;
+            app.world_mut().resource_mut::<EditorSettings>().wheel_scroll_multiplier = multiplier;
             let before = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
             app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(source).unwrap()
                 .cursor_over = true;

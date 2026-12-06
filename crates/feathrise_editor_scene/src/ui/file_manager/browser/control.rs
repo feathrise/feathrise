@@ -23,7 +23,7 @@ use bevy::{
     prelude::*,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, editor_scroll_delta};
 use feathrise_editor_surface_model::types::PickedSurfaceTexture;
 use feathrise_editor_ui::EditorButtonClick;
 
@@ -66,7 +66,6 @@ pub(super) struct Controls<'w, 's> {
     ime: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
     file_buttons: Query<'w, 's, (&'static FileManagerButton, &'static EditorButtonClick), Changed<EditorButtonClick>>,
     inputs: Query<'w, 's, &'static bevy::text::EditableText>,
-    project_input: Option<Res<'w, ProjectInputSettings>>,
 }
 
 pub(super) fn control(
@@ -91,10 +90,10 @@ pub(super) fn control(
     if mouse.get_pressed().next().is_none() && mouse.get_just_released().next().is_none() {
         browsers.release_window = None;
     }
-    let project_input = controls.project_input.as_deref();
+    let settings = controls.preferences.as_deref();
     let wheel: f32 = wheels
         .read()
-        .map(|wheel| editor_scroll_delta(project_input, wheel.unit, wheel.y, 3. * POPUP_PITCH))
+        .map(|wheel| editor_scroll_delta(settings, wheel.unit, wheel.y, 3. * POPUP_PITCH))
         .sum();
     browsers.service_input = false;
     browsers.service_pointer = false;

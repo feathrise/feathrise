@@ -8,7 +8,7 @@ use bevy::prelude::*; // ECS、UI、键盘与状态。
 use bevy::text::{EditableText, TextLayoutInfo};
 use bevy::ui::{FocusPolicy, RelativeCursorPosition}; // 左右栏只在鼠标悬停范围内接管滚轮。
 use bevy::window::{PrimaryWindow, Window}; // 中文IME预编辑、提交和候选框定位。
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_scene_core::input::{EditorInputState, InputGateState}; // 打开门和统一玩法输入阻塞。
 use feathrise_scene_content::ActiveDynamicScene;
 use feathrise_scene_core::state::{EditorStartup, ScenePhase, LoadingProgress}; // 正式进度资源消失后才允许收口编辑器切换场景。
@@ -65,7 +65,7 @@ pub(crate) fn scroll_editor_side_panels(
         Res<SceneEditorState>,
         Option<ResMut<EditorAssetCatalog>>,
         Option<Res<ButtonInput<KeyCode>>>,
-        Option<Res<ProjectInputSettings>>,
+        Option<Res<EditorSettings>>,
     ),
     mouse: (Res<SceneEditorNumericScrubMouseGuard>, Option<Res<super::project_browser::ProjectBrowserPopup>>), // 轻量工作台也让目录菜单独占滚轮。
     scene_wheel: super::management_dialogs::ManagementWheelGuard<'_>, // 原场景拖拽/release门加管理模态所有权；保持16个顶层参数以内。

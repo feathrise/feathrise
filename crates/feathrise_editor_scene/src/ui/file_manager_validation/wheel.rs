@@ -1,6 +1,6 @@
-//! 以公共数值框与窗口轮档验收工程滚轮步幅和回显。
+//! 以公共数值框与窗口轮档验收全局滚轮步幅和回显。
 
-use super::{FileList, FileManagerState, FileRow, Run, click, key, move_cursor, reveal_rules_control, visible, window_event};
+use super::{FileList, FileManagerState, FileRow, Run, click, drag, key, move_cursor, reveal_rules_control, visible, window_event};
 use crate::{components::SceneEditorSettingsButton, resources::SceneEditorSettingsState, types::EditorSettingsAction};
 use crate::ui::editor_settings::WheelScrollField;
 use bevy::{
@@ -8,8 +8,8 @@ use bevy::{
     prelude::*,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::ProjectInputSettings;
-use feathrise_editor_ui::{ActiveNumericInput, NumericInputDisabled, NumericInputValue};
+use feathrise_editor_core::EditorSettings;
+use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputDisabled, NumericInputValue};
 use serde_json::{Value, json};
 
 pub(super) fn list_notch(world: &mut World, run: &mut Run, window: Entity, id: u64, y: f32) -> bool {
@@ -75,7 +75,7 @@ pub(super) fn set_speed(world: &mut World, run: &mut Run, window: Entity, text: 
             if click(world, &mut run.click, window, target) { run.typed = 2; }
         }
         2 if world.resource::<ActiveNumericInput>().entity.is_some_and(|entity| world.get::<WheelScrollField>(entity).is_some()) => {
-            // 精确值经窗口字符消息进入公共数值框，随后由原提交系统写入工程资源。
+            // 精确值经窗口字符消息进入公共数值框，随后由原提交系统写入个人偏好。
             for state in [ButtonState::Pressed, ButtonState::Released] {
                 window_event(world, KeyboardInput { window, key_code: KeyCode::Digit2,
                     logical_key: Key::Character(text.into()), state, repeat: false,
@@ -85,7 +85,7 @@ pub(super) fn set_speed(world: &mut World, run: &mut Run, window: Entity, text: 
         }
         3 => { key(world, window, KeyCode::Enter, Key::Enter); run.typed = 4; }
         4 if world.resource::<ActiveNumericInput>().entity.is_none()
-            && world.resource::<ProjectInputSettings>().wheel_scroll_multiplier == expected => {
+            && world.resource::<EditorSettings>().wheel_scroll_multiplier == expected => {
             key(world, window, KeyCode::Escape, Key::Escape);
             run.typed = 5;
         }
@@ -93,6 +93,48 @@ pub(super) fn set_speed(world: &mut World, run: &mut Run, window: Entity, text: 
         _ => {}
     }
     false
+}
+
+/// 用原窗口按下、移动和松手验证公共数值框；拖动期间个人偏好不得提前提交。
+pub(super) fn drag_speed(world: &mut World, run: &mut Run, window: Entity) -> Result<Option<Value>, String> {
+    match run.typed {
+        0 => {
+            if !world.get_resource::<crate::resources::SceneEditorState>().is_some_and(|editor| editor.open) { return Ok(None); }
+            if open_settings(world, run, window) { run.typed = 1; }
+        }
+        1 => {
+            let Some(field) = field(world, run, window) else { return Ok(None); };
+            let Some(before) = displayed_speed(world, field) else { return Ok(None); };
+            let origin = world.get::<UiGlobalTransform>(field).ok_or("滚轮数值框没有布局位置")?.translation.as_dvec2();
+            let scale = world.get::<Window>(window).ok_or("验收窗口已关闭")?.scale_factor() as f64;
+            run.steps.insert("wheel_scroll_drag".into(), json!({"before":before,"captured":false,"preview":null}));
+            drag(world, &mut run.drag, window, Some(field), origin + bevy::math::DVec2::new(70.0 * scale, 0.0));
+            run.typed = 2;
+        }
+        2 => {
+            let Some((field, _, _, _)) = run.drag else { return Err("滚轮拖动验收丢失手势".into()); };
+            let done = drag(world, &mut run.drag, window, None, bevy::math::DVec2::ZERO);
+            let before = run.steps["wheel_scroll_drag"]["before"].as_f64().ok_or("缺少拖动初值")? as f32;
+            let value = displayed_speed(world, field).ok_or("滚轮数值框已消失")?;
+            let personal_value = world.resource::<EditorSettings>().wheel_scroll_multiplier;
+            let active = world.resource::<ActiveNumericInputScrub>();
+            if active.entity == Some(field) {
+                run.steps["wheel_scroll_drag"]["captured"] = json!(true);
+                if value != before { run.steps["wheel_scroll_drag"]["preview"] = json!(value); }
+                if personal_value != before { return Err("松手前全局倍率被提前提交".into()); }
+            }
+            if done {
+                let evidence = &mut run.steps["wheel_scroll_drag"];
+                if evidence["captured"] != true || evidence["preview"].is_null() || value <= before || personal_value != value {
+                    return Err(format!("滚轮拖动未生效：初值 {before}、控件 {value}、全局 {personal_value}、捕获 {}、预览 {}", evidence["captured"], evidence["preview"]));
+                }
+                evidence["after"] = json!(personal_value);
+                return Ok(Some(evidence.clone()));
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(None)
 }
 
 pub(super) fn displayed_speed(world: &World, field: Entity) -> Option<f32> {

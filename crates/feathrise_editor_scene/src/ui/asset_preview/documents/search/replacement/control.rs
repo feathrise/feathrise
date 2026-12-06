@@ -27,7 +27,7 @@ use bevy::{
     text::EditableText,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 fn generate(
     state: &mut AssetReplaceState,
@@ -381,7 +381,7 @@ pub(super) fn input(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     editor: Res<SceneEditorState>,
     gate: SearchGate,
     state_search: Res<AssetSearchState>,

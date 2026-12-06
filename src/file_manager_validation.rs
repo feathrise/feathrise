@@ -241,15 +241,17 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let steps = &proof["window"]["steps"];
     let default_wheel = &steps["floating_list_wheel_100"];
     let double_wheel = &steps["floating_list_wheel_200"];
-    let saved = read_json(&root.join(".feathrise/launch.json"))?;
+    // 单独修改个人步幅不会创建工程启动配置；若其他操作创建了它，也不得含旧倍率。
+    let launch = root.join(".feathrise/launch.json");
+    let saved = if launch.exists() { read_json(&launch)? } else { Value::Null };
     let personal = work.join("isolated-preferences.author.json");
     let personal = if personal.exists() { read_json(&personal)? } else { Value::Null };
     if default_wheel["window"].as_u64().is_none() || default_wheel["window"] != double_wheel["window"]
         || default_wheel["rows_per_notch"] != 3 || double_wheel["rows_per_notch"] != 6
         || default_wheel["returned_first"] != 0 || double_wheel["returned_first"] != 0
         || steps["wheel_scroll_preference"]["multiplier"] != 2.0
-        || saved["input"]["wheel_scroll_multiplier"] != 2.75
-        || personal["editor"].get("wheel_scroll_multiplier").is_some()
+        || saved["input"].get("wheel_scroll_multiplier").is_some()
+        || personal["editor"]["wheel_scroll_multiplier"] != 2.75
     {
         return Err("浮窗一档滚动、返回首行或设置档位的实际落盘证据不符".into());
     }
@@ -347,25 +349,27 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     for (name, capture) in captures {
         verify_screenshot(work, capture, name)?;
     }
-    // 同一工程换用新进程和独立的个人偏好，只从正式工程配置恢复输入框数值。
+    // 同一工程换用新进程，继续使用本轮隔离的个人偏好恢复输入框数值。
+    reopen_wheel(&mut command, work, proof, &json!(2.75))?;
+    proof["context_menu_verified"] = json!(true);
+    Ok(())
+}
+
+fn reopen_wheel(command: &mut Command, work: &Path, proof: &mut Value, expected: &Value) -> Result<(), String> {
     let output = work.join("input-reopen");
     fs::create_dir(&output).map_err(|error| error.to_string())?;
     command.env(INPUT_REOPEN_ENV, "1");
-    crate::native_validation::isolate_author_command(&mut command, &output)?;
-    let child = build_process::run(&command, &BuildControl::default(), Some(Duration::from_secs(45)), tail)?;
+    crate::native_validation::isolate_author_command(command, &output)?;
+    command.env("FEATHRISE_PREFERENCES_FILE", work.join("isolated-preferences.json"));
+    let child = build_process::run(command, &BuildControl::default(), Some(Duration::from_secs(45)), tail)?;
     write_new(&output.join("process.log"), format!("{}\n{}", child.stdout, child.stderr).as_bytes())?;
-    let reopened = read_json(&output.join("window.json"))?;
-    proof["input_reopen"] = reopened;
+    proof["input_reopen"] = read_json(&output.join("window.json"))?;
     let reopened = &proof["input_reopen"];
     if child.exit_code != 0 || reopened["passed"] != true || reopened["title"] != proof["window"]["title"]
-        || reopened["pid"] == proof["window"]["pid"] || reopened["steps"]["wheel_scroll_reopened"] != 2.75
-    {
-        return Err(format!("独立进程没有恢复工程滚轮步幅：{}", reopened["error"]));
-    }
+        || reopened["pid"] == proof["window"]["pid"] || &reopened["steps"]["wheel_scroll_reopened"] != expected
+    { return Err(format!("独立进程没有恢复全局滚轮步幅：{}", reopened["error"])); }
     let screenshot = "wheel-scroll-reopened.png";
-    verify_screenshot(&output, &reopened["screenshots"][screenshot], screenshot)?;
-    proof["context_menu_verified"] = json!(true);
-    Ok(())
+    verify_screenshot(&output, &reopened["screenshots"][screenshot], screenshot)
 }
 
 fn verify_screenshot(work: &Path, capture: &Value, name: &str) -> Result<(), String> {
@@ -412,8 +416,9 @@ pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
         || read_json(&work.join(OWNER))? != owner(project, &work)
         || output.canonicalize().ok().as_ref() != Some(&output) || output.join("window.json").exists()
         || (reopen && read_json(&work.join("window.json"))?["passed"] != true)
+        // 重开时继续读取同一份本轮个人偏好；插件和证据仍隔离在重开目录。
         || std::env::var_os("FEATHRISE_PREFERENCES_FILE").as_deref()
-            != Some(output.join("isolated-preferences.json").as_os_str())
+            != Some(work.join("isolated-preferences.json").as_os_str())
         || std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS").as_deref()
             != Some(output.join("isolated-global-plugins").as_os_str())
         || fs::read(output.join("isolated-global-plugins/.feathrise-plugin-fixture-owner")).ok().as_deref()

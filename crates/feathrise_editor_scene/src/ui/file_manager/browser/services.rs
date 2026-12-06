@@ -9,7 +9,7 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use feathrise_editor_documents_model::search::components::{ReferencePanel, SearchAction, SearchBody, SearchResults};
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_editor_ui::EditorButtonClick;
 
 /// 固定栏点击相同服务的工具时取回表单；其它工具仍可与浮窗服务同时使用。
@@ -126,7 +126,7 @@ pub(super) fn mount(world: &mut World) {
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     browser: Res<BrowserSessions>,
     results: Query<&RelativeCursorPosition, With<SearchResults>>,
     mut panels: Query<

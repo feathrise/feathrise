@@ -1,11 +1,11 @@
-//! 滚轮步幅沿用专业数值框；仅在当前工程的常规设置页提交倍率。
+//! 滚轮步幅沿用公共数值框，作为编辑器个人偏好在首页与工程内共同使用。
 
 use crate::resources::{SceneEditorSettingsState, SceneEditorState};
 use crate::workbench::WorkbenchSettingsAccess;
 use bevy::prelude::*;
 use feathrise_editor_core::{
-    DEFAULT_WHEEL_SCROLL_MULTIPLIER, MAX_WHEEL_SCROLL_MULTIPLIER, MIN_WHEEL_SCROLL_MULTIPLIER,
-    ProjectInputSettings, sanitize_wheel_scroll_multiplier,
+    MAX_WHEEL_SCROLL_MULTIPLIER, MIN_WHEEL_SCROLL_MULTIPLIER,
+    EditorSettings, sanitize_wheel_scroll_multiplier,
 };
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitOutcome, NumericInputCommitted,
@@ -24,16 +24,14 @@ pub(super) fn slot() -> impl Scene {
     bsn! { WheelScrollSlot Node { width: percent(100), height: px(26), flex_shrink: 0.0 } }
 }
 
-pub(super) fn current_value(project: Option<&ProjectInputSettings>) -> f32 {
-    project.map_or(DEFAULT_WHEEL_SCROLL_MULTIPLIER, |project| {
-        sanitize_wheel_scroll_multiplier(project.wheel_scroll_multiplier)
-    })
+pub(super) fn current_value(settings: &EditorSettings) -> f32 {
+    sanitize_wheel_scroll_multiplier(settings.wheel_scroll_multiplier)
 }
 
 pub(crate) fn setup_wheel_scroll_input(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    project: Option<Res<ProjectInputSettings>>,
+    settings: Res<EditorSettings>,
     slots: Query<Entity, Added<WheelScrollSlot>>,
 ) {
     for entity in &slots {
@@ -46,7 +44,7 @@ pub(crate) fn setup_wheel_scroll_input(
         let options = NumericScrubFieldOptions::new(
             "",
             "倍率",
-            NumericValue::F32(current_value(project.as_deref())),
+            NumericValue::F32(current_value(&settings)),
             spec,
             // 倍率跨两个数量级，指数拖动让低倍率也有足够的微调行程。
             NumericInputScrubConfig::exponential(0.01, 0.01, min, max, 1.0),
@@ -60,7 +58,7 @@ pub(crate) fn setup_wheel_scroll_input(
         commands.entity(entity).with_children(|parent| {
             let field =
                 spawn_localized_numeric_scrub_field(parent, WheelScrollField, font, options);
-            // 呈现阶段根据实时工程和模态所有权开放。
+            // 呈现阶段根据模态和设置所有权开放，首页与工程共用同一控件。
             parent
                 .commands()
                 .entity(field)
@@ -90,13 +88,13 @@ pub(crate) fn handle_wheel_scroll_input(
     fields: Query<(), With<WheelScrollField>>,
     editor: Res<SceneEditorState>,
     mut modal: ResMut<SceneEditorSettingsState>,
-    project: Option<ResMut<ProjectInputSettings>>,
+    mut settings: ResMut<EditorSettings>,
     access: Option<Res<WorkbenchSettingsAccess>>,
 ) {
-    let Some(mut project) = project.filter(|_| editable(&editor, &modal, access.as_deref())) else {
+    if !editable(&editor, &modal, access.as_deref()) {
         commits.clear(); // 换页、关闭或工程切换时丢弃已失效的提交。
         return;
-    };
+    }
     for event in commits.read().filter(|event| fields.contains(event.entity)) {
         modal.owns_mouse_this_frame = true;
         if event.outcome == NumericInputCommitOutcome::Accepted
@@ -104,8 +102,8 @@ pub(crate) fn handle_wheel_scroll_input(
             && let Some(value) = event.value.as_f32().filter(|value| value.is_finite())
         {
             let value = sanitize_wheel_scroll_multiplier(value);
-            if project.wheel_scroll_multiplier != value {
-                project.wheel_scroll_multiplier = value; // 拖动只在松手后触发工程偏好保存。
+            if settings.wheel_scroll_multiplier != value {
+                settings.wheel_scroll_multiplier = value; // 拖动只在松手后触发个人偏好保存。
             }
         }
     }
@@ -115,15 +113,15 @@ pub(crate) fn sync_wheel_scroll_input(
     mut commands: Commands,
     editor: Res<SceneEditorState>,
     modal: Res<SceneEditorSettingsState>,
-    project: Option<Res<ProjectInputSettings>>,
+    settings: Res<EditorSettings>,
     active: Res<ActiveNumericInput>,
     scrub: Res<ActiveNumericInputScrub>,
     fields: Query<(Entity, &NumericInputValue, Has<NumericInputDisabled>), With<WheelScrollField>>,
     mut values: MessageWriter<NumericInputSetValue>,
     access: Option<Res<WorkbenchSettingsAccess>>,
 ) {
-    let available = project.is_some() && editable(&editor, &modal, access.as_deref());
-    let value = NumericValue::F32(current_value(project.as_deref()));
+    let available = editable(&editor, &modal, access.as_deref());
+    let value = NumericValue::F32(current_value(&settings));
     for (entity, current, disabled) in &fields {
         if available && disabled {
             commands.entity(entity).remove::<NumericInputDisabled>();
@@ -135,7 +133,7 @@ pub(crate) fn sync_wheel_scroll_input(
             continue;
         }
         if editing || current.0 != value {
-            // 工程值作回显来源。关闭或切页时取消控件缓冲，避免迟到释放覆盖新状态。
+            // 个人偏好作回显来源。关闭或切页时取消控件缓冲，避免迟到释放覆盖新状态。
             values.write(NumericInputSetValue {
                 entity,
                 value,

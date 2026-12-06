@@ -652,7 +652,7 @@ label.reset-scale	重置缩放	Reset Scale
 label.restore-defaults	恢复默认	Restore Defaults
 label.ui-scale	界面缩放	UI Scale
 label.wheel-scroll-step	滚轮步幅	Wheel Scroll Step
-help.wheel-scroll-step	设置面板每格滚轮的移动倍率，范围 0.2 至 20，默认 1。打开工程后可修改，随工程保存。	Set the scroll distance multiplier per mouse wheel notch, from 0.2 to 20. The default is 1. Changes are available while a project is open and saved with it.
+help.wheel-scroll-step	设置面板每格滚轮的移动倍率，范围 0.2 至 20，默认 1。作为个人偏好全局保存，未打开工程时也可修改。	Set the scroll distance multiplier per mouse wheel notch, from 0.2 to 20. The default is 1. Saved globally as a personal preference and editable without an open project.
 label.build-optimization	编译优化	Build Optimization
 label.editor-fps-limit	日常帧率上限	Normal Frame Rate Limit
 label.editor-fps-unlimited	不限	Unlimited

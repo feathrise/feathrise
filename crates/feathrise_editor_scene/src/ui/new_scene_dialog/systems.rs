@@ -5,12 +5,12 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use super::components::DialogFeedbackScroll;
 use crate::resources::SceneEditorState;
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 /// 反馈保留完整真实状态，长错误独立滚动；新反馈从顶部开始，不借用正文或LOD滚动位置。
 pub(super) fn scroll_feedback(
     editor: Res<SceneEditorState>,
-    input: Option<Res<ProjectInputSettings>>,
+    input: Option<Res<EditorSettings>>,
     mut previous: Local<Option<String>>,
     mut wheels: MessageReader<MouseWheel>,
     mut feedback: Query<

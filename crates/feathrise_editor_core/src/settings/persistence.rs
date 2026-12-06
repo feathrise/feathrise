@@ -18,6 +18,9 @@ pub struct EditorSettingsData {
     pub limit_build_fps: bool,
     #[serde(default)]
     pub show_editor_fps: bool,
+    /// 旧个人偏好缺少此项时沿用默认倍率。
+    #[serde(default = "default_wheel_scroll_multiplier")]
+    pub wheel_scroll_multiplier: f32,
     #[serde(default)]
     pub scene: feathrise_settings::SceneDisplaySettings,
     #[serde(default)]
@@ -118,6 +121,10 @@ fn default_editor_ui_scale() -> f32 {
     1.0
 }
 
+fn default_wheel_scroll_multiplier() -> f32 {
+    DEFAULT_WHEEL_SCROLL_MULTIPLIER
+}
+
 fn default_show_terrain_backfaces() -> bool {
     true
 }
@@ -136,6 +143,7 @@ impl Default for EditorSettingsData {
             render: Default::default(),
             limit_build_fps: default_limit_build_fps(),
             show_editor_fps: false,
+            wheel_scroll_multiplier: default_wheel_scroll_multiplier(),
             scene: Default::default(),
             environment: Default::default(),
             scrub: Default::default(),
@@ -165,6 +173,7 @@ impl From<&EditorSettings> for EditorSettingsData {
             render: settings.render,
             limit_build_fps: settings.limit_build_fps,
             show_editor_fps: settings.show_editor_fps,
+            wheel_scroll_multiplier: sanitize_wheel_scroll_multiplier(settings.wheel_scroll_multiplier),
             scene: settings.scene,
             environment: settings.environment,
             scrub: scene_editor_scrub_sensitivities_for_save(
@@ -212,6 +221,7 @@ impl EditorSettingsData {
         settings.render = data.render;
         settings.limit_build_fps = data.limit_build_fps;
         settings.show_editor_fps = data.show_editor_fps;
+        settings.wheel_scroll_multiplier = sanitize_wheel_scroll_multiplier(data.wheel_scroll_multiplier);
         settings.render.mesh_lod = data.render.mesh_lod.sanitized();
         settings.render.exposure_compensation =
             feathrise_settings::sanitize_exposure_compensation(

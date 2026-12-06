@@ -7,7 +7,7 @@ use bevy::{
     ui::RelativeCursorPosition, window::PrimaryWindow,
     text::{EditableText, FontCx, LayoutCx, LineBreak, TextLayoutInfo},
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_editor_scene::workbench::{WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchProjectLogButton};
 use feathrise_editor_ui::EditorButtonClick;
 use std::sync::atomic::Ordering;
@@ -44,7 +44,7 @@ pub(super) fn collect(
 
 pub(super) fn control(
     (mut state, mut search): (ResMut<ProjectLogState>, ResMut<LogSearch>),
-    (channel, settings): (Option<Res<ProjectLogChannel>>, Option<Res<ProjectInputSettings>>),
+    (channel, settings): (Option<Res<ProjectLogChannel>>, Option<Res<EditorSettings>>),
     toggles: Query<&EditorButtonClick, With<WorkbenchProjectLogButton>>,
     buttons: Query<(&LogAction, &EditorButtonClick)>,
     input: (ResMut<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),

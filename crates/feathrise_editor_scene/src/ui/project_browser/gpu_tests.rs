@@ -173,10 +173,10 @@ fn verify_fixed_wheel(app: &mut App) -> [f32; 2] {
         world.query::<(Entity, &ProjectBrowserContent)>().iter(world)
             .find_map(|(entity, content)| (content.0 == ProjectBrowserView::ProjectFiles).then_some(entity)).unwrap()
     };
-    let original = app.world().resource::<feathrise_editor_core::ProjectInputSettings>().wheel_scroll_multiplier;
+    let original = app.world().resource::<feathrise_editor_core::EditorSettings>().wheel_scroll_multiplier;
     assert_eq!(app.world().get::<ScrollPosition>(area).unwrap().y, 0.);
     let offsets = [(1.0, 27.0), (2.0, 54.0)].map(|(multiplier, expected)| {
-        app.world_mut().resource_mut::<feathrise_editor_core::ProjectInputSettings>().wheel_scroll_multiplier = multiplier;
+        app.world_mut().resource_mut::<feathrise_editor_core::EditorSettings>().wheel_scroll_multiplier = multiplier;
         app.world_mut().resource_mut::<NextWheel>().0 = Some((area, -1.));
         frame(app);
         let advanced = app.world().get::<ScrollPosition>(area).unwrap().y;
@@ -186,7 +186,7 @@ fn verify_fixed_wheel(app: &mut App) -> [f32; 2] {
         assert_eq!(app.world().get::<ScrollPosition>(area).unwrap().y, 0.);
         advanced
     });
-    app.world_mut().resource_mut::<feathrise_editor_core::ProjectInputSettings>().wheel_scroll_multiplier = original;
+    app.world_mut().resource_mut::<feathrise_editor_core::EditorSettings>().wheel_scroll_multiplier = original;
     offsets
 }
 

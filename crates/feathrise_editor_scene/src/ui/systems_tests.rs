@@ -48,7 +48,7 @@ fn editor_shell_refresh_preserves_another_text_fields_ime() {
 #[test]
 fn left_panel_scroll_uses_down_as_positive_for_wheel_and_touchpad() {
     for multiplier in [0.2, 1.0, 2.0, 20.0] {
-        let settings = ProjectInputSettings { wheel_scroll_multiplier: multiplier, ..default() };
+        let settings = EditorSettings { wheel_scroll_multiplier: multiplier, ..default() };
         assert_eq!(
             editor_scroll_delta(Some(&settings), MouseScrollUnit::Line, -1.0, EDITOR_SCROLL_LINE_HEIGHT),
             EDITOR_SCROLL_LINE_HEIGHT * multiplier

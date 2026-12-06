@@ -7,7 +7,7 @@ use super::super::types::CodeIterationPhase;
 use crate::compiler_diagnostics::{CompilerDiagnostic, DiagnosticLevel};
 use crate::viewport_mode::AutoCompileOnSave;
 use bevy::{input::mouse::MouseWheel, input_focus::InputFocus, prelude::*, ui::{InteractionDisabled, RelativeCursorPosition}};
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_editor_scene::{standalone::OpenProjectSourceLocation,
     workbench::{WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchModel}};
 use feathrise_editor_ui::{EditorButtonClick, colors as c, localization::EditorLocale};
@@ -20,7 +20,7 @@ pub(super) fn current(row: &DiagnosticRow, state: &CodeIterationState, view: &Di
 pub(super) fn control(
     mut state: ResMut<CodeIterationState>, view: Res<DiagnosticsOverlayState>,
     model: Option<Res<WorkbenchModel>>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     blockers: (
         Option<Res<crate::native_project_close::NativeProjectCloseState>>,
         Option<Res<crate::native_plugins::management::PluginManagerState>>,

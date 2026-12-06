@@ -15,7 +15,7 @@ use bevy::{
     text::EditableText,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 pub(super) fn actions(
     mut editor: ResMut<SceneEditorState>,
@@ -297,7 +297,7 @@ pub(super) fn actions(
 /// 预览正文滚轮先于资产外栏；源码文字仍由既有EditableText.viewport入口接管。
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     mut state: ResMut<DocumentState>,
     mut areas: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),

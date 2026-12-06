@@ -4,7 +4,7 @@ use super::{components::*, messages::*, resources::*, types::*};
 use crate::{components::SceneEditorRoot, resources::{SceneEditorState, SceneEditorSettingsState}, workbench::WorkbenchFloatingPanels};
 use crate::ui::file_activation::opens_row;
 use bevy::{ecs::system::SystemParam, input::{mouse::{MouseWheel, MouseScrollUnit}}, input_focus::{InputFocus, FocusCause}, prelude::*, text::EditableText, ui::RelativeCursorPosition, window::PrimaryWindow};
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
 
 #[derive(SystemParam)]
@@ -47,6 +47,7 @@ pub(super) fn track_pointer(
 pub(super) struct Controls<'w, 's> {
     reference: crate::ui::asset_preview::rigging::RigReferenceInput<'w>,
     preferences: Option<Res<'w, ProjectInputSettings>>,
+    editor_settings: Option<Res<'w, EditorSettings>>,
     floating: WorkbenchFloatingPanels<'w, 's>,
     window_roots: Query<'w, 's, &'static FileWindowRoot>,
     strips: Query<'w, 's, (), With<FileWindowStrip>>,
@@ -80,7 +81,7 @@ pub(super) fn control(
     mut title_click: Local<Option<(u64, f64)>>,
     browser: Option<Res<super::browser::BrowserSessions>>,
 ) {
-    let settings = controls.preferences.as_deref();
+    let settings = controls.editor_settings.as_deref();
     let (wheel_lines, wheel_pixels) = wheels.read().fold((0., 0.), |(lines, pixels), wheel| {
         let delta = editor_scroll_delta(settings, wheel.unit, wheel.y, 1.);
         match wheel.unit {

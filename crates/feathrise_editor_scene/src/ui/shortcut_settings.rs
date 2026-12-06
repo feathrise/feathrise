@@ -11,7 +11,7 @@ use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_core::EditorShortcutConflict;
 use feathrise_editor_core::EditorKeyBindings;
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::editor_scroll_delta;
 use feathrise_editor_ui::localization::EditorLocale;
 
 use super::editor_settings::components::ShortcutNoticeCard;
@@ -222,7 +222,7 @@ fn binding_label(locale: EditorLocale, binding: &str) -> String {
 
 pub(crate) fn scroll_shortcut_settings(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     editor: Res<SceneEditorState>,
     state: Res<SceneEditorSettingsState>,
     mut was_open: Local<bool>,

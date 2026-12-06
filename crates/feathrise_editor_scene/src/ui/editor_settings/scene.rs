@@ -258,7 +258,7 @@ fn wheel_scroll_group() -> impl Scene {
         SettingsGroup ~{group_node()}
         BackgroundColor(colors::PANEL_BG_SECTION) BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            @help_header("滚轮步幅", "设置面板每格滚轮的移动倍率，范围 0.2 至 20，默认 1。打开工程后可修改，随工程保存。")--
+            @help_header("滚轮步幅", "设置面板每格滚轮的移动倍率，范围 0.2 至 20，默认 1。作为个人偏好全局保存，未打开工程时也可修改。")--
             @super::wheel_scroll::slot()
         ]
     }

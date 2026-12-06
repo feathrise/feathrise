@@ -111,6 +111,34 @@ fn numeric_project(fixture: &Fixture, name: &str) -> crate::project::Project {
 }
 
 #[test]
+fn wheel_scroll_is_global_across_home_and_projects() {
+    let fixture = Fixture::new();
+    let first = numeric_project(&fixture, "滚轮工程甲");
+    let second = numeric_project(&fixture, "滚轮工程乙");
+    let (mut home, completion) = fixture.host_app();
+    home.world_mut().resource_mut::<EditorSettings>().wheel_scroll_multiplier = 2.75;
+    wait_host_save(&mut home);
+    completion.finish().unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(fixture.file()).unwrap()).unwrap();
+    assert_eq!(saved["editor"]["wheel_scroll_multiplier"], 2.75);
+
+    let (store, error) = fixture.store().with_project(&first);
+    assert!(error.is_none());
+    assert_eq!(store.editor.wheel_scroll_multiplier, 2.75);
+    let mut author = App::new();
+    author.add_plugins(MinimalPlugins).insert_resource(store.editor.clone().into_runtime());
+    let completion = install(&mut author, store);
+    author.world_mut().resource_mut::<EditorSettings>().wheel_scroll_multiplier = 0.8;
+    author.update();
+    completion.finish().unwrap();
+    let (other, error) = fixture.store().with_project(&second);
+    assert!(error.is_none());
+    assert_eq!(other.editor.wheel_scroll_multiplier, 0.8);
+    assert!(!first.root.join(".feathrise/launch.json").exists());
+    assert!(!second.root.join(".feathrise/launch.json").exists());
+}
+
+#[test]
 fn auto_compile_preference_is_local_to_the_project_and_restored_on_open() {
     let fixture = Fixture::new();
     let first = numeric_project(&fixture, "编译工程甲");
