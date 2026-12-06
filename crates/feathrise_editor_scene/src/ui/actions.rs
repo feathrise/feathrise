@@ -412,7 +412,7 @@ pub(crate) fn handle_editor_shortcuts(
     scene_characters: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, // 场景角色自由文字独占快捷键。
     keyboard: Res<ButtonInput<KeyCode>>,
     active_numeric_input: Res<ActiveNumericInput>, // 延迟取消的一帧内仍必须阻止负号等按键泄漏给笔刷。
-    numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 拖动和弦release帧仍不得保存、撤销或改笔刷。
+    numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 捕获指针时仅让保存键进入统一资格判断。
     deletion: Res<SceneDeletionTask>, // 删除二次确认属于模态步骤，不能同时保存、撤销或改笔刷。
     water_edit: Res<WaterNetworkEditState>, // 控制点拖动途中不得并发保存、撤销或改通用参数。
     preset_editor: Res<VegetationPresetEditorState>, // 全局预设字段输入期间屏蔽方括号、负号和Ctrl快捷键泄漏。
@@ -437,7 +437,6 @@ pub(crate) fn handle_editor_shortcuts(
             || scene_characters.as_ref().is_some_and(|state|state.text_input_active)
             || editor.new_scene_dialog_open
             || active_numeric_input.entity.is_some()
-            || numeric_scrub_mouse.blocked()
             || editor.water_level_input_target.is_some()
             || deletion.busy()
             || water_edit.dragging()
@@ -454,6 +453,7 @@ pub(crate) fn handle_editor_shortcuts(
                 .map(|(_, command)| command)
         });
         for action in EditorShortcutAction::ALL {
+            if numeric_scrub_mouse.blocked() && action != EditorShortcutAction::Save { continue; }
             let timeline_owns_action = timeline_command == Some(action);
             if !timeline_owns_action && !input.settings.editor_keybindings.pressed(action, &keyboard) { continue; }
             if let Some(command) = EditorActionAvailability::shortcut_action(action) {

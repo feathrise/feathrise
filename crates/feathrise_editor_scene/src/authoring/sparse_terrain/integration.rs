@@ -804,7 +804,7 @@ pub(crate) fn start_sparse_terrain_save(
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
     gate: super::resources::SparseBuildingSaveGate,
-    simulation: Option<Res<crate::world_environment_controls::SimulationInputState>>,
+    environment: crate::authoring::save::EnvironmentSaveInputs,
 ) {
     if editor.save_requested && state.stroke.active {
         state.stroke.release_requested = true;
@@ -815,7 +815,7 @@ pub(crate) fn start_sparse_terrain_save(
             return;
         }
     }
-    if editor.save_requested && simulation.as_ref().is_some_and(|input| input.busy()) {
+    if editor.save_requested && environment.dragging() {
         editor.status = "环境滑块尚未松手；松手后自动继续保存".into();
         return; // 稀疏保存也不能先设置saving，避免下一帧误取消环境拖动。
     }

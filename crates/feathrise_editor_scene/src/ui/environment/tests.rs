@@ -15,7 +15,7 @@ use feathrise_editor_ui::*;
 
 use super::{
     EnvironmentPageState, components::*, handle_environment_library_buttons,
-    library::{EnvironmentPage, LibraryButton}, sync_editor_environment_text, sync_environment_library, types::*,
+    library::{EnvironmentPage, LibraryButton, SourceChoice}, sync_editor_environment_text, sync_environment_library, types::*,
 };
 use crate::authoring::*;
 use crate::authoring::environment_library::EnvironmentLibraryEditRequest;
@@ -47,7 +47,8 @@ fn page() -> (App, Entity) {
         .init_resource::<WeatherDebugOverride>()
         .init_resource::<WeatherState>()
         .init_resource::<CelestialNumericInputState>()
-        .init_resource::<CelestialSectionState>()
+        .init_resource::<super::SharedEnvironment>()
+        .init_asset::<Image>()
         .init_resource::<EnvironmentNumericInputState>()
         .init_resource::<GlobalEnvironmentSaveTask>()
         .init_resource::<SimulationInputState>()
@@ -92,12 +93,15 @@ fn page() -> (App, Entity) {
             setup_world_environment_controls,
             setup_world_environment_slider_layout,
             handle_environment_library_buttons,
+            super::refresh_shared_environment,
             sync_environment_numeric_inputs,
             sync_library_sky_inputs,
             sync_celestial_controls,
             sync_world_environment_controls,
             sync_editor_environment_text,
             sync_environment_library,
+            super::sync_inspector,
+            super::sync_profile_cards,
         )
             .chain()
             .after(EditorUiSystemSet::NumericInput),
@@ -256,10 +260,13 @@ fn environment_domains_keep_one_scroll_host_and_original_controls() {
     );
     for label in [
         "场景环境",
-        "环境来源",
-        "时间、天气与背景风",
+        "当前使用：场景自身",
+        "天空与环境光",
+        "太阳与月光",
+        "时间与天气",
+        "背景风",
         "全局环境库",
-        "全局方案",
+        "工程方案",
     ] {
         assert_eq!(
             world
@@ -294,17 +301,73 @@ fn environment_domains_keep_one_scroll_host_and_original_controls() {
 }
 
 #[test]
+fn environment_source_text_and_selection_follow_the_effective_source() {
+    use feathrise_scene_content::SceneEnvironmentSource as Source;
+    use super::inspector::Caption;
+    let (mut app, _) = page();
+    let id = app.world().resource::<GlobalEnvironmentAuthoringState>().draft.library.default_profile_id.clone();
+    // 同一个方案既能是工程默认，也能被场景直接引用，显示身份必须能区分这两种选择。
+    let caption = |world: &mut World, field: fn(&Caption) -> bool| {
+        world.query::<(&Caption, &Text, &ComputedNode)>().iter(world)
+            .find(|(kind, _, node)| field(kind) && !node.is_empty()).unwrap().1.0.clone()
+    };
+    for (source, choice, scope) in [
+        (Source::Legacy, SourceChoice::Scene, "日月未覆盖项沿用工程基准"),
+        (Source::Local, SourceChoice::Scene, "可编辑 · 仅影响当前场景"),
+        (Source::InheritDefault, SourceChoice::ProjectDefault, "只读 · 随工程默认方案更新"),
+        (Source::Shared(id), SourceChoice::Shared, "只读 · 跟随所引用的方案"),
+        (Source::Shared("missing".into()), SourceChoice::Scene, "只读 · 引用的方案已缺失"),
+        (Source::InheritDefault, SourceChoice::Scene, "只读 · 工程默认方案缺失"),
+    ] {
+        if source == Source::InheritDefault && choice == SourceChoice::Scene {
+            app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>().draft.library.default_profile_id = "missing".into();
+        }
+        app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().manifest.environment.source = source;
+        settle(&mut app);
+        let world = app.world_mut();
+        assert_eq!(caption(world, |field| matches!(field, Caption::ActiveSource)), format!("当前使用：{}", choice.label()));
+        assert_eq!(caption(world, |field| matches!(field, Caption::Scope)), scope);
+        let selected: Vec<_> = world.query::<(&LibraryButton, &Node)>().iter(world).filter_map(|(button, node)| {
+            if let LibraryButton::Source(value) = button { (node.border.bottom == px(3)).then_some(*value) } else { None }
+        }).collect();
+        assert_eq!(selected, [choice]);
+    }
+}
+
+#[test]
+fn environment_reference_picker_belongs_to_the_scene_that_opened_it() {
+    use super::library::LibraryPanel;
+    let (mut app, _) = page();
+    let mut cursor = app.world().resource::<Messages<EnvironmentLibraryEditRequest>>().get_cursor_current();
+    click(&mut app, |action| matches!(action, LibraryButton::Source(SourceChoice::Shared)));
+    let other = feathrise_scene_content::SceneId("other-map".into());
+    app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = Some(other.clone());
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().scene_id = other;
+    // B 的草稿就绪与 A 的迟到点击发生在同一帧，不能将 A 的请求解释为 B 的新选择。
+    click(&mut app, |action| matches!(action, LibraryButton::UseShared(_)));
+    assert_eq!(cursor.read(app.world().resource::<Messages<EnvironmentLibraryEditRequest>>()).count(), 0);
+    let world = app.world_mut();
+    assert!(world.query::<(&LibraryPanel, &Node)>().iter(world)
+        .any(|(panel, node)| matches!(panel, LibraryPanel::SharedPicker) && node.display == Display::None));
+    click(&mut app, |action| matches!(action, LibraryButton::Source(SourceChoice::Shared)));
+    click(&mut app, |action| matches!(action, LibraryButton::UseShared(_)));
+    assert!(cursor.read(app.world().resource::<Messages<EnvironmentLibraryEditRequest>>())
+        .any(|request| matches!(request, EnvironmentLibraryEditRequest::UseShared(_))));
+}
+
+fn click(app: &mut App, matches: fn(&LibraryButton) -> bool) {
+    let world = app.world_mut();
+    let entity = world.query::<(Entity, &LibraryButton)>().iter(world)
+        .find_map(|(entity, action)| matches(action).then_some(entity)).unwrap();
+    world.entity_mut(entity).insert(EditorButtonClick::triggered());
+    app.update();
+}
+
+#[test]
 fn environment_tabs_keep_scene_and_library_distinct() {
     use super::library::LibraryPanel;
     let (mut app, _) = page();
     let before = author(&app);
-    let click = |app: &mut App, matches: fn(&LibraryButton) -> bool| {
-        let world = app.world_mut();
-        let entity = world.query::<(Entity, &LibraryButton)>().iter(world)
-            .find_map(|(entity, action)| matches(action).then_some(entity)).unwrap();
-        world.entity_mut(entity).insert(EditorButtonClick::triggered());
-        app.update();
-    };
     let page_visible = |app: &mut App, page| {
         let world = app.world_mut();
         world.query::<(&LibraryPanel, &Node)>().iter(world)
@@ -313,18 +376,66 @@ fn environment_tabs_keep_scene_and_library_distinct() {
     assert!(page_visible(&mut app, EnvironmentPage::Scene));
     assert!(!page_visible(&mut app, EnvironmentPage::Library));
 
-    click(&mut app, |action| matches!(action, LibraryButton::ChooseShared));
+    let mut cursor = app.world().resource::<Messages<EnvironmentLibraryEditRequest>>().get_cursor_current();
+    click(&mut app, |action| matches!(action, LibraryButton::Source(SourceChoice::Shared)));
+    click(&mut app, |action| matches!(action, LibraryButton::Source(SourceChoice::Scene)));
+    assert_eq!(cursor.read(app.world().resource::<Messages<EnvironmentLibraryEditRequest>>()).count(), 0,
+        "重选已生效的场景自身不应转换旧配置");
+    click(&mut app, |action| matches!(action, LibraryButton::MakeLocal));
+    assert!(cursor.read(app.world().resource::<Messages<EnvironmentLibraryEditRequest>>()).any(|edit| matches!(edit, EnvironmentLibraryEditRequest::MakeLocal)));
+    click(&mut app, |action| matches!(action, LibraryButton::Source(SourceChoice::Shared)));
     click(&mut app, |action| matches!(action, LibraryButton::UseShared(_)));
     let requests = app.world().resource::<Messages<EnvironmentLibraryEditRequest>>();
-    assert!(requests.get_cursor().read(requests).any(|request| matches!(request, EnvironmentLibraryEditRequest::UseShared(_))));
+    assert!(cursor.read(requests).any(|request| matches!(request, EnvironmentLibraryEditRequest::UseShared(_))));
 
     click(&mut app, |action| matches!(action, LibraryButton::Page(EnvironmentPage::Library)));
     assert!(page_visible(&mut app, EnvironmentPage::Library));
     assert!(!page_visible(&mut app, EnvironmentPage::Scene));
     click(&mut app, |action| matches!(action, LibraryButton::Select(_)));
     let requests = app.world().resource::<Messages<EnvironmentLibraryEditRequest>>();
-    assert!(requests.get_cursor().read(requests).any(|request| matches!(request, EnvironmentLibraryEditRequest::Select(_))));
-    assert_eq!(author(&app), before); // 切换页签本身不会写作者草稿。
+    assert!(cursor.read(requests).any(|request| matches!(request, EnvironmentLibraryEditRequest::Select(_))));
+    // 打开或取消命名不会提前写入；复制时提交选择的稳定 ID 与用户确认的名称。
+    click(&mut app, |action| matches!(action, LibraryButton::Duplicate));
+    click(&mut app, |action| matches!(action, LibraryButton::CancelName));
+    assert_eq!(cursor.read(app.world().resource::<Messages<EnvironmentLibraryEditRequest>>()).count(), 0);
+    click(&mut app, |action| matches!(action, LibraryButton::Duplicate));
+    click(&mut app, |action| matches!(action, LibraryButton::ConfirmName));
+    let global = app.world().resource::<GlobalEnvironmentAuthoringState>();
+    let requests = app.world().resource::<Messages<EnvironmentLibraryEditRequest>>();
+    assert!(cursor.read(requests).any(|request| matches!(request,
+        EnvironmentLibraryEditRequest::Create { name, copy_from } if copy_from == &global.selected_environment_id && name.ends_with("副本"))));
+    assert_eq!(author(&app), before); // 此夹具只捕获提交意图，导航不会直接写草稿。
+}
+
+#[test]
+fn environment_link_opens_the_effective_profile_and_shows_its_read_only_sky() {
+    use feathrise_scene_content::SceneEnvironmentSource;
+    let (mut app, _) = page();
+    let mut global = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
+    let active = global.draft.library.default_profile_id.clone();
+    let other = global.draft.library.profiles[&active].clone();
+    global.draft.library.profiles_mut().insert("other".into(), other);
+    global.draft.library.profiles_mut().get_mut(&active).unwrap().appearance.environment_diffuse_intensity = 312.;
+    global.selected_environment_id = Some("other".into());
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    let env = &mut session.draft.as_mut().unwrap().manifest.environment;
+    env.source = SceneEnvironmentSource::Shared(active.clone());
+    env.environment_diffuse_intensity = 17.;
+    settle(&mut app);
+    let world = app.world_mut();
+    let (_, children) = world.query::<(&EnvironmentNumericInputSlot, &Children)>().iter(world)
+        .find(|(slot, _)| slot.0 == EnvironmentNumericKind::EnvironmentDiffuseIntensity).unwrap();
+    let root = children[0];
+    assert!(world.get::<NumericInputDisabled>(root).is_some());
+    assert_eq!(world.get::<NumericInputValue>(root).unwrap().0.as_f32(), Some(312.));
+    let button = world.query::<(Entity, &LibraryButton)>().iter(world)
+        .find(|(_, b)| matches!(b, LibraryButton::OpenLinked)).unwrap().0;
+    assert!(!world.get::<ComputedNode>(button).unwrap().is_empty());
+    world.entity_mut(button).insert(EditorButtonClick::triggered());
+    app.update();
+    assert!(app.world().resource::<EnvironmentPageState>().page == EnvironmentPage::Library);
+    let messages = app.world().resource::<Messages<EnvironmentLibraryEditRequest>>();
+    assert!(messages.get_cursor().read(messages).any(|request| matches!(request, EnvironmentLibraryEditRequest::Select(id) if id == &active)));
 }
 
 #[test]

@@ -17,8 +17,7 @@ mod tests;
 #[derive(Message, Clone)]
 pub(crate) enum EnvironmentLibraryEditRequest {
     Select(String),
-    Create,
-    Duplicate(String),
+    Create { name: String, copy_from: Option<String> },
     Rename(String, String),
     SetDefault(String),
     UseProjectDefault,
@@ -227,6 +226,14 @@ fn change_scene_source(
     Ok(())
 }
 
+pub(crate) fn valid_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err("请输入有效的环境名称".into());
+    }
+    Ok(name)
+}
+
 fn library_action(
     request: EnvironmentLibraryEditRequest,
     global: &mut GlobalEnvironmentAuthoringState,
@@ -241,33 +248,24 @@ fn library_action(
                 global.selected_environment_id = Some(id);
             }
         }
-        request @ (Create | Duplicate(_)) => {
-            let profile = if let Duplicate(id) = request {
-                let mut profile = global
-                    .draft
-                    .library
-                    .profiles
-                    .get(&id)
-                    .cloned()
-                    .ok_or("要复制的环境已经不存在")?;
-                profile.name.push_str(" · 副本");
-                profile
+        Create { name, copy_from } => {
+            let name = valid_name(&name)?;
+            // 名称和完整配方在同一笔创建事务中落下，取消命名不会生成空方案。
+            let appearance = if let Some(id) = copy_from {
+                global.draft.library.profiles.get(&id)
+                    .ok_or("要复制的环境已经不存在")?.appearance.clone()
             } else {
-                let environment = session
-                    .draft
-                    .as_ref()
+                let environment = session.draft.as_ref().filter(|draft| !editor.scene_transition_in_progress
+                    && editor.selected_scene_id.as_ref() == Some(&draft.scene_id) && draft.manifest.is_data_driven())
                     .map(|draft| &draft.manifest.environment);
                 let mut resolved = resolve_scene_environment(
                     environment.unwrap_or(&SceneEnvironmentDescriptor::inheriting_default()),
-                    &global.draft.celestial_lighting,
-                    &global.draft.library,
+                    &global.draft.celestial_lighting, &global.draft.library,
                 );
                 resolved.environment.simulation.get_or_insert(legacy_simulation);
-                WorldEnvironmentProfile {
-                    name: format!("环境 {}", global.draft.library.profiles.len() + 1),
-                    appearance: EnvironmentAppearance::from_resolved(&resolved),
-                }
+                EnvironmentAppearance::from_resolved(&resolved)
             };
+            let profile = WorldEnvironmentProfile { name: name.to_owned(), appearance };
             let id = format!("env-{}", bevy::asset::uuid::Uuid::new_v4().simple());
             commit_profile_change(id.clone(), None, profile, global, session, editor)?;
             global.selected_environment_id = Some(id);
@@ -280,10 +278,7 @@ fn library_action(
                 .get(&id)
                 .cloned()
                 .ok_or("要改名的环境已经不存在")?;
-            let name = name.trim();
-            if name.is_empty() || name.chars().any(char::is_control) {
-                return Err("请输入有效的环境名称".into());
-            }
+            let name = valid_name(&name)?;
             let mut after = before.clone();
             after.name = name.to_owned();
             commit_profile_change(id, Some(before), after, global, session, editor)?;
@@ -349,7 +344,9 @@ pub(crate) fn apply_environment_library_requests(
     settings: Res<feathrise_editor_core::EditorSettings>,
 ) {
     for request in requests.read() {
-        if !editor.open || session.saving || global_save.task.is_some() || editor.close_requested {
+        if !editor.open || editor.close_requested
+            || (!matches!(request, EnvironmentLibraryEditRequest::Select(_)) && (session.saving || global_save.task.is_some()))
+        {
             continue;
         }
         if matches!(

@@ -16,6 +16,7 @@ pub(super) struct PresetSaveStatus {
 #[derive(Default)]
 pub(in crate::ui) struct EditorActionAvailability {
     pub(in crate::ui) blocked: bool,
+    pub(super) environment_save_only: bool,
     pub(in crate::ui) mesh_editing: bool,
     pub(in crate::ui) other_workspace: bool,
     pub(super) weights: Option<WeightCommandStatus>,
@@ -95,7 +96,9 @@ impl EditorActionAvailability {
         if !Self::supports(action) {
             return None;
         }
-        if self.blocked {
+        // 原数字框持有指针时，只有当前场景的环境保存意图可排队。其他文档仍保留自己的快捷键范围。
+        if self.blocked || (self.environment_save_only && (action != EditorAction::Save
+            || self.other_workspace || self.preset.is_some() || self.document.is_some() || self.weights.is_some())) {
             return Some("请先结束当前弹窗或编辑操作");
         }
         if self.mesh_editing && !matches!(action, EditorAction::Save | EditorAction::Undo | EditorAction::Redo

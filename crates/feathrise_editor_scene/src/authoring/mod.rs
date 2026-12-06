@@ -107,11 +107,10 @@ pub(crate) use celestial::{sync_dynamic_celestial_preview, sync_global_environme
 pub(crate) mod environment_library;
 pub(crate) use celestial_input::{
     CelestialColorSwatch, CelestialNumericInputSlot, CelestialNumericInputState,
-    CelestialNumericKey, CelestialNumericScope, CelestialOverrideProperty, CelestialOverrideToggle,
-    CelestialOverrideToggleLabel, CelestialSectionBody, CelestialSectionState,
-    CelestialSectionToggle, CelestialSectionToggleLabel, CelestialValueField,
+    CelestialNumericKey, CelestialNumericScope, CelestialOverrideToggle,
+    CelestialOverrideToggleLabel, CelestialValueField,
     handle_celestial_numeric_inputs, handle_celestial_override_toggles,
-    handle_celestial_section_toggles, setup_celestial_numeric_inputs, sync_celestial_controls,
+    setup_celestial_numeric_inputs, sync_celestial_controls,
 };
 pub use commands::{
     BuildingPlacementChange, BuildingTerrainChange, CourtyardBatchChange, EditorCommand,
@@ -140,7 +139,7 @@ pub(crate) use environment::{
     apply_environment_action, sync_editor_skybox_requests, sync_editor_weather_preview,
 }; // 同步天空请求和不持久化的F12天气画面覆盖，不修改场景气候身份。
 pub(crate) use environment_input::{
-    EnvironmentNumericInputSlot, EnvironmentNumericInputState, EnvironmentNumericKind,
+    EnvironmentNumericInputSlot, EnvironmentNumericInputState, EnvironmentNumericKind, LibrarySkyInputState,
     handle_environment_numeric_inputs, handle_library_sky_inputs, setup_environment_numeric_inputs,
     sync_library_sky_inputs, GlobalEnvironmentNumericInputSlot,
     sync_environment_numeric_inputs,
@@ -179,7 +178,7 @@ pub(crate) use resources::{
 pub(crate) use save::transaction::commit_owned_files; // 全局目录和数组必须作为一批stage并可逆发布。
 pub(crate) use save::find_blender_executable; // 建模和本地 Blender 绑骨共享个人偏好及程序发现顺序。
 pub(crate) use save::{
-    PortalPreviewHandoff, cleanup_saved_portal_previews, observe_added_placement_water_status,
+    EnvironmentSaveInputs, PortalPreviewHandoff, cleanup_saved_portal_previews, observe_added_placement_water_status,
     observe_removed_placement_water_status, observe_replaced_placement_water_status,
     poll_draft_save, poll_global_environment_save, register_placement_water_evidence_root,
     start_draft_save, start_global_environment_save, unregister_placement_water_evidence_root,

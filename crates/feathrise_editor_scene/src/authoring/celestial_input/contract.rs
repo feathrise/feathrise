@@ -60,6 +60,18 @@ impl CelestialOverrideProperty {
         }
     }
 
+    /// 回滚一个原始属性，保留未声明状态和作者填写的原始角度。
+    pub(super) fn copy_override(self, to: &mut SceneCelestialLightingOverrides, from: &SceneCelestialLightingOverrides) {
+        match self {
+            Self::DayIlluminance => to.day_base_illuminance_lux = from.day_base_illuminance_lux,
+            Self::DayColor => to.day_base_color_srgb = from.day_base_color_srgb,
+            Self::NightIlluminance => to.night_peak_illuminance_lux = from.night_peak_illuminance_lux,
+            Self::NightColor => to.night_base_color_srgb = from.night_base_color_srgb,
+            Self::Azimuth => to.azimuth_offset_degrees = from.azimuth_offset_degrees,
+            Self::AngularDiameter => to.light_source_angular_diameter_degrees = from.light_source_angular_diameter_degrees,
+        }
+    }
+
     /// 启用时复制当前解析值，关闭时删除对应字段。
     pub(crate) fn set_overridden(
         self,
@@ -365,55 +377,11 @@ pub(crate) struct CelestialOverrideToggle(pub(crate) CelestialOverrideProperty);
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct CelestialOverrideToggleLabel(pub(crate) CelestialOverrideProperty);
 
-/// 全局或场景折叠标题按钮。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct CelestialSectionToggle(pub(crate) CelestialNumericScope);
-
-/// 折叠标题的动态文本。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct CelestialSectionToggleLabel(pub(crate) CelestialNumericScope);
-
-/// 折叠正文根。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct CelestialSectionBody(pub(crate) CelestialNumericScope);
-
 /// 日间或夜间颜色预览；字段用任一颜色通道表达目标颜色组。
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct CelestialColorSwatch {
     pub(crate) scope: CelestialNumericScope,
     pub(crate) day: bool,
-}
-
-/// 两个纵向折叠区的会话显隐状态。
-#[derive(Resource, Clone, Copy, Debug)]
-pub(crate) struct CelestialSectionState {
-    pub(crate) global_expanded: bool,
-    pub(crate) scene_expanded: bool,
-}
-
-impl Default for CelestialSectionState {
-    fn default() -> Self {
-        Self {
-            global_expanded: true,
-            scene_expanded: true,
-        }
-    }
-}
-
-impl CelestialSectionState {
-    pub(crate) const fn expanded(self, scope: CelestialNumericScope) -> bool {
-        match scope {
-            CelestialNumericScope::Global => self.global_expanded,
-            CelestialNumericScope::Scene => self.scene_expanded,
-        }
-    }
-
-    pub(crate) fn toggle(&mut self, scope: CelestialNumericScope) {
-        match scope {
-            CelestialNumericScope::Global => self.global_expanded = !self.global_expanded,
-            CelestialNumericScope::Scene => self.scene_expanded = !self.scene_expanded,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,6 +428,10 @@ pub(super) struct CelestialNumericScrub {
 pub(crate) struct CelestialNumericInputState {
     pub(super) focus: Option<CelestialNumericFocus>,
     pub(super) scrub: Option<CelestialNumericScrub>,
+}
+
+impl CelestialNumericInputState {
+    pub(crate) fn dragging(&self) -> bool { self.scrub.as_ref().is_some_and(|scrub| !scrub.aborted) }
 }
 
 #[cfg(test)]

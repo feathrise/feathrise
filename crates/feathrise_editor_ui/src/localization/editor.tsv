@@ -1104,6 +1104,47 @@ label.cancel-close	取消关闭	Cancel Close
 label.select-scene-folder	场景列表选择	Scene List Selection
 label.interaction-tools	交互工具	Interaction Tools
 label.recent-interaction-actions	交互最近操作	Recent Interaction Actions
+environment.source	环境来源	Environment Source
+environment.active_source	当前使用：{source}	In use: {source}
+environment.default	工程默认	Project Default
+environment.reference	引用方案	Linked Profile
+environment.own	场景自身	This Scene
+environment.use_independent	使用独立配置	Use Scene Copy
+environment.choose	选择要引用的方案	Choose a profile to link
+environment.edit_link	编辑此方案	Edit Profile
+environment.project_profiles	工程方案	Project Profiles
+environment.new	新建方案	New Profile
+environment.copy	复制方案	Duplicate
+environment.rename	改名	Rename
+environment.set_default	设为工程默认	Make Default
+environment.name	方案名称	Profile Name
+environment.copy_suffix	副本	Copy
+environment.effective	当前生效环境	Active Environment
+environment.light	太阳与月光	Sun and Moon
+environment.time_weather	时间与天气	Time and Weather
+environment.wind	背景风	Background Wind
+environment.details	来源与实时读数	Source and Live Readings
+environment.sky_mode	天空模式	Sky Mode
+environment.ktx	天空资源 · KTX2	Sky Asset · KTX2
+environment.wind_source	背景风来源	Wind Source
+environment.missing	方案缺失 · 场景回退	Missing Profile · Scene Fallback
+environment.local_environment	场景独立环境	Scene Environment Copy
+environment.default_environment	默认环境	Default Environment
+environment.legacy	场景原有环境	Original Scene Environment
+environment.missing_hint	只读 · 引用的方案已缺失	Read only · Linked profile missing
+environment.missing_default_hint	只读 · 工程默认方案缺失	Read only · Project default missing
+environment.inherited_hint	只读 · 随工程默认方案更新	Read only · Follows project default
+environment.linked_hint	只读 · 跟随所引用的方案	Read only · Follows linked profile
+environment.local_hint	可编辑 · 仅影响当前场景	Editable · This scene only
+environment.legacy_hint	日月未覆盖项沿用工程基准	Sun and moon settings use project values unless overridden
+environment.natural	由当前天气决定	Determined by the current weather
+environment.impact_default	修改将同步到继承工程默认或直接引用此方案的场景。	Changes apply to scenes using the project default or linking this profile.
+environment.impact_link	修改将同步到所有直接引用此方案的场景。	Changes apply to all scenes linking this profile.
+environment.auto	自动天气	Automatic weather
+environment.unset	未设置	Unassigned
+environment.paused	时间暂停	Pause Time
+environment.grade	{grade} 级	Grade {grade}
+environment.date	{month}月{day}日	{month}/{day}
 label.scene-environment	场景环境	Scene Env.
 label.global-environment-library	全局环境库	Library
 label.global-environment	全局环境	Global Environment

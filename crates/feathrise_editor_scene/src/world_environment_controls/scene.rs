@@ -260,6 +260,7 @@ fn spawn_slider_block<Label: Component, Track: Component, Thumb: Component>(
 pub(crate) fn setup_world_environment_controls(
     mut commands: Commands,
     slots: Query<Entity, Added<WorldEnvironmentControlsSlot>>,
+    wind_slots: Query<Entity, Added<BackgroundWindSlot>>,
     asset_server: Res<AssetServer>,
     clock: Res<WorldClock>,
     settings: Res<EditorSettings>,
@@ -356,8 +357,11 @@ pub(crate) fn setup_world_environment_controls(
                         world_button_style(false),
                     );
                 });
-            spawn_background_wind_controls(parent, font);
         });
+    }
+    for slot in &wind_slots {
+        let font = feathrise_editor_core::editor_font(&asset_server, FONT_PATH);
+        commands.entity(slot).with_children(|parent| spawn_background_wind_controls(parent, font));
     }
 }
 

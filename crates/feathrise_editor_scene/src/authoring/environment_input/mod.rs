@@ -23,7 +23,7 @@ use crate::authoring::resources::EditorAuthoringSession; // 当前环境草稿�
 use transaction::rollback_environment_scrub_if_owned; // 不用旧完整环境快照覆盖外部字段。
 
 pub(crate) use scene::setup_environment_numeric_inputs; // Presentation首次创建四个根。
-pub(crate) use library::{handle_library_sky_inputs, sync_library_sky_inputs};
+pub(crate) use library::{LibrarySkyInputState, handle_library_sky_inputs, sync_library_sky_inputs};
 pub(crate) use sync::sync_environment_numeric_inputs; // Presentation同步当前作者与预览值。
 pub(crate) use systems::handle_environment_numeric_inputs; // Input消费四类公共消息。
 
@@ -230,6 +230,10 @@ pub(super) struct EnvironmentNumericScrub {
 pub(crate) struct EnvironmentNumericInputState {
     pub(super) focus: Option<EnvironmentNumericFocus>, // 当前字符输入稳定身份。
     pub(super) scrub: Option<EnvironmentNumericScrub>, // 当前左值拖动事务。
+}
+
+impl EnvironmentNumericInputState {
+    pub(crate) fn dragging(&self) -> bool { self.scrub.as_ref().is_some_and(|scrub| !scrub.aborted) }
 }
 
 /// 当前草稿是否提供可持久编辑的动态场景环境目标。

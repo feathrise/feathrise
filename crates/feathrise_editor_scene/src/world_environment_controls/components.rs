@@ -4,6 +4,8 @@ use bevy::prelude::*;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct WorldEnvironmentControlsSlot;
+#[derive(Component, Clone, Default)]
+pub(crate) struct BackgroundWindSlot;
 #[derive(Component, Default)]
 pub(crate) struct WorldTimePauseToggle;
 #[derive(Component)]

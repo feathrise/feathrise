@@ -43,11 +43,15 @@ struct LibrarySkyDrag {
     was_dirty: bool,
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(crate) struct LibrarySkyInputState {
     focus: Option<(Entity, LibrarySkyTarget)>,
     blocked: Option<Entity>,
     drag: Option<LibrarySkyDrag>,
+}
+
+impl LibrarySkyInputState {
+    pub(crate) fn dragging(&self) -> bool { self.drag.is_some() }
 }
 
 fn enabled(
@@ -116,7 +120,7 @@ pub(crate) fn handle_library_sky_inputs(
     mut editor: ResMut<SceneEditorState>,
     save: Res<GlobalEnvironmentSaveTask>,
     mut settings: ResMut<EditorSettings>,
-    mut state: Local<LibrarySkyInputState>,
+    mut state: ResMut<LibrarySkyInputState>,
     mut values: MessageWriter<NumericInputSetValue>,
 ) {
     let target = enabled(&editor, &session, &save)

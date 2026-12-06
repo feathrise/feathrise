@@ -18,12 +18,12 @@ pub(super) fn normalized_ratio(value: f32) -> f32 {
     }
 }
 
-pub(super) fn centered_cursor_x_to_ratio(cursor_x: f32) -> f32 {
+pub(crate) fn centered_cursor_x_to_ratio(cursor_x: f32) -> f32 {
     let cursor_px = normalized_ratio(cursor_x + 0.5) * WORLD_SLIDER_TRACK_WIDTH;
     normalized_ratio((cursor_px - WORLD_SLIDER_THUMB_WIDTH * 0.5) / WORLD_SLIDER_TRAVEL)
 }
 
-pub(super) fn hour_from_ratio(ratio: f32) -> f32 {
+pub(crate) fn hour_from_ratio(ratio: f32) -> f32 {
     (normalized_ratio(ratio) * 24.0 * 60.0).round() / 60.0
 }
 
@@ -38,13 +38,13 @@ pub(super) fn weather_mode_from_ratio(ratio: f32) -> usize {
     (normalized_ratio(ratio) * last as f32).round() as usize
 }
 
+/// 时间滑块和只读时间条共用端点，24:00 对应当天最右侧。
+pub(crate) fn hour_ratio(hour: f32) -> f32 {
+    normalized_ratio(hour / 24.0)
+}
+
 pub(super) fn hour_thumb_left(hour: f32) -> f32 {
-    let safe = if hour.is_finite() {
-        hour.clamp(0.0, 24.0)
-    } else {
-        0.0
-    };
-    safe / 24.0 * WORLD_SLIDER_TRAVEL
+    hour_ratio(hour) * WORLD_SLIDER_TRAVEL
 }
 
 pub(super) fn month_thumb_left(month: u8) -> f32 {

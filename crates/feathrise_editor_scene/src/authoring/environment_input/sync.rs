@@ -20,6 +20,7 @@ pub(crate) fn sync_environment_numeric_inputs(
     mut commands: Commands,                          // 增删公共禁用marker。
     editor: Res<SceneEditorState>,                     // F12上下文决定天空作者字段可用性。
     mut session: ResMut<EditorAuthoringSession>,     // 当前草稿；异常隐藏只回滚本天空字段。
+    shared: Option<Res<crate::ui::environment::SharedEnvironment>>,
     settings: Res<EditorSettings>,                     // 四个字段各自持久倍率。
     active: Res<ActiveNumericInput>,                 // 左键单击字符缓冲期间不回写值。
     active_scrub: Res<ActiveNumericInputScrub>,      // 左右拖动期间不回写值或倍率。
@@ -33,21 +34,16 @@ pub(crate) fn sync_environment_numeric_inputs(
     )>, // 四个固定根的小型查询。
     mut set_values: MessageWriter<NumericInputSetValue>, // 外部权威值经公共消息桥同步。
 ) {
-    if state.scrub.as_ref().is_some_and(|transaction| {
-        transaction.aborted && active_scrub.entity != Some(transaction.entity)
-    }) {
-        state.scrub = None; // 冲突锁存在对应指针松手后释放，丢失Committed也不影响下次输入。
+    if state.scrub.as_ref().is_some_and(|drag| active_scrub.entity != Some(drag.entity))
+        && let Some(drag) = state.scrub.take() && !drag.aborted {
+        // 原控件被卸载时可能收不到松手消息，也要撤回临时值并释放等待中的保存。
+        rollback_environment_scrub_if_owned(&mut session, &drag);
     }
     if !editor.open && active.entity.is_none() && active_scrub.entity.is_none() {
-        if let Some(transaction) = state.scrub.as_ref() {
-            rollback_environment_scrub_if_owned(&mut session, transaction); // 丢失Committed时也不遗留无历史实时值。
-        }
-        *state = EnvironmentNumericInputState::default(); // 不保留跨F12会话环境身份。
+        state.focus = None;
     }
-    let environment = session
-        .draft
-        .as_ref()
-        .map(|draft| &draft.manifest.environment); // 三根共享一次当前完整环境借用。
+    let environment = shared.as_deref().and_then(|cache| cache.value()).map(|resolved| &resolved.environment)
+        .or_else(|| session.draft.as_ref().map(|draft| &draft.manifest.environment)); // 共享来源回显实际生效的天空值。
     let authored_enabled = authored_target(&session).is_some()
         && editor.open
         && !editor.close_requested
