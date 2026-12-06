@@ -25,7 +25,7 @@ use crate::{
         asset_thumbnails::{ViewModeButton, validation_visible_thumbnail},
         context_help::ContextHelpMounted,
         file_manager::{
-            FileAction, FileManagerButton, FileManagerState, FileRow,
+            FileAction, FileManagerButton, FileManagerState, FileRow, FixedFileSelection,
             browser::{BrowserAction, BrowserButton, BrowserChoice, BrowserSessions, ClipExpander},
         },
         project_browser::{
@@ -57,7 +57,7 @@ use workflow_validation::{AnimationCommand, KeyIdentity};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -167,6 +167,8 @@ struct Run {
     started: Instant,
     stage_started: Instant,
     click: Option<(Entity, bool)>,
+    first_directory_click: bool,
+    initial_tools: Option<([Entity; 6], Entity)>,
     splitter_x: Option<DVec2>,
     tab: Option<(u64, usize)>,
     inspector_view: Option<ViewportView>,
@@ -211,7 +213,8 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     let now = Instant::now();
     app.insert_resource(Run {
         work, assets, original_motion, author, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
-        click: None, splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
+        click: None, first_directory_click: false, initial_tools: None,
+        splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
         capture: None, help_ready: None, replacement: None,
         replacement_revision: None, steps: Map::new(), screenshots: Map::new(),
@@ -295,9 +298,18 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::FocusProjectFilter
         }
         Stage::FocusProjectFilter => {
-            if !project_paths(world).is_some_and(|paths| paths.contains(&"README.md".into()))
-                || !click_filename_filter(world, run, window)
-            {
+            if !project_paths(world).is_some_and(|paths| paths.contains(&"README.md".into())) {
+                return Ok(None);
+            }
+            if run.initial_tools.is_none() {
+                let Some(tools) = file_tools(world) else { return Ok(None); };
+                let [.., thumbnail] = tools.0;
+                if world.get::<InteractionDisabled>(thumbnail).is_none() {
+                    return Err("工程根的缩略图按钮应保持可见并禁用".into());
+                }
+                run.initial_tools = Some(tools);
+            }
+            if !click_filename_filter(world, run, window) {
                 return Ok(None);
             }
             Stage::TypeProjectFilter
@@ -329,25 +341,26 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::OpenAssets
         }
         Stage::OpenAssets => {
-            let Some(paths) = project_paths(world).filter(|paths| paths == &["assets"]) else { return Ok(None); };
-            let row = project_row(world, "assets");
-            if !click_entity(world, run, window, row) { return Ok(None); }
+            let paths = project_paths(world).filter(|paths| paths == &["assets"]);
+            if !open_directory(world, run, window, ProjectBrowserView::ProjectFiles, "assets", paths.is_some())? {
+                return Ok(None);
+            }
             run.steps.insert("skeleton_project_root".into(), json!(paths));
             Stage::OpenRoles
         }
         Stage::OpenRoles => {
-            let Some(paths) = asset_paths(world, "").filter(|paths| paths == &["roles"]) else { return Ok(None); };
-            let row = asset_row(world, "roles");
-            if !click_entity(world, run, window, row) { return Ok(None); }
+            let paths = asset_paths(world, "").filter(|paths| paths == &["roles"]);
+            if !open_directory(world, run, window, ProjectBrowserView::Assets, "roles", paths.is_some())? {
+                return Ok(None);
+            }
             run.steps.insert("skeleton_asset_root".into(), json!(paths));
             Stage::OpenNested
         }
         Stage::OpenNested => {
-            let Some(paths) = asset_paths(world, "roles").filter(|paths| paths == &["roles/nested"]) else {
+            let paths = asset_paths(world, "roles").filter(|paths| paths == &["roles/nested"]);
+            if !open_directory(world, run, window, ProjectBrowserView::Assets, "roles/nested", paths.is_some())? {
                 return Ok(None);
-            };
-            let row = asset_row(world, "roles/nested");
-            if !click_entity(world, run, window, row) { return Ok(None); }
+            }
             run.steps.insert("skeleton_roles".into(), json!(paths));
             Stage::SkeletonCapture
         }
@@ -485,11 +498,21 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::OpenContentSearch => {
             if mounted_help(world).is_some() { return Ok(None); }
-            let Some(layout) = asset_tools_layout(world)? else { return Ok(None); };
+            let Some(tools) = file_tools(world) else { return Ok(None); };
+            if Some(tools) != run.initial_tools {
+                return Err("工程根与资产目录未共用同一组工具按钮".into());
+            }
+            let [.., thumbnail] = tools.0;
+            if world.get::<InteractionDisabled>(thumbnail).is_some() {
+                return Err("资产目录的缩略图按钮应恢复可用".into());
+            }
+            let Some(layout) = asset_tools_layout(world, tools)? else { return Ok(None); };
             if !click(world, run, window, |action: &SearchAction| *action == SearchAction::Toggle) {
                 return Ok(None);
             }
             run.steps.insert("asset_tools_one_row".into(), layout);
+            run.steps.insert("project_and_assets_share_toolbar".into(), json!(true));
+            run.steps.insert("thumbnail_enabled_only_in_assets".into(), json!(true));
             Stage::OpenMissingCheck
         }
         Stage::OpenMissingCheck => {
@@ -885,9 +908,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::ReenterAssets
         }
         Stage::ReenterAssets => {
-            if project_paths(world).is_none() { return Ok(None); }
-            let row = project_row(world, "assets");
-            if !click_entity(world, run, window, row) { return Ok(None); }
+            let ready = project_paths(world).is_some();
+            if !open_directory(world, run, window, ProjectBrowserView::ProjectFiles, "assets", ready)? {
+                return Ok(None);
+            }
             Stage::FilterOrdinaryAnimation
         }
         Stage::FilterOrdinaryAnimation => {
@@ -1025,7 +1049,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if project_paths(world).is_none() || visible(world, |text: &Text| text.0 == "..").is_some() {
                 return Ok(None);
             }
+            let Some((_, true)) = directory_parent(world) else { return Ok(None); };
             run.steps.insert("asset_parent_returns_project_root".into(), json!(true));
+            run.steps.insert("project_root_parent_visible_and_disabled".into(), json!(true));
             if cfg!(windows) { Stage::OpenFrameSettings } else { Stage::GlbAuthor(author::Stage::Assets) }
         }
         Stage::OpenFrameSettings => {
@@ -1347,10 +1373,14 @@ fn editor_fps_layout(world: &mut World) -> Result<Option<Value>, String> {
 }
 
 fn visible<T: Component>(world: &mut World, matches: impl Fn(&T) -> bool) -> Option<Entity> {
+    laid_out(world, matches, false)
+}
+
+fn laid_out<T: Component>(world: &mut World, matches: impl Fn(&T) -> bool, include_disabled: bool) -> Option<Entity> {
     world.query::<(Entity, &T, &Node, &ComputedNode, Option<&InteractionDisabled>, Option<&InheritedVisibility>)>()
         .iter(world).find_map(|(entity, marker, node, layout, disabled, visible)| {
             (matches(marker) && node.display != Display::None && layout.size().min_element() > 1.0
-                && disabled.is_none() && visible.is_none_or(|value| value.get())).then_some(entity)
+                && (include_disabled || disabled.is_none()) && visible.is_none_or(|value| value.get())).then_some(entity)
         })
 }
 
@@ -1364,15 +1394,58 @@ fn click_entity(world: &mut World, run: &mut Run, window: Entity, entity: Option
     click_window_entity(world, &mut run.click, window, target)
 }
 
-fn asset_tools_layout(world: &mut World) -> Result<Option<Value>, String> {
-    let mut positions = Vec::new();
-    let mut row_bottom = f32::NEG_INFINITY;
-    for action in [
+fn open_directory(
+    world: &mut World, run: &mut Run, window: Entity, view: ProjectBrowserView, path: &str, ready: bool,
+) -> Result<bool, String> {
+    if run.first_directory_click {
+        // 第一次真实释放已由业务系统处理，此时必须仍在原目录，且物理目录行已选中。
+        if !ready { return Err(format!("固定栏单击目录 {path} 后离开了原目录")); }
+        let name = Path::new(path).file_name().ok_or("验收目录缺少文件名")?;
+        let fixed = world.resource::<FixedFileSelection>();
+        let selected = fixed.directory.join(name);
+        if fixed.selected.len() != 1 || !fixed.selected.contains(&selected) {
+            return Err(format!("固定栏单击没有选中目录 {path}"));
+        }
+        let step = match view {
+            ProjectBrowserView::ProjectFiles => "single_click_selects_project_directory",
+            ProjectBrowserView::Assets => "single_click_selects_asset_directory",
+        };
+        run.steps.entry(step).or_insert_with(|| json!({"directory":fixed.directory,"selected":selected}));
+    } else if !ready { return Ok(false); }
+    let row = match view {
+        ProjectBrowserView::ProjectFiles => project_row(world, path),
+        ProjectBrowserView::Assets => asset_row(world, path),
+    };
+    if !click_entity(world, run, window, row) { return Ok(false); }
+    run.first_directory_click = !run.first_directory_click;
+    Ok(!run.first_directory_click)
+}
+
+fn file_tools(world: &mut World) -> Option<([Entity; 6], Entity)> {
+    let mut buttons = [Entity::PLACEHOLDER; 6];
+    for (entity, action) in buttons.iter_mut().zip([
         TooltipAction::AssetSearch, TooltipAction::AssetMissingCheck,
         TooltipAction::AssetFavorites, TooltipAction::AssetRecent,
         TooltipAction::Editor(EditorAction::RefreshAssets), TooltipAction::AssetThumbnails,
-    ] {
-        let Some(entity) = visible(world, |target: &EditorTooltipTarget| target.0 == action) else { return Ok(None); };
+    ]) {
+        *entity = laid_out(world, |target: &EditorTooltipTarget| target.0 == action, true)?;
+    }
+    let help = visible(world, |button: &ContextHelpButton| button.0 == TOOLS_HELP)?;
+    Some((buttons, help))
+}
+
+fn directory_parent(world: &mut World) -> Option<(Entity, bool)> {
+    world.query::<(Entity, &SceneEditorActionButton, &Node, &ComputedNode, &InheritedVisibility, Has<InteractionDisabled>)>()
+        .iter(world).find_map(|(entity, action, node, layout, visibility, disabled)| {
+            (action.0 == EditorAction::AssetFolderUp && node.display != Display::None && visibility.get()
+                && layout.size().min_element() > 1.0).then_some((entity, disabled))
+        })
+}
+
+fn asset_tools_layout(world: &mut World, (buttons, help): ([Entity; 6], Entity)) -> Result<Option<Value>, String> {
+    let mut positions = Vec::new();
+    let mut row_bottom = f32::NEG_INFINITY;
+    for entity in buttons {
         let center = world.get::<UiGlobalTransform>(entity).unwrap().translation;
         row_bottom = row_bottom.max(center.y + world.get::<ComputedNode>(entity).unwrap().size().y / 2.0);
         positions.push(center.to_array());
@@ -1380,16 +1453,20 @@ fn asset_tools_layout(world: &mut World) -> Result<Option<Value>, String> {
     if !positions.windows(2).all(|pair| pair[0][0] < pair[1][0] && (pair[0][1] - pair[1][1]).abs() <= 1.0) {
         return Err("六个资产工具没有在窄栏依序排在同一行".into());
     }
-    let Some(help) = visible(world, |button: &ContextHelpButton| button.0 == TOOLS_HELP) else { return Ok(None); };
     let help_x = world.get::<UiGlobalTransform>(help).unwrap().translation.x;
     if positions.last().is_some_and(|last| help_x <= last[0]) {
         return Err("窄栏工程工具问号没有放在整行工具右侧".into());
     }
     let Some(path) = visible(world, |_: &SceneEditorAssetFolderText| true) else { return Ok(None); };
-    let path_top = world.get::<UiGlobalTransform>(path).unwrap().translation.y
-        - world.get::<ComputedNode>(path).unwrap().size().y / 2.0;
+    let path_center = world.get::<UiGlobalTransform>(path).unwrap().translation;
+    let path_top = path_center.y - world.get::<ComputedNode>(path).unwrap().size().y / 2.0;
     if path_top + 1.0 < row_bottom {
-        return Err("资产路径没有独占工具栏下方的一行".into());
+        return Err("资产路径没有位于工具栏下方".into());
+    }
+    let Some((parent, false)) = directory_parent(world) else { return Ok(None); };
+    let parent_center = world.get::<UiGlobalTransform>(parent).unwrap().translation;
+    if parent_center.x >= path_center.x || (parent_center.y - path_center.y).abs() > 1.0 {
+        return Err("资产路径与上级按钮没有排在同一行".into());
     }
     Ok(Some(json!(positions)))
 }

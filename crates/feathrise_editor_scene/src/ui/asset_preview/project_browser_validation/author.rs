@@ -1,6 +1,6 @@
 //! 独立 GLB 的网格与形态键真实编辑、保存回执和模型重载证据。
 
-use super::{Run, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, project_row, visible, window_event};
+use super::{ProjectBrowserView, Run, asset_paths, asset_row, capture, click, click_entity, evidence::sha256, gltf_tree, gltf_tree_validation, key, move_cursor, open_directory, project_paths, visible, window_event};
 use super::super::{AssetPreviewNavigation, morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool},
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewNavigationButton, AssetPreviewZoomText}};
 use crate::{
@@ -95,15 +95,26 @@ pub(super) fn advance(
 ) -> Result<Option<Stage>, String> {
     let next = match stage {
         Stage::Assets => {
-            let row = project_row(world, "assets");
-            if !click_entity(world, run, window, row) { return Ok(None); }
+            let ready = project_paths(world).is_some();
+            if !open_directory(world, run, window, ProjectBrowserView::ProjectFiles, "assets", ready)? {
+                return Ok(None);
+            }
             Stage::Roles
         }
         Stage::Roles | Stage::Nested => {
-            let path = if stage == Stage::Roles { "roles" } else { "roles/nested" };
-            let row = asset_row(world, path);
-            if !click_entity(world, run, window, row) { return Ok(None); }
-            if stage == Stage::Roles { Stage::Nested } else { Stage::OpenFile { reopened: false, second: false } }
+            let (folder, path, next) = if stage == Stage::Roles {
+                ("", "roles", Stage::Nested)
+            } else {
+                ("roles", "roles/nested", Stage::OpenFile { reopened: false, second: false })
+            };
+            let ready = asset_paths(world, folder).is_some();
+            if !open_directory(world, run, window, ProjectBrowserView::Assets, path, ready)? { return Ok(None); }
+            next
+        }
+        Stage::OpenFile { reopened: false, second: true } => {
+            if active_file(world).is_some() { return Err("固定栏单击文件后提前打开了中央标签".into()); }
+            key(world, window, KeyCode::Enter, Key::Enter, None);
+            Stage::View { reopened: false }
         }
         Stage::OpenFile { reopened, second } => {
             let row = asset_row(world, PATH);
@@ -112,7 +123,7 @@ pub(super) fn advance(
         }
         Stage::View { reopened } => {
             let Some(tab) = active_file(world) else {
-                // 首次准备场景或着色器时慢帧可能跨过实际双击阈值，继续使用原文件行点击。
+                // 重开阶段使用双击，着色器冷启动的慢帧可能跨过阈值。
                 return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
                     .then_some(Stage::OpenFile { reopened, second: false }));
             };
@@ -147,6 +158,7 @@ pub(super) fn advance(
                 Stage::SelectPrimitive
             } else {
                 run.author.tab = Some(tab);
+                run.steps.insert("fixed_asset_enter_opens_selected_file".into(), json!({"path":PATH,"tab":tab}));
                 Stage::ZoomViewport
             }
         }

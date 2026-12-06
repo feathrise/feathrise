@@ -37,6 +37,7 @@ pub use resources::*;
 pub use types::*;
 pub use widgets::*;
 pub use feathrise_ui_widgets::button_color_system; // 业务呈现可显式排在共享三态着色后，避免同帧相互覆盖。
+pub mod window_caption_icons;
 pub struct EditorUiPlugin;
 impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {

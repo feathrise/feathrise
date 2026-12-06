@@ -715,6 +715,23 @@ fn closing_context_menu_consumes_press_and_same_frame_file_shortcut() {
 }
 
 #[test]
+fn floating_list_wheel_scroll_accumulates_fractional_rows_in_both_directions() {
+    let mut state = FileManagerState::default();
+    state.open(PathBuf::from("C:/fixture/floating"));
+    let window = &mut state.windows[0];
+    window.first = 12;
+    // 50% 下列表的单档步幅为 1.5 行，双向各滚两档应回到同一条目。
+    for (delta, first) in [(1.5, 13), (1.5, 15), (-1.5, 14), (-1.5, 12)] {
+        window.scroll_rows(delta, 1, 32);
+        assert_eq!(window.first, first);
+    }
+    window.scroll_rows(-13.5, 1, 32);
+    assert_eq!(window.first, 0);
+    window.scroll_rows(1.5, 1, 32);
+    assert_eq!(window.first, 1, "到顶时应清空反方向的分数余量");
+}
+
+#[test]
 fn foreground_popup_blocks_file_rows_and_drop_but_window_gesture_finishes() {
     use super::{components::{FileList, FileRow, FileTitleBar, FileWindowRoot}, messages::*, resources::FixedFileSelection};
     use crate::{ui::status_bar::StatusPopup, workbench::WorkbenchFloatingPanel};

@@ -16,6 +16,8 @@ pub(crate) struct FileResizeHandle { pub(crate) window: u64, pub(crate) edges: u
 #[derive(Component, Clone, Copy)]
 pub(crate) struct FileManagerButton { pub(crate) window: Option<u64>, pub(crate) action: FileAction }
 #[derive(Component)]
+pub(super) struct FileWindowMaximizeIcon { pub(super) window: u64, pub(super) maximized: bool }
+#[derive(Component)]
 pub(crate) struct FileTaskButton { pub(crate) window: u64 }
 #[derive(Component)]
 pub(crate) struct FileRow { pub(crate) window: u64, pub(crate) slot: usize, pub(crate) index: Option<usize>, pub(crate) path: Option<PathBuf>, pub(super) revision: u64 }

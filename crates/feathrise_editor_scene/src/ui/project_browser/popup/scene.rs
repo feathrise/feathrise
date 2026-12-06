@@ -1,13 +1,13 @@
 //! 目录浮层按实际布局锚定，九种类型和少量动作槽位复用同一组固定节点。
 
-use super::{Choices, PopupKind, ProjectAnimationClip, ProjectAnimationExpand, ProjectBrowserPopup, ProjectTypeFilterOption};
+use super::{Choices, FileActivationOption, FileActivationTrigger, PopupKind, ProjectAnimationClip, ProjectAnimationExpand, ProjectBrowserPopup, ProjectTypeFilterOption};
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog},
     components::{AssetRowBinding, SceneEditorRoot},
     ui::{asset_preview::PickProjectAnimationClip, continuous_list::content_height, project_browser::{ProjectBrowserState, filter}, scene::FONT_PATH, theme as colors},
 };
-use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}};
-use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings};
+use bevy::{prelude::*, text::FontSourceTemplate, ui::{FocusPolicy, RelativeCursorPosition}};
+use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, ProjectInputSettings};
 use feathrise_editor_ui::{EditorButtonClick, EditorScrollArea, InteractionButton, UiInteraction, localization::EditorLocale, metrics};
 
 const OPTION_HEIGHT: f32 = 24.0;
@@ -27,6 +27,23 @@ pub(in crate::ui::project_browser) struct ChoiceContent;
 
 pub(super) fn first_option(scroll_y: f32) -> usize {
     (scroll_y / OPTION_PITCH).floor() as usize
+}
+
+pub(in crate::ui::project_browser) fn activation_button() -> impl Scene {
+    bsn! {
+        FileActivationTrigger InteractionButton
+        Node { height: px(24), flex_shrink: 0.0, align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(5)), border: px(1), border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        ~{feathrise_editor_ui::ButtonColors::new(colors::BUTTON_DEV_SMALL_NORMAL, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)}
+        Children [
+            Text("点击 ▼") @feathrise_editor_ui::localization::label_scene("点击 ▼") Pickable::IGNORE
+            TextLayout::no_wrap()
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                font_size: px(metrics::FONT_CONTROL) }
+            TextColor(colors::TEXT_PRIMARY)
+        ]
+    }
 }
 
 pub(in crate::ui::project_browser) fn mount(
@@ -58,6 +75,7 @@ pub(in crate::ui::project_browser) fn mount(
                                     width: percent(100), height: px(0), flex_shrink: 0.0, ..default()
                                 })).with_children(|content| {
                                     for kind in filter::FILTERS { spawn_option(content, ProjectTypeFilterOption(kind), &font); }
+                                    for choice in FileActivationOption::ALL { spawn_option(content, choice, &font); }
                                     // 半行偏移时同屏可多出现一个部分裁切的片段。
                                     for slot in 0..=CLIP_SLOTS {
                                         spawn_option(content, ProjectAnimationClip { slot, clip_index: None }, &font);
@@ -140,6 +158,7 @@ pub(in crate::ui::project_browser) fn show(
     browser: Res<ProjectBrowserState>,
     catalog: Res<EditorAssetCatalog>,
     locale: Option<Res<EditorLocale>>,
+    project_input: Option<Res<ProjectInputSettings>>,
     roots: Query<(&ComputedNode, &UiGlobalTransform), With<SceneEditorRoot>>,
     anchors: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility)>,
     mut backdrop: Query<&mut Node, (With<Backdrop>, Without<Choices>, Without<ChoiceContent>)>,
@@ -147,8 +166,8 @@ pub(in crate::ui::project_browser) fn show(
     mut content: Query<&mut Node, With<ChoiceContent>>,
     mut scrolls: Query<&mut ScrollPosition, With<ChoiceViewport>>,
     mut options: Query<(&mut Node, &mut BackgroundColor, &Children, &UiInteraction, &mut EditorButtonClick,
-        Option<&ProjectTypeFilterOption>, Option<&mut ProjectAnimationClip>),
-        (Or<(With<ProjectTypeFilterOption>, With<ProjectAnimationClip>)>, Without<Backdrop>, Without<Choices>, Without<ChoiceContent>)>,
+        Option<&ProjectTypeFilterOption>, Option<&mut ProjectAnimationClip>, Option<&FileActivationOption>),
+        (Or<(With<ProjectTypeFilterOption>, With<ProjectAnimationClip>, With<FileActivationOption>)>, Without<Backdrop>, Without<Choices>, Without<ChoiceContent>)>,
     mut labels: Query<&mut Text>,
 ) {
     let (Ok(mut backdrop), Ok(mut panel), Ok(mut content), Ok(mut scroll)) =
@@ -163,6 +182,7 @@ pub(in crate::ui::project_browser) fn show(
         let viewport = root.size() * scale;
         let (desired_width, length, slots) = match &open.kind {
             PopupKind::Filter(_) => (142.0, filter::FILTERS.len(), filter::FILTERS.len()),
+            PopupKind::Activation => (152.0, FileActivationOption::ALL.len(), FileActivationOption::ALL.len()),
             PopupKind::Clips(source) if source.current(&browser, &catalog) => (260.0, catalog.animation_clips(&source.path).len(), CLIP_SLOTS),
             PopupKind::Clips(_) => return None,
         };
@@ -189,16 +209,21 @@ pub(in crate::ui::project_browser) fn show(
     if backdrop.display == Display::None && display == Display::None { return; }
     if backdrop.display != display { backdrop.display = display; }
     let locale = locale.as_deref().copied().unwrap_or_default();
-    for (mut node, mut background, children, interaction, mut click, filter, mut clip) in &mut options {
+    for (mut node, mut background, children, interaction, mut click, filter, mut clip, activation) in &mut options {
         let mut index = None;
         let mut selected = false;
-        let entry = active.as_ref().and_then(|(open, rows)| match (&open.kind, filter, clip.as_ref()) {
-            (PopupKind::Filter(_), Some(filter), _) => {
+        let entry = active.as_ref().and_then(|(open, rows)| match (&open.kind, filter, clip.as_ref(), activation) {
+            (PopupKind::Filter(_), Some(filter), _, _) => {
                 let row = filter::FILTERS.iter().position(|kind| *kind == filter.0)?;
                 selected = filter.0 == browser.type_filter;
                 rows.contains(&row).then(|| (row, filter::type_label(filter.0, locale)))
             }
-            (PopupKind::Clips(source), _, Some(clip)) if clip.slot < rows.len() => {
+            (PopupKind::Activation, _, _, Some(choice)) => {
+                let row = FileActivationOption::ALL.iter().position(|item| item == choice)?;
+                selected = project_input.as_ref().is_some_and(|settings| choice.selected(settings.file_activation));
+                rows.contains(&row).then(|| (row, choice.label(locale)))
+            }
+            (PopupKind::Clips(source), _, Some(clip), _) if clip.slot < rows.len() => {
                 let row = rows.start + clip.slot;
                 let info = catalog.animation_clips(&source.path).get(row)?;
                 index = Some(info.index);

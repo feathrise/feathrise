@@ -18,17 +18,18 @@ use crate::{
 };
 use bevy::{
     ecs::system::SystemParam,
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     input_focus::InputFocus,
     prelude::*,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::AssetBrowserViewMode;
+use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_surface_model::types::PickedSurfaceTexture;
 use feathrise_editor_ui::EditorButtonClick;
 
 #[derive(SystemParam)]
 pub(super) struct Controls<'w, 's> {
+    preferences: Option<Res<'w, EditorSettings>>,
     buttons: Query<
         'w,
         's,
@@ -65,7 +66,7 @@ pub(super) struct Controls<'w, 's> {
     ime: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
     file_buttons: Query<'w, 's, (&'static FileManagerButton, &'static EditorButtonClick), Changed<EditorButtonClick>>,
     inputs: Query<'w, 's, &'static bevy::text::EditableText>,
-    settings: Option<Res<'w, feathrise_editor_core::EditorSettings>>,
+    project_input: Option<Res<'w, ProjectInputSettings>>,
 }
 
 pub(super) fn control(
@@ -90,16 +91,10 @@ pub(super) fn control(
     if mouse.get_pressed().next().is_none() && mouse.get_just_released().next().is_none() {
         browsers.release_window = None;
     }
+    let project_input = controls.project_input.as_deref();
     let wheel: f32 = wheels
         .read()
-        .map(|wheel| {
-            -wheel.y
-                * if wheel.unit == MouseScrollUnit::Line {
-                    3. * POPUP_PITCH
-                } else {
-                    1.
-                }
-        })
+        .map(|wheel| editor_scroll_delta(project_input, wheel.unit, wheel.y, 3. * POPUP_PITCH))
         .sum();
     browsers.service_input = false;
     browsers.service_pointer = false;
@@ -166,7 +161,7 @@ pub(super) fn control(
         window.filter.clear();
         window.navigate(directory, true);
         let session = browsers.sessions.entry(id).or_insert_with(|| {
-            let view = controls.settings.as_ref().map_or(AssetBrowserViewMode::List, |settings| settings.asset_browser_view_mode);
+            let view = controls.preferences.as_ref().map_or(AssetBrowserViewMode::List, |settings| settings.asset_browser_view_mode);
             BrowserSession::new(view)
         });
         session.filter = Default::default();
@@ -316,7 +311,7 @@ pub(super) fn control(
                 if let Some(window) = files.active_mut(button.window) {
                     window.first = 0;
                     window.last_click = None;
-                    window.thumbnail_wheel = 0.;
+                    window.wheel_row_remainder = 0.;
                 }
             }
             BrowserAction::Search

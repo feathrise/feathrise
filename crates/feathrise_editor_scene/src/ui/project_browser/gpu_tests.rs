@@ -1,17 +1,18 @@
-//! 正式工作台“工程”单目录的实际GPU回读；原目录按钮、资产定位和文档IO都走生产入口。
+//! 正式工作台“文件”栏的实际GPU回读；原目录按钮、资产定位和文档IO都走生产入口。
 
 use feathrise_editor_ui::UiInteraction;
-use super::{components::*, types::*, ProjectBrowserState};
+use super::{components::*, popup::{FileActivationOption, FileActivationTrigger}, types::*, ProjectBrowserState};
 use crate::{
     asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::{SceneEditorAssetRow, SceneEditorActionButton},
     resources::SceneEditorState,
     types::EditorAction,
-    ui::asset_context_menu::{AssetContextMenuState, AssetMenuFavoriteButton},
+    ui::file_manager::FileManagerState,
     ui::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton, SceneEditorSidebarPage},
     workbench::{WorkbenchModel, WorkbenchUiPlugin},
 };
 use bevy::{
+    input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase},
     prelude::*,
     render::{gpu_readback::{Readback, ReadbackComplete},
         render_resource::{TextureFormat, TextureUsages}},
@@ -27,11 +28,7 @@ struct NextPointer(Option<(Entity, bool)>);
 struct NextRightPointer(Option<(Entity, bool)>);
 
 #[derive(Resource, Default)]
-struct MenuInputProbe(bool);
-
-fn probe_menu_input(menu: Res<AssetContextMenuState>, mut probe: ResMut<MenuInputProbe>) {
-    probe.0 = menu.owns_mouse();
-}
+struct NextWheel(Option<(Entity, f32)>);
 
 #[derive(Resource)]
 struct ChineseFont(Handle<Font>);
@@ -41,16 +38,28 @@ fn pointer(
     mut pending: ResMut<NextPointer>,
     mut right: ResMut<NextRightPointer>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    mut buttons: Query<(&mut UiInteraction, &mut bevy::ui::RelativeCursorPosition)>,
+    mut wheel: ResMut<NextWheel>,
+    mut wheels: MessageWriter<MouseWheel>,
+    mut targets: Query<(Option<&mut UiInteraction>, &mut bevy::ui::RelativeCursorPosition)>,
+    parents: Query<&ChildOf>,
 ) {
+    if let Some((entity, amount)) = wheel.0.take() {
+        targets.get_mut(entity).unwrap().1.cursor_over = true;
+        wheels.write(MouseWheel { unit: MouseScrollUnit::Line, x: 0., y: amount,
+            window: Entity::PLACEHOLDER, phase: TouchPhase::Moved });
+    }
     let (entity, down, button) = if let Some((entity, down)) = pending.0.take() {
         (entity, down, MouseButton::Left)
     } else if let Some((entity, down)) = right.0.take() {
         (entity, down, MouseButton::Right)
     } else { return; };
-    let (mut interaction, mut cursor) = buttons.get_mut(entity).unwrap();
+    let (interaction, mut cursor) = targets.get_mut(entity).unwrap();
     cursor.cursor_over = true;
-    *interaction = if down && button == MouseButton::Left { UiInteraction::Pressed } else { UiInteraction::Hovered };
+    *interaction.unwrap() = if down && button == MouseButton::Left { UiInteraction::Pressed } else { UiInteraction::Hovered };
+    // 离屏按钮命中也落在其正文和菜单面板内，原滚动区及点击外部关闭规则读取父节点命中。
+    for ancestor in parents.iter_ancestors(entity) {
+        if let Ok((_, mut cursor)) = targets.get_mut(ancestor) { cursor.cursor_over = true; }
+    }
     if down { mouse.press(button); } else { mouse.release(button); }
 }
 
@@ -89,39 +98,20 @@ fn click(app: &mut App, entity: Entity) {
     frame(app);
 }
 
-fn right_click(app: &mut App, entity: Entity) -> Option<Entity> {
+fn right_click(app: &mut App, entity: Entity) -> Entity {
     assert!(!app.world().get::<ComputedNode>(entity).unwrap().is_empty(), "只右击真实布局中的工程行");
-    let primary = {
-        let world = app.world_mut();
-        world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().iter(world).next()
-    };
-    let created = primary.is_none().then(|| app.world_mut().spawn((bevy::window::PrimaryWindow,
-        Window { focused: true, ..default() })).id()); // 离屏工作台原本无Winit窗口；菜单仍需原生坐标来源。
+    // 离屏工作台无 Winit 窗口。只在原右键菜单需要窗口焦点和锚点时提供主窗组件。
+    let window = app.world_mut().spawn((bevy::window::PrimaryWindow, Window { focused: true, ..default() })).id();
     for _ in 0..4 { frame(app); } // 新窗口进入焦点和布局系统后，再读取真实工程行中心。
     let center = app.world().get::<UiGlobalTransform>(entity).unwrap().translation;
-    {
-        let world = app.world_mut();
-        let mut window = world.get_mut::<Window>(primary.or(created).unwrap()).unwrap();
-        window.focused = true;
-        window.set_physical_cursor_position(Some(bevy::math::DVec2::new(center.x as f64, center.y as f64)));
-    }
+    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(center.as_dvec2()));
     app.world_mut().resource_mut::<NextRightPointer>().0 = Some((entity, true));
     frame(app);
-    assert!(app.world().resource::<AssetContextMenuState>().owns_mouse(), "工程行右键必须由正式路径菜单取得鼠标；input={}，view={:?}，open={}，active={}，loading={}，viewport={}，scroll={:?}，row={:?}，rowrev={:?}，interaction={:?}，guard={}，cursor={:?}",
-        app.world().resource::<MenuInputProbe>().0,
-        app.world().resource::<ProjectBrowserState>().view, app.world().resource::<SceneEditorState>().open,
-        app.world().resource::<EditorProjectFileCatalog>().active, app.world().resource::<EditorProjectFileCatalog>().is_loading(),
-        app.world().resource::<super::ProjectFileViewport>().revision,
-        app.world().resource::<super::ProjectFileViewport>().scroll,
-        app.world().get::<ProjectFileRow>(entity).unwrap().entry_index,
-        app.world().get::<ProjectFileRow>(entity).unwrap().viewport_revision,
-        app.world().get::<UiInteraction>(entity).unwrap(),
-        app.world().resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked(),
-        app.world().get::<Window>(primary.or(created).unwrap()).unwrap().physical_cursor_position());
+    assert!(app.world().resource::<FileManagerState>().context_menu_open(), "工程行右键必须经固定栏桥打开共用文件菜单");
     app.world_mut().resource_mut::<NextRightPointer>().0 = Some((entity, false));
     frame(app);
     frame(app);
-    created
+    window
 }
 
 fn project_action(app: &mut App, wanted: ProjectFileAction) -> Entity {
@@ -174,6 +164,30 @@ fn assert_row_visible(world: &World, entity: Entity, view: ProjectBrowserView) {
     let clip = bounds(viewport);
     assert!(item.min.y >= clip.min.y - 1. && item.max.y <= clip.max.y + 1.,
         "深处目标必须实际位于可见区，不能点击屏幕外的槽：{item:?}/{clip:?}");
+}
+
+/// 向固定栏的实际滚动宿主发送整档滚轮，检查原滚动系统采用的逻辑像素。
+fn verify_fixed_wheel(app: &mut App) -> [f32; 2] {
+    let area = {
+        let world = app.world_mut();
+        world.query::<(Entity, &ProjectBrowserContent)>().iter(world)
+            .find_map(|(entity, content)| (content.0 == ProjectBrowserView::ProjectFiles).then_some(entity)).unwrap()
+    };
+    let original = app.world().resource::<feathrise_editor_core::ProjectInputSettings>().wheel_scroll_multiplier;
+    assert_eq!(app.world().get::<ScrollPosition>(area).unwrap().y, 0.);
+    let offsets = [(1.0, 27.0), (2.0, 54.0)].map(|(multiplier, expected)| {
+        app.world_mut().resource_mut::<feathrise_editor_core::ProjectInputSettings>().wheel_scroll_multiplier = multiplier;
+        app.world_mut().resource_mut::<NextWheel>().0 = Some((area, -1.));
+        frame(app);
+        let advanced = app.world().get::<ScrollPosition>(area).unwrap().y;
+        assert_eq!(advanced, expected);
+        app.world_mut().resource_mut::<NextWheel>().0 = Some((area, 1.));
+        frame(app);
+        assert_eq!(app.world().get::<ScrollPosition>(area).unwrap().y, 0.);
+        advanced
+    });
+    app.world_mut().resource_mut::<feathrise_editor_core::ProjectInputSettings>().wheel_scroll_multiplier = original;
+    offsets
 }
 
 /// 中段没有目录表单遮挡；实际可见行必须覆盖整段视口，不能只留下旧十二槽的短列表。
@@ -270,6 +284,43 @@ fn glyphs(world: &mut World, label: &str) {
     assert!(visible, "正式中文标签必须完成实际字形布局：{label}");
 }
 
+fn verify_activation_menu(app: &mut App, target: &Handle<Image>, output: &Path) {
+    let trigger = {
+        let world = app.world_mut();
+        world.query_filtered::<Entity, With<FileActivationTrigger>>().single(world).unwrap()
+    };
+    let labels = ["双击打开", "单击打开", "双击进入", "单击进入"];
+    let steps = [
+        (["双击打开", "双击进入"], "单击打开", (true, false)),
+        (["单击打开", "双击进入"], "单击进入", (true, true)),
+        (["单击打开", "单击进入"], "双击打开", (false, true)),
+        (["双击打开", "单击进入"], "双击进入", (false, false)),
+    ];
+    for (index, (selected, requested, expected)) in steps.into_iter().enumerate() {
+        click(app, trigger);
+        let choice = {
+            let world = app.world_mut();
+            let options = world.query_filtered::<(Entity, &ComputedNode, &Children, &BackgroundColor),
+                With<FileActivationOption>>().iter(world)
+                .filter(|(_, node, _, _)| !node.is_empty())
+                .map(|(entity, _, children, background)| {
+                    let label = children.into_iter().find_map(|child| world.get::<Text>(*child)).unwrap();
+                    (label.as_str(), (entity, background.0 == crate::ui::theme::SELECT_BG))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(options.len(), labels.len());
+            for label in labels {
+                assert_eq!(options[label].1, selected.contains(&label), "点击菜单选中状态：{label}");
+            }
+            options[requested].0
+        };
+        if index == 0 { snapshot(app, target, &output.join("01-project-click-options.png")); }
+        click(app, choice);
+        let settings = &app.world().resource::<feathrise_editor_core::ProjectInputSettings>().file_activation;
+        assert_eq!((settings.single_click_files, settings.single_click_directories), expected);
+    }
+}
+
 #[test]
 #[ignore = "显式GPU验收；FEATHRISE_PROJECT_BROWSER_GPU_REPORT必须为新的独占绝对目录"]
 fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
@@ -304,27 +355,31 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         .disable::<bevy::audio::AudioPlugin>()
         .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
         .disable::<bevy::log::LogPlugin>())
+        // 使用固定验收帧时钟，目录双击窗口不受 GPU 回读和着色器冷启动影响。
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_millis(16)))
         .insert_resource(feathrise_editor_animation::scenes())
         .add_plugins((feathrise_editor_ui::EditorUiPlugin,
             feathrise_editor_documents::DocumentsEditorPlugin,
             feathrise_editor_weights::WeightPanelPlugin, WorkbenchUiPlugin))
         .init_resource::<feathrise_editor_core::EditorSettings>()
+        .init_resource::<feathrise_editor_core::ProjectInputSettings>()
         .init_resource::<crate::resources::EditorTextInputGuard>()
         .init_resource::<crate::resources::SceneBrowserDragState>()
         .init_resource::<crate::authoring::TerrainExternalChangeState>()
+        .init_resource::<crate::ui::gameplay_sidebar::GameplaySidebarState>() // 原文档安装演出绑定系统，其目标侧栏在离屏夹具中从空状态开始。
         .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()
         .init_resource::<crate::ui::asset_preview::types::AssetPreviewState>()
         .init_resource::<NextPointer>()
         .init_resource::<NextRightPointer>()
-        .init_resource::<MenuInputProbe>()
+        .init_resource::<NextWheel>()
         .insert_resource(WorkbenchModel { context: 71, asset_root: Some(root.join("assets")),
             project_root: Some(root.clone()), ..default() })
         .add_systems(PreUpdate, pointer.after(bevy::ui::UiSystems::Focus)
+            .after(feathrise_editor_ui::UiInteractionSystems::Sync)
             .before(feathrise_editor_ui::update_editor_button_clicks));
-    crate::ui::asset_context_menu::install(&mut app); // 夹具显式安装生产右键系统；普通工作台插件只装基础浏览器。
-    app.add_systems(Update, probe_menu_input.after(crate::ui::asset_context_menu::AssetMenuInput)
-        .before(crate::SceneEditorSystemSet::Tasks));
     crate::ui::asset_preview::install_project_browser_test_documents(&mut app);
+    crate::ui::asset_shortcuts::register(&mut app);
+    super::install_file_manager_bridge(&mut app); // 原固定栏桥把工程行右键投递给工作台已安装的唯一文件菜单。
     crate::ui::asset_thumbnails::install_presentation_test(&mut app); // 核对原缩略图布局；不声称执行bin资产的GPU烘焙。
     let started = Instant::now();
     while app.plugins_state() != bevy::app::PluginsState::Ready {
@@ -353,31 +408,31 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
     wait(&mut app, files_ready);
     assert_eq!(app.world().resource::<ProjectBrowserState>().view, ProjectBrowserView::ProjectFiles);
     assert!(app.world().resource::<EditorProjectFileCatalog>().current_folder.is_empty());
-    glyphs(app.world_mut(), "工程");
+    glyphs(app.world_mut(), "文件");
     no_scope_switches(app.world_mut());
     let paths = app.world().resource::<EditorProjectFileCatalog>().entries.iter()
         .map(|entry| entry.asset_path.as_str()).collect::<Vec<_>>();
     assert!(paths.contains(&"src") && paths.contains(&"Cargo.toml") && paths.contains(&"assets"));
     assert!(!paths.contains(&"target") && !paths.contains(&".git") && !paths.contains(&".trash"));
     snapshot(&mut app, &target, &output.join("01-project-root.png"));
+    verify_activation_menu(&mut app, &target, &output);
     let cargo = file_row(&mut app, "Cargo.toml");
     assert_row_visible(app.world(), cargo, ProjectBrowserView::ProjectFiles);
     let mock_window = right_click(&mut app, cargo);
-    let favorite_display = {
-        let world = app.world_mut();
-        world.query_filtered::<&Node, With<AssetMenuFavoriteButton>>().iter(world)
-            .map(|node| node.display).collect::<Vec<_>>()
-    };
-    assert_eq!(favorite_display, vec![Display::None], "工程文件菜单不应显示资产专属收藏入口");
+    glyphs(app.world_mut(), "复制绝对路径");
     snapshot(&mut app, &target, &output.join("01-project-root-menu.png"));
-    app.world_mut().resource_mut::<NextRightPointer>().0 = Some((cargo, true));
-    frame(&mut app);
-    app.world_mut().resource_mut::<NextRightPointer>().0 = Some((cargo, false));
-    frame(&mut app);
-    frame(&mut app);
-    assert!(!app.world().resource::<AssetContextMenuState>().owns_mouse());
-    if let Some(window) = mock_window { app.world_mut().despawn(window); }
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            window: mock_window, key_code: KeyCode::Escape, logical_key: Key::Escape,
+            state, text: None, repeat: false,
+        });
+        frame(&mut app);
+    }
+    assert!(!app.world().resource::<FileManagerState>().context_menu_open());
+    app.world_mut().despawn(mock_window);
     let src = file_row(&mut app, "src");
+    click(&mut app, src);
+    assert!(app.world().resource::<EditorProjectFileCatalog>().current_folder.is_empty());
     click(&mut app, src);
     wait(&mut app, |world| files_ready(world) && world.resource::<EditorProjectFileCatalog>().current_folder == "src");
     let file_pool = {
@@ -385,6 +440,7 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         world.query_filtered::<Entity, With<ProjectFileRow>>().iter(world).count()
     };
     assert!(file_pool < 194, "工程行池不能按完整文件数量实例化");
+    let fixed_wheel_steps = verify_fixed_wheel(&mut app);
     let first_file = file_row(&mut app, "src/main.rs");
     assert_row_visible(app.world(), first_file, ProjectBrowserView::ProjectFiles);
     app.world_mut().resource_mut::<NextPointer>().0 = Some((first_file, true));
@@ -437,11 +493,15 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
     wait(&mut app, |world| files_ready(world) && world.resource::<EditorProjectFileCatalog>().current_folder.is_empty());
     let assets = file_row(&mut app, "assets");
     click(&mut app, assets);
+    assert!(!app.world().resource::<ProjectBrowserState>().assets_visible());
+    click(&mut app, assets);
     wait(&mut app, |world| assets_ready(world)
         && world.resource::<ProjectBrowserState>().assets_visible()
         && world.resource::<EditorAssetCatalog>().current_folder.is_empty());
     let _ = asset_action(&mut app, EditorAction::RefreshAssets);
     let models = asset_row(&mut app, "models");
+    click(&mut app, models);
+    assert!(app.world().resource::<EditorAssetCatalog>().current_folder.is_empty());
     click(&mut app, models);
     wait(&mut app, |world| assets_ready(world) && world.resource::<EditorAssetCatalog>().current_folder == "models");
     let asset_pool = {
@@ -512,11 +572,14 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         "passed": true, "source": "production-project-directory-buttons-asset-reveal-document-io-and-ReadbackComplete",
         "os_input_verified": false, "asset_folder": "models", "asset_selection": selected,
         "project_source": "src/zzz-last.rs", "source_unchanged": true,
-        "chinese_labels": ["工程"], "scope_switch_buttons": false, "asset_root_up_returns_project": true,
+        "chinese_labels": ["文件"], "scope_switch_buttons": false, "asset_root_up_returns_project": true,
+        "click_options": ["双击打开", "单击打开", "双击进入", "单击进入"],
+        "default_click_options": ["双击打开", "双击进入"], "click_options_are_independent": true,
+        "fixed_wheel_one_detent_logical_pixels": {"100%": fixed_wheel_steps[0], "200%": fixed_wheel_steps[1]},
         "reference_reveal_uses_original_scan": true, "source_center_full_height": true,
         "hidden_entries": ["target", ".git", ".trash"],
         "pagination_controls": false, "project_directory_entries": 194, "asset_directory_entries": 193,
-        "project_root_context_menu": true, "project_only_favorite_hidden": true, "project_action_buttons": false,
+        "project_root_context_menu": true, "project_action_buttons": false,
         "project_last_file_opened": true, "asset_last_file_selected": true,
         "thumbnail_last_file_visible": true, "deep_reference_reveal_visible": true,
         "project_row_pool": file_pool, "asset_row_pool": asset_pool,

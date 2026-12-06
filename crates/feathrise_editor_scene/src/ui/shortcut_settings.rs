@@ -11,6 +11,7 @@ use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_core::EditorShortcutConflict;
 use feathrise_editor_core::EditorKeyBindings;
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::localization::EditorLocale;
 
 use super::editor_settings::components::ShortcutNoticeCard;
@@ -221,6 +222,7 @@ fn binding_label(locale: EditorLocale, binding: &str) -> String {
 
 pub(crate) fn scroll_shortcut_settings(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     editor: Res<SceneEditorState>,
     state: Res<SceneEditorSettingsState>,
     mut was_open: Local<bool>,
@@ -238,6 +240,7 @@ pub(crate) fn scroll_shortcut_settings(
             MouseScrollUnit::Pixel => (lines, pixels + event.y),
         },
     );
+    let line_delta = editor_scroll_delta(settings.as_deref(), MouseScrollUnit::Line, lines, 24.0);
     let visible = editor.open && state.open && state.shortcuts;
     let reopened = visible && !*was_open;
     *was_open = visible;
@@ -255,11 +258,11 @@ pub(crate) fn scroll_shortcut_settings(
             ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
         let over_track = tracks.iter().any(|(bar, cursor)| bar.target == body && cursor.cursor_over());
         let amount = if cursor.cursor_over() || over_track {
-            lines * 24.0 + pixels * node.inverse_scale_factor()
+            line_delta - pixels * node.inverse_scale_factor()
         } else {
             0.0
         };
-        let wanted = (position.y - amount).clamp(0.0, maximum);
+        let wanted = (position.y + amount).clamp(0.0, maximum);
         if position.y != wanted {
             position.y = wanted;
         }

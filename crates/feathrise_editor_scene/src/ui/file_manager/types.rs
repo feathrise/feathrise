@@ -58,7 +58,7 @@ pub(crate) struct FileWindow {
     pub(super) history: Vec<FileLocation>,
     pub(crate) history_index: usize,
     pub(crate) first: usize,
-    pub(super) thumbnail_wheel: f32,
+    pub(super) wheel_row_remainder: f32,
     pub(crate) loading: bool,
     pub(super) partial: bool, // 当前请求已有确定的工程行，搜索尚未结束。
     pub(crate) error: Option<String>,
@@ -70,7 +70,7 @@ pub(crate) struct FileWindow {
     pub(super) force_refresh: bool,
     pub(super) refresh_after_scan: bool,
     pub(super) anchor: Option<usize>,
-    pub(super) last_click: Option<(PathBuf, f64)>,
+    pub(super) last_click: Option<crate::ui::file_activation::FileActivationClick<(usize, u64)>>,
 }
 
 impl FileWindow {
@@ -133,12 +133,23 @@ impl FileWindow {
         self.navigate_to(FileLocation::Directory(path), history);
     }
 
+    fn parent_directory(&self) -> Option<&Path> {
+        self.display_location().directory()?.parent().filter(|path| self.can_browse(path))
+    }
+
+    fn parent_is_drive_list(&self) -> bool {
+        self.is_project_picker() && self.display_location().directory().is_some_and(is_windows_drive_root)
+    }
+
+    pub(super) fn can_navigate_up(&self) -> bool {
+        self.parent_directory().is_some() || self.parent_is_drive_list()
+    }
+
     pub(super) fn navigate_up(&mut self) {
         // 路径切换尚未返回首批结果时，也能撤回到目标的父目录或盘符页。
-        let Some(path) = self.display_location().directory() else { return; };
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = self.parent_directory() {
             self.navigate(parent.to_path_buf(), true);
-        } else if self.is_project_picker() && is_windows_drive_root(path) {
+        } else if self.parent_is_drive_list() {
             self.navigate_to(FileLocation::Drives, true);
         }
     }
@@ -171,7 +182,7 @@ impl FileWindow {
             self.selection.clear();
             self.anchor = None;
         }
-        self.thumbnail_wheel = 0.;
+        self.wheel_row_remainder = 0.;
     }
 
     pub(super) fn rescan(&mut self) {
@@ -224,6 +235,19 @@ impl FileWindow {
 
     pub(super) fn clamp_list_first(&self, first: usize) -> usize {
         first.min(self.entries.len().saturating_sub(self.visible_capacity()))
+    }
+
+    pub(super) fn scroll_rows(&mut self, rows: f32, columns: usize, last_row: usize) {
+        // 列表与缩略图都只移动整行。保留分数步幅，抵达边界时丢弃向外的余量。
+        let delta = self.wheel_row_remainder + rows;
+        if !delta.is_finite() { return; }
+        let row = (self.first / columns).saturating_add_signed(delta as isize).min(last_row);
+        self.first = row * columns;
+        self.wheel_row_remainder = if (row == 0 && delta < 0.) || (row == last_row && delta > 0.) {
+            0.
+        } else {
+            delta.fract()
+        };
     }
 }
 
@@ -296,9 +320,10 @@ impl FileAction {
             (Self::NewUiLayout, false) => "界面布局（.rs）", (Self::NewUiLayout, true) => "UI Layout (.rs)",
             (Self::NewController, false) => "动画状态机", (Self::NewController, true) => "Animation state machine",
             (Self::Rename, false) => "重命名", (Self::Rename, true) => "Rename",
-            (Self::Back, _) => "←", (Self::Forward, _) => "→", (Self::Up, _) => "↑",
+            (Self::Back, _) => "←", (Self::Forward, _) => "→", (Self::Up, _) => crate::ui::asset_icons::PARENT_DIRECTORY_GLYPH,
             (Self::Refresh, false) => "刷新", (Self::Refresh, true) => "Refresh",
-            (Self::Minimize, _) => "—", (Self::Maximize, _) => "□", (Self::Close, _) => "×",
+            (Self::Minimize, _) => "—", (Self::Close, _) => "×",
+            (Self::Maximize, false) => "最大化 / 还原", (Self::Maximize, true) => "Maximize / Restore",
             (Self::Confirm, false) => "确认", (Self::Confirm, true) => "Confirm",
             (Self::Cancel, false) => "取消", (Self::Cancel, true) => "Cancel",
             (Self::ChooseClip, false) => "选择", (Self::ChooseClip, true) => "Select",

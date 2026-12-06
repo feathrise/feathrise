@@ -291,6 +291,11 @@ pub(super) fn sync_tooltip(
             copy.title = label;
             copy.fixed_key = None;
             copy.description = match **interruption {
+                feathrise_editor_core::ProjectLaunchInterruption::CanStopWaitingLaunch(_)
+                | feathrise_editor_core::ProjectLaunchInterruption::CanStopLaunch =>
+                    "取消本次工程启动，保留未保存的草稿和历史。",
+                feathrise_editor_core::ProjectLaunchInterruption::StoppingLaunch =>
+                    "正在等待本次工程启动及后台任务退出，未保存草稿和历史保留。",
                 feathrise_editor_core::ProjectLaunchInterruption::CanStopCompilation =>
                     "停止本次工程3D编译，保留当前视口模式、未保存草稿和历史。",
                 _ => "正在等待本次编译及后台任务退出，未保存草稿和历史保留。",

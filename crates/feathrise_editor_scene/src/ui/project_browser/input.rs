@@ -1,11 +1,12 @@
-//! 工程目录的文件动作；双击只发布文档意图，不把源码当作场景资产。
+//! 工程目录的选择与开启；文件只发布文档意图，不把源码当作场景资产。
 
 use super::{components::*, resources::{ProjectBrowserState, ProjectFileViewport}, types::*, window};
 use crate::{
-    asset_catalog::{EditorAssetCatalog, project_files::{EditorProjectFileCatalog, ProjectFileIdentity, ProjectFileNavigation}},
-    resources::*, ui::sidebars::SceneEditorSidebarState,
+    asset_catalog::{EditorAssetCatalog, project_files::{EditorProjectFileCatalog, ProjectFileNavigation}},
+    resources::*, ui::{asset_preview::OpenProjectDocument, file_activation::{FileActivationClick, opens_row}, sidebars::SceneEditorSidebarState},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
+use feathrise_editor_core::ProjectInputSettings;
 use feathrise_editor_ui::EditorButtonClick;
 
 #[derive(SystemParam)]
@@ -63,8 +64,9 @@ pub(super) fn files(
     rows: Query<(&EditorButtonClick, &ProjectFileRow), Changed<EditorButtonClick>>,
     time: Option<Res<Time<Real>>>,
     documents: Option<Res<crate::ui::asset_preview::DocumentState>>,
-    mut last_click: Local<Option<(ProjectFileIdentity, u64, u64, f64)>>,
-    mut open: Option<ResMut<Messages<crate::ui::asset_preview::OpenProjectDocument>>>,
+    settings: Option<Res<ProjectInputSettings>>,
+    mut last_click: Local<Option<FileActivationClick<(usize, u64, u64)>>>,
+    mut open: Option<ResMut<Messages<OpenProjectDocument>>>,
 ) {
     if state.view != ProjectBrowserView::ProjectFiles || !gate.available(&editor) {
         *last_click = None;
@@ -80,21 +82,31 @@ pub(super) fn files(
         catalog.navigate(navigation);
         *last_click = None;
     }
-    if catalog.is_loading() { return; } // 保留旧目录仅供阅读；新请求完成前不接受旧行的迟到释放。
+    if catalog.is_loading() { *last_click = None; return; } // 新请求完成前不接受旧行的迟到释放。
     let Some((_, scroll)) = scrolls.iter().find(|(source, _)| source.0 == ProjectBrowserView::ProjectFiles) else { return; };
     for (click, row) in &rows {
         if !click.is_clicked() || row.revision != catalog.applied_revision || !window::current(&viewport, row, scroll) { continue; }
         let Some(index) = row.entry_index else { continue; };
+        let Some(entry) = catalog.entries.get(index) else { continue; };
+        let activate = opens_row(&mut last_click, (index, catalog.applied_revision, viewport.revision),
+            time.as_ref().map(|time| time.elapsed_secs_f64()), entry.is_directory, settings.as_deref(), click.is_modified());
         assets.cancel_pending_reveal(); // 主动行选择拥有最新导航意图，不能被后台旧定位抢回。
-        let Some(identity) = catalog.select_entry(index) else { *last_click = None; continue; };
-        let now = time.as_ref().map_or(0., |time| time.elapsed_secs_f64());
-        let double = time.is_some() && last_click.as_ref().is_some_and(|(old, revision, window, seconds)|
-            old == &identity && *revision == catalog.applied_revision && *window == viewport.revision
-                && (0.0..=0.4).contains(&(now - seconds)));
-        *last_click = if double { None } else { Some((identity.clone(), catalog.applied_revision, viewport.revision, now)) };
-        if double && documents.is_some() && crate::asset_catalog::document_format(&identity.relative_path).is_some()
-            && let Some(open) = open.as_mut() {
-            open.write(crate::ui::asset_preview::OpenProjectDocument { identity });
-        }
+        let open = if documents.is_some() { open.as_deref_mut() } else { None };
+        select_project_entry(&mut catalog, index, activate, open);
+    }
+}
+
+/// 目录单击由固定栏保留物理行选择，明确开启才提交目录导航；文件仍可立即更新预览选择。
+pub(super) fn select_project_entry(
+    catalog: &mut EditorProjectFileCatalog,
+    index: usize,
+    activate: bool,
+    open: Option<&mut Messages<OpenProjectDocument>>,
+) {
+    if !activate && catalog.entries.get(index).is_some_and(|entry| entry.is_directory) { return; }
+    let Some(identity) = catalog.select_entry(index) else { return; };
+    if activate && crate::asset_catalog::document_format(&identity.relative_path).is_some()
+        && let Some(open) = open {
+        open.write(OpenProjectDocument { identity });
     }
 }

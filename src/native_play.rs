@@ -54,7 +54,7 @@ impl Plugin for NativePlayPlugin {
         .add_message::<SavedPlayFeedback>()
         .add_systems(
             Update,
-            (poll_play, code_apply::advance, preflight_play, request_play, request_exit)
+            (poll_play, code_apply::advance, preflight_play, request_play, poll_saved_launch_created, request_exit)
                 .chain()
                 .after(feathrise_editor_scene::standalone::SavedPlayDispatch),
         );
@@ -132,6 +132,9 @@ fn request_play(
     if let Some(active) = runtime.active.as_ref() {
         // 重复启动是明确停止当前自己拥有的构建/游戏，不积压第二份World或并行Cargo。
         active.control.cancel();
+        if status.preparing && runtime.launch_started.is_some() {
+            status.stopping_preparation = true;
+        }
         status.preparing = false;
         feedback.write(SavedPlayFeedback("正在停止本次工程运行，作者现场保留".into()));
         return;
@@ -184,6 +187,22 @@ fn request_play(
     ));
 }
 
+/// 普通启动有独立创建回执，代码采用的准备阶段不占用启动按钮的停止态。
+pub(crate) fn saved_launch_preparing(world: &World) -> bool {
+    world.get_resource::<NativePlayStatus>().is_some_and(|status| status.active && status.preparing)
+        && world.get_non_send::<NativePlayRuntime>().is_some_and(|runtime| runtime.launch_started.is_some())
+}
+
+#[cfg(test)]
+pub(crate) fn record_saved_launch_receipt_for_test(world: &mut World) -> mpsc::SyncSender<()> {
+    if world.get_non_send::<NativePlayRuntime>().is_none() {
+        world.insert_non_send(NativePlayRuntime::default());
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    world.non_send_mut::<NativePlayRuntime>().launch_started = Some(receiver);
+    sender
+}
+
 /// 顶栏不能借更换构建选项绕过未确认的子进程收口或已受理的退出。
 pub(crate) fn build_profile_blocker(world: &World) -> Option<String> {
     let runtime = world.get_non_send::<NativePlayRuntime>()?;
@@ -196,12 +215,18 @@ pub(crate) fn build_profile_blocker(world: &World) -> Option<String> {
     }
 }
 
-/// 普通启动与代码采用分别消费各自的真实创建回执；任何一次检查都只做非阻塞读取。
-fn receive_process_created(runtime: &mut NativePlayRuntime, status: &mut NativePlayStatus) {
+/// 先受理旧画面上的停止点击，再发布同一帧到达的普通启动回执；收口期间迟到回执只被排空。
+fn poll_saved_launch_created(
+    mut runtime: NonSendMut<NativePlayRuntime>,
+    mut status: ResMut<NativePlayStatus>,
+) {
     if runtime.launch_started.as_ref().is_some_and(|started| started.try_recv().is_ok()) {
         runtime.launch_started = None;
         status.preparing = false;
     }
+}
+
+fn receive_code_apply_created(runtime: &mut NativePlayRuntime, status: &mut NativePlayStatus) {
     // 只有实际创建并加入专属Job的游戏才确认应用；提前排队或构造命令不算生效。
     if runtime.code_apply_started.as_ref().is_some_and(|started| started.try_recv().is_ok()) {
         runtime.code_apply_started = None;
@@ -218,7 +243,7 @@ fn receive_process_created(runtime: &mut NativePlayRuntime, status: &mut NativeP
 
 /// 完成线程已经回收后再次排空回执，覆盖“首次 try_recv 为空、随后创建并快速退出”的竞态。
 fn complete_code_apply(runtime: &mut NativePlayRuntime, status: &mut NativePlayStatus) {
-    receive_process_created(runtime, status);
+    receive_code_apply_created(runtime, status);
     if let Some(token) = runtime.code_apply_active_token.take()
         && runtime.code_apply_status.as_ref().is_some_and(|apply| apply.token == token)
     {
@@ -240,14 +265,17 @@ fn poll_play(
     if runtime.exit_requested || runtime.active.as_ref().is_some_and(|active| active.control.is_cancelled()) {
         status.preparing = false;
     }
-    receive_process_created(&mut runtime, &mut status);
+    receive_code_apply_created(&mut runtime, &mut status);
     let Some(active) = runtime.active.as_ref() else {
         status.preparing = false;
         runtime.launch_started = None;
         return;
     };
     for message in active.progress_rx.try_iter().take(4) {
-        feedback.write(SavedPlayFeedback(message));
+        // 停止已受理后，迟到的编译或启动进度不能覆盖正在收口的提示。
+        if !status.stopping_preparation {
+            feedback.write(SavedPlayFeedback(message));
+        }
     }
     // 不在帧内等待线程、进程或管道；真正完成后join仅回收线程状态。
     if !active.handle.is_finished() {
@@ -276,6 +304,7 @@ fn poll_play(
     status.completed = status.completed.saturating_add(1);
     status.active = false;
     status.preparing = false;
+    status.stopping_preparation = false;
     status.last_exit_code = result.as_ref().ok().copied();
     status.last_result = Some(if joined {
         match &result {

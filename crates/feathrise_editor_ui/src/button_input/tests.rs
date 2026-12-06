@@ -99,6 +99,23 @@ fn only_original_button_release_emits_one_frame_click() {
 }
 
 #[test]
+fn click_keeps_modifier_when_released_before_mouse() {
+    let mut test = fixture();
+    test.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    test.frame(UiInteraction::Pressed, true, false);
+    test.app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+    test.frame(UiInteraction::Pressed, false, false);
+    test.frame(UiInteraction::Hovered, false, true);
+    let click = test.app.world().get::<EditorButtonClick>(test.button).unwrap();
+    assert!(click.is_clicked() && click.is_modified());
+
+    test.frame(UiInteraction::Pressed, true, false);
+    test.frame(UiInteraction::Hovered, false, true);
+    let click = test.app.world().get::<EditorButtonClick>(test.button).unwrap();
+    assert!(click.is_clicked() && !click.is_modified());
+}
+
+#[test]
 fn outside_release_and_press_elsewhere_do_not_activate_hovered_button() {
     let mut test = fixture();
     test.frame(UiInteraction::Pressed, true, false);

@@ -20,14 +20,6 @@ pub(crate) struct AssetCatalogFeedback {
     pub(crate) result: Result<(), String>,
 }
 
-/// 同一完整路径、目录修订和页内的两次按下才算双击；固定行池换内容不能误打开。
-pub(super) struct TimedAssetFileClick {
-    pub path: String,
-    pub revision: u64,
-    pub viewport_revision: u64,
-    pub seconds: f64,
-}
-
 pub(crate) use feathrise_editor_documents_model::types::DocumentFormat;
 
 /// 一个后台任务冻结的目录修订与完整目标，不能只靠文件名匹配。

@@ -82,8 +82,10 @@ impl Plugin for WorkbenchHostPagesPlugin {
                         crate::ui::editor_settings::handle_settings_input,
                         crate::ui::editor_settings::setup_snap_inputs,
                         crate::ui::editor_settings::setup_mesh_lod_inputs,
+                        crate::ui::editor_settings::setup_wheel_scroll_input,
                         crate::ui::editor_settings::handle_snap_inputs,
                         crate::ui::editor_settings::handle_mesh_lod_inputs,
+                        crate::ui::editor_settings::handle_wheel_scroll_input,
                         crate::ui::editor_settings::scroll_settings_body,
                         crate::ui::shortcut_settings::scroll_shortcut_settings,
                     )
@@ -96,6 +98,7 @@ impl Plugin for WorkbenchHostPagesPlugin {
                         crate::ui::editor_settings::sync_settings_panel,
                         crate::ui::editor_settings::sync_snap_inputs,
                         crate::ui::editor_settings::sync_mesh_lod_inputs,
+                        crate::ui::editor_settings::sync_wheel_scroll_input,
                         crate::ui::shortcut_settings::sync_shortcut_settings_panel,
                     )
                         .before(bevy::ui::UiSystems::Prepare),
@@ -110,6 +113,7 @@ impl Plugin for WorkbenchHostPagesPlugin {
                     super::settings_access::present
                         .after(crate::ui::editor_settings::sync_settings_panel)
                         .after(crate::ui::editor_settings::sync_mesh_lod_inputs)
+                        .after(crate::ui::editor_settings::sync_wheel_scroll_input)
                         .after(crate::ui::shortcut_settings::sync_shortcut_settings_panel)
                         .before(bevy::ui::UiSystems::Prepare),
                 );

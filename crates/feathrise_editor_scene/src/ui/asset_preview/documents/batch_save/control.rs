@@ -10,15 +10,17 @@ use super::super::{
 use super::{SaveAllDocuments, components::*, resources::DocumentBatchSaveState, types::*, worker};
 use crate::{
     resources::SceneEditorState,
+    ui::systems::EDITOR_SCROLL_LINE_HEIGHT,
     ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     prelude::*,
     tasks::IoTaskPool,
     text::EditableText,
     ui::RelativeCursorPosition,
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 
 pub(in super::super) fn request(
     state: &mut DocumentBatchSaveState,
@@ -244,6 +246,7 @@ pub(super) fn input(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     editor: Res<SceneEditorState>,
     gate: SearchGate,
     mut state: ResMut<DocumentBatchSaveState>,
@@ -255,16 +258,10 @@ pub(super) fn scroll(
     if state.wheel_owned {
         state.wheel_owned = false;
     }
+    let settings = settings.as_deref();
     let delta: f32 = wheels
         .read()
-        .map(|wheel| {
-            -wheel.y
-                * if wheel.unit == MouseScrollUnit::Line {
-                    27.0
-                } else {
-                    1.0
-                }
-        })
+        .map(|wheel| editor_scroll_delta(settings, wheel.unit, wheel.y, EDITOR_SCROLL_LINE_HEIGHT))
         .sum();
     if !state.shown || gate.blocked(&editor) {
         return;

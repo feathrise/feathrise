@@ -79,6 +79,24 @@ pub(super) fn press_preset_save(world: &mut World) -> bool {
     true
 }
 
+/// 暂停在显式保存或场景切换阶段，仍从真实请求入口排队并执行原派发检查。
+pub fn request_waiting_saved_play(world: &mut World, waiting_for_save: bool) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    world.init_resource::<super::StandaloneEditorMode>();
+    world.init_resource::<EditorAuthoringSession>();
+    world.init_resource::<SceneEditorState>();
+    {
+        let mut editor = world.resource_mut::<SceneEditorState>();
+        editor.save_requested = waiting_for_save;
+        editor.scene_transition_in_progress = !waiting_for_save;
+    }
+    world.run_system_once(|mut play: super::StandalonePlayRequest, mut editor: ResMut<SceneEditorState>| {
+        assert!(play.request(&mut editor));
+    }).unwrap();
+    world.run_system_once(super::systems::publish_saved_play).unwrap();
+}
+
 /// 安装权限独立于可变阶段资源；resource_scope暂时借出Fixture时，嵌套原动作仍属同一验收。
 #[derive(Resource)]
 struct FixtureInstalled;

@@ -7,7 +7,7 @@ use crate::components::{SceneEditorAssetList, SceneEditorAssetRow, SceneEditorAs
 use crate::resources::{EditorAssetCatalog, SceneEditorState};
 use crate::ui::theme as colors;
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
+use bevy::ui::{FocusPolicy, InteractionDisabled};
 use feathrise_scene_content::SceneAssetKind;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::AssetBrowserViewMode;
@@ -117,7 +117,8 @@ pub(crate) fn grid_layout(width: f32, count: usize) -> GridLayout {
 
 #[allow(clippy::type_complexity)]
 pub(super) fn sync_presentation(
-    settings: Res<EditorSettings>,
+    mut commands: Commands,
+    preferences: (Res<EditorSettings>, Option<Res<crate::ui::project_browser::ProjectBrowserState>>),
     locale: Option<Res<EditorLocale>>,
     catalog: Res<EditorAssetCatalog>,
     editor: Res<SceneEditorState>,
@@ -187,7 +188,10 @@ pub(super) fn sync_presentation(
     mut statuses: Query<(&ThumbnailStatus, &mut Text), Without<SceneEditorAssetRowText>>,
     mut buttons: Query<
         (
+            Entity,
+            Has<InteractionDisabled>,
             &UiInteraction,
+            &mut feathrise_editor_ui::EditorButtonClick,
             &mut BorderColor,
             &mut BackgroundColor,
         ),
@@ -197,6 +201,7 @@ pub(super) fn sync_presentation(
     if !editor.open {
         return;
     }
+    let (settings, browser) = preferences;
     let thumbnails = settings.asset_browser_view_mode == AssetBrowserViewMode::Thumbnails;
     let visible = catalog.entries.len();
     let Ok((mut pool, computed)) = pools.single_mut() else {
@@ -220,17 +225,28 @@ pub(super) fn sync_presentation(
     if pool.display != display {
         pool.display = display;
     }
-    for (interaction, mut border, mut background) in &mut buttons {
-        let target_border = BorderColor::all(if thumbnails || *interaction != UiInteraction::None {
+    // 普通目录沿用工程文件列表。工具行保留同一位置，进入资产目录后继续使用已保存的视图。
+    let available = browser.as_ref().is_none_or(|browser| browser.assets_visible());
+    for (entity, disabled, interaction, mut click, mut border, mut background) in &mut buttons {
+        if disabled == available {
+            if available {
+                commands.entity(entity).remove::<InteractionDisabled>();
+            } else {
+                commands.entity(entity).insert(InteractionDisabled);
+            }
+            click.invalidate();
+        }
+        let target_border = BorderColor::all(if available && (thumbnails || *interaction != UiInteraction::None) {
             colors::COPPER_BORDER
         } else {
             colors::COPPER_BORDER_WEAK
         });
-        let target_background = BackgroundColor(match (*interaction, thumbnails) {
-            (UiInteraction::Pressed, _) => colors::SELECT_BG_PRESSED,
-            (UiInteraction::Hovered, _) => colors::SELECT_BG_HOVER,
-            (UiInteraction::None, true) => colors::SELECT_BG,
-            (UiInteraction::None, false) => colors::BUTTON_DEV_SMALL_NORMAL,
+        let target_background = BackgroundColor(match (available, *interaction, thumbnails) {
+            (false, _, _) => colors::PANEL_BG,
+            (_, UiInteraction::Pressed, _) => colors::SELECT_BG_PRESSED,
+            (_, UiInteraction::Hovered, _) => colors::SELECT_BG_HOVER,
+            (_, UiInteraction::None, true) => colors::SELECT_BG,
+            (_, UiInteraction::None, false) => colors::BUTTON_DEV_SMALL_NORMAL,
         });
         if *border != target_border {
             *border = target_border;

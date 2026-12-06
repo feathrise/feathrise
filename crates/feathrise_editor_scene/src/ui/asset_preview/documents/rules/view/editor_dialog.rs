@@ -2,12 +2,14 @@
 use super::super::{DocumentState, Studio, Tab, shown_document};
 use super::{Field, Info, PanelBody, c, field_shown, show, table::FormHost};
 use crate::components::SceneEditorRoot;
+use crate::ui::systems::EDITOR_SCROLL_LINE_HEIGHT;
 use bevy::{
     input::mouse::MouseWheel,
     input_focus::{FocusCause, InputFocus, tab_navigation::TabGroup},
     prelude::*,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::UiInteraction;
 
 #[derive(Component)]
@@ -217,6 +219,7 @@ pub(super) fn sync(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     forms: Query<(&ComputedNode, &ChildOf), With<FormHost>>,
     mut bodies: Query<
         (
@@ -229,10 +232,10 @@ pub(super) fn scroll(
         With<DialogScroll>,
     >,
 ) {
+    let settings = settings.as_deref();
     let delta = wheels
         .read()
-        .filter(|wheel| wheel.y.is_finite())
-        .map(|wheel| crate::ui::systems::editor_scroll_delta(wheel.unit, wheel.y))
+        .map(|wheel| editor_scroll_delta(settings, wheel.unit, wheel.y, EDITOR_SCROLL_LINE_HEIGHT))
         .sum::<f32>();
     let (Ok((body, cursor, node, mut scroll, visible)), Ok((form, parent))) =
         (bodies.single_mut(), forms.single())

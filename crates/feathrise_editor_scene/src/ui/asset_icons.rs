@@ -1,10 +1,12 @@
-//! 场景树、固定文件栏和浮动文件窗口共用 GLB 的类型图标。
+//! 场景树、固定文件栏和浮动文件窗口共用文件类型和工具图标。
 
 use bevy::prelude::Color;
 use std::path::Path;
 
 pub(super) const GLB: &str = "icons/editor/tree_glb.png";
 pub(super) const MESH: &str = "icons/editor/tree_mesh.png";
+pub(super) const REFRESH: &str = "icons/editor/tool_refresh.png";
+pub(super) const PARENT_DIRECTORY_GLYPH: &str = "↑";
 
 pub(super) fn tint(icon: &str, fallback: Color) -> Color {
     // GLB 底色和字样已画在文件角标里，保留两者的对比度。

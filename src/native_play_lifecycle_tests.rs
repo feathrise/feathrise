@@ -55,7 +55,7 @@ fn app() -> (App, Entity, AuthorProof) {
         .init_resource::<StandaloneEditorMode>()
         .add_message::<RunSavedProject>()
         .add_message::<SavedPlayFeedback>()
-        .add_systems(Update, (poll_play, request_play).chain());
+        .add_systems(Update, (poll_play, request_play, poll_saved_launch_created).chain());
     app.world_mut()
         .resource_mut::<StandaloneEditorMode>()
         .set_external_play_active(true);
@@ -251,6 +251,7 @@ fn code_apply_needs_the_actual_spawn_notification_before_reporting_applied() {
     app.update();
     assert_eq!(code_apply_status(app.world()).unwrap().state, CodeApplyState::Applying);
     assert!(app.world().resource::<NativePlayStatus>().preparing);
+    assert!(!saved_launch_preparing(app.world()), "应用已构建版本单独消费创建回执");
     started.send(()).unwrap();
     app.update();
     assert_eq!(code_apply_status(app.world()).unwrap().state, CodeApplyState::Applied);
@@ -273,7 +274,7 @@ fn completion_drains_created_ack_arriving_after_the_first_poll_without_hiding_ex
         runtime.code_apply_active_token = Some(31);
         runtime.code_apply_status = Some(CodeApplyStatus { token: 31, state: CodeApplyState::Applying, error: None });
         let mut status = NativePlayStatus { preparing: true, active: true, ..default() };
-        receive_process_created(&mut runtime, &mut status);
+        receive_code_apply_created(&mut runtime, &mut status);
         assert_eq!(runtime.code_apply_status.as_ref().unwrap().state, CodeApplyState::Applying);
         assert!(status.preparing);
         // 确定性重现两次非阻塞检查之间的入队：首次为空，worker发送后真实join，再走生产完成分支。
@@ -371,27 +372,43 @@ fn ordinary_preparing_ends_only_after_actual_owned_job_creation_and_not_after_ga
 }
 
 #[test]
-fn cancelling_preparation_hides_loading_before_the_owned_worker_finishes() {
-    let (mut app, _, _) = app();
-    let (release, wait) = mpsc::sync_channel(1);
-    let (_, progress_rx) = mpsc::sync_channel(4);
-    let (result, result_rx) = mpsc::sync_channel(1);
-    let control = crate::build_process::BuildControl::default();
-    app.world_mut().non_send_mut::<NativePlayRuntime>().active = Some(resources::ActivePlay {
-        control: control.clone(), progress_rx, result_rx,
-        handle: thread::spawn(move || { let _ = wait.recv(); let _ = result.send(Err("自有准备已取消".into())); }),
-    });
-    app.world_mut().resource_mut::<NativePlayStatus>().preparing = true;
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        app.world_mut().write_message(RunSavedProject { profile: default(), scene_id: None, has_unsaved_changes: false, stop_only: true });
-        app.update();
-        assert!(control.is_cancelled());
-        assert!(!app.world().resource::<NativePlayStatus>().preparing);
-        assert!(app.world().resource::<NativePlayStatus>().active, "撤销动画不冒充工作线程已结束");
-    }));
-    let _ = release.try_send(());
-    wait_for_completion(&mut app, 1);
-    match outcome { Ok(()) => (), Err(panic) => std::panic::resume_unwind(panic) }
+fn cancelling_preparation_keeps_stopping_until_worker_completion_even_with_a_created_ack() {
+    for created_with_stop in [false, true] {
+        let (mut app, marker, proof) = app();
+        let (release, wait) = mpsc::sync_channel(1);
+        let (progress, progress_rx) = mpsc::sync_channel(4);
+        let (result, result_rx) = mpsc::sync_channel(1);
+        let control = crate::build_process::BuildControl::default();
+        let created = record_saved_launch_receipt_for_test(app.world_mut());
+        app.world_mut().non_send_mut::<NativePlayRuntime>().active = Some(resources::ActivePlay {
+            control: control.clone(), progress_rx, result_rx,
+            handle: thread::spawn(move || { let _ = wait.recv(); let _ = result.send(Err("自有准备已取消".into())); }),
+        });
+        app.world_mut().resource_mut::<NativePlayStatus>().preparing = true;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(saved_launch_preparing(app.world()));
+            if created_with_stop { created.send(()).unwrap(); }
+            app.world_mut().write_message(RunSavedProject { profile: default(), scene_id: None, has_unsaved_changes: false, stop_only: true });
+            app.update();
+            assert!(control.is_cancelled());
+            let status = app.world().resource::<NativePlayStatus>();
+            assert!(!status.preparing && status.active && status.stopping_preparation);
+            if !created_with_stop { created.send(()).unwrap(); }
+            let late_feedback = "丢弃停止后的旧启动进度";
+            progress.send(late_feedback.into()).unwrap();
+            app.update();
+            assert!(app.world().resource::<NativePlayStatus>().stopping_preparation, "迟到创建回执不结束停止态");
+            let mut feedback = MessageCursor::<SavedPlayFeedback>::default();
+            assert!(!feedback.read(app.world().resource::<Messages<SavedPlayFeedback>>()).any(|item| item.0 == late_feedback));
+        }));
+        let _ = release.try_send(());
+        wait_for_completion(&mut app, 1);
+        match outcome { Ok(()) => (), Err(panic) => std::panic::resume_unwind(panic) }
+        let status = app.world().resource::<NativePlayStatus>();
+        assert!(!status.active && !status.preparing && !status.stopping_preparation);
+        assert!(app.world().get::<SameAuthorWorld>(marker).is_some());
+        assert_eq!(app.world().resource::<AuthorProof>(), &proof);
+    }
 }
 
 #[test]

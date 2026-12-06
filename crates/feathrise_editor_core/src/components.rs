@@ -6,6 +6,10 @@ use bevy::prelude::*;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct ProjectLaunchButton;
 
+/// 同一个图标实体在启动和停止之间切换，顶栏只保留一份按钮。
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ProjectLaunchIcon;
+
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct ProjectLaunchLabel;
 

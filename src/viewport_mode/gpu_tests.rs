@@ -1,18 +1,15 @@
 //! 真实GPU检查模式按钮的固定布局及沿边忙碌动画；复用既有离屏读回，不打开用户工程。
 
 use feathrise_editor_ui::InteractionButton;
-use super::{components::*, ui, ViewportMode, ViewportModeState};
+use super::{compilation, components::*, resources::CompilationReturn, ui, ViewportMode, ViewportModeState};
 use crate::project_log::gpu_tests::{frame, screenshot};
 use bevy::{prelude::*, render::render_resource::{TextureFormat, TextureUsages}};
-use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchLabel, ProjectLaunchSettings};
+use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchIcon, ProjectLaunchInterruption, ProjectLaunchLabel, ProjectLaunchSettings};
 use feathrise_editor_scene::{standalone::{SavedPlayFeedback, embedded_snapshot::EmbeddedSnapshotState}, workbench::WorkbenchHeader};
 use std::time::Duration;
 
 #[derive(Resource)]
 struct TestFont(Handle<Font>);
-
-#[derive(Component)]
-struct LaunchGlyph;
 
 fn use_font(font: Res<TestFont>, mut labels: Query<&mut TextFont>) {
     for mut label in &mut labels { label.font = font.0.clone().into(); }
@@ -20,7 +17,7 @@ fn use_font(font: Res<TestFont>, mut labels: Query<&mut TextFont>) {
 
 fn geometry(app: &mut App) -> Vec<(Entity, Vec2, Vec2)> {
     let world = app.world_mut();
-    let mut nodes = world.query_filtered::<(Entity, &ComputedNode, &UiGlobalTransform), Or<(With<ModeButton>, With<ModeLabel>, With<ProjectLaunchButton>, With<ProjectLaunchLabel>, With<LaunchGlyph>)>>()
+    let mut nodes = world.query_filtered::<(Entity, &ComputedNode, &UiGlobalTransform), Or<(With<ModeButton>, With<ModeLabel>, With<ProjectLaunchButton>, With<ProjectLaunchLabel>, With<ProjectLaunchIcon>)>>()
         .iter(world).map(|(entity, node, transform)| (entity, node.size(), transform.translation)).collect::<Vec<_>>();
     nodes.sort_by_key(|node| node.0);
     nodes
@@ -48,6 +45,7 @@ fn busy_border_preserves_button_and_text_layout() {
         bevy::text::TextPlugin, bevy::ui::UiPlugin, bevy::ui_render::UiRenderPlugin,
         feathrise_editor_ui::EditorUiPlugin));
     app.init_resource::<ViewportModeState>().init_resource::<ProjectLaunchSettings>()
+        .init_resource::<ProjectLaunchInterruption>().init_resource::<CompilationReturn>()
         .init_resource::<crate::native_play::NativePlayStatus>()
         .init_resource::<crate::embedded_viewport::EmbeddedStatus>()
         .init_resource::<EmbeddedSnapshotState>().add_message::<SavedPlayFeedback>()
@@ -55,7 +53,7 @@ fn busy_border_preserves_button_and_text_layout() {
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::ZERO))
         .add_systems(Update, (ui::mount, ui::mount_launch, use_font, ui::present).chain()
             .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput))
-        .add_systems(PostUpdate, (ui::present_connection, ui::present_launch, super::busy_border::animate).chain()
+        .add_systems(PostUpdate, (ui::present_connection, compilation::present, super::busy_border::animate).chain()
             .before(bevy::ui::UiSystems::Prepare));
     let mut target = Image::new_target_texture(400, 64, TextureFormat::Rgba8UnormSrgb, None);
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -69,7 +67,8 @@ fn busy_border_preserves_button_and_text_layout() {
         justify_content: JustifyContent::Center, padding: UiRect::horizontal(px(5)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)), ..default() },
         BackgroundColor(feathrise_editor_ui::colors::BUTTON_DEV_SMALL_NORMAL), BorderColor::all(feathrise_editor_ui::colors::COPPER_BORDER_WEAK), ChildOf(header)))
         .with_children(|button| {
-            button.spawn((LaunchGlyph, Text::new("▶"), TextFont::from_font_size(12.0)));
+            button.spawn((ProjectLaunchIcon, Text::new("▶"), Node { width: px(12), ..default() },
+                TextColor::default(), TextFont::from_font_size(12.0)));
             button.spawn((ProjectLaunchLabel, Text::new("启动"), TextFont::from_font_size(12.0)));
         });
     app.finish(); app.cleanup();
@@ -79,12 +78,16 @@ fn busy_border_preserves_button_and_text_layout() {
     let initial = geometry(&mut app);
     assert_eq!(initial.len(), 7, "模式按钮/文字与启动按钮/图标/文字均应实际布局");
     let idle = screenshot(&mut app, &target, &output.join("saved.png"));
+    let _receipt = crate::native_play::record_saved_launch_receipt_for_test(app.world_mut());
     {
         let mut launch = app.world_mut().resource_mut::<crate::native_play::NativePlayStatus>();
         launch.active = true;
         launch.preparing = true;
     }
     for _ in 0..3 { frame(&mut app); }
+    let world = app.world_mut();
+    assert_eq!(world.query_filtered::<&Text, With<ProjectLaunchLabel>>().single(world).unwrap().as_str(), "停止");
+    assert_eq!(world.query_filtered::<&Text, With<ProjectLaunchIcon>>().single(world).unwrap().as_str(), "■");
     let launch_first = screenshot(&mut app, &target, &output.join("launch-busy-top.png"));
     assert_eq!(geometry(&mut app), initial, "启动准备亮段不能移动原按钮、图标、文字或相邻入口");
     let launch_border_size = {

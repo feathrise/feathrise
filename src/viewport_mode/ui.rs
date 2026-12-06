@@ -4,7 +4,7 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{RequestViewportMode, ViewportMode, ViewportModeState, components::*};
 use bevy::prelude::*;
-use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchLabel, ProjectLaunchSettings};
+use feathrise_editor_core::ProjectLaunchButton;
 use feathrise_editor_scene::{
     game_authoring::scene_api::{
         resources::SceneEditorState,
@@ -108,29 +108,22 @@ pub(super) fn mount_launch(
     }
 }
 
-pub(super) fn present_launch(
-    state: Res<ViewportModeState>,
-    launch: Option<Res<crate::native_play::NativePlayStatus>>,
-    mut borders: Query<&mut Node, With<LaunchStatus>>,
-) {
-    let busy = state.selected == ViewportMode::SavedWorld
-        && launch.is_some_and(|launch| launch.active && launch.preparing);
-    let display = if busy { Display::Flex } else { Display::None };
-    for mut node in &mut borders { if node.display != display { node.display = display; } }
-}
-
 #[cfg(test)]
 #[test]
 fn launch_caption_follows_both_selected_3d_sources() {
+    use feathrise_editor_core::{ProjectLaunchInterruption, ProjectLaunchLabel, ProjectLaunchSettings};
     use feathrise_editor_scene::standalone::SavedPlayFeedback;
     let mut app = App::new();
     app.init_resource::<ViewportModeState>()
         .init_resource::<super::ViewportModeAvailability>()
         .init_resource::<ProjectLaunchSettings>()
+        .init_resource::<ProjectLaunchInterruption>()
+        .init_resource::<super::resources::CompilationReturn>()
         .add_message::<RequestViewportMode>()
         .add_message::<super::ViewportModeChanged>()
         .add_message::<SavedPlayFeedback>()
-        .add_systems(Update, (super::systems::apply, present).chain());
+        .add_systems(Update, (super::systems::apply, present).chain())
+        .add_systems(PostUpdate, super::compilation::present);
     let label = app.world_mut().spawn((ProjectLaunchLabel, Text::new("启动"))).id();
     for &mode in ViewportMode::available().iter().rev() {
         let expected = if mode == ViewportMode::EmbeddedWorld { "预览" } else { "启动" };
@@ -162,10 +155,7 @@ pub(super) fn present(
         Option<Res<WorkbenchHostPageState>>,
     ),
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    launch: Res<ProjectLaunchSettings>,
-    interruption: Option<Res<feathrise_editor_core::ProjectLaunchInterruption>>,
-    mut statuses: Query<&mut Text, (With<ModeStatus>, Without<ProjectLaunchLabel>)>,
-    mut launch_labels: Query<&mut Text, (With<ProjectLaunchLabel>, Without<ModeStatus>, Without<ModeLabel>)>,
+    mut statuses: Query<&mut Text, With<ModeStatus>>,
     mut buttons: Query<(&ModeButton, &UiInteraction, &mut BorderColor, &mut BackgroundColor, &mut feathrise_editor_ui::ButtonColors)>,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
@@ -174,11 +164,6 @@ pub(super) fn present(
         if text.as_str() != status.as_ref() {
             **text = status.as_ref().to_owned();
         }
-    }
-    for mut text in &mut launch_labels {
-        let caption = interruption.as_ref().and_then(|phase|phase.action_label()).unwrap_or_else(||launch.action_label());
-        let caption = locale.editor_label(caption);
-        if text.as_str() != caption { **text = caption.into(); }
     }
     // GLB 只投影实际中央画布来源；运行按钮和地图仍沿用原工程模式。
     let (editor, workspace, media, host_page) = central_view;

@@ -49,6 +49,7 @@ fn layout_app() -> (App, Entity) {
     .add_systems(
         Update,
         (
+            setup_wheel_scroll_input,
             scroll_settings_body,
             sync_settings_panel,
             crate::ui::shortcut_settings::scroll_shortcut_settings,
@@ -230,16 +231,18 @@ fn settings_fit_48_chinese_window_scale_dpi_combinations_and_keep_fixed_actions(
 }
 
 #[test]
-fn settings_scene_keeps_original_actions_and_seven_sections_without_rebuilding() {
+fn settings_scene_keeps_original_actions_and_one_wheel_field_without_rebuilding() {
+    use feathrise_editor_ui::{NumericInputConfig, NumericInputScrubConfig, NumericInputValue, NumericValue};
     let (mut app, _) = layout_app();
     settle(&mut app);
+    let wheel_field = entity::<WheelScrollField>(&mut app);
     let world = app.world_mut();
     assert_eq!(
         world
             .query_filtered::<Entity, With<SettingsGroup>>()
             .iter(world)
             .count(),
-        8 // 七组游戏内偏好与独立宿主可用的 Blender 程序配置。
+        9 // 八组常规偏好与独立宿主可用的 Blender 程序配置。
     );
     let blender_group = world.query_filtered::<&Node, With<BlenderPathGroup>>().single(world).unwrap();
     assert_eq!(blender_group.display, Display::None); // 游戏内的宿主选择器缺席，模板分组不进入布局。
@@ -248,20 +251,26 @@ fn settings_scene_keeps_original_actions_and_seven_sections_without_rebuilding()
         .iter(world)
         .map(|button| button.0)
         .collect::<Vec<_>>();
-    assert_eq!(actions.len(), 51); // 包含两个只在宿主分组可见的 Blender 操作。
+    assert_eq!(actions.len(), 51); // 原有操作含两个 Blender 按钮。
+    let wheel_spec = world.get::<NumericInputConfig>(wheel_field).unwrap().0;
+    assert_eq!(wheel_spec.min, Some(NumericValue::F32(0.2)));
+    assert_eq!(wheel_spec.max, Some(NumericValue::F32(20.0)));
+    assert_eq!(world.get::<NumericInputValue>(wheel_field).unwrap().0, NumericValue::F32(1.0));
+    assert!(world.get::<NumericInputScrubConfig>(wheel_field).is_some());
     assert!(!world.query::<&Text>().iter(world).any(|text| {
         matches!(text.0.as_str(), "操作方式" | "第三人称" | "固定俯视")
     })); // 游戏相机配置不能重新混入作者设置。
     assert!(world.query::<&feathrise_editor_ui::context_help::ContextHelpButton>().iter(world).count() >= 7);
-    // 新增视口显示分组，吸附与布局两条分支的既有恢复动作继续保留。
-    for action in [
+    // 原有恢复动作各保留唯一按钮。
+    let required = [
         EditorSettingsAction::ResetSnapping,
         EditorSettingsAction::ResetLayout,
         EditorSettingsAction::ToggleTerrainBackfaces,
         EditorSettingsAction::SetAutoScale,
         EditorSettingsAction::RebindShortcut(EditorShortcutAction::AddObjectMenu),
         EditorSettingsAction::UnbindShortcut(EditorShortcutAction::AddObjectMenu),
-    ] {
+    ];
+    for action in required {
         assert_eq!(
             actions.iter().filter(|candidate| **candidate == action).count(),
             1

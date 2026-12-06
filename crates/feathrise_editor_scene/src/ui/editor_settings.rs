@@ -1,4 +1,4 @@
-//! 编辑器偏好设置：视口显示、缩放、配色、吸附与操作偏好、默认布局恢复，不接管作者数据。
+//! 编辑器设置模态：个人界面偏好、默认布局恢复及当前工程的滚轮步幅。
 
 use feathrise_editor_ui::UiInteraction;
 pub(super) mod components;
@@ -25,6 +25,8 @@ use feathrise_editor_core::sanitize_editor_ui_scale_auto_offset;
 use feathrise_editor_core::EditorColorTheme;
 use feathrise_editor_core::EditorLayoutPreferences;
 use feathrise_editor_core::EditorSettings;
+use feathrise_editor_core::ProjectInputSettings;
+use feathrise_editor_core::editor_scroll_delta;
 use feathrise_editor_core::effective_editor_ui_scale;
 use feathrise_editor_core::sanitize_editor_auto_ui_scale;
 use feathrise_editor_core::sanitize_editor_ui_scale;
@@ -46,6 +48,8 @@ mod snapping; // 三个公共数值框只改编辑器偏好，不进入场景作
 pub(crate) use snapping::{handle_snap_inputs, setup_snap_inputs, sync_snap_inputs};
 mod mesh_lod; // 全局简化精度独立于作者高级分层，关闭F12后继续保留。
 pub(crate) use mesh_lod::{handle_mesh_lod_inputs, setup_mesh_lod_inputs, sync_mesh_lod_inputs};
+mod wheel_scroll;
+pub(crate) use wheel_scroll::{WheelScrollField, handle_wheel_scroll_input, setup_wheel_scroll_input, sync_wheel_scroll_input};
 
 pub(super) fn settings_button(label: &str, action: EditorSettingsAction, width: f32) -> impl Scene {
     settings_button_with_height(label, action, width, 28.0)
@@ -105,7 +109,7 @@ pub(crate) fn handle_settings_input(
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mut state: ResMut<SceneEditorSettingsState>,
-    mut settings: ResMut<EditorSettings>,
+    (mut settings, project_input): (ResMut<EditorSettings>, Option<Res<ProjectInputSettings>>),
     mut layout: ResMut<SceneEditorLayoutState>,
     windows: Query<&Window>,
     buttons: Query<(&SceneEditorSettingsButton, &EditorButtonClick), Changed<EditorButtonClick>>,
@@ -117,8 +121,9 @@ pub(crate) fn handle_settings_input(
         (
             Option<&snapping::SnapField>,
             Option<&mesh_lod::MeshLodField>,
+            Has<WheelScrollField>,
         ),
-        Or<(With<snapping::SnapField>, With<mesh_lod::MeshLodField>)>,
+        Or<(With<snapping::SnapField>, With<mesh_lod::MeshLodField>, With<WheelScrollField>)>,
     >,
     mut feedback: (
         Option<Res<Messages<feathrise_editor_ui::NumericInputCommitted>>>,
@@ -174,7 +179,7 @@ pub(crate) fn handle_settings_input(
                 .is_some_and(|entity| numeric_fields.contains(entity))
             || numeric_canceled; // 公共控件先结束焦点；同帧Esc仍只取消数值，不能顺带关闭设置。
         if keyboard.just_pressed(KeyCode::Escape) && numeric_editing {
-            if let Some((entity, (snap, lod))) = scrub
+            if let Some((entity, (snap, lod, wheel))) = scrub
                 .as_ref()
                 .and_then(|scrub| scrub.entity)
                 .and_then(|entity| numeric_fields.get(entity).ok().map(|field| (entity, field)))
@@ -182,7 +187,8 @@ pub(crate) fn handle_settings_input(
             {
                 let value = snap
                     .map(|field| field.value(settings.editor_snapping.sanitized()))
-                    .or_else(|| lod.map(|field| field.value(settings.render.mesh_lod.sanitized())));
+                    .or_else(|| lod.map(|field| field.value(settings.render.mesh_lod.sanitized())))
+                    .or_else(|| wheel.then(|| wheel_scroll::current_value(project_input.as_deref())));
                 if let Some(value) = value {
                     values.write(feathrise_editor_ui::NumericInputSetValue {
                         entity,
@@ -190,7 +196,7 @@ pub(crate) fn handle_settings_input(
                         cancel_edit: true,
                     });
                 }
-            } // 左拖只在松手写偏好，因此Esc用原偏好取消公共捕获，不形成保存。
+            } // 左拖松手才提交，Esc 用已采用值取消公共捕获，避免形成保存。
             keyboard.clear();
             state.owns_mouse_this_frame = true;
             return;
@@ -621,6 +627,7 @@ pub(crate) fn sync_settings_panel(
 /// 只滚动设置正文；像素消息按实际UI/DPI换算，重开归顶但修改偏好不抢走位置。
 pub(crate) fn scroll_settings_body(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     editor: Res<SceneEditorState>,
     state: Res<SceneEditorSettingsState>,
     mut was_open: Local<bool>,
@@ -636,6 +643,7 @@ pub(crate) fn scroll_settings_body(
             MouseScrollUnit::Pixel => (lines, pixels + event.y),
         },
     );
+    let line_delta = editor_scroll_delta(settings.as_deref(), MouseScrollUnit::Line, lines, 24.0);
     let visible = editor.open && state.open && !state.shortcuts;
     let reopened = visible && !*was_open;
     *was_open = visible;
@@ -652,11 +660,11 @@ pub(crate) fn scroll_settings_body(
         let maximum =
             ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
         let delta = if cursor.cursor_over() {
-            lines * 24.0 + pixels * node.inverse_scale_factor()
+            line_delta - pixels * node.inverse_scale_factor()
         } else {
             0.0
         };
-        let wanted = (position.y - delta).clamp(0.0, maximum);
+        let wanted = (position.y + delta).clamp(0.0, maximum);
         if position.y != wanted {
             position.y = wanted;
         }

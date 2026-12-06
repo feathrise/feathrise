@@ -608,7 +608,8 @@ fn editor_settings_preset_selection_and_percentage_stay_visible() {
 
 fn scroll_app(inverse_scale: f32) -> (App, Entity) {
     let mut app = app();
-    app.add_message::<MouseWheel>()
+    app.init_resource::<ProjectInputSettings>()
+        .add_message::<MouseWheel>()
         .add_systems(Update, scroll_settings_body.after(handle_settings_input));
     app.world_mut()
         .resource_mut::<SceneEditorSettingsState>()
@@ -667,6 +668,59 @@ fn editor_settings_scroll_converts_pixels_with_ui_and_dpi_and_only_uses_hovered_
     assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 100.0);
     scroll_wheel(&mut app, 1000.0, MouseScrollUnit::Line);
     assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 0.0);
+    app.world_mut().resource_mut::<ProjectInputSettings>().wheel_scroll_multiplier = 2.0;
+    scroll_wheel(&mut app, -1.0, MouseScrollUnit::Line);
+    assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 48.0);
+    scroll_wheel(&mut app, -40.0, MouseScrollUnit::Pixel);
+    assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 58.0);
+}
+
+#[test]
+fn wheel_scroll_field_commits_only_to_the_open_project_and_keeps_its_value() {
+    use feathrise_editor_ui::{
+        ActiveNumericInput, NumericInputCommitOutcome, NumericInputCommitSource,
+        NumericInputCommitted, NumericInputDisabled, NumericInputSetValue, NumericInputValue, NumericValue,
+    };
+    let mut app = app();
+    app.init_resource::<ProjectInputSettings>()
+        .init_resource::<ActiveNumericInput>()
+        .add_message::<NumericInputCommitted>()
+        .add_message::<NumericInputSetValue>()
+        .add_systems(Update, (handle_wheel_scroll_input, sync_wheel_scroll_input).chain().after(handle_settings_input));
+    let field = app.world_mut().spawn((WheelScrollField, NumericInputValue(NumericValue::F32(1.0)))).id();
+    let commit = |app: &mut App, value, source, outcome| {
+        app.world_mut().write_message(NumericInputCommitted {
+            entity: field, value: NumericValue::F32(value), source, outcome, changed: true, edited: true,
+        });
+        app.update();
+    };
+    click(&mut app, EditorSettingsAction::Open);
+    assert!(app.world().get::<NumericInputDisabled>(field).is_none());
+    let personal = app.world().get_resource_ref::<EditorSettings>().unwrap().last_changed();
+    commit(&mut app, 2.75, NumericInputCommitSource::Text, NumericInputCommitOutcome::Accepted);
+    let settings = app.world().get_resource_ref::<ProjectInputSettings>().unwrap();
+    assert_eq!(settings.wheel_scroll_multiplier, 2.75);
+    let changed = settings.last_changed();
+    let values = app.world().resource::<Messages<NumericInputSetValue>>();
+    assert!(values.get_cursor().read(values)
+        .any(|message| message.entity == field && message.value == NumericValue::F32(2.75)));
+    commit(&mut app, 2.75, NumericInputCommitSource::Text, NumericInputCommitOutcome::Accepted);
+    commit(&mut app, 4.0, NumericInputCommitSource::Text, NumericInputCommitOutcome::Canceled);
+    assert_eq!(app.world().get_resource_ref::<ProjectInputSettings>().unwrap().last_changed(), changed);
+
+    commit(&mut app, 0.8, NumericInputCommitSource::Scrub, NumericInputCommitOutcome::Accepted);
+    assert_eq!(app.world().get_resource_ref::<EditorSettings>().unwrap().last_changed(), personal);
+    app.world_mut().resource_mut::<SceneEditorSettingsState>().shortcuts = true;
+    commit(&mut app, 8.0, NumericInputCommitSource::Scrub, NumericInputCommitOutcome::Accepted);
+    assert!(app.world().get::<NumericInputDisabled>(field).is_some());
+    app.world_mut().resource_mut::<SceneEditorSettingsState>().shortcuts = false;
+    app.update();
+    assert_eq!(app.world().resource::<ProjectInputSettings>().wheel_scroll_multiplier, 0.8);
+
+    app.world_mut().remove_resource::<ProjectInputSettings>();
+    commit(&mut app, 4.0, NumericInputCommitSource::Text, NumericInputCommitOutcome::Accepted);
+    assert!(app.world().get::<NumericInputDisabled>(field).is_some());
+    assert!(app.world().get_resource::<ProjectInputSettings>().is_none());
 }
 
 #[test]

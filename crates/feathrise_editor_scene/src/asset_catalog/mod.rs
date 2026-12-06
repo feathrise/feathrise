@@ -24,5 +24,5 @@ pub use reveal::request_asset_reveal;
 pub(crate) use reveal::request_asset_folder; // 任意预设引用与收藏只导航浏览器，不改作者内容。
 
 pub(crate) use systems::{
-    handle_asset_row_clicks, poll_asset_scan, request_initial_asset_scan, start_asset_scan,
+    activate_asset_entry, handle_asset_row_clicks, poll_asset_scan, request_initial_asset_scan, start_asset_scan,
 };

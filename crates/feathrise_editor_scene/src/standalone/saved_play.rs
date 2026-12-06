@@ -3,6 +3,17 @@
 use crate::{authoring, resources, ui};
 use bevy::prelude::*;
 
+/// 停止按钮只取消画面上那一次等待，正在执行的保存或场景切换由原任务继续。
+pub fn cancel_waiting_saved_play(world: &mut World, revision: u64) {
+    if let Some(mut mode) = world.get_resource_mut::<super::StandaloneEditorMode>()
+        && mode.pending_launch_revision() == Some(revision)
+    {
+        mode.cancel_waiting();
+        // 反馈在作者任务之后采用，避免同帧保存进度吞掉取消提示。
+        world.write_message(super::SavedPlayFeedback(super::resources::SAVED_PLAY_WAIT_CANCELLED.into()));
+    }
+}
+
 fn any<T: Resource>(world: &World, check: impl FnOnce(&T) -> bool) -> bool {
     world.get_resource::<T>().is_some_and(check)
 }

@@ -98,6 +98,8 @@ pub(crate) struct NativePlayStatus {
     pub active: bool,
     /// 已受理启动、尚未收到实际运行 EXE 的 Job 创建回执；游戏运行期间不再显示准备动画。
     pub preparing: bool,
+    /// 作者已请求停止普通启动，原 Job 和工作线程仍在收口。
+    pub(crate) stopping_preparation: bool,
     pub last_result: Option<Result<(), String>>,
     pub last_exit_code: Option<u32>,
 }

@@ -1158,6 +1158,7 @@ fn gpu_document_sidebar(
             .disable::<bevy::log::LogPlugin>(), // 多个离屏App共用测试进程，不能重复注册全局日志器。
     )
     .init_resource::<feathrise_editor_core::EditorSettings>()
+    .init_resource::<feathrise_editor_core::ProjectInputSettings>()
     .insert_resource(feathrise_editor_ui::EditorPalette::warm_copper()) // 既有截图夹具保留原版，主题夹具走正式设置桥。
     .init_resource::<crate::resources::SceneBrowserIndexState>()
     .init_resource::<crate::resources::EditorTextInputGuard>()
@@ -1208,6 +1209,8 @@ fn gpu_document_sidebar(
     }
     app.add_plugins((feathrise_editor_ui::EditorButtonInputPlugin,
         feathrise_editor_ui::EditorScrollbarPlugin, feathrise_editor_documents::DocumentsEditorPlugin));
+    // 文档安装分镜时间轴的消费端，离屏夹具为它注册与正式面板相同的消息。
+    app.add_message::<feathrise_editor_ui::animation_timeline::panel::PanelInput>();
     super::install(&mut app);
     if with_asset_navigation {
         crate::ui::project_browser::install_asset_view_for_tests(&mut app);
@@ -1538,12 +1541,20 @@ fn gpu_document_sidebar(
         frames(&mut app, 3);
         let selection = app.world().get::<EditableText>(source).unwrap()
             .editor.raw_selection().text_range();
-        for (unit, y) in [
-            (bevy::input::mouse::MouseScrollUnit::Line, -30.0),
-            (bevy::input::mouse::MouseScrollUnit::Pixel, -440.0),
-            (bevy::input::mouse::MouseScrollUnit::Pixel, 117.0),
-            (bevy::input::mouse::MouseScrollUnit::Pixel, -1_000_000.0),
+        use bevy::input::mouse::MouseScrollUnit::{Line, Pixel};
+        use feathrise_editor_core::ProjectInputSettings;
+        let original_multiplier = app.world().resource::<ProjectInputSettings>().wheel_scroll_multiplier;
+        // 原生文本偏移按物理像素记账，一档实际位移换回界面的逻辑像素比较。
+        for (unit, y, multiplier, logical_pixels) in [
+            (Line, -1.0, 1.0, Some(27.0)),
+            (Line, -1.0, 2.0, Some(54.0)),
+            (Line, -30.0, original_multiplier, None),
+            (Pixel, -440.0, original_multiplier, None),
+            (Pixel, 117.0, original_multiplier, None),
+            (Pixel, -1_000_000.0, original_multiplier, None),
         ] {
+            app.world_mut().resource_mut::<ProjectInputSettings>().wheel_scroll_multiplier = multiplier;
+            let before = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
             app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(source).unwrap()
                 .cursor_over = true;
             app.world_mut().write_message(bevy::input::mouse::MouseWheel {
@@ -1553,6 +1564,13 @@ fn gpu_document_sidebar(
             app.world_mut().run_system_once(crate::ui::systems::scroll_editor_side_panels).unwrap();
             let expected = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
             assert!(expected > 0.0, "滚轮必须真的改变原生文字视区");
+            if let Some(pixels) = logical_pixels {
+                let inverse_scale = app.world().get::<ComputedNode>(source).unwrap().inverse_scale_factor();
+                let advanced = (expected - before) * inverse_scale;
+                assert!((advanced - pixels).abs() < 0.1,
+                    "正文滚轮{}%应移动{pixels}逻辑像素，实际{advanced}", multiplier * 100.0);
+                println!("正文滚轮{}%一档 {advanced:.1} 逻辑像素", multiplier * 100.0);
+            }
             frames(&mut app, 6);
             let actual = app.world().get::<EditableText>(source).unwrap().viewport.offset.y;
             assert!((actual - expected).abs() < 1.0,

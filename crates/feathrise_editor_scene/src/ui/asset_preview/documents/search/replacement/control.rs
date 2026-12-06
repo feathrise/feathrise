@@ -21,12 +21,13 @@ use crate::{
     },
 };
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     input_focus::InputFocus,
     prelude::*,
     text::EditableText,
     ui::RelativeCursorPosition,
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 
 fn generate(
     state: &mut AssetReplaceState,
@@ -380,6 +381,7 @@ pub(super) fn input(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     editor: Res<SceneEditorState>,
     gate: SearchGate,
     state_search: Res<AssetSearchState>,
@@ -397,16 +399,10 @@ pub(super) fn scroll(
     if state.wheel_owned {
         state.wheel_owned = false;
     }
+    let settings = settings.as_deref();
     let delta: f32 = wheels
         .read()
-        .map(|event| {
-            -event.y
-                * if event.unit == MouseScrollUnit::Line {
-                    DIFF_HEIGHT * 3.0
-                } else {
-                    1.0
-                }
-        })
+        .map(|event| editor_scroll_delta(settings, event.unit, event.y, DIFF_HEIGHT * 3.0))
         .sum();
     if !state.preview_visible() || gate.blocked(&editor) {
         return;

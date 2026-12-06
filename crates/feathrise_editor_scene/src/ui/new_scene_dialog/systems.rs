@@ -1,14 +1,16 @@
 //! 场景资料反馈独立滚动；正文只保留名称和备注，无地形或LOD会话。
 
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use super::components::DialogFeedbackScroll;
 use crate::resources::SceneEditorState;
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 
 /// 反馈保留完整真实状态，长错误独立滚动；新反馈从顶部开始，不借用正文或LOD滚动位置。
 pub(super) fn scroll_feedback(
     editor: Res<SceneEditorState>,
+    input: Option<Res<ProjectInputSettings>>,
     mut previous: Local<Option<String>>,
     mut wheels: MessageReader<MouseWheel>,
     mut feedback: Query<
@@ -18,14 +20,7 @@ pub(super) fn scroll_feedback(
 ) {
     let delta: f32 = wheels
         .read()
-        .map(|wheel| {
-            -wheel.y
-                * if wheel.unit == MouseScrollUnit::Line {
-                    24.0
-                } else {
-                    1.0
-                }
-        })
+        .map(|wheel| editor_scroll_delta(input.as_deref(), wheel.unit, wheel.y, 24.0))
         .sum();
     if !editor.open || !editor.new_scene_dialog_open {
         *previous = None;

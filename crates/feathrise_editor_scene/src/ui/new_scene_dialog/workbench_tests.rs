@@ -3,6 +3,7 @@ use super::components::*;
 use super::*;
 use crate::components::{SceneEditorActionButton, NewSceneNotesText};
 use crate::types::{EditorAction, SceneEditTarget};
+use bevy::input::mouse::MouseScrollUnit;
 use feathrise_scene_content::SceneId;
 
 pub(super) fn entity<Marker: Component>(app: &mut App) -> Entity {
@@ -140,6 +141,7 @@ fn feedback_scroll_is_independent_bounded_and_does_not_replay_hidden_wheels() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_message::<MouseWheel>()
+        .insert_resource(ProjectInputSettings { wheel_scroll_multiplier: 2.0, ..default() })
         .insert_resource(SceneEditorState {
             open: true,
             new_scene_dialog_open: true,
@@ -191,6 +193,9 @@ fn feedback_scroll_is_independent_bounded_and_does_not_replay_hidden_wheels() {
         });
     };
     app.update();
+    wheel(&mut app, -1.0);
+    app.update();
+    assert_eq!(app.world().get::<ScrollPosition>(feedback).unwrap().y, 48.0);
     wheel(&mut app, -10.0);
     app.update();
     assert_eq!(app.world().get::<ScrollPosition>(feedback).unwrap().y, 60.0);
@@ -209,4 +214,8 @@ fn feedback_scroll_is_independent_bounded_and_does_not_replay_hidden_wheels() {
     app.update();
     app.update();
     assert_eq!(app.world().get::<ScrollPosition>(feedback).unwrap().y, 0.0);
+    app.world_mut().entity_mut(feedback).remove::<RelativeCursorPosition>();
+    wheel(&mut app, -1.0);
+    app.update();
+    assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 48.0);
 }

@@ -22,13 +22,21 @@ impl ProjectLaunchSettings {
 pub enum ProjectLaunchInterruption {
     #[default]
     None,
+    CanStopWaitingLaunch(u64),
+    CanStopLaunch,
+    StoppingLaunch,
     CanStopCompilation,
     StoppingCompilation,
 }
 
 impl ProjectLaunchInterruption {
     pub fn action_label(self) -> Option<&'static str> {
-        match self { Self::None => None, Self::CanStopCompilation => Some("停止编译"), Self::StoppingCompilation => Some("正在停止") }
+        match self {
+            Self::None => None,
+            Self::CanStopWaitingLaunch(_) | Self::CanStopLaunch => Some("停止"),
+            Self::CanStopCompilation => Some("停止编译"),
+            Self::StoppingLaunch | Self::StoppingCompilation => Some("正在停止"),
+        }
     }
 }
 

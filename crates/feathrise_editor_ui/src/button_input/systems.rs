@@ -69,11 +69,17 @@ fn visible(
     false // 非法深层或循环失败关闭，不给隐藏按钮补发动作。
 }
 
+fn modified(keyboard: Option<&ButtonInput<KeyCode>>) -> bool {
+    keyboard.is_some_and(|keys| [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft,
+        KeyCode::ShiftRight, KeyCode::AltLeft, KeyCode::AltRight].into_iter().any(|key| keys.pressed(key)))
+}
+
 pub fn update_editor_button_clicks(mut input: EditorButtonInput) {
     if let Some(entity) = input.capture.released.take()
         && let Ok((_, _, mut click, ..)) = input.buttons.get_mut(entity)
     {
         click.clicked = false;
+        click.modified = false;
     }
     if input.timeline_dock.as_ref().is_some_and(|pointer| pointer.owned_this_frame) {
         // 分隔条从按下到取消或释放整帧独占鼠标，不能把终点误当成普通按钮的按下。
@@ -95,6 +101,7 @@ pub fn update_editor_button_clicks(mut input: EditorButtonInput) {
     }
 
     if mouse.just_pressed(MouseButton::Left) {
+        let modified = modified(input.keyboard.as_deref());
         // 只在真实按下帧找顶层候选；其余帧仅读取唯一捕获实体。按在空白处后移入不会获权。
         input.capture.held = input
             .buttons
@@ -112,6 +119,7 @@ pub fn update_editor_button_clicks(mut input: EditorButtonInput) {
                     parent: parent.map(ChildOf::parent),
                     camera: camera.and_then(ComputedUiTargetCamera::get),
                     generation: click.generation,
+                    modified,
                 },
             );
     }
@@ -142,6 +150,8 @@ pub fn update_editor_button_clicks(mut input: EditorButtonInput) {
                 || (mouse.just_pressed(MouseButton::Left) && *interaction == UiInteraction::Pressed))
         {
             click.clicked = true;
+            // 文件行需要识别按住时参与的修饰键，即使先松键盘再松鼠标。
+            click.modified = captured.modified || modified(input.keyboard.as_deref());
             input.capture.released = Some(captured.entity);
         }
         input.capture.held = None;

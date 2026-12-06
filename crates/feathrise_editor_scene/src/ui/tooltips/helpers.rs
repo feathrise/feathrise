@@ -183,7 +183,7 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
             } // 同一图标随对象/元素模式回显真实操作及键位，不能让 W/E/R 的对象说明误导网格编辑。
         },
         TooltipAction::ViewportOptions => ("筛选与操作", "展开选择类别与复制、粘贴、删除等对象操作。", None, None),
-        TooltipAction::AssetThumbnails => ("缩略图", "在缩略图和列表视图间切换。", None, None),
+        TooltipAction::AssetThumbnails => ("缩略图", "在资产目录中可切换缩略图和列表视图。", None, None),
         TooltipAction::AssetSearch => (
             "内容搜索", "查找文件内容，或展开当前的资产引用结果。", None, Some("Ctrl+Shift+F"),
         ),

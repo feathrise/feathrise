@@ -270,9 +270,16 @@ pub(super) fn sync(world: &mut World) {
             background.0 = if focused { colors::SELECT_BG } else { colors::BUTTON_DEV_SMALL_NORMAL };
             border.set_if_neq(BorderColor::all(if focused { colors::COPPER_BORDER } else { colors::COPPER_BORDER_WEAK }));
         }
-        let mut buttons = world.query::<(Entity, &FileManagerButton, &mut Node)>();
-        let mut picker_buttons = Vec::new();
-        for (entity, button, mut node) in buttons.iter_mut(world) {
+        let mut icons = world.query::<(&FileWindowMaximizeIcon, &mut Node)>();
+        for (icon, mut node) in icons.iter_mut(world) {
+            // 点击和双击标题栏都更新同一个窗口状态，图标随实际状态投影。
+            let visible = state.active(icon.window).is_some_and(|window| window.maximized == icon.maximized);
+            let display = if visible { Display::Flex } else { Display::None };
+            if node.display != display { node.display = display; }
+        }
+        let mut buttons = world.query::<(Entity, &FileManagerButton, &mut Node, Has<InteractionDisabled>)>();
+        let mut enabled_updates = Vec::new();
+        for (entity, button, mut node, disabled) in buttons.iter_mut(world) {
             let show = match button.action {
                 FileAction::PreviousReferences => Some(review.is_some() && state.reference_page != 0),
                 FileAction::NextReferences => Some(review.as_ref().is_some_and(|plan| (state.reference_page + 1) * REFERENCE_PAGE < plan.documents.len())),
@@ -285,11 +292,15 @@ pub(super) fn sync(world: &mut World) {
                 let picker = button.window.and_then(|id| picker_labels.iter().find(|(window, _)| *window == id));
                 node.display = if picker.is_some() { Display::Flex } else { Display::None };
                 if button.action == FileAction::ChooseClip {
-                    picker_buttons.push((entity, picker.is_some_and(|(_, label)| label.is_some())));
+                    let enabled = picker.is_some_and(|(_, label)| label.is_some());
+                    if enabled == disabled { enabled_updates.push((entity, enabled)); }
                 }
+            } else if button.action == FileAction::Up {
+                let enabled = button.window.and_then(|id| state.active(id)).is_some_and(|window| window.can_navigate_up());
+                if enabled == disabled { enabled_updates.push((entity, enabled)); }
             }
         }
-        for (entity, enabled) in picker_buttons {
+        for (entity, enabled) in enabled_updates {
             if enabled { world.entity_mut(entity).remove::<InteractionDisabled>(); }
             else { world.entity_mut(entity).insert(InteractionDisabled); }
         }

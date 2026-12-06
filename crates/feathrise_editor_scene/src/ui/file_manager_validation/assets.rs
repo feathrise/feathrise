@@ -2,8 +2,8 @@
 
 use super::{
     FileAction, FileList, FileManagerState, FileResizeHandle, FileRow, Run, browser_rect,
-    button, click, drag, evidence, key, move_cursor, path_ready, raw_click, right_click,
-    select, visible, window_event,
+    button, click, drag, evidence, key, path_ready, raw_click, right_click,
+    select, visible, wheel::list_notch,
 };
 use crate::{
     components::{SceneEditorLayoutButton, SceneEditorPane},
@@ -23,7 +23,7 @@ use crate::{
     },
 };
 use bevy::{
-    input::{keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase},
+    input::keyboard::Key,
     input_focus::InputFocus, prelude::*, text::EditableText, window::Ime,
     ui_widgets::{Scrollbar, ScrollbarDragState, ScrollbarThumb},
 };
@@ -275,7 +275,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity) -> Resul
             Step::GridScrollDown => {
                 let columns = state.compact_grid.unwrap().columns;
                 if grid_first(world, id) != Some(columns) {
-                    if state.typed == 0 && wheel_grid(world, run, window, id, -1.) { state.typed = 1; }
+                    if state.typed == 0 && list_notch(world, run, window, id, -1.) { state.typed = 1; }
                     return Ok(false);
                 }
                 if visible(world, |row: &FileRow| row.window == id && row.slot == 0 && row.index == Some(columns)).is_none() {
@@ -723,15 +723,6 @@ fn grid_scrollbar(world: &mut World, id: u64) -> Option<(Entity, Entity)> {
     Some((track, thumb))
 }
 
-fn wheel_grid(world: &mut World, run: &mut Run, window: Entity, id: u64, y: f32) -> bool {
-    let Some(list) = visible(world, |list: &FileList| list.window == id) else { return false; };
-    let Some(transform) = world.get::<UiGlobalTransform>(list) else { return false; };
-    let position = transform.translation.as_dvec2();
-    run.pointer = Some(position);
-    move_cursor(world, window, position);
-    window_event(world, MouseWheel { unit: MouseScrollUnit::Line, x: 0., y, window, phase: TouchPhase::Moved });
-    true
-}
 pub(super) fn tool(world: &mut World, run: &mut Run, window: Entity, id: u64, action: BrowserAction) -> bool {
     let target = visible(world, |button: &BrowserButton| {
         button.window == id && button.action == action

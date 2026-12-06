@@ -88,7 +88,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Compl
             .after(feathrise_editor_core::SceneEditorSystemSet::Presentation)
             .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput))
         .add_systems(Update, profile_ui::present.after(ViewportModeInput))
-        .add_systems(PostUpdate, (ui::present_connection, ui::present_launch, compilation::present, busy_border::animate).chain()
+        .add_systems(PostUpdate, (ui::present_connection, compilation::present, busy_border::animate).chain()
             .in_set(feathrise_editor_ui::feedback::PanelStatusProjection)
             .before(bevy::ui::UiSystems::Prepare))
         .add_systems(

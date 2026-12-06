@@ -115,10 +115,12 @@ fn author_preferences_round_trip_without_any_game_fields() {
         "player_skill_cooldown",
         "auto_pickup",
         "minimap",
+        "wheel_scroll_multiplier",
+        "file_activation",
     ] {
         assert!(
             !json.contains(forbidden),
-            "作者配置不得含游戏字段 {forbidden}"
+            "个人偏好不得含游戏或工程字段 {forbidden}"
         );
     }
     let restored: EditorSettingsData = serde_json::from_str(&json).unwrap();
@@ -130,7 +132,7 @@ fn missing_and_bad_author_values_recover_independently() {
     assert!(!data.show_editor_fps);
     assert!(serde_json::to_value(&data).unwrap().get("blender_executable").is_none());
     assert_eq!(data.into_runtime(), EditorSettings::default());
-    let data: EditorSettingsData = serde_json::from_str(r#"{"ui_scale":0.1,"ui_scale_auto":true,"ui_scale_auto_offset":8.0,"color_theme":"future","asset_browser_view_mode":"future","layout":{"content_width":900,"inspector_width":-2},"snapping":{"translation_meters":0,"rotation_degrees":30}}"#).unwrap();
+    let data: EditorSettingsData = serde_json::from_str(r#"{"ui_scale":0.1,"ui_scale_auto":true,"ui_scale_auto_offset":8.0,"color_theme":"future","asset_browser_view_mode":"future","wheel_scroll_multiplier":2,"file_activation":{"single_click_files":true},"layout":{"content_width":900,"inspector_width":-2},"snapping":{"translation_meters":0,"rotation_degrees":30}}"#).unwrap();
     let restored = data.into_runtime();
     assert_eq!(restored.editor_ui_scale, MIN_EDITOR_UI_SCALE);
     assert_eq!(restored.editor_color_theme, EditorColorTheme::NeutralGray);

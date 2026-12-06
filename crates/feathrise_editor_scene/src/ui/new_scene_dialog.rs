@@ -1,5 +1,6 @@
 //! 场景资料模态仅编辑名称和备注；几何参数与LOD统一由所选网格属性负责。
 
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::{EditorTextScrollArea, UiInteraction};
 use crate::components::{
     NewSceneConfirmText, NewSceneDialog, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle, NewSceneNotesText,
@@ -8,7 +9,7 @@ use crate::components::{
 use crate::resources::{SceneCreationTask, SceneEditorState};
 use crate::types::EditorAction;
 use crate::ui::theme as colors;
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -50,6 +51,7 @@ pub(super) fn new_scene_dialog() -> impl Scene {
 /// 多行备注和独立错误反馈优先接管轮输入，正文保留底部操作的位置。
 pub(crate) fn scroll_new_scene_dialog_body(
     editor: Res<SceneEditorState>,
+    input: Option<Res<ProjectInputSettings>>,
     mut was_open: Local<bool>,
     mut wheels: MessageReader<MouseWheel>,
     feedback: Query<&RelativeCursorPosition, With<components::DialogFeedbackScroll>>,
@@ -65,14 +67,7 @@ pub(crate) fn scroll_new_scene_dialog_body(
     *was_open = visible;
     let delta: f32 = wheels
         .read()
-        .map(|wheel| {
-            -wheel.y
-                * if wheel.unit == MouseScrollUnit::Line {
-                    24.0
-                } else {
-                    1.0
-                }
-        })
+        .map(|wheel| editor_scroll_delta(input.as_deref(), wheel.unit, wheel.y, 24.0))
         .sum();
     if !visible {
         return;

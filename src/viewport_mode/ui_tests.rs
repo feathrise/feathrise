@@ -4,7 +4,7 @@ use super::{ViewportMode, ViewportModeState, components::{ConnectionBorderSegmen
 use bevy::prelude::*;
 use bevy::ecs::system::RunSystemOnce;
 use crate::embedded_viewport::EmbeddedStatus;
-use feathrise_editor_core::ProjectLaunchSettings;
+use feathrise_editor_core::{ProjectLaunchInterruption, ProjectLaunchSettings};
 use feathrise_editor_scene::standalone::{SavedPlayFeedback, embedded_snapshot::EmbeddedSnapshotState};
 use feathrise_editor_ui::feedback::{PanelStatusPhase, PanelStatusState};
 
@@ -158,11 +158,16 @@ fn launch_border_is_mounted_once_with_sixteen_segments_and_no_layout_slot() {
 fn launch_border_uses_preparing_state_and_stops_while_the_same_run_remains_active() {
     let (mut world, _, _) = fixture();
     world.resource_mut::<ViewportModeState>().selected = ViewportMode::SavedWorld;
+    world.init_resource::<ProjectLaunchInterruption>();
+    world.init_resource::<super::resources::CompilationReturn>();
     world.insert_resource(crate::native_play::NativePlayStatus { active: true, preparing: true, ..default() });
     let border = world.spawn((LaunchStatus, Node { position_type: PositionType::Absolute, ..default() },
         ComputedNode { size: Vec2::new(64.0, 26.0), inverse_scale_factor: 1.0, ..default() })).id();
     let segment = world.spawn((ConnectionBorderSegment(0), Node::default(), UiTransform::default(), ChildOf(border))).id();
-    world.run_system_once(super::ui::present_launch).unwrap();
+    super::compilation::present(&mut world);
+    assert_eq!(world.get::<Node>(border).unwrap().display, Display::None, "代码采用的准备状态不能替代普通启动回执槽");
+    let _receipt = crate::native_play::record_saved_launch_receipt_for_test(&mut world);
+    super::compilation::present(&mut world);
     assert_eq!(world.get::<Node>(border).unwrap().display, Display::Flex);
     world.run_system_once(super::busy_border::animate).unwrap();
     let first = world.get::<UiTransform>(segment).unwrap().translation;
@@ -170,12 +175,12 @@ fn launch_border_uses_preparing_state_and_stops_while_the_same_run_remains_activ
     world.run_system_once(super::busy_border::animate).unwrap();
     assert_ne!(world.get::<UiTransform>(segment).unwrap().translation, first);
     world.resource_mut::<crate::native_play::NativePlayStatus>().preparing = false;
-    world.run_system_once(super::ui::present_launch).unwrap();
+    super::compilation::present(&mut world);
     assert!(world.resource::<crate::native_play::NativePlayStatus>().active);
     assert_eq!(world.get::<Node>(border).unwrap().display, Display::None);
     world.resource_mut::<crate::native_play::NativePlayStatus>().preparing = true;
     world.resource_mut::<ViewportModeState>().selected = ViewportMode::EmbeddedWorld;
-    world.run_system_once(super::ui::present_launch).unwrap();
+    super::compilation::present(&mut world);
     assert_eq!(world.get::<Node>(border).unwrap().display, Display::None, "预览不借用普通启动的准备状态");
     assert!(world.resource::<Messages<SavedPlayFeedback>>().is_empty());
 }

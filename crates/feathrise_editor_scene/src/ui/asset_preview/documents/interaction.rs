@@ -6,14 +6,16 @@ use crate::resources::{
     SceneEditorSettingsState, SceneEditorState,
 };
 use crate::ui::sidebars::SceneEditorSidebarState;
+use crate::ui::systems::EDITOR_SCROLL_LINE_HEIGHT;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     input_focus::{FocusCause, InputFocus},
     prelude::*,
     text::EditableText,
     ui::RelativeCursorPosition,
 };
+use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 
 pub(super) fn actions(
     mut editor: ResMut<SceneEditorState>,
@@ -295,21 +297,17 @@ pub(super) fn actions(
 /// 预览正文滚轮先于资产外栏；源码文字仍由既有EditableText.viewport入口接管。
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
+    settings: Option<Res<ProjectInputSettings>>,
     mut state: ResMut<DocumentState>,
     mut areas: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         With<DocumentPreviewScroll>,
     >,
 ) {
+    let settings = settings.as_deref();
     let delta: f32 = wheels
         .read()
-        .map(|wheel| {
-            -wheel.y
-                * match wheel.unit {
-                    MouseScrollUnit::Line => 27.0,
-                    MouseScrollUnit::Pixel => 1.0,
-                }
-        })
+        .map(|wheel| editor_scroll_delta(settings, wheel.unit, wheel.y, EDITOR_SCROLL_LINE_HEIGHT))
         .sum();
     if state.wheel_owned {
         state.wheel_owned = false;
