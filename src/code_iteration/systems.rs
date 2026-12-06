@@ -1,7 +1,7 @@
 //! 编译完成值与明确采用意图的主线程协调；不读取源码、不等待后台工作或丢弃作者World。
 
 use super::{Event, resources::*, types::CodeIterationPhase as Phase, RequestApplyCode};
-use crate::{native_play::CodeApplyState, viewport_mode::{ViewportMode, ViewportModeState}};
+use crate::{native_play::CodeApplyState, viewport_mode::{AutoCompileOnSave, ViewportMode, ViewportModeState}};
 use bevy::{ecs::message::MessageCursor, prelude::*, window::WindowCloseRequested};
 use feathrise_editor_core::ProjectLaunchSettings;
 use std::{sync::{Arc, mpsc::TryRecvError}};
@@ -15,6 +15,7 @@ pub(super) fn sync_patch_context(world: &mut World) {
 
 pub(super) fn poll(
     launch: Res<ProjectLaunchSettings>,
+    auto_compile: Option<Res<AutoCompileOnSave>>,
     build_backend: Option<Res<crate::native_play::ProjectBuildBackend>>,
     features: Option<Res<crate::native_play::ProjectBuildFeatures>>,
     mut state: ResMut<super::CodeIterationState>,
@@ -23,10 +24,13 @@ pub(super) fn poll(
     // 稳定运行不借用整个作者状态的可变引用，避免每帧误标changed并触发代码UI重排。
     let selected_backend = build_backend.as_deref().copied().unwrap_or_default();
     let selected_features = features.as_deref().cloned().unwrap_or_default();
+    let auto_compile = auto_compile.is_some_and(|setting| setting.0);
     if runtime.lifecycle != BackendLifecycle::Running
-        && !super::lifecycle::advance(&mut runtime, &mut state, launch.profile, selected_backend, &selected_features) { return; }
-    let configuration_changed = runtime.backend.as_mut()
-        .is_some_and(|backend| backend.set_build_selection(selected_backend, &selected_features));
+        && !super::lifecycle::advance(&mut runtime, &mut state, launch.profile, selected_backend, &selected_features, auto_compile) { return; }
+    let configuration_changed = runtime.backend.as_mut().is_some_and(|backend| {
+        backend.set_auto_compile(auto_compile);
+        backend.set_build_selection(selected_backend, &selected_features)
+    });
     let profile_changed = runtime.profile != launch.profile;
     if profile_changed || configuration_changed {
         if let Some(backend) = runtime.backend.as_ref() { backend.set_profile(launch.profile); }
@@ -38,6 +42,17 @@ pub(super) fn poll(
         clear_diagnostics(&mut state);
     }
     let Some(backend) = runtime.backend.as_ref() else { return; };
+    let generation = backend.current_generation();
+    if !auto_compile && (state.generation != generation || state.phase == Phase::Waiting) {
+        // 关闭时不会收到新的 Waiting 回执，仍按源码代次撤掉过期候选和诊断。
+        state.generation = generation;
+        state.pending = None;
+        clear_diagnostics(&mut state);
+        if state.applying.is_none() {
+            state.phase = Phase::Watching;
+            state.status = "代码：保存源码后自动编译".into();
+        }
+    }
     for _ in 0..8 { // 完成邮箱与每帧消费均固定预算；完整诊断不在帧上解析。
         let event = match backend.try_recv() {
             Ok(event) => event,
@@ -54,7 +69,7 @@ pub(super) fn poll(
         let current = match &event {
             Event::Building { identity } | Event::Finished { identity, .. } => backend.is_current(identity),
             Event::Waiting { generation, backend_revision } => *generation == backend.current_generation()
-                && *backend_revision == backend.backend_revision(),
+                && *backend_revision == backend.backend_revision() && backend.can_schedule_auto_build(*generation),
             Event::Failed(_) => true,
         };
         adopt_event(&mut state, event, current);

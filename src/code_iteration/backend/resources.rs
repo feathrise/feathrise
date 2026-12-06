@@ -22,6 +22,8 @@ pub(super) struct Shared {
     /// 低位是 DX/Cargo，其余位记录构建工具和特性的切换历史。配置变化不额外排源码构建。
     pub build_backend: AtomicU64,
     pub stopped: AtomicBool,
+    /// 只有较新源码代次可以自动构建；关闭时用最大值拒绝排队，源码代次本身继续推进。
+    pub auto_build_after: AtomicU64,
     /// 只有监听与构建线程访问此一槽；运行中的构建占另一个固定槽，不因过期而提前归还。
     pub latest: Mutex<Option<BuildRequest>>,
     pub wake: Condvar,
@@ -31,6 +33,9 @@ pub(super) struct Shared {
 impl Shared {
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+    pub fn can_schedule_auto_build(&self, generation: u64) -> bool {
+        generation > self.auto_build_after.load(Ordering::Acquire)
     }
     pub fn profile(&self) -> ProjectBuildProfile {
         decode_profile(self.profile.load(Ordering::Acquire))
@@ -92,6 +97,7 @@ impl Backend {
     ) -> (Self, mpsc::Receiver<()>, mpsc::Receiver<()>) {
         let shared = Arc::new(Shared { control, generation: AtomicU64::new(1),
             profile: AtomicU8::new(encode_profile(profile)), build_backend: AtomicU64::new(0), stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(0),
             latest: Mutex::new(None), wake: Condvar::new(), output_scope: Arc::default() });
         let (_events, receiver) = mpsc::sync_channel(16);
         let (patch_sender, _patch_context) = mpsc::sync_channel(1);
@@ -117,8 +123,9 @@ impl Backend {
         logs: Option<ProjectLogChannel>,
         build_backend: ProjectBuildBackend,
         features: ProjectBuildFeatures,
+        auto_compile: bool,
     ) -> Self {
-        Self::spawn_started(project, target, profile, logs, WatchStart::BaselineOnly { generation: 1 }, build_backend, features)
+        Self::spawn_started(project, target, profile, logs, WatchStart::BaselineOnly { generation: 1 }, build_backend, features, auto_compile)
     }
 
     /// 调用方必须先确认旧实例 is_finished 并成功 finish；传入其停止后的最终代次。
@@ -130,14 +137,15 @@ impl Backend {
         previous_generation: u64,
         build_backend: ProjectBuildBackend,
         features: ProjectBuildFeatures,
+        auto_compile: bool,
     ) -> Result<Self, String> {
         let start = resumed_start(previous_generation)?;
-        Ok(Self::spawn_started(project, target, profile, logs, start, build_backend, features))
+        Ok(Self::spawn_started(project, target, profile, logs, start, build_backend, features, auto_compile))
     }
 
     fn spawn_started(
         project: Project, target: PathBuf, profile: ProjectBuildProfile, logs: Option<ProjectLogChannel>,
-        start: WatchStart, build_backend: ProjectBuildBackend, features: ProjectBuildFeatures,
+        start: WatchStart, build_backend: ProjectBuildBackend, features: ProjectBuildFeatures, auto_compile: bool,
     ) -> Self {
         let control = logs
             .map(|logs| {
@@ -153,6 +161,7 @@ impl Backend {
             profile: AtomicU8::new(encode_profile(profile)),
             build_backend: AtomicU64::new(revision),
             stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(if auto_compile { 0 } else { u64::MAX }),
             latest: Mutex::new(None),
             wake: Condvar::new(),
             output_scope: Arc::default(),
@@ -226,6 +235,16 @@ impl Backend {
 
     pub(crate) fn current_generation(&self) -> u64 {
         self.shared.generation()
+    }
+    pub(crate) fn set_auto_compile(&self, enabled: bool) {
+        let was_enabled = self.shared.auto_build_after.load(Ordering::Acquire) != u64::MAX;
+        if enabled == was_enabled { return; }
+        // 重新开启等待新的变更。旧等待请求也必须越过这条门，不能因快速关开而复活。
+        let after = if enabled { self.current_generation() } else { u64::MAX };
+        self.shared.auto_build_after.store(after, Ordering::Release);
+    }
+    pub(in crate::code_iteration) fn can_schedule_auto_build(&self, generation: u64) -> bool {
+        self.shared.can_schedule_auto_build(generation)
     }
     pub(crate) fn backend_revision(&self) -> u64 { self.shared.build_selection().1 }
     pub(crate) fn generation_is_current(&self, generation: u64, profile: ProjectBuildProfile) -> bool {
@@ -306,6 +325,7 @@ impl Backend {
         let shared = Arc::new(Shared {
             control, generation: AtomicU64::new(generation),
             profile: AtomicU8::new(encode_profile(profile)), build_backend: AtomicU64::new(0), stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(0),
             latest: Mutex::new(None), wake: Condvar::new(),
             output_scope: Arc::default(),
         });
@@ -368,6 +388,7 @@ mod tests {
             profile: AtomicU8::new(0),
             build_backend: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(0),
             latest: Mutex::new(None),
             wake: Condvar::new(),
             output_scope: Arc::default(),
@@ -399,6 +420,7 @@ mod tests {
         let shared = Arc::new(Shared {
             control: BuildControl::default(), generation: AtomicU64::new(start.generation()),
             profile: AtomicU8::new(0), build_backend: AtomicU64::new(0), stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(0),
             latest: Mutex::new(None), wake: Condvar::new(),
             output_scope: Arc::default(),
         });
@@ -460,6 +482,7 @@ mod tests {
         let shared = Shared {
             control: BuildControl::default(), generation: AtomicU64::new(u64::MAX),
             profile: AtomicU8::new(0), build_backend: AtomicU64::new(0), stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(0),
             latest: Mutex::new(None), wake: Condvar::new(),
             output_scope: Arc::default(),
         };
@@ -471,10 +494,33 @@ mod tests {
     }
 
     #[test]
+    fn auto_compile_toggle_rejects_old_requests_without_invalidating_export() {
+        let project = crate::code_iteration::tests::project();
+        let (backend, release) = Backend::held_for_test(&project, ProjectBuildProfile::Debug, 5, false);
+        let export_guard = backend.export_input_guard();
+        assert!(backend.can_schedule_auto_build(5));
+
+        backend.set_auto_compile(false);
+        assert!(!backend.can_schedule_auto_build(5));
+        assert!((export_guard.0)(), "切换个人偏好不改变导出的源码租约");
+
+        let paused = backend.shared.advance();
+        assert!(!backend.can_schedule_auto_build(paused));
+        assert!(!(export_guard.0)(), "暂停期间源码代次变化仍使导出租约过期");
+        backend.set_auto_compile(true);
+        assert!(!backend.can_schedule_auto_build(paused), "恢复不补编译暂停期间的保存");
+        let next = backend.shared.advance();
+        backend.set_auto_compile(true); // 同一偏好每帧同步，不能把门推过刚收到的源码事件。
+        assert!(backend.can_schedule_auto_build(next));
+        drop(release);
+    }
+
+    #[test]
     fn full_patch_mailbox_retries_none_invalidation_instead_of_marking_it_delivered() {
         let shared = Arc::new(Shared {
             control: BuildControl::default(), generation: AtomicU64::new(1),
             profile: AtomicU8::new(0), build_backend: AtomicU64::new(0), stopped: AtomicBool::new(false),
+            auto_build_after: AtomicU64::new(0),
             latest: Mutex::new(None), wake: Condvar::new(),
             output_scope: Arc::default(),
         });

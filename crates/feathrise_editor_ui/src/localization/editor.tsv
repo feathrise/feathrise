@@ -302,7 +302,7 @@ label.cancel	取消	Cancel
 help.manage-authoring-plugins-here-add-the-corresponding	这里只管理编辑器作者插件。工程运行能力仍需接入对应依赖；启停和移除保留作者数据。	Manage authoring plugins here. Add the corresponding dependencies for project runtime features. Disabling or removing a plugin preserves authoring data.
 label.draft	草稿	Draft
 label.code-diagnostics	代码诊断	Code Diagnostics
-label.no-build-diagnostics-saving-source-files-starts	还没有编译诊断。保存源码后将自动后台编译。	No build diagnostics. Saving source files starts a background build.
+label.no-build-diagnostics	还没有编译诊断。	No build diagnostics yet.
 help.select-a-diagnostic-location-to-jump-to	点击诊断位置在中央源码定位；完整输出可在日志中选择复制。	Select a diagnostic location to jump to it in the source editor. Copy the full output from the log.
 label.export-project.2	导出工程	Export Project
 label.export-directory	导出目录	Export Directory
@@ -931,6 +931,7 @@ viewport.project_3d.spaced	工程 3D	Project 3D
 toolbar.rebuild	重新编译	Rebuild
 toolbar.cargo	Cargo	Cargo
 toolbar.launch.building	正在构建工程…	Building project…
+toolbar.launch.auto_compile	自动编译	Auto-build
 toolbar.launch.features	特性	Features
 toolbar.launch.features.apply	应用	Apply
 toolbar.launch.features.loading	正在读取特性…	Loading project features…
@@ -1017,6 +1018,7 @@ label.code-build	代码编译	Code Build
 label.project-export	工程导出	Project Export
 label.code	代码	Code
 label.saving-code-starts-a-build	保存代码后自动编译	Saving code starts a build
+label.auto-compile-on-save-off	保存后自动编译已关闭	Auto-build on save is off
 label.waiting-for-code-build	等待代码编译	Waiting for Code Build
 label.building-code	代码编译中	Building Code
 label.code-build-or-apply-failed	代码构建或应用失败	Code Build or Apply Failed
@@ -1444,6 +1446,7 @@ project.build.stopping.keep	正在停止编译；后台任务退出后保留工�
 project.build.stopping	正在停止工程3D编译并确认后台任务退出；作者文档和历史保留	Stopping the Project 3D build and waiting for the background task to exit. Documents and history are kept.
 project.build.stopped	工程3D编译已停止；点击“预览”可重试	Project 3D build stopped. Select Preview to retry.
 code.status.watching	代码：保存源码后自动编译	Code builds automatically when you save source files.
+code.status.auto_compile_off	代码：保存后自动编译已关闭	Auto-build on save is off.
 code.status.watching_config	代码：{profile} / {backend}；保存源码后自动编译	Code: {profile} / {backend}. Saving source files starts a build.
 code.status.waiting_profile	代码：等待{profile}配置的最新版本	Code: Waiting for the latest {profile} build.
 code.status.service_stopped	代码：自动编译服务已停止，请重新打开工程；当前工程实例保留	Automatic builds stopped. Reopen the project to resume. The current project instance remains open.

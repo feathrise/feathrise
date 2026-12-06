@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::{Path, PathBuf}};
 
 mod driver;
+mod auto_compile;
 mod evidence;
 mod fixture;
 mod resources;
@@ -23,7 +24,7 @@ pub(super) fn close_drain_held(world: &World) -> bool {
 
 pub(super) fn install(app: &mut App, project: &crate::project::Project, target: &Path) {
     let Some(report) = std::env::var_os("FEATHRISE_CODE_ITERATION_REPORT").map(PathBuf::from) else { return; };
-    let owner = (|| -> Result<(), String> {
+    let owner = (|| -> Result<bool, String> {
         if !report.is_absolute() || report.exists() { return Err("代码迭代验收要求本轮未存在的绝对报告路径".into()); }
         if crate::embedded_viewport::validation::code_iteration_owner(&project.root)? != *project {
             return Err("代码迭代验收中性工程来源不一致".into());
@@ -38,25 +39,30 @@ pub(super) fn install(app: &mut App, project: &crate::project::Project, target: 
             .take(16 * 1024 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
         if bytes.len() > 16 * 1024 { return Err("代码迭代验收owner超过固定预算".into()); }
         let owner: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        // 仅当前独占工程可以使用事先登记的第二进程报告，重开阶段只核对菜单。
+        let reopening = auto_compile::selected() && owner["auto_compile_reopen_report"] == json!(report);
         if owner["schema"] != 1 || owner["purpose"] != PURPOSE
             || owner["project_id"] != project.id || owner["project_root"] != json!(project.root)
-            || owner["report"] != json!(report)
+            || (!reopening && owner["report"] != json!(report))
         { return Err("代码迭代验收owner与当前工程或报告不一致，未安装自动操作".into()); }
-        Ok(())
+        Ok(reopening)
     })();
-    if let Err(error) = owner {
-        eprintln!("FEATHRISE_CODE_ITERATION_VALIDATION_REFUSED {error}");
-        app.add_systems(Startup, |mut exit: MessageWriter<AppExit>| { exit.write(AppExit::error()); });
-        return;
-    }
+    let reopening = match owner {
+        Ok(reopening) => reopening,
+        Err(error) => {
+            eprintln!("FEATHRISE_CODE_ITERATION_VALIDATION_REFUSED {error}");
+            app.add_systems(Startup, |mut exit: MessageWriter<AppExit>| { exit.write(AppExit::error()); });
+            return;
+        }
+    };
     feathrise_editor_scene::standalone::embedded_validation::install(app);
-    if std::env::var_os("FEATHRISE_CODE_ITERATION_CLOSE_CANCEL")
+    if !auto_compile::selected() && std::env::var_os("FEATHRISE_CODE_ITERATION_CLOSE_CANCEL")
         .is_some_and(|value| value == "1")
     {
         app.init_resource::<close_cancel::CloseCancelCheck>();
     }
     println!("FEATHRISE_CODE_ITERATION_VALIDATION_START {}", json!({"project_id":project.id,
         "project_root":project.root,"report":report,"target":target}));
-    app.insert_resource(Plan::new(project.clone(), report, target.to_path_buf()))
+    app.insert_resource(Plan::new(project.clone(), report, target.to_path_buf(), reopening))
         .add_systems(Last, driver::drive);
 }

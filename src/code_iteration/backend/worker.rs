@@ -245,6 +245,9 @@ impl WatchProgress {
             return Ok(true); // 打开工程只建立基线，首个原生预览仍走既有启动流程。
         }
         self.baseline = true;
+        if !shared.can_schedule_auto_build(generation) {
+            return Ok(true); // 仍登记稳定的源码范围，供导出和已有版本的身份校验。
+        }
         let (build_backend, backend_revision) = shared.build_selection();
         let request = BuildRequest { generation, profile: shared.profile(), build_backend, backend_revision, source: snapshot };
         *shared.latest.lock().map_err(|_| "最新源码等待槽异常")? = Some(request);
@@ -414,7 +417,8 @@ pub(super) fn build(
         let Some(request) = request else {
             continue;
         };
-        if !shared.current_build(request.generation, request.profile, request.build_backend, request.backend_revision) {
+        if !shared.can_schedule_auto_build(request.generation)
+            || !shared.current_build(request.generation, request.profile, request.build_backend, request.backend_revision) {
             continue;
         }
         if let Ok(update) = feature_receiver.try_recv() {

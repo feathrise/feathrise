@@ -111,6 +111,62 @@ fn numeric_project(fixture: &Fixture, name: &str) -> crate::project::Project {
 }
 
 #[test]
+fn auto_compile_preference_is_local_to_the_project_and_restored_on_open() {
+    let fixture = Fixture::new();
+    let first = numeric_project(&fixture, "编译工程甲");
+    let second = numeric_project(&fixture, "编译工程乙");
+    let mut personal = fixture.store();
+    personal.editor.ui_scale = 1.25;
+    personal.save().unwrap();
+    let original = fs::read(fixture.file()).unwrap();
+    let path = first.context.editor_data.join("build.json");
+    let (store, error) = fixture.store().with_project(&first);
+    assert!(error.is_none());
+    assert!(!store.auto_compile_on_save());
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(store.editor.clone().into_runtime());
+    let completion = install(&mut app, store);
+    app.update();
+    assert!(!path.exists());
+
+    app.world_mut().resource_mut::<AutoCompileOnSave>().0 = true;
+    // 关闭直接捕获最后一次点击，复用个人偏好的后台写槽。
+    wait_host_save(&mut app);
+    completion.finish().unwrap();
+    assert!(load_auto_compile(&first).unwrap());
+    assert!(!load_auto_compile(&second).unwrap());
+    assert_eq!(fs::read(fixture.file()).unwrap(), original);
+    assert!(!first.root.join(".feathrise/launch.json").exists());
+    let (reopened, error) = fixture.store().with_project(&first);
+    assert!(error.is_none());
+    assert!(reopened.auto_compile_on_save());
+}
+
+#[test]
+fn invalid_or_replaced_project_build_preferences_are_preserved() {
+    let fixture = Fixture::new();
+    let project = numeric_project(&fixture, "编译设置冲突");
+    let (mut store, error) = fixture.store().with_project(&project);
+    assert!(error.is_none());
+    store.auto_compile_on_save = true;
+    store.save().unwrap();
+    let path = project.context.editor_data.join("build.json");
+    let malformed = b"{malformed";
+    fs::write(&path, malformed).unwrap();
+    store.auto_compile_on_save = false;
+    assert!(store.save().is_err());
+    assert_eq!(fs::read(&path).unwrap(), malformed);
+
+    let (mut reopened, error) = fixture.store().with_project(&project);
+    assert!(error.is_some());
+    assert!(!reopened.auto_compile_on_save());
+    reopened.auto_compile_on_save = true;
+    assert!(reopened.save().is_err());
+    assert_eq!(fs::read(&path).unwrap(), malformed);
+}
+
+#[test]
 fn numeric_speed_right_drag_saves_only_current_project_and_restores_rebuilt_fields() {
     use feathrise_editor_ui::*;
     use bevy::{camera::RenderTarget, ecs::message::MessageUpdateSystems,

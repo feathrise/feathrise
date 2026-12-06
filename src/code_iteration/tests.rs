@@ -5,7 +5,7 @@ use crate::compiler_diagnostics::{CompilerDiagnostic, DiagnosticLevel};
 use bevy::{ecs::system::RunSystemOnce, prelude::{App, World}};
 use std::{fs, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, Instant}};
 
-fn project() -> crate::project::Project {
+pub(super) fn project() -> crate::project::Project {
     let root = PathBuf::from("C:/code-iteration-state-fixture");
     crate::project::Project {
         id: "fixture-code".into(), name: "代码状态回归".into(), manifest: root.join("Cargo.toml"),
@@ -151,6 +151,7 @@ impl RecoveryFixture {
             default_profile(), control.clone(), source_gate, build_gate);
         let mut app = App::new();
         app.insert_resource(CodeIterationState::new(&project))
+            .insert_resource(crate::viewport_mode::AutoCompileOnSave(true))
             .init_resource::<feathrise_editor_core::ProjectLaunchSettings>()
             .init_resource::<crate::native_project_close::NativeProjectCloseState>()
             .add_message::<feathrise_editor_scene::standalone::SavedPlayFeedback>()

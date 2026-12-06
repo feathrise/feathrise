@@ -95,7 +95,8 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
         .insert_resource(display)
         .insert_resource(policy)
         .insert_resource(editor_settings)
-        // 自动编译在插件装配时即开始记录，第一条日志也要读取真实系统语言。
+        // 启动源码监听之前先采用当前工程的个人选择，第一条日志也使用真实系统语言。
+        .insert_resource(crate::viewport_mode::AutoCompileOnSave(author_preferences.auto_compile_on_save()))
         .insert_resource(feathrise_editor_ui::localization::EditorSystemLocale(self::preferences::system_locale()))
         .add_plugins(feathrise_editor_core::EditorSettingsPlugin);
 

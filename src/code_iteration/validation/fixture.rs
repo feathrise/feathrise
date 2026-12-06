@@ -1,6 +1,6 @@
 //! 独占创建本轮中性模板并安装实际相机组件取证；不接收或改写普通作者工程。
 
-use super::{OWNER_FILE, PURPOSE};
+use super::{OWNER_FILE, PURPOSE, auto_compile};
 use crate::{build_process::{self, BuildControl}, embedded_viewport::validation as embedded};
 use serde_json::{Value, json};
 use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
@@ -108,14 +108,25 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         "schema":1,"purpose":"ordinary-author-boundary-validation","work_root":work
     })).map_err(|error| error.to_string())?)?;
     let started = Instant::now();
+    let check_auto_compile = auto_compile::selected();
+    let function_hotpatch = !check_auto_compile && std::env::var_os("FEATHRISE_CODE_ITERATION_FUNCTION_HOTPATCH").is_some_and(|value| value == "1");
     let result = (|| -> Result<Value, String> {
         let repository = crate::project_template_root().canonicalize().map_err(|error| error.to_string())?;
-        let root = crate::project_template::create_with_control(&work.join("代码迭代自有工程"), "代码迭代自有工程", &repository, &BuildControl::default())?;
+        let name = crate::native_validation::fixture_project_name(if check_auto_compile { "代码编译开关验收" } else { "代码迭代自有工程" });
+        let root = crate::project_template::create_with_control(&work.join("代码迭代自有工程"), &name, &repository, &BuildControl::default())?;
         crate::native_validation::prepare_workspace_fixture(&root, "代码迭代自有工程")?;
-        install_probe(&root)?;
-        let function_hotpatch = std::env::var_os("FEATHRISE_CODE_ITERATION_FUNCTION_HOTPATCH").is_some_and(|value| value == "1");
-        configure_function_probe(&root, function_hotpatch)?;
         let project = embedded::code_iteration_owner(&root)?;
+        if check_auto_compile {
+            if crate::native_editor::preferences::load_auto_compile(&project)? {
+                return Err("新建自有工程的自动编译偏好应默认为关闭".into());
+            }
+            write_new(&root.join(auto_compile::SOURCE), auto_compile::SOURCE_INITIAL.as_bytes())?;
+        } else {
+            // 代码迭代和热补丁场景需要后续源码保存触发编译；仅为新的自有工程显式启用。
+            crate::native_editor::preferences::save_auto_compile(&project, true)?;
+            install_probe(&root)?;
+            configure_function_probe(&root, function_hotpatch)?;
+        }
         if function_hotpatch {
             crate::native_validation::seed_dx_launch_for_fixture(&project)?;
         }
@@ -124,9 +135,12 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         fs::create_dir(output.join("game")).map_err(|error| error.to_string())?;
         fs::create_dir(output.join("runtime")).map_err(|error| error.to_string())?;
         let child_report = output.join("editor-report.json");
+        let reopened_report = output.join("reopened-editor-report.json");
         write_new(&root.join(OWNER_FILE), &serde_json::to_vec_pretty(&json!({
             "schema":1,"purpose":PURPOSE,"project_id":project.id,"project_root":root,"report":child_report,
-            "fixture_source":"formal-empty-template+owned-neutral-author-fixture","source_probe":"actual FreeCamera component"
+            "auto_compile_reopen_report":check_auto_compile.then_some(&reopened_report),
+            "fixture_source":"formal-empty-template+owned-neutral-author-fixture",
+            "source_probe":if check_auto_compile { "owned native save events" } else { "actual FreeCamera component" }
         })).map_err(|error| error.to_string())?)?;
         let before = embedded::code_iteration_asset_hashes(&root)?;
         let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
@@ -140,24 +154,44 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
             .env_remove("NEW_EDITOR_GAME_SMOKE_DIR")
             .env_remove("FEATHRISE_WORKSPACE_SMOKE_DIR");
         crate::native_validation::isolate_author_command(&mut command, &output)?;
-        let process = build_process::run(&command, &BuildControl::default(), Some(Duration::from_secs(2400)), tail)?;
-        write_new(&output.join("process.log"), format!("{}\n{}", process.stdout, process.stderr).as_bytes())?;
-        let mut child: Value = serde_json::from_slice(&fs::read(&child_report)
-            .map_err(|error| format!("未生成代码迭代子报告：{error}；退出{}；{}", process.exit_code, process.stderr))?)
-            .map_err(|error| error.to_string())?;
+        let mut child = run_window(&command, &child_report, &output.join("process.log"), if check_auto_compile { 210 } else { 2400 })?;
+        child["function_hotpatch_selected"] = json!(function_hotpatch);
+        let saved_ok = if check_auto_compile {
+            let source = fs::read_to_string(root.join(auto_compile::SOURCE)).map_err(|error| error.to_string())?;
+            let enabled = crate::native_editor::preferences::load_auto_compile(&project)?;
+            child["retained_auto_compile_preference"] = json!(enabled);
+            child["saved_source_after_enabling"] = json!(source == auto_compile::SOURCE_ON);
+            if enabled && source == auto_compile::SOURCE_ON && child["passed"] == true {
+                // 等原窗口正常退出，再用同一工程与设置路径启动新进程，避免复用内存偏好。
+                command.env("FEATHRISE_CODE_ITERATION_REPORT", &reopened_report);
+                let reopened = run_window(&command, &reopened_report, &output.join("reopened-process.log"), 210)?;
+                let checked = reopened["passed"] == true
+                    && reopened["host_pid"] != child["host_pid"]
+                    && reopened["project_id"] == child["project_id"]
+                    && reopened["auto_compile"]["reopening"] == true
+                    && reopened["auto_compile"]["step"] == "Complete";
+                if !checked {
+                    child["error"] = json!(format!("重开窗口没有恢复当前工程的勾选状态：{}",
+                        reopened["error"].as_str().unwrap_or("进程或验收身份未核验")));
+                }
+                child["reopened_editor"] = reopened;
+                checked && fs::read_to_string(root.join(auto_compile::SOURCE)).map_err(|error| error.to_string())? == source
+            } else {
+                false
+            }
+        } else {
+            let controller = fs::read_to_string(root.join("src/controller.rs")).map_err(|error| error.to_string())?;
+            let note = fs::read_to_string(root.join("src/author_notes.rs")).map_err(|error| error.to_string())?;
+            child["saved_source_is_36"] = json!(controller.contains("const CODE_ITERATION_WALK_SPEED: f32 = 36.0;"));
+            child["saved_live_step_is_3"] = json!(controller.contains("fn live_step() -> f32 { 3.0 }"));
+            child["unsaved_note_disk_unchanged"] = json!(note == "// 作者文本草稿：基线\n");
+            (if function_hotpatch { child["saved_live_step_is_3"] == true } else { child["saved_source_is_36"] == true })
+                && child["unsaved_note_disk_unchanged"] == true
+        };
         let after = embedded::code_iteration_asset_hashes(&root)?;
-        let controller = fs::read_to_string(root.join("src/controller.rs")).map_err(|error| error.to_string())?;
-        let note = fs::read_to_string(root.join("src/author_notes.rs")).map_err(|error| error.to_string())?;
-        child["process_exit"] = json!(process.exit_code);
         child["all_author_asset_bytes_preserved"] = json!(before == after);
         child["asset_files_checked"] = json!(before.len());
-        child["saved_source_is_36"] = json!(controller.contains("const CODE_ITERATION_WALK_SPEED: f32 = 36.0;"));
-        child["function_hotpatch_selected"] = json!(function_hotpatch);
-        child["saved_live_step_is_3"] = json!(controller.contains("fn live_step() -> f32 { 3.0 }"));
-        child["unsaved_note_disk_unchanged"] = json!(note == "// 作者文本草稿：基线\n");
-        if process.exit_code != 0 || before != after
-            || (if function_hotpatch { child["saved_live_step_is_3"] != true } else { child["saved_source_is_36"] != true })
-            || child["unsaved_note_disk_unchanged"] != true { child["passed"] = json!(false); }
+        if before != after || !saved_ok { child["passed"] = json!(false); }
         write_new(&output.join("verified-editor-report.json"), &serde_json::to_vec_pretty(&child).map_err(|error| error.to_string())?)?;
         if child["passed"] != true {
             // 完整阶段和源码探针已独占落盘；命令行只给失败原因，避免把整份报告再次塞进日志尾部。
@@ -167,10 +201,21 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         }
         Ok(child)
     })();
-    write_new(&report, &serde_json::to_vec_pretty(&json!({"schema":1,"scope":if std::env::var_os("FEATHRISE_CODE_ITERATION_FUNCTION_HOTPATCH").is_some_and(|value| value == "1") {"owned-function-hotpatch-formal-preview"} else {"owned-code-iteration-first-stage"},
+    write_new(&report, &serde_json::to_vec_pretty(&json!({"schema":1,"scope":if check_auto_compile {"owned-auto-compile-toggle"} else if function_hotpatch {"owned-function-hotpatch-formal-preview"} else {"owned-code-iteration-first-stage"},
         "passed":result.is_ok(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.,"work":work,
         "result":result.as_ref().ok(),"error":result.as_ref().err()})).map_err(|error| error.to_string())?)?;
     result.map(|_| ())
+}
+
+fn run_window(command: &Command, report: &Path, log: &Path, timeout: u64) -> Result<Value, String> {
+    let process = build_process::run(command, &BuildControl::default(), Some(Duration::from_secs(timeout)), tail)?;
+    write_new(log, format!("{}\n{}", process.stdout, process.stderr).as_bytes())?;
+    let mut child: Value = serde_json::from_slice(&fs::read(report)
+        .map_err(|error| format!("未生成代码迭代子报告：{error}；退出{}；{}", process.exit_code, process.stderr))?)
+        .map_err(|error| error.to_string())?;
+    child["process_exit"] = json!(process.exit_code);
+    if process.exit_code != 0 { child["passed"] = json!(false); }
+    Ok(child)
 }
 
 fn tail(mut input: fs::File) -> Result<String, String> {

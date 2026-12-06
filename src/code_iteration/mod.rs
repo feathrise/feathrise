@@ -74,9 +74,11 @@ impl Plugin for CodeIterationPlugin {
         let logs = app.world().get_resource::<crate::project_log::ProjectLogChannel>().cloned();
         let build_backend = crate::native_play::ProjectBuildBackend::selected(app.world());
         let features = crate::native_play::ProjectBuildFeatures::selected(app.world());
+        let auto_compile = app.world().get_resource::<crate::viewport_mode::AutoCompileOnSave>()
+            .is_some_and(|setting| setting.0);
         app.insert_resource(CodeIterationState::new(&self.project))
             .insert_non_send(CodeIterationRuntime {
-                backend: Some(Backend::spawn(self.project.clone(), self.target.clone(), profile, logs.clone(), build_backend, features)),
+                backend: Some(Backend::spawn(self.project.clone(), self.target.clone(), profile, logs.clone(), build_backend, features, auto_compile)),
                 settings: BackendSettings { project: self.project.clone(), target: self.target.clone(), logs },
                 profile, lifecycle: BackendLifecycle::Running, last_generation: 1, failure: None,
             })

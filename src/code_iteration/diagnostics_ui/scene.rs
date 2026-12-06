@@ -39,7 +39,7 @@ pub(super) fn mount(mut commands: Commands, headers: Query<(Entity, Option<&Chil
                             // 状态只占一行；完整编译正文归原工程日志，不能挤占实际诊断列表。
                             Node { min_width: px(0), max_width: percent(100), height: px(20), min_height: px(20), max_height: px(20),
                                 flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
-                        body.spawn((DiagnosticsEmpty, label(&font, "还没有编译诊断。保存源码后将自动后台编译。", 12., c::TEXT_MUTED),
+                        body.spawn((DiagnosticsEmpty, label(&font, "还没有编译诊断。", 12., c::TEXT_MUTED),
                             Node { display: Display::None, ..default() }));
                         body.spawn(Node { min_width: px(0), min_height: px(0), flex_grow: 1., column_gap: px(3), ..default() })
                             .with_children(|row| {
