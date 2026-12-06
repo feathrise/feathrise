@@ -26,7 +26,7 @@ pub(super) fn spawn_fields(
                             fields,
                             face,
                             state,
-                            descriptor,
+                            tab,
                             "显示名称",
                             WaterPresetField::Label,
                         );
@@ -38,22 +38,7 @@ pub(super) fn spawn_fields(
                 face,
                 "基础水色",
                 "RGB 为 sRGB 水色，A 为透明度；四个分量均为 0～1。",
-                |body| {
-                    row(body, |fields| {
-                        for (label, component) in
-                            [("水色 R", 0), ("水色 G", 1), ("水色 B", 2), ("透明度 A", 3)]
-                        {
-                            field(
-                                fields,
-                                face,
-                                state,
-                                descriptor,
-                                label,
-                                WaterPresetField::BaseColor(component),
-                            );
-                        }
-                    });
-                },
+                |body| super::color_controls::spawn(body, face, state, tab),
             );
         }
         WaterSection::Waves => {
@@ -84,7 +69,7 @@ pub(super) fn spawn_fields(
                                 ("波速（m/s）", WaterPresetField::WaveSpeed(wave)),
                                 ("陡峭度", WaterPresetField::WaveSteepness(wave)),
                             ] {
-                                field(fields, face, state, descriptor, label, field_id);
+                                field(fields, face, state, tab, label, field_id);
                             }
                         });
                     },
@@ -95,7 +80,7 @@ pub(super) fn spawn_fields(
             readonly(
                 parent,
                 face,
-                "在右侧资产页选择 PNG/JPG/JPEG/KTX2 后明确采用；线性数据、Repeat 寻址与三线性过滤保持不变。仅浏览文件不修改草稿。",
+                "在「文件」页单击法线图片，再点「采用所选图片」绑定到当前层。支持 PNG、JPG、JPEG 和 KTX2，按线性数据平铺采样。",
             );
             for layer in 0..descriptor.micro_normals.len() {
                 group(
@@ -130,7 +115,7 @@ pub(super) fn spawn_fields(
                                 ),
                                 ("法线强度", WaterPresetField::NormalStrength(layer)),
                             ] {
-                                field(fields, face, state, descriptor, label, field_id);
+                                field(fields, face, state, tab, label, field_id);
                             }
                         });
                     },
@@ -149,7 +134,7 @@ pub(super) fn spawn_fields(
                             ("粗糙度", WaterPresetField::Roughness),
                             ("反射率", WaterPresetField::Reflectance),
                         ] {
-                            field(fields, face, state, descriptor, label, field_id);
+                            field(fields, face, state, tab, label, field_id);
                         }
                     });
                 },
@@ -165,7 +150,7 @@ pub(super) fn spawn_fields(
                             ("波谷压暗", WaterPresetField::TroughDarkening),
                             ("岸边衰减指数", WaterPresetField::ShoreWaveAttenuation),
                         ] {
-                            field(fields, face, state, descriptor, label, field_id);
+                            field(fields, face, state, tab, label, field_id);
                         }
                     });
                 },

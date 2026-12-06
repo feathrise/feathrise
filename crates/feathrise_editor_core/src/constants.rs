@@ -2,10 +2,10 @@
 
 /// 编辑器离屏样品渲染层；保留原编号，避免和共享环境或游戏私有层串画面。
 pub mod render_layers {
-    /// 右侧资产浏览器的 GLB/GLTF 预览模型、灯光和离屏相机共用层。
+    /// 公共三维资产视口的内容层，GLB、地表与静水样品按活动来源共用。
     pub const SCENE_EDITOR_ASSET_PREVIEW_LAYER: usize = 14;
 
-    /// 静水预设的独立 10m×50m 样品层，不显示当前场景或资产浏览器模型。
+    /// 旧版静水样品保留层号。现行水体预设通过公共资产层展示。
     pub const SCENE_EDITOR_WATER_PRESET_PREVIEW_LAYER: usize = 18;
 
     /// 资产缩略图串行烘焙层，仅当前生成静态图片的任务启用。

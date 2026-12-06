@@ -5,62 +5,43 @@ use feathrise_scene_content::WaterPresetDescriptor;
 use super::types::WaterPresetField;
 
 pub(super) fn field_value(descriptor: &WaterPresetDescriptor, field: WaterPresetField) -> String {
+    if field.accepts_text() { return descriptor.label.clone(); }
+    number(descriptor, field).unwrap_or_default().to_string()
+}
+
+pub(super) fn number(d: &WaterPresetDescriptor, field: WaterPresetField) -> Option<f32> {
+    use WaterPresetField::*;
+    Some(match field {
+        Label => return None,
+        BaseColor(i) => *d.base_color_srgba.get(i)?,
+        Roughness => d.perceptual_roughness,
+        Reflectance => d.reflectance,
+        TroughDarkening => d.trough_darkening,
+        ShoreWaveAttenuation => d.shore_wave_attenuation,
+        WaveDirection { wave, component } => *d.macro_waves.get(wave)?.direction.get(component)?,
+        WaveAmplitude(i) => d.macro_waves.get(i)?.amplitude_meters,
+        WaveWavelength(i) => d.macro_waves.get(i)?.wavelength_meters,
+        WaveSpeed(i) => d.macro_waves.get(i)?.speed_meters_per_second,
+        WaveSteepness(i) => d.macro_waves.get(i)?.steepness,
+        NormalTile(i) => d.micro_normals.get(i)?.tile_meters,
+        NormalVelocity { layer, component } => *d.micro_normals.get(layer)?.velocity_meters_per_second.get(component)?,
+        NormalStrength(i) => d.micro_normals.get(i)?.strength,
+    })
+}
+
+/// 表单校验和公共拖动控件使用同一物理范围。方向分量与滚动速度允许负数。
+pub(super) fn range(field: WaterPresetField) -> (f32, f32) {
+    use WaterPresetField::*;
     match field {
-        WaterPresetField::Label => descriptor.label.clone(),
-        WaterPresetField::BaseColor(component) => descriptor
-            .base_color_srgba
-            .get(component)
-            .copied()
-            .unwrap_or_default()
-            .to_string(),
-        WaterPresetField::Roughness => descriptor.perceptual_roughness.to_string(),
-        WaterPresetField::Reflectance => descriptor.reflectance.to_string(),
-        WaterPresetField::TroughDarkening => descriptor.trough_darkening.to_string(),
-        WaterPresetField::ShoreWaveAttenuation => descriptor.shore_wave_attenuation.to_string(),
-        WaterPresetField::WaveDirection { wave, component } => descriptor
-            .macro_waves
-            .get(wave)
-            .and_then(|wave| wave.direction.get(component))
-            .copied()
-            .unwrap_or_default()
-            .to_string(),
-        WaterPresetField::WaveAmplitude(wave) => descriptor
-            .macro_waves
-            .get(wave)
-            .map_or(0.0, |wave| wave.amplitude_meters)
-            .to_string(),
-        WaterPresetField::WaveWavelength(wave) => descriptor
-            .macro_waves
-            .get(wave)
-            .map_or(0.0, |wave| wave.wavelength_meters)
-            .to_string(),
-        WaterPresetField::WaveSpeed(wave) => descriptor
-            .macro_waves
-            .get(wave)
-            .map_or(0.0, |wave| wave.speed_meters_per_second)
-            .to_string(),
-        WaterPresetField::WaveSteepness(wave) => descriptor
-            .macro_waves
-            .get(wave)
-            .map_or(0.0, |wave| wave.steepness)
-            .to_string(),
-        WaterPresetField::NormalTile(layer) => descriptor
-            .micro_normals
-            .get(layer)
-            .map_or(0.0, |normal| normal.tile_meters)
-            .to_string(),
-        WaterPresetField::NormalVelocity { layer, component } => descriptor
-            .micro_normals
-            .get(layer)
-            .and_then(|normal| normal.velocity_meters_per_second.get(component))
-            .copied()
-            .unwrap_or_default()
-            .to_string(),
-        WaterPresetField::NormalStrength(layer) => descriptor
-            .micro_normals
-            .get(layer)
-            .map_or(0.0, |normal| normal.strength)
-            .to_string(),
+        BaseColor(_) | Roughness | Reflectance | TroughDarkening | WaveSteepness(_) => (0.0, 1.0),
+        ShoreWaveAttenuation => (0.1, 8.0),
+        WaveAmplitude(_) => (0.0, 10.0),
+        WaveWavelength(_) => (0.1, 100_000.0),
+        WaveSpeed(_) => (0.0, 1_000.0),
+        NormalTile(_) => (0.01, 100_000.0),
+        NormalStrength(_) => (0.0, 4.0),
+        NormalVelocity { .. } | WaveDirection { .. } => (f32::MIN, f32::MAX),
+        Label => unreachable!("名称由文字控件处理"),
     }
 }
 
@@ -82,23 +63,25 @@ pub(super) fn commit_field(
     if !number.is_finite() {
         return Err("水体参数必须是有限数".to_owned());
     }
+    let (min, max) = range(field);
+    if !(min..=max).contains(&number) { return Err("数值超出该字段允许范围".to_owned()); }
     match field {
-        WaterPresetField::BaseColor(component) if in_range(number, 0.0, 1.0) => {
+        WaterPresetField::BaseColor(component) => {
             *descriptor
                 .base_color_srgba
                 .get_mut(component)
                 .ok_or_else(|| "水色通道索引无效".to_owned())? = number;
         }
-        WaterPresetField::Roughness if in_range(number, 0.0, 1.0) => {
+        WaterPresetField::Roughness => {
             descriptor.perceptual_roughness = number;
         }
-        WaterPresetField::Reflectance if in_range(number, 0.0, 1.0) => {
+        WaterPresetField::Reflectance => {
             descriptor.reflectance = number;
         }
-        WaterPresetField::TroughDarkening if in_range(number, 0.0, 1.0) => {
+        WaterPresetField::TroughDarkening => {
             descriptor.trough_darkening = number;
         }
-        WaterPresetField::ShoreWaveAttenuation if in_range(number, 0.1, 8.0) => {
+        WaterPresetField::ShoreWaveAttenuation => {
             descriptor.shore_wave_attenuation = number;
         }
         WaterPresetField::WaveDirection { wave, component } => {
@@ -108,35 +91,35 @@ pub(super) fn commit_field(
                 .and_then(|wave| wave.direction.get_mut(component))
                 .ok_or_else(|| "宏观波方向索引无效".to_owned())? = number;
         }
-        WaterPresetField::WaveAmplitude(wave) if in_range(number, 0.0, 10.0) => {
+        WaterPresetField::WaveAmplitude(wave) => {
             descriptor
                 .macro_waves
                 .get_mut(wave)
                 .ok_or_else(|| "宏观波索引无效".to_owned())?
                 .amplitude_meters = number;
         }
-        WaterPresetField::WaveWavelength(wave) if in_range(number, 0.1, 100_000.0) => {
+        WaterPresetField::WaveWavelength(wave) => {
             descriptor
                 .macro_waves
                 .get_mut(wave)
                 .ok_or_else(|| "宏观波索引无效".to_owned())?
                 .wavelength_meters = number;
         }
-        WaterPresetField::WaveSpeed(wave) if in_range(number, 0.0, 1_000.0) => {
+        WaterPresetField::WaveSpeed(wave) => {
             descriptor
                 .macro_waves
                 .get_mut(wave)
                 .ok_or_else(|| "宏观波索引无效".to_owned())?
                 .speed_meters_per_second = number;
         }
-        WaterPresetField::WaveSteepness(wave) if in_range(number, 0.0, 1.0) => {
+        WaterPresetField::WaveSteepness(wave) => {
             descriptor
                 .macro_waves
                 .get_mut(wave)
                 .ok_or_else(|| "宏观波索引无效".to_owned())?
                 .steepness = number;
         }
-        WaterPresetField::NormalTile(layer) if in_range(number, 0.01, 100_000.0) => {
+        WaterPresetField::NormalTile(layer) => {
             descriptor
                 .micro_normals
                 .get_mut(layer)
@@ -150,7 +133,7 @@ pub(super) fn commit_field(
                 .and_then(|normal| normal.velocity_meters_per_second.get_mut(component))
                 .ok_or_else(|| "微法线速度索引无效".to_owned())? = number;
         }
-        WaterPresetField::NormalStrength(layer) if in_range(number, 0.0, 4.0) => {
+        WaterPresetField::NormalStrength(layer) => {
             descriptor
                 .micro_normals
                 .get_mut(layer)
@@ -158,13 +141,8 @@ pub(super) fn commit_field(
                 .strength = number;
         }
         WaterPresetField::Label => unreachable!(),
-        _ => return Err("数值超出该字段允许范围".to_owned()),
     }
     Ok(())
-}
-
-fn in_range(value: f32, min: f32, max: f32) -> bool {
-    (min..=max).contains(&value)
 }
 
 #[cfg(test)]
@@ -224,9 +202,10 @@ mod tests {
         let mut state = WaterPresetEditorState::default(); // 构造水体编辑会话。
         let id = state.open_draft(WaterDraft::new(WaterDraftMode::Create, descriptor())); // 使用已有有效描述符夹具。
         state.active_field = Some(WaterPresetField::Label); // 模拟名称已经聚焦。
-        let revision = state.ui_revision; // 打字必须保持实体树修订不变。
+        let revision = state.ui_revision; // 输入变化唤醒局部徽章与数值显示。
         let mut workspace = VegetationPresetEditorState::default(); // 设置水体为活动正文。
         workspace.active_tab = PresetWorkspaceTab::Water(id); // 使用真实稳定标签 ID。
+        let tree_revision = workspace.ui_revision;
         let mut app = App::new(); // 无渲染业务回归。
         app.insert_resource(state)
             .insert_resource(workspace)
@@ -241,7 +220,7 @@ mod tests {
         let entity = app
             .world_mut()
             .spawn((
-                WaterPresetButton(WaterPresetAction::Focus(WaterPresetField::Label)),
+                WaterPresetButton(WaterPresetAction::FocusName),
                 EditableText::new("碧波湖水"),
             ))
             .id(); // 官方文本持有完整中文。
@@ -251,7 +230,8 @@ mod tests {
         app.update(); // 同步一帧。
         let state = app.world().resource::<WaterPresetEditorState>(); // 检查生产状态。
         assert_eq!(state.input_buffer, "碧波湖水"); // 中文只进入字段缓冲。
-        assert_eq!(state.ui_revision, revision); // 不因输入重建官方编辑器。
+        assert!(state.ui_revision > revision);
+        assert_eq!(app.world().resource::<VegetationPresetEditorState>().ui_revision, tree_revision); // 字符更新不重建正文。
         assert_eq!(state.tabs[0].draft.descriptor.label, "湖"); // 显式提交前保持原草稿。
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(entity)); // 输入实体和焦点保持稳定。
         app.world_mut()
@@ -278,6 +258,7 @@ mod tests {
         let state = app.world().resource::<WaterPresetEditorState>(); // 检查旧会话保留的最新文字。
         assert_eq!(state.input_buffer, "最后确认字"); // 最新字必须在失焦返回前读回，而非沿用上一帧缓冲。
         assert_eq!(state.active_field, Some(WaterPresetField::Label)); // 其他输入域的Enter不能提交底层名称。
-        assert_eq!(state.ui_revision, revision); // 失焦同步不重建活动输入树。
+        assert!(state.ui_revision > revision);
+        assert_eq!(app.world().resource::<VegetationPresetEditorState>().ui_revision, tree_revision); // 字符更新不重建正文。
     } // 水体官方输入回归结束。
 }

@@ -41,6 +41,8 @@ pub use crate::ui::asset_preview::rigging_validation::install as install_rigging
 #[cfg(feature = "validation")]
 pub use crate::ui::asset_preview::project_browser_validation::install as install_project_browser_validation;
 #[cfg(feature = "validation")]
+pub use crate::ui::water_preset_editor::validation::{install as install_water_preset_validation, WATER_PRESET_VALIDATION};
+#[cfg(feature = "validation")]
 pub use crate::ui::vegetation_preset_editor::validation::{COPY_PRESET_VALIDATION, install as install_grass_preset_validation};
 #[cfg(feature = "validation")]
 pub use crate::ui::vegetation_layers::validation::{LAYER_PRESET_CHANGE_VALIDATION, install as install_vegetation_layer_change_validation};

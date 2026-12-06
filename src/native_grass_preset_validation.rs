@@ -18,6 +18,7 @@ const OWNER: &str = ".grass-preset-owner";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scenario {
+    Water,
     Grass,
     Mesh,
     Layer { batch: bool },
@@ -29,6 +30,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     let layer = matches!(scenario, Scenario::Layer { .. });
     let batch = scenario == (Scenario::Layer { batch: true });
     let name = fixture_project_name(match scenario {
+        Scenario::Water => "静水预设实时预览验收",
         Scenario::Grass => "草预设编辑验收",
         Scenario::Mesh => "模型预设编辑验收",
         Scenario::Layer { batch: false } => "植被图层换预设验收",
@@ -39,6 +41,36 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     fixture::prepare(&root, &name)?;
     author_tools::prepare(&root)?;
     let assets = root.join("assets");
+    fs::write(work.join(OWNER), name.as_bytes()).map_err(|e| e.to_string())?;
+    if scenario == Scenario::Water {
+        use feathrise_scene_content::{WaterPresetCatalogAsset, WATER_PRESET_CATALOG_ASSET_PATH};
+        // 初始水色和可辨识的风浪均来自本轮夹具。父进程在首窗退出后独立比对整个目录。
+        let mut expected: WaterPresetCatalogAsset = serde_json::from_str(include_str!(
+            "../crates/feathrise_editor_scene/tests/fixtures/water_presets.water_presets.json"
+        )).map_err(|e| e.to_string())?;
+        let pond = &mut expected.presets[0];
+        pond.label = "池塘".into();
+        pond.base_color_srgba = [0.055, 0.22, 0.20, 0.76];
+        pond.macro_waves[0].amplitude_meters = 0.07;
+        pond.macro_waves[0].wavelength_meters = 2.3;
+        pond.macro_waves[0].speed_meters_per_second = 0.65;
+        pond.macro_waves[1].amplitude_meters = 0.025;
+        pond.macro_waves[1].speed_meters_per_second = 0.4;
+        let path = assets.join(WATER_PRESET_CATALOG_ASSET_PATH);
+        fs::write(&path, serde_json::to_vec_pretty(&expected).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        run_window(work, &root, target, control, steps, false, scenario)?;
+        // 物理像素取整后轨道中点可略偏离 0.5，以已核对范围的实窗回执比对正式文件。
+        let green = steps.last().and_then(|step| step["receipt"]["green"].as_f64())
+            .filter(|v| (0.49..0.51).contains(v)).ok_or("水色滑杆没有产生中点回执")? as f32;
+        expected.presets[0].base_color_srgba[1] = green;
+        expected.presets[0].base_color_srgba[3] = 0.42;
+        let actual: WaterPresetCatalogAsset = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        if actual.presets != expected.presets || actual.schema_version != expected.schema_version {
+            return Err("保存后的完整水体目录与预期不符".into());
+        }
+        steps.push(json!({"stage":"water_preset_disk","passed":true,"alpha":actual.presets[0].base_color_srgba[3],"green":green}));
+        return run_window(work, &root, target, control, steps, true, scenario);
+    }
     let surface_fill = (scenario == Scenario::MaterialFill).then(|| material_fill::seed(&assets, work)).transpose()?;
     let catalog_path = assets.join(VEGETATION_PRESET_CATALOG_ASSET_PATH);
     let source = mesh.then(|| std::env::var_os("FEATHRISE_MESH_PRESET_FIXTURE_ASSETS")).flatten().map(PathBuf::from);
@@ -113,7 +145,6 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     fs::create_dir_all(catalog_path.parent().ok_or("夹具缺少目录")?).map_err(|e| e.to_string())?;
     let catalog_bytes = serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?;
     fs::write(&catalog_path, &catalog_bytes).map_err(|e| e.to_string())?;
-    fs::write(work.join(OWNER), name.as_bytes()).map_err(|e| e.to_string())?;
     if let Some(fixture) = surface_fill {
         run_window(work, &root, target, control, steps, false, scenario)?;
         material_fill::check_disk(&assets, &fixture, &catalog.presets[1].id, steps)?;
@@ -260,6 +291,7 @@ fn seed_usage_scene(assets: &Path) -> Result<(), String> {
 
 fn run_window(work: &Path, root: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>, reopen: bool, scenario: Scenario) -> Result<(), String> {
     let kind = match scenario {
+        Scenario::Water => "water",
         Scenario::Grass => "grass",
         Scenario::Mesh => "mesh",
         Scenario::Layer { .. } => "layer",
@@ -300,7 +332,9 @@ pub(crate) fn install(app: &mut bevy::prelude::App, project: &project::Project, 
     { return Err("预设窗口夹具的工程或隔离状态归属无效".into()); }
     app.insert_resource(bevy::winit::WinitSettings::continuous());
     let reopen = std::env::var(REOPEN).as_deref() == Ok("1");
-    if std::env::var(FILL_SCENARIO).as_deref() == Ok("1") {
+    if std::env::var(feathrise_editor_scene::standalone::WATER_PRESET_VALIDATION).as_deref() == Ok("1") {
+        feathrise_editor_scene::standalone::install_water_preset_validation(app, output, reopen);
+    } else if std::env::var(FILL_SCENARIO).as_deref() == Ok("1") {
         feathrise_editor_scene::standalone::install_surface_layer_fill_validation(app, output, reopen);
     } else if let Ok(mode @ ("1" | "batch")) = std::env::var(LAYER_SCENARIO).as_deref() {
         feathrise_editor_scene::standalone::install_vegetation_layer_change_validation(app, output, reopen, mode == "batch");

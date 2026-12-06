@@ -20,6 +20,7 @@ pub(super) fn sync(
     media: Option<Res<AssetPreviewWorkspace>>,
     workspace: Option<Res<VegetationPresetEditorState>>,
     preview: Option<Res<AssetPreviewState>>,
+    embedded_views: Query<(), With<crate::ui::asset_preview::EmbeddedPreviewView>>,
     // 相机整实体读取与 Views 的可变资源及工具栏的可变组件分别通过过滤器互斥。
     cameras: Query<EntityRef, (With<SceneEditorCamera>, Without<IsResource>)>,
     mut shells: Query<(&ViewportToolbarShell, &mut Node), Without<SceneEditorCamera>>,
@@ -34,7 +35,7 @@ pub(super) fn sync(
         ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf"))
         || central_path.is_none() && preview.as_ref().is_some_and(|preview| {
             // 领域组合根可以没有文件路径，仍然使用同一模型画布和工具栏。
-            preview.external_preview.is_some()
+            (preview.external_preview.is_some() || preview.embedded_root.is_some_and(|root| embedded_views.contains(root)))
                 && matches!(preview.content, AssetPreviewContent::Model { .. })
         });
     for (shell, mut node) in &mut shells {

@@ -115,7 +115,7 @@ pub(super) fn sync_workspace(
     if cache.revision == state.ui_revision {
         return; // 稳定帧不重建任何标签、文字或字段实体。
     }
-    let numeric_focus = matches!(state.active_tab, PresetWorkspaceTab::Vegetation(_))
+    let numeric_focus = matches!(state.active_tab, PresetWorkspaceTab::Vegetation(_) | PresetWorkspaceTab::Water(_))
         .then(|| numeric.as_ref().and_then(|input| input.entity)
             .or_else(|| scrub.as_ref().and_then(|input| input.entity)))
         .flatten();

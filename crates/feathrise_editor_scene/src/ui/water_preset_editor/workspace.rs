@@ -10,7 +10,7 @@ use super::types::{
     WaterDraft, WaterDraftMode, WaterPresetAction, WaterPresetButton, WaterPresetEditorState,
     WaterPresetStatusText, WaterSection, WaterTab,
 };
-use super::widgets::{action_button, readonly, row, text_font};
+use super::widgets::{action_button, row, text_font};
 use crate::ui::theme as colors;
 use crate::ui::vegetation_preset_editor::{PresetWorkspaceDynamicRoot, PresetWorkspaceTab};
 use crate::ui::workspace_tabs::spawn_preset_tab;
@@ -23,11 +23,11 @@ pub(crate) fn spawn_water_tabs(
 ) {
     for tab in &state.tabs {
         let active = active_tab == PresetWorkspaceTab::Water(tab.id);
-        let dirty = if tab.draft.dirty() { "*" } else { "" };
+        let title = tab_title(tab, state.needs_save(tab, active_tab));
         spawn_preset_tab(
             tabs,                                                      // 水体继续共享同一横向标签容器。
             font,                                                      // 使用工作区统一中文字体。
-            &format!("水体·{}{}", tab.draft.descriptor.label, dirty), // 完整名称决定标题宽度，不截断字形。
+            &title, // 完整名称决定标题宽度，不截断字形。
             WaterPresetButton(WaterPresetAction::ActivateTab(tab.id)), // 保留原有活动标签切换。
             WaterPresetButton(WaterPresetAction::CloseTab(tab.id)), // 保留未保存与忙碌时的关闭保护。
             active,                 // 当前标签显示统一铜色活动外框。
@@ -65,6 +65,7 @@ pub(crate) fn spawn_active_water_editor(
             ))
             .with_children(|root| {
                 header(root, font, state, tab);
+                super::live_preview::spawn_sample(root, font, tab);
                 root.spawn((
                     WaterEditorNavigation,
                     Node {
@@ -118,6 +119,7 @@ fn header(
     state: &WaterPresetEditorState,
     tab: &WaterTab,
 ) {
+    let dirty = state.needs_save(tab, PresetWorkspaceTab::Water(tab.id));
     parent
         .spawn((
             WaterDocumentHeader,
@@ -135,6 +137,7 @@ fn header(
         .with_children(|header| {
             row(header, |actions| {
                 actions.spawn((
+                    super::components::WaterDocumentName,
                     Text::new(&tab.draft.descriptor.label),
                     text_font(font, 16.0),
                     TextColor(colors::TEXT_PRIMARY),
@@ -149,9 +152,9 @@ fn header(
                 ));
                 actions.spawn((
                     WaterDocumentBadge,
-                    Text::new(draft_badge(&tab.draft, state.busy())),
+                    Text::new(draft_badge(&tab.draft, dirty, state.busy())),
                     text_font(font, 11.0),
-                    TextColor(if tab.draft.dirty() {
+                    TextColor(if dirty {
                         colors::TEXT_ACCENT
                     } else {
                         colors::TEXT_MUTED
@@ -161,22 +164,6 @@ fn header(
                         ..default()
                     },
                 ));
-                action_button(
-                    actions,
-                    font,
-                    "保存水体",
-                    WaterPresetAction::Save,
-                    WaterButtonKind::Primary,
-                    false,
-                );
-                action_button(
-                    actions,
-                    font,
-                    "关闭标签",
-                    WaterPresetAction::Cancel,
-                    WaterButtonKind::Ordinary,
-                    false,
-                );
             });
             header.spawn((
                 WaterPresetStatusText,
@@ -192,20 +179,19 @@ fn header(
                     ..default()
                 },
             )); // 保存/采用失败与关闭确认留在页头，不再只能到左栏找诊断。
-            readonly(
-                header,
-                font,
-                "编辑已有预设时，合法数值实时更新右侧独立样品；保存并热采用后才更新场景水面。",
-            );
         });
 }
 
-pub(super) fn draft_badge(draft: &WaterDraft, busy: bool) -> &'static str {
+pub(super) fn tab_title(tab: &WaterTab, dirty: bool) -> String {
+    format!("水体·{}{}", tab.draft.descriptor.label, if dirty { "*" } else { "" })
+}
+
+pub(super) fn draft_badge(draft: &WaterDraft, dirty: bool, busy: bool) -> &'static str {
     if busy {
         "保存 / 热采用中"
     } else if matches!(draft.mode, WaterDraftMode::Create) {
         "新建 · 未保存"
-    } else if draft.dirty() {
+    } else if dirty {
         "未保存"
     } else {
         "已保存"

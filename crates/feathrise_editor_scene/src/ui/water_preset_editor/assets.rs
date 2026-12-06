@@ -1,4 +1,4 @@
-//! 水体预设编辑标签与右侧 Asset 浏览器之间的显式微法线绑定。
+//! 从编辑器文件页的当前选择绑定水面微法线。
 
 use crate::resources::SceneEditorState;
 use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
@@ -19,7 +19,7 @@ pub(super) fn set_texture(
         let path = editor
             .selected_asset
             .as_deref()
-            .ok_or_else(|| "请先在右侧 Asset 浏览器选择 PNG/JPG/JPEG/KTX2 法线图".to_owned())?;
+            .ok_or_else(|| "请先在「文件」页选择 PNG、JPG、JPEG 或 KTX2 法线图".to_owned())?;
         let extension = path.rsplit_once('.').map(|(_, extension)| extension);
         if !extension.is_some_and(|extension| {
             ["png", "jpg", "jpeg", "ktx2"]

@@ -285,6 +285,8 @@ label.search	搜索	Search
 label.working	正在处理…	Working…
 label.pause	暂停	Pause
 label.play	播放	Play
+water.sample.collapse	收起实时预览	Collapse live preview
+water.sample.expand	展开实时预览	Expand live preview
 label.fit-timeline	全轴	Fit Timeline
 label.track	轨道	Track
 label.save-surface-preset	地表预设保存	Save Surface Preset

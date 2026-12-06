@@ -36,7 +36,6 @@ pub(crate) struct SharedExternalOwners<'w> {
     previews: (
         Option<Res<'w, crate::ui::asset_preview::AudioPreviewState>>,
         Option<Res<'w, crate::ui::asset_preview::DocumentMinimapState>>,
-        Option<Res<'w, crate::ui::water_preset_editor::WaterPresetLivePreviewNavigation>>,
         Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
     ),
     authoring: (
@@ -86,11 +85,6 @@ impl SharedExternalOwners<'_> {
             || self
                 .previews
                 .2
-                .as_ref()
-                .is_some_and(|state| state.dragging())
-            || self
-                .previews
-                .3
                 .as_ref()
                 .is_some_and(|state| state.owns_mouse()) // 场景页和右侧动画可同时可见；时间轴及释放帧也必须封锁建模快捷键。
             || self

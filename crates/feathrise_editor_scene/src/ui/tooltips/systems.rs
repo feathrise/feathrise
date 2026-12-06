@@ -253,6 +253,9 @@ pub(super) fn sync_tooltip(
     }
     if target.0 == TooltipAction::Editor(EditorAction::Save) {
         match availability.preset_save_tab() {
+            Some(PresetWorkspaceTab::Water(_)) => {
+                copy.description = "保存当前水体预设。目录采用后，场景中引用它的水面随之更新。";
+            }
             Some(PresetWorkspaceTab::Surface(_)) => {
                 copy.description = "保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。";
             }

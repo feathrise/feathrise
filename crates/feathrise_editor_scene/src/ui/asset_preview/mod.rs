@@ -14,7 +14,7 @@ use crate::SceneEditorSystemSet; // 加载、表现继续服从编辑器既有�
 mod mounting; // 应用可提交已有宿主，唯一画布仍由普通预览负责迁移与回收。
 mod embedded;
 pub(in crate::ui) mod mesh_assembly;
-pub(crate) use embedded::{EmbeddedModelCaption, EmbeddedPreviewIdle, EmbeddedPreviewHost, primitive_preview_reference};
+pub(crate) use embedded::{EmbeddedPreviewView, EmbeddedModelCaption, EmbeddedPreviewIdle, EmbeddedPreviewHost, primitive_preview_reference};
 pub(crate) use mounting::AssetPreviewMounts;
 #[cfg(feature = "validation")]
 pub(crate) mod rigging_validation;

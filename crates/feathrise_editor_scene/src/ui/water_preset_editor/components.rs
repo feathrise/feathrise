@@ -6,7 +6,6 @@ use bevy::prelude::*;
 pub(super) enum WaterButtonKind {
     #[default]
     Ordinary,
-    Primary,
     Navigation,
 }
 
@@ -21,3 +20,12 @@ pub(super) struct WaterEditorNavigation;
 
 #[derive(Component)]
 pub(super) struct WaterEditorForm;
+
+#[derive(Component)]
+pub(in crate::ui) struct WaterNumericField {
+    pub(in crate::ui) tab: u64,
+    pub(super) field: super::types::WaterPresetField,
+}
+
+#[derive(Component)]
+pub(super) struct WaterDocumentName;

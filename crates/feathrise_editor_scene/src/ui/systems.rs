@@ -75,7 +75,6 @@ pub(crate) fn scroll_editor_side_panels(
     asset_search: Option<Res<super::asset_preview::AssetSearchState>>, // 搜索虚拟结果视区接管后的滚轮不再滚动外层资产页。
     asset_replace: Option<Res<super::asset_preview::AssetReplaceState>>,
     asset_batch_save: Option<Res<super::asset_preview::DocumentBatchSaveState>>,
-    water_preview: Option<Res<super::water_preset_editor::WaterPresetLivePreviewNavigation>>, // 水体样品画布悬停时滚轮只改变独立相机距离。
     mut nested_scrolls: Query<
         (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
         (Or<(With<SceneEditorSceneTreeScroll>, With<super::asset_shortcuts::ShortcutList>, With<super::list_layout::SceneObjectListScroll>, With<DomainScrollViewport>)>, Without<PresetNotesScroll>),
@@ -145,9 +144,6 @@ pub(crate) fn scroll_editor_side_panels(
         || asset_preview.2.as_ref().is_some_and(|animation| animation.owns_wheel())
         || asset_preview.3.as_ref().is_some_and(|animation| animation.owns_wheel())
         || asset_preview.0
-            .as_ref()
-            .is_some_and(|preview| preview.owns_wheel())
-        || water_preview
             .as_ref()
             .is_some_and(|preview| preview.owns_wheel())
     {
@@ -406,7 +402,6 @@ pub(crate) fn sync_scene_editor_custom_cursor(
     scene_browser: Res<SceneBrowserState>, // 文件夹模态需要系统鼠标和中文IME候选定位。
     scene_drag: Res<crate::resources::SceneBrowserDragState>, // 场景拖拽浮层必须跟随可见系统鼠标。
     asset_preview: Option<Res<super::asset_preview::AssetPreviewNavigation>>, // 预览拖出到场景上仍保持可见系统鼠标。
-    water_preview: Option<Res<super::water_preset_editor::WaterPresetLivePreviewNavigation>>, // 水体样品拖出画布后也不能被场景笔刷抢走系统鼠标。
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
     gate: Res<InputGateState>,
     mut blocks: ResMut<EditorInputState>,
@@ -423,10 +418,7 @@ pub(crate) fn sync_scene_editor_custom_cursor(
                 || scene_drag.active
                 || asset_preview
                     .as_ref()
-                    .is_some_and(|preview| preview.dragging())
-                || water_preview
-                    .as_ref()
-                    .is_some_and(|preview| preview.dragging()), // 不让场景笔刷抢走任一独立预览的拖动光标。
+                    .is_some_and(|preview| preview.dragging()),
             gate.system_cursor_required,
             ground_cursor
                 .as_deref()

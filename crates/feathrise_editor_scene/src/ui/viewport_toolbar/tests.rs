@@ -8,7 +8,7 @@ use crate::resources::{SceneBrowserDragState, SceneEditorNumericScrubMouseGuard,
 use crate::types::{EditorAction, EditorTool, EditorView};
 use crate::ui::brush_controls::{
     BrushNumericInputState, configure_brush_slider_focus, handle_brush_numeric_inputs,
-    sync_brush_sliders,
+    restore_brush_preferences, sync_brush_sliders,
 };
 use bevy::app::{HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
@@ -102,6 +102,7 @@ fn page_with_input(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_br
     app.add_systems(
         Update,
         (
+            restore_brush_preferences, // 和正式工具栏一样，先将输入归属对齐到当前笔刷组。
             configure_brush_slider_focus,
             handle_brush_numeric_inputs,
             sync_brush_sliders,
