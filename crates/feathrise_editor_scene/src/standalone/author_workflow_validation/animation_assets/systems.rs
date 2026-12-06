@@ -472,8 +472,21 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     #[cfg(not(feature = "validation"))]
                     return Err("动画原窗口按钮需要显式 validation 构建".into());
                     #[cfg(feature = "validation")]
-                    if click_window_button(world, &mut state, "ClickDuplicateClip", bridge::original_duplicate_button)? {
-                        state.phase = Phase::SaveCreatedClip;
+                    {
+                        if state.click.is_none() {
+                            let Some(button) = bridge::original_duplicate_button(world) else { return Ok(()); };
+                            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
+                            let mut wheel_point = None;
+                            // 片段按钮可能被标题滚动区裁切；先经原滚轮移入视区，等真实拾取命中再点击。
+                            if !crate::ui::file_manager_validation::reveal_rules_control(world, window, button, &mut wheel_point)
+                                || !crate::standalone::validation_fixture::ui_visible(world, button) { return Ok(()); }
+                            let Some(position) = world.get::<UiGlobalTransform>(button).map(|transform| transform.translation.as_dvec2()) else { return Ok(()); };
+                            crate::ui::file_manager_validation::move_cursor(world, window, position);
+                            if world.get::<feathrise_editor_ui::UiInteraction>(button) != Some(&feathrise_editor_ui::UiInteraction::Hovered) { return Ok(()); }
+                        }
+                        if click_window_button(world, &mut state, "ClickDuplicateClip", bridge::original_duplicate_button)? {
+                            state.phase = Phase::SaveCreatedClip;
+                        }
                     }
                 }
                 Phase::SaveCreatedClip => {
