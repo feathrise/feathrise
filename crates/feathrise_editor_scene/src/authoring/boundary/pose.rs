@@ -115,7 +115,7 @@ pub(crate) fn mesh_record(path: &SceneBoundaryPath, surface: Option<SceneBoundar
     let (origin, yaw_degrees, scale, asset_target) = surface.map_or(
         (Vec3::ZERO, 0.0, Vec3::ONE, ScenePlacementAssetTarget::default()),
         |surface| (surface.origin, surface.yaw_degrees, surface.scale, ScenePlacementAssetTarget::EditableMesh {
-            geometry: surface.geometry, color_srgb: [5, 97, 184], roughness_milli: 700, collision: path.enabled,
+            geometry: surface.geometry, color_srgb: [112; 3], roughness_milli: 700, collision: path.enabled,
         }),
     );
     ScenePlacementRecord {

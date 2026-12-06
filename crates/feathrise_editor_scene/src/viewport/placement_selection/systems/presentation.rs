@@ -4,7 +4,7 @@ use bevy::camera::primitives::Aabb; // glTF primitive局部包围盒用于联合
 use bevy::gltf::GltfMeshName; // 精确选择按源网格名称复核。
 use bevy::prelude::*; // ECS、Mesh3d、Transform、UI与Gizmo类型。
 use feathrise_scene::{MeshLodInspection, ScenePlacementRuntimePhase, ScenePlacementRuntimeStatus};
-use feathrise_scene::author_view::{SelectionOutline, supports_selection_outline};
+use feathrise_scene::author_view::supports_selection_outline;
 use crate::ui::theme as colors; // 铜金三维范围框沿用F12正式视觉语言。
 
 use super::super::ui::sync_badge; // UI固定节点由独立模块增量同步。
@@ -64,7 +64,6 @@ fn placement_badge_prefix(identity: &SelectedPlacementMeshIdentity, previewing: 
 /// 同步摆放网格的边框与中央徽标，并在双击请求就绪后调整现有编辑相机。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_selected_placement_viewport(
-    mut commands: Commands,
     mut editor: ResMut<SceneEditorState>,
     browser: Res<EditorGltfBrowserState>,
     candidates: Res<LayerCandidateState>, // 选择表现与解析阶段使用同一个候选身份。
@@ -73,10 +72,9 @@ pub(crate) fn sync_selected_placement_viewport(
     mut selection: ResMut<SelectedPlacementViewportState>,
     viewport: Option<ResMut<SceneEditorViewportState>>,
     materials: Res<Assets<StandardMaterial>>,
-    (meshes, shading, cameras, surface_materials, lod_inspection): (
+    (meshes, cameras, surface_materials, lod_inspection): (
         Res<Assets<Mesh>>,
-        Option<Res<crate::viewport::shading::ShadingState>>,
-        Query<(Entity, Option<&SelectionOutline>), With<SceneEditorCamera>>,
+        Query<(), With<SceneEditorCamera>>,
         Query<&MeshMaterial3d<StandardMaterial>>,
         Option<Res<MeshLodInspection>>,
     ),
@@ -93,7 +91,7 @@ pub(crate) fn sync_selected_placement_viewport(
     let previewing =
         editor.open && editor.tool == EditorTool::Inspect && candidates.hover.is_some() && !selection.explicit_focus_pending(); // 定位请求优先保持正式目标。
     let Some(info) = selected_placement_mesh_info(&editor, &browser, &session, &candidates, selection.explicit_focus_pending()) else {
-        sync_selection_outline(&mut commands, &cameras, None);
+        selection.outline_sources.clear();
         selection.outline_active = false;
         sync_badge(false, None, &mut selection, &mut badges, &mut badge_texts); // 中央徽标同步隐藏。
         selection.frame = None; // Gizmo下一帧不绘制旧范围。
@@ -146,24 +144,27 @@ pub(crate) fn sync_selected_placement_viewport(
 
     // 模型LOD预览继续使用范围框，避免将选中轮廓与实际三角线叠画。
     let inspecting_lod = lod_inspection.is_some_and(|inspection| inspection.request.is_some());
-    // 工作背景的静态不透明网格沿实际投影描边，其余情况沿用铜金范围框。两种边框都保留对象原有表面着色。
-    let outline = (source_valid && all_sources_visible && !inspecting_lod
+    // 普通网格只提交可复用的真实表面。相机上唯一的描边清单由公共选择系统发布。
+    let state = &mut *selection;
+    state.outline_sources.clear();
+    if source_valid && all_sources_visible && !inspecting_lod && cameras.single().is_ok()
         && !editor.close_requested && !editor.scene_transition_in_progress
-        && shading.is_some_and(|shading| shading.uses_work_background()))
-        .then(|| {
-            let mut visible = Vec::with_capacity(selection.source_entities.len());
-            for &entity in &selection.source_entities {
-                let (_, mesh, _, _, inherited_visibility) = sources.get(entity).ok()?;
-                if inherited_visibility.is_some_and(|visibility| !visibility.get()) { continue; }
-                let material = materials.get(&surface_materials.get(entity).ok()?.0)?;
-                if !supports_selection_outline(meshes.get(&mesh.0)?, material) { return None; }
-                visible.push(entity);
+    {
+        for &entity in &state.source_entities {
+            let Ok((_, mesh, _, _, visibility)) = sources.get(entity) else { continue; };
+            if visibility.is_some_and(|visibility| !visibility.get()) { continue; }
+            let supported = surface_materials.get(entity).ok()
+                .and_then(|surface| materials.get(&surface.0))
+                .zip(meshes.get(&mesh.0))
+                .is_some_and(|(material, mesh)| supports_selection_outline(mesh, material));
+            if !supported {
+                state.outline_sources.clear();
+                break; // 变形或裁切的模型沿用现有范围提示，避免只描出多部件对象的一部分。
             }
-            (!visible.is_empty()).then(|| SelectionOutline::new(visible))
-        })
-        .flatten();
-    selection.outline_active = outline.is_some() && cameras.single().is_ok();
-    sync_selection_outline(&mut commands, &cameras, outline);
+            state.outline_sources.push(entity);
+        }
+    }
+    state.outline_active = !state.outline_sources.is_empty();
 
     let prefix = placement_badge_prefix(&info.identity, previewing); // 明确区分临时预览与正式选择。
     let badge_text = if !info.valid {
@@ -288,19 +289,6 @@ pub(crate) fn sync_selected_placement_viewport(
     }
 }
 
-fn sync_selection_outline(
-    commands: &mut Commands,
-    cameras: &Query<(Entity, Option<&SelectionOutline>), With<SceneEditorCamera>>,
-    outline: Option<SelectionOutline>,
-) {
-    if let (Some(outline), Ok((camera, current))) = (outline, cameras.single()) {
-        if current != Some(&outline) { commands.entity(camera).insert(outline); }
-        return;
-    }
-    for (camera, current) in cameras {
-        if current.is_some() { commands.entity(camera).remove::<SelectionOutline>(); }
-    }
-}
 
 /// 投影轮廓未接管时绘制铜金范围框；工程视口继续通过现有协议接收选中对象。
 pub(crate) fn draw_selected_placement_highlight_frame(

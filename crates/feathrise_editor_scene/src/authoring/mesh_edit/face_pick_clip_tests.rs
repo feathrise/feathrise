@@ -126,6 +126,38 @@ fn face_pick_keeps_near_clipping_and_front_surface_occlusion() {
 }
 
 #[test]
+fn edge_pick_keeps_the_visible_portion_crossing_the_near_plane() {
+    use feathrise_scene_content::{EditableMeshGeometry, MeshFace};
+
+    let geometry = EditableMeshGeometry::from_open_surface(
+        vec![[-1000, 0, -1000], [1000, 0, 1000], [1000, 1200, 1000], [-1000, 1200, -1000]],
+        vec![MeshFace::new(&[0, 1, 2, 3]).unwrap()],
+    ).unwrap();
+    let edge = geometry.edges().iter().position(|&edge| edge == [0, 1]).unwrap();
+    for orthographic in [false, true] {
+        let camera = front_camera(orthographic, 0.5);
+        let near = camera.unproject(Vec3::Z).unwrap();
+        let size = if orthographic { 2.0 } else {
+            near.distance(camera.unproject(Vec3::Z * 0.5).unwrap())
+        };
+        let mut before = record();
+        before.asset_target = ScenePlacementAssetTarget::EditableMesh {
+            geometry: geometry.clone(), color_srgb: [120; 3], roughness_milli: 700, collision: false,
+        };
+        before.translation = near.to_array();
+        before.scale = [size; 3];
+        let mesh = world_mesh(&before).unwrap();
+        assert!(camera.project(mesh.vertices[1]).is_none());
+        let visible = camera.project(mesh.vertices[0].lerp(mesh.vertices[1], 0.25)).unwrap();
+        assert_eq!(mesh.pick(MeshElementKind::Edge, camera, visible), Some(edge));
+
+        before.translation[2] += size;
+        let hidden = world_mesh(&before).unwrap();
+        assert_eq!(hidden.pick(MeshElementKind::Edge, camera, visible), None);
+    }
+}
+
+#[test]
 fn large_grid_keeps_exact_author_points_edges_and_faces_pickable() {
     use super::super::{
         selection::MeshSelection,

@@ -32,7 +32,9 @@ pub(crate) fn draw_scene_boundaries(
     mut gizmos: Gizmos<SceneEditorBrushGizmos>, // 线条只渲染到编辑器RTT。
     mut cache: Local<cache::PreviewCache>, // 视口可见段缓存不改变正式墙数据。
     mut faces: faces::Faces,
+    mut outline: ResMut<crate::viewport::selection_outline::WallOutline>,
 ) {
+    outline.0.clear();
     faces.begin();
     let selecting = modes.mode == ViewportMode::Select;
     let placement = edit.sketch.as_ref().filter(|_| placing(&editor, Some(&modes)));
@@ -49,7 +51,7 @@ pub(crate) fn draw_scene_boundaries(
         cache.invalidate();
         return; // 作者数据尚未就绪时没有可显示边界。
     };
-    // 画完的段和鼠标跟随段共用正式墙的预览，画线预算与视口控制点预算一致。
+    // 草稿使用正式墙的面材质，临时描线提示落点和墙高。
     if let Some(sketch) = placement.filter(|sketch| sketch.scene == draft.scene_id)
         && let Some(&last) = sketch.path.points.last()
     {
@@ -59,7 +61,7 @@ pub(crate) fn draw_scene_boundaries(
         let cursor_segment = editor.cursor_world.and_then(|cursor| sketch.preview_segment(cursor));
         let segments = sketch.path.points.windows(2).rev().take(256).map(|pair| (pair[0], pair[1]));
         for (start, end) in cursor_segment.into_iter().chain(segments) {
-            faces.segment(start, end, shape, true);
+            let _ = faces.segment(start, end, shape);
             draw_wall_outline(&mut gizmos, start, end, shape, tint);
         }
     }
@@ -90,17 +92,16 @@ pub(crate) fn draw_scene_boundaries(
         let Some(path) = document.paths.get(path_index).filter(|path| path.visible) else {
             continue;
         };
-        let highlighted = selected == Some(path_index)
-            || matches!(candidates.hover.as_ref(), Some(LayerTarget::Boundary(id)) if *id == path.id);
-        let line_color = if highlighted { Color::srgb(1.0, 0.78, 0.24) }
-            else { Color::srgba(0.45, 0.68, 0.67, 0.55) };
+
+        let outlined = selected == Some(path_index);
         let pose = movement.as_ref().and_then(|movement| movement.boundary_preview(path_index, path, session.boundary_revision));
         if mesh_edit.as_ref().is_some_and(|mesh| mesh.shows_wall_mesh(path_index, &path.id, session.revision)) {
             continue; // 普通网格工具已经显示当前手势的候选墙面。
         }
         if let Some(surface) = &path.surface {
             let transform = pose.map_or_else(|| surface.transform(), |pose| pose.surface_transform(surface));
-            faces.surface(&surface.geometry, transform, highlighted);
+            let face = faces.surface(&surface.geometry, transform);
+            if outlined { outline.0.extend(face); }
             continue;
         }
         let shape = pose.map_or_else(|| BoundaryShape::from(path), |pose| pose.shape(path));
@@ -108,14 +109,14 @@ pub(crate) fn draw_scene_boundaries(
             let Some(&start) = path.points.get(segment) else { continue; };
             let Some(&end) = path.points.get((segment + 1) % path.points.len()) else { continue; };
             let (a, b) = pose.map_or((start, end), |pose| (pose.point(start), pose.point(end)));
-            faces.segment(a, b, shape, highlighted);
-            draw_wall_outline(&mut gizmos, a, b, shape, line_color);
+            let face = faces.segment(a, b, shape);
+            if outlined { outline.0.extend(face); }
         }
     }
     faces.end();
 }
 
-/// 放置和已落墙共用顶边与端柱，浅色网格上也能读出墙高和端点。
+/// 标出绘制中的墙高和端点，正式墙由公共对象与网格元素选择绘制高亮。
 fn draw_wall_outline(gizmos: &mut Gizmos<SceneEditorBrushGizmos>, a: [f32;2], b: [f32;2], wall: BoundaryShape, color: Color) {
     let top = |point: [f32;2]| Vec3::new(point[0],wall.top,point[1]);
     let a = top(a);

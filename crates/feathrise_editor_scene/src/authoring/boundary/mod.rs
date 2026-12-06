@@ -18,4 +18,7 @@ pub(crate) use numeric_input::{
     BoundaryThicknessInputSlot, BoundaryThicknessInputState, handle_boundary_thickness_input,
     setup_boundary_thickness_input, sync_boundary_thickness_input,
 }; // 主界面只组合槽位，稳定路径事务和独立灵敏度由边界领域拥有。
+/// 放置、已完成以及公共网格编辑手势共用同一墙面颜色。
+pub(crate) const SURFACE_COLOR: bevy::prelude::Color = bevy::prelude::Color::srgba(0.44, 0.44, 0.44, 0.36);
+
 pub(crate) use preview::{draw_scene_boundaries, sync_boundary_text, sync_live_boundary_override}; // 插件显示与运行时同步阶段注册入口。

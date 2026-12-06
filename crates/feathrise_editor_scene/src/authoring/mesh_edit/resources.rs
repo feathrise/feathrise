@@ -39,6 +39,11 @@ impl MeshEditState {
         self.target.as_ref().is_some_and(|target| target.boundary.is_some())
     }
 
+    #[cfg(feature = "validation")]
+    pub(crate) fn selected_only(&self, kind: MeshElementKind, index: usize) -> bool {
+        self.kind == kind && self.selected.len() == 1 && self.selected.contains(index)
+    }
+
     pub(crate) fn supports_tool(&self, mode: ViewportMode) -> bool {
         match mode {
             ViewportMode::Scale => self.kind != MeshElementKind::Vertex,

@@ -833,6 +833,7 @@ impl Plugin for SceneEditorPlugin {
         authoring::mesh_lod::install(app);
         viewport::subscenes::install(app);
         viewport::terrain_objects::install(app);
+        viewport::selection_outline::install(app);
         ui::new_scene_dialog::install(app); // 资料优先、规格只读摘要和会话折叠不接管原输入或场景事务。
         ui::management_dialogs::install(app); // 删除、目录及外部地形冲突只统一表现和独立滚轮。
         authoring::install_surface_preview_render(app); // 未保存地表使用正式PBR并等待编辑视口GPU管线就绪。

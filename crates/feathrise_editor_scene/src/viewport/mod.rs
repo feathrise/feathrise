@@ -24,6 +24,7 @@ pub(crate) mod modes; // 全视口选择/移动/编辑模式与固定类别筛�
 pub(crate) mod plane_pointer;
 pub(crate) mod orientation_axis; // 场景和模型共用方向轴控件及输入，按实例定位相机。
 pub(crate) mod shading; // 四球控件与着色流程共用，设置只作用于所属视口实例。
+pub(crate) mod selection_outline;
 mod placement_selection; // Scene0网格单击精确高亮、中央徽标和双击相机定位。
 pub(crate) use placement_selection::resolve_active_root;
 pub(crate) mod placement_move; // 世界轴/XZ平面移动与输入捕获；建筑松手复用原后台地基验证。

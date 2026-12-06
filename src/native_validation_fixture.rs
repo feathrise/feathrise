@@ -310,6 +310,10 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         source.translation = [0.0, 0.0, 24.0];
     }
     if follow { std::sync::Arc::make_mut(&mut source.editor).name = "QXZ 查找样例".into(); }
+    if super::scene_tree_validation_mode().as_deref() == Some("air-wall") {
+        // 保留通用夹具模型的树结构，隐藏与空气墙形状相近的蓝色探针平面。
+        std::sync::Arc::make_mut(&mut source.editor).hidden = true;
+    }
     let source = source.clone();
     // 跟随专项在同一子文件夹保留两个不同位置的成员，后续真实测试范围选取和整笔移动。
     for (index, x) in [24.0, 36.0, 48.0].into_iter().take(if follow { 3 } else { 2 }).enumerate() {

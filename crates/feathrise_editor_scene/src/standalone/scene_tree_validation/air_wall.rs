@@ -4,7 +4,7 @@ use super::{
     pointer_context, request_screenshot, ui_visible,
 };
 use crate::{
-    authoring::{BoundaryEditState, EditorAuthoringSession, EditorCommand, mesh_edit::MeshEditState},
+    authoring::{BoundaryEditState, EditorAuthoringSession, EditorCommand, mesh_edit::{MeshEditState, MeshElementKind}},
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{
@@ -22,6 +22,8 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
     SelectObject(u8),
+    ObjectOutline(u8),
+    ObjectCaptured,
     MoveObject(u8),
     DragObject(u8),
     UndoObject(u8),
@@ -62,6 +64,11 @@ pub(in crate::standalone::validation_fixture) enum Step {
     Focus(u8, u8),
     Focused(u8),
     AllPoints(u8),
+    EdgeTool(u8),
+    PickEdge(usize, u8),
+    CheckEdge(usize),
+    EdgePhoto(u8),
+    EdgeCaptured,
     AllEdges(u8),
     AllFaces(u8),
     FaceHandle(u8),
@@ -72,6 +79,9 @@ pub(in crate::standalone::validation_fixture) enum Step {
     UndoDelete(u8),
     CheckUndoDelete(u8),
     Capture,
+    SelectTerrain(u8),
+    TerrainOutline(u8),
+    TerrainCaptured,
 }
 
 #[derive(Resource)]
@@ -184,6 +194,21 @@ fn wall_row(world: &mut World, index: usize) -> Option<Entity> {
         row.0.as_ref().filter(|row| matches!(row.key, SceneObjectKey::Boundary { index: slot, .. }
             if slot == index) && ui_visible(world, entity)).map(|_| entity)
     })
+}
+
+fn selected_outline(world: &World) -> Option<&feathrise_scene::author_view::SelectionOutline> {
+    world.get(world.resource::<SceneEditorViewportState>().camera)
+}
+
+fn wall_edge(world: &mut World, edge: usize) -> Result<(usize, Entity, DVec2), String> {
+    let surface = wall(world, 1).ok_or("缺少要逐边点选的折墙")?.editable_surface()?;
+    let endpoints = [[1, 3], [3, 5]][edge];
+    let index = surface.geometry.edges().iter()
+        .position(|&pair| pair == endpoints || pair == [endpoints[1], endpoints[0]])
+        .ok_or("折墙顶部缺少预期边")?;
+    let point = surface.world_point(endpoints[0]).lerp(surface.world_point(endpoints[1]), 0.5);
+    let (window, cursor) = project(world, point)?;
+    Ok((index, window, cursor))
 }
 
 fn wall_fields_visible(world: &mut World) -> bool {
@@ -307,8 +332,16 @@ pub(super) fn advance(
         Step::SelectObject(frame) => {
             let Some(row) = super::scene_row(world, cube, false) else { return Ok(None); };
             let Some(name) = super::row_name(world, row) else { return Ok(None); };
-            click_control(world, name, frame)?.map_or(Step::MoveObject(0), Step::SelectObject)
+            click_control(world, name, frame)?.map_or(Step::ObjectOutline(0), Step::SelectObject)
         }
+        Step::ObjectOutline(frame) => {
+            if selected_outline(world).is_none() { return Ok(None); }
+            if frame < 8 { Step::ObjectOutline(frame + 1) } else {
+                request_screenshot(world, "mesh-object-outline.png")?;
+                Step::ObjectCaptured
+            }
+        }
+        Step::ObjectCaptured if captured(world)? => Step::MoveObject(0),
         Step::MoveObject(frame) => {
             let Some(button) = mode_button(world, ViewportMode::Move) else { return Ok(None); };
             click_control(world, button, frame)?.map_or(Step::DragObject(0), Step::MoveObject)
@@ -718,7 +751,8 @@ pub(super) fn advance(
             {
                 return Ok(None);
             }
-            if frame < 6 {
+            if selected_outline(world).is_none() { return Ok(None); }
+            if frame < 8 {
                 Step::Focused(frame + 1)
             } else {
                 request_screenshot(world, "air-wall-placed.png")?;
@@ -744,6 +778,38 @@ pub(super) fn advance(
             let count = world.resource::<MeshEditState>().selected_count();
             if count != 6 { return Err(format!("点模式全选应选中 6 个网格顶点，实际 {count}")); }
             super::key(world, KeyCode::Digit2, Key::Character("2".into()), None)?;
+            Step::EdgeTool(0)
+        }
+        Step::EdgeTool(frame) => {
+            let Some(button) = mode_button(world, ViewportMode::Select) else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(Step::PickEdge(0, 0), Step::EdgeTool)
+        }
+        Step::PickEdge(edge, frame) => {
+            let (_, window, position) = wall_edge(world, edge)?;
+            let mut action = Some((position, frame));
+            pointer_click(world, &mut action, window, position, MouseButton::Left);
+            action.map_or(Step::CheckEdge(edge), |(_, frame)| Step::PickEdge(edge, frame))
+        }
+        Step::CheckEdge(edge) => {
+            let (index, _, _) = wall_edge(world, edge)?;
+            let edit = world.resource::<MeshEditState>();
+            if !edit.selected_only(MeshElementKind::Edge, index) {
+                return Err(format!("折墙第 {} 条顶边没有选中实际索引 {index}，当前选择数 {}", edge + 1, edit.selected_count()));
+            }
+            if edge == 0 { Step::PickEdge(1, 0) } else { Step::EdgePhoto(0) }
+        }
+        Step::EdgePhoto(frame) => {
+            let Some(row) = wall_row(world, 1) else { return Ok(None); };
+            let (window, position) = pointer_context(world, row)?;
+            move_cursor(world, window, position); // 移开悬停色，截图只保留实际选中的一条边。
+            if frame < 6 { Step::EdgePhoto(frame + 1) } else {
+                request_screenshot(world, "air-wall-edge.png")?;
+                Step::EdgeCaptured
+            }
+        }
+        Step::EdgeCaptured if captured(world)? => {
+            let (_, window, position) = wall_edge(world, 1)?;
+            move_cursor(world, window, position);
             Step::AllEdges(0)
         }
         Step::AllEdges(0) => {
@@ -836,7 +902,8 @@ pub(super) fn advance(
                     return Err(format!("删除待放置树行应只取消草稿。仍在放置={pending_sketch}，正式墙={current}，修订={}，历史={}",
                         session.revision, session.undo.len()));
                 }
-                return Ok(Some(current));
+                *step = Step::SelectTerrain(0);
+                return Ok(None);
             }
             let remaining = current.as_array().ok_or("删除后的墙列表应为数组")?;
             if remaining.len() != 1 || remaining[0] != proof.walls[0]
@@ -870,6 +937,33 @@ pub(super) fn advance(
             }
             *revision = session.revision;
             Step::TreeMenu(true, 0)
+        }
+        Step::SelectTerrain(frame) => {
+            let mut rows = world.query::<(Entity, &SceneObjectRow)>();
+            let Some(row) = rows.iter(world).find_map(|(entity, row)| {
+                row.0.as_ref().filter(|row| matches!(row.key, SceneObjectKey::Terrain { index: 0, .. })
+                    && ui_visible(world, entity)).map(|_| entity)
+            }) else { return Ok(None); };
+            // 地形树行的名称是透传文本，实际单击目标是整行。
+            click_control(world, row, frame)?.map_or(Step::TerrainOutline(0), Step::SelectTerrain)
+        }
+        Step::TerrainOutline(frame) => {
+            use crate::viewport::{LayerCandidateState, LayerTarget};
+            let candidates = world.resource::<LayerCandidateState>();
+            if !matches!(candidates.selected, Some(LayerTarget::TerrainObject(_))) || selected_outline(world).is_none() {
+                return Ok(None);
+            }
+            let tools = world.resource::<crate::viewport::tool_preview::AuthorToolFrame>();
+            if tools.preview.items.iter().any(|item| matches!(item, feathrise_author_tools::AuthorTool::Selection(box_) if box_.target.starts_with("terrain:"))) {
+                return Err("高度地形仍提交了包围框".into());
+            }
+            if frame < 8 { Step::TerrainOutline(frame + 1) } else {
+                request_screenshot(world, "height-terrain-outline.png")?;
+                Step::TerrainCaptured
+            }
+        }
+        Step::TerrainCaptured if captured(world)? => {
+            return Ok(Some(walls(world).ok_or("地形选择后缺少保存前空气墙数据")?));
         }
         other => other,
     };

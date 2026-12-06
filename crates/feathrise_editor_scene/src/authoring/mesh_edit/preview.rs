@@ -121,7 +121,7 @@ impl EditWorld<'_, '_> {
         let open_surface = matches!(&record.asset_target, feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open());
         let cull_mode = if open_surface { None } else { Some(bevy::render::render_resource::Face::Back) };
         let base_color = if boundary {
-            Color::srgba_u8(color[0], color[1], color[2], 158)
+            crate::authoring::boundary::SURFACE_COLOR
         } else {
             Color::srgb_u8(color[0], color[1], color[2])
         };

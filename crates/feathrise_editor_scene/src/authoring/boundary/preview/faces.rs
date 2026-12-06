@@ -17,7 +17,7 @@ struct Pool {
     surfaces: HashMap<EditableMeshGeometry, (Handle<Mesh>, bool)>,
     preparing: Option<(EditableMeshGeometry, Task<Mesh>)>,
     prepared_this_frame: usize,
-    materials: Vec<Handle<StandardMaterial>>,
+    material: Handle<StandardMaterial>,
     slots: Vec<Entity>,
     used: usize,
     previous: usize,
@@ -38,7 +38,6 @@ pub(crate) struct Faces<'w, 's> {
         (
             &'static mut Transform,
             &'static mut Visibility,
-            &'static mut MeshMaterial3d<StandardMaterial>,
             &'static mut Mesh3d,
         ),
         With<Face>,
@@ -61,7 +60,7 @@ impl Faces<'_, '_> {
     }
     pub(super) fn end(&mut self) {
         for slot in self.pool.used..self.pool.previous {
-            if let Ok((_, mut visible, _, mut mesh)) = self.nodes.get_mut(self.pool.slots[slot]) {
+            if let Ok((_, mut visible, mut mesh)) = self.nodes.get_mut(self.pool.slots[slot]) {
                 visible.set_if_neq(Visibility::Hidden);
                 if mesh.0 != self.pool.rectangle {
                     mesh.0 = self.pool.rectangle.clone();
@@ -72,12 +71,12 @@ impl Faces<'_, '_> {
         self.pool.surfaces.retain(|_, (_, used)| *used);
     }
 
-    pub(super) fn surface(&mut self, geometry: &EditableMeshGeometry, transform: Transform, selected: bool) {
+    pub(super) fn surface(&mut self, geometry: &EditableMeshGeometry, transform: Transform) -> Option<Entity> {
         let mesh = if let Some((handle, used)) = self.pool.surfaces.get_mut(geometry) {
             *used = true;
             handle.clone()
         } else if geometry.vertex_count() <= 64 {
-            if self.pool.prepared_this_frame >= 64 { return; }
+            if self.pool.prepared_this_frame >= 64 { return None; }
             self.pool.prepared_this_frame += 1;
             let mesh = self.meshes.add(feathrise_scene::editable_mesh_mesh(geometry.clone()));
             self.pool.surfaces.insert(geometry.clone(), (mesh.clone(), true));
@@ -90,24 +89,23 @@ impl Faces<'_, '_> {
                     feathrise_scene::editable_mesh_mesh(source)
                 })));
             }
-            return;
+            return None;
         };
-        self.draw(mesh, transform, selected);
+        self.draw(mesh, transform)
     }
     pub(super) fn segment(
         &mut self,
         start: [f32; 2],
         end: [f32; 2],
         path: BoundaryShape,
-        selected: bool,
-    ) {
+    ) -> Option<Entity> {
         let a = Vec2::from_array(start);
         let b = Vec2::from_array(end);
         let delta = b - a;
         let length = delta.length();
         let height = path.top - path.bottom;
         if length <= 0. || height <= 0. {
-            return;
+            return None;
         }
         let center = (a + b) * 0.5;
         let transform = Transform::from_xyz(center.x, path.bottom + height * 0.5, center.y)
@@ -116,31 +114,24 @@ impl Faces<'_, '_> {
         if self.pool.rectangle == Handle::default() {
             self.pool.rectangle = self.meshes.add(Rectangle::default());
         }
-        self.draw(self.pool.rectangle.clone(), transform, selected);
+        self.draw(self.pool.rectangle.clone(), transform)
     }
 
-    fn draw(&mut self, mesh: Handle<Mesh>, transform: Transform, selected: bool) {
-        if self.pool.materials.is_empty() {
-            for color in [
-                Color::srgba(0.02, 0.57, 0.68, 0.38),
-                Color::srgba(0.02, 0.38, 0.72, 0.62),
-            ] {
-                self.pool
-                    .materials
-                    .push(self.materials.add(StandardMaterial {
-                        base_color: color,
-                        unlit: true,
-                        cull_mode: None,
-                        double_sided: true,
-                        alpha_mode: AlphaMode::Blend,
-                        ..default()
-                    }));
-            }
+    fn draw(&mut self, mesh: Handle<Mesh>, transform: Transform) -> Option<Entity> {
+        if self.pool.material == Handle::default() {
+            // 已放置墙统一使用中性半透明表面，选择描边独立于材质。
+            self.pool.material = self.materials.add(StandardMaterial {
+                base_color: super::super::SURFACE_COLOR,
+                unlit: true,
+                cull_mode: None,
+                double_sided: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            });
         }
-        let material = self.pool.materials[usize::from(selected)].clone();
         let slot = self.pool.used;
-        if let Some(&entity) = self.pool.slots.get(slot)
-            && let Ok((mut pose, mut visible, mut surface, mut current_mesh)) = self.nodes.get_mut(entity)
+        let entity = if let Some(&entity) = self.pool.slots.get(slot)
+            && let Ok((mut pose, mut visible, mut current_mesh)) = self.nodes.get_mut(entity)
         {
             pose.set_if_neq(transform);
             visible.set_if_neq(Visibility::Inherited);
@@ -148,12 +139,10 @@ impl Faces<'_, '_> {
                 current_mesh.0 = mesh;
                 self.commands.entity(entity).remove::<bevy::camera::primitives::Aabb>();
             }
-            if surface.0 != material {
-                surface.0 = material;
-            }
+            entity
         } else {
             if self.pool.spawned == 64 {
-                return;
+                return None;
             } // 新视野分帧登记，稳定帧直接复用已有实例。
             let entity = self
                 .commands
@@ -162,7 +151,7 @@ impl Faces<'_, '_> {
                     Name::new("编辑器空气墙面"),
                     SceneEditorOwnedEntity,
                     Mesh3d(mesh),
-                    MeshMaterial3d(material),
+                    MeshMaterial3d(self.pool.material.clone()),
                     transform,
                     RenderLayers::layer(SCENE_EDITOR_BRUSH_RENDER_LAYER),
                     feathrise_scene_core::view::CameraRaycastIgnore,
@@ -177,7 +166,9 @@ impl Faces<'_, '_> {
                 self.pool.slots[slot] = entity;
             }
             self.pool.spawned += 1;
-        }
+            entity
+        };
         self.pool.used += 1;
+        Some(entity)
     }
 }
