@@ -157,3 +157,7 @@ docs/               User, development, and CI documentation
 `build.rs` and `build/` are build inputs. The editor repository tracks `Cargo.lock` and ignores the `target/` build cache, `.local/` validation artifacts, and machine-local dependency overrides.
 
 First-party source code, tool icons, and test assets are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The official Feathrise logo has separate branding terms. [Branding terms and third-party notices](THIRD_PARTY_NOTICES.md)
+
+## Support Feathrise
+
+If you like Feathrise, please consider giving it a star on GitHub. Your support motivates me to keep improving the project! [⭐ Visit the Feathrise repository](https://github.com/feathrise/feathrise)
