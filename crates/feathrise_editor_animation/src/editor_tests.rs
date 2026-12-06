@@ -328,6 +328,95 @@ fn creating_the_first_clip_keeps_preview_until_edit_and_supports_redo() {
 }
 
 #[test]
+fn scene_source_edit_creates_and_saves_the_first_clip() {
+    use feathrise_editor_animation_model::{
+        media::ExpandedAssetPreview,
+        request::{DirectoryAnimationAction, SourceAnimationNode},
+    };
+    use feathrise_editor_core::PresetWorkspaceTab;
+    use super::data::tests::TemporaryDirectory;
+
+    for (select_node, recheck_during_creation) in [(false, false), (true, true)] {
+        let fixture = TemporaryDirectory::new();
+        let root = fixture.0.clone();
+        let source = root.join("animation-regression-alpha.glb");
+        let bytes = include_bytes!("../../../tests/fixtures/scene/probe.glb");
+        std::fs::write(&source, bytes).unwrap();
+
+        let (mut app, _, _) = app_context();
+        let world = app.world_mut();
+        let mut host = world.resource_mut::<AnimationHost>();
+        host.asset_root = root.clone();
+        host.tab = PresetWorkspaceTab::AssetPreview;
+        world.resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
+            id: 7,
+            path: "animation-regression-alpha.glb".into(),
+            return_tab: PresetWorkspaceTab::Scene,
+            view: default(), image: default(), snapping: default(), framed: false,
+            target: default(), audio_position: 0.0, restore_cursor: 0,
+        });
+        let mut state = world.resource_mut::<AnimationEditorState>();
+        *state = AnimationEditorState::default();
+        let node = select_node.then(|| SourceAnimationNode {
+            index: 0, path: vec!["ProjectAssetNode".into()], mesh_index: Some(0),
+        });
+        state.queue_directory_animation(root.clone(), source.clone(), 7,
+            DirectoryAnimationAction::Edit { clip: None, node });
+        app.add_systems(Update, drive::drive);
+        if recheck_during_creation {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                app.update();
+                let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+                if state.directory_pick.as_ref().is_some_and(|pick|
+                    matches!(pick.action, DirectoryAnimationAction::EnterCreated { .. }))
+                {
+                    // 模型预览可能在创建后台任务期间换代；先复验磁盘，再完成原编辑意图。
+                    let session = state.current_mut().unwrap();
+                    session.source_changed = true;
+                    session.external_change_confirmed = false;
+                    break;
+                }
+                assert!(Instant::now() < deadline, "应启动新动画的后台创建");
+                std::thread::yield_now();
+            }
+        }
+        run_until_idle(&mut app);
+
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            assert!(state.editable() && state.current().unwrap().dirty());
+            assert_eq!(state.current().unwrap().document.clips.len(), 1);
+            if select_node {
+                assert_eq!(state.current().unwrap().selected_node, Some(0));
+            }
+            assert_eq!(std::fs::read(&source).unwrap().as_slice(), bytes, "进入编辑只创建草稿");
+            state.seek(0.5);
+            control::action(&mut state, AnimationAction::InsertKey);
+        }
+        run_until_idle(&mut app);
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            assert!(state.current().unwrap().document.clips[0].channels.iter()
+                .any(|channel| channel.keys.iter().any(|key| key.time == 0.5)));
+            control::action(&mut state, AnimationAction::Save);
+        }
+        run_until_idle(&mut app);
+        let saved = AnimationDocument::load(&source).unwrap();
+        assert_eq!(saved.clips.len(), 1);
+        assert!(saved.clips[0].channels.iter().any(|channel| channel.keys.iter().any(|key| key.time == 0.5)));
+
+        app.world_mut().resource_mut::<AnimationEditorState>().queue_directory_animation(
+            root, source, 7, DirectoryAnimationAction::Edit { clip: None, node: None },
+        );
+        run_until_idle(&mut app);
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(state.editable());
+        assert_eq!(state.current().unwrap().document.clips.len(), 1, "再次编辑应复用已有片段");
+    }
+}
+
+#[test]
 fn insert_key_keeps_the_exact_playhead_at_both_display_rates() {
     let time = 1.0 / 24.0;
     for fps in [30, 60] {

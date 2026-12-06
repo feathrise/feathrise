@@ -193,8 +193,9 @@ pub(super) fn advance_directory_pick(
         }
         return;
     }
-    if session.source_changed && !session.dirty() {
-        return; // 先等热更新的完整新文档采用，再解释目录提供的原片段索引。
+    if session.source_changed && (!session.dirty() || !session.external_change_confirmed) {
+        // 创建期间预览可能换代；等待原单槽复验磁盘，不能提前丢弃仍有效的编辑请求。
+        return;
     }
     if session.pose.is_some() {
         state.status = "请先插入或还原临时姿势".into();
@@ -206,7 +207,14 @@ pub(super) fn advance_directory_pick(
         return;
     }
     let pick = state.directory_pick.take().expect("当前标签已核对待选动作");
-    let (clip, node, edit) = match pick.action {
+    let action = match pick.action {
+        // 场景树的编辑入口已经明确请求动画编辑；无片段时复用新建草稿，完成后进入同一编辑器。
+        DirectoryAnimationAction::Edit { clip: None, node } if session.document.clips.is_empty() => {
+            DirectoryAnimationAction::Create { node }
+        }
+        action => action,
+    };
+    let (clip, node, edit) = match action {
         DirectoryAnimationAction::Preview(index) => (session.clip_from_source(index), None, false),
         DirectoryAnimationAction::Edit { clip, node } => {
             let target = if let Some((source, name)) = clip {
