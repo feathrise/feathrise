@@ -96,10 +96,10 @@ pub(crate) fn draw_placement_move(
         let active = state.wall.active_handle();
         let pose = state.wall.preview(target.index, target.path, session.boundary_revision);
         PlacementGizmo {
-            camera, origin, basis: Mat3::IDENTITY, building: false, local, animated: false, yaw_only: true,
+            camera, origin, basis: target.scale_basis(), building: false, local, animated: false, yaw_only: true,
             active: active.or(state.hover), guide: active.filter(|_| held),
-            yaw: pose.map_or(0.0, |pose| pose.yaw),
-            before_yaw: pose.map(|_| 0.0), anchor: None,
+            yaw: target.yaw() + pose.map_or(0.0, |pose| pose.yaw),
+            before_yaw: pose.map(|_| target.yaw()), anchor: None,
         }.draw(mode.mode, pointer, &mut tools, &mut canvas);
         return;
     }

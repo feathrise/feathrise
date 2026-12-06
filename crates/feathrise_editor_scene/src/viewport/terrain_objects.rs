@@ -1,4 +1,4 @@
-//! 独立地形范围高亮复用统一跨类别点选；不同对象共用同一个候选排序和遮挡规则。
+//! 地形对象变换和兼容体素的选择提示。高度地形向公共描边提供真实渲染网格。
 use super::tool_preview::AuthorToolFrame;
 use feathrise_author_tools::{AuthorTool, SelectionPreview};
 use crate::{
@@ -27,34 +27,16 @@ fn draw(
     let Some(object) = crate::ui::terrain_objects::selected(&session, &selection) else {
         return;
     };
-    if !object.enabled || selection.hidden.contains(&object.id) {
+    if object.voxel.is_none() || !object.enabled || selection.hidden.contains(&object.id) {
         return;
     }
     if !matches!(&candidates.selected, Some(super::LayerTarget::TerrainObject(id)) if id == object.id.as_str())
     {
         return;
     }
-    let fallback_min = object.voxel.as_ref().map_or(
-        Vec3::new(
-            object.world_min[0],
-            object.terrain.base_height,
-            object.world_min[1],
-        ),
-        |v| Vec3::from_array(v.min),
-    );
-    let fallback_max = object.voxel.as_ref().map_or(
-        Vec3::new(
-            object.world_max[0],
-            object.terrain.base_height + object.terrain.height_scale,
-            object.world_max[1],
-        ),
-        |v| Vec3::from_array(v.max),
-    );
-    // Clipmap的旧量程只用于旧页解码；高亮复用同代真实地面包围，不能把高山截在创建高度内。
-    let (min, max) = session.draft.as_ref().and_then(|draft| draft.terrain_ground.as_ref())
-        .filter(|ground| ground.revision == session.terrain_revision)
-        .and_then(|ground| ground.local_bounds(&object.id))
-        .unwrap_or((fallback_min, fallback_max));
+    let Some(voxel) = &object.voxel else { return; };
+    let min = Vec3::from_array(voxel.min);
+    let max = Vec3::from_array(voxel.max);
     let matrix = preview
         .for_object(&session.draft.as_ref().unwrap().scene_id, &object.id)
         .unwrap_or(object.transform)

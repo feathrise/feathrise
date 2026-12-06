@@ -241,9 +241,7 @@ pub(super) fn sync_tooltip(
     if target.0 == TooltipAction::ViewportMode(crate::viewport::modes::ViewportMode::Transform)
         && let Some(mesh) = context.mesh_edit.as_ref().filter(|state| state.active())
     {
-        if mesh.editing_wall() {
-            copy.description = "拖动箭头或平面手柄，在水平面移动所选墙体点或边。";
-        } else if mesh.kind == crate::authoring::mesh_edit::MeshElementKind::Vertex {
+        if mesh.kind == crate::authoring::mesh_edit::MeshElementKind::Vertex {
             copy.description = "拖动箭头或平面手柄移动所选点，选中多个点后可用圆环旋转。";
         }
     }

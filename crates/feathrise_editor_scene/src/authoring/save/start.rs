@@ -74,7 +74,7 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
     parked_documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
     parked_glb_references: Local<'s, crate::authoring::source_glbs::deletion::ParkedGlbReferences>,
-    boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 三个墙体数值字段共享收口门。
+    boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 两个墙面高度字段共享收口门。
     environment: super::EnvironmentSaveInputs<'w>,
     surface_task: Option<Res<'w, SurfaceLayerEditTask>>, // 可选资源保持不含地表UI的既有保存测试和独立工具兼容。
     puddles: Option<Res<'w, crate::authoring::PuddleAuthoringState>>, // 保存等待积水整笔后台收口。

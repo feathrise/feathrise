@@ -69,6 +69,13 @@ pub(super) fn drive(world: &mut World) {
 }
 
 fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
+    if plan.phase == Phase::AutoCompile {
+        let mut check = plan.auto_compile.take().ok_or("缺少自动编译开关验收状态")?;
+        let result = check.advance(world, plan);
+        plan.auto_compile = Some(check);
+        if result? { write_report(world, plan); }
+        return Ok(());
+    }
     if plan.phase == Phase::FunctionHotpatch { return super::function_hotpatch::exercise(world, plan); }
     if close_cancel::handles(plan.phase) { return close_cancel::exercise(world, plan); }
     if plan.old_pid != 0 && !matches!(plan.phase, Phase::Applying | Phase::AfterCapture) {
@@ -293,7 +300,7 @@ fn apply_wait_probe(world: &World, plan: &Plan) -> Value {
         "button_after_original_update_before_validation_release":plan.apply_button_evidence})
 }
 
-fn primary_window_focused(world: &mut World) -> bool {
+pub(super) fn primary_window_focused(world: &mut World) -> bool {
     world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
         .single(world).is_ok_and(|window| window.focused)
 }
@@ -421,7 +428,7 @@ pub(super) fn write_report(world: &mut World, plan: &mut Plan) {
             "parent_hwnd":geometry.parent_hwnd,"parent_pid":geometry.parent_pid,"rect":geometry.rect})),
         "window_focused":world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
             .single(world).ok().map(|window|window.focused)});
-    let report = json!({"schema":1,"scope":if plan.function_hotpatch {"owned-function-hotpatch-formal-preview-real-window"} else {"owned-code-iteration-first-stage-real-window"},
+    let report = json!({"schema":1,"scope":if plan.auto_compile.is_some() {"owned-auto-compile-toggle-real-window"} else if plan.function_hotpatch {"owned-function-hotpatch-formal-preview-real-window"} else {"owned-code-iteration-first-stage-real-window"},
         "passed":plan.error.is_none(),"owner_checked":true,"host_pid":std::process::id(),
         "project_id":plan.project.id,"project_root":plan.project.root,"target":plan.target,
         "steps":plan.steps,"baseline":plan.baseline,"error":plan.error,"final_observation":observation,
@@ -430,8 +437,13 @@ pub(super) fn write_report(world: &mut World, plan: &mut Plan) {
         "close_cancel_selected":close_cancel::selected(world),
         "close_cancel":plan.close_cancel_evidence.clone().or_else(|| close_cancel::progress(world)),
         "function_hotpatch_selected":plan.function_hotpatch,"function_hotpatch":plan.function_hotpatch_evidence,
-        "actual_runtime_proof":if plan.function_hotpatch {"same actual World/Entity/Resource/Local/Time/material + SDK epoch and independent GPU PNG"} else {"fixture system reads real PrimarySceneView FreeCamera component + EmbeddedProjectState identities"},
-        "source_save":"original EditableText queue -> document history -> original Save button -> real disk save -> Backend watcher",
+        "auto_compile":plan.auto_compile.as_ref().map(|check| check.report()),
+        "actual_runtime_proof":if plan.auto_compile.is_some() {"real build dropdown GPU PNG and native source watcher"} else if plan.function_hotpatch {"same actual World/Entity/Resource/Local/Time/material + SDK epoch and independent GPU PNG"} else {"fixture system reads real PrimarySceneView FreeCamera component + EmbeddedProjectState identities"},
+        "source_save":match &plan.auto_compile {
+            Some(check) if check.reopening => "none during reopening",
+            Some(_) => "external save of owned fixture source -> Backend watcher",
+            None => "original EditableText queue -> document history -> original Save button -> real disk save -> Backend watcher",
+        },
         "source_navigation":standalone::source_location_navigation_probe(world),
         "not_verified":["physical mouse and keyboard feel","arbitrary gameplay state migration","all project plugin author domains","large-map performance"],
         "logs":world.get_resource::<crate::project_log::ProjectLogState>().map(|logs|logs.validation_tail())});

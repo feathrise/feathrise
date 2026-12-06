@@ -60,6 +60,12 @@ pub(super) struct BackendOption(pub crate::native_play::ProjectBuildBackend);
 pub(super) struct BackendLabel(pub crate::native_play::ProjectBuildBackend);
 
 #[derive(Component)]
+pub(super) struct AutoCompileOption;
+
+#[derive(Component)]
+pub(super) struct AutoCompileLabel;
+
+#[derive(Component)]
 pub(super) struct BuildEnvironmentButton;
 
 #[derive(Component)]

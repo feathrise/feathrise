@@ -661,9 +661,20 @@ fn has_placement_snapshot_change(before: &ScenePlacementRecord, after: &ScenePla
     }
 }
 
+fn boundary_mesh_changes<'a>(
+    before: &'a Option<feathrise_scene_content::SceneBoundaryPath>,
+    after: &'a Option<feathrise_scene_content::SceneBoundaryPath>,
+) -> impl Iterator<Item = &'a feathrise_scene_content::EditableMeshGeometry> {
+    let before = before.as_ref().and_then(|path| path.surface.as_ref()).map(|surface| &surface.geometry);
+    let after = after.as_ref().and_then(|path| path.surface.as_ref()).map(|surface| &surface.geometry);
+    let shared = matches!((before, after), (Some(a), Some(b)) if a.same_storage(b));
+    [before, after].into_iter().flatten().filter(move |_| !shared)
+}
+
 /// 命令是否持有需要服从统一水作者内存预算的记录、遮罩或差分快照。
 pub fn command_uses_bounded_water_history(command: &EditorCommand) -> bool {
     match command.unscoped() {
+        EditorCommand::BoundaryPathChanged { before, after, .. } => boundary_mesh_changes(before, after).next().is_some(),
         EditorCommand::VegetationAuthoringChanged(change) => change.model_vegetation.is_some(),
         EditorCommand::ClipmapStitchesChanged {..}=>true,
         EditorCommand::PlacementAdded(record) | EditorCommand::PlacementRemoved { record, .. } => {
@@ -702,6 +713,11 @@ fn water_history_usage(commands: &[EditorCommand]) -> WaterHistoryUsage {
             usage.commands = usage.commands.saturating_add(1);
         }
         match command {
+            EditorCommand::BoundaryPathChanged { before, after, .. } => {
+                for geometry in boundary_mesh_changes(before, after) {
+                    usage.asset_bytes = usage.asset_bytes.saturating_add(geometry.allocation_bytes());
+                }
+            }
             EditorCommand::VegetationAuthoringChanged(change) => {
                 usage.asset_bytes = usage.asset_bytes.saturating_add(change.model_heap_bytes);
             }

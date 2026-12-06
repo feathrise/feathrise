@@ -18,15 +18,15 @@ pub(super) enum JobKind {
 }
 
 pub(super) enum Prepared {
-    Source(Arc<WorldMesh>),
+    Source { record: ScenePlacementRecord, mesh: Arc<WorldMesh> },
     Subdivision {
-        record: super::types::EditRecord,
+        record: ScenePlacementRecord,
         selected: MeshSelection,
         mesh: Arc<WorldMesh>,
         visual: Option<Mesh>,
     },
     Motion {
-        record: super::types::EditRecord,
+        record: ScenePlacementRecord,
         mesh: Arc<WorldMesh>,
         visual: Option<Mesh>,
         origin: Option<Vec3>,

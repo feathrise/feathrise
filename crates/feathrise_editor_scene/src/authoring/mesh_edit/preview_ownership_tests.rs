@@ -66,7 +66,7 @@ fn begin_preview(app: &mut App, node: Entity) -> Entity {
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().expect("实际Move输入必须持有元素手势");
     assert!(movement.valid);
-    assert_ne!(movement.preview.placement(), movement.before.placement(), "必须实际生成变形候选，不能只测空预览");
+    assert_ne!(movement.preview, movement.before, "必须实际生成变形候选，不能只测空预览");
     let ghost = state.ghost.expect("正式预览入口必须建立无碰撞幽灵");
     assert_eq!(app.world().get::<Visibility>(ghost), Some(&Visibility::Inherited));
     ghost
@@ -308,8 +308,6 @@ fn formal_only_commit_then_restore_keeps_the_old_root_hidden_by_the_new_author_p
         .as_ref()
         .unwrap()
         .preview
-        .placement()
-        .unwrap()
         .clone();
     assert_root_untouched(&app, formal, &original, Visibility::Hidden);
 
@@ -476,8 +474,6 @@ fn same_hidden_external_insert_survives_real_commit_claim_and_cold_withdraw() {
         .as_ref()
         .unwrap()
         .preview
-        .placement()
-        .unwrap()
         .clone();
     app.world_mut().entity_mut(formal).insert(Visibility::Hidden);
 
@@ -536,7 +532,7 @@ fn queued_external_visible_before_own_hide_is_not_overwritten_by_the_mesh_ghost(
         session: Res<EditorAuthoringSession>,
     | {
         edit.commands.entity(root).insert(Visibility::Visible);
-        let record = state.target.as_ref().unwrap().record.placement().unwrap().clone();
+        let record = state.target.as_ref().unwrap().record.clone();
         edit.show(&mut state, &session, &record).unwrap();
     }).unwrap();
     let ghost = app.world().resource::<MeshEditState>().ghost.unwrap();

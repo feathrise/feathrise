@@ -22,7 +22,9 @@ pub(crate) mod window;
 
 pub(crate) use messages::{RequestViewportMode, ViewportModeChanged};
 pub(crate) use preferences::{Completion, ready_to_exit, export_save_status};
-pub(crate) use resources::{BuildProfileMenuState, ViewportGeometry, ViewportModeAvailability, ViewportModeState};
+pub(crate) use resources::{AutoCompileOnSave, BuildProfileMenuState, ViewportGeometry, ViewportModeAvailability, ViewportModeState};
+#[cfg(all(feature = "validation", windows))]
+pub(crate) use profile_ui::{auto_compile_menu_option, auto_compile_menu_toggle};
 pub(crate) use types::ViewportMode;
 
 #[cfg(test)]
@@ -51,6 +53,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Compl
     app.init_resource::<feathrise_editor_core::ProjectLaunchSettings>();
     app.world_mut().resource_mut::<feathrise_editor_core::ProjectLaunchSettings>().preview = preview;
     app.init_resource::<ViewportModeAvailability>()
+        .init_resource::<AutoCompileOnSave>()
         .init_resource::<resources::CompilationReturn>()
         .init_resource::<feathrise_editor_core::ProjectLaunchInterruption>()
         .init_resource::<BuildProfileMenuState>()

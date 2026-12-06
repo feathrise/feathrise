@@ -6,13 +6,11 @@ use feathrise_scene_content::{
     MIN_SCENE_BOUNDARY_SEGMENT_METERS, SceneBoundariesAsset, SceneId,
 }; // 编辑中间态沿用正式预算，但允许主路径尚未闭合。
 
-use crate::authoring::resources::EditorSceneDraft; // 贴地显示读取当前GLB派生高度与清单解码参数。
-
 use crate::resources::SceneEditorState;
 use crate::types::EditorTool;
 use crate::viewport::{LayerCandidateState, LayerTarget, modes::{ViewportMode, ViewportModeState}};
 
-/// 放置使用已有视口地面输入，已完成的墙通过公共对象和点边工具编辑。
+/// 放置使用已有视口地面输入，已完成的墙通过公共对象工具和点边面工具编辑。
 pub(crate) fn placing(editor: &SceneEditorState, mode: Option<&ViewportModeState>) -> bool {
     editor.open && editor.tool == EditorTool::Boundary && mode.is_none_or(|mode| mode.mode == ViewportMode::Edit)
 }
@@ -61,6 +59,10 @@ pub(super) fn validate_edit_geometry(
     }
     let mut total_points = 0usize; // 场景级预算不能通过多路径绕过。
     for path in &document.paths {
+        if let Some(surface) = &path.surface {
+            surface.validate()?;
+            continue; // 网格已接管碰撞，旧外框基线只提供出口绕序。
+        }
         if path.points.len() > MAX_SCENE_BOUNDARY_POINTS_PER_PATH {
             return Err(format!(
                 "区域边界{}控制点超过{MAX_SCENE_BOUNDARY_POINTS_PER_PATH}",
@@ -71,10 +73,8 @@ pub(super) fn validate_edit_geometry(
             || !path.top_y.is_finite()
             || path.top_y <= path.bottom_y
             || !(path.top_y - path.bottom_y).is_finite()
-            || !path.thickness.is_finite()
-            || !(0.25..=32.0).contains(&path.thickness)
         {
-            return Err(format!("区域边界{}墙高或厚度无效", path.id)); // 编辑中间态也不能产生NaN物理规格。
+            return Err(format!("区域边界{}墙高无效", path.id)); // 编辑中间态也不能产生NaN物理规格。
         }
         total_points = total_points.saturating_add(path.points.len()); // 饱和累加避免异常大输入溢出。
         for point in &path.points {
@@ -87,7 +87,7 @@ pub(super) fn validate_edit_geometry(
             if Vec2::from_array(pair[0]).distance(Vec2::from_array(pair[1]))
                 < MIN_SCENE_BOUNDARY_SEGMENT_METERS
             {
-                return Err(format!("区域边界{}包含过短或重复线段", path.id)); // 退化盒体旋转不稳定。
+                return Err(format!("区域边界{}包含过短或重复线段", path.id)); // 退化线段无法构造有效面。
             }
         }
         if path.closed && path.points.len() >= 2 {
@@ -120,14 +120,6 @@ pub(super) fn validate_path_geometry(
     validate_edit_geometry(&document, map, bounds) // 绘制中的开放外框仍允许继续编辑。
 }
 
-/// 把二维控制点放到当前正式三角剖分高度上方，确保边界线在坡面视口可见。
-pub(super) fn display_point(draft: &EditorSceneDraft, point: [f32; 2]) -> Vec3 {
-    feathrise_scene_content::boundary_display_point(
-        draft.heights.as_deref().map(|heights| heights.as_slice()), // 不复制当前草稿高度。
-        &draft.manifest, // 游戏与编辑器共用高度参数和0.35米偏移。
-        point,           // 原作者端点。
-    )
-}
 
 #[cfg(test)]
 mod tests {

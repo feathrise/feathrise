@@ -27,8 +27,16 @@ impl<'a> Target<'a> {
         selection: &LayerCandidateState, view: &SceneEditorViewportState) -> Option<Self> {
         let (index, path) = boundary::confirmed_path(editor, session, selection)?;
         let scene = &session.draft.as_ref()?.scene_id;
-        (view.framed_scene_id.as_ref() == Some(scene) && path.visible && path.points.len() >= 2)
+        (view.framed_scene_id.as_ref() == Some(scene) && path.visible && (path.surface.is_some() || path.points.len() >= 2))
             .then_some(Self { index, path, scene })
+    }
+
+    pub(super) fn yaw(&self) -> f32 {
+        self.path.surface.as_ref().map_or(0.0, |surface| surface.yaw_degrees)
+    }
+
+    pub(super) fn scale_basis(&self) -> Mat3 {
+        Mat3::from_rotation_y(self.yaw().to_radians())
     }
 }
 
@@ -67,6 +75,8 @@ struct WallDrag {
     handle: MoveHandle,
     pose: BoundaryPose,
     snapping: EditorSnapSettings,
+    scale_basis: Mat3,
+    scale: Vec3,
 }
 
 #[derive(Default)]
@@ -77,6 +87,10 @@ pub(super) struct WallMoveState {
 
 impl WallMoveState {
     pub(super) fn origin(&mut self, target: &Target<'_>, revision: u64) -> Option<Vec3> {
+        if let Some(surface) = &target.path.surface {
+            let [min, max] = surface.bounds();
+            return Some((min + max) * 0.5);
+        }
         if self.pivot.as_ref().is_none_or(|pivot| !pivot.current(target, revision)) {
             self.pivot = Some(Pivot { scene: target.scene.clone(), id: target.path.id.clone(), revision,
                 count: 0, min: Vec2::splat(f32::INFINITY), max: Vec2::splat(f32::NEG_INFINITY) });
@@ -94,7 +108,12 @@ impl WallMoveState {
 
     pub(super) fn displayed_origin(&self, target: &Target<'_>, revision: u64) -> Option<Vec3> {
         self.preview(target.index, target.path, revision).map(|pose| pose.position).or_else(||
-            self.pivot.as_ref().filter(|pivot| pivot.current(target, revision))?.center(target.path))
+            if let Some(surface) = &target.path.surface {
+                let [min, max] = surface.bounds();
+                Some((min + max) * 0.5)
+            } else {
+                self.pivot.as_ref().filter(|pivot| pivot.current(target, revision))?.center(target.path)
+            })
     }
 
     pub(super) fn preview(&self, index: usize, path: &SceneBoundaryPath, revision: u64) -> Option<BoundaryPose> {
@@ -119,13 +138,15 @@ impl WallMoveState {
             index: target.index, scene: target.scene.clone(), id: target.path.id.clone(),
             author_revision: session.revision, boundary_revision: session.boundary_revision,
             mode, camera, ui_size, cursor, start, handle, pose: BoundaryPose::at(origin), snapping,
+            scale_basis: target.scale_basis(),
+            scale: target.path.surface.as_ref().map_or(Vec3::ONE, |surface| surface.scale),
         });
         editor.status = format!("正在拖动 {}；Ctrl 吸附，Esc 取消", handle.label());
     }
 }
 
 impl WallDrag {
-    fn sample(&self, cursor: Vec2, control: bool, path: &SceneBoundaryPath) -> Option<BoundaryPose> {
+    fn sample(&self, cursor: Vec2, control: bool) -> Option<BoundaryPose> {
         let origin = self.pose.origin;
         let sample = MoveSample::new(self.camera, origin, self.handle, self.cursor, cursor)?;
         let mut pose = BoundaryPose::at(origin);
@@ -142,12 +163,9 @@ impl WallDrag {
             }
             ViewportMode::Scale => {
                 let step = if snap { self.snapping.scale_factor } else { 0.0 };
-                pose.scale = scale_values(self.camera, origin, Mat3::IDENTITY, self.cursor, cursor,
-                    self.handle, [1.0; 3], step)?.into();
-                pose.uniform = self.handle == MoveHandle::UniformScale;
-                if pose.uniform {
-                    pose.scale = Vec3::splat(pose.scale.x.clamp(0.25 / path.thickness, 32.0 / path.thickness));
-                }
+                let scale = scale_values(self.camera, origin, self.scale_basis, self.cursor, cursor,
+                    self.handle, self.scale.to_array(), step)?;
+                pose.scale = Vec3::from_array(scale) / self.scale;
             }
             _ => return None,
         }
@@ -170,7 +188,7 @@ pub(super) fn update(state: &mut WallMoveState, editor: &mut SceneEditorState,
         .and_then(|(cursor, _)| cursor.normalized);
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let sample = target.zip(cursor).and_then(|(target, cursor)|
-        drag.sample(cursor, control, target.path).map(|pose| (target, pose)));
+        drag.sample(cursor, control).map(|pose| (target, pose)));
     let Some((target, pose)) = sample else {
         editor.status = "已取消空气墙变换".into();
         return;

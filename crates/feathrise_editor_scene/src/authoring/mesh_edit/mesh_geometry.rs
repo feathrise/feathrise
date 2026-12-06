@@ -15,26 +15,20 @@ pub(super) struct WorldMesh {
     screen: [Option<ScreenIndex>; 3],
 }
 
-enum Topology {
-    Surface {
-        source: ScenePlacementAssetTarget,
-        geometry: EditableMeshGeometry,
-        translation: Vec3,
-        rotation: Quat,
-        scale: Vec3,
-        inverse_rotation: DQuat,
-    },
-    Path {
-        source: std::sync::Arc<feathrise_scene_content::SceneBoundaryPath>,
-        edges: Vec<[usize; 2]>,
-    },
+struct Topology {
+    source: ScenePlacementAssetTarget,
+    geometry: EditableMeshGeometry,
+    translation: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+    inverse_rotation: DQuat,
 }
 
-fn point_ray_depth(point: Vec3, ray: Ray3d) -> (f64, f64) {
+fn point_ray_depth(point: DVec3, ray: Ray3d) -> (f64, f64) {
     let direction = ray.direction.as_dvec3();
-    let distance = (point.as_dvec3() - ray.origin.as_dvec3()).dot(direction) / direction.length_squared();
+    let distance = (point - ray.origin.as_dvec3()).dot(direction) / direction.length_squared();
     // 世界标记由 f32 投影，局部射线使用 f64；只容忍原有世界坐标的舍入误差。
-    let epsilon = 0.00005 + distance.abs().max(f64::from(point.abs().max_element())) * f64::from(f32::EPSILON) * 2.0;
+    let epsilon = 0.00005 + distance.abs().max(point.abs().max_element()) * f64::from(f32::EPSILON) * 2.0;
     (distance, epsilon)
 }
 
@@ -55,26 +49,16 @@ pub(super) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
         return None;
     }
 
-    Some(WorldMesh::new(vertices, Topology::Surface {
+    Some(WorldMesh::new(vertices, Topology {
         source: record.asset_target.clone(), geometry, translation, rotation, scale,
         inverse_rotation: rotation.as_dquat().normalize().inverse(),
     }))
 }
 
 impl WorldMesh {
-    pub(super) fn wall(source: &std::sync::Arc<feathrise_scene_content::SceneBoundaryPath>) -> Self {
-        // 墙顶折线与网格共用世界点、边及屏幕空间选择，不给折线虚构面。
-        let vertices = source.points.iter().map(|p| Vec3::new(p[0], source.top_y, p[1])).collect::<Vec<_>>();
-        let edges = (0..vertices.len().saturating_sub(usize::from(!source.closed)))
-            .map(|i| [i, (i + 1) % vertices.len()]).collect();
-        Self::new(vertices, Topology::Path { source: source.clone(), edges })
-    }
-
     fn new(vertices: Vec<Vec3>, topology: Topology) -> Self {
-        let (edges, faces): (&[[usize; 2]], &[MeshFace]) = match &topology {
-            Topology::Surface { geometry, .. } => (geometry.edges(), geometry.faces()),
-            Topology::Path { edges, .. } => (edges, &[]),
-        };
+        let edges = topology.geometry.edges();
+        let faces = topology.geometry.faces();
         // 候选索引随冻结的几何构建一次，所有来源复用实际视口的点选和框选。
         let screen = [
             ScreenIndex::new(vertices.len(), |i| Bounds::point(vertices[i])),
@@ -93,9 +77,7 @@ impl WorldMesh {
     }
 
     pub fn matches_record(&self, record: &ScenePlacementRecord) -> bool {
-        let Topology::Surface { source, geometry, translation, rotation, scale, .. } = &self.topology else {
-            return false;
-        };
+        let Topology { source, geometry, translation, rotation, scale, .. } = &self.topology;
         translation.to_array() == record.translation
             && *rotation == placement_rotation(record)
             && scale.to_array() == record.scale
@@ -105,34 +87,16 @@ impl WorldMesh {
             }
     }
 
-    pub fn matches_source(&self, record: &super::types::EditRecord) -> bool {
-        match record {
-            super::types::EditRecord::Placement(record) => self.matches_record(record),
-            super::types::EditRecord::Wall(record) => matches!(&self.topology,
-                Topology::Path { source, .. } if std::sync::Arc::ptr_eq(source, record)),
-        }
-    }
-
     pub fn edges(&self) -> &[[usize; 2]] {
-        match &self.topology {
-            Topology::Surface { geometry, .. } => geometry.edges(),
-            Topology::Path { edges, .. } => edges,
-        }
+        self.topology.geometry.edges()
     }
 
     pub fn faces(&self) -> &[MeshFace] {
-        match &self.topology {
-            Topology::Surface { geometry, .. } => geometry.faces(),
-            Topology::Path { .. } => &[],
-        }
+        self.topology.geometry.faces()
     }
 
     pub fn edge_faces(&self, edge: usize) -> impl Iterator<Item = usize> {
-        let polygon = match &self.topology {
-            Topology::Surface { geometry, .. } => Some(geometry),
-            Topology::Path { .. } => None,
-        };
-        polygon.into_iter().flat_map(move |geometry| geometry.adjacent_faces(edge))
+        self.topology.geometry.adjacent_faces(edge)
     }
     pub fn count(&self, kind: MeshElementKind) -> usize {
         match kind {
@@ -190,9 +154,7 @@ impl WorldMesh {
         }
     }
     fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
-        let Topology::Surface { geometry, translation, inverse_rotation, scale, .. } = &self.topology else {
-            return None;
-        };
+        let Topology { geometry, translation, inverse_rotation, scale, .. } = &self.topology;
         let half_mm = 2_000.0 / scale.as_dvec3();
         // 射线逆变换后方向保留尺度，交距参数继续以世界米计，非均匀缩放也可比较遮挡。
         let origin = (*inverse_rotation * (origin - translation.as_dvec3())) * half_mm;
@@ -205,9 +167,9 @@ impl WorldMesh {
             .map(|(face, distance)| (face, distance as f32))
     }
     pub fn visible(&self, camera: MoveCamera, point: Vec3) -> bool {
-        camera.project(point).is_some_and(|screen| self.visible_at(camera, point, screen))
+        camera.project(point).is_some_and(|screen| self.visible_at(camera, point.as_dvec3(), screen))
     }
-    fn visible_at(&self, camera: MoveCamera, point: Vec3, screen: Vec2) -> bool {
+    fn visible_at(&self, camera: MoveCamera, point: DVec3, screen: Vec2) -> bool {
         let Some(ray) = camera.ray(screen) else {
             return false;
         };
@@ -215,7 +177,7 @@ impl WorldMesh {
         let limit = distance - epsilon;
         let direction = ray.direction.as_dvec3();
         // 保留观察方向和近面起点深度，由已知几何点锚定射线，避免投影往返将轮廓角移出前方包围盒。
-        let origin = point.as_dvec3() - direction * distance;
+        let origin = point - direction * distance;
         limit <= 0.0 || self.nearest_face_within(origin, direction, limit).is_none_or(|(_, hit)| hit >= limit)
     }
     pub fn center(&self, kind: MeshElementKind, index: usize) -> Vec3 {
@@ -235,7 +197,7 @@ impl WorldMesh {
         camera: MoveCamera,
     ) -> Option<Vec3> {
         if kind == MeshElementKind::Face {
-            let Topology::Surface { geometry, .. } = &self.topology else { return None; };
+            let geometry = &self.topology.geometry;
             geometry.face_triangles(index)?
                 .iter()
                 .map(|&[a, b, c]| (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0)
@@ -243,7 +205,7 @@ impl WorldMesh {
                     let Some(ray) = camera.project(point).and_then(|screen| camera.ray(screen)) else {
                         return false;
                     };
-                    let (distance, epsilon) = point_ray_depth(point, ray);
+                    let (distance, epsilon) = point_ray_depth(point.as_dvec3(), ray);
                     // 标记必须能由正常点击命中同一处表面，侧朝视线的零面积三角不显示标记。
                     self.nearest_face(ray).is_some_and(|(face, hit)| {
                         face == index && (f64::from(hit) - distance).abs() <= epsilon
@@ -272,7 +234,7 @@ impl WorldMesh {
             let candidate = match kind {
                 MeshElementKind::Vertex => {
                     let point = self.vertices[index];
-                    camera.project(point).map(|screen| (point, screen))
+                    camera.project(point).map(|screen| (point.as_dvec3(), screen))
                 }
                 MeshElementKind::Edge => self.edge_pick_point(index, camera, logical, pointer),
                 MeshElementKind::Face => unreachable!(),
@@ -294,12 +256,39 @@ impl WorldMesh {
         camera: MoveCamera,
         logical: Vec2,
         pointer: Vec2,
-    ) -> Option<(Vec3, Vec2)> {
-        let [start, end] = self.edges()[index].map(|vertex| self.vertices[vertex]);
-        let screen_start = camera.project(start)?;
-        let edge = (camera.project(end)? - screen_start) * logical;
+    ) -> Option<(DVec3, Vec2)> {
+        let indices = self.edges()[index];
+        let [start, end] = indices.map(|vertex| camera.clip(self.vertices[vertex]).as_dvec4());
+        if !start.is_finite() || !end.is_finite() {
+            return None;
+        }
+        let (mut first, mut last) = (0.0_f64, 1.0_f64);
+        // 反向深度两侧都按齐次坐标裁剪，保留穿过近/远平面后仍可点击的边。
+        for (a, b) in [(start.z, end.z), (start.w - start.z, end.w - end.z)] {
+            if a < 0.0 && b < 0.0 {
+                return None;
+            }
+            if a < 0.0 {
+                first = first.max(a / (a - b));
+            } else if b < 0.0 {
+                last = last.min(a / (a - b));
+            }
+        }
+        if first >= last {
+            return None;
+        }
+        let a = start.lerp(end, first);
+        let b = start.lerp(end, last);
+        if a.w <= 0.0 || b.w <= 0.0 {
+            return None;
+        }
+        let screen = |p: bevy::math::DVec4| {
+            Vec2::new((p.x / p.w) as f32, (-p.y / p.w) as f32) * 0.5
+        };
+        let screen_start = screen(a);
+        let edge = (screen(b) - screen_start) * logical;
         let squared = edge.length_squared();
-        if squared < 0.01 {
+        if !squared.is_finite() || squared < 0.01 {
             return None;
         }
         let t = ((pointer - screen_start * logical).dot(edge) / squared).clamp(0.0, 1.0);
@@ -307,19 +296,13 @@ impl WorldMesh {
         if pointer.distance_squared(cursor * logical) > 100.0 {
             return None;
         }
-        // 透视下屏幕参数不等于世界参数，从当前射线还原边上的真实遮挡点。
-        let ray = camera.ray(cursor)?;
-        let direction = (end - start).normalize_or_zero();
-        let ad = direction.dot(*ray.direction);
-        let w = ray.origin - start;
-        let denominator = 1.0 - ad * ad;
-        let length = start.distance(end);
-        let along = if denominator > 1e-6 {
-            ((direction.dot(w) - ad * ray.direction.dot(w)) / denominator).clamp(0.0, length)
-        } else {
-            t * length
-        };
-        Some((start + direction * along, cursor))
+        // 用屏幕比例与透视 w 反算源边参数，遮挡射线锚在共享 BVH 的真实边上。
+        let t = f64::from(t);
+        let along = t * a.w / ((1.0 - t) * b.w + t * a.w);
+        let Topology { geometry, translation, scale, inverse_rotation, .. } = &self.topology;
+        let [start, end] = indices.map(|i| DVec3::from_array(geometry.vertices()[i].map(f64::from)));
+        let local = start.lerp(end, first + (last - first) * along) * (scale.as_dvec3() * 0.0005);
+        Some((translation.as_dvec3() + inverse_rotation.conjugate() * local, cursor))
     }
     /// 框内点、边中点或可见面标记才被纳入；与绘制共用真实面片代表点。
     pub fn in_box(
@@ -344,7 +327,7 @@ impl WorldMesh {
             } else {
                 let point = self.center(kind, index);
                 camera.project(point).is_some_and(|screen| {
-                    in_box(screen) && self.visible_at(camera, point, screen)
+                    in_box(screen) && self.visible_at(camera, point.as_dvec3(), screen)
                 })
             };
             if match_selection {

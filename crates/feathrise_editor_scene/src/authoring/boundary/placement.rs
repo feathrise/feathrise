@@ -22,6 +22,7 @@ impl BoundarySketch {
         let original = existing.then(|| path.clone());
         let mut path = path;
         path.points.clear();
+        path.surface = None;
         path.closed = false;
         Self {
             scene: session.draft.as_ref().unwrap().scene_id.clone(),
@@ -198,7 +199,7 @@ impl BoundaryView<'_> {
             points: vec![],
             bottom_y: 0.0,
             top_y: 3.5,
-            thickness: 1.0,
+            surface: None,
         }, false);
         session.selected_boundary_path = Some((scene.clone(), id.clone()));
         self.scroll_to_wall(&scene, &id, count);

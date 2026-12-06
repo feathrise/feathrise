@@ -8,7 +8,7 @@ use std::{path::PathBuf, time::Instant};
 pub(super) enum Phase {
     Open, Local, Embedded, FirstAdded, SecondAdded, Undo, NoteOpen, NoteEdit,
     CloseConfirm, CloseDrain, CloseCancelled, CloseRecovered, CloseReconnectLocal, CloseSceneCapture, CloseReturnNote,
-    FunctionHotpatch,
+    FunctionHotpatch, AutoCompile,
     ControllerOpen, InvalidBuffer, SaveInvalid, CompileFailed,
     Diagnostics, Located, FixedBuffer, SaveFixed, CandidateReady, ReturnNote, ReturnScene,
     BeforeCapture, Applying, AfterCapture, Report, Closing, Finished,
@@ -36,6 +36,7 @@ pub(super) struct Plan {
     pub function_hotpatch: bool,
     pub hotpatch_check: Option<Box<super::function_hotpatch::Check>>,
     pub function_hotpatch_evidence: Option<Value>,
+    pub auto_compile: Option<super::auto_compile::Check>,
     pub source_target: Option<String>,
     pub first_id: Option<String>,
     pub old_pid: u32,
@@ -59,13 +60,16 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub fn new(project: crate::project::Project, report: PathBuf, target: PathBuf) -> Self {
+    pub fn new(project: crate::project::Project, report: PathBuf, target: PathBuf, reopening: bool) -> Self {
+        let auto_compile = super::auto_compile::selected();
         Self { directory: report.parent().unwrap().to_path_buf(), project, report, target,
-            started: Instant::now(), changed: Instant::now(), source_wait: Instant::now(), phase: Phase::Open, frames: 0,
+            started: Instant::now(), changed: Instant::now(), source_wait: Instant::now(),
+            phase: if auto_compile { Phase::AutoCompile } else { Phase::Open }, frames: 0,
             pulse: None, steps: Vec::new(), error: None, initial: None, baseline: None, baseline_stable_frames: 0,
             note_baseline: None, close_cancel_evidence: None,
-            function_hotpatch: std::env::var_os("FEATHRISE_CODE_ITERATION_FUNCTION_HOTPATCH").is_some_and(|value| value == "1"),
+            function_hotpatch: !auto_compile && std::env::var_os("FEATHRISE_CODE_ITERATION_FUNCTION_HOTPATCH").is_some_and(|value| value == "1"),
             hotpatch_check: None, function_hotpatch_evidence: None,
+            auto_compile: auto_compile.then(|| super::auto_compile::Check::new(reopening)),
             source_target: None, first_id: None, old_pid: 0, old_world: 0,
             old_frame: 0, invalid_generation: 0, apply_generation: 0,
             apply_requests: MessageCursor::default(), apply_request_generation: None, apply_button_evidence: None,

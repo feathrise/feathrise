@@ -163,7 +163,7 @@ fn selected_forms_preserve_one_wall_inspector_and_reparent_other_controls() {
     numeric.sort_unstable_by_key(|entity| entity.to_bits());
     let slot = world.query_filtered::<Entity, With<crate::authoring::BoundaryThicknessInputSlot>>().single(world).unwrap();
     let roots = world.get::<Children>(slot).unwrap().iter().collect::<Vec<_>>();
-    assert_eq!(roots.len(), 3, "墙体仍只有唯一的三项数值根");
+    assert_eq!(roots.len(), 2, "墙体只有一组底部和顶部高度");
     world.resource_mut::<SceneEditorSidebarState>().left = crate::ui::sidebars::EditorLeftSidebarTab::Environment;
     let boundary = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().boundaries.as_ref().unwrap().paths[0].id.clone();
     let revision = world.resource::<EditorAuthoringSession>().revision;
@@ -179,8 +179,12 @@ fn selected_forms_preserve_one_wall_inspector_and_reparent_other_controls() {
         if kind == SelectedToolPropertiesKind::Boundary {
             let world = app.world_mut();
             assert!(world.resource::<EditorAuthoringSession>().selected_boundary_path.is_some());
-            assert!(!world.entity(roots[0]).contains::<feathrise_editor_ui::NumericInputDisabled>());
-            assert_eq!(world.get::<NumericInputValue>(roots[0]).unwrap().0.as_f32(), Some(2.0));
+            let path = &world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap()
+                .boundaries.as_ref().unwrap().paths[0];
+            for (&root, height) in roots.iter().zip([path.bottom_y, path.top_y]) {
+                assert!(!world.entity(root).contains::<feathrise_editor_ui::NumericInputDisabled>());
+                assert_eq!(world.get::<NumericInputValue>(root).unwrap().0.as_f32(), Some(height));
+            }
             world.resource_mut::<ActiveNumericInput>().entity = Some(roots[0]);
             let mut edit = world.get_mut::<NumericInputEditState>(roots[0]).unwrap();
             edit.editing = true; edit.buffer = "2.75".into();

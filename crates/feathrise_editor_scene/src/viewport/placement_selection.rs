@@ -179,7 +179,8 @@ pub(crate) struct SelectedPlacementViewportState {
     pub(super) source_entities: Vec<Entity>, // 最多64个完整匹配primitive。
     pub(super) resolution: PlacementMeshResolution, // 徽标和定位请求共享同一完成结论。
     pub(super) frame: Option<PlacementSelectionFrame>, // 铜金框和双击定位读取同一联合范围。
-    pub(super) outline_active: bool, // 橙色投影轮廓接管时，独立编辑器暂停绘制旧包围框。
+    pub(super) outline_active: bool, // 公共描边接管时，暂停旧网格的范围提示。
+    pub(crate) outline_sources: Vec<Entity>,
     pub(super) badge_text: Option<String>,             // 文案不变时不触发Text重排。
 }
 
@@ -240,6 +241,7 @@ impl SelectedPlacementViewportState {
         self.resolution = resolution; // 徽标立即显示当前明确阶段。
         self.frame = None; // Gizmo与相机不得继续读取旧范围。
         self.outline_active = false;
+        self.outline_sources.clear();
     }
 }
 

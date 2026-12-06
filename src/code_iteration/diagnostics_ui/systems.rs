@@ -5,6 +5,7 @@ use super::{components::*, resources::*};
 use super::super::resources::CodeIterationState;
 use super::super::types::CodeIterationPhase;
 use crate::compiler_diagnostics::{CompilerDiagnostic, DiagnosticLevel};
+use crate::viewport_mode::AutoCompileOnSave;
 use bevy::{input::mouse::MouseWheel, input_focus::InputFocus, prelude::*, ui::{InteractionDisabled, RelativeCursorPosition}};
 use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_scene::{standalone::OpenProjectSourceLocation,
@@ -82,6 +83,7 @@ pub(super) fn control(
 pub(super) fn present(
     mut commands: Commands, state: Res<CodeIterationState>, mut view: ResMut<DiagnosticsOverlayState>,
     locale: Option<Res<EditorLocale>>,
+    auto_compile: Option<Res<AutoCompileOnSave>>,
     mut presented_locale: Local<Option<EditorLocale>>,
     mut overlays: Query<&mut Node, With<DiagnosticsOverlay>>,
     mut panes: Query<(&ComputedNode, &mut ScrollPosition), With<DiagnosticsPane>>,
@@ -157,6 +159,8 @@ pub(super) fn present(
     // state.status 保留原构建失败上下文，可能含多行 stderr 和 ANSI；状态行只投影阶段，
     // 不把终端正文交给普通 Text 排版，也不另写一套终端转义解析器。
     let status = match state.phase {
+        CodeIterationPhase::Watching if auto_compile.is_none_or(|settings| !settings.0) =>
+            "保存后自动编译已关闭",
         CodeIterationPhase::Watching => "保存代码后自动编译",
         CodeIterationPhase::Waiting => "等待代码编译",
         CodeIterationPhase::Building => "正在后台编译代码",

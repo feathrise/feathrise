@@ -89,7 +89,7 @@ fn marked_and_native_text_focus_cancel_unconfirmed_mesh_preview_without_publishi
         fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
         let state = app.world().resource::<MeshEditState>();
         let ghost = state.ghost.unwrap();
-        assert_ne!(state.movement.as_ref().unwrap().preview.placement(), Some(&before));
+        assert_ne!(state.movement.as_ref().unwrap().preview, before);
         assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Hidden));
 
         focus_field(&mut app, native_only);

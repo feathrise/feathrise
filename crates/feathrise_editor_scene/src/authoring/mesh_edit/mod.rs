@@ -13,7 +13,6 @@ mod resources;
 mod selection;
 mod jobs;
 mod types;
-mod wall; // 折线只适配坐标和拓扑，沿用原点边工具。
 mod topology_ops; // 受检局部拓扑操作，不改变完整实例姿态或原有历史合同。
 mod operation_preview; // 不同建模操作共享冻结记录及预览参数计算。
 

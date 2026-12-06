@@ -1,4 +1,4 @@
-//! 空气墙厚度、底部高度和顶部高度共用专业数值输入及单字段所有权事务。
+//! 空气墙底部和顶部共用专业数值输入及单次撤销事务。
 mod contract;
 mod scene;
 mod sync;
@@ -10,7 +10,10 @@ use crate::resources::SceneEditorState;
 use bevy::prelude::*;
 #[cfg(test)]
 use feathrise_scene_content::SceneBoundariesAsset;
-use feathrise_scene_content::{SceneBoundaryPath, SceneId};
+use feathrise_scene_content::{
+    MAX_SCENE_PLACEMENT_SCALE, MIN_SCENE_PLACEMENT_SCALE, SceneBoundaryPath,
+    SceneBoundarySurface, SceneId,
+};
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::SceneEditorScrubField;
 use feathrise_editor_ui::{
@@ -28,34 +31,28 @@ const SCRUB_SENSITIVITY_MAX: f32 = 100.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BoundaryField {
     #[default]
-    Thickness,
     Bottom,
     Top,
 }
 impl BoundaryField {
     fn label(self) -> &'static str {
         match self {
-            Self::Thickness => "墙厚",
             Self::Bottom => "底部高度",
             Self::Top => "顶部高度",
         }
     }
     fn range(self) -> (f32, f32) {
-        match self {
-            Self::Thickness => (0.25, 32.0),
-            _ => (f32::MIN, f32::MAX),
-        }
+        (f32::MIN, f32::MAX)
     }
     fn get(self, path: &SceneBoundaryPath) -> f32 {
+        let shape = super::BoundaryShape::from(path);
         match self {
-            Self::Thickness => path.thickness,
-            Self::Bottom => path.bottom_y,
-            Self::Top => path.top_y,
+            Self::Bottom => shape.bottom,
+            Self::Top => shape.top,
         }
     }
-    fn write(self, path: &mut SceneBoundaryPath, value: f32) {
+    fn write_legacy(self, path: &mut SceneBoundaryPath, value: f32) {
         match self {
-            Self::Thickness => path.thickness = value,
             Self::Bottom => path.bottom_y = value,
             Self::Top => path.top_y = value,
         }
@@ -79,6 +76,7 @@ struct BoundaryScrub {
     field: BoundaryField,
     before: SceneBoundaryPath,
     latest: f32,
+    latest_surface: Option<SceneBoundarySurface>,
     aborted: bool,
 }
 #[derive(Resource, Default)]
@@ -147,30 +145,41 @@ fn set_target_value(
         .iter_mut()
         .find(|path| path.id == target.path_id)
         .ok_or("空气墙已删除")?;
-    set_field(path, BoundaryField::Thickness, value)
+    set_field(path, BoundaryField::Top, value)
 }
 fn set_field(path: &mut SceneBoundaryPath, field: BoundaryField, value: f32) -> Result<bool, String> {
-    let (min, max) = field.range();
-    if !value.is_finite() || !(min..=max).contains(&value) {
-        return Err(format!("{}必须在{min}至{max}米之间", field.label()));
-    }
-    if (field == BoundaryField::Bottom && value >= path.top_y)
-        || (field == BoundaryField::Top && value <= path.bottom_y)
-    {
-        return Err("顶部高度必须高于底部高度".into());
-    }
-    let span = match field {
-        BoundaryField::Bottom => path.top_y - value,
-        BoundaryField::Top => value - path.bottom_y,
-        BoundaryField::Thickness => path.top_y - path.bottom_y,
-    }; // 两端有限还需要高度差有限，避免物理盒体溢出。
-    if !span.is_finite() {
-        return Err("空气墙高度跨度过大".into());
+    if !value.is_finite() {
+        return Err(format!("{}必须为有限数值", field.label()));
     }
     if field.get(path) == value {
         return Ok(false);
     }
-    field.write(path, value);
+    let shape = super::BoundaryShape::from(&*path);
+    let (bottom, top) = match field {
+        BoundaryField::Bottom => (value, shape.top),
+        BoundaryField::Top => (shape.bottom, value),
+    };
+    let span = top - bottom;
+    if span <= 0.0 || !span.is_finite() {
+        return Err("顶部高度必须高于底部高度且高度差有限".into());
+    }
+    if let Some(surface) = &mut path.surface {
+        // 调整整张网格的竖直变换，保留点边面编辑后的拓扑。
+        let (min, max) = surface.geometry.bounds_half_mm();
+        let local_bottom = min[1] as f32 * 0.0005;
+        let local_span = (max[1] - min[1]) as f32 * 0.0005;
+        let scale = span / local_span;
+        let origin = bottom - local_bottom * scale;
+        if !(MIN_SCENE_PLACEMENT_SCALE..=MAX_SCENE_PLACEMENT_SCALE).contains(&scale)
+            || !origin.is_finite()
+        {
+            return Err("当前网格高度无法按该数值调整，请在网格编辑中移动顶点".into());
+        }
+        surface.origin.y = origin;
+        surface.scale.y = scale;
+    } else {
+        field.write_legacy(path, value);
+    }
     Ok(true)
 }
 fn rollback(session: &mut EditorAuthoringSession, scrub: &BoundaryScrub) {
@@ -189,9 +198,14 @@ fn rollback(session: &mut EditorAuthoringSession, scrub: &BoundaryScrub) {
     else {
         return;
     };
-    if scrub.field.get(path) == scrub.latest {
-        scrub.field.write(path, scrub.field.get(&scrub.before));
-    } // 只恢复事务仍拥有的字段，保留外部修改。
+    // 只恢复当前事务仍拥有的高度字段或竖直网格变换。
+    if scrub.field.get(path) == scrub.latest && path.surface == scrub.latest_surface {
+        if path.surface.is_some() {
+            path.surface.clone_from(&scrub.before.surface);
+        } else {
+            scrub.field.write_legacy(path, scrub.field.get(&scrub.before));
+        }
+    }
 }
 fn reset(
     entity: Entity,
@@ -267,6 +281,7 @@ pub(crate) fn handle_boundary_thickness_input(
                 index,
                 field: input.0,
                 latest: input.0.get(&before),
+                latest_surface: before.surface.clone(),
                 before,
                 aborted: false,
             });
@@ -293,7 +308,8 @@ pub(crate) fn handle_boundary_thickness_input(
         };
         match set_field(path, scrub.field, value) {
             Ok(true) => {
-                scrub.latest = value;
+                scrub.latest = scrub.field.get(path);
+                scrub.latest_surface.clone_from(&path.surface);
                 editor.status = format!("{}：{value:.2}米；松手完成", scrub.field.label());
             }
             Ok(false) => {}
@@ -398,6 +414,6 @@ pub(crate) fn handle_boundary_thickness_input(
                     .after
                     .clamp(SCRUB_SENSITIVITY_MIN, SCRUB_SENSITIVITY_MAX),
             );
-        } // 三个米制墙体字段共用空气墙灵敏度。
+        } // 两个高度字段共用空气墙灵敏度。
     }
 }

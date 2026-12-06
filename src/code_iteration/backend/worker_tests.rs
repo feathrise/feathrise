@@ -53,6 +53,7 @@ fn shared_at(generation: u64) -> Arc<Shared> {
         profile: AtomicU8::new(0),
         build_backend: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
+        auto_build_after: AtomicU64::new(0),
         latest: Mutex::new(None),
         wake: Condvar::new(),
         output_scope: Arc::default(),

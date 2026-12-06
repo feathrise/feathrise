@@ -99,6 +99,7 @@ pub(super) fn present(
 
 pub(super) fn status(
     state: Res<CodeIterationState>,
+    auto_compile: Option<Res<crate::viewport_mode::AutoCompileOnSave>>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut labels: Query<(&mut feathrise_editor_ui::feedback::PanelStatusState, &mut Text), With<CodeIterationStatus>>,
 ) {
@@ -108,7 +109,10 @@ pub(super) fn status(
         Phase::Failed => PanelStatusPhase::Failed,
         _ => PanelStatusPhase::Info,
     };
+    let paused = auto_compile.as_ref().is_none_or(|setting| !setting.0) && state.phase == Phase::Watching;
+    let settings_changed = auto_compile.as_ref().is_some_and(|setting| setting.is_changed());
     let summary = match state.phase {
+        Phase::Watching if paused => "保存后自动编译已关闭",
         Phase::Watching => "保存代码后自动编译", Phase::Waiting => "等待代码编译", Phase::Building => "代码编译中",
         Phase::Failed => "代码构建或应用失败", Phase::Ready => "新代码可应用", Phase::Applying => "正在应用新代码",
         Phase::Applied => "新代码版本已应用", Phase::Stopping => "代码构建收口中",
@@ -120,11 +124,12 @@ pub(super) fn status(
             label.phase = phase;
             label.summary = summary;
         }
-        if state.is_changed() || locale_changed || text.is_added() {
+        if state.is_changed() || settings_changed || locale_changed || text.is_added() {
             // 构建工具名来自编辑器自己的选择。构建失败的原始诊断仍作为完整参数呈现。
-            let detail = locale.editor_notice_with("code.status.watching_config", &state.status, |name, value| {
+            let status = if paused { "代码：保存后自动编译已关闭" } else { &state.status };
+            let detail = locale.editor_notice_with("code.status.watching_config", status, |name, value| {
                 if name == "backend" { locale.editor_label(value).into() } else { value.into() }
-            }).map_or_else(|| locale.editor_notice(&state.status), std::borrow::Cow::Owned);
+            }).map_or_else(|| locale.editor_notice(status), std::borrow::Cow::Owned);
             if text.as_str() != detail.as_ref() { text.0 = detail.into_owned(); }
         }
     }

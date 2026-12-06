@@ -77,19 +77,24 @@ pub(crate) fn apply_viewport_framing(
     portal.cancel_focus(); // 新导航意图覆盖未完成的旧双击，Home不会随后又被旧定位抢回。
     if resuming_wall || (request == EditorViewportFraming::Selected && matches!(candidates.selected, Some(LayerTarget::Boundary(_)))) {
         if let Some((index, path)) = candidates.selected_author_index.and_then(|i| Some((i, draft.boundaries.as_ref()?.paths.get(i)?)))
-            .filter(|(_,p)| matches!(&candidates.selected, Some(LayerTarget::Boundary(id)) if *id == p.id) && !p.points.is_empty()) {
+            .filter(|(_,p)| matches!(&candidates.selected, Some(LayerTarget::Boundary(id)) if *id == p.id) && (p.surface.is_some() || !p.points.is_empty())) {
             let identity = (&draft.scene_id, session.boundary_revision, index);
             if !resuming_wall { wall.target = Some((draft.scene_id.clone(),session.boundary_revision,index)); wall.next = 0;
                 wall.min = Vec2::splat(f32::INFINITY); wall.max = Vec2::splat(f32::NEG_INFINITY); }
             if wall.target.as_ref().is_some_and(|(scene,rev,i)| (scene,*rev,*i) == identity) {
-                let end = (wall.next+512).min(path.points.len());
+                let bounds = if let Some(surface) = &path.surface {
+                    surface.bounds()
+                } else {
+                    let end = (wall.next+512).min(path.points.len());
                 for p in &path.points[wall.next..end] { let p=Vec2::from_array(*p); wall.min=wall.min.min(p); wall.max=wall.max.max(p); }
                 wall.next = end;
                 if end < path.points.len() { return; }
-                let half = (wall.max-wall.min)*0.5+Vec2::splat(path.thickness);
-                let center = (wall.max+wall.min)*0.5;
-                viewport.center = Vec3::new(center.x,(path.bottom_y+path.top_y)*0.5,center.y);
-                viewport.extent = framing_extent(Vec3::new(half.x,(path.top_y-path.bottom_y)*0.5,half.y),
+                    [Vec3::new(wall.min.x, path.bottom_y, wall.min.y),
+                     Vec3::new(wall.max.x, path.top_y, wall.max.y)]
+                };
+                let [min, max] = bounds;
+                viewport.center = (min + max) * 0.5;
+                viewport.extent = framing_extent((max - min) * 0.5,
                     viewport.yaw,viewport.pitch,viewport.render_size,editor.orthographic);
                 editor.status = format!("已聚焦空气墙「{}」", path.label);
             }

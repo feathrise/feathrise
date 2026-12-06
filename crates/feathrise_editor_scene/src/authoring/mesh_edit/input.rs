@@ -154,9 +154,10 @@ fn target_is_current(
     session.revision == target.author_revision
         && session.placement_structure_revision == target.structure_revision
         && editor.tool == EditorTool::Inspect
-        && match &target.record {
-            EditRecord::Placement(record) => selected.is_some_and(|(index, current)| *index == target.index && current == record),
-            EditRecord::Wall(path) => wall.is_some_and(|(index, current)| index == target.index && current.id == path.id),
+        && if target.boundary.is_some() {
+            wall.is_some_and(|(index, current)| index == target.index && current.id == target.record.id)
+        } else {
+            selected.is_some_and(|(index, current)| *index == target.index && current == &target.record)
         }
         && session
             .draft
@@ -198,14 +199,12 @@ fn apply_preview(
             (record, mesh, visual, Some(selected), None)
         }
         Prepared::Motion { record, mesh, visual, origin } => (record, mesh, visual, None, origin),
-        Prepared::Source(_) | Prepared::Selection { .. } => unreachable!("只有网格候选进入预览"),
+        Prepared::Source { .. } | Prepared::Selection { .. } => unreachable!("只有网格候选进入预览"),
     };
-    if !mesh.matches_source(&record) {
+    if !mesh.matches_record(&record) {
         return Err("候选网格和编辑快照的身份不一致".into());
     }
-    if let Some(record) = record.placement() {
-        world.show_prepared(state, session, record, visual)?;
-    }
+    world.show_prepared(state, session, &record, visual)?;
     movement.preview = record;
     movement.visual_mesh = Some(mesh);
     movement.visual_origin = origin;
@@ -227,13 +226,8 @@ fn refresh_subdivision(
     movement.topology = Some(TopologyOperation::Subdivide(options));
     let (before, kind, selected) = (movement.before.clone(), state.kind, movement.selected_elements.clone());
     let work = move || {
-        let (record, selected) = match before {
-            EditRecord::Placement(before) => {
-                let result = subdivide_record_with_options(&before, kind, &selected, options)?;
-                (EditRecord::Placement(result.record), result.selected)
-            }
-            EditRecord::Wall(path) => super::wall::subdivide(&path, &selected, options.cuts)?,
-        };
+        let result = subdivide_record_with_options(&before, kind, &selected, options)?;
+        let (record, selected) = (result.record, result.selected);
         let (mesh, visual) = prepare_preview(&record)?;
         Ok(Prepared::Subdivision { record, selected, mesh, visual })
     };
@@ -251,15 +245,8 @@ fn refresh_subdivision(
     }
 }
 
-fn prepare_source(record: &EditRecord) -> Result<Arc<WorldMesh>, String> {
-    match record {
-        EditRecord::Placement(record) => prepare_world_mesh(record),
-        EditRecord::Wall(path) => Ok(Arc::new(WorldMesh::wall(path))),
-    }
-}
-
-fn prepare_preview(record: &EditRecord) -> Result<(Arc<WorldMesh>, Option<Mesh>), String> {
-    Ok((prepare_source(record)?, record.placement().map(make_preview_mesh).transpose()?))
+fn prepare_preview(record: &feathrise_scene_content::ScenePlacementRecord) -> Result<(Arc<WorldMesh>, Option<Mesh>), String> {
+    Ok((prepare_world_mesh(record)?, Some(make_preview_mesh(record)?)))
 }
 
 fn subdivision_status(options: SubdivisionOptions) -> String {
@@ -308,7 +295,7 @@ pub(super) fn handle_input(
             .filter(|(_, record)| is_builtin_mesh(&record.asset_target))
             .map(|(index, record)| (index, record.clone()));
         let wall = crate::authoring::boundary::confirmed_path(&editor, &session, &context.candidates)
-            .filter(|(_, wall)| wall.visible && wall.points.len() >= 2
+            .filter(|(_, wall)| wall.visible && (wall.surface.is_some() || wall.points.len() >= 2)
                 && viewport.as_ref().is_some_and(|view| view.framed_scene_id == editor.selected_scene_id));
         let (save_pressed, save_key, history_pressed) = context.preferences.as_ref().map_or_else(
             || {
@@ -453,8 +440,10 @@ pub(super) fn handle_input(
         if release_was_captured || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) {
             return;
         }
-        let (index, record, count) = if let Some((index, path)) = wall {
-            (index, EditRecord::Wall(Arc::new(path.clone())), path.points.len())
+        let (index, record, boundary, count) = if let Some((index, path)) = wall {
+            let count = path.surface.as_ref().map_or(path.points.len() * 2, |surface| surface.geometry.vertex_count());
+            let record = crate::authoring::boundary::mesh_record(path, path.surface.clone());
+            (index, record, Some(Arc::new(path.clone())), count)
         } else if let Some((index, record)) = selected {
             let Some(geometry) = record.asset_target.editable_geometry() else {
                 editor.status = "所选对象没有可编辑的网格".into();
@@ -468,28 +457,30 @@ pub(super) fn handle_input(
                 editor.status = format!("无法进入网格编辑：{error}");
                 return;
             }
-            (index, EditRecord::Placement(record), geometry.vertices().len())
+            (index, record, None, geometry.vertex_count())
         } else {
             editor.status = "请先选择支持点边面编辑的对象".into();
             return;
         };
-        let mesh = if count <= IMMEDIATE_VERTICES {
-            match prepare_source(&record) {
-                Ok(mesh) => Some(mesh),
-                Err(error) => {
-                    editor.status = format!("无法进入编辑：{error}");
-                    return;
+        let entry = {
+            let mut record = record.clone();
+            let boundary = boundary.clone();
+            move || {
+                if let Some(path) = &boundary && path.surface.is_none() {
+                    // 历史折线仅在入口转换，后续操作持有与普通网格一致的冻结配方。
+                    record = crate::authoring::boundary::mesh_record(path, Some(path.editable_surface()?));
                 }
+                let mesh = prepare_world_mesh(&record)?;
+                Ok(Prepared::Source { record, mesh })
             }
-        } else {
-            None
         };
         state.target = Some(EditTarget {
             scene_id: session.draft.as_ref().expect("选择来自当前草稿").scene_id.clone(),
             index,
             author_revision: session.revision,
             structure_revision: session.placement_structure_revision,
-            record: record.clone(),
+            record,
+            boundary,
         });
         // 进入编辑时由用户选取元素，避免给空白中心显示一个像顶点的手柄。
         state.selected = MeshSelection::default();
@@ -497,10 +488,21 @@ pub(super) fn handle_input(
         if !state.supports_tool(state.tool) {
             state.tool = ViewportMode::Move;
         }
-        if let Some(mesh) = mesh {
-            state.world_mesh = Some(mesh);
+        if count <= IMMEDIATE_VERTICES {
+            match entry() {
+                Ok(Prepared::Source { record, mesh }) => {
+                    state.target.as_mut().expect("已有编辑目标").record = record;
+                    state.world_mesh = Some(mesh);
+                }
+                Err(error) => {
+                    exit(&mut state, &mut world, &session);
+                    editor.status = format!("无法进入网格编辑：{error}");
+                    return;
+                }
+                _ => unreachable!("入口只准备网格来源"),
+            }
         } else {
-            state.jobs.submit(JobKind::Enter, move || prepare_source(&record).map(Prepared::Source));
+            state.jobs.submit(JobKind::Enter, entry);
         }
         state.release_capture = true;
         editor.tool = EditorTool::Inspect;
@@ -510,9 +512,7 @@ pub(super) fn handle_input(
                 mode.mode = ViewportMode::Select;
             }
         }); // MoveInputContext 只读同一模式资源，延迟原子切换避免系统参数读写冲突。
-        editor.status = if state.world_mesh.is_some() && state.editing_wall() {
-            "网格编辑 · 1 点 / 2 边 · A 全选 · Tab 返回对象"
-        } else if state.world_mesh.is_some() {
+        editor.status = if state.world_mesh.is_some() {
             "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象"
         } else {
             "正在准备网格选区，Tab 返回对象模式"
@@ -525,12 +525,9 @@ pub(super) fn handle_input(
     let ready = state.jobs.poll();
     if state.world_mesh.is_none() {
         match ready {
-            Some((JobKind::Enter, Ok(Prepared::Source(mesh)))) => {
-                if !state.target.as_ref().is_some_and(|target| mesh.matches_source(&target.record)) {
-                    exit(&mut state, &mut world, &session);
-                    editor.status = "网格会话的来源已变化".into();
-                    return;
-                }
+            Some((JobKind::Enter, Ok(Prepared::Source { record, mesh }))) => {
+                // JobKind::Enter 由会话票据筛选，函数开头已复核场景、对象及作者修订。
+                state.target.as_mut().expect("活动来源").record = record;
                 state.world_mesh = Some(mesh);
                 editor.status = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象".into();
             }
@@ -674,7 +671,6 @@ pub(super) fn handle_input(
         ] {
             if !movement.confirm_pending
                 && movement.topology.is_none()
-                && (!state.editing_wall() || constraint != MoveConstraint::Y)
                 && keyboard.just_pressed(key)
             {
                 movement.constraint = if movement.constraint == constraint {
@@ -802,9 +798,13 @@ pub(super) fn handle_input(
                     world.restore(&mut state, &session);
                     let target = state.target.as_mut().expect("提交不清理活动目标");
                     target.record = movement.preview.clone();
+                    if target.boundary.is_some() && changed {
+                        target.boundary = session.draft.as_ref()
+                            .and_then(|draft| draft.boundaries.as_ref())
+                            .and_then(|doc| doc.paths.get(target.index)).cloned().map(Arc::new);
+                    }
                     target.author_revision = session.revision;
                     if let Some(selected) = movement.result_selection.take() {
-                        if state.editing_wall() { state.kind = MeshElementKind::Vertex; }
                         state.selected = selected;
                     } else if movement.topology.is_some() {
                         state.kind = MeshElementKind::Face;
@@ -892,8 +892,6 @@ pub(super) fn handle_input(
         _ => None,
     };
     if let Some(action) = topology {
-        if state.editing_wall() && (action != MeshEditAction::Subdivide
-            || state.kind != MeshElementKind::Edge || state.selected_count() == 0) { return; }
         for key in [
             KeyCode::KeyE,
             KeyCode::KeyI,
@@ -909,7 +907,7 @@ pub(super) fn handle_input(
                 if state.kind == MeshElementKind::Face && state.selected_count() == 1 =>
             {
                 let face = state.selected.iter().next().expect("选择了恰好一个面");
-                match feathrise_scene_content::extrusion_normal(before.placement().expect("挤出需要网格"), face) {
+                match feathrise_scene_content::extrusion_normal(before, face) {
                     Ok(normal) => TopologyOperation::Extrude { face, normal },
                     Err(error) => {
                         editor.status = error;
@@ -934,8 +932,7 @@ pub(super) fn handle_input(
             mesh.selected_vertices(state.kind, &state.selected)
         };
         let origin = selection_center(&mesh.vertices, &mask)
-            .or_else(|| before.placement().map(|record| record.translation.into()))
-            .unwrap_or(Vec3::ZERO);
+            .unwrap_or_else(|| before.translation.into());
         let before = before.clone();
         let mut movement = ElementMove {
             preview: before.clone(),
@@ -989,7 +986,7 @@ pub(super) fn handle_input(
         _ if !modified && keyboard.just_pressed(KeyCode::Digit3) => Some(MeshElementKind::Face),
         _ => None,
     };
-    if let Some(kind) = requested_kind.filter(|kind| !state.editing_wall() || *kind != MeshElementKind::Face) {
+    if let Some(kind) = requested_kind {
         state.selected = mesh.convert_selection(state.kind, kind, &state.selected);
         state.kind = kind;
         if !state.supports_tool(state.tool) {
@@ -1021,7 +1018,7 @@ pub(super) fn handle_input(
     {
         state.handle_hover = cursor.and_then(|cursor| {
             pick_placement_handle(state.transform_handles(), camera, origin, Mat3::IDENTITY,
-                cursor, state.editing_wall(), false, true)
+                cursor, false, false, true)
         });
     }
     let drag_handle = state.handle_hover

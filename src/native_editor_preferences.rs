@@ -1,7 +1,8 @@
-//! 作者偏好使用独立个人设置文件；数值拖动速度和笔刷参数由当前工程的作者设置持有。
+//! 作者偏好使用独立个人设置文件；数值拖动速度、笔刷参数和自动编译由工程本地设置持有。
 //! 帧内只收敛固定设置快照和非阻塞轮询，最多一个IO任务加一份最新待存值；关闭等待原槽排空。
 
 use crate::user_preferences::{Preferences, publish_checked, read_optional};
+use crate::viewport_mode::AutoCompileOnSave;
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_core::{EditorSettings, EditorSettingsData};
@@ -13,6 +14,8 @@ const FORMAT: u32 = 1;
 
 #[path = "project_numeric_preferences.rs"]
 mod project_numeric;
+#[path = "project_build_preferences.rs"]
+mod project_build;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +30,8 @@ pub(crate) struct Store {
     load_failed: bool,
     pub(crate) editor: EditorSettingsData,
     project_numeric: Option<project_numeric::ProjectStore>,
+    project_build: Option<project_build::ProjectStore>,
+    auto_compile_on_save: bool,
 }
 
 impl Store {
@@ -52,6 +57,8 @@ impl Store {
             load_failed: false,
             editor,
             project_numeric: None,
+            project_build: None,
+            auto_compile_on_save: false,
         })
     }
 
@@ -62,6 +69,8 @@ impl Store {
             load_failed: true,
             editor: EditorSettingsData::default(),
             project_numeric: None,
+            project_build: None,
+            auto_compile_on_save: false,
         }
     }
 
@@ -89,17 +98,56 @@ impl Store {
         if let Some(project) = &mut self.project_numeric {
             project.save(&self.editor)?;
         }
+        if let Some(project) = &mut self.project_build {
+            project.save(self.auto_compile_on_save)?;
+        }
         Ok(())
     }
 
     pub(super) fn with_project(mut self, project: &crate::project::Project) -> (Self, Option<String>) {
         // 工程写者和当前设置共享同一规范化基线，方便按所有者比较快照。
         self.editor = EditorSettingsData::from(&self.editor.into_runtime());
-        let (store, error) = project_numeric::ProjectStore::load(project, self.editor.clone());
+        let (store, numeric_error) = project_numeric::ProjectStore::load(project, self.editor.clone());
         store.apply(&mut self.editor);
         self.project_numeric = Some(store);
+        let (build, build_error) = project_build::ProjectStore::load(&project.context);
+        self.auto_compile_on_save = build.auto_compile_on_save;
+        self.project_build = Some(build);
+        let error = match (numeric_error, build_error) {
+            (Some(numeric), Some(build)) => Some(format!("{numeric}\n{build}")),
+            (numeric, build) => numeric.or(build),
+        };
         (self, error)
     }
+
+    pub(super) fn auto_compile_on_save(&self) -> bool {
+        self.auto_compile_on_save
+    }
+
+    fn apply_snapshot(&mut self, snapshot: Snapshot) {
+        self.editor = snapshot.editor;
+        self.auto_compile_on_save = snapshot.auto_compile_on_save;
+    }
+}
+
+/// 从当前工程本地数据重读已发布偏好，使用与启动加载相同的原文解析。
+#[cfg(any(test, all(feature = "validation", windows)))]
+pub(crate) fn load_auto_compile(project: &crate::project::Project) -> Result<bool, String> {
+    let (store, error) = project_build::ProjectStore::load(&project.context);
+    error.map_or(Ok(store.auto_compile_on_save), Err)
+}
+
+/// 验收夹具预置开关时，也使用编辑器本身的发布流程。
+#[cfg(all(windows, feature = "validation"))]
+pub(crate) fn save_auto_compile(
+    project: &crate::project::Project,
+    enabled: bool,
+) -> Result<(), String> {
+    let (mut store, error) = project_build::ProjectStore::load(&project.context);
+    if let Some(error) = error {
+        return Err(error);
+    }
+    store.save(enabled)
 }
 
 /// 同一次启动的主窗口与作者偏好放在同一目录，文件名沿用显式覆盖的名称。
@@ -117,6 +165,23 @@ struct Written {
     revision: u64,
 }
 
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    editor: EditorSettingsData,
+    auto_compile_on_save: bool,
+}
+
+impl Snapshot {
+    fn from_world(world: &World) -> Self {
+        Self {
+            editor: EditorSettingsData::from(world.resource::<EditorSettings>()),
+            auto_compile_on_save: world
+                .get_resource::<AutoCompileOnSave>()
+                .is_some_and(|settings| settings.0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Authority {
     Home,
@@ -132,8 +197,8 @@ struct Reloaded {
 
 struct State {
     store: Option<Store>,
-    current: EditorSettingsData,
-    committed: EditorSettingsData,
+    current: Snapshot,
+    committed: Snapshot,
     revision: u64,
     job: Option<Receiver<Written>>,
     failure: Option<(u64, String)>,
@@ -143,7 +208,7 @@ struct State {
 }
 
 impl State {
-    fn capture(&mut self, current: EditorSettingsData) {
+    fn capture(&mut self, current: Snapshot) {
         if self.current != current {
             self.current = current;
             self.revision = self.revision.wrapping_add(1);
@@ -165,7 +230,10 @@ impl State {
     fn adopt(&mut self, written: Written) {
         match written.result {
             Ok(()) => {
-                self.committed = written.store.editor.clone();
+                self.committed = Snapshot {
+                    editor: written.store.editor.clone(),
+                    auto_compile_on_save: written.store.auto_compile_on_save,
+                };
                 self.failure = None;
             }
             Err(error) => {
@@ -204,7 +272,7 @@ impl State {
             ));
             return;
         };
-        store.editor = self.current.clone();
+        store.apply_snapshot(self.current.clone());
         let revision = self.revision;
         let (sender, receiver) = async_channel::bounded(1);
         self.job = Some(receiver);
@@ -252,7 +320,10 @@ impl State {
             return None; // 旧读回仍占原槽直到真实回执；换作者/配置身份后不能迟到覆盖当前设置。
         }
         let settings = loaded.store.editor.clone().into_runtime();
-        let baseline = EditorSettingsData::from(&settings);
+        let baseline = Snapshot {
+            editor: EditorSettingsData::from(&settings),
+            auto_compile_on_save: false,
+        };
         self.store = Some(loaded.store);
         self.current = baseline.clone();
         self.committed = baseline;
@@ -269,6 +340,7 @@ struct Runtime(Rc<RefCell<State>>);
 pub(crate) struct Completion(Rc<RefCell<State>>);
 
 pub(super) fn install(app: &mut App, store: Store) -> Completion {
+    app.insert_resource(AutoCompileOnSave(store.auto_compile_on_save()));
     let completion = install_runtime(app, store);
     app.add_systems(Last, capture_and_poll);
     completion
@@ -283,7 +355,7 @@ pub(crate) fn install_host(app: &mut App, store: Store) -> Completion {
 fn install_runtime(app: &mut App, store: Store) -> Completion {
     app.insert_resource(EditorSystemLocale(system_locale()));
     // 先按运行时规范化值建立基线；仅启动读取不会把旧原文或缺省配置自动覆盖一遍。
-    let baseline = EditorSettingsData::from(app.world().resource::<EditorSettings>());
+    let baseline = Snapshot::from_world(app.world());
     let shared = Rc::new(RefCell::new(State {
         store: Some(store),
         current: baseline.clone(),
@@ -318,10 +390,17 @@ pub(super) fn system_locale() -> EditorLocale {
         .map_or(EditorLocale::English, |name| EditorLocale::from_system_name(&name))
 }
 
-fn capture_and_poll(settings: Res<EditorSettings>, runtime: NonSend<Runtime>) {
+fn capture_and_poll(
+    settings: Res<EditorSettings>,
+    auto_compile: Res<AutoCompileOnSave>,
+    runtime: NonSend<Runtime>,
+) {
     let mut state = runtime.0.borrow_mut();
-    if settings.is_changed() {
-        state.capture(EditorSettingsData::from(&*settings));
+    if settings.is_changed() || auto_compile.is_changed() {
+        state.capture(Snapshot {
+            editor: EditorSettingsData::from(&*settings),
+            auto_compile_on_save: auto_compile.0,
+        });
     }
     state.advance();
 }
@@ -398,7 +477,7 @@ pub(crate) fn poll_host(world: &mut World, authors_present: bool) -> Option<Stri
     }
     if state.authority == Authority::Home {
         if replacement.is_none() {
-            state.capture(EditorSettingsData::from(world.resource::<EditorSettings>()));
+            state.capture(Snapshot::from_world(world));
         }
         state.advance();
         if let Some(failure) = state.error() {
@@ -419,7 +498,7 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
     let Some(runtime) = world.get_non_send::<Runtime>() else {
         return Ok(true);
     };
-    let latest = EditorSettingsData::from(world.resource::<EditorSettings>());
+    let latest = Snapshot::from_world(world);
     let mut state = runtime.0.borrow_mut();
     if state.authority != Authority::Home {
         return Ok(false); // 主宿主不能用作者期间的旧设置关闭写槽；先等退役和完整读回。
@@ -474,7 +553,7 @@ impl Completion {
             .store
             .as_mut()
             .ok_or("作者偏好写入槽没有归还原文身份")?;
-        store.editor = latest;
+        store.apply_snapshot(latest);
         store.save()?; // 退出后的最终快照同步发布不占用UI帧，且继续使用完全相同的身份保护。
         state.committed = state.current.clone();
         Ok(())

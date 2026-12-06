@@ -74,20 +74,21 @@ impl Snapshot {
                 if !path.visible {
                     continue;
                 } // 隐藏作者辅助线也不拦截视口选择；碰撞启用独立。
-                let count = path.points.len(); // 开放路径不补末首段。
-                let segments = count.saturating_sub(1) + usize::from(path.closed && count >= 3);
-                let distance = (0..segments)
-                    .filter_map(|i| {
-                        boundary_distance(
-                            ray,
-                            Vec2::from_array(path.points[i]),
-                            Vec2::from_array(path.points[(i + 1) % count]),
-                            path.thickness,
-                            path.bottom_y,
-                            path.top_y,
-                        )
-                    })
-                    .min_by(f32::total_cmp); // 同一路径只保留最近墙段。
+                let distance = if let Some(surface) = &path.surface {
+                    let factor = 2_000.0 / surface.scale.as_dvec3();
+                    let inverse_rotation = surface.transform().rotation.inverse().as_dquat();
+                    let origin = (inverse_rotation * (ray.origin.as_dvec3() - surface.origin.as_dvec3())) * factor;
+                    let direction = (inverse_rotation * ray.direction.as_dvec3()) * factor;
+                    surface.geometry.nearest_triangle(origin, direction, f64::INFINITY)
+                        .map(|(_, t)| t as f32)
+                } else {
+                    let count = path.points.len();
+                    let segments = count.saturating_sub(1) + usize::from(path.closed && count >= 3);
+                    (0..segments).filter_map(|i| boundary_distance(
+                        ray, Vec2::from_array(path.points[i]), Vec2::from_array(path.points[(i + 1) % count]),
+                        path.bottom_y, path.top_y,
+                    )).min_by(f32::total_cmp)
+                };
                 if let Some(distance) = distance {
                     result.push(LayerCandidate {
                         author_index: Some(index),
@@ -138,60 +139,18 @@ fn portal_distance(ray: Ray3d, position: Vec3) -> Option<f32> {
     (far >= near && near.is_finite()).then_some(near) // 严格圆柱而非方包围盒四角。
 }
 
-fn boundary_distance(
-    ray: Ray3d,
-    start: Vec2,
-    end: Vec2,
-    thickness: f32,
-    bottom: f32,
-    top: f32,
-) -> Option<f32> {
+/// 旧折线的竖直面双面拾取，射线必须落在该段上下边之间。
+fn boundary_distance(ray: Ray3d, start: Vec2, end: Vec2, bottom: f32, top: f32) -> Option<f32> {
     let delta = end - start;
-    let length = delta.length();
-    if !length.is_finite()
-        || length <= 0.0
-        || !thickness.is_finite()
-        || thickness <= 0.0
-        || !bottom.is_finite()
-        || !top.is_finite()
-        || top <= bottom
-    {
-        return None;
-    }
-    let tangent = delta / length; // 按正式墙厚构造旋转局部盒。
+    let tangent = delta.try_normalize()?;
     let normal = Vec2::new(-tangent.y, tangent.x);
-    let center = (start + end) * 0.5;
-    let xz = Vec2::new(ray.origin.x, ray.origin.z) - center;
-    let direction_xz = Vec2::new(ray.direction.x, ray.direction.z);
-    let origin = Vec3::new(
-        xz.dot(tangent),
-        ray.origin.y - (bottom + (top - bottom) * 0.5),
-        xz.dot(normal),
-    );
-    let direction = Vec3::new(
-        direction_xz.dot(tangent),
-        ray.direction.y,
-        direction_xz.dot(normal),
-    );
-    let half = Vec3::new(
-        (length + thickness) * 0.5,
-        (top - bottom) * 0.5,
-        thickness * 0.5,
-    ); // 两端各伸半厚，与正式碰撞封缝一致。
-    let (mut near, mut far) = (0.0_f32, f32::INFINITY);
-    for axis in 0..3 {
-        if direction[axis].abs() < 1e-8 {
-            if origin[axis].abs() > half[axis] {
-                return None;
-            }
-        } else {
-            let a = (-half[axis] - origin[axis]) / direction[axis];
-            let b = (half[axis] - origin[axis]) / direction[axis];
-            near = near.max(a.min(b));
-            far = far.min(a.max(b));
-        }
-    }
-    (far >= near && near.is_finite()).then_some(near)
+    let denom = ray.direction.xz().dot(normal);
+    if denom.abs() < 1.0e-8 { return None; }
+    let distance = (start - ray.origin.xz()).dot(normal) / denom;
+    if !distance.is_finite() || distance < 0.0 { return None; }
+    let point = ray.get_point(distance);
+    let along = (point.xz() - start).dot(tangent);
+    ((0.0..=delta.length()).contains(&along) && (bottom..=top).contains(&point.y)).then_some(distance)
 }
 
 #[cfg(test)]
@@ -237,17 +196,16 @@ mod tests {
     fn boundary_hits_wall_not_interior_and_respects_vertical_range() {
         let hit = |p| {
             boundary_distance(
-                Ray3d::new(p, Dir3::NEG_Y),
+                Ray3d::new(p, Dir3::Z),
                 Vec2::ZERO,
                 Vec2::new(10.0, 10.0),
-                2.0,
                 0.0,
                 20.0,
             )
         };
-        assert!(hit(Vec3::new(5.0, 50.0, 5.0)).is_some());
-        assert!(hit(Vec3::new(2.0, 50.0, 8.0)).is_none());
-        assert!(hit(Vec3::new(5.0, -1.0, 5.0)).is_none());
+        assert_eq!(hit(Vec3::new(5.0, 10.0, 0.0)), Some(5.0));
+        assert!(hit(Vec3::new(2.0, 10.0, 8.0)).is_none());
+        assert!(hit(Vec3::new(5.0, -1.0, 0.0)).is_none());
     }
 
     #[test]
@@ -271,13 +229,14 @@ mod tests {
                     closed: true,
                     bottom_y: 0.0,
                     top_y: 20.0,
-                    thickness: 2.0,
+                    surface: None,
                 }],
             }),
             next: 2,
             boundary_capture: default(),
         };
-        let hits = snapshot.candidates(Ray3d::new(Vec3::Y * 50.0, Dir3::NEG_Y)); // 墙角命中两段也只能得到一条路径。
+        let wall_ray = Ray3d::new(Vec3::new(0.1, 0.5, -4.0), Dir3::Z);
+        let hits = snapshot.candidates(wall_ray);
         assert_eq!(hits.len(), 3);
         assert_eq!(
             hits.iter()
@@ -299,8 +258,8 @@ mod tests {
         assert!(
             snapshot
                 .visible_candidates(
-                    Ray3d::new(Vec3::Y * 50.0, Dir3::NEG_Y),
-                    Some(Vec3::Y * 30.0)
+                    wall_ray,
+                    Some(wall_ray.get_point(1.0))
                 )
                 .is_empty()
         ); // 更近地形挡住柱体与墙。

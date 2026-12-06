@@ -5,6 +5,10 @@ use crate::native_play::{ProjectBuildFeatures, ProjectFeature};
 use bevy::prelude::*;
 use std::path::PathBuf;
 
+/// 当前工程的自动编译选择，默认关闭，由工程作者设置恢复和保存。
+#[derive(Resource, Default)]
+pub(crate) struct AutoCompileOnSave(pub bool);
+
 #[derive(Resource, Debug)]
 pub(crate) struct ViewportModeState {
     pub selected: ViewportMode,

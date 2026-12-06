@@ -183,8 +183,6 @@ fn true_input_preview_keeps_draft_and_commit_writes_one_complete_history() {
         .as_ref()
         .unwrap()
         .preview
-        .placement()
-        .unwrap()
         .clone();
     assert_ne!(candidate.asset_target, before.asset_target);
     press(&mut app, KeyCode::Enter);
@@ -565,7 +563,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview.placement().unwrap().clone(),
+            .preview.clone(),
         before
     );
     app.world_mut()
@@ -578,7 +576,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview.placement().unwrap().clone(),
+            .preview.clone(),
         before
     );
     fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
@@ -589,8 +587,6 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
         .as_ref()
         .unwrap()
         .preview
-        .placement()
-        .unwrap()
         .clone();
     assert_ne!(preview, before);
     app.world_mut()
@@ -603,7 +599,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview.placement().unwrap().clone(),
+            .preview.clone(),
         preview
     );
     request(&mut app, MeshEditAction::Confirm);

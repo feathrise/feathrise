@@ -23,6 +23,7 @@ fn original_close_cancel_restores_polling_while_the_old_worker_is_still_retiring
     app.add_plugins(crate::native_play::NativePlayPlugin::new(project.clone(), project.root.join("target")))
         .add_message::<WindowCloseRequested>().add_message::<AppExit>()
         .insert_resource(feathrise_editor_core::ProjectLaunchSettings::default())
+        .insert_resource(crate::viewport_mode::AutoCompileOnSave(true))
         .insert_resource(CodeIterationState::new(&project))
         .insert_non_send(CodeIterationRuntime { backend: Some(backend), profile,
             settings: BackendSettings { project: project.clone(), target: project.root.join("target"), logs: None },
@@ -53,6 +54,7 @@ fn held_app(generation: u64, cleanup_failed: bool) -> (App, std::sync::mpsc::Syn
     let (backend, release) = Backend::held_for_test(&project, profile, generation, cleanup_failed);
     let mut app = App::new();
     app.insert_resource(feathrise_editor_core::ProjectLaunchSettings::default())
+        .insert_resource(crate::viewport_mode::AutoCompileOnSave(true))
         .insert_resource(ProjectBuildBackend::Dx)
         .insert_resource(crate::native_project_close::NativeProjectCloseState::default())
         .insert_resource(CodeIterationState::new(&project))
