@@ -23,6 +23,24 @@ use super::terrain_external::TerrainExternalChangeState; // SHA冲突转为可�
 use super::water_handoff::WaterFileHandoff; // 保存完成路径只编排正式交接与分帧预览回收。
 use crate::resources::SceneEditorState;
 
+/// 三个保存入口都等到环境拖动提交或取消后才取快照。文字焦点和右键调速不改变草稿。
+#[derive(SystemParam)]
+pub(crate) struct EnvironmentSaveInputs<'w> {
+    simulation: Option<Res<'w, crate::world_environment_controls::SimulationInputState>>,
+    scene_sky: Option<Res<'w, super::EnvironmentNumericInputState>>,
+    library_sky: Option<Res<'w, super::LibrarySkyInputState>>,
+    celestial: Option<Res<'w, super::CelestialNumericInputState>>,
+}
+
+impl EnvironmentSaveInputs<'_> {
+    pub(crate) fn dragging(&self) -> bool {
+        self.simulation.as_ref().is_some_and(|input| input.busy())
+            || self.scene_sky.as_ref().is_some_and(|input| input.dragging())
+            || self.library_sky.as_ref().is_some_and(|input| input.dragging())
+            || self.celestial.as_ref().is_some_and(|input| input.dragging())
+    }
+}
+
 mod batch; // 所有JSON、作者源、派生资产与目录先在内存组成一个完成批次。
 mod terrain_documents; // 多地形画布投影与清单最后发布，共用同一次回滚事务。
 mod blender_executable; // 绑骨仍复用有界工具发现；不再关联已退休的高度地形保存转换。

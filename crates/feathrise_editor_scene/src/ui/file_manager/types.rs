@@ -92,11 +92,12 @@ impl FileWindow {
 
     pub(super) fn is_project_picker(&self) -> bool { matches!(&self.picker, Some(FilePicker::Project { .. })) }
 
+    pub(super) fn texture_target(&self) -> Option<&TextureTarget> {
+        match self.picker.as_ref()? { FilePicker::Texture { target, .. } => Some(target), _ => None }
+    }
+
     pub(crate) fn surface_texture_target(&self) -> Option<SurfaceTextureTarget> {
-        match self.picker.as_ref()? {
-            FilePicker::SurfaceTexture { target, .. } => Some(*target),
-            _ => None,
-        }
+        match self.texture_target()? { TextureTarget::Surface(target) => Some(*target), _ => None }
     }
 
     pub(crate) fn relink_missing(&self) -> Option<&str> {
@@ -115,7 +116,7 @@ impl FileWindow {
         Some(match self.picker.as_ref()? {
             FilePicker::Animation(picker) => &picker.target.asset_root,
             FilePicker::Glb(root) => root,
-            FilePicker::Relink { root, .. } | FilePicker::SurfaceTexture { root, .. } => root,
+            FilePicker::Relink { root, .. } | FilePicker::Texture { root, .. } => root,
             FilePicker::Project { .. } => return None,
         })
     }
@@ -286,11 +287,41 @@ pub(super) struct AnimationPicker {
     pub(super) clip: Option<usize>,
 }
 
+/// 选择窗冻结作者目标。浏览目录、固定栏选中项和确认时的活动页都不能改派结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SkyboxTarget { Scene(feathrise_scene_content::SceneId), Profile(String) }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TextureTarget { Surface(SurfaceTextureTarget), Skybox(SkyboxTarget) }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextureKind { Surface, Skybox }
+
+impl TextureTarget {
+    pub(super) fn kind(&self) -> TextureKind {
+        match self { Self::Surface(_) => TextureKind::Surface, Self::Skybox(_) => TextureKind::Skybox }
+    }
+}
+
+impl TextureKind {
+    /// 后台目录和确认按钮用相同的文件规则，派生 IBL 不能成为新的主路径。
+    pub(super) fn accepts(self, path: &str) -> bool {
+        match self {
+            Self::Surface => feathrise_editor_surface_model::types::is_surface_texture_path(Path::new(path)),
+            Self::Skybox => {
+                let path = path.to_ascii_lowercase();
+                path.ends_with(".ktx2") && !path.ends_with("_diffuse.ktx2")
+                    && !path.ends_with("_specular.ktx2") && !path.contains("..")
+            }
+        }
+    }
+}
+
 pub(super) enum FilePicker {
     Animation(AnimationPicker),
     Glb(PathBuf),
     Relink { root: PathBuf, missing: String },
-    SurfaceTexture { root: PathBuf, target: SurfaceTextureTarget },
+    Texture { root: PathBuf, target: TextureTarget },
     Project { launch_directory: PathBuf },
 }
 

@@ -741,14 +741,24 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let environment = &proof["scene_tree"]["startup"]["environment"];
         let id = environment["profile_id"].as_str().ok_or("环境验收缺少新建方案身份")?;
         let name = environment["profile_name"].as_str().ok_or("环境验收缺少新建方案名称")?;
+        let diffuse = environment["diffuse"].as_f64().ok_or("缺少全局补光拖动的实际松手值")? as f32;
         let simulation: feathrise_scene_content::EnvironmentSimulation =
             serde_json::from_value(environment["simulation"].clone()).map_err(|error| error.to_string())?;
         let local_simulation: feathrise_scene_content::EnvironmentSimulation =
             serde_json::from_value(environment["local_simulation"].clone()).map_err(|error| error.to_string())?;
-        if (simulation.hour - 6.0).abs() > 0.03 || simulation.month != 9 || !simulation.paused
+        // 独立重算四分之一和四分之三落点。取整后的实际像素、轨道和最终分钟必须全部匹配。
+        let clicked_hour = |hit: &Value, fraction: f64| -> Option<f32> {
+            let width = hit["width"].as_f64().filter(|w| *w > 0.)?;
+            let center = hit["center"].as_f64()?;
+            let pixel = hit["pixel"].as_f64()?;
+            if pixel != (center + ((7. + 246. * fraction) / 260. - 0.5) * width).round() { return None; }
+            let ratio = (((pixel - center) / width + 0.5) * 260. - 7.) / 246.;
+            Some((ratio * 1440.).round() as f32 / 60.)
+        };
+        if clicked_hour(&environment["global_click"], 0.25) != Some(simulation.hour) || simulation.month != 9 || !simulation.paused
             || simulation.weather_mode_index != 3 || (simulation.weather_transition - 0.5).abs() > 0.01
             || simulation.wind_grade != Some(12.34)
-            || (local_simulation.hour - 18.0).abs() > 0.03
+            || clicked_hour(&environment["local_click"], 0.75) != Some(local_simulation.hour)
             || local_simulation.wind_grade != Some(0.0)
             || environment["inherited_default_verified"] != true
             || environment["shared_controls_hidden"] != true
@@ -757,7 +767,9 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             || environment["follow_weather_adopted"] != true
             || environment["undo_redo_verified"] != true
             || environment["local_restored"] != true
+            || environment["skybox_picker_cancelled"] != true
             || environment["drag_save_verified"] != true
+            || environment["linked_profile_opened"] != true
         { return Err("原环境控件未完成全局配置、独立副本和继承只读验收".into()); }
         // 原 Save 完成后，宿主独立读回两个正式文件，不能用窗口草稿冒充落盘。
         let assets = &project.context.asset_roots[0];
@@ -780,16 +792,24 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             || resolved.profile_id.as_deref() != Some(id) || resolved.missing_profile.is_some()
             || library.library.profiles.get(id).is_none_or(|profile| profile.appearance.simulation != simulation)
             || resolved.environment.simulation != Some(simulation)
+            || resolved.environment.environment_diffuse_intensity != diffuse
+            || manifest.environment.environment_diffuse_intensity != diffuse
             || manifest.environment.simulation != Some(local_simulation)
+            || resolved.environment.skybox_path.as_deref() != Some("00-sky/day.ktx2")
+            || manifest.environment.skybox_path.as_deref() != Some("00-sky/night.ktx2")
         {
             return Err("工程默认、场景引用和保存后的生效环境必须同属界面新建的方案".into());
         }
         let screenshot = read_author_screenshot(&output.join("scene-tree-environment.png"))?;
         let local_screenshot = read_author_screenshot(&output.join("scene-tree-environment-local.png"))?;
+        let library_screenshot = read_author_screenshot(&output.join("scene-tree-environment-library.png"))?;
+        let original_screenshot = read_author_screenshot(&output.join("scene-tree-environment-original.png"))?;
+        let default_screenshot = read_author_screenshot(&output.join("scene-tree-environment-default.png"))?;
         let (id, name) = (id.to_owned(), name.to_owned());
         steps.push(json!({"stage":"create_share_and_save_environment","passed":true,
             "profile_id":id,"profile_name":name,"simulation":simulation,"local_simulation":local_simulation,
-            "screenshot":screenshot,"local_screenshot":local_screenshot,"report":observed}));
+            "screenshot":screenshot,"local_screenshot":local_screenshot,"library_screenshot":library_screenshot,
+            "original_screenshot":original_screenshot,"default_screenshot":default_screenshot,"report":observed}));
         let output = work.join("editor-2");
         let reopened = reopen_tree(&root, target, &output, control, Some(mode))?;
         let document = &reopened["current_author_document"];
@@ -797,7 +817,8 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
             || environment["profile_id"] != id || environment["profile_name"] != name
             || environment["scene_source"] != "shared"
-            || environment["visible_source"] != format!("环境来源  共享方案 · {name}")
+            || environment["visible_source"] != "当前使用：引用方案"
+            || environment["diffuse"].as_f64().map(|v| v as f32) != Some(diffuse)
             || environment["simulation"] != serde_json::to_value(simulation).map_err(|error| error.to_string())?
             || environment["local_simulation"] != serde_json::to_value(local_simulation).map_err(|error| error.to_string())?
             || environment["shared_controls_hidden"] != true

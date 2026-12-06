@@ -349,7 +349,7 @@ pub(crate) fn handle_environment_numeric_inputs(
             finish_scrub(
                 event.entity,
                 kind,
-                event.changed,
+                event.outcome == NumericInputCommitOutcome::Accepted && event.changed,
                 &mut editor,
                 &mut session,
                 &mut state,

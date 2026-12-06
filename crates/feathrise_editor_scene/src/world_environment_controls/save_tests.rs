@@ -3,6 +3,7 @@
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
 use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce};
+use feathrise_editor_ui::{NumericInputCommitSource, NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted};
 use feathrise_scene_content::{
     ActiveDynamicScene, EnvironmentSimulation, SCENE_MANIFEST_FILE_NAME, SceneEnvironmentSource,
     SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset, SceneSurfaceAsset,
@@ -13,6 +14,11 @@ use feathrise_scene_content::{
 use super::*;
 use crate::{
     authoring::{
+        CelestialNumericInputSlot, CelestialNumericInputState, CelestialNumericKey, CelestialNumericScope, CelestialValueField,
+        EnvironmentNumericInputSlot, EnvironmentNumericInputState, EnvironmentNumericKind, GlobalEnvironmentNumericInputSlot,
+        LibrarySkyInputState, handle_celestial_numeric_inputs, handle_environment_numeric_inputs,
+        handle_library_sky_inputs, setup_celestial_numeric_inputs, setup_environment_numeric_inputs,
+        sync_celestial_controls, sync_environment_numeric_inputs,
         DraftSaveTask, PlacementTerrainFollowState, PlacementWaterEvidenceRegistry,
         PortalPreviewHandoff, SparseTerrainAuthoringState, TerrainBrushStroke, TerrainExternalChangeState,
         VegetationCompileState, WaterBrushStroke,
@@ -178,12 +184,114 @@ fn save_while_held(app: &mut App, track: Entity, local: bool) {
     // 刻意把生产完成poll延后一帧，保证下一帧控件确实观察到saving，而非碰巧同帧完成绕过缺陷。
     app.update();
     assert_eq!(hour(app, local), 18.0, "保存中不得把已冻结的拖动值回滚到起点");
+    wait_for_save_receipt(app);
+}
+
+fn wait_for_save_receipt(app: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(5);
     while app.world().resource::<EditorAuthoringSession>().saving {
         app.world_mut().run_system_once(poll_global_environment_save).unwrap();
         app.world_mut().run_system_once(poll_draft_save).unwrap();
         assert!(Instant::now() < deadline, "原保存完成回执超时");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn environment_sky_scrub_saves_only_the_released_value_in_scene_and_library() {
+    isolated(concat!(module_path!(), "::environment_sky_scrub_saves_only_the_released_value_in_scene_and_library"), |root| {
+        for local in [false, true] {
+            let (mut app, _, path) = editor(root, local);
+            app.init_asset::<Font>()
+                .init_resource::<EnvironmentNumericInputState>().init_resource::<LibrarySkyInputState>()
+                .add_message::<NumericInputScrubSensitivityChanged>().add_message::<NumericInputScrubSensitivityCommitted>()
+                .add_systems(Update, (handle_environment_numeric_inputs, handle_library_sky_inputs).chain().before(request_after_controls));
+            let kind = EnvironmentNumericKind::EnvironmentDiffuseIntensity;
+            let slot = if local { app.world_mut().spawn(EnvironmentNumericInputSlot(kind)).id() }
+                else { app.world_mut().spawn(GlobalEnvironmentNumericInputSlot(kind)).id() };
+            app.world_mut().run_system_once(setup_environment_numeric_inputs).unwrap();
+            let entity = app.world().get::<Children>(slot).unwrap()[0];
+            let original = std::fs::read(&path).unwrap();
+            // 先模拟正在拖动的控件失去捕获，没有松手消息也必须回滚并放行保存。
+            app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = Some(entity);
+            app.world_mut().write_message(NumericInputChanged { entity, value: NumericValue::F32(410.0) });
+            app.world_mut().resource_mut::<SaveAfterControls>().0 = true;
+            app.update();
+            app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = None;
+            app.world_mut().run_system_once(sync_environment_numeric_inputs).unwrap();
+            app.update();
+            assert!(!app.world().resource::<SceneEditorState>().save_requested);
+            assert_eq!(app.world().resource::<EditorAuthoringSession>().successful_save_sequence, 0);
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = Some(entity);
+            app.world_mut().resource_mut::<SaveAfterControls>().0 = true;
+            for value in [480.0, 640.0] {
+                app.world_mut().write_message(NumericInputChanged { entity, value: NumericValue::F32(value) });
+                app.update();
+                let session = app.world().resource::<EditorAuthoringSession>();
+                let editor = app.world().resource::<SceneEditorState>();
+                assert!(editor.save_requested && !session.saving && session.undo.is_empty(), "local={local}，{value}：{}", editor.status);
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+            }
+            app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = None;
+            app.world_mut().write_message(NumericInputCommitted { entity, value: NumericValue::F32(640.0),
+                outcome: NumericInputCommitOutcome::Accepted, source: NumericInputCommitSource::Scrub, changed: true, edited: true });
+            app.update();
+            assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+            wait_for_save_receipt(&mut app);
+            assert_eq!(app.world().resource::<EditorAuthoringSession>().successful_save_sequence, 1);
+            let bytes = std::fs::read(path).unwrap();
+            let saved = if local {
+                serde_json::from_slice::<SceneManifestAsset>(&bytes).unwrap().environment.environment_diffuse_intensity
+            } else {
+                let saved: WorldEnvironmentAsset = serde_json::from_slice(&bytes).unwrap();
+                saved.library.profiles[&saved.library.default_profile_id].appearance.environment_diffuse_intensity
+            };
+            assert_eq!(saved, 640.0);
+        }
+    });
+}
+
+#[test]
+fn environment_cancelled_celestial_scrub_preserves_absent_override_and_other_channels() {
+    isolated(concat!(module_path!(), "::environment_cancelled_celestial_scrub_preserves_absent_override_and_other_channels"), |root| {
+        let (mut app, _, path) = editor(root, true);
+        app.init_asset::<Font>().init_resource::<CelestialNumericInputState>()
+            .add_message::<NumericInputScrubSensitivityChanged>().add_message::<NumericInputScrubSensitivityCommitted>()
+            .add_systems(Update, handle_celestial_numeric_inputs.before(request_after_controls));
+        let key = CelestialNumericKey::new(CelestialNumericScope::Scene, CelestialValueField::DayRed);
+        let slot = app.world_mut().spawn(CelestialNumericInputSlot(key)).id();
+        app.world_mut().run_system_once(setup_celestial_numeric_inputs).unwrap();
+        let entity = app.world().get::<Children>(slot).unwrap()[0];
+        let initial = feathrise_scene_content::CelestialLightingProfile::default().day_base_color_srgb;
+        let original = std::fs::read(&path).unwrap();
+        for (lose_capture, other_channel) in [(true, false), (false, false), (false, true)] {
+            app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = Some(entity);
+            app.world_mut().write_message(NumericInputChanged { entity, value: NumericValue::F32(0.2) });
+            app.world_mut().resource_mut::<SaveAfterControls>().0 = true;
+            app.update();
+            assert!(app.world().resource::<SceneEditorState>().save_requested && !app.world().resource::<EditorAuthoringSession>().saving);
+            {
+                let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+                let overrides = &mut session.draft.as_mut().unwrap().manifest.environment.celestial_overrides;
+                assert_eq!(overrides.day_base_color_srgb.unwrap()[0], 0.2);
+                if other_channel { overrides.day_base_color_srgb.as_mut().unwrap()[1] = 0.37; }
+            }
+            app.world_mut().resource_mut::<ActiveNumericInputScrub>().entity = None;
+            if lose_capture {
+                app.world_mut().run_system_once(sync_celestial_controls).unwrap();
+            } else {
+                app.world_mut().write_message(NumericInputCommitted { entity, value: NumericValue::F32(initial[0]),
+                    outcome: NumericInputCommitOutcome::Canceled, source: NumericInputCommitSource::Scrub, changed: false, edited: true });
+            }
+            app.update();
+            let session = app.world().resource::<EditorAuthoringSession>();
+            let overrides = &session.draft.as_ref().unwrap().manifest.environment.celestial_overrides;
+            assert_eq!(overrides.day_base_color_srgb, other_channel.then_some([initial[0], 0.37, initial[2]]));
+            assert!(session.undo.is_empty() && !session.saving);
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    });
 }
 
 fn saved_drag_stays_closed(app: &mut App, local: bool) {

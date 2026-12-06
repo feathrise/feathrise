@@ -512,7 +512,7 @@ fn ready_picker(world: &World) -> Option<(u64, PathBuf)> {
     Some((window.id, window.directory()?.to_path_buf()))
 }
 
-fn picker_row(world: &mut World, id: u64, path: &str) -> Option<Entity> {
+pub(super) fn picker_row(world: &mut World, id: u64, path: &str) -> Option<Entity> {
     world.query::<(Entity, &FileRow)>().iter(world).find_map(|(entity, row)| {
         (row.window == id && row.path.as_ref().is_some_and(|source| source.ends_with(path))
             && ui_visible(world, entity)).then_some(entity)

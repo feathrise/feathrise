@@ -26,10 +26,11 @@ impl Fixture {
         global.draft.library = global.draft.library.clone().with_legacy_default(&global.draft.celestial_lighting);
         global.saved = global.draft.clone();
         global.maintain_environment_selection();
+        let editor = SceneEditorState { selected_scene_id: Some(draft.scene_id.clone()), ..default() };
         Self {
             global,
             session: EditorAuthoringSession { draft: Some(draft), ..default() },
-            editor: SceneEditorState::default(),
+            editor,
         }
     }
 
@@ -62,12 +63,12 @@ impl Fixture {
 fn named_global_default_requests_do_not_migrate_legacy_scene_until_selected() {
     let mut fixture = Fixture::legacy();
     let legacy = fixture.environment().clone();
-    fixture.action(Create);
+    fixture.action(Create { name: "环境 2".into(), copy_from: None });
     let shared = fixture.global.selected_environment_id.clone().unwrap();
     assert_ne!(shared, DEFAULT_ENVIRONMENT_PROFILE_ID);
     fixture.action(Rename(shared.clone(), "暮色港口".into()));
-    fixture.editor.selected_asset = Some("textures/dusk.ktx2".into());
-    fixture.action(SetGlobalSelectedSkybox);
+    edit_profile_sky(EnvironmentEditAction::SetSkybox("textures/dusk.ktx2".into()),
+        &mut fixture.global, &mut fixture.session, &mut fixture.editor).unwrap();
     fixture.action(SetGlobalSkyMode(SceneSkyMode::Skybox));
     fixture.action(SetDefault(shared.clone()));
     assert_eq!(fixture.environment(), &legacy);
@@ -98,7 +99,7 @@ fn named_global_default_requests_do_not_migrate_legacy_scene_until_selected() {
 fn local_copy_survives_reopening_while_scene_references_a_shared_profile() {
     let mut fixture = Fixture::legacy();
     let weather = fixture.environment().weather;
-    fixture.action(Create);
+    fixture.action(Create { name: "环境 2".into(), copy_from: None });
     let shared = fixture.global.selected_environment_id.clone().unwrap();
     fixture.action(UseShared(shared.clone()));
     fixture.action(MakeLocal);

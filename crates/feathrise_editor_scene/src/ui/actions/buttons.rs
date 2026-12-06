@@ -318,13 +318,6 @@ pub(crate) fn handle_editor_action_buttons(
                 editor.environment_action_requested =
                     Some(EnvironmentEditAction::SetSkyMode(SceneSkyMode::Skybox)); // 作者域统一检查主 KTX2 前置条件。
             }
-            EditorAction::SetSelectedSkybox => {
-                editor.environment_action_requested =
-                    Some(EnvironmentEditAction::SetSelectedSkybox);
-            }
-            EditorAction::ClearSkybox => {
-                editor.environment_action_requested = Some(EnvironmentEditAction::ClearSkybox);
-            }
             EditorAction::Save => editor.save_requested = true,
             EditorAction::Undo => editor.undo_requested = true,
             EditorAction::Redo => editor.redo_requested = true,

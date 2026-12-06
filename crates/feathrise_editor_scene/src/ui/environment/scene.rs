@@ -3,26 +3,26 @@
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::prelude::*;
-use bevy::text::FontSourceTemplate;
 use bevy::ui::RelativeCursorPosition;
 use feathrise_scene_content::SceneSkyMode;
 
+use super::inspector::{self, Caption, Group};
 use super::components::{EnvironmentMapControls, EnvironmentSidebarText};
-use super::library::{self, EnvironmentPage, LibraryButton, LibraryPanel, ProfileText};
+use super::library::{self, EnvironmentPage, LibraryButton, LibraryPanel};
 use super::types::EnvironmentTextField;
 use crate::authoring::{
     CelestialColorSwatch, CelestialNumericInputSlot, CelestialNumericKey, CelestialNumericScope,
-    CelestialOverrideProperty, CelestialOverrideToggle, CelestialOverrideToggleLabel,
-    CelestialSectionBody, CelestialSectionToggle, CelestialSectionToggleLabel, CelestialValueField,
+    CelestialOverrideToggle, CelestialOverrideToggleLabel,
+    CelestialValueField,
     EnvironmentNumericInputSlot, EnvironmentNumericKind, GlobalEnvironmentNumericInputSlot,
 };
 use crate::components::{SceneEditorEnvironmentText, SceneEditorRightPanelScroll};
 use crate::types::EditorAction;
 use crate::ui::placement_transform::property_button;
-use crate::ui::scene::{FONT_PATH, flex_editor_button, inspector_section_title};
+use crate::ui::scene::flex_editor_button;
 use crate::ui::sidebars::{EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarPage};
 use crate::ui::theme as colors;
-use crate::world_environment_controls::WorldEnvironmentControlsSlot;
+use crate::world_environment_controls::{WorldEnvironmentControlsSlot, BackgroundWindSlot};
 
 /// 两种天空模式与资源动作复用原作者动作；短文案在窄栏仍保持同排居中。
 fn two_button_row(
@@ -49,7 +49,7 @@ fn field_text(field: EnvironmentTextField) -> impl Scene {
     let node = bsn! {
         EnvironmentSidebarText(field)
         Text("")
-        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+        @inspector::font(ui_metrics::FONT_HINT)
         TextColor(colors::TEXT_HINT)
         TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
         Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
@@ -75,7 +75,7 @@ fn environment_numeric_slot(kind: EnvironmentNumericKind, global: bool) -> impl 
 
 fn environment_sky_fields(global: bool) -> impl Scene {
     bsn! { ~{library::column(Display::Flex)} Children [
-        @environment_numeric_slot(EnvironmentNumericKind::SkyboxBrightness, global)--
+        @panel(LibraryPanel::SkyboxBrightness, environment_numeric_slot(EnvironmentNumericKind::SkyboxBrightness, global))--
         @environment_numeric_slot(EnvironmentNumericKind::EnvironmentDiffuseIntensity, global)--
         @environment_numeric_slot(EnvironmentNumericKind::EnvironmentSpecularIntensity, global)--
         @environment_numeric_slot(EnvironmentNumericKind::SkyboxYaw, global)
@@ -107,334 +107,133 @@ fn celestial_color_slots(scope: CelestialNumericScope, day: bool) -> impl Scene 
         Children [{slots}] }
 }
 
-/// 两个天体光照折叠区共用的铜边标题按钮。
-fn celestial_section_header(scope: CelestialNumericScope) -> impl Scene {
-    let title = match scope {
-        CelestialNumericScope::Global => "▼ 太阳与月光 · 全局方案",
-        CelestialNumericScope::Scene => "▼ 太阳与月光 · 当前场景",
+/// 旧场景保留逐项覆盖。独立场景和全局方案直接编辑同一组属性。
+fn light_property(scope: CelestialNumericScope, field: CelestialValueField, day_color: Option<bool>) -> impl Scene {
+    let property = field.property();
+    let legacy_toggle = (scope == CelestialNumericScope::Scene).then(|| bsn! {
+        ~{LibraryPanel::LegacyOverride} InteractionButton CelestialOverrideToggle(property)
+        Node { min_width: px(66), height: px(23), align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center, border: px(1), border_radius: BorderRadius::all(px(3)) }
+        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Children [CelestialOverrideToggleLabel(property) Text("") @inspector::font(ui_metrics::FONT_HINT)
+            TextColor(colors::TEXT_PRIMARY) Pickable::IGNORE]
+    });
+    let swatch = day_color.map(|day| bsn! {
+        CelestialColorSwatch { scope, day } Node { width: px(27), height: px(12), border: px(1) }
+        BackgroundColor(Color::BLACK) BorderColor::all(colors::COPPER_BORDER_WEAK) Pickable::IGNORE
+    });
+    let title = match day_color {
+        Some(true) => "日间基准颜色 · sRGB 0–1",
+        Some(false) => "夜间基准颜色 · sRGB 0–1",
+        None => property.label(),
     };
-    bsn! {
-        InteractionButton
-        CelestialSectionToggle(scope)
-        Node {
-            width: percent(100),
-            min_width: px(0),
-            height: px(26),
-            flex_shrink: 0.0,
-            align_items: AlignItems::Center,
-            padding: UiRect::horizontal(px(6)),
-            border: UiRect::top(px(1)),
-            border_radius: BorderRadius::all(px(2)),
-        }
-        BackgroundColor(colors::PANEL_BG)
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
+    let value = (day_color.map(|day| celestial_color_slots(scope, day)),
+        day_color.is_none().then(|| celestial_numeric_slot(scope, field)));
+    bsn! { ~{library::column(Display::Flex)} Children [
+        Node { width: percent(100), min_width: px(0), min_height: px(22), align_items: AlignItems::Center, column_gap: px(5) }
+        Children [@inspector::label(title)-- Node { flex_grow: 1.0 } Pickable::IGNORE-- @swatch-- @legacy_toggle]--
+        @value
+    ] }
+}
+
+fn light_fields(scope: CelestialNumericScope) -> impl Scene {
+    use CelestialValueField::*;
+    let rows = [(DayIlluminance, None), (DayRed, Some(true)), (NightIlluminance, None),
+        (NightRed, Some(false)), (Azimuth, None), (AngularDiameter, None)]
+        .into_iter().map(|(field, day)| light_property(scope, field, day)).collect::<Vec<_>>();
+    bsn! { ~{library::column(Display::Flex)} Children [{rows}] }
+}
+
+fn panel(kind: LibraryPanel, content: impl Scene) -> impl Scene {
+    bsn! { ~{kind} ~{library::column(Display::None)} Children [@content] }
+}
+
+fn reading(label: &'static str, field: Caption) -> impl Scene {
+    // 标签和值从同一基线开始。两列有确定宽度，长 KTX2 路径可以在值列内换行。
+    bsn! { Node { display: Display::Grid, width: percent(100), min_width: px(0), min_height: px(24),
+        grid_template_columns: vec![RepeatedGridTrack::flex(2, 1.0)], flex_shrink: 0.0,
+        align_items: AlignItems::Start, column_gap: px(6), padding: UiRect::vertical(px(3)) }
         Children [
-            CelestialSectionToggleLabel(scope)
-            Text(title) @feathrise_editor_ui::localization::label_scene(title)
-            TextFont {
-                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                font_size: px(ui_metrics::FONT_CONTROL),
-            }
-            TextColor(colors::TEXT_ACCENT)
-        ]
-    }
+            @inspector::label(label) Node { min_width: px(0), width: percent(100) }--
+            @inspector::caption(field, ui_metrics::FONT_CONTROL, colors::TEXT_VALUE)
+            Node { min_width: px(0), width: percent(100) }
+            TextLayout { justify: Justify::Right, linebreak: bevy::text::LineBreak::AnyCharacter }
+        ] }
 }
 
-fn celestial_property_title(label: &str) -> impl Scene {
-    bsn! {
-        Text(label) @feathrise_editor_ui::localization::label_scene(label)
-        TextFont {
-            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-            font_size: px(ui_metrics::FONT_HINT),
-        }
-        TextColor(colors::TEXT_MUTED)
-        Node {
-            width: percent(100),
-            min_width: px(0),
-            margin: UiRect::top(px(2)),
-        }
-    }
+fn sky() -> impl Scene {
+    let scene_actions = bsn! { EnvironmentMapControls ~{library::column(Display::None)} Children [
+        @two_button_row("动态天空", EditorAction::SkyModeDynamic, "天空盒", EditorAction::SkyModeSkybox)
+    ] };
+    let library_actions = bsn! { ~{library::column(Display::Flex)} Children [
+        @library::button_pair(("动态天空", LibraryButton::GlobalSkyMode(SceneSkyMode::Dynamic)),
+            ("天空盒", LibraryButton::GlobalSkyMode(SceneSkyMode::Skybox)))
+    ] };
+    inspector::group(Group::Sky, bsn! { ~{library::column(Display::Flex)} Children [
+        @reading("天空模式", Caption::SkyMode)-- @reading("天空资源 · KTX2", Caption::Asset)--
+        @panel(LibraryPanel::Page(EnvironmentPage::Scene), scene_actions)--
+        @panel(LibraryPanel::Page(EnvironmentPage::Library), library_actions)--
+        @library::button_pair(("选择资源", LibraryButton::ChooseSkybox), ("清除资源", LibraryButton::ClearSkybox))--
+        @panel(LibraryPanel::Page(EnvironmentPage::Scene), environment_sky_fields(false))--
+        @panel(LibraryPanel::Page(EnvironmentPage::Library), environment_sky_fields(true))
+    ] })
 }
 
-fn celestial_color_title(label: &str, scope: CelestialNumericScope, day: bool) -> impl Scene {
-    bsn! {
-        Node {
-            width: percent(100),
-            min_width: px(0),
-            height: px(24),
-            flex_shrink: 0.0,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            margin: UiRect::top(px(2)),
-        }
-        Children [
-
-                Text(label) @feathrise_editor_ui::localization::label_scene(label)
-                TextFont {
-                    font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                    font_size: px(ui_metrics::FONT_HINT),
-                }
-                TextColor(colors::TEXT_MUTED)
-            --
-
-                CelestialColorSwatch { scope, day }
-                Node {
-                    width: px(38),
-                    flex_shrink: 0.0,
-                    height: px(13),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(2)),
-                }
-                BackgroundColor(Color::BLACK)
-                BorderColor::all(colors::COPPER_BORDER_WEAK)
-
-        ]
-    }
-}
-
-fn celestial_override_title(property: CelestialOverrideProperty) -> impl Scene {
-    let label = property.label();
-    bsn! {
-        Node {
-            width: percent(100),
-            min_width: px(0),
-            height: px(24),
-            flex_shrink: 0.0,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            margin: UiRect::top(px(2)),
-        }
-        Children [
-
-                Text(label) @feathrise_editor_ui::localization::label_scene(label)
-                TextFont {
-                    font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                    font_size: px(ui_metrics::FONT_HINT),
-                }
-                TextColor(colors::TEXT_MUTED)
-            --
-
-                InteractionButton
-                ~{LibraryPanel::LegacyOverride}
-                CelestialOverrideToggle(property)
-                Node {
-                    width: px(78),
-                    flex_shrink: 0.0,
-                    height: px(26),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(3)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                }
-                BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
-                BorderColor::all(colors::COPPER_BORDER_WEAK)
-                Children [
-                    CelestialOverrideToggleLabel(property)
-                    Text("跟随全局") @feathrise_editor_ui::localization::label_scene("跟随全局")
-                    TextFont {
-                        font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                        font_size: px(ui_metrics::FONT_CONTROL),
-                    }
-                    TextColor(colors::TEXT_PRIMARY)
-                ]
-
-        ]
-    }
-}
-
-fn celestial_override_color_title(property: CelestialOverrideProperty, day: bool) -> impl Scene {
-    let label = property.label();
-    bsn! {
-        Node {
-            width: percent(100),
-            min_width: px(0),
-            min_height: px(24),
-            flex_shrink: 0.0,
-            align_items: AlignItems::Center,
-            column_gap: px(4),
-            margin: UiRect::top(px(2)),
-        }
-        Children [
-
-                Text(label) @feathrise_editor_ui::localization::label_scene(label)
-                TextFont {
-                    font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                    font_size: px(ui_metrics::FONT_HINT),
-                }
-                TextColor(colors::TEXT_MUTED)
-                Node { flex_grow: 1.0, min_width: px(0) }
-            --
-
-                CelestialColorSwatch {
-                    scope: CelestialNumericScope::Scene,
-                    day,
-                }
-                Node {
-                    width: px(30),
-                    flex_shrink: 0.0,
-                    height: px(13),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(2)),
-                }
-                BackgroundColor(Color::BLACK)
-                BorderColor::all(colors::COPPER_BORDER_WEAK)
-            --
-
-                InteractionButton
-                ~{LibraryPanel::LegacyOverride}
-                CelestialOverrideToggle(property)
-                Node {
-                    width: px(78),
-                    flex_shrink: 0.0,
-                    height: px(26),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(3)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                }
-                BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
-                BorderColor::all(colors::COPPER_BORDER_WEAK)
-                Children [
-                    CelestialOverrideToggleLabel(property)
-                    Text("跟随全局") @feathrise_editor_ui::localization::label_scene("跟随全局")
-                    TextFont {
-                        font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                        font_size: px(ui_metrics::FONT_CONTROL),
-                    }
-                    TextColor(colors::TEXT_PRIMARY)
-                ]
-
-        ]
-    }
-}
-
-fn global_celestial_body() -> impl Scene {
-    bsn! {
-        CelestialSectionBody(CelestialNumericScope::Global)
-        Node {
-            display: Display::Flex,
-            width: percent(100),
-            min_width: px(0),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(2),
-            padding: UiRect::horizontal(px(3)),
-            flex_shrink: 0.0,
-        }
-        Children [
-            @celestial_property_title("日间基准照度")--
-            @celestial_numeric_slot(CelestialNumericScope::Global, CelestialValueField::DayIlluminance)--
-            @celestial_color_title("日间基准颜色 · sRGB 0–1", CelestialNumericScope::Global, true)--
-            @celestial_color_slots(CelestialNumericScope::Global, true)--
-            @celestial_property_title("月亮午夜峰值照度")--
-            @celestial_numeric_slot(CelestialNumericScope::Global, CelestialValueField::NightIlluminance)--
-            @celestial_color_title("夜间基准颜色 · sRGB 0–1", CelestialNumericScope::Global, false)--
-            @celestial_color_slots(CelestialNumericScope::Global, false)--
-            @celestial_property_title("天体方位角偏移")--
-            @celestial_numeric_slot(CelestialNumericScope::Global, CelestialValueField::Azimuth)--
-            @celestial_property_title("光源角直径")--
-            @celestial_numeric_slot(CelestialNumericScope::Global, CelestialValueField::AngularDiameter)
-        ]
-    }
-}
-
-fn scene_celestial_body() -> impl Scene {
-    bsn! {
-        CelestialSectionBody(CelestialNumericScope::Scene)
-        Node {
-            display: Display::Flex,
-            width: percent(100),
-            min_width: px(0),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(2),
-            padding: UiRect::horizontal(px(3)),
-            flex_shrink: 0.0,
-        }
-        Children [
-            @celestial_override_title(CelestialOverrideProperty::DayIlluminance)--
-            @celestial_numeric_slot(CelestialNumericScope::Scene, CelestialValueField::DayIlluminance)--
-            @celestial_override_color_title(CelestialOverrideProperty::DayColor, true)--
-            @celestial_color_slots(CelestialNumericScope::Scene, true)--
-            @celestial_override_title(CelestialOverrideProperty::NightIlluminance)--
-            @celestial_numeric_slot(CelestialNumericScope::Scene, CelestialValueField::NightIlluminance)--
-            @celestial_override_color_title(CelestialOverrideProperty::NightColor, false)--
-            @celestial_color_slots(CelestialNumericScope::Scene, false)--
-            @celestial_override_title(CelestialOverrideProperty::Azimuth)--
-            @celestial_numeric_slot(CelestialNumericScope::Scene, CelestialValueField::Azimuth)--
-            @celestial_override_title(CelestialOverrideProperty::AngularDiameter)--
-            @celestial_numeric_slot(CelestialNumericScope::Scene, CelestialValueField::AngularDiameter)
-        ]
-    }
-}
-
-fn scene_environment() -> impl Scene {
+fn scene_context() -> impl Scene {
     bsn! { ~{LibraryPanel::Page(EnvironmentPage::Scene)} ~{library::column(Display::Flex)} Children [
-        @crate::ui::context_help::section_header("环境来源", "场景可以继承工程默认、引用指定的全局方案，或保存独立副本。共享外观在全局环境库编辑。")--
         SceneEditorEnvironmentText EnvironmentSidebarText(EnvironmentTextField::SceneContext)
-        Text("未进入场景") @feathrise_editor_ui::localization::label_scene("未进入场景")
-        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
-        TextColor(colors::TEXT_VALUE)
-        TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-        Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }--
-        @field_text(EnvironmentTextField::SceneSource)--
-        @field_text(EnvironmentTextField::SceneHint)--
-        @library::scene_options()--
-        @field_text(EnvironmentTextField::CurrentValues)--
-        EnvironmentMapControls ~{library::column(Display::None)} Children [
-            @inspector_section_title("天空与环境光")--
-            @two_button_row("动态天空", EditorAction::SkyModeDynamic, "天空盒", EditorAction::SkyModeSkybox)--
-            @two_button_row("使用所选资源", EditorAction::SetSelectedSkybox, "清除资源", EditorAction::ClearSkybox)--
-            @environment_sky_fields(false)--
-            @celestial_section_header(CelestialNumericScope::Scene)--
-            @scene_celestial_body()
+        Text("") @inspector::font(ui_metrics::FONT_CONTROL) TextColor(colors::TEXT_VALUE)
+        TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }--
+        @library::scene_options()-- @inspector::hero()--
+        ~{LibraryPanel::SceneOptions} Node { width: percent(100), min_width: px(0), min_height: px(26), align_items: AlignItems::Center, column_gap: px(4) }
+        Children [
+            @inspector::caption(Caption::Scope, ui_metrics::FONT_HINT, colors::TEXT_HINT)
+            Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }--
+            ~{LibraryPanel::Linked} Node { width: px(76), flex_shrink: 0.0 }
+            Children [@property_button("编辑此方案", LibraryButton::OpenLinked, 0.0)]--
+            ~{LibraryPanel::IndependentAction} Node { width: px(92), flex_shrink: 0.0 }
+            Children [@property_button("使用独立配置", LibraryButton::MakeLocal, 0.0)]
         ]--
-        @field_text(EnvironmentTextField::SceneFeedback)
+        @field_text(EnvironmentTextField::SceneHint)-- @field_text(EnvironmentTextField::SceneFeedback)
     ] }
 }
 
-fn library_environment() -> impl Scene {
-    bsn! { ~{LibraryPanel::Page(EnvironmentPage::Library)} ~{library::column(Display::None)} Children [
-        @crate::ui::context_help::section_header("全局方案", "默认为继承工程的场景提供外观。其他场景也可直接引用任一个方案。顶部保存统一提交库和场景修改。")--
-        @library::library_list()--
-        @field_text(EnvironmentTextField::GlobalFeedback)--
-        ~{LibraryPanel::SelectedProfile} ~{library::column(Display::None)} Children [
-            @library::profile_name()--
-            @property_button("设为工程默认", LibraryButton::SetDefault, 0.0)--
-            @library::profile_text(ProfileText::Impact)--
-            @inspector_section_title("天空与环境光")--
-            @library::button_pair(("动态天空", LibraryButton::GlobalSkyMode(SceneSkyMode::Dynamic)),
-                ("天空盒", LibraryButton::GlobalSkyMode(SceneSkyMode::Skybox)))--
-            @library::button_pair(("使用所选资源", LibraryButton::SetGlobalSkybox), ("清除资源", LibraryButton::ClearGlobalSkybox))--
-            @library::profile_text(ProfileText::Skybox)--
-            @environment_sky_fields(true)--
-            @celestial_section_header(CelestialNumericScope::Global)--
-            @global_celestial_body()
-        ]
-    ] }
-}
-
-/// 场景与方案库共用唯一模拟参数组，按当前编辑对象显示并提交作者事务。
+/// 两个页签共用四组属性和滚动宿主。只显隐固定的输入槽，保留输入焦点、拖动和撤销身份。
 pub(in crate::ui) fn environment_page() -> impl Scene {
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Environment))
-        SceneEditorRightPanelScroll
-        RelativeCursorPosition::default()
+        SceneEditorRightPanelScroll RelativeCursorPosition::default()
         ScrollPosition::default() feathrise_editor_ui::EditorScrollArea
-        Node {
-            display: Display::None,
-            width: percent(100), min_width: px(0),
-            flex_grow: 1.0, min_height: px(0),
-            flex_direction: FlexDirection::Column, row_gap: px(3),
-            padding: UiRect::top(px(3)), overflow: Overflow::scroll_y(),
-        }
+        Node { display: Display::None, width: percent(100), min_width: px(0), flex_grow: 1.0,
+            min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(4),
+            padding: UiRect::top(px(3)), overflow: Overflow::scroll_y() }
         Children [
-            @library::tabs()--
-            @scene_environment()--
-            @library_environment()--
-            // 全局方案与独立场景编辑同一组持久参数；共享来源只在上方显示有效值。
-            ~{LibraryPanel::Simulation} ~{library::column(Display::None)} Children [
-                @crate::ui::context_help::section_header("时间、天气与背景风", "参数随当前环境方案保存。背景风可随天气变化，也可设为 0.00～20.00 级。制作场景独立副本后可单独修改。")--
-                WorldEnvironmentControlsSlot ~{library::column(Display::Flex)}
-            ]
+            @library::tabs()-- @scene_context()--
+            @panel(LibraryPanel::Page(EnvironmentPage::Library), library::library_list())--
+            @panel(LibraryPanel::Page(EnvironmentPage::Library), field_text(EnvironmentTextField::GlobalFeedback))--
+            ~{LibraryPanel::Parameters} ~{library::column(Display::None)} Children [
+                @sky()--
+                @inspector::group(Group::Light, bsn! { ~{library::column(Display::Flex)} Children [
+                    @panel(LibraryPanel::Page(EnvironmentPage::Scene), light_fields(CelestialNumericScope::Scene))--
+                    @panel(LibraryPanel::Page(EnvironmentPage::Library), light_fields(CelestialNumericScope::Global))
+                ] })--
+                @inspector::group(Group::Time, bsn! { ~{library::column(Display::Flex)} Children [
+                    @panel(LibraryPanel::Simulation, bsn! { WorldEnvironmentControlsSlot ~{library::column(Display::Flex)} })--
+                    ~{LibraryPanel::ReadOnlySimulation} ~{library::column(Display::None)} Children [
+                        @reading("起始时间", Caption::StartTime)-- @reading("起始月份", Caption::Date)--
+                        @reading("时间暂停", Caption::Pause)-- @reading("天气模式", Caption::Weather)-- @reading("过渡进度", Caption::Transition)
+                    ]
+                ] })--
+                @inspector::group(Group::Wind, bsn! { ~{library::column(Display::Flex)} Children [
+                    @panel(LibraryPanel::Simulation, bsn! { BackgroundWindSlot ~{library::column(Display::Flex)} })--
+                    ~{LibraryPanel::ReadOnlySimulation} ~{library::column(Display::None)} Children [
+                        @reading("背景风来源", Caption::WindMode)-- @reading("背景风级", Caption::WindGrade)
+                    ]
+                ] })
+            ]--
+            @panel(LibraryPanel::SceneDetails, inspector::group(Group::Details, bsn! {
+                ~{library::column(Display::Flex)} Children [@field_text(EnvironmentTextField::SceneSource)-- @field_text(EnvironmentTextField::CurrentValues)]
+            }))
         ]
     }
 }

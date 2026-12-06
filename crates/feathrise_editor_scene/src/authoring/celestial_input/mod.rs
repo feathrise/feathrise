@@ -5,18 +5,16 @@
 
 mod contract; // 字段、范围、继承和标记类型集中定义，避免 UI 与事务各自解释格式。
 mod scene; // 固定 BSN 槽位首次挂载公共 NumericInput 子树。
-mod sync; // 作者值、跟随禁用态、颜色预览与折叠状态同步。
-mod systems; // 精确输入、拖动事务、继承切换和折叠交互。
+mod sync; // 作者值、跟随禁用态与颜色预览。
+mod systems; // 精确输入、拖动事务与继承切换。
 
 pub(crate) use contract::{
     CelestialColorSwatch, CelestialNumericInputSlot, CelestialNumericInputState,
-    CelestialNumericKey, CelestialNumericScope, CelestialOverrideProperty, CelestialOverrideToggle,
-    CelestialOverrideToggleLabel, CelestialSectionBody, CelestialSectionState,
-    CelestialSectionToggle, CelestialSectionToggleLabel, CelestialValueField,
+    CelestialNumericKey, CelestialNumericScope, CelestialOverrideToggle,
+    CelestialOverrideToggleLabel, CelestialValueField,
 };
 pub(crate) use scene::setup_celestial_numeric_inputs;
 pub(crate) use sync::sync_celestial_controls;
 pub(crate) use systems::{
     handle_celestial_numeric_inputs, handle_celestial_override_toggles,
-    handle_celestial_section_toggles,
 };

@@ -196,10 +196,11 @@ pub(crate) fn sync_world_environment_controls(
     editor: Res<SceneEditorState>,
     locale: Option<Res<EditorLocale>>,
     page: Res<EnvironmentPageState>,
+    shared: Option<Res<crate::ui::environment::SharedEnvironment>>,
     session: Res<EditorAuthoringSession>,
     global: Res<GlobalEnvironmentAuthoringState>,
     runtime: (Res<WorldClock>, Res<WeatherDebugOverride>, Res<EditorSettings>, Option<Res<WeatherOutput>>),
-    context: (Res<SceneEditorSidebarState>, Res<GlobalEnvironmentSaveTask>),
+    context: (Res<SceneEditorSidebarState>, Res<GlobalEnvironmentSaveTask>, Option<Res<feathrise_scene_content::ActiveDynamicScene>>),
     (active, scrub): (Res<ActiveNumericInput>, Res<ActiveNumericInputScrub>),
     mut values: MessageWriter<NumericInputSetValue>,
     mut modes: Query<(&BackgroundWindMode, &mut ButtonColors)>,
@@ -237,10 +238,9 @@ pub(crate) fn sync_world_environment_controls(
     let locale = locale.as_deref().copied().unwrap_or_default();
     let configuration = match page.page {
         crate::ui::environment::EnvironmentPage::Library => global.selected_environment().map(|profile| profile.appearance.simulation),
-        crate::ui::environment::EnvironmentPage::Scene => session.draft.as_ref().and_then(|draft| {
-            feathrise_scene_content::resolve_scene_environment(&draft.manifest.environment,
-                &global.draft.celestial_lighting, &global.draft.library).environment.simulation
-        }),
+        crate::ui::environment::EnvironmentPage::Scene => shared.as_deref().and_then(|shared| shared.value())
+            .map(|value| &value.environment).or_else(|| session.draft.as_ref().map(|draft| &draft.manifest.environment))
+            .and_then(|env| env.simulation),
     }.unwrap_or_else(|| simulation_from_runtime(&runtime.0, &runtime.1, &runtime.2));
     let mut clock = WorldClock::default();
     clock.set_month_midpoint(configuration.month);
@@ -257,7 +257,7 @@ pub(crate) fn sync_world_environment_controls(
         colors.set_if_neq(dialog_button_style(mode == wind_mode).colors);
     }
     let editable = editing_target(&editor, &context.0, &page, &session, &global, &context.1).is_some();
-    let weather_grade = weather_wind_grade(runtime.3.as_deref());
+    let weather_grade = page.page.live_wind_grade(&editor, &session, &global, context.2.as_deref(), runtime.3.as_deref());
 
     for (entity, mut node, time, month, mode, preview, wind_weather, input, disabled) in &mut nodes {
         if let Some(input) = input {
@@ -324,7 +324,7 @@ pub(crate) fn sync_world_environment_controls(
         } else if region {
             locale.format("world.weather.current", &[("weather", mode_text.to_owned())])
         } else if wind && custom_grade.is_none() {
-            weather_grade.map_or_else(|| "—".to_owned(), |grade| format!("{grade:.2}"))
+            weather_grade.map_or_else(|| locale.editor_label("由当前天气决定").to_owned(), |grade| format!("{grade:.2}"))
         } else {
             continue;
         };
@@ -376,6 +376,26 @@ mod tests {
 
     fn profile_simulation(app: &App) -> EnvironmentSimulation {
         app.world().resource::<GlobalEnvironmentAuthoringState>().selected_environment().unwrap().appearance.simulation
+    }
+
+    #[test]
+    fn environment_weather_wind_readout_requires_the_running_scene_or_its_profile() {
+        let mut app = editor();
+        let scene_id = app.world().resource::<SceneEditorState>().selected_scene_id.clone();
+        app.insert_resource(feathrise_scene_content::ActiveDynamicScene { scene_id })
+            .insert_resource(WeatherOutput { wind_grade: 6.249, ..default() })
+            .add_systems(Update, sync_world_environment_controls.after(handle_world_environment_controls));
+        let label = app.world_mut().spawn((Text::default(), BackgroundWeatherWindLabel)).id();
+        // 旧场景使用自身配置，即使库中正选中工程默认，也不能把实时风归到该方案。
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().as_str(), "由当前天气决定");
+        app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().manifest.environment.source =
+            SceneEnvironmentSource::InheritDefault;
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().as_str(), "6.25");
+        app.world_mut().resource_mut::<feathrise_scene_content::ActiveDynamicScene>().scene_id = None;
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().as_str(), "由当前天气决定");
     }
 
     fn begin_wind_scrub(app: &mut App) -> Entity {

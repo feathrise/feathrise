@@ -13,4 +13,7 @@ pub mod render_layers {
 
     /// GLB 动画骨架分批准备的前后层，资产预览相机每次只取完整的一层。
     pub const SCENE_EDITOR_ANIMATION_SKELETON_LAYERS: [usize; 2] = [21, 22];
+
+    /// 环境卡片的无阴影天体光只照入天空视窗，场景地形和模型仍在原层。
+    pub const SCENE_EDITOR_SKY_LIGHT_LAYER: usize = 23;
 }

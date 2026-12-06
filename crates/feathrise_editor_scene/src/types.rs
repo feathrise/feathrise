@@ -579,8 +579,6 @@ pub enum EditorAction {
     SkyModeDynamic,
     /// 把当前场景可见背景切换为已设置的主 Cube。
     SkyModeSkybox,
-    SetSelectedSkybox,
-    ClearSkybox,
     Save,
     Undo,
     Redo,
@@ -680,12 +678,12 @@ pub(crate) enum WaterNetworkAction {
 }
 
 /// 右栏离散环境按钮写入的一帧作者动作；连续数值统一由公共专业字段处理。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EnvironmentEditAction {
     /// 显式选择场景可见天空来源；天空盒模式仍需已有主 KTX2 路径。
     SetSkyMode(SceneSkyMode),
-    /// 把资产浏览器当前选中的 KTX2 主路径登记为环境 IBL 派生身份。
-    SetSelectedSkybox,
+    /// 只接收浮动文件窗确认的工程资产相对路径。
+    SetSkybox(String),
     /// 清除场景私有天空资源，并自动切回动态天空及相机原环境贴图。
     ClearSkybox,
 }

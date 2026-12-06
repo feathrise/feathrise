@@ -152,6 +152,10 @@ impl Plugin for SceneEditorPlugin {
         ui::scene_objects::install(app); // 场景对象管理独立推进，关闭与显隐恢复不被自己的作者输入门阻止。
         ui::scene_motion::install(app); // 当前场景的轨迹预览与统一作者历史。
         ui::scene_source_glb::install(app);
+        ui::environment::preview::install(app);
+        app.init_resource::<ui::environment::SharedEnvironment>()
+            .add_systems(Update, ui::environment::refresh_shared_environment.in_set(SceneEditorSystemSet::Presentation)
+                .before(sync_environment_numeric_inputs).before(sync_celestial_controls));
         ui::theme::install(app); // 偏好只更新小色板，保留已有UI、输入焦点、草稿和布局。
         ui::terrain_shading::install_collision_preview(app); // 复用全局物理显示偏好，不新增碰撞遍历或作者状态。
         viewport::modes::install(app); // 全局模式先于命中收口，选择模式禁止任何作者落笔。
@@ -272,8 +276,9 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<BoundaryThicknessInputState>() // 墙厚左拖只在松手重建一次Avian静态碰撞。
             .init_resource::<BoundaryLiveOverrideState>()
             .init_resource::<EnvironmentNumericInputState>() // 四项天空场景属性共享唯一数字指针状态。
+            .init_resource::<LibrarySkyInputState>()
             .init_resource::<CelestialNumericInputState>() // 全局与场景二十个标量共享唯一字符焦点和左拖事务。
-            .init_resource::<CelestialSectionState>() // 两个天体设置折叠区只保存当前编辑会话显隐。
+
             .init_resource::<VegetationDensityOverlayState>()
             .init_resource::<LiveBladeDensityState>()
             .init_resource::<LiveClipmapWaterState>() // 单后台任务、每帧一张R8后原子发布静水草稿。
@@ -365,6 +370,13 @@ impl Plugin for SceneEditorPlugin {
             )
             .add_systems(
                 Update,
+                authoring::environment_library::apply_picked_skybox
+                    .after(ui::file_manager::browser::BrowserInput)
+                    .after(authoring::environment_library::apply_environment_library_requests)
+                    .in_set(SceneEditorSystemSet::Input),
+            )
+            .add_systems(
+                Update,
                 ui::water_layers::observe_water_creation_cancellation
                     .after(SceneEditorSystemSet::Input)
                     .before(SceneDocumentTransitionSet), // 目录模态、数值拖动及文档冻结都不能让已取消的静水请求恢复。
@@ -415,14 +427,14 @@ impl Plugin for SceneEditorPlugin {
                                 apply_boundary_actions,
                                 handle_boundary_thickness_input, // 墙厚Gizmo实时变化，松手才发布一次碰撞修订。
                                 (
-                                    apply_environment_action,
                                     handle_environment_numeric_inputs,
                                     handle_library_sky_inputs,
                                     handle_celestial_numeric_inputs,
                                     handle_celestial_override_toggles,
-                                    handle_celestial_section_toggles,
+
                                     handle_world_environment_controls, // 先收口当前参数拖动，再切换来源或方案。
                                     ui::environment::handle_environment_library_buttons,
+                                    apply_environment_action,
                                     authoring::environment_library::apply_environment_library_requests,
                                 ).chain(), // 数值会话先收口，再切换环境来源或套装。
                                 handle_new_scene_form_input, // 尺寸公共提交已在前组完成，本系统只处理名称与Enter顺序。
@@ -750,6 +762,8 @@ impl Plugin for SceneEditorPlugin {
                     sync_celestial_controls, // 数值、继承按钮和颜色色块读取本帧最终作者与运行时采用结果。
                     sync_editor_environment_text, // 天空与全局配置诊断在最终光照之后刷新。
                     ui::environment::sync_environment_library,
+                    ui::environment::sync_inspector,
+                    ui::environment::sync_profile_cards,
                     sync_world_environment_controls, // 时间、月份和天气摘要等待最终效果应用后刷新。
                 )
                     .chain()

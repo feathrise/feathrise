@@ -17,15 +17,13 @@ mod tests;
 #[derive(Message, Clone)]
 pub(crate) enum EnvironmentLibraryEditRequest {
     Select(String),
-    Create,
-    Duplicate(String),
+    Create { name: String, copy_from: Option<String> },
     Rename(String, String),
     SetDefault(String),
     UseProjectDefault,
     UseShared(String),
     MakeLocal,
     SetGlobalSkyMode(SceneSkyMode),
-    SetGlobalSelectedSkybox,
     ClearGlobalSkybox,
 }
 
@@ -116,7 +114,7 @@ impl GlobalEnvironmentAuthoringState {
     }
 }
 
-pub(super) fn scene_environment_editable(environment: &SceneEnvironmentDescriptor) -> bool {
+pub(crate) fn scene_environment_editable(environment: &SceneEnvironmentDescriptor) -> bool {
     matches!(
         environment.source,
         SceneEnvironmentSource::Legacy | SceneEnvironmentSource::Local
@@ -227,6 +225,14 @@ fn change_scene_source(
     Ok(())
 }
 
+pub(crate) fn valid_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err("请输入有效的环境名称".into());
+    }
+    Ok(name)
+}
+
 fn library_action(
     request: EnvironmentLibraryEditRequest,
     global: &mut GlobalEnvironmentAuthoringState,
@@ -241,33 +247,24 @@ fn library_action(
                 global.selected_environment_id = Some(id);
             }
         }
-        request @ (Create | Duplicate(_)) => {
-            let profile = if let Duplicate(id) = request {
-                let mut profile = global
-                    .draft
-                    .library
-                    .profiles
-                    .get(&id)
-                    .cloned()
-                    .ok_or("要复制的环境已经不存在")?;
-                profile.name.push_str(" · 副本");
-                profile
+        Create { name, copy_from } => {
+            let name = valid_name(&name)?;
+            // 名称和完整配方在同一笔创建事务中落下，取消命名不会生成空方案。
+            let appearance = if let Some(id) = copy_from {
+                global.draft.library.profiles.get(&id)
+                    .ok_or("要复制的环境已经不存在")?.appearance.clone()
             } else {
-                let environment = session
-                    .draft
-                    .as_ref()
+                let environment = session.draft.as_ref().filter(|draft| !editor.scene_transition_in_progress
+                    && editor.selected_scene_id.as_ref() == Some(&draft.scene_id) && draft.manifest.is_data_driven())
                     .map(|draft| &draft.manifest.environment);
                 let mut resolved = resolve_scene_environment(
                     environment.unwrap_or(&SceneEnvironmentDescriptor::inheriting_default()),
-                    &global.draft.celestial_lighting,
-                    &global.draft.library,
+                    &global.draft.celestial_lighting, &global.draft.library,
                 );
                 resolved.environment.simulation.get_or_insert(legacy_simulation);
-                WorldEnvironmentProfile {
-                    name: format!("环境 {}", global.draft.library.profiles.len() + 1),
-                    appearance: EnvironmentAppearance::from_resolved(&resolved),
-                }
+                EnvironmentAppearance::from_resolved(&resolved)
             };
+            let profile = WorldEnvironmentProfile { name: name.to_owned(), appearance };
             let id = format!("env-{}", bevy::asset::uuid::Uuid::new_v4().simple());
             commit_profile_change(id.clone(), None, profile, global, session, editor)?;
             global.selected_environment_id = Some(id);
@@ -280,10 +277,7 @@ fn library_action(
                 .get(&id)
                 .cloned()
                 .ok_or("要改名的环境已经不存在")?;
-            let name = name.trim();
-            if name.is_empty() || name.chars().any(char::is_control) {
-                return Err("请输入有效的环境名称".into());
-            }
+            let name = valid_name(&name)?;
             let mut after = before.clone();
             after.name = name.to_owned();
             commit_profile_change(id, Some(before), after, global, session, editor)?;
@@ -313,29 +307,50 @@ fn library_action(
         action => {
             let action = match action {
                 SetGlobalSkyMode(mode) => EnvironmentEditAction::SetSkyMode(mode),
-                SetGlobalSelectedSkybox => EnvironmentEditAction::SetSelectedSkybox,
                 ClearGlobalSkybox => EnvironmentEditAction::ClearSkybox,
                 _ => unreachable!("已处理所有环境来源与目录操作"),
             };
-            let id = global
-                .selected_environment_id
-                .clone()
-                .ok_or("请先选中一套全局环境")?;
-            let before = global
-                .selected_environment()
-                .cloned()
-                .ok_or("所选环境已经不存在")?;
-            let mut after = before.clone();
-            let environment = edited_environment(
-                &profile_sky(&before),
-                action,
-                editor.selected_asset.as_deref(),
-            )?;
-            set_profile_sky(&mut after, &environment);
-            commit_profile_change(id, Some(before), after, global, session, editor)?;
+            edit_profile_sky(action, global, session, editor)?;
         }
     }
     Ok(())
+}
+
+fn edit_profile_sky(
+    action: EnvironmentEditAction, global: &mut GlobalEnvironmentAuthoringState,
+    session: &mut EditorAuthoringSession, editor: &mut SceneEditorState,
+) -> Result<(), String> {
+    let id = global.selected_environment_id.clone().ok_or("请先选中一套全局环境")?;
+    let before = global.selected_environment().cloned().ok_or("所选环境已经不存在")?;
+    let mut after = before.clone();
+    set_profile_sky(&mut after, &edited_environment(&profile_sky(&before), action)?);
+    commit_profile_change(id, Some(before), after, global, session, editor)
+}
+
+/// 文件窗独占输入时也消费确认。按开窗时的工程和作者身份回填，再沿用原撤销与保存事务。
+pub(crate) fn apply_picked_skybox(
+    mut picks: MessageReader<crate::ui::file_manager::PickedSkybox>,
+    mut files: ResMut<crate::ui::file_manager::FileManagerState>,
+    page: Res<crate::ui::environment::EnvironmentPageState>,
+    sidebar: Res<crate::ui::sidebars::SceneEditorSidebarState>,
+    mut global: ResMut<GlobalEnvironmentAuthoringState>, mut session: ResMut<EditorAuthoringSession>,
+    mut editor: ResMut<SceneEditorState>, save: Res<super::GlobalEnvironmentSaveTask>,
+) {
+    use crate::ui::{file_manager::SkyboxTarget, sidebars::EditorRightSidebarTab};
+    let visible = editor.open && !editor.close_requested && sidebar.right == EditorRightSidebarTab::Environment;
+    let current = |target: &SkyboxTarget| visible && page.page.owns_skybox(target, &editor, &session, &global);
+    files.close_stale_skybox_picker(current);
+    for pick in picks.read() {
+        if pick.context != files.service_context() || !visible || session.saving || save.task.is_some()
+            || !page.page.owns_skybox(&pick.target, &editor, &session, &global) { continue; }
+        let action = EnvironmentEditAction::SetSkybox(pick.path.clone());
+        match &pick.target {
+            SkyboxTarget::Scene(_) => super::environment::edit_scene_environment(&mut session, &mut editor, action),
+            SkyboxTarget::Profile(_) => if let Err(error) = edit_profile_sky(action, &mut global, &mut session, &mut editor) {
+                editor.status = error;
+            },
+        }
+    }
 }
 
 pub(crate) fn apply_environment_library_requests(
@@ -349,7 +364,9 @@ pub(crate) fn apply_environment_library_requests(
     settings: Res<feathrise_editor_core::EditorSettings>,
 ) {
     for request in requests.read() {
-        if !editor.open || session.saving || global_save.task.is_some() || editor.close_requested {
+        if !editor.open || editor.close_requested
+            || (!matches!(request, EnvironmentLibraryEditRequest::Select(_)) && (session.saving || global_save.task.is_some()))
+        {
             continue;
         }
         if matches!(

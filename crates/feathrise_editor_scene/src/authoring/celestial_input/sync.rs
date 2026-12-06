@@ -1,8 +1,8 @@
-//! 天体光照数值、继承禁用态、颜色预览、按钮文字与折叠正文同步。
+//! 天体光照数值、继承禁用态、颜色预览与按钮文字同步。
 
 use feathrise_editor_ui::UiInteraction;
 use bevy::prelude::*;
-use feathrise_scene_content::{CelestialLightingProfile, SceneEnvironmentSource, resolve_scene_environment};
+use feathrise_scene_content::{CelestialLightingProfile, resolve_scene_environment};
 use feathrise_editor_core::EditorSettings;
 use crate::ui::theme as colors;
 use feathrise_editor_ui::{
@@ -12,8 +12,7 @@ use feathrise_editor_ui::{
 
 use super::contract::{
     CelestialColorSwatch, CelestialNumericInput, CelestialNumericInputState, CelestialNumericScope,
-    CelestialOverrideToggle, CelestialOverrideToggleLabel, CelestialSectionBody,
-    CelestialSectionState, CelestialSectionToggleLabel,
+    CelestialOverrideToggle, CelestialOverrideToggleLabel,
 };
 use super::systems::rollback_owned_scrub;
 use crate::authoring::{
@@ -44,7 +43,8 @@ pub(crate) fn sync_celestial_controls(
     active: Res<ActiveNumericInput>,
     active_scrub: Res<ActiveNumericInputScrub>,
     mut input_state: ResMut<CelestialNumericInputState>,
-    (sections, locale): (Res<CelestialSectionState>, Option<Res<feathrise_editor_ui::localization::EditorLocale>>),
+    locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
+    shared: Option<Res<crate::ui::environment::SharedEnvironment>>,
     mut inputs: Query<(
         Entity,
         &CelestialNumericInput,
@@ -61,31 +61,26 @@ pub(crate) fn sync_celestial_controls(
         ),
         Without<CelestialColorSwatch>, // 覆盖按钮与颜色色块互斥，向 Bevy 证明两处 BackgroundColor 可变访问不会重叠。
     >,
-    mut text_queries: ParamSet<(
-        Query<(&CelestialOverrideToggleLabel, &mut Text)>,
-        Query<(&CelestialSectionToggleLabel, &mut Text)>,
-    )>,
-    mut bodies: Query<(&CelestialSectionBody, &mut Node)>,
+    mut labels: Query<(&CelestialOverrideToggleLabel, &mut Text)>,
     mut swatches: Query<
         (&CelestialColorSwatch, &mut BackgroundColor),
         Without<CelestialOverrideToggle>, // 即使静态 UI 误挂双 marker，也不让同一实体进入两个写查询。
     >,
     mut set_values: MessageWriter<NumericInputSetValue>,
 ) {
-    if input_state.scrub.as_ref().is_some_and(|transaction| {
-        transaction.aborted && active_scrub.entity != Some(transaction.entity)
-    }) {
-        input_state.scrub = None;
+    if input_state.scrub.as_ref().is_some_and(|drag| active_scrub.entity != Some(drag.entity))
+        && let Some(drag) = input_state.scrub.take() && !drag.aborted {
+        // 控件消失后的迟到输入不能继续占用保存，也不能留下没有历史的日月预览值。
+        rollback_owned_scrub(&drag, &mut editor, &mut session, &mut global);
     }
     if !editor.open && active.entity.is_none() && active_scrub.entity.is_none() {
-        if let Some(transaction) = input_state.scrub.as_ref() {
-            rollback_owned_scrub(transaction, &mut editor, &mut session, &mut global);
-        }
-        *input_state = CelestialNumericInputState::default();
+        input_state.focus = None;
     }
 
     let global_profile = global.selected_celestial();
-    let resolved_scene = scene_profile(&session, &global);
+    let cached = shared.as_deref().and_then(|shared| shared.value());
+    let scene = cached.is_none().then(|| scene_profile(&session, &global)).flatten();
+    let resolved_scene = cached.map(|value| &value.celestial_lighting).or(scene.as_ref());
     let environment = session
         .draft
         .as_ref()
@@ -101,7 +96,7 @@ pub(crate) fn sync_celestial_controls(
         let key = marker.0;
         let value = match key.scope {
             CelestialNumericScope::Global => Some(key.field.read(global_profile)),
-            CelestialNumericScope::Scene => resolved_scene.as_ref().map(|profile| key.field.read(profile)),
+            CelestialNumericScope::Scene => resolved_scene.map(|profile| key.field.read(profile)),
         };
         let should_enable = common_enabled
             && match key.scope {
@@ -156,7 +151,7 @@ pub(crate) fn sync_celestial_controls(
         }
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
-    for (marker, mut text) in &mut text_queries.p0() {
+    for (marker, mut text) in &mut labels {
         let overridden = environment
             .is_some_and(|environment| marker.0.is_overridden(&environment.celestial_overrides));
         let desired = if overridden {
@@ -169,34 +164,10 @@ pub(crate) fn sync_celestial_controls(
             **text = desired.to_owned();
         }
     }
-    for (marker, mut text) in &mut text_queries.p1() {
-        let expanded = sections.expanded(marker.0);
-        let title = match marker.0 {
-            CelestialNumericScope::Global if global.selected_environment().is_some() => "太阳与月光 · 当前套装",
-            CelestialNumericScope::Scene if environment.is_some_and(|environment| matches!(environment.source, SceneEnvironmentSource::Local)) => "太阳与月光 · 本场景专用",
-            CelestialNumericScope::Global => "太阳与月光 · 全局默认",
-            CelestialNumericScope::Scene => "太阳与月光 · 场景覆盖",
-        };
-        let desired = format!("{} {}", if expanded { "▼" } else { "▶" }, locale.editor_label(title));
-        if text.as_str() != desired {
-            **text = desired;
-        }
-    }
-    for (marker, mut node) in &mut bodies {
-        let display = if sections.expanded(marker.0) {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
-        }
-    }
-
     for (swatch, mut background) in &mut swatches {
         let profile = match swatch.scope {
             CelestialNumericScope::Global => Some(global_profile),
-            CelestialNumericScope::Scene => resolved_scene.as_ref(),
+            CelestialNumericScope::Scene => resolved_scene,
         };
         let color = profile.map_or([0.0; 3], |profile| {
             if swatch.day {
@@ -227,12 +198,11 @@ mod tests {
             .init_resource::<ActiveNumericInput>() // 当前没有精确输入焦点。
             .init_resource::<ActiveNumericInputScrub>() // 当前没有数字拖动事务。
             .init_resource::<CelestialNumericInputState>() // 当前没有业务层天体编辑事务。
-            .init_resource::<CelestialSectionState>() // 使用两个折叠区的默认展开状态。
             .add_message::<NumericInputSetValue>() // 同步系统通过公共消息更新数字框显示值。
             .add_systems(Update, sync_celestial_controls); // 注册用户启动时发生冲突的完整正式系统。
 
         app.world_mut().spawn((
-            CelestialOverrideToggle(super::super::CelestialOverrideProperty::DayIlluminance), // 覆盖按钮只带按钮 marker。
+            CelestialOverrideToggle(super::super::contract::CelestialOverrideProperty::DayIlluminance), // 覆盖按钮只带按钮 marker。
             UiInteraction::None,          // 无悬停状态走普通样式分支。
             BackgroundColor::default(), // 系统会更新按钮背景色。
             BorderColor::default(),     // 系统会更新按钮边框色。

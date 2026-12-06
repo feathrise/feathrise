@@ -2,6 +2,36 @@
 
 use feathrise_editor_ui::InteractionButton;
 use super::*;
+use crate::ui::environment::{inspector::{Caption, Group}, library::LibraryPanel};
+
+#[test]
+fn environment_sky_views_show_the_same_recipe_on_scene_and_default_profile_cards() {
+    use crate::ui::environment::preview::{SkyPreview, SkySource};
+
+    let (mut app, host) = page();
+    app.world_mut().get_mut::<Node>(host).unwrap().width = px(260);
+    let id = app.world().resource::<GlobalEnvironmentAuthoringState>().draft.library.default_profile_id.clone();
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap()
+        .manifest.environment.source = feathrise_scene_content::SceneEnvironmentSource::InheritDefault;
+    let mut global = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
+    let sim = &mut global.draft.library.profiles_mut().get_mut(&id).unwrap().appearance.simulation;
+    sim.hour = 5. + 58. / 60.;
+    sim.weather_mode_index = 3;
+    global.revision += 1;
+    for page in [EnvironmentPage::Scene, EnvironmentPage::Library] {
+        app.world_mut().resource_mut::<EnvironmentPageState>().page = page;
+        settle(&mut app);
+        let world = app.world_mut();
+        let source = if page == EnvironmentPage::Scene { SkySource::Scene } else { SkySource::Profile(id.clone()) };
+        let visible: Vec<_> = world.query::<(&SkyPreview, &ComputedNode)>().iter(world)
+            .filter(|(sky, node)| sky.source == source && !node.is_empty()).collect();
+        assert_eq!(visible.len(), 1);
+        let size = visible[0].1.size();
+        assert!(size.y >= 35. && size.x > size.y, "窄栏也应保留横向天空画面：{size:?}");
+        assert!(world.query::<(&Text, &ComputedNode)>().iter(world)
+            .any(|(text, node)| !node.is_empty() && text.contains("05:58") && text.contains("小雨")));
+    }
+}
 
 #[test]
 fn day_and_night_rgb_channels_share_one_row_without_replacing_numeric_roots() {
@@ -11,6 +41,7 @@ fn day_and_night_rgb_channels_share_one_row_without_replacing_numeric_roots() {
             CelestialNumericScope::Global => EnvironmentPage::Library,
             CelestialNumericScope::Scene => EnvironmentPage::Scene,
         };
+        app.world_mut().resource_mut::<EnvironmentPageState>().toggle(Group::Light);
         settle(&mut app);
         let world = app.world_mut();
         for fields in [[CelestialValueField::DayRed, CelestialValueField::DayGreen, CelestialValueField::DayBlue],
@@ -53,7 +84,9 @@ fn environment_reflow_preserves_numeric_roots_and_active_buffer() {
     app.world_mut().resource_mut::<EnvironmentPageState>().page = EnvironmentPage::Library;
     let mut global = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
     let profile = global.selected_environment_id.clone().unwrap();
+    global.draft.library.profiles_mut().get_mut(&profile).unwrap().appearance.sky_mode = feathrise_scene_content::SceneSkyMode::Skybox;
     global.draft.library.profiles_mut().get_mut(&profile).unwrap().appearance.simulation.wind_grade = Some(12.34);
+    for group in [Group::Light, Group::Time, Group::Wind] { app.world_mut().resource_mut::<EnvironmentPageState>().toggle(group); }
     settle(&mut app);
     let world = app.world_mut();
     let fields = world.query_filtered::<(Entity, &NumericInputConfig, &NumericInputValue), With<NumericInputRoot>>()
@@ -187,6 +220,7 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
     let mut session = world.resource_mut::<EditorAuthoringSession>();
     let environment = &mut session.draft.as_mut().unwrap().manifest.environment;
     environment.source = feathrise_scene_content::SceneEnvironmentSource::Shared(shared_id);
+    app.world_mut().resource_mut::<EnvironmentPageState>().toggle(Group::Details);
     settle(&mut app);
     let world = app.world_mut();
     let debug = world.query_filtered::<Entity, With<WorldEnvironmentControlsSlot>>()
@@ -197,6 +231,18 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
     assert!(summary.1.size().x > 0.0 && summary.1.size().x <= 261.0);
     assert!(summary.1.size().y >= feathrise_editor_ui::metrics::FONT_HINT * 6.0);
     assert!(summary.3.as_str().contains("背景风  随天气")); // 窄栏的继承摘要仍由原单滚动宿主访问。
+    // 窄栏中的日月读数应与标题共用一行；实际排版高度能发现数字逐字换行的回归。
+    let (_, reading, parent) = world.query::<(&Caption, &Text, &ChildOf)>().iter(world)
+        .find(|(caption, _, _)| matches!(caption, Caption::Summary(Group::Light))).unwrap();
+    assert!(reading.ends_with("lux"));
+    assert_eq!(world.get::<ComputedNode>(parent.parent()).unwrap().size().y, 29.0);
+    for (caption, text, node) in world.query::<(&Caption, &Text, &ComputedNode)>().iter(world) {
+        if matches!(caption, Caption::ActiveSource | Caption::Heading | Caption::TimeWeather | Caption::Scope | Caption::SkyMode) {
+            let size = node.size();
+            assert!(!text.is_empty() && size.x > 0.0 && size.y > 0.0 && size.y <= 29.0,
+                "窄栏读数应保持可见且占一行：{}，实际尺寸 {size:?}", text.as_str());
+        }
+    }
     let y = |world: &mut World, label: &str| {
         let entity = world
             .query::<(Entity, &Text)>()
@@ -210,14 +256,20 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
             .translation
             .y
     };
-    assert!(y(world, "场景环境") < y(world, "环境来源"));
+    assert!(y(world, "场景环境") < y(world, "当前使用：引用方案"));
+    let sky_value_y = world.query::<(&Caption, &UiGlobalTransform)>().iter(world)
+        .find_map(|(caption, transform)| matches!(caption, Caption::SkyMode).then_some(transform.translation.y)).unwrap();
+    assert!((y(world, "天空模式") - sky_value_y).abs() <= 1.0, "天空模式的标签和短读数应在同一行对齐");
     assert_eq!(world.get::<ComputedNode>(debug).unwrap().size(), Vec2::ZERO);
     assert_eq!(scene_display(&mut app), Display::None); // 引用共享方案时也隐藏场景外观编辑控件。
     app.world_mut().resource_mut::<EnvironmentPageState>().page = EnvironmentPage::Library;
     settle(&mut app);
+    assert!(!app.world().resource::<EnvironmentPageState>().expanded(Group::Time));
+    app.world_mut().resource_mut::<EnvironmentPageState>().toggle(Group::Time);
+    settle(&mut app);
     let world = app.world_mut();
-    assert!(y(world, "全局环境库") < y(world, "全局方案"));
-    assert!(y(world, "全局方案") < y(world, "时间、天气与背景风"));
+    assert!(y(world, "全局环境库") < y(world, "工程方案"));
+    assert!(y(world, "工程方案") < y(world, "时间与天气"));
     assert!(world.get::<ComputedNode>(debug).unwrap().size().y > 0.0);
     let host_width = world.get::<ComputedNode>(host).unwrap().size().x;
     let visible_tracks = world.query::<(&ComputedNode, &bevy::ui::RelativeCursorPosition, &Node)>()
@@ -227,8 +279,6 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
         .count();
     assert_eq!(visible_tracks, 4);
 
-    app.world_mut().resource_mut::<EnvironmentPageState>().page = EnvironmentPage::Library;
-    settle(&mut app);
     let world = app.world_mut();
     let original = world
         .query_filtered::<Entity, With<NumericInputRoot>>()
@@ -241,22 +291,13 @@ fn environment_scope_order_and_collapsing_keep_original_entities_in_low_window()
     assert_eq!(root.overflow.y, OverflowAxis::Scroll);
     assert_eq!(root.min_height, px(0));
     let before = author(&app);
-    for expanded in [false, true] {
-        let mut sections = app.world_mut().resource_mut::<CelestialSectionState>();
-        sections.global_expanded = expanded;
-        sections.scene_expanded = expanded;
+    for expanded in [true, false] {
+        app.world_mut().resource_mut::<EnvironmentPageState>().toggle(Group::Light);
         settle(&mut app);
         let world = app.world_mut();
-        for (_, node) in world.query::<(&CelestialSectionBody, &Node)>().iter(world) {
-            assert_eq!(
-                node.display,
-                if expanded {
-                    Display::Flex
-                } else {
-                    Display::None
-                }
-            );
-        }
+        let (_, body) = world.query::<(&LibraryPanel, &Node)>().iter(world)
+            .find(|(panel, _)| matches!(panel, LibraryPanel::Expanded(Group::Light))).unwrap();
+        assert_eq!(body.display, if expanded { Display::Flex } else { Display::None });
         for entity in &original {
             assert!(world.get::<NumericInputRoot>(*entity).is_some());
         }

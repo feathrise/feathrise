@@ -4,7 +4,7 @@ use super::super::{
     components::{FileManagerButton, FileRow, FileWindowRoot, ProjectPickerBackdrop},
     messages::{PickedProjectPath, PickedSceneGlb},
     resources::FileManagerState,
-    types::{FileAction, FileLocation},
+    types::{FileAction, FileLocation, TextureTarget},
 };
 use super::{components::*, resources::*, types::*};
 use crate::{
@@ -81,7 +81,7 @@ pub(super) fn control(
     mut cine: Option<ResMut<Messages<crate::ui::asset_preview::documents::cinematic::PickCinematicClip>>>,
     mut controller: Option<ResMut<Messages<crate::ui::asset_preview::documents::animation_controller::PickControllerClip>>>,
     mut glbs: MessageWriter<PickedSceneGlb>,
-    mut textures: Option<ResMut<Messages<PickedSurfaceTexture>>>,
+    mut textures: (Option<ResMut<Messages<PickedSurfaceTexture>>>, MessageWriter<super::super::PickedSkybox>),
     mut project_paths: MessageWriter<PickedProjectPath>,
     mut file_commands: MessageWriter<super::super::FileManagerCommand>,
     search_state: Option<Res<AssetSearchState>>,
@@ -234,6 +234,7 @@ pub(super) fn control(
         && !focus.get().is_some_and(|entity| controls.inputs.contains(entity))
         && browsers.popup.is_none()).then_some(focused).flatten();
     let over_picker_backdrop = foreground.is_some_and(|entity| controls.project_backdrop.contains(entity));
+    let context = files.service_context();
     if let Some(window) = confirm_button.or(confirm_key).and_then(|id| files.active_mut(id))
         .filter(|window| !window.minimized && window.is_picker() && focused == Some(window.id)
             && (foreground.is_none() || top_hovered == Some(window.id) || window.is_project_picker() && over_picker_backdrop))
@@ -255,11 +256,17 @@ pub(super) fn control(
             files.release_guard = true;
         } else if let Some(path) = browsers.picker_glb(window) {
             glbs.write(PickedSceneGlb { window: window.id, path: path.into() });
-        } else if let Some(textures) = textures.as_deref_mut() && let Some(target) = window.surface_texture_target()
-            && let Some(path) = browsers.picker_image(window)
-        {
+        } else if let Some(target) = window.texture_target() && let Some(path) = browsers.picker_texture(window) {
             let id = window.id;
-            textures.write(PickedSurfaceTexture { target, path: path.to_owned() });
+            match target {
+                TextureTarget::Skybox(target) => { textures.1.write(super::super::PickedSkybox {
+                    context, target: target.clone(), path: path.to_owned(),
+                }); }
+                TextureTarget::Surface(target) => {
+                    let Some(results) = textures.0.as_deref_mut() else { return; };
+                    results.write(PickedSurfaceTexture { target: *target, path: path.to_owned() });
+                }
+            }
             files.close(id);
             files.release_guard = true;
         } else if let Some(clips) = clips.as_deref_mut() && let Some((path, clip)) = browsers.picker_clip(window) {

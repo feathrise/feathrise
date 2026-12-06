@@ -104,28 +104,6 @@ pub(crate) fn section_title(label: &str) -> impl Scene {
     }
 }
 
-/// 检查器二级分组使用弱分隔线，不再给每段属性叠加卡片边框。
-pub(crate) fn inspector_section_title(label: &str) -> impl Scene {
-    bsn! {
-        Text(label) @feathrise_editor_ui::localization::label_scene(label)
-        TextFont {
-            font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-            font_size: px(ui_metrics::FONT_CONTROL),
-        }
-        TextColor(colors::TEXT_ACCENT)
-        TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }
-        Node {
-            width: percent(100),
-            min_width: px(0),
-            flex_shrink: 0.0,
-            margin: UiRect::top(px(5)),
-            padding: UiRect::bottom(px(3)),
-            border: UiRect::bottom(px(1)),
-        }
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
-    }
-}
-
 /// 启动入口沿用原关闭F12事务，图标与文字分开着色，不改当前场景或草稿责任。
 fn launch_button() -> impl Scene {
     bsn! {

@@ -268,8 +268,8 @@ pub(super) fn demand(
         }
         // 用户单选候选后，允许原预算内的大文件与已写入槽位的纹理走同一检查和烘焙队列。
         if let Some(path) = files.focused.and_then(|id| files.active(id))
-            .filter(|window| !window.minimized && !window.loading)
-            .and_then(|window| browsers.picker_image(window))
+            .filter(|window| !window.minimized && !window.loading && window.surface_texture_target().is_some())
+            .and_then(|window| browsers.picker_texture(window))
             && !explicit_textures.iter().any(|key| key == path)
         {
             explicit_textures.push(path.to_owned());

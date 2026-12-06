@@ -26,6 +26,7 @@ use feathrise_editor_surface_model::{SurfacePresetEditorState, types::SurfaceDra
 pub(crate) struct EditorActionInputs<'w> {
     session: Res<'w, EditorAuthoringSession>,
     global_environment: Option<Res<'w, GlobalEnvironmentAuthoringState>>,
+    environment_inputs: crate::authoring::EnvironmentSaveInputs<'w>,
     world: SceneEditorWorldSession<'w>,
     workspace: Option<Res<'w, VegetationPresetEditorState>>,
     weights: WeightCommands<'w>,
@@ -55,7 +56,10 @@ impl EditorActionInputs<'_> {
             .draft
             .as_ref()
             .filter(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
+        let environment_dragging = self.environment_inputs.dragging();
+        let mouse_captured = self.guard.as_ref().is_some_and(|guard| guard.blocked());
         EditorActionAvailability {
+            environment_save_only: mouse_captured && environment_dragging,
             blocked: !editor.open
                 || self.documents.modal_open()
                 || self.mesh_edit.as_ref().is_some_and(|state| state.moving())
@@ -65,7 +69,7 @@ impl EditorActionInputs<'_> {
                 || editor.scene_transition_in_progress
                 || editor.pending_scene_transition.is_some()
                 || editor.scene_switch_confirmation.is_some()
-                || self.guard.as_ref().is_some_and(|guard| guard.blocked())
+                || (mouse_captured && !environment_dragging)
                 || self.water_edit.as_ref().is_some_and(|edit| edit.dragging())
                 || self
                     .settings_modal
@@ -89,7 +93,7 @@ impl EditorActionInputs<'_> {
             mesh_editing: self.mesh_edit.as_ref().is_some_and(|state| state.active()),
             current_scene: self.world.ready() && draft.is_some(),
             // 和场景保存入口读取同一组脏位。摆放和名称等普通编辑只推进编辑器脏位。
-            scene_dirty: editor.dirty || self.session.has_scene_data_changes()
+            scene_dirty: environment_dragging || editor.dirty || self.session.has_scene_data_changes()
                 || self.global_environment.as_ref().is_some_and(|global| global.dirty),
             viewport_ready: viewport.is_some_and(|viewport| {
                 draft.is_some_and(|draft| viewport.framed_scene_id.as_ref() == Some(&draft.scene_id))

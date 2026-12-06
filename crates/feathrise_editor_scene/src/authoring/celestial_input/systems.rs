@@ -12,7 +12,7 @@ use feathrise_editor_core::EditorSettings;
 use super::contract::{
     CelestialContextStamp, CelestialNumericFocus, CelestialNumericInput,
     CelestialNumericInputState, CelestialNumericKey, CelestialNumericScope, CelestialNumericScrub,
-    CelestialOverrideToggle, CelestialScrubBefore, CelestialSectionState, CelestialSectionToggle,
+    CelestialOverrideProperty, CelestialOverrideToggle, CelestialScrubBefore,
 };
 use crate::authoring::environment::commit_environment_change;
 use crate::authoring::{
@@ -267,7 +267,7 @@ pub(super) fn rollback_owned_scrub(
             editor.dirty = global.dirty || session.has_scene_changes();
             true
         }
-        CelestialScrubBefore::Scene { scene_id, .. } => {
+        CelestialScrubBefore::Scene { scene_id, environment: before } => {
             let Some(draft) = session
                 .draft
                 .as_mut()
@@ -275,22 +275,29 @@ pub(super) fn rollback_owned_scrub(
             else {
                 return false;
             };
-            let profile = resolve(
-                &global.draft.celestial_lighting,
-                &draft.manifest.environment.celestial_overrides,
-            );
-            if transaction.key.field.read(&profile) != transaction.latest_value {
+            let current = &mut draft.manifest.environment;
+            let key = transaction.key;
+            let property = key.field.property();
+            if current.source != before.source || !property.is_overridden(&current.celestial_overrides) {
                 return false;
             }
-            let Ok(after) = edited_scene_environment(
-                &draft.manifest.environment,
-                &global.draft.celestial_lighting,
-                transaction.key,
-                transaction.initial_value,
-            ) else {
+            let base = &global.draft.celestial_lighting;
+            let Ok(expected) = edited_scene_environment(before, base, key, transaction.latest_value) else {
                 return false;
             };
-            draft.manifest.environment = after;
+            let mut owned = current.celestial_overrides.clone();
+            property.copy_override(&mut owned, &expected.celestial_overrides);
+            if owned == current.celestial_overrides {
+                property.copy_override(&mut current.celestial_overrides, &before.celestial_overrides);
+                return true;
+            }
+            // RGB 共用一项覆盖。另一个通道被改过时，只撤回本次拖动的通道。
+            if !matches!(property, CelestialOverrideProperty::DayColor | CelestialOverrideProperty::NightColor)
+                || key.field.read(&resolve(base, &current.celestial_overrides)) != transaction.latest_value {
+                return false;
+            }
+            let Ok(after) = edited_scene_environment(current, base, key, transaction.initial_value) else { return false; };
+            *current = after;
             true
         }
     }
@@ -549,7 +556,7 @@ pub(crate) fn handle_celestial_numeric_inputs(
             finish_scrub(
                 event.entity,
                 key,
-                event.changed,
+                event.outcome == NumericInputCommitOutcome::Accepted && event.changed,
                 &mut editor,
                 &mut session,
                 &mut global,
@@ -661,17 +668,5 @@ pub(crate) fn handle_celestial_override_toggles(
                 format!("{}已启用场景覆盖；已复制当前有效值", toggle.0.label())
             },
         );
-    }
-}
-
-/// 展开或收起全局与场景两个纵向区域；该状态不属于场景数据。
-pub(crate) fn handle_celestial_section_toggles(
-    buttons: Query<(&EditorButtonClick, &CelestialSectionToggle), Changed<EditorButtonClick>>,
-    mut state: ResMut<CelestialSectionState>,
-) {
-    for (interaction, toggle) in &buttons {
-        if interaction.is_clicked() {
-            state.toggle(toggle.0);
-        }
     }
 }

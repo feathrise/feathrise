@@ -73,6 +73,9 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         write_scene_tree_group(&staging, true)?;
         sources.extend(write_scene_tree_vegetation(&staging)?);
         write_scene_tree_water(&staging)?;
+        if std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("environment") {
+            write_environment_skies(&staging)?;
+        }
     } else if std::env::var("FEATHRISE_MODEL_SURFACE_VALIDATION").as_deref() == Ok("1") {
         sources.extend(copy_model_vegetation_probe(&staging)?);
         write_model_surface_fixture(&staging)?;
@@ -640,6 +643,28 @@ fn copy_model_vegetation_probe(assets: &Path) -> Result<Vec<Value>, String> {
             "purpose":"isolated-model-surface-vegetation-runtime"}));
     }
     Ok(sources)
+}
+
+/// 只在本轮验收工程生成 2×2 六面 Cube 和同目录干扰项，验证资源窗过滤与保存重开。
+fn write_environment_skies(assets: &Path) -> Result<(), String> {
+    use feathrise_editor_assets::ktx2::{Rgba8ArrayKind, encode_rgba8_array};
+    let folder = assets.join("00-sky");
+    for sky in ["day", "night"] {
+        // 暖色与冷色两份主 Cube 的六面明度各异，能从实窗像素检出串图和固定占位图。
+        let faces: Vec<_> = (0..6u8).map(|face| {
+            let value = 105 + face * 25;
+            let rgba = if sky == "day" { [value, 56, 12, 255] } else { [12, 56, value, 255] };
+            rgba.repeat(4)
+        }).collect();
+        let mut cube = encode_rgba8_array(&faces, [2, 2], Rgba8ArrayKind::LinearData)?;
+        // 每级六张连续方形切片的字节布局相同，表头标识为非数组的六面立方体。
+        cube[32..36].copy_from_slice(&0u32.to_le_bytes());
+        cube[36..40].copy_from_slice(&6u32.to_le_bytes());
+        for suffix in ["", "_diffuse", "_specular"] {
+            write_new(&folder.join(format!("{sky}{suffix}.ktx2")), &cube)?;
+        }
+    }
+    write_new(&folder.join("notes.txt"), b"sky picker fixture")
 }
 
 fn encode_surface(assets: &Path) -> Result<(), String> {

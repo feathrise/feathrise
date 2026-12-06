@@ -17,6 +17,31 @@ use crate::resources::SceneEditorState;
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::theme as colors;
 
+/// 共享天空、日月、模拟和场景卡都读取同一份 SDK 解析结果，包括失效引用与旧工程的隐式默认。
+#[derive(Resource, Default)]
+pub(crate) struct SharedEnvironment(Option<(SceneId, SceneEnvironmentSource, u64, ResolvedSceneEnvironment)>);
+
+impl SharedEnvironment {
+    pub(crate) fn value(&self) -> Option<&ResolvedSceneEnvironment> { self.0.as_ref().map(|entry| &entry.3) }
+}
+
+pub(crate) fn refresh_shared_environment(
+    editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, global: Res<GlobalEnvironmentAuthoringState>,
+    mut cache: ResMut<SharedEnvironment>,
+) {
+    let draft = super::inspector::active_draft(&editor, &session).filter(|draft| matches!(
+        draft.manifest.environment.source, SceneEnvironmentSource::InheritDefault | SceneEnvironmentSource::Shared(_)));
+    let Some(draft) = draft else {
+        if cache.0.is_some() { cache.0 = None; }
+        return;
+    };
+    let env = &draft.manifest.environment;
+    let revision = sky_preview_revision(&session, Some(&global));
+    if cache.0.as_ref().is_some_and(|(id, source, stamp, _)| *id == draft.scene_id && *source == env.source && *stamp == revision) { return; }
+    cache.0 = Some((draft.scene_id.clone(), env.source.clone(), revision,
+        resolve_scene_environment(env, &global.draft.celestial_lighting, &global.draft.library)));
+}
+
 fn same_ibl(before: Option<&AuthoredSkyboxStatus>, current: Option<&AuthoredSkyboxStatus>) -> bool {
     match (before, current) {
         (Some(before), Some(current)) => {
@@ -69,7 +94,7 @@ pub(crate) fn sync_editor_environment_text(
     ibl: Query<Option<&AuthoredSkyboxStatus>, With<SceneEditorCamera>>,
     added: Query<(), Added<SceneEditorEnvironmentText>>,
     mut previous: Local<Option<EnvironmentObservation>>,
-    mut cached_environment: Local<Option<(SceneId, SceneEnvironmentSource, u64, ResolvedSceneEnvironment)>>,
+    shared: Res<SharedEnvironment>,
     mut texts: Query<
         (
             &EnvironmentSidebarText,
@@ -96,20 +121,7 @@ pub(crate) fn sync_editor_environment_text(
     let dynamic = draft.filter(|draft| draft.manifest.is_data_driven());
     let authored = dynamic.map(|draft| &draft.manifest.environment);
     let revision = sky_preview_revision(&session, Some(&global));
-    let resolved = dynamic.and_then(|draft| {
-        let environment = &draft.manifest.environment;
-        if !matches!(environment.source, SceneEnvironmentSource::Shared(_) | SceneEnvironmentSource::InheritDefault) {
-            return None;
-        }
-        if cached_environment.as_ref().is_none_or(|(scene_id, source, captured_revision, _)| {
-            *scene_id != draft.scene_id || *source != environment.source || *captured_revision != revision
-        }) {
-            // 仅在来源或预览修订变化时解析并复制外观，稳定帧直接读取缓存。
-            *cached_environment = Some((draft.scene_id.clone(), environment.source.clone(), revision,
-                resolve_scene_environment(environment, &global.draft.celestial_lighting, &global.draft.library)));
-        }
-        Some(())
-    }).and_then(|()| cached_environment.as_ref().map(|(_, _, _, value)| value));
+    let resolved = shared.value();
     let environment = resolved.map(|value| &value.environment).or(authored);
     let source = authored.map(|environment| &environment.source);
     let current = environment
