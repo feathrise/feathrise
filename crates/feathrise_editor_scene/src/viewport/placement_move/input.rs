@@ -146,7 +146,11 @@ impl MoveInputContext<'_, '_> {
     }
 
     pub(crate) fn scene_commands_available(&self, editor: &SceneEditorState) -> bool {
-        self.document_available(editor)
+        self.window_focused() && self.scene_commands_ready(editor)
+    }
+
+    pub(crate) fn scene_commands_ready(&self, editor: &SceneEditorState) -> bool {
+        self.document_ready(editor)
             && self.lod.ready()
             && self.numeric.entity.is_none()
             && self.scrub.entity.is_none()
@@ -156,6 +160,14 @@ impl MoveInputContext<'_, '_> {
 
     /// 属性框本身拥有数值焦点；只检查文档和模态门，不能用视口的“无数值输入”门取消自己。
     pub(crate) fn document_available(&self, editor: &SceneEditorState) -> bool {
+        self.window_focused() && self.document_ready(editor)
+    }
+
+    pub(crate) fn window_focused(&self) -> bool {
+        self.windows.single().map_or(true, |window| window.focused)
+    }
+
+    fn document_ready(&self, editor: &SceneEditorState) -> bool {
         editor.open
             && !editor.close_requested
             && !editor.new_scene_dialog_open
@@ -174,7 +186,6 @@ impl MoveInputContext<'_, '_> {
             && !self.transform.relocation_armed()
             && self.layout.drag.is_none()
             && !self.layout.owns_mouse_this_frame
-            && self.windows.single().map_or(true, |window| window.focused)
     }
 }
 

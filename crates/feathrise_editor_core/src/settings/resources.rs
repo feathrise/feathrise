@@ -412,6 +412,20 @@ impl Default for SceneBrushPreferences {
     }
 }
 
+/// 对象描边和网格元素高亮共用的编辑器偏好。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorSelectionColor {
+    Yellow,
+    Green,
+    Cyan,
+    Violet,
+    White,
+    #[default]
+    #[serde(other)]
+    Orange,
+}
+
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct EditorSettings {
     pub render: feathrise_settings::RenderSettings,
@@ -437,6 +451,7 @@ pub struct EditorSettings {
     pub editor_layout: EditorLayoutPreferences,
     pub editor_keybindings: EditorKeyBindings,
     pub editor_snapping: EditorSnapSettings,
+    pub editor_selection_color: EditorSelectionColor,
     pub asset_browser_view_mode: AssetBrowserViewMode,
 }
 impl Default for EditorSettings {
@@ -460,6 +475,7 @@ impl Default for EditorSettings {
             editor_layout: Default::default(),
             editor_keybindings: Default::default(),
             editor_snapping: Default::default(),
+            editor_selection_color: Default::default(),
             asset_browser_view_mode: Default::default(),
         }
     }

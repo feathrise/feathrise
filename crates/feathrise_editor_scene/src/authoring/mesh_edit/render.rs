@@ -1,4 +1,4 @@
-//! 元素线框和可见点标记，沿用编辑器专用 Gizmo 层与正式相机投影。
+//! 元素线框和可见点标记，沿用编辑器的 Gizmo 层、屏幕前景与正式相机投影。
 
 use super::{
     geometry::{WorldMesh, selection_center},
@@ -12,10 +12,12 @@ use crate::{
     viewport::{
         SceneEditorBrushGizmos,
         placement_move::{MoveCamera, draw_element_transform},
+        selection_outline::selection_color,
         tool_preview::{AuthorToolFrame, foreground::Foreground},
     },
 };
 use bevy::{prelude::*, ui::RelativeCursorPosition};
+use feathrise_editor_core::EditorSettings;
 
 /// 拓扑预览使用候选编号，细分可直接显示按当前点／边／面模式映射后的新选择。
 pub(super) fn display_selection(
@@ -36,6 +38,7 @@ pub(super) fn display_selection(
 pub(super) fn draw_elements(
     state: Res<MeshEditState>,
     editor: Res<SceneEditorState>,
+    settings: Option<Res<EditorSettings>>,
     viewport: Option<Res<SceneEditorViewportState>>,
     nodes: Query<(&ComputedNode, Option<&RelativeCursorPosition>), With<SceneEditorViewport>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
@@ -72,7 +75,7 @@ pub(super) fn draw_elements(
         return;
     };
     let dim = Color::srgb(0.20, 0.24, 0.29);
-    let selected = Color::srgb(1.0, 0.51, 0.12);
+    let selected = Color::from(selection_color(settings.as_deref()));
     let hovered = Color::srgb(1.0, 0.81, 0.36);
     let (kind, selected_elements, element_hover) = display_selection(&state, mesh);
     // 大网格保留精确拾取，CPU 标记按固定预算绘制，完整网格边仍由线框着色负责。
@@ -83,7 +86,7 @@ pub(super) fn draw_elements(
         if !mesh.visible(camera, (vertices[a] + vertices[b]) * 0.5) {
             continue;
         }
-        // 同一条真实边只提交一次；面选择直接决定边色，避免重叠橙线被深度测试丢弃。
+        // 同一条真实边只提交一次；面选择直接决定边色，避免重叠高亮被深度测试丢弃。
         let chosen = kind == MeshElementKind::Edge && selected_elements.contains(index)
             || kind == MeshElementKind::Face
                 && mesh.edge_faces(index).any(|face| selected_elements.contains(face));
@@ -92,53 +95,34 @@ pub(super) fn draw_elements(
         gizmos.line(
             vertices[a],
             vertices[b],
-            if hover {
-                hovered
-            } else if chosen {
+            if chosen {
                 selected
+            } else if hover {
+                hovered
             } else {
                 dim
             },
         );
     }
     if kind == MeshElementKind::Vertex {
+        let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
         for index in overlay_indices(vertices.len(), 512, element_hover, &selected_elements, true) {
             let point = vertices[index];
             if !mesh.visible(camera, point) {
                 continue;
             }
-            let color = if element_hover == Some(index) {
-                hovered
-            } else if selected_elements.contains(index) {
-                selected
-            } else {
-                dim
-            };
-            if let Some(corners) = camera.screen_square(point, 3.0) {
-                for i in 0..4 {
-                    gizmos.line(corners[i], corners[(i + 1) % 4], color);
-                }
-                gizmos.line(corners[0], corners[2], color);
-                gizmos.line(corners[1], corners[3], color);
-            }
-        }
-    }
-    if kind == MeshElementKind::Face {
-        for index in overlay_indices(mesh.faces().len(), 512, element_hover, &selected_elements, true) {
+            let chosen = selected_elements.contains(index);
             let hover = element_hover == Some(index);
-            if !hover && !selected_elements.contains(index) {
-                continue;
-            }
-            let Some(center) = mesh.visible_representative(MeshElementKind::Face, index, camera)
-            else {
-                continue;
+            // 固定像素圆点不随缩放变细；深色圆心与浅色描边在网格和明暗底色上都可辨认。
+            let (color, rim, mut radius) = if chosen {
+                (selected, 0.008, 4.5)
+            } else if hover {
+                (hovered, 0.008, 4.5)
+            } else {
+                (Color::srgb_u8(20, 22, 24), 0.40, 3.5)
             };
-            let color = if hover { hovered } else { selected };
-            if let Some(corners) = camera.screen_square(center, 4.0) {
-                for i in 0..4 {
-                    gizmos.line(corners[i], corners[(i + 1) % 4], color);
-                }
-            }
+            if hover { radius += 0.75; }
+            canvas.point_marker(camera, point, radius, color, rim, gizmos.config.depth_bias);
         }
     }
     if let Some(selection) = &state.box_selection {

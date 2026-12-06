@@ -170,6 +170,47 @@ fn standalone_and_two_placements_show_the_same_content_and_fold_independently() 
 }
 
 #[test]
+fn scene_tree_omits_marker_rows_but_the_standalone_glb_keeps_them() {
+    use crate::ui::gltf_browser::{content::{Kind, Tree}, main_file::MainFile};
+    use serde_json::json;
+    use std::sync::atomic::AtomicBool;
+
+    let source = placement_signature(0);
+    let source_path = source.asset_path.clone();
+    let main_path = "scenes/MAP-local/scene.glb";
+    let json = json!({
+        "scenes":[{"nodes":[0,1,2]}], "nodes":[
+            {"name":"Feathrise","extras":{"feathrise_scene_id":"map-local","feathrise_scene_version":feathrise_scene_content::SCENE_SCHEMA_VERSION}},
+            {"name":"Feathrise"}, {"name":"组","children":[3]}, {"name":"网格","mesh":0}],
+        "meshes":[{"primitives":[{}]}]
+    });
+    let main = CachedGltfAsset::test_file(main_path, json.clone()).file.unwrap();
+    let mut state = EditorGltfBrowserState {
+        main_glb_path: Some(main_path.into()), main_file: Some(MainFile::new(main.clone(), &Default::default())),
+        placement_asset_paths: [(source.placement_id.clone(), source_path.clone())].into(),
+        expanded_placements: [source.placement_id.clone()].into_iter().collect(),
+        signature: vec![source], ..Default::default()
+    };
+    state.assets.insert(source_path.clone(), CachedGltfAsset::test_file(&source_path, json));
+    request_visible_entries_rebuild(&mut state);
+    assert!(advance_visible_entries_build(&mut state));
+    for instance in [None, Some("instance-0")] {
+        let nodes: Vec<_> = state.entries.iter().filter_map(|entry| {
+            let EditorGltfBrowserEntryKind::FileContent(row) = &entry.kind else { return None; };
+            let node = row.file.index.get(row.raw)?;
+            (row.instance.as_deref() == instance && node.kind == Kind::Node).then_some(node.index)
+        }).collect();
+        assert_eq!(nodes, [1, 2, 3]);
+    }
+    let standalone = Tree::new(main.index.clone(), &AtomicBool::new(false)).unwrap();
+    let marker = standalone.node_row(0).unwrap();
+    assert!(standalone.visible_position(marker).is_some());
+    assert_eq!(standalone.get(marker).unwrap().name, "Feathrise");
+    assert_eq!(standalone.parent(standalone.node_row(3).unwrap()), standalone.node_row(2));
+    assert!(standalone.scene_mesh_row(3).is_some());
+}
+
+#[test]
 fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change() {
     use super::super::{main_file::MainFile, mounted::BuiltinPart, placement_toggle_record};
     use crate::authoring::{EditorAuthoringSession, test_heightfield_draft};

@@ -1,7 +1,7 @@
 //! 固定几何的遮挡/约束与真实 ECS 输入、草稿隔离、确认和取消回归。
 
 use feathrise_editor_ui::UiInteraction;
-use super::{geometry::*, input::handle_input, resources::MeshEditState, types::*};
+use super::{geometry::*, input::handle_input, resources::MeshEditState, selection::MeshSelection, types::*};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
@@ -231,6 +231,79 @@ fn cancel_and_stale_author_identity_do_not_publish_candidate_or_history() {
         assert_eq!(app.world().resource::<MeshEditState>().active(), !stale);
         assert!(!app.world().resource::<SceneEditorState>().dirty);
     }
+}
+
+#[test]
+fn alt_tab_cancels_mesh_gestures_and_keeps_edit_selection() {
+    for (kind, action) in [
+        (MeshElementKind::Face, MeshEditAction::Move),
+        (MeshElementKind::Edge, MeshEditAction::BoxSelect),
+    ] {
+        let (mut app, _, node) = app();
+        let window = app.world_mut().spawn((
+            Window { focused: true, ..default() },
+            bevy::window::PrimaryWindow,
+        )).id();
+        enter(&mut app, node);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Tab);
+        let before = current(&app).clone();
+        request(&mut app, MeshEditAction::Kind(kind));
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let selected = MeshSelection::single(0);
+        app.world_mut().resource_mut::<MeshEditState>().selected = selected.clone();
+        request(&mut app, action);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        if action == MeshEditAction::BoxSelect {
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        }
+        let cursor = Vec2::new(0.04, 0.01);
+        fixture::step(&mut app, node, cursor);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.moving());
+        if let Some(movement) = &state.movement {
+            assert_ne!(movement.preview.asset_target, before.asset_target);
+        }
+
+        // 失焦会释放 Bevy 缓存的按键，失焦同帧的确认和鼠标松手仍不能采用手势。
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        press(&mut app, KeyCode::AltLeft);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release_all();
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        fixture::step(&mut app, node, cursor);
+        let state = app.world().resource::<MeshEditState>();
+        assert!(state.active());
+        assert!(!state.moving());
+        assert_eq!(state.kind, kind);
+        assert_eq!(state.selected, selected);
+        assert_eq!(current(&app), &before);
+        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+        assert!(!app.world().resource::<SceneEditorState>().dirty);
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        fixture::step(&mut app, node, cursor);
+        assert!(app.world().resource::<MeshEditState>().active());
+        press(&mut app, KeyCode::Tab);
+        fixture::step(&mut app, node, cursor);
+        assert!(!app.world().resource::<MeshEditState>().active());
+    }
+}
+
+#[test]
+fn a_stale_mesh_target_exits_even_while_unfocused() {
+    let (mut app, _, node) = app();
+    let window = app.world_mut().spawn((
+        Window { focused: true, ..default() },
+        bevy::window::PrimaryWindow,
+    )).id();
+    enter(&mut app, node);
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().active());
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
 }
 
 #[test]

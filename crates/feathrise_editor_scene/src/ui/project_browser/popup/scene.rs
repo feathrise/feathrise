@@ -4,7 +4,7 @@ use super::{Choices, PopupKind, ProjectAnimationClip, ProjectAnimationExpand, Pr
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog},
     components::{AssetRowBinding, SceneEditorRoot},
-    ui::{asset_preview::PickProjectAnimationClip, continuous_list::content_height, project_browser::{ProjectBrowserState, filter}, scene::FONT_PATH, theme as colors},
+    ui::{asset_preview::PickProjectAnimationClip, continuous_list::content_height, menu_style::anchored_dropdown_rect as menu_rect, project_browser::{ProjectBrowserState, filter}, scene::FONT_PATH, theme as colors},
 };
 use bevy::{prelude::*, ui::{FocusPolicy, RelativeCursorPosition}};
 use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings};
@@ -232,14 +232,6 @@ fn option_background(interaction: UiInteraction, selected: bool) -> Color {
         (UiInteraction::None, true) => colors::SELECT_BG,
         (UiInteraction::None, false) => colors::PANEL_BG_STRONG,
     }
-}
-
-fn menu_rect(anchor: Rect, viewport: Vec2, desired: Vec2) -> Rect {
-    let size = desired.min((viewport - Vec2::splat(8.0)).max(Vec2::ZERO));
-    let maximum = (viewport - size - Vec2::splat(4.0)).max(Vec2::splat(4.0));
-    let top = if anchor.max.y + 2.0 <= maximum.y { anchor.max.y + 2.0 } else { anchor.min.y - size.y - 2.0 };
-    let position = Vec2::new(anchor.max.x - size.x, top).clamp(Vec2::splat(4.0), maximum);
-    Rect::from_corners(position, position + size)
 }
 
 #[cfg(test)]

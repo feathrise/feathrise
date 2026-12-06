@@ -751,14 +751,31 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let placed = read_author_screenshot(&output.join("air-wall-placed.png"))?;
         let edge = read_author_screenshot(&output.join("air-wall-edge.png"))?;
         let mesh_outline = read_author_screenshot(&output.join("mesh-object-outline.png"))?;
+        let palette_outside = read_author_screenshot(&output.join("selection-color-pointer-outside.png"))?;
+        let cyan_outline = read_author_screenshot(&output.join("mesh-object-outline-cyan.png"))?;
         let terrain_outline = read_author_screenshot(&output.join("height-terrain-outline.png"))?;
         let face = read_author_screenshot(&output.join("air-wall-face.png"))?;
+        let collision_row = read_author_screenshot(&output.join("mesh-collision-row.png"))?;
+        let vertex_markers = read_author_screenshot(&output.join("mesh-vertex-markers.png"))?;
+        let face_outline = read_author_screenshot(&output.join("mesh-face-outline.png"))?;
+        // 父进程独立回读夹具个人偏好，确认实际选择已通过原偏好写者落盘。
+        let preferences = fs::read(output.join("isolated-preferences.author.json"))
+            .map_err(|error| format!("无法读取本轮的作者偏好：{error}"))?;
+        let preferences: Value = serde_json::from_slice(&preferences).map_err(|error| error.to_string())?;
+        if preferences["editor"]["selection_color"] != "cyan" {
+            return Err("工具栏选择的青色未保存到隔离的作者偏好".into());
+        }
         if stored.paths.iter().any(|path| path.surface.is_none()) || walls[0].get("thickness").is_some() {
             return Err("保存后应保留点与面修改的网格数据".into());
         }
         steps.push(json!({"stage":"place_and_save_air_walls","passed":true,"preview":preview,"movement":movement,"editing":editing,"face":face,"placed":placed,"walls":walls}));
         steps.push(json!({"stage":"pick_individual_wall_edges","passed":true,"picked_edges":2,"screenshot":edge}));
-        steps.push(json!({"stage":"mesh_object_selection_outline","passed":true,"mesh":mesh_outline,"wall":placed,"height_terrain":terrain_outline}));
+        steps.push(json!({"stage":"mesh_object_selection_outline","passed":true,"mesh":mesh_outline,
+            "palette_pointer_outside":palette_outside,"cyan_mesh":cyan_outline,
+            "wall":placed,"height_terrain":terrain_outline,"stored_color":"cyan"}));
+        steps.push(json!({"stage":"mesh_edit_feedback_and_window_focus","passed":true,
+            "collision_row":collision_row,"vertex_markers":vertex_markers,"face_outline":face_outline,
+            "focus_events":"injected"}));
         let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
         let document = &reopened["current_author_document"];
         if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
@@ -1118,6 +1135,10 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
     if proof["asset"]["scene0_eye"] != true || proof["asset"]["search_selected_node"] != "CoordinateParent" {
         return Err(format!("普通 GLB 缺少公共树查找、眼睛或正式网格显隐回执：{}", proof["asset"]));
     }
+    let tree_scope = &proof["asset"]["tree_document_scope"];
+    if *tree_scope != json!({"scene_label":"场景树", "glb_label":"GLB树",
+        "returned_scene_label":"场景树", "main_metadata_hidden":true, "source_metadata_visible":true})
+    { return Err(format!("切换文档后的树页签或元数据显隐不符：{tree_scope}")); }
     let expected_settings = json!({"follow_selection": true, "compact": true});
     if proof["scene_tree_settings"] != expected_settings {
         return Err(format!("原窗口未通过实际按钮开启两项场景树设置：{}", proof["scene_tree_settings"]));
@@ -1163,7 +1184,7 @@ fn run_scene_tree_follow(root: &Path, work: &Path, target: &Path, control: &Buil
         "report":observed,"follow_screenshot":follow,"search_screenshot":search,
         "asset_follow_screenshot":asset,"batch_menu_screenshot":batch,
         "file_glb_sidebar_screenshot":file_sidebar,"main_glb_sidebar_screenshot":main_sidebar,
-        "saved_scene_tree_settings":launch["scene_tree"]}));
+        "tree_document_scope":tree_scope,"saved_scene_tree_settings":launch["scene_tree"]}));
 
     let reopened = reopen_tree(root, target, &work.join("editor-2"), control, Some("follow"))?;
     let proof = &reopened["current_author_document"]["reopened_source_node"];

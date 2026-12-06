@@ -8,7 +8,24 @@ use crate::{
     ui::terrain_objects::{self, TerrainObjectsEditorState},
 };
 use bevy::prelude::*;
+use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
 use feathrise_scene::{TerrainObjectQueries, author_view::SelectionOutline};
+
+pub(crate) fn selection_color(settings: Option<&EditorSettings>) -> LinearRgba {
+    outline_color(settings.map_or_else(EditorSelectionColor::default, |settings| settings.editor_selection_color))
+}
+
+/// 色块、网格编辑和对象描边从同一组颜色取值，沿用原亮橙色作为旧设置的默认值。
+pub(crate) fn outline_color(color: EditorSelectionColor) -> LinearRgba {
+    match color {
+        EditorSelectionColor::Orange => SelectionOutline::DEFAULT_COLOR,
+        EditorSelectionColor::Yellow => LinearRgba::rgb(1.48, 1.02, 0.018),
+        EditorSelectionColor::Green => LinearRgba::rgb(0.12, 1.25, 0.19),
+        EditorSelectionColor::Cyan => LinearRgba::rgb(0.025, 1.26, 1.46),
+        EditorSelectionColor::Violet => LinearRgba::rgb(0.96, 0.21, 1.51),
+        EditorSelectionColor::White => LinearRgba::rgb(1.32, 1.32, 1.32),
+    }
+}
 
 #[derive(Default, Resource)]
 pub(crate) struct WallOutline(pub Vec<Entity>);
@@ -28,6 +45,7 @@ fn sync(
     walls: Res<WallOutline>,
     terrain_selection: Res<TerrainObjectsEditorState>,
     terrain: TerrainObjectQueries,
+    settings: Option<Res<EditorSettings>>,
 ) {
     let Ok((camera, current)) = cameras.single() else { return; };
     // 点边面模式由公共元素高亮接管。这里只为当前对象提交轮廓，不修改网格和材质。
@@ -50,7 +68,9 @@ fn sync(
                 Some(SelectionOutline::new(placements.outline_sources.clone()))
             }
             _ => None,
-        }).flatten();
+        })
+        .flatten()
+        .map(|outline| outline.with_color(selection_color(settings.as_deref())));
     if current != outline.as_ref() {
         if let Some(outline) = outline {
             commands.entity(camera).insert(outline);

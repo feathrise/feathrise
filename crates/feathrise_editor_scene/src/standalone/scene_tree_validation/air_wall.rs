@@ -15,7 +15,10 @@ use crate::{
     types::EditorAction,
     viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::{MoveAxis, MoveCamera, MoveHandle}},
 };
-use bevy::{input::keyboard::Key, math::DVec2, prelude::*};
+use bevy::{input::keyboard::Key, math::DVec2, prelude::*, window::WindowFocused};
+use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
+use feathrise_editor_ui::UiInteraction;
+use feathrise_scene::author_view::SelectionOutline;
 use feathrise_scene_content::{SceneBoundaryPath, SceneBoundaryRole};
 use serde_json::Value;
 
@@ -24,12 +27,24 @@ pub(in crate::standalone::validation_fixture) enum Step {
     SelectObject(u8),
     ObjectOutline(u8),
     ObjectCaptured,
+    ExpandToolbar(u8),
+    OpenPalette(u8),
+    HoverPalette,
+    LeavePalette(u8),
+    PaletteCaptured,
+    ChooseColor(u8),
+    ColorOutline(u8),
+    ColorCaptured,
+    CollisionRow(u8),
+    CollisionCaptured,
     MoveObject(u8),
     DragObject(u8),
     UndoObject(u8),
     EndObject(u8),
     EnterGrid,
     GridPoint(u8),
+    GridFocus(u8),
+    GridMarkersCaptured,
     GridTool(u8),
     CheckGrid(u8),
     GridCapture,
@@ -71,6 +86,8 @@ pub(in crate::standalone::validation_fixture) enum Step {
     EdgeCaptured,
     AllEdges(u8),
     AllFaces(u8),
+    FaceOutline(u8),
+    FaceOutlineCaptured,
     FaceHandle(u8),
     FaceCapture,
     DragFace(u8),
@@ -196,8 +213,30 @@ fn wall_row(world: &mut World, index: usize) -> Option<Entity> {
     })
 }
 
-fn selected_outline(world: &World) -> Option<&feathrise_scene::author_view::SelectionOutline> {
+fn selected_outline(world: &World) -> Option<&SelectionOutline> {
     world.get(world.resource::<SceneEditorViewportState>().camera)
+}
+
+fn collision_row(world: &mut World) -> Result<bool, String> {
+    let Some(toggle) = named_button(world, "碰撞") else { return Ok(false); };
+    let selector = world.query::<(Entity, &Text)>().iter(world).find_map(|(entity, text)| {
+        (text.starts_with("碰撞层　") && ui_visible(world, entity))
+            .then(|| world.get::<ChildOf>(entity).map(ChildOf::parent)).flatten()
+    });
+    let Some(selector) = selector else { return Ok(false); };
+    let (_, toggle) = pointer_context(world, toggle)?;
+    let (_, selector) = pointer_context(world, selector)?;
+    if (toggle.y - selector.y).abs() > 1.0 || toggle.x >= selector.x {
+        return Err(format!("碰撞开关和层选择器应为左右同一行，实际位置 {toggle:?} 和 {selector:?}"));
+    }
+    Ok(true)
+}
+
+fn grid_window_focus(world: &mut World, window: Entity, focused: bool) -> Result<(), String> {
+    world.get_mut::<Window>(window).ok_or("网格编辑验收窗口已关闭")?.focused = focused;
+    // 通过正式窗口事件进入网格焦点门，保持与原生后端相同的两路消息。
+    crate::standalone::validation_fixture::window_event(world, WindowFocused { window, focused });
+    Ok(())
 }
 
 fn wall_edge(world: &mut World, edge: usize) -> Result<(usize, Entity, DVec2), String> {
@@ -341,7 +380,71 @@ pub(super) fn advance(
                 Step::ObjectCaptured
             }
         }
-        Step::ObjectCaptured if captured(world)? => Step::MoveObject(0),
+        Step::ObjectCaptured if captured(world)? => {
+            if named_button(world, "选中颜色").is_some() { Step::OpenPalette(0) }
+            else { Step::ExpandToolbar(0) }
+        }
+        Step::ExpandToolbar(frame) => {
+            let button = world.query::<(Entity, &Name)>().iter(world).find_map(|(entity, name)| {
+                (name.as_str() == "工具栏换行" && ui_visible(world, entity)).then_some(entity)
+            });
+            let Some(button) = button else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(Step::OpenPalette(0), Step::ExpandToolbar)
+        }
+        Step::OpenPalette(frame) => {
+            let Some(button) = named_button(world, "选中颜色") else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(Step::HoverPalette, Step::OpenPalette)
+        }
+        Step::HoverPalette => {
+            let Some(button) = named_button(world, "青色") else { return Ok(None); };
+            if world.get::<UiInteraction>(button) != Some(&UiInteraction::Hovered) {
+                let (window, position) = pointer_context(world, button)?;
+                move_cursor(world, window, position);
+                return Ok(None);
+            }
+            let (window, center, size) = canvas(world)?;
+            move_cursor(world, window, center + (size * Vec2::new(0.3, 0.28)).as_dvec2());
+            Step::LeavePalette(0)
+        }
+        Step::LeavePalette(frame) => {
+            let button = named_button(world, "青色").ok_or("鼠标移出后选择颜色菜单意外关闭")?;
+            if world.get::<UiInteraction>(button) != Some(&UiInteraction::None) { return Ok(None); }
+            if frame < 6 { Step::LeavePalette(frame + 1) } else {
+                // 鼠标留在菜单外，截取导致整块工作台被遮挡的实际渲染帧。
+                request_screenshot(world, "selection-color-pointer-outside.png")?;
+                Step::PaletteCaptured
+            }
+        }
+        Step::PaletteCaptured if captured(world)? => Step::ChooseColor(0),
+        // 松开后菜单随选择立即关闭，完成阶段交给真实偏好和视口描边校验。
+        Step::ChooseColor(3) => Step::ColorOutline(0),
+        Step::ChooseColor(frame) => {
+            let Some(button) = named_button(world, "青色") else { return Ok(None); };
+            click_control(world, button, frame)?.map_or(Step::ColorOutline(0), Step::ChooseColor)
+        }
+        Step::ColorOutline(frame) if frame < 8 => Step::ColorOutline(frame + 1),
+        Step::ColorOutline(_) => {
+            let settings = world.resource::<EditorSettings>();
+            if settings.editor_selection_color != EditorSelectionColor::Cyan {
+                return Err("顶栏选择青色后没有更新编辑器偏好".into());
+            }
+            let sources = &world.resource::<crate::viewport::SelectedPlacementViewportState>().outline_sources;
+            let color = crate::viewport::selection_outline::selection_color(Some(settings));
+            if sources.is_empty() || selected_outline(world) != Some(&SelectionOutline::new(sources.clone()).with_color(color)) {
+                return Err("普通网格的视口描边没有使用工具栏选择的颜色".into());
+            }
+            request_screenshot(world, "mesh-object-outline-cyan.png")?;
+            Step::ColorCaptured
+        }
+        Step::ColorCaptured if captured(world)? => Step::CollisionRow(0),
+        Step::CollisionRow(frame) => {
+            if !collision_row(world)? { return Ok(None); }
+            if frame < 6 { Step::CollisionRow(frame + 1) } else {
+                request_screenshot(world, "mesh-collision-row.png")?;
+                Step::CollisionCaptured
+            }
+        }
+        Step::CollisionCaptured if captured(world)? => Step::MoveObject(0),
         Step::MoveObject(frame) => {
             let Some(button) = mode_button(world, ViewportMode::Move) else { return Ok(None); };
             click_control(world, button, frame)?.map_or(Step::DragObject(0), Step::MoveObject)
@@ -402,8 +505,29 @@ pub(super) fn advance(
             let (window, position) = project(world, vertex)?;
             let mut action = Some((position, frame));
             pointer_click(world, &mut action, window, position, MouseButton::Left);
-            action.map_or(Step::GridTool(0), |(_, f)| Step::GridPoint(f))
+            action.map_or(Step::GridFocus(0), |(_, f)| Step::GridPoint(f))
         }
+        Step::GridFocus(frame) => {
+            let edit = world.resource::<MeshEditState>();
+            if !edit.active() || edit.kind != MeshElementKind::Vertex || edit.selected_count() != 1
+                || edit.moving() || world.resource::<EditorAuthoringSession>().revision != *revision
+            {
+                return Err(format!("失焦期间点模式、已选顶点或场景修订发生变化，第 {frame} 帧"));
+            }
+            let (window, _, _) = canvas(world)?;
+            if frame == 0 {
+                grid_window_focus(world, window, false)?;
+                // 覆盖切窗时仍有 Tab 事件进入队列的情形。
+                super::key(world, KeyCode::Tab, Key::Tab, None)?;
+            } else if frame == 3 {
+                grid_window_focus(world, window, true)?;
+            }
+            if frame < 10 { Step::GridFocus(frame + 1) } else {
+                request_screenshot(world, "mesh-vertex-markers.png")?;
+                Step::GridMarkersCaptured
+            }
+        }
+        Step::GridMarkersCaptured if captured(world)? => Step::GridTool(0),
         Step::GridTool(frame) => {
             if world.resource::<MeshEditState>().selected_count() != 1 {
                 return Err("普通网格的真实顶点点击应只选中一个点".into());
@@ -831,9 +955,21 @@ pub(super) fn advance(
             if edit.kind != crate::authoring::mesh_edit::MeshElementKind::Face || edit.selected_count() != 2 {
                 return Err("面模式全选应选中折墙的 2 个四边面".into());
             }
-            let Some(button) = mode_button(world, ViewportMode::Move) else { return Ok(None); };
-            click_control(world, button, 0)?.map_or(Step::FaceHandle(0), |_| Step::FaceHandle(1))
+            Step::FaceOutline(0)
         }
+        Step::FaceOutline(frame) => {
+            if world.resource::<MeshEditState>().tool != ViewportMode::Select {
+                return Err("面边界截图必须在选择工具下采集".into());
+            }
+            let Some(row) = wall_row(world, 1) else { return Ok(None); };
+            let (window, position) = pointer_context(world, row)?;
+            move_cursor(world, window, position);
+            if frame < 6 { Step::FaceOutline(frame + 1) } else {
+                request_screenshot(world, "mesh-face-outline.png")?;
+                Step::FaceOutlineCaptured
+            }
+        }
+        Step::FaceOutlineCaptured if captured(world)? => Step::FaceHandle(0),
         Step::FaceHandle(frame) if frame <= 3 => {
             let Some(button) = mode_button(world, ViewportMode::Move) else { return Ok(None); };
             click_control(world, button, frame)?.map_or(Step::FaceHandle(4), Step::FaceHandle)

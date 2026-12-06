@@ -176,7 +176,7 @@ impl Search {
                     self.next_stage(Stage::Files(Some(slot.map_or(0, |i| i + 1))));
                     return Step::Continue;
                 };
-                if file.index.view_depth(raw, browser.compact_tree).is_none() {
+                if file.index.scene_view_depth(raw, browser.compact_tree).is_none() {
                     self.index = file.index.view_next(raw, browser.compact_tree);
                     return Step::Continue;
                 }

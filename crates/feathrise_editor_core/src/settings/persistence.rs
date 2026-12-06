@@ -54,6 +54,8 @@ pub struct EditorSettingsData {
     pub asset_browser_view_mode: String,
     #[serde(default)]
     pub snapping: EditorSnappingSettings,
+    #[serde(default)]
+    pub selection_color: EditorSelectionColor,
     /// 两栏布局单独缺省，旧配置及只保存某个字段的配置仍恢复其余默认值。
     #[serde(default)]
     pub layout: EditorLayoutSettings,
@@ -149,6 +151,7 @@ impl Default for EditorSettingsData {
             shortcuts: Default::default(),
             asset_browser_view_mode: default_asset_browser_view_mode(),
             snapping: EditorSnappingSettings::default(),
+            selection_color: EditorSelectionColor::default(),
             layout: EditorLayoutSettings::default(),
         }
     }
@@ -180,6 +183,7 @@ impl From<&EditorSettings> for EditorSettingsData {
             show_terrain_backfaces: settings.editor_show_terrain_backfaces,
             asset_browser_view_mode: settings.asset_browser_view_mode.as_str().into(),
             shortcuts: settings.editor_keybindings.to_saved(),
+            selection_color: settings.editor_selection_color,
             snapping: {
                 let snap = settings.editor_snapping.sanitized();
                 EditorSnappingSettings {
@@ -232,6 +236,7 @@ impl EditorSettingsData {
         settings.editor_color_theme = EditorColorTheme::from_saved(&data.color_theme);
         settings.editor_show_terrain_backfaces = data.show_terrain_backfaces;
         settings.editor_keybindings = EditorKeyBindings::from_saved(&data.shortcuts);
+        settings.editor_selection_color = data.selection_color;
         settings.editor_snapping = EditorSnapSettings {
             enabled: data.snapping.enabled,
             show_grid: data.snapping.show_grid,

@@ -22,6 +22,19 @@ pub(super) fn panel_height(rows: usize) -> f32 {
     2. * PANEL_INSET + rows as f32 * ROW_HEIGHT + rows.saturating_sub(1) as f32 * ROW_GAP
 }
 
+/// 下拉默认右对齐并向下展开，窗口底部空间不足时改向上。
+pub(super) fn anchored_dropdown_rect(anchor: Rect, viewport: Vec2, desired: Vec2) -> Rect {
+    let size = desired.min((viewport - Vec2::splat(8.0)).max(Vec2::ZERO));
+    let maximum = (viewport - size - Vec2::splat(4.0)).max(Vec2::splat(4.0));
+    let top = if anchor.max.y + 2.0 <= maximum.y {
+        anchor.max.y + 2.0
+    } else {
+        anchor.min.y - size.y - 2.0
+    };
+    let position = Vec2::new(anchor.max.x - size.x, top).clamp(Vec2::splat(4.0), maximum);
+    Rect::from_corners(position, position + size)
+}
+
 /// 按字体实测宽度计算文件窗菜单时，计入面板与按钮两侧各自的边框和内距。
 pub(super) fn measured_width(label_width: f32) -> f32 {
     (label_width + 2. * (PANEL_INSET + ROW_PADDING + ROW_BORDER)).ceil()

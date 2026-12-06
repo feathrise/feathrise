@@ -100,7 +100,7 @@ impl MainRows {
     pub(super) fn step(&mut self, main: &MainFile, compact: bool, collapsed: impl FnOnce(usize) -> bool, relocate: impl FnOnce(&str) -> bool) -> MainStep {
         if self.raw >= self.end { return MainStep::Done; }
         let raw = self.raw;
-        let Some(depth) = main.file.index.view_depth(raw, compact) else {
+        let Some(depth) = main.file.index.scene_view_depth(raw, compact) else {
             self.raw = main.file.index.view_next(raw, compact);
             return MainStep::Skipped;
         };

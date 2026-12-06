@@ -5,6 +5,7 @@ mod scene;
 mod wrapping;
 mod presentation;
 mod input;
+mod selection_color;
 
 use bevy::prelude::*;
 
@@ -18,6 +19,7 @@ pub(crate) use scene::viewport_toolbar_for;
 pub(crate) use components::ViewportToolbarShell;
 pub(crate) fn install(app: &mut bevy::prelude::App) {
     wrapping::install(app);
+    selection_color::install(app);
     app.add_systems(Update, input::handle.in_set(crate::SceneEditorSystemSet::Input)
         .after(feathrise_editor_ui::update_editor_button_clicks)
         .after(crate::ui::asset_preview::AssetPreviewInputSet)

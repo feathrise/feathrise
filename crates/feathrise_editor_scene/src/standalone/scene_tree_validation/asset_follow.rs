@@ -16,10 +16,11 @@ use crate::{
             types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewModelViewport},
             validation_item_fields,
         },
-        gltf_browser::{SceneTreeRootRow, content::Kind},
+        gltf_browser::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, SceneTreeContents, SceneTreeRootRow, content::Kind},
         project_browser::ProjectBrowserState,
         scene_sidebar::{TreeRowToggle, TreeToggleControl},
-        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
+        sidebars::{EditorNavigatorTab, EditorRightSidebarTab, EditorSidebarTab, SceneEditorSidebarState,
+            SceneEditorSidebarTabButton, SceneEditorSidebarTabText},
     },
 };
 use bevy::{ecs::system::In, gltf::GltfMeshName, input_focus::InputFocus, math::DVec2,
@@ -31,6 +32,9 @@ const SCREENSHOT: &str = "scene-tree-asset-follow.png";
 const FILE_SIDEBAR_SCREENSHOT: &str = "scene-tree-file-glb-sidebar.png";
 const MAIN_SIDEBAR_SCREENSHOT: &str = "scene-tree-main-glb-sidebar.png";
 const SEARCH_NODE: &str = "CoordinateParent";
+const METADATA_NODE: &str = "Feathrise";
+const SCENE_TREE_LABEL: &str = "场景树";
+const GLB_TREE_LABEL: &str = "GLB树";
 
 // 根全隐后允许点亮真实网格，部分显示时再点根恢复全显。
 const EYES: [(bool, MouseButton, (bool, bool), bool); 7] = [
@@ -52,6 +56,7 @@ pub(in crate::standalone::validation_fixture) enum Step {
     CaptureFileSidebar,
     SelectMain(u8),
     VerifyMainSidebar,
+    ExpandMain(u8),
     CaptureMainSidebar,
     Open,
     Collapse { search: bool, frame: u8 },
@@ -66,6 +71,7 @@ pub(in crate::standalone::validation_fixture) enum Step {
     TypeSearch,
     ChooseResult(u8),
     Return,
+    VerifyReturned(usize),
 }
 
 pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value>, String> {
@@ -132,11 +138,25 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         Step::VerifyMainSidebar => {
             let Some(main) = world.resource::<EditorAuthoringSession>().draft.as_ref().map(|draft| draft.placements_path())
                 else { return Ok(None); };
-            if !file_properties_visible(world, &main) { return Ok(None); }
+            if !file_properties_visible(world, &main) || !tree_tab_has_label(world, SCENE_TREE_LABEL) {
+                return Ok(None);
+            }
             // 先见到主场景的新属性，再检查被替换的文件预览，防止将未处理的点击误算通过。
             if sidebar_model_visible(world) || asset_camera_active(world) { return Ok(None); }
-            request_screenshot(world, MAIN_SIDEBAR_SCREENSHOT)?;
-            Step::CaptureMainSidebar
+            let Ok(contents) = world.query_filtered::<&Node, With<SceneTreeContents>>().single(world)
+                else { return Ok(None); };
+            if contents.display == Display::None {
+                Step::ExpandMain(0)
+            } else {
+                if !verify_main_metadata_hidden(world, &main)? { return Ok(None); }
+                request_screenshot(world, MAIN_SIDEBAR_SCREENSHOT)?;
+                Step::CaptureMainSidebar
+            }
+        }
+        Step::ExpandMain(frame) => {
+            let Some(root) = named(world, "主场景根") else { return Ok(None); };
+            let arrow = super::super::row_arrow(world, root)?;
+            click_control(world, arrow, frame)?.map_or(Step::VerifyMainSidebar, Step::ExpandMain)
         }
         Step::CaptureMainSidebar => {
             if !screenshot_ready(world)? { return Ok(None); }
@@ -194,6 +214,9 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             });
             if !matches!(source_kind(world, raw), Some(Kind::Mesh(_)))
                 || !visible.is_some_and(|offset| world.run_system_cached_with(selected_row, (raw, offset, MESH)).unwrap_or(false)) {
+                return Ok(None);
+            }
+            if !tree_tab_has_label(world, GLB_TREE_LABEL) || !visible_source_metadata(world, revision) {
                 return Ok(None);
             }
             Step::EyeAction { case: 0, frame: 0 }
@@ -263,12 +286,64 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             // 恢复原场景标签，后续保存仍使用场景作者入口。
             crate::standalone::viewport_projection::return_from_central_glb(world);
             world.resource_mut::<SceneEditorSidebarState>().reveal_scene_properties();
+            Step::VerifyReturned(raw)
+        }
+        Step::VerifyReturned(raw) => {
+            if !tree_tab_has_label(world, SCENE_TREE_LABEL) { return Ok(None); }
             return Ok(Some(json!({"disabled_kept_collapsed":true, "mesh_selected":MESH,
                 "raw":raw, "screenshot":SCREENSHOT, "scene0_eye":true, "search_selected_node":SEARCH_NODE,
+                "tree_document_scope": {"scene_label":SCENE_TREE_LABEL, "glb_label":GLB_TREE_LABEL,
+                    "returned_scene_label":SCENE_TREE_LABEL, "main_metadata_hidden":true, "source_metadata_visible":true},
                 "sidebar": {"file_glb_preview": true, "file_glb_tools_hidden": true, "main_glb_preview_hidden": true}})));
         }
     };
     Ok(None)
+}
+
+fn tree_tab_has_label(world: &mut World, expected: &str) -> bool {
+    world.query_filtered::<(Entity, &ChildOf, &Text), With<SceneEditorSidebarTabText>>().iter(world)
+        .any(|(entity, parent, text)| text.as_str() == expected && ui_visible(world, entity)
+            && world.get::<SceneEditorSidebarTabButton>(parent.parent()).is_some_and(|tab|
+                tab.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)))
+}
+
+fn verify_main_metadata_hidden(world: &World, path: &str) -> Result<bool, String> {
+    let path = world.resource::<DocumentState>().asset_root().join(path);
+    let entries = &world.resource::<EditorGltfBrowserState>().entries;
+    if entries.is_empty() || crate::ui::gltf_browser::validation_file_index(world, &path).is_none() {
+        return Ok(false);
+    }
+    // 在独占夹具中先检查真实写入的空节点，再检查已发布行，避免把未加载或滚出视区算作隐藏。
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    let glb = bevy::gltf::gltf::Glb::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
+    let present = document["scenes"][0]["nodes"].as_array().into_iter().flatten()
+        .filter_map(|root| document["nodes"].get(root.as_u64()? as usize))
+        .any(|node| node["name"] == METADATA_NODE && node["mesh"].is_null()
+            && node["extras"]["feathrise_scene_id"].is_string()
+            && node["extras"]["feathrise_scene_version"].is_number());
+    if !present {
+        return Err("主场景 GLB 夹具缺少 Feathrise 元数据根节点".into());
+    }
+    if entries.iter().any(|row|
+        row.depth == 0 && row.display_name == METADATA_NODE
+            && matches!(row.kind, EditorGltfBrowserEntryKind::FileContent(_)))
+    {
+        return Err("主场景 GLB 树仍发布 Feathrise 元数据根节点".into());
+    }
+    Ok(true)
+}
+
+fn visible_source_metadata(world: &mut World, revision: u64) -> bool {
+    let path = world.resource::<DocumentState>().asset_root().join(ASSET_PATH);
+    world.query::<(Entity, &Slot)>().iter(world).any(|(entity, slot)| {
+        let Some((current, raw, _, _)) = slot.bound else { return false; };
+        current == revision && ui_visible(world, entity)
+            && super::super::row_name(world, entity).and_then(|label| world.get::<Text>(label))
+                .is_some_and(|text| text.as_str() == METADATA_NODE)
+            && validation_file_index(world, &path).and_then(|index| index.get(raw)).is_some_and(|row|
+                row.kind == Kind::Node && row.name == METADATA_NODE)
+    })
 }
 
 fn file_properties_visible(world: &mut World, path: &str) -> bool {

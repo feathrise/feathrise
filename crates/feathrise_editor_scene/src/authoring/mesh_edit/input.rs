@@ -277,7 +277,8 @@ pub(super) fn handle_input(
 ) {
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let (
-        context_available,
+        context_ready,
+        window_focused,
         pointer_over_ui,
         snapping,
         selected,
@@ -338,7 +339,8 @@ pub(super) fn handle_input(
             },
         );
         (
-            context.scene_commands_available(&editor) && !external.owns_mouse(),
+            context.scene_commands_ready(&editor) && !external.owns_mouse(),
+            context.window_focused(),
             context.pointer_over_ui(),
             context.snap_settings(),
             selected,
@@ -362,17 +364,18 @@ pub(super) fn handle_input(
     state.hover = None;
     state.handle_hover = None;
     // F12 必须先收回未确认的幽灵，再进入现有关闭保护；输入所有权不能让编辑器无法关闭。
-    if state.active() && keyboard.just_pressed(KeyCode::F12) {
+    if window_focused && state.active() && keyboard.just_pressed(KeyCode::F12) {
         exit(&mut state, &mut world, &session);
-        if context_available {
+        if context_ready {
             editor.toggle_close_request();
         }
         keyboard.clear_just_pressed(KeyCode::F12);
         return;
     }
-    if state.moving()
+    if window_focused
+        && state.moving()
         && save_pressed
-        && context_available
+        && context_ready
         && !session.saving
         && !editor.save_requested
         && batch.as_ref().is_none_or(|batch| !batch.busy())
@@ -399,7 +402,7 @@ pub(super) fn handle_input(
         .and_then(|(viewport, (_, node))| {
             MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
         });
-    let document_available = context_available
+    let document_available = context_ready
         && !session.saving
         && !editor.save_requested
         && batch.as_ref().is_none_or(|batch| !batch.busy())
@@ -416,6 +419,23 @@ pub(super) fn handle_input(
     {
         exit(&mut state, &mut world, &session);
         editor.status = "点边面编辑已结束；未确认的元素变换已取消".into();
+        return;
+    }
+    if !window_focused {
+        // 系统切窗只暂停网格输入，保留编辑目标、元素模式和已确认选区。
+        // 先撤销预览，再丢掉失焦时产生的释放和确认，避免回到窗口后采用旧手势。
+        keyboard.clear_just_pressed(KeyCode::Tab);
+        if state.movement.is_some() {
+            cancel_move(&mut state, &mut world, &session);
+            editor.status = "窗口失焦，已取消未确认的元素变换".into();
+        } else if state.boxing() || state.jobs.waiting() == Some(JobKind::BoxSelection) {
+            if let Some(selection) = state.box_selection.take() {
+                state.selected = selection.before;
+            }
+            state.jobs.cancel();
+            state.release_capture = true;
+            editor.status = "已取消框选，保留原选择".into();
+        }
         return;
     }
     if !available {
