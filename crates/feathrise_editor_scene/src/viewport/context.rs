@@ -1,7 +1,7 @@
 //! 同一三维视口控制器的数据适配：场景和模型只各持有自己的观察快照。
 
 use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
-use feathrise_editor_core::{EditorSettings, EditorSnapSettings, viewport::ViewportView};
+use feathrise_editor_core::{EditorSelectionColor, EditorSettings, EditorSnapSettings, viewport::ViewportView};
 use feathrise_editor_animation_model::{
     media::{AssetPreviewModelBounds, AssetPreviewModelTarget, AssetPreviewSceneNode},
     preview::PreviewRuntime,
@@ -196,6 +196,12 @@ impl Views<'_, '_> {
             ViewportHost::Asset => if let Some(navigation) = self.navigation.as_mut() {
                 if navigation.snapping != snap { navigation.snapping = snap; }
             },
+        }
+    }
+
+    pub(crate) fn set_selection_color(&mut self, color: EditorSelectionColor) {
+        if let Some(settings) = self.settings.as_mut() && settings.editor_selection_color != color {
+            settings.editor_selection_color = color;
         }
     }
 

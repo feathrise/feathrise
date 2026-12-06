@@ -94,6 +94,7 @@ fn author_preferences_round_trip_without_any_game_fields() {
     settings.editor_color_theme = EditorColorTheme::WarmCopper;
     settings.editor_layout.content_width = 340.0;
     settings.editor_snapping.mode = EditorSnapMode::Relative;
+    settings.editor_selection_color = EditorSelectionColor::Cyan;
     settings.asset_browser_view_mode = AssetBrowserViewMode::Thumbnails;
     settings.render.mesh_lod.max_error_pixels = 2.5;
     settings.show_editor_fps = true;
@@ -132,10 +133,11 @@ fn missing_and_bad_author_values_recover_independently() {
     assert!(!data.show_editor_fps);
     assert!(serde_json::to_value(&data).unwrap().get("blender_executable").is_none());
     assert_eq!(data.into_runtime(), EditorSettings::default());
-    let data: EditorSettingsData = serde_json::from_str(r#"{"ui_scale":0.1,"ui_scale_auto":true,"ui_scale_auto_offset":8.0,"color_theme":"future","asset_browser_view_mode":"future","wheel_scroll_multiplier":2,"file_activation":{"single_click_files":true},"layout":{"content_width":900,"inspector_width":-2},"snapping":{"translation_meters":0,"rotation_degrees":30}}"#).unwrap();
+    let data: EditorSettingsData = serde_json::from_str(r#"{"ui_scale":0.1,"ui_scale_auto":true,"ui_scale_auto_offset":8.0,"color_theme":"future","selection_color":"future","asset_browser_view_mode":"future","wheel_scroll_multiplier":2,"file_activation":{"single_click_files":true},"layout":{"content_width":900,"inspector_width":-2},"snapping":{"translation_meters":0,"rotation_degrees":30}}"#).unwrap();
     let restored = data.into_runtime();
     assert_eq!(restored.editor_ui_scale, MIN_EDITOR_UI_SCALE);
     assert_eq!(restored.editor_color_theme, EditorColorTheme::NeutralGray);
+    assert_eq!(restored.editor_selection_color, EditorSelectionColor::Orange);
     assert_eq!(restored.asset_browser_view_mode, AssetBrowserViewMode::List);
     assert_eq!(
         restored.editor_layout.content_width,

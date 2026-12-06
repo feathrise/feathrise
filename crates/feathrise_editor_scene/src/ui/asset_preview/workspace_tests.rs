@@ -277,9 +277,19 @@ fn asset_center_expand_restore_keeps_panel_view_and_file_selection() {
 #[test]
 fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
     use crate::standalone::viewport_projection::{central_glb_active, return_from_central_glb};
+    use crate::ui::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton,
+        SceneEditorSidebarTabText, sync_editor_sidebar_presentation};
     use crate::workbench::WorkbenchHostPageState;
 
     let (mut app, panel, sidebar, center) = fixture();
+    let button = app.world_mut().spawn((UiInteraction::None, BackgroundColor::default(), BorderColor::default(),
+        SceneEditorSidebarTabButton(EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)))).id();
+    let label = app.world_mut().spawn((ChildOf(button), Text::new("场景树"), TextColor::default(),
+        SceneEditorSidebarTabText, feathrise_editor_ui::localization::LocalizedText::new("sidebar.scene_tree"))).id();
+    let assert_tree_label = |app: &mut App, expected: &str| {
+        app.world_mut().run_system_once(sync_editor_sidebar_presentation).unwrap();
+        assert_eq!(app.world().get::<Text>(label).unwrap().as_str(), expected);
+    };
     let is_central_glb = |world: &World| {
         central_glb_active(
             world.get_resource(),
@@ -290,12 +300,14 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
     };
     press(&mut app, AssetPreviewWorkspaceAction::ToggleExpand);
     assert!(!is_central_glb(app.world()), "中央图片标签没有 3D 画布");
+    assert_tree_label(&mut app, "场景树");
 
     app.world_mut()
         .resource_mut::<SceneEditorState>()
         .selected_asset = Some("gltf/tree.glb".into());
     press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
     assert!(is_central_glb(app.world()));
+    assert_tree_label(&mut app, "GLB树");
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
     let model_tab = app
         .world()
@@ -307,6 +319,7 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
 
     app.insert_resource(WorkbenchHostPageState { active: true, ..default() });
     assert!(!is_central_glb(app.world()), "开始页覆盖中央资产时以宿主页面为准");
+    assert_tree_label(&mut app, "场景树");
     app.world_mut().resource_mut::<WorkbenchHostPageState>().active = false;
     return_from_central_glb(app.world_mut());
     app.update();
@@ -316,10 +329,14 @@ fn central_glb_viewport_returns_to_scene_and_keeps_the_model_tab() {
         PresetWorkspaceTab::Scene,
     );
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), sidebar);
+    assert_tree_label(&mut app, "场景树");
 
     press(&mut app, AssetPreviewWorkspaceAction::ActivateTab(model_tab));
     assert!(is_central_glb(app.world()), "返回地图后仍可打开同一个模型标签");
+    assert_tree_label(&mut app, "GLB树");
     assert_eq!(app.world().get::<ChildOf>(panel).unwrap().parent(), center);
+    app.insert_resource(EditorLocale::English);
+    assert_tree_label(&mut app, "GLB Tree");
 }
 
 #[test]

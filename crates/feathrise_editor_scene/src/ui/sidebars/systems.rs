@@ -129,6 +129,10 @@ pub(crate) fn sync_editor_sidebar_presentation(
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     tool_labels: Option<Res<crate::game_authoring::DomainToolLabels>>,
     documents: Option<Res<crate::ui::asset_preview::documents::DocumentState>>,
+    editor: Option<Res<SceneEditorState>>,
+    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
+    host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,
     mut controls: Query<
         (
             &UiInteraction,
@@ -147,6 +151,7 @@ pub(crate) fn sync_editor_sidebar_presentation(
         (
             &mut Text,
             &mut TextColor,
+            Option<&mut LocalizedText>,
             Option<&SceneEditorSidebarTabText>,
             Option<&SceneEditorSidebarHelpButtonText>,
         ),
@@ -162,6 +167,10 @@ pub(crate) fn sync_editor_sidebar_presentation(
     )>, // 页面与帮助正文都写Node，ParamSet避免静态marker误组合时产生别名。
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
+    // 中间页签与公共视口使用同一个活动文档判断，保留原按钮身份和树的滚动位置。
+    let tree_key = if crate::standalone::viewport_projection::central_glb_active(
+        editor.as_deref(), workspace.as_deref(), media.as_deref(), host_page.as_deref(),
+    ) { "sidebar.glb_tree" } else { "sidebar.scene_tree" };
     let controller_properties = documents.as_deref()
         .is_some_and(crate::ui::asset_preview::documents::animation_controller::owns_active_document);
     for mut node in &mut layouts.p2() {
@@ -219,11 +228,17 @@ pub(crate) fn sync_editor_sidebar_presentation(
             *border = border_color; // 稳定页签不重复标记边框Changed。
         }
         for child in children.iter() {
-            let Ok((mut text, mut text_color, tab_text, help_text)) = texts.get_mut(child) else {
+            let Ok((mut text, mut text_color, localized, tab_text, help_text)) = texts.get_mut(child) else {
                 continue;
             };
             if tab_text.is_some() {
-                if tab_button.is_some_and(|button| button.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Tools)) {
+                if tab_button.is_some_and(|button| button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)) {
+                    if let Some(mut localized) = localized {
+                        localized.set_if_neq(LocalizedText::new(tree_key));
+                    }
+                    let label = locale.text(tree_key);
+                    if text.as_str() != label { **text = label.to_owned(); }
+                } else if tab_button.is_some_and(|button| button.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Tools)) {
                     let label = if state.weight_available {
                         if locale == feathrise_editor_ui::localization::EditorLocale::English { "Weights" } else { "权重" }
                     } else if state.rigging_available {

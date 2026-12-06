@@ -1,4 +1,4 @@
-//! 正式无限网格通道的离屏像素回归；覆盖细线一致性、工作平面、远景延伸与相机隔离。
+//! 正式无限网格通道的离屏像素回归；覆盖深度遮挡、细线一致性、工作平面与相机隔离。
 use super::*;
 use crate::{
     authoring::EditorAuthoringSession,
@@ -45,8 +45,8 @@ fn output_file(name: &str) -> std::fs::File {
     options.open(&path).unwrap_or_else(|error| panic!("网格证据写入失败 {}：{error}", path.display()))
 }
 
-/// 只计真实地面内部的像素；窗口外的网格不能冒充地表可见性，边缘另留半米安全带。
-fn ground_mask(app: &App, camera: Entity, ground: Entity) -> Vec<bool> {
+/// 对地面内部求实际可见表面的世界高度，剔除外轮廓半米内的像素。
+fn ground_heights(app: &App, camera: Entity, ground: Entity) -> Vec<Option<f32>> {
     let world = app.world();
     let view = world.get::<Camera>(camera).unwrap();
     let camera_transform = world.get::<GlobalTransform>(camera).unwrap();
@@ -59,28 +59,19 @@ fn ground_mask(app: &App, camera: Entity, ground: Entity) -> Vec<bool> {
         .map(|index| {
             let pixel = Vec2::new((index % 640) as f32 + 0.5, (index / 640) as f32 + 0.5);
             let Ok(ray) = view.viewport_to_world(camera_transform, pixel) else {
-                return false;
+                return None;
             };
             let origin = inverse.transform_point3(ray.origin);
             let direction = inverse.transform_vector3(*ray.direction);
             if direction.y.abs() < 1.0e-6 {
-                return false;
+                return None;
             }
             let distance = -origin.y / direction.y;
             let hit = origin + direction * distance;
-            distance > 0.0 && hit.x.abs() < 4.5 && hit.z.abs() < 4.5
+            (distance > 0.0 && hit.x.abs() < 4.5 && hit.z.abs() < 4.5)
+                .then(|| ray.get_point(distance).y)
         })
         .collect()
-}
-
-fn visible_ground_pixels(on: &[u8], off: &[u8], mask: &[bool]) -> usize {
-    on.chunks_exact(4)
-        .zip(off.chunks_exact(4))
-        .zip(mask)
-        .filter(|((on, off), inside)| {
-            **inside && (0..3).any(|channel| on[channel].abs_diff(off[channel]) >= 4)
-        })
-        .count() // 新合同是统一低对比细线；仍须位于实际地面内部，不能拿窗口外线段通过。
 }
 
 /// 内存中生成明暗土/草交错纹理；细碎明暗模拟草叶和土粒，不写入正式资产目录。
@@ -171,7 +162,7 @@ fn measure_ordinary_grid_line(
 ) {
     let view = app.world().get::<Camera>(camera).unwrap();
     let transform = app.world().get::<GlobalTransform>(camera).unwrap();
-    let mut mask = ground_mask(app, camera, ground);
+    let mut mask = ground_heights(app, camera, ground).iter().map(Option::is_some).collect::<Vec<_>>();
     for (index, inside) in mask.iter_mut().enumerate() {
         if !*inside {
             continue;
@@ -830,13 +821,15 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
         .unwrap()
         .0
         .clone();
-    for (name, dark, raised, slope, below, orthographic) in [
-        ("sand-flat", false, false, false, false, false),
-        ("sand-raised", false, true, false, false, false),
-        ("dark-raised", true, true, false, false, false),
-        ("sand-slope", false, true, true, false, false),
-        ("sand-back", false, true, false, true, false),
-        ("sand-top", false, true, false, false, true),
+    for (name, dark, height, slope, below, orthographic) in [
+        ("sand-flat", false, 0.0, false, false, false),
+        ("sand-raised", false, 2.0, false, false, false),
+        ("dark-raised", true, 2.0, false, false, false),
+        ("sand-low", false, -2.0, false, false, false),
+        ("sand-slope", false, 0.0, true, false, false),
+        ("sand-back", false, 2.0, false, true, false),
+        ("sand-top", false, 2.0, false, false, true),
+        ("sand-top-low", false, -2.0, false, false, true),
     ] {
         set_grid_view(&mut app, if orthographic { crate::types::EditorView::Top } else { crate::types::EditorView::Perspective }, orthographic);
         {
@@ -851,7 +844,7 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
             ground_material.double_sided = true;
         }
         *app.world_mut().get_mut::<Transform>(resident).unwrap() = Transform {
-            translation: Vec3::new(5.0, if raised { 2.0 } else { 0.0 }, 5.0),
+            translation: Vec3::new(5.0, height, 5.0),
             rotation: if slope {
                 Quat::from_rotation_z(0.25)
             } else {
@@ -888,16 +881,16 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
             target.clone(),
             &format!("editor-grid-{name}-off.png"),
         );
-        let mask = ground_mask(&app, camera, resident);
-        let ground_pixels = mask.iter().filter(|inside| **inside).count();
+        let heights = ground_heights(&app, camera, resident);
+        let ground_pixels = heights.iter().filter(|height| height.is_some()).count();
         assert!(
             ground_pixels > 5000,
             "{name}必须有真实地板内部，而非仅验证平面外的线"
         );
         let rendered_ground = off
             .chunks_exact(4)
-            .zip(&mask)
-            .filter(|(pixel, inside)| **inside && pixel[..3] != off[..3])
+            .zip(&heights)
+            .filter(|(pixel, height)| height.is_some() && pixel[..3] != off[..3])
             .count();
         assert!(
             rendered_ground > ground_pixels * 9 / 10,
@@ -915,12 +908,29 @@ fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
             target.clone(),
             &format!("editor-grid-{name}-on.png"),
         );
-        let visible = visible_ground_pixels(&on, &off, &mask);
+        // 与关网格的场景逐像素比较。坡面两侧在同一帧分别验证，避免整件前置/隐藏误通过。
+        let mut samples = [0, 0];
+        let mut changed = [0, 0];
+        for ((on, off), height) in on.chunks_exact(4).zip(off.chunks_exact(4)).zip(heights) {
+            let Some(height) = height else { continue; };
+            if slope && height.abs() < 0.2 { continue; } // 交线邻域允许 MSAA 混合覆盖。
+            let signed_height = if below { -height } else { height };
+            let occluded = usize::from(signed_height > 0.05);
+            let threshold = if occluded == 1 { 1 } else { 4 };
+            samples[occluded] += 1;
+            changed[occluded] += usize::from((0..3).any(|i| on[i].abs_diff(off[i]) >= threshold));
+        }
+        if slope {
+            assert!(samples.iter().all(|&count| count > 1000), "斜面应实际跨过网格，两侧分别覆盖足够像素");
+        }
+        assert_eq!(changed[1], 0, "{name}网格不能透过前方地面，遮挡样本数 {}", samples[1]);
         assert!(
-            visible > ground_pixels / 150,
-            "{name}地表上仍须绘出统一细线网格：内部{visible}/{ground_pixels}"
+            samples[0] == 0 || changed[0] > samples[0] / 150,
+            "{name}地面前方须显示格线：{}/{}", changed[0], samples[0]
         );
-        println!("网格可见性 {name}：细线内部像素{visible}/{ground_pixels}");
+        assert!(changed_pixels(&on, &off) > 100, "{name}可视区须显示仍处在前方的参考网格");
+        println!("网格深度 {name}：前方变化{}/{}，遮挡处变化{}/{}",
+            changed[0], samples[0], changed[1], samples[1]);
         app.world_mut().resource_mut::<SceneEditorState>().open = false;
         for _ in 0..4 {
             app.update();

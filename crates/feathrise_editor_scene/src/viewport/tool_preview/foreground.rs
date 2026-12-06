@@ -1,4 +1,4 @@
-//! 在作者相机输出中合成手柄的实心图形和约束线。坐标仍来自原拾取相机。
+//! 在作者相机输出中合成手柄、约束线和可见顶点。坐标仍来自原拾取相机。
 
 use crate::components::SceneEditorCamera;
 use crate::viewport::placement_move::{MoveAxis, MoveCamera, plane_corners};
@@ -13,14 +13,15 @@ use bevy::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_resource::*,
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
-        view::ViewTarget,
+        view::{ViewDepthStencilTexture, ViewTarget},
     },
+    shader::ShaderDefVal,
 };
 use feathrise_author_tools::TransformPreview;
 
 #[derive(Clone, Default, Resource, ExtractResource)]
 #[extract_app(RenderApp)]
-pub(crate) struct Foreground(Vec<[f32; 6]>);
+pub(crate) struct Foreground(Vec<[f32; 13]>);
 
 impl Foreground {
     pub(crate) fn clear(&mut self) { self.0.clear(); }
@@ -35,7 +36,7 @@ impl Foreground {
 
 /// 所有尺寸使用视口逻辑像素，最终按真实离屏纹理大小投影。
 pub(crate) struct Canvas<'a> {
-    vertices: &'a mut Vec<[f32; 6]>,
+    vertices: &'a mut Vec<[f32; 13]>,
     size: Vec2,
 }
 
@@ -52,13 +53,40 @@ impl Canvas<'_> {
         let [r, g, b, a] = tint.to_linear().to_f32_array();
         self.vertices.extend(points.map(|point| {
             let ndc = (point / self.size) * Vec2::new(2., -2.);
-            [ndc.x, ndc.y, r, g, b, a]
+            [ndc.x, ndc.y, r, g, b, a, 0., 0., 0., 0., 0., 0., 0.]
         }));
     }
 
     pub(crate) fn quad(&mut self, [a, b, c, d]: [Vec2; 4], tint: Color) {
         self.triangle([a, b, c], tint);
         self.triangle([a, c, d], tint);
+    }
+
+    /// 圆点始终使用屏幕像素尺寸，深度只在真实顶点所在位置比较。
+    pub(crate) fn point_marker(&mut self, camera: MoveCamera, world: Vec3, radius: f32, tint: Color, rim: f32, depth_bias: f32) {
+        let clip = camera.clip(world);
+        if !clip.is_finite() || clip.w <= 0. { return; }
+        let center = clip.truncate() / clip.w;
+        if !(0. ..=1.).contains(&center.z) { return; }
+        // 颜色和深度都覆盖完整的离屏相机图像，UV 由同一个裁剪坐标得到。
+        let uv = center.truncate() * Vec2::new(0.5, -0.5) + Vec2::splat(0.5);
+        // 共用 Bevy Gizmo 线框的前置深度，避免同一个顶点的三条边写入深度后遮住圆点。
+        // Bevy lines.wesl 在 clip.w / clip.z 中使用这个 epsilon 防止偏移越过近裁面。
+        const GIZMO_DEPTH_EPSILON: f32 = 4.88e-4;
+        let depth = if depth_bias < 0. && center.z > 0. {
+            center.z * (-depth_bias * (center.z.recip() - GIZMO_DEPTH_EPSILON).log2()).exp2()
+        } else {
+            center.z * (1. - depth_bias)
+        };
+        let radius_ndc = Vec2::new(2., -2.) * radius / self.size;
+        let [r, g, b, a] = tint.to_linear().to_f32_array();
+        let core_radius = 1. - 1. / radius;
+        let corners = [Vec2::NEG_ONE, Vec2::new(1., -1.), Vec2::ONE, Vec2::new(-1., 1.)];
+        self.vertices.extend([0, 1, 2, 0, 2, 3].map(|index| {
+            let local = corners[index];
+            let ndc = center.truncate() + local * radius_ndc;
+            [ndc.x, ndc.y, r, g, b, a, local.x, local.y, core_radius, rim, uv.x, uv.y, depth]
+        }));
     }
 
     pub(crate) fn line(&mut self, start: Vec2, end: Vec2, width: f32, tint: Color) {
@@ -169,36 +197,66 @@ pub(super) fn install(app: &mut App) {
     if app.get_sub_app(RenderApp).is_none() { return; }
     embedded_asset!(app, "foreground.wesl");
     app.add_plugins((ExtractResourcePlugin::<Foreground>::default(), ExtractComponentPlugin::<SceneEditorCamera>::default()));
+    app.add_systems(PostUpdate, enable_marker_depth);
     app.sub_app_mut(RenderApp)
         .init_resource::<SpecializedRenderPipelines<ForegroundPipeline>>()
         .add_systems(RenderStartup, init_pipeline)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
-        // 和工作底色、真实深度解耦。色调映射完成后合成，轴色不随场景曝光变化。
+        // 色调映射后合成。圆点读取真实深度，工具手柄仍显示在前景。
         .add_systems(Core3d, draw.in_set(Core3dSystems::PostProcess).after(tonemapping).before(upscaling));
 }
 
+fn enable_marker_depth(mut cameras: Query<
+    &mut Camera3d,
+    (With<SceneEditorCamera>, Or<(Changed<Camera3d>, Added<SceneEditorCamera>)>),
+>) {
+    for mut camera in &mut cameras {
+        let usages = TextureUsages::from(camera.depth_texture_usages);
+        // 复用作者相机的主深度纹理，不另外绘制或拷贝深度。
+        if !usages.contains(TextureUsages::TEXTURE_BINDING) {
+            camera.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
+        }
+    }
+}
+
 #[derive(Resource)]
-struct ForegroundPipeline(Handle<Shader>);
+struct ForegroundPipeline {
+    shader: Handle<Shader>,
+    depth_layouts: [BindGroupLayoutDescriptor; 2],
+}
 
 fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.insert_resource(ForegroundPipeline(load_embedded_asset!(assets.as_ref(), "foreground.wesl")));
+    use binding_types::{texture_depth_2d, texture_depth_2d_multisampled};
+    commands.insert_resource(ForegroundPipeline {
+        shader: load_embedded_asset!(assets.as_ref(), "foreground.wesl"),
+        depth_layouts: [
+            BindGroupLayoutDescriptor::new("editor_marker_depth",
+                &BindGroupLayoutEntries::single(ShaderStages::VERTEX, texture_depth_2d())),
+            BindGroupLayoutDescriptor::new("editor_marker_depth_multisampled",
+                &BindGroupLayoutEntries::single(ShaderStages::VERTEX, texture_depth_2d_multisampled())),
+        ],
+    });
     commands.insert_resource(ForegroundBuffer(RawBufferVec::new(BufferUsages::VERTEX)));
 }
 
 impl SpecializedRenderPipeline for ForegroundPipeline {
-    type Key = TextureFormat;
+    type Key = (TextureFormat, bool);
 
-    fn specialize(&self, format: TextureFormat) -> RenderPipelineDescriptor {
+    fn specialize(&self, (format, multisampled): Self::Key) -> RenderPipelineDescriptor {
+        let shader_defs = vec![ShaderDefVal::Bool("DEPTH_MULTISAMPLED".into(), multisampled)];
         RenderPipelineDescriptor {
             label: Some("editor_transform_foreground".into()),
+            layout: vec![self.depth_layouts[usize::from(multisampled)].clone()],
             vertex: VertexState {
-                shader: self.0.clone(), entry_point: Some("vertex".into()),
+                shader: self.shader.clone(), entry_point: Some("vertex".into()),
+                shader_defs: shader_defs.clone(),
                 buffers: vec![VertexBufferLayout::from_vertex_formats(VertexStepMode::Vertex,
-                    vec![VertexFormat::Float32x2, VertexFormat::Float32x4])],
+                    vec![VertexFormat::Float32x2, VertexFormat::Float32x4, VertexFormat::Float32x4, VertexFormat::Float32x3])],
                 ..default()
             },
             fragment: Some(FragmentState {
-                shader: self.0.clone(), entry_point: Some("fragment".into()),
+                shader: self.shader.clone(), entry_point: Some("fragment".into()),
+                shader_defs,
                 targets: vec![Some(ColorTargetState {
                     format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
                 })],
@@ -210,7 +268,7 @@ impl SpecializedRenderPipeline for ForegroundPipeline {
 }
 
 #[derive(Resource)]
-struct ForegroundBuffer(RawBufferVec<[f32; 6]>);
+struct ForegroundBuffer(RawBufferVec<[f32; 13]>);
 
 #[cfg(test)]
 #[path = "foreground_tests.rs"]
@@ -219,30 +277,44 @@ mod tests;
 fn prepare(frame: Res<Foreground>, mut buffer: ResMut<ForegroundBuffer>, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
     if !frame.is_changed() { return; }
     buffer.0.clear();
-    // 只上传本帧手柄投影。没有地形、对象遍历或临时网格资产。
+    // 只上传本帧前景投影。没有地形、对象遍历或临时网格资产。
     for vertex in &frame.0 { buffer.0.push(*vertex); }
     buffer.0.write_buffer(&device, &queue);
 }
 
 fn draw(
-    view: ViewQuery<&ViewTarget, With<SceneEditorCamera>>,
+    view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture), With<SceneEditorCamera>>,
     buffer: Res<ForegroundBuffer>,
     pipeline: Res<ForegroundPipeline>,
     mut variants: ResMut<SpecializedRenderPipelines<ForegroundPipeline>>,
     cache: Res<PipelineCache>,
+    mut depth_binding: Local<Option<(TextureId, BindGroup)>>,
     mut context: RenderContext,
 ) {
-    let target = view.into_inner();
-    let pipeline = variants.specialize(&cache, &pipeline, target.main_texture_format());
-    let (Some(pipeline), Some(vertices)) = (cache.get_render_pipeline(pipeline), buffer.0.buffer()) else { return; };
     if buffer.0.len() == 0 { return; }
+    let (target, depth) = view.into_inner();
+    let multisampled = depth.texture().sample_count() > 1;
+    let key = (target.main_texture_format(), multisampled);
+    let pipeline_id = variants.specialize(&cache, &pipeline, key);
+    let (Some(render_pipeline), Some(vertices)) = (cache.get_render_pipeline(pipeline_id), buffer.0.buffer()) else { return; };
+    let texture_id = depth.texture().id();
+    // 按底层纹理身份缓存。中途换尺寸或切换 MSAA 时重新绑定。
+    if depth_binding.as_ref().is_none_or(|(id, _)| *id != texture_id) {
+        let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else { return; };
+        let layout = cache.get_bind_group_layout(&pipeline.depth_layouts[usize::from(multisampled)]);
+        let group = context.render_device().create_bind_group("editor_marker_depth", &layout,
+            &BindGroupEntries::sequential((depth_view,)));
+        *depth_binding = Some((texture_id, group));
+    }
+    let Some((_, group)) = depth_binding.as_ref() else { return; };
     let attachments = [Some(target.get_unsampled_color_attachment())];
     let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("editor_transform_foreground"),
         color_attachments: &attachments,
         ..default()
     });
-    pass.set_render_pipeline(pipeline);
+    pass.set_render_pipeline(render_pipeline);
+    pass.set_bind_group(0, group, &[]);
     pass.set_vertex_buffer(0, vertices.slice(..));
     pass.draw(0..buffer.0.len() as u32, 0..1);
 }

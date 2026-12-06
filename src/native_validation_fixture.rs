@@ -618,6 +618,16 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
             document["nodes"][0]["scale"] = json!([2.0, 1.0, 1.0]);
             document["nodes"].as_array_mut().ok_or("坐标验收 GLB 缺少节点")?
                 .push(json!({"name":"CoordinateParent","translation":[1.25,0.0,0.0],"children":[0]}));
+            if super::scene_tree_validation_mode().as_deref() == Some("follow") {
+                // 与主场景同样的元数据空节点在独立 GLB 中仍是可浏览的原始节点。
+                let nodes = document["nodes"].as_array_mut().expect("已核对坐标夹具节点列表");
+                let metadata = nodes.len();
+                nodes.push(json!({"name":"Feathrise","extras":{
+                    "feathrise_scene_id":"follow-metadata-probe",
+                    "feathrise_scene_version":feathrise_scene_content::SCENE_SCHEMA_VERSION
+                }}));
+                document["scenes"][0]["nodes"] = json!([1, metadata]);
+            }
             // 场景树会把这个网格拖到另一个 GLB。贴图随原 BIN 一起迁移，保留实际材质。
             let pixels = scene_fixture("albedo.png")?;
             let mut binary = glb.bin.take().ok_or("坐标验收 GLB 缺少 BIN")?.into_owned();

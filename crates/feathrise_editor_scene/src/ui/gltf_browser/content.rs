@@ -80,6 +80,7 @@ pub(crate) struct Index {
     default_folds: Vec<usize>,
     compact_branches: Vec<bool>,
     long_names: HashMap<usize, Option<String>>,
+    scene_metadata_node: Option<usize>,
     details: properties::Details,
 }
 
@@ -142,7 +143,7 @@ impl Index {
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
         Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, scenes, default_folds, compact_branches,
-            long_names, details: Default::default() })
+            long_names, scene_metadata_node: None, details: Default::default() })
     }
 
     pub(crate) fn scene_zero(&self) -> Range<usize> { self.scene_zero.clone() }
@@ -164,6 +165,14 @@ impl Index {
     pub(crate) fn view_depth(&self, raw: usize, compact: bool) -> Option<usize> {
         if compact && self.get(raw)?.kind.is_tree_detail() { return None; }
         self.tree_depth(raw)
+    }
+
+    /// 仅场景作者树略去元数据空节点。独立 GLB 保留原目录、源节点号和全部资源关系。
+    pub(super) fn scene_view_depth(&self, raw: usize, compact: bool) -> Option<usize> {
+        if self.scene_metadata_node.is_some_and(|node|
+            self.get(raw).is_some_and(|row| row.kind == Kind::Node && row.index == node))
+        { return None; }
+        self.view_depth(raw, compact)
     }
 
     pub(crate) fn view_next(&self, raw: usize, compact: bool) -> usize {
@@ -520,6 +529,7 @@ impl Tree {
 struct Document {
     animations: Vec<Animation>,
     accessors: Vec<Accessor>,
+    scene: Option<usize>,
     scenes: Vec<Scene>,
     nodes: Vec<Node>,
     meshes: Vec<Mesh>,
@@ -575,9 +585,24 @@ struct Node {
     children: Vec<usize>,
     mesh: Option<usize>,
     skin: Option<usize>,
+    camera: Option<usize>,
+    extensions: serde_json::Value,
     extras: serde_json::Value,
     #[serde(flatten)]
     pose: properties::Pose,
+}
+
+impl Node {
+    fn is_scene_metadata(&self) -> bool {
+        use feathrise_scene_content::{SCENE_SCHEMA_VERSION, SceneId};
+        // 场景协议以 extras 标记默认场景中的根空节点。带内容的对象始终按普通 GLB 节点保留。
+        self.children.is_empty() && self.mesh.is_none() && self.skin.is_none() && self.camera.is_none()
+            && (self.extensions.is_null() || self.extensions.as_object().is_some_and(|fields| fields.is_empty()))
+            && self.extras.get("feathrise_id").is_none()
+            && self.extras["feathrise_folder"].as_bool() != Some(true)
+            && self.extras["feathrise_scene_version"].as_u64() == Some(u64::from(SCENE_SCHEMA_VERSION))
+            && self.extras["feathrise_scene_id"].as_str().is_some_and(|id| SceneId::parse(id).is_ok())
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -692,6 +717,19 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
+    fn scene_metadata_node(&self) -> Result<Option<usize>, String> {
+        let Some(scene) = self.document.scenes.get(self.document.scene.unwrap_or_default()) else { return Ok(None); };
+        let mut marker = None;
+        for &raw in &scene.nodes {
+            active(self.cancel)?;
+            if self.document.nodes.get(raw).is_some_and(Node::is_scene_metadata)
+                && self.joints.get(raw) == Some(&false)
+                && marker.replace(raw).is_some()
+            { return Ok(None); } // 不明确的标记保留在树中，交给源文件检查。
+        }
+        Ok(marker)
+    }
+
     fn push(
         rows: &mut Vec<Row>,
         kind: Kind,
@@ -809,6 +847,7 @@ impl Build<'_> {
                 clips.push((animation.channels.len(), targets, duration.filter(|_| !animation.samplers.is_empty())));
             }
         }
+        let scene_metadata_node = self.scene_metadata_node()?;
         let scene_count = self.document.scenes.len();
         for index in 0..scene_count {
             active(self.cancel)?;
@@ -867,6 +906,7 @@ impl Build<'_> {
             }
         }
         let mut index = Index::new(self.rows, self.cancel)?;
+        index.scene_metadata_node = scene_metadata_node;
         // 名称和层级已经在目录里，属性快照只保留单击需要的元数据，不保留源 JSON、模型或图像。
         index.details = properties::Details {
             clips, draft_clips: draft.is_some(),

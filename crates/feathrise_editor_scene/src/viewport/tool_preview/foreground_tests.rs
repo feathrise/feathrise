@@ -1,8 +1,10 @@
-//! 用真实作者相机回读近距离立方体，验证被实体挡住的手柄仍有填色和悬停反馈。
+//! 用离屏作者相机回读立方体，验证前景工具及网格圆点的深度行为。
 
 use super::{Foreground, MoveAxis, MoveCamera, SceneEditorCamera, TransformPreview, draw_move, install};
+use crate::viewport::{SCENE_EDITOR_BRUSH_RENDER_LAYER, SceneEditorBrushGizmos, configure_scene_editor_brush_gizmos};
 use bevy::{
-    camera::{Hdr, RenderTarget},
+    camera::{Hdr, RenderTarget, visibility::RenderLayers},
+    gizmos::config::GizmoConfigStore,
     prelude::*,
     render::{
         gpu_readback::{Readback, ReadbackComplete},
@@ -16,6 +18,16 @@ use std::{sync::mpsc, time::{Duration, Instant}};
 
 const EDGE: u32 = 256; // BGRA 行宽已按 GPU 回读要求对齐。
 const SIZE: Vec2 = Vec2::splat(EDGE as f32);
+
+#[derive(Resource)]
+struct MarkerCorner(Vec3);
+
+fn draw_marker_edges(mut gizmos: Gizmos<SceneEditorBrushGizmos>, corner: Option<Res<MarkerCorner>>) {
+    let Some(corner) = corner else { return; };
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        gizmos.line(corner.0, corner.0 - axis * 4., Color::srgb(0.88, 0.20, 0.88));
+    }
+}
 
 impl Foreground {
     /// 按实际提交的三角形采样，允许交互夹具检验特定前景笔画是否出现。
@@ -58,7 +70,7 @@ fn sampled_colors(
                 return colors;
             }
         }
-        assert!(started.elapsed() < Duration::from_secs(15), "手柄 GPU 回读未取得预期颜色 {colors:?}");
+        assert!(started.elapsed() < Duration::from_secs(15), "前景 GPU 回读未取得预期颜色 {colors:?}");
         std::thread::sleep(Duration::from_millis(16));
     }
 }
@@ -105,7 +117,7 @@ fn radial_scale_guide_has_gaps_and_opposing_arrowheads() {
 }
 
 #[test]
-#[ignore = "需要真实 GPU。只启动离屏作者相机，回读实体遮挡后的手柄像素"]
+#[ignore = "需要真实 GPU。启动离屏作者相机，回读实体遮挡处的前景像素"]
 fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.build()
@@ -113,7 +125,10 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
         .disable::<WinitPlugin>()
         .disable::<PipelinedRenderingPlugin>()
         .disable::<bevy::log::LogPlugin>())
-        .insert_resource(ClearColor(Color::BLACK));
+        .insert_resource(ClearColor(Color::BLACK))
+        .init_gizmo_group::<SceneEditorBrushGizmos>()
+        .add_systems(Startup, configure_scene_editor_brush_gizmos)
+        .add_systems(Update, draw_marker_edges);
     install(&mut app);
     app.finish();
     app.cleanup();
@@ -122,10 +137,15 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
     let mut image = Image::new_target_texture(EDGE, EDGE, TextureFormat::Bgra8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = world.resource_mut::<Assets<Image>>().add(image);
-    let projection = Projection::Perspective(PerspectiveProjection { fov: std::f32::consts::FRAC_PI_4, ..default() });
+    let projection = Projection::Perspective(PerspectiveProjection {
+        fov: std::f32::consts::FRAC_PI_4,
+        near: 0.004, // 复现实窗远处小立方体的约 0.001 反向深度。
+        ..default()
+    });
     let pose = Transform::from_xyz(3., 4., 5.).looking_at(Vec3::ZERO, Vec3::Y);
     let camera = MoveCamera::from_projection(&projection, &GlobalTransform::from(pose), SIZE, 1.).unwrap();
-    world.spawn((Camera3d::default(), SceneEditorCamera, Hdr, RenderTarget::from(target.clone()), projection, pose, Msaa::Sample4));
+    let view = world.spawn((Camera3d::default(), SceneEditorCamera, Hdr, RenderTarget::from(target.clone()),
+        projection, pose, Msaa::Sample4, RenderLayers::from_layers(&[0, SCENE_EDITOR_BRUSH_RENDER_LAYER]))).id();
     let mesh = world.resource_mut::<Assets<Mesh>>().add(Cuboid::new(4., 4., 4.));
     let material = world.resource_mut::<Assets<StandardMaterial>>()
         .add(StandardMaterial { base_color: Color::linear_rgb(0.25, 0.25, 0.25), unlit: true, ..default() });
@@ -195,4 +215,45 @@ fn gpu_move_foreground_fills_handles_over_opaque_mesh() {
     });
     app.world_mut().resource_mut::<Foreground>().clear();
     sampled_colors(&mut app, &target, points, |colors| colors == baseline);
+
+    let hidden = Vec3::X * 0.55;
+    let exposed = pose.translation.normalize() * 4.0 - Vec3::X * 0.6;
+    let surface = Vec3::splat(2.0);
+    app.world_mut().insert_resource(MarkerCorner(surface));
+    let depth_bias = app.world().resource::<GizmoConfigStore>().config::<SceneEditorBrushGizmos>().0.depth_bias;
+    let hidden_pixel = world_point(hidden);
+    let surface_pixel = world_point(surface);
+    let points = [hidden_pixel, world_point(exposed), surface_pixel,
+        surface_pixel + Vec2::ONE, hidden_pixel + Vec2::ONE];
+    for (msaa, accent) in [(Msaa::Sample4, 0), (Msaa::Off, 2)] {
+        app.world_mut().entity_mut(view).insert(msaa);
+        let baseline = sampled_colors(&mut app, &target, points, |colors| {
+            // 回读实际线框着色再叠加标记，避免只检查着色器尚未就绪的立方体。
+            let [r, g, b] = colors[2];
+            let at_drawn_corner = r > g.saturating_add(20) && b > g.saturating_add(20);
+            at_drawn_corner && [0, 4].into_iter().all(|index| {
+                let [r, g, b] = colors[index];
+                r > 48 && r.abs_diff(g) <= 4 && r.abs_diff(b) <= 4
+            })
+        });
+        {
+            let mut foreground = app.world_mut().resource_mut::<Foreground>();
+            let mut canvas = foreground.canvas(SIZE);
+            // 两种样本数使用不同颜色，避免把切换设置前的回读误认为新一帧。
+            let tint = if accent == 0 { Color::srgb(1., 0.55, 0.10) } else { Color::srgb(0.10, 0.55, 1.) };
+            for point in [hidden, exposed, surface] {
+                canvas.point_marker(camera, point, 5., tint, 0.008, depth_bias);
+            }
+        }
+        // 实体遮住内侧点；真实作者线框交会处保留完整圆心。
+        sampled_colors(&mut app, &target, points, |colors| {
+            colors[0] == baseline[0] && colors[4] == baseline[4]
+                && [1, 2, 3].into_iter().all(|index| colors[index][accent] > 220 && colors[index][2 - accent] < 90)
+        });
+        app.world_mut().resource_mut::<Foreground>().clear();
+        sampled_colors(&mut app, &target, points, |colors| {
+            colors[0] == baseline[0] && colors[4] == baseline[4]
+                && [1, 2, 3].into_iter().all(|index| colors[index][0].abs_diff(colors[index][2]) <= 4)
+        });
+    }
 }

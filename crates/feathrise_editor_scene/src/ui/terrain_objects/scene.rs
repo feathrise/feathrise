@@ -174,8 +174,10 @@ pub(crate) fn panel() -> impl Scene {
                     row_gap: px(3), flex_shrink: 0.0 } Children [
                     @caption("几何")-- @slot(Field::CuboidCreation(0))-- @slot(Field::CuboidCreation(1))-- @slot(Field::CuboidCreation(2))--
                     @caption("材质")-- @slot(Field::CuboidCreation(3))-- @slot(Field::CuboidCreation(4))-- @slot(Field::CuboidCreation(5))-- @slot(Field::CuboidCreation(6))--
-                    @button("盒碰撞：开", Action::CuboidCollision)--
-                    @crate::ui::collision_layers::selector::control(crate::ui::collision_layers::selector::Location::Creation)
+                    @crate::ui::collision_layers::selector::row(
+                        crate::ui::collision_layers::selector::Location::Creation,
+                        button("盒碰撞：开", Action::CuboidCollision)
+                    )
                 ]--
                 CreationFeedback Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
                     TextColor(colors::TEXT_MUTED) TextLayout::linebreak(LineBreak::AnyCharacter)

@@ -63,12 +63,33 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
-pub(crate) fn control(location: Location) -> impl Scene {
-    bsn! { ~{location} Node { width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(2), flex_shrink: 0.0 }
+/// 创建和属性面板都让开关与层选择共用一行。展开的选项留在下拉按钮下方。
+pub(crate) fn row(location: Location, toggle: impl Scene) -> impl Scene {
+    bsn! {
+        Node { width: percent(100), min_width: px(0), align_items: AlignItems::FlexStart,
+            column_gap: px(4), flex_shrink: 0.0 }
+        Children [
+            Node { width: px(74), flex_shrink: 0.0 } Children [@toggle]--
+            @control(location)
+        ]
+    }
+}
+
+fn control(location: Location) -> impl Scene {
+    bsn! { ~{location} Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0),
+        flex_direction: FlexDirection::Column, row_gap: px(2) }
     Children [
-        InteractionButton ~{ToggleMenu(Menu::Layer(location))} Node { height: px(26), align_items: AlignItems::Center, padding: UiRect::horizontal(px(6)) }
+        InteractionButton ~{ToggleMenu(Menu::Layer(location))} Node { height: px(26), align_items: AlignItems::Center,
+            column_gap: px(4), padding: UiRect::horizontal(px(6)) }
         BackgroundColor(feathrise_editor_ui::colors::BUTTON_DEV_SMALL_NORMAL)
-        Children [ ~{Caption(location)} Text("碰撞层") TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(13) } ]--
+        Children [
+            ~{Caption(location)} Text("碰撞层") TextLayout::no_wrap() Pickable::IGNORE
+            TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(13) }
+            Node { flex_shrink: 1.0, min_width: px(0), overflow: Overflow::clip() }--
+            Text("▼") TextLayout::no_wrap() Pickable::IGNORE
+            TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(11) }
+            Node { flex_shrink: 0.0 }
+        ]--
         ~{Choices(location)} Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: px(2) }
     ] }
 }
@@ -142,7 +163,7 @@ fn present(
         }
         *previous_id = Some(id);
         let value = format!(
-            "碰撞层　{} ▼",
+            "碰撞层　{}",
             catalog.layer(id).map_or("层已缺失", |l| l.name.as_str())
         );
         if text.0 != value {

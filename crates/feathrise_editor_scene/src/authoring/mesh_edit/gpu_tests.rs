@@ -366,12 +366,8 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
                 * Vec2::new(WIDTH as f32, HEIGHT as f32)
         };
         let bytes = snapshot(&mut app, target.clone(), name);
-        assert!(
-            orange_pixels_near(&bytes, pixel, 12) > 5,
-            "{}选择必须由正式Gizmo绘制在真实几何投影处，不能只有工具栏状态",
-            kind.label()
-        );
         if kind == MeshElementKind::Face {
+            assert_eq!(orange_pixels_near(&bytes, pixel, 6), 0, "面中心不绘制选择标记");
             let boundary = {
                 let editor = app.world().resource::<SceneEditorState>();
                 let viewport = app.world().resource::<SceneEditorViewportState>();
@@ -381,7 +377,14 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             };
             assert!(
                 orange_pixels_near(&bytes, boundary, 8) > 5,
-                "面选择必须显示橙色真实边界，不能只留下中心小标记"
+                "面选择必须显示橙色真实边界"
+            );
+        } else {
+            let sample_radius = if kind == MeshElementKind::Vertex { 2 } else { 12 };
+            assert!(
+                orange_pixels_near(&bytes, pixel, sample_radius) > 5,
+                "{}选择必须在真实几何投影处显示，点标记的中心必须实心",
+                kind.label()
             );
         }
         snapshots.push(bytes);
