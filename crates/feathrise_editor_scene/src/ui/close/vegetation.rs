@@ -48,7 +48,6 @@ fn grass_background_work_and_terrain_backfaces_never_block_f12_close_or_save_dra
         .init_resource::<TerrainLiveApplyState>()
         .init_resource::<WaterPreviewState>()
         .init_resource::<WaterFileHandoff>()
-        .init_resource::<BoundaryEditState>()
         .init_resource::<WaterNetworkEditState>()
         .init_resource::<SceneCreationTask>()
         .init_resource::<SceneDeletionTask>() // 既有地形、水域及保存门保持不变。

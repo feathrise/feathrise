@@ -2,11 +2,10 @@
 
 use feathrise_editor_ui::metrics as ui_metrics;
 use super::{components::*, types::*};
-use crate::authoring::BoundaryThicknessInputSlot;
-use crate::components::{SceneEditorBoundaryText, SceneEditorRightPanelScroll};
-use crate::types::EditorAction;
+use crate::authoring::boundary::objects::creation_controls;
+use crate::components::SceneEditorRightPanelScroll;
 use crate::ui::portal_scene::portal_authoring_panel;
-use crate::ui::scene::{FONT_PATH, flex_editor_button};
+use crate::ui::scene::FONT_PATH;
 use crate::ui::theme as colors;
 use bevy::prelude::*;
 use bevy::text::FontSourceTemplate;
@@ -43,34 +42,8 @@ fn boundary_panel() -> impl Scene {
         GameplaySidebarPanel(GameplaySidebarPage::Boundary)
         Node { display: Display::None, width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0 }
         Children [
-            ~{crate::ui::scene_inspector::SelectedToolProperties::new(crate::ui::scene_inspector::SelectedToolPropertiesKind::Boundary)}
-            Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0 }
-            Children [
-            @heading("1 · 空气墙对象")--
-            crate::authoring::boundary::objects::WallPanelSlot Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }-- // 原八行池、页码和单墙事务只有一个挂载槽。
-            @crate::ui::context_help::section_header("2 · 路径编辑", "先选择或新建空气墙，切到编辑模式后拖控制点，Ctrl点击线段插点。开放墙左键继续加点，Delete删除明确选中的点。外框必须闭合，内部墙可开放或闭合。重画只影响所选墙。")--
-            @flex_editor_button("重画所选墙", EditorAction::BoundaryRedraw)--
-
-                Node { width: percent(100), min_width: px(0), column_gap: px(3), flex_shrink: 0.0 }
-                Children [
-                    @flex_editor_button("删除选中点", EditorAction::BoundaryRemoveLastPoint)--
-                    @flex_editor_button("闭合 / 打开", EditorAction::BoundaryClose)
-                ]
-            --
-            @heading("3 · 墙体参数")--
-
-                BoundaryThicknessInputSlot
-                Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 } // 三个公共数值框纵排，原字段身份、实时拖动和撤销不变。
-            --
-
-                SceneEditorBoundaryText Text("区域边界：等待场景作者数据") @feathrise_editor_ui::localization::label_scene("区域边界：等待场景作者数据")
-                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
-                TextColor(colors::TEXT_VALUE)
-                TextLayout { linebreak: LineBreak::AnyCharacter }
-                Node { width: percent(100), min_width: px(0), padding: UiRect::all(px(4)), border: UiRect::all(px(1)), flex_shrink: 0.0 }
-                BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
-
-            ]
+            @heading("空气墙")--
+            @creation_controls()
         ]
     }
 }

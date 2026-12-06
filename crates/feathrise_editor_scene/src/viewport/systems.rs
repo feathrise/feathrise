@@ -148,7 +148,7 @@ pub(crate) fn sync_editor_viewport_camera(
     transform_state: Res<PlacementTransformInputState>, // 已有普通摆放的吸附点击使用稳定记录身份。
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, // 角色子工具与作者层参与冻结身份。
     mode: Option<Res<super::modes::ViewportModeState>>, // 浮层按下不能武装松键后才完成的点击。
-    boundary: Option<Res<crate::authoring::BoundaryEditState>>, // 边界点击与拖点共享查询槽但分别冻结用途。
+    boundary: Option<Res<crate::authoring::BoundaryEditState>>, // 空气墙落点复用共享查询。
     building_inputs: (
         Option<Res<crate::ui::building_presets::BuildingPlacementControls>>,
         Option<Res<crate::ui::courtyard::CourtyardUiState>>,
@@ -364,8 +364,6 @@ pub(crate) fn sync_editor_viewport_camera(
                         crate::authoring::boundary::clipmap_cursor_target(
                             &session,
                             boundary.as_deref(),
-                            keyboard.pressed(KeyCode::ControlLeft)
-                                || keyboard.pressed(KeyCode::ControlRight),
                         )
                     }
                     crate::types::EditorTool::Vegetation => draft
@@ -437,12 +435,9 @@ pub(crate) fn sync_editor_viewport_camera(
                     building_inputs.0.as_ref().map_or_else(|| settings.translation_snap(control, origin), |controls| controls.snap_policy(settings, control, origin))
                 } else { settings.translation_snap(control, origin) })
             });
-            let boundary_drag = matches!(
-                target.as_ref(),
-                Some(super::vegetation_ground::GroundCursorTarget::BoundaryDrag { .. }
-                    | super::vegetation_ground::GroundCursorTarget::Domain(crate::game_authoring::scene_interaction::DomainGroundTarget { continuous: true, .. }))
-            );
-            if !supports_brush && !point_query && !boundary_drag {
+            let continuous = matches!(target.as_ref(),
+                Some(super::vegetation_ground::GroundCursorTarget::Domain(crate::game_authoring::scene_interaction::DomainGroundTarget { continuous: true, .. })));
+            if !supports_brush && !point_query && !continuous {
                 return; // 无有效作者目标时保持全部落点为空，不回到水平面。
             }
             let author_click = mouse.just_pressed(MouseButton::Left)
@@ -451,25 +446,8 @@ pub(crate) fn sync_editor_viewport_camera(
                 && !editor.close_requested
                 && !editor.save_requested
                 && !session.saving
-                && (placement_snap.is_some() || matches!(
-                    target.as_ref(),
-                    Some(
-                        super::vegetation_ground::GroundCursorTarget::BoundaryPoint {
-                            insert: true,
-                            ..
-                        }
-                    )
-                ) || (!keyboard.pressed(KeyCode::ControlLeft)
-                    && !keyboard.pressed(KeyCode::ControlRight)));
-            let authoring_revision = (point_query
-                || matches!(
-                    target.as_ref(),
-                    Some(
-                        super::vegetation_ground::GroundCursorTarget::Domain(crate::game_authoring::scene_interaction::DomainGroundTarget { continuous: true, .. })
-                            | super::vegetation_ground::GroundCursorTarget::BoundaryDrag { .. }
-                    )
-                ))
-            .then_some(session.revision);
+                && (placement_snap.is_some() || !keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
+            let authoring_revision = (point_query || continuous).then_some(session.revision);
             ground.captured = Some((
                 super::vegetation_ground::GroundCursorContext {
                     // 场景修订由随后采用阶段补入。

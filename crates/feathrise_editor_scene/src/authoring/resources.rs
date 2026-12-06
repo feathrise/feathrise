@@ -916,41 +916,10 @@ pub struct WaterBrushStroke {
     pub snapshot_height_changed: bool, // 只有真实下挖的笔划才保留前后GLB快照。
 }
 
-/// 区域边界控制点拖动状态；完整撤销快照只在按下时保存一次。
+/// 完成前的空气墙草稿。已就位的墙交给公共对象变换和网格编辑。
 #[derive(Resource, Default)]
 pub struct BoundaryEditState {
-    /// 当前拖动所属场景，切换场景时立即使旧索引失效。
-    pub scene_id: Option<SceneId>,
-    /// 当前拖动路径编号。
-    pub path_index: Option<usize>,
-    /// 当前拖动控制点编号。
-    pub point_index: Option<usize>,
-    /// 拖动开始前仅所选墙的快照，用于一次撤销或非法位置回退。
-    pub before: Option<feathrise_scene_content::SceneBoundaryPath>,
-    pub selected_point: Option<(String, usize)>, // 松手后保留所选控制点。
-    pub expected_revision: u64,                  // 拖动拒绝并发作者修改。
-    pub clipmap_content: Option<[u64; 7]>, // 精确拖点冻结基础高度内容，临时缺页只暂停，确认换代取消。
-    pub terrain_revision: u64, // 起拖时的作者高度修订；未采用新高度不能继续移动旧控制点。
-    pub preview_point: Option<[f32; 2]>, // 已受理中间点只供辅助显示，松手校验成功才原子写入草稿。
-    /// 本次拖动是否真实改变过控制点。
-    pub moved: bool,
-}
-
-impl BoundaryEditState {
-    /// 结束当前拖动并释放全部临时身份。
-    pub fn clear_drag(&mut self) {
-        self.path_index = None; // 不再引用路径数组。
-        self.point_index = None; // 不再引用控制点数组。
-        self.before = None; // 释放撤销前快照。
-        self.clipmap_content = None; // 新拖动不能沿用旧高度来源。
-        self.preview_point = None; // 取消不会遗留无历史的作者点修改。
-        self.moved = false; // 下一次拖动重新记录真实变化。
-    }
-
-    /// 当前是否正在拖动一个区域边界控制点。
-    pub fn dragging(&self) -> bool {
-        self.before.is_some() && self.path_index.is_some() && self.point_index.is_some() // 只有冻结快照才是活动拖动。
-    }
+    pub(crate) sketch: Option<super::boundary::placement::BoundarySketch>,
 }
 
 /// 河流或瀑布控制点拖动事务；按下冻结完整水域，松手只登记一条撤销命令。

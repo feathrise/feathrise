@@ -378,24 +378,7 @@ fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
     app.world_mut()
         .resource_mut::<crate::authoring::mesh_edit::MeshEditState>()
         .request = None;
-    for (mode, tool) in [
-        (
-            ViewportMode::Move,
-            crate::authoring::mesh_edit::MeshEditTool::Move,
-        ),
-        (
-            ViewportMode::Rotate,
-            crate::authoring::mesh_edit::MeshEditTool::Rotate,
-        ),
-        (
-            ViewportMode::Scale,
-            crate::authoring::mesh_edit::MeshEditTool::Scale,
-        ),
-        (
-            ViewportMode::Select,
-            crate::authoring::mesh_edit::MeshEditTool::Select,
-        ),
-    ] {
+    for mode in [ViewportMode::Move, ViewportMode::Rotate, ViewportMode::Transform, ViewportMode::Select] {
         let button = {
             let world = app.world_mut();
             world
@@ -410,7 +393,7 @@ fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
             app.world()
                 .resource::<crate::authoring::mesh_edit::MeshEditState>()
                 .request,
-            Some(crate::authoring::mesh_edit::MeshEditAction::Tool(tool))
+            Some(crate::authoring::mesh_edit::MeshEditAction::Tool(mode))
         );
         assert_eq!(
             app.world().resource::<ViewportModeState>().mode,
@@ -422,7 +405,7 @@ fn viewport_mode_rail_gpu_actual_clicks_and_context_snapshot() {
             let mut state = app
                 .world_mut()
                 .resource_mut::<crate::authoring::mesh_edit::MeshEditState>();
-            state.tool = tool;
+            state.tool = mode;
             state.request = None;
         }
         frames(&mut app, 3);

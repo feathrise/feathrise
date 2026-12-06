@@ -74,9 +74,20 @@ pub(crate) struct MenuContext<'w, 's> {
     tree: Query<'w, 's, (Entity, &'static ComputedNode, &'static RelativeCursorPosition), With<InspectorTree>>,
     tree_content: Query<'w, 's, (Entity, &'static ComputedNode, &'static RelativeCursorPosition), With<SceneTreeContents>>,
     glb_rows: Query<'w, 's, &'static SceneEditorGltfBrowserRow>,
+    boundary: Option<Res<'w, crate::authoring::BoundaryEditState>>,
 }
 
 impl MenuContext<'_, '_> {
+    fn author_row<'a>(&self, entity: Entity, row: &'a SceneObjectRow, node: &Node,
+        editor: &SceneEditorState) -> Option<&'a SceneObjectTarget> {
+        current_row_target(row, node, self.glb_rows.get(entity).ok(), self.browser.as_deref(),
+            editor, &self.session).or_else(|| {
+            let object = row.0.as_ref()?;
+            (node.display != Display::None && self.boundary.as_ref()?.sketch.as_ref()?
+                .matches_pending_row(object, editor, &self.session)).then_some(object)
+        })
+    }
+
     pub(crate) fn enabled(&self, editor: &SceneEditorState) -> bool {
         self.base_enabled(editor)
             && self.workspace.as_ref().is_none_or(|state| state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
@@ -185,7 +196,7 @@ pub(super) fn valid_target<F: QueryFilter>(
             let SceneMenuRow { row, object } = source;
             context.enabled(editor)
                 && (rows.get(*row).is_ok_and(|(entity, row, _, node, _)| {
-                    current_row_target(row, node, context.glb_rows.get(entity).ok(), context.browser.as_deref(), editor, &context.session) == Some(object)
+                    context.author_row(entity, row, node, editor) == Some(object)
                 }) || matches!(object.key, SceneObjectKey::PlacementTreeRoot)
                     && object.current(editor, &context.session)
                     && context.tree.get(*row).is_ok_and(|(_, layout, _)| !layout.is_empty()))
@@ -401,7 +412,7 @@ pub(super) fn control_menu(
         if !is_scene { return None; }
         let glyph = context.glb_rows.get(entity).ok();
         let browser = context.browser.as_deref();
-        let object = current_row_target(row, node, glyph, browser, &editor, &context.session)?;
+        let object = context.author_row(entity, row, node, &editor)?;
         let source = SceneMenuRow { row: entity, object: object.clone() };
         // 多选冻结整批编辑目标，分支命令仍只使用这次右击的树行。
         let branch = browser.zip(glyph).is_some_and(|(browser, glyph)| browser.can_branch_menu(glyph, &context.session));
@@ -692,6 +703,44 @@ pub(super) fn queue_main_glb_shape(
         Err(error) => editor.status = error,
     }
 }
+
+pub(super) fn boundary_action(
+    menu: Res<SceneContextMenuState>,
+    mut editor: ResMut<SceneEditorState>,
+    mut session: ResMut<EditorAuthoringSession>,
+    edit: Option<ResMut<crate::authoring::BoundaryEditState>>,
+    mut view: crate::authoring::boundary::placement::BoundaryView,
+    mut ground: Option<ResMut<crate::viewport::vegetation_ground::VegetationGroundCursor>>,
+) {
+    let (Some(request), Some(mut edit)) = (menu.ready.as_ref(), edit) else { return; };
+    let target = &request.target;
+    if !matches!((request.action, &target.key),
+        (SceneMenuAction::NewBoundary, SceneObjectKey::MainSceneGlb)
+        | (SceneMenuAction::Delete, SceneObjectKey::Boundary { .. }))
+        || !target.allows(request.action) || !target.menu_has(request.action, &session)
+    {
+        return;
+    }
+    if request.action == SceneMenuAction::NewBoundary && target.current(&editor, &session) {
+        view.create(&mut editor, &mut session, &mut edit);
+        return;
+    }
+    let (SceneMenuAction::Delete, SceneObjectKey::Boundary { index, .. }) = (request.action, &target.key)
+        else { return; };
+    if edit.sketch.as_ref().is_some_and(|sketch| sketch.matches_pending_row(target, &editor, &session)) {
+        view.discard_sketch(&mut edit, &mut session, &mut editor, ground.as_deref_mut());
+        editor.status = "已取消放置空气墙".into();
+    } else if target.current(&editor, &session) {
+        let before = session.draft.as_ref().and_then(|draft| draft.boundaries.as_ref())
+            .and_then(|doc| doc.paths.get(*index)).cloned();
+        if let Some(before) = before
+            && let Err(error) = view.delete_path(&mut session, &mut editor, *index, before)
+        {
+            editor.status = error;
+        }
+    }
+}
+
 
 pub(super) fn send_blender_action(
     menu: Res<SceneContextMenuState>,

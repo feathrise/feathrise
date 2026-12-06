@@ -177,7 +177,6 @@ fn input_blocker(world: &World, snapshot: &mut ProjectCloseSnapshot) {
         || any::<authoring::SurfaceBrushStroke>(world, |stroke| stroke.active)
         || any::<authoring::VegetationBrushStroke>(world, |stroke| stroke.active)
         || any::<authoring::WaterBrushStroke>(world, |stroke| stroke.active)
-        || any::<authoring::BoundaryEditState>(world, |state| state.dragging())
         || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
         || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
         || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving())

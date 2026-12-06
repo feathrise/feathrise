@@ -76,11 +76,20 @@ fn request(app: &mut App, action: MeshEditAction) {
     app.world_mut().resource_mut::<MeshEditState>().request = Some(action);
 }
 
-fn enter(app: &mut App, node: Entity) {
+fn enter_empty(app: &mut App, node: Entity) {
     press(app, KeyCode::Tab);
     fixture::step(app, node, Vec2::ZERO);
-    assert!(app.world().resource::<MeshEditState>().active());
+    let state = app.world().resource::<MeshEditState>();
+    assert!(state.active());
+    assert_eq!(state.kind, MeshElementKind::Vertex);
+    assert_eq!(state.selected_count(), 0);
     fixture::step(app, node, Vec2::ZERO); // Tab 的静默帧归还旧点击释放。
+}
+
+fn enter(app: &mut App, node: Entity) {
+    enter_empty(app, node);
+    request(app, MeshEditAction::SelectAll);
+    fixture::step(app, node, Vec2::ZERO);
 }
 
 #[test]
@@ -174,6 +183,8 @@ fn true_input_preview_keeps_draft_and_commit_writes_one_complete_history() {
         .as_ref()
         .unwrap()
         .preview
+        .placement()
+        .unwrap()
         .clone();
     assert_ne!(candidate.asset_target, before.asset_target);
     press(&mut app, KeyCode::Enter);
@@ -380,7 +391,7 @@ fn real_animation_timeline_blocks_mesh_shortcuts_on_first_press_and_release() {
 #[test]
 fn real_element_click_and_shift_click_select_shared_vertices_without_object_history() {
     let (mut app, _, node) = app();
-    enter(&mut app, node);
+    enter_empty(&mut app, node);
     let camera = fixture::camera(&app);
     let vertices = world_vertices(current(&app)).unwrap();
     let visible = (0..8)
@@ -554,7 +565,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview,
+            .preview.placement().unwrap().clone(),
         before
     );
     app.world_mut()
@@ -567,7 +578,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview,
+            .preview.placement().unwrap().clone(),
         before
     );
     fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
@@ -578,6 +589,8 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
         .as_ref()
         .unwrap()
         .preview
+        .placement()
+        .unwrap()
         .clone();
     assert_ne!(preview, before);
     app.world_mut()
@@ -590,7 +603,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview,
+            .preview.placement().unwrap().clone(),
         preview
     );
     request(&mut app, MeshEditAction::Confirm);

@@ -217,6 +217,49 @@ fn inspector_reflow_keeps_numeric_entities_specs_values_and_active_buffer() {
 }
 
 #[test]
+fn wall_properties_keep_three_numeric_fields_inside_the_inspector_at_real_scales() {
+    use crate::authoring::BoundaryThicknessInputSlot;
+    use crate::ui::scene_inspector::{
+        SelectedToolPropertiesKind, install_selected_tool_properties_snapshot_presentation,
+        set_selected_tool_properties_fixture, sync_selected_tool_properties,
+    };
+
+    let (mut app, host) = page(0);
+    app.add_systems(Update, sync_selected_tool_properties.before(sync_scene_inspector));
+    install_selected_tool_properties_snapshot_presentation(&mut app);
+    set_selected_tool_properties_fixture(&mut app, Some(SelectedToolPropertiesKind::Boundary));
+    settle(&mut app);
+    let world = app.world_mut();
+    let slot = world.query_filtered::<Entity, With<BoundaryThicknessInputSlot>>().single(world).unwrap();
+    let fields: Vec<_> = world.get::<Children>(slot).unwrap().iter().collect();
+    assert_eq!(fields.len(), 3);
+    for width in [200.0, 260.0, 420.0] {
+        app.world_mut().get_mut::<Node>(host).unwrap().width = px(width);
+        for (scale, dpi) in [(0.6, 1.0), (1.0, 1.0), (1.5, 2.0)] {
+            app.world_mut().resource_mut::<UiScale>().0 = scale;
+            let world = app.world_mut();
+            for mut camera in world.query::<&mut Camera>().iter_mut(world) {
+                camera.computed.target_info.as_mut().unwrap().scale_factor = dpi;
+            }
+            settle(&mut app);
+            let world = app.world();
+            let host_width = world.get::<ComputedNode>(host).unwrap().size().x;
+            for &field in &fields {
+                let size = world.get::<ComputedNode>(field).unwrap().size();
+                assert!(size.x > 0.0 && size.x <= host_width + 1.1, "空气墙属性越过栏宽 {width}/{scale}/{dpi}");
+                let center = world.get::<UiGlobalTransform>(field).unwrap().translation.x;
+                for child in world.get::<Children>(field).unwrap().iter() {
+                    if world.get::<Text>(child).is_none() { continue; }
+                    let label_center = world.get::<UiGlobalTransform>(child).unwrap().translation.x;
+                    let label_width = world.get::<ComputedNode>(child).unwrap().size().x;
+                    assert!((center - label_center).abs() + label_width * 0.5 <= size.x * 0.5 + 1.1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn inspector_tree_reuses_rows_and_scrolls_to_the_last_object_in_low_window() {
     use bevy::ui_widgets::{Scrollbar, ScrollbarPlugin, ScrollbarThumb};
 

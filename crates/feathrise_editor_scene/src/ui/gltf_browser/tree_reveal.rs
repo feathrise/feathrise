@@ -55,6 +55,7 @@ pub(crate) fn matches_object(wanted: &SceneObjectKey, actual: &SceneObjectKey) -
     match (wanted, actual) {
         (SceneObjectKey::Terrain { id, .. }, SceneObjectKey::Terrain { id: found, .. }) => id == found,
         (SceneObjectKey::Subscene { id, .. }, SceneObjectKey::Subscene { id: found, .. }) => id == found,
+        (SceneObjectKey::Boundary { id, .. }, SceneObjectKey::Boundary { id: found, .. }) => id == found,
         (SceneObjectKey::Water { id, kind, terrain, .. }, SceneObjectKey::Water { id: found, kind: found_kind, terrain: source, .. }) =>
             id == found && kind == found_kind && terrain == source,
         (SceneObjectKey::Vegetation { id, terrain, output, .. }, SceneObjectKey::Vegetation { id: found, terrain: source, output: derived, .. }) =>
@@ -80,6 +81,7 @@ struct Pending {
     scene: Option<SceneId>,
     target: TreeTarget,
     viewport_ticket: Option<u64>,
+    activate: bool,
     projection: u64,
     cursor: usize,
     inner: Option<usize>,
@@ -97,7 +99,7 @@ pub(crate) struct TreeReveal {
 
 impl TreeReveal {
     fn request(&mut self, scene: Option<SceneId>, target: TreeTarget, viewport_ticket: Option<u64>) {
-        self.pending = Some(Pending { scene, target, viewport_ticket, projection: 0, cursor: 0, inner: None,
+        self.pending = Some(Pending { scene, target, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
             ancestors: Some(Ancestor::Start) });
         self.activation = None; // 新的正式选择取代尚未送达的旧定位。
     }
@@ -106,6 +108,20 @@ impl TreeReveal {
 
     pub(in crate::ui) fn find_object(&mut self, scene: SceneId, key: SceneObjectKey) {
         self.find(Some(scene), TreeTarget::Object(key));
+    }
+
+    /// 发起创建的对象已经取得选择，展开和滚动后无需再合成一次点击。
+    pub(crate) fn scroll_to_object(&mut self, scene: SceneId, key: SceneObjectKey) {
+        self.find_object(scene, key);
+        if let Some(pending) = self.pending.as_mut() { pending.activate = false; }
+    }
+
+    pub(crate) fn cancel_object(&mut self, scene: &SceneId, key: &SceneObjectKey) {
+        if self.object().is_some_and(|(active_scene, active_key)|
+            active_scene == scene && matches_object(key, active_key))
+        {
+            self.pending = None;
+        }
     }
 
     pub(super) fn search_click(&self) -> Option<Entity> { self.search_click }
@@ -345,7 +361,7 @@ fn finish(
     }
     let request = reveal.pending.take().expect("已核对当前定位");
     // 独立视口命中的网格也经原行选择发布属性，及时释放上一根骨骼的可写目标。
-    if request.viewport_ticket.is_none() || matches!(request.target, TreeTarget::Asset { .. }) {
+    if request.activate || matches!(request.target, TreeTarget::Asset { .. }) {
         reveal.activation = Some((entity, request.scene, request.target));
     }
 }

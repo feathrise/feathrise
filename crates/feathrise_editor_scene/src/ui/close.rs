@@ -15,7 +15,6 @@ use feathrise_scene_content::{SceneId, SceneTerrainKind}; // 只有可编辑GLB�
 
 use crate::authoring::{
     // 判断笔划与当前草稿，并读取实时地形完成证据。
-    BoundaryEditState,      // 活动控制点拖动必须先形成一次完整撤销和碰撞修订。
     EditorAuthoringSession, // 当前作者草稿及地形专用修订号。
     TerrainBrushStroke,     // 活动笔划必须先收口为完整撤销命令。
     WaterBrushStroke,       // 复合河水笔划必须先形成完整R8/GLB顶点撤销命令。
@@ -143,7 +142,6 @@ pub(crate) fn finish_scene_editor_close(
     water_stroke: Res<WaterBrushStroke>, // 普通河水笔划同时持有R8与GLB顶点局部差分。
     water_preview: Res<WaterPreviewState>, // 读取同一水域/地形修订的全层完成证据。
     water_handoff: Res<WaterFileHandoff>, // 同场景同水修订的保存后正式交接必须完整完成。
-    boundary_edit: Res<BoundaryEditState>, // 未松手控制点不能带着逐帧中间态退出。
     water_network_edit: Res<WaterNetworkEditState>, // 河流或瀑布拖点同样不能丢失松手事务。
     mut creation: ResMut<SceneCreationTask>, // 保持原关闭语义：取消尚未启动的保存后创建。
     mut deletion: ResMut<SceneDeletionTask>, // 关闭时取消未确认弹框，但已确认事务继续原子完成。
@@ -265,10 +263,6 @@ pub(crate) fn finish_scene_editor_close(
     if water_stroke.active {
         editor.status = "正在结束当前静水笔划；水面更新完成后自动关闭编辑器".to_owned(); // 静水笔刷不再自动修改河床。
         return; // apply_water_brush会先把R8与GLB顶点差分收进同一撤销命令。
-    }
-    if boundary_edit.dragging() {
-        editor.status = "请先松开正在拖动的区域边界控制点，再关闭编辑器".to_owned(); // 物理只在松手后重建一次。
-        return; // 保持F12和物理暂停，避免只更新画面点位。
     }
     if water_network_edit.dragging() {
         editor.status = "请先松开正在拖动的水网控制点，再关闭编辑器".to_owned();
@@ -427,7 +421,7 @@ mod tests {
         app.init_resource::<TerrainLiveApplyState>(); // 没有候选也不影响干净会话关闭。
         app.init_resource::<WaterPreviewState>(); // 空草稿没有联合水面关闭要求。
         app.init_resource::<WaterFileHandoff>(); // 没有保存后正式水域交接。
-        app.init_resource::<BoundaryEditState>(); // 空边界拖动状态不会阻止干净会话关闭。
+        app.init_resource::<crate::authoring::BoundaryEditState>(); // 空边界拖动状态不会阻止干净会话关闭。
         app.init_resource::<WaterNetworkEditState>(); // 空水网拖动状态不会阻止干净会话关闭。
         app.init_resource::<SceneCreationTask>(); // 保留正式关闭清理依赖。
         app.init_resource::<SceneDeletionTask>(); // 保留正式未确认删除清理依赖。
@@ -496,7 +490,7 @@ mod tests {
         app.init_resource::<TerrainLiveApplyState>(); // 文件交接尚未开始。
         app.init_resource::<WaterPreviewState>(); // 空草稿无需额外水面门。
         app.init_resource::<WaterFileHandoff>(); // 当前没有保存后正式水域交接。
-        app.init_resource::<BoundaryEditState>(); // 当前没有边界拖动。
+        app.init_resource::<crate::authoring::BoundaryEditState>(); // 当前没有边界拖动。
         app.init_resource::<WaterNetworkEditState>(); // 当前没有水网控制点拖动。
         app.init_resource::<SceneCreationTask>(); // 保留正式系统参数。
         app.init_resource::<SceneDeletionTask>(); // 保留正式系统参数。

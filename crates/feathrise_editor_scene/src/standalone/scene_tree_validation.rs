@@ -31,6 +31,8 @@ use feathrise_editor_ui::{EditorButtonClick, NumericInputCommitOutcome, NumericI
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}};
 
+#[path = "scene_tree_validation/air_wall.rs"]
+mod air_wall;
 #[path = "scene_tree_validation/creation.rs"]
 mod creation;
 #[path = "scene_tree_validation/chosen_glb.rs"]
@@ -78,6 +80,7 @@ struct StartupScreenshot(Task<Result<(), String>>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
     Open,
+    AirWall(air_wall::Step),
     Environment(environment::Step),
     Follow(follow::Step),
     CreateWindZone(creation::Stage),
@@ -164,6 +167,10 @@ fn wind_zone_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("wind-zone")
 }
 
+pub(super) fn air_wall_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("air-wall")
+}
+
 fn follow_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow")
 }
@@ -196,6 +203,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         return chosen_glb::reopened(world, paths.project_root(), &scene);
     }
     preflight(paths.project_root(), &scene).ok()?;
+    if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {
         return Some(json!({"reopened_environment": environment::reopened(world, &scene)?}));
     }
@@ -248,7 +256,7 @@ pub(super) fn advance(
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_)
-        | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
+        | Step::AirWall(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -262,7 +270,9 @@ pub(super) fn advance(
                 return Ok(None);
             }
             if open_scene_tree(world)? {
-                *step = if lights_only() {
+                *step = if air_wall_only() {
+                    Step::AirWall(air_wall::Step::SelectObject(0))
+                } else if lights_only() {
                     if !crate::authoring::local_lights::AVAILABLE { return Err("当前 SDK 不支持局部灯具验收".into()); }
                     Step::CreateLights(creation::begin_lights())
                 } else if rect_light_only() {
@@ -277,6 +287,11 @@ pub(super) fn advance(
                     Step::Follow(follow::begin(world, revision))
                 } else { Step::StartupTreeReady };
             }
+        }
+        Step::AirWall(mut action) => {
+            let proof = air_wall::advance(world, &mut action, cube, revision)?;
+            *step = Step::AirWall(action);
+            return Ok(proof.map(|walls| json!({"startup":{"air_walls":walls}})));
         }
         Step::Environment(mut current) => {
             let proof = environment::advance(world, &mut current)?;

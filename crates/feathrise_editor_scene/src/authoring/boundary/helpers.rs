@@ -1,4 +1,4 @@
-//! 区域边界编辑中的点位校验、命中半径和贴地显示纯函数。
+//! 区域边界编辑中的点位校验和贴地显示纯函数。
 
 use bevy::prelude::*; // Rect、UVec2、Vec2与Vec3。
 use feathrise_scene_content::{
@@ -8,28 +8,41 @@ use feathrise_scene_content::{
 
 use crate::authoring::resources::EditorSceneDraft; // 贴地显示读取当前GLB派生高度与清单解码参数。
 
-/// 所选路径不存在时失败关闭；没有显式选择才沿用主路径。
-pub(super) fn selected_path_index(
-    session: &crate::authoring::EditorAuthoringSession,
-) -> Option<usize> {
-    let draft = session.draft.as_ref()?;
-    let document = draft.boundaries.as_ref()?;
-    if let Some((map, id)) = session
-        .selected_boundary_path
-        .as_ref()
-        .filter(|(map, _)| *map == draft.scene_id)
-    {
-        let _ = map; // 完整场景身份已验证。
-        document.paths.iter().position(|path| path.id == *id) // 仅在编辑输入边沿解析稳定ID。
-    } else {
-        None // 未选择时不隐式修改第一面墙。
-    }
+use crate::resources::SceneEditorState;
+use crate::types::EditorTool;
+use crate::viewport::{LayerCandidateState, LayerTarget, modes::{ViewportMode, ViewportModeState}};
+
+/// 放置使用已有视口地面输入，已完成的墙通过公共对象和点边工具编辑。
+pub(crate) fn placing(editor: &SceneEditorState, mode: Option<&ViewportModeState>) -> bool {
+    editor.open && editor.tool == EditorTool::Boundary && mode.is_none_or(|mode| mode.mode == ViewportMode::Edit)
 }
 
-/// 控制点在当前视图中的选择半径，保持约十四像素可点击面积。
-pub(super) fn point_pick_radius(extent: f32, render_size: UVec2) -> f32 {
-    let pixels_y = render_size.y.max(1) as f32; // 防止尚未建立RTT时除零。
-    (extent / pixels_y * 14.0).clamp(0.5, 24.0) // 大场景全景不让一个点吞掉过大世界范围。
+/// 用正式选择的下标和稳定 ID 定位当前墙，属性呈现不搜索全场景。
+pub(crate) fn confirmed_path<'a>(
+    editor: &SceneEditorState,
+    session: &'a crate::authoring::EditorAuthoringSession,
+    selection: &LayerCandidateState,
+) -> Option<(usize, &'a feathrise_scene_content::SceneBoundaryPath)> {
+    let draft = session.draft.as_ref()?;
+    let (scene, id) = session.selected_boundary_path.as_ref()?;
+    if !editor.open || editor.scene_transition_in_progress
+        || scene != &draft.scene_id || editor.selected_scene_id.as_ref() != Some(scene)
+        || !matches!(selection.selected.as_ref(), Some(LayerTarget::Boundary(selected)) if selected == id)
+    {
+        return None;
+    }
+    let index = selection.selected_author_index?;
+    draft.boundaries.as_ref()?.paths.get(index).filter(|path| &path.id == id).map(|path| (index, path))
+}
+
+/// 数值框在切换选择或修订时解析稳定墙 ID。
+pub(super) fn selected_path_index(session: &crate::authoring::EditorAuthoringSession) -> Option<usize> {
+    let draft = session.draft.as_ref()?;
+    let (scene, id) = session.selected_boundary_path.as_ref()?;
+    if *scene != draft.scene_id {
+        return None;
+    }
+    draft.boundaries.as_ref()?.paths.iter().position(|path| path.id == *id)
 }
 
 /// 校验F12绘制中间态；允许零点或开放路径，但拒绝越界、退化和超预算数据。
@@ -93,35 +106,6 @@ pub(super) fn validate_edit_geometry(
     Ok(()) // 当前中间态可以继续绘制或拖动。
 }
 
-/// 插点命中只在Ctrl按下边沿扫描所选墙，返回线段投影位置和插入编号。
-pub(super) fn nearest_segment(
-    path: &feathrise_scene_content::SceneBoundaryPath,
-    world: Vec2,
-    radius: f32,
-) -> Option<(usize, [f32; 2])> {
-    let count = path.points.len(); // 开放末点没有下一段。
-    if count < 2 {
-        return None;
-    }
-    let segments = if path.closed { count } else { count - 1 }; // 闭环补上末段。
-    (0..segments)
-        .filter_map(|index| {
-            let start = Vec2::from_array(path.points[index]); // 当前段起点。
-            let end = Vec2::from_array(path.points[(index + 1) % count]); // 当前段终点。
-            let direction = end - start; // 投影到真实线段，不能改变已有墙轮廓。
-            let length = direction.length_squared();
-            if length < MIN_SCENE_BOUNDARY_SEGMENT_METERS.powi(2) {
-                return None;
-            }
-            let projected =
-                start + direction * ((world - start).dot(direction) / length).clamp(0.0, 1.0);
-            let distance = projected.distance_squared(world); // 平方距离避免逐段开方。
-            (distance <= radius * radius).then_some((index + 1, projected.to_array(), distance))
-        })
-        .min_by(|left, right| left.2.total_cmp(&right.2))
-        .map(|(index, point, _)| (index, point))
-}
-
 /// 单墙提交只检查该墙，不扫描整个场景的其他对象。
 pub(super) fn validate_path_geometry(
     path: &feathrise_scene_content::SceneBoundaryPath,
@@ -149,13 +133,6 @@ pub(super) fn display_point(draft: &EditorSceneDraft, point: [f32; 2]) -> Vec3 {
 mod tests {
     use super::*; // 回归验证缩放命中半径和开放中间态校验。
     use feathrise_scene_content::SceneBoundariesAsset; // 使用正式默认构造器建立夹具。
-
-    #[test] // 控制点选择半径应随视图缩放变化并保持明确上下限。
-    fn point_pick_radius_tracks_view_scale_with_fixed_limits() {
-        assert_eq!(point_pick_radius(10.0, UVec2::new(100, 100)), 1.4); // 十四像素对应一点四米。
-        assert_eq!(point_pick_radius(1.0, UVec2::new(10_000, 10_000)), 0.5); // 极近视图保持半米最小命中。
-        assert_eq!(point_pick_radius(10_000.0, UVec2::new(100, 100)), 24.0); // 极远视图不超过二十四米。
-    }
 
     #[test] // 重画后的空开放主路径必须允许继续落点但不能冒充正式闭合文件。
     fn edit_geometry_accepts_an_empty_open_path() {

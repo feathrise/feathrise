@@ -180,9 +180,19 @@ fn extrude_available(state: &MeshEditState) -> bool {
 fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
     if matches!(action, MeshEditAction::Toggle | MeshEditAction::Cancel | MeshEditAction::Confirm) { return true; }
     if matches!(action, MeshEditAction::SubdivisionCutsDelta(_) | MeshEditAction::SubdivisionCorner(_) | MeshEditAction::ToggleSubdivisionNgons) {
-        return state.subdivision_options().is_some();
+        return state.subdivision_options().is_some() && (!state.editing_wall() || matches!(action, MeshEditAction::SubdivisionCutsDelta(_)));
     }
     if !state.active() || state.moving() || state.boxing() { return false; }
+    if state.editing_wall() {
+        return match action {
+            MeshEditAction::Kind(MeshElementKind::Face)
+            | MeshEditAction::Extrude | MeshEditAction::Inset | MeshEditAction::Bevel
+            | MeshEditAction::LoopCut | MeshEditAction::Knife | MeshEditAction::Rotate
+            | MeshEditAction::Scale => false,
+            MeshEditAction::Subdivide => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
+            _ => true,
+        };
+    }
     match action {
         MeshEditAction::Extrude | MeshEditAction::Inset => extrude_available(state),
         MeshEditAction::Bevel => state.kind == MeshElementKind::Edge && state.selected_count() > 0,

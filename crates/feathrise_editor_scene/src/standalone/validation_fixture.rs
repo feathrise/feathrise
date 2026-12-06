@@ -615,6 +615,8 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
+                        } else if scene_tree::air_wall_only() {
+                            fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);
                         }

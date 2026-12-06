@@ -1,9 +1,9 @@
 //! 编辑元素、操作工具、固定选择位集与单次变换的冻结身份。
 
 use super::{mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::{SubdivisionCorner, SubdivisionOptions}};
-use crate::viewport::placement_move::MoveCamera;
+use crate::viewport::{modes::ViewportMode, placement_move::{MoveCamera, MoveHandle}};
 use bevy::prelude::*;
-use feathrise_scene_content::{SceneId, ScenePlacementRecord};
+use feathrise_scene_content::{SceneBoundaryPath, SceneId, ScenePlacementRecord};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl MeshElementKind {
 pub(crate) enum MeshEditAction {
     Toggle,
     Kind(MeshElementKind),
-    Tool(MeshEditTool),
+    Tool(ViewportMode),
     Move,
     Rotate,
     Scale,
@@ -61,21 +61,38 @@ pub(crate) enum MeshEditAction {
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
+/// 折线墙和摆放网格进入同一个点边会话，分别提交各自的作者记录。
+#[derive(Debug, Clone)]
+pub(super) enum EditRecord {
+    Placement(ScenePlacementRecord),
+    Wall(Arc<SceneBoundaryPath>),
+}
+
+impl EditRecord {
+    pub fn placement(&self) -> Option<&ScenePlacementRecord> {
+        match self { Self::Placement(record) => Some(record), Self::Wall(_) => None }
+    }
+
+    pub fn wall(&self) -> Option<&Arc<SceneBoundaryPath>> {
+        match self { Self::Wall(path) => Some(path), Self::Placement(_) => None }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct EditTarget {
     pub scene_id: SceneId,
     pub index: usize,
     pub author_revision: u64,
     pub structure_revision: u64,
-    pub record: ScenePlacementRecord,
+    pub record: EditRecord,
 }
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MoveConstraint;
 
 #[derive(Clone)]
 pub(super) struct ElementMove {
-    pub before: ScenePlacementRecord,
-    pub preview: ScenePlacementRecord,
+    pub before: EditRecord,
+    pub preview: EditRecord,
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
     pub origin: Vec3,
@@ -83,6 +100,7 @@ pub(super) struct ElementMove {
     pub camera: MoveCamera,
     pub viewport_size: Vec2,
     pub constraint: MoveConstraint,
+    pub handle: Option<MoveHandle>, // 捕获的共用手柄身份，包含平面约束。
     pub tool: MeshEditTool,
     pub topology: Option<TopologyOperation>,
     /// 手柄捕获到释放时提交；G/R/S及拓扑预览采用一次点击或Enter确认的模态操作。
@@ -94,6 +112,21 @@ pub(super) struct ElementMove {
     pub result_selection: Option<MeshSelection>,
     pub last_input: Option<(Vec2, bool, MoveConstraint)>,
     pub confirm_pending: bool,
+}
+
+impl ElementMove {
+    pub fn active_handle(&self) -> Option<MoveHandle> {
+        self.handle.filter(|handle| handle_constraint(*handle) == self.constraint)
+    }
+}
+
+pub(super) fn handle_constraint(handle: MoveHandle) -> MoveConstraint {
+    match handle {
+        MoveHandle::Axis(axis) | MoveHandle::AxisScale(axis) =>
+            [MoveConstraint::X, MoveConstraint::Y, MoveConstraint::Z][axis.index()],
+        MoveHandle::AnimationRotation(constraint) => constraint,
+        _ => MoveConstraint::View,
+    }
 }
 
 /// 拓扑操作与原变换共享冻结记录和一次提交；拖动期间绝不把半成品写入作者场景。

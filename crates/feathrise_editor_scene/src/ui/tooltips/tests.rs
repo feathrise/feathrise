@@ -194,23 +194,33 @@ fn mesh_edit_tooltips_describe_element_tools_and_their_own_shortcuts() {
         (ViewportMode::Move, "移动所选元素 · G"),
         (ViewportMode::Rotate, "旋转所选元素 · R"),
         (ViewportMode::Scale, "缩放所选元素 · S"),
+        (ViewportMode::Transform, "变换"),
     ] {
         let copy = tooltip_copy(TooltipAction::ViewportMode(mode), true);
         assert_eq!(tooltip_title(&copy, &settings, locale), title);
         assert!(copy.shortcut.is_none(), "元素工具不能回显对象变换的 W/E/R 配置");
         assert!(!copy.description.contains("所选对象"));
-        if matches!(mode, ViewportMode::Rotate | ViewportMode::Scale) {
-            assert!(copy.description.contains("所选元素中心"));
-            assert!(copy.description.contains("单点"));
-            assert!(copy.description.contains("XYZ 约束"));
-            assert!(copy.description.contains("不改变位置"));
+        match mode {
+            ViewportMode::Rotate => {
+                assert!(copy.description.contains("所选元素中心"));
+                assert!(copy.description.contains("XYZ 约束"));
+            }
+            ViewportMode::Scale => {
+                assert!(copy.description.contains("所选边或面的中心"));
+                assert!(copy.description.contains("XYZ 约束"));
+            }
+            ViewportMode::Transform => {
+                assert!(copy.description.contains("平面用于移动"));
+                assert!(copy.description.contains("缩放边或面"));
+            }
+            _ => {}
         }
     }
 }
 
 #[test]
 fn scale_tooltip_changes_with_edit_mode_and_keeps_element_key_independent_of_object_binding() {
-    use crate::authoring::mesh_edit::MeshEditState;
+    use crate::authoring::mesh_edit::{MeshEditState, MeshElementKind};
     use crate::viewport::modes::ViewportMode;
     let (mut app, _, target) = app();
     app.world_mut().get_mut::<EditorTooltipTarget>(target).unwrap().0 =
@@ -221,10 +231,11 @@ fn scale_tooltip_changes_with_edit_mode_and_keeps_element_key_independent_of_obj
 
     let mut mesh_edit = MeshEditState::default();
     mesh_edit.activate_for_test();
+    mesh_edit.kind = MeshElementKind::Edge;
     app.insert_resource(mesh_edit);
     advance(&mut app, 0);
     assert_eq!(text(&mut app, TooltipText::Title), "缩放所选元素 · S");
-    assert!(text(&mut app, TooltipText::Description).contains("单点围绕自身中心缩放不改变位置"));
+    assert!(text(&mut app, TooltipText::Description).contains("围绕所选边或面的中心缩放"));
 
     // 同一悬停按钮无需移开鼠标；对象快捷键重绑也不能覆盖元素缩放的固定 S。
     let mut modifiers = ButtonInput::default();

@@ -21,7 +21,7 @@ fn selection(app: &mut App, node: Entity, kind: MeshElementKind, selected: u128)
 fn preview(app: &App) -> ScenePlacementRecord {
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().expect("正式动作应进入预览");
     assert!(movement.valid,"{}",app.world().resource::<SceneEditorState>().status);
-    movement.preview.clone()
+    movement.preview.placement().unwrap().clone()
 }
 
 fn assert_one_commit(app: &App, before: &ScenePlacementRecord, after: &ScenePlacementRecord) {
@@ -36,7 +36,8 @@ fn assert_one_commit(app: &App, before: &ScenePlacementRecord, after: &ScenePlac
 #[test]
 fn modal_s_scales_only_selected_shared_points_and_cancel_then_commit_has_one_history() {
     let (mut app,_,node) = ortho_app(); enter(&mut app,node);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (0b11001100).into();
+    let face = (0..6).find(|&i| element_vertices(MeshElementKind::Face, i) == 0b11001100).unwrap();
+    selection(&mut app, node, MeshElementKind::Face, 1 << face);
     let before = current(&app).clone(); let old = world_vertices(&before).unwrap();
     let pivot = selection_center(&old,&0b11001100.into()).unwrap(); let camera = fixture::camera(&app);
     let start = camera.project(pivot+Vec3::X*0.7).unwrap(); let end = camera.project(pivot+Vec3::X*0.85).unwrap();
@@ -55,15 +56,24 @@ fn modal_s_scales_only_selected_shared_points_and_cancel_then_commit_has_one_his
 }
 
 #[test]
-fn scaling_one_shared_point_is_noop_and_keeps_recipe_revision_and_redo() {
+fn point_mode_rejects_scale_tool_and_shortcut_without_history() {
     let (mut app,_,node) = ortho_app(); enter(&mut app,node);
-    app.world_mut().resource_mut::<MeshEditState>().selected = (1<<7).into();
+    request(&mut app, MeshEditAction::SelectAll);
+    fixture::step(&mut app, node, Vec2::ZERO);
     let before = current(&app).clone(); let revision = app.world().resource::<EditorAuthoringSession>().revision;
     app.world_mut().resource_mut::<EditorAuthoringSession>().redo.push(EditorCommand::PlacementChanged {record_index:0,before:before.clone(),after:before.clone()});
     let origin = world_vertices(&before).unwrap()[7]; let camera = fixture::camera(&app);
     let start = camera.project(origin+Vec3::X*0.5).unwrap(); let end = camera.project(origin+Vec3::X*0.8).unwrap();
-    request(&mut app,MeshEditAction::Scale); fixture::step(&mut app,node,start); fixture::step(&mut app,node,end);
-    assert_eq!(preview(&app),before); request(&mut app,MeshEditAction::Confirm); fixture::step(&mut app,node,end);
+    use crate::viewport::modes::ViewportMode;
+    for action in [MeshEditAction::Tool(ViewportMode::Scale), MeshEditAction::Scale] {
+        request(&mut app, action);
+        fixture::step(&mut app, node, start);
+        assert!(!app.world().resource::<MeshEditState>().moving());
+        assert_eq!(app.world().resource::<MeshEditState>().tool, ViewportMode::Select);
+    }
+    press(&mut app, KeyCode::KeyS);
+    fixture::step(&mut app, node, end);
+    assert!(!app.world().resource::<MeshEditState>().moving());
     assert_eq!(current(&app),&before); let session = app.world().resource::<EditorAuthoringSession>();
     assert_eq!(session.revision,revision); assert!(session.undo.is_empty()); assert_eq!(session.redo.len(),1);
     assert!(matches!(current(&app).asset_target,ScenePlacementAssetTarget::Cuboid{..}));

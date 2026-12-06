@@ -24,6 +24,7 @@ pub(in crate::ui) enum LayerList {
     Water,
     Vegetation,
     Surface,
+    Boundary,
     DomainLayers,
     DomainObjects,
 }
@@ -34,6 +35,7 @@ pub(crate) enum AuthorLayerCategory {
     Water,
     Vegetation,
     Surface,
+    Boundary,
 }
 
 impl AuthorLayerCategory {
@@ -42,6 +44,7 @@ impl AuthorLayerCategory {
             Self::Water => "水域",
             Self::Vegetation => "植被图层",
             Self::Surface => "地表作者层",
+            Self::Boundary => "空气墙",
         }
     }
 
@@ -50,13 +53,14 @@ impl AuthorLayerCategory {
             Self::Water => "icons/editor/tree_water.png",
             Self::Vegetation => "icons/editor/tree_leaf.png",
             Self::Surface => "icons/editor/tree_image.png",
+            Self::Boundary => "icons/editor/tree_object.png",
         }
     }
 }
 
 impl LayerList {
-    pub(in crate::ui) const ALL: [Self; 5] = [
-        Self::Water, Self::Vegetation, Self::Surface, Self::DomainLayers, Self::DomainObjects,
+    pub(in crate::ui) const ALL: [Self; 6] = [
+        Self::Water, Self::Vegetation, Self::Surface, Self::Boundary, Self::DomainLayers, Self::DomainObjects,
     ];
 
     pub(super) fn author_category(self) -> Option<AuthorLayerCategory> {
@@ -64,6 +68,7 @@ impl LayerList {
             Self::Water => Some(AuthorLayerCategory::Water),
             Self::Vegetation => Some(AuthorLayerCategory::Vegetation),
             Self::Surface => Some(AuthorLayerCategory::Surface),
+            Self::Boundary => Some(AuthorLayerCategory::Boundary),
             _ => None,
         }
     }
@@ -73,6 +78,7 @@ impl LayerList {
             Self::Water => AuthorLayerCategory::Water.label(),
             Self::Vegetation => AuthorLayerCategory::Vegetation.label(),
             Self::Surface => AuthorLayerCategory::Surface.label(),
+            Self::Boundary => AuthorLayerCategory::Boundary.label(),
             Self::DomainLayers => domain.and_then(|state| state.snapshot.as_ref()).map_or("", |snapshot| snapshot.layer_label),
             Self::DomainObjects => domain.and_then(|state| state.snapshot.as_ref()).map_or("", |snapshot| snapshot.object_label),
         }
@@ -83,6 +89,7 @@ impl LayerList {
             Self::Water => inventory.count(AuthorLayerCategory::Water),
             Self::Vegetation => inventory.count(AuthorLayerCategory::Vegetation),
             Self::Surface => inventory.count(AuthorLayerCategory::Surface),
+            Self::Boundary => draft.boundaries.as_ref().map_or(0, |doc| doc.paths.len()),
             Self::DomainLayers => domain.and_then(|state| state.snapshot_for(draft)).map_or(0, |snapshot| snapshot.layer_count),
             Self::DomainObjects => domain.and_then(|state| state.snapshot_for(draft)).map_or(0, |snapshot| snapshot.object_count),
         }

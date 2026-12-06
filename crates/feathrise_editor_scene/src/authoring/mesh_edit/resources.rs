@@ -1,6 +1,7 @@
 //! 编辑模式唯一状态，UI 和快捷键均发布同一种请求。
 
 use super::{jobs::MeshEditJobs, mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::SubdivisionOptions, types::*};
+use crate::viewport::{modes::ViewportMode, placement_move::{MoveHandle, TransformHandles}};
 use bevy::prelude::*;
 use std::sync::Arc;
 
@@ -12,14 +13,14 @@ pub(crate) struct MeshEditState {
     pub(crate) embedded_committed: bool,
     pub(crate) request: Option<MeshEditAction>,
     pub(crate) kind: MeshElementKind,
-    pub(crate) tool: MeshEditTool,
+    pub(crate) tool: ViewportMode,
     pub(super) target: Option<EditTarget>,
     pub(super) selected: MeshSelection,
     pub(super) world_mesh: Option<Arc<WorldMesh>>,
     pub(super) jobs: MeshEditJobs,
     pub(super) pivot: Option<(MeshElementKind, MeshSelection, Option<Vec3>)>,
     pub(super) hover: Option<usize>,
-    pub(super) handle_hover: Option<MoveConstraint>,
+    pub(super) handle_hover: Option<MoveHandle>,
     pub(super) movement: Option<ElementMove>,
     pub(super) box_selection: Option<BoxSelection>,
     pub(super) release_capture: bool,
@@ -33,6 +34,37 @@ impl MeshEditState {
     pub(crate) fn active(&self) -> bool {
         self.target.is_some()
     }
+    pub(crate) fn editing_wall(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target.record.wall().is_some())
+    }
+
+    pub(crate) fn supports_tool(&self, mode: ViewportMode) -> bool {
+        match mode {
+            ViewportMode::Scale => !self.editing_wall() && self.kind != MeshElementKind::Vertex,
+            ViewportMode::Rotate => !self.editing_wall(),
+            ViewportMode::Edit => false,
+            _ => true,
+        }
+    }
+
+    pub(super) fn transform_handles(&self) -> TransformHandles {
+        TransformHandles {
+            mode: self.tool,
+            rotate: self.supports_tool(ViewportMode::Rotate)
+                && (self.kind != MeshElementKind::Vertex || self.selected_count() > 1),
+            scale: self.supports_tool(ViewportMode::Scale),
+        }
+    }
+
+    pub(crate) fn wall_preview(&self, index: usize, id: &str, revision: u64)
+        -> Option<&feathrise_scene_content::SceneBoundaryPath> {
+        let target = self.target.as_ref()?;
+        if target.index != index || target.author_revision != revision || target.record.wall()?.id != id {
+            return None;
+        }
+        self.movement.as_ref()?.preview.wall().map(AsRef::as_ref)
+    }
+
     pub(crate) fn owns_mouse(&self) -> bool {
         self.active() || self.release_capture
     }
@@ -77,7 +109,7 @@ impl MeshEditState {
     ) -> Option<(SubdivisionOptions, &feathrise_scene_content::ScenePlacementRecord, bool)> {
         let options = self.subdivision_options()?;
         let movement = self.movement.as_ref()?;
-        Some((options, &movement.preview, movement.valid))
+        Some((options, movement.preview.placement()?, movement.valid))
     }
 
     #[cfg(any(test, feature = "validation"))]
@@ -99,7 +131,7 @@ impl MeshEditState {
             index: 0,
             author_revision: 0,
             structure_revision: 0,
-            record,
+            record: EditRecord::Placement(record),
         });
         self.selected = self.kind.all();
     }

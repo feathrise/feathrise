@@ -61,7 +61,7 @@ impl MoveCamera {
         self.pick_move_planes(origin, normalized, building, &[MovePlane::Xz])
     }
 
-    pub(super) fn pick_mesh_move(self, origin: Vec3, normalized: Vec2, building: bool) -> Option<MoveHandle> {
+    pub(crate) fn pick_mesh_move(self, origin: Vec3, normalized: Vec2, building: bool) -> Option<MoveHandle> {
         let planes = if building { &MovePlane::ALL[..1] } else { &MovePlane::ALL };
         self.pick_move_planes(origin, normalized, building, planes)
     }
@@ -97,6 +97,31 @@ pub(super) fn move_plane_corners(origin: Vec3, length: f32, plane: MovePlane) ->
 }
 
 /// 平面冻结在按下的模型根，交点差只传给两个允许轴。
+/// 普通对象的起拖与采样共用投影、两像素容差和坐标吸附。对象类型只解释采样结果。
+pub(crate) struct MoveSample {
+    pub point: Vec3,
+    pub moved: bool,
+}
+
+impl MoveSample {
+    pub fn new(camera: MoveCamera, origin: Vec3, handle: MoveHandle, start: Vec2, cursor: Vec2) -> Option<Self> {
+        Some(Self {
+            point: handle_point(camera.ray(cursor)?, origin, handle)?,
+            moved: ((cursor - start) * camera.size * camera.inverse_scale).length_squared() > 4.0,
+        })
+    }
+
+    pub fn translation(&self, origin: Vec3, start_point: Vec3, handle: MoveHandle,
+        snap: feathrise_editor_core::EditorTranslationSnap) -> Option<Vec3> {
+        if self.moved && handle.mode() == crate::viewport::modes::ViewportMode::Move {
+            handle_translation_mode(origin, self.point - start_point, handle,
+                if snap.active() { snap.step() } else { 0.0 }, snap.mode)
+        } else {
+            Some(origin)
+        }
+    }
+}
+
 pub(crate) fn handle_point(ray: Ray3d, origin: Vec3, handle: MoveHandle) -> Option<Vec3> {
     match handle {
         MoveHandle::Axis(axis) => gizmo::point_on_axis(ray, origin, axis),

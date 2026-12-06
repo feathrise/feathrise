@@ -648,10 +648,6 @@ pub enum EditorAction {
     VegetationNextGroup,
     VegetationCycleGroupMode,
     VegetationCycleMergeMode,
-    ToolBoundary,
-    BoundaryRedraw,
-    BoundaryRemoveLastPoint,
-    BoundaryClose,
 }
 
 /// 水网面板提交给作者域的一帧动作；选择与修改都在同一有序入口消费。

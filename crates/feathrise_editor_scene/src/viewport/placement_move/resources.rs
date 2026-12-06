@@ -13,12 +13,13 @@ pub(crate) struct PlacementMoveState {
     pub(super) owns_mouse: bool,
     pub(super) source_drag: Option<super::source_node::SourceNodeDrag>,
     pub(super) source_display: Option<super::source_node::SourceNodeDisplay>,
+    pub(super) wall: super::wall::WallMoveState,
 }
 
 impl PlacementMoveState {
     #[cfg(feature = "validation")]
     pub(crate) fn active_or_hovered_handle(&self) -> Option<MoveHandle> {
-        self.drag.as_ref().map(|drag| drag.handle).or(self.hover)
+        self.drag.as_ref().map(|drag| drag.handle).or(self.wall.active_handle()).or(self.hover)
     }
 
     /// 右栏仅借用本笔光学属性预览；已保存记录与历史在释放前不变。
@@ -51,14 +52,20 @@ impl PlacementMoveState {
 
     pub(crate) fn exit_pending(&self) -> bool {
         self.group.is_some() || self.group_task.is_some() || self.drag.is_some() || self.pending_building.is_some()
-            || self.source_drag.is_some()
+            || self.source_drag.is_some() || self.wall.dragging()
     }
 
     pub(crate) fn grid_reference(&self, control: bool) -> Option<(Vec3, Vec3, feathrise_editor_core::EditorTranslationSnap)> {
         if let Some(group) = &self.group { return Some((group.origin, group.origin + group.delta, group.snapping.translation_snap(control, group.origin.to_array()))); }
+        if let Some(grid) = self.wall.grid_reference(control) { return Some(grid); }
         let drag = self.drag.as_ref().or_else(|| self.pending_building.as_ref().map(|pending| &pending.drag))?;
         (!matches!(drag.handle, MoveHandle::Light(_))).then(|| (drag.world_origin, drag.preview_world_position(), drag.translation_snap()))
     }
+    pub(crate) fn boundary_preview(&self, index: usize, path: &feathrise_scene_content::SceneBoundaryPath,
+        revision: u64) -> Option<crate::authoring::boundary::BoundaryPose> {
+        self.wall.preview(index, path, revision)
+    }
+
     pub(crate) fn multi_transform_active(&self) -> bool { self.group.is_some() }
     pub(crate) fn group_delta(&self) -> Vec3 { self.group.as_ref().map_or(Vec3::ZERO, |group| group.delta) }
     pub(crate) fn group_position(&self, position: Vec3) -> Vec3 {
@@ -78,7 +85,7 @@ impl PlacementMoveState {
     }
 
     pub(super) fn release_when_quiet(&mut self, mouse: &ButtonInput<MouseButton>) {
-        if self.drag.is_none() && self.group.is_none() && self.source_drag.is_none()
+        if self.drag.is_none() && self.group.is_none() && self.source_drag.is_none() && !self.wall.dragging()
             && !mouse.any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])
             && ![MouseButton::Left, MouseButton::Right, MouseButton::Middle]
                 .into_iter()

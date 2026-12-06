@@ -41,7 +41,6 @@ pub fn exit_blocker(world: &World) -> Option<String> {
         || any::<authoring::SurfaceBrushStroke>(world, |state| state.active)
         || any::<authoring::VegetationBrushStroke>(world, |state| state.active)
         || any::<authoring::WaterBrushStroke>(world, |state| state.active)
-        || any::<authoring::BoundaryEditState>(world, |state| state.dragging())
         || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
         || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
         || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.moving())

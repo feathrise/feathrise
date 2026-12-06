@@ -59,7 +59,7 @@ pub(super) fn scale_values(
     Some(result)
 }
 
-pub(super) fn scale_drag_factor(camera: MoveCamera, origin: Vec3, basis: Mat3, start: Vec2, cursor: Vec2,
+pub(crate) fn scale_drag_factor(camera: MoveCamera, origin: Vec3, basis: Mat3, start: Vec2, cursor: Vec2,
     handle: MoveHandle, step: f32, bounds: (f32, f32)) -> Option<f32> {
     let target = match handle {
         MoveHandle::UniformScale => ScaleTarget::Uniform,

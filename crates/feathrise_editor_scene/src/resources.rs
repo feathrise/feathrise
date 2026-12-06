@@ -564,12 +564,6 @@ pub struct SceneEditorState {
     pub(crate) water_level_from_cursor_requested: Option<WaterLevelInputTarget>,
     /// 天空盒按钮的一帧请求；作者系统消费后统一校验、登记撤销并刷新离屏预览。
     pub(crate) environment_action_requested: Option<EnvironmentEditAction>,
-    /// “重画边界”按钮的一帧请求。
-    pub(crate) boundary_redraw_requested: bool,
-    /// “删除末点”按钮的一帧请求。
-    pub(crate) boundary_remove_last_requested: bool,
-    /// “闭合边界”按钮的一帧请求。
-    pub(crate) boundary_close_requested: bool,
     /// 新放置传送点当前引用的目标。
     pub(crate) portal_target: Option<ScenePortalTarget>,
     /// 当前场景传送点列表选中的稳定ID；只用于作者检查现有源点。
@@ -666,9 +660,6 @@ impl Default for SceneEditorState {
             water_level_set_requested: None,
             water_level_from_cursor_requested: None,
             environment_action_requested: None,
-            boundary_redraw_requested: false,
-            boundary_remove_last_requested: false,
-            boundary_close_requested: false,
             portal_target: None,
             selected_current_portal_id: None,
             portal_name_edit: PortalNameEditState::default(), // 未选择源点时不持有名称输入身份。

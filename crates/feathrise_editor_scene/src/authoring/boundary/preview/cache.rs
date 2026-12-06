@@ -17,14 +17,12 @@ struct Identity {
     radius: f32,
     selected: Option<usize>,
     ground: Option<([u64; 7], Option<u64>)>, // 基础高度内容及局部页到达身份；相机显示LOD不改写同一端点Y。
-    drag: Option<(usize, usize, [u32; 2])>, // 原Arc文档尚未提交的一个点，worker只覆盖这个固定位置。
 }
 
 struct Output {
     identity: Identity,
     paths: BTreeMap<usize, Vec<usize>>,
-    points: Vec<usize>,
-    heights: Arc<BTreeMap<[u32; 2], Vec3>>, // 同源完成点由worker复用；最多现有4096段三条轮廓端点及256控制点。
+    heights: Arc<BTreeMap<[u32; 2], Vec3>>, // 同源完成点由worker复用；最多现有4096段三条轮廓端点。
 }
 
 #[derive(Default)]
@@ -57,7 +55,6 @@ impl PreviewCache {
         radius: f32,
         selected: Option<usize>,
         ground: Option<&ClipmapGroundSnapshot>,
-        drag: Option<(usize, usize, [f32; 2])>,
     ) {
         let identity = Identity {
             epoch: self.epoch,
@@ -72,7 +69,6 @@ impl PreviewCache {
                     ground.authoritative_page_revision(),
                 )
             }),
-            drag: drag.map(|(path, point, value)| (path, point, value.map(f32::to_bits))),
         };
         self.desired = Some(identity.clone());
         if let Some(output) = self.task.as_mut().and_then(check_ready) {
@@ -134,13 +130,6 @@ impl PreviewCache {
         self.installed.iter().flat_map(|output| output.paths.iter())
     }
 
-    pub(super) fn points(&self, path: usize) -> &[usize] {
-        self.installed
-            .as_ref()
-            .filter(|output| output.identity.selected == Some(path))
-            .map_or(&[], |output| output.points.as_slice())
-    }
-
     pub(super) fn display_point(&self, point: [f32; 2]) -> Option<Vec3> {
         let desired = self.desired.as_ref()?;
         self.installed
@@ -151,21 +140,6 @@ impl PreviewCache {
             })
             .and_then(|output| output.heights.get(&point.map(f32::to_bits)).copied())
     } // 同内容已有点不随页到达闪烁；内容换代立即隐藏，缺页端点等待后台补齐。
-}
-
-fn point(
-    document: &SceneBoundariesAsset,
-    identity: &Identity,
-    path: usize,
-    index: usize,
-) -> [f32; 2] {
-    if let Some((drag_path, drag_point, value)) = identity.drag
-        && drag_path == path
-        && drag_point == index
-    {
-        return value.map(f32::from_bits);
-    }
-    document.paths[path].points[index]
 }
 
 /// 所选墙优先；所有端点派生在现有worker中完成，不在Gizmos提交帧扫描高度页。
@@ -192,22 +166,9 @@ fn sample_heights(
             continue;
         };
         let path = &document.paths[index];
-        if output.identity.selected == Some(index) {
-            for &point_index in &output.points {
-                let point = point(document, &output.identity, index, point_index);
-                if let Some(value) = sample(point) {
-                    heights.insert(point.map(f32::to_bits), value);
-                }
-            } // 当前墙的可点击控制点先于厚度轮廓请求，避免轮廓端点挤占起拖需求。
-        }
         for &segment in segments {
-            let start = point(document, &output.identity, index, segment);
-            let end = point(
-                document,
-                &output.identity,
-                index,
-                (segment + 1) % path.points.len(),
-            );
+            let start = path.points[segment];
+            let end = path.points[(segment + 1) % path.points.len()];
             let Some(lines) = feathrise_scene_content::boundary_footprint_lines(start, end, path.thickness)
             else {
                 continue;
@@ -230,7 +191,6 @@ fn build(document: &SceneBoundariesAsset, identity: Identity) -> Output {
     let mut output = Output {
         identity,
         paths: BTreeMap::new(),
-        points: vec![],
         heights: Arc::new(BTreeMap::new()),
     };
     let view = Rect::from_center_size(
@@ -252,13 +212,8 @@ fn build(document: &SceneBoundariesAsset, identity: Identity) -> Output {
             if budget == 0 {
                 break;
             }
-            let a = Vec2::from_array(point(document, &output.identity, index, segment));
-            let b = Vec2::from_array(point(
-                document,
-                &output.identity,
-                index,
-                (segment + 1) % len,
-            ));
+            let a = Vec2::from_array(path.points[segment]);
+            let b = Vec2::from_array(path.points[(segment + 1) % len]);
             let bounds = Rect::from_corners(
                 a.min(b) - Vec2::splat(path.thickness),
                 a.max(b) + Vec2::splat(path.thickness),
@@ -272,32 +227,6 @@ fn build(document: &SceneBoundariesAsset, identity: Identity) -> Output {
         if budget == 0 {
             break;
         }
-    }
-    if let Some(path) = selected
-        .and_then(|index| document.paths.get(index))
-        .filter(|path| path.visible)
-    {
-        output
-            .paths
-            .entry(selected.expect("所选路径存在"))
-            .or_default(); // 单点/空开放新墙仍能显示控制点。
-        let mut points: Vec<_> = path
-            .points
-            .iter()
-            .enumerate()
-            .filter_map(|(index, _)| {
-                let point =
-                    Vec2::from_array(point(document, &output.identity, selected.unwrap(), index));
-                view.contains(point)
-                    .then_some((index, point.distance_squared(output.identity.center)))
-            })
-            .collect();
-        points.sort_unstable_by(|a, b| a.1.total_cmp(&b.1)); // 控制点优先当前观察中心，不永久只显示前256个。
-        output.points = points
-            .into_iter()
-            .take(256)
-            .map(|(index, _)| index)
-            .collect();
     }
     output
 }
@@ -320,26 +249,19 @@ mod tests {
             radius: 50.,
             selected: Some(0),
             ground: Some(([1; 7], Some(1))),
-            drag: None,
         };
         (doc, identity)
     }
 
     #[test]
-    fn clipmap_boundary_preview_uses_base_height_for_control_points_and_all_width_endpoints() {
-        let (doc, mut identity) = terrain_document();
-        identity.drag = Some((0, 0, [3., 4.].map(f32::to_bits)));
+    fn clipmap_boundary_preview_uses_base_height_for_width_endpoints() {
+        let (doc, identity) = terrain_document();
         let mut output = build(&doc, identity);
         sample_heights(&doc, &mut output, None, |[x, z]| {
             Some(Vec3::new(x, x * 2. + z + 0.35, z))
         });
-        assert_eq!(
-            output.heights.get(&[3., 4.].map(f32::to_bits)),
-            Some(&Vec3::new(3., 10.35, 4.))
-        );
-        assert!(!output.heights.contains_key(&[2., 2.].map(f32::to_bits))); // Arc原点被未提交拖点覆盖。
         let lines =
-            feathrise_scene_content::boundary_footprint_lines([3., 4.], [8., 2.], doc.paths[0].thickness)
+            feathrise_scene_content::boundary_footprint_lines([2., 2.], [8., 2.], doc.paths[0].thickness)
                 .unwrap();
         for (start, end) in lines {
             for [x, z] in [start, end] {
@@ -384,7 +306,7 @@ mod tests {
         assert_eq!(cache.display_point([2., 2.]), None);
     }
     #[test]
-    fn preview_budget_prioritizes_selected_wall_and_keeps_single_point_editable() {
+    fn preview_budget_prioritizes_selected_wall() {
         let map = SceneId::parse("MAP-wall-preview").unwrap();
         let mut document = SceneBoundariesAsset::rectangular_default(
             &map,
@@ -398,7 +320,7 @@ mod tests {
         document.paths[0].points = (0..9000).map(|index| [index as f32, 0.0]).collect();
         let mut selected = document.paths[0].clone();
         selected.id = "selected".to_owned();
-        selected.points = vec![[1.0, 1.0]];
+        selected.points = vec![[1.0, 1.0], [2.0, 2.0]];
         document.paths.push(selected);
         let identity = Identity {
             epoch: 0,
@@ -408,11 +330,9 @@ mod tests {
             radius: 20_000.0,
             selected: Some(1),
             ground: None,
-            drag: None,
         };
         let output = build(&document, identity.clone());
         assert!(output.paths.contains_key(&1)); // 尚未形成线段的新墙仍显示白色点。
-        assert_eq!(output.points, vec![0]);
         assert_eq!(output.paths.values().map(Vec::len).sum::<usize>(), 4096);
         document.paths[0].visible = false;
         let output = build(&document, identity);

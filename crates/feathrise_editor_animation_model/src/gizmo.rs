@@ -520,6 +520,23 @@ fn segment_distance(point: Vec2, a: Vec2, b: Vec2) -> f32 {
     point.distance(a + edge * ((point - a).dot(edge) / edge.length_squared()).clamp(0.0, 1.0))
 }
 
+/// 水平轮廓等编辑对象可以在同一套命中计算中排除不可移动的轴。
+pub fn pick_move_handle(
+    camera: GizmoCamera,
+    origin: Vec3,
+    cursor: Vec2,
+    axis_enabled: impl Fn(MoveAxis) -> bool,
+) -> Option<MoveConstraint> {
+    if !cursor.is_finite() {
+        return None;
+    }
+    let center = camera.project(origin)?;
+    if ((cursor - center) * (camera.size * camera.inverse_scale)).abs().max_element() <= 7.0 {
+        return Some(MoveConstraint::View);
+    }
+    pick_move_axis(camera, origin, cursor, axis_enabled).map(constraint)
+}
+
 pub fn pick_transform_handle(
     tool: MeshEditTool,
     camera: GizmoCamera,
@@ -529,18 +546,11 @@ pub fn pick_transform_handle(
     if !cursor.is_finite() {
         return None;
     }
-    let logical = camera.size * camera.inverse_scale;
-    let point = cursor * logical;
     match tool {
         MeshEditTool::Select => None,
-        MeshEditTool::Move => {
-            let center = camera.project(origin)? * logical;
-            if (point - center).abs().max_element() <= 7.0 {
-                return Some(MoveConstraint::View);
-            }
-            pick_move_axis(camera, origin, cursor, |_| true).map(constraint)
-        }
+        MeshEditTool::Move => pick_move_handle(camera, origin, cursor, |_| true),
         MeshEditTool::Rotate => {
+            let point = cursor * (camera.size * camera.inverse_scale);
             let center = camera.logical_point(origin)?;
             rotation_rings(camera, origin).into_iter().flatten()
                 .filter_map(|ring| Some((ring.constraint, ring.hit_distance(point, center)?)))

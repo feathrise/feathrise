@@ -24,6 +24,7 @@ pub(crate) fn tree_key(selection: &ViewportTreeSelection) -> Option<SceneObjectK
         LayerTarget::Surface(id) => SceneObjectKey::Surface {
             index, id: id.clone(), terrain: selection.terrain.clone(), cold: None,
         },
+        LayerTarget::Boundary(id) => SceneObjectKey::Boundary { index, id: id.clone() },
         LayerTarget::Domain(id) => SceneObjectKey::Domain {
             // 导航仅核对角色层身份，不携带菜单执行动作的授权。
             kind: DomainItemKind::Layer, index, id: id.clone(), hash: String::new(), actions: 0, copy_locked: false,
@@ -51,6 +52,7 @@ pub(super) fn layer_row(
         SceneObjectKey::Surface { index, terrain, .. } => {
             inventory.flat_index(AuthorLayerCategory::Surface, terrain.as_ref(), *index).map(|row| (LayerList::Surface, row))
         }
+        SceneObjectKey::Boundary { index, .. } => Some((LayerList::Boundary, *index)),
         SceneObjectKey::Domain { kind, index, .. } => Some((match kind {
             DomainItemKind::Layer => LayerList::DomainLayers,
             DomainItemKind::Object => LayerList::DomainObjects,

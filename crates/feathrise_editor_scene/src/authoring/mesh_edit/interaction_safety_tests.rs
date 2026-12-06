@@ -217,7 +217,7 @@ fn topology_preview_draws_candidate_contour_without_reinterpreting_old_edge_indi
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
     assert!(movement.valid);
-    let mesh = world_mesh(&movement.preview).unwrap();
+    let mesh = world_mesh(movement.preview.placement().unwrap()).unwrap();
     assert_eq!(mesh.faces().len(), 10);
     assert_eq!(
         super::super::render::display_selection(state, &mesh),
@@ -253,7 +253,7 @@ fn toolbar_subdivide_previews_immediately_and_confirms_without_entering_viewport
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
     assert!(movement.valid, "无参数细分在按钮请求当帧就应有可确认候选");
-    let candidate = movement.preview.clone();
+    let candidate = movement.preview.placement().unwrap().clone();
     assert_eq!(
         candidate
             .asset_target
@@ -383,6 +383,8 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
         .as_ref()
         .unwrap()
         .preview
+        .placement()
+        .unwrap()
         .clone();
     request(&mut app, MeshEditAction::Confirm);
     fixture::step(&mut app, node, end);
@@ -435,7 +437,7 @@ fn extrusion_new_element_selection_move_and_box_continue_one_authoring_session()
         .as_ref()
         .unwrap();
     assert!(movement.valid);
-    let moved = movement.preview.clone();
+    let moved = movement.preview.placement().unwrap().clone();
     assert_eq!(current(&app), &extruded);
     assert_eq!(
         app.world().resource::<EditorAuthoringSession>().undo.len(),

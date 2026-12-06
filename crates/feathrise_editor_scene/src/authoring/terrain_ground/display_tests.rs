@@ -242,6 +242,109 @@ fn move_pointer(app: &mut App, x: f32) {
     viewport.single_mut(world).unwrap().normalized = Some(Vec2::new(x, 0.0));
 }
 
+#[test]
+fn boundary_uses_frozen_terrain_click_after_release_and_rejects_changed_wall() {
+    use crate::authoring::{BoundaryEditState, boundary::{edit_boundary_from_viewport, placement::BoundarySketch}};
+    use feathrise_scene_content::{SceneBoundariesAsset, SceneBoundaryPath, SceneBoundaryRole};
+
+    fn paths(app: &App) -> &[SceneBoundaryPath] {
+        &app.world()
+            .resource::<EditorAuthoringSession>()
+            .draft
+            .as_ref()
+            .unwrap()
+            .boundaries
+            .as_ref()
+            .unwrap()
+            .paths
+    }
+
+    let mut app = fixture();
+    app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Boundary;
+    app.init_resource::<BoundaryEditState>().add_systems(
+        Update,
+        edit_boundary_from_viewport.after(crate::SceneEditorSystemSet::Cursor),
+    );
+    let sketch = {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        let scene = draft.scene_id.clone();
+        // 场景沿用共享夹具的 [0, 10] 范围，独立地形和实际落点可以在范围之外。
+        let mut doc = SceneBoundariesAsset::rectangular_default(&scene, [-10.; 2], [10.; 2], -10., 50.)
+            .unwrap();
+        let mut other = doc.paths[0].clone();
+        other.id = "other-wall".into();
+        other.role = SceneBoundaryRole::Internal;
+        doc.paths[0].points.clear();
+        doc.paths[0].closed = false;
+        doc.paths[0].role = SceneBoundaryRole::Internal;
+        let path = doc.paths[0].clone();
+        doc.paths.push(other);
+        let selected = doc.paths[0].id.clone();
+        draft.boundaries = Some(doc);
+        session.selected_boundary_path = Some((scene, selected));
+        BoundarySketch::new(&session, path, true)
+    };
+    app.world_mut().resource_mut::<BoundaryEditState>().sketch = Some(sketch);
+
+    let click = |app: &mut App, x| {
+        until(app, |app| !cursor_running_for_tests(app.world()));
+        move_pointer(app, x);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        step(app);
+        let complete = hold_cursor_result_for_tests(app.world_mut());
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        step(app); // 强制地面任务在鼠标松开后才完成。
+        complete
+    };
+
+    let complete = click(&mut app, -0.32);
+    assert!(paths(&app)[0].points.is_empty());
+    complete.send(()).unwrap();
+    let point_count = |app: &App| {
+        app.world().resource::<BoundaryEditState>().sketch.as_ref().unwrap().path.points.len()
+    };
+    until(&mut app, |app| point_count(app) == 1);
+    assert!(paths(&app)[0].points.is_empty());
+    click(&mut app, 0.32).send(()).unwrap();
+    until(&mut app, |app| point_count(app) == 2);
+    assert!(paths(&app)[0].points.is_empty());
+    let sketch = app.world_mut().resource_mut::<BoundaryEditState>().sketch.take().unwrap();
+    app.world_mut().resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
+        let mut editor = world.resource_mut::<SceneEditorState>();
+        sketch.commit(sketch.path.clone(), &mut session, &mut editor).unwrap();
+    });
+    let original = paths(&app)[0].clone();
+    let other = paths(&app)[1].clone();
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let draft = session.draft.as_ref().unwrap();
+    let bounds = draft.manifest.world_bounds().unwrap();
+    assert!(original.points.iter().any(|&point| !bounds.contains(Vec2::from_array(point))));
+    draft.boundaries.as_ref().unwrap().validate(&draft.scene_id, bounds).unwrap();
+
+    // 再次放置旧记录时，迟到的地面查询仍只能写当初指向的墙。
+    let sketch = BoundarySketch::new(app.world().resource::<EditorAuthoringSession>(), original.clone(), true);
+    app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Boundary;
+    app.world_mut().resource_mut::<BoundaryEditState>().sketch = Some(sketch);
+    let complete = click(&mut app, 0.45);
+    app.world_mut()
+        .resource_mut::<EditorAuthoringSession>()
+        .selected_boundary_path
+        .as_mut()
+        .unwrap()
+        .1 = "other-wall".into();
+    complete.send(()).unwrap();
+    until(&mut app, |app| !cursor_running_for_tests(app.world()));
+    assert_eq!(paths(&app)[0], original);
+    assert_eq!(point_count(&app), 0);
+    assert_eq!(paths(&app)[1], other, "迟到的单击不能改写后来选中的墙");
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
+}
+
 fn begin_planar_height_wait(app: &mut App) -> Vec3 {
     // 真相机/Collider结果均保持原样；Mesh夹具统一标成三维面，此处只设室外Clipmap的二维分类。
     // 后续鼠标射线、来源身份及作者写入门仍全部经过正式系统，不注入任何命中位置。

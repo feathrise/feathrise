@@ -236,6 +236,7 @@ impl LayerInventory {
             AuthorLayerCategory::Water => &self.published.water,
             AuthorLayerCategory::Vegetation => &self.published.vegetation,
             AuthorLayerCategory::Surface => &self.published.surface,
+            AuthorLayerCategory::Boundary => &[], // 空气墙直属场景，列表下标直接对应作者文档。
         }
     }
 }

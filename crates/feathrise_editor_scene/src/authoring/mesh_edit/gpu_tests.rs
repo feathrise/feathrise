@@ -7,7 +7,7 @@ use crate::{
     resources::{SceneEditorState, SceneEditorViewportState},
     viewport::{
         SceneEditorBrushGizmos, configure_scene_editor_brush_gizmos,
-        modes::{MeshEditToolbarRoot, ViewportModeState, install_snapshot_controls},
+        modes::{MeshEditToolbarRoot, ViewportMode, ViewportModeState, install_snapshot_controls},
         placement_move::MoveCamera,
     },
 };
@@ -145,13 +145,17 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
 }
 
 fn orange_pixels_near(bytes: &[u8], point: Vec2, radius: i32) -> usize {
+    pixels_near(bytes, point, radius, |p| p[0] > 150 && p[1] > 55 && p[1] < 220 && p[2] < 110)
+}
+
+fn pixels_near(bytes: &[u8], point: Vec2, radius: i32, matches: impl Fn(&[u8]) -> bool) -> usize {
     let mut count = 0;
     for y in (point.y as i32 - radius).max(0)..=(point.y as i32 + radius).min(HEIGHT as i32 - 1) {
         for x in (point.x as i32 - radius).max(0)..=(point.x as i32 + radius).min(WIDTH as i32 - 1)
         {
             let offset = ((y as u32 * WIDTH + x as u32) * 4) as usize;
             let pixel = &bytes[offset..offset + 3];
-            if pixel[0] > 150 && pixel[1] > 55 && pixel[1] < 220 && pixel[2] < 110 {
+            if matches(pixel) {
                 count += 1;
             }
         }
@@ -189,6 +193,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
     .init_resource::<MeshEditState>()
     .add_systems(Startup, configure_scene_editor_brush_gizmos)
     .add_systems(Update, draw_elements);
+    crate::viewport::tool_preview::install(&mut app);
     install_snapshot_controls(&mut app);
     crate::ui::theme::install(&mut app);
     app.finish();
@@ -204,6 +209,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         .world_mut()
         .spawn((
             Camera3d::default(),
+            crate::components::SceneEditorCamera,
             bevy::camera::RenderTarget::from(target.clone()),
             RenderLayers::from_layers(&[0, crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER]),
             AmbientLight {
@@ -310,7 +316,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         index: 0,
         author_revision: 0,
         structure_revision: 0,
-        record,
+        record: super::types::EditRecord::Placement(record),
     });
     // 离屏夹具没有独立编辑器的资源绑定；控件展开后使用同一份 SDK 内嵌中文字体。
     app.update();
@@ -391,67 +397,50 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
             "点边面切换必须实际改变三维覆盖，不能只更换中文按钮填色"
         );
     }
-    // 点模式中原竖栏工具和三维手柄同时存在；实际像素必须跟随选中点，不能仅更换工具图标。
-    for (tool, selected, name) in [
-        (MeshEditTool::Move, 1 << 7, "mesh-edit-tool-move.png"),
-        (MeshEditTool::Scale, 1 << 7, "mesh-edit-tool-scale.png"),
-        (
-            MeshEditTool::Rotate,
-            0b1100_1100,
-            "mesh-edit-tool-rotate.png",
-        ),
+    // 公共三轴使用对象模式的颜色和实心几何，选中一个点时手柄锚在实际点。
+    use crate::viewport::placement_move::{MoveAxis, MoveHandle};
+    for (tool, kind, element, handle, name) in [
+        (ViewportMode::Transform, MeshElementKind::Vertex, 7, MoveHandle::Axis(MoveAxis::X), "mesh-edit-tool-move.png"),
+        (ViewportMode::Scale, MeshElementKind::Face, 5, MoveHandle::AxisScale(MoveAxis::X), "mesh-edit-tool-scale.png"),
     ] {
-        {
-            let mut state = app.world_mut().resource_mut::<MeshEditState>();
-            state.kind = MeshElementKind::Vertex;
-            state.selected = (selected).into();
-            state.tool = tool;
-            state.handle_hover = Some(if matches!(tool,MeshEditTool::Move|MeshEditTool::Scale) {
-                MoveConstraint::X
-            } else {
-                MoveConstraint::View
-            });
-        }
-        frames(&mut app, 5);
-        let pixel = {
-            let camera = MoveCamera::new(
-                app.world().resource::<SceneEditorState>(),
-                app.world().resource::<SceneEditorViewportState>(),
-                1.0,
-            )
-            .unwrap();
-            let origin = super::geometry::selection_center(&vertices, &selected.into()).unwrap();
-            let point = if tool == MeshEditTool::Move {
-                let arrow = super::transform_math::move_arrows(camera, origin)[0]
-                    .take()
-                    .unwrap();
-                arrow.world[0].lerp(arrow.world[1], 0.65)
-            } else if tool == MeshEditTool::Scale {
-                let handle=super::transform_math::scale_handles(camera,origin)[0].take().unwrap();
-                handle.cap[0].lerp(handle.cap[1],0.5) // 采缩放轴端真实方帽，不把移动箭头像素当作缩放验收。
-            } else {
-                let ring = super::transform_math::rotation_rings(camera, origin)[3]
-                    .take()
-                    .unwrap();
-                // 取环的画面最高点；下半环可能被所编辑的实体表面正常遮挡，不能把遮挡当成未绘制。
-                let index = ring
-                    .screen
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
-                    .unwrap()
-                    .0;
-                ring.world[index]
+        let point = {
+            let mesh = {
+                let mut state = app.world_mut().resource_mut::<MeshEditState>();
+                state.kind = kind;
+                state.selected = super::selection::MeshSelection::single(element);
+                state.tool = tool;
+                state.handle_hover = Some(handle);
+                super::geometry::world_mesh(state.target.as_ref().unwrap().record.placement().unwrap()).unwrap()
             };
-            (camera.project(point).unwrap() + Vec2::splat(0.5))
-                * Vec2::new(WIDTH as f32, HEIGHT as f32)
+            let state = app.world().resource::<MeshEditState>();
+            super::geometry::selection_center(&vertices, &mesh.selected_vertices(kind, &state.selected)).unwrap()
         };
+        frames(&mut app, 5);
+        let camera = MoveCamera::new(
+            app.world().resource::<SceneEditorState>(),
+            app.world().resource::<SceneEditorViewportState>(),
+            1.0,
+        ).unwrap();
+        let sample = if tool == ViewportMode::Transform {
+            let arrow = super::transform_math::move_arrows(camera, point)[0].take().unwrap();
+            arrow.world[0].lerp(arrow.world[1], 0.65)
+        } else {
+            let scale = feathrise_editor_animation_model::gizmo::scale::ScaleGizmo::new(
+                *camera, point, Mat3::IDENTITY, feathrise_editor_animation_model::gizmo::scale::ScaleMode::Full,
+            ).unwrap();
+            let mut sample = None;
+            scale.shapes(|target, shape| {
+                use feathrise_editor_animation_model::gizmo::scale::{ScaleShape, ScaleTarget};
+                if target == ScaleTarget::Axis(MoveAxis::X) && let ScaleShape::Quad(corners) = shape {
+                    sample = Some(corners[0].lerp(corners[2], 0.5));
+                }
+            });
+            sample.unwrap()
+        };
+        let pixel = (camera.project(sample).unwrap() + Vec2::splat(0.5)) * Vec2::new(WIDTH as f32, HEIGHT as f32);
         let bytes = snapshot(&mut app, target.clone(), name);
-        assert!(
-            orange_pixels_near(&bytes, pixel, 9) > 5,
-            "所选点的{}手柄必须真实可见",
-            tool.label()
-        );
+        assert!(pixels_near(&bytes, pixel, 9, |p| p[0] > 140 && p[0].saturating_sub(p[1]) > 75) > 5,
+            "{tool:?} 必须在真实选区中心绘制公共 X 轴");
     }
     assert!(
         !app.world().resource::<SceneEditorState>().dirty,

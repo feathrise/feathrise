@@ -1,7 +1,7 @@
 //! 玩法工具准备先经过全局模式门；页面只观察稳定选择和原作者状态，不制造额外事务。
 
 use super::{components::*, resources::*, types::*};
-use crate::authoring::{BoundaryEditState, EditorAuthoringSession, TerrainExternalChangeState};
+use crate::authoring::{EditorAuthoringSession, TerrainExternalChangeState};
 use crate::resources::{
     SceneBrowserDragState, SceneBrowserState, SceneDeletionTask, SceneEditorNumericScrubMouseGuard,
     SceneEditorState,
@@ -58,7 +58,6 @@ pub(super) fn handle_tabs(
     gate: GameplaySidebarInputGate,
     sidebar: Res<SceneEditorSidebarState>,
     session: Res<EditorAuthoringSession>,
-    boundary: Res<BoundaryEditState>,
     mut editor: ResMut<SceneEditorState>,
     mut state: ResMut<GameplaySidebarState>,
     mut request: ResMut<super::project_rules::RuleOpenRequest>,
@@ -72,7 +71,6 @@ pub(super) fn handle_tabs(
         || editor.scene_switch_confirmation.is_some()
         || !sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay)
         || session.saving
-        || boundary.dragging()
         || gate.blocked()
     {
         return; // 保持系统运行来消费阻塞期间的Changed边沿，松键或关闭模态后不重放旧点击。
@@ -91,6 +89,13 @@ pub(super) fn handle_tabs(
     if let Some(page) = next {
         state.page = page;
         request.0 = page.section().is_some();
+        if page == GameplaySidebarPage::Boundary {
+            if mode.mode == ViewportMode::Edit && editor.tool != crate::types::EditorTool::Boundary {
+                mode.mode = ViewportMode::Select;
+                editor.tool = crate::types::EditorTool::Inspect;
+            }
+            return; // 新建目录不夺取普通对象的变换模式。
+        }
         // 工具只切换右栏；空间工具仅在当前可见的场景视口准备编辑。
         let in_scene = workspace
             .as_ref()
@@ -172,7 +177,6 @@ pub(super) fn sync_pages(
         *observed_selection = Some(identity.clone());
         match identity.1 {
             Some(LayerTarget::Portal(_)) => Some(GameplaySidebarPage::Portal),
-            Some(LayerTarget::Boundary(_)) => Some(GameplaySidebarPage::Boundary),
             _ => None,
         }
     } else {
@@ -239,7 +243,6 @@ pub(super) fn sync_feedback(
     state: Res<GameplaySidebarState>,
     session: Res<EditorAuthoringSession>,
     mode: Res<ViewportModeState>,
-    boundary: Res<BoundaryEditState>,
     mut texts: Query<(&GameplaySidebarFeedbackText, &mut Text, &mut TextColor)>,
 ) {
     if !editor.open || !sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay) {
@@ -247,17 +250,21 @@ pub(super) fn sync_feedback(
     }
     let editing = mode.mode == ViewportMode::Edit && Some(editor.tool) == state.page.tool();
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let mode_text = format!(
-        "{} · {}",
-        locale.editor_label(state.page.label()),
-        locale.text(if editing {
-            "interaction.state.editing"
-        } else if mode.mode == ViewportMode::Select {
-            "interaction.state.selecting"
-        } else {
-            "interaction.state.unavailable"
-        }),
-    );
+    let mode_text = if state.page == GameplaySidebarPage::Boundary {
+        String::new()
+    } else {
+        format!(
+            "{} · {}",
+            locale.editor_label(state.page.label()),
+            locale.text(if editing {
+                "interaction.state.editing"
+            } else if mode.mode == ViewportMode::Select {
+                "interaction.state.selecting"
+            } else {
+                "interaction.state.unavailable"
+            }),
+        )
+    };
     let (availability, tint) = if editor.scene_transition_in_progress {
         (
             "正在切换场景，作者操作暂不可用".to_owned(),
@@ -266,11 +273,6 @@ pub(super) fn sync_feedback(
     } else if session.saving {
         (
             "正在保存场景，等待原事务完成".to_owned(),
-            colors::TEXT_ACCENT,
-        )
-    } else if boundary.dragging() {
-        (
-            "控制点拖动中；请松开后切换工具".to_owned(),
             colors::TEXT_ACCENT,
         )
     } else if let Some(draft) = session

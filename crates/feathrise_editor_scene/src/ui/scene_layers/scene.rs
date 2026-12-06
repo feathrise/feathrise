@@ -49,7 +49,7 @@ fn row_toggle(list: LayerList, toggle: TreeRowToggle) -> impl Scene {
     let water = (list == LayerList::Water).then(|| bsn! { ~{StillWaterRowToggle(toggle)} });
     let vegetation = (list == LayerList::Vegetation).then(|| bsn! { ~{VegetationRowToggle(toggle)} });
     let surface = (list == LayerList::Surface).then(|| bsn! { ~{SurfaceRowToggle(toggle)} });
-    list.author_category().is_some().then(|| bsn! {
+    (water.is_some() || vegetation.is_some() || surface.is_some()).then(|| bsn! {
         @tree_toggle_button(toggle) @water @vegetation @surface
         bevy::ui::InteractionDisabled Node { display: Display::None }
         Children [@tree_toggle_icon()]
@@ -95,7 +95,7 @@ fn section_container(list: LayerList, category: AuthorLayerCategory) -> impl Sce
     let [participation, visibility, lock] = TreeRowToggle::ALL.map(|toggle| section_toggle(list, toggle));
     // 和 GLB 行一样，左侧按钮覆盖箭头及类型图标，行根接收名称正文的选择。
     bsn! {
-        InteractionButton ~{SectionSelection(category)} crate::ui::scene_context_menu::SceneObjectRow(None)
+        InteractionButton ~{SectionSelection(list)} crate::ui::scene_context_menu::SceneObjectRow(None)
         ~{tree_section_header()} BackgroundColor(colors::PANEL_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
             @tree_object_branch_button() ~{SectionArrow { list, scene: None }}
@@ -124,6 +124,6 @@ pub(crate) fn panel() -> impl Scene {
     bsn! { Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column,
             flex_shrink: 0.0, row_gap: px(3) }
         Children [@section(LayerList::Water)-- @section(LayerList::Vegetation)-- @section(LayerList::Surface)--
-            @section(LayerList::DomainLayers)-- @section(LayerList::DomainObjects)]
+            @section(LayerList::Boundary)-- @section(LayerList::DomainLayers)-- @section(LayerList::DomainObjects)]
     }
 }

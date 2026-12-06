@@ -75,7 +75,6 @@ fn domain_close_app(session: EditorAuthoringSession, port: SceneInteractionState
         .init_resource::<TerrainLiveApplyState>()
         .init_resource::<WaterPreviewState>()
         .init_resource::<WaterFileHandoff>()
-        .init_resource::<BoundaryEditState>()
         .init_resource::<WaterNetworkEditState>()
         .init_resource::<SceneCreationTask>()
         .init_resource::<SceneDeletionTask>()

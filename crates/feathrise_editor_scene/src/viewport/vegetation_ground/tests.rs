@@ -186,11 +186,6 @@ fn every_author_tool_cancels_only_its_own_click_in_all_waiting_stages() {
             vec![
                 GroundCursorTarget::BoundaryPoint {
                     path_id: "wall-a".into(),
-                    insert: false,
-                },
-                GroundCursorTarget::BoundaryPoint {
-                    path_id: "wall-a".into(),
-                    insert: true,
                 },
             ],
         ),
@@ -452,69 +447,64 @@ fn building_click_catalog_and_each_control_change_cancel_the_frozen_ray() {
 }
 
 #[test]
-fn boundary_click_waits_for_base_height_freezes_insert_and_survives_mouse_release_once() {
-    for insert in [false, true] {
-        let mut clicked = context();
-        let target = GroundCursorTarget::BoundaryPoint {
-            path_id: "wall-a".into(),
-            insert,
-        };
-        clicked.target = Some(target.clone());
-        clicked.authoring_revision = Some(7);
-        clicked.modifiers = u8::from(insert) << 1;
-        let mut state = VegetationGroundCursor::default();
-        state.queue_author_click(clicked.clone(), ray(3.));
-        let mut completion = GroundCompletion {
-            terrain_mesh: false,
-            request: state.pending_author_click.clone().unwrap(),
-            result: ClipmapGroundHit::Hit(Vec3::new(3., 40., 0.)),
-            point: Some(Vec3::new(3., 40., 0.)),
-        };
-        assert!(!VegetationGroundCursor::apply_authoritative_result(
-            &mut completion,
-            ClipmapGroundHit::WaitingForHeight,
-            true
-        ));
-        state.pending_author_surface = Some(completion);
-        let mut released = clicked.clone();
-        released.held = false;
-        released.input_epoch += 1;
-        released.camera_transform[1] += 1;
-        state.retarget(released.clone(), ray(8.));
-        state.retain_author_click_scope(&released);
-        let point = Vec3::new(3., 12.5, 0.);
-        assert!(VegetationGroundCursor::apply_authoritative_result(
-            state.pending_author_surface.as_mut().unwrap(),
-            ClipmapGroundHit::Hit(point),
-            true
-        ));
-        state.completed_author_click = state.pending_author_surface.take();
-        for expected in [Some(ClipmapGroundHit::Hit(point)), None] {
-            assert_eq!(
-                state.take_placement_click_result_for_identity(
-                    true,
-                    clicked.surface_revision,
-                    &clicked.missing_pages,
-                    Some(clicked.terrain_revision),
-                    &clicked.scene_id,
-                    target.clone(),
-                    7
-                ),
-                expected
-            );
-        }
+fn boundary_click_waits_for_base_height_and_survives_release_once() {
+    let mut clicked = context();
+    let target = GroundCursorTarget::BoundaryPoint {
+        path_id: "wall-a".into(),
+    };
+    clicked.target = Some(target.clone());
+    clicked.authoring_revision = Some(7);
+    let mut state = VegetationGroundCursor::default();
+    state.queue_author_click(clicked.clone(), ray(3.));
+    let mut completion = GroundCompletion {
+        terrain_mesh: false,
+        request: state.pending_author_click.clone().unwrap(),
+        result: ClipmapGroundHit::Hit(Vec3::new(3., 40., 0.)),
+        point: Some(Vec3::new(3., 40., 0.)),
+    };
+    assert!(!VegetationGroundCursor::apply_authoritative_result(
+        &mut completion,
+        ClipmapGroundHit::WaitingForHeight,
+        true
+    ));
+    state.pending_author_surface = Some(completion);
+    let mut released = clicked.clone();
+    released.held = false;
+    released.input_epoch += 1;
+    released.camera_transform[1] += 1;
+    state.retarget(released.clone(), ray(8.));
+    state.retain_author_click_scope(&released);
+    let point = Vec3::new(3., 12.5, 0.);
+    assert!(VegetationGroundCursor::apply_authoritative_result(
+        state.pending_author_surface.as_mut().unwrap(),
+        ClipmapGroundHit::Hit(point),
+        true
+    ));
+    state.completed_author_click = state.pending_author_surface.take();
+    for expected in [Some(ClipmapGroundHit::Hit(point)), None] {
+        assert_eq!(
+            state.take_placement_click_result_for_identity(
+                true,
+                clicked.surface_revision,
+                &clicked.missing_pages,
+                Some(clicked.terrain_revision),
+                &clicked.scene_id,
+                target.clone(),
+                7
+            ),
+            expected
+        );
     }
 }
 
 #[test]
-fn boundary_late_click_is_cancelled_by_wall_insert_drag_and_author_identity_changes() {
+fn boundary_late_click_is_cancelled_by_wall_tool_and_author_identity_changes() {
     let mut clicked = context();
     clicked.target = Some(GroundCursorTarget::BoundaryPoint {
         path_id: "wall-a".into(),
-        insert: false,
     });
     clicked.authoring_revision = Some(7);
-    for variant in 0..8 {
+    for variant in 0..7 {
         let mut state = VegetationGroundCursor::default();
         state.queue_author_click(clicked.clone(), ray(3.));
         let mut changed = clicked.clone();
@@ -522,67 +512,19 @@ fn boundary_late_click_is_cancelled_by_wall_insert_drag_and_author_identity_chan
             0 => {
                 changed.target = Some(GroundCursorTarget::BoundaryPoint {
                     path_id: "wall-b".into(),
-                    insert: false,
                 })
             }
-            1 => {
-                changed.target = Some(GroundCursorTarget::BoundaryPoint {
-                    path_id: "wall-a".into(),
-                    insert: true,
-                })
-            }
-            2 => {
-                changed.target = Some(GroundCursorTarget::BoundaryDrag {
-                    path_id: "wall-a".into(),
-                    point_index: 0,
-                })
-            }
-            3 => changed.scene_id = SceneId("other".into()),
-            4 => changed.authoring_revision = Some(8),
-            5 => changed.terrain_revision += 1,
-            6 => changed.surface_revision[0] += 1,
+            1 => changed.target = None,
+            2 => changed.scene_id = SceneId("other".into()),
+            3 => changed.authoring_revision = Some(8),
+            4 => changed.terrain_revision += 1,
+            5 => changed.surface_revision[0] += 1,
             _ => changed.missing_pages[0] = UVec4::ONE,
         }
         state.retarget(changed.clone(), ray(4.));
         state.retain_author_click_scope(&changed);
         assert!(state.pending_author_click.is_none());
     }
-}
-
-#[test]
-fn boundary_drag_requires_fresh_authoritative_sample_and_frozen_control_point() {
-    let target = GroundCursorTarget::BoundaryDrag {
-        path_id: "wall-a".into(),
-        point_index: 0,
-    };
-    let (mut state, mut identity) = paint_cursor(target);
-    assert_eq!(paint_hit(&state, &identity), None); // 40米粗显示高度不能提供可写XZ。
-    let point = Vec3::new(0., 12.5, 0.);
-    VegetationGroundCursor::apply_authoritative_result(
-        state.accepted.as_mut().unwrap(),
-        ClipmapGroundHit::Hit(point),
-        false,
-    );
-    state.accepted_authority_ready = true;
-    assert_eq!(paint_hit(&state, &identity), Some(point));
-    state.paint_ready = false;
-    assert_eq!(paint_hit(&state, &identity), None); // 显示保留点不是本帧拖点证据。
-    state.paint_ready = true;
-    let mut other = identity.clone();
-    other.target = Some(GroundCursorTarget::BoundaryDrag {
-        path_id: "wall-a".into(),
-        point_index: 1,
-    });
-    assert_eq!(paint_hit(&state, &other), None);
-    identity.modifiers = 2;
-    state.retarget(identity.clone(), ray(0.));
-    state.adopt(GroundCompletion {
-        terrain_mesh: false,
-        request: state.desired.clone().unwrap(),
-        result: ClipmapGroundHit::Hit(point),
-        point: Some(point),
-    });
-    assert_eq!(paint_hit(&state, &identity), None); // Ctrl插点不能借旧拖点输入移动原点。
 }
 
 #[test]
@@ -594,7 +536,6 @@ fn boundary_blocked_input_discards_frozen_click_instead_of_replaying_after_unloc
         let mut clicked = context();
         clicked.target = Some(GroundCursorTarget::BoundaryPoint {
             path_id: "wall-a".into(),
-            insert: false,
         });
         clicked.authoring_revision = Some(7);
         let mut state = VegetationGroundCursor::default();

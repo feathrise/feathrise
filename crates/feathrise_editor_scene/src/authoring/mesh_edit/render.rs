@@ -4,17 +4,18 @@ use super::{
     geometry::{WorldMesh, selection_center},
     resources::MeshEditState,
     selection::MeshSelection,
-    types::{MeshEditTool, MeshElementKind, MoveConstraint},
+    types::MeshElementKind,
 };
 use crate::{
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     viewport::{
         SceneEditorBrushGizmos,
-        placement_move::{MoveAxis, MoveCamera},
+        placement_move::{MoveCamera, draw_element_transform},
+        tool_preview::{AuthorToolFrame, foreground::Foreground},
     },
 };
-use bevy::prelude::*;
+use bevy::{prelude::*, ui::RelativeCursorPosition};
 
 /// 拓扑预览使用候选编号，细分可直接显示按当前点／边／面模式映射后的新选择。
 pub(super) fn display_selection(
@@ -23,7 +24,7 @@ pub(super) fn display_selection(
 ) -> (MeshElementKind, MeshSelection, Option<usize>) {
     if let Some(movement) = &state.movement {
         if let Some(selected) = &movement.result_selection {
-            return (state.kind, selected.clone(), None);
+            return (if state.editing_wall() { MeshElementKind::Vertex } else { state.kind }, selected.clone(), None);
         }
         if movement.topology.is_some() && movement.visual_mesh.is_some() {
             return (MeshElementKind::Face, mesh.all(MeshElementKind::Face), None);
@@ -36,8 +37,10 @@ pub(super) fn draw_elements(
     state: Res<MeshEditState>,
     editor: Res<SceneEditorState>,
     viewport: Option<Res<SceneEditorViewportState>>,
-    nodes: Query<&ComputedNode, With<SceneEditorViewport>>,
+    nodes: Query<(&ComputedNode, Option<&RelativeCursorPosition>), With<SceneEditorViewport>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
+    mut tools: ResMut<AuthorToolFrame>,
+    mut foreground: ResMut<Foreground>,
 ) {
     if !editor.open || editor.close_requested || editor.scene_transition_in_progress {
         return;
@@ -53,7 +56,7 @@ pub(super) fn draw_elements(
     #[cfg(test)]
     let fixture_mesh = mesh.is_none().then(|| {
         let record = state.movement.as_ref().map_or(&state.target.as_ref().unwrap().record, |movement| &movement.preview);
-        super::geometry::world_mesh(record)
+        record.placement().and_then(super::geometry::world_mesh)
     }).flatten(); // 旧 GPU 夹具直接挂记录，生产走冻结快照。
     #[cfg(test)]
     let mesh = mesh.or(fixture_mesh.as_ref());
@@ -61,12 +64,10 @@ pub(super) fn draw_elements(
         return;
     };
     let vertices = &mesh.vertices;
-    let Some(camera) = viewport
-        .as_deref()
-        .zip(nodes.single().ok())
-        .and_then(|(viewport, node)| {
-            MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
-        })
+    let Ok((node, relative)) = nodes.single() else { return; };
+    let Some(camera) = viewport.as_deref().and_then(|viewport| {
+        MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
+    })
     else {
         return;
     };
@@ -158,49 +159,28 @@ pub(super) fn draw_elements(
         }
         return;
     }
-    let tool = state
-        .movement
-        .as_ref()
-        .map_or(state.tool, |movement| movement.tool);
-    if tool == MeshEditTool::Select {
+    if state.movement.as_ref().is_some_and(|movement| movement.topology.is_some())
+        || !state.tool.transforms_placement()
+    {
         return;
     }
     let origin = if let Some(movement) = &state.movement {
-        // 移动手柄采用已准备候选的中心，避免密集选区在渲染系统里逐帧求和。
+        // 移动手柄采用已准备候选的中心，避免渲染重新遍历密集选区。
         movement.visual_origin.or(Some(movement.origin))
     } else if let Some((kind, selected, origin)) = &state.pivot
         && *kind == state.kind && selected.same_storage(&state.selected)
     {
         *origin
     } else if vertices.len() <= super::jobs::IMMEDIATE_VERTICES {
-        selection_center(
-            vertices,
-            &mesh.selected_vertices(state.kind, &state.selected),
-        )
+        selection_center(vertices, &mesh.selected_vertices(state.kind, &state.selected))
     } else {
         None
     };
-    if tool != MeshEditTool::Select
-        && let Some(origin) = origin
-    {
-        let color = |constraint| {
-            if state.handle_hover == Some(constraint)
-                || state
-                    .movement
-                    .as_ref()
-                    .is_some_and(|movement| movement.constraint == constraint)
-            {
-                return hovered;
-            }
-            match constraint {
-                MoveConstraint::X => MoveAxis::X.color(),
-                MoveConstraint::Y => MoveAxis::Y.color(),
-                MoveConstraint::Z => MoveAxis::Z.color(),
-                MoveConstraint::View => Color::srgb(0.78, 0.80, 0.84),
-            }
-        };
-        feathrise_editor_animation_model::gizmo::handle_segments(tool, *camera, origin,
-            |constraint, from, to| gizmos.line(from, to, color(constraint)));
+    if let Some(origin) = origin {
+        let active = state.movement.as_ref().and_then(|movement| movement.active_handle());
+        let pointer = relative.and_then(|cursor| cursor.normalized);
+        draw_element_transform(camera, origin, state.transform_handles(), state.editing_wall(),
+            active.or(state.handle_hover), active, pointer, &mut tools, &mut foreground);
     }
 }
 

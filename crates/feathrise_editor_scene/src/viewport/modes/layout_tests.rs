@@ -18,6 +18,7 @@ fn page(width: f32, scale: f32, dpi: f32) -> App {
             file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
             ..default()
         },
+        bevy::scene::ScenePlugin, // 竖向工具栏使用正式场景组件，布局夹具同样需要场景分配器。
         bevy::text::TextPlugin,
         bevy::transform::TransformPlugin,
         bevy::mesh::MeshPlugin,
@@ -275,7 +276,7 @@ fn mesh_element_toolbar_wraps_beside_the_shared_transform_rail() {
         assert!(rect.min.x >= rail_rect.max.x, "元素栏在竖栏右侧折行，不能覆盖原工具");
         for (button, node) in world.query::<(&ModeButton, &Node)>().iter(world) {
             if let ModeButton::Mode(mode) = button {
-                assert_eq!(node.display, if matches!(mode, ViewportMode::Edit | ViewportMode::Transform) {
+                assert_eq!(node.display, if matches!(mode, ViewportMode::Edit | ViewportMode::Scale) {
                     Display::None
                 } else { Display::Flex });
             }

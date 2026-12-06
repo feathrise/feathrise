@@ -98,7 +98,7 @@ mod water_paint; // 河水R8覆盖与GLB地形顶点河床复合笔刷。
 mod water_preview; // R8遮罩后台建网格并安装正式GPU波浪材质预览。
 
 pub(crate) use boundary::{
-    BoundaryThicknessInputSlot, BoundaryThicknessInputState, apply_boundary_actions,
+    BoundaryThicknessInputSlot, BoundaryThicknessInputState,
     draw_scene_boundaries, edit_boundary_from_viewport, handle_boundary_thickness_input,
     setup_boundary_thickness_input, sync_boundary_text, sync_boundary_thickness_input,
     sync_live_boundary_override,
