@@ -9,7 +9,7 @@ use super::{
     resources::PlacementMoveState,
     rotation::rotation_ring,
     scale::{scale_gizmo, UNIFORM_SCALE_RADIUS, frame_scale_basis},
-    types::{MoveAxis, MoveHandle, MovePlane},
+    types::{MoveAxis, MoveHandle, MovePlane, TransformHandles},
 };
 use crate::authoring::EditorAuthoringSession;
 use crate::components::SceneEditorViewport;
@@ -89,6 +89,20 @@ pub(crate) fn draw_placement_move(
         }
         return;
     }
+    if mode.mode.transforms_placement()
+        && let Some(target) = super::wall::Target::selected(&editor, &session, &candidates, &viewport)
+        && let Some(origin) = state.wall.displayed_origin(&target, session.boundary_revision)
+    {
+        let active = state.wall.active_handle();
+        let pose = state.wall.preview(target.index, target.path, session.boundary_revision);
+        PlacementGizmo {
+            camera, origin, basis: Mat3::IDENTITY, building: false, local, animated: false, yaw_only: true,
+            active: active.or(state.hover), guide: active.filter(|_| held),
+            yaw: pose.map_or(0.0, |pose| pose.yaw),
+            before_yaw: pose.map(|_| 0.0), anchor: None,
+        }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+        return;
+    }
     let Some((_, record)) = selected_record(&editor, &session, &browser, &candidates, &viewport)
     else {
         return;
@@ -129,6 +143,27 @@ pub(crate) fn draw_placement_move(
         before_yaw: preview.map(|drag| drag.before.yaw_degrees),
         anchor: (building && preview.is_some()).then_some(record.translation),
     }.draw(mode.mode, pointer, &mut tools, &mut canvas);
+}
+
+/// 元素编辑只提供世界选区中心和可用操作；手柄使用与对象模式相同的绘制。
+pub(crate) fn draw_element_transform(
+    camera: MoveCamera,
+    origin: Vec3,
+    handles: TransformHandles,
+    horizontal: bool,
+    active: Option<MoveHandle>,
+    guide: Option<MoveHandle>,
+    cursor: Option<Vec2>,
+    tools: &mut AuthorToolFrame,
+    foreground: &mut Foreground,
+) {
+    let size = camera.size * camera.inverse_scale;
+    let mut canvas = foreground.canvas(size);
+    PlacementGizmo {
+        camera, origin, basis: Mat3::IDENTITY, building: horizontal, local: true,
+        animated: false, yaw_only: false, active, guide,
+        yaw: 0.0, before_yaw: None, anchor: None,
+    }.draw(handles, cursor.map(|point| point * size), tools, &mut canvas);
 }
 
 fn draw_wind_zone(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, size: Vec3, wind_grade: f32, edge_fade: f32) {
@@ -194,7 +229,8 @@ impl PlacementGizmo {
         handle_color(normal, self.active == Some(handle))
     }
 
-    fn draw(self, mode: ViewportMode, pointer: Option<Vec2>, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
+    fn draw(self, handles: impl Into<TransformHandles>, pointer: Option<Vec2>, tools: &mut AuthorToolFrame, canvas: &mut Canvas) {
+        let handles = handles.into();
         if self.local && self.guide == Some(MoveHandle::UniformScale) {
             // 等比拖动期间凸显中心和径向反馈，松开后恢复可选择的轴、平面和外环。
             self.publish_scale_center(tools);
@@ -220,10 +256,10 @@ impl PlacementGizmo {
                 canvas.guide(self.camera, self.origin, direction, length, tint);
             }
         }
-        if mode.accepts_transform(ViewportMode::Move) { self.draw_move(tools, canvas); }
-        if mode.accepts_transform(ViewportMode::Rotate) { self.draw_rotate(tools, canvas); }
-        if mode.accepts_transform(ViewportMode::Scale) && !self.building {
-            self.draw_scale(mode == ViewportMode::Transform, tools, canvas);
+        if handles.shows(ViewportMode::Move) { self.draw_move(tools, canvas); }
+        if handles.shows(ViewportMode::Rotate) { self.draw_rotate(tools, canvas); }
+        if handles.shows(ViewportMode::Scale) && !self.building {
+            self.draw_scale(handles.mode == ViewportMode::Transform, tools, canvas);
         }
     }
 

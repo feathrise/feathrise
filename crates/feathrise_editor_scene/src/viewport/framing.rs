@@ -45,17 +45,20 @@ pub(crate) fn apply_viewport_framing(
     transform: Option<Res<super::subscenes::SubsceneTransformState>>,
     terrain: (Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
         Option<Res<feathrise_scene::TerrainObjectTransformPreview>>),
-    mut group_focus: Option<ResMut<super::group_focus::GroupFocusState>>,
+    (mut group_focus, mut wall): (Option<ResMut<super::group_focus::GroupFocusState>>, Local<WallFrame>),
 ) {
-    if editor.viewport_framing_requested.is_none() {
+    if editor.viewport_framing_requested.is_some() { wall.target = None; }
+    let resuming_wall = wall.target.is_some();
+    if editor.viewport_framing_requested.is_none() && !resuming_wall {
         return;
     }
     let request = editor
         .viewport_framing_requested
         .take()
-        .expect("已确认存在一次取景请求");
+        .unwrap_or(EditorViewportFraming::Selected);
     if let Some(state) = group_focus.as_mut() { state.cancel(); }
     if !framing_available(&editor, &guard, &water_edit, &workspace) {
+        wall.target = None;
         return; // 不把一次按键缓存到其他场景、中央标签或模态结束后补执行。
     }
     let Some(draft) = session.draft.as_ref() else {
@@ -72,6 +75,28 @@ pub(crate) fn apply_viewport_framing(
     placement.cancel_focus();
     water.cancel_focus();
     portal.cancel_focus(); // 新导航意图覆盖未完成的旧双击，Home不会随后又被旧定位抢回。
+    if resuming_wall || (request == EditorViewportFraming::Selected && matches!(candidates.selected, Some(LayerTarget::Boundary(_)))) {
+        if let Some((index, path)) = candidates.selected_author_index.and_then(|i| Some((i, draft.boundaries.as_ref()?.paths.get(i)?)))
+            .filter(|(_,p)| matches!(&candidates.selected, Some(LayerTarget::Boundary(id)) if *id == p.id) && !p.points.is_empty()) {
+            let identity = (&draft.scene_id, session.boundary_revision, index);
+            if !resuming_wall { wall.target = Some((draft.scene_id.clone(),session.boundary_revision,index)); wall.next = 0;
+                wall.min = Vec2::splat(f32::INFINITY); wall.max = Vec2::splat(f32::NEG_INFINITY); }
+            if wall.target.as_ref().is_some_and(|(scene,rev,i)| (scene,*rev,*i) == identity) {
+                let end = (wall.next+512).min(path.points.len());
+                for p in &path.points[wall.next..end] { let p=Vec2::from_array(*p); wall.min=wall.min.min(p); wall.max=wall.max.max(p); }
+                wall.next = end;
+                if end < path.points.len() { return; }
+                let half = (wall.max-wall.min)*0.5+Vec2::splat(path.thickness);
+                let center = (wall.max+wall.min)*0.5;
+                viewport.center = Vec3::new(center.x,(path.bottom_y+path.top_y)*0.5,center.y);
+                viewport.extent = framing_extent(Vec3::new(half.x,(path.top_y-path.bottom_y)*0.5,half.y),
+                    viewport.yaw,viewport.pitch,viewport.render_size,editor.orthographic);
+                editor.status = format!("已聚焦空气墙「{}」", path.label);
+            }
+        }
+        wall.target = None;
+        return;
+    }
     if request == EditorViewportFraming::Scene { return; } // 不能回退到旧清单矩形。
     if (request == EditorViewportFraming::TreePlacement || request == EditorViewportFraming::Selected
         && matches!(editor.tool, EditorTool::Inspect | EditorTool::PlaceAsset))
@@ -190,6 +215,15 @@ pub(crate) fn apply_viewport_framing(
         "请先选择资产、水体或传送点，再聚焦所选"
     }
     .into();
+}
+
+/// 大轮廓聚焦按固定点数分帧读取，只在目标和作者版本都匹配时采用完整范围。
+#[derive(Default)]
+pub(crate) struct WallFrame {
+    target: Option<(feathrise_scene_content::SceneId,u64,usize)>,
+    next: usize,
+    min: Vec2,
+    max: Vec2,
 }
 
 #[cfg(test)]

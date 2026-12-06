@@ -252,7 +252,11 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
     {
         let world = app.world_mut();
         let mut session = world.resource_mut::<EditorAuthoringSession>();
-        session.draft.as_mut().unwrap().placements.placements = placements;
+        let draft = session.draft.as_mut().unwrap();
+        draft.placements.placements = placements;
+        draft.boundaries = Some(feathrise_scene_content::SceneBoundariesAsset::rectangular_default(
+            &draft.scene_id, [0.0; 2], [10.0; 2], 0.0, 3.0,
+        ).unwrap());
         session.placement_structure_revision += 1;
         let tree = world.query_filtered::<Entity, With<InspectorTree>>().single(world).unwrap();
         let mut host = tree;
@@ -281,13 +285,13 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
         let display_arrow = world.query_filtered::<Entity, With<crate::ui::sidebars::SceneConfigArrow>>().single(world).unwrap();
         let layer_buttons: Vec<_> = world.query::<(Entity, &components::SectionArrow)>().iter(world)
             .map(|(entity, _)| entity).collect();
-        assert_eq!(layer_buttons.len(), 3);
+        assert_eq!(layer_buttons.len(), 4);
         let rows: Vec<_> = world.query::<(Entity, &SceneEditorGltfBrowserRow)>().iter(world)
             .filter_map(|(entity, row)| row.entry_index.map(|index| (entity, index))).collect();
         let layer_rows: Vec<_> = world.query::<(Entity, &components::Row)>().iter(world)
             .filter_map(|(entity, row)| (row.slot == 0
                 && row.list.author_category().is_some()).then_some(entity)).collect();
-        assert_eq!(layer_rows.len(), 3);
+        assert_eq!(layer_rows.len(), 4);
         let browser = world.resource::<EditorGltfBrowserState>();
         let branch_rows: Vec<_> = rows.iter().filter_map(|&(row, index)| {
             (browser.entries[index].depth == 0).then_some(row)
@@ -332,6 +336,7 @@ fn scene_tree_mesh_section_and_branch_columns_keep_actual_layout_aligned() {
         let child_column = icon_column + 14.0 * scale;
         assert!((center(object_icon(leaf)).x - child_column).abs() <= 1.1);
         assert!(layer_rows.iter().all(|&row| (center(layer_icon(row)).x - child_column).abs() <= 1.1));
+        assert!(layer_rows.iter().all(|&row| (size(row).y - 24.0 * scale).abs() <= 1.1));
     }
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().placements.placements.clear();
     settle(&mut app);

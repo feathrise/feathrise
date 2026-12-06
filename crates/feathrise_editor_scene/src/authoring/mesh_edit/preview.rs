@@ -74,20 +74,21 @@ impl EditWorld<'_, '_> {
             .and_then(|draft| draft.manifest.world_bounds())
             .ok_or("场景世界范围无效")?;
         let transform = record.validated_transform(&target.scene_id, bounds)?;
+        let id = &target.record.placement().ok_or("缺少原始摆放记录")?.id;
         let mut hidden_roots = Vec::new();
         if state.hidden_roots.is_empty() {
-            let preview = session.placement_previews.get(&target.record.id).copied().filter(|&entity|
-                self.owned_root_visibility(entity, &target.scene_id, &target.record.id).is_some());
+            let preview = session.placement_previews.get(id).copied().filter(|&entity|
+                self.owned_root_visibility(entity, &target.scene_id, id).is_some());
             let mut candidates = Vec::new();
             if let Some(preview) = preview {
                 candidates.push(preview);
             } else {
                 // 旧地址失效或已被外部接管时，仍须隐藏当前正式根，不能让原壳与幽灵重叠。
-                self.index.for_each_active_root(&target.scene_id, &target.record.id, &self.roots,
+                self.index.for_each_active_root(&target.scene_id, id, &self.roots,
                     |entity| candidates.push(entity));
             }
             for entity in candidates {
-                let Some(visibility) = self.owned_root_visibility(entity, &target.scene_id, &target.record.id) else { continue; };
+                let Some(visibility) = self.owned_root_visibility(entity, &target.scene_id, id) else { continue; };
                 let visibility_intent = match self.visibility_state.as_deref() {
                     Some(state) => Some(state.visibility_intent(entity).ok_or("对象显示状态尚未就绪，请稍后重试元素编辑")?),
                     None => None,
@@ -172,7 +173,7 @@ impl EditWorld<'_, '_> {
         }
         if state.hidden_roots.is_empty() {
             for hidden in &hidden_roots {
-                let (hidden, scene_id, id, index) = (hidden.clone(), target.scene_id.clone(), target.record.id.clone(), target.index);
+                let (hidden, scene_id, id, index) = (hidden.clone(), target.scene_id.clone(), id.clone(), target.index);
                 self.commands.queue(move |world: &mut World| {
                     hide_root(world, hidden, &scene_id, &id, index);
                 }); // 自身遮蔽直接改值，不发布外部Insert意图，也不改变原根物理。
@@ -180,7 +181,7 @@ impl EditWorld<'_, '_> {
             state.hidden_roots = hidden_roots;
         }
         let projected = feathrise_scene_content::embedded_author_preview::MeshPreview {
-            placement_id: target.record.id.clone(), target: record.asset_target.clone(),
+            placement_id: id.clone(), target: record.asset_target.clone(),
             local: transform.to_matrix().to_cols_array(),
         };
         if state.embedded_preview.as_ref() != Some(&projected) {
@@ -205,7 +206,7 @@ impl EditWorld<'_, '_> {
         }
         let current = state.target.as_ref().filter(|target|
             session.draft.as_ref().is_some_and(|draft| draft.scene_id == target.scene_id))
-            .map(|target| (&target.scene_id, target.index, &target.record.id));
+            .and_then(|target| Some((&target.scene_id, target.index, &target.record.placement()?.id)));
         // 删除可能已撤走记录；保留精确目标给执行时的删除票据转交基线，普通恢复仍逐项重验可见记录。
         for hidden in state.hidden_roots.drain(..) {
             // 外部删除、隐藏或切换场景已接管旧根时不能反向显示；既有根仍由正式父层级控制可见性。
@@ -227,10 +228,23 @@ impl EditWorld<'_, '_> {
     pub(super) fn commit(
         &mut self,
         target: &EditTarget,
-        after: &ScenePlacementRecord,
+        after: &super::types::EditRecord,
         session: &mut EditorAuthoringSession,
         editor: &mut SceneEditorState,
     ) -> Result<bool, String> {
+        if let (Some(before), Some(after)) = (target.record.wall(), after.wall()) {
+            if session.revision != target.author_revision {
+                return Err("作者修订已经变化".into());
+            }
+            if before == after { return Ok(false); }
+            crate::authoring::boundary::commit_geometry_change(
+                session, editor, target.index, before.as_ref().clone(), after.as_ref().clone(),
+                "已修改空气墙轮廓，可撤销",
+            )?;
+            return Ok(true);
+        }
+        let before = target.record.placement().ok_or("缺少原始摆放记录")?;
+        let after = after.placement().ok_or("无效的编辑结果")?;
         let draft = session
             .draft
             .as_ref()
@@ -240,7 +254,7 @@ impl EditWorld<'_, '_> {
             .placements
             .placements
             .get(target.index)
-            .filter(|record| **record == target.record)
+            .filter(|record| *record == before)
             .ok_or("对象已经由其他操作修改")?;
         if current == after {
             return Ok(false);
@@ -250,7 +264,7 @@ impl EditWorld<'_, '_> {
         {
             return Err("作者修订已经变化".into());
         }
-        self.commit_record(target.index, &target.record, after, session, editor)?;
+        self.commit_record(target.index, before, after, session, editor)?;
         Ok(true)
     }
 

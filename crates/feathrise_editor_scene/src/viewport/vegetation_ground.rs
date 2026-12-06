@@ -32,14 +32,7 @@ pub enum GroundCursorTarget {
     RelocatePlacement(String), // 当前普通摆放稳定ID；建筑继续使用独立五点地基流程。
     Domain(crate::game_authoring::scene_interaction::DomainGroundTarget),
     Portal(ScenePortalTarget),   // 目标场景、默认出生点或具体端点完整冻结，不在完成帧换目标。
-    BoundaryPoint {
-        path_id: String,
-        insert: bool,
-    }, // 空气墙点击冻结所选墙及普通追加/Ctrl投影插点语义。
-    BoundaryDrag {
-        path_id: String,
-        point_index: usize,
-    }, // 控制点编号仅在同一作者修订的单墙拖动中有效。
+    BoundaryPoint { path_id: String }, // 精确落点只属于放置中的墙。
     Building {
         preset_id: String,
         controls: [u32; 4],
@@ -307,7 +300,7 @@ impl VegetationGroundCursor {
                 .is_some_and(|desired| desired.context == *context)
             && context.held
             && (!matches!(target, GroundCursorTarget::Surface { .. } | GroundCursorTarget::Puddles
-                | GroundCursorTarget::Domain(crate::game_authoring::scene_interaction::DomainGroundTarget { continuous: true, .. }) | GroundCursorTarget::BoundaryDrag { .. })
+                | GroundCursorTarget::Domain(crate::game_authoring::scene_interaction::DomainGroundTarget { continuous: true, .. }))
                 || context.modifiers & 2 == 0) // Ctrl选择不写二维画布，Shift身份仍由上下文冻结。
             && ready
             && adopted_terrain_revision == Some(terrain_revision)
@@ -903,7 +896,7 @@ pub fn resolve_vegetation_ground_cursor(
                 "正在等待当前地形高度页；传送点落点暂停".to_owned()
             }
             Some(
-                GroundCursorTarget::BoundaryPoint { .. } | GroundCursorTarget::BoundaryDrag { .. },
+                GroundCursorTarget::BoundaryPoint { .. },
             ) => "正在等待当前地形高度页；空气墙落点暂停".to_owned(),
             Some(GroundCursorTarget::StillWater(_) | GroundCursorTarget::WaterLevel(_)) => {
                 "正在等待当前地形高度页；静水笔刷暂停".to_owned()

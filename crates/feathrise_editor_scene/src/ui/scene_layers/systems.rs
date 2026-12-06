@@ -70,6 +70,7 @@ fn selected(
             current_canvas && terrain.as_ref() == active_terrain
                 && matches!(target, Some(LayerTarget::Surface(selected)) if selected == id)
         }
+        SceneObjectKey::Boundary { id, .. } => matches!(target, Some(LayerTarget::Boundary(selected)) if selected == id),
         SceneObjectKey::Domain { kind, id, .. } => {
             match kind {
                 crate::game_authoring::scene_interaction::DomainItemKind::Layer => matches!(target, Some(LayerTarget::Domain(selected)) if selected == id),
@@ -84,7 +85,7 @@ pub(super) fn sync(
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    selection: (Option<Res<LayerCandidateState>>, Option<Res<EditorGltfBrowserState>>),
+    selection: (Option<Res<LayerCandidateState>>, Option<Res<EditorGltfBrowserState>>, Option<Res<crate::authoring::BoundaryEditState>>),
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     assets: VegetationCatalogAssets,
     presentation: (Option<ResMut<LayerTreeFolds>>, Option<Res<LayerCategoryVisibility>>, Option<Res<TreeReveal>>),
@@ -114,7 +115,7 @@ pub(super) fn sync(
     mut previous: Local<[Option<(feathrise_scene_content::SceneId, usize)>; LayerList::ALL.len()]>,
     mut inventory: ResMut<LayerInventory>,
 ) {
-    let (candidates, browser) = selection;
+    let (candidates, browser, boundary) = selection;
     let (mut folds, visibility, reveal) = presentation;
     let draft = session.draft.as_ref().filter(|draft| {
         editor.open
@@ -122,12 +123,25 @@ pub(super) fn sync(
             && !editor.scene_transition_in_progress
     });
     if let Some(draft) = draft { inventory.sync(&session, draft, Some(&assets)); }
+    let pending = draft.zip(boundary.as_deref())
+        .and_then(|(draft, edit)| edit.sketch.as_ref().filter(|sketch|
+            sketch.original.is_none() && sketch.scene == draft.scene_id));
+    let count = |list: LayerList| draft.map_or(0, |draft|
+        list.count(draft, &inventory, domain.as_deref())
+        + usize::from(list == LayerList::Boundary && pending.is_some()));
+    let object = |list, index| {
+        rows::object(&session, &inventory, Some(&assets), list, index, domain.as_deref(),
+            (&editor.vegetation_visibility, visibility.as_deref()))
+        .or_else(|| {
+            let sketch = pending.filter(|_| list == LayerList::Boundary && index + 1 == count(list))?;
+            Some(rows::boundary(&sketch.scene, session.revision, index, &sketch.path, true))
+        })
+    };
     let reveal = draft.and_then(|draft| {
         let (scene, key) = reveal.as_ref()?.object()?;
         if scene != &draft.scene_id { return None; }
         let (list, index) = super::reveal::layer_row(key, draft, &inventory)?;
-        let (row, _) = rows::object(&session, &inventory, Some(&assets), list, index, domain.as_deref(),
-            (&editor.vegetation_visibility, visibility.as_deref()))?;
+        let (row, _) = object(list, index)?;
         if !matches_object(key, &row.key) { return None; } // 作者修订变化时不滚到占用旧下标的另一层。
         if let Some(folds) = folds.as_mut().filter(|folds| folds.collapsed(scene, list)) {
             folds.toggle(scene, list);
@@ -137,7 +151,7 @@ pub(super) fn sync(
     let collapsed = |list| draft.is_some_and(|draft|
         folds.as_ref().is_some_and(|folds| folds.collapsed(&draft.scene_id, list)));
     for (section, mut node) in &mut sections {
-        let display = if draft.is_some_and(|draft| section.0.count(draft, &inventory, domain.as_deref()) > 0) {
+        let display = if count(section.0) > 0 {
             Display::Flex
         } else {
             Display::None
@@ -148,8 +162,9 @@ pub(super) fn sync(
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (category, interaction, mut binding, mut click, mut background, mut border) in &mut headers {
-        let category = category.0;
-        let visible = draft.filter(|_| inventory.count(category) > 0);
+        let list = category.0;
+        let Some(category) = list.author_category() else { continue; };
+        let visible = draft.filter(|_| count(list) > 0);
         let scene = visible.map(|draft| &draft.scene_id);
         if binding.0.as_ref().map(|target| &target.scene_id) != scene {
             click.invalidate(); // 收起/重绑时不能用旧场景按下对应新行的名称。
@@ -167,7 +182,7 @@ pub(super) fn sync(
     }
     for (mut text, title) in &mut texts {
         if let Some(title) = title {
-            let count = draft.map_or(0, |draft| title.0.count(draft, &inventory, domain.as_deref()));
+            let count = count(title.0);
             let label = title.0.label(domain.as_deref());
             let label = if title.0.author_category().is_some() { locale.editor_label(label) } else { label };
             text.set_if_neq(Text::new(locale.format("scene.layers.count",
@@ -177,7 +192,7 @@ pub(super) fn sync(
     let mut starts = [0; LayerList::ALL.len()];
     for (list, children, mut viewport, mut scroll) in &mut lists {
         let ordinal = list.0 as usize;
-        let count = draft.map_or(0, |draft| list.0.count(draft, &inventory, domain.as_deref()));
+        let count = count(list.0);
         if collapsed(list.0) {
             // 收起只退出布局，列表位置继续属于本场景和本分类。
             if viewport.display != Display::None { viewport.display = Display::None; }
@@ -209,8 +224,7 @@ pub(super) fn sync(
     {
         let index = starts[row.list as usize] + row.slot;
         let item = draft.filter(|_| !collapsed(row.list))
-            .and_then(|_| rows::object(&session, &inventory, Some(&assets), row.list, index, domain.as_deref(),
-                (&editor.vegetation_visibility, visibility.as_deref())));
+            .and_then(|_| object(row.list, index));
         let active = item.as_ref().is_some_and(|(target, _)| {
             draft.is_some_and(|draft| selected(&target.key, draft, candidates.as_deref(), domain.as_deref()))
         });

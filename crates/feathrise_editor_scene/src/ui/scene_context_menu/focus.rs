@@ -32,6 +32,7 @@ pub(crate) fn select_target(
             | (_, SceneMenuAction::NewEmptyGlb)
             | (_, SceneMenuAction::ChooseExistingGlb)
             | (SceneObjectKey::Vegetation { .. }, SceneMenuAction::Visibility)
+            | (SceneObjectKey::Boundary { .. }, SceneMenuAction::Delete)
     )).cloned();
     let deferred = layers.take_layer_selection(candidates.as_deref());
     let mut adopted = None;
@@ -94,6 +95,14 @@ pub(crate) fn select_target(
     }
     match &target.key {
         SceneObjectKey::Water { .. } | SceneObjectKey::Vegetation { .. } | SceneObjectKey::Surface { .. } => {},
+        SceneObjectKey::Boundary { index, id } => {
+            session.selected_boundary_path = Some((target.scene_id.clone(), id.clone()));
+            if let Some(candidates) = candidates.as_deref_mut() {
+                candidates.confirm_tree_author(LayerTarget::Boundary(id.clone()), Some(*index), &session,
+                    layers.domain.as_ref().map_or(0, |d| d.observed_generation),
+                    layers.modes.as_ref().map_or_else(Default::default, |m| m.filter));
+            }
+        }
         SceneObjectKey::AuthorCategory(category) => {
             // 分类走原树行换选，只选择分类本身，成员画布不切换。
             if let Some(browser) = browser.as_mut() {
@@ -178,7 +187,7 @@ pub(crate) fn select_target(
         use crate::types::EditorViewportFraming;
         let framing = match target.key {
             SceneObjectKey::Placement { .. } | SceneObjectKey::SourceGlbData { .. } => EditorViewportFraming::TreePlacement,
-            SceneObjectKey::Group { .. } | SceneObjectKey::Terrain { .. }
+            SceneObjectKey::Boundary { .. } | SceneObjectKey::Group { .. } | SceneObjectKey::Terrain { .. }
                 | SceneObjectKey::Subscene { .. } => EditorViewportFraming::Selected,
             _ => return, // 其他类型沿用各领域的范围计算。
         };

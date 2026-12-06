@@ -317,20 +317,17 @@ fn mesh_edit_reuses_the_rail_without_activating_object_transforms() {
         assert_eq!(world.query_filtered::<&Node, With<ModeToolsRoot>>().single(world).unwrap().display, Display::Flex);
         for (button, node) in world.query::<(&ModeButton, &Node)>().iter(world) {
             if let ModeButton::Mode(mode) = *button {
-                assert_eq!(node.display, if matches!(mode, ViewportMode::Edit | ViewportMode::Transform) {
+                assert_eq!(node.display, if matches!(mode, ViewportMode::Edit | ViewportMode::Scale) {
                     Display::None
                 } else { Display::Flex });
             }
         }
     }
-    for (mode, tool) in [
-        (ViewportMode::Move, MeshEditTool::Move),
-        (ViewportMode::Rotate, MeshEditTool::Rotate),
-        (ViewportMode::Scale, MeshEditTool::Scale),
-        (ViewportMode::Select, MeshEditTool::Select),
-    ] {
+    press(&mut app, ViewportMode::Scale);
+    assert!(app.world().resource::<MeshEditState>().request.is_none());
+    for mode in [ViewportMode::Move, ViewportMode::Rotate, ViewportMode::Transform, ViewportMode::Select] {
         press(&mut app, mode);
-        assert_eq!(app.world().resource::<MeshEditState>().request, Some(MeshEditAction::Tool(tool)));
+        assert_eq!(app.world().resource::<MeshEditState>().request, Some(MeshEditAction::Tool(mode)));
         assert_eq!(app.world().resource::<ViewportModeState>().mode, ViewportMode::Select);
         let editor = app.world().resource::<SceneEditorState>();
         assert!(!editor.placement_transform_enabled);
@@ -339,7 +336,7 @@ fn mesh_edit_reuses_the_rail_without_activating_object_transforms() {
         {
             let mut state = app.world_mut().resource_mut::<MeshEditState>();
             state.request = None;
-            state.tool = tool;
+            state.tool = mode;
         }
         let world = app.world_mut();
         for mut interaction in world.query_filtered::<&mut UiInteraction, With<ModeButton>>().iter_mut(world) {

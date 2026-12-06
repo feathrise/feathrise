@@ -17,16 +17,17 @@ mod rotation; // 固定圆环投影、拾取和相对Y角，拒绝端视与轴�
 mod scale; // 三轴方帽、平面和等比中心的几何与共同限幅。
 mod source_identity; // 静态地形手势冻结真实来源身份，缺失或运行代际变化时整笔取消。
 mod source_node; // 外部 GLB 子网格在同一视口使用原手柄，提交原文件的局部姿势。
+mod wall; // 用同一对象手柄修改竖直空气墙轮廓。
 mod transaction; // 单记录高度规则、当前权威恢复和一次撤销。
 mod types; // 轴/平面手柄及冻结拖动身份。
 
-pub(crate) use input::handle_placement_move;
+pub(crate) use input::{handle_placement_move, pick_placement_handle};
 pub(crate) use input::MoveInputContext; // 框选复用同一套模态、文字焦点与鼠标导航门。
 pub(crate) use input::selected_record; // 剪贴板单选沿用同一场景、候选层与稳定下标核对。
 pub(crate) use math::{MoveCamera, handle_point, handle_translation, handle_translation_mode}; // 框选和地形手柄使用同一真实相机与吸附相位，避免第二套数学。
-pub(crate) use math::plane_corners;
+pub(crate) use math::{MoveSample, plane_corners};
 
-pub(crate) use render::draw_placement_move;
+pub(crate) use render::{draw_element_transform, draw_placement_move};
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use light::{LightHandle, validation::validation_drag_points};
 #[cfg(feature = "validation")]
@@ -34,8 +35,8 @@ pub(crate) use animation::{validation_animation_drag_active, validation_animatio
 pub(crate) use render::{active_move_color, axis_colors, handle_color, transform_axis_color, visible_axes};
 pub(crate) use resources::PlacementMoveState;
 pub(crate) use rotation::{pick_rotation, rotation_ring, rotation_yaw};
-pub(crate) use types::{MoveAxis, MoveHandle};
-pub(crate) use scale::{pick_scale, group_scale_factor};
+pub(crate) use types::{MoveAxis, MoveHandle, TransformHandles};
+pub(crate) use scale::{pick_scale, group_scale_factor, scale_drag_factor};
 
 use super::modes::{ViewportMode, ViewportModeState};
 use crate::resources::SceneEditorState;

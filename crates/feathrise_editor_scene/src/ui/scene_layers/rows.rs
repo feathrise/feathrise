@@ -18,6 +18,10 @@ pub(in crate::ui) fn object(
     visibility: (&VegetationEditorVisibility, Option<&LayerCategoryVisibility>),
 ) -> Option<(SceneObjectTarget, String)> {
     let draft = session.draft.as_ref()?;
+    if list == LayerList::Boundary {
+        let path = draft.boundaries.as_ref()?.paths.get(index)?;
+        return Some(boundary(&draft.scene_id, session.revision, index, path, false));
+    }
     let source = |category| {
         let (terrain_index, index) = inventory.source(category, index)?;
         let terrain = match terrain_index {
@@ -123,6 +127,7 @@ pub(in crate::ui) fn object(
                 false,
             )
         }
+        LayerList::Boundary => unreachable!(), // 独立墙对象共用正式及待放置行绑定。
         LayerList::DomainLayers | LayerList::DomainObjects => {
             let snapshot = domain?.snapshot_for(draft)?;
             let kind = if list == LayerList::DomainLayers { DomainItemKind::Layer } else { DomainItemKind::Object };
@@ -149,4 +154,23 @@ pub(in crate::ui) fn object(
         },
         format!("{label}{suffix}"),
     ))
+}
+
+pub(super) fn boundary(
+    scene: &feathrise_scene_content::SceneId,
+    revision: u64,
+    index: usize,
+    path: &feathrise_scene_content::SceneBoundaryPath,
+    pending: bool,
+) -> (SceneObjectTarget, String) {
+    let suffix = if pending { "（待放置）" } else if !path.visible { " · 隐藏" } else { "" };
+    (SceneObjectTarget {
+        scene_id: scene.clone(),
+        revision,
+        key: SceneObjectKey::Boundary { index, id: path.id.clone() },
+        name: path.label.clone(),
+        hidden: !path.visible,
+        locked: false,
+        copyable: false,
+    }, format!("{}{suffix}", path.label))
 }

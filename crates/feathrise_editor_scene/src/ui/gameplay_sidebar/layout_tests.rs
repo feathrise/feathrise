@@ -1,9 +1,8 @@
-//! 真实中文字体、低高度固定导航和公共空气墙字段布局回归，不等同于原生窗口视觉验收。
+//! 真实中文字体、低高度固定导航和交互命令布局回归，不等同于原生窗口视觉验收。
 
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::*;
-use bevy::text::LineHeight;
 
 #[test]
 fn directory_keeps_four_columns_and_two_rows_at_both_widths() {
@@ -50,22 +49,12 @@ fn directory_keeps_four_columns_and_two_rows_at_both_widths() {
 }
 
 #[test]
-fn wall_objects_use_centered_small_buttons_and_fixed_single_line_name_field() {
+fn wall_tool_creation_buttons_use_the_centered_small_button_layout() {
     use crate::ui::theme as colors;
     let (mut app, _) = page(false);
     press(&mut app, "空气墙");
     let before = author(&app);
-    let labels = [
-        "上一页",
-        "下一页",
-        "新建内部墙",
-        "新建外框",
-        "复制所选",
-        "删除所选",
-        "切换碰撞",
-        "切换辅助线",
-        "应用名称",
-    ];
+    let labels = ["新建空气墙", "完成空气墙"];
     let world = app.world_mut();
     let buttons = labels.map(|label| {
         world.query_filtered::<(Entity, &Children), (With<UiInteraction>, Without<SceneEditorActionButton>)>()
@@ -90,71 +79,7 @@ fn wall_objects_use_centered_small_buttons_and_fixed_single_line_name_field() {
         );
         assert!(world.get::<InteractionButton>(entity).is_some()); // 普通墙体动作必须接入共享释放点击，布局仍由原面板负责。
     }
-    let name = world
-        .query_filtered::<Entity, (
-            With<bevy::text::EditableText>,
-            With<crate::ui::text_input::EditorTextInput>,
-            Without<SceneEditorPortalNameInputText>,
-        )>()
-        .single(world)
-        .unwrap();
-    assert!(world.get::<InteractionButton>(name).is_none()); // 名称框继续使用官方文本焦点，不成为普通动作按钮。
-    click(&mut app, name);
-    assert_eq!(app.world().resource::<InputFocus>().get(), Some(name));
-    assert_eq!(
-        *app.world().get::<BorderColor>(name).unwrap(),
-        BorderColor::all(colors::INPUT_ACTIVE_BORDER)
-    );
-    let long_name = "很长的中文空气墙名称".repeat(6);
-    for value in ["", "普通空气墙", long_name.as_str()] {
-        app.world_mut()
-            .entity_mut(name)
-            .insert(crate::ui::text_input::single_line_input(value, 64));
-        for (scale, dpi) in [(0.6, 1.0), (1.0, 1.0), (1.5, 1.0), (1.25, 2.0)] {
-            app.world_mut().resource_mut::<UiScale>().0 = scale;
-            let world = app.world_mut();
-            for mut camera in world.query::<&mut Camera>().iter_mut(world) {
-                camera.computed.target_info.as_mut().unwrap().scale_factor = dpi;
-            }
-            settle(&mut app);
-            let world = app.world_mut();
-            let node = world.get::<Node>(name).unwrap();
-            assert_eq!(node.height, px(26));
-            assert_eq!(node.padding.top, px(5));
-            assert_eq!(node.padding.bottom, px(5));
-            assert_eq!(
-                *world.get::<LineHeight>(name).unwrap(),
-                LineHeight::Px(14.0)
-            );
-            assert_eq!(
-                world.get::<TextFont>(name).unwrap().font_size,
-                bevy::text::FontSize::Px(11.0)
-            );
-            assert!(
-                (world.get::<ComputedNode>(name).unwrap().size().y - 26.0 * scale * dpi).abs()
-                    <= 1.1
-            );
-            for entity in buttons {
-                let computed = world.get::<ComputedNode>(entity).unwrap();
-                if computed.size().x == 0.0 {
-                    continue;
-                }
-                let center = world.get::<UiGlobalTransform>(entity).unwrap().translation;
-                for child in world.get::<Children>(entity).unwrap().iter() {
-                    let text_center = world.get::<UiGlobalTransform>(child).unwrap().translation;
-                    assert!((text_center.x - center.x).abs() <= 1.1);
-                    assert!((text_center.y - center.y).abs() <= 1.1);
-                }
-            }
-        }
-    }
-    assert_eq!(author(&app), before); // 聚焦和排版不隐式提交名称或修改墙体。
-    app.world_mut().resource_mut::<InputFocus>().clear();
-    app.update();
-    assert_eq!(
-        *app.world().get::<BorderColor>(name).unwrap(),
-        BorderColor::all(colors::INPUT_BORDER)
-    );
+    assert_eq!(author(&app), before); // 工具页排版和焦点不提交作者修改。
 }
 
 #[test]
@@ -166,13 +91,6 @@ fn portal_and_wall_fit_real_cjk_font_widths_scales_and_dpi_without_moving_tabs()
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         session.draft.as_mut().unwrap().portals.portals[0].label = "用于验证单行裁切的完整中文传送点名称".repeat(4);
         session.portal_revision = session.portal_revision.wrapping_add(1);
-    }
-    let world = app.world_mut();
-    for mut text in world
-        .query_filtered::<&mut Text, With<feathrise_editor_ui::NumericInputDisplayText>>()
-        .iter_mut(world)
-    {
-        text.0 = "-10000.000".into(); // 仅布局夹具，不修改作者值或公共输入精度。
     }
     for width in [200.0, 240.0, 320.0, 420.0] {
         for scale in [0.6, 1.0, 1.5] {
@@ -229,16 +147,6 @@ fn portal_and_wall_fit_real_cjk_font_widths_scales_and_dpi_without_moving_tabs()
                             "反馈高度不足{target:?}/{width}/{scale}/{dpi}"
                         );
                     }
-                    for (node, transform, children) in world.query_filtered::<(&ComputedNode, &UiGlobalTransform, &Children), With<NumericInputRoot>>().iter(world) {
-                        if node.size().x == 0.0 { continue; }
-                        for child in children.iter() {
-                            if world.get::<Text>(child).is_none() { continue; }
-                            let child_node = world.get::<ComputedNode>(child).unwrap();
-                            let child_center = world.get::<UiGlobalTransform>(child).unwrap().translation.x;
-                            assert!(child_center - child_node.size().x * 0.5 >= transform.translation.x - node.size().x * 0.5 - 1.1, "字段左溢出{width}/{scale}/{dpi}");
-                            assert!(child_center + child_node.size().x * 0.5 <= transform.translation.x + node.size().x * 0.5 + 1.1, "字段右溢出{width}/{scale}/{dpi}");
-                        }
-                    }
                     for (node, children) in world.query_filtered::<(&ComputedNode, &Children), Or<(
                         With<crate::components::SceneEditorCurrentPortalRow>, With<crate::components::SceneEditorTargetPortalRow>,
                     )>>().iter(world) {
@@ -282,7 +190,7 @@ fn portal_and_wall_fit_real_cjk_font_widths_scales_and_dpi_without_moving_tabs()
             .query_filtered::<Entity, With<NumericInputRoot>>()
             .iter(world)
             .count(),
-        3
+        0 // 空气墙的三项数值字段由属性页独占。
     );
     assert_eq!(
         world

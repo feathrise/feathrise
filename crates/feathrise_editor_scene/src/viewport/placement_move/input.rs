@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::{
     animation::AnimationDrag,
-    math::{MoveCamera, handle_point},
+    math::{MoveCamera, MoveSample, handle_point},
     resources::PlacementMoveState,
     rotation::{pick_rotation, rotation_yaw},
     scale::{pick_scale, pick_scale_handle, scale_values},
@@ -245,21 +245,22 @@ fn drag_is_current(
         })
 } // 派生变换可能不推进作者revision，仍核对常数大小的姿态字段，不能用旧预览覆盖它。
 
-pub(super) fn pick_placement_handle(
-    mode: ViewportMode, camera: MoveCamera, origin: Vec3, basis: Mat3, cursor: Vec2,
+pub(crate) fn pick_placement_handle(
+    handles: impl Into<super::types::TransformHandles>, camera: MoveCamera, origin: Vec3, basis: Mat3, cursor: Vec2,
     building: bool, yaw_only: bool, local: bool,
 ) -> Option<MoveHandle> {
-    if !building && mode.accepts_transform(ViewportMode::Scale) {
-        let scale = if local { pick_scale_handle(camera, origin, basis, cursor, mode == ViewportMode::Transform) }
+    let handles = handles.into();
+    if !building && handles.shows(ViewportMode::Scale) {
+        let scale = if local { pick_scale_handle(camera, origin, basis, cursor, handles.mode == ViewportMode::Transform) }
             else { pick_scale(camera, origin, cursor).then_some(MoveHandle::UniformScale) };
         if scale.is_some() { return scale; } // 合并模式中方帽及外圈平面独立于移动轴杆。
     }
-    if mode.accepts_transform(ViewportMode::Move) {
+    if handles.shows(ViewportMode::Move) {
         let movement = if local { camera.pick_mesh_move(origin, cursor, building) }
             else { camera.pick_handle(origin, cursor, building) };
         if movement.is_some() { return movement; }
     }
-    if !mode.accepts_transform(ViewportMode::Rotate) { return None; }
+    if !handles.shows(ViewportMode::Rotate) { return None; }
     if yaw_only || !local {
         return pick_rotation(camera, origin, cursor).then_some(MoveHandle::RotationY);
     }
@@ -292,7 +293,7 @@ pub(crate) fn handle_placement_move(
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
     mut animation: Option<ResMut<Workbench>>,
 ) {
-    if (state.group.is_some() || state.source_drag.is_some()) && keyboard.just_pressed(KeyCode::F12) {
+    if (state.group.is_some() || state.source_drag.is_some() || state.wall.dragging()) && keyboard.just_pressed(KeyCode::F12) {
         editor.toggle_close_request();
         keyboard.clear_just_pressed(KeyCode::F12);
     } // 整组手势先恢复当前作者姿态，再沿统一安全关闭流程收尾，不让输入占用永久锁住F12。
@@ -304,6 +305,11 @@ pub(crate) fn handle_placement_move(
     });
     let can_edit = !session.saving && batch.as_ref().is_none_or(|batch| !batch.busy());
     let available = can_edit && context.available(&editor);
+    if state.wall.dragging() {
+        super::wall::update(&mut state.wall, &mut editor, &mut session, &context, &mouse,
+            &mut keyboard, available, viewport.as_deref(), camera, node);
+        return;
+    }
     let light_available = can_edit && context.local_gizmos() && (available || context.selection_available(&editor))
         && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1);
     if state.source_drag.is_some()
@@ -396,33 +402,14 @@ pub(crate) fn handle_placement_move(
             drag.terrain_content = terrain_content;
         } // 首次等待可在同作者修订下绑定完整快照，此后内容换代必须取消。
         let origin = drag.world_origin;
-        let Some(point) = drag
-            .camera
-            .ray(normalized)
-            .and_then(|ray| handle_point(ray, origin, drag.handle))
-        else {
+        let Some(sample) = MoveSample::new(drag.camera, origin, drag.handle, drag.start_cursor, normalized) else {
             world.cancel(&mut session, &drag);
             editor.status = "手柄与视线接近平行，已取消变换".into();
             return;
         };
-        let moved =
-            ((normalized - drag.start_cursor) * drag.camera.size * drag.camera.inverse_scale)
-                .length_squared()
-                > 4.0;
+        let MoveSample { point, moved } = sample;
         drag.translation_control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        let translation_snap = drag.translation_snap();
-        let grid = if translation_snap.active() { translation_snap.step() } else { 0.0 };
-        let position = if moved && drag.handle.mode() == ViewportMode::Move {
-            super::math::handle_translation_mode(
-                origin,
-                point - drag.start_point,
-                drag.handle,
-                grid,
-                translation_snap.mode,
-            )
-        } else {
-            Some(origin)
-        };
+        let position = sample.translation(origin, drag.start_point, drag.handle, drag.translation_snap());
         if let Some(edit) = drag.animation.as_mut() {
             let ctrl = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
             let snap = drag.snapping.active(ctrl);
@@ -643,6 +630,9 @@ pub(crate) fn handle_placement_move(
         state.drag = Some(drag);
         return;
     }
+    let wall_target = viewport.as_ref().filter(|_| available).and_then(|view|
+        super::wall::Target::selected(&editor, &session, &context.candidates, view));
+    let wall_origin = wall_target.as_ref().and_then(|target| state.wall.origin(target, session.boundary_revision));
     if state.owns_mouse {
         keyboard.clear();
         return;
@@ -662,7 +652,7 @@ pub(crate) fn handle_placement_move(
     {
         return;
     }
-    let (Some(viewport), Some(camera), Some((cursor, _))) = (viewport, camera, node) else {
+    let (Some(viewport), Some(camera), Some((cursor, node))) = (viewport, camera, node) else {
         return;
     };
     if !cursor.cursor_over() {
@@ -671,6 +661,18 @@ pub(crate) fn handle_placement_move(
     let Some(normalized) = cursor.normalized else {
         return;
     };
+    if let Some(target) = wall_target {
+        if let Some(origin) = wall_origin {
+            let handle = pick_placement_handle(context.mode.mode, camera, origin,
+                Mat3::IDENTITY, normalized, false, true, context.local_gizmos());
+            if let Some(handle) = capture_gizmo(&mut state, &mouse, handle) {
+                state.wall.start(target, &session, context.mode.mode, camera, node.size(),
+                    origin, handle, normalized, context.snap_settings(), &mut editor);
+                keyboard.clear();
+            }
+        }
+        return;
+    }
     let Some((record_index, record)) = selected_record(
         &editor,
         &session,
@@ -708,16 +710,9 @@ pub(crate) fn handle_placement_move(
     let optical = if handle.is_none() && light_available && frame_pose.is_none() {
         super::light::LightGuide::new(origin, basis, record).and_then(|guide| guide.pick(camera, normalized))
     } else { None };
-    let Some(handle) = handle.or_else(|| optical.map(|(handle, _)| MoveHandle::Light(handle))) else {
+    let Some(handle) = capture_gizmo(&mut state, &mouse, handle.or_else(|| optical.map(|(handle, _)| MoveHandle::Light(handle)))) else {
         return;
     };
-    state.hover = Some(handle);
-    if !mouse.just_pressed(MouseButton::Left)
-        || mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
-    {
-        return;
-    }
-    state.owns_mouse = true;
     if record.building_preset_id.is_some() && context.validation.pending() {
         editor.status = "上一项建筑操作仍在校验，请等待完成后继续变换".into();
         keyboard.clear();
@@ -775,7 +770,7 @@ pub(crate) fn handle_placement_move(
         start_point,
         start_cursor: normalized,
         camera,
-        viewport_ui_size: node.expect("已确认视口节点存在").1.size(),
+        viewport_ui_size: node.size(),
         building_controls: clipmap_controls_identity(&controls),
         snapping: context.preferences.as_ref().map_or_else(Default::default, |settings| settings.editor_snapping.sanitized()),
         translation_control: keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
@@ -785,4 +780,19 @@ pub(crate) fn handle_placement_move(
     editor.status = if matches!(handle, MoveHandle::Light(_)) { format!("正在拖动 {}；Esc 取消", handle.label()) }
         else { format!("正在拖动 {}；Ctrl 吸附，Esc 取消", handle.label()) };
     keyboard.clear();
+}
+
+/// 悬停、主键捕获及和弦拒绝对全部普通对象使用同一入口。
+fn capture_gizmo(state: &mut PlacementMoveState, mouse: &ButtonInput<MouseButton>,
+    handle: Option<MoveHandle>) -> Option<MoveHandle> {
+    state.hover = handle;
+    if mouse.just_pressed(MouseButton::Left)
+        && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
+        && let Some(handle) = handle
+    {
+        state.capture_mouse();
+        Some(handle)
+    } else {
+        None
+    }
 }

@@ -1,4 +1,4 @@
-//! 地表、传送与边界共用原作者表单；检查器只移挂唯一实体树，不复制数值根或选择状态。
+//! 空气墙属性固定在检查器，地表与传送沿用各自已有的单一表单。
 
 use bevy::prelude::*;
 use feathrise_editor_core::PresetWorkspaceTab;
@@ -78,7 +78,7 @@ fn selected_properties<'a>(
                 .filter(|layer| layer.id == *id).map(SelectedProperties::Surface),
         LayerTarget::Portal(id) if draft.portals.portals.get(index)?.id == *id =>
             Some(SelectedProperties::Portal),
-        LayerTarget::Boundary(id) if draft.boundaries.as_ref()?.paths.get(index)?.id == *id =>
+        LayerTarget::Boundary(_) if crate::authoring::boundary::confirmed_path(editor, session, selection).is_some() =>
             Some(SelectedProperties::Boundary),
         _ => None,
     }
@@ -113,6 +113,11 @@ pub(crate) fn sync_selected_tool_properties(
         };
         let show = kind == Some(form.kind);
         if form.in_inspector != show { form.in_inspector = show; }
+        if home == host {
+            // 其它作者表单也可使用这个宿主，固定的空气墙属性需要单独隐藏。
+            let display = if show { Display::Flex } else { Display::None };
+            if node.display != display { node.display = display; }
+        }
         let target = if show { host } else { home };
         if parent.parent() != target {
             commands.entity(entity).insert(ChildOf(target));

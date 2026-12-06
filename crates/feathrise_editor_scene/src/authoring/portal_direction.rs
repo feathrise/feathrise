@@ -107,7 +107,6 @@ pub(crate) fn sync_portal_directions_from_boundary(
     preview_assets: Res<EditorPreviewAssets>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: Local<PortalDirectionState>,
-    edit: Option<Res<super::BoundaryEditState>>, // 活动拖点尚未推进边界修订。
     numeric: Option<Res<super::boundary::BoundaryThicknessInputState>>, // 数值输入收口后再观察稳定外框。
 ) {
     if let Some(retirement) = state.retirement.as_mut() {
@@ -115,9 +114,7 @@ pub(crate) fn sync_portal_directions_from_boundary(
             state.retirement = None;
         }
     }
-    if edit.as_ref().is_some_and(|edit| edit.dragging())
-        || numeric.as_ref().is_some_and(|numeric| numeric.busy())
-    {
+    if numeric.as_ref().is_some_and(|numeric| numeric.busy()) {
         return; // 不捕获或发布尚未收口的作者中间态。
     }
     let signature = session.draft.as_ref().map(|draft| Signature {

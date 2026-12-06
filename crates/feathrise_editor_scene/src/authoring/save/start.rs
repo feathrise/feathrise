@@ -74,7 +74,6 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
     parked_documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
     parked_glb_references: Local<'s, crate::authoring::source_glbs::deletion::ParkedGlbReferences>,
-    boundary_edit: Option<Res<'w, crate::authoring::BoundaryEditState>>, // 实时拖点未收口时不冻结半笔。
     boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 三个墙体数值字段共享收口门。
     simulation: Option<Res<'w, crate::world_environment_controls::SimulationInputState>>,
     surface_task: Option<Res<'w, SurfaceLayerEditTask>>, // 可选资源保持不含地表UI的既有保存测试和独立工具兼容。
@@ -211,11 +210,7 @@ pub(crate) fn start_draft_save(
         return; // 保留请求，不能保存中间密度或尚未生效的洞口。
     }
     if readiness
-        .boundary_edit
-        .as_ref()
-        .is_some_and(|edit| edit.dragging())
-        || readiness
-            .boundary_numeric
+        .boundary_numeric
             .as_ref()
             .is_some_and(|input| input.busy())
     {

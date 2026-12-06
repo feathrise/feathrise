@@ -229,7 +229,7 @@ pub(crate) fn install(app: &mut App) {
     install_controls(app);
     app.add_systems(
         Update,
-        (systems::send_blender_action, systems::reveal_glb_file, systems::new_cinematic, systems::queue_main_glb_shape, batch::dispatch)
+        (systems::send_blender_action, systems::reveal_glb_file, systems::new_cinematic, systems::queue_main_glb_shape, systems::boundary_action, batch::dispatch)
             .after(focus::select_target)
             .in_set(SceneMenuDispatch)
             .in_set(crate::SceneEditorSystemSet::Input),

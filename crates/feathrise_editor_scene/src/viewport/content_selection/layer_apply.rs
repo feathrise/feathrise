@@ -10,7 +10,6 @@ pub(crate) fn sync_sidebar_layer_selection(
     mut state: ResMut<LayerCandidateState>,
     sidebars: Res<SceneEditorSidebarState>, // 异步新建角色层仍属于当前角色侧栏。
     browser: Res<EditorGltfBrowserState>, // 场景树明确选中实例也应接管统一高亮。
-    boundary: Res<BoundaryEditState>,     // 玩法侧栏已有路径选择只读同步。
     mut observed_placement: Local<(
         Option<String>,
         Option<crate::ui::gltf_browser::EditorGltfMeshSelection>,
@@ -88,14 +87,6 @@ pub(crate) fn sync_sidebar_layer_selection(
                 .position(|portal| portal.id == *id)
                 .map(|index| (LayerTarget::Portal(id.clone()), Some(index)))
         }), // 显式侧栏边沿才定位作者索引。
-        EditorTool::Boundary => boundary.path_index.and_then(|index| {
-            draft
-                .boundaries
-                .as_ref()?
-                .paths
-                .get(index)
-                .map(|path| (LayerTarget::Boundary(path.id.clone()), Some(index)))
-        }), // 不把控制点拖动当作新点击。
         EditorTool::Surface => draft
             .surface
             .as_ref()
@@ -163,7 +154,6 @@ pub(crate) fn sync_sidebar_layer_selection(
         state.canvas_terrain = draft.terrain_documents.active.as_ref().map(|active| active.definition.id.clone());
     } // 只发布选择，不改变图层或撤销历史。
 }
-use crate::authoring::BoundaryEditState; // 整路径选择不能武装控制点拖动。
 use crate::authoring::EditorAuthoringSession;
 use crate::game_authoring::scene_interaction::{SceneInteractionState, DomainItemKind}; // 外部作者层选择端口。
 use crate::resources::{EditorViewportSelectionState, SceneEditorState}; // 统一工具和旧植被输出覆盖。
@@ -193,7 +183,6 @@ pub(crate) fn apply_layer_candidate(
     mut browser: ResMut<EditorGltfBrowserState>,
     mut placement: ResMut<SelectedPlacementViewportState>,
     mut water: ResMut<SelectedWaterViewportState>,
-    mut boundary: ResMut<BoundaryEditState>, // 玩法路径索引与作者侧栏共享。
     mut portal: ResMut<crate::viewport::SelectedPortalViewportState>, // 清除旧列表双击而不触发传送。
     mut profiles: Option<ResMut<DynamicMeshProfileRequests>>,
     mut modes: ResMut<ViewportModeState>,
@@ -249,7 +238,6 @@ pub(crate) fn apply_layer_candidate(
         state.confirmed_viewport_selection = false;
         state.viewport_tree_selection = None;
         editor.selected_current_portal_id = None; // 空命中同步取消玩法选择。
-        boundary.clear_drag();
         portal.clear_click_sequence();
         legacy.clear_vegetation_selection();
         browser.clear_viewport_selection();
@@ -410,21 +398,17 @@ pub(crate) fn apply_layer_candidate(
             }
         }
         LayerTarget::Boundary(id) => {
-            if let Some((index, path)) = author_index
+            if let Some(path) = author_index
                 .and_then(|index| {
                     draft
                         .boundaries
                         .as_ref()?
                         .paths
                         .get(index)
-                        .map(|path| (index, path))
                 })
-                .filter(|(_, path)| path.id == *id)
+                .filter(|path| path.id == *id)
             {
-                boundary.clear_drag(); // 只选择整条路径，不保留旧拖动快照。
-                boundary.scene_id = Some(draft.scene_id.clone());
-                boundary.path_index = Some(index); // point_index保持None，不能生成笔划。
-                editor.status = format!("已选择边界“{}”；切到编辑模式可修改", path.label);
+                editor.status = format!("已选择空气墙“{}” · Tab 网格编辑", path.label);
                 true
             } else {
                 false
@@ -523,7 +507,7 @@ pub(crate) fn apply_layer_candidate(
     editor.tool = previous_tool; // activate_vegetation_layer不能暗中切入绘制。
     if selected {
         // 点选只切到独立属性页；顶部创建模块与动态工具页签保留作者的显式选择。
-        // 地表、传送和边界的唯一原表单由检查器移挂，不借工具页冒充属性。
+        // 检查器沿用已确认的作者目标，保持顶部模块和工具记忆独立。
         sidebars.reveal_scene_properties();
         // 同次发布单选身份与互斥清理。
         modes.remember_tool(match &target {
@@ -546,9 +530,6 @@ pub(crate) fn apply_layer_candidate(
             editor.selected_current_portal_id = None; // 跨类别不能遗留传送点标记。
             portal.clear_click_sequence();
         }
-        if !matches!(&target, LayerTarget::Boundary(_)) {
-            boundary.clear_drag();
-        } // 旧边界拖动身份同步释放。
         let canvas_terrain = draft.terrain_documents.active.as_ref().map(|active| active.definition.id.clone());
         if candidate_index.is_some() {
             // 根水和各私有画布可有同名作者层，定位要带上实际来源。

@@ -299,7 +299,6 @@ pub(crate) fn sync_editor_action_button_styles(
             EditorAction::ToolPortal => editor.tool == EditorTool::Portal,
             EditorAction::ToolSurface => editor.tool == EditorTool::Surface,
             EditorAction::ToolPuddles => editor.tool == EditorTool::Puddles, // 积水按钮使用当前工具状态统一高亮。
-            EditorAction::ToolBoundary => editor.tool == EditorTool::Boundary,
             EditorAction::VegetationPreviewNext => {
                 editor.vegetation_preview_mode != crate::types::VegetationPreviewMode::Source
             }

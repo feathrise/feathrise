@@ -171,7 +171,7 @@ pub(crate) fn sync_scene_inspector(
                 LayerTarget::TerrainObject(id) => ("网格", id), LayerTarget::Subscene(id) => ("子场景", id),
                 LayerTarget::Water(_, id) | LayerTarget::RootWater(_, id) => ("水域", id), LayerTarget::Domain(id) => (domain.as_deref().map_or("扩展内容", |state| state.label()), id),
                 LayerTarget::Vegetation(id) => ("植被层", id), LayerTarget::Surface(id) => ("地表层", id),
-                LayerTarget::Portal(id) => ("传送点", id), LayerTarget::Boundary(id) => ("边界", id),
+                LayerTarget::Portal(id) => ("传送点", id), LayerTarget::Boundary(id) => ("空气墙", id),
                 LayerTarget::Placement(id) => ("摆放对象", id),
             };
             (format!("所选{label}"), format!("对象 ID  {id}"),

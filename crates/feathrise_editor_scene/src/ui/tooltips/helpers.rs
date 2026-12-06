@@ -171,9 +171,10 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
             use crate::viewport::modes::ViewportMode;
             match (mesh_edit, mode) {
                 (true, ViewportMode::Select) => ("选择元素", "单击选择点、边或面；Shift 增减选择，A 全选。", None, None),
-                (true, ViewportMode::Move) => ("移动所选元素", "拖动世界轴手柄移动所选点、边或面；G 开始移动，XYZ 约束。", None, Some("G")),
+                (true, ViewportMode::Move) => ("移动所选元素", "拖动轴或平面手柄移动所选元素。G 开始移动，XYZ 约束。", None, Some("G")),
                 (true, ViewportMode::Rotate) => ("旋转所选元素", "绕所选元素中心旋转；R 开始旋转，XYZ 约束。单点绕自身中心旋转不改变位置。", None, Some("R")),
-                (true, ViewportMode::Scale) => ("缩放所选元素", "围绕所选元素中心缩放；S 开始缩放，XYZ 约束。单点围绕自身中心缩放不改变位置。", None, Some("S")),
+                (true, ViewportMode::Scale) => ("缩放所选元素", "围绕所选边或面的中心缩放。S 开始缩放，XYZ 约束。", None, Some("S")),
+                (true, ViewportMode::Transform) => ("变换", "箭头和平面用于移动，圆环用于旋转，方帽和外侧平面用于缩放边或面。", None, None),
                 (_, ViewportMode::Select) => ("选择", "选择场景中的对象并查看属性，不落笔修改场景。", None, None),
                 (_, ViewportMode::Move) => ("移动", "拖动一个轴或两个轴之间的平面手柄移动对象。", Some(EditorShortcutAction::MoveSelected), None),
                 (_, ViewportMode::Rotate) => ("旋转", "彩色圆环绕对应轴旋转，外环绕视角转动。建筑沿用方向档位。", Some(EditorShortcutAction::RotateSelected), None),

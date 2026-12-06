@@ -318,7 +318,7 @@ fn feedback(app: &mut App, kind: GameplaySidebarFeedbackKind) -> String {
 }
 
 #[test]
-fn tabs_prepare_original_tools_without_entering_edit_or_changing_authors() {
+fn portal_tab_prepares_the_tool_but_air_wall_tab_is_only_a_creation_directory() {
     let (mut app, _) = page(false);
     let before = author(&app);
     for target in [
@@ -337,7 +337,8 @@ fn tabs_prepare_original_tools_without_entering_edit_or_changing_authors() {
         );
         app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Edit;
         app.update();
-        assert_eq!(Some(app.world().resource::<SceneEditorState>().tool), target.tool());
+        assert_eq!(app.world().resource::<SceneEditorState>().tool, EditorTool::Portal);
+        // 空气墙创建只响应显式按钮，公共铅笔仍准备原来的可绘制工具。
         app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
         app.update();
         assert_eq!(author(&app), before);
@@ -541,12 +542,40 @@ fn select_mode_keeps_every_portal_row_and_reuses_name_and_delete_transactions() 
 }
 
 #[test]
-fn wall_creation_still_uses_single_wall_history_and_original_fixed_pool() {
+fn wall_creation_commits_once_without_mounting_property_inputs_in_tools() {
     let (mut app, _) = page(false);
     let before = author(&app);
     press(&mut app, "空气墙");
     assert_eq!(author(&app), before);
-    press(&mut app, "新建内部墙");
+    // 地面点击只增加草稿点，完成才登记空气墙。
+    press(&mut app, "新建空气墙");
+    assert_eq!(author(&app), before);
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+    assert!(app.world().resource::<BoundaryEditState>().sketch.is_some());
+    let camera = app.world_mut().spawn_empty().id();
+    app.insert_resource(crate::resources::SceneEditorViewportState {
+        _image: default(), camera, center: Vec3::ZERO, scene_center: Vec3::ZERO, scene_half_extents: Vec3::splat(5.),
+        extent: 12., yaw: 0., pitch: 0., framed_scene_id: None, render_size: UVec2::splat(500),
+    });
+    app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>();
+    app.world_mut().spawn((SceneEditorViewport, bevy::ui::RelativeCursorPosition { normalized: Some(Vec2::ZERO), cursor_over: true }));
+    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(Vec3::new(4., 2., 6.));
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    use bevy::ecs::system::RunSystemOnce;
+    app.world_mut().run_system_once(crate::authoring::boundary::edit_boundary_from_viewport).unwrap();
+    assert_eq!(author(&app), before);
+    {
+        let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        mouse.release(MouseButton::Left);
+        mouse.clear();
+        mouse.press(MouseButton::Left);
+    }
+    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(Vec3::new(8., 2., 7.));
+    app.world_mut().run_system_once(crate::authoring::boundary::edit_boundary_from_viewport).unwrap();
+    assert_eq!(author(&app), before);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();
+    settle(&mut app); // 让正常面板同步和布局呈现新出现的完成按钮。
+    press(&mut app, "完成空气墙");
     let session = app.world().resource::<EditorAuthoringSession>();
     let walls = &session
         .draft
@@ -557,31 +586,16 @@ fn wall_creation_still_uses_single_wall_history_and_original_fixed_pool() {
         .unwrap()
         .paths;
     assert_eq!(walls.len(), 2);
+    assert_eq!(walls[1].points, [[4., 6.], [8., 7.]]);
     assert_eq!(walls[1].role, feathrise_scene_content::SceneBoundaryRole::Internal);
     assert_eq!(session.undo.len(), 1);
     let world = app.world_mut();
-    let session = world.resource_mut::<EditorAuthoringSession>().into_inner();
-    let document = session.draft.as_mut().unwrap().boundaries.as_mut().unwrap();
-    for index in 2..43 {
-        let mut wall = document.paths[1].clone();
-        wall.id = format!("wall-test-{index}");
-        wall.label = format!("固定行池墙{index}");
-        document.paths.push(wall);
-    }
-    settle(&mut app);
-    let world = app.world_mut();
-    let count = world
-        .query::<&Text>()
-        .iter(world)
-        .filter(|text| text.contains("碰撞") && text.contains("辅助线"))
-        .count();
-    assert_eq!(count, 8); // 内容增至43面墙也不增加原八行池。
     assert_eq!(
         world
             .query_filtered::<Entity, With<NumericInputRoot>>()
             .iter(world)
             .count(),
-        3
+        0
     );
 }
 
@@ -589,7 +603,7 @@ fn wall_creation_still_uses_single_wall_history_and_original_fixed_pool() {
 fn blocked_tab_clicks_are_consumed_instead_of_replayed_after_unlock() {
     let (mut app, _) = page(false);
     let boundary = button(&mut app, "空气墙");
-    for blocker in 0..10 {
+    for blocker in 0..9 {
         match blocker {
             0 => {
                 app.world_mut()
@@ -621,28 +635,11 @@ fn blocked_tab_clicks_are_consumed_instead_of_replayed_after_unlock() {
                     .saving = true
             }
             6 => {
-                let wall = app
-                    .world()
-                    .resource::<EditorAuthoringSession>()
-                    .draft
-                    .as_ref()
-                    .unwrap()
-                    .boundaries
-                    .as_ref()
-                    .unwrap()
-                    .paths[0]
-                    .clone();
-                let mut drag = app.world_mut().resource_mut::<BoundaryEditState>();
-                drag.path_index = Some(0);
-                drag.point_index = Some(0);
-                drag.before = Some(wall);
-            }
-            7 => {
                 app.world_mut().resource_mut::<SceneEditorSidebarState>().left =
                     EditorLeftSidebarTab::Terrain
             }
-            8 => app.world_mut().resource_mut::<SceneEditorState>().open = false,
-            9 => app.world_mut().resource_mut::<ActiveNumericInput>().entity = Some(boundary),
+            7 => app.world_mut().resource_mut::<SceneEditorState>().open = false,
+            8 => app.world_mut().resource_mut::<ActiveNumericInput>().entity = Some(boundary),
             _ => unreachable!(),
         }
         app.world_mut()
@@ -669,9 +666,6 @@ fn blocked_tab_clicks_are_consumed_instead_of_replayed_after_unlock() {
         app.world_mut()
             .resource_mut::<EditorAuthoringSession>()
             .saving = false;
-        app.world_mut()
-            .resource_mut::<BoundaryEditState>()
-            .clear_drag();
         app.world_mut().resource_mut::<SceneEditorSidebarState>().left =
             EditorLeftSidebarTab::Gameplay;
         app.world_mut().resource_mut::<ActiveNumericInput>().entity = None;

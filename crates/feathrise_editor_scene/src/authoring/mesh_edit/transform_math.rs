@@ -1,6 +1,6 @@
 //! 点边面选择集的移动、旋转、缩放手柄与世界变换逆算；显示与拾取共用选点坐标。
 
-use super::{selection::MeshSelection, types::{MeshEditTool, MoveConstraint}};
+use super::{selection::MeshSelection, types::MoveConstraint};
 use crate::authoring::placement_pose::placement_rotation;
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{
@@ -41,8 +41,9 @@ pub(crate) fn rotation_rings(camera: MoveCamera, origin: Vec3) -> [Option<Rotati
     gizmo::rotation_rings(*camera, origin)
 }
 
-pub(crate) fn pick_transform_handle(
-    tool: MeshEditTool,
+#[cfg(test)]
+fn pick_transform_handle(
+    tool: super::types::MeshEditTool,
     camera: MoveCamera,
     origin: Vec3,
     cursor: Vec2,
@@ -84,7 +85,7 @@ pub(super) fn scaled_record(
     before: &ScenePlacementRecord,
     selected: &MeshSelection,
     pivot: Vec3,
-    constraint: MoveConstraint,
+    axes: Vec3,
     factor: f32,
 ) -> Result<ScenePlacementRecord, String> {
     if !factor.is_finite() || factor <= 0.0 || !pivot.is_finite() {
@@ -93,11 +94,7 @@ pub(super) fn scaled_record(
     if selected.is_empty() || (factor - 1.0).abs() < 1e-7 {
         return Ok(before.clone());
     }
-    let factors = constraint
-        .axis()
-        .map_or(DVec3::splat(f64::from(factor)), |axis| {
-            DVec3::ONE + axis.as_dvec3() * f64::from(factor - 1.0)
-        });
+    let factors = DVec3::ONE + axes.as_dvec3() * f64::from(factor - 1.0);
     edit_transformed_vertices(before, selected, pivot, |delta| delta * factors)
 }
 
@@ -151,6 +148,7 @@ fn edit_transformed_vertices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authoring::mesh_edit::types::MeshEditTool;
     use crate::{
         authoring::mesh_edit::geometry::{selection_center, world_vertices},
         resources::{SceneEditorState, SceneEditorViewportState},
@@ -229,7 +227,7 @@ mod tests {
         let points = world_vertices(&before).unwrap();
         let mask = MeshSelection::from(0b1100_1100u128);
         let pivot = selection_center(&points, &mask).unwrap();
-        let after = scaled_record(&before, &mask, pivot, MoveConstraint::X, 1.15).unwrap();
+        let after = scaled_record(&before, &mask, pivot, Vec3::X, 1.15).unwrap();
         let result = world_vertices(&after).unwrap();
         let old = before.asset_target.editable_geometry().unwrap();
         let new = after.asset_target.editable_geometry().unwrap();
@@ -253,15 +251,15 @@ mod tests {
         let before = record();
         let point = world_vertices(&before).unwrap()[7];
         assert_eq!(
-            scaled_record(&before, &MeshSelection::single(7), point, MoveConstraint::View, 2.0).unwrap(),
+            scaled_record(&before, &MeshSelection::single(7), point, Vec3::ONE, 2.0).unwrap(),
             before
         );
         assert_eq!(
-            scaled_record(&before, &MeshSelection::all(8), point, MoveConstraint::X, 1.0).unwrap(),
+            scaled_record(&before, &MeshSelection::all(8), point, Vec3::X, 1.0).unwrap(),
             before
         );
         for factor in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert!(scaled_record(&before, &MeshSelection::all(8), point, MoveConstraint::View, factor).is_err());
+            assert!(scaled_record(&before, &MeshSelection::all(8), point, Vec3::ONE, factor).is_err());
         }
     }
 
@@ -287,7 +285,7 @@ mod tests {
             for constraint in [MoveConstraint::View, MoveConstraint::X, MoveConstraint::Y, MoveConstraint::Z] {
                 for factor in [0.5, 2.0] {
                     assert_eq!(
-                        scaled_record(&before, &mask, pivot, constraint, factor).unwrap(),
+                        scaled_record(&before, &mask, pivot, constraint.axis().unwrap_or(Vec3::ONE), factor).unwrap(),
                         before,
                         "单点{index}绕自身中心按{constraint:?}缩放{factor}倍必须保留完整参数配方",
                     );
@@ -303,14 +301,14 @@ mod tests {
         for value in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let mut invalid = before.clone();
             invalid.scale[0] = value;
-            assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, MoveConstraint::View, 2.0).is_err());
+            assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());
         }
         let mut invalid = before.clone();
         invalid.yaw_degrees = f32::NAN;
-        assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, MoveConstraint::View, 2.0).is_err());
+        assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());
         let mut invalid = before;
         invalid.translation[0] = f32::INFINITY;
-        assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, MoveConstraint::View, 2.0).is_err());
+        assert!(scaled_record(&invalid, &MeshSelection::single(7), pivot, Vec3::ONE, 2.0).is_err());
     }
 
     #[test]

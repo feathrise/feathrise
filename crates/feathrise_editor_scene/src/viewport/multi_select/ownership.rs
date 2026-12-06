@@ -2,7 +2,7 @@
 
 use super::PlacementSelectionSet;
 use crate::{
-    authoring::BoundaryEditState, game_authoring::scene_interaction::SceneInteractionState,
+    game_authoring::scene_interaction::SceneInteractionState,
     resources::{EditorViewportSelectionState, SceneEditorState},
     types::EditorTool,
     viewport::{
@@ -19,7 +19,6 @@ pub(crate) fn sync_multi_selection_ownership(
     mut characters: ResMut<SceneInteractionState>,
     mut water: ResMut<SelectedWaterViewportState>,
     mut portal: ResMut<SelectedPortalViewportState>,
-    mut boundary: ResMut<BoundaryEditState>,
     mut placement: ResMut<SelectedPlacementViewportState>,
     mut modes: ResMut<ViewportModeState>,
 ) {
@@ -34,7 +33,6 @@ pub(crate) fn sync_multi_selection_ownership(
     legacy.clear_vegetation_selection();
     water.clear_viewport_selection();
     portal.clear_click_sequence();
-    boundary.clear_drag();
     placement.clear_click_sequence();
     characters.hover_layer = None;
     characters.suppress_layer_highlight = true;

@@ -11,6 +11,7 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SceneObjectKey {
+    Boundary { index: usize, id: String },
     PlacementTreeRoot,
     PlacementFolder { empty: bool },
     MainSceneGlb,
@@ -120,10 +121,11 @@ pub enum SceneMenuAction {
     NewRectLight,
     NewWindZone,
     FillVegetation,
+    NewBoundary,
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 37] = [
+    pub(super) const ALL: [Self; 38] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -140,6 +142,7 @@ impl SceneMenuAction {
         Self::NewSpotLight,
         Self::NewRectLight,
         Self::NewWindZone,
+        Self::NewBoundary,
         Self::EditSourceGlbAnimation,
         Self::NewPlacementFolder,
         Self::NewEmptyGlb,
@@ -203,7 +206,7 @@ impl SceneMenuAction {
     }
 
     pub(super) fn is_creation_child(self, target: &SceneObjectTarget) -> bool {
-        self.is_glb_shape() || self.is_effect_creation() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic)
+        self.is_glb_shape() || self.is_effect_creation() || matches!(self, Self::NewSceneAnimation | Self::NewCinematic | Self::NewBoundary)
             || self == Self::NewSourceGlbAnimation && matches!(target.key, SceneObjectKey::Placement { mesh: None, .. })
     }
 
@@ -213,7 +216,7 @@ impl SceneMenuAction {
 
     pub(super) fn panel_actions(creation: bool) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |action| match action {
-            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane => creation,
+            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewBoundary => creation,
             // 源动画在 GLB 根行是子项，仍为独立源网格行保留原菜单入口。
             Self::NewSourceGlbAnimation => true,
             _ => action.is_effect_creation() == creation,
@@ -261,6 +264,7 @@ impl SceneMenuAction {
             Self::NewSpotLight => "聚光灯",
             Self::NewRectLight => "矩形面光源",
             Self::NewWindZone => crate::authoring::wind_zones::LABEL,
+            Self::NewBoundary => "空气墙",
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
             Self::NewSourceGlbAnimation if creation => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
@@ -371,6 +375,7 @@ impl SceneObjectTarget {
                     .and_then(|surface| surface.layers.get(*index))
                     .is_some_and(|layer| &layer.id == id)
             }
+            SceneObjectKey::Boundary { index, id } => draft.boundaries.as_ref().and_then(|b| b.paths.get(*index)).is_some_and(|p| &p.id == id),
             SceneObjectKey::Domain { hash, .. } => draft.adopted_domain_hash() == hash,
 
         }
@@ -388,10 +393,15 @@ impl SceneObjectTarget {
             SceneMenuAction::Delete if self.referenced_glb_path(session).is_some() => return false,
             _ => {}
         }
+        if let (SceneObjectKey::Boundary { index, id }, SceneMenuAction::Focus) = (&self.key, action) {
+            return session.draft.as_ref().and_then(|draft| draft.boundaries.as_ref())
+                .and_then(|doc| doc.paths.get(*index)).is_some_and(|path| &path.id == id);
+        }
         if matches!(self.key, SceneObjectKey::MainSceneGlb) {
             return self.supports(action) && session.draft.as_ref().is_some_and(|draft|
                 draft.scene_id == self.scene_id && draft.placement_glb_hash.is_some()
-                    && (action != SceneMenuAction::NewSceneAnimation || draft.motion.available()));
+                    && (action != SceneMenuAction::NewSceneAnimation || draft.motion.available())
+                    && (action != SceneMenuAction::NewBoundary || draft.manifest.is_data_driven()));
         }
         if action == SceneMenuAction::NewGlbContent {
             return self.key == SceneObjectKey::PlacementTreeRoot || self.referenced_glb_path(session).is_some();
@@ -473,6 +483,9 @@ impl SceneObjectTarget {
         if action == SceneMenuAction::NewWindZone {
             return crate::authoring::wind_zones::AVAILABLE && matches!(self.key, SceneObjectKey::MainSceneGlb);
         }
+        if action == SceneMenuAction::NewBoundary {
+            return matches!(self.key, SceneObjectKey::MainSceneGlb);
+        }
         if action == SceneMenuAction::NewCinematic
             || action == SceneMenuAction::NewGlbContent && matches!(self.key, SceneObjectKey::PlacementTreeRoot)
         {
@@ -536,6 +549,8 @@ impl SceneObjectTarget {
             (SceneObjectKey::Placement { mesh: Some(mesh), .. },
                 SceneMenuAction::Rename | SceneMenuAction::Copy | SceneMenuAction::Delete
                 | SceneMenuAction::Visibility | SceneMenuAction::Lock) if mesh.node_index.is_some() => false,
+            (SceneObjectKey::Boundary { .. }, action) =>
+                matches!(action, SceneMenuAction::Focus | SceneMenuAction::Delete),
             (SceneObjectKey::Group { .. }, action) => action == SceneMenuAction::Focus,
             (SceneObjectKey::Water { kind, .. }, action) => {
                 matches!(action, SceneMenuAction::Focus | SceneMenuAction::Delete)
@@ -569,9 +584,9 @@ impl SceneObjectTarget {
                 }
                 SceneMenuAction::NewGlbCuboid | SceneMenuAction::NewGlbPlane
                 | SceneMenuAction::NewPointLight | SceneMenuAction::NewSpotLight | SceneMenuAction::NewRectLight
-                | SceneMenuAction::NewWindZone => !self.locked && !self.hidden,
+                | SceneMenuAction::NewWindZone | SceneMenuAction::NewBoundary => !self.locked && !self.hidden,
                 SceneMenuAction::Rename | SceneMenuAction::RenameSourceNode => !self.locked,
-                SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_)) => !self.locked,
+                SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::Boundary { .. }) => !self.locked,
                 SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => !self.locked && !self.hidden,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::PlacementFolder { empty: true }) => true,
                 SceneMenuAction::EditSourceGlbAnimation | SceneMenuAction::NewSourceGlbAnimation => !self.locked,

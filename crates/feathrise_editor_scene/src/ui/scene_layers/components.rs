@@ -1,6 +1,6 @@
-//! 作者内容树的四个常驻列表、标题和固定行槽。
+//! 作者内容树的常驻列表、标题和固定行槽。
 
-use super::types::{AuthorLayerCategory, LayerList};
+use super::types::LayerList;
 use bevy::prelude::*;
 
 #[derive(Component, Clone, Default)]
@@ -8,7 +8,7 @@ pub(super) struct Section(pub LayerList);
 #[derive(Component, Clone, Default)]
 pub(super) struct Title(pub LayerList);
 #[derive(Component, Clone, Copy)]
-pub(super) struct SectionSelection(pub AuthorLayerCategory);
+pub(super) struct SectionSelection(pub LayerList);
 #[derive(Component, Clone)]
 pub(super) struct SectionArrow {
     pub list: LayerList,

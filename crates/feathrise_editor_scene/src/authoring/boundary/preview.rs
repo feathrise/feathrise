@@ -1,28 +1,22 @@
 //! F12区域边界可视线、控制点、状态文本与未保存运行时覆盖同步。
 
+mod faces;
+use super::BoundaryShape;
+use crate::viewport::placement_move::PlacementMoveState;
 mod cache; // 后台可见段筛选，稳定帧只提交有界Gizmos。
 use bevy::prelude::*; // Gizmos、Text、颜色与ECS资源。
 use feathrise_scene_content::{SceneBoundaryCapture, SceneId};
 use feathrise_scene::{DynamicClipmapGroundSurface, DynamicSceneBoundaryOverride}; // 未保存碰撞与基础作者高度的独立正式来源。
 
-use super::helpers::{display_point, point_pick_radius}; // 边界线贴当前GLB派生高度并保持可点击点尺寸。
+use super::helpers::{confirmed_path, display_point, placing}; // 边界线贴当前GLB派生高度并保持可点击点尺寸。
 use crate::authoring::resources::{
     BoundaryEditState, BoundaryLiveOverrideState, EditorAuthoringSession,
 }; // 拖动高亮、发布身份和当前草稿。
-use crate::components::SceneEditorBoundaryText; // 左栏边界专用固定文本节点。
+use crate::components::SceneEditorBoundaryText; // 所选墙的状态摘要。
 use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 工具显隐和视图缩放。
-use crate::types::EditorTool; // 只在区域边界工具激活时绘制Gizmo。
 use crate::viewport::SceneEditorBrushGizmos; // 复用只进入F12离屏相机的独立渲染层配置。
 use crate::viewport::content_selection::{LayerCandidateState, LayerTarget}; // 跨类型选择与悬停共用视觉身份。
 use crate::viewport::modes::{SelectionFilter, ViewportMode, ViewportModeState}; // 选择模式显示可点击墙轮廓。
-
-fn edited_point(edit: &BoundaryEditState, path: usize, point: usize, stored: [f32; 2]) -> [f32; 2] {
-    if edit.path_index == Some(path) && edit.point_index == Some(point) {
-        edit.preview_point.unwrap_or(stored)
-    } else {
-        stored
-    }
-} // 只替换当前拖动点，取消/松手无需回写未提交作者文档。
 
 /// 按正式Cuboid厚度画中心线与两侧轮廓，并显示端点封缝延伸后的真实地表占用。
 fn draw_segment_with_width(
@@ -53,48 +47,55 @@ fn draw_segment_with_width(
 pub(crate) fn draw_scene_boundaries(
     editor: Res<SceneEditorState>,          // 当前工具、光标与F12显隐。
     session: Res<EditorAuthoringSession>, // 当前小型边界草稿与GLB派生高度。
-    edit: Res<BoundaryEditState>,         // 当前拖动点使用独立高亮色。
+    edit: Res<BoundaryEditState>,
+    movement: Option<Res<PlacementMoveState>>,
+    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     candidates: Res<LayerCandidateState>, // 只读临时预高亮，不改变控制点。
     modes: Res<ViewportModeState>,        // 仅全部/玩法筛选显示普通边界轮廓。
     viewport: Option<Res<SceneEditorViewportState>>, // 控制点球体保持固定像素可见尺寸。
     mut gizmos: Gizmos<SceneEditorBrushGizmos>, // 线条只渲染到编辑器RTT。
     mut cache: Local<cache::PreviewCache>, // 视口可见段缓存不改变正式墙数据。
+    mut faces: faces::Faces,
     ground: Option<Res<DynamicClipmapGroundSurface>>, // 只共享正式基础页，不建立完整高度数组。
 ) {
+    faces.begin();
     let selecting = modes.mode == ViewportMode::Select;
-    if !editor.open
-        || (editor.tool != EditorTool::Boundary
-            && !(selecting
-                && matches!(
-                    modes.filter,
-                    SelectionFilter::All | SelectionFilter::Gameplay
-                )))
-    {
+    let placement = edit.sketch.as_ref().filter(|_| placing(&editor, Some(&modes)));
+    let show_all_walls = matches!(modes.filter, SelectionFilter::All | SelectionFilter::Gameplay);
+    let selected_wall = matches!(candidates.selected, Some(LayerTarget::Boundary(_)));
+    let transforming = modes.mode.transforms_placement();
+    if !editor.open || !(placement.is_some() || (selecting || transforming) && (show_all_walls || selected_wall)) {
+        faces.end();
         cache.invalidate(); // 隐藏工具后不能复用同图重进的旧数组索引。
         return; // 非边界工具不增加视口线条干扰。
     }
     let Some(draft) = session.draft.as_ref() else {
+        faces.end();
         cache.invalidate();
         return; // 作者数据尚未就绪时没有可显示边界。
     };
+    // 画完的段和鼠标跟随段共用正式墙的预览，画线预算与视口控制点预算一致。
+    if let Some(sketch) = placement.filter(|sketch| sketch.scene == draft.scene_id)
+        && let Some(&last) = sketch.path.points.last()
+    {
+        let tint = Color::srgb(1.0, 0.74, 0.20);
+        let shape = BoundaryShape::from(&sketch.path);
+        gizmos.sphere(Vec3::new(last[0], shape.top, last[1]), 0.28, tint);
+        let cursor_segment = editor.cursor_world.and_then(|cursor| sketch.preview_segment(cursor));
+        let segments = sketch.path.points.windows(2).rev().take(256).map(|pair| (pair[0], pair[1]));
+        for (start, end) in cursor_segment.into_iter().chain(segments) {
+            faces.segment(start, end, shape, true);
+            draw_wall_outline(&mut gizmos, start, end, shape, tint);
+        }
+    }
     let Some(document) = draft.boundaries.as_ref() else {
+        faces.end();
         cache.invalidate();
         return; // 专用静态场景没有数据驱动边界。
     };
-    let point_radius = viewport
-        .as_deref()
-        .map(|viewport| point_pick_radius(viewport.extent, viewport.render_size) * 0.34)
-        .unwrap_or(0.8); // RTT建立前仍提供保守可见点尺寸。
-    let editable_path = (!selecting)
-        .then(|| super::helpers::selected_path_index(&session))
-        .flatten(); // 只在编辑时解析一次所选路径，其他路径不显示拖动点。
-    let preferred = editable_path.or_else(|| {
-        let target = candidates.hover.as_ref().or(candidates.selected.as_ref());
-        let Some(LayerTarget::Boundary(id)) = target else {
-            return None;
-        };
-        document.paths.iter().position(|path| &path.id == id)
-    });
+    let selected = confirmed_path(&editor, &session, &candidates).map(|(index, _)| index);
+    let preferred = selected.or(candidates.hover_author_index.filter(|&i| document.paths.get(i).is_some_and(|p|
+        matches!(&candidates.hover, Some(LayerTarget::Boundary(id)) if *id == p.id))));
     let center = viewport
         .as_deref()
         .map_or(Vec2::ZERO, |view| view.center.xz());
@@ -115,10 +116,6 @@ pub(crate) fn draw_scene_boundaries(
                     && ground.scene_id == draft.scene_id
                     && ground.authoring_height_revision() == Some(session.terrain_revision)
             }),
-        edit.path_index
-            .zip(edit.point_index)
-            .zip(edit.preview_point)
-            .map(|((path, point), value)| (path, point, value)),
     );
     let clipmap = draft.manifest.terrain.kind == feathrise_scene_content::SceneTerrainKind::SparseClipmap;
     let display = |point| {
@@ -129,92 +126,41 @@ pub(crate) fn draw_scene_boundaries(
         }
     };
     for (&path_index, segments) in cache.paths() {
+        if !show_all_walls && selected != Some(path_index) { continue; }
         let Some(path) = document.paths.get(path_index).filter(|path| path.visible) else {
             continue;
         };
-        let highlighted = matches!(candidates.hover.as_ref().or(candidates.selected.as_ref()), Some(LayerTarget::Boundary(id)) if *id == path.id); // 悬停其他类型时旧边界不保留高亮。
-        let line_color = if selecting && highlighted {
-            Color::srgb(1.0, 0.78, 0.24) // 当前路径铜金色。
-        } else if selecting {
-            Color::srgba(0.45, 0.68, 0.67, 0.55) // 未选空气墙仍有淡轮廓供点击。
-        } else if path.closed {
-            Color::srgb(0.10, 0.95, 1.0) // 闭合安全边界使用青色。
-        } else {
-            Color::srgb(1.0, 0.72, 0.10) // 尚未闭合路径使用警示黄色。
-        };
-        let edge_color = if selecting {
-            line_color
-        } else if path.closed {
-            Color::srgba(0.10, 0.95, 1.0, 0.42) // 青色半透明边线表达实际墙体宽度。
-        } else {
-            Color::srgba(1.0, 0.72, 0.10, 0.42) // 开放路径仍以黄色宽度轮廓警示。
-        };
+        let highlighted = selected == Some(path_index)
+            || matches!(candidates.hover.as_ref(), Some(LayerTarget::Boundary(id)) if *id == path.id);
+        let line_color = if highlighted { Color::srgb(1.0, 0.78, 0.24) }
+            else { Color::srgba(0.45, 0.68, 0.67, 0.55) };
+        let pose = movement.as_ref().and_then(|movement| movement.boundary_preview(path_index, path, session.boundary_revision));
+        let shape = pose.map_or_else(|| BoundaryShape::from(path), |pose| pose.shape(path));
+        let path = mesh_edit.as_ref().and_then(|mesh| mesh.wall_preview(path_index, &path.id, session.revision))
+            .filter(|preview| preview.points.len() == path.points.len()).unwrap_or(path);
         for &segment in segments {
-            let Some(start) = path.points.get(segment) else {
-                continue;
-            };
-            let Some(end) = path.points.get((segment + 1) % path.points.len()) else {
-                continue;
-            };
-            draw_segment_with_width(
-                &mut gizmos,                                      // 输出中心线和两侧真实轮廓。
-                display, // 全部端点贴当前未保存地形；Clipmap在后台派生同源Mip 0高度。
-                edited_point(&edit, path_index, segment, *start), // 当前线段起点，包含未提交拖点。
-                edited_point(&edit, path_index, (segment + 1) % path.points.len(), *end),
-                path.thickness, // 与正式Avian Cuboid使用同一完整墙厚。
-                line_color,     // 开放与闭合状态肉眼可辨。
-                edge_color,     // 两侧轮廓显示实际占用。
-            );
-        }
-        for &point_index in cache
-            .points(path_index)
-            .iter()
-            .filter(|_| editable_path == Some(path_index))
-        {
-            let Some(point) = path.points.get(point_index) else {
-                continue;
-            };
-            let selected =
-                edit.path_index == Some(path_index) && edit.point_index == Some(point_index); // 当前拖动点独立高亮。
-            let point_color = if selected {
-                Color::srgb(1.0, 0.18, 0.12) // 拖动中的点使用红色。
-            } else {
-                Color::srgb(0.98, 0.98, 0.92) // 普通控制点使用米白色。
-            };
-            let Some(world) = display(edited_point(&edit, path_index, point_index, *point)) else {
-                continue;
-            };
-            gizmos
-                .sphere(
-                    Isometry3d::from_translation(world), // 球心贴地并略微抬高。
-                    point_radius,                        // 随视图缩放保持约定像素大小。
-                    point_color,                         // 选择状态无需猜测。
-                )
-                .resolution(12); // 固定低段数足够显示控制点且预算明确。
+            let Some(&start) = path.points.get(segment) else { continue; };
+            let Some(&end) = path.points.get((segment + 1) % path.points.len()) else { continue; };
+            let (a, b) = pose.map_or((start, end), |pose| (pose.point(start), pose.point(end)));
+            faces.segment(a, b, shape, highlighted);
+            draw_wall_outline(&mut gizmos, a, b, shape, line_color);
+            draw_segment_with_width(&mut gizmos, display, a, b, shape.thickness, line_color, line_color);
         }
     }
-    if !selecting
-        && let Some(path_index) = editable_path
-        && let Some(path) = document.paths.get(path_index)
-        && !path.closed
-        && path.visible
-        && let (Some(last), Some(cursor)) = (path.points.last(), editor.cursor_world)
-        && let Some(last) = display(edited_point(
-            &edit,
-            path_index,
-            path.points.len() - 1,
-            *last,
-        ))
-    {
-        gizmos.line(
-            last,                         // 开放主路径当前末点的同源贴地高度。
-            cursor + Vec3::Y * 0.35,      // 下一落点跟随当前地形命中。
-            Color::srgb(1.0, 0.38, 0.12), // 橙色虚拟下一段与已落黄色段区分。
-        );
-    }
+    faces.end();
 }
 
-/// 只在边界草稿或工具状态变化时更新左栏点数、闭合、墙厚与操作提示。
+/// 放置和已落墙共用顶边与端柱，浅色网格上也能读出墙高和端点。
+fn draw_wall_outline(gizmos: &mut Gizmos<SceneEditorBrushGizmos>, a: [f32;2], b: [f32;2], wall: BoundaryShape, color: Color) {
+    let top = |point: [f32;2]| Vec3::new(point[0],wall.top,point[1]);
+    let a = top(a);
+    let b = top(b);
+    gizmos.line(a, b, color);
+    gizmos.line(a, a.with_y(wall.bottom), color);
+    gizmos.line(b, b.with_y(wall.bottom), color);
+}
+
+/// 属性面板只显示当前墙的形状和开关状态，轮廓提示由交互页提供。
 pub(crate) fn sync_boundary_text(
     editor: Res<SceneEditorState>,          // 工具选择变化需要更新提示。
     session: Res<EditorAuthoringSession>, // 边界文档变化需要更新规格。
@@ -224,25 +170,12 @@ pub(crate) fn sync_boundary_text(
     if !editor.is_changed() && !session.is_changed() && !candidates.is_changed() {
         return; // 稳定帧不分配状态字符串。
     }
-    let value = session
-        .draft
-        .as_ref()
-        .and_then(|draft| draft.boundaries.as_ref())
-        .and_then(|document| document.paths.get(super::helpers::selected_path_index(&session)?)) // 只读正式选择，悬停不切换属性。
-        .map_or_else(
-            || "空气墙：请新建或选择一面墙".to_owned(), // HN-01/HN-02专用实现不会被本工具替代。
-            |path| {
-                format!(
-                    "空气墙：{} · {}点 · {}\n墙厚 {:.2}m · 墙高 {:.1}..{:.1}m\n单击加点，拖动控制点；Ctrl插点，Delete删选点\n内部挡墙至少2点即可；场景外框须闭合",
-                    path.label, // 当前主路径作者显示名。
-                    path.points.len(), // 控制点数量。
-                    if path.closed { "已闭合" } else { "未闭合" }, // 安全状态直白回显。
-                    path.thickness, // Avian Cuboid完整厚度。
-                    path.bottom_y, // 空气墙最低世界Y。
-                    path.top_y, // 空气墙最高世界Y。
-                )
-            },
-        );
+    let value = confirmed_path(&editor, &session, &candidates).map_or_else(String::new, |(_, path)| {
+        let shape = if path.points.is_empty() { "待放置" } else if path.closed { "闭合围挡" } else { "开放挡墙" };
+        let collision = if path.enabled { "已启用" } else { "已停用" };
+        let visible = if path.visible { "已显示" } else { "已隐藏" };
+        format!("{shape} · {} 点\n碰撞{collision} · 辅助线{visible}", path.points.len())
+    });
     for mut text in &mut texts {
         **text = value.clone(); // 固定节点通常唯一，防御重复节点时保持一致。
     }
@@ -260,7 +193,6 @@ pub(crate) fn sync_live_boundary_override(
     session: Res<EditorAuthoringSession>, // 当前草稿、边界专用修订和脏状态。
     mut live: ResMut<BoundaryLiveOverrideState>, // 防止稳定帧重复写覆盖资源。
     mut boundary_override: ResMut<DynamicSceneBoundaryOverride>, // 正式场景唯一未保存覆盖入口。
-    edit: Res<BoundaryEditState>,         // 控制点拖动尚未提交时不捕获混合文档。
     numeric: Option<Res<super::BoundaryThicknessInputState>>, // 数值scrub期间修订不变，需等事务结束。
     mut capture: Local<OverrideCapture>,                      // 固定预算保存当前最新待发布草稿。
 ) {
@@ -282,7 +214,7 @@ pub(crate) fn sync_live_boundary_override(
         && draft.boundaries.is_some()
         && (draft.boundaries_dirty || draft.boundary_catalog_registration_required); // 只有未保存边界变化取得文件之前的权威。
     if requires_override {
-        if edit.before.is_some() || numeric.as_ref().is_some_and(|numeric| numeric.busy()) {
+        if numeric.as_ref().is_some_and(|numeric| numeric.busy()) {
             capture.identity = None;
             capture.capture = default();
             return; // 松手后的单一作者修订才可以触发正式碰撞替换。

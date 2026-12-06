@@ -12,6 +12,30 @@ use feathrise_editor_animation_model::gizmo::MoveConstraint;
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MovePlane;
 
+/// 对象和网格共用手柄。只由选区决定是否能旋转或缩放。
+#[derive(Clone, Copy)]
+pub(crate) struct TransformHandles {
+    pub mode: ViewportMode,
+    pub rotate: bool,
+    pub scale: bool,
+}
+
+impl TransformHandles {
+    pub(crate) fn shows(self, tool: ViewportMode) -> bool {
+        self.mode.accepts_transform(tool) && match tool {
+            ViewportMode::Rotate => self.rotate,
+            ViewportMode::Scale => self.scale,
+            _ => true,
+        }
+    }
+}
+
+impl From<ViewportMode> for TransformHandles {
+    fn from(mode: ViewportMode) -> Self {
+        Self { mode, rotate: true, scale: true }
+    }
+}
+
 impl From<MovePlane> for MoveHandle {
     fn from(plane: MovePlane) -> Self {
         match plane {
@@ -60,7 +84,7 @@ impl MoveHandle {
         }
     }
 
-    pub(super) fn scales_axis(self, axis: MoveAxis) -> bool {
+    pub(crate) fn scales_axis(self, axis: MoveAxis) -> bool {
         match self {
             Self::AxisScale(selected) => axis == selected,
             Self::PlaneScale(plane) => axis != plane.normal(),

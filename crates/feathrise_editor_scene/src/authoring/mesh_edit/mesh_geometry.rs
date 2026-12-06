@@ -11,13 +11,23 @@ use feathrise_scene_content::{EditableMeshGeometry, MeshFace, ScenePlacementAsse
 
 pub(super) struct WorldMesh {
     pub vertices: Vec<Vec3>,
-    source: ScenePlacementAssetTarget,
-    geometry: EditableMeshGeometry,
-    translation: Vec3,
-    rotation: Quat,
-    scale: Vec3,
-    inverse_rotation: DQuat,
+    topology: Topology,
     screen: [Option<ScreenIndex>; 3],
+}
+
+enum Topology {
+    Surface {
+        source: ScenePlacementAssetTarget,
+        geometry: EditableMeshGeometry,
+        translation: Vec3,
+        rotation: Quat,
+        scale: Vec3,
+        inverse_rotation: DQuat,
+    },
+    Path {
+        source: std::sync::Arc<feathrise_scene_content::SceneBoundaryPath>,
+        edges: Vec<[usize; 2]>,
+    },
 }
 
 fn point_ray_depth(point: Vec3, ray: Ray3d) -> (f64, f64) {
@@ -45,50 +55,84 @@ pub(super) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
         return None;
     }
 
-    // 视口候选索引仅随冻结的几何/对象姿态刷新；移动镜头不重复构建或复制拓扑。
-    let screen = [
-        ScreenIndex::new(vertices.len(), |i| Bounds::point(vertices[i])),
-        ScreenIndex::new(geometry.edges().len(), |i| {
-            let [a, b] = geometry.edges()[i];
-            Bounds::point(vertices[a]).include(vertices[b])
-        }),
-        ScreenIndex::new(geometry.face_count(), |i| {
-            let face = geometry.faces()[i].indices();
-            face.iter().fold(Bounds::point(vertices[face[0] as usize]), |bounds, &v| {
-                bounds.include(vertices[v as usize])
-            })
-        }),
-    ];
-    Some(WorldMesh {
-        vertices,
-        source: record.asset_target.clone(),
-        geometry,
-        translation,
-        rotation,
-        scale,
+    Some(WorldMesh::new(vertices, Topology::Surface {
+        source: record.asset_target.clone(), geometry, translation, rotation, scale,
         inverse_rotation: rotation.as_dquat().normalize().inverse(),
-        screen,
-    })
+    }))
 }
 
 impl WorldMesh {
+    pub(super) fn wall(source: &std::sync::Arc<feathrise_scene_content::SceneBoundaryPath>) -> Self {
+        // 墙顶折线与网格共用世界点、边及屏幕空间选择，不给折线虚构面。
+        let vertices = source.points.iter().map(|p| Vec3::new(p[0], source.top_y, p[1])).collect::<Vec<_>>();
+        let edges = (0..vertices.len().saturating_sub(usize::from(!source.closed)))
+            .map(|i| [i, (i + 1) % vertices.len()]).collect();
+        Self::new(vertices, Topology::Path { source: source.clone(), edges })
+    }
+
+    fn new(vertices: Vec<Vec3>, topology: Topology) -> Self {
+        let (edges, faces): (&[[usize; 2]], &[MeshFace]) = match &topology {
+            Topology::Surface { geometry, .. } => (geometry.edges(), geometry.faces()),
+            Topology::Path { edges, .. } => (edges, &[]),
+        };
+        // 候选索引随冻结的几何构建一次，所有来源复用实际视口的点选和框选。
+        let screen = [
+            ScreenIndex::new(vertices.len(), |i| Bounds::point(vertices[i])),
+            ScreenIndex::new(edges.len(), |i| {
+                let [a, b] = edges[i];
+                Bounds::point(vertices[a]).include(vertices[b])
+            }),
+            ScreenIndex::new(faces.len(), |i| {
+                let face = faces[i].indices();
+                face.iter().fold(Bounds::point(vertices[face[0] as usize]), |bounds, &v| {
+                    bounds.include(vertices[v as usize])
+                })
+            }),
+        ];
+        Self { vertices, topology, screen }
+    }
+
     pub fn matches_record(&self, record: &ScenePlacementRecord) -> bool {
-        self.translation.to_array() == record.translation
-            && self.rotation == placement_rotation(record)
-            && self.scale.to_array() == record.scale
+        let Topology::Surface { source, geometry, translation, rotation, scale, .. } = &self.topology else {
+            return false;
+        };
+        translation.to_array() == record.translation
+            && *rotation == placement_rotation(record)
+            && scale.to_array() == record.scale
             && match &record.asset_target {
-                ScenePlacementAssetTarget::EditableMesh { geometry, .. } => self.geometry.same_storage(geometry),
-                source => self.source == *source,
+                ScenePlacementAssetTarget::EditableMesh { geometry: authored, .. } => geometry.same_storage(authored),
+                authored => source == authored,
             }
     }
+
+    pub fn matches_source(&self, record: &super::types::EditRecord) -> bool {
+        match record {
+            super::types::EditRecord::Placement(record) => self.matches_record(record),
+            super::types::EditRecord::Wall(record) => matches!(&self.topology,
+                Topology::Path { source, .. } if std::sync::Arc::ptr_eq(source, record)),
+        }
+    }
+
     pub fn edges(&self) -> &[[usize; 2]] {
-        self.geometry.edges()
+        match &self.topology {
+            Topology::Surface { geometry, .. } => geometry.edges(),
+            Topology::Path { edges, .. } => edges,
+        }
     }
+
     pub fn faces(&self) -> &[MeshFace] {
-        self.geometry.faces()
+        match &self.topology {
+            Topology::Surface { geometry, .. } => geometry.faces(),
+            Topology::Path { .. } => &[],
+        }
     }
+
     pub fn edge_faces(&self, edge: usize) -> impl Iterator<Item = usize> {
-        self.geometry.adjacent_faces(edge)
+        let polygon = match &self.topology {
+            Topology::Surface { geometry, .. } => Some(geometry),
+            Topology::Path { .. } => None,
+        };
+        polygon.into_iter().flat_map(move |geometry| geometry.adjacent_faces(edge))
     }
     pub fn count(&self, kind: MeshElementKind) -> usize {
         match kind {
@@ -146,12 +190,15 @@ impl WorldMesh {
         }
     }
     fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
-        let half_mm = 2_000.0 / self.scale.as_dvec3();
+        let Topology::Surface { geometry, translation, inverse_rotation, scale, .. } = &self.topology else {
+            return None;
+        };
+        let half_mm = 2_000.0 / scale.as_dvec3();
         // 射线逆变换后方向保留尺度，交距参数继续以世界米计，非均匀缩放也可比较遮挡。
-        let origin = (self.inverse_rotation * (origin - self.translation.as_dvec3())) * half_mm;
-        let direction = (self.inverse_rotation * direction) * half_mm;
-        let (triangle, distance) = self.geometry.nearest_triangle(origin, direction, max_distance)?;
-        Some((self.geometry.triangles_with_faces()[triangle].0, distance))
+        let origin = (*inverse_rotation * (origin - translation.as_dvec3())) * half_mm;
+        let direction = (*inverse_rotation * direction) * half_mm;
+        let (triangle, distance) = geometry.nearest_triangle(origin, direction, max_distance)?;
+        Some((geometry.triangles_with_faces()[triangle].0, distance))
     }
     pub fn nearest_face(&self, ray: Ray3d) -> Option<(usize, f32)> {
         self.nearest_face_within(ray.origin.as_dvec3(), ray.direction.as_dvec3(), f64::INFINITY)
@@ -188,7 +235,8 @@ impl WorldMesh {
         camera: MoveCamera,
     ) -> Option<Vec3> {
         if kind == MeshElementKind::Face {
-            self.geometry.face_triangles(index)?
+            let Topology::Surface { geometry, .. } = &self.topology else { return None; };
+            geometry.face_triangles(index)?
                 .iter()
                 .map(|&[a, b, c]| (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0)
                 .find(|&point| {

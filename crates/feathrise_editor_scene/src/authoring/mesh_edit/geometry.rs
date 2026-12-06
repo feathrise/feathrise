@@ -2,7 +2,7 @@
 
 pub(super) use super::mesh_geometry::*;
 pub(super) use super::transform_math::{
-    pick_transform_handle, rotated_record, rotation_delta, scaled_record,
+    rotated_record, rotation_delta, scaled_record,
 };
 #[cfg(test)]
 use super::types::MeshElementKind;

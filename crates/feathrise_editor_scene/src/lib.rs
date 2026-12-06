@@ -356,7 +356,8 @@ impl Plugin for SceneEditorPlugin {
                     handle_terrain_conflict_buttons, // 模态选择不受普通作者输入run_if阻止。
                     (authoring::placement_batch::handle_placement_batch, authoring::placement_batch::sync_batch_selection).chain(),
                     handle_placement_move, // 独占状态机不能被自己的输入门暂停，否则永远收不到松手。
-                    viewport::multi_select::handle_multi_select_pointer,
+                    (authoring::boundary::placement::cancel_sketch,
+                        viewport::multi_select::handle_multi_select_pointer).chain(),
                 )
                     .chain()
                     .before(update_scene_editor_numeric_scrub_mouse_guard) // 其他作者输入读取归类鼠标门前先完成本帧状态机。
@@ -412,7 +413,6 @@ impl Plugin for SceneEditorPlugin {
                                 handle_water_network_numeric_inputs, // 四项控制点参数按稳定ID收口精确输入与单次撤销拖动。
                                 handle_water_feature_page_buttons, // 显式翻页直选目标页首个稳定水域对象。
                                 handle_water_feature_row_clicks, // 数值与水网动作收口后再切当前静水、河流或瀑布。
-                                apply_boundary_actions,
                                 handle_boundary_thickness_input, // 墙厚Gizmo实时变化，松手才发布一次碰撞修订。
                                 (
                                     apply_environment_action,
@@ -580,7 +580,7 @@ impl Plugin for SceneEditorPlugin {
                             configure_brush_slider_focus,
                             configure_delete_scene_dialog_focus,
                             configure_terrain_conflict_dialog_focus,
-                            edit_boundary_from_viewport, // 始终运行输入门，阻塞帧取消旧点击并收口已受理拖点。
+                            edit_boundary_from_viewport, // 始终运行输入门，阻塞帧取消旧点击。
                             edit_water_network_from_viewport
                                 .run_if(scene_editor_numeric_scrub_mouse_available)
                                 .run_if(scene_browser_general_input_available), // 顶视/透视逐点与XZ拖点读取本帧最终地形命中。

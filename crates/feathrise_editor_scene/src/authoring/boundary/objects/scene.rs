@@ -1,25 +1,10 @@
-//! 一次建立八行空气墙列表和紧凑操作区，字体显式使用项目中文字体。
-use feathrise_editor_ui::UiInteraction;
+//! 属性表单固定挂在检查器，交互页负责新建和放置。
 use super::components::*;
-use crate::ui::theme as colors;
-use bevy::prelude::*;
-use bevy::text::LineHeight;
-fn list_row() -> Node {
-    Node {
-        width: percent(100),
-        min_width: px(0),
-        min_height: px(34),
-        padding: UiRect::all(px(4)),
-        border: UiRect::all(px(1)),
-        border_radius: BorderRadius::all(px(3)),
-        align_items: AlignItems::Center,
-        flex_shrink: 0.0,
-        ..default()
-    }
-}
+use crate::ui::{scene::FONT_PATH, theme as colors};
+use bevy::{prelude::*, text::{FontSourceTemplate, LineHeight}};
+use feathrise_editor_ui::{UiInteraction, metrics as ui_metrics};
 
-fn action_button() -> Node {
-    // Action和WallRow必需Button以接收释放点击；作者面板在表现阶段保留选择与动作底色。
+fn action_node() -> Node {
     Node {
         width: percent(100),
         min_width: px(0),
@@ -33,191 +18,160 @@ fn action_button() -> Node {
         ..default()
     }
 }
+
+fn action_button(label: &'static str, action: Action) -> impl Scene {
+    bsn! {
+        ~{action} ~{action_node()} ~{UiInteraction::None}
+        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK)
+        Children [@label_text(label, ui_metrics::FONT_CONTROL, colors::TEXT_PRIMARY)]
+    }
+}
+
+fn label_text(label: &'static str, size: f32, color: Color) -> impl Scene {
+    bsn! { Text(label) @feathrise_editor_ui::localization::label_scene(label)
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(size) }
+        TextColor(color) Pickable::IGNORE }
+}
+
+fn action_pair(first: (&'static str, Action), second: (&'static str, Action)) -> impl Scene {
+    bsn! {
+        Node { width: percent(100), min_width: px(0), column_gap: px(3), flex_shrink: 0.0 }
+        Children [
+            @action_button(first.0, first.1) Node { flex_basis: px(0), flex_grow: 1.0 }--
+            @action_button(second.0, second.1) Node { flex_basis: px(0), flex_grow: 1.0 }
+        ]
+    }
+}
+
+pub(crate) fn creation_controls() -> impl Scene {
+    bsn! {
+        Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0 }
+        Children [
+            @action_button("新建空气墙", Action::Create) ~{WallControls::Create}--
+            @action_button("完成空气墙", Action::Finish) ~{WallControls::Finish}
+            Node { display: Display::None }--
+            @action_button("放置所选空气墙", Action::PlaceExisting) ~{WallControls::PlaceExisting}
+            Node { display: Display::None }
+        ]
+    }
+}
+
+pub(crate) fn properties() -> impl Scene {
+    bsn! {
+        ~{crate::ui::scene_inspector::SelectedToolProperties::new(crate::ui::scene_inspector::SelectedToolPropertiesKind::Boundary)}
+        Node { display: Display::None, width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0 }
+        Children [
+            @label_text("名称", ui_metrics::FONT_HINT, colors::TEXT_MUTED)--
+            WallPanelSlot Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }--
+            @action_button("应用名称", Action::Rename)--
+            @action_pair(("复制所选", Action::Copy), ("删除所选", Action::Delete))--
+            @action_pair(("切换碰撞", Action::Enabled), ("切换辅助线", Action::Visible))--
+            @action_button("切换闭合", Action::ToggleClosed) ~{WallControls::ToggleClosed}
+                Node { display: Display::None }--
+            crate::components::SceneEditorBoundaryText Text("")
+                TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+                TextColor(colors::TEXT_MUTED) TextLayout { linebreak: LineBreak::AnyCharacter }--
+            crate::authoring::BoundaryThicknessInputSlot
+                Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
+        ]
+    }
+}
+
 pub(super) fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
     slots: Query<Entity, Added<WallPanelSlot>>,
 ) {
-    // 只处理新增面板。
-    let font = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH); // 所有标签支持中文。
+    let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
     for slot in &slots {
-        // 编辑器通常只有一个挂载槽。
-        commands.entity(slot).with_children(|parent| {
-            parent.spawn((
-                WallTitle,
-                feathrise_editor_ui::localization::editor_label("空气墙"),
-                TextFont {
-                    font: font.clone().into(), // 显式中文字体，不依赖继承。
-                    font_size: px(10).into(),  // 标题稍高于正文。
-                    ..default()
-                },
-                TextColor(colors::TEXT_MUTED),
-                TextLayout {
-                    linebreak: LineBreak::AnyCharacter,
-                    ..default()
-                },
-                Node {
-                    width: percent(100),
-                    min_width: px(0),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            )); // 动态标题。
-            for index in 0..8 {
-                // 固定行池，不为每面墙创建实体。
-                let mut row = parent.spawn((
-                    WallRow(index),
-                    UiInteraction::None,
-                    list_row(),
-                    BackgroundColor(colors::SLOT_BG),
-                    BorderColor::all(colors::COPPER_BORDER_WEAK),
-                )); // 独立交互样式。
-                let entity = row.id(); // 子文字绑定当前行。
-                row.with_children(|row| {
-                    row.spawn((
-                        WallLabel(entity),
-                        Text::new(""),
-                        TextFont {
-                            font: font.clone().into(), // 显式中文字体，不依赖继承。
-                            font_size: px(9.5).into(), // 紧凑正文大小。
-                            ..default()
-                        },
-                        TextColor(colors::TEXT_PRIMARY),
-                        TextLayout {
-                            linebreak: LineBreak::AnyCharacter,
-                            ..default()
-                        },
-                        Node {
-                            width: percent(100),
-                            min_width: px(0),
-                            ..default()
-                        },
-                    ));
-                }); // 显式中文字体。
-            }
-            for (controls, pair) in [
-                (
-                    Some(WallControls::Pagination),
-                    [("上一页", Action::Previous), ("下一页", Action::Next)],
-                ),
-                (
-                    None,
-                    [
-                        ("新建内部墙", Action::CreateInternal),
-                        ("新建外框", Action::CreateOuter),
-                    ],
-                ),
-                (
-                    Some(WallControls::Selection),
-                    [("复制所选", Action::Copy), ("删除所选", Action::Delete)],
-                ),
-                (
-                    Some(WallControls::Selection),
-                    [
-                        ("切换碰撞", Action::Enabled),
-                        ("切换辅助线", Action::Visible),
-                    ],
-                ),
-            ] {
-                // 两列布局减少滚动。
-                let mut pair_row = parent.spawn(Node {
-                    width: percent(100), // 占满所在栏宽度。
-                    min_width: px(0),
-                    column_gap: px(3), // 双列操作留出铜框间距。
-                    flex_shrink: 0.0,
-                    ..default()
-                });
-                if let Some(controls) = controls {
-                    pair_row.insert(controls);
-                }
-                pair_row.with_children(|row| {
-                    for (label, action) in pair {
-                        // 同行等宽。
-                        row.spawn((
-                            action,
-                            UiInteraction::None,
-                            Node {
-                                flex_basis: px(0),
-                                flex_grow: 1.0,
-                                min_width: px(0), // 扣除间距后严格等宽，避免两列超过容器。
-                                ..action_button()
-                            },
-                            BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL),
-                            BorderColor::all(colors::COPPER_BORDER_WEAK),
-                        ))
-                        .with_children(|button| {
-                            button.spawn((
-                                Text::new(label),
-                                TextFont {
-                                    font: font.clone().into(), // 显式中文字体，不依赖继承。
-                                    font_size: px(11).into(),
-                                    ..default()
-                                },
-                                TextColor(colors::TEXT_PRIMARY),
-                            )); // 不依赖继承文字渲染。
-                        });
-                    }
-                });
-            }
-            parent.spawn((
-                WallControls::Selection,
-                feathrise_editor_ui::localization::editor_label("所选空气墙名称"),
-                TextFont {
-                    font: font.clone().into(),
-                    font_size: px(9.5).into(),
-                    ..default()
-                },
-                TextColor(colors::TEXT_MUTED),
-                Node {
-                    width: percent(100),
-                    min_width: px(0),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            ));
-            parent.spawn((
-                WallControls::Selection,
-                WallName,
-                UiInteraction::None,
-                crate::ui::text_input::single_line_input("", 64),
-                crate::ui::text_input::EditorTextInput,
-                TextFont {
-                    font: font.clone().into(), // 显式中文字体，不依赖继承。
-                    font_size: px(11).into(),
-                    ..default()
-                },
-                TextColor(colors::TEXT_PRIMARY),
-                TextLayout::no_wrap(),
-                LineHeight::Px(14.0),
-                Node {
-                    // EditableText直接位于根上；固定行高和对称内边距才能真正居中字形与光标。
-                    padding: UiRect::all(px(5)),
-                    overflow: Overflow::clip_x(),
-                    ..action_button()
-                },
-                BackgroundColor(colors::INPUT_BG),
-                BorderColor::all(colors::INPUT_BORDER),
-            )); // 官方中文输入与焦点。
-            parent
-                .spawn((
-                    Action::Rename,
-                    WallControls::Selection,
-                    UiInteraction::None,
-                    action_button(),
-                    BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL),
-                    BorderColor::all(colors::COPPER_BORDER_WEAK),
-                ))
-                .with_children(|button| {
-                    button.spawn((
-                        feathrise_editor_ui::localization::editor_label("应用名称"),
-                        TextFont {
-                            font: font.clone().into(), // 显式中文字体，不依赖继承。
-                            font_size: px(11).into(),
-                            ..default()
-                        },
-                        TextColor(colors::TEXT_PRIMARY),
-                    )); // 显式提交名称，不逐字制造历史。
-                });
+        commands.entity(slot).with_child((
+            WallName,
+            UiInteraction::None,
+            crate::ui::text_input::single_line_input("", 64),
+            crate::ui::text_input::EditorTextInput,
+            TextFont { font: font.clone().into(), font_size: px(ui_metrics::FONT_CONTROL).into(), ..default() },
+            TextColor(colors::TEXT_PRIMARY),
+            TextLayout::no_wrap(),
+            LineHeight::Px(14.0),
+            Node {
+                // EditableText 是输入根，左右裁切只影响文字，焦点仍归官方输入系统。
+                padding: UiRect::all(px(5)),
+                overflow: Overflow::clip_x(),
+                ..action_node()
+            },
+            BackgroundColor(colors::INPUT_BG),
+            BorderColor::all(colors::INPUT_BORDER),
+        ));
+    }
+}
+
+#[derive(Component)]
+pub(super) struct PlacementHint;
+
+pub(super) fn setup_hint(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    views: Query<Entity, Added<crate::components::SceneEditorViewport>>,
+) {
+    for view in &views {
+        commands.entity(view).with_child((
+            PlacementHint,
+            Text::new(""),
+            TextFont {
+                font: feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH)
+                    .into(),
+                font_size: px(13).into(),
+                ..default()
+            },
+            TextColor(colors::TEXT_PRIMARY),
+            BackgroundColor(colors::PANEL_BG_STRONG),
+            Pickable::IGNORE,
+            ZIndex(3),
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                padding: UiRect::axes(px(6), px(3)),
+                ..default()
+            },
+        ));
+    }
+}
+
+pub(super) fn sync_hint(
+    edit: Option<Res<crate::authoring::BoundaryEditState>>,
+    editor: Res<crate::resources::SceneEditorState>,
+    canvas: Query<
+        (&bevy::ui::RelativeCursorPosition, &ComputedNode),
+        With<crate::components::SceneEditorViewport>,
+    >,
+    mut hints: Query<(&mut Node, &mut Text), With<PlacementHint>>,
+) {
+    let Ok((mut node, mut text)) = hints.single_mut() else {
+        return;
+    };
+    let cursor = canvas
+        .single()
+        .ok()
+        .filter(|(c, _)| c.cursor_over())
+        .and_then(|(c, n)| {
+            Some((
+                c.normalized? + Vec2::splat(0.5),
+                n.size() * n.inverse_scale_factor(),
+            ))
         });
+    if let (Some((cursor, size)), Some(sketch)) =
+        (cursor, edit.as_deref().and_then(|e| e.sketch.as_ref()))
+    {
+        let help = if editor.cursor_world.is_none() { "请指向地面 · Esc 取消" }
+            else { sketch.hint() };
+        if text.as_str() != help {
+            **text = help.into();
+        }
+        let pos = cursor * size + Vec2::splat(14.);
+        node.left = px(pos.x.min((size.x - 210.).max(0.)));
+        node.top = px(pos.y.min((size.y - 30.).max(0.)));
+        node.display = Display::Flex;
+    } else if node.display != Display::None {
+        node.display = Display::None;
     }
 }

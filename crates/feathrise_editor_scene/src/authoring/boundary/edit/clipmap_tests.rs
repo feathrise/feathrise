@@ -1,8 +1,10 @@
 //! 边界真实输入门、缺页拖动和单墙撤销回归；不安装渲染或访问场景文件。
 use super::*;
-use crate::authoring::EditorCommand;
+use crate::viewport::modes::ViewportModeState;
+use crate::authoring::boundary::placement::{BoundarySketch, BoundaryView, cancel_sketch};
+use crate::{resources::SceneEditorViewportState, types::EditorTool};
 use crate::resources::SceneEditorNumericScrubMouseGuard;
-use feathrise_scene_content::{SceneBoundariesAsset, SceneTerrainKind};
+use feathrise_scene_content::{SceneBoundariesAsset, SceneBoundaryPath, SceneBoundaryRole, SceneTerrainKind};
 use std::sync::Arc;
 
 fn app(clipmap: bool) -> App {
@@ -58,6 +60,7 @@ fn app(clipmap: bool) -> App {
             render_size: UVec2::splat(1000),
         })
         .add_systems(Update, edit_boundary_from_viewport);
+    app.world_mut().resource_mut::<ViewportModeState>().mode = crate::viewport::modes::ViewportMode::Edit;
     app.world_mut().spawn((
         SceneEditorViewport,
         RelativeCursorPosition {
@@ -81,302 +84,96 @@ fn path(app: &App) -> SceneBoundaryPath {
         .clone()
 }
 
-fn drag(app: &mut App) -> SceneBoundaryPath {
-    let before = path(app);
-    let session = app.world().resource::<EditorAuthoringSession>();
-    let map = session.draft.as_ref().unwrap().scene_id.clone();
-    let revision = session.revision;
-    let terrain_revision = session.terrain_revision;
-    *app.world_mut().resource_mut::<BoundaryEditState>() = BoundaryEditState {
-        scene_id: Some(map),
-        path_index: Some(0),
-        point_index: Some(0),
-        selected_point: Some((before.id.clone(), 0)),
-        before: Some(before.clone()),
-        expected_revision: revision,
-        terrain_revision,
-        clipmap_content: Some([1; 7]),
-        ..default()
-    };
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    before
-}
-
-fn set_point(app: &mut App, point: [f32; 2]) {
-    app.world_mut()
-        .resource_mut::<BoundaryEditState>()
-        .preview_point = Some(point);
-    app.world_mut().resource_mut::<BoundaryEditState>().moved = true;
-}
-
-#[test]
-fn clipmap_boundary_click_and_insert_never_use_a_retained_cursor_without_base_pages() {
-    for insert in [false, true] {
-        let mut app = app(true);
-        let before = path(&app);
-        if insert {
-            app.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::ControlLeft);
-        }
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        app.update();
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .release(MouseButton::Left);
-        app.update();
-        assert_eq!(path(&app), before); // 有粗显示点也不能追加、插点或隐式改墙高。
-        assert!(
-            app.world()
-                .resource::<EditorAuthoringSession>()
-                .undo
-                .is_empty()
-        );
-        assert!(!app.world().resource::<BoundaryEditState>().dragging());
-    }
-}
-
-#[test]
-fn clipmap_boundary_drag_waits_without_reusing_display_and_release_drops_pending_input() {
-    let mut app = app(true);
-    let before = drag(&mut app);
-    app.update();
-    assert_eq!(path(&app), before);
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.update();
-    assert_eq!(path(&app), before);
-    assert!(
-        app.world()
-            .resource::<EditorAuthoringSession>()
-            .undo
-            .is_empty()
-    );
-    assert!(!app.world().resource::<BoundaryEditState>().dragging());
-}
-
-#[test]
-fn boundary_drag_commits_last_accepted_point_once_even_when_release_edge_is_lost() {
-    let mut app = app(true);
-    let before = drag(&mut app);
-    set_point(&mut app, [3., 3.]); // 模拟上一帧已经受理的精确样本，当前缺页不能补入粗点。
-    app.update();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .clear();
-    app.update();
-    app.update();
+fn begin(app: &mut App, role: SceneBoundaryRole) {
+    let mut wall = path(app);
+    wall.role = role;
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-    assert_eq!(session.undo.len(), 1);
-    let EditorCommand::BoundaryPathChanged {
-        index,
-        before: Some(old),
-        after: Some(new),
-    } = session.undo[0].clone()
-    else {
-        panic!("拖动必须是单墙历史");
-    };
-    assert_eq!(old, before);
-    assert_eq!(new.points[0], [3., 3.]);
-    assert_eq!((new.bottom_y, new.top_y), (-70., 190.)); // 精确地表Y只供作者光标与辅助显示，不改墙体高度协议。
-    let doc = session.draft.as_mut().unwrap().boundaries.as_mut().unwrap();
-    super::super::path_history::apply_path_version(doc, index, Some(&new), Some(&old)).unwrap();
-    assert_eq!(doc.paths[0], old);
-    super::super::path_history::apply_path_version(doc, index, Some(&old), Some(&new)).unwrap();
-    assert_eq!(doc.paths[0], new);
-    assert_eq!(doc.paths[1].id, "other-wall");
+    session.draft.as_mut().unwrap().boundaries = None;
+    let sketch = BoundarySketch::new(&session, wall, false);
+    app.world_mut().resource_mut::<BoundaryEditState>().sketch = Some(sketch);
+    app.add_systems(Update, cancel_sketch.before(edit_boundary_from_viewport));
 }
 
-#[test]
-fn boundary_drag_cancels_and_restores_on_wall_tool_or_author_height_change() {
-    for variant in 0..3 {
-        let mut app = app(true);
-        let before = drag(&mut app);
-        set_point(&mut app, [3., 3.]);
-        match variant {
-            0 => {
-                app.world_mut()
-                    .resource_mut::<EditorAuthoringSession>()
-                    .selected_boundary_path
-                    .as_mut()
-                    .unwrap()
-                    .1 = "other-wall".into()
-            }
-            1 => app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Inspect,
-            _ => {
-                app.world_mut()
-                    .resource_mut::<EditorAuthoringSession>()
-                    .terrain_revision += 1
-            }
-        }
-        app.update();
-        assert_eq!(path(&app), before);
-        assert!(!app.world().resource::<BoundaryEditState>().dragging());
-        assert!(
-            app.world()
-                .resource::<EditorAuthoringSession>()
-                .undo
-                .is_empty()
-        );
-    }
-}
-
-#[test]
-fn boundary_invalid_release_restores_geometry_without_history() {
-    let mut app = app(true);
-    let before = drag(&mut app);
-    set_point(&mut app, [8., 2.]); // 与相邻点重合，正式短段规则必须继续生效。
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
+fn click(app: &mut App, at: Vec3) {
+    app.world_mut().resource_mut::<SceneEditorState>().cursor_world = Some(at);
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     app.update();
-    assert_eq!(path(&app), before);
-    assert!(
-        app.world()
-            .resource::<EditorAuthoringSession>()
-            .undo
-            .is_empty()
-    );
-    assert!(
-        app.world()
-            .resource::<SceneEditorState>()
-            .status
-            .contains("无效")
-    );
+    let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+    mouse.release(MouseButton::Left);
+    mouse.clear();
 }
 
-#[test]
-fn boundary_pending_drag_never_mutates_author_document_or_overwrites_concurrent_changes() {
-    let mut app = app(true);
-    let before = drag(&mut app);
-    set_point(&mut app, [3., 3.]);
-    assert_eq!(path(&app), before); // 受理拖点也只写输入资源，保存/后台捕获始终看到完整作者版本。
-    {
-        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
-        session.revision += 1;
-        session
-            .draft
-            .as_mut()
-            .unwrap()
-            .boundaries
-            .as_mut()
-            .unwrap()
-            .paths[0]
-            .label = "外部新名称".into();
-    }
-    app.update();
-    let after = path(&app);
-    assert_eq!(after.points, before.points);
-    assert_eq!(after.label, "外部新名称");
-    assert!(!app.world().resource::<BoundaryEditState>().dragging());
-    assert!(
-        app.world()
-            .resource::<EditorAuthoringSession>()
-            .undo
-            .is_empty()
-    );
+fn first(app: &App) -> Option<[f32; 2]> {
+    app.world().resource::<BoundaryEditState>().sketch.as_ref()?.path.points.first().copied()
 }
 
-#[test]
-fn boundary_overlay_scrub_and_save_do_not_leak_viewport_input() {
-    for variant in 0..5 {
-        let mut app = app(false); // GLB真实可用点使回归不能仅依赖Clipmap空快照碰巧拒绝。
-        let before = path(&app);
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        match variant {
-            0 => {
-                app.world_mut()
-                    .resource_mut::<ViewportModeState>()
-                    .pointer_over_controls = true
-            }
-            1 => app
-                .world_mut()
-                .resource_mut::<SceneEditorNumericScrubMouseGuard>()
-                .advance(true, true, false),
-            2 => {
-                app.world_mut()
-                    .resource_mut::<SceneEditorState>()
-                    .suppress_world_pick_this_frame = true
-            }
-            3 => {
-                app.world_mut()
-                    .resource_mut::<SceneEditorState>()
-                    .save_requested = true
-            }
-            _ => {
-                app.world_mut()
-                    .resource_mut::<SceneEditorState>()
-                    .close_requested = true
-            }
-        }
-        app.update();
-        assert_eq!(path(&app), before);
-        assert!(
-            app.world()
-                .resource::<EditorAuthoringSession>()
-                .undo
-                .is_empty()
-        );
-    }
-}
-
-#[test]
-fn glb_boundary_click_and_ctrl_insert_preserve_projected_xz_and_wall_heights() {
-    let mut app = app(false);
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::ControlLeft);
-    app.world_mut()
-        .resource_mut::<SceneEditorState>()
-        .cursor_world = Some(Vec3::new(4., 300., 2.2));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.update();
-    let after = path(&app);
-    assert_eq!(after.points, vec![[2., 2.], [4., 2.], [8., 2.]]);
-    assert_eq!((after.bottom_y, after.top_y), (-70., 190.));
-    assert_eq!(
-        app.world().resource::<EditorAuthoringSession>().undo.len(),
-        1
-    );
-}
-
-#[test]
-fn boundary_cursor_freezes_wall_and_point_identity_without_falling_back_to_another_wall() {
-    let mut app = app(true);
-    let before = drag(&mut app);
+fn assert_unwritten(app: &App) {
     let session = app.world().resource::<EditorAuthoringSession>();
-    let edit = app.world().resource::<BoundaryEditState>();
-    assert_eq!(
-        super::super::cursor::clipmap_cursor_target(session, Some(edit), false),
-        Some(GroundCursorTarget::BoundaryDrag {
-            path_id: before.id,
-            point_index: 0
-        })
-    );
-    app.world_mut()
-        .resource_mut::<EditorAuthoringSession>()
-        .selected_boundary_path
-        .as_mut()
-        .unwrap()
-        .1 = "other-wall".into();
-    assert_eq!(
-        super::super::cursor::clipmap_cursor_target(
-            app.world().resource::<EditorAuthoringSession>(),
-            Some(app.world().resource::<BoundaryEditState>()),
-            false
-        ),
-        None
-    );
+    let draft = session.draft.as_ref().unwrap();
+    assert!(draft.boundaries.is_none() && !draft.boundary_catalog_registration_required);
+    assert!(session.undo.is_empty());
+}
+
+#[test]
+fn boundary_keeps_all_bends_until_finish() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = app(false);
+    begin(&mut app, SceneBoundaryRole::Internal);
+    click(&mut app, Vec3::new(7., 10., 8.));
+    assert_eq!(first(&app), Some([7., 8.]));
+    click(&mut app, Vec3::new(7., 25., 8.)); // 同一 XZ 不能创建零长度段。
+    click(&mut app, Vec3::new(7., 25., 2.));
+    click(&mut app, Vec3::new(1., 25., 2.));
+    assert_unwritten(&app);
+    app.world_mut().run_system_once(
+        |mut view: BoundaryView, mut edit: ResMut<BoundaryEditState>,
+         mut session: ResMut<EditorAuthoringSession>, mut editor: ResMut<SceneEditorState>| {
+            view.finish(&mut edit, &mut session, &mut editor);
+        },
+    ).unwrap();
+    assert!(first(&app).is_none());
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let draft = session.draft.as_ref().unwrap();
+    let doc = draft.boundaries.as_ref().unwrap();
+    assert!(draft.boundary_catalog_registration_required);
+    assert_eq!(doc.paths[0].points, [[7., 8.], [7., 2.], [1., 2.]]);
+    assert_eq!((doc.paths[0].bottom_y, doc.paths[0].top_y), (9.5, 13.));
+    doc.validate(&draft.scene_id, draft.manifest.world_bounds().unwrap()).unwrap();
+    assert_eq!(session.undo.len(), 1);
+}
+
+#[test]
+fn boundary_escape_after_the_first_point_creates_no_record() {
+    let mut app = app(false);
+    begin(&mut app, SceneBoundaryRole::Internal);
+    click(&mut app, Vec3::new(2., 3., 4.));
+    assert!(first(&app).is_some());
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+    app.update();
+    assert!(app.world().resource::<BoundaryEditState>().sketch.is_none());
+    assert_unwritten(&app);
+}
+
+#[test]
+fn clipmap_boundary_waits_for_authoritative_click() {
+    let mut app = app(true);
+    begin(&mut app, SceneBoundaryRole::Internal);
+    click(&mut app, Vec3::new(4., 400., 3.)); // 当前只有粗显示光标，不充当落点。
+    assert!(first(&app).is_none());
+    assert_unwritten(&app);
+}
+
+#[test]
+fn boundary_overlay_and_save_do_not_leak_placement_input() {
+    let mut app = app(false);
+    begin(&mut app, SceneBoundaryRole::Internal);
+    app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = true;
+    click(&mut app, Vec3::new(1., 2., 3.));
+    assert!(first(&app).is_none());
+    app.world_mut().resource_mut::<ViewportModeState>().pointer_over_controls = false;
+    app.world_mut().resource_mut::<SceneEditorState>().save_requested = true;
+    click(&mut app, Vec3::new(1., 2., 3.));
+    assert!(first(&app).is_none());
+    assert_unwritten(&app);
 }

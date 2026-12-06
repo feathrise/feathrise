@@ -97,7 +97,7 @@ impl ViewportModeState {
 
     pub fn remember_tool(&mut self, tool: EditorTool) {
         let slot = match tool {
-            EditorTool::Inspect | EditorTool::LocationRegion | EditorTool::PlaceAsset => return, // 临时点放与地点取点不覆盖交互的常驻工具。
+            EditorTool::Inspect | EditorTool::LocationRegion | EditorTool::PlaceAsset | EditorTool::Boundary => return, // 临时落点不覆盖常驻工具。
             EditorTool::Raise
             | EditorTool::VolumeDig
             | EditorTool::VolumeFill
@@ -112,7 +112,7 @@ impl ViewportModeState {
             EditorTool::Vegetation => 3,   // 植被参数仍由原会话保留。
             EditorTool::Water | EditorTool::RiverSpline | EditorTool::Waterfall => 4, // 水域内部工具独立记忆。
             EditorTool::Building | EditorTool::WallLine => 5,
-            EditorTool::Portal | EditorTool::Boundary | EditorTool::MotionTrigger => 6, // 交互工具独立记忆。
+            EditorTool::Portal | EditorTool::MotionTrigger => 6, // 交互工具独立记忆。
         };
         if self.remembered[slot] != tool {
             self.remembered[slot] = tool; // 只更新当前请求类别，不覆盖其他模块。
@@ -188,8 +188,8 @@ pub fn sync_mode(
         EditorTool::PlaceAsset // 点放由统一网格面板显式武装，不能因Meshes共享只读记忆槽改回Inspect。
     } else if editor.tool == EditorTool::PlaceAsset && sidebar.left == EditorLeftSidebarTab::Scene {
         EditorTool::PlaceAsset // 旧显式工具请求仍可用；切入交互时改用独立记忆。
-    } else if editor.tool == EditorTool::LocationRegion && sidebar.left == EditorLeftSidebarTab::Gameplay {
-        EditorTool::LocationRegion // 从文件标签进入地点取点，同帧切换侧栏时仍持有本次画笔。
+    } else if matches!(editor.tool, EditorTool::LocationRegion | EditorTool::Boundary) && sidebar.left == EditorLeftSidebarTab::Gameplay {
+        editor.tool // 显式开始的地点取点或空气墙放置在切栏当帧仍有效。
     } else if editor.tool == EditorTool::Inspect || mode.observed_tab != sidebar.left {
         mode.remembered[tab_slot(sidebar.left)] // 显式进入编辑或切模块时恢复该模块工具。
     } else {

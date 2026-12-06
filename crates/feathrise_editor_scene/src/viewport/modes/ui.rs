@@ -3,7 +3,7 @@
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
-use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshEditTool};
+use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState};
 use super::{SelectionFilter, ViewportMode, ViewportModeState};
 use crate::components::SceneEditorViewport; // 控件只附着永久场景视口。
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 模态与拖动期间拒绝切模式。
@@ -37,15 +37,6 @@ impl Default for ModeButton {
     fn default() -> Self { Self::Mode(ViewportMode::Select) }
 }
 
-fn mesh_tool(mode: ViewportMode) -> Option<MeshEditTool> {
-    match mode {
-        ViewportMode::Select => Some(MeshEditTool::Select),
-        ViewportMode::Move => Some(MeshEditTool::Move),
-        ViewportMode::Rotate => Some(MeshEditTool::Rotate),
-        ViewportMode::Scale => Some(MeshEditTool::Scale),
-        ViewportMode::Transform | ViewportMode::Edit => None,
-    }
-}
 
 #[derive(Component, Clone, Default)]
 pub(crate) struct GlobalModeToolbar;
@@ -230,8 +221,8 @@ pub(super) fn mesh_tool_input(
     { return; }
     for (entity, button, click) in &buttons {
         if !click.is_clicked() || !controls_visible(entity, &nodes) { continue; }
-        if let ModeButton::Mode(mode) = *button && let Some(tool) = mesh_tool(mode) {
-            state.request = Some(MeshEditAction::Tool(tool));
+        if let ModeButton::Mode(mode) = *button && state.supports_tool(mode) {
+            state.request = Some(MeshEditAction::Tool(mode));
             break; // 不覆盖同帧元素按钮或其他已冻结请求；一个释放只选择一个工具。
         }
     }
@@ -300,14 +291,15 @@ pub(super) fn style(
         &mut BorderColor,
     )>, // 唯一样式写入者，悬停不重建节点。
 ) {
-    let editing_mesh = mesh_edit.as_ref().is_some_and(|state| state.active());
+    let mesh = mesh_edit.as_ref().filter(|state| state.active());
+    let editing_mesh = mesh.is_some();
     for mut rail in &mut rails {
         let display = Display::Flex; // 对象和元素编辑共用竖栏，工具位置不随模式迁移。
         if rail.display != display { rail.display = display; }
     }
     for (button, children, mut node) in &mut mode_nodes {
         let external = matches!(button, ModeButton::Filter(SelectionFilter::Domain));
-        let hidden = editing_mesh && matches!(button, ModeButton::Mode(mode) if mesh_tool(*mode).is_none())
+        let hidden = matches!(button, ModeButton::Mode(mode) if mesh.is_some_and(|state| !state.supports_tool(*mode)))
             || external && domain.as_ref().is_none_or(|state| !state.enabled);
         if external && let Some(domain) = domain.as_ref() {
             for child in children.iter() {
@@ -340,7 +332,7 @@ pub(super) fn style(
     for (button, interaction, mut background, mut border) in &mut buttons {
         let selected = match *button {
             ModeButton::Mode(value) => if editing_mesh {
-                mesh_edit.as_ref().is_some_and(|state| mesh_tool(value) == Some(state.tool))
+                mesh.is_some_and(|state| state.tool == value)
             } else { mode.mode == value }, // 编辑时回显元素工具，不把全局 Select 锁误当作当前工具。
             ModeButton::Filter(value) => mode.filter == value, // 过滤持续高亮。
             ModeButton::Batch(_) => false,

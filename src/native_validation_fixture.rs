@@ -73,6 +73,16 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         write_scene_tree_group(&staging, true)?;
         sources.extend(write_scene_tree_vegetation(&staging)?);
         write_scene_tree_water(&staging)?;
+        if super::scene_tree_validation_mode().as_deref() == Some("air-wall") {
+            // 中性样例可能自带外框。从本轮独占夹具的空列表开始验证两种新建墙形。
+            let path = staging.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_BOUNDARIES_FILE_NAME);
+            if path.is_file() {
+                let mut walls: feathrise_scene_content::SceneBoundariesAsset =
+                    serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                walls.paths.clear();
+                fs::write(path, serde_json::to_vec_pretty(&walls).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            }
+        }
     } else if std::env::var("FEATHRISE_MODEL_SURFACE_VALIDATION").as_deref() == Ok("1") {
         sources.extend(copy_model_vegetation_probe(&staging)?);
         write_model_surface_fixture(&staging)?;

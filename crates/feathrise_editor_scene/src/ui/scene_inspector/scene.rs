@@ -44,6 +44,7 @@ pub(in crate::ui) fn scene_inspector_overview() -> impl Scene {
             @inspector_text(SceneInspectorField::Name, 11.5, colors::TEXT_PRIMARY)--
             super::components::SelectedToolPropertiesHost
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, flex_shrink: 0.0, row_gap: px(4) }
+                Children [@crate::authoring::boundary::objects::properties()]
         ]
     }
 }

@@ -5,7 +5,7 @@ use super::resources::{SceneDocumentPreview, SceneDocumentSnapshot, SceneDocumen
 use super::types::SceneDocumentUi;
 use crate::authoring::AuthoringRetirement;
 use crate::authoring::{
-    BoundaryEditState, EditorAuthoringSession, SparseTerrainAuthoringState, SurfaceBrushStroke,
+    EditorAuthoringSession, SparseTerrainAuthoringState, SurfaceBrushStroke,
     SurfaceLayerEditTask, TerrainBrushStroke, VegetationBrushStroke, VegetationCompileState,
     WaterFileHandoff, WaterMaskMaterializeTask, WaterNetworkEditState,
 };
@@ -35,7 +35,6 @@ pub(crate) struct SceneDocumentTransition<'w> {
     surface_edit: Option<Res<'w, SurfaceLayerEditTask>>,
     materialize: Option<Res<'w, WaterMaskMaterializeTask>>,
     water_edit: Option<Res<'w, WaterNetworkEditState>>,
-    boundary_edit: Option<Res<'w, BoundaryEditState>>,
     water_handoff: Option<Res<'w, WaterFileHandoff>>,
     courtyard: Option<Res<'w, crate::authoring::courtyards::CourtyardAuthoringState>>,
     buildings: crate::authoring::buildings::BuildingDocumentGate<'w>,
@@ -90,10 +89,6 @@ impl SceneDocumentTransition<'_> {
                 .is_some_and(|state| state.task.is_some() || state.terrain_task.is_some())
             || self
                 .water_edit
-                .as_ref()
-                .is_some_and(|state| state.dragging())
-            || self
-                .boundary_edit
                 .as_ref()
                 .is_some_and(|state| state.dragging())
             || self

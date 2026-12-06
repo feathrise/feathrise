@@ -42,7 +42,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE) || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -54,7 +54,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -737,6 +737,28 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(&root, target, &output, control, mode)?;
     let proof = &observed["author_save"];
+    if mode == "air-wall" {
+        let walls = &proof["scene_tree"]["startup"]["air_walls"];
+        let path = project.context.asset_roots[0].join("scenes/M1-SAMPLE").join(feathrise_scene_content::SCENE_BOUNDARIES_FILE_NAME);
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let stored: feathrise_scene_content::SceneBoundariesAsset = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if stored.paths.len() != 2 || serde_json::to_value(&stored.paths).map_err(|e| e.to_string())? != *walls {
+            return Err("保存的空气墙与视口实际落下的轮廓不符".into());
+        }
+        let preview = read_author_screenshot(&output.join("air-wall-placement.png"))?;
+        let movement = read_author_screenshot(&output.join("air-wall-move.png"))?;
+        let editing = read_author_screenshot(&output.join("air-wall-edit.png"))?;
+        let placed = read_author_screenshot(&output.join("air-wall-placed.png"))?;
+        steps.push(json!({"stage":"place_and_save_air_walls","passed":true,"preview":preview,"movement":movement,"editing":editing,"placed":placed,"walls":walls}));
+        let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
+        let document = &reopened["current_author_document"];
+        if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
+            || document["reopened_source_node"]["air_walls"] != *walls || fs::read(path).map_err(|e| e.to_string())? != bytes {
+            return Err("重开未恢复同一组空气墙".into());
+        }
+        steps.push(json!({"stage":"reopen_saved_air_walls","passed":true,"walls":walls}));
+        return Ok(());
+    }
     if mode == "environment" {
         let environment = &proof["scene_tree"]["startup"]["environment"];
         let id = environment["profile_id"].as_str().ok_or("环境验收缺少新建方案身份")?;

@@ -188,9 +188,6 @@ pub(super) fn busy_reason(world: &World) -> Option<&'static str> {
             .get_resource::<crate::authoring::volume_sculpt::VolumeAuthoringState>()
             .is_some_and(|state| state.busy())
         || world
-            .get_resource::<crate::authoring::BoundaryEditState>()
-            .is_some_and(|state| state.dragging())
-        || world
             .get_resource::<crate::authoring::boundary::BoundaryThicknessInputState>()
             .is_some_and(|state| state.busy())
     {

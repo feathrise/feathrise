@@ -129,7 +129,7 @@ fn select(app: &mut App, target: LayerTarget) {
 }
 
 #[test]
-fn selected_forms_reparent_real_controls_and_return_to_their_original_homes() {
+fn selected_forms_preserve_one_wall_inspector_and_reparent_other_controls() {
     let (mut app, _) = crate::ui::scene_inspector::tests::page(0);
     app.world_mut().spawn_scene(crate::ui::terrain_sidebar::terrain_tools_panel()).unwrap();
     app.world_mut().spawn_scene(crate::ui::gameplay_sidebar::gameplay_tools_panel()).unwrap();
@@ -195,6 +195,11 @@ fn selected_forms_reparent_real_controls_and_return_to_their_original_homes() {
         let host = world.query_filtered::<Entity, With<SelectedToolPropertiesHost>>().single(world).unwrap();
         for (entity, form_kind, home) in &homes {
             assert_eq!(world.get::<ChildOf>(*entity).unwrap().parent(), if *form_kind == kind { host } else { *home });
+            if *form_kind == SelectedToolPropertiesKind::Boundary {
+                assert_eq!(*home, host);
+                assert_eq!(world.get::<Node>(*entity).unwrap().display,
+                    if *form_kind == kind { Display::Flex } else { Display::None });
+            }
         }
         assert_eq!(world.resource::<SceneEditorSidebarState>().left, crate::ui::sidebars::EditorLeftSidebarTab::Environment);
         world.resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Tools;
@@ -210,5 +215,5 @@ fn selected_forms_reparent_real_controls_and_return_to_their_original_homes() {
     assert_eq!(world.resource::<ActiveNumericInput>().entity, None);
     assert_eq!(world.resource::<EditorAuthoringSession>().revision, revision);
     assert!(!world.resource::<SceneEditorState>().dirty);
-    assert_eq!(world.query_filtered::<Entity, With<crate::authoring::boundary::objects::WallPanelSlot>>().iter(world).count(), 1);
+    assert_eq!(world.query_filtered::<Entity, With<crate::authoring::BoundaryThicknessInputSlot>>().iter(world).count(), 1);
 }

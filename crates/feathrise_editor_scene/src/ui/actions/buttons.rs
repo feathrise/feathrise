@@ -385,23 +385,6 @@ pub(crate) fn handle_editor_action_buttons(
             EditorAction::PortalDeleteSelected
             | EditorAction::PortalNameFocus
             | EditorAction::PortalNameApply => {} // 传送列表域自行处理当前源点名称与删除。
-            EditorAction::ToolBoundary => {
-                editor.tool = EditorTool::Boundary; // 进入区域边界控制点工具，不复用米制圆形笔刷。
-                editor.status =
-                    "区域边界工具：拖动白色控制点；要重新绘制请先点“重画边界”".to_owned(); // 直接说明闭合边界不会盲目追加点。
-            }
-            EditorAction::BoundaryRedraw => {
-                editor.tool = EditorTool::Boundary; // 按钮操作后保持边界Gizmo可见。
-                editor.boundary_redraw_requested = true; // 作者域下一阶段原子清空主路径并登记撤销。
-            }
-            EditorAction::BoundaryRemoveLastPoint => {
-                editor.tool = EditorTool::Boundary; // 删除后继续显示开放主路径。
-                editor.boundary_remove_last_requested = true; // 作者域执行完整快照撤销。
-            }
-            EditorAction::BoundaryClose => {
-                editor.tool = EditorTool::Boundary; // 闭合结果立即以青色显示。
-                editor.boundary_close_requested = true; // 作者域统一校验至少三点和正式文件契约。
-            }
             EditorAction::VegetationPreviewNext => {
                 editor.vegetation_preview_mode = editor.vegetation_preview_mode.next(); // 原图、最终和冲突循环切换。
                 editor.status = format!(
