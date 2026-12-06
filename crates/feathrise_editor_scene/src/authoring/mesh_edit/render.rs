@@ -24,7 +24,7 @@ pub(super) fn display_selection(
 ) -> (MeshElementKind, MeshSelection, Option<usize>) {
     if let Some(movement) = &state.movement {
         if let Some(selected) = &movement.result_selection {
-            return (if state.editing_wall() { MeshElementKind::Vertex } else { state.kind }, selected.clone(), None);
+            return (state.kind, selected.clone(), None);
         }
         if movement.topology.is_some() && movement.visual_mesh.is_some() {
             return (MeshElementKind::Face, mesh.all(MeshElementKind::Face), None);
@@ -56,7 +56,7 @@ pub(super) fn draw_elements(
     #[cfg(test)]
     let fixture_mesh = mesh.is_none().then(|| {
         let record = state.movement.as_ref().map_or(&state.target.as_ref().unwrap().record, |movement| &movement.preview);
-        record.placement().and_then(super::geometry::world_mesh)
+        super::geometry::world_mesh(record)
     }).flatten(); // 旧 GPU 夹具直接挂记录，生产走冻结快照。
     #[cfg(test)]
     let mesh = mesh.or(fixture_mesh.as_ref());
@@ -179,7 +179,7 @@ pub(super) fn draw_elements(
     if let Some(origin) = origin {
         let active = state.movement.as_ref().and_then(|movement| movement.active_handle());
         let pointer = relative.and_then(|cursor| cursor.normalized);
-        draw_element_transform(camera, origin, state.transform_handles(), state.editing_wall(),
+        draw_element_transform(camera, origin, state.transform_handles(), false,
             active.or(state.handle_hover), active, pointer, &mut tools, &mut foreground);
     }
 }

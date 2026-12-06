@@ -83,7 +83,7 @@ pub(super) fn actions(
         let map = session.draft.as_ref().unwrap().scene_id.clone();
         let before = path.clone();
         if matches!(action, Action::PlaceExisting) {
-            if before.points.is_empty() {
+            if before.points.is_empty() && before.surface.is_none() {
                 edit.sketch = Some(super::super::placement::BoundarySketch::new(
                     &session, before, true,
                 ));
@@ -147,7 +147,7 @@ pub(super) fn actions(
                 )
             }
             Action::ToggleClosed => {
-                if before.role != SceneBoundaryRole::Internal || before.points.len() < 3 { continue; }
+                if before.surface.is_some() || before.role != SceneBoundaryRole::Internal || before.points.len() < 3 { continue; }
                 after.closed = !before.closed;
                 super::super::commit_geometry_change(&mut session, &mut editor, index, before, after, "已切换空气墙闭合")
             }
@@ -229,8 +229,8 @@ pub(super) fn sync(
         let visible = match controls {
             WallControls::Create => sketch.is_none(),
             WallControls::Finish => sketch.is_some_and(|sketch| sketch.can_finish()),
-            WallControls::PlaceExisting => sketch.is_none() && path.is_some_and(|path| path.points.is_empty()),
-            WallControls::ToggleClosed => path.is_some_and(|path| path.role == SceneBoundaryRole::Internal && path.points.len() >= 3),
+            WallControls::PlaceExisting => sketch.is_none() && path.is_some_and(|path| path.points.is_empty() && path.surface.is_none()),
+            WallControls::ToggleClosed => path.is_some_and(|path| path.surface.is_none() && path.role == SceneBoundaryRole::Internal && path.points.len() >= 3),
         };
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }

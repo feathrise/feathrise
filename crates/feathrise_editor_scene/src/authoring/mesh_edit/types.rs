@@ -61,38 +61,23 @@ pub(crate) enum MeshEditAction {
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
-/// 折线墙和摆放网格进入同一个点边会话，分别提交各自的作者记录。
-#[derive(Debug, Clone)]
-pub(super) enum EditRecord {
-    Placement(ScenePlacementRecord),
-    Wall(Arc<SceneBoundaryPath>),
-}
-
-impl EditRecord {
-    pub fn placement(&self) -> Option<&ScenePlacementRecord> {
-        match self { Self::Placement(record) => Some(record), Self::Wall(_) => None }
-    }
-
-    pub fn wall(&self) -> Option<&Arc<SceneBoundaryPath>> {
-        match self { Self::Wall(path) => Some(path), Self::Placement(_) => None }
-    }
-}
-
+/// 几何一律使用普通网格记录，只有作者提交按对象归属路由。
 #[derive(Debug, Clone)]
 pub(super) struct EditTarget {
     pub scene_id: SceneId,
     pub index: usize,
     pub author_revision: u64,
     pub structure_revision: u64,
-    pub record: EditRecord,
+    pub record: ScenePlacementRecord,
+    pub boundary: Option<Arc<SceneBoundaryPath>>,
 }
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MoveConstraint;
 
 #[derive(Clone)]
 pub(super) struct ElementMove {
-    pub before: EditRecord,
-    pub preview: EditRecord,
+    pub before: ScenePlacementRecord,
+    pub preview: ScenePlacementRecord,
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
     pub origin: Vec3,

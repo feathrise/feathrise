@@ -20,7 +20,7 @@ pub(super) fn topology_preview(
     control: bool,
 ) -> Result<ScenePlacementRecord, String> {
     let operation = movement.topology.ok_or("当前不是拓扑操作")?;
-    let before = movement.before.placement().ok_or("只支持网格面操作")?;
+    let before = &movement.before;
     let start = movement.start_cursor.unwrap_or(cursor);
     let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
     let handle = movement
@@ -106,7 +106,7 @@ pub(super) fn pointer_preview(
     kind: MeshElementKind,
     cursor: Vec2,
     control: bool,
-) -> Result<EditRecord, String> {
+) -> Result<ScenePlacementRecord, String> {
     let start = movement.start_cursor.ok_or("操作起点无效")?;
     let camera = movement.camera;
     let origin = movement.origin;
@@ -115,7 +115,7 @@ pub(super) fn pointer_preview(
     let before = &movement.before;
     let selected = &movement.selected_vertices;
     if movement.topology.is_some() {
-        return topology_preview(movement, mesh, kind, cursor, control).map(EditRecord::Placement);
+        return topology_preview(movement, mesh, kind, cursor, control);
     }
     let handle = movement.active_handle();
     let translation = || -> Result<Vec3, String> {
@@ -128,12 +128,8 @@ pub(super) fn pointer_preview(
         }
         gizmo_translation(movement, start, cursor, control)
     };
-    if let Some(path) = before.wall() {
-        return super::wall::translate(path, selected, translation()?.xz());
-    }
-    let before = before.placement().ok_or("对象没有可编辑网格")?;
     if movement.tool == MeshEditTool::Move {
-        return translated_record(before, selected, translation()?).map(EditRecord::Placement);
+        return translated_record(before, selected, translation()?);
     }
     if movement.tool == MeshEditTool::Scale {
         let step = if snapping.active(control) { snapping.scale_factor } else { 0.0 };
@@ -147,12 +143,12 @@ pub(super) fn pointer_preview(
                     ScaleGesture::ScreenDelta(constraint), step, bounds))
         };
         let factor = factor.ok_or("当前视角或缩放倍率无效")?;
-        return scaled_record(before, selected, origin, axes, factor).map(EditRecord::Placement);
+        return scaled_record(before, selected, origin, axes, factor);
     }
     match drag_delta(movement.tool, *camera, start, cursor, origin, constraint, snapping, control)? {
         TransformDelta::Rotate { axis, radians } => rotated_record(before, selected, origin, axis, radians),
         _ => unreachable!("移动和缩放已通过公共手柄采样"),
-    }.map(EditRecord::Placement)
+    }
 }
 
 fn gizmo_translation(movement: &ElementMove, start: Vec2, cursor: Vec2, control: bool) -> Result<Vec3, String> {

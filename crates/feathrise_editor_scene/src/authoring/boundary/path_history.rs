@@ -56,12 +56,11 @@ pub(crate) fn commit_path_change(
     if current != after.as_ref() {
         apply_path_version(document, index, before.as_ref(), after.as_ref())?;
     } // 实时拖动已写入最终值时只登记历史。
-    session.undo.push(EditorCommand::BoundaryPathChanged {
+    session.push_bounded_water_history(EditorCommand::BoundaryPathChanged {
         index,
         before,
         after,
-    }); // 对象级历史不持有全图快照。
-    session.redo.clear(); // 新分支淘汰重做。
+    }); // 网格快照计入公共编辑历史预算。
     session.mark_boundaries_changed(editor); // 更新保存与碰撞期望版本。
     editor.status = status.into();
     Ok(())
@@ -115,7 +114,7 @@ mod tests {
         doc.scene_id = draft.scene_id.clone();
         let before = doc.paths[0].clone();
         let mut after = before.clone();
-        after.thickness = 5.0;
+        after.top_y = 5.0;
         doc.paths[0] = after.clone(); // 模拟拖动实时终值。
         draft.boundaries = Some(doc);
         let mut session = EditorAuthoringSession {

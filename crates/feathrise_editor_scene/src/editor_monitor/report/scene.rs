@@ -115,16 +115,18 @@ pub(super) fn build_boundaries_report(
         lines.push("动态场景发布前仍需要至少一条闭合安全边界。".to_owned());
         return lines.join("\n");
     };
-    let total_points = boundaries.paths.iter().fold(0_u64, |total, path| {
-        total.saturating_add(path.points.len() as u64)
-    }); // 最多十六条路径，只读取每条Vec长度。
-    let total_segments = boundaries.paths.iter().fold(0_u64, |total, path| {
-        let open_segments = path.points.len().saturating_sub(1) as u64; // 相邻控制点构成主体段。
-        let closing_segment = u64::from(path.closed && path.points.len() >= 3); // 闭合路径多一段回首点。
-        total.saturating_add(open_segments.saturating_add(closing_segment))
-    });
+    let point_count = |path: &feathrise_scene_content::SceneBoundaryPath| {
+        path.surface.as_ref().map_or(path.points.len(), |surface| surface.geometry.vertex_count())
+    };
+    let face_count = |path: &feathrise_scene_content::SceneBoundaryPath| {
+        path.surface.as_ref().map_or_else(|| {
+            path.points.len().saturating_sub(1) + usize::from(path.closed && path.points.len() >= 3)
+        }, |surface| surface.geometry.face_count())
+    };
+    let total_points = boundaries.paths.iter().map(|path| point_count(path) as u64).sum();
+    let total_faces = boundaries.paths.iter().map(|path| face_count(path) as u64).sum();
     lines.push(format!(
-        "边界修订：{}  |  {}  |  路径 {}  |  控制点 {}  |  碰撞段 {}",
+        "边界修订：{}  |  {}  |  路径 {}  |  点 {}  |  面 {}",
         session.boundary_revision,
         if draft.boundaries_dirty {
             "待保存"
@@ -133,22 +135,22 @@ pub(super) fn build_boundaries_report(
         },
         boundaries.paths.len(),
         format_count(total_points),
-        format_count(total_segments)
+        format_count(total_faces)
     ));
     for path in &boundaries.paths {
+        let shape = crate::authoring::boundary::BoundaryShape::from(path);
         lines.push(format!(
-            "{} [{}]：{} 个点  |  {}  |  Y {:.1}..{:.1}m  |  厚 {:.2}m",
+            "{} [{}]：{} 个点  |  {}  |  Y {:.1}..{:.1}m",
             path.label,
             path.id,
-            path.points.len(),
+            point_count(path),
             if path.closed { "闭合" } else { "开放" },
-            path.bottom_y,
-            path.top_y,
-            path.thickness
-        )); // 正式边界最多十六条，逐路径元数据仍是固定小预算。
+            shape.bottom,
+            shape.top
+        ));
     }
     lines.push(
-        "统计口径：点数与段数只由路径Vec长度计算，不遍历坐标、不派生Collider或查询物理World。"
+        "统计使用作者记录与网格缓存，不遍历顶点或查询物理世界。"
             .to_owned(),
     );
     lines.join("\n")

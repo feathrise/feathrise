@@ -269,7 +269,7 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<WaterNetworkNumericInputState>() // 四项点参数左拖只在松手重建一次完整水面。
             .init_resource::<WaterPreviewState>()
             .init_resource::<BoundaryEditState>()
-            .init_resource::<BoundaryThicknessInputState>() // 墙厚左拖只在松手重建一次Avian静态碰撞。
+            .init_resource::<BoundaryThicknessInputState>() // 高度左拖只在松手重建一次静态碰撞。
             .init_resource::<BoundaryLiveOverrideState>()
             .init_resource::<EnvironmentNumericInputState>() // 四项天空场景属性共享唯一数字指针状态。
             .init_resource::<CelestialNumericInputState>() // 全局与场景二十个标量共享唯一字符焦点和左拖事务。
@@ -413,7 +413,7 @@ impl Plugin for SceneEditorPlugin {
                                 handle_water_network_numeric_inputs, // 四项控制点参数按稳定ID收口精确输入与单次撤销拖动。
                                 handle_water_feature_page_buttons, // 显式翻页直选目标页首个稳定水域对象。
                                 handle_water_feature_row_clicks, // 数值与水网动作收口后再切当前静水、河流或瀑布。
-                                handle_boundary_thickness_input, // 墙厚Gizmo实时变化，松手才发布一次碰撞修订。
+                                handle_boundary_thickness_input, // 墙面高度实时预览，松手发布一次碰撞修订。
                                 (
                                     apply_environment_action,
                                     handle_environment_numeric_inputs,
@@ -565,7 +565,7 @@ impl Plugin for SceneEditorPlugin {
                             spawn_gltf_browser_rows, // BSN容器首次出现时建立固定可见行池。
                             setup_water_level_input, // BSN槽位只挂载一次公共NumericInput根。
                             setup_water_network_numeric_inputs, // 四个控制点槽位各挂载一次完整公共专业字段。
-                            setup_boundary_thickness_input, // 区域边界旧加减按钮替换为一项完整米制字段。
+                            setup_boundary_thickness_input, // 挂载空气墙底部和顶部的公共数值框。
                             setup_environment_numeric_inputs, // 右栏四个天空环境槽位挂载开箱即用公共字段。
                             setup_celestial_numeric_inputs, // 全局与场景二十个天体标量挂载精确输入及拖动控件。
                             setup_world_environment_controls, // 原 F1 世界环境组在 F12 固定槽位只生成一次。
@@ -656,7 +656,7 @@ impl Plugin for SceneEditorPlugin {
                                 (
                                     sync_water_level_input, // 切层、撤销、重做和草稿换代后回写精确水位。
                                     sync_water_network_numeric_inputs, // 选择、连接、撤销和倍率变化后同步四项控制点值。
-                                    sync_boundary_thickness_input, // 路径换代与保存门同步墙厚值和禁用态。
+                                    sync_boundary_thickness_input, // 路径换代与保存门同步高度值和禁用态。
                                     sync_environment_numeric_inputs, // 四项天空作者值同步对应公共输入根。
                                     sync_library_sky_inputs,
                                     sync_vegetation_numeric_inputs, // 切层、规则、锁定、撤销和倍率变化同步五项参数。

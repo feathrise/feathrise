@@ -664,7 +664,7 @@ pub(crate) fn handle_placement_move(
     if let Some(target) = wall_target {
         if let Some(origin) = wall_origin {
             let handle = pick_placement_handle(context.mode.mode, camera, origin,
-                Mat3::IDENTITY, normalized, false, true, context.local_gizmos());
+                target.scale_basis(), normalized, false, true, context.local_gizmos());
             if let Some(handle) = capture_gizmo(&mut state, &mouse, handle) {
                 state.wall.start(target, &session, context.mode.mode, camera, node.size(),
                     origin, handle, normalized, context.snap_settings(), &mut editor);

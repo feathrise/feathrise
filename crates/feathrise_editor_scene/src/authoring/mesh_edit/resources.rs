@@ -34,14 +34,14 @@ impl MeshEditState {
     pub(crate) fn active(&self) -> bool {
         self.target.is_some()
     }
+    #[cfg(feature = "validation")]
     pub(crate) fn editing_wall(&self) -> bool {
-        self.target.as_ref().is_some_and(|target| target.record.wall().is_some())
+        self.target.as_ref().is_some_and(|target| target.boundary.is_some())
     }
 
     pub(crate) fn supports_tool(&self, mode: ViewportMode) -> bool {
         match mode {
-            ViewportMode::Scale => !self.editing_wall() && self.kind != MeshElementKind::Vertex,
-            ViewportMode::Rotate => !self.editing_wall(),
+            ViewportMode::Scale => self.kind != MeshElementKind::Vertex,
             ViewportMode::Edit => false,
             _ => true,
         }
@@ -56,13 +56,11 @@ impl MeshEditState {
         }
     }
 
-    pub(crate) fn wall_preview(&self, index: usize, id: &str, revision: u64)
-        -> Option<&feathrise_scene_content::SceneBoundaryPath> {
-        let target = self.target.as_ref()?;
-        if target.index != index || target.author_revision != revision || target.record.wall()?.id != id {
-            return None;
-        }
-        self.movement.as_ref()?.preview.wall().map(AsRef::as_ref)
+    pub(crate) fn shows_wall_mesh(&self, index: usize, id: &str, revision: u64) -> bool {
+        self.target.as_ref().is_some_and(|target| target.index == index
+            && target.author_revision == revision && target.boundary.is_some() && target.record.id == id)
+            && self.ghost.is_some()
+            && self.movement.as_ref().is_some_and(|movement| movement.visual_mesh.is_some())
     }
 
     pub(crate) fn owns_mouse(&self) -> bool {
@@ -109,7 +107,7 @@ impl MeshEditState {
     ) -> Option<(SubdivisionOptions, &feathrise_scene_content::ScenePlacementRecord, bool)> {
         let options = self.subdivision_options()?;
         let movement = self.movement.as_ref()?;
-        Some((options, movement.preview.placement()?, movement.valid))
+        Some((options, &movement.preview, movement.valid))
     }
 
     #[cfg(any(test, feature = "validation"))]
@@ -131,7 +129,8 @@ impl MeshEditState {
             index: 0,
             author_revision: 0,
             structure_revision: 0,
-            record: EditRecord::Placement(record),
+            record,
+            boundary: None,
         });
         self.selected = self.kind.all();
     }

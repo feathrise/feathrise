@@ -74,9 +74,10 @@ impl EditWorld<'_, '_> {
             .and_then(|draft| draft.manifest.world_bounds())
             .ok_or("场景世界范围无效")?;
         let transform = record.validated_transform(&target.scene_id, bounds)?;
-        let id = &target.record.placement().ok_or("缺少原始摆放记录")?.id;
+        let id = &target.record.id;
+        let boundary = target.boundary.is_some();
         let mut hidden_roots = Vec::new();
-        if state.hidden_roots.is_empty() {
+        if !boundary && state.hidden_roots.is_empty() {
             let preview = session.placement_previews.get(id).copied().filter(|&entity|
                 self.owned_root_visibility(entity, &target.scene_id, id).is_some());
             let mut candidates = Vec::new();
@@ -119,9 +120,16 @@ impl EditWorld<'_, '_> {
         };
         let open_surface = matches!(&record.asset_target, feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open());
         let cull_mode = if open_surface { None } else { Some(bevy::render::render_resource::Face::Back) };
+        let base_color = if boundary {
+            Color::srgba_u8(color[0], color[1], color[2], 158)
+        } else {
+            Color::srgb_u8(color[0], color[1], color[2])
+        };
+        let alpha_mode = if boundary { AlphaMode::Blend } else { AlphaMode::Opaque };
         if state.ghost_material.is_none() {
             state.ghost_material = Some(materials.add(StandardMaterial {
-                base_color: Color::srgb_u8(color[0], color[1], color[2]),
+                base_color,
+                alpha_mode,
                 unlit: true,
                 double_sided: open_surface, cull_mode,
                 ..default()
@@ -131,7 +139,8 @@ impl EditWorld<'_, '_> {
             .as_ref()
             .and_then(|handle| materials.get_mut(handle))
         {
-            material.base_color = Color::srgb_u8(color[0], color[1], color[2]);
+            material.base_color = base_color;
+            material.alpha_mode = alpha_mode;
             material.double_sided = open_surface;
             material.cull_mode = cull_mode; // 幽灵跨对象复用时必须同时更新开口来源的双面显示。
         }
@@ -180,6 +189,9 @@ impl EditWorld<'_, '_> {
             }
             state.hidden_roots = hidden_roots;
         }
+        if boundary {
+            return Ok(()); // 嵌入作者快照继续由正式空气墙文档同步。
+        }
         let projected = feathrise_scene_content::embedded_author_preview::MeshPreview {
             placement_id: id.clone(), target: record.asset_target.clone(),
             local: transform.to_matrix().to_cols_array(),
@@ -206,7 +218,7 @@ impl EditWorld<'_, '_> {
         }
         let current = state.target.as_ref().filter(|target|
             session.draft.as_ref().is_some_and(|draft| draft.scene_id == target.scene_id))
-            .and_then(|target| Some((&target.scene_id, target.index, &target.record.placement()?.id)));
+            .map(|target| (&target.scene_id, target.index, &target.record.id));
         // 删除可能已撤走记录；保留精确目标给执行时的删除票据转交基线，普通恢复仍逐项重验可见记录。
         for hidden in state.hidden_roots.drain(..) {
             // 外部删除、隐藏或切换场景已接管旧根时不能反向显示；既有根仍由正式父层级控制可见性。
@@ -228,23 +240,19 @@ impl EditWorld<'_, '_> {
     pub(super) fn commit(
         &mut self,
         target: &EditTarget,
-        after: &super::types::EditRecord,
+        after: &ScenePlacementRecord,
         session: &mut EditorAuthoringSession,
         editor: &mut SceneEditorState,
     ) -> Result<bool, String> {
-        if let (Some(before), Some(after)) = (target.record.wall(), after.wall()) {
+        let before = &target.record;
+        if let Some(path) = &target.boundary {
             if session.revision != target.author_revision {
                 return Err("作者修订已经变化".into());
             }
             if before == after { return Ok(false); }
-            crate::authoring::boundary::commit_geometry_change(
-                session, editor, target.index, before.as_ref().clone(), after.as_ref().clone(),
-                "已修改空气墙轮廓，可撤销",
-            )?;
+            crate::authoring::boundary::commit_mesh_record(session, editor, target.index, path, after)?;
             return Ok(true);
         }
-        let before = target.record.placement().ok_or("缺少原始摆放记录")?;
-        let after = after.placement().ok_or("无效的编辑结果")?;
         let draft = session
             .draft
             .as_ref()

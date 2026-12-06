@@ -225,7 +225,7 @@ pub(crate) fn sync_portal_directions_from_boundary(
                         points: Vec::new(),
                         bottom_y: path.bottom_y,
                         top_y: path.top_y,
-                        thickness: path.thickness,
+                        surface: path.surface.clone(),
                     });
                     capture.scanned = true;
                     break;

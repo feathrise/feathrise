@@ -5,9 +5,9 @@ mod edit; // 使用真实地面点击放置。
 pub(crate) mod placement;
 mod helpers;
 mod pose;
-pub(crate) use pose::{BoundaryPose, BoundaryShape, commit_geometry_change};
+pub(crate) use pose::{BoundaryPose, BoundaryShape, commit_geometry_change, commit_mesh_record, mesh_record};
 pub(crate) use helpers::confirmed_path;
-mod numeric_input; // 墙厚复用公共专业数值框与单次碰撞重建事务。
+mod numeric_input; // 墙面高度复用公共数值框和单次碰撞重建事务。
 pub(crate) mod objects; // 独立空气墙对象列表与单墙管理。
 pub(crate) mod path_history;
 mod preview; // Gizmo、状态文本和正式运行时未保存覆盖。 // 单对象作者变更与撤销共享身份检查。

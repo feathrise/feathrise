@@ -316,7 +316,8 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         index: 0,
         author_revision: 0,
         structure_revision: 0,
-        record: super::types::EditRecord::Placement(record),
+        record,
+        boundary: None,
     });
     // 离屏夹具没有独立编辑器的资源绑定；控件展开后使用同一份 SDK 内嵌中文字体。
     app.update();
@@ -410,7 +411,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
                 state.selected = super::selection::MeshSelection::single(element);
                 state.tool = tool;
                 state.handle_hover = Some(handle);
-                super::geometry::world_mesh(state.target.as_ref().unwrap().record.placement().unwrap()).unwrap()
+                super::geometry::world_mesh(&state.target.as_ref().unwrap().record).unwrap()
             };
             let state = app.world().resource::<MeshEditState>();
             super::geometry::selection_center(&vertices, &mesh.selected_vertices(kind, &state.selected)).unwrap()

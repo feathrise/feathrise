@@ -6,9 +6,9 @@ use crate::viewport::placement_move::PlacementMoveState;
 mod cache; // 后台可见段筛选，稳定帧只提交有界Gizmos。
 use bevy::prelude::*; // Gizmos、Text、颜色与ECS资源。
 use feathrise_scene_content::{SceneBoundaryCapture, SceneId};
-use feathrise_scene::{DynamicClipmapGroundSurface, DynamicSceneBoundaryOverride}; // 未保存碰撞与基础作者高度的独立正式来源。
+use feathrise_scene::DynamicSceneBoundaryOverride; // 未保存碰撞与基础作者高度的独立正式来源。
 
-use super::helpers::{confirmed_path, display_point, placing}; // 边界线贴当前GLB派生高度并保持可点击点尺寸。
+use super::helpers::{confirmed_path, placing}; // 边界线贴当前GLB派生高度并保持可点击点尺寸。
 use crate::authoring::resources::{
     BoundaryEditState, BoundaryLiveOverrideState, EditorAuthoringSession,
 }; // 拖动高亮、发布身份和当前草稿。
@@ -18,30 +18,6 @@ use crate::viewport::SceneEditorBrushGizmos; // 复用只进入F12离屏相机�
 use crate::viewport::content_selection::{LayerCandidateState, LayerTarget}; // 跨类型选择与悬停共用视觉身份。
 use crate::viewport::modes::{SelectionFilter, ViewportMode, ViewportModeState}; // 选择模式显示可点击墙轮廓。
 
-/// 按正式Cuboid厚度画中心线与两侧轮廓，并显示端点封缝延伸后的真实地表占用。
-fn draw_segment_with_width(
-    gizmos: &mut Gizmos<SceneEditorBrushGizmos>, // 只进入F12离屏相机的线条输出。
-    display: impl Fn([f32; 2]) -> Option<Vec3>, // 已接受同源高度；Clipmap缺页端点没有零高度替代。
-    start: [f32; 2],                           // 作者世界X/Z起点。
-    end: [f32; 2],                             // 作者世界X/Z终点。
-    thickness: f32,                            // 正式静态墙完整厚度。
-    center_color: Color,                       // 开放或闭合中心线颜色。
-    edge_color: Color,                         // 墙体两侧较弱轮廓色。
-) {
-    let Some(lines) = feathrise_scene_content::boundary_footprint_lines(start, end, thickness) else {
-        return; // 无效中间态不产生轮廓。
-    }; // F1编辑器样式与F12共用同一组三条作者线。
-    for (index, (start, end)) in lines.into_iter().enumerate() {
-        let (Some(start), Some(end)) = (display(start), display(end)) else {
-            continue;
-        };
-        gizmos.line(
-            start,
-            end,
-            if index == 0 { center_color } else { edge_color }, // 编辑状态仍保留中心/边线颜色区别。
-        );
-    }
-}
 
 /// 每帧按固定控制点预算绘制主边界线、控制点和开放路径下一段预览。
 pub(crate) fn draw_scene_boundaries(
@@ -56,7 +32,6 @@ pub(crate) fn draw_scene_boundaries(
     mut gizmos: Gizmos<SceneEditorBrushGizmos>, // 线条只渲染到编辑器RTT。
     mut cache: Local<cache::PreviewCache>, // 视口可见段缓存不改变正式墙数据。
     mut faces: faces::Faces,
-    ground: Option<Res<DynamicClipmapGroundSurface>>, // 只共享正式基础页，不建立完整高度数组。
 ) {
     faces.begin();
     let selecting = modes.mode == ViewportMode::Select;
@@ -108,23 +83,8 @@ pub(crate) fn draw_scene_boundaries(
         center,
         radius,
         preferred,
-        ground
-            .as_ref()
-            .and_then(|ground| ground.snapshot.as_ref())
-            .filter(|ground| {
-                ground.ready
-                    && ground.scene_id == draft.scene_id
-                    && ground.authoring_height_revision() == Some(session.terrain_revision)
-            }),
     );
-    let clipmap = draft.manifest.terrain.kind == feathrise_scene_content::SceneTerrainKind::SparseClipmap;
-    let display = |point| {
-        if clipmap {
-            cache.display_point(point)
-        } else {
-            Some(display_point(draft, point))
-        }
-    };
+
     for (&path_index, segments) in cache.paths() {
         if !show_all_walls && selected != Some(path_index) { continue; }
         let Some(path) = document.paths.get(path_index).filter(|path| path.visible) else {
@@ -135,16 +95,21 @@ pub(crate) fn draw_scene_boundaries(
         let line_color = if highlighted { Color::srgb(1.0, 0.78, 0.24) }
             else { Color::srgba(0.45, 0.68, 0.67, 0.55) };
         let pose = movement.as_ref().and_then(|movement| movement.boundary_preview(path_index, path, session.boundary_revision));
+        if mesh_edit.as_ref().is_some_and(|mesh| mesh.shows_wall_mesh(path_index, &path.id, session.revision)) {
+            continue; // 普通网格工具已经显示当前手势的候选墙面。
+        }
+        if let Some(surface) = &path.surface {
+            let transform = pose.map_or_else(|| surface.transform(), |pose| pose.surface_transform(surface));
+            faces.surface(&surface.geometry, transform, highlighted);
+            continue;
+        }
         let shape = pose.map_or_else(|| BoundaryShape::from(path), |pose| pose.shape(path));
-        let path = mesh_edit.as_ref().and_then(|mesh| mesh.wall_preview(path_index, &path.id, session.revision))
-            .filter(|preview| preview.points.len() == path.points.len()).unwrap_or(path);
         for &segment in segments {
             let Some(&start) = path.points.get(segment) else { continue; };
             let Some(&end) = path.points.get((segment + 1) % path.points.len()) else { continue; };
             let (a, b) = pose.map_or((start, end), |pose| (pose.point(start), pose.point(end)));
             faces.segment(a, b, shape, highlighted);
             draw_wall_outline(&mut gizmos, a, b, shape, line_color);
-            draw_segment_with_width(&mut gizmos, display, a, b, shape.thickness, line_color, line_color);
         }
     }
     faces.end();
@@ -156,6 +121,7 @@ fn draw_wall_outline(gizmos: &mut Gizmos<SceneEditorBrushGizmos>, a: [f32;2], b:
     let a = top(a);
     let b = top(b);
     gizmos.line(a, b, color);
+    gizmos.line(a.with_y(wall.bottom), b.with_y(wall.bottom), color);
     gizmos.line(a, a.with_y(wall.bottom), color);
     gizmos.line(b, b.with_y(wall.bottom), color);
 }
@@ -171,10 +137,17 @@ pub(crate) fn sync_boundary_text(
         return; // 稳定帧不分配状态字符串。
     }
     let value = confirmed_path(&editor, &session, &candidates).map_or_else(String::new, |(_, path)| {
-        let shape = if path.points.is_empty() { "待放置" } else if path.closed { "闭合围挡" } else { "开放挡墙" };
         let collision = if path.enabled { "已启用" } else { "已停用" };
         let visible = if path.visible { "已显示" } else { "已隐藏" };
-        format!("{shape} · {} 点\n碰撞{collision} · 辅助线{visible}", path.points.len())
+        let summary = if let Some(surface) = &path.surface {
+            format!("{} 点 · {} 边 · {} 面", surface.geometry.vertex_count(), surface.geometry.edges().len(), surface.geometry.face_count())
+        } else if path.points.len() >= 2 {
+            let count = path.points.len();
+            format!("{} 点 · {} 面", count * 2, count - usize::from(!path.closed))
+        } else {
+            "待放置".into()
+        };
+        format!("{summary}\n碰撞{collision} · 辅助线{visible}")
     });
     for mut text in &mut texts {
         **text = value.clone(); // 固定节点通常唯一，防御重复节点时保持一致。

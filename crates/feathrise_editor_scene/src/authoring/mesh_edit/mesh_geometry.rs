@@ -15,19 +15,13 @@ pub(super) struct WorldMesh {
     screen: [Option<ScreenIndex>; 3],
 }
 
-enum Topology {
-    Surface {
-        source: ScenePlacementAssetTarget,
-        geometry: EditableMeshGeometry,
-        translation: Vec3,
-        rotation: Quat,
-        scale: Vec3,
-        inverse_rotation: DQuat,
-    },
-    Path {
-        source: std::sync::Arc<feathrise_scene_content::SceneBoundaryPath>,
-        edges: Vec<[usize; 2]>,
-    },
+struct Topology {
+    source: ScenePlacementAssetTarget,
+    geometry: EditableMeshGeometry,
+    translation: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+    inverse_rotation: DQuat,
 }
 
 fn point_ray_depth(point: Vec3, ray: Ray3d) -> (f64, f64) {
@@ -55,26 +49,16 @@ pub(super) fn world_mesh(record: &ScenePlacementRecord) -> Option<WorldMesh> {
         return None;
     }
 
-    Some(WorldMesh::new(vertices, Topology::Surface {
+    Some(WorldMesh::new(vertices, Topology {
         source: record.asset_target.clone(), geometry, translation, rotation, scale,
         inverse_rotation: rotation.as_dquat().normalize().inverse(),
     }))
 }
 
 impl WorldMesh {
-    pub(super) fn wall(source: &std::sync::Arc<feathrise_scene_content::SceneBoundaryPath>) -> Self {
-        // 墙顶折线与网格共用世界点、边及屏幕空间选择，不给折线虚构面。
-        let vertices = source.points.iter().map(|p| Vec3::new(p[0], source.top_y, p[1])).collect::<Vec<_>>();
-        let edges = (0..vertices.len().saturating_sub(usize::from(!source.closed)))
-            .map(|i| [i, (i + 1) % vertices.len()]).collect();
-        Self::new(vertices, Topology::Path { source: source.clone(), edges })
-    }
-
     fn new(vertices: Vec<Vec3>, topology: Topology) -> Self {
-        let (edges, faces): (&[[usize; 2]], &[MeshFace]) = match &topology {
-            Topology::Surface { geometry, .. } => (geometry.edges(), geometry.faces()),
-            Topology::Path { edges, .. } => (edges, &[]),
-        };
+        let edges = topology.geometry.edges();
+        let faces = topology.geometry.faces();
         // 候选索引随冻结的几何构建一次，所有来源复用实际视口的点选和框选。
         let screen = [
             ScreenIndex::new(vertices.len(), |i| Bounds::point(vertices[i])),
@@ -93,9 +77,7 @@ impl WorldMesh {
     }
 
     pub fn matches_record(&self, record: &ScenePlacementRecord) -> bool {
-        let Topology::Surface { source, geometry, translation, rotation, scale, .. } = &self.topology else {
-            return false;
-        };
+        let Topology { source, geometry, translation, rotation, scale, .. } = &self.topology;
         translation.to_array() == record.translation
             && *rotation == placement_rotation(record)
             && scale.to_array() == record.scale
@@ -105,34 +87,16 @@ impl WorldMesh {
             }
     }
 
-    pub fn matches_source(&self, record: &super::types::EditRecord) -> bool {
-        match record {
-            super::types::EditRecord::Placement(record) => self.matches_record(record),
-            super::types::EditRecord::Wall(record) => matches!(&self.topology,
-                Topology::Path { source, .. } if std::sync::Arc::ptr_eq(source, record)),
-        }
-    }
-
     pub fn edges(&self) -> &[[usize; 2]] {
-        match &self.topology {
-            Topology::Surface { geometry, .. } => geometry.edges(),
-            Topology::Path { edges, .. } => edges,
-        }
+        self.topology.geometry.edges()
     }
 
     pub fn faces(&self) -> &[MeshFace] {
-        match &self.topology {
-            Topology::Surface { geometry, .. } => geometry.faces(),
-            Topology::Path { .. } => &[],
-        }
+        self.topology.geometry.faces()
     }
 
     pub fn edge_faces(&self, edge: usize) -> impl Iterator<Item = usize> {
-        let polygon = match &self.topology {
-            Topology::Surface { geometry, .. } => Some(geometry),
-            Topology::Path { .. } => None,
-        };
-        polygon.into_iter().flat_map(move |geometry| geometry.adjacent_faces(edge))
+        self.topology.geometry.adjacent_faces(edge)
     }
     pub fn count(&self, kind: MeshElementKind) -> usize {
         match kind {
@@ -190,9 +154,7 @@ impl WorldMesh {
         }
     }
     fn nearest_face_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
-        let Topology::Surface { geometry, translation, inverse_rotation, scale, .. } = &self.topology else {
-            return None;
-        };
+        let Topology { geometry, translation, inverse_rotation, scale, .. } = &self.topology;
         let half_mm = 2_000.0 / scale.as_dvec3();
         // 射线逆变换后方向保留尺度，交距参数继续以世界米计，非均匀缩放也可比较遮挡。
         let origin = (*inverse_rotation * (origin - translation.as_dvec3())) * half_mm;
@@ -235,7 +197,7 @@ impl WorldMesh {
         camera: MoveCamera,
     ) -> Option<Vec3> {
         if kind == MeshElementKind::Face {
-            let Topology::Surface { geometry, .. } = &self.topology else { return None; };
+            let geometry = &self.topology.geometry;
             geometry.face_triangles(index)?
                 .iter()
                 .map(|&[a, b, c]| (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0)

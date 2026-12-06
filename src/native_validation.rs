@@ -749,7 +749,11 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         let movement = read_author_screenshot(&output.join("air-wall-move.png"))?;
         let editing = read_author_screenshot(&output.join("air-wall-edit.png"))?;
         let placed = read_author_screenshot(&output.join("air-wall-placed.png"))?;
-        steps.push(json!({"stage":"place_and_save_air_walls","passed":true,"preview":preview,"movement":movement,"editing":editing,"placed":placed,"walls":walls}));
+        let face = read_author_screenshot(&output.join("air-wall-face.png"))?;
+        if stored.paths.iter().any(|path| path.surface.is_none()) || walls[0].get("thickness").is_some() {
+            return Err("保存后应保留点与面修改的网格数据".into());
+        }
+        steps.push(json!({"stage":"place_and_save_air_walls","passed":true,"preview":preview,"movement":movement,"editing":editing,"face":face,"placed":placed,"walls":walls}));
         let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
         let document = &reopened["current_author_document"];
         if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"

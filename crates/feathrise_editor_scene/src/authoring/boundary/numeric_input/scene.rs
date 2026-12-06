@@ -1,4 +1,4 @@
-//! 墙厚固定槽位首次挂载完整公共专业数值框。
+//! 墙面高度固定槽位首次挂载完整公共专业数值框。
 
 use bevy::prelude::*; // Commands、Added槽位与字体句柄。
 use feathrise_editor_core::EditorSettings; // 初始右拖倍率来自持久设置。
@@ -18,11 +18,7 @@ pub(crate) fn setup_boundary_thickness_input(
 ) {
     for slot in &slots {
         let font: Handle<Font> = feathrise_editor_core::editor_font(&asset_server, FONT_PATH); // 与左栏静态文字使用同一字体。
-        for field in [
-            BoundaryField::Thickness,
-            BoundaryField::Bottom,
-            BoundaryField::Top,
-        ] {
+        for field in [BoundaryField::Bottom, BoundaryField::Top] {
             let (spec, scrub) = input_contract(&settings, field); // 精确和拖动共享同一范围。
             commands.entity(slot).with_children(|parent| {
                 let root = spawn_numeric_scrub_field(
@@ -30,7 +26,7 @@ pub(crate) fn setup_boundary_thickness_input(
                     BoundaryThicknessInput(field), // 消息根使用领域marker路由。
                     font.clone(),                  // 中文标签与单位统一字体。
                     NumericScrubFieldOptions::new(
-                        field.label(),          // 明确编辑完整空气墙厚度。
+                        field.label(),          // 按世界Y坐标编辑墙面高度。
                         "m",                    // 世界米单位。
                         NumericValue::F32(2.0), // 首帧安全默认值，随后同步当前路径。
                         spec,                   // 字符范围与显示精度。
