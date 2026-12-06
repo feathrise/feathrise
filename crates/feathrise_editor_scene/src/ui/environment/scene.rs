@@ -163,18 +163,17 @@ fn reading(label: &'static str, field: Caption) -> impl Scene {
 
 fn sky() -> impl Scene {
     let scene_actions = bsn! { EnvironmentMapControls ~{library::column(Display::None)} Children [
-        @two_button_row("动态天空", EditorAction::SkyModeDynamic, "天空盒", EditorAction::SkyModeSkybox)--
-        @two_button_row("使用所选资源", EditorAction::SetSelectedSkybox, "清除资源", EditorAction::ClearSkybox)
+        @two_button_row("动态天空", EditorAction::SkyModeDynamic, "天空盒", EditorAction::SkyModeSkybox)
     ] };
     let library_actions = bsn! { ~{library::column(Display::Flex)} Children [
         @library::button_pair(("动态天空", LibraryButton::GlobalSkyMode(SceneSkyMode::Dynamic)),
-            ("天空盒", LibraryButton::GlobalSkyMode(SceneSkyMode::Skybox)))--
-        @library::button_pair(("使用所选资源", LibraryButton::SetGlobalSkybox), ("清除资源", LibraryButton::ClearGlobalSkybox))
+            ("天空盒", LibraryButton::GlobalSkyMode(SceneSkyMode::Skybox)))
     ] };
     inspector::group(Group::Sky, bsn! { ~{library::column(Display::Flex)} Children [
         @reading("天空模式", Caption::SkyMode)-- @reading("天空资源 · KTX2", Caption::Asset)--
         @panel(LibraryPanel::Page(EnvironmentPage::Scene), scene_actions)--
         @panel(LibraryPanel::Page(EnvironmentPage::Library), library_actions)--
+        @library::button_pair(("选择资源", LibraryButton::ChooseSkybox), ("清除资源", LibraryButton::ClearSkybox))--
         @panel(LibraryPanel::Page(EnvironmentPage::Scene), environment_sky_fields(false))--
         @panel(LibraryPanel::Page(EnvironmentPage::Library), environment_sky_fields(true))
     ] })

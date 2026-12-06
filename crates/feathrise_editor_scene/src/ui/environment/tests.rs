@@ -54,6 +54,7 @@ fn page() -> (App, Entity) {
         .init_resource::<SimulationInputState>()
         .init_resource::<EnvironmentPageState>()
         .add_message::<NumericInputSetValue>()
+        .init_resource::<crate::ui::file_manager::FileManagerState>()
         .add_message::<EnvironmentLibraryEditRequest>();
     app.init_resource::<SceneEditorSidebarState>();
     app.world_mut()
@@ -240,6 +241,29 @@ fn author(app: &App) -> (String, String, String, usize, usize, u64, u64, bool, b
 }
 
 #[test]
+fn environment_skybox_confirmation_rechecks_project_scene_page_and_profile() {
+    use crate::ui::file_manager::{PickedSkybox, SkyboxTarget};
+    use feathrise_scene_content::SceneId;
+    let (mut app, _) = page();
+    app.add_message::<PickedSkybox>()
+        .add_systems(Update, crate::authoring::environment_library::apply_picked_skybox.after(handle_environment_library_buttons));
+    let scene = app.world().resource::<SceneEditorState>().selected_scene_id.clone().unwrap();
+    let profile = app.world().resource::<GlobalEnvironmentAuthoringState>().selected_environment_id.clone().unwrap();
+    let before = author(&app);
+    let send = |app: &mut App, context, target| {
+        app.world_mut().write_message(PickedSkybox { context, target, path: "sky/late.ktx2".into() });
+        app.update();
+    };
+    send(&mut app, 1, SkyboxTarget::Scene(scene.clone())); // 已退役的工程。
+    send(&mut app, 0, SkyboxTarget::Scene(SceneId("other-scene".into())));
+    send(&mut app, 0, SkyboxTarget::Profile(profile)); // 已切回场景页。
+    app.world_mut().resource_mut::<EnvironmentPageState>().page = EnvironmentPage::Library;
+    send(&mut app, 0, SkyboxTarget::Scene(scene));
+    send(&mut app, 0, SkyboxTarget::Profile("other-profile".into()));
+    assert_eq!(author(&app), before);
+}
+
+#[test]
 fn environment_domains_keep_one_scroll_host_and_original_controls() {
     let (mut app, _) = page();
     let before = author(&app);
@@ -261,6 +285,8 @@ fn environment_domains_keep_one_scroll_host_and_original_controls() {
     for label in [
         "场景环境",
         "当前使用：场景自身",
+        "选择资源",
+        "清除资源",
         "天空与环境光",
         "太阳与月光",
         "时间与天气",
@@ -283,8 +309,6 @@ fn environment_domains_keep_one_scroll_host_and_original_controls() {
     for action in [
         crate::types::EditorAction::SkyModeDynamic,
         crate::types::EditorAction::SkyModeSkybox,
-        crate::types::EditorAction::SetSelectedSkybox,
-        crate::types::EditorAction::ClearSkybox,
     ] {
         assert_eq!(
             world

@@ -152,23 +152,36 @@ impl FileManagerState {
         Some(self.open_window(root.clone(), Some(FilePicker::Glb(root))))
     }
     pub(super) fn open_surface_texture_picker(&mut self, request: &OpenSurfaceTexturePicker) {
+        self.open_texture_picker(TextureTarget::Surface(request.target), request.current_path.as_deref());
+    }
+
+    pub(crate) fn open_texture_picker(&mut self, target: TextureTarget, current_path: Option<&str>) -> bool {
         use std::path::{Component, Path};
 
-        let Some(root) = self.asset_root.clone() else { return; };
-        if self.suspended || self.prompt.is_some() || self.menu.is_some() { return; }
-        if let Some(window) = self.windows.iter().find(|window| window.surface_texture_target().is_some()) {
+        let Some(root) = self.asset_root.clone() else { return false; };
+        if self.suspended || self.prompt.is_some() || self.menu.is_some() { return false; }
+        if let Some(window) = self.windows.iter().find(|window|
+            window.texture_target().is_some_and(|old| old.kind() == target.kind())) {
             let id = window.id;
-            if window.surface_texture_target() == Some(request.target) {
+            if window.texture_target() == Some(&target) {
                 self.raise(id);
-                return;
+                return true;
             }
             self.close(id);
         }
         // 替换时从原贴图所在目录打开；新槽位直接从当前工程的资产根选图。
-        let directory = request.current_path.as_deref().map(Path::new)
+        let directory = current_path.map(Path::new)
             .filter(|path| path.components().all(|part| matches!(part, Component::Normal(_))))
             .and_then(Path::parent).map_or_else(|| root.clone(), |folder| root.join(folder));
-        self.open_window(directory, Some(FilePicker::SurfaceTexture { root, target: request.target }));
+        self.open_window(directory, Some(FilePicker::Texture { root, target }));
+        true
+    }
+
+    pub(crate) fn close_stale_skybox_picker(&mut self, current: impl Fn(&SkyboxTarget) -> bool) {
+        if let Some(window) = self.windows.iter().find(|window|
+            matches!(window.texture_target(), Some(TextureTarget::Skybox(target)) if !current(target))) {
+            self.close(window.id);
+        }
     }
 
     pub(super) fn close_stale_surface_texture_picker(&mut self, tab: Option<u64>) {

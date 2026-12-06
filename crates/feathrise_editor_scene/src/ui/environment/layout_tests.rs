@@ -5,41 +5,31 @@ use super::*;
 use crate::ui::environment::{inspector::{Caption, Group}, library::LibraryPanel};
 
 #[test]
-fn environment_time_bar_tracks_the_same_minute_on_scene_and_default_profile_cards() {
-    use crate::ui::environment::{cards::CardTimeMarker, inspector::SceneTimeMarker};
+fn environment_sky_views_show_the_same_recipe_on_scene_and_default_profile_cards() {
+    use crate::ui::environment::preview::{SkyPreview, SkySource};
 
     let (mut app, host) = page();
     app.world_mut().get_mut::<Node>(host).unwrap().width = px(260);
     let id = app.world().resource::<GlobalEnvironmentAuthoringState>().draft.library.default_profile_id.clone();
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap()
         .manifest.environment.source = feathrise_scene_content::SceneEnvironmentSource::InheritDefault;
-    for (hour, fraction) in [(0., 0_f32), (5. + 58. / 60., 358. / 1440.), (12., 0.5), (24., 1.)] {
-        let mut global = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
-        let sim = &mut global.draft.library.profiles_mut().get_mut(&id).unwrap().appearance.simulation;
-        sim.hour = hour;
-        sim.weather_mode_index = 3;
-        global.revision += 1;
-        for page in [EnvironmentPage::Scene, EnvironmentPage::Library] {
-            app.world_mut().resource_mut::<EnvironmentPageState>().page = page;
-            settle(&mut app);
-            let world = app.world_mut();
-            let marker = if page == EnvironmentPage::Scene {
-                world.query_filtered::<Entity, With<SceneTimeMarker>>().single(world).unwrap()
-            } else {
-                world.query::<(Entity, &CardTimeMarker)>().iter(world)
-                    .find(|(_, marker)| marker.0 == id).unwrap().0
-            };
-            let track = world.get::<ChildOf>(marker).unwrap().parent();
-            let width = world.get::<ComputedNode>(track).unwrap().size().x;
-            assert!(width > 2. && world.get::<BackgroundGradient>(track).is_some());
-            // 0 点保留标记自身的两像素，24 点的右边框刚好落在轨道末端。
-            let actual = world.get::<ComputedNode>(marker).unwrap().size().x;
-            assert!((actual - (width * fraction).max(2.)).abs() <= 1., "{hour} 时的标记宽 {actual}，轨道宽 {width}");
-            let time = format_hour(hour);
-            let card = world.get::<ChildOf>(track).unwrap().parent();
-            assert!(world.get::<Children>(card).unwrap().iter().filter_map(|child| world.get::<Text>(child))
-                .any(|text| text.contains(&time) && text.contains("小雨")));
-        }
+    let mut global = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
+    let sim = &mut global.draft.library.profiles_mut().get_mut(&id).unwrap().appearance.simulation;
+    sim.hour = 5. + 58. / 60.;
+    sim.weather_mode_index = 3;
+    global.revision += 1;
+    for page in [EnvironmentPage::Scene, EnvironmentPage::Library] {
+        app.world_mut().resource_mut::<EnvironmentPageState>().page = page;
+        settle(&mut app);
+        let world = app.world_mut();
+        let source = if page == EnvironmentPage::Scene { SkySource::Scene } else { SkySource::Profile(id.clone()) };
+        let visible: Vec<_> = world.query::<(&SkyPreview, &ComputedNode)>().iter(world)
+            .filter(|(sky, node)| sky.source == source && !node.is_empty()).collect();
+        assert_eq!(visible.len(), 1);
+        let size = visible[0].1.size();
+        assert!(size.y >= 35. && size.x > size.y, "窄栏也应保留横向天空画面：{size:?}");
+        assert!(world.query::<(&Text, &ComputedNode)>().iter(world)
+            .any(|(text, node)| !node.is_empty() && text.contains("05:58") && text.contains("小雨")));
     }
 }
 

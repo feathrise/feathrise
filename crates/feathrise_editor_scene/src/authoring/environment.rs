@@ -16,18 +16,13 @@ pub(super) const SKYBOX_MAX_BRIGHTNESS: f32 = 100_000.0; // 可见天空盒与 P
 pub(super) fn edited_environment(
     current: &SceneEnvironmentDescriptor, // 当前草稿完整环境快照。
     action: EnvironmentEditAction,      // 本帧唯一离散动作。
-    selected_asset: Option<&str>,       // 只有“设置天空资源”读取资产浏览器选择。
 ) -> Result<SceneEnvironmentDescriptor, String> {
     let mut next = current.clone(); // 撤销记录按完整快照工作，修改不能原地留下半值。
     match action {
         EnvironmentEditAction::SetSkyMode(mode) => {
             next.sky_mode = mode; // 下方完整校验会拒绝没有主资源的天空盒模式。
         }
-        EnvironmentEditAction::SetSelectedSkybox => {
-            let path = selected_asset
-                .ok_or_else(|| "请先在右侧资产浏览器选择 KTX2 天空主资源".to_owned())?;
-            next.skybox_path = Some(path.to_owned()); // 下方统一验证扩展名与相对路径安全性。
-        }
+        EnvironmentEditAction::SetSkybox(path) => next.skybox_path = Some(path),
         EnvironmentEditAction::ClearSkybox => {
             next.skybox_path = None; // 清除主 Cube 及两张固定后缀 IBL 的共同身份。
             next.sky_mode = SceneSkyMode::Dynamic; // 清除后立即恢复原生大气与动态云，禁止保存无资源天空盒。
@@ -77,11 +72,18 @@ pub(crate) fn apply_environment_action(
     let Some(action) = editor.environment_action_requested.take() else {
         return; // 稳定帧不访问草稿或分配快照。
     };
+    edit_scene_environment(&mut session, &mut editor, action);
+}
+
+pub(super) fn edit_scene_environment(
+    session: &mut EditorAuthoringSession,
+    editor: &mut SceneEditorState,
+    action: EnvironmentEditAction,
+) {
     if session.saving {
         editor.status = "场景保存期间不能修改环境配置".to_owned(); // 保存任务冻结的草稿必须保持不可变。
         return;
     }
-    let selected_asset = editor.selected_asset.as_deref(); // 在可变借用草稿前冻结只读选择。
     let Some(draft) = session.draft.as_mut() else {
         editor.status = "场景作者数据尚未就绪".to_owned();
         return;
@@ -95,7 +97,7 @@ pub(crate) fn apply_environment_action(
         editor.status = "共享场景环境请在全局环境库修改，或制作本场景副本".to_owned();
         return;
     }
-    let after = match edited_environment(&before, action, selected_asset) {
+    let after = match edited_environment(&before, action) {
         Ok(value) => value,
         Err(error) => {
             editor.status = format!("环境配置修改失败：{error}");
@@ -104,8 +106,8 @@ pub(crate) fn apply_environment_action(
     };
     let _ = draft; // 结束上方草稿可变借用后统一进入共享完整快照提交入口。
     commit_environment_change(
-        &mut session,
-        &mut editor,
+        session,
+        editor,
         before,
         after,
         "场景环境草稿已更新；动态天空与 IBL 保存后由正式运行时热加载采用", // 气候身份只读，环境按钮不再修改气候。
@@ -204,8 +206,7 @@ mod tests {
         let original = SceneEnvironmentDescriptor::default(); // 新场景从动态天空、无离线资源和中性天空盒亮度开始。
         let selected = edited_environment(
             &original,
-            EnvironmentEditAction::SetSelectedSkybox,
-            Some("textures/test_skybox.ktx2"),
+            EnvironmentEditAction::SetSkybox("textures/test_skybox.ktx2".into()),
         )
         .expect("正式立方体KTX2路径应可写入草稿");
         assert_eq!(
@@ -226,11 +227,10 @@ mod tests {
         let skybox = edited_environment(
             &selected,
             EnvironmentEditAction::SetSkyMode(SceneSkyMode::Skybox),
-            None,
         )
         .expect("已有主资源时应允许切换天空盒模式"); // 模式按钮不依赖当前资产浏览器选择。
         assert_eq!(skybox.sky_mode, SceneSkyMode::Skybox); // 完整环境快照保存互斥模式。
-        let cleared = edited_environment(&skybox, EnvironmentEditAction::ClearSkybox, None)
+        let cleared = edited_environment(&skybox, EnvironmentEditAction::ClearSkybox)
             .expect("清除天空资源必须产生合法动态天空环境"); // 清除动作不可留下无主 Cube 的天空盒模式。
         assert_eq!(cleared.sky_mode, SceneSkyMode::Dynamic); // 动态天空立即恢复。
         assert!(cleared.skybox_path.is_none()); // 主 Cube 与两张 IBL 共同身份一并清除。
@@ -241,7 +241,6 @@ mod tests {
         let result = edited_environment(
             &SceneEnvironmentDescriptor::default(), // 新旧场景默认动态天空且没有离线资源。
             EnvironmentEditAction::SetSkyMode(SceneSkyMode::Skybox), // 作者直接点击天空盒按钮。
-            None,                                 // 模式动作不从资产浏览器偷偷补路径。
         );
         assert!(result.is_err()); // UI 必须提示先设置主 KTX2，不能保存必然回退的半套配置。
     }
@@ -252,7 +251,7 @@ mod tests {
         let mut original = SceneEnvironmentDescriptor::default();
         original.weather.climate = SceneWeatherClimate::Uniform;
         original.skybox_path = Some("textures/test_skybox.ktx2".to_owned()); // 模拟需要实际清除的已有天空资源。
-        let edited = edited_environment(&original, EnvironmentEditAction::ClearSkybox, None)
+        let edited = edited_environment(&original, EnvironmentEditAction::ClearSkybox)
             .expect("清除天空资源不应改变合法的天气身份"); // 天空动作继续验证整份环境清单。
         assert!(edited.skybox_path.is_none()); // 确认天空动作确实修改环境而不只是返回同值快照。
         assert_eq!(edited.weather, original.weather); // 场景的既有区域与气候数据完整保留。
@@ -262,8 +261,7 @@ mod tests {
     fn regular_texture_cannot_be_registered_as_a_skybox() {
         let result = edited_environment(
             &SceneEnvironmentDescriptor::default(),
-            EnvironmentEditAction::SetSelectedSkybox,
-            Some("textures/clouds.png"),
+            EnvironmentEditAction::SetSkybox("textures/clouds.png".into()),
         );
         assert!(result.is_err()); // 扩展名正确与Cube内容校验分两级完成。
     }

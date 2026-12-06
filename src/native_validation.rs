@@ -767,6 +767,7 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             || environment["follow_weather_adopted"] != true
             || environment["undo_redo_verified"] != true
             || environment["local_restored"] != true
+            || environment["skybox_picker_cancelled"] != true
             || environment["drag_save_verified"] != true
             || environment["linked_profile_opened"] != true
         { return Err("原环境控件未完成全局配置、独立副本和继承只读验收".into()); }
@@ -794,6 +795,8 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             || resolved.environment.environment_diffuse_intensity != diffuse
             || manifest.environment.environment_diffuse_intensity != diffuse
             || manifest.environment.simulation != Some(local_simulation)
+            || resolved.environment.skybox_path.as_deref() != Some("00-sky/day.ktx2")
+            || manifest.environment.skybox_path.as_deref() != Some("00-sky/night.ktx2")
         {
             return Err("工程默认、场景引用和保存后的生效环境必须同属界面新建的方案".into());
         }

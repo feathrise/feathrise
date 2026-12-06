@@ -13,7 +13,7 @@ pub(crate) use systems::{
     handle_world_environment_controls, sync_world_environment_controls,
 };
 pub(crate) use authoring::simulation_from_runtime;
-pub(crate) use helpers::{format_hour, hour_ratio, wind_grade_input_spec, wind_grade_scrub};
+pub(crate) use helpers::{format_hour, wind_grade_input_spec, wind_grade_scrub};
 #[cfg(feature = "validation")]
 pub(crate) use helpers::{centered_cursor_x_to_ratio, hour_from_ratio};
 #[cfg(any(test, feature = "validation"))]

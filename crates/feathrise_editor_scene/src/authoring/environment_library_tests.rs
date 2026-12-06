@@ -67,8 +67,8 @@ fn named_global_default_requests_do_not_migrate_legacy_scene_until_selected() {
     let shared = fixture.global.selected_environment_id.clone().unwrap();
     assert_ne!(shared, DEFAULT_ENVIRONMENT_PROFILE_ID);
     fixture.action(Rename(shared.clone(), "暮色港口".into()));
-    fixture.editor.selected_asset = Some("textures/dusk.ktx2".into());
-    fixture.action(SetGlobalSelectedSkybox);
+    edit_profile_sky(EnvironmentEditAction::SetSkybox("textures/dusk.ktx2".into()),
+        &mut fixture.global, &mut fixture.session, &mut fixture.editor).unwrap();
     fixture.action(SetGlobalSkyMode(SceneSkyMode::Skybox));
     fixture.action(SetDefault(shared.clone()));
     assert_eq!(fixture.environment(), &legacy);

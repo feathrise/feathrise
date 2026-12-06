@@ -1,17 +1,16 @@
-//! 方案库和引用选择器共用同一种卡片。目录修订维护列表结构，时间与天气变化只更新读数和标记。
+//! 方案库和引用选择器共用同一种卡片。目录修订维护列表结构，卡片天空与场景页共用预览。
 
 use bevy::prelude::*;
 use feathrise_editor_ui::{InteractionButton, localization::EditorLocale, metrics};
 use feathrise_scene_content::EnvironmentSimulation;
 
-use super::inspector::{font, marker_width, page_index, time_bar, weather};
+use super::inspector::{font, page_index, weather};
+use super::preview::{SkySource, sky_view};
 use super::library::{EnvironmentPage, EnvironmentPageState, LibraryButton, ProfileList};
 use crate::{authoring::GlobalEnvironmentAuthoringState, resources::SceneEditorState};
 use crate::ui::{sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}, theme as colors};
 use crate::world_environment_controls::format_hour;
 
-#[derive(Component, Clone)]
-pub(crate) struct CardTimeMarker(pub(super) String);
 #[derive(Component, Clone)]
 pub(crate) struct CardDetail {
     id: String,
@@ -38,7 +37,6 @@ pub(crate) fn sync_profile_cards(
     locale: Option<Res<EditorLocale>>,
     mut versions: Local<[Option<(Entity, u64, EditorLocale)>; 2]>,
     lists: Query<(Entity, &ProfileList, Option<&Children>)>,
-    mut markers: Query<(&CardTimeMarker, &mut Node)>,
     mut details: Query<(&mut CardDetail, &mut Text)>,
 ) {
     if !editor.open || sidebar.right != EditorRightSidebarTab::Environment { return; }
@@ -55,8 +53,9 @@ pub(crate) fn sync_profile_cards(
             let button = if list.0 == EnvironmentPage::Library { LibraryButton::Select(id.clone()) }
                 else { LibraryButton::UseShared(id.clone()) };
             let sim = profile.appearance.simulation;
-            let marker = CardTimeMarker(id.clone());
-            let bar = time_bar(bsn! { ~{marker} }, sim.hour);
+            let sky = sky_view(SkySource::Profile(id.clone()), list.0, Node {
+                width: percent(100), height: px(36), min_width: px(0), flex_shrink: 0., overflow: Overflow::clip(), ..default()
+            });
             let name = Text::new(profile.name.clone());
             let summary = CardDetail { id: id.clone(), hour: sim.hour, weather: sim.weather_mode_index };
             let reading = Text::new(detail(sim, language));
@@ -70,9 +69,9 @@ pub(crate) fn sync_profile_cards(
                     padding: UiRect::all(px(4)), row_gap: px(3), border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)) }
                 BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL) BorderColor::all(colors::COPPER_BORDER_WEAK)
                 Children [
+                    @sky--
                     ~{name} @font(metrics::FONT_CONTROL) TextColor(colors::TEXT_PRIMARY)
                     TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter } Pickable::IGNORE--
-                    @bar--
                     ~{summary} ~{reading} @font(metrics::FONT_HINT) TextColor(colors::TEXT_HINT)
                     TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter } Pickable::IGNORE--
                     @badge
@@ -82,12 +81,6 @@ pub(crate) fn sync_profile_cards(
     }
     if !global.is_changed() && !state.is_changed() && !sidebar.is_changed()
         && !locale.is_some_and(|locale| locale.is_changed()) { return; }
-    for (id, mut marker) in &mut markers {
-        if let Some(profile) = library.profiles.get(&id.0) {
-            let width = marker_width(profile.appearance.simulation.hour);
-            if marker.width != width { marker.width = width; }
-        }
-    }
     for (mut card, mut text) in &mut details {
         let Some(profile) = library.profiles.get(&card.id) else { continue; };
         let sim = profile.appearance.simulation;

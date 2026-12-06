@@ -3,6 +3,7 @@
 mod components;
 mod helpers;
 mod inspector;
+pub(crate) mod preview;
 mod cards;
 mod library;
 mod scene;

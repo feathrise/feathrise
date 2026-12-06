@@ -543,7 +543,10 @@ help.these-settings-belong-to-the-current-dynamic	此区写入当前动态场景
 label.sky-and-ambient-light	天空与环境光	Sky and Ambient Light
 label.dynamic-sky	动态天空	Dynamic Sky
 label.skybox	天空盒	Skybox
-label.use-selected-asset	使用所选资源	Use Selected Asset
+environment.preview.cube	天空盒预览	Skybox preview
+environment.preview.loading	天空盒加载中	Loading skybox
+environment.preview.unavailable	天空盒不可用	Skybox unavailable
+label.select-asset	选择资源	Select Asset
 label.clear-asset	清除资源	Clear Asset
 label.world-debug	世界调试	Debug
 label.world-debug-current-run	世界调试 · 当前运行	World Debug · Current Run

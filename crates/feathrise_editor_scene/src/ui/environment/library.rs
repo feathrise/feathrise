@@ -9,6 +9,7 @@ use crate::authoring::{
     environment_library::EnvironmentLibraryEditRequest as Edit,
 };
 use crate::resources::SceneEditorState;
+use crate::ui::file_manager::{FileManagerState, SkyboxTarget, TextureTarget};
 use super::inspector::{self, Caption, Group, active_draft, linked_id, page_index};
 use crate::ui::{
     placement_transform::{property_button, property_button_visual},
@@ -25,6 +26,17 @@ pub(crate) enum EnvironmentPage {
 }
 
 impl EnvironmentPage {
+    pub(crate) fn owns_skybox(self, target: &SkyboxTarget, editor: &SceneEditorState,
+        session: &EditorAuthoringSession, global: &GlobalEnvironmentAuthoringState) -> bool {
+        match (self, target) {
+            (Self::Scene, SkyboxTarget::Scene(id)) => active_draft(editor, session).is_some_and(|draft|
+                &draft.scene_id == id && crate::authoring::environment_library::scene_environment_editable(&draft.manifest.environment)),
+            (Self::Library, SkyboxTarget::Profile(id)) => global.selected_environment_id.as_ref() == Some(id)
+                && global.selected_environment().is_some(),
+            _ => false,
+        }
+    }
+
     /// 天气输出只有一份，只能作为当前运行场景或其实际引用方案的实时风级。
     pub(crate) fn live_wind_grade(self, editor: &SceneEditorState, session: &EditorAuthoringSession,
         global: &GlobalEnvironmentAuthoringState, active: Option<&ActiveDynamicScene>,
@@ -107,8 +119,8 @@ pub(crate) enum LibraryButton {
     Rename,
     SetDefault,
     GlobalSkyMode(SceneSkyMode),
-    SetGlobalSkybox,
-    ClearGlobalSkybox,
+    ChooseSkybox,
+    ClearSkybox,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -185,6 +197,7 @@ pub(crate) fn handle_environment_library_buttons(
     locale: Option<Res<EditorLocale>>,
     buttons: Query<(&LibraryButton, &EditorButtonClick), Changed<EditorButtonClick>>,
     mut requests: MessageWriter<Edit>,
+    mut files: ResMut<FileManagerState>,
 ) {
     let scene_id = active_draft(&editor, &session).map(|draft| &draft.scene_id);
     let visible = editor.open && sidebar.right == EditorRightSidebarTab::Environment;
@@ -265,8 +278,34 @@ pub(crate) fn handle_environment_library_buttons(
         }
         LibraryButton::SetDefault => selected.map(|id| Edit::SetDefault(id.to_owned())),
         LibraryButton::GlobalSkyMode(mode) => Some(Edit::SetGlobalSkyMode(*mode)),
-        LibraryButton::SetGlobalSkybox => Some(Edit::SetGlobalSelectedSkybox),
-        LibraryButton::ClearGlobalSkybox => Some(Edit::ClearGlobalSkybox),
+        LibraryButton::ChooseSkybox => {
+            if session.saving || save.task.is_some() { return; }
+            let (target, path) = match state.page {
+                EnvironmentPage::Scene => {
+                    let Some(draft) = active_draft(&editor, &session) else { return; };
+                    if !crate::authoring::environment_library::scene_environment_editable(&draft.manifest.environment) {
+                        editor.status = "请在全局环境库编辑引用方案，或先使用场景自身配置".into();
+                        return;
+                    }
+                    (SkyboxTarget::Scene(draft.scene_id.clone()), draft.manifest.environment.skybox_path.as_deref())
+                }
+                EnvironmentPage::Library => {
+                    let Some((id, profile)) = selected.zip(global.selected_environment()) else { return; };
+                    (SkyboxTarget::Profile(id.to_owned()), profile.appearance.skybox_path.as_deref())
+                }
+            };
+            if !files.open_texture_picker(TextureTarget::Skybox(target), path) {
+                editor.status = "当前无法打开工程资产选择窗口".into();
+            }
+            return;
+        }
+        LibraryButton::ClearSkybox => match state.page {
+            EnvironmentPage::Library => Some(Edit::ClearGlobalSkybox),
+            EnvironmentPage::Scene => {
+                editor.environment_action_requested = Some(crate::types::EnvironmentEditAction::ClearSkybox);
+                None
+            }
+        },
     };
     if let Some(request) = request {
         state.choosing_shared = None;

@@ -11,7 +11,7 @@ use feathrise_scene_content::{
 };
 use serde_json::{Value, json};
 
-use super::{StartupScreenshot, key, named_button, pointer_context, request_screenshot, ui_visible};
+use super::{StartupScreenshot, key, named_button, pointer_context, ui_visible};
 use crate::{
     authoring::{EditorAuthoringSession, EnvironmentNumericInputSlot, EnvironmentNumericKind, GlobalEnvironmentAuthoringState, GlobalEnvironmentNumericInputSlot},
     standalone::{scene_format_validation::action_button, validation_fixture::key_state},
@@ -20,6 +20,9 @@ use crate::{
     world_environment_controls::{BackgroundWindGradeInput, WorldEnvironmentControlsSlot},
 };
 
+const SKY_FOLDER: &str = "00-sky";
+const GLOBAL_SKY: &str = "00-sky/day.ktx2";
+const LOCAL_SKY: &str = "00-sky/night.ktx2";
 const SCREENSHOT: &str = "scene-tree-environment.png";
 const ORIGINAL_SCREENSHOT: &str = "scene-tree-environment-original.png";
 const DEFAULT_SCREENSHOT: &str = "scene-tree-environment-default.png";
@@ -87,6 +90,32 @@ fn source_visible(world: &mut World, source: &str) -> bool {
             && world.get::<Node>(button).is_some_and(|node| node.border.bottom == px(3)))
 }
 
+/// 从实窗截图采样卡片右侧没有文字的区域，验证 GPU 实际显示的工程资源或原生天空。
+fn sky_screenshot(world: &mut World, name: &str, profile: Option<&str>, cube: Option<&'static str>) -> Result<bool, String> {
+    use image::GenericImageView;
+    // 上一步可能正在右栏底部调节时间，此处把原滚动面板移回顶部再检查卡片。
+    let mut scrolls = world.query_filtered::<(&ComputedNode, &mut ScrollPosition), With<crate::components::SceneEditorRightPanelScroll>>();
+    if let Some((_, mut scroll)) = scrolls.iter_mut(world).find(|(node, pos)| !node.is_empty() && pos.y != 0.) {
+        scroll.y = 0.;
+        return Ok(false);
+    }
+    let Some(rect) = crate::ui::environment::preview::displayed_rect(world, profile, cube) else { return Ok(false); };
+    super::request_checked_screenshot(world, name, super::Screenshot::primary_window(), move |image| {
+        let sample = |y: f32| {
+            let p = rect.min + rect.size() * Vec2::new(0.80, y);
+            image.get_pixel(p.x as u32, p.y as u32).0.map(i16::from)
+        };
+        let [r, g, b, _] = sample(0.27);
+        let valid = match cube {
+            Some(GLOBAL_SKY) => r > g + 15 && g > b + 15,
+            Some(LOCAL_SKY) => b > g + 15 && g > r + 15,
+            _ => { let lower = sample(0.71); [r, g, b].iter().zip(lower).any(|(a, b)| (a - b).abs() > 2) },
+        };
+        if valid { Ok(()) } else { Err(format!("天空预览实窗像素与来源 {cube:?} 不符：{r}/{g}/{b}，下面为 {:?}", sample(0.71))) }
+    })?;
+    Ok(true)
+}
+
 fn screenshot_ready(world: &mut World) -> Result<bool, String> {
     let Some(result) = world.get_resource_mut::<StartupScreenshot>().and_then(|mut shot| check_ready(&mut shot.0))
         else { return Ok(false); };
@@ -106,6 +135,8 @@ pub(super) fn reopened(world: &mut World, scene: &SceneId) -> Option<Value> {
     if registry.revision == 0 || registry.last_error.is_some()
         || &registry.library.default_profile_id != id || resolved.profile_id.as_ref() != Some(id)
         || resolved.missing_profile.is_some() || !recipe_matches(&profile.appearance.simulation, GLOBAL_WIND_GRADE)
+        || profile.appearance.skybox_path.as_deref() != Some(GLOBAL_SKY) || environment.skybox_path.as_deref() != Some(LOCAL_SKY)
+        || resolved.environment.skybox_path.as_deref() != Some(GLOBAL_SKY)
         || resolved.environment.simulation.as_ref() != Some(&profile.appearance.simulation)
         || !environment.simulation.as_ref().is_some_and(|local| recipe_matches(local, 0.0))
     { return None; }
@@ -123,6 +154,7 @@ pub(super) fn reopened(world: &mut World, scene: &SceneId) -> Option<Value> {
         || !diffuse_displayed(world, EnvironmentPage::Scene, diffuse) { return None; }
     Some(json!({"profile_id": id, "profile_name": name, "scene_source": "shared",
         "visible_source": "当前使用：引用方案", "simulation": simulation, "local_simulation": local, "diffuse": diffuse,
+        "profile_skybox": GLOBAL_SKY, "scene_skybox": LOCAL_SKY,
         "shared_controls_hidden": true, "runtime_adopted": true}))
 }
 
@@ -135,8 +167,14 @@ enum Phase {
     Bind, Shared, OpenLinked, Linked, LibraryScreenshot, SceneForLocal, MakeLocal, OpenLocalTime, LocalCopy, OpenLocalWind, DragSave(DragSave), FollowLocal, FollowingLocal, RestoreCustom, RestoredCustom,
     WindInput(bool), WindType(bool, Entity), WindCommit(bool, usize), WindApplied(bool, usize), UndoLocal, UndoneLocal, RedoLocal, LocalDone,
     LocalScreenshot, Inherit, Default, DefaultScreenshot, RestoreLocal, RestoredLocal, InheritAgain, DefaultAgain,
-    ChooseAgain, BindAgain, Capture, Screenshot,
+    ChooseAgain, BindAgain, Capture, Screenshot, SkyFile(SkyPick, FileStep),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkyPick { Global, CancelLocal, Local }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileStep { Open, Directory, File, Confirm, Applied }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DragSave { frame: u8, save_before: u64, revision_before: u64, undo_before: usize }
@@ -200,7 +238,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                 return Err("重选场景自身改变了原有场景配置".into());
             }
             if !source_visible(world, "场景自身") { return Ok(None); }
-            request_screenshot(world, ORIGINAL_SCREENSHOT)?;
+            if !sky_screenshot(world, ORIGINAL_SCREENSHOT, None, None)? { return Ok(None); }
             step.next(Phase::OriginalScreenshot);
             return Ok(None);
         }
@@ -233,10 +271,14 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         Phase::OpenLocalWind => ("背景风", Phase::FollowLocal),
         Phase::SetDefault => {
             let Some((id, _)) = expected.as_ref() else { return Ok(None); };
-            if step.pending_click.is_none() && project_default(world, id) { step.next(Phase::SkyDragSave); }
+            if step.pending_click.is_none() && project_default(world, id) { step.next(Phase::SkyFile(SkyPick::Global, FileStep::Open)); }
             else if let Some(button) = step.button().or_else(|| named_button(world, "设为工程默认")) {
                 click(world, step, button, Phase::SetDefault)?;
             }
+            return Ok(None);
+        }
+        Phase::SkyFile(which, stage) => {
+            pick_sky_file(world, step, which, stage)?;
             return Ok(None);
         }
         Phase::SkyDragSave => {
@@ -307,7 +349,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             if named_button(world, "全局环境库").is_none() { return Ok(None); }
             let diffuse = world.resource::<SkyDrag>().released;
             if !diffuse_displayed(world, EnvironmentPage::Library, diffuse) { return Ok(None); }
-            request_screenshot(world, LIBRARY_SCREENSHOT)?;
+            if !sky_screenshot(world, LIBRARY_SCREENSHOT, Some(id), Some(GLOBAL_SKY))? { return Ok(None); }
             step.next(Phase::LibraryScreenshot);
             return Ok(None);
         }
@@ -315,7 +357,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             if screenshot_ready(world)? { step.next(Phase::SceneForLocal); }
             return Ok(None);
         }
-        Phase::MakeLocal => ("场景自身", Phase::OpenLocalTime),
+        Phase::MakeLocal => ("场景自身", Phase::SkyFile(SkyPick::CancelLocal, FileStep::Open)),
         Phase::LocalCopy => {
             let local = world.resource::<EditorAuthoringSession>().draft.as_ref().is_some_and(|draft|
                 draft.manifest.environment.source == SceneEnvironmentSource::Local);
@@ -411,7 +453,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             if !scene_simulation(world).as_ref().is_some_and(|value| runtime_matches(world, value)) {
                 return Ok(None);
             }
-            request_screenshot(world, LOCAL_SCREENSHOT)?;
+            if !sky_screenshot(world, LOCAL_SCREENSHOT, None, Some(LOCAL_SKY))? { return Ok(None); }
             step.next(Phase::LocalScreenshot);
             return Ok(None);
         }
@@ -432,7 +474,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                 return Ok(None);
             }
             if step.phase == Phase::Default {
-                request_screenshot(world, DEFAULT_SCREENSHOT)?;
+                if !sky_screenshot(world, DEFAULT_SCREENSHOT, None, Some(GLOBAL_SKY))? { return Ok(None); }
                 step.next(Phase::DefaultScreenshot);
             } else { step.next(Phase::ChooseAgain); }
             return Ok(None);
@@ -467,7 +509,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
             { return Err("保存前的共享引用没有恢复完整全局方案".into()); }
             if step.phase == Phase::Capture {
                 if named_button(world, "场景环境").is_none() { return Ok(None); }
-                request_screenshot(world, SCREENSHOT)?;
+                if !sky_screenshot(world, SCREENSHOT, None, Some(GLOBAL_SKY))? { return Ok(None); }
                 step.next(Phase::Screenshot);
             } else if screenshot_ready(world)? {
                 return Ok(Some(json!({"startup": {"environment": {
@@ -475,6 +517,7 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
                     "simulation": global, "local_simulation": local, "global_click": hits.global, "local_click": hits.local, "inherited_default_verified": true,
                     "shared_controls_hidden": true, "runtime_adopted": true,
                     "local_zero_wind_adopted": true, "follow_weather_adopted": true, "undo_redo_verified": true,
+                    "skybox_picker_cancelled": true, "profile_skybox": GLOBAL_SKY, "scene_skybox": LOCAL_SKY,
                     "drag_save_verified": true, "diffuse": world.resource::<SkyDrag>().released,
                     "linked_profile_opened": true, "library_screenshot": LIBRARY_SCREENSHOT,
                     "local_restored": true, "local_screenshot": LOCAL_SCREENSHOT, "screenshot": SCREENSHOT
@@ -487,6 +530,66 @@ pub(super) fn advance(world: &mut World, step: &mut Step) -> Result<Option<Value
         click(world, step, button, next)?;
     }
     Ok(None)
+}
+
+/// 用相同的文件行和确认按钮依次验证方案写入、场景取消和场景写入。
+fn pick_sky_file(world: &mut World, step: &mut Step, which: SkyPick, stage: FileStep) -> Result<(), String> {
+    use crate::ui::file_manager::{FileAction, FileManagerButton, FileManagerState};
+    let next = |stage| Phase::SkyFile(which, stage);
+    if stage == FileStep::Open {
+        if let Some(button) = step.button().or_else(|| named_button(world, "选择资源")) {
+            click(world, step, button, next(FileStep::Directory))?;
+        }
+        return Ok(());
+    }
+    let files = world.resource::<FileManagerState>();
+    if stage == FileStep::Applied {
+        if !files.windows.is_empty() { return Ok(()); }
+        let global = world.resource::<GlobalEnvironmentAuthoringState>().selected_environment()
+            .and_then(|profile| profile.appearance.skybox_path.as_deref());
+        let local = world.resource::<EditorAuthoringSession>().draft.as_ref()
+            .and_then(|draft| draft.manifest.environment.skybox_path.as_deref());
+        let (expected_local, following) = match which {
+            SkyPick::Global => (None, Phase::SkyDragSave),
+            SkyPick::CancelLocal => (Some(GLOBAL_SKY), Phase::SkyFile(SkyPick::Local, FileStep::Open)),
+            SkyPick::Local => (Some(LOCAL_SKY), Phase::OpenLocalTime),
+        };
+        if global != Some(GLOBAL_SKY) || local != expected_local {
+            return Err(format!("天空文件选择 {which:?} 回填错误：方案 {global:?}，场景 {local:?}"));
+        }
+        step.next(following);
+        return Ok(());
+    }
+    let Some(window) = files.windows.iter().find(|w| Some(w.id) == files.focused && !w.loading) else { return Ok(()); };
+    let id = window.id;
+    match stage {
+        FileStep::Directory => {
+            if window.directory().is_some_and(|p| p.ends_with(SKY_FOLDER)) {
+                if window.entries.len() != 2 || !window.entries.iter().all(|row| matches!(row.name.as_str(), "day.ktx2" | "night.ktx2")) {
+                    return Err("天空选择窗没有过滤普通文件和 IBL 派生图".into());
+                }
+                step.next(next(FileStep::File));
+            } else if which != SkyPick::Global {
+                return Err("替换天空资源时未从原文件所在目录打开".into());
+            } else if let Some(row) = super::creation::picker_row(world, id, SKY_FOLDER) {
+                click(world, step, row, next(FileStep::Directory))?;
+            }
+        }
+        FileStep::File => {
+            let name = if which == SkyPick::Global { GLOBAL_SKY } else { LOCAL_SKY };
+            if let Some(row) = super::creation::picker_row(world, id, name) { click(world, step, row, next(FileStep::Confirm))?; }
+        }
+        FileStep::Confirm => {
+            let action = if which == SkyPick::CancelLocal { FileAction::CancelPicker } else { FileAction::ChooseClip };
+            if let Some(button) = world.query::<(Entity, &FileManagerButton)>().iter(world).find_map(|(entity, button)|
+                (button.window == Some(id) && button.action == action && ui_visible(world, entity)
+                    && world.get::<bevy::ui::InteractionDisabled>(entity).is_none()).then_some(entity)) {
+                click(world, step, button, next(FileStep::Applied))?;
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
 }
 
 fn wind_input(world: &mut World) -> Result<Option<(Entity, Entity)>, String> {

@@ -6,7 +6,7 @@ use super::{
         resources::{BrowserRows, BrowserScan, BrowserScanProgress, BrowserSession, BrowserSnapshot, ProjectPage},
     },
     resources::FileManagerState,
-    types::{FILE_HISTORY_LIMIT, FileEntry, FileLocation, FilePicker, FileWindow, ProjectFileFilter},
+    types::{FILE_HISTORY_LIMIT, FileEntry, FileLocation, FilePicker, FileWindow, ProjectFileFilter, TextureKind},
 };
 use crate::ui::{asset_shortcuts::AssetVisited, external_files::platform_path};
 use bevy::{
@@ -23,7 +23,7 @@ use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, Orderin
 enum ScanMode {
     Files,
     AssetPicker,
-    SurfaceTextures,
+    Textures(TextureKind),
     ProjectPicker(ProjectFileFilter),
 }
 
@@ -149,7 +149,7 @@ pub(super) fn start(
         };
         let mode = match (window.picker.as_ref(), session.filter) {
             (Some(FilePicker::Project { .. }), BrowserFilter::Project(filter)) => ScanMode::ProjectPicker(filter),
-            (Some(FilePicker::SurfaceTexture { .. }), _) => ScanMode::SurfaceTextures,
+            (Some(FilePicker::Texture { target, .. }), _) => ScanMode::Textures(target.kind()),
             (Some(_), _) => ScanMode::AssetPicker,
             (None, _) => ScanMode::Files,
         };
@@ -428,7 +428,7 @@ fn directory(
     let assets = asset_root
         .as_ref()
         .is_some_and(|root| requested.starts_with(root));
-    if matches!(mode, ScanMode::AssetPicker | ScanMode::SurfaceTextures) && !assets {
+    if matches!(mode, ScanMode::AssetPicker | ScanMode::Textures(_)) && !assets {
         return Err("请选择当前工程资产目录内的文件".into());
     }
     if reveal.is_some() && !assets {
@@ -451,10 +451,8 @@ fn directory(
     let browser_root = if project_picker { platform_path(path) } else { root };
     let directory_key = if project_picker { &browser_root } else { &requested };
     let prepare = |mut snapshot: DirectorySnapshot| -> Result<BrowserSnapshot, String> {
-        if mode == ScanMode::SurfaceTextures {
-            // 地表作者派生器只接受可解码的纹理，其他格式继续保留目录导航。
-            snapshot.entries.retain(|entry| entry.is_directory
-                || feathrise_editor_surface_model::types::is_surface_texture_path(Path::new(&entry.asset_path)));
+        if let ScanMode::Textures(kind) = mode {
+            snapshot.entries.retain(|entry| entry.is_directory || kind.accepts(&entry.asset_path));
         }
         // 排序后的定位和目录索引都在同一个 IO 任务生成。
         let reveal_index = reveal.map(|path| {

@@ -243,7 +243,7 @@ pub(crate) fn handle_asset_row_clicks(
                     ) // 派生图仍可浏览，但不能再次作为两件套派生入口。
                 } else if lower_path.ends_with(".ktx2") {
                     format!(
-                        "已选择KTX2纹理{}；若同目录存在两张IBL派生Cube，请显式点击“设置天空资源”实时预览",
+                        "已选择 KTX2 纹理{}。可在环境面板点击“选择资源”指定天空主文件",
                         entry.asset_path
                     )
                 } else {

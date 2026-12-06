@@ -860,15 +860,23 @@ fn request_screenshot(world: &mut World, name: &str) -> Result<(), String> {
 }
 
 fn request_target_screenshot(world: &mut World, name: &str, screenshot: Screenshot) -> Result<(), String> {
+    request_checked_screenshot(world, name, screenshot, |_| Ok(()))
+}
+
+fn request_checked_screenshot(world: &mut World, name: &str, screenshot: Screenshot,
+    check: impl Fn(&image::DynamicImage) -> Result<(), String> + Clone + Send + Sync + 'static,
+) -> Result<(), String> {
     let output = PathBuf::from(std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").ok_or("首屏截图缺少独占目录")?);
     let path = output.join(name);
     // 当前作者阶段保持不变，等实际主窗口完成渲染并写证据再推进。
     world.spawn(screenshot).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
         let image = event.image.clone();
         let path = path.clone();
+        let check = check.clone();
         commands.insert_resource(StartupScreenshot(IoTaskPool::get().spawn(async move {
-            image.try_into_dynamic().map_err(|error| error.to_string())?
-                .save(path).map_err(|error| error.to_string())
+            let image = image.try_into_dynamic().map_err(|error| error.to_string())?;
+            image.save(path).map_err(|error| error.to_string())?;
+            check(&image)
         })));
     });
     Ok(())

@@ -51,7 +51,7 @@ pub(super) fn sync(world: &mut World) {
                     .and_then(|browser| {
                         if window.relink_missing().is_some() { return browser.picker_replacement(window).map(str::to_owned); }
                         if window.is_glb_picker() { return browser.picker_glb(window).map(str::to_owned); }
-                        if window.surface_texture_target().is_some() { return browser.picker_image(window).map(str::to_owned); }
+                        if window.texture_target().is_some() { return browser.picker_texture(window).map(str::to_owned); }
                         browser.picker_clip(window).map(|(path, clip)| format!("{} · {}", std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy(), clip.label))
                     }));
                 picker_labels.push((window.id, label));
@@ -175,6 +175,7 @@ pub(super) fn sync(world: &mut World) {
                     if window.relink_missing().is_some() { FileAction::SelectRelinkTarget.label(english) }
                     else if window.is_project_picker() { if english { "Choose Project" } else { "选择工程" } }
                     else if window.is_glb_picker() { if english { "Choose GLB" } else { "选择 GLB" } }
+                    else if matches!(window.texture_target(), Some(TextureTarget::Skybox(_))) { if english { "Choose Sky Resource" } else { "选择天空资源" } }
                     else if window.surface_texture_target().is_some() { if english { "Choose Image" } else { "选择图片" } }
                     else if window.animation_picker().is_some() { if english { "Choose Animation" } else { "选择动画" } }
                     else if english { "Files" } else { "文件" }))
@@ -212,6 +213,8 @@ pub(super) fn sync(world: &mut World) {
                                         (_, true) => "Select a project directory or manifest",
                                         (_, false) => "请选择工程目录或清单",
                                     }
+                                } else if matches!(window.texture_target(), Some(TextureTarget::Skybox(_))) {
+                                    if english { "Choose a main KTX2 sky file" } else { "请选择 KTX2 天空主文件" }
                                 } else {
                                     match (window.is_glb_picker(), window.surface_texture_target().is_some(), english) {
                                         (true, _, true) => "Select a GLB file from the project assets",

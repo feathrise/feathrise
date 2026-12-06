@@ -152,6 +152,7 @@ impl Plugin for SceneEditorPlugin {
         ui::scene_objects::install(app); // 场景对象管理独立推进，关闭与显隐恢复不被自己的作者输入门阻止。
         ui::scene_motion::install(app); // 当前场景的轨迹预览与统一作者历史。
         ui::scene_source_glb::install(app);
+        ui::environment::preview::install(app);
         app.init_resource::<ui::environment::SharedEnvironment>()
             .add_systems(Update, ui::environment::refresh_shared_environment.in_set(SceneEditorSystemSet::Presentation)
                 .before(sync_environment_numeric_inputs).before(sync_celestial_controls));
@@ -369,6 +370,13 @@ impl Plugin for SceneEditorPlugin {
             )
             .add_systems(
                 Update,
+                authoring::environment_library::apply_picked_skybox
+                    .after(ui::file_manager::browser::BrowserInput)
+                    .after(authoring::environment_library::apply_environment_library_requests)
+                    .in_set(SceneEditorSystemSet::Input),
+            )
+            .add_systems(
+                Update,
                 ui::water_layers::observe_water_creation_cancellation
                     .after(SceneEditorSystemSet::Input)
                     .before(SceneDocumentTransitionSet), // 目录模态、数值拖动及文档冻结都不能让已取消的静水请求恢复。
@@ -419,7 +427,6 @@ impl Plugin for SceneEditorPlugin {
                                 apply_boundary_actions,
                                 handle_boundary_thickness_input, // 墙厚Gizmo实时变化，松手才发布一次碰撞修订。
                                 (
-                                    apply_environment_action,
                                     handle_environment_numeric_inputs,
                                     handle_library_sky_inputs,
                                     handle_celestial_numeric_inputs,
@@ -427,6 +434,7 @@ impl Plugin for SceneEditorPlugin {
 
                                     handle_world_environment_controls, // 先收口当前参数拖动，再切换来源或方案。
                                     ui::environment::handle_environment_library_buttons,
+                                    apply_environment_action,
                                     authoring::environment_library::apply_environment_library_requests,
                                 ).chain(), // 数值会话先收口，再切换环境来源或套装。
                                 handle_new_scene_form_input, // 尺寸公共提交已在前组完成，本系统只处理名称与Enter顺序。

@@ -7,7 +7,6 @@ use super::types::*;
 use crate::ui::asset_thumbnails::{TILE_GAP, TILE_HEIGHT};
 use bevy::{prelude::*, tasks::Task};
 use feathrise_editor_core::AssetBrowserViewMode;
-use feathrise_editor_surface_model::types::is_surface_texture_path;
 use feathrise_editor_project_browser_model::{
     AnimationClipInfo, DirectoryAnimations, DirectoryWorker, EditorAssetEntry,
 };
@@ -82,10 +81,10 @@ impl BrowserSessions {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))).then_some(path)
     }
 
-    pub(in crate::ui::file_manager) fn picker_image<'a>(&'a self, window: &FileWindow) -> Option<&'a str> {
-        window.surface_texture_target()?;
+    pub(in crate::ui::file_manager) fn picker_texture<'a>(&'a self, window: &FileWindow) -> Option<&'a str> {
+        let kind = window.texture_target()?.kind();
         let (_, path) = self.picker_asset(window)?;
-        is_surface_texture_path(std::path::Path::new(path)).then_some(path)
+        kind.accepts(path).then_some(path)
     }
 
     pub(in crate::ui::file_manager) fn picker_replacement<'a>(&'a self, window: &FileWindow) -> Option<&'a str> {

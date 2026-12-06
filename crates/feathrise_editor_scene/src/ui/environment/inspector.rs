@@ -5,7 +5,7 @@ use feathrise_editor_ui::{InteractionButton, localization::EditorLocale, metrics
 use feathrise_scene_content::{EnvironmentSimulation, SceneEnvironmentSource};
 
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
-use crate::world_environment_controls::{format_hour, hour_ratio, simulation_from_runtime};
+use crate::world_environment_controls::{format_hour, simulation_from_runtime};
 use feathrise_atmosphere::{WeatherDebugOverride, WeatherOutput, WorldClock};
 use feathrise_scene_content::{SceneSkyMode, resolve_scene_environment};
 
@@ -84,47 +84,28 @@ pub(super) fn weather(sim: EnvironmentSimulation, locale: EditorLocale) -> Strin
         .map_or_else(|| locale.editor_label("自动天气").to_string(), |kind| locale.editor_label(kind.display_name()).to_string())
 }
 
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneTimeMarker;
-
-pub(super) fn marker_width(hour: f32) -> Val {
-    percent(hour_ratio(hour) * 100.)
-}
-
-/// 两种卡片共用只读时间条。透明节点的右边框标出时刻，最小宽度让午夜标记也完整可见。
-pub(super) fn time_bar(marker: impl Scene, hour: f32) -> impl Scene {
-    let night = Color::srgb(0.20, 0.27, 0.38);
-    let twilight = Color::srgb(0.64, 0.44, 0.34);
-    let day = Color::srgb(0.48, 0.68, 0.72);
-    bsn! {
-        Node { width: percent(100), height: px(6), min_width: px(0), flex_shrink: 0.0 }
-        Pickable::IGNORE
-        ~{BackgroundGradient::from(LinearGradient::new(90_f32.to_radians(),
-            vec![night.into(), twilight.into(), day.into(), twilight.into(), night.into()]))}
-        Children [
-            @marker Node { width: marker_width(hour), min_width: px(2), height: percent(100), border: UiRect::right(px(2)) }
-            BorderColor::all(Color::WHITE) Pickable::IGNORE
-        ]
-    }
-}
-
 pub(super) fn hero() -> impl Scene {
-    let ticks = ["00:00", "12:00", "24:00"].into_iter().map(|tick| bsn! {
-        Text(tick) @font(metrics::FONT_HINT) TextColor(colors::TEXT_HINT) Pickable::IGNORE
-    }).collect::<Vec<_>>();
+    use super::preview::{SkySource, sky_view};
+    let sky = sky_view(SkySource::Scene, EnvironmentPage::Scene, Node {
+        position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default()
+    });
+    // 左侧遮罩只为文字提供对比度，右侧保留天空本色和资源状态。
+    let shade = BackgroundGradient::from(LinearGradient::new(90_f32.to_radians(),
+        vec![Color::srgba(0.02, 0.04, 0.07, 0.80).into(), Color::srgba(0.02, 0.04, 0.07, 0.).into()]));
     bsn! { ~{LibraryPanel::SceneOptions}
         Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column, row_gap: px(3), padding: UiRect::axes(px(9), px(6)),
-            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)) }
+            border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(3)), overflow: Overflow::clip() }
         BackgroundColor(colors::PANEL_BG_SECTION) BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [
-            Text("当前生效环境") @feathrise_editor_ui::localization::label_scene("当前生效环境")
-            @font(metrics::FONT_HINT) TextColor(colors::TEXT_MUTED) Pickable::IGNORE--
-            @caption(Caption::Heading, 16., colors::TEXT_PRIMARY)--
-            @caption(Caption::TimeWeather, metrics::FONT_CONTROL, colors::TEXT_PRIMARY)--
-            @time_bar(bsn! { SceneTimeMarker }, 12.)--
-            Node { width: percent(100), justify_content: JustifyContent::SpaceBetween }
-            Pickable::IGNORE Children [{ticks}]
+        Children [ @sky--
+            ~{shade} Pickable::IGNORE
+            Node { width: percent(100), min_height: px(84), flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::End, row_gap: px(2), padding: UiRect::axes(px(8), px(6)) }
+            Children [
+                Text("当前生效环境") @feathrise_editor_ui::localization::label_scene("当前生效环境")
+                @font(metrics::FONT_HINT) TextColor(Color::WHITE) Pickable::IGNORE--
+                @caption(Caption::Heading, 16., Color::WHITE)--
+                @caption(Caption::TimeWeather, metrics::FONT_CONTROL, Color::WHITE)
+            ]
         ] }
 }
 
@@ -136,8 +117,7 @@ pub(crate) fn sync_inspector(
     state: Res<library::EnvironmentPageState>, locale: Option<Res<EditorLocale>>,
     runtime: (Res<WorldClock>, Res<WeatherDebugOverride>, Res<feathrise_editor_core::EditorSettings>, Option<Res<WeatherOutput>>,
         Option<Res<feathrise_scene_content::ActiveDynamicScene>>),
-    mut previous: Local<Option<(EnvironmentSimulation, Option<i32>, EditorLocale, bool)>>,
-    mut markers: Query<&mut Node, With<SceneTimeMarker>>,
+    mut previous: Local<Option<(EnvironmentSimulation, Option<i32>, EditorLocale, bool, Option<i32>)>>,
     mut captions: Query<(&Caption, &mut Text)>,
     added: Query<(), Added<Caption>>,
 ) {
@@ -158,7 +138,9 @@ pub(crate) fn sync_inspector(
             .map(|grade| (grade * 100.).round() as i32)
     } else { None };
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let stamp = (sim, wind, locale, draft.is_some());
+    let live_minute = draft.filter(|d| scene && runtime.4.as_deref().and_then(|a| a.scene_id.as_ref()) == Some(&d.scene_id))
+        .map(|_| (runtime.0.hour_for_display() * 60.).round() as i32);
+    let stamp = (sim, wind, locale, draft.is_some(), live_minute);
     if previous.as_ref() == Some(&stamp) && !state.is_changed() && !global.is_changed() && !session.is_changed()
         && !shared.is_changed() && added.is_empty() { return; }
     *previous = Some(stamp);
@@ -185,7 +167,7 @@ pub(crate) fn sync_inspector(
                 Some(SceneEnvironmentSource::InheritDefault | SceneEnvironmentSource::Shared(_)) => "默认环境",
                 _ => "场景原有环境",
             }).to_owned()),
-            Caption::TimeWeather => format!("{time}  ·  {weather}"),
+            Caption::TimeWeather => format!("{}  ·  {weather}", live_minute.map(|m| format_hour(m as f32 / 60.)).unwrap_or_else(|| time.clone())),
             Caption::Scope => locale.editor_label(match source {
                 Some(SceneEnvironmentSource::InheritDefault) if missing => "只读 · 工程默认方案缺失",
                 Some(SceneEnvironmentSource::Shared(_)) if missing => "只读 · 引用的方案已缺失",
@@ -219,11 +201,5 @@ pub(crate) fn sync_inspector(
             Caption::Summary(Group::Details) => String::new(),
         };
         if text.as_str() != value { **text = value; }
-    }
-    if scene && draft.is_some() {
-        let width = marker_width(sim.hour);
-        for mut marker in &mut markers {
-            if marker.width != width { marker.width = width; }
-        }
     }
 }
