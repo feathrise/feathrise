@@ -90,6 +90,8 @@ fn enabled(
         } else {
             state.can_edit_selected()
         },
+        // 临时姿势未处理时仍允许点击，让原状态栏说明需要先插入或还原。
+        AnimationAction::CloseTimeline => true,
         // 撤销唯一的新动画之后，保存和历史仍属于当前源。
         AnimationAction::Save => author && view.dirty && !view.pose_dirty,
         AnimationAction::Reload => direct_source && author && !view.dirty,
@@ -146,10 +148,10 @@ pub(super) fn sync(
     mut nodes: Query<(
         &mut Node, Option<&AnimationPanel>, Option<&AnimationPoseToolbar>, Option<&AnimationNumericSlot>,
         Option<&AssetPreviewSubAssetPanel>, Option<&AnimationWriteControls>, Has<AnimationDirectSourceControls>,
-        Option<&PropertySection>, Has<BindModelButton>, Has<AnimationChannelFooter>,
+        Option<&PropertySection>, Has<BindModelButton>, Has<AnimationChannelFooter>, Has<AnimationTimelineClose>,
     ), Or<(With<AnimationPanel>, With<AnimationPoseToolbar>, With<AnimationNumericSlot>,
         With<AssetPreviewSubAssetPanel>, With<AnimationWriteControls>, With<AnimationDirectSourceControls>,
-        With<PropertySection>, With<AnimationChannelFooter>)>>,
+        With<PropertySection>, With<AnimationChannelFooter>, With<AnimationTimelineClose>)>>,
     mut buttons: Query<(Entity, &mut AnimationButton, &UiInteraction, &mut BackgroundColor,
         Has<InteractionDisabled>, Option<&mut EditorButtonClick>, Option<&mut MorphTrackTarget>)>,
     mut labels: Query<(&AnimationLabel, &mut Text)>,
@@ -179,7 +181,11 @@ pub(super) fn sync(
     let morph_track = morph_track_target(&state, selection.as_deref());
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
     let footer_height = if curve.as_ref().is_some_and(|curve| curve.open_for(&state)) { 160.0 } else { 52.0 };
-    for (mut node, panel, toolbar, numeric, subassets, write, direct, property, bind_model, footer) in &mut nodes {
+    for (mut node, panel, toolbar, numeric, subassets, write, direct, property, bind_model, footer, close) in &mut nodes {
+        if close {
+            node.display = if expanded_glb { Display::Flex } else { Display::None };
+            continue;
+        }
         if footer {
             if node.height != px(footer_height) { node.height = px(footer_height); }
             continue;
@@ -247,7 +253,8 @@ pub(super) fn sync(
             }
             marker.binding = view.binding;
         }
-        let enabled = !geometry_owns_viewport && !state.weight_rest_active()
+        let enabled = (!geometry_owns_viewport || marker.action == AnimationAction::CloseTimeline)
+            && !state.weight_rest_active()
             && ((in_place && marker.action == AnimationAction::UnbindModel)
                 || enabled(marker.action, &state, &view, writing_ui))
             && match marker.action {
@@ -427,6 +434,7 @@ mod tests {
         };
         let launch = spawn_button(world, AnimationAction::ToggleEditing);
         let insert = spawn_button(world, AnimationAction::InsertPose);
+        let close = spawn_button(world, AnimationAction::CloseTimeline);
         world.entity_mut(insert).insert(AnimationWriteControls::Clip);
         let clip = spawn_button(world, AnimationAction::PreviousClip);
         let pose = world.spawn((AnimationPoseToolbar, Node::default())).id();
@@ -458,6 +466,10 @@ mod tests {
 
         // 唯一片段撤销后，历史仍可见，骨架写控件随片段消失。
         app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = false;
+        app.world_mut().resource_mut::<AnimationHost>().geometry_owns_viewport = true;
+        app.update();
+        assert!(available(&app, close), "几何工具接管画布时仍可关闭时间轴");
+        app.world_mut().resource_mut::<AnimationHost>().geometry_owns_viewport = false;
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         std::sync::Arc::make_mut(&mut state.current_mut().unwrap().document).clips.clear();
         app.update();

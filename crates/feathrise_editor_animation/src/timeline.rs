@@ -162,6 +162,8 @@ pub(super) fn prepare(
 ) {
     let Some((_, mut panel)) = panels.iter_mut().find(|(host, _)| **host == Host::Glb) else { return; };
     let session = state.current().filter(|s| state.visible() && !state.weight_rest_active()
+        // 中央时间轴收起后撤销其输入身份，不能继续占用建模快捷键或鼠标。
+        && (!media.active(host.tab) || state.timeline_shown())
         && s.clip < s.document.clips.len() && context.view_present(&preview, &media)
         && context.source_matches(&state, &preview, &media, host.asset_root()));
     let Some(session) = session else {

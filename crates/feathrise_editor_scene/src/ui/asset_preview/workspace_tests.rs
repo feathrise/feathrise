@@ -5,6 +5,14 @@ use super::*;
 use bevy::asset::AssetPlugin;
 use bevy::ecs::system::RunSystemOnce;
 
+#[test]
+fn model_tabs_show_the_filename_without_preview_prefix() {
+    let locale = EditorLocale::default();
+    assert_eq!(media_tab_caption(locale, "models/角色.GLB", false), "角色.GLB");
+    assert_eq!(media_tab_caption(locale, "models/角色.gltf", true), "角色.gltf *");
+    assert!(media_tab_caption(locale, "images/图.png", false).contains("预览"));
+}
+
 fn fixture() -> (App, Entity, Entity, Entity) {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))

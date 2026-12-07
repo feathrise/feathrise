@@ -27,10 +27,11 @@ pub(super) fn input(
     state.sync_animation_scope(host.tab, host.open && !host.closing && !host.switching_scene, host.weights_own_viewport);
     state.mouse_owned = false;
     state.wheel_owned = false;
-    let available = context.available(&preview, &media)
+    let view_available = context.view_available(&preview, &media)
         && state.visible
         && !state.weight_rest_active()
         && context.source_matches(&state, &preview, &media, documents.asset_root());
+    let available = view_available && !host.geometry_owns_viewport;
     if available
         && context
             .numeric
@@ -106,7 +107,8 @@ pub(super) fn input(
     }
     if !available {
         state.mouse_owned = state.drag.take().is_some() || state.timeline_held;
-        return;
+        // 几何工具占用画布时只放行关闭按钮，仍经过相同的模态、焦点和忙碌门。
+        if !host.geometry_owns_viewport || !view_available { return; }
     }
     if context.guard.blocked()
         || context.numeric.as_ref().is_some_and(|s| s.entity.is_some())
@@ -119,7 +121,7 @@ pub(super) fn input(
     {
         return;
     }
-    if state.in_place_rig_preview() && buttons.iter().any(|(button, click, _)| {
+    if available && state.in_place_rig_preview() && buttons.iter().any(|(button, click, _)| {
         button.action == AnimationAction::UnbindModel
             && click.is_clicked() && button.binding == state.revision
     }) {
@@ -132,6 +134,7 @@ pub(super) fn input(
         return;
     }
     for (button, click, target) in &buttons {
+        if !available && button.action != AnimationAction::CloseTimeline { continue; }
         if click.is_clicked() && button.binding == state.revision {
             if matches!(
                 button.action, AnimationAction::CreateClip | AnimationAction::ToggleEditing
@@ -339,7 +342,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         }
     }
     if state.active_document().is_none_or(|document| document.clips.is_empty())
-        && !matches!(action, CreateClip | ToggleEditing | Save | Undo | Redo | Reload | UnbindModel)
+        && !matches!(action, CreateClip | ToggleEditing | CloseTimeline | Save | Undo | Redo | Reload | UnbindModel)
     {
         return;
     }
@@ -381,6 +384,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 state.enter_animation_edit();
             }
         }
+        CloseTimeline => { state.close_animation_timeline(); }
         PreviousBone | NextBone => {
             let tool = state.pose_tool;
             if let Some(s) = state.current_mut() {

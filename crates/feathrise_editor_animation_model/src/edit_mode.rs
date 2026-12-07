@@ -67,9 +67,37 @@ impl AnimationEditorState {
             return false;
         }
         self.edit_mode.editing_source = Some(self.source_revision);
+        if let Some(session) = self.current_mut() {
+            session.timeline_open = true;
+        }
         self.playing = false;
         self.changed();
         true
+    }
+
+    /// 收起时间轴时保留已确认的动画草稿；临时姿势仍须先插入或还原。
+    pub fn close_animation_timeline(&mut self) -> bool {
+        if self.current().is_some_and(|session| session.pose.is_some()) {
+            self.status = "请先插入或还原临时姿势".into();
+            return false;
+        }
+        if let Some(session) = self.current_mut() {
+            session.timeline_open = false;
+        }
+        if let Some(session) = self.active.as_ref().and_then(|path| self.sessions.get_mut(path)) {
+            session.timeline_open = false;
+        }
+        self.stop_rig_preview();
+        self.playing = false;
+        self.return_to_animation_preview();
+        self.changed();
+        true
+    }
+
+    /// 时间轴是否由当前动作会话或显式动作预览打开；各宿主共用这一显示条件。
+    pub fn timeline_shown(&self) -> bool {
+        self.current().is_some_and(|session| session.timeline_open)
+            || self.in_place_rig_preview() || self.editing_animation()
     }
 
     /// 临时姿势留在同一作者会话；画布手势松开、真实姿态发布后才可从选中骨进入修权。

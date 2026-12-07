@@ -156,6 +156,7 @@ fn animation_action(command: AnimationCommand) -> Control {
     use Control::{Glb, Timeline};
     match command {
         AnimationCommand::ToggleEditing => Glb(AnimationAction::ToggleEditing),
+        AnimationCommand::CloseTimeline => Glb(AnimationAction::CloseTimeline),
         AnimationCommand::NextClip => Glb(AnimationAction::NextClip),
         AnimationCommand::TogglePlayback => Timeline(Action::Play),
         AnimationCommand::SelectPose => Glb(AnimationAction::SelectPose),

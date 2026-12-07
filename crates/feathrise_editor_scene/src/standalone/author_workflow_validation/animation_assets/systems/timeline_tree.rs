@@ -18,6 +18,10 @@ mod pose_repair;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Step {
     #[default]
+    OpenSourceTree,
+    SelectInitialClip,
+    OpenInitialTimeline,
+    ExitInitialEdit,
     Open,
     PressDivider,
     DragDivider,
@@ -216,8 +220,14 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 let rows = world.resource::<AnimationEditorState>().current()
                     .map(|session| (session.page, session.page_size, session.selected_node, session.visible_tree_rows()));
                 let tree = crate::ui::asset_preview::gltf_tree::validation_rows(world);
-                return Err(format!("角色通道窗口停在 {:?}，编辑回合 {}，可见轨道 {:?}，左树 {:?}，点击 {:?}；{}",
-                    check.step, check.edit_pass, rows, tree, fixture.click, bridge::diagnostic(world)));
+                let dock = feathrise_editor_animation::timeline_dock_probe(world).map(|dock|
+                    (dock.canvas_height, dock.timeline_height, dock.dragging));
+                let sizes = controls(world).map(|ui| (ui.panel, ui.viewport)).map(|(panel, viewport)| {
+                    let node = |entity| world.get::<ComputedNode>(entity).map(|node| (node.size(), node.inverse_scale_factor()));
+                    (node(panel), node(viewport))
+                });
+                return Err(format!("角色通道窗口停在 {:?}，编辑回合 {}，可见轨道 {:?}，分隔前 {:?}、当前 {:?}，面板与通道尺寸 {:?}，左树 {:?}，点击 {:?}；{}",
+                    check.step, check.edit_pass, rows, check.dock_before, dock, sizes, tree, fixture.click, bridge::diagnostic(world)));
             }
         } else {
             check.step_started = Some((check.step, Instant::now()));
@@ -246,6 +256,30 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             return Ok(false);
         }
         if !expanded_model_ready(world, TIMELINE_ANIMATION) { return Ok(false); }
+        // 模型默认不展开时间轴，先从真实左树打开片段，再退出编辑验证只读控件。
+        match check.step {
+            Step::OpenSourceTree => {
+                if crate::standalone::validation_fixture::open_scene_tree(world)? { check.step = Step::SelectInitialClip; }
+                return Ok(false);
+            }
+            Step::SelectInitialClip => {
+                if click_tree_item(world, fixture, ContentKind::Animation, 0)? { check.step = Step::OpenInitialTimeline; }
+                return Ok(false);
+            }
+            Step::OpenInitialTimeline => {
+                let button = bridge::composition_button(world, "open-clip");
+                if click_property_button(world, fixture, "TimelineOpenInitialClip", button)? { check.step = Step::ExitInitialEdit; }
+                return Ok(false);
+            }
+            Step::ExitInitialEdit => {
+                // 退出会先改变编辑资格，已开始的窗口点击仍须完整释放。
+                if (fixture.click.is_some() || world.resource::<AnimationEditorState>().editable())
+                    && click_animation_button(world, fixture, bridge::AnimationCommand::ToggleEditing)?
+                { check.step = Step::Open; }
+                return Ok(false);
+            }
+            _ => {}
+        }
         let author = world.resource::<AnimationEditorState>();
         if author.source() != Some(paths.assets.join(TIMELINE_ANIMATION).as_path()) || author.busy() {
             return Ok(false);
@@ -271,6 +305,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world)
             .map_err(|error| error.to_string())?;
         match check.step {
+            Step::OpenSourceTree | Step::SelectInitialClip | Step::OpenInitialTimeline | Step::ExitInitialEdit => unreachable!(),
             Step::Open => {
                 let Some(ChannelTreeRow::Group { node, expanded: true }) = rows.first().copied() else {
                     return Ok(false);
@@ -299,6 +334,11 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.step = Step::PressDivider;
             }
             Step::PressDivider => {
+                let Some(dock) = feathrise_editor_animation::timeline_dock_probe(world) else { return Ok(false); };
+                // 合成位置先经 UI 拾取，悬停回执到达后才能按下，否则系统鼠标事件可能抢先。
+                crate::ui::file_manager_validation::move_cursor(world, window, dock.splitter_center.as_dvec2());
+                if world.get::<feathrise_editor_ui::UiInteraction>(dock.splitter)
+                    != Some(&feathrise_editor_ui::UiInteraction::Hovered) { return Ok(false); }
                 crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
                     window, button: MouseButton::Left, state: ButtonState::Pressed,
                 });
@@ -313,7 +353,11 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             Step::ReleaseDivider => {
                 let Some(dock) = feathrise_editor_animation::timeline_dock_probe(world).filter(|dock| dock.dragging) else { return Ok(false); };
                 let sizes = Vec2::new(dock.canvas_height, dock.timeline_height);
-                if sizes.y <= check.dock_before.y + 12.0 || visible_rows <= check.visible_before { return Ok(false); }
+                if sizes.y <= check.dock_before.y + 12.0 || visible_rows <= check.visible_before {
+                    // 窗口后端可能在合成移动后补报旧指针位置；按住时持续指向目标，等真实布局回执。
+                    crate::ui::file_manager_validation::move_cursor(world, window, check.drag_destination.as_dvec2());
+                    return Ok(false);
+                }
                 check.dock_after = sizes;
                 check.visible_after = visible_rows;
                 crate::standalone::validation_fixture::window_event(world, MouseButtonInput {
@@ -588,13 +632,27 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 check.drag_destination = Vec2::new(thumb_center.x, top - 5.0);
                 check.scrollbar_before = page;
                 crate::ui::file_manager_validation::move_cursor(world, window, thumb_center.as_dvec2());
-                check.step = Step::PressScrollbar;
+                // 原生滑块的按下目标来自拾取表，不能仅按几何中心推断目标已悬停。
+                let hovered = world.get_resource::<bevy::picking::hover::HoverMap>()
+                    .and_then(|map| map.get(&bevy::picking::pointer::PointerId::Mouse))
+                    .is_some_and(|hits| hits.contains_key(&thumb));
+                if hovered { check.step = Step::PressScrollbar; }
             }
             Step::PressScrollbar => {
+                let Some((_, thumb)) = scrollbar(world, ui.viewport) else { return Ok(false); };
+                if !world.get_resource::<bevy::picking::hover::HoverMap>()
+                    .and_then(|map| map.get(&bevy::picking::pointer::PointerId::Mouse))
+                    .is_some_and(|hits| hits.contains_key(&thumb))
+                {
+                    check.step = Step::PointScrollbar;
+                    return Ok(false);
+                }
                 crate::ui::file_manager_validation::mouse(world, window, ButtonState::Pressed);
                 check.step = Step::DragScrollbar;
             }
             Step::DragScrollbar => {
+                // 等窗口按下真正进入输入系统，再发拖动，避免位置和按下被合并成一次移动。
+                if !world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left) { return Ok(false); }
                 crate::ui::file_manager_validation::move_cursor(world, window, check.drag_destination.as_dvec2());
                 check.step = Step::ReleaseScrollbar;
             }
@@ -603,6 +661,8 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 if page != 0 || world.get::<ScrollPosition>(ui.viewport).is_none_or(|scroll| scroll.y != 0.0)
                     || world.get::<ScrollbarDragState>(thumb).is_none_or(|drag| !drag.dragging)
                 {
+                    // 与分隔条一样等待真实滚动回执，避免旧窗口指针回报抵消唯一一次移动。
+                    crate::ui::file_manager_validation::move_cursor(world, window, check.drag_destination.as_dvec2());
                     return Ok(false);
                 }
                 crate::ui::file_manager_validation::mouse(world, window, ButtonState::Released);

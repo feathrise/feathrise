@@ -9,6 +9,9 @@ pub(super) use feathrise_editor_animation_model::constants::CHANNEL_SLOTS;
 pub struct AnimationPanel;
 
 #[derive(Component, Clone, Copy, Default)]
+pub(super) struct AnimationTimelineClose;
+
+#[derive(Component, Clone, Copy, Default)]
 pub struct AnimationPoseToolbar;
 
 #[derive(Component, Clone, Copy, Default)]
@@ -31,6 +34,7 @@ pub enum AnimationAction {
     PreviousMorphTarget,
     NextMorphTarget,
     ToggleEditing,
+    CloseTimeline,
     PreviousClip,
     NextClip,
     #[default]

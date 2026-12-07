@@ -63,7 +63,7 @@ pub(super) fn publish_target(
     let sample = (|| {
         if !context.available(&preview, &media)
             || !media.active(context.host.tab)
-            || !(animation.visible() || animation.in_place_rig_preview() || animation.editing_animation())
+            || !animation.timeline_shown()
         {
             return None;
         }

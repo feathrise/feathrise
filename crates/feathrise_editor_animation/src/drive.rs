@@ -208,6 +208,8 @@ pub(super) fn drive(
                 TaskResult::Load(result) => match result {
                     Ok(mut session) => {
                         session.last_used = state.revision;
+                        // 同路径重载不改变用户收起或展开面板的选择。
+                        session.timeline_open = state.sessions.get(&work.path).is_some_and(|previous| previous.timeline_open);
                         if let Some(previous) = state.sessions.insert(work.path, session) {
                             debug_assert!(state.retired.is_none());
                             state.retired = Some(Retired::Session(previous));
@@ -338,7 +340,11 @@ pub(super) fn drive(
                         state.retired = Some(retired);
                         if is_current {
                             if clips_changed && !stale_source {
-                                state.select_current_clip();
+                                let selected = state.select_current_clip();
+                                if created_clip && selected && let Some(session) = state.current_mut() {
+                                    // 新建动作也是显式动画操作；展示时间轴，但仍须手动进入动画编辑。
+                                    session.timeline_open = true;
+                                }
                             }
                             if (clips_changed || channels_changed) && !stale_source && binding.as_ref().is_some_and(|binding| {
                                 binding.identity.as_ref().is_some_and(|identity| identity.source == work.path

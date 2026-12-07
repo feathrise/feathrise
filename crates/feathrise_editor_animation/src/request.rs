@@ -274,6 +274,7 @@ pub(super) fn advance_directory_pick(
     if let Some(node) = node {
         session.select_node(node.index);
     }
+    session.timeline_open = true;
     state.playing = !edit;
     if !state.select_current_clip() {
         state.changed();

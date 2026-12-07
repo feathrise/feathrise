@@ -36,6 +36,65 @@ fn changed_key(document: &AnimationDocument, value: f32) -> Edit {
     }
 }
 
+#[test]
+fn closing_timeline_preserves_drafts_and_can_be_opened_again() {
+    use AnimationAction::*;
+    let (mut app, _, _) = app_context();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    assert!(!Session::new(test_document()).timeline_open);
+    assert!(state.close_animation_timeline()); // 共享测试夹具原本已进入动画编辑。
+    assert!(state.select_current_clip() && state.enter_animation_edit());
+    assert!(state.current().unwrap().timeline_open);
+
+    let edit = changed_key(&state.current().unwrap().document, 3.0);
+    let session = state.current_mut().unwrap();
+    edit.apply(Arc::make_mut(&mut session.document), true).unwrap();
+    session.history.push(edit);
+    session.cursor = 1;
+    let document = session.document.clone();
+
+    session.set_pose(0, Transform::from_xyz(2.0, 0.0, 0.0), PoseProperty::Translation);
+    control::action(&mut state, CloseTimeline);
+    assert!(state.current().unwrap().timeline_open && state.editing_animation());
+    assert!(state.status.contains("临时姿势"));
+    assert!(state.revert_temporary_pose());
+    control::action(&mut state, CloseTimeline);
+    assert!(!state.current().unwrap().timeline_open && !state.editing_animation());
+    assert!(state.current().unwrap().dirty());
+    assert!(Arc::ptr_eq(&document, &state.current().unwrap().document));
+    assert_eq!(state.current().unwrap().cursor, 1);
+
+    assert!(state.select_current_clip() && state.enter_animation_edit());
+    assert!(state.current().unwrap().timeline_open && state.editing_animation());
+    assert_eq!(state.current().unwrap().cursor, 1);
+}
+
+#[test]
+fn timeline_close_remains_available_when_geometry_owns_the_canvas() {
+    use feathrise_editor_animation_model::media::{AssetPreviewModelTarget, ExpandedAssetPreview};
+    use feathrise_editor_core::PresetWorkspaceTab;
+
+    let (mut app, _, _) = app_context();
+    {
+        let mut host = app.world_mut().resource_mut::<AnimationHost>();
+        host.tab = PresetWorkspaceTab::AssetPreview;
+        host.geometry_owns_viewport = true;
+    }
+    app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
+        id: 1, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
+        view: default(), image: default(), snapping: default(), framed: false,
+        target: AssetPreviewModelTarget::Scene0, audio_position: 0.0, restore_cursor: 0,
+    });
+    let binding = app.world().resource::<AnimationEditorState>().revision();
+    app.world_mut().spawn((AnimationButton { action: AnimationAction::CloseTimeline, binding },
+        EditorButtonClick::triggered()));
+    app.add_systems(Update, control::input);
+    app.update();
+    let state = app.world().resource::<AnimationEditorState>();
+    assert!(!state.timeline_shown() && !state.editing_animation());
+    assert!(state.mouse_owned);
+}
+
 fn cubic_document() -> AnimationDocument {
     let mut document = test_document();
     let channel = &mut document.clips[0].channels[0];
@@ -309,6 +368,7 @@ fn creating_the_first_clip_keeps_preview_until_edit_and_supports_redo() {
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         assert!(state.can_edit_selected() && !state.editable());
+        assert!(state.timeline_shown(), "显式新建动作应打开时间轴");
         assert_eq!(state.current().unwrap().document.clips.len(), 1);
         assert!(state.current().unwrap().dirty());
         control::action(&mut state, ToggleEditing);

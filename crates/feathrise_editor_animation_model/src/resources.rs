@@ -262,6 +262,8 @@ impl Edit {
 
 pub struct Session {
     pub document: Arc<AnimationDocument>,
+    /// 时间轴是文件工作区的可收起面板，不影响同一源文件的草稿和其他编辑能力。
+    pub timeline_open: bool,
     pub metadata: Metadata,
     pub clip: usize,
     pub channel: Option<usize>,
@@ -422,6 +424,7 @@ impl Session {
         let channel = selected_node.and_then(|node| metadata.channels_by_node.first()?.get(&node)?.first().copied());
         Self {
             document: Arc::new(document),
+            timeline_open: false,
             metadata,
             clip: 0,
             channel,
