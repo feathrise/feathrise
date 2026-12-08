@@ -119,7 +119,7 @@ fn source_glb_edits_stage_both_files_and_reject_externally_changed_input() {
     std::fs::write(&target, &bytes).unwrap();
     let origin = SourceGlbTarget {
         path: "source.glb".into(),
-        node: Some(SourceNodeAddress { index: 0, path: vec!["Original".into()], mesh: None }),
+        node: Some(SourceNodeAddress { scene: 0, index: 0, path: vec!["Original".into()].into(), mesh: None }),
         world: Mat4::IDENTITY,
     };
     let destination = SourceGlbTarget { path: "target.glb".into(), node: None, world: Mat4::IDENTITY };
@@ -168,7 +168,7 @@ fn source_glb_node_edit_rejects_stale_disk_and_draft_snapshots() {
         bytes
     };
     let target = SourceGlbTarget { path: "mesh.glb".into(), world: Mat4::IDENTITY,
-        node: Some(SourceNodeAddress { index: 0, path: vec!["Mesh".into()], mesh: Some(0) }),
+        node: Some(SourceNodeAddress { scene: 0, index: 0, path: vec!["Mesh".into()].into(), mesh: Some(0) }),
     };
     let empty = SourceGlbEdits::default();
     let apply = |draft, expected_hash, pose, properties| edit(&tmp.path, draft, target.clone(),
@@ -231,6 +231,239 @@ impl Drop for SaveTransactionTestDirectory {
             let _ = std::fs::remove_dir_all(&self.path); // 仅回收已验证的唯一临时根直接子目录。
         }
     }
+}
+
+#[test]
+fn source_glb_external_resources_guard_the_gesture_and_atomic_save() {
+    use super::transaction::commit_prepared_writes_checked;
+    use crate::authoring::source_glbs::{
+        SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget,
+        SourceNodeAddress, edit, freeze_baseline_async, freeze_bytes, read_node,
+    };
+
+    let tmp = SaveTransactionTestDirectory::new();
+    let source = tmp.path.join("source.glb");
+    let image = tmp.path.join("surface.png");
+    let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Original"}],"images":[{"uri":"surface.png"}]}"#.to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut bytes = b"glTF".to_vec();
+    bytes.extend(2_u32.to_le_bytes());
+    bytes.extend((20 + json.len() as u32).to_le_bytes());
+    bytes.extend((json.len() as u32).to_le_bytes());
+    bytes.extend(b"JSON");
+    bytes.extend(json);
+    std::fs::write(&source, &bytes).unwrap();
+    std::fs::write(&image, b"original image").unwrap();
+    let target = SourceGlbTarget {
+        path: "source.glb".into(), world: Mat4::IDENTITY,
+        node: Some(SourceNodeAddress { scene: 0, index: 0, path: vec!["Original".into()].into(), mesh: None }),
+    };
+    let empty = SourceGlbEdits::default();
+    let hash = read_node(&tmp.path, &target, &empty).unwrap().4;
+    let rename = |expected_hash: String| edit(&tmp.path, &empty, target.clone(),
+        SourceGlbOperation::Rename { name: "Changed".into(), expected_hash: Some(expected_hash) });
+
+    // 视口读取后到确认前变更外链也属于换代，不能用旧票据认领新资源。
+    std::fs::write(&image, b"external image").unwrap();
+    assert!(rename(hash.clone()).is_err());
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    std::fs::write(&image, b"original image").unwrap();
+    let (draft, _) = rename(hash.clone()).unwrap().unwrap();
+    // 已有草稿时，基线投影核对磁盘并共享原版字节和打开时的外链票据。
+    let (baseline, baseline_hash, _) = bevy::tasks::block_on(freeze_baseline_async(&tmp.path, &draft, "source.glb")).unwrap();
+    let (baseline_again, _, _) = bevy::tasks::block_on(freeze_baseline_async(&tmp.path, &draft, "source.glb")).unwrap();
+    assert!(Arc::ptr_eq(&baseline, &baseline_again)); // 基线及各代草稿共享原字节。
+    let (edited, edited_hash) = freeze_bytes(&tmp.path, &draft, "source.glb").unwrap();
+    assert_eq!(*baseline, bytes);
+    assert_ne!(*edited, *baseline);
+    assert_eq!(baseline_hash, hash);
+    assert_ne!(edited_hash, baseline_hash);
+
+    // 准备保存前以及暂存之后都要核对同一外链版本，失败时保留磁盘与草稿。
+    std::fs::write(&image, b"external image").unwrap();
+    assert!(bevy::tasks::block_on(freeze_baseline_async(&tmp.path, &draft, "source.glb")).is_err());
+    assert!(SourceGlbSave::prepare(&tmp.path, &draft).is_err());
+    std::fs::write(&image, b"original image").unwrap();
+    let mut batch = SourceGlbSave::prepare(&tmp.path, &draft).unwrap();
+    std::fs::write(&image, b"external image").unwrap();
+    let writes = std::mem::take(&mut batch.writes);
+    assert!(commit_prepared_writes_checked(writes, |_, path| batch.check_source(path)).is_err());
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    assert_eq!(std::fs::read(&image).unwrap(), b"external image");
+
+    std::fs::write(&image, b"original image").unwrap();
+    let mut batch = SourceGlbSave::prepare(&tmp.path, &draft).unwrap();
+    let writes = std::mem::take(&mut batch.writes);
+    commit_prepared_writes_checked(writes, |_, path| batch.check_source(path))
+        .unwrap_or_else(|failure| panic!("源 GLB 保存失败：{}", failure.message()));
+    let reopened = feathrise_editor_animation_model::data::AnimationDocument::load(&source).unwrap();
+    assert_eq!(reopened.nodes[0].name, "Changed");
+    assert_eq!(std::fs::read(&image).unwrap(), b"original image");
+}
+
+#[test]
+fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
+    use crate::authoring::source_glbs::{
+        SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget,
+        SourceNodeAddress, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit,
+        append_primitive, edit, freeze_bytes, read_mesh,
+    };
+    use feathrise_editor_animation_model::data::{GlbParent, GlbStructure, VertexSource};
+
+    let tmp = SaveTransactionTestDirectory::new();
+    let path = tmp.path.join("model.glb");
+    let blank = feathrise_scene_content::write_scene_placements_glb(
+        &ScenePlacementsAsset::default(), "", None,
+    ).unwrap();
+    let mut document = GlbStructure::from_bytes(&blank).unwrap();
+    // 此夹具模拟普通源 GLB，不能保留空场景作者身份。
+    document.set_node_extra(0, "feathrise_scene_id", None).unwrap();
+    append_primitive(&mut document, GlbParent::Scene(0),
+        crate::ui::terrain_objects::tree_shape_target(false).unwrap(), Vec3::ZERO).unwrap();
+    let node = document.children(GlbParent::Scene(0)).unwrap().into_iter()
+        .find(|node| node.mesh.is_some()).unwrap();
+    let target = SourceGlbTarget {
+        path: "model.glb".into(), world: Mat4::IDENTITY,
+        node: Some(SourceNodeAddress {
+            scene: 0, index: node.index, path: document.node_path_in_scene(0, node.index).unwrap().into(),
+            mesh: node.mesh.map(|index| index as u32),
+        }),
+    };
+    let original = document.encode().unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let empty = SourceGlbEdits::default();
+    let (mesh, primitives, original_hash) = read_mesh(&tmp.path, &target, &empty).unwrap();
+    let (positions, indices) = &primitives[0];
+    let mut moved = positions.clone();
+    moved[0] += Vec3::new(0.25, 0.0, 0.0);
+    let changes: Arc<[SourcePrimitivePositionEdit]> = vec![SourcePrimitivePositionEdit {
+        primitive: 0, expected_positions: positions.clone().into(),
+        expected_indices: indices.clone().into(), positions: moved.clone().into(),
+        local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+    }].into();
+    let apply = |draft: &SourceGlbEdits, hash: String, edits| edit(
+        &tmp.path, draft, target.clone(), SourceGlbOperation::MeshPositions {
+            expected_hash: hash, expected_mesh: mesh, edits,
+        },
+    );
+    let (changed, _) = apply(&empty, original_hash.clone(), changes.clone()).unwrap().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original, "确认前只修改场景草稿");
+    let (_, draft_primitives, draft_hash) = read_mesh(&tmp.path, &target, &changed).unwrap();
+    assert_eq!(draft_primitives[0].0, moved);
+    assert_eq!(draft_primitives[0].1, *indices);
+    assert!(apply(&changed, original_hash, changes.clone()).is_err(), "旧草稿不能覆盖新手势");
+    assert!(apply(&changed, draft_hash, changes).is_err(), "同一哈希也须验证图元快照");
+
+    let (_, fresh, hash) = read_mesh(&tmp.path, &target, &changed).unwrap();
+    let unchanged = vec![SourcePrimitivePositionEdit {
+        primitive: 0, expected_positions: fresh[0].0.clone().into(),
+        expected_indices: fresh[0].1.clone().into(), positions: fresh[0].0.clone().into(),
+        local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+    }].into();
+    assert!(apply(&changed, hash, unchanged).unwrap().is_none(), "无变化不新增历史");
+
+    // 修权等工具基于同一份几何草稿产生完整文件，不得丢失已确认的网格修改。
+    let (frozen, hash) = freeze_bytes(&tmp.path, &changed, "model.glb").unwrap();
+    let replacement = |bytes, expected_hash| edit(&tmp.path, &changed, target.clone(),
+        SourceGlbOperation::ReplaceBytes { expected_hash, bytes });
+    assert!(replacement(frozen.clone(), hash.clone()).unwrap().is_none());
+    let mut other_edit = GlbStructure::from_bytes(&frozen).unwrap();
+    other_edit.rename_mesh(mesh, "后续源编辑").unwrap();
+    let bytes = Arc::new(other_edit.encode().unwrap());
+    assert!(replacement(bytes.clone(), "过期版本".into()).is_err());
+    let (combined, _) = replacement(bytes, hash).unwrap().unwrap();
+    assert_eq!(read_mesh(&tmp.path, &target, &combined).unwrap().1[0].0, moved);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    // 细分沿用同一源草稿，保留先前位置修改并拒绝旧版本或旧拓扑。
+    let (combined_mesh, primitives, topology_hash) = read_mesh(&tmp.path, &target, &combined).unwrap();
+    let (old_positions, old_indices) = &primitives[0];
+    let [a, b, c] = [old_indices[0], old_indices[1], old_indices[2]];
+    let mut vertices: Vec<_> = (0..old_positions.len()).map(VertexSource::Original).collect();
+    vertices.push(VertexSource::Interpolated(vec![(a as usize, 0.5), (b as usize, 0.5)]));
+    let mut topology_positions = old_positions.clone();
+    topology_positions.push((old_positions[a as usize] + old_positions[b as usize]) * 0.5);
+    let midpoint = (topology_positions.len() - 1) as u32;
+    let mut topology_indices = vec![a, midpoint, c, midpoint, b, c];
+    topology_indices.extend_from_slice(&old_indices[3..]);
+    let topology: Arc<[SourcePrimitiveTopologyEdit]> = vec![SourcePrimitiveTopologyEdit {
+        primitive: 0,
+        expected_positions: old_positions.clone().into(),
+        expected_indices: old_indices.clone().into(),
+        vertices: vertices.into(),
+        positions: topology_positions.clone().into(),
+        indices: topology_indices.clone().into(),
+    }].into();
+    let apply_topology = |draft: &SourceGlbEdits, expected_hash, edits| edit(
+        &tmp.path, draft, target.clone(), SourceGlbOperation::MeshTopology {
+            expected_hash, expected_mesh: combined_mesh, edits,
+        },
+    );
+    let (topology_draft, _) = apply_topology(&combined, topology_hash.clone(), topology.clone()).unwrap().unwrap();
+    assert!(apply_topology(&topology_draft, topology_hash, topology.clone()).is_err());
+    let (_, _, next_hash) = read_mesh(&tmp.path, &target, &topology_draft).unwrap();
+    assert!(apply_topology(&topology_draft, next_hash, topology).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let mut batch = SourceGlbSave::prepare(&tmp.path, &topology_draft).unwrap();
+    std::fs::write(&path, b"external").unwrap();
+    let writes = std::mem::take(&mut batch.writes);
+    assert!(super::transaction::commit_prepared_writes_checked(writes, |_, path| batch.check_source(path)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"external");
+    std::fs::write(&path, &original).unwrap();
+    let mut batch = SourceGlbSave::prepare(&tmp.path, &topology_draft).unwrap();
+    let writes = std::mem::take(&mut batch.writes);
+    super::transaction::commit_prepared_writes_checked(writes, |_, path| batch.check_source(path))
+        .unwrap_or_else(|failure| panic!("源 GLB 保存失败：{}", failure.message()));
+    let (_, reopened, _) = read_mesh(&tmp.path, &target, &SourceGlbEdits::default()).unwrap();
+    assert_eq!(reopened[0].0, topology_positions, "正式写盘后可重开读取位置");
+    assert_eq!(reopened[0].1, topology_indices, "正式写盘后可重开读取拓扑");
+}
+
+#[test]
+fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
+    use crate::authoring::source_glbs::{
+        SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
+        SourcePrimitivePositionEdit, edit, read_mesh, read_node,
+    };
+    use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
+
+    let tmp = SaveTransactionTestDirectory::new();
+    let scene: ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
+        "schema_version": feathrise_scene_content::SCENE_SCHEMA_VERSION, "scene_id": "SCENE-guard",
+        "placements": [{"id":"box", "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+            "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+            "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]}]
+    })).unwrap();
+    let bytes = feathrise_scene_content::write_scene_placements_glb(&scene, "model.glb", None).unwrap();
+    std::fs::write(tmp.path.join("model.glb"), &bytes).unwrap();
+    let document = GlbStructure::from_bytes(&bytes).unwrap();
+    let node = document.children(GlbParent::Scene(0)).unwrap().into_iter()
+        .find(|node| node.mesh.is_some()).unwrap();
+    let target = SourceGlbTarget {
+        path: "model.glb".into(), world: Mat4::IDENTITY,
+        node: Some(SourceNodeAddress { scene: 0, index: node.index,
+            path: document.node_path_in_scene(0, node.index).unwrap().into(),
+            mesh: node.mesh.map(|mesh| mesh as u32) }),
+    };
+    let empty = SourceGlbEdits::default();
+    assert!(read_node(&tmp.path, &target, &empty).is_ok(), "属性读取不应被写入保护误拦截");
+    assert!(read_mesh(&tmp.path, &target, &empty).err().unwrap().contains("作者网格"));
+
+    // 即使调用方绕过读取入口，写入事务也不能让未选对象的作者配方失效。
+    let (positions, indices) = document.primitive_geometry(node.index, 0).unwrap();
+    let mut changed = positions.clone();
+    changed[0] += Vec3::X;
+    let operation = SourceGlbOperation::MeshPositions {
+        expected_hash: feathrise_scene_content::authoring_io::bytes_hash(&bytes),
+        expected_mesh: node.mesh.unwrap(),
+        edits: vec![SourcePrimitivePositionEdit { primitive: 0,
+            expected_positions: positions.into(), expected_indices: indices.into(),
+            positions: changed.into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
+        }].into(),
+    };
+    assert!(edit(&tmp.path, &empty, target, operation).err().unwrap().contains("作者网格"));
+    assert_eq!(std::fs::read(tmp.path.join("model.glb")).unwrap(), bytes);
 }
 
 fn collect_transaction_artifacts(root: &Path, found: &mut Vec<PathBuf>) {
@@ -963,6 +1196,7 @@ fn completed_placement_save_app(
         terrain_digests: Vec::new(), terrain_water_changed: BTreeSet::new(),
         root_water_changed: gate_failure, domain_hash: None, motion: None, motion_written: false, scene_id: map.clone(),
         placements_snapshot: draft.placements.clone(),
+        adopted_placements: None,
         placements_changed, surface_definition_changed: false, surface_weights_changed: false,
         active_terrain_surface_changes: None, surface_source_identity: None,
         placement_glb_hash: None, global_environment_saved: false,

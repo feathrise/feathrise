@@ -2,6 +2,7 @@
 
 mod evidence;
 mod author;
+mod skin;
 
 use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace,
@@ -153,6 +154,7 @@ enum Stage {
     CloseFrameSettings,
     VerifyEditorFps,
     GlbAuthor(author::Stage),
+    SkinAuthor(skin::Stage),
     Complete,
 }
 
@@ -162,6 +164,7 @@ struct Run {
     assets: PathBuf,
     original_motion: Vec<u8>,
     author: author::Witness,
+    skin: skin::Witness,
     replacement_size: u64,
     stage: Stage,
     started: Instant,
@@ -209,10 +212,15 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         return Err("网格验收夹具必须位于自有资产根".into());
     }
     let author = author::Witness::new(fs::read(author_source).map_err(|error| error.to_string())?);
+    let skin_source = assets.join(skin::PATH);
+    if skin_source.canonicalize().ok().as_ref() != Some(&skin_source) {
+        return Err("蒙皮网格验收夹具必须位于自有资产根".into());
+    }
+    let skin = skin::Witness::new(fs::read(skin_source).map_err(|error| error.to_string())?);
     let replacement_size = fs::metadata(assets.join(STATIC)).map_err(|error| error.to_string())?.len();
     let now = Instant::now();
     app.insert_resource(Run {
-        work, assets, original_motion, author, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
+        work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
@@ -265,6 +273,7 @@ fn drive(world: &mut World) {
             "path":preview.selected_path,
             "model_ready":matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }),
             "active_hero_tab":active_hero(world),
+            "status":preview.status,
         }));
         let report = json!({
             "passed":error.is_none(),"error":error,"stage":format!("{:?}",run.stage),
@@ -274,6 +283,9 @@ fn drive(world: &mut World) {
             "steps":run.steps,"screenshots":run.screenshots,
             "last_asset_directory":directory,"last_project_directory":project,
             "navigator":navigation,"preview":preview,
+            "mesh":world.get_resource::<crate::authoring::mesh_edit::MeshEditState>().map(|mesh| json!({
+                "active":mesh.active(),"moving":mesh.moving(),"selected":mesh.selected_count(),
+            })),
             "animation_diagnostic":super::animation::rig_animation_diagnostic(world),
         });
         let written = evidence::report(&run.work.join("window.json"), &report);
@@ -365,7 +377,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::SkeletonCapture
         }
         Stage::SkeletonCapture => {
-            let Some(paths) = asset_paths(world, "roles/nested").filter(|paths| paths == &[HERO]) else { return Ok(None); };
+            let Some(paths) = asset_paths(world, "roles/nested").filter(|paths| paths == &[HERO, skin::PATH]) else { return Ok(None); };
             if asset_row(world, HERO).is_none() || !capture(world, run, "skeleton.png")? {
                 return Ok(None);
             }
@@ -417,7 +429,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::FocusAssetFilter
         }
         Stage::FocusAssetFilter => {
-            if !asset_paths(world, "roles/nested").is_some_and(|paths| paths == [HERO, STATIC, author::PATH])
+            if !asset_paths(world, "roles/nested").is_some_and(|paths| paths == [HERO, STATIC, author::PATH, skin::PATH])
                 || !click_filename_filter(world, run, window)
             {
                 return Ok(None);
@@ -451,7 +463,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::UpToRoles
         }
         Stage::UpToRoles => {
-            let Some(paths) = asset_paths(world, "roles/nested").filter(|paths| paths == &[HERO, STATIC, author::PATH]) else {
+            let Some(paths) = asset_paths(world, "roles/nested").filter(|paths| paths == &[HERO, STATIC, author::PATH, skin::PATH]) else {
                 return Ok(None);
             };
             if !click(world, run, window, |button: &SceneEditorActionButton| button.0 == EditorAction::AssetFolderUp) {
@@ -921,7 +933,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::UseThumbnails
         }
         Stage::UseThumbnails => {
-            let Some(paths) = asset_paths(world, "").filter(|paths| paths == &[MOTIONS]) else { return Ok(None); };
+            let Some(paths) = asset_paths(world, "").filter(|paths| paths == &["roles", MOTIONS]) else { return Ok(None); };
             if !world.resource::<SceneEditorSidebarState>().assets_browser_visible()
                 || !world.resource::<SceneEditorLayoutState>().content_shown()
                 || world.resource::<EditorAssetCatalog>().adopted_type_filter != AssetTypeFilter::Animation
@@ -963,7 +975,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::SelectOrdinaryMotion
         }
         Stage::SelectOrdinaryMotion => {
-            let Some(paths) = asset_paths(world, "").filter(|paths| paths == &[MOTIONS]) else { return Ok(None); };
+            let Some(paths) = asset_paths(world, "").filter(|paths| paths == &["roles", MOTIONS]) else { return Ok(None); };
             let Some(expander) = animation_expander(world) else { return Ok(None); };
             if world.resource::<EditorSettings>().asset_browser_view_mode != AssetBrowserViewMode::Thumbnails
                 || world.get::<Node>(expander).is_none_or(|node| node.position_type != PositionType::Absolute)
@@ -1011,11 +1023,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         Stage::AwaitReplacement => {
             let catalog = world.resource::<EditorAssetCatalog>();
             let before = run.replacement_revision.unwrap_or(0);
-            if catalog.applied_revision <= before || !asset_paths(world, "").is_some_and(|paths| paths.is_empty()) {
+            if catalog.applied_revision <= before || !asset_paths(world, "").is_some_and(|paths| paths == ["roles"]) {
                 return Ok(None);
             }
             run.steps.insert("replacement".into(), json!({
-                "previous_revision":before,"applied_revision":catalog.applied_revision,"entries":[],"manual_refresh":false,
+                "previous_revision":before,"applied_revision":catalog.applied_revision,"entries":["roles"],"manual_refresh":false,
             }));
             Stage::ChooseModel
         }
@@ -1089,7 +1101,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::GlbAuthor(stage) => {
             let Some(next) = author::advance(world, run, window, stage)? else { return Ok(None); };
-            if next == author::Stage::Complete { Stage::Complete } else { Stage::GlbAuthor(next) }
+            if next == author::Stage::Complete { Stage::SkinAuthor(skin::Stage::Assets) } else { Stage::GlbAuthor(next) }
+        }
+        Stage::SkinAuthor(stage) => {
+            let Some(next) = skin::advance(world, run, window, stage)? else { return Ok(None); };
+            if next == skin::Stage::Complete { Stage::Complete } else { Stage::SkinAuthor(next) }
         }
         Stage::Complete => return Ok(None),
     };

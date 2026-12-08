@@ -9,6 +9,7 @@ use feathrise_editor_ui::EditorButtonClick;
 use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind, SubdivisionCorner};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::ui::theme as colors;
+use crate::viewport::components::{ViewportCanvas, ViewportHost};
 
 #[derive(Component)]
 pub(crate) struct MeshEditToolbarRoot;
@@ -45,9 +46,9 @@ pub(super) struct MeshSubdivisionControls;
 #[derive(Component)]
 pub(super) struct MeshSubdivisionValue;
 
-pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>) {
+pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportHost) {
     parent.spawn((
-        MeshEditToolbarRoot, UiInteraction::default(), RelativeCursorPosition::default(), FocusPolicy::Block,
+        MeshEditToolbarRoot, host, UiInteraction::default(), RelativeCursorPosition::default(), FocusPolicy::Block,
         Node {
             position_type: PositionType::Absolute, left: px(50), right: px(8), top: px(8),
             max_width: px(112), flex_wrap: FlexWrap::Wrap, column_gap: px(3), row_gap: px(3),
@@ -197,18 +198,19 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
 // 库测试与显式验收共用同一组真实视口控件查询。
 #[cfg(any(test, feature = "validation"))]
 pub(crate) fn validation_mesh_button(world: &mut World, action: Option<MeshEditAction>) -> Option<Entity> {
-    let entity = world
+    let candidates = world
         .query::<(Entity, Option<&MeshEditButton>, Has<MeshAdvancedToggle>, &ComputedNode, &InheritedVisibility)>()
         .iter(world)
-        .find_map(|(entity, button, more, node, visible)| {
+        .filter_map(|(entity, button, more, node, visible)| {
             let matches = match action {
                 Some(action) => button.is_some_and(|button| button.0 == action),
                 None => more,
             };
             (matches && visible.get() && node.size().min_element() > 0.0).then_some(entity)
-        })?;
+        }).collect::<Vec<_>>();
     let mut nodes = bevy::ecs::system::SystemState::<Query<(&Node, Option<&ChildOf>)>>::new(world);
-    super::ui::controls_visible(entity, &nodes.get(world).ok()?).then_some(entity)
+    let nodes = nodes.get(world).ok()?;
+    candidates.into_iter().find(|entity| super::ui::controls_visible(*entity, &nodes))
 }
 
 /// 完成点击与几何输入之间保持显式排序；按下、隐藏旧事件及模态后的迟到请求不会执行。
@@ -217,10 +219,11 @@ pub(super) fn input(
     mut state: Option<ResMut<MeshEditState>>,
     buttons: Query<(Entity, &MeshEditButton, &EditorButtonClick), Changed<EditorButtonClick>>,
     nodes: Query<(&Node, Option<&ChildOf>)>,
+    owners: Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>,
     toggles: Query<(Entity, &EditorButtonClick), (With<MeshAdvancedToggle>, Changed<EditorButtonClick>)>,
     mut menu: Option<ResMut<MeshAdvancedMenuState>>,
     mut keyboard: Option<ResMut<ButtonInput<KeyCode>>>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    host: super::ui::WorkbenchHost,
 ) {
     let Some(state) = state.as_deref_mut() else { return; };
     if !state.active() || state.moving() || state.boxing() || !editor.open || editor.close_requested {
@@ -233,18 +236,20 @@ pub(super) fn input(
         return; // Esc先收起高级区，不能同时清空元素选择。
     }
     if !editor.open || editor.close_requested || state.request.is_some()
-        || workspace.as_ref().is_some_and(|workspace| workspace.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+        || host.active().is_none()
         || (guard.blocked() && !state.moving() && !state.boxing())
     { return; }
     if state.active() && !state.moving() && !state.boxing()
-        && toggles.iter().any(|(entity, click)| click.is_clicked() && super::ui::controls_visible(entity, &nodes))
+        && toggles.iter().any(|(entity, click)| click.is_clicked() && super::ui::controls_visible(entity, &nodes)
+            && super::ui::control_host(entity, &owners) == host.active())
     {
         if let Some(menu) = menu.as_deref_mut() { menu.open = !menu.open; }
         return;
     }
     for (entity, button, click) in &buttons {
         if !action_available(state, button.0) { continue; } // 忙碌或元素类型不支持的迟到点击不能替换当前事务。
-        if click.is_clicked() && super::ui::controls_visible(entity, &nodes) {
+        if click.is_clicked() && super::ui::controls_visible(entity, &nodes)
+            && super::ui::control_host(entity, &owners) == host.active() {
             state.request = Some(button.0);
             if let Some(menu) = menu.as_deref_mut() { menu.open = false; }
             break; // 元素和竖栏共用一个请求槽，保留本帧已冻结的首个意图。
@@ -256,8 +261,10 @@ pub(super) fn style(
     state: Option<Res<MeshEditState>>,
     menu: Option<Res<MeshAdvancedMenuState>>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    viewports: Query<&ComputedNode, With<crate::components::SceneEditorViewport>>,
-    mut roots: Query<&mut Node, (With<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshSelectionCaption>)>,
+    host: super::ui::WorkbenchHost,
+    viewports: Query<(Option<&ViewportCanvas>, Has<crate::components::SceneEditorViewport>, &ComputedNode),
+        Or<(With<ViewportCanvas>, With<crate::components::SceneEditorViewport>)>>,
+    mut roots: Query<(&mut Node, Option<&ViewportHost>), (With<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshSelectionCaption>)>,
     mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, Has<MeshEditOnly>, Has<MeshMoveOnly>), (Without<MeshEditToolbarRoot>, Without<MeshSelectionCaption>)>,
     mut captions: Query<(&mut Text, Has<MeshSubdivisionValue>),
         (Or<(With<MeshEditToggleCaption>, With<MeshSubdivisionValue>)>, Without<MeshSelectionCaption>)>,
@@ -272,7 +279,11 @@ pub(super) fn style(
     let busy = moving || state.as_ref().is_some_and(|state| state.boxing());
     let subdivision = state.as_ref().and_then(|state| state.subdivision_options());
     let menu_open = active && !busy && menu.as_ref().is_some_and(|menu| menu.open);
-    let viewport_width=viewports.single().ok().map(|node|node.size().x*node.inverse_scale_factor());
+    let active_host = host.active();
+    let viewport_width = viewports.iter().find_map(|(canvas, scene, node)| {
+        let owner = canvas.map(|canvas| canvas.0).or(scene.then_some(ViewportHost::Scene));
+        (owner == active_host && owner.is_some()).then(|| node.size().x * node.inverse_scale_factor())
+    });
     for (mut node, toggle, subdivision_controls, interaction, background) in &mut advanced {
         if !toggle {
             // 窄视口的右下方向球占独立观察区；高级按钮只在左侧折行，不与该区域争夺命中。
@@ -293,7 +304,9 @@ pub(super) fn style(
             if background.0 != color { background.0 = color; }
         }
     }
-    for mut root in &mut roots {
+    for (mut root, owner) in &mut roots {
+        let display = if active_host == Some(owner.copied().unwrap_or(ViewportHost::Scene)) { Display::Flex } else { Display::None };
+        if root.display != display { root.display = display; }
         let left = px(50.0); // 元素变换沿用左竖栏，框选/挤出等操作始终在其旁侧折行。
         let width = px(if active { 410.0 } else { 112.0 });
         if root.left != left { root.left = left; }

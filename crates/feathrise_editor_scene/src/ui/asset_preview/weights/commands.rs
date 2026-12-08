@@ -1,10 +1,10 @@
-//! 顶栏保存和历史命令按当前中央 GLB 标签分派，继续使用原权重任务与回执。
+//! 顶栏保存和历史命令按模型文档分派，与动画、网格共用文件历史。
 
-use feathrise_editor_glb_model::weights::Operation;
+use feathrise_editor_animation_model::{data::AnimationDocument, resources::{ModelDocumentAction, ModelEditOwner}};
 use super::{
-    super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState},
-    resources::{Key, Reason, Session, WeightEditor},
-    systems::{Gate, Target, begin_save, matches_key, queue},
+    super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, animation::AnimationEditorState},
+    resources::{Key, Session, WeightEditor},
+    systems::{Gate, Target, matches_key, source_conflict},
 };
 use crate::{
     resources::{SceneEditorLayoutState, SceneEditorState},
@@ -15,12 +15,14 @@ use crate::{
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct WeightCommandStatus {
     ready: bool,
     busy: bool,
     stale: bool,
+    conflict: bool,
     dirty: bool,
     undo: bool,
     redo: bool,
@@ -38,6 +40,7 @@ impl WeightCommandStatus {
         if self.stale {
             return Some("源 GLB 已更新，请重新打开权重");
         }
+        if self.conflict { return Some("模型或权重草稿已变化，请先处理当前草稿"); }
         if self.busy {
             return Some("当前权重操作尚未完成");
         }
@@ -64,6 +67,8 @@ fn is_weight_command(action: EditorAction) -> bool {
 pub(in crate::ui) struct RequestWeightCommand {
     action: EditorAction,
     key: Key,
+    owner: ModelEditOwner,
+    source: Weak<AnimationDocument>,
 }
 
 /// 场景命令面板可以独立使用，未安装资产预览时保留原场景资格。
@@ -76,6 +81,7 @@ pub(crate) struct WeightCommands<'w> {
     workspace: Option<Res<'w, VegetationPresetEditorState>>,
     documents: Option<Res<'w, DocumentState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
+    animation: Option<Res<'w, AnimationEditorState>>,
 }
 
 impl WeightCommands<'_> {
@@ -104,6 +110,8 @@ impl WeightCommands<'_> {
     pub(in crate::ui) fn status(&self) -> Option<WeightCommandStatus> {
         let state = self.weights.as_deref()?;
         let session = self.session();
+        let model = session.and_then(|session| self.animation.as_ref()
+            .and_then(|animation| animation.sessions.get(&session.key.root.join(&session.key.path))));
         if session.is_none()
             && !state
                 .work
@@ -114,22 +122,28 @@ impl WeightCommands<'_> {
         }
         Some(WeightCommandStatus {
             ready: session.is_some_and(|session| {
-                self.preview.as_ref().is_some_and(|preview| {
-                    preview.render_visible
+                session.asset_source().is_some_and(|(source, owner)| self.preview.as_ref().is_some_and(|preview| {
+                    preview.displayed_model_document(source).is_some_and(|shown|
+                        shown.root == owner.root && shown.generation == owner.generation
+                            && shown.gltf == session.gltf)
+                        && preview.render_visible
                         && preview.external_preview.is_none()
                         && preview.selected_path.as_deref() == Some(session.key.path.as_str())
-                })
+                }))
             }) && self
                 .layout
                 .as_ref()
                 .is_none_or(|layout| layout.inspector_shown()),
-            busy: state.busy() || session.is_some_and(|session| self.documents.as_ref().is_some_and(|documents| {
+            busy: state.busy() || self.animation.as_ref().is_some_and(|animation| animation.busy())
+                || session.is_some_and(|session| self.documents.as_ref().is_some_and(|documents| {
                 !documents.file_writes.is_empty() && documents.file_writes.blocks(&session.key.root.join(&session.key.path))
             })),
             stale: session.is_some_and(|session| session.stale),
-            dirty: session.is_some_and(Session::dirty),
-            undo: session.is_some_and(|session| !session.undo.is_empty()),
-            redo: session.is_some_and(|session| !session.redo.is_empty()),
+            conflict: state.commit_failed || session.is_some_and(|session|
+                session.dirty() || source_conflict(self.animation.as_deref(), session)),
+            dirty: model.is_some_and(|session| session.dirty()),
+            undo: model.is_some_and(|session| session.cursor > 0),
+            redo: model.is_some_and(|session| session.cursor < session.history.len()),
         })
     }
 
@@ -137,9 +151,13 @@ impl WeightCommands<'_> {
         if !is_weight_command(action) || self.status()?.reason(action).is_some() {
             return None;
         }
+        let session = self.session()?;
+        let (source, owner) = session.asset_source()?;
         Some(RequestWeightCommand {
             action,
-            key: self.session()?.key.clone(),
+            key: session.key.clone(),
+            owner,
+            source: Arc::downgrade(source),
         })
     }
 }
@@ -151,6 +169,7 @@ pub(super) fn receive(
     gate: Gate,
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
+    mut animation: Option<ResMut<AnimationEditorState>>,
 ) {
     let Some(request) = requests.read().last() else {
         return;
@@ -168,40 +187,24 @@ pub(super) fn receive(
     }
     let Some(session) = state
         .session
-        .as_mut()
-        .filter(|session| session.key == request.key && !session.stale)
+        .as_ref()
+        .filter(|session| session.key == request.key && !session.stale
+            && !session.dirty() && session.asset_source().is_some_and(|(source, owner)|
+                owner == request.owner && Arc::as_ptr(source) == request.source.as_ptr())
+            && target.projection_ready(session) && !source_conflict(animation.as_deref(), session))
     else {
         return;
     };
-    match request.action {
-        EditorAction::Save => {
-            if let Err(error) = begin_save(&mut state) {
-                state.notice = error;
-            }
-        }
-        EditorAction::Undo | EditorAction::Redo => {
-            let undo = request.action == EditorAction::Undo;
-            let entry = if undo {
-                session.undo.back()
-            } else {
-                session.redo.last()
-            }
-            .cloned();
-            if let Some(entry) = entry {
-                let old_skin = session.doc.surface(session.surface).skin.index;
-                session.surface = entry.surface;
-                if session.doc.surface(session.surface).skin.index != old_skin {
-                    session.joint = 0;
-                }
-                let (weights, reason) = if undo {
-                    (entry.before.clone(), Reason::Undo(entry))
-                } else {
-                    (entry.after.clone(), Reason::Redo(entry))
-                };
-                queue(&mut state, Operation::History(weights), reason);
-            }
-        }
+    let action = match request.action {
+        EditorAction::Save => ModelDocumentAction::Save,
+        EditorAction::Undo => ModelDocumentAction::Undo,
+        EditorAction::Redo => ModelDocumentAction::Redo,
         _ => return,
-    }
+    };
+    let Some(animation) = animation.as_deref_mut() else { return; };
+    let Some((source, owner)) = session.asset_source() else { return; };
+    if let Err(error) = animation.queue_model_document_action(&session.key.root.join(&session.key.path),
+        source, owner, action)
+    { state.notice = error; }
     state.bump();
 }

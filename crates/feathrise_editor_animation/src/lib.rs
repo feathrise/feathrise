@@ -21,6 +21,8 @@ mod drive;
 mod editing;
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod publication_tests;
 mod pose;
 mod presentation;
 mod preview;

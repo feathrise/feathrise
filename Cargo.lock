@@ -3397,12 +3397,15 @@ dependencies = [
 name = "feathrise_editor_animation_model"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bevy",
  "feathrise_editor_assets",
  "feathrise_editor_core",
  "feathrise_editor_documents_model",
  "feathrise_scene_content",
+ "meshopt",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

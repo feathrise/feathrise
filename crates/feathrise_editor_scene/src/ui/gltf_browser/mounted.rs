@@ -46,6 +46,14 @@ impl MountedFile {
         Ok(Self::new(path.to_owned(), index))
     }
 
+    /// 主场景和 SDK 使用同一个默认场景，外部文件仍由 `from_bytes` 固定加载 Scene0。
+    pub(crate) fn from_scene_bytes(path: &Path, bytes: &[u8]) -> Result<Arc<Self>, String> {
+        let glb = bevy::gltf::gltf::binary::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
+        let mut index = content::decode(&glb.json, &AtomicBool::new(false))?;
+        index.use_default_scene()?;
+        Ok(Self::scene(path.to_owned(), Arc::new(index)))
+    }
+
     pub(super) fn new(path: PathBuf, index: Arc<Index>) -> Arc<Self> {
         let mut file = Self { path, index, meshes: Vec::new(), by_node: HashMap::new(), by_path: HashMap::new() };
         // 摆放运行时只实例化 Scene0。其他场景和未挂接资源仍可浏览，不能冒充这个实例的水面或源网格。
@@ -87,6 +95,11 @@ impl MountedFile {
             });
         }
         Arc::new(file)
+    }
+
+    /// 主场景按摆放 ID 和共享目录寻址；外部实例与水绑定才需要逐网格的名称路径缓存。
+    pub(super) fn scene(path: PathBuf, index: Arc<Index>) -> Arc<Self> {
+        Arc::new(Self { path, index, meshes: Vec::new(), by_node: HashMap::new(), by_path: HashMap::new() })
     }
 
     pub(super) fn binding(&self, raw: usize) -> Option<&CachedGltfMesh> {

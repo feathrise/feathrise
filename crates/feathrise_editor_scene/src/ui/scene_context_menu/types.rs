@@ -94,6 +94,7 @@ pub enum SceneMenuAction {
     RevealGlb,
     NewSceneAnimation,
     NewCinematic,
+    EditSourceGlb,
     EditSourceGlbAnimation,
     NewSourceGlbAnimation,
     NewPlacementFolder,
@@ -125,7 +126,7 @@ pub enum SceneMenuAction {
 }
 
 impl SceneMenuAction {
-    pub(super) const ALL: [Self; 38] = [
+    pub(super) const ALL: [Self; 39] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -143,6 +144,7 @@ impl SceneMenuAction {
         Self::NewRectLight,
         Self::NewWindZone,
         Self::NewBoundary,
+        Self::EditSourceGlb,
         Self::EditSourceGlbAnimation,
         Self::NewPlacementFolder,
         Self::NewEmptyGlb,
@@ -189,6 +191,10 @@ impl SceneMenuAction {
 
     pub(crate) fn is_source_animation(self) -> bool {
         matches!(self, Self::EditSourceGlbAnimation | Self::NewSourceGlbAnimation)
+    }
+
+    pub(crate) fn is_source_glb_open(self) -> bool {
+        self == Self::EditSourceGlb || self.is_source_animation()
     }
 
     pub(crate) fn is_glb_shape(self) -> bool {
@@ -265,6 +271,7 @@ impl SceneMenuAction {
             Self::NewRectLight => "矩形面光源",
             Self::NewWindZone => crate::authoring::wind_zones::LABEL,
             Self::NewBoundary => "空气墙",
+            Self::EditSourceGlb => "编辑源 GLB",
             Self::EditSourceGlbAnimation => "编辑源 GLB 动画",
             Self::NewSourceGlbAnimation if creation => "动画",
             Self::NewSourceGlbAnimation => "在源 GLB 新建动画",
@@ -413,7 +420,7 @@ impl SceneObjectTarget {
                     if session.draft.as_ref().and_then(|draft| draft.placements.placements.get(index))
                         .is_some_and(|record| record.asset_target.is_scene0()));
         }
-        if action.is_source_animation() {
+        if action.is_source_glb_open() {
             return self.supports(action) && self.source_animation_path(session).is_some();
         }
         if action == SceneMenuAction::RevealGlb {
@@ -474,7 +481,7 @@ impl SceneObjectTarget {
         }
         if let SceneObjectKey::SourceGlbData { file, .. } = &self.key {
             return matches!(action, SceneMenuAction::Focus | SceneMenuAction::RevealGlb)
-                || action.is_source_animation() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
+                || action.is_source_glb_open() && file.source_mesh().is_some_and(|mesh| mesh.valid && mesh.node_index.is_some());
         }
         if matches!(self.key, SceneObjectKey::MainFileAnimation(_)) { return false; }
         if let Some(shape) = action.light_shape() {
@@ -527,7 +534,7 @@ impl SceneObjectTarget {
         if action == SceneMenuAction::NewSceneAnimation {
             return false;
         }
-        if action.is_source_animation() {
+        if action.is_source_glb_open() {
             return matches!(&self.key, SceneObjectKey::Placement { mesh, .. }
                 if mesh.as_ref().is_none_or(|mesh| mesh.valid && mesh.node_index.is_some()))
                 || (action == SceneMenuAction::EditSourceGlbAnimation
@@ -589,7 +596,7 @@ impl SceneObjectTarget {
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::MainSceneAnimation(_) | SceneObjectKey::Boundary { .. }) => !self.locked,
                 SceneMenuAction::NewSourceFolder | SceneMenuAction::DeleteSourceFolder => !self.locked && !self.hidden,
                 SceneMenuAction::Delete if matches!(self.key, SceneObjectKey::PlacementFolder { empty: true }) => true,
-                SceneMenuAction::EditSourceGlbAnimation | SceneMenuAction::NewSourceGlbAnimation => !self.locked,
+                SceneMenuAction::EditSourceGlb | SceneMenuAction::EditSourceGlbAnimation | SceneMenuAction::NewSourceGlbAnimation => !self.locked,
                 SceneMenuAction::EditInBlender => {
                     !self.locked && !self.hidden
                         && (self.copyable || matches!(self.key, SceneObjectKey::MainSceneGlb))

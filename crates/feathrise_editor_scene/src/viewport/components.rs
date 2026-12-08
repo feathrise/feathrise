@@ -20,5 +20,6 @@ pub(crate) struct ViewportCanvas(pub ViewportHost);
 #[derive(Component, Clone, Copy)]
 pub(crate) struct ViewportSurface(pub ViewportHost);
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, bevy::render::extract_component::ExtractComponent)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct ViewportCamera(pub ViewportHost);

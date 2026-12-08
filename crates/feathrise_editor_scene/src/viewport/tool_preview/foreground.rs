@@ -1,7 +1,7 @@
 //! 在作者相机输出中合成手柄、约束线和可见顶点。坐标仍来自原拾取相机。
 
 use crate::components::SceneEditorCamera;
-use crate::viewport::placement_move::{MoveAxis, MoveCamera, plane_corners};
+use crate::viewport::{components::{ViewportCamera, ViewportHost}, placement_move::{MoveAxis, MoveCamera, plane_corners}};
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     core_pipeline::{Core3dSystems, schedule::Core3d, tonemapping::tonemapping, upscaling::upscaling},
@@ -21,10 +21,13 @@ use feathrise_author_tools::TransformPreview;
 
 #[derive(Clone, Default, Resource, ExtractResource)]
 #[extract_app(RenderApp)]
-pub(crate) struct Foreground(Vec<[f32; 13]>);
+pub(crate) struct Foreground(Vec<[f32; 13]>, Option<ViewportHost>);
 
 impl Foreground {
-    pub(crate) fn clear(&mut self) { self.0.clear(); }
+    pub(crate) fn clear(&mut self) { self.0.clear(); self.1 = None; }
+
+    /// 本帧的画布坐标只属于一个宿主，不能叠到同时存在的另一个视口。
+    pub(crate) fn set_host(&mut self, host: ViewportHost) { self.1 = Some(host); }
 
     pub(crate) fn canvas(&mut self, size: Vec2) -> Canvas<'_> { Canvas { vertices: &mut self.0, size } }
 
@@ -196,7 +199,8 @@ pub(super) fn install(app: &mut App) {
     app.init_resource::<Foreground>();
     if app.get_sub_app(RenderApp).is_none() { return; }
     embedded_asset!(app, "foreground.wesl");
-    app.add_plugins((ExtractResourcePlugin::<Foreground>::default(), ExtractComponentPlugin::<SceneEditorCamera>::default()));
+    app.add_plugins((ExtractResourcePlugin::<Foreground>::default(), ExtractComponentPlugin::<SceneEditorCamera>::default(),
+        ExtractComponentPlugin::<ViewportCamera>::default()));
     app.add_systems(PostUpdate, enable_marker_depth);
     app.sub_app_mut(RenderApp)
         .init_resource::<SpecializedRenderPipelines<ForegroundPipeline>>()
@@ -208,7 +212,7 @@ pub(super) fn install(app: &mut App) {
 
 fn enable_marker_depth(mut cameras: Query<
     &mut Camera3d,
-    (With<SceneEditorCamera>, Or<(Changed<Camera3d>, Added<SceneEditorCamera>)>),
+    Or<(With<SceneEditorCamera>, With<ViewportCamera>)>,
 >) {
     for mut camera in &mut cameras {
         let usages = TextureUsages::from(camera.depth_texture_usages);
@@ -283,7 +287,8 @@ fn prepare(frame: Res<Foreground>, mut buffer: ResMut<ForegroundBuffer>, device:
 }
 
 fn draw(
-    view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture), With<SceneEditorCamera>>,
+    view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, Option<&ViewportCamera>), Or<(With<SceneEditorCamera>, With<ViewportCamera>)>>,
+    frame: Res<Foreground>,
     buffer: Res<ForegroundBuffer>,
     pipeline: Res<ForegroundPipeline>,
     mut variants: ResMut<SpecializedRenderPipelines<ForegroundPipeline>>,
@@ -292,7 +297,8 @@ fn draw(
     mut context: RenderContext,
 ) {
     if buffer.0.len() == 0 { return; }
-    let (target, depth) = view.into_inner();
+    let (target, depth, owner) = view.into_inner();
+    if owner.map_or(ViewportHost::Scene, |owner| owner.0) != frame.1.unwrap_or(ViewportHost::Scene) { return; }
     let multisampled = depth.texture().sample_count() > 1;
     let key = (target.main_texture_format(), multisampled);
     let pipeline_id = variants.specialize(&cache, &pipeline, key);

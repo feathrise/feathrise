@@ -90,6 +90,10 @@ pub(super) struct Source {
     pub bytes: Arc<[u8]>,
     pub json: Value,
     pub buffers: Vec<Arc<[u8]>>,
+    /// 外链 buffer 和图片属于同一冻结版本；结构重解析不得重新读取磁盘。
+    pub external: Arc<[super::external::FrozenExternal]>,
+    // 打开时缺失的外链图片可只读查看，但不能冒充完整事务快照。
+    pub external_complete: bool,
     pub chunks: Vec<Chunk>,
     pub original_clips: Vec<Clip>,
     pub morph_nodes: Vec<Option<super::morph::MorphNode>>,

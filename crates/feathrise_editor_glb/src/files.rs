@@ -151,24 +151,6 @@ pub(crate) fn snapshot(
     })
 }
 
-pub(crate) fn freeze_bytes(
-    root: &Path,
-    relative: &str,
-    cancel: &AtomicBool,
-) -> Result<(FrozenAsset, Vec<u8>), String> {
-    let path = checked_asset(root, relative)?;
-    let mut bytes = Vec::new();
-    let sha256 = hash_and_copy(&path, &mut bytes, cancel)?;
-    Ok((
-        FrozenAsset {
-            relative: relative.to_owned(),
-            path,
-            sha256,
-        },
-        bytes,
-    ))
-}
-
 pub(crate) fn check_frozen(
     root: &Path,
     frozen: &FrozenAsset,

@@ -17,6 +17,7 @@ use crate::authoring::{EditorAuthoringSession, is_builtin_mesh}; // 当前草稿
 use crate::resources::SceneEditorState; // 关闭F12时选择表现必须完整隐藏。
 use crate::types::EditorTool; // 编辑模式继续使用场景树正式网格选择。
 use crate::ui::gltf_browser::{EditorGltfBrowserState, EditorGltfMeshSelection}; // Outliner公开完整稳定网格选择。
+use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
 
 mod systems; // 活动根选择、固定预算层级解析、覆盖实体同步与相机定位。
 mod ui; // 中央视口左上角第二枚紧凑身份徽标。
@@ -27,6 +28,16 @@ pub(crate) use systems::{
 }; // 插件在Cursor与Presentation阶段分别注册解析、表现和范围框。
 pub(crate) use ui::setup_selected_placement_badge; // ViewportNode出现时只创建一次固定徽标实体。
 pub(crate) use systems::resolve_active_root;
+
+/// 原始图元可能被公共表面投影放入恒等组；标记和真实父级必须同时指向同一源节点。
+pub(crate) fn primitive_source_node(
+    parent: Entity, groups: &Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+) -> Option<Entity> {
+    match groups.get(parent) {
+        Ok((group, parent)) => (parent?.parent() == group.node).then_some(group.node),
+        Err(_) => Some(parent),
+    }
+}
 
 const FOCUS_PADDING_SCALE: f32 = 1.25; // 三维物体定位后四周保留空间关系。
 const FOCUS_PADDING_METERS: f32 = 2.0; // 小道具也至少保留两米观察边距。
@@ -106,6 +117,7 @@ pub(super) struct PlacementMeshLookup {
     pub(super) pending_path: Option<PendingPlacementCandidatePath>, // 同名primitive父链逐段恢复。
     pub(super) matches: Vec<Entity>,                    // 完成前只写私有草稿，不发布半套覆盖。
     pub(super) matched_object_node: Option<Entity>,     // 同路径不同对象视为运行时歧义。
+    pub(super) presentation_overflow: bool,            // 视觉覆盖超预算不阻止继续核验精确节点。
     pub(super) visited: HashSet<Entity>,                // 记实际访问过的实体，防止异常关系重复绕行。
 }
 
@@ -129,6 +141,7 @@ impl PlacementMeshLookup {
             pending_path: None,        // 尚未遇到同名primitive。
             matches: Vec::new(),       // 全部完成前不发布源实体。
             matched_object_node: None, // 第一项完整匹配后再冻结对象身份。
+            presentation_overflow: false,
             visited: HashSet::from([root]), // 发现重新指向根的关系也会跳过。
         }
     }
@@ -177,6 +190,8 @@ pub(crate) struct SelectedPlacementViewportState {
     pub(super) source_is_author_preview: bool, // 文案明确区分未保存实例。
     pub(super) lookup: Option<PlacementMeshLookup>, // 每帧只推进固定层级操作数。
     pub(super) source_entities: Vec<Entity>, // 最多64个完整匹配primitive。
+    pub(super) exact_object_node: Option<Entity>, // 完整扫描确认的唯一源节点，独立于视觉覆盖预算。
+    pub(super) exact_node_witness: Option<Entity>, // 同节点一个已验证图元，用于复核实际父子关系。
     pub(super) resolution: PlacementMeshResolution, // 徽标和定位请求共享同一完成结论。
     pub(super) frame: Option<PlacementSelectionFrame>, // 铜金框和双击定位读取同一联合范围。
     pub(super) outline_active: bool, // 公共描边接管时，暂停旧网格的范围提示。
@@ -185,16 +200,44 @@ pub(crate) struct SelectedPlacementViewportState {
 }
 
 impl SelectedPlacementViewportState {
+    /// 多图元摆放用任一已解析的真实图元见证根身份；完整图元清单由后续分帧认领。
+    pub(crate) fn direct_mesh_witness(&self, scene: &SceneId, id: &str) -> Option<(Entity, Entity)> {
+        let identity = self.resolved_identity.as_ref()?;
+        if self.previewing || !identity.whole_instance || &identity.scene_id != scene
+            || identity.placement_id != id || self.resolution != PlacementMeshResolution::Ready
+        { return None; }
+        Some((self.root_entity?, *self.source_entities.first()?))
+    }
+
+    /// 完整解析的直接图元属于唯一活动摆放根；调用方还须核对实体标记及来源版本。
+    pub(crate) fn exact_direct_primitive(&self, scene: &SceneId, id: &str) -> Option<(Entity, Entity)> {
+        if self.source_entities.len() != 1 { return None; }
+        self.direct_mesh_witness(scene, id)
+    }
+
     pub(crate) fn exact_primitive(&self, scene: &SceneId, selection: &EditorGltfMeshSelection) -> Option<Entity> {
         let identity = self.resolved_identity.as_ref()?;
-        if self.previewing || self.resolution != PlacementMeshResolution::Ready
+        if self.previewing
             || identity.whole_instance || &identity.scene_id != scene
             || identity.placement_id != selection.placement_id
             || identity.node_path != selection.node_path || identity.mesh_name != selection.mesh_name
         {
             return None;
         }
-        self.source_entities.first().copied()
+        self.exact_object_node?;
+        self.exact_node_witness
+    }
+
+    /// 节点票据与高亮分离；调用方仍需核对见证图元父节点和节点索引。
+    pub(crate) fn exact_node(&self, scene: &SceneId, selection: &EditorGltfMeshSelection) -> Option<Entity> {
+        self.exact_primitive(scene, selection)?;
+        self.exact_object_node
+    }
+
+    /// 与精确图元属于同一已采用实例的根，供草稿版本核对复用。
+    pub(crate) fn exact_root(&self, scene: &SceneId, selection: &EditorGltfMeshSelection) -> Option<Entity> {
+        self.exact_primitive(scene, selection)?;
+        self.root_entity
     }
 
     /// 场景轨迹使用已有全实例范围，临时悬停和子网格都不能定义碰撞。
@@ -238,6 +281,8 @@ impl SelectedPlacementViewportState {
         self.source_is_author_preview = false; // 新根采用前不冒充作者预览。
         self.lookup = None; // 丢弃轻量跨帧游标，不发布其中半成品。
         self.source_entities.clear(); // 表现系统不再读取上一组网格。
+        self.exact_object_node = None;
+        self.exact_node_witness = None; // 选择或实例换代不得继承旧节点票据。
         self.resolution = resolution; // 徽标立即显示当前明确阶段。
         self.frame = None; // Gizmo与相机不得继续读取旧范围。
         self.outline_active = false;
@@ -382,6 +427,37 @@ pub(super) fn placement_focus_extent(frame: PlacementSelectionFrame) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*; // 双击与仿射边界纯逻辑无需启动渲染器。
+
+    #[test]
+    fn direct_primitive_ticket_rejects_stale_or_ambiguous_selection() {
+        let scene = SceneId::parse("TEST").unwrap();
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let primitive = world.spawn_empty().id();
+        let other = world.spawn_empty().id();
+        let identity = SelectedPlacementMeshIdentity {
+            scene_id: scene.clone(), placement_id: "main".into(), whole_instance: true,
+            node_path: vec![], mesh_name: String::new(),
+        };
+        let mut state = SelectedPlacementViewportState {
+            resolved_identity: Some(identity), root_entity: Some(root), source_entities: vec![primitive],
+            resolution: PlacementMeshResolution::Ready, ..default()
+        };
+        assert_eq!(state.exact_direct_primitive(&scene, "main"), Some((root, primitive)));
+        assert_eq!(state.exact_direct_primitive(&scene, "other"), None);
+        assert_eq!(state.exact_direct_primitive(&SceneId::parse("OTHER").unwrap(), "main"), None);
+        state.previewing = true;
+        assert_eq!(state.exact_direct_primitive(&scene, "main"), None);
+        state.previewing = false;
+        state.source_entities.push(other);
+        assert_eq!(state.exact_direct_primitive(&scene, "main"), None);
+        assert_eq!(state.direct_mesh_witness(&scene, "main"), Some((root, primitive)));
+        assert_eq!(state.direct_mesh_witness(&scene, "other"), None);
+        state.source_entities.pop();
+        state.resolution = PlacementMeshResolution::Resolving;
+        assert_eq!(state.exact_direct_primitive(&scene, "main"), None);
+        assert_eq!(state.direct_mesh_witness(&scene, "main"), None);
+    }
 
     fn selection(placement_id: &str, mesh_name: &str) -> EditorGltfMeshSelection {
         EditorGltfMeshSelection {

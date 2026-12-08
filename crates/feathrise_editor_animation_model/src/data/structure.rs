@@ -3,7 +3,7 @@
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK, float_array, index_field, read_chunks},
     types::{AnimationDocument, Chunk},
-    writer::encode_chunks,
+    writer::{AppendBuffer, encode_chunks},
 };
 use bevy::prelude::{Mat4, Quat, Transform, Vec3};
 use serde_json::{Value, json};
@@ -12,9 +12,10 @@ use std::{collections::HashSet, sync::Arc};
 #[cfg(test)]
 mod tests;
 mod mesh;
+mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
 mod transfer;
-pub use mesh::MeshGeometry;
+pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlbParent {
@@ -45,6 +46,9 @@ pub struct GlbStructure {
     json: Value,
     chunks: Vec<Chunk>,
     binary: Arc<[u8]>,
+    // 外链缓冲来自文档快照；未提供快照时只允许做不读取对应数据的结构核对。
+    buffers: Vec<Option<Arc<[u8]>>>,
+    external: Arc<[super::external::FrozenExternal]>,
 }
 
 impl AnimationDocument {
@@ -54,13 +58,49 @@ impl AnimationDocument {
         self.structure_disk.as_ref().unwrap_or(&self.source.bytes)
     }
 
+    /// 共用建模器在后台读取与结构写入同一份完整草稿，保留尚未保存的动画和材质。
+    pub fn inspect_structure<T>(
+        &self,
+        inspect: impl FnOnce(&GlbStructure) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let encoded = self.encode()?;
+        let current = self.from_frozen_bytes(encoded)?;
+        let structure = GlbStructure::from_document(&current)?;
+        inspect(&structure)
+    }
     /// 在后台编辑当前完整草稿。编码前合入未保存的动画和材质，节点和资源身份继续沿用结构操作的下标。
     pub fn edit_structure(&self, edit: impl FnOnce(&mut GlbStructure) -> Result<(), String>) -> Result<Self, String> {
-        let mut structure = GlbStructure::from_bytes(&self.encode()?)?;
-        edit(&mut structure)?;
-        let mut next = self.rebase(Self::from_bytes(self.source_path(), structure.encode()?)?)?;
+        self.edit_structure_if_changed(|structure| { edit(structure)?; Ok(true) })?
+            .ok_or_else(|| "结构操作未产生文档".into())
+    }
+
+    /// 无实际变更时跳过重新编码和文档历史，避免面外缩放等手势产生空提交。
+    pub fn edit_structure_if_changed(&self, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+        self.edit_structure_checked(None, edit)
+    }
+
+    /// 原生网格和场景作者配方共存时，只在节点级追加事务验证通过后刷新作者校验。
+    pub fn edit_mesh_structure_if_changed(&self, node: usize, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+        self.edit_structure_checked(Some(node), edit)
+    }
+
+    fn edit_structure_checked(&self, mesh_node: Option<usize>, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+        let previous = self.encode()?;
+        let current = self.from_frozen_bytes(previous.clone())?;
+        let mut structure = GlbStructure::from_document(&current)?;
+        if !edit(&mut structure)? { return Ok(None); }
+        let updated = structure.encode()?;
+        let updated = if let Some(node) = mesh_node {
+            feathrise_scene_content::rebind_scene_native_geometry_hash(&previous, &updated, node)?.unwrap_or(updated)
+        } else { updated };
+        // 同时保护磁盘基线和未保存草稿，避免先改动画后绕过场景作者配方的身份校验。
+        feathrise_scene_content::verify_scene_author_geometry_preserved(self.disk_bytes(), &updated)?;
+        if self.disk_bytes().as_ref() != previous.as_slice() {
+            feathrise_scene_content::verify_scene_author_geometry_preserved(&previous, &updated)?;
+        }
+        let mut next = self.rebase(self.from_frozen_bytes(updated)?)?;
         next.follow_structure_disk(self);
-        Ok(next)
+        Ok(Some(next))
     }
 
     /// 历史恢复前后文档时保留现在的磁盘身份，允许在一次成功保存之后继续撤销。
@@ -90,22 +130,101 @@ impl GlbStructure {
             .iter()
             .find(|chunk| chunk.kind == BIN_CHUNK)
             .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
-        match list(&json, "buffers")? {
-            [] if binary.is_empty() => {}
-            [buffer]
-                if buffer.get("uri").is_none()
-                    && index_field(buffer, "byteLength")? <= binary.len() => {}
-            _ => return Err("编辑 GLB 结构需要单一内嵌缓冲".into()),
+        let mut capture = super::external::ExternalCapture::new(std::path::Path::new("."), None);
+        let mut buffers = Vec::new();
+        for (index, buffer) in list(&json, "buffers")?.iter().enumerate() {
+            let data = match buffer.get("uri") {
+                Some(uri) => {
+                    let uri = uri.as_str().ok_or("GLB 缓冲 URI 无效")?;
+                    if uri.starts_with("data:") {
+                        Some(super::reader::read_external_buffer(&mut capture, uri)?)
+                    } else { None }
+                }
+                None if index == 0 => Some(binary.clone()),
+                None => return Err("只有第一个 GLB 缓冲可以使用内嵌 BIN".into()),
+            };
+            if data.as_ref().is_some_and(|data| index_field(buffer, "byteLength").is_ok_and(|len| len > data.len())) {
+                return Err("GLB 缓冲数据短于声明长度".into());
+            }
+            index_field(buffer, "byteLength")?;
+            buffers.push(data);
         }
         Ok(Self {
             json,
             chunks,
             binary,
+            buffers,
+            external: Arc::default(),
         })
+    }
+
+    pub(super) fn from_document(document: &AnimationDocument) -> Result<Self, String> {
+        let mut structure = Self::from_bytes(&document.source.bytes)?;
+        if structure.buffers.len() != document.source.buffers.len() {
+            return Err("GLB 缓冲与冻结文档不一致".into());
+        }
+        structure.buffers = document.source.buffers.iter().cloned().map(Some).collect();
+        structure.external = document.source.external.clone();
+        Ok(structure)
+    }
+
+    /// 所有实际几何读取都通过冻结列表，内嵌 BIN 使用当前草稿中的最新版本。
+    fn buffer(&self, index: usize) -> Result<&[u8], String> {
+        let definition = object_at(&self.json, "buffers", index)?;
+        if index == 0 && definition.get("uri").is_none() { return Ok(&self.binary); }
+        self.buffers.get(index).and_then(Option::as_deref).ok_or_else(|| "GLB 外链缓冲尚未冻结".into())
+    }
+
+    fn read_buffers(&self) -> Result<Vec<Arc<[u8]>>, String> {
+        (0..list(&self.json, "buffers")?.len()).map(|index| {
+            let definition = object_at(&self.json, "buffers", index)?;
+            if index == 0 && definition.get("uri").is_none() { return Ok(self.binary.clone()); }
+            self.buffers.get(index).and_then(Clone::clone).ok_or("GLB 外链缓冲尚未冻结".into())
+        }).collect()
+    }
+
+    fn append_output(&self) -> Result<AppendBuffer, String> {
+        AppendBuffer::new(&self.json, self.binary.clone())
+    }
+
+    fn adopt_output(&mut self, mut draft: Value, output: AppendBuffer) -> Result<(), String> {
+        let old_buffers = list(&self.json, "buffers")?.len();
+        let (binary, appended) = output.finish(&mut draft)?;
+        if let Some(buffer) = appended {
+            if self.buffers.len() > old_buffers { return Err("GLB 缓冲快照数量无效".into()); }
+            self.buffers.resize(old_buffers, None);
+            self.buffers.push(Some(buffer));
+        }
+        self.json = draft;
+        self.binary = binary;
+        Ok(())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         encode_chunks(&self.chunks, &self.json, &self.binary)
+    }
+
+    /// 仅供后台临时显示：复制目标网格并去掉关节属性，原文件和共享网格完全不变。
+    /// 基础形态的其他属性、材质和形态目标仍由同一 GLB 加载器解析。
+    pub fn prepare_unskinned_preview(&mut self, node: usize) -> Result<(), String> {
+        let mesh_index = self.node(node)?.mesh.ok_or("预览节点没有网格")?;
+        let mut mesh = list(&self.json, "meshes")?.get(mesh_index).cloned().ok_or("预览网格不存在")?;
+        let primitives = mesh.get_mut("primitives").and_then(Value::as_array_mut).ok_or("预览网格没有图元")?;
+        for primitive in primitives {
+            if primitive.pointer("/extensions/KHR_draco_mesh_compression").is_some() {
+                return Err("压缩蒙皮网格暂不能生成安全的基础姿态预览".into());
+            }
+            let attributes = primitive.get_mut("attributes").and_then(Value::as_object_mut).ok_or("预览图元缺少顶点属性")?;
+            attributes.retain(|name, _| !name.starts_with("JOINTS_") && !name.starts_with("WEIGHTS_"));
+        }
+        let meshes = self.json.get_mut("meshes").and_then(Value::as_array_mut).ok_or("预览网格目录无效")?;
+        let new_index = meshes.len();
+        meshes.push(mesh);
+        let node = self.json.get_mut("nodes").and_then(Value::as_array_mut)
+            .and_then(|nodes| nodes.get_mut(node)).and_then(Value::as_object_mut).ok_or("预览节点不存在")?;
+        node.insert("mesh".into(), json!(new_index));
+        node.remove("skin");
+        Ok(())
     }
 
     pub fn scene_index(&self) -> Option<usize> {

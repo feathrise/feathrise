@@ -182,7 +182,7 @@ fn true_input_preview_keeps_draft_and_commit_writes_one_complete_history() {
         .movement
         .as_ref()
         .unwrap()
-        .preview
+        .preview.scene().unwrap()
         .clone();
     assert_ne!(candidate.asset_target, before.asset_target);
     press(&mut app, KeyCode::Enter);
@@ -261,7 +261,7 @@ fn alt_tab_cancels_mesh_gestures_and_keeps_edit_selection() {
         let state = app.world().resource::<MeshEditState>();
         assert!(state.moving());
         if let Some(movement) = &state.movement {
-            assert_ne!(movement.preview.asset_target, before.asset_target);
+            assert_ne!(movement.preview.scene().unwrap().asset_target, before.asset_target);
         }
 
         // 失焦会释放 Bevy 缓存的按键，失焦同帧的确认和鼠标松手仍不能采用手势。
@@ -611,6 +611,47 @@ fn configured_save_discards_only_unconfirmed_preview_and_uses_existing_save_requ
 }
 
 #[test]
+fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
+    use std::sync::Arc;
+    use crate::{authoring::source_glbs::{SourceGlbEdits, SourceGlbTarget},
+        ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget}};
+    use super::native_source::{NativeOrigin, NativeSource};
+    let (mut app, root, node) = app();
+    enter(&mut app, node);
+    request(&mut app, MeshEditAction::Move);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().moving());
+    let scene_id = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+    let origin = NativeOrigin::Scene {
+        object: SceneObjectTarget { scene_id, revision: 1,
+            key: SceneObjectKey::Placement { index: 0, id: "source".into(), mesh: None },
+            name: "源模型".into(), hidden: false, locked: false, copyable: true },
+        source: SourceGlbTarget { path: "gltf/source.glb".into(), node: None, world: Mat4::IDENTITY },
+        edits: SourceGlbEdits::default(), hash: "frozen".into(),
+    };
+    let source = Arc::new(NativeSource { node: 0, mesh: 0, world: Mat4::IDENTITY,
+        origin: origin.clone(), primitives: Arc::new(Vec::new()) });
+    let preview = MeshDraft::Native { source: source.clone(), positions: None, transforms: None,
+        scene_edits: None, topology: None, scene_topology_edits: None };
+    {
+        let mut state = app.world_mut().resource_mut::<MeshEditState>();
+        let movement = state.movement.as_mut().unwrap();
+        movement.before = preview.clone();
+        movement.preview = preview;
+        state.target = Some(EditTarget::Native(NativeTarget { origin, root, node: 0, entity: root,
+            world: Mat4::IDENTITY, source: Some(source), author: None, pending_commit: None, pending_selection: None }));
+    }
+    let before = current(&app).clone();
+    press(&mut app, KeyCode::ControlLeft);
+    press(&mut app, KeyCode::KeyS);
+    app.update(); // 不存在对应的场景源节点画面，保存键必须交回原系统。
+    assert!(!app.world().resource::<MeshEditState>().active());
+    assert!(!app.world().resource::<SceneEditorState>().save_requested);
+    assert!(app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::KeyS));
+    assert_eq!(current(&app), &before);
+}
+
+#[test]
 fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_pointer() {
     let (mut app, _, node) = app();
     enter(&mut app, node);
@@ -636,7 +677,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview.clone(),
+            .preview.scene().unwrap().clone(),
         before
     );
     app.world_mut()
@@ -649,7 +690,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview.clone(),
+            .preview.scene().unwrap().clone(),
         before
     );
     fixture::step(&mut app, node, Vec2::new(0.03, 0.01));
@@ -659,7 +700,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
         .movement
         .as_ref()
         .unwrap()
-        .preview
+        .preview.scene().unwrap()
         .clone();
     assert_ne!(preview, before);
     app.world_mut()
@@ -672,7 +713,7 @@ fn toolbar_confirm_uses_last_viewport_preview_and_toolbar_move_binds_first_real_
             .movement
             .as_ref()
             .unwrap()
-            .preview.clone(),
+            .preview.scene().unwrap().clone(),
         preview
     );
     request(&mut app, MeshEditAction::Confirm);

@@ -12,5 +12,6 @@ pub mod request;
 pub mod resources;
 pub mod retarget;
 pub mod skeleton;
+pub mod surface;
 pub mod types;
 pub mod view_math;

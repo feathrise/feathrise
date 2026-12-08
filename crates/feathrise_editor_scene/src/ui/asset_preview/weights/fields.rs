@@ -62,9 +62,8 @@ fn field_slot(field: Field) -> impl Scene {
 
 fn matches_context(target: &Target, sidebar: &SceneEditorSidebarState, session: &Session) -> bool {
     sidebar.right == EditorRightSidebarTab::Weights
-        && target.preview.render_visible
-        && target.preview.external_preview.is_none()
-        && target.preview.selected_path.as_deref() == Some(session.key.path.as_str())
+        && target.visible(session)
+        && target.projection_ready(session)
         && target.matches(&session.key)
         && !session.stale
 }
@@ -156,7 +155,8 @@ pub(super) fn input(
     mut state: ResMut<WeightEditor>,
     animation: Option<Res<AnimationEditorState>>,
 ) {
-    if animation.as_ref().is_some_and(|animation| animation.weight_motion_active()) {
+    if state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
+        && animation.as_ref().is_some_and(|animation| animation.weight_motion_active()) {
         commits.clear();
         return;
     }
@@ -212,7 +212,8 @@ pub(super) fn sync(
     scrub: Option<Res<ActiveNumericInputScrub>>,
     mut values: MessageWriter<NumericInputSetValue>,
 ) {
-    let moving = animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
+    let moving = state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
+        && animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
     let context = state.session.as_ref().filter(|session| {
         editor.open && !moving && matches_context(&target, &sidebar, session)
     });

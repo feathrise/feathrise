@@ -6,6 +6,28 @@ use std::path::Path;
 
 const UNKNOWN_CHUNK: u32 = 0x0ab1_23cd;
 
+#[test]
+fn unskinned_preview_keeps_shared_mesh_and_morph_data() {
+    let mut glb = fixture(&json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0,1]}],
+        "nodes":[{"mesh":0,"skin":0},{"mesh":0,"skin":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2,"_CUSTOM":3},
+            "targets":[{"POSITION":4}],"material":0}]}]
+    }), &[]);
+    let original = glb.encode().unwrap();
+    glb.prepare_unskinned_preview(0).unwrap();
+    let temp = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    assert_eq!(temp.json["nodes"][0]["mesh"], 1);
+    assert!(temp.json["nodes"][0].get("skin").is_none());
+    assert_eq!(temp.json["nodes"][1]["mesh"], 0);
+    assert_eq!(temp.json["nodes"][1]["skin"], 0);
+    let attributes = &temp.json["meshes"][1]["primitives"][0]["attributes"];
+    assert!(attributes.get("JOINTS_0").is_none() && attributes.get("WEIGHTS_0").is_none());
+    assert_eq!(attributes["_CUSTOM"], 3);
+    assert_eq!(temp.json["meshes"][1]["primitives"][0]["targets"][0]["POSITION"], 4);
+    assert_eq!(GlbStructure::from_bytes(&original).unwrap().json["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"], 1);
+}
+
 fn fixture(json: &Value, binary: &[u8]) -> GlbStructure {
     let chunks = [
         Chunk {
@@ -230,6 +252,40 @@ fn transfer_remaps_shared_mesh_material_and_animation_and_keeps_other_indices() 
     let channel = &saved.clips[1].channels[0];
     assert_eq!(channel.node, new_node.index);
     assert_eq!(channel.keys[1].value, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn cross_file_transfer_reads_multiple_buffers_and_appends_to_uri_destination() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let mut source = animated_mesh();
+    let source_data = source.binary.clone();
+    let source_uri = format!("data:application/octet-stream;base64,{}", STANDARD.encode(&source_data));
+    source.json["buffers"] = json!([{"byteLength": 4}, {"byteLength": source_data.len(), "uri": source_uri}]);
+    for view in source.json["bufferViews"].as_array_mut().unwrap() { view["buffer"] = json!(1); }
+    source.binary = Arc::from([9, 8, 7, 6]);
+    source.buffers = vec![Some(source.binary.clone()), Some(source_data)];
+    let expected = source.primitive_geometry(1, 0).unwrap();
+
+    let mut target = animated_mesh();
+    let target_data = target.binary.clone();
+    let target_uri = format!("data:application/octet-stream;base64,{}", STANDARD.encode(&target_data));
+    target.json["buffers"] = json!([{"byteLength": target_data.len(), "uri": target_uri, "extras": {"keep": true}}]);
+    let target_buffer = target.json["buffers"][0].clone();
+    target.binary = Arc::default();
+    target.buffers = vec![Some(target_data)];
+    let inserted = source.transfer_node_to_in_space(0, &mut target, GlbParent::Scene(0),
+        Mat4::from_translation(Vec3::X)).unwrap();
+    let child = target.node(inserted).unwrap().children[0];
+    assert_eq!(target.primitive_geometry(child, 0).unwrap(), expected);
+    assert_eq!(target.json["buffers"][0], target_buffer);
+    assert_eq!(target.json["buffers"].as_array().unwrap().len(), 2);
+    let reopened = GlbStructure::from_bytes(&target.encode().unwrap()).unwrap();
+    assert_eq!(reopened.primitive_geometry(child, 0).unwrap(), expected);
+    assert_eq!(reopened.json["buffers"][0], target_buffer);
+    let doc = AnimationDocument::from_glb_bytes(Path::new("target.glb"), reopened.encode().unwrap()).unwrap();
+    assert_eq!(doc.clips.len(), 2);
+    assert_eq!(doc.clips[1].channels[0].node, child);
 }
 
 #[test]

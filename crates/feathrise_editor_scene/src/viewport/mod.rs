@@ -72,7 +72,7 @@ pub(crate) use content_selection::{
 pub(crate) use orientation_axis::install as install_orientation_axis;
 pub(crate) use placement_selection::{
     SelectedPlacementViewportState, draw_selected_placement_highlight_frame,
-    resolve_selected_placement_mesh, setup_selected_placement_badge,
+    primitive_source_node, resolve_selected_placement_mesh, setup_selected_placement_badge,
     sync_selected_placement_viewport,
 };
 pub(crate) use portal_labels::sync_editor_portal_labels; // PostUpdate以最终编辑相机姿态呈现传送文字。

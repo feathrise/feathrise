@@ -1,7 +1,7 @@
 //! 冻结世界点、边和面的包围盒，缩小每次点击、悬停和框选的准确判断范围。
 
 use crate::viewport::placement_move::MoveCamera;
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
@@ -16,6 +16,27 @@ impl Bounds {
 
     pub(super) fn include(self, point: Vec3) -> Self {
         Self { min: self.min.min(point), max: self.max.max(point) }
+    }
+
+    fn intersects_ray(self, origin: DVec3, direction: DVec3, mut far: f64) -> bool {
+        let mut near: f64 = 0.0;
+        for axis in 0..3 {
+            // 顶点和包围盒来自相同的世界坐标，容忍投影往返产生的浮点舍入。
+            let pad = f64::from(self.min[axis].abs().max(self.max[axis].abs()).max(1.0))
+                * f64::from(f32::EPSILON) * 2.0;
+            let min = f64::from(self.min[axis]) - pad;
+            let max = f64::from(self.max[axis]) + pad;
+            if direction[axis] == 0.0 {
+                if origin[axis] < min || origin[axis] > max { return false; }
+                continue;
+            }
+            let a = (min - origin[axis]) / direction[axis];
+            let b = (max - origin[axis]) / direction[axis];
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+            if near > far { return false; }
+        }
+        true
     }
 
     fn intersects(self, camera: MoveCamera, min: Vec2, max: Vec2) -> bool {
@@ -104,6 +125,23 @@ impl ScreenIndex {
 
     pub(super) fn visit(&self, camera: MoveCamera, min: Vec2, max: Vec2, mut found: impl FnMut(usize)) {
         self.visit_node(0, camera, min, max, &mut found);
+    }
+
+    /// 同一冻结包围盒同时服务屏幕候选和三角遮挡，不为 GLB 再维护一棵索引。
+    pub(super) fn visit_ray(&self, origin: DVec3, direction: DVec3, far: f64, mut found: impl FnMut(usize)) {
+        self.visit_ray_node(0, origin, direction, far, &mut found);
+    }
+
+    fn visit_ray_node(&self, index: usize, origin: DVec3, direction: DVec3, far: f64, found: &mut impl FnMut(usize)) {
+        let node = &self.nodes[index];
+        if !node.bounds.intersects_ray(origin, direction, far) { return; }
+        match &node.kind {
+            NodeKind::Leaf(range) => self.order[range.clone()].iter().copied().for_each(found),
+            NodeKind::Branch([a, b]) => {
+                self.visit_ray_node(*a, origin, direction, far, found);
+                self.visit_ray_node(*b, origin, direction, far, found);
+            }
+        }
     }
 
     fn visit_node(&self, index: usize, camera: MoveCamera, min: Vec2, max: Vec2, found: &mut impl FnMut(usize)) {

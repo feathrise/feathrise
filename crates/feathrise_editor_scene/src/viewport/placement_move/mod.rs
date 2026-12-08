@@ -34,6 +34,7 @@ pub(crate) use light::{LightHandle, validation::validation_drag_points};
 pub(crate) use animation::{validation_animation_drag_active, validation_animation_drag_points};
 pub(crate) use render::{active_move_color, axis_colors, handle_color, transform_axis_color, visible_axes};
 pub(crate) use resources::PlacementMoveState;
+pub(crate) use source_node::SourceNodeLookup;
 pub(crate) use rotation::{pick_rotation, rotation_ring, rotation_yaw};
 pub(crate) use types::{MoveAxis, MoveHandle, TransformHandles};
 pub(crate) use scale::{pick_scale, group_scale_factor, scale_drag_factor};

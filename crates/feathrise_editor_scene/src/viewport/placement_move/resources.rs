@@ -12,6 +12,7 @@ pub(crate) struct PlacementMoveState {
     pub(super) hover: Option<MoveHandle>,
     pub(super) owns_mouse: bool,
     pub(super) source_drag: Option<super::source_node::SourceNodeDrag>,
+    pub(super) source_pending: Option<super::source_node::SourceNodeDrag>,
     pub(super) source_display: Option<super::source_node::SourceNodeDisplay>,
     pub(super) wall: super::wall::WallMoveState,
 }
@@ -52,7 +53,7 @@ impl PlacementMoveState {
 
     pub(crate) fn exit_pending(&self) -> bool {
         self.group.is_some() || self.group_task.is_some() || self.drag.is_some() || self.pending_building.is_some()
-            || self.source_drag.is_some() || self.wall.dragging()
+            || self.source_drag.is_some() || self.source_pending.is_some() || self.wall.dragging()
     }
 
     pub(crate) fn grid_reference(&self, control: bool) -> Option<(Vec3, Vec3, feathrise_editor_core::EditorTranslationSnap)> {
@@ -76,7 +77,7 @@ impl PlacementMoveState {
     }
 
     pub(crate) fn owns_source_node(&self, entity: Entity) -> bool {
-        self.source_drag.as_ref().is_some_and(|drag| drag.entity() == entity)
+        self.source_drag.as_ref().or(self.source_pending.as_ref()).is_some_and(|drag| drag.entity() == entity)
     }
 
     /// 静水Y轴沿用移动工具的统一捕获门，最终release与和弦仍由同一静默帧归还。

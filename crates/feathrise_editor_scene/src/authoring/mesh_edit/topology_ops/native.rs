@@ -1,0 +1,663 @@
+//! 原生图元适配共同细分算法；几何连接与每个原三角的属性角分别保存。
+
+use super::{
+    bevel::bevel_work,
+    cuts::knife_work,
+    inset::inset_work,
+    loop_cut::loop_cut_work,
+    mesh::{MeshWork, positive_amount, triangulate},
+    subdivide::{Subdivided, SubdivisionOptions, subdivide_work},
+};
+use crate::authoring::mesh_edit::{
+    geometry::{WorldMesh, native_world_mesh}, selection::MeshSelection, types::MeshElementKind,
+};
+use bevy::{math::{DMat4, DVec3}, prelude::*};
+use feathrise_editor_animation_model::data::{BevelCorner, PrimitiveVertexSource, VertexSource};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
+
+#[derive(Clone)]
+pub(in super::super) struct NativePrimitiveTopology {
+    pub vertices: Vec<VertexSource>,
+    pub positions: Vec<Vec3>,
+    pub indices: Vec<u32>,
+}
+
+pub(in super::super) struct NativeSubdivision {
+    pub primitives: Arc<Vec<NativePrimitiveTopology>>,
+    pub mesh: Arc<WorldMesh>,
+    pub selected: MeshSelection,
+}
+
+/// 细分始终在线性局部坐标中执行；一个生成角只从其所属原图元三角插值。
+pub(in super::super) fn subdivide_native(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
+    kind: MeshElementKind, selected: &MeshSelection, options: SubdivisionOptions,
+) -> Result<NativeSubdivision, String> {
+    let work = source_work(primitives, mesh)?;
+    let Subdivided { work, parent_faces, mut selected_vertices, original_vertices } =
+        subdivide_work(work, kind, selected, options)?;
+    for vertex in original_vertices..work.points.len() { selected_vertices.insert(vertex); }
+    finish_native(primitives, mesh, world, work, parent_faces, selected_vertices, kind)
+}
+
+/// 切割平面先由世界空间转到来源局部空间；几何及每个原面角继续复用细分的写回适配。
+pub(in super::super) fn knife_native(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
+    origin_world: Vec3, normal_world: Vec3,
+) -> Result<Option<NativeSubdivision>, String> {
+    if !world.is_finite() || !origin_world.is_finite() || !normal_world.is_finite() {
+        return Err("切割平面或节点变换无效".into());
+    }
+    let inverse = world.inverse();
+    if !inverse.is_finite() { return Err("网格节点变换不可逆".into()); }
+    let origin = inverse.transform_point3(origin_world).as_dvec3();
+    let normal = (Mat3::from_mat4(world).transpose() * normal_world).try_normalize()
+        .ok_or("切割平面或节点变换无效")?.as_dvec3();
+    let Some((work, parent_faces)) = knife_work(source_work(primitives, mesh)?, origin, normal)? else {
+        return Ok(None);
+    };
+    let mut result = finish_native(primitives, mesh, world, work, parent_faces,
+        MeshSelection::default(), MeshElementKind::Face)?;
+    result.selected = result.mesh.all(MeshElementKind::Face);
+    Ok(Some(result))
+}
+
+/// 原生环切复用公共拓扑传播，结果按原三角映射图元属性和选区。
+pub(in super::super) fn loop_cut_native(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
+    kind: MeshElementKind, selected: &MeshSelection, factor: f32,
+) -> Result<Option<NativeSubdivision>, String> {
+    let Some((work, parents, selected)) = loop_cut_work(source_work(primitives, mesh)?, kind, selected, factor)? else {
+        return Ok(None);
+    };
+    finish_native(primitives, mesh, world, work, parents, selected, kind).map(Some)
+}
+
+/// 内插宽度与场景一样按世界米制计算，结果转回原生局部浮点和逐角属性来源。
+pub(in super::super) fn inset_native(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
+    kind: MeshElementKind, selected: &MeshSelection, width: f32,
+) -> Result<Option<NativeSubdivision>, String> {
+    if !world.is_finite() { return Err("网格节点变换无效".into()); }
+    let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
+    let inverse = transform.inverse();
+    if !inverse.is_finite() { return Err("网格节点变换不可逆".into()); }
+    let mut work = source_work(primitives, mesh)?;
+    for point in &mut work.points { *point = transform.transform_point3(*point); }
+    let Some((mut work, parent_faces)) = inset_work(work, kind, selected, f64::from(width))? else {
+        return Ok(None);
+    };
+    for point in &mut work.points { *point = inverse.transform_point3(*point); }
+    let mut result = finish_native(primitives, mesh, world, work, parent_faces,
+        MeshSelection::default(), MeshElementKind::Face)?;
+    result.selected = selected.clone();
+    Ok(Some(result))
+}
+
+/// GLB 和场景共用同一个世界尺度倒角；新面只适配材料及逐原图元角点来源。
+pub(in super::super) fn bevel_native(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
+    kind: MeshElementKind, selected: &MeshSelection, width: f32,
+) -> Result<Option<NativeSubdivision>, String> {
+    let width = positive_amount(width, "倒角宽度")?;
+    if width == 0.0 { return Ok(None); }
+    let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
+    let inverse = transform.inverse();
+    if !transform.is_finite() || !inverse.is_finite() { return Err("网格节点世界变换无效或不可逆".into()); }
+    let mut work = source_work(primitives, mesh)?;
+    let original_count = work.faces.len();
+    // 平移不影响倒角的世界宽度；使用线性部分避免远离原点时丢失小模型精度。
+    for point in &mut work.points { *point = transform.transform_vector3(*point); }
+    let mut work = bevel_work(work, kind, selected, width, transform.determinant() < 0.0)?;
+    for point in &mut work.points { *point = inverse.transform_vector3(*point); }
+    let caps = work.faces.split_off(original_count);
+    let cap_vertices = caps.iter().flatten().copied().collect::<HashSet<_>>();
+    let sources = mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    let mut boundary = HashMap::<usize, Vec<PrimitiveVertexSource>>::new();
+    let mut triangles = Vec::new();
+    let mut parents = Vec::new();
+    for (parent, face) in work.faces.iter().enumerate() {
+        let original = sources.get(parent).ok_or("原面身份已变化")?;
+        let triangle = original.corners.map(|corner| primitives[original.primitive].0[corner].as_dvec3());
+        for &vertex in face.iter().filter(|vertex| cap_vertices.contains(vertex)) {
+            let weights = barycentric(work.points[vertex], triangle)?;
+            let mut weights = original.corners.into_iter().zip(weights)
+                .filter(|(_, weight)| *weight > 0.0).collect::<Vec<_>>();
+            weights.sort_by_key(|(corner, _)| *corner);
+            let sum: f64 = weights.iter().map(|(_, weight)| weight).sum();
+            if !sum.is_finite() || sum <= 0.0 { return Err("倒角边界缺少有效来源".into()); }
+            for (_, weight) in &mut weights { *weight /= sum; }
+            let source = PrimitiveVertexSource { primitive: original.primitive, weights };
+            let entries = boundary.entry(vertex).or_default();
+            if !entries.contains(&source) { entries.push(source); }
+        }
+        for triangle in triangulate_native(face, &work.points)? {
+            triangles.push(triangle.to_vec());
+            parents.push(parent);
+        }
+    }
+    work.faces = triangles;
+    let (mut output, _) = topology_from_work(primitives, mesh, &work, &parents)?;
+    for cap in caps {
+        let cap_triangles = triangulate_native(&cap, &work.points)?;
+        let first = *cap_triangles.first().ok_or("倒角新面为空")?;
+        let frame = first.map(|vertex| work.points[vertex].as_vec3());
+        let material = cap.iter().find_map(|vertex| boundary.get(vertex).and_then(|sources| sources.first()))
+            .ok_or("倒角新面缺少材质来源")?.primitive;
+        let part = output.get_mut(material).ok_or("倒角材质图元已变化")?;
+        for triangle in cap_triangles {
+            let start = u32::try_from(part.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
+            let indices = [start, start.checked_add(1).ok_or("顶点索引超出 GLB 范围")?,
+                start.checked_add(2).ok_or("顶点索引超出 GLB 范围")?];
+            for (corner, vertex) in triangle.into_iter().enumerate() {
+                let origins = boundary.get(&vertex).ok_or("倒角边界缺少原三角来源")?;
+                let source = origins.iter().find(|source| source.primitive == material).unwrap_or(&origins[0]);
+                let alternatives = origins.iter().filter(|other| *other != source).cloned().collect();
+                part.positions.push(work.points[vertex].as_vec3());
+                part.vertices.push(VertexSource::Beveled(Box::new(BevelCorner {
+                    source: source.clone(), alternatives, triangle: indices, corner: corner as u8, frame,
+                })));
+            }
+            part.indices.extend_from_slice(&indices);
+        }
+    }
+    let candidate = output.iter().map(|part| (part.positions.clone(), part.indices.clone())).collect::<Vec<_>>();
+    let mesh = Arc::new(native_world_mesh(&candidate, world)?);
+    let selected = mesh.all(MeshElementKind::Face);
+    Ok(Some(NativeSubdivision { primitives: Arc::new(output), mesh, selected }))
+}
+
+/// 复用公共耳切前先按面尺度归一化，让微小模型与普通模型得到同样的三角划分。
+fn triangulate_native(face: &[usize], points: &[DVec3]) -> Result<Vec<[usize; 3]>, String> {
+    let origin = *points.get(*face.first().ok_or("倒角面为空")?).ok_or("倒角面顶点已变化")?;
+    let span = face.iter().map(|&index| (points[index] - origin).length()).fold(0.0_f64, f64::max);
+    if !span.is_finite() || span == 0.0 { return Err("倒角面退化".into()); }
+    let local = face.iter().map(|&index| (points[index] - origin) / span).collect::<Vec<_>>();
+    let indices = (0..face.len()).collect::<Vec<_>>();
+    Ok(triangulate(&indices, &local)?.into_iter().map(|triangle| triangle.map(|index| face[index])).collect())
+}
+
+fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh) -> Result<MeshWork, String> {
+    let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
+    mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    let mut points = vec![None; mesh.vertices.len()];
+    let mut offset = 0;
+    for (positions, _) in primitives {
+        for (index, position) in positions.iter().enumerate() {
+            let vertex = *source_vertices.get(offset + index).ok_or("原顶点身份已变化")?;
+            let slot = points.get_mut(vertex).ok_or("工作顶点身份已变化")?;
+            if slot.is_some_and(|previous| previous != position.as_dvec3()) {
+                return Err("接缝两侧的原坐标不一致".into());
+            }
+            *slot = Some(position.as_dvec3());
+        }
+        offset += positions.len();
+    }
+    if offset != source_vertices.len() { return Err("原图元顶点数量已变化".into()); }
+    let points = points.into_iter().collect::<Option<Vec<_>>>().ok_or("工作网格含无来源顶点")?;
+    let faces = mesh.faces().iter().map(|face| face.indices().iter().map(|&i| i as usize).collect())
+        .collect::<Vec<Vec<_>>>();
+    Ok(MeshWork { points, faces, edges: mesh.edges().to_vec(), quantized: false })
+}
+
+fn finish_native(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
+    work: MeshWork, parent_faces: Vec<usize>, selected_vertices: MeshSelection, kind: MeshElementKind,
+) -> Result<NativeSubdivision, String> {
+    let (output, work_vertex) = topology_from_work(primitives, mesh, &work, &parent_faces)?;
+    let candidate = output.iter().map(|primitive| (primitive.positions.clone(), primitive.indices.clone())).collect::<Vec<_>>();
+    let mesh = Arc::new(native_world_mesh(&candidate, world)?);
+    let mut selected_output = MeshSelection::default();
+    let mut offset = 0;
+    let mapping = mesh.source_vertices().ok_or("细分结果缺少顶点来源")?;
+    for (primitive, vertices) in output.iter().zip(&work_vertex) {
+        for (index, &vertex) in vertices.iter().enumerate() {
+            if selected_vertices.contains(vertex) { selected_output.insert(mapping[offset + index]); }
+        }
+        offset += primitive.positions.len();
+    }
+    let selected = mesh.convert_selection(MeshElementKind::Vertex, kind, &selected_output);
+    Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected })
+}
+
+/// 按原三角恢复图元顶点和属性来源；倒角在同一结果上追加新面，避免重复构建空间索引。
+fn topology_from_work(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
+    work: &MeshWork, parent_faces: &[usize],
+) -> Result<(Vec<NativePrimitiveTopology>, Vec<Vec<usize>>), String> {
+    let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
+    let source_faces = mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    let original_faces = mesh.faces().iter().map(|face| face.indices().iter().map(|&i| i as usize).collect())
+        .collect::<Vec<Vec<_>>>();
+    if work.faces.len() != parent_faces.len() { return Err("拓扑结果缺少原面身份".into()); }
+
+    // 保留所有原顶点（包括未被面引用的顶点），以免删除其附属属性与形态数据。
+    let mut output = primitives.iter().map(|(positions, _)| NativePrimitiveTopology {
+        vertices: (0..positions.len()).map(VertexSource::Original).collect(),
+        positions: positions.clone(), indices: Vec::new(),
+    }).collect::<Vec<_>>();
+    let mut work_vertex = Vec::with_capacity(primitives.len());
+    let mut base = 0;
+    for (positions, _) in primitives {
+        work_vertex.push(source_vertices[base..base + positions.len()].to_vec());
+        base += positions.len();
+    }
+    let mut cached = vec![HashMap::<(usize, Vec<usize>), u32>::new(); primitives.len()];
+    let mut cursors = vec![0; primitives.len()];
+    let mut previous_parent = None;
+    for (face, &parent) in work.faces.iter().zip(parent_faces) {
+        if face.len() != 3 { return Err("原生拓扑结果必须为三角面".into()); }
+        let original = source_faces.get(parent).ok_or("原面身份已变化")?;
+        if previous_parent != Some(parent) {
+            if previous_parent.is_some_and(|previous| parent <= previous) {
+                return Err("拓扑结果的原面顺序已变化".into());
+            }
+            previous_parent = Some(parent);
+            // 没有可编辑面积的原三角不进入工作网格，但仍按原顺序保留在结果中。
+            let source_indices = &primitives[original.primitive].1;
+            let cursor = &mut cursors[original.primitive];
+            let expected = original.corners.map(|corner| corner as u32);
+            loop {
+                let triangle = source_indices.get(*cursor..*cursor + 3).ok_or("原面索引已变化")?;
+                *cursor += 3;
+                if triangle == expected.as_slice() { break; }
+                output[original.primitive].indices.extend_from_slice(triangle);
+            }
+        }
+        let geometry = original_faces.get(parent).ok_or("原面拓扑已变化")?;
+        let triangle = original.corners.map(|corner| primitives[original.primitive].0[corner].as_dvec3());
+        for &vertex in face {
+            let index = if let Some(corner) = geometry.iter().position(|&source| source == vertex) {
+                u32::try_from(original.corners[corner]).map_err(|_| "原顶点索引超出 GLB 范围")?
+            } else {
+                let weights = barycentric(work.points[vertex], triangle)?;
+                let mut sources = original.corners.into_iter().zip(weights)
+                    .filter(|(_, weight)| *weight > 0.0).collect::<Vec<_>>();
+                sources.sort_by_key(|(index, _)| *index);
+                let sum: f64 = sources.iter().map(|(_, weight)| *weight).sum();
+                if sum <= 0.0 || !sum.is_finite() { return Err("细分顶点的属性来源无效".into()); }
+                for (_, weight) in &mut sources { *weight /= sum; }
+                let key = (vertex, sources.iter().map(|(index, _)| *index).collect::<Vec<_>>());
+                if let Some(&index) = cached[original.primitive].get(&key) { index }
+                else {
+                    let primitive = &mut output[original.primitive];
+                    let index = u32::try_from(primitive.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
+                    primitive.positions.push(work.points[vertex].as_vec3());
+                    primitive.vertices.push(if sources.len() == 1 { VertexSource::Original(sources[0].0) }
+                        else { VertexSource::Interpolated(sources) });
+                    work_vertex[original.primitive].push(vertex);
+                    cached[original.primitive].insert(key, index);
+                    index
+                }
+            };
+            output[original.primitive].indices.push(index);
+        }
+    }
+    for (primitive, (_, indices)) in primitives.iter().enumerate() {
+        output[primitive].indices.extend_from_slice(&indices[cursors[primitive]..]);
+    }
+    Ok((output, work_vertex))
+}
+
+/// 使用原三角的尺度归一化，避免微小模型被世界坐标阈值误判为退化。
+fn barycentric(point: DVec3, triangle: [DVec3; 3]) -> Result<[f64; 3], String> {
+    let [a, b, c] = triangle;
+    let scale = (b - a).length().max((c - a).length());
+    if !scale.is_finite() || scale == 0.0 { return Err("原三角退化，不能插值属性".into()); }
+    let (ab, ac, ap) = ((b - a) / scale, (c - a) / scale, (point - a) / scale);
+    let normal = ab.cross(ac);
+    let denominator = normal.length_squared();
+    if !denominator.is_finite() || denominator == 0.0 {
+        return Err("原三角退化，不能插值属性".into());
+    }
+    if ap.dot(normal).abs() > normal.length() * 1e-8 {
+        return Err("细分顶点离开原三角，不能安全插值属性".into());
+    }
+    let v = ap.cross(ac).dot(normal) / denominator;
+    let w = ab.cross(ap).dot(normal) / denominator;
+    let mut weights = [1.0 - v - w, v, w];
+    if weights.iter().any(|weight| !weight.is_finite() || *weight < -1e-8 || *weight > 1.0 + 1e-8) {
+        return Err("细分顶点超出其原三角，不能安全插值属性".into());
+    }
+    for weight in &mut weights { *weight = weight.clamp(0.0, 1.0); }
+    Ok(weights)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 内存中构造真正的多材质 GLB，六个图元共享骨骼、UV 和形态目标。
+    fn skinned_cube_glb() -> Vec<u8> {
+        skinned_glb(1.0, 6)
+    }
+
+    fn skinned_glb(scale: f32, primitive_count: usize) -> Vec<u8> {
+        let mut binary = Vec::new();
+        let points = (0..8).map(|index| Vec3::new(
+            if index & 1 == 0 { -1.0 } else { 1.0 },
+            if index & 2 == 0 { -1.0 } else { 1.0 },
+            if index & 4 == 0 { -1.0 } else { 1.0 },
+        ) * scale).collect::<Vec<_>>();
+        for values in [
+            points.iter().flat_map(|point| point.to_array()).collect::<Vec<_>>(),
+            (0..8).flat_map(|_| [0.0_f32, 1.0, 0.0]).collect(),
+            points.iter().flat_map(|point| [point.x / scale * 0.5 + 0.5, point.y / scale * 0.5 + 0.5]).collect(),
+        ] {
+            binary.extend(values.into_iter().flat_map(f32::to_le_bytes));
+        }
+        binary.extend((0..8).flat_map(|_| [0_u16, 1, 0, 0]).flat_map(u16::to_le_bytes));
+        binary.extend((0..8).flat_map(|_| [0.25_f32, 0.75, 0.0, 0.0]).flat_map(f32::to_le_bytes));
+        binary.extend(points.iter().flat_map(|point| (point * 0.1).to_array()).flat_map(f32::to_le_bytes));
+        for face in feathrise_scene_content::EDITABLE_CUBOID_FACES {
+            binary.extend([face[0], face[1], face[2], face[0], face[2], face[3]]
+                .into_iter().flat_map(|index| (index as u16).to_le_bytes()));
+        }
+        assert_eq!(binary.len(), 616);
+        let mut views = vec![
+            serde_json::json!({"buffer":0,"byteOffset":0,"byteLength":96}),
+            serde_json::json!({"buffer":0,"byteOffset":96,"byteLength":96}),
+            serde_json::json!({"buffer":0,"byteOffset":192,"byteLength":64}),
+            serde_json::json!({"buffer":0,"byteOffset":256,"byteLength":64}),
+            serde_json::json!({"buffer":0,"byteOffset":320,"byteLength":128}),
+            serde_json::json!({"buffer":0,"byteOffset":448,"byteLength":96}),
+        ];
+        let mut accessors = vec![
+            serde_json::json!({"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[-scale,-scale,-scale],"max":[scale,scale,scale]}),
+            serde_json::json!({"bufferView":1,"componentType":5126,"count":8,"type":"VEC3"}),
+            serde_json::json!({"bufferView":2,"componentType":5126,"count":8,"type":"VEC2"}),
+            serde_json::json!({"bufferView":3,"componentType":5123,"count":8,"type":"VEC4"}),
+            serde_json::json!({"bufferView":4,"componentType":5126,"count":8,"type":"VEC4"}),
+            serde_json::json!({"bufferView":5,"componentType":5126,"count":8,"type":"VEC3"}),
+        ];
+        let mut primitives = Vec::new();
+        for face in 0..primitive_count {
+            views.push(serde_json::json!({"buffer":0,"byteOffset":544 + face * 12,"byteLength":12}));
+            accessors.push(serde_json::json!({"bufferView":6 + face,"componentType":5123,"count":6,"type":"SCALAR"}));
+            primitives.push(serde_json::json!({"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,
+                "JOINTS_0":3,"WEIGHTS_0":4},"indices":6 + face,"material":face,"targets":[{"POSITION":5}]}));
+        }
+        let value = serde_json::json!({"asset":{"version":"2.0"},"scene":0,
+            "scenes":[{"nodes":[0,1,2]}],"nodes":[{"mesh":0,"skin":0},{},{}],
+            "skins":[{"joints":[1,2]}],"meshes":[{"primitives":primitives,"weights":[0]}],
+            "materials":[{},{},{},{},{},{}],"buffers":[{"byteLength":binary.len()}],
+            "bufferViews":views,"accessors":accessors});
+        let mut json = serde_json::to_vec(&value).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2_u32.to_le_bytes());
+        glb.extend(((28 + json.len() + binary.len()) as u32).to_le_bytes());
+        glb.extend((json.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(json);
+        glb.extend((binary.len() as u32).to_le_bytes());
+        glb.extend(b"BIN\0");
+        glb.extend(binary);
+        glb
+    }
+
+    #[test]
+    fn bevel_skinned_multimaterial_glb_clips_each_source_triangle_without_losing_its_provenance() {
+        let bytes = skinned_cube_glb();
+        let parsed = bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
+        let gltf_mesh = parsed.meshes().next().unwrap();
+        assert_eq!(gltf_mesh.primitives().count(), 6);
+        assert!(gltf_mesh.primitives().all(|primitive| primitive.morph_targets().count() == 1));
+        assert!(parsed.nodes().any(|node| node.skin().is_some()));
+        let document = feathrise_editor_animation_model::data::GlbStructure::from_bytes(&bytes).unwrap();
+        let primitives = (0..6).map(|index| document.primitive_geometry(0, index).unwrap()).collect::<Vec<_>>();
+        let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
+        let target = [Vec3::splat(-1.0), Vec3::new(1.0, -1.0, -1.0)];
+        let edge = mesh.edges().iter().position(|&[a, b]| {
+            target.contains(&mesh.vertices[a]) && target.contains(&mesh.vertices[b])
+        }).unwrap();
+        let original_faces = mesh.source_faces().unwrap();
+        let work = source_work(&primitives, &mesh).unwrap();
+        let result = super::super::bevel::bevel_work(work, MeshElementKind::Edge,
+            &MeshSelection::single(edge), 0.25, false).unwrap();
+        let mut affected = std::collections::BTreeSet::new();
+        for (face, source) in result.faces.iter().zip(original_faces) {
+            let triangle = source.corners.map(|corner| primitives[source.primitive].0[corner].as_dvec3());
+            for &vertex in face {
+                let weights = barycentric(result.points[vertex], triangle).unwrap();
+                if weights.iter().filter(|&&weight| weight > 1e-8).count() > 1 { affected.insert(source.primitive); }
+            }
+        }
+        assert!(affected.len() >= 3, "邻面和端面须分别保留各图元的三角角点来源");
+        let cap = result.faces.last().unwrap();
+        assert!(original_faces.iter().all(|source| {
+            let triangle = source.corners.map(|corner| primitives[source.primitive].0[corner].as_dvec3());
+            cap.iter().any(|&vertex| barycentric(result.points[vertex], triangle).is_err())
+        }), "新倒角带不能伪装为任意一个旧三角的属性来源");
+    }
+
+    #[test]
+    fn bevel_multimaterial_glb_round_trips_closed_geometry_under_instance_transforms() {
+        use feathrise_editor_animation_model::data::{GlbStructure, PrimitiveTopologyEdit};
+        let shear = Mat4::from_cols(Vec4::new(-2.0, 0.0, 0.0, 0.0), Vec4::new(0.4, 3.0, 0.0, 0.0),
+            Vec4::new(0.2, 0.3, 0.5, 0.0), Vec4::new(4.0, 5.0, 6.0, 1.0));
+        for (world, width) in [(Mat4::IDENTITY, 0.25), (shear, 0.1),
+            (Mat4::from_scale(Vec3::splat(1e-10)), 0.25e-10)] {
+            let before = skinned_cube_glb();
+            let mut glb = GlbStructure::from_bytes(&before).unwrap();
+            let primitives = (0..6).map(|index| glb.primitive_geometry(0, index).unwrap()).collect::<Vec<_>>();
+            let mesh = native_world_mesh(&primitives, world).unwrap();
+            // 第一个图元可能保留未引用顶点，应从实际三角角点找到工作网格的边。
+            let (face, source) = mesh.source_faces().unwrap().iter().enumerate()
+                .find(|(_, source)| source.corners.contains(&0) && source.corners.contains(&1)).unwrap();
+            let vertices = mesh.faces()[face].indices();
+            let endpoints = [0, 1].map(|corner| vertices[source.corners.iter().position(|&value| value == corner).unwrap()] as usize);
+            let edge = mesh.edges().iter().position(|pair| pair.contains(&endpoints[0]) && pair.contains(&endpoints[1])).unwrap();
+            let result = bevel_native(&primitives, &mesh, world, MeshElementKind::Edge,
+                &MeshSelection::single(edge), width).unwrap().unwrap();
+            let edits = primitives.iter().zip(result.primitives.iter()).enumerate()
+                .map(|(primitive, ((before, indices), after))| PrimitiveTopologyEdit {
+                    primitive, expected_positions: before, expected_indices: indices,
+                    vertices: &after.vertices, positions: &after.positions, indices: &after.indices,
+                }).collect::<Vec<_>>();
+            assert!(glb.replace_mesh_topology(0, 0, &edits).unwrap());
+            let bytes = glb.encode().unwrap();
+            GlbStructure::verify_mesh_geometry_transition(&before, &bytes, 0).unwrap();
+            let reopened = GlbStructure::from_bytes(&bytes).unwrap();
+            let parsed = bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
+            let decoded = parsed.meshes().next().unwrap().primitives().collect::<Vec<_>>();
+            assert_eq!(decoded.len(), 6);
+            assert!(decoded.iter().enumerate().all(|(index, primitive)|
+                primitive.material().index() == Some(index) && primitive.morph_targets().count() == 1));
+            for (primitive, output) in result.primitives.iter().enumerate() {
+                assert_eq!(reopened.primitive_geometry(0, primitive).unwrap(),
+                    (output.positions.clone(), output.indices.clone()));
+            }
+            // 每条几何边必须恰好属于两个方向相反的三角，包含各图元与新面之间的接缝。
+            let mut incidence = std::collections::BTreeMap::<[usize; 2], (usize, isize)>::new();
+            for face in result.mesh.faces() {
+                let [a, b, c] = <[u32; 3]>::try_from(face.indices()).unwrap().map(|v| v as usize);
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    let entry = incidence.entry([from.min(to), from.max(to)]).or_default();
+                    entry.0 += 1;
+                    entry.1 += if from < to { 1 } else { -1 };
+                }
+            }
+            assert!(incidence.values().all(|&(count, direction)| count == 2 && direction == 0));
+            assert_eq!(result.selected, result.mesh.all(MeshElementKind::Face));
+        }
+    }
+
+    #[test]
+    fn subdivision_keeps_per_primitive_seam_sources_and_float_precision() {
+        let scale = 0.000_01;
+        let primitives = vec![
+            (vec![Vec3::ZERO, Vec3::X * scale, Vec3::Y * scale], vec![0, 1, 2]),
+            (vec![Vec3::X * scale, Vec3::ZERO, -Vec3::Y * scale], vec![0, 1, 2]),
+        ];
+        let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
+        let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default()).unwrap();
+        for primitive in result.primitives.iter() {
+            assert_eq!(&primitive.vertices[..3], &[VertexSource::Original(0), VertexSource::Original(1), VertexSource::Original(2)]);
+            let midpoint = primitive.positions.iter().position(|point| *point == Vec3::X * scale * 0.5).unwrap();
+            let VertexSource::Interpolated(sources) = &primitive.vertices[midpoint] else { panic!("接缝点必须保留原图元插值来源"); };
+            assert_eq!(sources.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 1]);
+            assert!(sources.iter().all(|(_, weight)| (*weight - 0.5).abs() < 1e-9));
+        }
+        assert_eq!(result.primitives[0].indices.len(), 12);
+        assert!(result.primitives[1].indices.len() >= 6, "相邻面的公共边也要细分");
+        assert!(!result.selected.is_empty());
+    }
+
+    #[test]
+    fn barycentric_rejects_invalid_and_accepts_small_triangle() {
+        let triangle = [DVec3::ZERO, DVec3::X * 1e-12, DVec3::Y * 1e-12];
+        let weights = barycentric(DVec3::new(2e-13, 3e-13, 0.0), triangle).unwrap();
+        assert!((weights[0] - 0.5).abs() < 1e-12);
+        assert!(barycentric(DVec3::X, triangle).is_err());
+        assert!(barycentric(DVec3::ZERO, [DVec3::ZERO; 3]).is_err());
+    }
+
+    #[test]
+    fn knife_preserves_seam_sources_with_small_model_and_instance_transform() {
+        let scale = 1e-12;
+        let primitives = vec![
+            (vec![Vec3::ZERO, Vec3::X * scale, Vec3::Y * scale], vec![0, 1, 2]),
+            (vec![Vec3::X * scale, Vec3::ZERO, -Vec3::Y * scale], vec![0, 1, 2]),
+        ];
+        let world = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 3.0, 1.0), Quat::from_rotation_z(0.4), Vec3::ZERO,
+        );
+        let mesh = native_world_mesh(&primitives, world).unwrap();
+        let origin = world.transform_point3(Vec3::X * scale * 0.5);
+        let normal = Mat3::from_mat4(world).inverse().transpose() * Vec3::X;
+        let result = knife_native(&primitives, &mesh, world, origin, normal).unwrap().unwrap();
+        for primitive in result.primitives.iter() {
+            assert_eq!(primitive.indices.len(), 9);
+            let midpoint = primitive.positions.iter().position(|point|
+                (point.x - scale * 0.5).abs() < scale * 1e-6 && point.y == 0.0).unwrap();
+            let VertexSource::Interpolated(sources) = &primitive.vertices[midpoint] else {
+                panic!("切割接缝必须保留当前图元的角点来源");
+            };
+            assert_eq!(sources.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 1]);
+            assert!(sources.iter().all(|(_, weight)| (*weight - 0.5).abs() < 1e-6));
+        }
+        assert_eq!(result.selected.len(), result.mesh.count(MeshElementKind::Face));
+        assert!(knife_native(&primitives, &mesh, world, world.transform_point3(Vec3::X * scale * 2.0), normal)
+            .unwrap().is_none());
+    }
+
+    #[test]
+    fn triangle_loop_cuts_both_sides_of_a_seam_with_distinct_attribute_sources() {
+        let primitives = vec![
+            (vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![0, 1, 2]),
+            (vec![Vec3::X, Vec3::ZERO, -Vec3::Y], vec![0, 1, 2]),
+        ];
+        let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
+        let seed = mesh.edges().iter().position(|&[a, b]| {
+            let pair = [mesh.vertices[a], mesh.vertices[b]];
+            pair.contains(&Vec3::ZERO) && pair.contains(&Vec3::X)
+        }).unwrap();
+        let result = loop_cut_native(&primitives, &mesh, Mat4::IDENTITY,
+            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5).unwrap().unwrap();
+        for primitive in result.primitives.iter() {
+            assert_eq!(primitive.indices.len(), 9);
+            let midpoint = primitive.positions.iter().position(|point| *point == Vec3::X * 0.5).unwrap();
+            let VertexSource::Interpolated(sources) = &primitive.vertices[midpoint] else {
+                panic!("接缝两侧应使用各自图元的角点插值");
+            };
+            assert_eq!(sources.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 1]);
+            assert!(sources.iter().all(|(_, weight)| (*weight - 0.5).abs() < 1e-9));
+        }
+        assert_eq!(result.selected.len(), 2);
+    }
+
+    #[test]
+    fn loop_cut_small_skinned_glb_round_trips_geometry_and_attributes() {
+        use feathrise_editor_animation_model::data::{GlbStructure, PrimitiveTopologyEdit};
+        let scale = 1e-10;
+        // 只取立方体的一个面，形成两三角的真实开放表面。
+        let before = skinned_glb(scale, 1);
+        let mut glb = GlbStructure::from_bytes(&before).unwrap();
+        let primitives = vec![glb.primitive_geometry(0, 0).unwrap()];
+        let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
+        let source = mesh.source_vertices().unwrap();
+        let indices = &primitives[0].1;
+        let endpoints = [source[indices[0] as usize], source[indices[2] as usize]];
+        let seed = mesh.edges().iter().position(|edge|
+            edge.contains(&endpoints[0]) && edge.contains(&endpoints[1])).unwrap();
+        let result = loop_cut_native(&primitives, &mesh, Mat4::IDENTITY,
+            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5).unwrap().unwrap();
+        let output = &result.primitives[0];
+        let edits = [PrimitiveTopologyEdit { primitive: 0, expected_positions: &primitives[0].0,
+            expected_indices: &primitives[0].1, vertices: &output.vertices,
+            positions: &output.positions, indices: &output.indices }];
+        assert!(glb.replace_mesh_topology(0, 0, &edits).unwrap());
+        let bytes = glb.encode().unwrap();
+        GlbStructure::verify_mesh_geometry_transition(&before, &bytes, 0).unwrap();
+        let reopened = GlbStructure::from_bytes(&bytes).unwrap();
+        assert_eq!(reopened.primitive_geometry(0, 0).unwrap(), (output.positions.clone(), output.indices.clone()));
+        let parsed = bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
+        assert!(parsed.nodes().any(|node| node.skin().is_some()));
+        let primitive = parsed.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(primitive.material().index(), Some(0));
+        let reader = primitive.reader(|_| parsed.blob.as_deref());
+        let uv = reader.read_tex_coords(0).unwrap().into_f32().collect::<Vec<_>>();
+        let joints = reader.read_joints(0).unwrap().into_u16().collect::<Vec<_>>();
+        let weights = reader.read_weights(0).unwrap().into_f32().collect::<Vec<_>>();
+        let morph = reader.read_morph_targets().next().unwrap().0.unwrap().collect::<Vec<_>>();
+        assert_eq!((uv.len(), joints.len(), weights.len(), morph.len()),
+            (output.positions.len(), output.positions.len(), output.positions.len(), output.positions.len()));
+        assert!(output.positions.len() > primitives[0].0.len());
+        for (index, point) in output.positions.iter().enumerate() {
+            assert!((uv[index][0] - (point.x / scale * 0.5 + 0.5)).abs() < 1e-5);
+            assert!((uv[index][1] - (point.y / scale * 0.5 + 0.5)).abs() < 1e-5);
+            for (joint, expected) in [(0, 0.25), (1, 0.75)] {
+                let weight: f32 = joints[index].iter().zip(weights[index]).filter_map(|(&id, value)|
+                    (id == joint).then_some(value)).sum();
+                assert!((weight - expected).abs() < 1e-6);
+            }
+            assert!(Vec3::from_array(morph[index]).abs_diff_eq(*point * 0.1, scale * 1e-5));
+        }
+    }
+
+    #[test]
+    fn subdivision_preserves_degenerate_triangles_and_unreferenced_attributes_in_order() {
+        let primitives = vec![(
+            vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.5, 0.5, 0.0)],
+            vec![0, 0, 1, 0, 1, 2, 1, 3, 2],
+        )];
+        let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
+        assert_eq!(mesh.count(MeshElementKind::Face), 1);
+        let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default()).unwrap();
+        let output = &result.primitives[0];
+        assert_eq!(&output.indices[..3], &[0, 0, 1]);
+        assert_eq!(&output.indices[output.indices.len() - 3..], &[1, 3, 2]);
+        assert_eq!(output.indices.len(), 18);
+        assert_eq!(output.vertices[3], VertexSource::Original(3));
+        assert_eq!(output.positions[3], primitives[0].0[3]);
+    }
+
+    #[test]
+    fn inset_uses_world_width_and_keeps_each_primitive_source() {
+        let scale = 0.000_01;
+        let primitives = vec![
+            (vec![Vec3::ZERO, Vec3::X * scale, Vec3::Y * scale], vec![0, 1, 2]),
+            (vec![Vec3::X * scale, Vec3::ZERO, -Vec3::Y * scale], vec![0, 1, 2]),
+        ];
+        let rotation = Quat::from_rotation_z(0.4);
+        let world = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 3.0, 1.0), rotation, Vec3::ZERO);
+        let mesh = native_world_mesh(&primitives, world).unwrap();
+        let width = 0.000_001;
+        let result = inset_native(&primitives, &mesh, world, MeshElementKind::Face,
+            &MeshSelection::single(0), width).unwrap().unwrap();
+        assert_eq!(result.primitives[0].indices.len(), 21);
+        assert_eq!(result.primitives[1].indices, [0, 1, 2]);
+        let corner = result.primitives[0].positions[3];
+        let unrotated = rotation.inverse() * world.transform_point3(corner);
+        assert!((unrotated.x - width).abs() < width * 1e-5);
+        assert!((unrotated.y - width).abs() < width * 1e-5);
+        assert!(matches!(&result.primitives[0].vertices[3], VertexSource::Interpolated(sources)
+            if sources.len() == 3 && (sources.iter().map(|(_, weight)| weight).sum::<f64>() - 1.0).abs() < 1e-12));
+        assert_eq!(result.selected, MeshSelection::single(0));
+        assert!(inset_native(&primitives, &mesh, world, MeshElementKind::Face,
+            &MeshSelection::single(0), 0.0).unwrap().is_none());
+    }
+}

@@ -3,7 +3,7 @@
 pub(crate) mod foreground;
 
 use crate::{components::SceneEditorViewport, resources::{SceneEditorState, SceneEditorViewportState}};
-use super::placement_move::MoveCamera;
+use super::{components::ViewportHost, context::ViewportPointer, placement_move::MoveCamera};
 use bevy::{camera::visibility::RenderLayers, gizmos::config::GizmoConfigStore, prelude::*};
 use feathrise_author_tools::{AuthorTool, AuthorToolPreview, TransformPreview, MAX_AUTHOR_BRUSHES, MAX_AUTHOR_TRANSFORMS, MAX_AUTHOR_SELECTIONS};
 
@@ -14,9 +14,11 @@ pub(crate) struct AuthorToolFrame {
     brushes: usize,
     transforms: usize,
     selections: usize,
+    host: Option<ViewportHost>,
 }
 
 impl AuthorToolFrame {
+    pub(crate) fn set_host(&mut self, host: ViewportHost) { self.host = Some(host); }
     pub(crate) fn push(&mut self, item: AuthorTool) {
         if self.error.is_some() { return; }
         let (count, limit) = match &item {
@@ -51,7 +53,7 @@ pub(crate) fn install(app: &mut App) {
         .init_gizmo_group::<AuthorTransformGizmos>()
         .add_systems(Startup, configure)
         .add_systems(First, clear)
-        .add_systems(PostUpdate, draw);
+        .add_systems(PostUpdate, (configure_host, draw).chain());
 }
 
 fn clear(mut frame: ResMut<AuthorToolFrame>, mut foreground: ResMut<foreground::Foreground>) {
@@ -60,7 +62,18 @@ fn clear(mut frame: ResMut<AuthorToolFrame>, mut foreground: ResMut<foreground::
     frame.brushes = 0;
     frame.transforms = 0;
     frame.selections = 0;
+    frame.host = None;
     foreground.clear();
+}
+
+fn configure_host(frame: Res<AuthorToolFrame>, mut store: ResMut<GizmoConfigStore>) {
+    let layer = if frame.host == Some(ViewportHost::Asset) {
+        feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER
+    } else { 31 };
+    let layers = RenderLayers::layer(layer);
+    store.config_mut::<AuthorToolGizmos>().0.render_layers = layers.clone();
+    store.config_mut::<AuthorSpatialToolGizmos>().0.render_layers = layers.clone();
+    store.config_mut::<AuthorTransformGizmos>().0.render_layers = layers;
 }
 
 fn configure(mut store: ResMut<GizmoConfigStore>) {
@@ -81,6 +94,7 @@ fn draw(
     editor: Res<SceneEditorState>,
     viewport: Option<Res<SceneEditorViewportState>>,
     nodes: Query<&ComputedNode, With<SceneEditorViewport>>,
+    pointer: ViewportPointer,
     snapshot: Option<Res<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
     mut gizmos: Gizmos<AuthorToolGizmos>,
     mut spatial: Gizmos<AuthorSpatialToolGizmos>,
@@ -91,7 +105,9 @@ fn draw(
         foreground.clear();
         return;
     }
-    let camera = if frame.transforms == 0 { None } else {
+    let camera = if frame.transforms == 0 { None } else if frame.host == Some(ViewportHost::Asset) {
+        pointer.current_frame(ViewportHost::Asset).map(|frame| frame.camera)
+    } else {
         viewport.as_deref().zip(nodes.single().ok())
             .and_then(|(viewport, node)| MoveCamera::new(&editor, viewport, node.inverse_scale_factor()))
     };

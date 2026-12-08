@@ -4,10 +4,37 @@ use bevy::prelude::*;
 use feathrise_editor_core::PresetWorkspaceTab;
 use std::path::{Path, PathBuf};
 
+/// 冻结保存启动时的工程代次和资产根；同一路径重新打开工程也不能认领旧发布。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnimationProjectIdentity {
+    pub asset_root: PathBuf,
+    pub context: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlbSaveOrigin {
+    pub project: AnimationProjectIdentity,
+    pub relative: String,
+}
+
+impl AnimationProjectIdentity {
+    pub fn origin(&self, path: &Path) -> Option<GlbSaveOrigin> {
+        let relative = path.strip_prefix(&self.asset_root).ok()?.iter()
+            .map(|part| part.to_str()).collect::<Option<Vec<_>>>()?.join("/");
+        // 只接受能够无损还原的工程内路径，不把非 UTF-8 或词法别名交给资产服务器。
+        if feathrise_editor_assets::files::safe_asset_path(&self.asset_root, &relative).ok()?.as_path() != path {
+            return None;
+        }
+        Some(GlbSaveOrigin { project: self.clone(), relative })
+    }
+}
+
 /// 源资源仍归宿主。仅输入门、选中项与资产根在各原有阶段发布给独立动画插件。
 #[derive(Resource, Debug, Default)]
 pub struct AnimationHost {
     pub asset_root: PathBuf,
+    /// None 表示工程尚未完成绑定，不得把旧保存发布到当前资产服务器。
+    pub project_identity: Option<AnimationProjectIdentity>,
     pub selected_asset: Option<String>,
     pub tab: PresetWorkspaceTab,
     pub open: bool,

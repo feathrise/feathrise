@@ -2,7 +2,7 @@
 
 pub(super) use super::mesh_geometry::*;
 pub(super) use super::transform_math::{
-    rotated_record, rotation_delta, scaled_record,
+    rotated_record_in, rotation_delta, scaled_record_in,
 };
 #[cfg(test)]
 use super::types::MeshElementKind;
@@ -208,6 +208,12 @@ pub(super) fn translated_record(
     selected: &MeshSelection,
     world_delta: Vec3,
 ) -> Result<ScenePlacementRecord, String> {
+    translated_record_in(before, selected, world_delta, None)
+}
+
+pub(super) fn translated_record_in(
+    before: &ScenePlacementRecord, selected: &MeshSelection, world_delta: Vec3, world: Option<Mat4>,
+) -> Result<ScenePlacementRecord, String> {
     if !world_delta.is_finite() {
         return Err("移动结果不是有限坐标".into());
     }
@@ -216,13 +222,12 @@ pub(super) fn translated_record(
         .asset_target
         .editable_geometry()
         .ok_or("当前对象不支持点边面编辑")?;
-    let local = placement_rotation(before).inverse() * world_delta
-        / Vec3::from_array(before.scale);
+    let local = super::author_affine::AuthorAffine::new(before, world)?.local_vector(world_delta.as_dvec3());
     let mut vertices = geometry.vertices().to_vec();
     for index in selected.iter() {
         let vertex = vertices.get_mut(index).ok_or("顶点选择已经超出当前拓扑")?;
         for axis in 0..3 {
-            let value = vertex[axis] as f64 + f64::from(local[axis]) * 2000.0;
+            let value = vertex[axis] as f64 + local[axis];
             if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
                 return Err("顶点坐标超过可保存范围".into());
             }

@@ -21,7 +21,7 @@ fn selection(app: &mut App, node: Entity, kind: MeshElementKind, selected: u128)
 fn preview(app: &App) -> ScenePlacementRecord {
     let movement = app.world().resource::<MeshEditState>().movement.as_ref().expect("正式动作应进入预览");
     assert!(movement.valid,"{}",app.world().resource::<SceneEditorState>().status);
-    movement.preview.clone()
+    movement.preview.scene().unwrap().clone()
 }
 
 fn assert_one_commit(app: &App, before: &ScenePlacementRecord, after: &ScenePlacementRecord) {

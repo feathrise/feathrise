@@ -12,6 +12,7 @@ use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, Session},
 };
 use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce, prelude::*};
+use feathrise_editor_core::animation_timeline::ROW_HEIGHT;
 use feathrise_editor_ui::{
     animation_timeline::{Channels, KEY_SLOTS, panel::{self as common, Action, Host, Lane, Marker, PanelState, RowId}},
     ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick, NumericInputDisabled,
@@ -121,7 +122,7 @@ fn fixture(source: &Source) -> App {
     // 轻量 ECS 夹具为真实公共行池提供可复现的逻辑尺寸。
     app.add_systems(PreUpdate, |mut nodes: Query<(&mut ComputedNode, Has<Channels>), Or<(With<Channels>, With<Lane>)>>| {
         for (mut node, list) in &mut nodes {
-            node.size = Vec2::new(560.0, if list { CHANNEL_SLOTS as f32 * 24.0 } else { 24.0 });
+            node.size = Vec2::new(560.0, if list { CHANNEL_SLOTS as f32 * ROW_HEIGHT } else { ROW_HEIGHT });
             node.inverse_scale_factor = 1.0;
         }
     });

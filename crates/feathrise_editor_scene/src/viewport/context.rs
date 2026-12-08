@@ -1,6 +1,7 @@
 //! 同一三维视口控制器的数据适配：场景和模型只各持有自己的观察快照。
 
-use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
+use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
+use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_core::{EditorSelectionColor, EditorSettings, EditorSnapSettings, viewport::ViewportView};
 use feathrise_editor_animation_model::{
     media::{AssetPreviewModelBounds, AssetPreviewModelTarget, AssetPreviewSceneNode},
@@ -8,9 +9,10 @@ use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, BindingState},
 };
 
-use super::components::{ViewportCanvas, ViewportHost};
+use super::{components::{ViewportCamera, ViewportCanvas, ViewportHost}, placement_move::MoveCamera, shading};
 use crate::{
     authoring::TerrainExternalChangeState,
+    components::SceneEditorOrientationAxisRoot,
     resources::{SceneBrowserState, SceneDeletionTask, SceneEditorLayoutState, SceneEditorSettingsState, SceneEditorState, SceneEditorViewportState},
     types::EditorViewportFraming,
     ui::{
@@ -20,6 +22,77 @@ use crate::{
         vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
     },
 };
+
+/// 两个视口共用实际画布和相机取样；来源身份由调用方核对，拖动期间可继续读取画布外光标。
+#[derive(SystemParam)]
+pub(crate) struct ViewportPointer<'w, 's> {
+    scene: Option<Res<'w, SceneEditorViewportState>>,
+    asset: Option<Res<'w, AssetPreviewState>>,
+    canvases: Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode, &'static RelativeCursorPosition, &'static UiInteraction)>,
+    cameras: Query<'w, 's, (&'static ViewportCamera, &'static Projection, &'static GlobalTransform, &'static Transform)>,
+    axes: Query<'w, 's, (&'static ViewportHost, &'static Node, &'static RelativeCursorPosition), With<SceneEditorOrientationAxisRoot>>,
+    shading: shading::Pointer<'w, 's>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ViewportPointerFrame {
+    pub(crate) camera: MoveCamera,
+    pub(crate) transform: GlobalTransform,
+    pub(crate) cursor: Option<Vec2>,
+    pub(crate) cursor_over: bool,
+    pub(crate) hovered: bool,
+}
+
+impl ViewportPointer<'_, '_> {
+    pub(crate) fn frame(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
+        self.sample(host, false)
+    }
+
+    /// 两个编辑相机都是无父根，表现阶段可直接取本帧姿态，避免标记跟随视角延迟一帧。
+    pub(crate) fn current_frame(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
+        self.sample(host, true)
+    }
+
+    fn sample(&self, host: ViewportHost, current: bool) -> Option<ViewportPointerFrame> {
+        let camera = match host {
+            ViewportHost::Scene => self.scene.as_ref()?.camera,
+            ViewportHost::Asset => self.asset.as_ref()?.camera?,
+        };
+        let mut canvases = self.canvases.iter().filter(|(canvas, _, _, _)| canvas.0 == host);
+        let (_, node, cursor, interaction) = canvases.next()?;
+        if canvases.next().is_some() { return None; } // 身份不唯一时不得把输入投到另一画布。
+        let (owner, projection, global, local) = self.cameras.get(camera).ok()?;
+        if owner.0 != host { return None; }
+        let transform = if current { GlobalTransform::from(*local) } else { *global };
+        Some(ViewportPointerFrame {
+            camera: MoveCamera::from_projection(projection, &transform, node.size(), node.inverse_scale_factor())?,
+            transform,
+            cursor: cursor.normalized.filter(|position| position.is_finite()),
+            cursor_over: cursor.cursor_over(),
+            hovered: cursor.cursor_over() && *interaction != UiInteraction::None,
+        })
+    }
+
+    pub(crate) fn focused(&self) -> bool {
+        self.windows.single().is_ok_and(|window| window.focused)
+    }
+
+    /// 浮层和焦点只阻止开始手势，已捕获的拖动仍使用 frame 继续追踪。
+    pub(crate) fn accepts(&self, host: ViewportHost) -> bool {
+        self.focused()
+            && !self.shading.cursor_over_host(host)
+            && !self.axes.iter().any(|(owner, node, cursor)| *owner == host
+                && node.display != Display::None && cursor.cursor_over())
+    }
+
+    pub(crate) fn ray(&self, host: ViewportHost) -> Option<Ray3d> {
+        if !self.accepts(host) { return None; }
+        let frame = self.frame(host)?;
+        if !frame.hovered { return None; }
+        frame.camera.ray(frame.cursor?)
+    }
+}
 
 /// 只在来源、可见性和全局模态都有效时接收视口输入；捕获中的拖动不会挡住自己。
 #[derive(SystemParam)]
@@ -332,6 +405,73 @@ mod tests {
 
     fn check(views: Views, gate: NavigationGate, mut result: ResMut<Available>) {
         result.0 = views.available(ViewportHost::Scene) && !gate.blocked();
+    }
+
+    #[derive(Resource, Default)]
+    struct PointerResult {
+        scene: Option<(Vec2, Vec3)>,
+        asset: Option<(Vec2, Vec3)>,
+        scene_ray: bool,
+        asset_ray: bool,
+    }
+
+    fn capture_pointer(pointer: ViewportPointer, mut result: ResMut<PointerResult>) {
+        let frame = |host| pointer.frame(host).map(|frame| (frame.camera.size, frame.transform.translation()));
+        result.scene = frame(ViewportHost::Scene);
+        result.asset = frame(ViewportHost::Asset);
+        result.scene_ray = pointer.ray(ViewportHost::Scene).is_some();
+        result.asset_ray = pointer.ray(ViewportHost::Asset).is_some();
+    }
+
+    #[test]
+    fn pointer_uses_the_selected_host_and_rejects_ambiguous_or_stale_targets() {
+        let mut app = App::new();
+        let scene_pose = Transform::from_xyz(0.0, 0.0, 6.0);
+        let asset_pose = Transform::from_xyz(0.0, 0.0, 3.0);
+        let scene_camera = app.world_mut().spawn((ViewportCamera(ViewportHost::Scene),
+            Projection::default(), scene_pose, GlobalTransform::from(scene_pose))).id();
+        let asset_camera = app.world_mut().spawn((ViewportCamera(ViewportHost::Asset),
+            Projection::default(), asset_pose, GlobalTransform::from(asset_pose))).id();
+        app.insert_resource(SceneEditorViewportState {
+            _image: default(), camera: scene_camera, center: Vec3::ZERO,
+            scene_center: Vec3::ZERO, scene_half_extents: Vec3::ONE, extent: 1.0,
+            yaw: 0.0, pitch: 0.0, framed_scene_id: None, render_size: UVec2::ONE,
+        }).insert_resource(AssetPreviewState { camera: Some(asset_camera), ..default() })
+            .init_resource::<PointerResult>().add_systems(Update, capture_pointer);
+        let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+        for (host, size) in [(ViewportHost::Scene, 600.0), (ViewportHost::Asset, 300.0)] {
+            app.world_mut().spawn((ViewportCanvas(host),
+                ComputedNode { size: Vec2::splat(size), inverse_scale_factor: 1.0, ..default() },
+                RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+                UiInteraction::Hovered));
+        }
+        app.update();
+        let result = app.world().resource::<PointerResult>();
+        assert_eq!(result.scene, Some((Vec2::splat(600.0), Vec3::Z * 6.0)));
+        assert_eq!(result.asset, Some((Vec2::splat(300.0), Vec3::Z * 3.0)));
+        assert!(result.scene_ray && result.asset_ray);
+
+        let axis = app.world_mut().spawn((SceneEditorOrientationAxisRoot, ViewportHost::Scene,
+            Node::default(), RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) })).id();
+        app.update();
+        let result = app.world().resource::<PointerResult>();
+        assert!(!result.scene_ray && result.asset_ray); // 场景浮层不能阻止资产画布。
+        app.world_mut().despawn(axis);
+        app.world_mut().resource_mut::<AssetPreviewState>().camera = Some(scene_camera);
+        app.update();
+        assert!(app.world().resource::<PointerResult>().asset.is_none()); // 不能使用另一宿主的相机。
+        app.world_mut().resource_mut::<AssetPreviewState>().camera = Some(asset_camera);
+        let duplicate = app.world_mut().spawn((ViewportCanvas(ViewportHost::Asset),
+            ComputedNode { size: Vec2::splat(300.0), inverse_scale_factor: 1.0, ..default() },
+            RelativeCursorPosition::default(), UiInteraction::Hovered)).id();
+        app.update();
+        assert!(app.world().resource::<PointerResult>().asset.is_none()); // 同宿主不唯一时失败关闭。
+        app.world_mut().despawn(duplicate);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        app.update();
+        let result = app.world().resource::<PointerResult>();
+        assert!(result.scene.is_some() && result.asset.is_some()); // 可继续读取拖动帧，但不能开始射线交互。
+        assert!(!result.scene_ray && !result.asset_ray);
     }
 
     #[test]

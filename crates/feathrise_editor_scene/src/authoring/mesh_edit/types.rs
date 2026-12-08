@@ -1,6 +1,6 @@
 //! 编辑元素、操作工具、固定选择位集与单次变换的冻结身份。
 
-use super::{mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::{SubdivisionCorner, SubdivisionOptions}};
+use super::{mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource}, operation_preview::NativePositionTransform, selection::MeshSelection, topology_ops::{NativePrimitiveTopology, SubdivisionCorner, SubdivisionOptions}};
 use crate::viewport::{modes::ViewportMode, placement_move::{MoveCamera, MoveHandle}};
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneBoundaryPath, SceneId, ScenePlacementRecord};
@@ -61,9 +61,24 @@ pub(crate) enum MeshEditAction {
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
-/// 几何一律使用普通网格记录，只有作者提交按对象归属路由。
+/// 一个状态机持有不同来源的冻结身份，读取及提交由各自作者事务处理。
+#[derive(Clone)]
+pub(super) enum EditTarget {
+    Scene(SceneTarget),
+    Native(NativeTarget),
+}
+
+impl EditTarget {
+    pub fn scene(&self) -> Option<&SceneTarget> {
+        match self { Self::Scene(target) => Some(target), Self::Native(_) => None }
+    }
+    pub fn scene_mut(&mut self) -> Option<&mut SceneTarget> {
+        match self { Self::Scene(target) => Some(target), Self::Native(_) => None }
+    }
+}
+
 #[derive(Debug, Clone)]
-pub(super) struct EditTarget {
+pub(super) struct SceneTarget {
     pub scene_id: SceneId,
     pub index: usize,
     pub author_revision: u64,
@@ -72,12 +87,47 @@ pub(super) struct EditTarget {
     pub boundary: Option<Arc<SceneBoundaryPath>>,
 }
 
+#[derive(Clone)]
+pub(super) struct NativeTarget {
+    pub origin: NativeOrigin,
+    /// 节点属于哪个已认领的可见实例；同源多实例不能共用手势票据。
+    pub root: Entity,
+    pub node: usize,
+    pub entity: Entity,
+    pub world: Mat4,
+    pub source: Option<Arc<NativeSource>>,
+    /// 场景作者配方仍使用同一多边面工作网格，原生文件只负责其读取和提交。
+    pub author: Option<ScenePlacementRecord>,
+    /// 0 表示文件工作区任务，非零值对应场景源事务回执。
+    pub pending_commit: Option<u64>,
+    /// 新拓扑的选区必须等待对应草稿与画布真正采用后才能发布。
+    pub pending_selection: Option<(MeshElementKind, MeshSelection)>,
+}
+
+/// 手势携带完整来源草稿，场景记录与 GLB 浮点图元各保留自己的真实表示。
+#[derive(Clone)]
+pub(super) enum MeshDraft {
+    Scene(ScenePlacementRecord),
+    Native { source: Arc<NativeSource>, positions: Option<Arc<Vec<Vec<Vec3>>>>,
+        transforms: Option<Arc<Vec<NativePositionTransform>>>,
+        scene_edits: Option<Arc<[crate::authoring::source_glbs::SourcePrimitivePositionEdit]>>,
+        topology: Option<Arc<Vec<NativePrimitiveTopology>>>,
+        scene_topology_edits: Option<Arc<[crate::authoring::source_glbs::SourcePrimitiveTopologyEdit]>> },
+}
+
+impl MeshDraft {
+    pub fn scene(&self) -> Result<&ScenePlacementRecord, String> {
+        match self { Self::Scene(record) => Ok(record), Self::Native { .. } => Err("当前不是场景网格".into()) }
+    }
+}
+
 pub(crate) use feathrise_editor_animation_model::gizmo::MoveConstraint;
 
 #[derive(Clone)]
 pub(super) struct ElementMove {
-    pub before: ScenePlacementRecord,
-    pub preview: ScenePlacementRecord,
+    pub before: MeshDraft,
+    pub preview: MeshDraft,
+    pub author_world: Option<Mat4>, // 文件中的作者配方保持局部记录，画面姿态由冻结矩阵提供。
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
     pub origin: Vec3,
@@ -95,6 +145,8 @@ pub(super) struct ElementMove {
     pub visual_mesh: Option<Arc<WorldMesh>>,
     pub visual_origin: Option<Vec3>,
     pub result_selection: Option<MeshSelection>,
+    /// 仅在后台候选被采用时更新，旧画面可稳定显示到下一份候选完成。
+    pub surface_ticket: u64,
     pub last_input: Option<(Vec2, bool, MoveConstraint)>,
     pub confirm_pending: bool,
 }

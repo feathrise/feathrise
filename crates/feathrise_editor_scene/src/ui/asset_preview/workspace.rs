@@ -670,6 +670,9 @@ pub(super) fn sync_presentation(
 
 fn media_tab_caption(locale: EditorLocale, path: &str, dirty: bool) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
+    if std::path::Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf")) {
+        return format!("{file}{}", if dirty { " *" } else { "" });
+    }
     locale.format("asset.preview.tab", &[("file", file.into()), ("dirty", if dirty { " *" } else { "" }.into())])
 }
 

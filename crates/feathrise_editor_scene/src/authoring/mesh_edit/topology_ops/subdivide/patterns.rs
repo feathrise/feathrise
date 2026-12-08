@@ -35,12 +35,12 @@ pub(super) fn quad_grid(
         for (corner, (column, row)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
             let mut child = cell(column, row);
             child.rotate_left(corner);
-            push_face(faces, child)?;
+            push_face(faces, child, work.quantized)?;
         }
     } else {
         for row in 0..segments {
             for column in 0..segments {
-                push_face(faces, cell(column, row))?;
+                push_face(faces, cell(column, row), work.quantized)?;
             }
         }
     }
@@ -71,10 +71,10 @@ pub(super) fn triangle_grid(
     grid.push(edge_points.chain(b, c));
     for row in 0..segments {
         for column in 0..=row {
-            push_face(faces, vec![grid[row][column], grid[row + 1][column], grid[row + 1][column + 1]])?;
+            push_face(faces, vec![grid[row][column], grid[row + 1][column], grid[row + 1][column + 1]], work.quantized)?;
         }
         for column in 0..row {
-            push_face(faces, vec![grid[row][column], grid[row + 1][column + 1], grid[row][column + 1]])?;
+            push_face(faces, vec![grid[row][column], grid[row + 1][column + 1], grid[row][column + 1]], work.quantized)?;
         }
     }
     Ok(())
@@ -86,7 +86,7 @@ fn check_grid_budget(
     inner_vertices: usize,
     child_faces: usize,
 ) -> Result<(), String> {
-    check_budget(work.points.len() + inner_vertices, faces.len() + child_faces)
+    check_budget(work.points.len() + inner_vertices, faces.len() + child_faces, work.quantized)
 }
 
 /// 角点裁出的各条连线将一个面环分成若干面环，已有多边面只采用内部合法的连线。

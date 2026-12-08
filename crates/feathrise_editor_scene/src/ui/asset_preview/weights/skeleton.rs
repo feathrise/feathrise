@@ -2,7 +2,6 @@
 
 use feathrise_editor_glb_model::weights::{Joint, MAX_JOINTS, Tool};
 use super::{
-    super::types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewState},
     preview::{self, WeightPreview},
     resources::{Session, WeightEditor},
     systems::{Gate, Target},
@@ -10,7 +9,7 @@ use super::{
 use crate::{
     resources::SceneEditorState,
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    viewport::placement_move::MoveCamera,
+    viewport::{context::ViewportPointer, placement_move::MoveCamera},
 };
 use bevy::{
     camera::visibility::{RenderLayers, VisibilitySystems},
@@ -47,6 +46,18 @@ const LOCK_SHACKLE: [Vec2; 6] = [
     Vec2::new(2.5, 0.0),
 ];
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::{IntoSystem, System};
+
+    #[test]
+    fn skeleton_draw_initializes_with_shared_viewport_queries() {
+        let mut world = World::new();
+        IntoSystem::into_system(draw).initialize(&mut world);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BoneFrame {
     root: Entity,
@@ -81,15 +92,13 @@ impl Default for BoneTargets {
 }
 
 impl BoneTargets {
-    fn current_frame(&self, session: &Session, preview: &AssetPreviewState) -> Option<BoneFrame> {
-        let generation = preview.model.as_ref()?.generation;
+    fn current_frame(&self, session: &Session) -> Option<BoneFrame> {
         self.frame.filter(|frame| {
-            preview.render_visible
-                && session.tool == Tool::Bone
+            session.tool == Tool::Bone
                 && session.show_skeleton
                 && !session.stale
-                && Some(frame.root) == preview.scene_root()
-                && frame.generation == generation
+                && frame.root == session.root()
+                && frame.generation == session.generation()
                 && frame.tab == session.key.tab
                 && frame.surface == session.surface
         })
@@ -98,11 +107,10 @@ impl BoneTargets {
     pub(super) fn pick(
         &self,
         session: &Session,
-        preview: &AssetPreviewState,
         camera: MoveCamera,
         cursor: Vec2,
     ) -> Option<u16> {
-        let frame = self.current_frame(session, preview)?;
+        let frame = self.current_frame(session)?;
         if frame.camera != camera || !cursor.is_finite() {
             return None;
         }
@@ -182,11 +190,11 @@ pub(super) fn install(app: &mut App) {
 fn configure(mut store: ResMut<GizmoConfigStore>) {
     // 权重热力图显示在模型表面，骨骼轮廓和起点在同一预览相机中穿透该表面。
     let (config, _) = store.config_mut::<SkeletonGizmos>();
-    config.render_layers = RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER);
+    config.render_layers = RenderLayers::from_layers(&[SCENE_EDITOR_ASSET_PREVIEW_LAYER, crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER]);
     config.depth_bias = DEPTH_BIAS;
     config.line.width = LINE_WIDTH;
     let (config, _) = store.config_mut::<SelectedBoneGizmos>();
-    config.render_layers = RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER);
+    config.render_layers = RenderLayers::from_layers(&[SCENE_EDITOR_ASSET_PREVIEW_LAYER, crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER]);
     config.depth_bias = DEPTH_BIAS;
     config.line.width = SELECTED_LINE_WIDTH;
 }
@@ -200,23 +208,21 @@ fn draw(
     preview: Res<WeightPreview>,
     skins: Query<(&SkinnedMesh, &InheritedVisibility)>,
     transforms: Query<&GlobalTransform>,
-    canvases: Query<&ComputedNode, With<AssetPreviewCanvas>>,
-    cameras: Query<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>,
+    pointer: ViewportPointer,
     mut skeleton: Gizmos<SkeletonGizmos>,
     mut highlight: Gizmos<SelectedBoneGizmos>,
     mut targets: ResMut<BoneTargets>,
 ) {
     targets.frame = None;
-    if sidebar.right != EditorRightSidebarTab::Weights
-        || !target.preview.render_visible
-        || !gate.open(&editor)
+    if sidebar.right != EditorRightSidebarTab::Weights || !gate.open(&editor)
     {
         return;
     }
     let Some(session) = state
         .session
         .as_ref()
-        .filter(|session| session.show_skeleton && !session.stale && target.matches(&session.key))
+        .filter(|session| session.show_skeleton && !session.stale && target.visible(session) && target.matches(&session.key)
+            && target.projection_ready(session))
     else {
         return;
     };
@@ -232,20 +238,8 @@ fn draw(
     if skinned.joints.len() != joints.len() {
         return;
     }
-    let (Ok(canvas), Some(camera)) = (canvases.single(), target.preview.camera) else {
-        return;
-    };
-    let Ok((projection, view)) = cameras.get(camera) else {
-        return;
-    };
-    let Some(camera) = MoveCamera::from_projection(
-        projection,
-        view,
-        canvas.size(),
-        canvas.inverse_scale_factor(),
-    ) else {
-        return;
-    };
+    let Some(frame) = pointer.frame(session.host()) else { return };
+    let camera = frame.camera;
 
     // 已登记关节按固定上限一次取完整姿态，每关节最多一个起点和一个入射骨段。
     let active = usize::from(session.joint);
@@ -297,18 +291,15 @@ fn draw(
             }
         }
     }
-    if session.tool == Tool::Bone
-        && let Some(root) = target.preview.scene_root()
-        && let Some(model) = target.preview.model.as_ref()
-    {
+    if session.tool == Tool::Bone {
         targets.frame = Some(BoneFrame {
-            root,
-            generation: model.generation,
+            root: session.root(),
+            generation: session.generation(),
             tab: session.key.tab,
             surface: session.surface,
             camera,
-            camera_origin: view.translation(),
-            camera_forward: *view.forward(),
+            camera_origin: frame.transform.translation(),
+            camera_forward: *frame.transform.forward(),
         });
     }
 }
@@ -317,7 +308,7 @@ fn draw(
 fn validation_targets(world: &World) -> Option<(&BoneTargets, BoneFrame, &Session)> {
     let targets = world.get_resource::<BoneTargets>()?;
     let session = world.get_resource::<WeightEditor>()?.session.as_ref()?;
-    let frame = targets.current_frame(session, world.get_resource::<AssetPreviewState>()?)?;
+    let frame = targets.current_frame(session)?;
     Some((targets, frame, session))
 }
 

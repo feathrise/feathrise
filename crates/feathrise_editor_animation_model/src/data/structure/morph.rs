@@ -93,7 +93,8 @@ impl GlbStructure {
         }
 
         let mut draft = self.json.clone();
-        let mut binary = self.binary.to_vec();
+        let mut output = self.append_output()?;
+        let mut binary = &mut output.bytes;
         let mut nodes = HashSet::new();
         for (index, item) in list(&self.json, "nodes")?.iter().enumerate() {
             if index_field(item, "mesh").ok() == Some(mesh_index) {
@@ -128,9 +129,7 @@ impl GlbStructure {
             );
         }
         self.expand_animated_weights(&mut draft, &mut binary, mesh_index, &nodes, width)?;
-        draft["buffers"][0]["byteLength"] = json!(binary.len());
-        self.json = draft;
-        self.binary = binary.into();
+        self.adopt_output(draft, output)?;
         Ok(width)
     }
 
@@ -192,7 +191,7 @@ impl GlbStructure {
             _ => return Err("形态键轨道的插值类型无效".into()),
         };
         let (times, original) =
-            read_morph_samples(&self.json, std::slice::from_ref(&self.binary), sampler)?;
+            read_morph_samples(&self.json, &self.read_buffers()?, sampler)?;
         let vectors = times
             .len()
             .checked_mul(vectors_per_key)

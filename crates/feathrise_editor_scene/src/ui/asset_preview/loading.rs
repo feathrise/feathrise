@@ -62,6 +62,7 @@ pub(super) fn sync_asset_preview_selection(
         Res<crate::game_authoring::ExternalAssetPreviewRequest>,
         Option<Res<feathrise_editor_core::WorkspacePreviewModel>>,
         Query<&super::EmbeddedPreviewView>,
+        Option<ResMut<super::draft_projection::DraftProjection>>,
     ),
     tool_hosts: Query<&crate::game_authoring::DomainToolPreviewHost>,
     workspace: Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>, // 活动角色标签与资源预览互斥。
@@ -81,12 +82,11 @@ pub(super) fn sync_asset_preview_selection(
     mut controller_host: Local<Option<Entity>>,
 ) {
     let (sidebar, layout, media, documents, tree, browser) = sidebar_layout;
-    let (external, workspace_model, initial_views) = constructed;
+    let (external, workspace_model, initial_views, mut projection) = constructed;
     let (preview_canvas, center_hosts, controller_hosts, preset_scroll) = preview_canvas;
     let controller = controller.as_deref().filter(|request| editor.open && request.host.is_some());
     let next_controller_host = controller.and_then(|request| request.host);
     let controller_changed = *controller_host != next_controller_host;
-    *controller_host = next_controller_host;
     let central = media.as_ref().is_some_and(|media| media.active(workspace.active_tab));
     let browsing = focus.as_mut().is_some_and(|focus| {
         focus.sync_workspace(editor.open, workspace.active_tab); // 关闭或切标签即结束旧浏览覆盖，后台完成不修改此意图。
@@ -148,6 +148,8 @@ pub(super) fn sync_asset_preview_selection(
         || preview_active && external.constructed && state.scene_root() != external.root
 
     {
+        if projection.as_ref().is_some_and(|projection| projection.retirement_busy()) { return; }
+        *controller_host = next_controller_host;
         // 装备版本也属于完整生命周期身份。
         // 同模型路径的动画、装备或缩放修改也必须换代。
         *navigation = AssetPreviewNavigation::default(); // 新文件与F12关闭都不能继承旧资产的放大或拖动。
@@ -165,17 +167,18 @@ pub(super) fn sync_asset_preview_selection(
                 commands.entity(root).try_insert(Visibility::Hidden);
             } else if state.embedded_model.is_some() {
                 commands.entity(root).try_insert((Visibility::Hidden, super::mesh_assembly::Retired));
-            } else if state.external_constructed {
-                commands.entity(root).try_insert((Visibility::Hidden, AssetPreviewRetiredRoot));
             } else {
-                commands.entity(root).try_despawn(); // 普通GLB沿用原精确回收；完整作者根必须等Last。
+                // 切走草稿根也可能包含大量实体；统一隐藏后按固定预算回收。
+                commands.entity(root).try_insert((Visibility::Hidden, AssetPreviewRetiredRoot));
             }
         }
         if let Some(root) = state.model.as_ref().and_then(|model| model.primitive_root) {
             commands.entity(root).try_despawn(); // 单体副本与Scene0根使用同一个文件生命周期回收。
         }
+        if let Some(projection) = projection.as_mut() { projection.retire_preview(&mut state); }
         state.bounds_scan = None; // 旧根的未完成工作不能污染新选择。
         state.model_bounds = None; // 旧模型取景范围不能用于新文件。
+        state.displayed_document = None; // 新文件不得继承旧完整根的草稿身份。
         state.model = None; // 图片、数据和新GLB都不能继承旧候选、页码或材质引用。
         state.selected_path = wanted_path.clone();
         state.embedded_primitive = embedded_primitive;

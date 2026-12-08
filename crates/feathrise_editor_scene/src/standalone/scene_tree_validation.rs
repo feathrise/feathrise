@@ -33,10 +33,14 @@ use std::{fs, path::{Path, PathBuf}};
 
 #[path = "scene_tree_validation/air_wall.rs"]
 mod air_wall;
+#[path = "scene_tree_validation/native_mesh.rs"]
+mod native_mesh;
 #[path = "scene_tree_validation/creation.rs"]
 mod creation;
 #[path = "scene_tree_validation/chosen_glb.rs"]
 pub(super) mod chosen_glb;
+#[path = "scene_tree_validation/source_glb_entry.rs"]
+mod source_glb_entry;
 #[path = "scene_tree_validation/environment.rs"]
 mod environment;
 #[path = "scene_tree_validation/follow.rs"]
@@ -56,6 +60,8 @@ pub use surface_fill::install as install_surface_layer_fill_validation;
 
 const MODEL: &str = "sample-model";
 const ASSET_PATH: &str = "scene/probe.glb";
+const MAIN_MODEL: &str = "scene-tree-main-native-mesh";
+const MAIN_ASSET_PATH: &str = "scenes/M1-SAMPLE/scene.glb";
 const MESH: &str = "ProjectAssetQuad";
 const GROUP: &str = "验收组";
 const PRIVATE_TERRAIN: &str = "starter-ground";
@@ -81,6 +87,9 @@ struct StartupScreenshot(Task<Result<(), String>>);
 pub(super) enum Step {
     Open,
     AirWall(air_wall::Step),
+    NativeMesh(native_mesh::Step),
+    SelectMainMesh { press: u8, frame: u8, before: [u32; 4] },
+    MainMeshFocused([u32; 4]),
     Environment(environment::Step),
     Follow(follow::Step),
     CreateWindZone(creation::Stage),
@@ -119,6 +128,7 @@ pub(super) enum Step {
     ChildFolderCreated,
     CreateObjects(creation::Stage),
     ChosenGlb(chosen_glb::Check),
+    SourceGlbEntry,
     DragFolder { drop: FolderDrop, frame: u8 },
     FolderDropped(FolderDrop),
     NestedFolderScreenshot,
@@ -175,11 +185,30 @@ fn follow_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow")
 }
 
+pub(super) fn native_mesh_only() -> bool {
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "main-mesh"))
+}
+
+fn main_mesh_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("main-mesh")
+}
+
 pub(super) fn choose_glb_only() -> bool {
     matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("glb" | "skinned-glb"))
 }
 
+pub(super) fn source_glb_entry_enabled() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1")
+}
+
+pub(super) fn advance_saved_source_glb(world: &mut World) -> Result<Option<Value>, String> {
+    source_glb_entry::advance_saved(world)
+}
+
 pub(super) fn preflight(project: &Path, scene: &SceneId) -> Result<(), String> {
+    if source_glb_entry_enabled() && !choose_glb_only() {
+        return Err("源 GLB 入口验收必须使用 glb 或 skinned-glb 场景树夹具".into());
+    }
     let output = PathBuf::from(std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").ok_or("场景树验收缺少输出目录")?);
     let work = output.parent().ok_or("场景树验收缺少独占工作目录")?;
     let owner: Value = serde_json::from_slice(&fs::read(work.join(".feathrise-native-validation-owner.json"))
@@ -203,6 +232,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         return chosen_glb::reopened(world, paths.project_root(), &scene);
     }
     preflight(paths.project_root(), &scene).ok()?;
+    if native_mesh_only() { return native_mesh::reopened(world); }
     if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {
         return Some(json!({"reopened_environment": environment::reopened(world, &scene)?}));
@@ -256,7 +286,7 @@ pub(super) fn advance(
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_)
-        | Step::AirWall(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
+        | Step::AirWall(_) | Step::NativeMesh(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -285,6 +315,8 @@ pub(super) fn advance(
                     Step::CreateObjects(creation::begin())
                 } else if follow_only() {
                     Step::Follow(follow::begin(world, revision))
+                } else if main_mesh_only() {
+                    Step::SelectMainMesh { press: 0, frame: 0, before: camera_pose(world) }
                 } else { Step::StartupTreeReady };
             }
         }
@@ -303,6 +335,28 @@ pub(super) fn advance(
             let proof = follow::advance(world, &mut current, revision)?;
             *step = Step::Follow(current);
             return Ok(proof.map(|proof| json!({"startup":{"follow":proof}})));
+        }
+        Step::NativeMesh(mut current) => {
+            let proof = native_mesh::advance(world, &mut current)?;
+            *revision = world.resource::<EditorAuthoringSession>().revision;
+            *step = Step::NativeMesh(current);
+            return Ok(proof);
+        }
+        Step::SelectMainMesh { press, frame, before } => {
+            // 与普通场景树一样，通过真实行点击选择和聚焦主 GLB 原生节点。
+            let row = tree_object_row(world,
+                |target, slot, browser| matches_placement_row(target, slot, browser, MAIN_MODEL, false),
+                |entry| entry.display_name.contains("主场景原生建模验收"));
+            if let Some(name) = row.and_then(|row| row_name(world, row)) {
+                *step = match click_control(world, name, frame)? {
+                    Some(frame) => Step::SelectMainMesh { press, frame, before },
+                    None if press == 0 => Step::SelectMainMesh { press: 1, frame: 0, before },
+                    None => Step::MainMeshFocused(before),
+                };
+            }
+        }
+        Step::MainMeshFocused(before) if selected == Some(MAIN_MODEL) && camera_pose(world) != before => {
+            *step = Step::NativeMesh(native_mesh::begin());
         }
         Step::StartupTreeReady => {
             if !startup_enabled() {
@@ -409,7 +463,9 @@ pub(super) fn advance(
             if selected == Some(MODEL) && let Some(mesh) = &browser.selection
                 && mesh.valid && mesh.placement_id == MODEL && mesh.mesh_name == MESH
             {
-                *step = if startup_enabled() {
+                *step = if native_mesh_only() {
+                    Step::NativeMesh(native_mesh::begin())
+                } else if startup_enabled() {
                     let Some((_, active)) = source_position_field_for_validation(world) else { return Ok(None); };
                     if active != SOURCE_SPACES[0] { return Err("源网格默认坐标应为源 GLB".into()); }
                     if !source_hierarchy_visible(world)? { return Ok(None); }
@@ -639,10 +695,17 @@ pub(super) fn advance(
         }
         Step::ChosenGlb(mut frame) => {
             if let Some(proof) = chosen_glb::visible_proof(world, &mut frame)? {
-                return Ok(Some(json!({"startup": proof})));
+                if source_glb_entry_enabled() {
+                    source_glb_entry::begin(world, proof)?;
+                    *step = Step::SourceGlbEntry;
+                } else {
+                    return Ok(Some(json!({"startup": proof})));
+                }
+            } else {
+                *step = Step::ChosenGlb(frame);
             }
-            *step = Step::ChosenGlb(frame);
         }
+        Step::SourceGlbEntry => return source_glb_entry::advance_dirty(world),
         Step::DragFolder { drop, frame } => {
             let point = match (frame, drop.parent()) {
                 (0 | 1, _) => folder_row(world, RENAMED_FOLDER),

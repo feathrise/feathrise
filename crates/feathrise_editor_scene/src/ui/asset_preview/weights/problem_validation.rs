@@ -662,9 +662,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let Some(session) = state.session.as_ref().filter(|_| !state.busy()) else {
                 return Ok(None);
             };
-            let Some(path) = session.saved_path.clone() else {
-                return Ok(None);
-            };
+            let path = session.key.path.clone();
+            let absolute = session.key.root.join(&path);
+            let animation = world.resource::<AnimationEditorState>();
+            if !animation.project_save_receipt.as_ref().is_some_and(|(source, result)| source == &absolute && result.is_ok())
+                || animation.sessions.get(&absolute).is_none_or(|model| model.dirty())
+            { return Ok(None); }
             let seconds = run.timed.unwrap().elapsed().as_secs_f64();
             let output =
                 gltf::Gltf::open(run.assets.join(&path)).map_err(|error| error.to_string())?;
@@ -686,11 +689,15 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             {
                 return Err("输出 GLB 权重与草稿不一致".into());
             }
-            for (name, digest) in [(MODEL, &run.source_hash), (WALK, &run.motion_hash)] {
+            for (name, digest) in [(WALK, &run.motion_hash)] {
                 let bytes = fs::read(run.assets.join(name)).map_err(|error| error.to_string())?;
                 if Sha256::digest(bytes).as_slice() != digest {
                     return Err(format!("输入被改写 {name}"));
                 }
+            }
+            let source = fs::read(run.assets.join(MODEL)).map_err(|error| error.to_string())?;
+            if Sha256::digest(source).as_slice() == run.source_hash {
+                return Err("模型源文件没有保存权重修改".into());
             }
             world
                 .spawn(Screenshot::primary_window())

@@ -22,13 +22,12 @@ pub(crate) fn validation_press_select(world: &mut World) -> Result<Entity, Strin
 }
 #[cfg(any(test, feature = "validation"))]
 pub(crate) fn validation_press_mode(world: &mut World, mode: ViewportMode) -> Result<Entity, String> {
-    let entity = world.query::<(Entity, &ui::ModeButton)>().iter(world)
-        .find_map(|(entity, button)| matches!(button, ui::ModeButton::Mode(value) if *value == mode).then_some(entity))
-        .ok_or("原视口模式按钮尚未建立")?;
+    let candidates = world.query::<(Entity, &ui::ModeButton)>().iter(world)
+        .filter_map(|(entity, button)| matches!(button, ui::ModeButton::Mode(value) if *value == mode).then_some(entity))
+        .collect::<Vec<_>>();
     let mut nodes = world.query::<(&Node, Option<&ChildOf>)>();
-    if !ui::controls_visible(entity, &nodes.query(world)) {
-        return Err("原视口模式按钮不可见".into());
-    }
+    let entity = candidates.into_iter().find(|entity| ui::controls_visible(*entity, &nodes.query(world)))
+        .ok_or("原视口模式按钮不可见")?;
     // 验收仍由原按钮输入与模式门收口；不能只改tool后被Edit记忆在下一帧改回笔刷。
     world.entity_mut(entity).insert(feathrise_editor_ui::EditorButtonClick::triggered());
     Ok(entity)

@@ -218,7 +218,7 @@ impl PlacementSignature {
         // 内置网格尚可处于草稿。Blender 网格由本场景 GLB 中的子资产表示。
         main_glb_path.is_some_and(|path| {
             self.asset_target.is_builtin()
-                || (matches!(self.asset_target, ScenePlacementAssetTarget::Primitive { .. })
+                || (matches!(self.asset_target, ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. })
                     && self.asset_path == path)
         })
     }

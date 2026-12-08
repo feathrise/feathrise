@@ -216,7 +216,7 @@ fn move_tool_drags_only_selected_vertex_and_release_commits_one_complete_history
         .movement
         .as_ref()
         .unwrap()
-        .preview
+        .preview.scene().unwrap()
         .clone();
     let moved = world_vertices(&preview).unwrap();
     assert!((moved[7] - points[7] - Vec3::X * 0.125).length() < 0.001);
@@ -274,7 +274,7 @@ fn modal_r_rotates_four_top_vertices_about_mean_and_cancel_discards_later_previe
         .movement
         .as_ref()
         .unwrap()
-        .preview
+        .preview.scene().unwrap()
         .clone();
     let rotated = world_vertices(&preview).unwrap();
     assert_ne!(preview.asset_target, before.asset_target);
@@ -310,7 +310,7 @@ fn modal_r_rotates_four_top_vertices_about_mean_and_cancel_discards_later_previe
             .movement
             .as_ref()
             .unwrap()
-            .preview.clone(),
+            .preview.scene().unwrap().clone(),
         preview
     );
     request(&mut app, MeshEditAction::Cancel);
@@ -359,7 +359,7 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
             .unwrap();
         assert!(movement.valid);
         assert_eq!(movement.start_cursor, Some(start));
-        assert_eq!(movement.preview, before); // 第一个有效方向只建立基准，模型不能跳转。
+        assert_eq!(movement.preview.scene().unwrap(), &before); // 第一个有效方向只建立基准，模型不能跳转。
     }
     fixture::step(&mut app, node, end);
     let preview = app
@@ -368,7 +368,7 @@ fn modal_r_from_selection_center_waits_for_valid_pointer_then_commits_one_rotati
         .movement
         .as_ref()
         .unwrap()
-        .preview
+        .preview.scene().unwrap()
         .clone();
     let rotated = world_vertices(&preview).unwrap();
     assert_ne!(preview.asset_target, before.asset_target);

@@ -63,64 +63,9 @@ pub(in super::super) fn subdivide_record_with_options(
         return Ok(SubdivisionResult { record: before.clone(), selected: selected.clone() });
     }
     // 线性插值不依赖观察或实例姿态；在作者局部半毫米空间计算，最后一次量化。
-    let mut work = MeshWork::from_local_record(before)?;
-    let (edges, mut selected_vertices) = selected_edges(&work, kind, selected)?;
-    if edges.is_empty() {
-        return Err("细分需要完整选边，或选择需要细分的面".into());
-    }
-    let cuts = usize::from(options.cuts);
-    let segments = cuts + 1;
-    let original_vertices = work.points.len();
-    check_budget(original_vertices + edges.len() * cuts, work.faces.len())?;
-
-    // 只有原边参与拓扑模式判定；新建对角线不反向扩张相邻面选区。
-    let mut edge_points = EdgePoints(HashMap::with_capacity(edges.len()));
-    for &[a, b] in &edges {
-        edge_points.add(&mut work, a, b, segments)?;
-    }
-    let old_faces = std::mem::take(&mut work.faces);
-    let mut faces = Vec::with_capacity(old_faces.len());
-    for face in old_faces {
-        let cuts_on_sides: Vec<_> = (0..face.len())
-            .filter(|&side| edge_points.has(face[side], face[(side + 1) % face.len()]))
-            .collect();
-        if cuts_on_sides.is_empty() {
-            push_face(&mut faces, face)?;
-            continue;
-        }
-        if face.len() == 4 && !regular_quad(&face, &work.points) {
-            // 现有四边面的固定0→2剖分承载真实折面；在其三角片内生成网格，避免双线性插值移走表面。
-            let triangles = [[face[0], face[1], face[2]], [face[0], face[2], face[3]]];
-            if cuts_on_sides.len() == 4 {
-                edge_points.add(&mut work, face[0], face[2], segments)?;
-                for tri in triangles {
-                    patterns::triangle_grid(&tri, &edge_points, segments, &mut work, &mut faces)?;
-                }
-            } else {
-                for tri in triangles {
-                    append_quantized(&mut faces, edge_points.boundary(&tri), &work)?;
-                }
-            }
-            continue;
-        }
-
-        match (face.len(), cuts_on_sides.as_slice()) {
-            (3, [_, _, _]) => {
-                patterns::triangle_grid(&face, &edge_points, segments, &mut work, &mut faces)?;
-            }
-            (4, [_, _, _, _]) => {
-                patterns::quad_grid(&face, &edge_points, segments, &mut work, &mut faces)?;
-            }
-            _ => {
-                let boundary = edge_points.boundary(&face);
-                let children = patterns::partial_faces(&face, &cuts_on_sides, boundary, &edge_points, options, &mut work)?;
-                for child in children {
-                    append_quantized(&mut faces, child, &work)?;
-                }
-            }
-        }
-    }
-    work.faces = faces;
+    let work = MeshWork::from_local_record(before)?;
+    let Subdivided { work, mut selected_vertices, original_vertices, .. } =
+        subdivide_work(work, kind, selected, options)?;
     let record = work.finish_local(before)?;
     let result = record.asset_target.editable_geometry().expect("细分产生完整作者网格");
     // 细分始终保留原顶点顺序。原选点和新建点一起刷新同类型的边/面选区。
@@ -137,6 +82,94 @@ pub(in super::super) fn subdivide_record_with_options(
         }).collect(),
     };
     Ok(SubdivisionResult { record, selected })
+}
+
+/// 算法返回每个子面的原面身份；原生来源据此保留接缝两侧各自的属性角。
+pub(super) struct Subdivided {
+    pub work: MeshWork,
+    pub parent_faces: Vec<usize>,
+    pub selected_vertices: MeshSelection,
+    pub original_vertices: usize,
+}
+
+pub(super) fn subdivide_work(
+    mut work: MeshWork,
+    kind: MeshElementKind,
+    selected: &MeshSelection,
+    options: SubdivisionOptions,
+) -> Result<Subdivided, String> {
+    if !(1..=MAX_SUBDIVISION_CUTS).contains(&options.cuts) {
+        return Err(format!("细分切割次数必须为1～{MAX_SUBDIVISION_CUTS}"));
+    }
+    let (edges, selected_vertices) = selected_edges(&work, kind, selected)?;
+    if edges.is_empty() {
+        return Err("细分需要完整选边，或选择需要细分的面".into());
+    }
+    let cuts = usize::from(options.cuts);
+    let segments = cuts + 1;
+    let original_vertices = work.points.len();
+    check_budget(original_vertices.saturating_add(edges.len().saturating_mul(cuts)), work.faces.len(), work.quantized)?;
+
+    // 只有原边参与拓扑模式判定；新建对角线不反向扩张相邻面选区。
+    let mut edge_points = EdgePoints(HashMap::with_capacity(edges.len()));
+    for &[a, b] in &edges {
+        edge_points.add(&mut work, a, b, segments)?;
+    }
+    let old_faces = std::mem::take(&mut work.faces);
+    let mut faces = Vec::with_capacity(old_faces.len());
+    let mut parent_faces = Vec::new();
+    for (parent, face) in old_faces.into_iter().enumerate() {
+        let start = faces.len();
+        subdivide_face(face, &mut edge_points, segments, options, &mut work, &mut faces)?;
+        parent_faces.extend(std::iter::repeat_n(parent, faces.len() - start));
+    }
+    work.faces = faces;
+    Ok(Subdivided { work, parent_faces, selected_vertices, original_vertices })
+}
+
+fn subdivide_face(
+    face: Vec<usize>, edge_points: &mut EdgePoints, segments: usize,
+    options: SubdivisionOptions, work: &mut MeshWork, faces: &mut Vec<Vec<usize>>,
+) -> Result<(), String> {
+        let cuts_on_sides: Vec<_> = (0..face.len())
+            .filter(|&side| edge_points.has(face[side], face[(side + 1) % face.len()]))
+            .collect();
+        if cuts_on_sides.is_empty() {
+            push_face(faces, face, work.quantized)?;
+            return Ok(());
+        }
+        if face.len() == 4 && !regular_quad(&face, &work.points) {
+            // 现有四边面的固定0→2剖分承载真实折面；在其三角片内生成网格，避免双线性插值移走表面。
+            let triangles = [[face[0], face[1], face[2]], [face[0], face[2], face[3]]];
+            if cuts_on_sides.len() == 4 {
+                edge_points.add(work, face[0], face[2], segments)?;
+                for tri in triangles {
+                    patterns::triangle_grid(&tri, edge_points, segments, work, faces)?;
+                }
+            } else {
+                for tri in triangles {
+                    append_quantized(faces, edge_points.boundary(&tri), work)?;
+                }
+            }
+            return Ok(());
+        }
+
+        match (face.len(), cuts_on_sides.as_slice()) {
+            (3, [_, _, _]) => {
+                patterns::triangle_grid(&face, edge_points, segments, work, faces)?;
+            }
+            (4, [_, _, _, _]) => {
+                patterns::quad_grid(&face, edge_points, segments, work, faces)?;
+            }
+            _ => {
+                let boundary = edge_points.boundary(&face);
+                let children = patterns::partial_faces(&face, &cuts_on_sides, boundary, edge_points, options, work)?;
+                for child in children {
+                    append_quantized(faces, child, work)?;
+                }
+            }
+        }
+    Ok(())
 }
 
 fn selected_edges(
@@ -191,16 +224,19 @@ impl EdgePoints {
         }
         let [start, end] = [work.points[a], work.points[b]];
         let mut points = Vec::with_capacity(segments - 1);
-        let mut previous = start.round();
+        let quantized = work.quantized;
+        let coordinate = |point: DVec3| if quantized { point.round() } else { point.as_vec3().as_dvec3() };
+        let mut previous = coordinate(start);
         for step in 1..segments {
             let point = start.lerp(end, step as f64 / segments as f64);
-            let quantized = point.round();
-            // 半毫米格式无法容纳重合的连续切点，拒绝候选同时保留原网格。
-            if quantized == previous || quantized == end.round() {
-                return Err("选边已接近半毫米存档精度，无法插入这些切点".into());
+            let encoded = coordinate(point);
+            // 两种格式都不能生成存储后重合的连续切点，但 GLB 不使用场景的半毫米精度。
+            if encoded == previous || encoded == coordinate(end) {
+                return Err(if quantized { "选边已接近半毫米存档精度，无法插入这些切点" }
+                    else { "选边已接近 GLB 浮点精度，无法插入这些切点" }.into());
             }
             points.push(work.push_point(point)?);
-            previous = quantized;
+            previous = encoded;
         }
         self.0.insert([a, b], points);
         Ok(())
@@ -238,26 +274,39 @@ fn regular_quad(face: &[usize], points: &[DVec3]) -> bool {
     })
 }
 
-fn push_face(faces: &mut Vec<Vec<usize>>, face: Vec<usize>) -> Result<(), String> {
-    if faces.len() >= MAX_EDITABLE_MESH_FACES {
+fn push_face(faces: &mut Vec<Vec<usize>>, face: Vec<usize>, quantized: bool) -> Result<(), String> {
+    if quantized && faces.len() >= MAX_EDITABLE_MESH_FACES {
         return Err("细分结果超过作者网格内存预算，请减少切割次数或选择范围".into());
     }
     faces.push(face);
     Ok(())
 }
 
-fn check_budget(vertices: usize, faces: usize) -> Result<(), String> {
-    if editable_mesh_required_bytes(vertices, faces).is_none_or(|bytes| bytes > MAX_EDITABLE_MESH_BYTES) {
+fn check_budget(vertices: usize, faces: usize, quantized: bool) -> Result<(), String> {
+    if quantized && editable_mesh_required_bytes(vertices, faces).is_none_or(|bytes| bytes > MAX_EDITABLE_MESH_BYTES) {
         return Err("细分结果超过作者网格内存预算，请减少切割次数或选择范围".into());
     }
     Ok(())
 }
 
-fn append_quantized(
+pub(super) fn append_quantized(
     faces: &mut Vec<Vec<usize>>,
     mut face: Vec<usize>,
     work: &MeshWork,
 ) -> Result<(), String> {
+    if !work.quantized {
+        // 所有 GLB 子面都来自一个三角；归一化后剖分，避免按世界尺寸猜测精度。
+        let origin = work.points[face[0]];
+        let span = face.iter().map(|&vertex| (work.points[vertex] - origin).length())
+            .fold(0.0_f64, f64::max);
+        if !span.is_finite() || span == 0.0 { return Err("细分后面片退化".into()); }
+        let points = face.iter().map(|&vertex| (work.points[vertex] - origin) / span).collect::<Vec<_>>();
+        let local = (0..face.len()).collect::<Vec<_>>();
+        for triangle in triangulate(&local, &points)? {
+            push_face(faces, triangle.map(|corner| face[corner]).to_vec(), false)?;
+        }
+        return Ok(());
+    }
     if face.len() == 4 {
         // 四边面保存使用固定0→2剖分。含共线边点的四边面旋转一次，保留同一真实边界与绕序。
         let good_diagonal = |offset: usize| {
@@ -277,10 +326,10 @@ fn append_quantized(
         if face.len() > MAX_EDITABLE_MESH_FACE_VERTICES
             || face.iter().any(|&vertex| normal.dot(work.points[vertex].round() - origin).abs() > 0.75) {
             for triangle in triangulate(&face, &work.points)? {
-                push_face(faces, triangle.to_vec())?;
+                push_face(faces, triangle.to_vec(), true)?;
             }
             return Ok(());
         }
     }
-    push_face(faces, face)
+    push_face(faces, face, true)
 }

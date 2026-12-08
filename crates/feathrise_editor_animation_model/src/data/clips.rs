@@ -90,7 +90,7 @@ impl AnimationDocument {
 
     pub fn renamed_clip_name(&self, id: usize, name: &str) -> Result<String, String> {
         if self.read_only {
-            return Err("外置 GLTF/buffer 仅可查看，请先导出独立 GLB".into());
+            return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
         }
         let existing = self.clips.iter().find(|clip| clip.source_index == id).ok_or("动画片段已改变")?;
         let name = name.trim();
@@ -105,7 +105,7 @@ impl AnimationDocument {
 
     pub fn snapshot_clip(&self, position: usize) -> Result<ClipSnapshot, String> {
         if self.read_only {
-            return Err("外置 GLTF/buffer 仅可查看，请先导出独立 GLB".into());
+            return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
         }
         let clip = self.clips.get(position).ok_or("动画片段已改变")?;
         let mut retained = if let Some(index) = self.disk_clip_index(clip.source_index) {

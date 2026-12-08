@@ -211,6 +211,7 @@ fn open_clip(
     state.playing = false;
     state.select_current_clip();
     // 双击进入所选片段的时间轴，单击只切换属性；已有播放头和编辑片段由原会话持有。
+    state.sessions.get_mut(path).expect("已核对当前动画会话").timeline_open = true;
     if !document.read_only { state.enter_animation_edit(); }
     state.status = format!("已打开「{name}」时间轴");
     Ok(())
@@ -348,8 +349,10 @@ fn input(
                 state.status = error.into();
             }
         }
-        Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save =>
-            material::action(action, &doc, &mut panel, &mut state),
+        Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save => {
+            let context = contexts.p0();
+            material::action(action, &doc, &mut panel, &mut state, context.host.project_identity.as_ref());
+        }
         Button::Copy if state.current().is_some_and(|session| session.pose.is_some())
             || state.sessions.get(&path).is_some_and(|session| session.pose.is_some()) => {
                 state.status = "请先插入或还原临时姿势".into();

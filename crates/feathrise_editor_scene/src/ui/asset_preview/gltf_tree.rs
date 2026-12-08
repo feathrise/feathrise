@@ -267,6 +267,13 @@ impl TreeState {
         }
     }
 
+    fn keeps_mesh_focus(&self, binding: &TreeItemBinding, node: usize) -> bool {
+        // 行索引与其来源必须一起发布；完成前只能等待，不能判成取消选择。
+        self.result().is_none()
+            || self.focus_target(&binding.asset_root, &binding.path, binding.generation, binding.tab)
+                == Some(FocusTarget::Node(node))
+    }
+
     /// 重定向预览中场景树使用目标节点索引，动作姿态使用已发布映射中的源节点索引。
     pub(crate) fn mapped_focus_node(&self, mapping: &SkeletonMapping) -> Option<usize> {
         let row = self.result()?.as_ref().ok()?.get(self.selected_row?)?;
@@ -279,7 +286,7 @@ impl TreeState {
 pub(crate) enum FocusTarget { Scene, Node(usize) }
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
-pub(super) struct MeshSelectionGizmos;
+pub(crate) struct MeshSelectionGizmos;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<TreeState>()
@@ -709,6 +716,20 @@ impl TreeView<'_> {
         tree_input_allowed(editor, self.hosted.as_deref()) && current_source(state, documents, media, preview, workspace)
     }
 
+    /// 目录换代期间树会暂时无结果；同一标签保留编辑会话，真实换文件或选中其他节点则退出。
+    pub(crate) fn owns_mesh_node(&self, editor: &SceneEditorState, binding: &TreeItemBinding, node: usize) -> bool {
+        let same_file = self.documents.as_ref().is_some_and(|documents| documents.asset_root() == binding.asset_root.as_path())
+            && self.path() == Some(binding.path.as_str())
+            && self.media.as_ref().and_then(|media| media.expanded.as_ref()).is_some_and(|tab| tab.id == binding.tab)
+            && self.preview.as_ref().is_some_and(|preview| preview.external_preview.is_none());
+        if !same_file { return false; }
+        if !self.menu_active(editor) { return true; }
+        let Some(state) = self.state() else { return true; };
+        // 新目录结果尚未原子发布时，旧选区仍属于被冻结的节点，不得参与拾取。
+        let Some(current) = self.freeze_file() else { return false; };
+        state.keeps_mesh_focus(&current, node)
+    }
+
     pub(crate) fn freeze_file(&self) -> Option<TreeItemBinding> {
         let state = self.state()?;
         let source = state.selected.as_ref()?;
@@ -814,6 +835,13 @@ impl TreeView<'_> {
         };
         let row = tree.get(node)?;
         matches!(row.kind, data::Kind::Node | data::Kind::Joint).then_some((node, row.index))
+    }
+
+    /// 变化通知携带真实节点索引；使用现有索引直接找到对应的 Scene0 行。
+    pub(super) fn eye_row(&self, node: usize) -> Option<usize> {
+        let tree = self.state()?.result()?.as_ref().ok()?;
+        let raw = tree.node_row(node)?;
+        tree.is_scene_zero_row(raw).then_some(raw)
     }
 
     pub(super) fn selection_eye_nodes<'a>(&'a self, rows: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
@@ -1228,6 +1256,33 @@ mod focus_tests {
         assert_eq!(focus(&state, 3, 4), Some(FocusTarget::Node(7)));
         state.selected_row = Some(0);
         assert_eq!(focus(&state, 3, 4), Some(FocusTarget::Scene));
+    }
+
+    #[test]
+    fn mesh_focus_waits_for_rebuilt_directory_but_exits_for_real_selection_changes() {
+        let rows = || {
+            let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
+            test_tree(vec![row(data::Kind::Scene, 0, 0), row(data::Kind::Node, 7, 1),
+                row(data::Kind::Node, 8, 1)])
+        };
+        let source = Source::new(Path::new("project"), "model.glb", 3, None);
+        let mut state = TreeState { last_central_glb: Some(4), selected: Some(source.clone()),
+            complete: Some((source, Ok(rows()))), selected_row: Some(1), ..default() };
+        let mut binding = TreeItemBinding { asset_root: "project".into(), path: "model.glb".into(),
+            tab: 4, revision: 1, generation: 3 };
+        assert!(state.keeps_mesh_focus(&binding, 7));
+        let next = Source::new(Path::new("project"), "model.glb", 4, None);
+        state.selected = Some(next.clone());
+        binding.generation = 4;
+        assert!(state.keeps_mesh_focus(&binding, 7), "目录正在重建时必须保留冻结的选区");
+        state.complete = Some((next, Ok(rows())));
+        assert!(state.keeps_mesh_focus(&binding, 7));
+        state.selected_row = Some(2);
+        assert!(!state.keeps_mesh_focus(&binding, 7), "用户改选其他节点时必须退出");
+        state.selected_row = Some(0);
+        assert!(!state.keeps_mesh_focus(&binding, 7), "用户改选场景根时必须退出");
+        state.selected_row = None;
+        assert!(!state.keeps_mesh_focus(&binding, 7), "用户清空树选区时必须退出");
     }
 
     #[test]

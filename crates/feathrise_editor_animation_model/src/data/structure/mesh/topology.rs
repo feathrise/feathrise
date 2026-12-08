@@ -1,0 +1,656 @@
+//! 共用网格建模器按原图元与原顶点身份重建拓扑及其附属属性。
+
+mod skin;
+mod extrusion;
+mod bevel;
+mod foreign;
+
+use super::super::{GlbStructure, index_field, index_value, list, object_at, push};
+use super::{accessor::AttributeData, append_indices, position::same_positions};
+use bevy::prelude::Vec3;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod bevel_tests;
+
+/// 新顶点的属性来源。插值项指向该原图元中的顶点，权重之和必须为一。
+#[derive(Clone, Debug, PartialEq)]
+pub enum VertexSource {
+    Original(usize),
+    Interpolated(Vec<(usize, f64)>),
+    /// 挤出位置必须明确提供原角来源与偏移；侧壁角还携带独立四角和正面绕序。
+    Extruded { source: Box<VertexSource>, offset: Vec3, side: Option<ExtrusionSide> },
+    /// 倒角新面的角点保留实际来源图元；同一几何边的其他来源用于验证变形后仍闭合。
+    Beveled(Box<BevelCorner>),
+}
+
+/// 一个几何角在其原图元内的插值来源，不把不同图元的索引当成同一顶点表。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrimitiveVertexSource {
+    pub primitive: usize,
+    pub weights: Vec<(usize, f64)>,
+}
+
+/// 一个独立倒角三角的角；所有三角共享同一平面 UV 参考系。
+#[derive(Clone, Debug, PartialEq)]
+pub struct BevelCorner {
+    pub source: PrimitiveVertexSource,
+    pub alternatives: Vec<PrimitiveVertexSource>,
+    pub triangle: [u32; 3],
+    pub corner: u8,
+    pub frame: [Vec3; 3],
+}
+
+/// 同一侧壁四个独立角共享索引，分别使用 corner 0..=3。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtrusionSide {
+    pub corners: [u32; 4],
+    pub corner: u8,
+}
+
+/// 同一笔操作可以同时更新多个图元；冻结的原拓扑用于拒绝迟到的后台结果。
+pub struct PrimitiveTopologyEdit<'a> {
+    pub primitive: usize,
+    pub expected_positions: &'a [Vec3],
+    pub expected_indices: &'a [u32],
+    pub vertices: &'a [VertexSource],
+    pub positions: &'a [Vec3],
+    pub indices: &'a [u32],
+}
+
+impl GlbStructure {
+    /// 所有图元先完成校验和属性重建，再一次性替换文档，任何失败都保留原数据。
+    pub fn replace_mesh_topology(
+        &mut self,
+        node: usize,
+        expected_mesh: usize,
+        edits: &[PrimitiveTopologyEdit<'_>],
+    ) -> Result<bool, String> {
+        let mesh_index = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
+        if mesh_index != expected_mesh {
+            return Err("所选节点的网格已改变，请重新开始编辑".into());
+        }
+        let original_mesh = object_at(&self.json, "meshes", mesh_index)?;
+        let primitives = list(original_mesh, "primitives")?;
+        let mut seen = HashSet::new();
+        let mut changed = Vec::new();
+        for edit in edits {
+            if !seen.insert(edit.primitive) {
+                return Err("同一图元不能重复提交".into());
+            }
+            let primitive = primitives.get(edit.primitive).ok_or("所选图元已改变")?;
+            let (old, old_indices) = self.primitive_geometry(node, edit.primitive)?;
+            if !same_positions(&old, edit.expected_positions)
+                || old_indices != edit.expected_indices
+            {
+                return Err("所选图元的顶点或拓扑已改变，请重新开始编辑".into());
+            }
+            if edit.positions.is_empty()
+                || edit.positions.len() != edit.vertices.len()
+                || edit.positions.iter().any(|point| !point.is_finite())
+                || edit.indices.is_empty()
+                || edit.indices.len() % 3 != 0
+                || edit
+                    .indices
+                    .iter()
+                    .any(|&index| index as usize >= edit.positions.len())
+            {
+                return Err("拓扑输出的顶点或三角索引无效".into());
+            }
+            let bevel = bevel::Bevel::validate(self, primitives, edit, edits)?;
+            let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_)))
+                .then(|| foreign::Foreign::new(edit, edits)).transpose()?;
+            if let Some(foreign) = &foreign { foreign.check_schema(primitives, primitive)?; }
+            let weights = if let Some(foreign) = &foreign { foreign.weights.clone() } else {
+                edit.vertices.iter().map(|source| source.weights(old.len())).collect::<Result<Vec<_>, _>>()?
+            };
+            let positions = foreign.as_ref().map_or(old.as_slice(), |foreign| foreign.positions.as_slice());
+            let extrusion = extrusion::Extrusion::validate(edit, positions, &weights)?;
+            // 细分只重建来源位置和属性。拓扑算子移动新顶点时，来源权重本身不能说明三维方向变换。
+            let attributes = &primitive["attributes"];
+            if (attributes.get("NORMAL").is_some() || attributes.get("TANGENT").is_some()
+                || primitive.get("targets").is_some())
+                && edit.vertices.iter().zip(&weights).zip(edit.positions).any(|((vertex, sources), position)| {
+                    !matches!(vertex, VertexSource::Extruded { .. })
+                        && !same_weighted_position(positions, sources, *position)
+                })
+            {
+                return Err("拓扑生成的位置与来源不一致，缺少可安全更新方向和形态目标的变换".into());
+            }
+            let unchanged = same_positions(&old, edit.positions)
+                && old_indices == edit.indices
+                && edit.vertices.iter().enumerate().all(
+                    |(i, source)| matches!(source, VertexSource::Original(index) if *index == i),
+                );
+            if !unchanged {
+                changed.push((edit, primitive, weights, extrusion, bevel, foreign));
+            }
+        }
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        let shared = list(&self.json, "nodes")?
+            .iter()
+            .filter(|node| node["mesh"].as_u64() == Some(mesh_index as u64))
+            .take(2)
+            .count()
+            == 2;
+        let mut mesh = original_mesh.clone();
+        let mut draft = self.json.clone();
+        let mut output = self.append_output()?;
+        let mut binary = &mut output.bytes;
+        for (edit, primitive, weights, extrusion, bevel, foreign) in changed {
+            let direction_weights = foreign.as_ref().map(|_| {
+                let mut result = weights.clone();
+                for (index, vertex) in edit.vertices.iter().enumerate() {
+                    if matches!(vertex, VertexSource::Beveled(_)) { result[index] = vec![(0, 1.0)]; }
+                }
+                result
+            });
+            let original = primitive
+                .get("attributes")
+                .and_then(Value::as_object)
+                .ok_or("图元缺少顶点属性")?;
+            let attributes = mesh["primitives"][edit.primitive]["attributes"]
+                .as_object_mut()
+                .ok_or("图元缺少顶点属性")?;
+            let old_position = index_field(
+                primitive.get("attributes").ok_or("图元缺少顶点属性")?,
+                "POSITION",
+            )?;
+            let position = self.append_float_attribute(
+                &mut draft,
+                &mut binary,
+                old_position,
+                &edit
+                    .positions
+                    .iter()
+                    .flat_map(|point| point.to_array())
+                    .collect::<Vec<_>>(),
+                3,
+                true,
+            )?;
+            attributes.insert("POSITION".into(), json!(position));
+            let mut attribute_accessors = original.iter().map(|(name, accessor)| Ok((name.clone(), index_value(accessor)?)))
+                .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
+            if let Some(foreign) = &foreign {
+                for (name, accessor) in foreign.color_accessors(primitives)? {
+                    attribute_accessors.entry(name).or_insert(accessor);
+                }
+            }
+            for (name, source_index) in attribute_accessors {
+                if name == "POSITION" || name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_")
+                {
+                    continue;
+                }
+                let source = if original.contains_key(&name) {
+                    self.read_vertex_accessor(source_index)?
+                } else {
+                    let template = self.read_vertex_accessor(source_index)?;
+                    white_color(edit.expected_positions.len(), template.dimensions)?
+                };
+                if source.count != edit.expected_positions.len() {
+                    return Err(format!("属性 {name} 的顶点数量与位置不一致"));
+                }
+                let source = if let Some(foreign) = &foreign {
+                    foreign.attribute(self, primitives, source, &name, None, bevel.affects_attribute(&name))?
+                } else { source };
+                let force_float = extrusion.affects_attribute(&name) || bevel.affects_attribute(&name);
+                let attribute_weights = if bevel.affects_attribute(&name) {
+                    direction_weights.as_deref().unwrap_or(&weights)
+                } else { &weights };
+                let (component_type, normalized, mut bytes) =
+                    interpolate_attribute_with_float(&name, &source, attribute_weights, false, force_float)?;
+                extrusion.write_attribute(self, primitive, &name, &source, &weights,
+                    edit.positions, &mut bytes)?;
+                bevel.write_attribute(&name, source.dimensions, edit.positions, &mut bytes)?;
+                let index = self.append_attribute(
+                    &mut draft,
+                    &mut binary,
+                    source_index,
+                    &bytes,
+                    component_type,
+                    normalized,
+                    source.dimensions,
+                    edit.positions.len(),
+                    false,
+                )?;
+                if !original.contains_key(&name) {
+                    let accessor = draft["accessors"][index].as_object_mut().expect("新访问器是对象");
+                    accessor.remove("name");
+                    accessor.remove("extras");
+                }
+                attributes.insert(name.clone(), json!(index));
+                if (name == "NORMAL" && source.dimensions != 3)
+                    || (name == "TANGENT" && source.dimensions != 4)
+                {
+                    return Err(format!("{name} 属性维度无效"));
+                }
+            }
+            skin::write_skin(
+                self,
+                &mut draft,
+                &mut binary,
+                original,
+                attributes,
+                &weights,
+                foreign.as_ref().map_or(edit.expected_positions.len(), |foreign| foreign.positions.len()),
+                edit.expected_positions.len(),
+                foreign.as_ref(), primitives,
+            )?;
+
+            if let Some(targets) = primitive.get("targets") {
+                let targets = targets.as_array().ok_or("形态目标无效")?;
+                for (target_index, target) in targets.iter().enumerate() {
+                    let target = target.as_object().ok_or("形态目标无效")?;
+                    let mut names = target.iter().map(|(name, accessor)| Ok((name.clone(), index_value(accessor)?)))
+                        .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
+                    if let Some(foreign) = &foreign {
+                        for (name, accessor) in foreign.target_accessors(primitives, target_index)? {
+                            names.entry(name).or_insert(accessor);
+                        }
+                        if names.contains_key("POSITION") {
+                            // 原顶点缺失方向目标时补零；新面则按变形后的几何重算方向。
+                            for name in ["NORMAL", "TANGENT"] {
+                                if let Some(accessor) = original.get(name) {
+                                    names.entry(name.into()).or_insert(index_value(accessor)?);
+                                }
+                            }
+                        }
+                    }
+                    for (name, source_index) in names {
+                        let source = if let Some(accessor) = target.get(&name) {
+                            self.read_vertex_accessor(index_value(accessor)?)?
+                        } else {
+                            if !matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT") {
+                                return Err(format!("倒角目标缺少自定义形态属性 {name}"));
+                            }
+                            zero_morph(edit.expected_positions.len())?
+                        };
+                        if source.count != edit.expected_positions.len() {
+                            return Err(format!("形态目标 {name} 的顶点数量不一致"));
+                        }
+                        if matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT") && source.dimensions != 3 {
+                            return Err(format!("形态目标 {name} 的维度无效"));
+                        }
+                        let source = if let Some(foreign) = &foreign {
+                            foreign.attribute(self, primitives, source, &name, Some(target_index), false)?
+                        } else { source };
+                        let force_float = extrusion.affects_morph(&name) || bevel.affects_morph(&name);
+                        let attribute_weights = if bevel.affects_morph(&name) {
+                            direction_weights.as_deref().unwrap_or(&weights)
+                        } else { &weights };
+                        let (component_type, normalized, mut bytes) =
+                            interpolate_attribute_with_float(&name, &source, attribute_weights, true, force_float)?;
+                        if matches!(name.as_str(), "NORMAL" | "TANGENT") {
+                            rescale_morph_directions(self, original, &name, attribute_weights, &mut bytes)?;
+                            extrusion.write_morph_direction(self, primitive, target, &name,
+                                &weights, edit.positions, &mut bytes)?;
+                            let position = if let Some(position) = target.get("POSITION") {
+                                Some(self.read_vertex_accessor(index_value(position)?)?)
+                            } else if foreign.is_some() { Some(zero_morph(edit.expected_positions.len())?) } else { None };
+                            let position = position.map(|position| {
+                                if let Some(foreign) = &foreign {
+                                    foreign.attribute(self, primitives, position, "POSITION", Some(target_index), false)
+                                } else { Ok(position) }
+                            }).transpose()?;
+                            bevel.write_morph(&name, position.as_ref(), &weights, edit.positions, &mut bytes)?;
+                        }
+                        let bounds = name == "POSITION"
+                            && object_at(&self.json, "accessors", source_index)?
+                                .get("min")
+                                .is_some();
+                        let index = self.append_attribute(
+                            &mut draft,
+                            &mut binary,
+                            source_index,
+                            &bytes,
+                            component_type,
+                            normalized,
+                            source.dimensions,
+                            edit.positions.len(),
+                            bounds,
+                        )?;
+                        if !target.contains_key(&name) {
+                            // 新增通道仅借用访问器布局，不继承其他通道的名称或自定义元数据。
+                            let accessor = draft["accessors"][index].as_object_mut().expect("新访问器是对象");
+                            accessor.remove("name");
+                            accessor.remove("extras");
+                        }
+                        mesh["primitives"][edit.primitive]["targets"][target_index]
+                            [name.as_str()] = json!(index);
+                    }
+                }
+            }
+            // 条带/扇形图元展开后由同一公共建模器输出三角列表。
+            let padding = (4 - binary.len() % 4) % 4;
+            binary.resize(binary.len() + padding, 0);
+            let index = append_indices(&mut draft, &mut binary, edit.indices)?;
+            mesh["primitives"][edit.primitive]["indices"] = json!(index);
+            mesh["primitives"][edit.primitive]["mode"] = json!(4);
+        }
+        if shared {
+            let replacement = list(&draft, "meshes")?.len();
+            push(&mut draft, "meshes", mesh);
+            draft["nodes"][node]["mesh"] = json!(replacement);
+        } else {
+            draft["meshes"][mesh_index] = mesh;
+        }
+        self.adopt_output(draft, output)?;
+        Ok(true)
+    }
+
+}
+
+fn zero_morph(count: usize) -> Result<AttributeData, String> {
+    let bytes = count.checked_mul(12).ok_or("形态目标数量溢出")?;
+    Ok(AttributeData { component_type: 5126, normalized: false, dimensions: 3, count, bytes: vec![0; bytes] })
+}
+
+fn white_color(count: usize, dimensions: usize) -> Result<AttributeData, String> {
+    if !matches!(dimensions, 3 | 4) { return Err("倒角颜色属性维度无效".into()); }
+    let len = count.checked_mul(dimensions).and_then(|value| value.checked_mul(4)).ok_or("颜色数量溢出")?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| "无法分配颜色缓冲")?;
+    for _ in 0..count * dimensions { bytes.extend_from_slice(&1.0_f32.to_le_bytes()); }
+    Ok(AttributeData { component_type: 5126, normalized: false, dimensions, count, bytes })
+}
+
+/// 细分位置由 f64 来源计算后写成 f32；只允许按输入分量大小推导的舍入误差。
+fn same_weighted_position(old: &[Vec3], sources: &[(usize, f64)], position: Vec3) -> bool {
+    (0..3).all(|axis| {
+        let (sum, magnitude) = sources.iter().fold((0.0_f64, 0.0_f64), |(sum, magnitude), &(index, weight)| {
+            let term = old[index][axis] as f64 * weight;
+            (sum + term, magnitude + term.abs())
+        });
+        let actual = position[axis] as f64;
+        let rounding = (magnitude + actual.abs()) * f32::EPSILON as f64 * 2.0 + f32::from_bits(1) as f64;
+        (sum - actual).abs() <= rounding
+    })
+}
+
+/// 基础法线/切线在插值后会单位化，形态差值必须用相同系数才能保留所有权重下的方向。
+fn rescale_morph_directions(
+    glb: &GlbStructure,
+    attributes: &serde_json::Map<String, Value>,
+    name: &str,
+    weights: &[Vec<(usize, f64)>],
+    bytes: &mut [u8],
+) -> Result<(), String> {
+    if weights.iter().all(|value| value.len() == 1 && value[0].1 == 1.0) {
+        return Ok(());
+    }
+    let index = index_value(attributes.get(name).ok_or_else(|| format!("形态 {name} 缺少基础方向"))?)?;
+    let base = glb.read_vertex_accessor(index)?;
+    let dimensions = if name == "NORMAL" { 3 } else { 4 };
+    if base.dimensions != dimensions {
+        return Err(format!("基础 {name} 的维度无效"));
+    }
+    for (vertex, sources) in weights.iter().enumerate() {
+        if sources.len() == 1 && sources[0].1 == 1.0 { continue; }
+        let mut sum = [0.0_f64; 3];
+        for &(index, weight) in sources {
+            let value = base.element(index)?;
+            for axis in 0..3 { sum[axis] += base.component(value, axis)? * weight; }
+        }
+        let length = Vec3::new(sum[0] as f32, sum[1] as f32, sum[2] as f32).length();
+        if !length.is_finite() || length == 0.0 {
+            return Err(format!("基础 {name} 的插值方向无效"));
+        }
+        for axis in 0..3 {
+            let start = (vertex * 3 + axis) * 4;
+            let chunk = bytes.get_mut(start..start + 4).ok_or("形态方向访问器长度无效")?;
+            let value = f32::from_le_bytes(chunk.try_into().expect("四字节切片")) / length;
+            if !value.is_finite() { return Err("形态方向插值超出浮点范围".into()); }
+            chunk.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+impl VertexSource {
+    fn weights(&self, count: usize) -> Result<Vec<(usize, f64)>, String> {
+        let values = match self {
+            Self::Original(index) => vec![(*index, 1.0)],
+            Self::Interpolated(values) => values.clone(),
+            Self::Extruded { source, .. } => {
+                if matches!(source.as_ref(), Self::Extruded { .. }) {
+                    return Err("挤出顶点不能嵌套来源".into());
+                }
+                return source.weights(count);
+            }
+            Self::Beveled(_) => return Err("倒角角点需要解析原图元身份".into()),
+        };
+        if values.is_empty()
+            || values
+                .iter()
+                .any(|(index, weight)| *index >= count || !weight.is_finite() || *weight < 0.0)
+        {
+            return Err("新顶点的原图元来源无效".into());
+        }
+        let sum = values.iter().map(|(_, weight)| weight).sum::<f64>();
+        if (sum - 1.0).abs() > 1.0e-9 {
+            return Err("新顶点的来源权重之和不为一".into());
+        }
+        Ok(values
+            .into_iter()
+            .filter(|(_, weight)| *weight > 0.0)
+            .map(|(index, weight)| (index, weight / sum))
+            .collect())
+    }
+}
+
+fn interpolate_attribute(
+    name: &str,
+    source: &AttributeData,
+    weights: &[Vec<(usize, f64)>],
+    morph: bool,
+) -> Result<(usize, bool, Vec<u8>), String> {
+    interpolate_attribute_with_float(name, source, weights, morph, false)
+}
+
+fn interpolate_attribute_with_float(
+    name: &str,
+    source: &AttributeData,
+    weights: &[Vec<(usize, f64)>],
+    morph: bool,
+    force_float: bool,
+) -> Result<(usize, bool, Vec<u8>), String> {
+    let standard = morph && matches!(name, "POSITION" | "NORMAL" | "TANGENT")
+        || !morph
+            && (matches!(name, "NORMAL" | "TANGENT")
+                || name.starts_with("TEXCOORD_")
+                || name.starts_with("COLOR_"));
+    let needs_float = standard
+        && (force_float || weights
+            .iter()
+            .any(|value| value.len() != 1 || value[0].1 != 1.0));
+    let dimensions = source.dimensions;
+    let stride = dimensions
+        * if needs_float {
+            4
+        } else {
+            source.component_size()
+        };
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(weights.len().checked_mul(stride).ok_or("属性数量溢出")?)
+        .map_err(|_| "无法分配属性缓冲")?;
+    for values in weights {
+        if !needs_float {
+            let first = source.element(values[0].0)?;
+            if !standard
+                && values
+                    .iter()
+                    .skip(1)
+                    .any(|(index, _)| source.element(*index).is_ok_and(|other| other != first))
+            {
+                return Err(format!("属性 {name} 的来源值不同，无法安全插值"));
+            }
+            bytes.extend_from_slice(first);
+            continue;
+        }
+        let mut result = vec![0.0_f64; dimensions];
+        let mut handedness = None;
+        for &(index, weight) in values {
+            let element = source.element(index)?;
+            for (component, output) in result.iter_mut().enumerate() {
+                let value = source.component(element, component)?;
+                if !morph && name == "TANGENT" && component == 3 {
+                    if handedness.is_some_and(|old| old != value) {
+                        return Err("切线手性跨接缝，无法混合".into());
+                    }
+                    handedness = Some(value);
+                }
+                *output += value * weight;
+            }
+        }
+        if !morph && matches!(name, "NORMAL" | "TANGENT") && (values.len() != 1 || values[0].1 != 1.0) {
+            if dimensions < 3 {
+                return Err(format!("属性 {name} 维度无效"));
+            }
+            let direction = Vec3::new(result[0] as f32, result[1] as f32, result[2] as f32)
+                .try_normalize()
+                .ok_or_else(|| format!("属性 {name} 的插值方向无效"))?;
+            result[..3].copy_from_slice(&direction.to_array().map(f64::from));
+            if name == "TANGENT" && dimensions == 4 {
+                result[3] = handedness.ok_or("切线手性缺失")?;
+            }
+        }
+        for value in result {
+            let value = value as f32;
+            if !value.is_finite() {
+                return Err(format!("属性 {name} 插值超出浮点范围"));
+            }
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok((
+        if needs_float {
+            5126
+        } else {
+            source.component_type
+        },
+        if needs_float {
+            false
+        } else {
+            source.normalized
+        },
+        bytes,
+    ))
+}
+
+
+impl GlbStructure {
+    pub(super) fn append_float_attribute(
+        &self,
+        draft: &mut Value,
+        binary: &mut Vec<u8>,
+        source: usize,
+        values: &[f32],
+        dimensions: usize,
+        bounds: bool,
+    ) -> Result<usize, String> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(values.len().checked_mul(4).ok_or("属性数量溢出")?)
+            .map_err(|_| "无法为属性分配缓冲")?;
+        for value in values {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        self.append_attribute(
+            draft,
+            binary,
+            source,
+            &bytes,
+            5126,
+            false,
+            dimensions,
+            values.len() / dimensions,
+            bounds,
+        )
+    }
+
+    fn append_attribute(
+        &self,
+        draft: &mut Value,
+        binary: &mut Vec<u8>,
+        source: usize,
+        bytes: &[u8],
+        component_type: usize,
+        normalized: bool,
+        dimensions: usize,
+        count: usize,
+        bounds: bool,
+    ) -> Result<usize, String> {
+        let original = object_at(&self.json, "accessors", source)?;
+        if original
+            .get("extensions")
+            .and_then(Value::as_object)
+            .is_some_and(|extensions| !extensions.is_empty())
+        {
+            return Err("顶点访问器包含未知扩展，无法安全重建".into());
+        }
+        let layout = match dimensions {
+            1 => "SCALAR",
+            2 => "VEC2",
+            3 => "VEC3",
+            4 => "VEC4",
+            _ => return Err("顶点属性维度无效".into()),
+        };
+        let padding = (4 - binary.len() % 4) % 4;
+        let start = binary.len().checked_add(padding).ok_or("属性偏移溢出")?;
+        start
+            .checked_add(bytes.len())
+            .and_then(|length| u32::try_from(length).ok())
+            .ok_or("GLB 缓冲超过 4 GiB")?;
+        binary
+            .try_reserve(padding + bytes.len())
+            .map_err(|_| "无法分配 GLB 属性缓冲")?;
+        binary.resize(start, 0);
+        binary.extend_from_slice(bytes);
+        let view = list(draft, "bufferViews")?.len();
+        push(
+            draft,
+            "bufferViews",
+            json!({"buffer":0,"byteOffset":start,"byteLength":bytes.len(),"target":34962}),
+        );
+        let mut accessor =
+            json!({"bufferView":view,"componentType":component_type,"count":count,"type":layout});
+        if normalized {
+            accessor["normalized"] = json!(true);
+        }
+        for key in ["name", "extras"] {
+            if let Some(value) = original.get(key) {
+                accessor[key] = value.clone();
+            }
+        }
+        if bounds {
+            let data = AttributeData {
+                component_type,
+                normalized,
+                dimensions,
+                count,
+                bytes: Vec::new(),
+            };
+            let width = data.component_size() * dimensions;
+            let mut min = vec![f64::INFINITY; dimensions];
+            let mut max = vec![f64::NEG_INFINITY; dimensions];
+            for element in bytes.chunks_exact(width) {
+                for component in 0..dimensions {
+                    let value = data.component(element, component)?;
+                    min[component] = min[component].min(value);
+                    max[component] = max[component].max(value);
+                }
+            }
+            accessor["min"] = json!(min);
+            accessor["max"] = json!(max);
+        }
+        let index = list(draft, "accessors")?.len();
+        push(draft, "accessors", accessor);
+        Ok(index)
+    }
+}

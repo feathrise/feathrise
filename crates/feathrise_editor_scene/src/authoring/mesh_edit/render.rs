@@ -4,13 +4,15 @@ use super::{
     geometry::{WorldMesh, selection_center},
     resources::MeshEditState,
     selection::MeshSelection,
-    types::MeshElementKind,
+    types::{EditTarget, MeshElementKind},
 };
 use crate::{
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     viewport::{
         SceneEditorBrushGizmos,
+        components::ViewportHost,
+        context::ViewportPointer,
         placement_move::{MoveCamera, draw_element_transform},
         selection_outline::selection_color,
         tool_preview::{AuthorToolFrame, foreground::Foreground},
@@ -26,7 +28,10 @@ pub(super) fn display_selection(
 ) -> (MeshElementKind, MeshSelection, Option<usize>) {
     if let Some(movement) = &state.movement {
         if let Some(selected) = &movement.result_selection {
-            return (state.kind, selected.clone(), None);
+            let kind = if matches!(movement.topology, Some(super::types::TopologyOperation::Knife)) {
+                MeshElementKind::Face
+            } else { state.kind };
+            return (kind, selected.clone(), None);
         }
         if movement.topology.is_some() && movement.visual_mesh.is_some() {
             return (MeshElementKind::Face, mesh.all(MeshElementKind::Face), None);
@@ -41,7 +46,10 @@ pub(super) fn draw_elements(
     settings: Option<Res<EditorSettings>>,
     viewport: Option<Res<SceneEditorViewportState>>,
     nodes: Query<(&ComputedNode, Option<&RelativeCursorPosition>), With<SceneEditorViewport>>,
+    pointer: ViewportPointer,
+    preview: Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
+    mut asset_gizmos: Gizmos<crate::ui::asset_preview::gltf_tree::MeshSelectionGizmos>,
     mut tools: ResMut<AuthorToolFrame>,
     mut foreground: ResMut<Foreground>,
 ) {
@@ -58,7 +66,8 @@ pub(super) fn draw_elements(
         .or(state.world_mesh.as_deref());
     #[cfg(test)]
     let fixture_mesh = mesh.is_none().then(|| {
-        let record = state.movement.as_ref().map_or(&state.target.as_ref().unwrap().record, |movement| &movement.preview);
+        let record = state.movement.as_ref().and_then(|movement| movement.preview.scene().ok())
+            .or_else(|| state.target.as_ref().and_then(|target| target.scene()).map(|target| &target.record))?;
         super::geometry::world_mesh(record)
     }).flatten(); // 旧 GPU 夹具直接挂记录，生产走冻结快照。
     #[cfg(test)]
@@ -67,12 +76,27 @@ pub(super) fn draw_elements(
         return;
     };
     let vertices = &mesh.vertices;
-    let Ok((node, relative)) = nodes.single() else { return; };
-    let Some(camera) = viewport.as_deref().and_then(|viewport| {
-        MoveCamera::new(&editor, viewport, node.inverse_scale_factor())
-    })
-    else {
-        return;
+    let asset = matches!(state.target.as_ref(), Some(EditTarget::Native(target))
+        if matches!(&target.origin, super::native_source::NativeOrigin::Asset { .. }));
+    if asset && let Some(candidate) = state.native_surface_candidate() {
+        // 已算出的点线面不能先于对应表面显示，避免快速拖动期间标记落在旧几何上。
+        let shown = preview.as_deref().is_some_and(|preview|
+            preview.displayed_gesture_matches(&candidate.document, candidate.node,
+                candidate.entity, candidate.world, candidate.ticket));
+        let unchanged = preview.as_deref().and_then(|preview| preview.gesture_status(&candidate.document,
+            candidate.node, candidate.entity, candidate.world, candidate.ticket)).is_some_and(|status|
+                matches!(status, feathrise_editor_animation_model::media::ModelGestureStatus::Unchanged));
+        if !shown && !unchanged { return; }
+    }
+    let (camera, cursor, depth_bias) = if asset {
+        let Some(frame) = pointer.current_frame(ViewportHost::Asset) else { return; };
+        foreground.set_host(ViewportHost::Asset);
+        tools.set_host(ViewportHost::Asset);
+        (frame.camera, frame.cursor, asset_gizmos.config.depth_bias)
+    } else {
+        let Ok((node, relative)) = nodes.single() else { return; };
+        let Some(camera) = viewport.as_deref().and_then(|viewport| MoveCamera::new(&editor, viewport, node.inverse_scale_factor())) else { return; };
+        (camera, relative.and_then(|cursor| cursor.normalized), gizmos.config.depth_bias)
     };
     let dim = Color::srgb(0.20, 0.24, 0.29);
     let selected = Color::from(selection_color(settings.as_deref()));
@@ -92,17 +116,15 @@ pub(super) fn draw_elements(
                 && mesh.edge_faces(index).any(|face| selected_elements.contains(face));
         let hover = edge_hover == Some(index)
             || (kind == MeshElementKind::Face && element_hover.is_some_and(|face| mesh.edge_faces(index).any(|neighbor| neighbor == face)));
-        gizmos.line(
-            vertices[a],
-            vertices[b],
-            if chosen {
+        let color = if chosen {
                 selected
             } else if hover {
                 hovered
             } else {
                 dim
-            },
-        );
+            };
+        if asset { asset_gizmos.line(vertices[a], vertices[b], color); }
+        else { gizmos.line(vertices[a], vertices[b], color); }
     }
     if kind == MeshElementKind::Vertex {
         let mut canvas = foreground.canvas(camera.size * camera.inverse_scale);
@@ -122,7 +144,7 @@ pub(super) fn draw_elements(
                 (Color::srgb_u8(20, 22, 24), 0.40, 3.5)
             };
             if hover { radius += 0.75; }
-            canvas.point_marker(camera, point, radius, color, rim, gizmos.config.depth_bias);
+            canvas.point_marker(camera, point, radius, color, rim, depth_bias);
         }
     }
     if let Some(selection) = &state.box_selection {
@@ -137,7 +159,8 @@ pub(super) fn draw_elements(
             let points = corners.map(|corner| camera.ray(corner).map(|ray| ray.get_point(0.01)));
             for side in 0..4 {
                 if let (Some(a), Some(b)) = (points[side], points[(side + 1) % 4]) {
-                    gizmos.line(a, b, hovered);
+                    if asset { asset_gizmos.line(a, b, hovered); }
+                    else { gizmos.line(a, b, hovered); }
                 }
             }
         }
@@ -162,9 +185,8 @@ pub(super) fn draw_elements(
     };
     if let Some(origin) = origin {
         let active = state.movement.as_ref().and_then(|movement| movement.active_handle());
-        let pointer = relative.and_then(|cursor| cursor.normalized);
         draw_element_transform(camera, origin, state.transform_handles(), false,
-            active.or(state.handle_hover), active, pointer, &mut tools, &mut foreground);
+            active.or(state.handle_hover), active, cursor, &mut tools, &mut foreground);
     }
 }
 

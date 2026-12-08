@@ -158,6 +158,19 @@ impl MoveInputContext<'_, '_> {
             && !self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
     }
 
+    /// 文件和场景共享输入所有权；只有活动宿主及作者数据来源不同。
+    pub(crate) fn asset_commands_ready(&self, editor: &SceneEditorState) -> bool {
+        self.workspace.active_tab != PresetWorkspaceTab::Scene
+            && self.common_document_ready(editor)
+            && self.lod.ready()
+            && self.numeric.entity.is_none()
+            && self.scrub.entity.is_none()
+            && !self.text.block_shortcuts
+            && !self.focus.as_ref().and_then(|focus| focus.get()).is_some_and(|entity| self.fields.contains(entity))
+    }
+
+    fn asset_host(&self) -> bool { self.workspace.active_tab != PresetWorkspaceTab::Scene }
+
     /// 属性框本身拥有数值焦点；只检查文档和模态门，不能用视口的“无数值输入”门取消自己。
     pub(crate) fn document_available(&self, editor: &SceneEditorState) -> bool {
         self.window_focused() && self.document_ready(editor)
@@ -168,6 +181,10 @@ impl MoveInputContext<'_, '_> {
     }
 
     fn document_ready(&self, editor: &SceneEditorState) -> bool {
+        self.workspace.active_tab == PresetWorkspaceTab::Scene && self.common_document_ready(editor)
+    }
+
+    fn common_document_ready(&self, editor: &SceneEditorState) -> bool {
         editor.open
             && !editor.close_requested
             && !editor.new_scene_dialog_open
@@ -175,7 +192,6 @@ impl MoveInputContext<'_, '_> {
             && !editor.scene_transition_in_progress
             && editor.pending_scene_transition.is_none()
             && editor.scene_switch_confirmation.is_none()
-            && self.workspace.active_tab == PresetWorkspaceTab::Scene
             && !self.settings.open
             && !self.settings.owns_mouse_this_frame
             && self.folders.dialog.is_none()
@@ -298,7 +314,7 @@ pub(crate) fn handle_placement_move(
     context: MoveInputContext,
     controls: Res<BuildingPlacementControls>,
     clipmap: Option<Res<DynamicClipmapGroundSurface>>,
-    mut worlds: ParamSet<(MoveWorld, super::source_node::SourceNodeWorld)>,
+    mut worlds: ParamSet<(MoveWorld, super::source_node::SourceNodeWorld, crate::viewport::context::ViewportPointer)>,
     mut buildings: MessageWriter<BuildingEditRequest>,
     mut multi_selection: Option<ResMut<crate::viewport::multi_select::PlacementSelectionSet>>,
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
@@ -323,13 +339,31 @@ pub(crate) fn handle_placement_move(
     }
     let light_available = can_edit && context.local_gizmos() && (available || context.selection_available(&editor))
         && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1);
-    if state.source_drag.is_some()
+    let asset_host = context.asset_host();
+    let scene_gesture = state.drag.is_some() || state.group.is_some() || state.pending_building.is_some();
+    // 切到文件时先让场景侧的已有手势收到失效并恢复，不能让新的宿主分支截断收尾。
+    if state.source_drag.is_some() || state.source_pending.is_some() || asset_host && !scene_gesture
         || state.drag.is_none() && state.group.is_none() && state.pending_building.is_none()
             && multi_selection.as_ref().is_none_or(|selection| selection.members.len() <= 1)
             && context.browser.transform_source_node().is_some()
     {
+        let view = if asset_host {
+            let pointer = worlds.p2();
+            pointer.frame(crate::viewport::components::ViewportHost::Asset).map(|frame| super::source_node::NodeView {
+                camera: frame.camera, size: frame.camera.size, cursor: frame.cursor,
+                hovered: frame.hovered, accepts: pointer.accepts(crate::viewport::components::ViewportHost::Asset),
+            })
+        } else {
+            camera.zip(node).map(|(camera, (cursor, node))| super::source_node::NodeView {
+                camera, size: node.size(), cursor: cursor.normalized, hovered: cursor.cursor_over(), accepts: true,
+            })
+        };
+        let node_available = if asset_host {
+            can_edit && context.asset_commands_ready(&editor) && context.window_focused()
+                && !context.mesh_edit_active() && editor.tool == EditorTool::Inspect && editor.placement_transform_enabled
+        } else { available };
         worlds.p1().update(&mut state, &mut editor, &session, &context, &mouse, &mut keyboard,
-            available, guard.blocked(), viewport.as_deref(), camera, node);
+            node_available, guard.blocked(), asset_host, viewport.as_deref(), view);
         return;
     }
     state.source_display = None;

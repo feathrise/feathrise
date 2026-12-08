@@ -1,10 +1,9 @@
-//! 当前 GLB 的蒙皮草稿、有限历史、单个后台任务及画布手势身份。
+//! 当前 GLB 的蒙皮草稿、单个后台任务及画布手势身份。
 
 use feathrise_editor_core::view_projection::ViewProjection;
+use feathrise_editor_animation_model::{data::AnimationDocument, resources::ModelEditOwner};
 use feathrise_editor_glb_model::weights::{Brush, Prepared, Tool, VertexWeights, WeightDocument};
-use super::{
-    posed::{Bookmark, Capture, Gesture},
-};
+use super::{posed::{Bookmark, Capture, Gesture}, scene_source::{FrozenSceneSource, SceneCommit}};
 use bevy::{gltf::Gltf, prelude::*, tasks::Task};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -12,8 +11,6 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-const HISTORY_BYTES: usize = 48 * 1024 * 1024;
-const HISTORY_COUNT: usize = 32;
 pub(super) const STROKE_QUEUE: usize = 128;
 pub(super) const BATCH_DABS: usize = 12;
 
@@ -22,26 +19,22 @@ pub(super) struct Key {
     pub root: PathBuf,
     pub path: String,
     pub tab: u64,
+    pub scene: Option<(feathrise_scene_content::SceneId, String)>,
+}
+
+/// 两种入口共享权重索引、工具和手势；这里只区分提交事务的来源身份。
+pub(super) enum Source {
+    Asset { document: Arc<AnimationDocument>, owner: ModelEditOwner },
+    Scene { frozen: Arc<FrozenSceneSource>, root: Entity, world: Mat4 },
 }
 
 pub(super) struct Draft {
     pub weights: Arc<[VertexWeights]>,
     pub saved: Arc<[VertexWeights]>,
+    /// 会话开始时的原始权重，用于跨权重提交继续进行 A/B 对照。
+    pub original: Arc<[VertexWeights]>,
     pub selection: Arc<[u32]>,
     pub shaded: Option<Handle<Mesh>>,
-}
-
-#[derive(Clone)]
-pub(super) struct History {
-    pub surface: usize,
-    pub before: Arc<[VertexWeights]>,
-    pub after: Arc<[VertexWeights]>,
-}
-
-impl History {
-    fn size(&self) -> usize {
-        (self.before.len() + self.after.len()) * std::mem::size_of::<VertexWeights>()
-    }
 }
 
 pub(super) struct HeatMap {
@@ -53,6 +46,8 @@ pub(super) struct HeatMap {
 
 pub(super) struct Session {
     pub key: Key,
+    /// 权重空间索引从同一作者草稿冻结，异步提交和画布投影都必须认领此版本。
+    pub source: Source,
     pub doc: Arc<dyn WeightDocument>,
     pub gltf: Handle<Gltf>,
     pub drafts: Vec<Draft>,
@@ -70,20 +65,22 @@ pub(super) struct Session {
     pub radius: f32,
     pub strength: f32,
     pub amount: f32,
-    pub saved_path: Option<String>,
     pub stale: bool,
     pub locks: BTreeMap<usize, Arc<[bool]>>,
-    pub undo: VecDeque<History>,
-    pub redo: Vec<History>,
 }
 
 impl Session {
-    pub fn new(key: Key, gltf: Handle<Gltf>, doc: Arc<dyn WeightDocument>) -> Self {
+    pub fn new(key: Key, gltf: Handle<Gltf>, doc: Arc<dyn WeightDocument>, source: Arc<AnimationDocument>, owner: ModelEditOwner) -> Self {
+        Self::with_source(key, gltf, doc, Source::Asset { document: source, owner })
+    }
+
+    pub fn with_source(key: Key, gltf: Handle<Gltf>, doc: Arc<dyn WeightDocument>, source: Source) -> Self {
         let drafts = doc
             .surfaces()
             .map(|surface| Draft {
                 weights: surface.original.clone(),
                 saved: surface.original.clone(),
+                original: surface.original.clone(),
                 selection: Arc::from([]),
                 shaded: None,
             })
@@ -111,6 +108,7 @@ impl Session {
             .unwrap_or(0) as u16;
         Self {
             key,
+            source,
             doc,
             gltf,
             drafts,
@@ -128,18 +126,70 @@ impl Session {
             radius: 32.0,
             strength: 0.3,
             amount: 0.5,
-            saved_path: None,
             stale: false,
             locks,
-            undo: VecDeque::new(),
-            redo: Vec::new(),
         }
+    }
+
+    pub fn asset_source(&self) -> Option<(&Arc<AnimationDocument>, ModelEditOwner)> {
+        match &self.source { Source::Asset { document, owner } => Some((document, *owner)), _ => None }
+    }
+
+    pub fn root(&self) -> Entity {
+        match &self.source { Source::Asset { owner, .. } => owner.root, Source::Scene { root, .. } => *root }
+    }
+
+    pub fn host(&self) -> crate::viewport::components::ViewportHost {
+        match self.source { Source::Asset { .. } => crate::viewport::components::ViewportHost::Asset,
+            Source::Scene { .. } => crate::viewport::components::ViewportHost::Scene }
+    }
+
+    pub fn world_from_model(&self) -> Mat4 {
+        match &self.source { Source::Asset { .. } => Mat4::IDENTITY, Source::Scene { world, .. } => *world }
+    }
+
+    pub fn generation(&self) -> u64 {
+        match &self.source { Source::Asset { owner, .. } => owner.generation, Source::Scene { .. } => 0 }
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         if tool != Tool::Bone {
             self.edit_tool = tool;
+        }
+    }
+
+    /// 仅相同拓扑的权重提交可延续顶点选区；其他历史操作只保留工具偏好与骨骼身份。
+    pub fn inherit_settings(&mut self, previous: &Session, selection: bool) {
+        self.heat = previous.heat;
+        self.show_skeleton = previous.show_skeleton;
+        self.visible_only = previous.visible_only;
+        self.mirror = previous.mirror;
+        self.mask = previous.mask;
+        self.tool = previous.tool;
+        self.edit_tool = previous.edit_tool;
+        self.radius = previous.radius;
+        self.strength = previous.strength;
+        self.amount = previous.amount;
+        let selected_node = previous.doc.surface(previous.surface).skin.joints[previous.joint as usize].node;
+        if let Some((surface, joint)) = self.locate_joint(selected_node) {
+            self.surface = surface;
+            self.joint = joint;
+        }
+        for (skin, locks) in &previous.locks {
+            if let Some(current) = self.locks.get_mut(skin).filter(|current| current.len() == locks.len()) {
+                *current = locks.clone();
+            }
+        }
+        if selection && self.doc.surface_count() == previous.doc.surface_count() {
+            for index in 0..self.doc.surface_count() {
+                let new = self.doc.surface(index);
+                let old = previous.doc.surface(index);
+                if (new.mesh, new.primitive, new.original.len()) == (old.mesh, old.primitive, old.original.len()) {
+                    self.drafts[index].selection = previous.drafts[index].selection.clone();
+                    self.drafts[index].original = previous.drafts[index].original.clone();
+                }
+            }
         }
     }
 
@@ -176,23 +226,10 @@ impl Session {
         }
     }
 
-    pub fn record(&mut self, entry: History) {
-        if Arc::ptr_eq(&entry.before, &entry.after) {
-            return;
-        }
-        self.redo.clear();
-        self.undo.push_back(entry);
-        while self.undo.len() > 1
-            && (self.undo.len() > HISTORY_COUNT
-                || self.undo.iter().map(History::size).sum::<usize>() > HISTORY_BYTES)
-        {
-            self.undo.pop_front();
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Message)]
-pub(in crate::ui::asset_preview) enum TreePick {
+pub(crate) enum TreePick {
     Joint(usize),
     Mesh(usize),
     Skin(usize),
@@ -250,8 +287,6 @@ pub(super) enum Reason {
     Edit,
     Stroke,
     Rollback,
-    Undo(History),
-    Redo(History),
 }
 
 pub(super) enum Outcome {
@@ -259,17 +294,27 @@ pub(super) enum Outcome {
         key: Key,
         gltf: Handle<Gltf>,
         doc: Arc<dyn WeightDocument>,
+        source: Arc<AnimationDocument>,
+        owner: ModelEditOwner,
     },
     Apply {
         result: Prepared,
         reason: Reason,
     },
-    Save(String),
+    OpenScene {
+        key: Key,
+        source: Arc<FrozenSceneSource>,
+        doc: Arc<dyn WeightDocument>,
+    },
+    SceneEncoded {
+        key: Key,
+        source: Arc<FrozenSceneSource>,
+        bytes: Arc<Vec<u8>>,
+    },
 }
 
 pub(super) struct Work {
     pub key: Key,
-    pub saving: bool,
     pub cancel: Arc<AtomicBool>,
     pub phase: WorkPhase,
 }
@@ -291,25 +336,48 @@ pub(super) struct PoseReturn {
     pub model_node: usize,
 }
 
+pub(super) enum Commit {
+    Asset { key: Key, source: Arc<AnimationDocument>, cursor: usize },
+    Scene { key: Key, commit: SceneCommit },
+}
+
+pub(super) struct AwaitingScene {
+    pub key: Key,
+    pub source: Arc<FrozenSceneSource>,
+    pub doc: Arc<dyn WeightDocument>,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct WeightEditor {
     pub(super) session: Option<Session>,
     pub(super) opening: Option<(PathBuf, String)>,
+    pub(super) awaiting_scene: Option<AwaitingScene>,
     pub(super) work: Option<Work>,
+    pub(super) commit: Option<Commit>,
+    pub(super) commit_failed: bool,
     pub(super) stroke: Option<Stroke>,
     pub(super) capture: Option<Capture>,
     pub(super) problem: Option<Bookmark>,
     pub(super) pose_return: Option<PoseReturn>,
     pub(super) notice: String,
     pub(super) refresh: bool,
+    /// 只有调权事务自身保证拓扑未变，才可把顶点选区带入下一版。
+    pub(super) refresh_selection: bool,
+    pub(super) baseline_revision: u64,
     pub(super) revision: u64,
     pub(super) mouse: bool,
-    pub(super) save_receipt: Option<(PathBuf, Result<String, String>)>,
 }
 
 impl WeightEditor {
+    /// 仅同一场景实例中属于当前蒙皮的节点可以改变共同选骨状态。
+    pub(crate) fn scene_joint(&self, scene: &feathrise_scene_content::SceneId, placement: &str, node: usize) -> bool {
+        self.session.as_ref().is_some_and(|session| !session.stale
+            && session.key.scene.as_ref().is_some_and(|(id, owner)| id == scene && owner == placement)
+            && session.locate_joint(node).is_some())
+    }
+
     pub(super) fn busy(&self) -> bool {
-        self.work.is_some() || self.stroke.is_some() || self.capture.is_some()
+        self.work.is_some() || self.commit.is_some() || self.stroke.is_some() || self.capture.is_some()
     }
 
     /// 画布与场景树共用选中骨骼和热力图刷新路径。

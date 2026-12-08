@@ -1,10 +1,10 @@
 //! 网格编辑后台只保留一项在途工作和最新请求。取消后旧任务结清前仍占用席位。
 
-use super::{geometry::{WorldMesh, world_mesh}, selection::MeshSelection};
+use super::{geometry::{WorldMesh, world_mesh, world_mesh_in}, native_source::NativeSource, selection::MeshSelection, types::MeshDraft};
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementRecord;
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
 
 /// 原有 64 点路径经过定向测量，沿用该同步小预算；作者网格的容量由几何数据契约决定。
 pub(super) const IMMEDIATE_VERTICES: usize = 64;
@@ -19,17 +19,20 @@ pub(super) enum JobKind {
 
 pub(super) enum Prepared {
     Source { record: ScenePlacementRecord, mesh: Arc<WorldMesh> },
+    NativeSource { source: Arc<NativeSource>, mesh: Arc<WorldMesh>, preserve_selection: bool },
+    AuthorSource { record: ScenePlacementRecord, mesh: Arc<WorldMesh>, preserve_selection: bool },
     Subdivision {
-        record: ScenePlacementRecord,
+        draft: MeshDraft,
         selected: MeshSelection,
         mesh: Arc<WorldMesh>,
         visual: Option<Mesh>,
     },
     Motion {
-        record: ScenePlacementRecord,
+        draft: MeshDraft,
         mesh: Arc<WorldMesh>,
         visual: Option<Mesh>,
         origin: Option<Vec3>,
+        selected: Option<MeshSelection>,
     },
     Selection {
         selected: MeshSelection,
@@ -38,7 +41,7 @@ pub(super) enum Prepared {
     },
 }
 
-type Work = Box<dyn FnOnce() -> Result<Prepared, String> + Send + Sync>;
+type Work = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Prepared, String>> + Send>> + Send + Sync>;
 type Output = (u64, JobKind, Result<Prepared, String>);
 
 #[derive(Default)]
@@ -51,6 +54,8 @@ pub(super) struct MeshEditJobs {
 }
 
 impl MeshEditJobs {
+    pub(super) fn ticket(&self) -> u64 { self.ticket }
+
     pub(super) fn waiting(&self) -> Option<JobKind> {
         self.waiting
     }
@@ -66,9 +71,18 @@ impl MeshEditJobs {
         kind: JobKind,
         work: impl FnOnce() -> Result<Prepared, String> + Send + Sync + 'static,
     ) {
+        self.submit_async(kind, move || async move { work() });
+    }
+
+    /// 异步来源可在同一个单飞席位内等待 IO，不占用计算 worker。
+    pub(super) fn submit_async<F>(
+        &mut self,
+        kind: JobKind,
+        work: impl FnOnce() -> F + Send + Sync + 'static,
+    ) where F: Future<Output = Result<Prepared, String>> + Send + 'static {
         self.ticket = self.ticket.wrapping_add(1);
         self.waiting = Some(kind);
-        self.next = Some((self.ticket, kind, Box::new(work)));
+        self.next = Some((self.ticket, kind, Box::new(move || Box::pin(work()))));
         self.start();
     }
 
@@ -94,11 +108,15 @@ impl MeshEditJobs {
             && let Some((ticket, kind, work)) = self.next.take()
         {
             self.running = Some(AsyncComputeTaskPool::get_or_init(TaskPool::new)
-                .spawn(async move { (ticket, kind, work()) }));
+                .spawn(async move { (ticket, kind, work().await) }));
         }
     }
 }
 
 pub(super) fn prepare_world_mesh(record: &ScenePlacementRecord) -> Result<Arc<WorldMesh>, String> {
     world_mesh(record).map(Arc::new).ok_or_else(|| "数量、拓扑或实例变换无效".into())
+}
+
+pub(super) fn prepare_world_mesh_in(record: &ScenePlacementRecord, world: Option<Mat4>) -> Result<Arc<WorldMesh>, String> {
+    world_mesh_in(record, world).map(Arc::new).ok_or_else(|| "数量、拓扑或实例变换无效".into())
 }

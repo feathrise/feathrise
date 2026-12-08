@@ -72,7 +72,6 @@ fn edit_controls() -> impl Scene {
             @label(Label::Selection)--
             @label(Label::Legend)--
             @row() Children [@button(Action::Compare)--@button(Action::Rest)]--
-            @row() Children [@button(Action::OpenSaved)]
         ]
     }
 }

@@ -4,7 +4,7 @@ use feathrise_editor_animation::animation_overlay_submitted;
 use feathrise_editor_glb_model::weights::{Tool, VertexWeights};
 use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, OpenAssetPreview,
-    animation::rig_animation_probe,
+    animation::{AnimationEditorState, rig_animation_probe},
     rigging::{RigAction, RiggingState},
     rigging_validation::{AnimationPickerStep, animation_picker_button, animation_picker_diagnostics,
         click_window_entity as click_fixture_window},
@@ -68,7 +68,7 @@ impl WeightEditor {
         let draft = &session.drafts[session.surface];
         let assigned = draft.selection.iter().filter(|&&vertex| {
             let vertex = vertex as usize;
-            surface.original[vertex].weight(session.joint) < 1.0
+            draft.original[vertex].weight(session.joint) < 1.0
                 && draft.weights[vertex].weight(session.joint) == 1.0
         }).count();
         Some((surface.skin.joints[usize::from(session.joint)].node, draft.selection.len(), assigned))
@@ -148,7 +148,6 @@ enum Phase {
     WalkConfirm,
     WalkPose,
     WalkImage,
-    OpenCopy,
     Finish,
 }
 
@@ -255,7 +254,7 @@ fn hash_input(assets: &Path, name: &str) -> Result<String, String> {
 
 fn verify_inputs(run: &Run) -> Result<(), String> {
     for (name, digest) in &run.inputs {
-        if hash_input(&run.assets, name)? != *digest {
+        if run.output.as_deref() != Some(*name) && hash_input(&run.assets, name)? != *digest {
             return Err(format!("输入 GLB 被改写：{name}"));
         }
     }
@@ -550,10 +549,15 @@ pub(super) fn press(world: &mut World, window: Entity, state: ButtonState) {
 
 fn current_weights(world: &World) -> Option<Arc<[VertexWeights]>> {
     let state = world.get_resource::<WeightEditor>()?;
-    if state.work.is_some() || state.stroke.is_some() {
+    if state.busy() {
         return None;
     }
     let session = state.session.as_ref()?;
+    let (source, owner) = session.asset_source()?;
+    if super::systems::source_conflict(world.get_resource::<AnimationEditorState>(), session)
+        || world.get_resource::<AssetPreviewState>()?.displayed_model_document(source)
+            .is_none_or(|shown| shown.root != owner.root || shown.gltf != session.gltf)
+    { return None; }
     Some(session.drafts[session.surface].weights.clone())
 }
 
@@ -1091,7 +1095,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let session = world.resource::<WeightEditor>().session.as_ref().unwrap();
             let selected = &session.drafts[session.surface].selection;
             let before = run.before.as_ref().unwrap();
-            if Arc::ptr_eq(before, &after) {
+            if before.as_ref() == after.as_ref() {
                 return Ok(None);
             }
             if before
@@ -1112,7 +1116,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::Undo
             if current_weights(world)
-                .is_some_and(|value| Arc::ptr_eq(&value, run.before.as_ref().unwrap()))
+                .is_some_and(|value| value.as_ref() == run.before.as_ref().unwrap().as_ref())
                 && header_feedback(world, false, false, true)
                 && header(world, run, EditorAction::Redo) =>
         {
@@ -1120,7 +1124,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::Redo
             if current_weights(world)
-                .is_some_and(|value| Arc::ptr_eq(&value, run.after.as_ref().unwrap())) =>
+                .is_some_and(|value| value.as_ref() == run.after.as_ref().unwrap().as_ref()) =>
         {
             Phase::BrushSetup
         }
@@ -1206,7 +1210,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                     }
                 })
                 .count();
-            if changed == 0 || session.undo.len() != run.brush_changes.len() + 2 {
+            let cursor = world.resource::<AnimationEditorState>().sessions
+                .get(&session.key.root.join(&session.key.path)).map(|model| model.cursor);
+            if changed == 0 || cursor != Some(run.brush_changes.len() + 2) {
                 return Err(format!("{tool:?} 未修改权重或没有以一条历史提交"));
             }
             run.brush_changes.push(changed);
@@ -1257,14 +1263,13 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Phase::Save
         }
         Phase::Save => {
-            let Some(path) = world
-                .resource::<WeightEditor>()
-                .session
-                .as_ref()
-                .and_then(|session| session.saved_path.clone())
-            else {
-                return Ok(None);
-            };
+            let Some(session) = world.resource::<WeightEditor>().session.as_ref() else { return Ok(None) };
+            let path = session.key.path.clone();
+            let absolute = session.key.root.join(&path);
+            let animation = world.resource::<AnimationEditorState>();
+            if !animation.project_save_receipt.as_ref().is_some_and(|(source, result)| source == &absolute && result.is_ok())
+                || animation.sessions.get(&absolute).is_none_or(|model| model.dirty())
+            { return Ok(None); }
             if !header_feedback(world, false, true, false)
                 || !sidebar(world, run, EditorRightSidebarTab::Scene)
             {
@@ -1377,15 +1382,10 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             world
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(path));
-            Phase::OpenCopy
-        }
-        Phase::OpenCopy
-            if run.root.join("weights-walk.png").is_file()
-                && button(world, run, Action::OpenSaved) =>
-        {
             Phase::Finish
         }
         Phase::Finish => {
+            if !run.root.join("weights-walk.png").is_file() { return Ok(None); }
             let output = run.output.as_deref().ok_or("缺少保存回执")?;
             let current = world.resource::<AssetPreviewState>();
             if current.selected_path.as_deref() != Some(output)
@@ -1405,7 +1405,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             verify_inputs(run)?;
-            if let Some((path, digest)) = &run.generated {
+            if let Some((path, digest)) = &run.generated && path != output {
                 let generated =
                     fs::read(run.assets.join(path)).map_err(|error| error.to_string())?;
                 if Sha256::digest(generated).as_slice() != digest {
@@ -1415,7 +1415,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let output_doc =
                 gltf::Gltf::open(run.assets.join(output)).map_err(|error| error.to_string())?;
             if output_doc.skins().next().map(|skin| skin.joints().count()) != Some(JOINT_COUNT) {
-                return Err("重开副本缺少 65 关节".into());
+                return Err("保存模型缺少 65 关节".into());
             }
             let session = world
                 .resource::<WeightEditor>()
@@ -1427,12 +1427,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                     .meshes()
                     .nth(surface.mesh)
                     .and_then(|mesh| mesh.primitives().nth(surface.primitive))
-                    .ok_or("副本缺少目标图元")?;
+                    .ok_or("保存模型缺少目标图元")?;
                 let reader = primitive.reader(|_| output_doc.blob.as_deref());
-                let joints = reader.read_joints(0).ok_or("副本缺少 JOINTS_0")?.into_u16();
+                let joints = reader.read_joints(0).ok_or("保存模型缺少 JOINTS_0")?.into_u16();
                 let weights = reader
                     .read_weights(0)
-                    .ok_or("副本缺少 WEIGHTS_0")?
+                    .ok_or("保存模型缺少 WEIGHTS_0")?
                     .into_f32();
                 if joints.len() != draft.weights.len()
                     || weights.len() != draft.weights.len()
@@ -1442,14 +1442,14 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                         },
                     )
                 {
-                    return Err("副本权重与已保存的草稿不一致".into());
+                    return Err("保存模型权重与已保存的草稿不一致".into());
                 }
             }
             run.frame_samples.sort_by(f32::total_cmp);
             return Ok(Some(json!({
                 "passed": true, "os_input_verified": false, "selected_vertices": run.selected,
                 "source": run.source, "generated": run.generated.as_ref().map(|(path, _)| path),
-                "output": output, "reopened": true, "idle": run.idle, "walk": run.walk,
+                "output": output, "reopened": false, "idle": run.idle, "walk": run.walk,
                 "joint_markers": {"front": JOINT_COUNT, "walk": JOINT_COUNT},
                 "toolbar_radius": session.radius, "picked_bones": ["LeftUpLeg", "Hips"],
                 "brush_changes": {"add": run.brush_changes[0], "subtract": run.brush_changes[1], "smooth": run.brush_changes[2]},

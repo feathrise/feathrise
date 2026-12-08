@@ -184,6 +184,118 @@ fn glb_rejects_missing_geometry_and_unsupported_or_corrupt_layouts() {
 }
 
 #[test]
+fn selected_mesh_keeps_other_mesh_skin_animation_and_scene_unchanged() {
+    let cancel = AtomicBool::new(false);
+    let (mut source, mut binary) = fixture();
+    source["nodes"].as_array_mut().unwrap().push(json!({"name":"mixamorig:Hips"}));
+    source["scenes"][0]["nodes"].as_array_mut().unwrap().push(json!(3));
+    source["skins"] = json!([{"joints":[3]}]);
+    // 动画只驱动其他角色，不能成为场景中不同网格绑骨的障碍。
+    let animation_start = binary.len();
+    for value in [0.0_f32, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        binary.extend(value.to_le_bytes());
+    }
+    source["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":animation_start,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":animation_start + 8,"byteLength":24}),
+    ]);
+    source["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":3,"componentType":5126,"count":2,"type":"SCALAR","min":[0.0],"max":[1.0]}),
+        json!({"bufferView":4,"componentType":5126,"count":2,"type":"VEC3"}),
+    ]);
+    let skin_start = binary.len();
+    for _ in 0..4 {
+        for joint in [0_u16; 4] { binary.extend(joint.to_le_bytes()); }
+        for weight in [1.0_f32, 0.0, 0.0, 0.0] { binary.extend(weight.to_le_bytes()); }
+    }
+    source["bufferViews"].as_array_mut().unwrap().push(json!({
+        "buffer":0,"byteOffset":skin_start,"byteLength":96,"byteStride":24,"target":34962
+    }));
+    source["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":5,"byteOffset":0,"componentType":5123,"count":4,"type":"VEC4"}),
+        json!({"bufferView":5,"byteOffset":8,"componentType":5126,"count":4,"type":"VEC4"}),
+    ]);
+    let mut existing_mesh = source["meshes"][0].clone();
+    for primitive in existing_mesh["primitives"].as_array_mut().unwrap() {
+        primitive["attributes"]["JOINTS_0"] = json!(5);
+        primitive["attributes"]["WEIGHTS_0"] = json!(6);
+    }
+    source["meshes"].as_array_mut().unwrap().push(existing_mesh);
+    source["nodes"].as_array_mut().unwrap().push(json!({"name":"已有蒙皮网格","mesh":1,"skin":0}));
+    source["scenes"][0]["nodes"].as_array_mut().unwrap().push(json!(4));
+    source["buffers"][0]["byteLength"] = json!(binary.len());
+    source["animations"] = json!([{
+        "name":"已有动作",
+        "samplers":[{"input":3,"output":4}],
+        "channels":[{"sampler":0,"target":{"node":3,"path":"translation"}}]
+    }]);
+    let selection = RigSelection { scene: 0, nodes: vec![1] };
+    let model = decode_selection(file(&source, &binary), Some(&selection), &cancel).unwrap();
+    let joint = Joint {
+        name: "mixamorig:Hips".into(), parent: None,
+        position: Vec3::Y, rotation: Quat::from_rotation_y(0.4),
+    };
+    let weights = vec![VertexSkin { joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }; 8];
+    let bytes = encode(model, &[joint], &weights, &cancel).unwrap().into_bytes(&cancel).unwrap();
+    verify_selection(&bytes, &selection, &HashSet::from(["mixamorig:Hips".to_owned()]), &cancel).unwrap();
+    let (result, payload) = container(&bytes, &cancel).unwrap();
+    assert_eq!(&bytes[payload.start..payload.start + binary.len()], &binary);
+    assert_eq!(&bytes[payload.end..], &TRAILING);
+    assert_eq!(result["animations"], source["animations"]);
+    assert_eq!(result["skins"][0], source["skins"][0]);
+    assert_eq!(result["meshes"][0], source["meshes"][0]);
+    assert_eq!(result["meshes"][1], source["meshes"][1]);
+    assert_eq!(result["nodes"][2], source["nodes"][2]);
+    assert_eq!(result["nodes"][3], source["nodes"][3]);
+    assert_eq!(result["nodes"][4], source["nodes"][4]);
+    assert_eq!(result["nodes"][1]["mesh"], 2);
+    assert_eq!(result["nodes"][1]["skin"], 1);
+    assert_eq!(result["scenes"][0]["nodes"], json!([0, 2, 3, 4, 6]));
+    assert_eq!(result["scenes"][1], source["scenes"][1]);
+
+    let reopened = gltf::Gltf::from_slice(&bytes).unwrap();
+    let skin = reopened.skins().nth(1).unwrap();
+    let inverse = skin.reader(|_| reopened.blob.as_deref()).read_inverse_bind_matrices().unwrap().next().unwrap();
+    let graph = NodeGraph::parse(list(&result, "nodes").unwrap(), &cancel).unwrap();
+    let rest = graph.world[5] * Mat4::from_cols_array_2d(&inverse);
+    assert!(rest.abs_diff_eq(graph.world[1], 1e-5));
+}
+
+#[test]
+fn selected_mesh_rejects_stale_or_animated_selection_and_attaches_each_scene() {
+    let cancel = AtomicBool::new(false);
+    let (source, binary) = fixture();
+    for selection in [
+        RigSelection { scene: 0, nodes: vec![] },
+        RigSelection { scene: 0, nodes: vec![1, 1] },
+        RigSelection { scene: 0, nodes: vec![99] },
+        RigSelection { scene: 0, nodes: vec![0] },
+        RigSelection { scene: 1, nodes: vec![1] },
+        RigSelection { scene: 9, nodes: vec![1] },
+    ] {
+        assert!(decode_selection(file(&source, &binary), Some(&selection), &cancel).is_err());
+    }
+    let mut animated = source.clone();
+    animated["animations"] = json!([{"channels":[{"target":{"node":0,"path":"translation"}}]}]);
+    let selection = RigSelection { scene: 0, nodes: vec![1] };
+    assert!(decode_selection(file(&animated, &binary), Some(&selection), &cancel).is_err());
+    let mut skinned = source.clone();
+    skinned["nodes"][1]["skin"] = json!(0);
+    assert!(decode_selection(file(&skinned, &binary), Some(&selection), &cancel).is_err());
+
+    let selection = RigSelection { scene: 1, nodes: vec![2] };
+    let model = decode_selection(file(&source, &binary), Some(&selection), &cancel).unwrap();
+    let joint = Joint { name: "test".into(), parent: None, position: Vec3::ZERO, rotation: Quat::IDENTITY };
+    let weights = vec![VertexSkin { joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }; 8];
+    let bytes = encode(model, &[joint], &weights, &cancel).unwrap().into_bytes(&cancel).unwrap();
+    let (result, _) = container(&bytes, &cancel).unwrap();
+    assert_eq!(result["scenes"][0]["nodes"], json!([0, 2, 4]));
+    assert_eq!(result["scenes"][1]["nodes"], json!([2, 4]));
+    assert_eq!(result["nodes"][1], source["nodes"][1]);
+    assert_eq!(result["meshes"][0], source["meshes"][0]);
+}
+
+#[test]
 fn reference_keeps_skin_order_and_rejects_nonuniform_axes() {
     let names = [
         "Hips",

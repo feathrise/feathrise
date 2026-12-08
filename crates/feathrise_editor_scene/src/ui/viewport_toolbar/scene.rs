@@ -142,17 +142,14 @@ pub(crate) fn viewport_toolbar_for(host: ViewportHost) -> impl Scene {
             {wind_preview}
         ]
     };
-    let parameters: Box<dyn Scene> = match host {
-        ViewportHost::Scene => Box::new(brush_controls_panel()),
-        ViewportHost::Asset => Box::new(crate::ui::asset_preview::weights::parameter_toolbar()),
-    };
     let mut children: Vec<Box<dyn Scene>> = vec![
         Box::new(view_controls), Box::new(crate::viewport::snapping::toolbar(host)),
     ];
     if host == ViewportHost::Scene {
         children.push(Box::new(super::selection_color::trigger()));
+        children.push(Box::new(brush_controls_panel()));
     }
-    children.push(parameters);
+    children.push(Box::new(crate::ui::asset_preview::weights::parameter_toolbar()));
     let controls = bsn! {
         ViewportToolbar
         Children [{children}]

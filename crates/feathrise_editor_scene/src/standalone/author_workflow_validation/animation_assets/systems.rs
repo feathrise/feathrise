@@ -134,7 +134,11 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     {
                         return Ok(());
                     }
-                    if !bridge::input_ready(world) || bridge::timeline_ruler(world).is_none() { return Ok(()); }
+                    if author.current().is_some_and(|session| session.timeline_open) {
+                        return Err("普通打开 GLB 时不应自动展开动画时间轴".into());
+                    }
+                    // 等待布局也确认时间轴已收起，避免只检查会话标记。
+                    if !bridge::input_ready(world) || bridge::timeline_ruler(world).is_some() { return Ok(()); }
                     state.before = Some(probe);
                     state.phase = Phase::CaptureReadOnly;
                 }
@@ -205,8 +209,33 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.phase = Phase::SelectClip;
                 }
                 Phase::SelectClip => {
+                    #[cfg(feature = "validation")]
+                    let click_pending = state.click.is_some();
+                    #[cfg(not(feature = "validation"))]
+                    let click_pending = false;
+                    if !click_pending {
+                        let author = world.resource::<AnimationEditorState>();
+                        if author.editable() { return Err("选择动作不应自动进入编辑".into()); }
+                        if !author.can_edit_selected() || !bridge::input_ready(world) { return Ok(()); }
+                    }
+                    // 关闭会立即撤销选片资格；已按下的鼠标仍须沿原路径完成释放。
+                    if click_animation_button(world, &mut state, bridge::AnimationCommand::CloseTimeline)? {
+                        state.phase = Phase::TimelineClosed;
+                    }
+                }
+                Phase::TimelineClosed => {
                     let author = world.resource::<AnimationEditorState>();
-                    if author.editable() { return Err("选择动作不应自动进入编辑".into()); }
+                    if author.current().is_none_or(|session| session.timeline_open)
+                        || bridge::timeline_ruler(world).is_some() { return Ok(()); }
+                    if !bridge::input_ready(world) || !world.resource::<SceneEditorSidebarState>().assets_browser_visible() { return Ok(()); }
+                    // 复用同一个生产选片入口重新打开，不直接改时间轴状态。
+                    record_action(world, &mut state, "ReopenProjectClip");
+                    world.write_message(PickProjectAnimationClip { asset_path: ANIMATION.into(), clip_index: 0, target: None });
+                    state.phase = Phase::SelectClipAfterReopen;
+                }
+                Phase::SelectClipAfterReopen => {
+                    let author = world.resource::<AnimationEditorState>();
+                    if author.editable() { return Err("重新选择动作不应自动进入编辑".into()); }
                     if !author.can_edit_selected() || !bridge::input_ready(world) { return Ok(()); }
                     // 切回动画文件后，等待当前工具栏按钮可点击，再通过窗口释放事件定位首帧。
                     if click_animation_button(world, &mut state, bridge::AnimationCommand::FirstFrame)? {
@@ -461,6 +490,9 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     {
                         return Err("新建动画应选中唯一的草稿，并等待用户进入编辑".into());
                     }
+                    if !author.timeline_shown() { return Err("新建动画应打开时间轴".into()); }
+                    // 会话状态先于窗口布局变化；确认原时间轴控件可见后再继续点击编辑。
+                    if bridge::timeline_ruler(world).is_none() { return Ok(()); }
                     state.phase = Phase::ClickEditCreatedClip;
                 }
                 Phase::ClickEditCreatedClip => {
@@ -472,8 +504,21 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     #[cfg(not(feature = "validation"))]
                     return Err("动画原窗口按钮需要显式 validation 构建".into());
                     #[cfg(feature = "validation")]
-                    if click_window_button(world, &mut state, "ClickDuplicateClip", bridge::original_duplicate_button)? {
-                        state.phase = Phase::SaveCreatedClip;
+                    {
+                        if state.click.is_none() {
+                            let Some(button) = bridge::original_duplicate_button(world) else { return Ok(()); };
+                            let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
+                            let mut wheel_point = None;
+                            // 片段按钮可能被标题滚动区裁切；先经原滚轮移入视区，等真实拾取命中再点击。
+                            if !crate::ui::file_manager_validation::reveal_rules_control(world, window, button, &mut wheel_point)
+                                || !crate::standalone::validation_fixture::ui_visible(world, button) { return Ok(()); }
+                            let Some(position) = world.get::<UiGlobalTransform>(button).map(|transform| transform.translation.as_dvec2()) else { return Ok(()); };
+                            crate::ui::file_manager_validation::move_cursor(world, window, position);
+                            if world.get::<feathrise_editor_ui::UiInteraction>(button) != Some(&feathrise_editor_ui::UiInteraction::Hovered) { return Ok(()); }
+                        }
+                        if click_window_button(world, &mut state, "ClickDuplicateClip", bridge::original_duplicate_button)? {
+                            state.phase = Phase::SaveCreatedClip;
+                        }
                     }
                 }
                 Phase::SaveCreatedClip => {
@@ -510,7 +555,7 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     state.created_clip_proof = Some(json!({
                         "asset_path": MODEL, "disk_clip_count_before": 0, "disk_clip_count_after": clip_names.len(),
                         "disk_clip_names": clip_names, "duplicate_via_toolbar": true,
-                        "created_read_only": true, "entered_edit_mode": true, "save_receipt": {"Ok": null},
+                        "created_read_only": true, "timeline_opened": true, "entered_edit_mode": true, "save_receipt": {"Ok": null},
                         "sha256_before": before, "sha256_after": sha256,
                     }));
                     #[cfg(feature = "validation")]

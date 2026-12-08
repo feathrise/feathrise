@@ -42,8 +42,9 @@ pub(crate) use numeric_input::{
 }; // lib.rs按Input与Presentation阶段注册专业数值交互。
 pub(crate) use presentation::{sync_placement_water_button_styles, sync_placement_water_text}; // lib.rs继续通过placement_water原路径注册两个Presentation系统。
 pub(crate) use root_index::{
-    PlacementInstanceIndex, observe_placement_water_status_inserted,
-    observe_placement_water_status_removed, register_placement_instance_root,
+    PlacementInstanceIndex, install_placement_instance_lifecycle, observe_placement_asset_inserted, observe_placement_water_status_inserted,
+    observe_placement_water_status_removed, observe_placement_world_inserted, observe_placement_world_ready,
+    observe_placement_world_removed, register_placement_instance_root,
     unregister_placement_instance_root,
 }; // 插件启动即覆盖正式、候选和作者预览根的完整生命周期。
 pub(crate) use runtime_status::{

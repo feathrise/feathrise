@@ -1,6 +1,7 @@
 //! 主场景沿用文件目录。仅把 SDK 已识别的摆放节点交给场景的摆放行，保留其余原生层级。
 
 use super::{content::{Index, Kind}, mounted::{BuiltinPart, MountedFile}};
+use crate::authoring::source_glbs::SourceNodePath;
 use feathrise_scene_content::ScenePlacementAssetTarget;
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
@@ -11,7 +12,17 @@ pub(crate) struct MainFile {
     native_start: usize,
     by_raw: HashMap<usize, Arc<str>>,
     by_id: HashMap<Arc<str>, Option<usize>>,
+    scene_nodes: HashMap<Arc<str>, MainSceneNode>,
     owners: Vec<Option<Arc<str>>>,
+}
+
+/// 主场景来源节点的冻结地址；图元下标由当前摆放记录另行核验。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MainSceneNode {
+    pub(crate) scene: usize,
+    pub(crate) index: usize,
+    pub(crate) path: SourceNodePath,
+    pub(crate) mesh: Option<u32>,
 }
 
 impl MainFile {
@@ -27,7 +38,7 @@ impl MainFile {
                 && let Some(id) = nodes.get(&row.index)
             {
                 let id: Arc<str> = Arc::from(id.as_str());
-                by_id.insert(id.clone(), Some(raw));
+                by_id.entry(id.clone()).and_modify(|slot| *slot = None).or_insert(Some(raw));
                 by_raw.insert(raw, id.clone());
                 owners[raw] = Some(id);
             } else if let Some(parent) = file.index.parent(raw) {
@@ -38,9 +49,22 @@ impl MainFile {
         for id in nodes.values() {
             if !by_id.contains_key(id.as_str()) { by_id.insert(Arc::from(id.as_str()), None); }
         }
+        let mut scene_nodes = HashMap::new();
+        for (id, &raw) in &by_id {
+            let Some(raw) = raw else { continue; };
+            let row = file.index.get(raw).unwrap();
+            let Some(info) = file.index.node_info(row.index) else { continue; };
+            let mesh = match info.mesh { Some(mesh) => match u32::try_from(mesh) {
+                Ok(mesh) => Some(mesh), Err(_) => continue,
+            }, None => None };
+            scene_nodes.insert(id.clone(), MainSceneNode {
+                scene: file.index.default_scene(), index: row.index,
+                path: SourceNodePath::Indexed { index: file.index.clone(), raw }, mesh,
+            });
+        }
         let draft_geometry = MountedFile::new(file.path.clone(), Arc::new(Index::builtin(true)));
         let draft_node = MountedFile::new(file.path.clone(), Arc::new(Index::builtin(false)));
-        Arc::new(Self { file, draft_geometry, draft_node, native_start, by_raw, by_id, owners })
+        Arc::new(Self { file, draft_geometry, draft_node, native_start, by_raw, by_id, scene_nodes, owners })
     }
 
     pub(super) fn draft_builtin(&self, target: &ScenePlacementAssetTarget) -> &Arc<MountedFile> {
@@ -49,6 +73,7 @@ impl MainFile {
     }
 
     pub(super) fn raw_for_placement(&self, id: &str) -> Option<usize> { self.by_id.get(id).copied().flatten() }
+    pub(crate) fn scene_node(&self, id: &str) -> Option<&MainSceneNode> { self.scene_nodes.get(id) }
     pub(super) fn placement_hidden(&self, id: &str) -> bool { self.by_id.get(id) == Some(&None) }
     /// 只有代表摆放本身的节点能执行整摆放命令；其网格和图元仍有自己的文件属性。
     pub(super) fn placement_at(&self, raw: usize) -> Option<&str> { self.by_raw.get(&raw).map(AsRef::as_ref) }
@@ -109,5 +134,80 @@ impl MainRows {
         self.raw = if placement || collapsed(raw) { main.file.index.subtree_end(raw).unwrap() } else { raw + 1 };
         if placement { MainStep::Skipped }
         else { MainStep::Row(depth - self.base_depth) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{path::PathBuf, sync::atomic::AtomicBool};
+
+    fn index() -> Index {
+        super::super::content::decode(r#"{
+            "scene":1,"scenes":[{"nodes":[0]},{"nodes":[1]}],
+            "nodes":[{"name":"旧节点","mesh":0},{"name":"","children":[2]}, {"name":"网格","mesh":1}],
+            "meshes":[{"primitives":[{}]},{"primitives":[{}]}]
+        }"#.as_bytes(), &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn main_scene_node_uses_default_scene_and_frozen_source_path() {
+        let mut index = index();
+        assert!(index.is_scene_zero_row(index.node_row(0).unwrap())); // 外部 GLB 仍选择 Scene0。
+        index.use_default_scene().unwrap();
+        assert!(index.is_scene_zero_row(index.node_row(2).unwrap()));
+        assert!(!index.is_scene_zero_row(index.node_row(0).unwrap()));
+        let file = MountedFile::scene(PathBuf::from("scene.glb"), Arc::new(index));
+        let main = MainFile::new(file, &[(0, "old".into()), (2, "target".into())].into());
+        let node = main.scene_node("target").unwrap();
+        assert_eq!((node.scene, node.index, node.mesh), (1, 2, Some(1)));
+        assert!(node.path.matches_path(&["GltfNode1".into(), "网格".into()]));
+        assert!(!node.path.matches_path(&["GltfNode1".into(), "旧网格".into()]));
+        assert!(main.scene_node("old").is_none()); // 不得把非默认场景的同名记录当作活动来源。
+    }
+
+    #[test]
+    fn main_scene_node_rejects_ambiguous_placement_identity() {
+        let mut index = index();
+        index.use_default_scene().unwrap();
+        let file = MountedFile::scene(PathBuf::from("scene.glb"), Arc::new(index));
+        let main = MainFile::new(file, &[(1, "same".into()), (2, "same".into())].into());
+        assert!(main.scene_node("same").is_none());
+    }
+
+    #[test]
+    fn main_scene_node_shares_one_index_for_deep_paths_and_invalidates_old_generation() {
+        const DEPTH: usize = 8_192;
+        // 每层均含网格：主场景加载也不能预先复制每个祖先路径。
+        let nodes = (0..DEPTH).map(|index| {
+            if index + 1 < DEPTH { serde_json::json!({"mesh": 0, "children": [index + 1]}) }
+            else { serde_json::json!({"mesh": 0}) }
+        }).collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&serde_json::json!({"scenes": [{"nodes": [0]}], "nodes": nodes,
+            "meshes": [{"name": "mesh", "primitives": [{}]}]})).unwrap();
+        let build = || {
+            let index = super::super::content::decode(&bytes, &AtomicBool::new(false)).unwrap();
+            MountedFile::scene(PathBuf::from("scene.glb"), Arc::new(index))
+        };
+        let placements = (0..DEPTH).map(|index| (index, format!("id-{index}"))).collect();
+        let file = build();
+        assert!(file.meshes.is_empty(), "主场景不为每个网格缓存完整路径");
+        let main = MainFile::new(file.clone(), &placements);
+        let first = main.scene_node("id-0").unwrap();
+        let last = main.scene_node(&format!("id-{}", DEPTH - 1)).unwrap();
+        for node in [first, last] {
+            assert_eq!(node.mesh, Some(0));
+            let SourceNodePath::Indexed { index, .. } = &node.path else { panic!("主场景路径必须共享目录"); };
+            assert!(Arc::ptr_eq(index, &file.index));
+        }
+        let mut path = (0..DEPTH).map(|index| format!("GltfNode{index}")).collect::<Vec<_>>();
+        assert!(last.path.matches_path(&path));
+        path[DEPTH / 2].push('x');
+        assert!(!last.path.matches_path(&path)); // 中间祖先变化也必须拒绝迟到事务。
+        path[DEPTH / 2].pop();
+        path.pop();
+        assert!(!last.path.matches_path(&path));
+        let reopened = MainFile::new(build(), &placements);
+        assert_ne!(last.path, reopened.scene_node(&format!("id-{}", DEPTH - 1)).unwrap().path);
     }
 }

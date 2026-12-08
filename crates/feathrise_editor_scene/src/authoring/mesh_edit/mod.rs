@@ -4,7 +4,9 @@
 //! 所有建模手势独立预览，确认后才采用完整记录与一条撤销；旧八点来源仍兼容坐标编辑。
 
 mod geometry;
+mod author_affine; // 作者配方的局部几何按完整可逆世界矩阵参与公共工作台。
 mod mesh_geometry; // 有界可变拓扑的选择、拾取和框选；与旧八点夹具保持兼容。
+mod native_source; // 原生 GLB 与场景复用工作网格，仅数据读取和事务提交按来源适配。
 pub(crate) mod transform_math; // 移动/旋转/缩放手柄共享有界几何、投影拾取和世界变换逆算。
 mod input;
 mod preview;
@@ -17,6 +19,7 @@ mod topology_ops; // 受检局部拓扑操作，不改变完整实例姿态或�
 mod operation_preview; // 不同建模操作共享冻结记录及预览参数计算。
 
 pub(crate) use resources::MeshEditState;
+pub(crate) use native_source::SceneNativeEntry;
 pub(in crate::authoring) use preview::EditWorld;
 pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。
 pub(crate) use topology_ops::SubdivisionCorner;

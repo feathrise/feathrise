@@ -35,11 +35,13 @@ pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，�
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
 pub(crate) mod structure_edits; // 独立 GLB 按现有文档历史提交结构编辑。
 mod model; // 模型专层隔离、固定预算包围盒扫描和自适应取景。
+pub(crate) mod draft_projection; // 草稿沿用同一隐藏 Scene0 与范围扫描，完整后原子换代。
+pub(crate) mod surface_projection; // 独立文件与场景实例共用同一候选资产及图元换代。
 pub(in crate::ui) mod tree_eyes;
 #[cfg(feature = "validation")]
 pub(crate) use tree_eyes::AssetTreeEyes;
 mod model_selection; // 普通 GLB 的真实网格命中接入公共树定位。
-mod morph_author; // 静态图元的点、边、面偏移进入同一个 GLB 草稿。
+pub(crate) mod morph_author; // 静态图元的点、边、面偏移进入同一个 GLB 草稿。
 mod navigation; // 二维图片的鼠标手势与视图应用。
 mod presentation; // 仅按预览状态变更原位更新固定UI节点。
 pub(crate) mod resources; // 独立导航状态不触发资产重新加载或扫描。
@@ -119,6 +121,8 @@ pub(crate) fn install(app: &mut App) {
     app.init_resource::<mesh_assembly::Sources>();
     app.add_systems(PostUpdate, mesh_assembly::draw_collision);
     structure_edits::install(app);
+    surface_projection::install(app);
+    draft_projection::install(app);
     model_selection::install(app);
     morph_author::install(app);
     tab_menu::install(app);

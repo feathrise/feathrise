@@ -31,6 +31,8 @@ pub(super) enum Phase {
     RestoreFileBrowser,
     PickClip,
     SelectClip,
+    TimelineClosed,
+    SelectClipAfterReopen,
     PauseSelectedClip,
     SelectChannel,
     LocateInsertFrame,

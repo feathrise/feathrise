@@ -1,8 +1,8 @@
 //! 操作共享的世界米制工作网格、半毫米回写及多边形三角化；不接触ECS、磁盘或作者会话。
 
 use super::super::selection::MeshSelection;
-use crate::authoring::placement_pose::placement_rotation;
-use bevy::math::{DVec2, DVec3};
+use super::super::author_affine::AuthorAffine;
+use bevy::math::{DVec2, DVec3, Mat4};
 use feathrise_scene_content::{
     MAX_EDITABLE_MESH_FACE_VERTICES, MAX_EDITABLE_MESH_FACES,
     MAX_EDITABLE_MESH_VERTICES, ScenePlacementAssetTarget, ScenePlacementRecord, MeshFace,
@@ -14,6 +14,8 @@ pub(super) struct MeshWork {
     pub points: Vec<DVec3>,
     pub faces: Vec<Vec<usize>>,
     pub edges: Vec<[usize; 2]>,
+    /// 只有场景作者格式使用半毫米整数；原生 GLB 必须保留浮点坐标。
+    pub quantized: bool,
 }
 
 pub(super) fn edge(a: usize, b: usize) -> [usize; 2] {
@@ -37,36 +39,34 @@ pub(super) fn positive_amount(amount: f32, name: &str) -> Result<f64, String> {
 
 impl MeshWork {
     pub fn from_record(before: &ScenePlacementRecord) -> Result<Self, String> {
-        Self::with_coordinates(before, false)
+        Self::from_record_in(before, None)
+    }
+
+    pub(super) fn from_record_in(before: &ScenePlacementRecord, world: Option<Mat4>) -> Result<Self, String> {
+        Self::with_coordinates(before, false, world)
     }
 
     pub(super) fn from_local_record(before: &ScenePlacementRecord) -> Result<Self, String> {
-        Self::with_coordinates(before, true)
+        Self::from_local_record_in(before, None)
     }
 
-    fn with_coordinates(before: &ScenePlacementRecord, local_half_mm: bool) -> Result<Self, String> {
+    pub(super) fn from_local_record_in(before: &ScenePlacementRecord, world: Option<Mat4>) -> Result<Self, String> {
+        Self::with_coordinates(before, true, world)
+    }
+
+    fn with_coordinates(before: &ScenePlacementRecord, local_half_mm: bool, world: Option<Mat4>) -> Result<Self, String> {
         before.asset_target.validate()?; // 正式校验先于按面索引取点，坏存档不能令纯操作越界。
         let geometry = before
             .asset_target
             .editable_geometry()
             .ok_or("当前来源不支持拓扑编辑")?;
-        let scale = DVec3::from_array(before.scale.map(f64::from));
-        let origin = DVec3::from_array(before.translation.map(f64::from));
-        let rotation = placement_rotation(before).as_dquat();
-        if !scale.is_finite()
-            || scale.min_element() <= 0.0
-            || !origin.is_finite()
-            || !rotation.is_finite()
-        {
-            return Err("对象变换无效，不能编辑拓扑".into());
-        }
-        let rotation = rotation.normalize();
+        let space = AuthorAffine::new(before, world)?;
         Ok(Self {
             points: geometry
                 .vertices()
                 .iter()
                 .map(|point| DVec3::from_array(point.map(f64::from)))
-                .map(|point| if local_half_mm { point } else { origin + rotation * (point * 0.0005 * scale) })
+                .map(|point| if local_half_mm { point } else { space.point(point) })
                 .collect(),
             faces: geometry
                 .faces()
@@ -74,6 +74,7 @@ impl MeshWork {
                 .map(|face| face.indices().iter().map(|&v| v as usize).collect())
                 .collect(),
             edges: geometry.edges().to_vec(),
+            quantized: true,
         })
     }
 
@@ -82,7 +83,7 @@ impl MeshWork {
         if !point.is_finite() {
             return Err("操作产生了无效坐标".into());
         }
-        if self.points.len() >= MAX_EDITABLE_MESH_VERTICES {
+        if self.quantized && self.points.len() >= MAX_EDITABLE_MESH_VERTICES {
             return Err("操作结果超过作者网格内存预算，请缩小选择范围".into());
         }
         let index = self.points.len();
@@ -90,11 +91,9 @@ impl MeshWork {
         Ok(index)
     }
 
-    pub fn finish(self, before: &ScenePlacementRecord) -> Result<ScenePlacementRecord, String> {
-        let scale = DVec3::from_array(before.scale.map(f64::from));
-        let origin = DVec3::from_array(before.translation.map(f64::from));
-        let inverse = placement_rotation(before).as_dquat().normalize().inverse();
-        self.finish_record(before, |point| inverse * (point - origin) / scale * 2_000.0)
+    pub(super) fn finish_in(self, before: &ScenePlacementRecord, world: Option<Mat4>) -> Result<ScenePlacementRecord, String> {
+        let space = AuthorAffine::new(before, world)?;
+        self.finish_record(before, |point| space.local_point(point))
     }
 
     /// 线性细分直接写本地半毫米坐标，避免合法实例变换改变同一条边的切点舍入。

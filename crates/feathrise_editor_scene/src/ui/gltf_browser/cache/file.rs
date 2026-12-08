@@ -11,22 +11,28 @@ pub(in crate::ui::gltf_browser) struct FileJob {
     absolute: PathBuf,
     revision: u64,
     id: AssetId<WorldAsset>,
+    shared: Option<Arc<content::Index>>,
     cancel: Arc<AtomicBool>,
     task: Task<Result<Arc<MountedFile>, String>>,
 }
 
 impl FileJob {
-    pub(super) fn start(root: PathBuf, path: String, revision: u64, id: AssetId<WorldAsset>, draft: Option<Arc<AnimationDocument>>) -> Self {
+    pub(super) fn start(root: PathBuf, path: String, revision: u64, id: AssetId<WorldAsset>,
+        draft: Option<Arc<AnimationDocument>>, shared: Option<Arc<content::Index>>) -> Self {
         let absolute = root.join(&path);
         let destination = absolute.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let reading = cancel.clone();
         let relative = path.clone();
+        let worker_shared = shared.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
-            let index = content::load(root, relative, draft, reading).await?;
+            let index = match worker_shared {
+                Some(index) => index, // 同一 Scene0 目录只补外部实例绑定，不再重复解析文件。
+                None => content::load(root, relative, draft, reading).await?,
+            };
             Ok(MountedFile::new(destination, index))
         });
-        Self { path, absolute, revision, id, cancel, task }
+        Self { path, absolute, revision, id, shared, cancel, task }
     }
 
     pub(super) fn cancel_path(&self, path: &str) {
@@ -48,8 +54,14 @@ pub(super) fn poll(state: &mut EditorGltfBrowserState, animation: Option<&crate:
     let job = state.file_job.take().unwrap();
     let draft = animation.and_then(|state| state.sessions.get(&job.absolute)).map(|s| &s.document);
     let obsolete_draft = state.assets.get(&job.path).is_some_and(|cache| !cache.draft_matches(draft));
-    if obsolete_draft || job.cancel.load(Ordering::Acquire) {
-        if obsolete_draft { super::enqueue_loading_path(state, &job.path); }
+    let obsolete_shared = job.shared.as_ref().is_some_and(|index| {
+        state.main_glb_path.as_deref() != Some(&job.path)
+            || state.main_file.as_ref().is_none_or(|main| main.file.path != job.absolute
+                || !Arc::ptr_eq(&main.file.index, index))
+    });
+    if obsolete_draft || obsolete_shared || job.cancel.load(Ordering::Acquire) {
+        // 主场景在后台构建期间换代时必须重读或改用新索引，不能发布旧绑定。
+        if obsolete_draft || obsolete_shared { super::enqueue_loading_path(state, &job.path); }
         if let Ok(file) = result { state.retirement.release_file(file); }
         return false;
     }

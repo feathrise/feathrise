@@ -261,8 +261,7 @@ pub(crate) fn asset_preview_panel(
             Node { display: Display::None }
         --
             @pose_toolbar-- // 编辑动画时常驻画布左侧，随中央 GLB 画布一起迁移。
-            @super::rigging::scene::dots()--
-            @super::weights::panel::viewport_tools()
+            @super::rigging::scene::dots()
         ]
     };
     let hint = bsn! {

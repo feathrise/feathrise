@@ -131,7 +131,7 @@ impl Readback<'_, '_> {
                                     values
                                 };
                             let weights = if session.original {
-                                source.original.clone()
+                                session.drafts[surface].original.clone()
                             } else {
                                 session.drafts[surface].weights.clone()
                             };
@@ -171,7 +171,8 @@ pub(super) fn capture(
         let session = state
             .session
             .as_ref()
-            .filter(|session| target.matches(&session.key) && !session.stale)
+            .filter(|session| target.matches(&session.key) && !session.stale
+                && target.projection_ready(session) && !target.source_conflict(animation.as_deref(), session))
             .ok_or("调权模型已切换")?;
         let (Some(animation), Some(motion), Some(binding)) =
             (animation.as_deref(), motion.as_deref(), binding.as_deref())
@@ -180,6 +181,7 @@ pub(super) fn capture(
         };
         if sidebar.right != EditorRightSidebarTab::Weights
             || !animation.matches_weight_frame(capture.gesture.bookmark.frame)
+            || session.asset_source().is_none_or(|(source, _)| !target.pose_projection_ready(source, binding))
             || motion.weight_frame_root(binding, &session.key.path) != Some(capture.gesture.root)
         {
             return Err("动作帧已切换，请重新框选".into());

@@ -4,8 +4,10 @@ use bevy::{
     prelude::{Quat, Vec3},
     tasks::AsyncComputeTaskPool,
 };
+use feathrise_editor_glb_model::rigging::RigSelection;
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     fs,
     ops::Range,
     path::Path,
@@ -44,10 +46,20 @@ pub(super) struct VertexSkin {
 }
 
 pub(super) async fn inspect(source: &Path, cancel: Arc<AtomicBool>) -> Result<Detected, String> {
-    let bytes = read_snapshot(source, &cancel)?;
+    let bytes = Arc::new(read_snapshot(source, &cancel)?);
+    inspect_bytes(bytes, None, cancel).await
+}
+
+pub(super) async fn inspect_bytes(
+    bytes: Arc<Vec<u8>>,
+    selection: Option<RigSelection>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Detected, String> {
     AsyncComputeTaskPool::get()
         .spawn(async move {
-            let model = glb::decode(bytes, &cancel)?;
+            // 场景草稿由主线程共享，完整字节复制只发生在后台计算任务中。
+            let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|bytes| (*bytes).clone());
+            let model = decode(bytes, selection.as_ref(), &cancel)?;
             let (landmarks, warnings) = skeleton::estimate(&model.geometry, &cancel)?;
             Ok(Detected {
                 landmarks,
@@ -64,13 +76,44 @@ pub(super) async fn bind(
     output: &Path,
     cancel: Arc<AtomicBool>,
 ) -> Result<Bound, String> {
-    let bytes = read_snapshot(source, &cancel)?;
+    let bytes = Arc::new(read_snapshot(source, &cancel)?);
+    let (glb, receipt) = bind_bytes(bytes, None, reference, landmarks, Arc::clone(&cancel)).await?;
+    files::active(&cancel)?;
+    glb.write(output, &cancel)?;
+    Ok(receipt)
+}
+
+pub(super) async fn bind_draft(
+    bytes: Arc<Vec<u8>>,
+    selection: RigSelection,
+    reference: Value,
+    expected: HashSet<String>,
+    landmarks: &Landmarks,
+    cancel: Arc<AtomicBool>,
+) -> Result<(Vec<u8>, Bound), String> {
+    let (glb, receipt) = bind_bytes(bytes, Some(selection.clone()), reference, landmarks, Arc::clone(&cancel)).await?;
+    let bytes = AsyncComputeTaskPool::get().spawn(async move {
+        let bytes = glb.into_bytes(&cancel)?;
+        glb::verify_selection(&bytes, &selection, &expected, &cancel)?;
+        Ok::<_, String>(bytes)
+    }).await?;
+    Ok((bytes, receipt))
+}
+
+async fn bind_bytes(
+    bytes: Arc<Vec<u8>>,
+    selection: Option<RigSelection>,
+    reference: Value,
+    landmarks: &Landmarks,
+    cancel: Arc<AtomicBool>,
+) -> Result<(glb::GlbOutput, Bound), String> {
     let landmarks = landmarks.clone();
     let computing = Arc::clone(&cancel);
     // 等待计算时归还 IO 线程，整个候选仍占据原工作槽。取消或过期的工作无法发布。
-    let (glb, receipt) = AsyncComputeTaskPool::get()
+    AsyncComputeTaskPool::get()
         .spawn(async move {
-            let model = glb::decode(bytes, &computing)?;
+            let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|bytes| (*bytes).clone());
+            let model = decode(bytes, selection.as_ref(), &computing)?;
             let reference = glb::reference(&reference, &computing)?;
             let joints = skeleton::fit(&model.geometry, &reference, &landmarks, &computing)?;
             let (weights, warnings) = weights::solve(&model.geometry, &joints, &computing)?;
@@ -82,10 +125,18 @@ pub(super) async fn bind(
             let glb = glb::encode(model, &joints, &weights, &computing)?;
             Ok::<_, String>((glb, receipt))
         })
-        .await?;
-    files::active(&cancel)?;
-    glb.write(output, &cancel)?;
-    Ok(receipt)
+        .await
+}
+
+fn decode(
+    bytes: Vec<u8>,
+    selection: Option<&RigSelection>,
+    cancel: &AtomicBool,
+) -> Result<glb::GlbModel, String> {
+    match selection {
+        Some(selection) => glb::decode_selection(bytes, Some(selection), cancel),
+        None => glb::decode(bytes, cancel),
+    }
 }
 
 fn read_snapshot(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {

@@ -3,6 +3,7 @@
 use bevy::{app::{HierarchyPropagatePlugin, PropagateSet}, camera::RenderTarget, ecs::system::IntoSystem,
     picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
     prelude::*, ui::{RelativeCursorPosition, UiStack, update::propagate_ui_target_cameras}, window::{PrimaryWindow, WindowRef}};
+use feathrise_editor_core::animation_timeline::ROW_HEIGHT;
 use feathrise_editor_ui::{UiInteraction, animation_timeline::{Channels, TimelineLane, TimelineViewInput, TimelineViewRoot, TimelineDockInputPlugin, TimelineViewInputSet, panel::{Host, Lane, PanelState}}};
 use std::any::TypeId;
 
@@ -38,13 +39,14 @@ pub fn spawn_timeline_track(app: &mut App, row: Option<usize>, cursor: Vec2) -> 
     world.spawn((
         Host::Glb, Channels, TimelineViewInput::default(),
         ChildOf(root), InheritedVisibility::VISIBLE,
-        ComputedNode { size: Vec2::new(400.0, (row.unwrap_or(0) + 1).max(2) as f32 * 24.0), inverse_scale_factor: 1.0, ..default() },
+        // 夹具的可见行数与公共时间轴的真实行高保持一致，避免旧布局掩盖翻页和命中行为。
+        ComputedNode { size: Vec2::new(400.0, (row.unwrap_or(0) + 1).max(2) as f32 * ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
         RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::ZERO) },
     ));
     let lane = world.spawn((
         Host::Glb, Lane(row), TimelineLane, Node::default(), ChildOf(root), InheritedVisibility::VISIBLE,
-        UiGlobalTransform::from_xy(200.0, 12.0),
-        ComputedNode { size: Vec2::new(400.0, 24.0), inverse_scale_factor: 1.0, ..default() },
+        UiGlobalTransform::from_xy(200.0, ROW_HEIGHT * 0.5),
+        ComputedNode { size: Vec2::new(400.0, ROW_HEIGHT), inverse_scale_factor: 1.0, ..default() },
         RelativeCursorPosition { cursor_over: true, normalized: Some(cursor) },
         UiInteraction::Hovered,
     )).id();
@@ -58,7 +60,7 @@ fn pointer_event(app: &mut App, lane: Entity, action: PointerAction) {
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).unwrap();
     let cursor = world.get::<RelativeCursorPosition>(lane).unwrap().normalized.unwrap();
     let target = RenderTarget::Window(WindowRef::Entity(window)).normalize(Some(window)).unwrap();
-    let position = (cursor + Vec2::splat(0.5)) * Vec2::new(400.0, 24.0);
+    let position = (cursor + Vec2::splat(0.5)) * Vec2::new(400.0, ROW_HEIGHT);
     world.write_message(PointerInput::new(PointerId::Mouse, Location { target, position }, action));
 }
 

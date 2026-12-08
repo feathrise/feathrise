@@ -42,6 +42,7 @@ pub struct AnimationProbe {
 #[derive(Clone, Copy, Debug)]
 pub enum AnimationCommand {
     ToggleEditing,
+    CloseTimeline,
     NextClip,
     TogglePlayback,
     SelectPose,

@@ -98,7 +98,7 @@ pub(super) fn clip_columns(properties: bool) -> Vec<RepeatedGridTrack> {
 }
 
 fn clip_header() -> impl Scene {
-    bsn! {
+    let scroll = bsn! {
         SceneEditorPresetWorkspaceScroll ScrollPosition::default() RelativeCursorPosition::default()
         Node { width: percent(100), min_width: px(0), min_height: px(26), max_height: px(112),
             flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() }
@@ -128,6 +128,18 @@ fn clip_header() -> impl Scene {
             AnimationWriteControls
             @feathrise_editor_ui::context_help::help_button("动画编辑", "选中骨骼后，按 G 移动、R 旋转或 S 缩放，拖动视口中的手柄调整姿势。拖中心圆向外等比放大，向内等比缩小。自动插帧在松开时记录，关闭后可继续摆姿势，再点击插入或还原。通道树中，点箭头展开或折叠，点骨骼名选骨，点轨道名选中该骨骼的对应属性。滚轮纵向滚动通道，Ctrl+滚轮缩放时间轴，中键或Shift滚轮平移，适配可恢复完整时长。空白拖动框选，Ctrl增减选区，拖菱形整组移动。悬停时间轴可用Delete、Ctrl+C/V/Z、空格，Esc取消拖动。保存、撤销和重做使用全局工具栏及其快捷键。旋转数值为XYZ角度，左键单击精确输入。密集关键帧显示为窄条，放大后可逐键选择。中央动画标签保持打开，在资产列表选择同骨架角色GLB后绑定，保存写入当前动画GLB。外置GLTF只读。", FONT_PATH)
         ]]
+    };
+    bsn! {
+        Node { width: percent(100), min_width: px(0), align_items: AlignItems::Start, column_gap: px(4) }
+        Children [
+            @scroll Node { width: Val::Auto, flex_grow: 1.0, flex_basis: px(0) }
+        --
+            AnimationTimelineClose InteractionButton
+            ~{AnimationButton { action: AnimationAction::CloseTimeline, binding: 0 }}
+            ~{timeline::control_node(true)}
+            BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
+            Children [@timeline::icons::icon(timeline::icons::Icon::Close, timeline::TEXT)]
+        ]
     }
 }
 

@@ -1,0 +1,314 @@
+//! 逐帧捕获选中场景实例中对应的真实 GLB 节点。
+
+use std::{collections::LinkedList, sync::Arc};
+use bevy::{asset::AssetId, prelude::*, world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
+use feathrise_scene::{AuthoringVersion, ScenePlacementInstance};
+use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
+use crate::{authoring::{EditorAuthoringSession, mesh_edit::SceneNativeEntry,
+        source_glbs::{SourceGlbEdits, SourceGlbGeometryProjection, SourceNodeAddress}},
+    ui::{gltf_browser::main_file::{MainFile, MainSceneNode}, placement_water::PlacementInstanceIndex}};
+use super::instance_scan::{CapturedNode, InstanceNodeScan};
+
+struct CurrentRoot {
+    identity: RootIdentity,
+    scanner: InstanceNodeScan,
+}
+
+/// 来源路径相同不代表实例同代；活动门、作者快照及实际 World 都需要保持一致。
+pub(super) struct RootIdentity {
+    entity: Entity,
+    scene: SceneId,
+    placement: String,
+    author: AuthoringVersion,
+    kind: RootKind,
+    active: bool,
+    pending: bool,
+}
+
+enum RootKind {
+    World { asset: AssetId<WorldAsset>, instance: InstanceId },
+    Direct { target: ScenePlacementAssetTarget, node: MainSceneNode, context: MainContext },
+}
+
+#[derive(Clone)]
+struct MainContext {
+    scene: SceneId,
+    hash: String,
+    baseline_content: String,
+    file: Arc<MainFile>,
+    source: SourceNodeAddress,
+}
+
+/// 实例属于打开时的磁盘基线；几何草稿可以换代，其他结构变更必须走完整根重载。
+fn compatible_draft(edits: &SourceGlbEdits, path: &str, file_hash: &str, baseline_content: &str) -> bool {
+    edits.verify_scene(path, Some(file_hash)).is_ok()
+        && edits.scene_content_hash(path).as_deref() == Some(baseline_content)
+        && edits.version(path).is_none_or(|version| version.original_hash == file_hash
+            && matches!(version.geometry_projection, SourceGlbGeometryProjection::Geometry { .. }))
+}
+
+/// 同一磁盘摘要的目录可重新构建；Indexed 路径的 Arc 不同时不能仅凭指针否定来源。
+fn same_baseline_node(a: &MainSceneNode, b: &MainSceneNode) -> bool {
+    a.scene == b.scene && a.index == b.index && a.mesh == b.mesh
+}
+
+pub(super) struct CapturedInstance {
+    pub root: RootIdentity,
+    pub node: CapturedNode,
+}
+
+impl RootIdentity {
+    pub fn matches(&self, world: &World, path: &str) -> bool {
+        let Some(placement) = world.get::<ScenePlacementInstance>(self.entity) else { return false; };
+        let same = placement.scene_id() == &self.scene && placement.id() == self.placement
+            && placement.asset_path() == path && placement.authoring_version() == self.author
+            && placement.is_active() == self.active && placement.is_pending() == self.pending;
+        if !same { return false; }
+        match &self.kind {
+            RootKind::World { asset, instance } =>
+                matches!(placement.asset_target(), ScenePlacementAssetTarget::Scene { .. })
+                    && world.get::<WorldAssetRoot>(self.entity).is_some_and(|value| value.0.id() == *asset)
+                    && world.get::<WorldInstance>(self.entity).is_some_and(|value| **value == *instance)
+                    && world.get_resource::<WorldInstanceSpawner>()
+                        .is_some_and(|spawner| spawner.instance_is_ready(*instance)),
+            RootKind::Direct { target, node, context } => {
+                let Some(draft) = world.get_resource::<EditorAuthoringSession>().and_then(|session| session.draft.as_ref()) else { return false; };
+                placement.asset_target() == *target && draft.scene_id == context.scene
+                    && draft.placements_path() == path && draft.placement_glb_hash.as_deref() == Some(context.hash.as_str())
+                    && compatible_draft(&draft.source_glb_edits, path, &context.hash, &context.baseline_content)
+                    // 旧目录和完整来源地址在首次扫描时已同时冻结并校验。
+                    && context.file.scene_node(placement.id()) == Some(node)
+                    && draft.motion.main_file().and_then(|file| file.scene_node(placement.id()))
+                        .is_some_and(|current| same_baseline_node(node, current))
+            }
+        }
+    }
+}
+
+/// 逐帧捕获同一场景和来源的活动实例；发布仍须由调用方核对活动门及完整画面票据。
+pub(super) struct InstanceBatch {
+    scene: SceneId,
+    path: String,
+    node: usize,
+    primitive_count: usize,
+    selected_root: Entity,
+    selected_node: Entity,
+    selected_seen: bool,
+    main: Option<MainContext>,
+    root_revision: u64,
+    source_revision: u64,
+    cursor: usize,
+    current: Option<CurrentRoot>,
+    captured: LinkedList<CapturedInstance>,
+}
+
+impl InstanceBatch {
+    pub fn new(world: &World, index: &PlacementInstanceIndex, entry: &SceneNativeEntry,
+        primitive_count: usize) -> Result<Self, String> {
+        let path = entry.source.path.clone();
+        let draft = world.get_resource::<EditorAuthoringSession>().and_then(|session| session.draft.as_ref())
+            .filter(|draft| draft.scene_id == entry.object.scene_id).ok_or("场景来源已变化")?;
+        let main = if draft.placements_path() == path && draft.placement_glb_hash.is_some() {
+            let source = entry.source.node.clone().ok_or("主场景源节点地址已失效")?;
+            if source.index != entry.node { return Err("主场景源节点索引已变化".into()); }
+            let baseline_content = entry.edits.scene_content_hash(&path).ok_or("主场景磁盘基线尚未冻结")?;
+            let hash = draft.placement_glb_hash.clone().unwrap();
+            if !compatible_draft(&entry.edits, &path, &hash, &baseline_content) {
+                return Err("主场景草稿需要完整根重载".into());
+            }
+            Some(MainContext { scene: draft.scene_id.clone(), hash, baseline_content,
+                file: draft.motion.main_file().cloned().ok_or("主场景源目录尚未就绪")?,
+                source })
+        } else { None };
+        let (node, selected_root, selected_node) = (entry.node, entry.root, entry.entity);
+        let root_revision = index.root_revision(selected_root).ok_or("所选场景实例未登记")?;
+        let scene = entry.object.scene_id.clone();
+        let source_revision = index.source_revision(&scene, &path).ok_or("同源场景实例尚未登记")?;
+        Ok(Self { scene, path, node, primitive_count, selected_root, selected_node, selected_seen: false, main,
+            root_revision, source_revision, cursor: 0,
+            current: None, captured: LinkedList::new() })
+    }
+
+    /// 一帧最多遍历给定数量的节点；等待 WorldInstance 就绪不伪造空实例证明。
+    pub fn advance(&mut self, world: &mut World, budget: usize) -> Result<Option<LinkedList<CapturedInstance>>, String> {
+        let next_root = {
+            let index = world.get_resource::<PlacementInstanceIndex>().ok_or("场景实例索引不可用")?;
+            if index.root_revision(self.selected_root) != Some(self.root_revision) {
+                return Err("所选场景实例已换代".into());
+            }
+            if index.source_revision(&self.scene, &self.path) != Some(self.source_revision) {
+                return Err("同源场景实例清单已变化".into());
+            }
+            index.source_root(&self.scene, &self.path, self.cursor)
+        };
+        if let Some(current) = &mut self.current {
+            if !current.identity.matches(world, &self.path) {
+                return Err("场景实例来源或加载代次已改变".into());
+            }
+            if let Some(captured) = current.scanner.advance(world, budget)? {
+                if captured.root == self.selected_root {
+                    if captured.entity != self.selected_node { return Err("所选实例的源节点已变化".into()); }
+                    self.selected_seen = true;
+                }
+                let current = self.current.take().expect("当前根仍被扫描器持有");
+                self.captured.push_back(CapturedInstance { root: current.identity, node: captured });
+                self.cursor += 1;
+            }
+            return Ok(None);
+        }
+        let Some(root) = next_root else {
+            if !self.selected_seen { return Err("所选场景实例不在同源根清单中".into()); }
+            return Ok(Some(std::mem::take(&mut self.captured)));
+        };
+        let placement = world.get::<ScenePlacementInstance>(root).ok_or("场景实例身份已失效")?;
+        if placement.asset_path() != self.path { return Err("场景实例来源已变化".into()); }
+        if !placement.is_active() {
+            if root == self.selected_root { return Err("所选场景实例不再活动".into()); }
+            self.cursor += 1; // 待采用或退休的同源根不属于当前活动清单。
+            return Ok(None);
+        }
+        let target = placement.asset_target();
+        let (kind, scanner) = match &target {
+            ScenePlacementAssetTarget::Scene { .. } => {
+                if self.main.as_ref().is_some_and(|main| main.source.scene != 0) {
+                    if root == self.selected_root { return Err("同源 Scene0 与主场景默认场景不同".into()); }
+                    self.cursor += 1;
+                    return Ok(None); // 同路径的 Scene0 不包含所选主场景的非零场景节点。
+                }
+                let Some(asset) = world.get::<WorldAssetRoot>(root) else { return Ok(None); };
+                let Some(instance) = world.get::<WorldInstance>(root) else { return Ok(None); };
+                let Some(spawner) = world.get_resource::<WorldInstanceSpawner>() else { return Ok(None); };
+                if !spawner.instance_is_ready(**instance) { return Ok(None); }
+                (RootKind::World { asset: asset.0.id(), instance: **instance },
+                    InstanceNodeScan::new(root, self.node, self.primitive_count))
+            }
+            ScenePlacementAssetTarget::Primitive { mesh, .. } | ScenePlacementAssetTarget::Mesh { mesh, .. } => {
+                let Some(main) = self.main.as_ref() else {
+                    // 独立 Mesh/Primitive 只记网格编号，不记源节点；相同网格的归属仍须另行证明。
+                    return Err("外部文件的直接图元尚未完成来源认领".into());
+                };
+                let source = main.file.scene_node(placement.id()).ok_or("主场景摆放缺少唯一源节点")?;
+                if source.scene != main.source.scene || source.index != self.node {
+                    if root == self.selected_root { return Err("所选主场景源节点已变化".into()); }
+                    self.cursor += 1;
+                    return Ok(None); // 主场景同一路径的其他源节点不参与本次编辑。
+                }
+                if placement.scene_id() != &main.scene { return Err("同源直接图元属于其他场景".into()); }
+                if source.path != main.source.path || source.mesh != main.source.mesh || source.mesh != Some(*mesh) {
+                    return Err("主场景摆放的源路径或网格已变化".into());
+                }
+                let scanner = match &target {
+                    ScenePlacementAssetTarget::Primitive { primitive, .. } =>
+                        InstanceNodeScan::new_direct(root, self.node, *primitive as usize, self.primitive_count),
+                    ScenePlacementAssetTarget::Mesh { materials, .. } =>
+                        InstanceNodeScan::new_direct_mesh(root, self.node, self.primitive_count, materials.clone()),
+                    _ => unreachable!(),
+                };
+                (RootKind::Direct { target: target.clone(), node: source.clone(), context: main.clone() },
+                    scanner)
+            }
+            _ => return Err("同源实例不是可认领的原生图元".into()),
+        };
+        let identity = RootIdentity { entity: root, scene: placement.scene_id().clone(),
+            placement: placement.id().to_owned(), author: placement.authoring_version(),
+            kind, active: placement.is_active(), pending: placement.is_pending() };
+        if !identity.matches(world, &self.path) { return Err("场景实例来源或版本已变化".into()); }
+        self.current = Some(CurrentRoot { identity, scanner });
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authoring::source_glbs::{self, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit};
+    use crate::ui::gltf_browser::mounted::MountedFile;
+
+    fn triangle() -> Vec<u8> {
+        let bin: Vec<_> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .into_iter().flat_map(f32::to_le_bytes).collect();
+        let mut json = serde_json::to_vec(&serde_json::json!({
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Mesh", "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": bin.len()}], "bufferViews": [{"buffer": 0, "byteLength": bin.len()}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
+                "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}]
+        })).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2_u32.to_le_bytes());
+        glb.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
+        glb.extend((json.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(json);
+        glb.extend((bin.len() as u32).to_le_bytes());
+        glb.extend(b"BIN\0");
+        glb.extend(bin);
+        glb
+    }
+
+    #[test]
+    fn direct_baseline_survives_geometry_draft_and_undo_but_rejects_structural_changes() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                if self.0.parent() == Some(std::env::temp_dir().as_path()) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let fixture = Fixture(std::env::temp_dir().join(format!("feathrise-direct-baseline-{}-{nonce}", std::process::id())));
+        std::fs::create_dir(&fixture.0).unwrap();
+        let bytes = triangle();
+        std::fs::write(fixture.0.join("scene.glb"), &bytes).unwrap();
+        let file_hash = feathrise_scene_content::authoring_io::bytes_hash(&bytes);
+        let (_, _, external) = source_glbs::freeze_source(&fixture.0, &SourceGlbEdits::default(), "scene.glb").unwrap();
+        let baseline = SourceGlbEdits::for_scene("scene.glb".into(), file_hash.clone(), external);
+        let content_hash = baseline.scene_content_hash("scene.glb").unwrap();
+        let target = SourceGlbTarget { path: "scene.glb".into(), world: Mat4::IDENTITY,
+            node: Some(SourceNodeAddress { scene: 0, index: 0, path: vec!["Mesh".into()].into(), mesh: Some(0) }) };
+        let (mesh, primitives, hash) = source_glbs::read_mesh(&fixture.0, &target, &baseline).unwrap();
+        let (positions, indices) = &primitives[0];
+        let mut moved = positions.clone();
+        moved[0] += Vec3::Z;
+        let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
+            expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
+            affected: vec![0].into() }].into();
+        let (geometry, _) = source_glbs::edit(&fixture.0, &baseline, target.clone(), SourceGlbOperation::MeshPositions {
+            expected_hash: hash, expected_mesh: mesh, edits,
+        }).unwrap().unwrap();
+
+        assert!(compatible_draft(&baseline, "scene.glb", &file_hash, &content_hash));
+        assert!(compatible_draft(&geometry, "scene.glb", &file_hash, &content_hash));
+        assert!(!compatible_draft(&baseline, "scene.glb", "other-file", &content_hash));
+        assert!(!compatible_draft(&geometry, "scene.glb", "other-file", &content_hash));
+        assert!(!compatible_draft(&SourceGlbEdits::default(), "scene.glb", &file_hash, &content_hash));
+        let draft_hash = geometry.version("scene.glb").unwrap().content_hash.clone();
+        let (renamed, _) = source_glbs::edit(&fixture.0, &geometry, target, SourceGlbOperation::Rename {
+            name: "Changed".into(), expected_hash: Some(draft_hash),
+        }).unwrap().unwrap();
+        assert!(!compatible_draft(&renamed, "scene.glb", &file_hash, &content_hash));
+        assert!(compatible_draft(&baseline, "scene.glb", &file_hash, &content_hash), "撤销回到基线后可重新认领");
+    }
+
+    #[test]
+    fn rebuilt_catalog_keeps_baseline_node_without_relying_on_index_arc_identity() {
+        let bytes = triangle();
+        let path = std::path::Path::new("scene.glb");
+        let placements = [(0, "mesh".to_owned())].into();
+        let first = MainFile::new(MountedFile::from_scene_bytes(path, &bytes).unwrap(), &placements);
+        let next = MainFile::new(MountedFile::from_scene_bytes(path, &bytes).unwrap(), &placements);
+        let before = first.scene_node("mesh").unwrap();
+        let after = next.scene_node("mesh").unwrap();
+        assert_ne!(before.path, after.path);
+        assert!(same_baseline_node(before, after));
+        let mut changed = after.clone();
+        changed.index += 1;
+        assert!(!same_baseline_node(before, &changed));
+        changed = after.clone();
+        changed.mesh = Some(9);
+        assert!(!same_baseline_node(before, &changed));
+    }
+}

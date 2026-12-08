@@ -243,7 +243,7 @@ fn process_loading_budget(
     animation: Option<&crate::ui::asset_preview::AnimationEditorState>,
     root: &std::path::Path,
 ) -> bool {
-    let mut changed = file::poll(state, animation);
+    let changed = file::poll(state, animation);
     if state.file_job.is_some() { return changed; }
     let poll_count = state
         .loading_queue
@@ -275,15 +275,11 @@ fn process_loading_budget(
         let absolute = root.join(&path);
         let draft = animation.and_then(|state| state.sessions.get(&absolute)).map(|s| s.document.clone());
         state.assets.get_mut(&path).unwrap().draft = draft.as_ref().map(std::sync::Arc::downgrade);
-        if draft.is_none() && state.main_glb_path.as_deref() == Some(&path)
-            && let Some(main) = state.main_file.as_ref().filter(|main| main.file.path == absolute)
-        {
-            // 独立标签打开当前主文件时直接采用场景打开器已经解析的内容目录。
-            let file = main.file.clone();
-            changed |= file::adopt(state, &path, handle.id(), content_revision, Ok(file));
-            continue;
-        }
-        state.file_job = Some(FileJob::start(root.to_owned(), path, content_revision, handle.id(), draft));
+        // 主场景只在默认场景为 Scene0 且没有独立草稿时共享目录；外部绑定仍由后台构建。
+        let shared = state.main_file.as_ref().filter(|main| draft.is_none()
+            && state.main_glb_path.as_deref() == Some(&path) && main.file.path == absolute
+            && main.file.index.default_scene() == 0).map(|main| main.file.index.clone());
+        state.file_job = Some(FileJob::start(root.to_owned(), path, content_revision, handle.id(), draft, shared));
         break;
     }
     changed

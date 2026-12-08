@@ -219,6 +219,8 @@ enum Phase {
     SaveButton,
     SavePulse,
     Saving,
+    #[cfg(feature = "validation")]
+    SourceGlbAfterSave,
     Complete,
     Failed,
 }
@@ -615,7 +617,7 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
-                        } else if scene_tree::air_wall_only() {
+                        } else if scene_tree::air_wall_only() || scene_tree::native_mesh_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);
@@ -757,10 +759,26 @@ fn drive(world: &mut World) {
                         };
                         blender["saved_collision"] = collision;
                     }
+                    #[cfg(feature = "validation")]
+                    if scene_tree::source_glb_entry_enabled() {
+                        fixture.phase = Phase::SourceGlbAfterSave;
+                        return;
+                    }
                     proof.complete = true;
                     fixture.phase = Phase::Complete;
                 } else { fixture.phase = Phase::Saving; }
             }
+            #[cfg(feature = "validation")]
+            Phase::SourceGlbAfterSave => match scene_tree::advance_saved_source_glb(world) {
+                Ok(Some(tree)) => {
+                    let proof = fixture.proof.as_mut().unwrap();
+                    proof.scene_tree = Some(tree);
+                    proof.complete = true;
+                    fixture.phase = Phase::Complete;
+                }
+                Ok(None) => {}
+                Err(error) => fail(&mut fixture, error),
+            },
             _ => {}
         }
     });

@@ -86,7 +86,7 @@ impl Context<'_> {
 
     pub(super) fn timeline_visible(&self, state: &AnimationEditorState) -> bool {
         self.central_glb().is_some()
-            && (state.visible() || state.in_place_rig_preview() || state.editing_animation())
+            && state.timeline_shown()
     }
 
     pub(super) fn weights_own_viewport(&self) -> bool {

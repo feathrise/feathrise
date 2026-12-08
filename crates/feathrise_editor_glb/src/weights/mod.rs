@@ -1,4 +1,4 @@
-//! 蒙皮源文件、草稿计算和另存的后台实现。
+//! 蒙皮源文档、草稿计算和编码的后台实现。
 
 mod asset;
 mod edit;
@@ -10,19 +10,15 @@ mod spatial;
 use asset::Document;
 use bevy::prelude::*;
 use feathrise_editor_glb_model::{
-    GlbTask,
     weights::{
         EditRequest, Prepared, SurfaceInfo, VertexWeights, WeightDocument, WeightOperations,
     },
 };
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub(super) fn operations() -> WeightOperations {
     WeightOperations {
-        load: |root, path, cancel| Box::pin(file::load(root, path, cancel)),
+        load_bytes: |bytes, cancel| Box::pin(async move { Ok(asset::decode(bytes, &cancel)? as Arc<dyn WeightDocument>) }),
     }
 }
 
@@ -56,12 +52,8 @@ impl WeightDocument for Document {
         edit::prepare(self, request, cancel)
     }
 
-    fn save(
-        self: Arc<Self>,
-        root: PathBuf,
-        draft: Vec<Arc<[VertexWeights]>>,
-        cancel: Arc<AtomicBool>,
-    ) -> GlbTask<String> {
-        Box::pin(file::save(root, self, draft, cancel))
+    fn encode_bytes(&self, draft: &[Arc<[VertexWeights]>], cancel: &AtomicBool) -> Result<Arc<Vec<u8>>, String> {
+        file::encode_bytes(self, draft, cancel)
     }
+
 }

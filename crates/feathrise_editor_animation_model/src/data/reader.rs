@@ -1,6 +1,7 @@
 //! 受检解析 GLB/GLTF 动画；无法编辑的访问器和通道继续沿用原 JSON/BIN。
 
-use super::{morph::{MorphNode, check_morph_extensions, read_morph_nodes, read_morph_samples}, types::*};
+use super::{external::ExternalCapture, morph::{MorphNode, check_morph_extensions, read_morph_nodes, read_morph_samples}, types::*};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use bevy::math::{Mat4, Quat, Vec3};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
@@ -75,6 +76,15 @@ impl AnimationDocument {
     }
 
     pub(super) fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
+        Self::from_bytes_with_external(path, bytes, None)
+    }
+
+    /// 草稿换代沿用来源字节，不能在编辑过程中悄悄重读已经变化的外部资源。
+    pub(super) fn from_frozen_bytes(&self, bytes: Vec<u8>) -> Result<Self, String> {
+        Self::from_bytes_with_external(&self.source.path, bytes, Some(self.source.external.as_ref()))
+    }
+
+    pub(super) fn from_bytes_with_external(path: &Path, bytes: Vec<u8>, inherited: Option<&[super::external::FrozenExternal]>) -> Result<Self, String> {
         let glb = bytes.starts_with(b"glTF");
         let chunks = if glb {
             read_chunks(&bytes)?
@@ -95,10 +105,11 @@ impl AnimationDocument {
         if json.pointer("/asset/version").and_then(Value::as_str) != Some("2.0") {
             return Err("动画编辑器只支持 glTF 2.0".into());
         }
+        let mut external = ExternalCapture::new(path, inherited);
         let mut buffers = Vec::new();
         for (index, buffer) in array(&json, "buffers").iter().enumerate() {
             let data = match buffer.get("uri").and_then(Value::as_str) {
-                Some(uri) => read_external_buffer(path, uri)?,
+                Some(uri) => read_external_buffer(&mut external, uri)?,
                 None if glb && index == 0 => chunks
                     .iter()
                     .find(|chunk| chunk.kind == BIN_CHUNK)
@@ -116,6 +127,21 @@ impl AnimationDocument {
         let morph_nodes = read_morph_nodes(&json);
         let mut clips = Vec::new();
         let mut warnings = Vec::new();
+        let mut missing_external_image = false;
+        for image in array(&json, "images") {
+            let Some(uri) = image.get("uri") else { continue; };
+            let Some(uri) = uri.as_str() else {
+                warnings.push("图片 URI 无效，外部来源无法冻结".into());
+                missing_external_image = true;
+                continue;
+            };
+            if uri.starts_with("data:") { continue; }
+            if let Err(error) = external.capture(uri) {
+                if inherited.is_some() { return Err(error); }
+                warnings.push(format!("图片来源未冻结，仅可查看：{error}"));
+                missing_external_image = true;
+            }
+        }
         for (clip_index, animation) in array(&json, "animations").iter().enumerate() {
             let name = animation
                 .get("name")
@@ -140,11 +166,10 @@ impl AnimationDocument {
             });
         }
         let read_only =
-            !glb || buffers.len() > 1 || json.get("buffers").is_some_and(|value| !value.is_array())
-                || json.pointer("/buffers/0/uri").is_some();
-        if read_only {
+            !glb || missing_external_image || json.get("buffers").is_some_and(|value| !value.is_array());
+        if read_only && !missing_external_image {
             warnings.push(
-                "此文件含外置 GLTF/buffer，仅支持查看；可在 Blender 导出独立 GLB 后编辑保存".into(),
+                "此文件不是可写的 GLB，仅支持查看".into(),
             );
         }
         let preview_joints = read_preview_joints(&json, &nodes);
@@ -177,6 +202,8 @@ impl AnimationDocument {
                 bytes: bytes.into(),
                 json,
                 buffers,
+                external: external.finish(),
+                external_complete: !missing_external_image,
                 chunks,
                 original_clips: clips.clone(),
                 morph_nodes,
@@ -265,6 +292,13 @@ pub(super) fn index_field(value: &Value, name: &str) -> Result<usize, String> {
 }
 
 pub(super) fn read_chunks(bytes: &[u8]) -> Result<Vec<Chunk>, String> {
+    Ok(read_chunk_ranges(bytes)?.into_iter().map(|(kind, range)| Chunk {
+        kind, bytes: Arc::from(&bytes[range]),
+    }).collect())
+}
+
+/// 共用格式校验但不复制 BIN；外链清单只需要读取 JSON 范围。
+pub(super) fn read_chunk_ranges(bytes: &[u8]) -> Result<Vec<(u32, std::ops::Range<usize>)>, String> {
     if bytes.len() < 12 || read_u32(bytes, 4)? != 2 || read_u32(bytes, 8)? as usize != bytes.len() {
         return Err("GLB 文件头、版本或总长度无效".into());
     }
@@ -278,19 +312,16 @@ pub(super) fn read_chunks(bytes: &[u8]) -> Result<Vec<Chunk>, String> {
         }
         let start = offset.checked_add(8).ok_or("GLB 数据块偏移溢出")?;
         let end = start.checked_add(length).ok_or("GLB 数据块长度溢出")?;
-        let data = bytes.get(start..end).ok_or("GLB 数据块超出文件边界")?;
+        bytes.get(start..end).ok_or("GLB 数据块超出文件边界")?;
         if chunks.is_empty() && kind != JSON_CHUNK {
             return Err("GLB 第一块必须为 JSON".into());
         }
-        if chunks.iter().any(|chunk: &Chunk| chunk.kind == kind)
+        if chunks.iter().any(|(previous, _)| *previous == kind)
             && matches!(kind, JSON_CHUNK | BIN_CHUNK)
         {
             return Err("GLB 存在重复 JSON/BIN 数据块".into());
         }
-        chunks.push(Chunk {
-            kind,
-            bytes: Arc::from(data),
-        });
+        chunks.push((kind, start..end));
         offset = end;
     }
     Ok(chunks)
@@ -304,13 +335,26 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
     ))
 }
 
-fn read_external_buffer(path: &Path, uri: &str) -> Result<Arc<[u8]>, String> {
-    // 不访问网络，也不把 URI 的查询、片段或 data 内容误当成本地文件名。
-    if uri.contains(':') || uri.contains('?') || uri.contains('#') || uri.contains('\\') {
-        return Err(
-            "仅支持 GLB 内嵌 buffer 或 GLTF 的本地相对 BIN；data/网络 URI 请先转为 GLB".into(),
-        );
+pub(super) fn read_external_buffer(external: &mut ExternalCapture<'_>, uri: &str) -> Result<Arc<[u8]>, String> {
+    if let Some(data) = uri.strip_prefix("data:") {
+        let (header, payload) = data.split_once(',').ok_or("buffer data URI 缺少数据分隔符")?;
+        let header = decode_buffer_uri(header)?;
+        let header = std::str::from_utf8(&header).map_err(|_| "buffer data URI 的类型不是 UTF-8")?;
+        let (mime, encoded) = header.strip_suffix(";base64").map_or((header, false), |mime| (mime, true));
+        if !matches!(mime, "application/octet-stream" | "application/gltf-buffer") {
+            return Err("buffer data URI 的媒体类型不受支持".into());
+        }
+        // 先按 URI 字节解转义；二进制数据本身不要求是 UTF-8，编码格式由 MIME 后缀决定。
+        let payload = decode_buffer_uri(payload)?;
+        let bytes = if encoded {
+            STANDARD.decode(payload).map_err(|error| format!("buffer data URI 的 base64 无效：{error}"))?
+        } else { payload };
+        return Ok(bytes.into());
     }
+    external.capture(uri)
+}
+
+pub(super) fn decode_buffer_uri(uri: &str) -> Result<Vec<u8>, String> {
     let mut decoded = Vec::new();
     let mut bytes = uri.bytes();
     while let Some(byte) = bytes.next() {
@@ -328,21 +372,7 @@ fn read_external_buffer(path: &Path, uri: &str) -> Result<Arc<[u8]>, String> {
             decoded.push(byte);
         }
     }
-    let relative = std::str::from_utf8(&decoded).map_err(|_| "buffer URI 不是 UTF-8")?;
-    let relative = Path::new(relative);
-    if relative.is_absolute()
-        || relative.components().any(|part| {
-            matches!(
-                part,
-                std::path::Component::Prefix(_) | std::path::Component::RootDir
-            )
-        })
-    {
-        return Err("GLTF buffer 必须使用本地相对路径".into());
-    }
-    std::fs::read(path.parent().unwrap_or(Path::new(".")).join(relative))
-        .map(Arc::from)
-        .map_err(|error| format!("读取 GLTF 外置 BIN 失败：{error}"))
+    Ok(decoded)
 }
 
 pub(super) fn float_array<const N: usize>(

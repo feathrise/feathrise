@@ -4,10 +4,7 @@ use crate::GlbTask;
 use bevy::prelude::*;
 use feathrise_editor_core::view_projection::ViewProjection;
 pub use feathrise_editor_weights_model::types::Tool;
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub const MAX_JOINTS: usize = 256;
 
@@ -148,12 +145,8 @@ pub trait WeightDocument: Send + Sync {
     fn rest_positions(&self, surface: usize) -> &[Vec3];
     fn rest_visible(&self, ray: Ray3d, point: Vec3, bias: f32) -> bool;
     fn prepare(&self, request: EditRequest, cancel: &AtomicBool) -> Result<Prepared, String>;
-    fn save(
-        self: Arc<Self>,
-        root: PathBuf,
-        draft: Vec<Arc<[VertexWeights]>>,
-        cancel: Arc<AtomicBool>,
-    ) -> GlbTask<String>;
+    /// 在后台生成完整 GLB 字节，交由宿主统一核对来源并纳入原有撤销与保存事务。
+    fn encode_bytes(&self, draft: &[Arc<[VertexWeights]>], cancel: &AtomicBool) -> Result<Arc<Vec<u8>>, String>;
 }
 
 impl dyn WeightDocument {
@@ -162,9 +155,10 @@ impl dyn WeightDocument {
     }
 }
 
-type Load = fn(PathBuf, String, Arc<AtomicBool>) -> GlbTask<Arc<dyn WeightDocument>>;
+type LoadBytes = fn(Arc<Vec<u8>>, Arc<AtomicBool>) -> GlbTask<Arc<dyn WeightDocument>>;
 
 #[derive(Resource, Clone, Copy)]
 pub struct WeightOperations {
-    pub load: Load,
+    /// 直接打开作者文档的冻结字节，不通过磁盘重读丢失未保存建模修改。
+    pub load_bytes: LoadBytes,
 }

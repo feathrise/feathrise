@@ -1,0 +1,160 @@
+//! 场景作者配方与标准网格共存时，普通原生网格写入不能让整份配方静默失效。
+
+use super::{AnimationDocument, GlbParent, GlbStructure};
+
+/// 后台读取和几何事务共用。只有场景几何哈希仍有效且实际存在作者配方时才阻止普通写入。
+pub fn verify_scene_mesh_edit(structure: &GlbStructure) -> Result<(), String> {
+    let Some(scene) = structure.scene_index() else { return Ok(()); };
+    let mut marked = false;
+    for root in structure.children(GlbParent::Scene(scene))? {
+        if structure.node_extra(root.index, "feathrise_scene_id")?.is_some() {
+            marked = true;
+            break;
+        }
+    }
+    if !marked { return Ok(()); }
+
+    // 复用场景正式读回：它同时核验文件几何哈希、节点 mesh 身份和作者配方。
+    // 这里若直接改任一图元会使文件级 hash 失效，连未选对象的多边面身份也会丢失。
+    let bytes = structure.encode()?;
+    let scene = feathrise_scene_content::read_scene_placements(&bytes, "scene.glb")
+        .map_err(|error| format!("无法校验场景作者网格，请在场景中编辑：{error}"))?;
+    if scene.placements.iter().any(|record| record.asset_target.is_builtin_mesh()) {
+        return Err("此 GLB 含有效场景作者网格，请在场景中编辑；文件内建模尚未接入作者配方保存".into());
+    }
+    Ok(())
+}
+
+/// 尚未保存的动画或材质可能改变 BIN，先核对磁盘基线，不能把暂时失效的配方误认为普通三角。
+pub fn verify_scene_document_mesh_edit_base(document: &AnimationDocument) -> Result<(), String> {
+    verify_scene_mesh_edit(&GlbStructure::from_bytes(document.disk_bytes())?)?;
+    if !std::sync::Arc::ptr_eq(document.disk_bytes(), &document.source.bytes) {
+        verify_scene_mesh_edit(&GlbStructure::from_bytes(&document.source.bytes)?)?;
+    }
+    Ok(())
+}
+
+/// 同一场景还可以含普通原生网格，只有目标节点的有效作者配方需要走场景精度。
+pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Result<(), String> {
+    if feathrise_scene_content::scene_node_has_valid_author_recipe(&structure.encode()?, node)? {
+        return Err("此节点使用场景作者网格，请保留作者配方进行编辑".into());
+    }
+    Ok(())
+}
+
+/// 草稿和磁盘都核对目标身份；不能先改动画或其他字段来绕过作者配方。
+pub fn verify_scene_document_mesh_node_edit_base(document: &AnimationDocument, node: usize) -> Result<(), String> {
+    verify_scene_mesh_node_edit(&GlbStructure::from_bytes(document.disk_bytes())?, node)?;
+    if !std::sync::Arc::ptr_eq(document.disk_bytes(), &document.source.bytes) {
+        verify_scene_mesh_node_edit(&GlbStructure::from_bytes(&document.source.bytes)?, node)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{Clip, Keyframe};
+    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+    use serde_json::json;
+
+    #[test]
+    fn active_scene_recipes_are_protected_but_stale_recipes_do_not_block_native_geometry() {
+        let scene: ScenePlacementsAsset = serde_json::from_value(json!({
+            "schema_version": SCENE_SCHEMA_VERSION, "scene_id": "SCENE-guard",
+            "placements": [{"id":"box", "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+                "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+                "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]},
+                {"id":"other", "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+                "color_srgb":[90,128,128], "roughness_milli":500, "collision":true},
+                "translation":[2,0,0], "yaw_degrees":0, "scale":[1,1,1]}]
+        })).unwrap();
+        let bytes = write_scene_placements_glb(&scene, "scene.glb", None).unwrap();
+        let mut modified = AnimationDocument::from_bytes(std::path::Path::new("scene.glb"), bytes.clone()).unwrap();
+        let change = modified.plan_material(super::super::MaterialSlot { node: 1, primitive: 0 }, 1).unwrap();
+        modified.apply_material(&change, true).unwrap();
+        // 材质编码必须在破坏文件级 hash 之前停止，保留当前草稿和磁盘数据。
+        assert!(modified.encode().unwrap_err().contains("作者网格"));
+        assert!(verify_scene_document_mesh_edit_base(&modified).unwrap_err().contains("作者网格"));
+        let mut structure = GlbStructure::from_bytes(&bytes).unwrap();
+        assert!(verify_scene_mesh_edit(&structure).unwrap_err().contains("作者网格"));
+        structure.set_node_extra(2, "feathrise_builtin", None).unwrap();
+        assert!(verify_scene_mesh_node_edit(&structure, 1).unwrap_err().contains("作者网格"));
+        assert!(verify_scene_mesh_node_edit(&structure, 2).is_ok(), "其他作者节点不应阻止普通网格");
+
+        structure.set_node_extra(0, "feathrise_geometry_hash", Some(json!("outdated"))).unwrap();
+        assert!(verify_scene_mesh_edit(&structure).is_ok());
+        structure.set_node_extra(0, "feathrise_scene_id", None).unwrap();
+        assert!(verify_scene_mesh_edit(&structure).is_ok());
+    }
+
+    #[test]
+    fn animation_and_structure_transactions_preserve_the_scene_author_recipe() {
+        let scene: ScenePlacementsAsset = serde_json::from_value(json!({
+            "schema_version": SCENE_SCHEMA_VERSION, "scene_id": "SCENE-guard",
+            "placements": [{"id":"box", "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+                "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+                "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]}]
+        })).unwrap();
+        let original = write_scene_placements_glb(&scene, "scene.glb", None).unwrap();
+        let mut document = AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), original.clone()).unwrap();
+        let mut clip = Clip { name: "移动".into(), source_index: 0, channels: Vec::new() };
+        clip.push_transform_channel(1, "box", "translation", [0.0, 1.0].into_iter().map(|time| Keyframe {
+            time, value: vec![time, 0.0, 0.0], in_tangent: Vec::new(), out_tangent: Vec::new(),
+        }).collect()).unwrap();
+        document.clips.push(clip);
+        let animated = document.encode().unwrap();
+        assert_ne!(animated, original);
+        assert_eq!(feathrise_scene_content::read_scene_placements(&animated, "scene.glb").unwrap().placements, scene.placements);
+        assert_eq!(AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), animated).unwrap().clips.len(), 1);
+
+        // 节点名称可以照常修改；破坏根校验的结构事务必须在生成草稿前停止。
+        document.edit_structure(|structure| structure.rename_node(1, "新名称")).unwrap();
+        let error = document.edit_structure(|structure| {
+            structure.set_node_extra(0, "feathrise_geometry_hash", Some(json!("invalid")))
+        }).err().unwrap();
+        assert!(error.contains("配方"));
+    }
+
+    #[test]
+    fn native_mesh_document_transaction_preserves_other_author_nodes_and_unknown_chunk() {
+        use super::super::{PrimitivePositionEdit, PrimitivePositionTransform};
+        use bevy::prelude::{Mat3, Vec3};
+        let placements = ["author", "native"].into_iter().map(|id| json!({
+            "id":id, "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+                "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+            "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+        })).collect::<Vec<_>>();
+        let scene: ScenePlacementsAsset = serde_json::from_value(json!({
+            "schema_version":SCENE_SCHEMA_VERSION, "scene_id":"SCENE-mixed", "placements":placements
+        })).unwrap();
+        let mut source = GlbStructure::from_bytes(&write_scene_placements_glb(&scene, "scene.glb", None).unwrap()).unwrap();
+        source.set_node_extra(2, "feathrise_builtin", None).unwrap();
+        source.set_node_extra(2, "feathrise_builtin_mesh", None).unwrap();
+        let mut bytes = source.encode().unwrap();
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(b"EXT1");
+        bytes.extend_from_slice(b"abcd");
+        let length = bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&length.to_le_bytes());
+        let document = AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes.clone()).unwrap();
+        verify_scene_document_mesh_node_edit_base(&document, 2).unwrap();
+        assert!(verify_scene_document_mesh_node_edit_base(&document, 1).is_err());
+        let mesh = source.node(2).unwrap().mesh.unwrap();
+        let (positions, indices) = source.primitive_geometry(2, 0).unwrap();
+        let moved = positions.iter().map(|point| *point + Vec3::Z).collect::<Vec<_>>();
+        let affected = (0..positions.len() as u32).collect::<Vec<_>>();
+        let changed = document.edit_mesh_structure_if_changed(2, |structure| {
+            structure.replace_mesh_positions_transformed(2, mesh, &[PrimitivePositionEdit {
+                primitive:0, expected_positions:&positions, expected_indices:&indices, positions:&moved,
+            }], &[PrimitivePositionTransform { primitive:0, local_linear:Mat3::IDENTITY, affected:&affected }])
+        }).unwrap().unwrap();
+        let updated = changed.encode().unwrap();
+        let before = feathrise_scene_content::read_scene_placements(&bytes, "scene.glb").unwrap();
+        let after = feathrise_scene_content::read_scene_placements(&updated, "scene.glb").unwrap();
+        assert_eq!(before.placements[0], after.placements[0]);
+        assert_eq!(GlbStructure::from_bytes(&updated).unwrap().primitive_geometry(2, 0).unwrap().0, moved);
+        assert!(updated.ends_with(b"\x04\0\0\0EXT1abcd"));
+        GlbStructure::verify_mesh_geometry_transition(&bytes, &updated, 2).unwrap();
+    }
+}

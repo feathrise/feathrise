@@ -12,8 +12,9 @@ use crate::{
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::{
     assembly::{AnimationOperations, AnimationSystems},
-    host::AnimationHost,
+    host::{AnimationHost, AnimationProjectIdentity},
 };
+use std::path::Path;
 
 pub(crate) mod project_close;
 mod source_scene;
@@ -35,6 +36,8 @@ pub(crate) use feathrise_editor_animation::workflow_validation;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod publication_tests;
+#[cfg(test)]
 mod timeline_scene_shortcut_tests;
 #[cfg(test)]
 mod ui_tests;
@@ -50,6 +53,7 @@ struct HostInputs<'w, 's> {
     sidebar: Res<'w, SceneEditorSidebarState>,
     workspace: Res<'w, VegetationPresetEditorState>,
     documents: Res<'w, DocumentState>,
+    workbench: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     shared_commands: Option<Res<'w, Messages<super::documents::RequestDocumentCommand>>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     layout: Option<Res<'w, SceneEditorLayoutState>>,
@@ -66,6 +70,14 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
     let root = source.documents.asset_root();
     if host.asset_root != root {
         host.asset_root = root.to_owned();
+    }
+    match project_context(root, source.workbench.as_deref()) {
+        Some(context) if host.project_identity.as_ref().is_none_or(|identity|
+            identity.asset_root != root || identity.context != context) => {
+            host.project_identity = Some(AnimationProjectIdentity { asset_root: root.to_owned(), context });
+        }
+        None => host.project_identity = None,
+        _ => {}
     }
     if host.selected_asset != source.editor.selected_asset {
         host.selected_asset
@@ -105,6 +117,38 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
     host.shading_hovered = source.shading.cursor_over();
 }
 
+/// 有工作台时只接受其已绑定的工程根；无工作台的独立编辑器沿用已绑定路径。
+fn project_context(root: &Path, workbench: Option<&crate::workbench::WorkbenchModel>) -> Option<Option<u64>> {
+    if root.as_os_str().is_empty() { return None; }
+    match workbench {
+        Some(model) if model.asset_root.as_deref() == Some(root) => Some(Some(model.context)),
+        Some(_) => None,
+        None => Some(None),
+    }
+}
+
+fn reload_published_glb(
+    mut animation: ResMut<AnimationEditorState>,
+    documents: Res<DocumentState>,
+    workbench: Option<Res<crate::workbench::WorkbenchModel>>,
+    assets: Option<Res<AssetServer>>,
+) {
+    let Some(publication) = animation.glb_publication.take() else { return; };
+    let root = documents.asset_root();
+    let origin = publication.origin;
+    if origin.project.asset_root != root
+        || project_context(root, workbench.as_deref()) != Some(origin.project.context)
+        || feathrise_editor_assets::files::safe_asset_path(root, &origin.relative).is_err()
+    {
+        return;
+    }
+    if let Some(assets) = assets {
+        // 正式实例共用路径句柄；刷新请求不等同于它们已完成重建。
+        // 以文件路径传入，避免文件名中的 # 被解析为子资产标签。
+        assets.reload(std::path::PathBuf::from(origin.relative));
+    }
+}
+
 pub(super) fn install(app: &mut App) {
     #[cfg(test)]
     if !app.is_plugin_added::<feathrise_editor_animation::AnimationEditorPlugin>() {
@@ -142,6 +186,13 @@ pub(super) fn install(app: &mut App) {
             publish_host
                 .after(super::subassets::invalidate_model_hot_reload)
                 .before(AnimationSystems::Drive)
+                .in_set(SceneEditorSystemSet::Tasks),
+        )
+        .add_systems(
+            Update,
+            reload_published_glb
+                .after(AnimationSystems::Drive)
+                .before(super::loading::poll_asset_preview_loading)
                 .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(
