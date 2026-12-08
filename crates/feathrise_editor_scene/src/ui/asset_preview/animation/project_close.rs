@@ -42,10 +42,16 @@ pub(crate) fn collect(
 
 pub(crate) fn request(world: &mut World, path: &Path) -> Result<(), String> {
     let save = world.get_resource::<AnimationOperations>().ok_or("动画保存操作尚未初始化")?.save;
+    let documents = world.get_resource::<super::DocumentState>().ok_or("工程资产目录尚未初始化")?;
+    let root = documents.asset_root();
+    let project = super::project_context(root, world.get_resource::<crate::workbench::WorkbenchModel>())
+        .map(|context| feathrise_editor_animation_model::host::AnimationProjectIdentity {
+            asset_root: root.to_owned(), context,
+        });
     let mut state = world
         .get_resource_mut::<AnimationEditorState>()
         .ok_or("动画会话尚未初始化")?;
-    save(&mut state, path)
+    save(&mut state, path, project.as_ref())
 }
 
 pub(crate) fn poll(world: &World, path: &Path) -> Result<bool, String> {

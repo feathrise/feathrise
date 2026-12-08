@@ -12,6 +12,9 @@ mod fixture;
 mod model_surfaces;
 #[path = "native_validation_geometry.rs"]
 mod geometry;
+#[cfg(windows)]
+#[path = "native_validation_scene_mesh.rs"]
+mod scene_mesh;
 #[path = "native_validation_environment.rs"]
 mod environment;
 #[cfg(windows)]
@@ -42,7 +45,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "main-mesh") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -54,7 +57,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "main-mesh"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -738,8 +741,15 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     if mode == "follow" {
         return run_scene_tree_follow(&root, work, target, control, steps);
     }
+    let original_mesh = if mode == "mesh" || mode == "main-mesh" {
+        let relative = if mode == "main-mesh" { fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
+        Some(fs::read(root.join("assets").join(relative)).map_err(|error| error.to_string())?)
+    } else { None };
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(&root, target, &output, control, mode)?;
+    if let Some(original) = original_mesh {
+        return scene_mesh::verify(&root, work, target, control, steps, &observed, &original, mode);
+    }
     let proof = &observed["author_save"];
     if mode == "air-wall" {
         let walls = &proof["scene_tree"]["startup"]["air_walls"];

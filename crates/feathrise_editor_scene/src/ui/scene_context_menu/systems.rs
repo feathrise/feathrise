@@ -568,7 +568,7 @@ pub(super) fn set_name(input: &mut EditableText, name: &str) {
 
 pub(super) fn dispatch(
     context: MenuContext,
-    editor: Res<SceneEditorState>,
+    mut editor: ResMut<SceneEditorState>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
@@ -588,6 +588,14 @@ pub(super) fn dispatch(
     let Some((target, _, _)) = menu.queued.as_ref() else {
         return;
     };
+    if (editor.save_requested || context.session.saving)
+        && matches!(menu.queued.as_ref(), Some((MenuTarget::Author { .. }, action, _)) if action.is_source_glb_open())
+    {
+        editor.status = "场景正在保存，请等待完成后再编辑源 GLB".into();
+        menu.queued = None;
+        menu.tree_focus_queued = false;
+        return;
+    }
     if !valid_target(target, &editor, &context, &rows)
         || keyboard.any_just_pressed([KeyCode::Escape, KeyCode::F12])
         || mouse.any_just_pressed([MouseButton::Right, MouseButton::Middle])

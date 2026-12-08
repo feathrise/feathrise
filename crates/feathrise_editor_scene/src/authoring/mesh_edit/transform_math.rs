@@ -1,7 +1,7 @@
 //! 点边面选择集的移动、旋转、缩放手柄与世界变换逆算；显示与拾取共用选点坐标。
 
 use super::{selection::MeshSelection, types::MoveConstraint};
-use crate::authoring::placement_pose::placement_rotation;
+use super::author_affine::AuthorAffine;
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{
     math::{DQuat, DVec3},
@@ -62,12 +62,20 @@ pub(crate) fn rotation_delta(
 }
 
 /// 选择点先在世界空间围绕共同枢轴转动，再逆实例yaw与非均匀scale写回本地共享点。
+#[cfg(test)]
 pub(super) fn rotated_record(
     before: &ScenePlacementRecord,
     selected: &MeshSelection,
     pivot: Vec3,
     axis: Vec3,
     radians: f32,
+) -> Result<ScenePlacementRecord, String> {
+    rotated_record_in(before, selected, pivot, axis, radians, None)
+}
+
+pub(super) fn rotated_record_in(
+    before: &ScenePlacementRecord, selected: &MeshSelection, pivot: Vec3, axis: Vec3,
+    radians: f32, world: Option<Mat4>,
 ) -> Result<ScenePlacementRecord, String> {
     if !pivot.is_finite() || !axis.is_finite() || !radians.is_finite() {
         return Err("旋转参数不是有限数值".into());
@@ -77,16 +85,24 @@ pub(super) fn rotated_record(
         return Ok(before.clone());
     }
     let rotation = DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians));
-    edit_transformed_vertices(before, selected, pivot, |delta| rotation * delta)
+    edit_transformed_vertices(before, selected, pivot, world, |delta| rotation * delta)
 }
 
 /// 世界坐标围绕选区中心缩放，再逆实例非均匀变换；只改变共享点。
+#[cfg(test)]
 pub(super) fn scaled_record(
     before: &ScenePlacementRecord,
     selected: &MeshSelection,
     pivot: Vec3,
     axes: Vec3,
     factor: f32,
+) -> Result<ScenePlacementRecord, String> {
+    scaled_record_in(before, selected, pivot, axes, factor, None)
+}
+
+pub(super) fn scaled_record_in(
+    before: &ScenePlacementRecord, selected: &MeshSelection, pivot: Vec3, axes: Vec3,
+    factor: f32, world: Option<Mat4>,
 ) -> Result<ScenePlacementRecord, String> {
     if !factor.is_finite() || factor <= 0.0 || !pivot.is_finite() {
         return Err("缩放倍率必须是有限正数".into());
@@ -95,29 +111,26 @@ pub(super) fn scaled_record(
         return Ok(before.clone());
     }
     let factors = DVec3::ONE + axes.as_dvec3() * f64::from(factor - 1.0);
-    edit_transformed_vertices(before, selected, pivot, |delta| delta * factors)
+    edit_transformed_vertices(before, selected, pivot, world, |delta| delta * factors)
 }
 
 fn edit_transformed_vertices(
     before: &ScenePlacementRecord,
     selected: &MeshSelection,
     pivot: Vec3,
+    world: Option<Mat4>,
     transform: impl Fn(DVec3) -> DVec3,
 ) -> Result<ScenePlacementRecord, String> {
     let geometry = before.asset_target.editable_geometry().ok_or("当前对象不支持元素变换")?;
-    let scale = Vec3::from_array(before.scale).as_dvec3();
-    let root = placement_rotation(before).as_dquat();
-    let origin = Vec3::from_array(before.translation).as_dvec3();
-    if !scale.is_finite() || scale.min_element() <= 0.0 || !root.is_finite() || !origin.is_finite()
-    {
-        return Err("实例变换无效".into());
-    }
-    let root = root.normalize();
+    let space = AuthorAffine::new(before, world)?;
     let original = geometry.vertices();
     if selected.len() == 1 && let Some(index) = selected.iter().next() {
         // 单点绕屏幕上显示的自身枢轴是空操作，低倍率实例不能将 f32 舍入放大到本地顶点。
         let local = *original.get(index).ok_or("顶点选择已经超出当前拓扑")?;
-        if super::geometry::world_vertex(before, local).distance_squared(pivot) <= 1e-12 {
+        let displayed = world.map_or_else(|| super::geometry::world_vertex(before, local), |world| {
+            world.transform_point3(Vec3::from_array(local.map(|value| value as f32 * 0.0005)))
+        });
+        if displayed.distance_squared(pivot) <= 1e-12 {
             return Ok(before.clone());
         }
     }
@@ -125,10 +138,9 @@ fn edit_transformed_vertices(
     let mut vertices = original.to_vec();
     for index in selected.iter() {
         let point = vertices.get_mut(index).ok_or("顶点选择已经超出当前拓扑")?;
-        let local = DVec3::from_array(point.map(f64::from)) * 0.0005;
-        let world = origin + root * (local * scale);
-        let transformed = pivot + transform(world - pivot);
-        let local = root.conjugate() * (transformed - origin) / scale * 2_000.0;
+        let position = space.point(DVec3::from_array(point.map(f64::from)));
+        let transformed = pivot + transform(position - pivot);
+        let local = space.local_point(transformed);
         for axis in 0..3 {
             let value = local[axis].round();
             if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
@@ -183,6 +195,34 @@ mod tests {
             1.0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn world_rotation_and_scale_round_trip_through_mirror_and_shear() {
+        let before = record();
+        let world = Mat4::from_scale_rotation_translation(
+            Vec3::new(-2.0, 3.0, 0.8), Quat::from_rotation_y(0.43), Vec3::new(8.0, -5.0, 2.0),
+        ) * Mat4::from_scale_rotation_translation(
+            Vec3::new(1.0, 0.6, 1.7), Quat::from_rotation_z(0.71), Vec3::new(0.5, 1.0, -0.8),
+        );
+        let mesh = super::super::mesh_geometry::world_mesh_in(&before, Some(world)).unwrap();
+        let selected = MeshSelection::all(mesh.vertices.len());
+        let pivot = selection_center(&mesh.vertices, &selected).unwrap();
+        let rotation = Quat::from_rotation_y(0.12);
+        let rotated = rotated_record_in(&before, &selected, pivot, Vec3::Y, 0.12, Some(world)).unwrap();
+        let rotated_mesh = super::super::mesh_geometry::world_mesh_in(&rotated, Some(world)).unwrap();
+        let scaled = scaled_record_in(&before, &selected, pivot, Vec3::X, 1.05, Some(world)).unwrap();
+        let scaled_mesh = super::super::mesh_geometry::world_mesh_in(&scaled, Some(world)).unwrap();
+        for ((&original, &actual_rotation), &actual_scale) in mesh.vertices.iter()
+            .zip(&rotated_mesh.vertices).zip(&scaled_mesh.vertices) {
+            let expected_rotation = pivot + rotation * (original - pivot);
+            let expected_scale = pivot + (original - pivot) * Vec3::new(1.05, 1.0, 1.0);
+            // 作者配方使用半毫米整数；世界误差按该实例的最大缩放容许舍入。
+            assert!(actual_rotation.distance(expected_rotation) < 0.003);
+            assert!(actual_scale.distance(expected_scale) < 0.003);
+        }
+        assert_eq!(rotated.translation, before.translation);
+        assert_eq!(scaled.scale, before.scale);
     }
 
     #[test]

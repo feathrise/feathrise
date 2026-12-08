@@ -12,33 +12,22 @@ use feathrise_editor_animation_model::{
     media::{AssetPreviewCamera, AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase, AssetPreviewState, SceneEditorOwnedEntity},
 };
 use bevy::{
-    asset::LoadContext,
     camera::visibility::{NoFrustumCulling, RenderLayers},
-    ecs::world::EntityWorldMut,
-    gltf::{
-        GltfAssetLabel, GltfLoaderSettings, gltf,
-        extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
-    },
-    mesh::{morph::MorphWeights, skinning::SkinnedMesh},
-    picking::mesh_picking::ray_cast::RayCastBackfaces,
+    gltf::GltfAssetLabel,
+    mesh::skinning::SkinnedMesh,
     prelude::*,
     tasks::{IoTaskPool, futures::check_ready},
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady},
 };
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
 use std::collections::{HashMap, HashSet};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
 
 pub(super) fn install(app: &mut App) {
-    app.init_resource::<GltfExtensionHandlers>()
-        .register_type::<EmbeddedNodeIndex>()
-        .register_type::<EmbeddedPrimitive>()
-        .register_type::<RayCastBackfaces>();
-    app.world().resource::<GltfExtensionHandlers>().0.try_write()
-        .expect("GLTF 加载器启动前登记动画作者节点索引")
-        .push(Box::new(RecordEmbeddedNodes::default()));
+    // 动画宿主可独立启动；与场景插件并存时仍只安装同一个加载器。
+    install_gltf_source_identity(app);
     app.init_resource::<BindingState>()
         .add_observer(ready)
         .add_systems(
@@ -48,69 +37,6 @@ pub(super) fn install(app: &mut App) {
                 .before(super::preview::drive)
                 .in_set(SceneEditorSystemSet::Tasks),
         );
-}
-
-#[derive(Default)]
-struct RecordEmbeddedNodes {
-    index_model_nodes: bool,
-    animation_names: Option<Arc<[String]>>,
-}
-
-impl GltfExtensionHandler for RecordEmbeddedNodes {
-    fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
-        Box::new(Self::default())
-    }
-
-    fn on_root(&mut self, context: &mut LoadContext<'_>, file: &gltf::Gltf, _: &GltfLoaderSettings) {
-        let mut buffers = file.buffers();
-        let glb = context.path().path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
-        let writable_glb = glb && buffers.next().is_none_or(|buffer| matches!(buffer.source(), gltf::buffer::Source::Bin))
-            && buffers.next().is_none();
-        // 零动作 GLB 可以创建首个草稿，使用同一后台加载器预留节点索引，无需重读模型。
-        self.index_model_nodes = file.meshes().next().is_some()
-            && (writable_glb || file.animations().next().is_some());
-        if glb && self.index_model_nodes {
-            // 随现有资产加载在后台读取片段目录，场景树不用为每个摆放再扫描文件。
-            self.animation_names = Some(file.animations().enumerate().map(|(index, clip)| {
-                clip.name().filter(|name| !name.trim().is_empty()).map(str::to_owned)
-                    .unwrap_or_else(|| format!("动画 {}", index + 1))
-            }).collect());
-        }
-    }
-
-    fn on_gltf_node(&mut self, _: &mut LoadContext<'_>, node: &gltf::Node, entity: &mut EntityWorldMut) {
-        // 普通预览定位、显隐和动画共用原节点索引。同名节点可以各自操作。
-        entity.insert(EmbeddedNodeIndex(node.index()));
-        apply_node_morph_weights(entity, node.weights());
-    }
-
-    fn on_scene_completed(&mut self, _: &mut LoadContext<'_>, scene: &gltf::Scene, root: Entity, world: &mut World) {
-        if scene.index() == 0 && let Some(names) = self.animation_names.take().filter(|names| !names.is_empty()) {
-            world.entity_mut(root).insert(EmbeddedSceneAnimations(names));
-        }
-    }
-
-    fn on_spawn_mesh_and_material(&mut self, _: &mut LoadContext<'_>, primitive: &gltf::Primitive,
-        _: &gltf::Mesh, material: &gltf::Material, entity: &mut EntityWorldMut, label: &str) {
-        if self.index_model_nodes {
-            entity.insert(EmbeddedPrimitive { index: primitive.index(), material: material.index(), inverted: label.ends_with(" (inverted)") });
-            // 射线沿用源网格角序。双面材质允许从两侧拾取，镜像单面仍使用原局部正面。
-            if material.double_sided() {
-                entity.insert(RayCastBackfaces);
-            }
-        }
-    }
-}
-
-fn apply_node_morph_weights(entity: &mut EntityWorldMut, defaults: Option<&[f32]>) {
-    // Bevy 先按网格默认值建立组件。显式节点权重只改当前实例，沿用原网格句柄。
-    if let Some(defaults) = defaults
-        && let Some(mut weights) = entity.get_mut::<MorphWeights>()
-        && defaults.len() == weights.weights().len()
-        && defaults.iter().all(|weight| weight.is_finite())
-    {
-        weights.weights_mut().copy_from_slice(defaults);
-    }
 }
 
 fn embedded_mapping(source: &AnimationDocument) -> Result<SkeletonMapping, String> {
@@ -561,26 +487,6 @@ fn drive(
 mod tests {
     use super::*;
     use bevy::world_serialization::WorldInstanceSpawner;
-
-    #[test]
-    fn native_nodes_use_only_valid_morph_overrides() {
-        let initial = [0.25, 0.5];
-        let cases: [(Option<&[f32]>, [f32; 2]); 4] = [
-            (Some(&[0.75, -0.25]), [0.75, -0.25]),
-            (None, initial),
-            (Some(&[1.0]), initial),
-            (Some(&[0.5, f32::INFINITY]), initial),
-        ];
-        let mut world = World::new();
-        for (defaults, expected) in cases {
-            let mut node = world.spawn(MorphWeights::new(initial.to_vec(), None).unwrap());
-            apply_node_morph_weights(&mut node, defaults);
-            assert_eq!(node.get::<MorphWeights>().unwrap().weights(), &expected);
-        }
-        let mut no_mesh = world.spawn_empty();
-        apply_node_morph_weights(&mut no_mesh, Some(&initial));
-        assert!(no_mesh.get::<MorphWeights>().is_none());
-    }
 
     #[test]
     fn visible_model_binding_begins_when_its_first_clip_is_authored() {

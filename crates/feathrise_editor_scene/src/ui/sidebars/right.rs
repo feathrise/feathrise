@@ -16,7 +16,8 @@ use super::{
 }; // 右页身份、帮助折叠和上下文marker。
 
 /// 属性页按任务显示所选对象或独立样品；场景树已移至左侧导航。
-pub(crate) fn scene_page() -> impl Scene {
+pub(crate) fn scene_page(weight_scenes: &WeightPanelScenes) -> impl Scene + use<> {
+    let weight_entry = (weight_scenes.entry)(feathrise_editor_weights_model::components::Action::OpenScene);
     bsn! {
         SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Scene))
         Node {
@@ -46,6 +47,7 @@ pub(crate) fn scene_page() -> impl Scene {
                     @crate::ui::vegetation_scene::vegetation_properties_panel()--
                     @crate::ui::subscenes::properties_panel()--
                     @crate::ui::scene_objects::properties_panel()--
+                    @weight_entry--
                     @crate::ui::scene_inspector::scene_inspector_properties()-- // 原变换与网格水树保持实体，只在当前稳定对象下展开。
                     @crate::ui::scene_inspector::scene_inspector_feedback()
                         ]
@@ -104,7 +106,7 @@ pub(crate) fn right_sidebar(
             --
             crate::viewport::content_selection::LayerCandidateSlot
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }--
-            @scene_page()--
+            @scene_page(weight_scenes)--
             @super::left::tools_page()--
             @super::super::asset_preview::rigging::scene::sidebar_page()--
             @super::super::asset_preview::weights::panel::sidebar_page(weight_scenes)--

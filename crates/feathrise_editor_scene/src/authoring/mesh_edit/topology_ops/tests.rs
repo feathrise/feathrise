@@ -217,6 +217,113 @@ fn bevel_replaces_the_selected_edge_with_a_real_strip_and_trims_corner_faces() {
 }
 
 #[test]
+fn bevel_triangulated_shell_keeps_parent_faces_and_matches_the_scene_strip() {
+    let before = record();
+    let polygon = mesh::MeshWork::from_record(&before).unwrap();
+    let scene = bevel_record(&before, MeshElementKind::Edge,
+        &MeshSelection::from(edge_selection(&before, 0, 1)), 0.25).unwrap();
+    let expected = mesh::MeshWork::from_record(&scene).unwrap();
+    let expected_cap = expected.faces.last().unwrap().iter().map(|&vertex| expected.points[vertex]).collect::<Vec<_>>();
+    let triangles = polygon.faces.iter().flat_map(|face| {
+        [[face[0], face[1], face[2]], [face[0], face[2], face[3]]]
+    }).map(Vec::from).collect::<Vec<_>>();
+    let edges = triangles.iter().flat_map(|face| (0..face.len())
+        .map(|index| mesh::edge(face[index], face[(index + 1) % face.len()])))
+        .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let selected = MeshSelection::single(edges.iter().position(|edge| *edge == mesh::edge(0, 1)).unwrap());
+
+    for mirrored in [false, true] {
+        let mirror = |point: DVec3| if mirrored { DVec3::new(-point.x, point.y, point.z) } else { point };
+        let points = polygon.points.iter().copied().map(mirror).collect::<Vec<_>>();
+        let work = mesh::MeshWork { points: points.clone(), faces: triangles.clone(), edges: edges.clone(), quantized: false };
+        let after = bevel::bevel_work(work, MeshElementKind::Edge, &selected, 0.25, mirrored).unwrap();
+        assert_eq!(after.faces.len(), triangles.len() + 1);
+        let cap = after.faces.last().unwrap();
+        // 对角线只在过渡面上引入共线点，四个真正角点仍与场景多边形的等宽结果重合。
+        for &corner in &expected_cap {
+            assert!(cap.iter().any(|&index| after.points[index].distance(mirror(corner)) < 1e-8));
+        }
+        // 裁剪后的每一片仍处于对应的原三角之内，后续写回才能按原面插值属性。
+        for (face, parent) in after.faces.iter().zip(&triangles) {
+            let [a, b, c] = [points[parent[0]], points[parent[1]], points[parent[2]]];
+            let normal = (b - a).cross(c - a);
+            for &vertex in face {
+                let point = after.points[vertex];
+                assert!((point - a).dot(normal).abs() < 1e-8);
+                for (start, end) in [(a, b), (b, c), (c, a)] {
+                    assert!((end - start).cross(point - start).dot(normal) >= -1e-8);
+                }
+            }
+        }
+        let mut directed = BTreeMap::<[usize; 2], (usize, i32)>::new();
+        for face in &after.faces {
+            for i in 0..face.len() {
+                let (a, b) = (face[i], face[(i + 1) % face.len()]);
+                let entry = directed.entry(mesh::edge(a, b)).or_default();
+                entry.0 += 1;
+                entry.1 += if a < b { 1 } else { -1 };
+            }
+        }
+        assert!(directed.values().all(|&(count, winding)| count == 2 && winding == 0));
+    }
+}
+
+#[test]
+fn bevel_keeps_existing_world_width_on_sheared_and_shallow_corners() {
+    let before = record();
+    let transforms = [
+        Mat4::from_cols(Vec4::new(2.0, 0.0, 0.0, 0.0), Vec4::new(0.4, 3.0, 0.0, 0.0),
+            Vec4::new(0.2, 0.3, 0.5, 0.0), Vec4::W),
+        Mat4::from_cols(Vec4::new(-2.0, 0.0, 0.0, 0.0), Vec4::new(0.4, 3.0, 0.0, 0.0),
+            Vec4::new(0.2, 0.3, 0.5, 0.0), Vec4::W),
+        // 两邻面接近平行时仍是三个真实面，不能把三价角点的浅折边当成三角对角线。
+        Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::new(0.0, -1.0, 0.0001, 0.0), Vec4::W),
+    ];
+    for world in transforms {
+        let work = mesh::MeshWork::from_record_in(&before, Some(world)).unwrap();
+        let mut adjacent = work.faces.iter().enumerate().flat_map(|(index, face)| {
+            (0..face.len()).filter_map(move |side| {
+                (mesh::edge(face[side], face[(side + 1) % face.len()]) == [0, 1]).then_some((index, side))
+            })
+        }).collect::<Vec<_>>();
+        if work.faces[adjacent[0].0][adjacent[0].1] != 0 { adjacent.swap(0, 1); }
+        let [(first, side0), (second, side1)] = [adjacent[0], adjacent[1]];
+        let f0 = &work.faces[first];
+        let f1 = &work.faces[second];
+        let neighbors = [[f0[(side0 + f0.len() - 1) % f0.len()], f1[(side1 + 2) % f1.len()]],
+            [f0[(side0 + 2) % f0.len()], f1[(side1 + f1.len() - 1) % f1.len()]]];
+        let direction = (work.points[1] - work.points[0]).normalize();
+        let expected = (0..2).flat_map(|endpoint| neighbors[endpoint].map(|neighbor| {
+            let origin = work.points[endpoint];
+            let toward = work.points[neighbor] - origin;
+            let distance = (toward - direction * toward.dot(direction)).length();
+            origin + toward * (0.05 / distance)
+        })).collect::<Vec<_>>();
+        let triangles = work.faces.iter().flat_map(|face| {
+            [[face[0], face[1], face[2]], [face[0], face[2], face[3]]]
+        }).map(Vec::from).collect::<Vec<_>>();
+        let edges = triangles.iter().flat_map(|face| (0..face.len())
+            .map(|index| mesh::edge(face[index], face[(index + 1) % face.len()])))
+            .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let selected_triangle = MeshSelection::single(edges.iter().position(|edge| *edge == [0, 1]).unwrap());
+        let triangles = mesh::MeshWork { points: work.points.clone(), faces: triangles, edges, quantized: false };
+        let triangulated = bevel::bevel_work(triangles, MeshElementKind::Edge, &selected_triangle,
+            0.05, world.determinant() < 0.0).unwrap();
+        let triangle_cap = triangulated.faces.last().unwrap();
+        for &corner in &expected {
+            assert!(triangle_cap.iter().any(|&index| triangulated.points[index].distance(corner) < 1e-7));
+        }
+        let selected = MeshSelection::single(work.edges.iter().position(|edge| *edge == [0, 1]).unwrap());
+        let after = bevel::bevel_work(work, MeshElementKind::Edge, &selected, 0.05, world.determinant() < 0.0).unwrap();
+        let cap = after.faces.last().unwrap();
+        assert_eq!(cap.len(), 4);
+        for corner in expected {
+            assert!(cap.iter().any(|&index| after.points[index].distance(corner) < 1e-7));
+        }
+    }
+}
+
+#[test]
 fn loop_cut_propagates_through_all_four_quads_and_slides_consistently() {
     let before = record();
     let selected = edge_selection(&before, 0, 1);
@@ -230,6 +337,63 @@ fn loop_cut_propagates_through_all_four_quads_and_slides_consistently() {
         assert_eq!(created.len(), 4);
         for point in created {
             assert_eq!(point[0], (-2000.0 + 4000.0 * factor).round() as i32);
+        }
+    }
+}
+
+#[test]
+fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms() {
+    use super::super::geometry::native_world_mesh;
+    use feathrise_scene_content::MeshFace;
+
+    let mut before = record();
+    let plane = EditableMeshGeometry::from_plane_size_mm([4000, 6000]).unwrap();
+    let corners = <[u32; 4]>::try_from(plane.faces()[0].indices()).unwrap();
+    let [a, b, c, d] = corners;
+    let faces = vec![MeshFace::new(&[a, b, c]).unwrap(), MeshFace::new(&[a, c, d]).unwrap()];
+    let positions = plane.vertices().iter()
+        .map(|point| Vec3::from_array(point.map(|value| value as f32 * 0.0005)))
+        .collect::<Vec<_>>();
+    let primitives = vec![(positions, vec![a, b, c, a, c, d])];
+    before.asset_target = ScenePlacementAssetTarget::EditableMesh {
+        geometry: plane.with_parts(plane.vertices().to_vec(), faces).unwrap(),
+        color_srgb: [80, 120, 180], roughness_milli: 250, collision: true,
+    };
+    let scene_edge = edge_selection(&before, a as usize, c as usize);
+    let shear = Mat4::from_cols(Vec4::new(-2.0, 0.0, 0.0, 0.0), Vec4::new(0.4, 3.0, 0.0, 0.0),
+        Vec4::new(0.2, 0.3, 0.5, 0.0), Vec4::new(4.0, 5.0, 6.0, 1.0));
+    for world in [Mat4::IDENTITY, shear] {
+        let mesh = native_world_mesh(&primitives, world).unwrap();
+        let source = mesh.source_vertices().unwrap();
+        let native_edge = mesh.edges().iter().position(|edge|
+            *edge == mesh::edge(source[a as usize], source[c as usize])).unwrap();
+        for factor in [0.25, 0.5] {
+            let scene = loop_cut_record_in(&before, MeshElementKind::Edge,
+                &MeshSelection::from(scene_edge), factor, Some(world)).unwrap();
+            let native = loop_cut_native(&primitives, &mesh, world, MeshElementKind::Edge,
+                &MeshSelection::single(native_edge), factor).unwrap().unwrap();
+            let output = &native.primitives[0];
+            let half_mm = |point: Vec3| point.to_array().map(|value| (value * 2000.0).round() as i32);
+            let scene_geometry = geometry(&scene);
+            let scene_points = scene_geometry.vertices().iter().copied().collect::<BTreeSet<_>>();
+            let native_points = output.positions.iter().copied().map(half_mm).collect::<BTreeSet<_>>();
+            assert_eq!(scene_points, native_points);
+            // 核对真实渲染三角，不仅比较新增点数或操作成功状态。
+            let mut scene_triangles = BTreeSet::new();
+            for triangle in scene_geometry.triangles() {
+                let mut points = triangle.map(|index| scene_geometry.vertices()[index]);
+                points.sort_unstable();
+                scene_triangles.insert(points);
+            }
+            let mut native_triangles = BTreeSet::new();
+            for triangle in output.indices.chunks_exact(3) {
+                let mut points = [triangle[0], triangle[1], triangle[2]]
+                    .map(|index| half_mm(output.positions[index as usize]));
+                points.sort_unstable();
+                native_triangles.insert(points);
+            }
+            assert_eq!(scene_triangles, native_triangles);
+            assert_record_preserved(&before, &scene);
         }
     }
 }

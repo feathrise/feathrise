@@ -10,6 +10,7 @@ mod preview;
 mod problem_validation;
 pub(crate) mod project_close;
 mod resources;
+mod scene_source;
 mod skeleton;
 mod systems;
 #[cfg(feature = "validation")]
@@ -17,7 +18,7 @@ mod validation;
 
 pub(crate) use fields::parameter_toolbar;
 pub(in crate::ui) use commands::{RequestWeightCommand, WeightCommandStatus, WeightCommands};
-pub(super) use resources::TreePick;
+pub(crate) use resources::TreePick;
 pub(crate) use resources::WeightEditor;
 #[cfg(feature = "validation")]
 pub(super) use validation::install as install_validation;
@@ -68,4 +69,25 @@ pub(super) fn install(app: &mut App) {
             .after(bevy::transform::TransformSystems::Propagate)
             .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
     skeleton::install(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::{IntoSystem, System};
+
+    #[test]
+    fn weight_systems_initialize_with_shared_scene_and_asset_context() {
+        let mut world = World::new();
+        // 使用实际工作台系统签名，覆盖公共视口及场景来源带来的查询和资源借用。
+        IntoSystem::into_system(systems::actions).initialize(&mut world);
+        IntoSystem::into_system(systems::poll).initialize(&mut world);
+        IntoSystem::into_system(input::input).initialize(&mut world);
+        IntoSystem::into_system(input::present_overlay).initialize(&mut world);
+        IntoSystem::into_system(preview::update).initialize(&mut world);
+        IntoSystem::into_system(posed::capture).initialize(&mut world);
+        IntoSystem::into_system(panel::present).initialize(&mut world);
+        IntoSystem::into_system(fields::sync).initialize(&mut world);
+        IntoSystem::into_system(commands::receive).initialize(&mut world);
+    }
 }

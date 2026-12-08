@@ -5,39 +5,6 @@ use crate::data::{AnimationDocument, ContentItem, ContentKind};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub(super) fn read_image(
-    root: &Path,
-    source: &Path,
-    uri: &str,
-) -> Result<(Vec<u8>, &'static str), String> {
-    let uri = feathrise_editor_assets::files::decode_gltf_uri(uri)?;
-    if uri.contains(['\\', ':', '\0']) || uri.starts_with('/') {
-        return Err("模型贴图需要工程内的相对 URI".into());
-    }
-    let file = source
-        .parent()
-        .ok_or("模型路径无效")?
-        .join(&uri)
-        .canonicalize()
-        .map_err(|e| format!("无法读取贴图 {uri}：{e}"))?;
-    if !file.starts_with(root) {
-        return Err(format!("贴图超出当前工程资产根：{uri}"));
-    }
-    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        "image/jpeg"
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "image/webp"
-    } else if bytes.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n") {
-        "image/ktx2"
-    } else {
-        return Err(format!("贴图格式无法内嵌：{uri}"));
-    };
-    Ok((bytes, mime))
-}
-
 impl AnimationDocument {
     /// 输出从当前草稿编码，同一份文件的未保存片段和曲线随所选资源一起导出。
     pub fn encode_selection(&self, selection: &[ContentItem]) -> Result<Vec<u8>, String> {
@@ -52,7 +19,8 @@ impl AnimationDocument {
         if self.read_only || selection.is_empty() {
             return Err("请在独立 GLB 中选择要另存的内容".into());
         }
-        let glb = GlbStructure::from_bytes(&self.encode()?)?;
+        let current = self.from_frozen_bytes(self.encode()?)?;
+        let glb = GlbStructure::from_document(&current)?;
         if glb
             .chunks
             .iter()
@@ -126,14 +94,16 @@ impl AnimationDocument {
             .collect();
         let mut json = json!({ "asset": glb.json["asset"] });
         let mut binary = Vec::new();
+        let buffers = glb.read_buffers()?;
         let mut copier = Copier {
             source: &glb.json,
-            binary: &glb.binary,
+            buffers: &buffers,
             draft: &mut json,
             output: &mut binary,
             indices: HashMap::new(),
             extensions: BTreeSet::new(),
-            external_images: root.map(|r| (r, self.source_path())),
+            external: &glb.external,
+            external_root: root,
         };
         for (kind, id) in assets {
             copier.copy(kind, id)?;

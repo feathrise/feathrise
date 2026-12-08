@@ -201,6 +201,7 @@ fn preview(
     selection: Res<crate::SelectedPlacementViewportState>,
     movement: Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
     parents: Query<&ChildOf>,
+    groups: Query<(&crate::ui::asset_preview::surface_projection::NodeSurfaceGroup, Option<&ChildOf>)>,
     mut nodes: Query<(
         &feathrise_editor_animation_model::types::EmbeddedNodeIndex,
         &mut Transform,
@@ -229,7 +230,7 @@ fn preview(
             .original_node_pose(node_index)?;
         let primitive = selection.exact_primitive(&draft.scene_id, mesh)?;
         Some((
-            parents.get(primitive).ok()?.parent(),
+            crate::viewport::primitive_source_node(parents.get(primitive).ok()?.parent(), &groups)?,
             node_index,
             original,
             state.pose?,
@@ -528,7 +529,7 @@ fn refresh(
                 let edits = draft.source_glb_edits.clone();
                 // 局部姿态和四项属性来自同一份源或草稿，只解析一次 GLB。
                 let task = IoTaskPool::get().spawn(async move {
-                    source_glbs::read_node(&root, &owner, &edits)
+                    source_glbs::read_node_async(&root, &owner, &edits).await
                 });
                 state.read = Some((object.clone(), publication, task));
             }

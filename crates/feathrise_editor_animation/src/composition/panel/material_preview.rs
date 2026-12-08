@@ -4,13 +4,12 @@ use super::*;
 use crate::{
     data::MaterialSlot,
     resources::BindingState,
-    types::{EmbeddedNodeIndex, EmbeddedPrimitive},
 };
 use bevy::{
     picking::mesh_picking::ray_cast::RayCastBackfaces, render::render_resource::Face,
     world_serialization::WorldInstanceReady,
 };
-use feathrise_editor_animation_model::host::AnimationHost;
+use feathrise_editor_animation_model::{host::AnimationHost, surface::{SurfaceChange, SurfaceIdentity}};
 use std::collections::{BTreeMap, VecDeque, btree_map};
 
 const BUDGET: usize = 128;
@@ -109,7 +108,7 @@ impl Draw {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.init_resource::<Draw>().add_observer(ready).add_systems(
+    app.add_message::<SurfaceChange>().init_resource::<Draw>().add_observer(ready).add_systems(
         Update,
         preview
             .in_set(AnimationSystems::Presentation)
@@ -134,13 +133,9 @@ fn preview(
     mut assets: Option<ResMut<Assets<StandardMaterial>>>,
     mut draw: ResMut<Draw>,
     children: Query<&Children>,
-    nodes: Query<&EmbeddedNodeIndex>,
-    mut meshes: Query<(
-        Option<&ChildOf>,
-        Option<&EmbeddedPrimitive>,
-        &GlobalTransform,
-        &mut MeshMaterial3d<StandardMaterial>,
-    )>,
+    identities: SurfaceIdentity,
+    mut changes: MessageReader<SurfaceChange>,
+    mut meshes: Query<(&GlobalTransform, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let (Some(server), Some(assets)) = (server.as_deref(), assets.as_deref_mut()) else {
         return;
@@ -216,8 +211,18 @@ fn preview(
         draw.revision = revision;
         draw.refresh = false;
     }
+    // 新候选只需更新自己的材质；无需因图元换代反复扫描整棵模型。
+    for change in changes.read() {
+        let SurfaceChange::Candidate(entity) = *change else { continue; };
+        let Some(identity) = identities.resolve(entity) else { continue; };
+        if active.is_some() && scene.model.as_ref().is_some_and(|model|
+            model.scene_nodes.get(&identity.node_index).is_some_and(|node| node.entity == identity.node))
+        {
+            draw.pending.push_back(entity);
+        }
+    }
     draw.clean(|e, h| {
-        if let Ok((_, _, _, mut mesh)) = meshes.get_mut(e) {
+        if let Ok((_, mut mesh)) = meshes.get_mut(e) {
             replace_material(&mut commands, assets, e, &mut mesh, h);
         }
     });
@@ -246,21 +251,27 @@ fn preview(
             }
             e
         };
-        let Ok((parent, prim, transform, mut mesh)) = meshes.get_mut(entity) else {
+        let identity = identities.resolve(entity);
+        // 候选复制时原图元可能正使用草稿材质；恢复必须回到原图元的真实材质。
+        let source_material = identity.filter(|identity| identity.original != entity).and_then(|identity|
+            draw.original.get(&identity.original).cloned().or_else(||
+                meshes.get(identity.original).ok().map(|(_, material)| material.0.clone())));
+        let Ok((transform, mut mesh)) = meshes.get_mut(entity) else {
             continue;
         };
+        if let Some(source) = source_material && mesh.0 != source {
+            draw.original.entry(entity).or_insert(source);
+        }
         let (slot, original, inverted) =
             if let Some((_, slot, original)) = isolated.filter(|(e, _, _)| *e == entity) {
                 (slot, original, false)
-            } else if let Some((parent, prim)) = parent.zip(prim)
-                && let Ok(node) = nodes.get(parent.parent())
-            {
+            } else if let Some(prim) = identity {
                 // 默认材质没有负缩放标签，换成显式材质时按该实例的真实手性剔除背面。
                 let inverted = prim.inverted
                     || prim.material.is_none() && transform.affine().matrix3.determinant() < 0.0;
                 (
                     MaterialSlot {
-                        node: node.0,
+                        node: prim.node_index,
                         primitive: prim.index,
                     },
                     prim.material,

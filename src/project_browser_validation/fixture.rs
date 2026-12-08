@@ -8,6 +8,7 @@ pub(super) const MOTIONS: &str = "motions.glb";
 pub(super) const STATIC: &str = "roles/nested/static.glb";
 pub(super) const HERO: &str = "roles/nested/hero.glb";
 pub(super) const AUTHOR: &str = "roles/nested/z-author.glb";
+pub(super) const SKIN_AUTHOR: &str = "roles/nested/z-skin.glb";
 const FILES: &[&str] = &[MOTIONS, STATIC, HERO, "swatch.png", "beep.wav", "sample.avi"];
 const MODEL_JOINTS: usize = 49;
 const MOTION_NODES: usize = 66;
@@ -40,6 +41,13 @@ pub(crate) fn fingerprints(assets: &Path) -> Result<BTreeMap<String, String>, St
 pub(super) fn prepare_author(assets: &Path) -> Result<String, String> {
     let bytes = model(false, true);
     write_new(&assets.join(AUTHOR), &bytes)?;
+    Ok(sha256(&bytes))
+}
+
+/// 蒙皮验收单独编辑副本，不能改变目录和动作测试共享的人形素材。
+pub(super) fn prepare_skin_author(assets: &Path) -> Result<String, String> {
+    let bytes = model(true, true);
+    write_new(&assets.join(SKIN_AUTHOR), &bytes)?;
     Ok(sha256(&bytes))
 }
 
@@ -81,9 +89,10 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         [-0.23_f32, 0.70, 0.0], [0.23, 0.70, 0.0], [0.23, 1.46, 0.0],
         [-0.23, 0.70, 0.0], [0.23, 1.46, 0.0], [-0.23, 1.46, 0.0],
     ];
-    // 作者夹具第一张三角以双面材质背面朝向初始镜头，验收显示与拾取使用同一范围。
+    // 作者夹具以双面材质背面朝向初始镜头，相邻三角保持一致绕序并在 UV 接缝处重复顶点。
     if reverse_first_triangle {
         torso.swap(1, 2);
+        torso.swap(4, 5);
     }
     let arm = [
         [0.23_f32, 1.28, 0.0], [0.79, 1.28, 0.0], [0.79, 1.42, 0.0],
@@ -94,6 +103,18 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     glb.accessors[position]["min"] = json!([-0.23, 0.70, 0.0]);
     glb.accessors[position]["max"] = json!([0.79, 1.46, 0.0]);
     let mut attributes = json!({"POSITION":position});
+    if reverse_first_triangle {
+        // 作者夹具保留不同顶点的 UV 和归一化颜色，验收必须核对编辑后这些原生属性仍在。
+        let normals = glb.floats((0..12).flat_map(|_| [0.0, 0.0, 1.0]), 12, "VEC3");
+        let tangents = glb.floats((0..12).flat_map(|_| [1.0, 0.0, 0.0, 1.0]), 12, "VEC4");
+        let uv = glb.floats((0..12).flat_map(|index| [index as f32 / 11.0, (index % 3) as f32 / 2.0]), 12, "VEC2");
+        let colors = glb.accessor((0..12_u8).flat_map(|index| [index * 17, 255 - index * 13, 60, 255]), 5121, 12, "VEC4");
+        glb.accessors[colors]["normalized"] = json!(true);
+        attributes["NORMAL"] = json!(normals);
+        attributes["TANGENT"] = json!(tangents);
+        attributes["TEXCOORD_0"] = json!(uv);
+        attributes["COLOR_0"] = json!(colors);
+    }
     let (nodes, scenes) = if skinned {
         let joints = glb.accessor(
             (0..12).flat_map(|vertex| [if vertex < 6 { 0_u8 } else { 3 }, 0, 0, 0]),
@@ -130,6 +151,19 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     glb.document["materials"] = json!([{"doubleSided":true,"pbrMetallicRoughness":{
         "baseColorFactor":[0.82,0.31,0.08,1.0],"metallicFactor":0.0,"roughnessFactor":0.8
     }}]);
+    if skinned && reverse_first_triangle {
+        // 同一份原始蒙皮网格带形态键和动画，建模后须同时保留这些原生数据。
+        let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { 0.1 } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
+        glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);
+        glb.document["meshes"][0]["weights"] = json!([0.0]);
+        let time = glb.floats([0.0, 1.0], 2, "SCALAR");
+        glb.accessors[time]["min"] = json!([0.0]);
+        glb.accessors[time]["max"] = json!([1.0]);
+        let rotation = glb.floats([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.2, 0.9797959], 2, "VEC4");
+        glb.document["animations"] = json!([{"name":"夹具动作",
+            "samplers":[{"input":time,"output":rotation,"interpolation":"LINEAR"}],
+            "channels":[{"sampler":0,"target":{"node":3,"path":"rotation"}}]}]);
+    }
     glb.finish()
 }
 

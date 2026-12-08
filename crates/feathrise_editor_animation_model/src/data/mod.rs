@@ -5,22 +5,27 @@ mod clip_timing;
 mod composition;
 mod creation;
 mod curves;
+mod external;
 mod material_slots;
 mod morph;
 mod reader;
+mod scene_recipe_guard;
 mod structure;
 mod types;
 mod writer;
 
 pub use clips::new_scene_clip_id;
 pub use clip_timing::ClipDurationChange;
+pub use external::{GlbExternalSnapshot, file_matches_bytes};
 pub use composition::{ContentItem, ContentKind, ContentSpan, DirectClipMapping};
 pub use material_slots::{MaterialChange, MaterialSlot};
 pub use types::{
     AnimationDocument, Channel, Clip, ClipSnapshot, Keyframe, Node, PreviewJoint,
 };
 pub use reader::preview_joint_topology;
-pub use structure::{GlbNodeInfo, GlbParent, GlbStructure, MeshGeometry};
+pub use scene_recipe_guard::{verify_scene_document_mesh_edit_base, verify_scene_document_mesh_node_edit_base,
+    verify_scene_mesh_edit, verify_scene_mesh_node_edit};
+pub use structure::{BevelCorner, ExtrusionSide, GlbNodeInfo, GlbParent, GlbStructure, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 
 #[cfg(any(test, feature = "runtime_test_support"))]
 pub mod tests;

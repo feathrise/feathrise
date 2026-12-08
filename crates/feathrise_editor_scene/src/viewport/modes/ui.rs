@@ -5,7 +5,9 @@ use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState};
 use super::{SelectionFilter, ViewportMode, ViewportModeState};
-use crate::components::SceneEditorViewport; // 控件只附着永久场景视口。
+use crate::components::SceneEditorViewport;
+use crate::viewport::components::{ViewportCanvas, ViewportHost};
+use bevy::ecs::system::SystemParam;
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 模态与拖动期间拒绝切模式。
 use bevy::prelude::*; // 原生UI节点与交互。
 use bevy::ui::{FocusPolicy, RelativeCursorPosition}; // 浮动按钮阻断底层点击。
@@ -60,13 +62,56 @@ pub(crate) fn global_mode_toolbar() -> impl Scene {
                 TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap() Pickable::IGNORE]] }
 }
 
-fn mode_tools() -> impl Scene {
+fn mode_tools(host: ViewportHost) -> impl Scene {
     let rail = feathrise_editor_ui::viewport_tools::rail(|mode| {
         let action = ModeButton::Mode(mode);
         let tooltip = crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::ViewportMode(mode));
         Some(Box::new(bsn! { ~{action} ~{tooltip} }))
     });
-    bsn! { @rail ModeToolsRoot }
+    bsn! { @rail ModeToolsRoot ~{host} }
+}
+
+/// 同一工具树只属于活动的三维作者画布；动画姿势和调权各自持有画布时让出操作。
+#[derive(SystemParam)]
+pub(super) struct WorkbenchHost<'w> {
+    workspace: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    media: Option<Res<'w, crate::ui::asset_preview::AssetPreviewWorkspace>>,
+    preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,
+    sidebar: Option<Res<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
+    animation: Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
+}
+
+impl WorkbenchHost<'_> {
+    pub(super) fn active(&self) -> Option<ViewportHost> {
+        use crate::ui::asset_preview::types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase};
+        use crate::ui::sidebars::EditorRightSidebarTab;
+        use crate::ui::vegetation_preset_editor::PresetWorkspaceTab;
+
+        let Some(workspace) = self.workspace.as_deref() else { return Some(ViewportHost::Scene); };
+        if workspace.active_tab == PresetWorkspaceTab::Scene { return Some(ViewportHost::Scene); }
+        let (media, preview) = (self.media.as_deref()?, self.preview.as_deref()?);
+        let path = crate::ui::asset_preview::gltf_tree::central_glb(media, workspace.active_tab)?;
+        let ready = preview.selected_path.as_deref() == Some(path)
+            && preview.render_visible && !preview.is_embedded() && preview.external_preview.is_none()
+            && matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
+            && preview.model.as_ref().is_some_and(|model| model.target == AssetPreviewModelTarget::Scene0);
+        let occupied = self.sidebar.as_ref().is_some_and(|sidebar|
+            matches!(sidebar.right, EditorRightSidebarTab::Rigging | EditorRightSidebarTab::Weights))
+            || self.animation.as_ref().is_some_and(|animation| animation.editing_animation());
+        (ready && !occupied).then_some(ViewportHost::Asset)
+    }
+}
+
+/// 根据控件祖先核对画布，避免隐藏或刚切页的另一套实例消费迟到点击。
+pub(super) fn control_host(mut entity: Entity, owners: &Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>) -> Option<ViewportHost> {
+    for _ in 0..32 {
+        let Ok((parent, host, canvas)) = owners.get(entity) else { return None; };
+        if let Some(host) = host { return Some(*host); }
+        if let Some(canvas) = canvas { return Some(canvas.0); }
+        let Some(parent) = parent else { return Some(ViewportHost::Scene); };
+        entity = parent.parent();
+    }
+    None
 }
 
 #[derive(Component, Clone, Default)]
@@ -81,15 +126,22 @@ pub(super) struct BatchRow; // 编辑笔刷模式不显示只能用于对象选�
 pub(super) fn setup(
     mut commands: Commands,   // 视口首次出现时创建五种模式与七类筛选按钮。
     assets: Res<AssetServer>, // 共用项目中文字体。
-    viewports: Query<Entity, Added<SceneEditorViewport>>, // 保持生命周期随视口自动回收。
+    viewports: Query<(Entity, Option<&ViewportCanvas>, Has<SceneEditorViewport>, Option<&Children>),
+        Or<(Added<SceneEditorViewport>, Added<ViewportCanvas>)>>,
+    existing: Query<(), With<ModeToolsRoot>>,
     global_toolbar: Query<(), With<GlobalModeToolbar>>,
 ) {
     let global = !global_toolbar.is_empty();
-    for viewport in &viewports {
+    for (viewport, canvas, scene, children) in &viewports {
+        let Some(host) = canvas.map(|canvas| canvas.0).or(scene.then_some(ViewportHost::Scene)) else { continue; };
+        if children.is_some_and(|children| children.iter().any(|child| existing.contains(child))) { continue; }
         let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, crate::ui::scene::FONT_PATH); // 显式中文字体避免空白按钮。
         commands.entity(viewport).with_children(|parent| {
-            parent.commands().spawn_scene(mode_tools()).insert(ChildOf(viewport));
-            super::mesh_edit_ui::spawn(parent, &font);
+            parent.commands().spawn_scene(mode_tools(host)).insert(ChildOf(viewport));
+            parent.commands().spawn_scene(crate::ui::asset_preview::weights::panel::viewport_tools(host))
+                .insert(ChildOf(viewport));
+            super::mesh_edit_ui::spawn(parent, &font, host);
+            if host != ViewportHost::Scene { return; } // 场景刷制、过滤和批量摆放只属于场景作者域。
             let mut controls = parent.spawn((
                     ControlsRoot,                      // 根区域统一占用指针。
                     UiInteraction::default(),            // 包括行间空隙的悬停检测。
@@ -212,15 +264,16 @@ pub(super) fn mesh_tool_input(
     mut state: Option<ResMut<MeshEditState>>,
     buttons: Query<(Entity, &ModeButton, &EditorButtonClick), Changed<EditorButtonClick>>,
     nodes: Query<(&Node, Option<&ChildOf>)>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    owners: Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>,
+    host: WorkbenchHost,
 ) {
     let Some(state) = state.as_deref_mut() else { return; };
     if !state.active() || state.moving() || state.boxing() || state.request.is_some()
         || !editor.open || editor.close_requested || guard.blocked()
-        || workspace.as_ref().is_some_and(|workspace| workspace.active_tab != crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene)
+        || host.active().is_none()
     { return; }
     for (entity, button, click) in &buttons {
-        if !click.is_clicked() || !controls_visible(entity, &nodes) { continue; }
+        if !click.is_clicked() || !controls_visible(entity, &nodes) || control_host(entity, &owners) != host.active() { continue; }
         if let ModeButton::Mode(mode) = *button && state.supports_tool(mode) {
             state.request = Some(MeshEditAction::Tool(mode));
             break; // 不覆盖同帧元素按钮或其他已冻结请求；一个释放只选择一个工具。
@@ -235,20 +288,21 @@ pub(super) fn input(
     roots: Query<(Entity, &RelativeCursorPosition), Or<(With<ControlsRoot>, With<ModeToolsRoot>, With<GlobalModeToolbar>, With<super::MeshEditToolbarRoot>, With<crate::components::SceneEditorOrientationAxisRoot>, With<super::super::shading::ViewShadingRoot>)>>, // 图标栏、方向球、菜单及容器空隙沿用同一鼠标门。
     buttons: Query<(Entity, &ModeButton, &EditorButtonClick), Changed<EditorButtonClick>>, // 只消费本帧交互边沿。
     nodes: Query<(&Node, Option<&ChildOf>)>,
-    workspace: Option<Res<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
+    owners: Query<(Option<&ChildOf>, Option<&ViewportHost>, Option<&ViewportCanvas>)>,
+    host: WorkbenchHost,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
 ) {
-    let scene_workspace = workspace.as_ref().is_none_or(|state| state.active_tab == crate::ui::vegetation_preset_editor::PresetWorkspaceTab::Scene);
-    let hovered = editor.open && scene_workspace && roots.iter().any(|(entity, cursor)|
-        cursor.cursor_over() && controls_visible(entity, &nodes)); // 只让真实可见三维视口控件阻断世界射线。
+    let active_host = host.active();
+    let hovered = editor.open && active_host.is_some() && roots.iter().any(|(entity, cursor)|
+        cursor.cursor_over() && controls_visible(entity, &nodes) && control_host(entity, &owners) == active_host);
     if mode.pointer_over_controls != hovered {
         mode.pointer_over_controls = hovered;
     } // 稳定帧不触发模式资源更新。
-    if !editor.open || guard.blocked() || !scene_workspace || mesh_edit.as_ref().is_some_and(|state| state.active()) {
+    if !editor.open || guard.blocked() || active_host.is_none() || mesh_edit.as_ref().is_some_and(|state| state.active()) {
         return;
     } // 禁止关闭或被其他输入拥有者占用时修改模式。
     for (entity, button, interaction) in &buttons {
-        if !interaction.is_clicked() || !controls_visible(entity, &nodes) {
+        if !interaction.is_clicked() || !controls_visible(entity, &nodes) || control_host(entity, &owners) != active_host {
             continue;
         } // 悬停只改变样式。
         match *button {
@@ -278,10 +332,11 @@ pub(super) fn style(
     mode: Res<ViewportModeState>, // 使用本帧收口的模式与筛选值。
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    host: WorkbenchHost,
     mut roots: Query<(&mut Node, Has<ContextControls>), (With<ControlsRoot>, Without<GlobalModeToolbar>, Without<FilterRow>, Without<BatchRow>)>,
     mut filters: Query<&mut Node, (With<FilterRow>, Without<BatchRow>)>, // 编辑模式收起无关筛选，保留场景空间。
     mut batches: Query<&mut Node, (With<BatchRow>, Without<FilterRow>)>,
-    mut rails: Query<&mut Node, (With<ModeToolsRoot>, Without<ControlsRoot>, Without<FilterRow>, Without<BatchRow>)>,
+    mut rails: Query<(&mut Node, Option<&ViewportHost>), (With<ModeToolsRoot>, Without<ControlsRoot>, Without<FilterRow>, Without<BatchRow>)>,
     mut mode_nodes: Query<(&ModeButton, &Children, &mut Node), (Without<ControlsRoot>, Without<GlobalModeToolbar>, Without<FilterRow>, Without<BatchRow>, Without<ModeToolsRoot>)>,
     mut labels: Query<&mut Text>,
     mut buttons: Query<(
@@ -293,8 +348,8 @@ pub(super) fn style(
 ) {
     let mesh = mesh_edit.as_ref().filter(|state| state.active());
     let editing_mesh = mesh.is_some();
-    for mut rail in &mut rails {
-        let display = Display::Flex; // 对象和元素编辑共用竖栏，工具位置不随模式迁移。
+    for (mut rail, owner) in &mut rails {
+        let display = if host.active() == Some(owner.copied().unwrap_or(ViewportHost::Scene)) { Display::Flex } else { Display::None };
         if rail.display != display { rail.display = display; }
     }
     for (button, children, mut node) in &mut mode_nodes {

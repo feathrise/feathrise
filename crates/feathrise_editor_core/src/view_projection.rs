@@ -10,7 +10,33 @@ pub struct ViewProjection {
     pub inverse_scale: f32,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_space_projection_tracks_transformed_scene_instances() {
+        let view = ViewProjection::from_view(Projection::default(), Mat4::IDENTITY, Vec2::new(800.0, 600.0), 1.0).unwrap();
+        let transform = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 0.7, 1.5),
+            Quat::from_rotation_y(0.4), Vec3::new(1.0, 0.2, -4.0));
+        let local = Vec3::new(0.3, 0.4, -0.1);
+        let model = view.in_model_space(transform).unwrap();
+        let position = model.project(local).unwrap();
+        assert!(position.distance(view.project(transform.transform_point3(local)).unwrap()) < 1e-5);
+        let ray = model.ray(position).unwrap();
+        assert!((local - ray.origin).cross(*ray.direction).length() < 1e-3);
+        assert!(view.in_model_space(Mat4::ZERO).is_none());
+    }
+}
+
 impl ViewProjection {
+    /// 在同一相机下将模型局部坐标映射到画布，反投影也保持在同一局部空间。
+    pub fn in_model_space(self, world_from_model: Mat4) -> Option<Self> {
+        let clip_from_world = self.clip_from_world * world_from_model;
+        let world_from_clip = clip_from_world.inverse();
+        (world_from_model.is_finite() && clip_from_world.is_finite() && world_from_clip.is_finite())
+            .then_some(Self { clip_from_world, world_from_clip, ..self })
+    }
     /// 资产预览复用同一投影数学，只传入其既有相机，不新增场景相机状态。
     pub fn from_projection(
         projection: &Projection,

@@ -27,6 +27,17 @@ pub struct PosePick {
     pub task: Task<Option<usize>>,
 }
 
+/// 只在已验证的单节点网格历史生效后发布；旧根保持可见直到新图元就绪。
+#[derive(Clone)]
+pub struct MeshGeometryTransition {
+    pub source: PathBuf,
+    pub before: Arc<AnimationDocument>,
+    pub after: Arc<AnimationDocument>,
+    pub node: usize,
+    pub root: Option<Entity>,
+    pub generation: Option<u64>,
+}
+
 /// 历史只保存被编辑的关键帧，避免每次修改都保留整个动作文件。
 #[derive(Clone)]
 pub enum Edit {
@@ -37,6 +48,8 @@ pub enum Edit {
     MaterialSlot(super::data::MaterialChange),
     /// 结构操作与同文件内的动画和材质共用历史；大文件版本只在后台生成。
     Structure { before: Arc<AnimationDocument>, after: Arc<AnimationDocument> },
+    /// 共用网格事务只改变指定节点的图元，撤销/重做仍沿用完整文档历史。
+    MeshGeometry { before: Arc<AnimationDocument>, after: Arc<AnimationDocument>, node: usize },
     RenameClip {
         clip: usize,
         id: usize,
@@ -77,7 +90,7 @@ pub enum Edit {
 impl Edit {
     pub fn target(&self) -> (usize, usize) {
         match self {
-            Self::MaterialSlot(_) | Self::Structure { .. } => (0, 0), // 文件编辑保留当前动画选区。
+            Self::MaterialSlot(_) | Self::Structure { .. } | Self::MeshGeometry { .. } => (0, 0), // 文件编辑保留当前动画选区。
             Self::AppendClip(clip) => (clip.source_index, 0),
             Self::ImportClips { position, .. } => (*position, 0),
             Self::RenameClip { clip, .. } => (*clip, 0),
@@ -97,7 +110,7 @@ impl Edit {
     ) -> Result<Option<usize>, String> {
         match self {
             Self::MaterialSlot(edit) => doc.apply_material(edit, forward).map(|_| None),
-            Self::Structure { before, after } => {
+            Self::Structure { before, after } | Self::MeshGeometry { before, after, .. } => {
                 let snapshot = if forward { after } else { before };
                 let mut next = (**snapshot).clone();
                 next.follow_structure_disk(doc);
@@ -306,7 +319,7 @@ impl Session {
     }
 
     pub fn structure_action(&self, action: &PendingAction) -> bool {
-        matches!(self.action_edit(action), Some(Edit::Structure { .. }))
+        matches!(self.action_edit(action), Some(Edit::Structure { .. } | Edit::MeshGeometry { .. }))
             || matches!(action, PendingAction::Save) && self.document.has_structure_draft() && self.dirty()
     }
 
@@ -508,7 +521,27 @@ pub enum SelectionOutput {
     ConfirmOverwrite { path: PathBuf, baseline: String },
 }
 
+/// 蒙皮编辑在模型与动作分源时仍提交到模型文件；后台结果必须认领同一个完整画布根。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelEditOwner {
+    pub tab: u64,
+    pub root: Entity,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelDocumentAction { Save, Undo, Redo }
+
+/// 顶栏权重命令保留模型来源，即使当前时间轴正在编辑另一个动作文件。
+pub struct PendingModelAction {
+    pub source: PathBuf,
+    pub expected: Arc<AnimationDocument>,
+    pub owner: ModelEditOwner,
+    pub action: ModelDocumentAction,
+}
+
 pub enum TaskResult {
+    ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, result: Box<TaskResult> },
     /// 另存副本保留当前文档的保存游标、历史和磁盘基线。
     Exported(Result<SelectionOutput, String>),
     Copied(Result<Arc<super::types::Clipboard>, String>),
@@ -519,6 +552,8 @@ pub enum TaskResult {
     DirtySourceChanged,
     Released,
     StructureRejected(String),
+    /// 数据没有变化时不创建文档版本或撤销记录。
+    StructureUnchanged,
     Edit {
         /// 材质事务复用现有轨道索引；只有曲线或片段编辑才返回新的元数据。
         document: Result<(AnimationDocument, Option<Metadata>), String>,
@@ -527,7 +562,17 @@ pub enum TaskResult {
         target: (usize, usize),
         selection: Option<KeySelection>,
     },
-    Save(Result<AnimationDocument, String>),
+    Save {
+        result: Result<AnimationDocument, String>,
+        published: bool,
+        origin: Option<super::host::GlbSaveOrigin>,
+    },
+}
+
+/// 与工程关闭回执分开认领，连续两次保存同一文件各有独立发布身份。
+pub struct GlbPublication {
+    pub sequence: u64,
+    pub origin: super::host::GlbSaveOrigin,
 }
 pub struct Work {
     pub path: PathBuf,
@@ -589,8 +634,13 @@ pub struct WeightFrame {
 pub struct AnimationEditorState {
     /// 原保存结果按源路径冻结，工程收尾不能借当前可见状态栏推断隐藏源的成功。
     pub project_save_receipt: Option<(PathBuf, Result<(), String>)>,
+    /// 单个后台写入槽发布的磁盘变更，由宿主恰好消费一次。
+    pub glb_publication: Option<GlbPublication>,
+    pub glb_publication_sequence: u64,
     /// 几何草稿沿用动画后台事务，交给编辑器底栏显示一次真实结果。
     pub structure_feedback: Option<String>,
+    /// 等待表面投影认领的几何历史；前后身份不能由同路径文件替代。
+    pub mesh_geometry_transition: Option<MeshGeometryTransition>,
     /// 仅限当前内容修订的另存覆盖确认，含作者实际看到的目标磁盘摘要。
     pub export_overwrite: Option<(std::sync::Weak<AnimationDocument>, PathBuf, String)>,
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
@@ -601,6 +651,7 @@ pub struct AnimationEditorState {
     pub work: Option<Work>,
     pub retired: Option<Retired>,
     pub pending: Option<PendingAction>,
+    pub pending_model: Option<PendingModelAction>,
     pub visible: bool,
     pub playing: bool,
     pub looping: bool,
@@ -640,7 +691,10 @@ impl Default for AnimationEditorState {
     fn default() -> Self {
         Self {
             project_save_receipt: None,
+            glb_publication: None,
+            glb_publication_sequence: 0,
             structure_feedback: None,
+            mesh_geometry_transition: None,
             export_overwrite: None,
             composition_ticket: None,
             selection_written: false,
@@ -649,6 +703,7 @@ impl Default for AnimationEditorState {
             work: None,
             retired: None,
             pending: None,
+            pending_model: None,
             visible: false,
             playing: false,
             looping: true,
@@ -684,7 +739,9 @@ impl Default for AnimationEditorState {
 impl AnimationEditorState {
     /// 动画源GLB写入仍占原工作槽；未保存姿态、读取和CPU编辑不阻止按磁盘版本试玩。
     pub fn saved_play_pending(&self) -> bool {
-        matches!(self.pending, Some(PendingAction::Save)) || self.work.as_ref().is_some_and(|work| work.saving)
+        matches!(self.pending, Some(PendingAction::Save))
+            || self.pending_model.as_ref().is_some_and(|request| request.action == ModelDocumentAction::Save)
+            || self.work.as_ref().is_some_and(|work| work.saving)
     }
 
     /// 动画源会话可在切换资产后继续留存；只读全部会话与原任务槽。
@@ -869,7 +926,7 @@ impl AnimationEditorState {
             .is_some_and(Session::dirty)
     }
     pub fn busy(&self) -> bool {
-        self.work.is_some() || self.retired.is_some() || self.pending.is_some()
+        self.work.is_some() || self.retired.is_some() || self.pending.is_some() || self.pending_model.is_some()
     }
 
     /// 独立 GLB 网格和形态键提交同一个文档任务，完成后由普通历史更新及保存流程接管。
@@ -878,10 +935,121 @@ impl AnimationEditorState {
         source: &Path,
         edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        if self.busy() || self.author_path() != Some(source) {
+        self.queue_structure_edit_checked(source, None, None, None, move |structure| { edit(structure)?; Ok(true) })
+    }
+
+    /// 拾取和蒙皮处理使用冻结的文档版本，不能把迟到结果套在另一份同路径草稿上。
+    pub fn queue_structure_edit_from(
+        &mut self,
+        source: &Path,
+        expected: &Arc<AnimationDocument>,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_structure_edit_checked(source, Some(expected), None, None, move |structure| { edit(structure)?; Ok(true) })
+    }
+
+    /// 仅当操作实际改变数据时才创建草稿和历史。
+    pub fn queue_structure_edit_if_changed(
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_structure_edit_checked(source, Some(expected), None, None, edit)
+    }
+
+    /// 明确记录并验证单节点几何事务，供完整模型保持原实体时换代表面。
+    pub fn queue_mesh_geometry_edit(
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.mesh_geometry_transition.is_some() {
+            return Err("正在更新上一次网格操作的画面，请稍候".into());
+        }
+        self.queue_structure_edit_checked(source, Some(expected), None, Some(node), edit)
+    }
+
+    /// 作者网格使用同一文件历史和节点投影，几何与半毫米配方必须同时更新。
+    pub fn queue_author_mesh_edit(
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, id: String,
+        before: feathrise_scene_content::ScenePlacementAssetTarget,
+        after: feathrise_scene_content::ScenePlacementAssetTarget,
+        validate_source: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.mesh_geometry_transition.is_some() {
+            return Err("正在更新上一次网格操作的画面，请稍候".into());
+        }
+        self.queue_document_edit_checked(source, Some(expected), None, Some(node), move |document| {
+            validate_source()?;
+            document.edit_author_mesh_if_changed(node, &id, &before, &after)
+        })
+    }
+
+    /// 权重使用可见模型的源文档，而不是同屏可能不同文件的动作源。
+    pub fn queue_model_structure_edit_from(
+        &mut self,
+        source: &Path,
+        expected: &Arc<AnimationDocument>,
+        owner: ModelEditOwner,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_structure_edit_checked(source, Some(expected), Some(owner), None, move |structure| { edit(structure)?; Ok(true) })
+    }
+
+    pub fn queue_model_document_action(
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
+        action: ModelDocumentAction,
+    ) -> Result<(), String> {
+        if self.busy() || self.active.as_deref() != Some(source)
+            || self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != owner.generation)
+        { return Err("模型文档尚未就绪，请等待当前操作完成".into()); }
+        let session = self.sessions.get(source).ok_or("模型文档尚未加载")?;
+        if !Arc::ptr_eq(&session.document, expected) || session.source_changed
+            || session.document.read_only || session.pose.is_some()
+        { return Err("模型文档已变化或存在临时姿势，请先处理后重试".into()); }
+        let allowed = match action {
+            ModelDocumentAction::Save => session.dirty(),
+            ModelDocumentAction::Undo => session.cursor > 0,
+            ModelDocumentAction::Redo => session.cursor < session.history.len(),
+        };
+        if !allowed { return Err("当前模型没有对应的文档操作".into()); }
+        self.pending_model = Some(PendingModelAction { source: source.to_owned(), expected: expected.clone(), owner, action });
+        Ok(())
+    }
+
+    fn queue_structure_edit_checked(
+        &mut self,
+        source: &Path,
+        expected: Option<&Arc<AnimationDocument>>,
+        owner: Option<ModelEditOwner>,
+        geometry_node: Option<usize>,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_document_edit_checked(source, expected, owner, geometry_node, move |before| {
+            if let Some(node) = geometry_node { before.edit_mesh_structure_if_changed(node, edit) }
+            else { before.edit_structure_if_changed(edit) }
+        })
+    }
+
+    fn queue_document_edit_checked(
+        &mut self,
+        source: &Path,
+        expected: Option<&Arc<AnimationDocument>>,
+        owner: Option<ModelEditOwner>,
+        geometry_node: Option<usize>,
+        edit: impl FnOnce(&AnimationDocument) -> Result<Option<AnimationDocument>, String> + Send + 'static,
+    ) -> Result<(), String> {
+        let current_source = if let Some(owner) = owner {
+            self.active.as_deref() == Some(source)
+                && self.model_generation.as_ref().is_some_and(|(path, generation)| path == source && *generation == owner.generation)
+        } else {
+            self.author_path() == Some(source)
+        };
+        if self.busy() || !current_source {
             return Err("GLB 文档尚未就绪，请等当前操作完成".into());
         }
         let session = self.sessions.get(source).ok_or("GLB 文档尚未加载")?;
+        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &session.document)) {
+            return Err("GLB 草稿已变化，请重新读取当前模型".into());
+        }
         if session.document.read_only || session.source_changed || session.pose.is_some() {
             return Err("请先处理当前只读状态、外部文件更新或临时姿势".into());
         }
@@ -891,14 +1059,37 @@ impl AnimationEditorState {
         self.work = Some(Work {
             path: source.to_owned(), generation, saving: false,
             task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let after = match before.edit_structure(edit) {
-                    Ok(document) => Arc::new(document),
-                    Err(error) => return TaskResult::StructureRejected(error),
+                let expected = before.clone();
+                let candidate = edit(&before);
+                let result = match candidate {
+                    Ok(Some(document)) => {
+                        if let Some(node) = geometry_node {
+                            let verified = before.encode().and_then(|old| document.encode().and_then(|new|
+                                GlbStructure::verify_mesh_geometry_transition(&old, &new, node)));
+                            if let Err(error) = verified {
+                                let result = TaskResult::StructureRejected(error);
+                                return if let Some(owner) = owner {
+                                    TaskResult::ModelEdit { owner, expected, result: Box::new(result) }
+                                } else { result };
+                            }
+                        }
+                        let after = Arc::new(document);
+                        let history = if let Some(node) = geometry_node {
+                            Edit::MeshGeometry { before, after: after.clone(), node }
+                        } else { Edit::Structure { before, after: after.clone() } };
+                        TaskResult::Edit {
+                            document: Ok(((*after).clone(), Some(Metadata::new(&after)))),
+                            action: PendingAction::Edit(history),
+                            key: None, target: (0, 0), selection: None,
+                        }
+                    }
+                    Ok(None) => TaskResult::StructureUnchanged,
+                    Err(error) => TaskResult::StructureRejected(error),
                 };
-                TaskResult::Edit {
-                    document: Ok(((*after).clone(), Some(Metadata::new(&after)))),
-                    action: PendingAction::Edit(Edit::Structure { before, after }),
-                    key: None, target: (0, 0), selection: None,
+                if let Some(owner) = owner {
+                    TaskResult::ModelEdit { owner, expected, result: Box::new(result) }
+                } else {
+                    result
                 }
             }),
         });

@@ -4,7 +4,7 @@ use super::{ProjectBrowserView, Run, asset_paths, asset_row, capture, click, cli
 use super::super::{AssetPreviewNavigation, morph_author::{Action as MorphAction, Axis as MorphAxis, Tool as MorphTool},
     types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewNavigationButton, AssetPreviewZoomText}};
 use crate::{
-    authoring::mesh_edit::MeshElementKind,
+    authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind},
     components::SceneEditorActionButton,
     standalone::validation_fixture::key_state,
     types::EditorAction,
@@ -15,7 +15,7 @@ use crate::{
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
-    viewport::components::ViewportHost,
+    viewport::{components::ViewportHost, modes::validation_mesh_button},
 };
 use bevy::{
     gltf::gltf,
@@ -38,7 +38,7 @@ const MORPH_X: f32 = 0.25;
 const MORPH_SCREENSHOT: &str = "standalone-glb-morph-face.png";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Edit { Cuboid, Morph }
+pub(super) enum Edit { Cuboid, Morph, Mesh }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -67,7 +67,40 @@ pub(super) enum Stage {
     TypeOffset(Entity),
     ConfirmOffset(Entity),
     ApplyMorph(Entity),
+    MorphClose,
+    MorphClosed,
+    MorphOpen { second: bool },
     ReloadedMorph,
+    MeshSelectNode,
+    MeshEnter,
+    MeshWait,
+    MeshVertex,
+    MeshEdge,
+    MeshFace,
+    MeshMove,
+    MeshPreview,
+    MeshRestore,
+    MeshRestart,
+    MeshMoveAgain,
+    MeshConfirm,
+    MeshCommitted,
+    MeshReleaseUndo,
+    MeshUndone,
+    MeshReleaseRedo,
+    MeshRedone,
+    MeshTopologyMore { second: bool },
+    MeshTopologyStart { second: bool },
+    MeshTopologyPreview { second: bool },
+    MeshTopologyRestore,
+    MeshTopologyCommitted,
+    MeshTopologyReleaseUndo,
+    MeshTopologyUndone,
+    MeshTopologyReleaseRedo,
+    MeshTopologyRedone,
+    MeshClose,
+    MeshClosed,
+    MeshOpen { second: bool },
+    MeshReopened,
     Complete,
 }
 
@@ -80,13 +113,20 @@ pub(super) struct Witness {
     readback: Option<Task<Result<Value, String>>>,
     disk: Option<Value>,
     morph_generation: u64,
+    morph_node: Option<Entity>,
     morph_cursor: DVec2,
+    mesh_cursor: usize,
+    mesh_counts: [usize; 3],
+    mesh_before: Vec<[f32; 3]>,
+    mesh_after: Vec<[f32; 3]>,
+    mesh_topology: Vec<[f32; 3]>,
 }
 
 impl Witness {
     pub(super) fn new(original: Vec<u8>) -> Self {
         Self { original, pointer: None, tab: None, viewport_distances: [0.0; 2], rows: Vec::new(), readback: None, disk: None,
-            morph_generation: 0, morph_cursor: DVec2::ZERO }
+            morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, mesh_counts: [0; 3],
+            mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new() }
     }
 }
 
@@ -280,6 +320,7 @@ pub(super) fn advance(
                 let before = match edit {
                     Edit::Cuboid => sha256(&run.author.original),
                     Edit::Morph => cuboid_hash(run)?.to_owned(),
+                    Edit::Mesh => morph_hash(run)?.to_owned(),
                 };
                 run.author.readback = Some(IoTaskPool::get().spawn(async move {
                     let disk = fs::read(source).map_err(|error| error.to_string())?;
@@ -315,6 +356,7 @@ pub(super) fn advance(
                     match edit {
                         Edit::Cuboid => verify_geometry(&original, &disk),
                         Edit::Morph => verify_morph(&original, &disk),
+                        Edit::Mesh => verify_mesh(&original, &disk),
                     }
                 }));
             }
@@ -323,11 +365,24 @@ pub(super) fn advance(
                 run.author.disk = Some(result?);
                 run.author.readback = None;
             }
-            if edit == Edit::Cuboid {
-                if cube_rows(world).is_none() { return Ok(None); }
-                Stage::CloseFile
-            } else {
-                Stage::ReloadedMorph
+            match edit {
+                Edit::Cuboid => {
+                    if cube_rows(world).is_none() { return Ok(None); }
+                    Stage::CloseFile
+                }
+                Edit::Morph => {
+                    run.author.tab = active_file(world);
+                    Stage::MorphClose
+                }
+                Edit::Mesh => {
+                    let disk = run.author.disk.take().ok_or("缺少网格编辑实际落盘证据")?;
+                    run.steps.insert("standalone_glb_mesh_saved".into(), json!({
+                        "path":PATH,"selection_counts":run.author.mesh_counts,
+                        "source_untouched_before_save":true,"save_receipt":{"Ok":null},"disk":disk,
+                    }));
+                    run.author.tab = active_file(world);
+                    Stage::MeshClose
+                }
             }
         }
         Stage::CloseFile => {
@@ -379,6 +434,7 @@ pub(super) fn advance(
             }
             if !pointer_click(world, &mut run.author.pointer, window, cursor, MouseButton::Left) { return Ok(None); }
             run.author.morph_generation = generation;
+            run.author.morph_node = fixture_model(world).map(|(_, entity)| entity);
             run.author.morph_cursor = cursor;
             Stage::EditOffset
         }
@@ -446,19 +502,371 @@ pub(super) fn advance(
             if !clicked { return Ok(None); }
             Stage::Draft(Edit::Morph)
         }
+        Stage::MorphClose => {
+            let tab = run.author.tab.ok_or("缺少形态键保存后的标签身份")?;
+            if !click(world, run, window, |action: &super::AssetPreviewWorkspaceAction| {
+                *action == super::AssetPreviewWorkspaceAction::CloseTab(tab)
+            }) { return Ok(None); }
+            Stage::MorphClosed
+        }
+        Stage::MorphClosed => {
+            if world.resource::<super::AssetPreviewWorkspace>().tabs().any(|entry| Some(entry.id) == run.author.tab) {
+                return Ok(None);
+            }
+            if !world.resource::<SceneEditorSidebarState>().assets_browser_visible()
+                && !click(world, run, window, |button: &SceneEditorSidebarTabButton| {
+                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
+                }) { return Ok(None); }
+            Stage::MorphOpen { second: false }
+        }
+        Stage::MorphOpen { second } => {
+            let row = asset_row(world, PATH);
+            if !click_entity(world, run, window, row) { return Ok(None); }
+            if second { Stage::ReloadedMorph } else { Stage::MorphOpen { second: true } }
+        }
         Stage::ReloadedMorph => {
-            if active_file(world).is_none() { return Ok(None); }
+            let Some(tab) = active_file(world).filter(|tab| Some(*tab) != run.author.tab) else {
+                // 窗口慢帧可能跨过双击间隔，继续通过真实文件行重试。
+                return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
+                    .then_some(Stage::MorphOpen { second: false }));
+            };
             let Some((generation, entity)) = fixture_model(world) else { return Ok(None); };
-            if generation == run.author.morph_generation { return Ok(None); }
+            if Some(entity) == run.author.morph_node { return Err("重开后仍引用关闭前的形态键模型节点".into()); }
             let Some(weights) = world.get::<MorphWeights>(entity) else { return Ok(None); };
             if weights.weights() != [0.0] { return Err("刚添加的形态键改变了模型的默认权重".into()); }
+            let weights = weights.weights().to_vec();
+            if !world.resource::<SceneEditorSidebarState>().scene_tree_visible() {
+                click(world, run, window, |button: &SceneEditorSidebarTabButton| {
+                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
+                });
+                return Ok(None);
+            }
             let disk = run.author.disk.take().ok_or("缺少实际形态键落盘证据")?;
             let before = cuboid_hash(run)?.to_owned();
             run.steps.insert("standalone_glb_face_morph_saved".into(), json!({
                 "path":PATH,"source_before_sha256":before,"source_untouched_before_save":true,
                 "save_receipt":{"Ok":null},"face_click_px":run.author.morph_cursor.to_array(),
-                "model_generation":[run.author.morph_generation,generation],"reloaded_weights":weights.weights(),"disk":disk,
+                "original_tab":run.author.tab,"reopened_tab":tab,
+                "model_generation":[run.author.morph_generation,generation],"reloaded_weights":weights,"disk":disk,
             }));
+            Stage::MeshSelectNode
+        }
+        Stage::MeshSelectNode => {
+            let node = gltf_tree::validation_node_row(world, 0);
+            if !click_entity(world, run, window, node) { return Ok(None); }
+            Stage::MeshEnter
+        }
+        Stage::MeshEnter => {
+            let selected = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+            if !selected.item.is_some_and(|item| {
+                item.kind == feathrise_editor_animation_model::data::ContentKind::Node && item.id == 0
+            }) { return Ok(None); }
+            let Some((_, cursor)) = triangle_cursor(world) else { return Ok(None); };
+            let over = world.query_filtered::<&RelativeCursorPosition, With<AssetPreviewCanvas>>()
+                .single(world).is_ok_and(|cursor| cursor.cursor_over());
+            if !over {
+                move_cursor(world, window, cursor);
+                return Ok(None);
+            }
+            let source = run.assets.join(PATH);
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&source).filter(|_| !animation.busy()) else { return Ok(None); };
+            run.author.mesh_cursor = session.cursor;
+            run.author.morph_cursor = cursor;
+            key(world, window, KeyCode::Tab, Key::Tab, None);
+            Stage::MeshWait
+        }
+        Stage::MeshWait => {
+            let state = world.resource::<MeshEditState>();
+            if !state.input_ready() { return Ok(None); }
+            key(world, window, KeyCode::KeyA, Key::Character("a".into()), None);
+            Stage::MeshVertex
+        }
+        Stage::MeshVertex => {
+            let state = world.resource::<MeshEditState>();
+            if state.kind != MeshElementKind::Vertex || state.selected_count() == 0 { return Ok(None); }
+            run.author.mesh_counts[0] = state.selected_count();
+            key(world, window, KeyCode::Digit2, Key::Character("2".into()), None);
+            Stage::MeshEdge
+        }
+        Stage::MeshEdge => {
+            let state = world.resource::<MeshEditState>();
+            if state.kind != MeshElementKind::Edge || state.selected_count() == 0 { return Ok(None); }
+            run.author.mesh_counts[1] = state.selected_count();
+            key(world, window, KeyCode::Digit3, Key::Character("3".into()), None);
+            Stage::MeshFace
+        }
+        Stage::MeshFace => {
+            let state = world.resource::<MeshEditState>();
+            if state.kind != MeshElementKind::Face || state.selected_count() == 0 { return Ok(None); }
+            run.author.mesh_counts[2] = state.selected_count();
+            if !capture(world, run, "standalone-glb-mesh-elements.png")? { return Ok(None); }
+            let Some(positions) = reopened_positions(world) else { return Ok(None); };
+            run.author.mesh_before = positions;
+            key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
+            Stage::MeshMove
+        }
+        Stage::MeshMove => {
+            if !world.resource::<MeshEditState>().moving() { return Ok(None); }
+            move_cursor(world, window, run.author.morph_cursor + DVec2::new(35.0, 15.0));
+            Stage::MeshPreview
+        }
+        Stage::MeshPreview => {
+            if !world.resource::<MeshEditState>().moving() { return Err("GLB 网格预览在取消前意外退出".into()); }
+            // 必须读取正在显示的真实 Mesh，而不是覆盖层的控制点或尚未采用的后台候选。
+            if reopened_positions(world).is_none_or(|positions| positions == run.author.mesh_before) {
+                return Ok(None);
+            }
+            if !capture(world, run, "standalone-glb-mesh-drag.png")? { return Ok(None); }
+            key(world, window, KeyCode::Escape, Key::Escape, None);
+            Stage::MeshRestore
+        }
+        Stage::MeshRestore => {
+            let moving = world.resource::<MeshEditState>().moving();
+            let positions = reopened_positions(world);
+            let animation = world.resource::<super::AnimationEditorState>();
+            let session = animation.sessions.get(&run.assets.join(PATH));
+            let preview = world.resource::<super::AssetPreviewState>();
+            let ready = session.is_some_and(|session| modeling_document_ready(preview, &session.document));
+            // 验收失败时保留每个恢复条件的状态，区分真实画面、历史和版本凭据。
+            run.steps.insert("standalone_glb_mesh_cancel_diagnostic".into(), json!({
+                "moving": moving, "visible_mesh_present": positions.is_some(),
+                "visible_mesh_restored": positions.as_ref() == Some(&run.author.mesh_before),
+                "history_cursor": session.map(|session| session.cursor), "expected_cursor": run.author.mesh_cursor,
+                "animation_busy": animation.busy(), "modeling_document_ready": ready,
+                "modeling_surface_active": preview.modeling_surface_active,
+                "gesture_present": preview.displayed_gesture.is_some(), "status": preview.status,
+            }));
+            if moving || positions.as_ref() != Some(&run.author.mesh_before) || animation.busy()
+                || session.is_none_or(|session| session.cursor != run.author.mesh_cursor) || !ready { return Ok(None); }
+            run.steps.insert("standalone_glb_mesh_live_preview".into(), json!({
+                "visible_mesh_changed":true,"escape_restored_mesh":true,"escape_kept_history":true,
+            }));
+            move_cursor(world, window, run.author.morph_cursor);
+            Stage::MeshRestart
+        }
+        Stage::MeshRestart => {
+            key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
+            Stage::MeshMoveAgain
+        }
+        Stage::MeshMoveAgain => {
+            if !world.resource::<MeshEditState>().moving() { return Ok(None); }
+            move_cursor(world, window, run.author.morph_cursor + DVec2::new(35.0, 15.0));
+            Stage::MeshConfirm
+        }
+        Stage::MeshConfirm => {
+            if !world.resource::<MeshEditState>().moving() { return Err("GLB 网格移动在确认前意外退出".into()); }
+            if reopened_positions(world).is_none_or(|positions| positions == run.author.mesh_before) { return Ok(None); }
+            key(world, window, KeyCode::Enter, Key::Enter, None);
+            Stage::MeshCommitted
+        }
+        Stage::MeshCommitted => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if animation.busy() || session.cursor != run.author.mesh_cursor + 1
+                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document) {
+                return Ok(None);
+            }
+            let Some(positions) = reopened_positions(world) else { return Ok(None); };
+            if positions == run.author.mesh_before { return Ok(None); }
+            run.author.mesh_after = positions;
+            if !world.resource::<MeshEditState>().active() { return Err("确认后公共网格工作台意外退出".into()); }
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Pressed);
+            Stage::MeshReleaseUndo
+        }
+        Stage::MeshReleaseUndo => {
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Stage::MeshUndone
+        }
+        Stage::MeshUndone => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if animation.busy() || session.cursor != run.author.mesh_cursor
+                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+            { return Ok(None); }
+            if reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_before) { return Ok(None); }
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyY, Key::Character("y".into()), ButtonState::Pressed);
+            Stage::MeshReleaseRedo
+        }
+        Stage::MeshReleaseRedo => {
+            key_state(world, window, KeyCode::KeyY, Key::Character("y".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Stage::MeshRedone
+        }
+        Stage::MeshRedone => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if animation.busy() || session.cursor != run.author.mesh_cursor + 1
+                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+            { return Ok(None); }
+            if reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_after) { return Ok(None); }
+            let state = world.resource::<MeshEditState>();
+            if !state.active() { return Err("重做后公共网格工作台意外退出".into()); }
+            if !state.input_ready() { return Ok(None); }
+            // 真实选面和工具栏入口进入细分，不能直接注入拓扑结果冒充用户操作。
+            key(world, window, KeyCode::KeyA, Key::Character("a".into()), None);
+            Stage::MeshTopologyMore { second: false }
+        }
+        Stage::MeshTopologyMore { second } => {
+            if !world.resource::<MeshEditState>().active() { return Err("细分前公共网格工作台意外退出".into()); }
+            if world.resource::<MeshEditState>().selected_count() == 0 { return Ok(None); }
+            let button = validation_mesh_button(world, None);
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Stage::MeshTopologyStart { second }
+        }
+        Stage::MeshTopologyStart { second } => {
+            let button = validation_mesh_button(world, Some(MeshEditAction::Subdivide));
+            if !click_entity(world, run, window, button) { return Ok(None); }
+            Stage::MeshTopologyPreview { second }
+        }
+        Stage::MeshTopologyPreview { second } => {
+            if !world.resource::<MeshEditState>().moving() { return Ok(None); }
+            let Some(positions) = reopened_positions(world) else { return Ok(None); };
+            if positions.len() <= run.author.mesh_after.len() { return Ok(None); }
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if session.cursor != run.author.mesh_cursor + 1 { return Err("细分预览提前写入了历史".into()); }
+            if !second && !capture(world, run, "standalone-glb-mesh-subdivision.png")? { return Ok(None); }
+            move_cursor(world, window, run.author.morph_cursor);
+            if second {
+                run.author.mesh_topology = positions;
+                key(world, window, KeyCode::Enter, Key::Enter, None);
+                Stage::MeshTopologyCommitted
+            } else {
+                key(world, window, KeyCode::Escape, Key::Escape, None);
+                Stage::MeshTopologyRestore
+            }
+        }
+        Stage::MeshTopologyRestore => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if animation.busy() || session.cursor != run.author.mesh_cursor + 1
+                || world.resource::<MeshEditState>().moving()
+                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_after)
+            { return Ok(None); }
+            Stage::MeshTopologyMore { second: true }
+        }
+        Stage::MeshTopologyCommitted => {
+            let positions = reopened_positions(world);
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            let preview = world.resource::<super::AssetPreviewState>();
+            let ready = modeling_document_ready(preview, &session.document);
+            // 记录确认后的真实显示和历史，超时不能把事务失败误报成界面加载缓慢。
+            run.steps.insert("standalone_glb_topology_commit_diagnostic".into(), json!({
+                "history_cursor": session.cursor, "expected_cursor": run.author.mesh_cursor + 2,
+                "animation_busy": animation.busy(), "modeling_document_ready": ready,
+                "visible_vertices": positions.as_ref().map(Vec::len),
+                "expected_vertices": run.author.mesh_topology.len(),
+                "visible_mesh_matches": positions.as_ref() == Some(&run.author.mesh_topology),
+                "status": preview.status,
+            }));
+            if animation.busy() || session.cursor != run.author.mesh_cursor + 2
+                || !ready || positions.as_ref() != Some(&run.author.mesh_topology)
+            { return Ok(None); }
+            if !world.resource::<MeshEditState>().active() { return Err("确认细分后公共网格工作台意外退出".into()); }
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Pressed);
+            Stage::MeshTopologyReleaseUndo
+        }
+        Stage::MeshTopologyReleaseUndo => {
+            key_state(world, window, KeyCode::KeyZ, Key::Character("z".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Stage::MeshTopologyUndone
+        }
+        Stage::MeshTopologyUndone => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if animation.busy() || session.cursor != run.author.mesh_cursor + 1
+                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_after)
+            { return Ok(None); }
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            key_state(world, window, KeyCode::KeyY, Key::Character("y".into()), ButtonState::Pressed);
+            Stage::MeshTopologyReleaseRedo
+        }
+        Stage::MeshTopologyReleaseRedo => {
+            key_state(world, window, KeyCode::KeyY, Key::Character("y".into()), ButtonState::Released);
+            key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            Stage::MeshTopologyRedone
+        }
+        Stage::MeshTopologyRedone => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(session) = animation.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if animation.busy() || session.cursor != run.author.mesh_cursor + 2
+                || !modeling_document_ready(world.resource::<super::AssetPreviewState>(), &session.document)
+                || reopened_positions(world).is_none_or(|positions| positions != run.author.mesh_topology)
+            { return Ok(None); }
+            run.steps.insert("standalone_glb_mesh_subdivision".into(), json!({
+                "visible_vertices_before":run.author.mesh_after.len(),
+                "visible_vertices_after":run.author.mesh_topology.len(),
+                "escape_restored_mesh":true,"escape_kept_history":true,"undo_redo_restored":true,
+            }));
+            Stage::Draft(Edit::Mesh)
+        }
+        Stage::MeshClose => {
+            let tab = run.author.tab.ok_or("缺少建模后标签身份")?;
+            if !click(world, run, window, |action: &super::AssetPreviewWorkspaceAction| {
+                *action == super::AssetPreviewWorkspaceAction::CloseTab(tab)
+            }) { return Ok(None); }
+            Stage::MeshClosed
+        }
+        Stage::MeshClosed => {
+            if world.resource::<super::AssetPreviewWorkspace>().tabs().any(|entry| Some(entry.id) == run.author.tab) {
+                // 保留释放后的实际按钮与输入门状态，区分点击被消费和标签关闭后又被重建。
+                let button = super::visible(world, |action: &super::AssetPreviewWorkspaceAction| {
+                    *action == super::AssetPreviewWorkspaceAction::CloseTab(run.author.tab.unwrap())
+                });
+                let mesh = world.resource::<MeshEditState>();
+                let editor = world.resource::<crate::resources::SceneEditorState>();
+                let sample = json!({
+                    "tab": run.author.tab,
+                    "expanded": world.resource::<super::AssetPreviewWorkspace>().expanded.as_ref().map(|entry| entry.id),
+                    "button": button.map(|entity| format!("{entity:?}")),
+                    "interaction": button.and_then(|entity| world.get::<feathrise_editor_ui::UiInteraction>(entity))
+                        .map(|interaction| format!("{interaction:?}")),
+                    "clicked": button.and_then(|entity| world.get::<feathrise_editor_ui::EditorButtonClick>(entity))
+                        .is_some_and(|click| click.is_clicked()),
+                    "mouse_guard_blocked": world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked(),
+                    "text_guard_blocked": world.get_resource::<crate::resources::EditorTextInputGuard>()
+                        .is_some_and(|guard| guard.block_shortcuts),
+                    "mesh_moving": mesh.moving(), "mesh_releasing": mesh.releasing_mouse(),
+                    "status": editor.status,
+                });
+                let samples = run.steps.entry("standalone_glb_mesh_close_diagnostic").or_insert_with(|| json!([]));
+                if let Some(samples) = samples.as_array_mut().filter(|samples| samples.len() < 8) { samples.push(sample); }
+                if run.stage_started.elapsed() > Duration::from_secs(1)
+                    && !run.screenshots.contains_key("standalone-glb-mesh-close-wait.png")
+                { capture(world, run, "standalone-glb-mesh-close-wait.png")?; }
+                return Ok(None);
+            }
+            if !world.resource::<SceneEditorSidebarState>().assets_browser_visible()
+                && !click(world, run, window, |button: &SceneEditorSidebarTabButton| {
+                    button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::Assets)
+                }) { return Ok(None); }
+            Stage::MeshOpen { second: false }
+        }
+        Stage::MeshOpen { second } => {
+            let row = asset_row(world, PATH);
+            if !click_entity(world, run, window, row) { return Ok(None); }
+            if second { Stage::MeshReopened } else { Stage::MeshOpen { second: true } }
+        }
+        Stage::MeshReopened => {
+            if active_file(world).is_none_or(|tab| Some(tab) == run.author.tab) {
+                // 着色器慢帧可能跨过系统双击间隔，和首次重开一样从真实鼠标点击重试。
+                return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
+                    .then_some(Stage::MeshOpen { second: false }));
+            }
+            let Some(positions) = reopened_positions(world) else { return Ok(None); };
+            let expected: Vec<[f32; 3]> = serde_json::from_value(run.steps["standalone_glb_mesh_saved"]["disk"]["positions"].clone())
+                .map_err(|error| error.to_string())?;
+            if positions != expected { return Err("重开后的实际模型顶点与保存的 GLB 不一致".into()); }
+            if !capture(world, run, "standalone-glb-mesh-reopened.png")? { return Ok(None); }
+            run.steps.get_mut("standalone_glb_mesh_saved").unwrap()["reopened_geometry_matches_disk"] = json!(true);
             Stage::Complete
         }
         Stage::Complete => return Ok(None),
@@ -471,6 +879,12 @@ fn active_file(world: &World) -> Option<u64> {
     let workspace = world.resource::<VegetationPresetEditorState>();
     let tab = media.expanded.as_ref()?;
     (media.active(workspace.active_tab) && tab.path == PATH).then_some(tab.id)
+}
+
+/// 建模期间基础表面本就接管显示；验收必须检查相同文档且手势已经退场。
+pub(super) fn modeling_document_ready(preview: &super::AssetPreviewState,
+    document: &std::sync::Arc<feathrise_editor_animation_model::data::AnimationDocument>) -> bool {
+    preview.displayed_gesture.is_none() && preview.modeling_base_document(document).is_some()
 }
 
 fn panel_pixels(world: &World, entity: Entity) -> Option<[[f32; 2]; 2]> {
@@ -487,6 +901,12 @@ fn cube_rows(world: &mut World) -> Option<Vec<String>> {
 fn cuboid_hash(run: &Run) -> Result<&str, String> {
     run.steps.get("standalone_glb_cuboid_saved").and_then(|step| step["disk"]["source_after_sha256"].as_str())
         .ok_or_else(|| "缺少形态键编辑前的 GLB 摘要".into())
+}
+
+fn morph_hash(run: &Run) -> Result<&str, String> {
+    run.steps.get("standalone_glb_face_morph_saved")
+        .and_then(|step| step["disk"]["source_after_sha256"].as_str())
+        .ok_or_else(|| "缺少网格建模前的形态键保存摘要".into())
 }
 
 fn frame_button(world: &mut World) -> Option<Entity> {
@@ -525,6 +945,24 @@ fn fixture_model(world: &World) -> Option<(u64, Entity)> {
     { return None; }
     let model = preview.model.as_ref()?;
     Some((model.generation, model.scene_nodes.get(&0)?.entity))
+}
+
+fn reopened_positions(world: &World) -> Option<Vec<[f32; 3]>> {
+    let (_, node) = fixture_model(world)?;
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut pending = vec![node];
+    let mut handle = None;
+    // 可见图元可能位于临时双缓冲父节点下；隐藏的基准网格不能冒充当前画面。
+    while let Some(entity) = pending.pop() {
+        if !world.get::<InheritedVisibility>(entity).is_some_and(|visible| visible.get()) { continue; }
+        if let Some(mesh) = world.get::<Mesh3d>(entity) { handle = Some(mesh); break; }
+        if let Some(children) = world.get::<Children>(entity) { pending.extend(children.iter()); }
+    }
+    let handle = handle?;
+    match meshes.get(&handle.0)?.attribute(Mesh::ATTRIBUTE_POSITION)? {
+        bevy::mesh::VertexAttributeValues::Float32x3(positions) => Some(positions.clone()),
+        _ => None,
+    }
 }
 
 fn triangle_cursor(world: &mut World) -> Option<(u64, DVec2)> {
@@ -578,6 +1016,86 @@ fn verify_morph(original: &[u8], disk: &[u8]) -> Result<Value, String> {
         "targets":1,"offset":delta,"changed_vertices":[0,1,2],"unchanged_vertices":deltas.len() - 3}))
 }
 
+fn verify_mesh(original: &[u8], disk: &[u8]) -> Result<Value, String> {
+    let baseline = gltf::Gltf::from_slice(original).map_err(|error| error.to_string())?;
+    let saved = gltf::Gltf::from_slice(disk).map_err(|error| error.to_string())?;
+    let old_blob = baseline.blob.as_deref().ok_or("夹具缺少原始数据")?;
+    let new_blob = saved.blob.as_deref().ok_or("保存文件缺少二进制数据")?;
+    let original_node = baseline.nodes().next().ok_or("夹具缺少节点")?;
+    let node = saved.nodes().find(|node| node.name() == Some(ORIGINAL_NODE)).ok_or("保存后缺少原节点")?;
+    let source = original_node.mesh().ok_or("夹具缺少网格")?;
+    let mesh = node.mesh().ok_or("保存后缺少网格")?;
+    let before = source.primitives().next().ok_or("夹具缺少图元")?;
+    let after = mesh.primitives().next().ok_or("保存后缺少图元")?;
+    let before = before.reader(|_| Some(old_blob));
+    let after_reader = after.reader(|_| Some(new_blob));
+    let old: Vec<_> = before.read_positions().ok_or("夹具缺少坐标")?.collect();
+    let positions: Vec<_> = after_reader.read_positions().ok_or("保存后缺少坐标")?.collect();
+    if old.is_empty() || positions.len() <= old.len() { return Err("细分后的实际顶点没有增加".into()); }
+    let delta = Vec3::from(positions[0]) - Vec3::from(old[0]);
+    if delta.length() < 0.0001 || old.iter().zip(&positions).any(|(a, b)| {
+        (Vec3::from(*b) - Vec3::from(*a) - delta).length() > 0.0001
+    }) { return Err("全选面的实际保存位置没有一致移动".into()); }
+    let normals = before.read_normals().zip(after_reader.read_normals()).is_some_and(|(a, b)| {
+        let a: Vec<_> = a.collect();
+        let b: Vec<_> = b.collect();
+        a.len() == old.len() && b.len() == positions.len()
+            && a.into_iter().zip(b).all(|(a, b)| (Vec3::from(a) - Vec3::from(b)).length() < 0.0001)
+    });
+    let tangents = before.read_tangents().zip(after_reader.read_tangents()).is_some_and(|(a, b)| {
+        let a: Vec<_> = a.collect();
+        let b: Vec<_> = b.collect();
+        a.len() == old.len() && b.len() == positions.len()
+            && a.into_iter().zip(b).all(|(a, b)| (Vec4::from(a) - Vec4::from(b)).length() < 0.0001)
+    });
+    let attributes = normals && tangents
+        && before.read_tex_coords(0).zip(after_reader.read_tex_coords(0)).is_some_and(|(a, b)| {
+            let (a, b): (Vec<_>, Vec<_>) = (a.into_f32().collect(), b.into_f32().collect());
+            b.len() == positions.len() && b.starts_with(&a) && b.iter().flatten().all(|value| value.is_finite())
+        })
+        && before.read_colors(0).zip(after_reader.read_colors(0)).is_some_and(|(a, b)| {
+            let (a, b): (Vec<_>, Vec<_>) = (a.into_rgba_f32().collect(), b.into_rgba_f32().collect());
+            // 原 U8 颜色可能转成浮点：gltf 读取器用 f32 倒数相乘，写回用高精度除法，允许一次浮点舍入差。
+            b.len() == positions.len() && a.iter().zip(&b).all(|(old, new)| {
+                (Vec4::from(*old) - Vec4::from(*new)).abs().max_element() <= f32::EPSILON
+            }) && b.iter().flatten().all(|value| value.is_finite())
+        })
+        && after_reader.read_indices().is_some_and(|indices| {
+            let indices: Vec<_> = indices.into_u32().collect();
+            indices.len() > old.len() && indices.iter().all(|&index| (index as usize) < positions.len())
+        })
+        && after.material().double_sided() && after.material().index() == Some(0);
+    let mut targets = after_reader.read_morph_targets();
+    let morph: Vec<_> = targets.next().and_then(|(position, _, _)| position)
+        .ok_or("建模后缺少既有形态键")?.collect();
+    if !attributes || node.transform().matrix() != original_node.transform().matrix()
+        || mesh.weights() != Some(&[0.0]) || targets.next().is_some()
+        || morph.len() != positions.len() || morph[..3] != [[MORPH_X, 0.0, 0.0]; 3]
+        || morph[3..old.len()].iter().any(|offset| *offset != [0.0; 3])
+        || morph[old.len()..].iter().any(|offset| !offset[0].is_finite()
+            || !(0.0..=MORPH_X).contains(&offset[0]) || offset[1..] != [0.0, 0.0])
+        || !saved.nodes().any(|node| node.name() == Some(CUBE))
+    { return Err("网格建模未保留原生属性、形态键或其他节点".into()); }
+    // 本夹具的每个新增顶点都是原三角边的中点；从落盘三角反查其两端，连同 UV、颜色和形态偏移一起核验。
+    let indices: Vec<_> = after_reader.read_indices().ok_or("细分后缺少索引")?.into_u32().collect();
+    let uv: Vec<_> = after_reader.read_tex_coords(0).ok_or("细分后缺少 UV")?.into_f32().collect();
+    let colors: Vec<_> = after_reader.read_colors(0).ok_or("细分后缺少颜色")?.into_rgba_f32().collect();
+    for vertex in old.len()..positions.len() {
+        let neighbors: HashSet<_> = indices.chunks_exact(3).filter(|face| face.contains(&(vertex as u32)))
+            .flat_map(|face| face.iter().copied()).filter(|index| (*index as usize) < old.len()).collect();
+        if neighbors.len() != 2 { return Err("细分顶点没有连接原三角边的两个端点".into()); }
+        let mut ends = neighbors.into_iter().map(|index| index as usize);
+        let (a, b) = (ends.next().unwrap(), ends.next().unwrap());
+        if (Vec3::from(positions[vertex]) - (Vec3::from(positions[a]) + Vec3::from(positions[b])) * 0.5).length() > 1e-6
+            || (Vec2::from(uv[vertex]) - (Vec2::from(uv[a]) + Vec2::from(uv[b])) * 0.5).length() > 1e-6
+            || (Vec4::from(colors[vertex]) - (Vec4::from(colors[a]) + Vec4::from(colors[b])) * 0.5).length() > 1e-6
+            || (Vec3::from(morph[vertex]) - (Vec3::from(morph[a]) + Vec3::from(morph[b])) * 0.5).length() > 1e-6
+        { return Err("细分顶点的位置、UV、颜色或形态偏移与原边插值不一致".into()); }
+    }
+    Ok(json!({"source_after_sha256":sha256(disk),"positions":positions,
+        "delta":delta.to_array(),"preserved":["NORMAL","TANGENT","TEXCOORD_0","COLOR_0","material","morph"]}))
+}
+
 fn verify_geometry(original: &[u8], disk: &[u8]) -> Result<Value, String> {
     let baseline = gltf::Gltf::from_slice(original).map_err(|error| error.to_string())?;
     let saved = gltf::Gltf::from_slice(disk).map_err(|error| error.to_string())?;
@@ -593,9 +1111,18 @@ fn verify_geometry(original: &[u8], disk: &[u8]) -> Result<Value, String> {
     let origin_primitive = origin_mesh.primitives().next().ok_or("保存后缺少原图元")?;
     let baseline_positions = baseline_primitive.reader(|_| Some(baseline_blob)).read_positions().ok_or("夹具缺少原坐标")?;
     let origin_positions = origin_primitive.reader(|_| Some(saved_blob)).read_positions().ok_or("保存后原图元缺少坐标")?;
+    let before = baseline_primitive.reader(|_| Some(baseline_blob));
+    let after = origin_primitive.reader(|_| Some(saved_blob));
+    // 位置之外的原生属性和材质也必须逐项检查，不能仅凭文件成功加载判定无损。
+    let attributes_preserved = before.read_normals().zip(after.read_normals()).is_some_and(|(a, b)| a.eq(b))
+        && before.read_tangents().zip(after.read_tangents()).is_some_and(|(a, b)| a.eq(b))
+        && before.read_tex_coords(0).zip(after.read_tex_coords(0)).is_some_and(|(a, b)| a.into_f32().eq(b.into_f32()))
+        && before.read_colors(0).zip(after.read_colors(0)).is_some_and(|(a, b)| a.into_rgba_f32().eq(b.into_rgba_f32()))
+        && baseline_primitive.material().index() == origin_primitive.material().index()
+        && baseline_primitive.material().double_sided() == origin_primitive.material().double_sided();
     if original == disk || scene.nodes().count() != 2 || baseline_node.index() != origin.index()
         || baseline_node.transform().matrix() != origin.transform().matrix()
-        || !baseline_positions.eq(origin_positions)
+        || !baseline_positions.eq(origin_positions) || !attributes_preserved
     {
         return Err("保存立方体时改变了原节点、变换或原网格".into());
     }
@@ -612,6 +1139,7 @@ fn verify_geometry(original: &[u8], disk: &[u8]) -> Result<Value, String> {
         "source_before_sha256":sha256(original),
         "source_after_sha256":sha256(disk),
         "node":CUBE,"original_node":ORIGINAL_NODE,"original_geometry_preserved":true,
+        "original_attributes_preserved":["NORMAL","TANGENT","TEXCOORD_0","COLOR_0","material"],
         "scene_index":scene.index(),"corners":corners.len(),"triangles":count / 3,
     }))
 }

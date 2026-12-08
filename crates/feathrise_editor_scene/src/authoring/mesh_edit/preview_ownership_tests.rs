@@ -66,7 +66,7 @@ fn begin_preview(app: &mut App, node: Entity) -> Entity {
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().expect("实际Move输入必须持有元素手势");
     assert!(movement.valid);
-    assert_ne!(movement.preview, movement.before, "必须实际生成变形候选，不能只测空预览");
+    assert_ne!(movement.preview.scene().unwrap(), movement.before.scene().unwrap(), "必须实际生成变形候选，不能只测空预览");
     let ghost = state.ghost.expect("正式预览入口必须建立无碰撞幽灵");
     assert_eq!(app.world().get::<Visibility>(ghost), Some(&Visibility::Inherited));
     ghost
@@ -308,7 +308,7 @@ fn formal_only_commit_then_restore_keeps_the_old_root_hidden_by_the_new_author_p
         .as_ref()
         .unwrap()
         .preview
-        .clone();
+        .scene().unwrap().clone();
     assert_root_untouched(&app, formal, &original, Visibility::Hidden);
 
     // 正式Enter输入在同一次handle_input内先commit，再restore；新root和claim此时都仍在Commands队列。
@@ -423,8 +423,8 @@ fn commit_restore_keeps_newer_external_visibility_as_the_cold_withdraw_base() {
     | {
         // Query仍看见幽灵Hidden，外部显隐先落地、再由本次commit的claim重新遮蔽。
         edit.commands.entity(formal).insert(Visibility::Visible);
-        let target = state.target.as_ref().unwrap().clone();
-        let after = state.movement.as_ref().unwrap().preview.clone();
+        let target = state.target.as_ref().unwrap().scene().unwrap().clone();
+        let after = state.movement.as_ref().unwrap().preview.scene().unwrap().clone();
         assert!(edit.commit(&target, &after, &mut session, &mut editor).unwrap());
         edit.restore(&mut state, &session);
     }).unwrap();
@@ -474,7 +474,7 @@ fn same_hidden_external_insert_survives_real_commit_claim_and_cold_withdraw() {
         .as_ref()
         .unwrap()
         .preview
-        .clone();
+        .scene().unwrap().clone();
     app.world_mut().entity_mut(formal).insert(Visibility::Hidden);
 
     press(&mut app, KeyCode::Enter);
@@ -532,7 +532,7 @@ fn queued_external_visible_before_own_hide_is_not_overwritten_by_the_mesh_ghost(
         session: Res<EditorAuthoringSession>,
     | {
         edit.commands.entity(root).insert(Visibility::Visible);
-        let record = state.target.as_ref().unwrap().record.clone();
+        let record = state.target.as_ref().unwrap().scene().unwrap().record.clone();
         edit.show(&mut state, &session, &record).unwrap();
     }).unwrap();
     let ghost = app.world().resource::<MeshEditState>().ghost.unwrap();

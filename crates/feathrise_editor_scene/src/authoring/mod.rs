@@ -128,7 +128,7 @@ pub(crate) use density_overlay::{
     sync_density_overlay,
 };
 pub(crate) use edit::{
-    apply_undo_redo, next_author_id, place_from_viewport, refresh_owned_portal_preview,
+    apply_undo_redo, install_direct_mesh_previews, next_author_id, place_from_viewport, refresh_owned_portal_preview,
     setup_editor_preview_assets, spawn_placement_preview, placement_record_bounds, attach_patch_preview, patch_preview_parent,
 }; // 传送目标改由UI双列表显式选择，名称修改可刷新未保存预览。
 #[cfg(test)]

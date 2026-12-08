@@ -46,6 +46,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let assets = root.join("assets");
     let mut original = fixture::prepare(&assets)?;
     original.insert(fixture::AUTHOR.into(), fixture::prepare_author(&assets)?);
+    original.insert(fixture::SKIN_AUTHOR.into(), fixture::prepare_skin_author(&assets)?);
     write_new(&work.join(OWNER), &serde_json::to_vec(&owner(&project, work)).map_err(|error| error.to_string())?)?;
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     // 只清除相互排斥的验证入口，保留当前设备、工具链、SDK 与缓存配置。
@@ -61,7 +62,15 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let child = build_process::run(&command, &BuildControl::default(), Some(Duration::from_secs(150)), tail)?;
     write_new(&work.join("process.log"), format!("{}\n{}", child.stdout, child.stderr).as_bytes())?;
     proof["exit_code"] = json!(child.exit_code);
-    let window = read_json(&work.join("window.json"))?;
+    let window = match read_json(&work.join("window.json")) {
+        Ok(window) => window,
+        Err(_) if child.exit_code != 0 => {
+            // 启动阶段可能在写窗口回执前退出；保留实际退出码与日志位置供定位。
+            return Err(format!("真实编辑器退出码 {}，未生成窗口回执；日志：{}",
+                child.exit_code, work.join("process.log").display()));
+        }
+        Err(error) => return Err(error),
+    };
     proof["window"] = window;
     if child.exit_code != 0 || proof["window"]["passed"] != true {
         return Err(format!("真实编辑器退出码 {}：{}", child.exit_code, proof["window"]["error"]));
@@ -118,6 +127,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         })
         || authored_disk["scene_index"] != 0 || authored_disk["corners"] != 8 || authored_disk["triangles"] != 12
         || authored_disk["original_geometry_preserved"] != true
+        || authored_disk["original_attributes_preserved"] != json!(["NORMAL","TANGENT","TEXCOORD_0","COLOR_0","material"])
         || authored_disk["source_before_sha256"] != original[fixture::AUTHOR]
         || authored_disk["source_after_sha256"] == authored_disk["source_before_sha256"]
     {
@@ -141,14 +151,51 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     {
         return Err("独立 GLB 的三角面拾取、形态键 POSITION 或保存热重载证据不完整".into());
     }
-    let authored_hash = morph_disk["source_after_sha256"].as_str().ok_or("已保存形态键缺少文件摘要")?;
+    let mesh = &steps["standalone_glb_mesh_saved"];
+    let mesh_disk = &mesh["disk"];
+    let live_mesh = &steps["standalone_glb_mesh_live_preview"];
+    let subdivision = &steps["standalone_glb_mesh_subdivision"];
+    if mesh["path"] != fixture::AUTHOR || mesh["source_untouched_before_save"] != true
+        || mesh["save_receipt"] != json!({"Ok":null}) || mesh["reopened_geometry_matches_disk"] != true
+        || live_mesh["visible_mesh_changed"] != true || live_mesh["escape_restored_mesh"] != true
+        || live_mesh["escape_kept_history"] != true
+        || mesh["selection_counts"].as_array().is_none_or(|values| {
+            values.len() != 3 || values.iter().any(|value| value.as_u64().is_none_or(|count| count == 0))
+        })
+        || subdivision["visible_vertices_before"] != 12
+        || subdivision["visible_vertices_after"].as_u64().is_none_or(|count| count <= 12)
+        || subdivision["escape_restored_mesh"] != true || subdivision["escape_kept_history"] != true
+        || subdivision["undo_redo_restored"] != true
+        || mesh_disk["positions"].as_array().is_none_or(|values| values.len() <= 12)
+        || mesh_disk["preserved"] != json!(["NORMAL","TANGENT","TEXCOORD_0","COLOR_0","material","morph"])
+        || mesh_disk["source_after_sha256"] == morph_disk["source_after_sha256"]
+    {
+        return Err("独立 GLB 的点边面建模、撤销重做、保存或重开证据不完整".into());
+    }
+    let authored_hash = mesh_disk["source_after_sha256"].as_str().ok_or("已保存网格缺少文件摘要")?;
+    let skin = &steps["standalone_glb_skin_mesh_saved"];
+    let skin_disk = &skin["disk"];
+    if skin["path"] != fixture::SKIN_AUTHOR || skin["source_untouched_before_save"] != true
+        || skin["save_receipt"] != json!({"Ok":null}) || skin["preview_changed"] != true
+        || skin["escape_restored"] != true || skin["undo_redo_restored"] != true
+        || skin["skin_binding_restored"] != true
+        || skin["reopened_skin_and_geometry"] != true
+        || skin_disk["preserved"] != json!(["JOINTS_0","WEIGHTS_0","inverse_bind","morph","animation"])
+        || skin_disk["source_after_sha256"] == original[fixture::SKIN_AUTHOR]
+    {
+        return Err("蒙皮 GLB 的实时建模、取消、保存或重开证据不完整".into());
+    }
+    let skin_hash = skin_disk["source_after_sha256"].as_str().ok_or("已保存蒙皮网格缺少文件摘要")?;
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
     final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
+    let skin_bytes = fs::read(assets.join(fixture::SKIN_AUTHOR)).map_err(|error| error.to_string())?;
+    final_assets.insert(fixture::SKIN_AUTHOR.into(), sha256(&skin_bytes));
     for (name, initial) in &original {
         let expected = match name.as_str() {
             fixture::MOTIONS => original[fixture::STATIC].as_str(),
             fixture::AUTHOR => authored_hash,
+            fixture::SKIN_AUTHOR => skin_hash,
             _ => initial,
         };
         if final_assets.get(name).map(String::as_str) != Some(expected) {
@@ -161,6 +208,9 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "skeleton.png", "narrow-menu.png", "compact-browser.png", "asset-tools-help.png",
         "glb-inspector-more.png", "animation-picker.png", "clip-menu.png", "animation-picker-confirm.png", "second-clip.png",
         "project-motion-edit.png", "replaced.png", "standalone-glb-cuboid.png", "standalone-glb-morph-face.png",
+        "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
+        "standalone-glb-mesh-subdivision.png", "standalone-glb-mesh-reopened.png",
+        "standalone-glb-skin-drag.png", "standalone-glb-skin-restored.png", "standalone-glb-skin-reopened.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

@@ -12,6 +12,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use feathrise_editor_animation_model::{assembly::AnimationSystems, data::GlbStructure};
+use std::sync::Arc;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update, create_mesh.after(SceneMenuDispatch).in_set(SceneEditorSystemSet::Input))
@@ -32,18 +33,78 @@ pub(crate) fn queue(
     documents: &DocumentState,
     edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
+    queue_checked(animation, binding, session, documents, None, None, move |document| {
+        edit(document)?;
+        Ok(true)
+    })
+}
+
+/// 异步候选只允许写入同一份完整草稿；无变化时不创建撤销记录。
+pub(crate) fn queue_from_if_changed(
+    animation: &mut AnimationEditorState,
+    binding: &TreeItemBinding,
+    session: &EditorAuthoringSession,
+    documents: &DocumentState,
+    expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
+    geometry_node: Option<usize>,
+    edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
+) -> Result<(), String> {
+    queue_checked(animation, binding, session, documents, Some(expected), geometry_node, edit)
+}
+
+/// 场景作者配方与普通 GLB 网格共用文件工作区的冲突门和异步历史。
+pub(crate) fn queue_author_mesh(
+    animation: &mut AnimationEditorState,
+    binding: &TreeItemBinding,
+    session: &EditorAuthoringSession,
+    documents: &DocumentState,
+    expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
+    node: usize,
+    before: &feathrise_scene_content::ScenePlacementRecord,
+    after: &feathrise_scene_content::ScenePlacementRecord,
+) -> Result<(), String> {
+    let source = checked_source(binding, session, documents)?;
+    let root = binding.asset_root.clone();
+    let path = binding.path.clone();
+    animation.queue_author_mesh_edit(&source, expected, node, before.id.clone(),
+        before.asset_target.clone(), after.asset_target.clone(), move || {
+            source_glbs::source_path(&root, &path).map(drop)
+        })
+}
+
+fn checked_source(binding: &TreeItemBinding, session: &EditorAuthoringSession, documents: &DocumentState)
+    -> Result<std::path::PathBuf, String>
+{
     let source = binding.asset_root.join(&binding.path);
     if binding.asset_root.as_path() != documents.asset_root() || session.saving || documents.file_writes.blocks(&source)
         || session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.version(&binding.path).is_some())
     {
         return Err("请先完成当前源 GLB 的保存或文件操作".into());
     }
+    Ok(source)
+}
+
+fn queue_checked(
+    animation: &mut AnimationEditorState,
+    binding: &TreeItemBinding,
+    session: &EditorAuthoringSession,
+    documents: &DocumentState,
+    expected: Option<&Arc<feathrise_editor_animation_model::data::AnimationDocument>>,
+    geometry_node: Option<usize>,
+    edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
+) -> Result<(), String> {
+    let source = checked_source(binding, session, documents)?;
     let root = binding.asset_root.clone();
     let path = binding.path.clone();
-    animation.queue_structure_edit(&source, move |document| {
+    let edit = move |document: &mut GlbStructure| {
         source_glbs::source_path(&root, &path)?;
         edit(document)
-    })
+    };
+    match expected {
+        Some(expected) if geometry_node.is_some() => animation.queue_mesh_geometry_edit(&source, expected, geometry_node.unwrap(), edit),
+        Some(expected) => animation.queue_structure_edit_if_changed(&source, expected, edit),
+        None => animation.queue_structure_edit(&source, move |document| edit(document).map(drop)),
+    }
 }
 
 fn create_mesh(

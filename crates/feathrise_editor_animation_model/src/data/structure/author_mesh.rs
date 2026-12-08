@@ -1,0 +1,86 @@
+//! 文件工作区中对场景作者节点的受检网格事务。
+
+use super::AnimationDocument;
+use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, read_scene_author_mesh_node, replace_scene_author_mesh};
+
+impl AnimationDocument {
+    /// 后台读取当前作者配方，同时核对磁盘中的节点身份未被其他结构操作冒用。
+    pub fn scene_author_mesh_node(&self, node: usize) -> Result<Option<ScenePlacementRecord>, String> {
+        let disk = read_scene_author_mesh_node(self.disk_bytes(), node)?;
+        let current = read_scene_author_mesh_node(&self.encode()?, node)?;
+        match (disk, current) {
+            (Some(disk), Some(current)) if disk.id == current.id => Ok(Some(current)),
+            (None, None) => Ok(None),
+            _ => Err("场景作者节点的磁盘和草稿身份不一致".into()),
+        }
+    }
+
+    /// 合并未保存的动画草稿后，仅以正式作者补丁更换目标网格，并保留原磁盘基线。
+    pub fn edit_author_mesh_if_changed(
+        &self, node: usize, id: &str, before: &ScenePlacementAssetTarget, after: &ScenePlacementAssetTarget,
+    ) -> Result<Option<Self>, String> {
+        // 磁盘与草稿都必须证明这是同一个作者节点；先编辑动画不能绕开原始身份。
+        let disk = read_scene_author_mesh_node(self.disk_bytes(), node)?
+            .ok_or("磁盘中的场景作者节点已变化")?;
+        if disk.id != id { return Err("磁盘中的场景作者节点身份已变化".into()); }
+        let previous = self.encode()?;
+        let current = read_scene_author_mesh_node(&previous, node)?
+            .ok_or("场景作者网格草稿已变化")?;
+        if current.id != id || &current.asset_target != before {
+            return Err("场景作者网格来源已变化，请重新进入编辑".into());
+        }
+        let Some(updated) = replace_scene_author_mesh(&previous, node, id, before, after)? else {
+            return Ok(None);
+        };
+        let mut next = self.rebase(self.from_frozen_bytes(updated)?)?;
+        next.follow_structure_disk(self);
+        Ok(Some(next))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::Edit;
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, write_scene_placements_glb};
+    use serde_json::json;
+    use std::{path::Path, sync::Arc};
+
+    #[test]
+    fn author_mesh_transaction_keeps_unsaved_animation_unknown_chunks_and_disk_identity() {
+        let placements = ["a", "b"].into_iter().map(|id| json!({
+            "id": id, "asset_target": {"kind":"cuboid", "size_mm":[1000,1000,1000],
+                "color_srgb":[100,120,140], "roughness_milli":500, "collision":true},
+            "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+        })).collect::<Vec<_>>();
+        let scene: ScenePlacementsAsset = serde_json::from_value(json!({
+            "schema_version": SCENE_SCHEMA_VERSION, "scene_id": "SCENE-author-file",
+            "placements": placements
+        })).unwrap();
+        let mut bytes = write_scene_placements_glb(&scene, "scene.glb", None).unwrap();
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(b"EXT1abcd");
+        let length = bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&length.to_le_bytes());
+        let mut document = AnimationDocument::from_glb_bytes(Path::new("scene.glb"), bytes.clone()).unwrap();
+        let creation = Edit::AppendClip(Arc::new(document.create_clip().unwrap()));
+        creation.apply(&mut document, true).unwrap();
+        document.clips[0].name = "未保存动作".into();
+        let expected = &scene.placements[0].asset_target;
+        let geometry = expected.editable_geometry().unwrap();
+        let vertices = geometry.vertices().iter().map(|point| [point[0] + 200, point[1], point[2]]).collect();
+        let changed = expected.with_editable_geometry(geometry.with_vertices(vertices).unwrap()).unwrap();
+        let next = document.edit_author_mesh_if_changed(1, "a", expected, &changed).unwrap().unwrap();
+        assert_eq!(next.clips[0].name, "未保存动作");
+        assert_eq!(next.disk_bytes().as_ref(), bytes);
+        assert!(Arc::ptr_eq(&next.source_identity, &document.source_identity));
+        let encoded = next.encode().unwrap();
+        assert!(encoded.ends_with(b"EXT1abcd"));
+        assert_eq!(read_scene_author_mesh_node(&encoded, 1).unwrap().unwrap().asset_target, changed);
+        assert_eq!(read_scene_author_mesh_node(&encoded, 2).unwrap().unwrap().asset_target, *expected);
+        assert!(next.edit_author_mesh_if_changed(1, "a", &changed, &changed).unwrap().is_none());
+        assert!(next.edit_author_mesh_if_changed(1, "a", expected, &changed).is_err());
+        assert!(document.edit_author_mesh_if_changed(1, "b", expected, &changed).is_err());
+        assert!(document.edit_author_mesh_if_changed(2, "a", expected, &changed).is_err());
+    }
+}

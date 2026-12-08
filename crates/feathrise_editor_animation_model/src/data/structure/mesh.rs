@@ -1,5 +1,15 @@
 //! 源 GLB 网格的几何摘要及变换应用。仅在后台重写受影响的几何访问器。
 
+mod accessor;
+mod frames;
+mod meshopt;
+mod position;
+mod preview;
+mod projection;
+mod topology;
+pub use position::{PrimitivePositionEdit, PrimitivePositionTransform};
+pub use topology::{BevelCorner, ExtrusionSide, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
+
 use super::{
     GlbStructure, check_static_ancestors, check_unbound, checked_trs, index_field, index_value,
     invert, list, object_at, preserved_local, push, write_trs,
@@ -28,10 +38,14 @@ impl GlbStructure {
             return Err("当前图元的 Draco 压缩几何无法用于形态键选择".into());
         }
         let position = index_field(&primitive["attributes"], "POSITION")?;
-        let accessor = object_at(&self.json, "accessors", position)?;
-        self.buffer_view(accessor)?;
-        let positions = read_accessor(&self.json, std::slice::from_ref(&self.binary), position, 3)?
-            .chunks_exact(3).map(Vec3::from_slice).collect::<Vec<_>>();
+        let source = self.read_vertex_accessor(position)?;
+        if source.dimensions != 3 || !matches!(source.component_type, 5120 | 5121 | 5122 | 5123 | 5126) {
+            return Err("GLB 顶点位置类型无效".into());
+        }
+        let positions = (0..source.count).map(|index| {
+            let vertex = source.element(index)?;
+            Ok(Vec3::new(source.component(vertex, 0)? as f32, source.component(vertex, 1)? as f32, source.component(vertex, 2)? as f32))
+        }).collect::<Result<Vec<_>, String>>()?;
         let mode = primitive.get("mode").map(index_value).transpose()?.unwrap_or(4);
         let indices = self.triangle_indices(primitive, positions.len(), mode as u64)?;
         Ok((positions, indices))
@@ -118,7 +132,8 @@ impl GlbStructure {
 
         let mut mesh = object_at(&self.json, "meshes", mesh_index)?.clone();
         let mut draft = self.json.clone();
-        let mut binary = self.binary.to_vec();
+        let mut output = self.append_output()?;
+        let mut binary = &mut output.bytes;
         let mut remapped = HashMap::new();
         for primitive in mesh["primitives"]
             .as_array_mut()
@@ -149,7 +164,7 @@ impl GlbStructure {
                     self.buffer_view(info)?;
                     let mut values = read_accessor(
                         &self.json,
-                        std::slice::from_ref(&self.binary),
+                        &self.read_buffers()?,
                         source,
                         dimensions,
                     )
@@ -219,9 +234,7 @@ impl GlbStructure {
                 write_trs(&mut draft["nodes"][child], pose);
             }
         }
-        draft["buffers"][0]["byteLength"] = json!(binary.len());
-        self.json = draft;
-        self.binary = binary.into();
+        self.adopt_output(draft, output)?;
         Ok(true)
     }
 
@@ -247,48 +260,14 @@ impl GlbStructure {
         mode: u64,
     ) -> Result<Vec<u32>, String> {
         let indices = if let Some(index) = primitive.get("indices") {
-            let accessor = object_at(&self.json, "accessors", index_value(index)?)?;
-            let view = self.buffer_view(accessor)?;
-            let step = match index_field(accessor, "componentType")? {
-                5121 => 1,
-                5123 => 2,
-                5125 => 4,
-                _ => return Err("GLB 三角索引类型无效".into()),
-            };
-            if accessor.get("sparse").is_some()
-                || accessor["type"] != "SCALAR"
-                || view.get("byteStride").is_some()
-            {
-                return Err("此三角索引格式无法应用镜像缩放".into());
+            let accessor = self.read_vertex_accessor(index_value(index)?)?;
+            if accessor.dimensions != 1 || accessor.normalized || !matches!(accessor.component_type, 5121 | 5123 | 5125) {
+                return Err("GLB 三角索引类型无效".into());
             }
-            let offset = accessor
-                .get("byteOffset")
-                .map(index_value)
-                .transpose()?
-                .unwrap_or(0);
-            let base = view
-                .get("byteOffset")
-                .map(index_value)
-                .transpose()?
-                .unwrap_or(0);
-            let length = index_field(accessor, "count")?
-                .checked_mul(step)
-                .ok_or("GLB 三角索引过大")?;
-            let bytes = self
-                .binary
-                .get(base..)
-                .and_then(|bytes| bytes.get(..index_field(view, "byteLength").ok()?))
-                .and_then(|bytes| bytes.get(offset..))
-                .and_then(|bytes| bytes.get(..length))
-                .ok_or("GLB 三角索引超出缓冲")?;
-            bytes
-                .chunks_exact(step)
-                .map(|chunk| {
-                    let mut value = [0; 4];
-                    value[..step].copy_from_slice(chunk);
-                    u32::from_le_bytes(value)
-                })
-                .collect::<Vec<_>>()
+            (0..accessor.count).map(|index| {
+                let value = accessor.component(accessor.element(index)?, 0)?;
+                Ok(value as u32)
+            }).collect::<Result<Vec<_>, String>>()?
         } else {
             (0..u32::try_from(vertices).map_err(|_| "GLB 顶点索引越界")?).collect()
         };

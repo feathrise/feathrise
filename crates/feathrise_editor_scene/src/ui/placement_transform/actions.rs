@@ -115,7 +115,11 @@ fn sync_placement_record_world_impl(
             || (target_changed && !builtin_changed && !same_scene_model)
             || (visible && instance.is_terrain_patch() != record.terrain_patch.is_some())
         {
-            commands.entity(entity).try_despawn();
+            let direct_target = |target: &feathrise_scene_content::ScenePlacementAssetTarget| matches!(target,
+                feathrise_scene_content::ScenePlacementAssetTarget::Primitive { .. }
+                    | feathrise_scene_content::ScenePlacementAssetTarget::Mesh { .. });
+            let (new_direct, old_direct) = (direct_target(&record.asset_target), direct_target(&previous_target));
+            if !new_direct && !old_direct { commands.entity(entity).try_despawn(); }
             let replacement =
                 spawn_placement_preview(commands, asset_server, &draft_scene_id, record);
             commands.entity(replacement).insert((transform, visibility));
@@ -123,6 +127,13 @@ fn sync_placement_record_world_impl(
             session
                 .placement_previews
                 .insert(record.id.clone(), replacement);
+            if new_direct {
+                crate::authoring::placement_preview_ownership::retained::replace(
+                    commands, entity, replacement, &draft_scene_id, &record.id);
+            } else if old_direct {
+                crate::authoring::placement_preview_ownership::retained::retire_replaced(
+                    commands, entity, &draft_scene_id, &record.id);
+            }
             crate::authoring::placement_preview_ownership::claim_preview(commands, &draft_scene_id, &record.id, replacement);
             return Ok(1);
         }
@@ -132,6 +143,7 @@ fn sync_placement_record_world_impl(
             visibility, // 删除/恢复不销毁可撤销预览身份。
             ScenePlacementInstance::new(&draft_scene_id, record),
         ));
+        crate::authoring::placement_preview_ownership::retained::sync(commands, entity, &draft_scene_id, &record.id);
         if is_builtin_mesh(&previous_target) && instance.collision_layer() != record.collision_layer {
             feathrise_scene::set_builtin_collision_layer(commands, entity, record.collision_layer);
         }

@@ -2,7 +2,7 @@
 
 use super::*;
 use bevy::gltf::gltf::binary::Glb;
-use feathrise_editor_animation_model::data::new_scene_clip_id;
+use feathrise_editor_animation_model::data::{GlbExternalSnapshot, new_scene_clip_id};
 use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA as MATERIALS, SceneMotionMaterialTracks};
 use crate::ui::gltf_browser::{main_file::MainFile, mounted::MountedFile};
 
@@ -94,18 +94,32 @@ pub(crate) struct SceneMotionDocument {
     has_saved_animation: bool,
     available: bool,
     pub(crate) dirty: bool,
+    // 场景动画读取、网格草稿和保存共用打开时冻结的外链，不在编码时另取磁盘版本。
+    external: Option<GlbExternalSnapshot>,
     // 只追踪有键对象的增删；改帧值不会触发通道树的全量重建。
     track_structure_revision: u64,
 }
 
 impl SceneMotionDocument {
+    #[cfg(any(test, feature = "validation"))]
     pub(crate) fn from_glb(
         path: &Path,
         bytes: Vec<u8>,
         placements: &ScenePlacementsAsset,
     ) -> Result<Self, String> {
-        let file = MountedFile::from_bytes(path, &bytes)?;
-        let glb = AnimationDocument::from_glb_bytes(path, bytes)?;
+        let external = bevy::tasks::block_on(GlbExternalSnapshot::capture_async(path, Arc::new(bytes.clone())))?;
+        Self::from_glb_frozen(path, bytes, placements, external)
+    }
+
+    pub(crate) fn from_glb_frozen(
+        path: &Path,
+        bytes: Vec<u8>,
+        placements: &ScenePlacementsAsset,
+        external: GlbExternalSnapshot,
+    ) -> Result<Self, String> {
+        let file = MountedFile::from_scene_bytes(path, &bytes)?;
+        let glb = external.open_document(bytes)?;
+        if glb.read_only { return Err("动画需要可写入的 GLB 缓冲".into()); }
         let ids = placements
             .placements
             .iter()
@@ -214,6 +228,7 @@ impl SceneMotionDocument {
             has_saved_animation,
             available: true,
             dirty: false,
+            external: Some(external),
             track_structure_revision: 0,
         })
     }
@@ -562,7 +577,13 @@ impl SceneMotionDocument {
         placements: &ScenePlacementsAsset,
         placements_changed: bool,
     ) -> Result<(Vec<u8>, Self), String> {
-        let glb = AnimationDocument::from_glb_bytes(path, bytes)?;
+        let glb = if let Some(external) = &self.external {
+            let document = external.open_document(bytes)?;
+            if document.read_only { return Err("动画需要可写入的 GLB 缓冲".into()); }
+            document
+        } else {
+            AnimationDocument::from_glb_bytes(path, bytes)?
+        };
         let ids: HashSet<_> = placements
             .placements
             .iter()
@@ -762,7 +783,7 @@ impl SceneMotionDocument {
                 Ok(())
             },
         )?;
-        let file = MainFile::new(MountedFile::from_bytes(path, &bytes)?, &nodes);
+        let file = MainFile::new(MountedFile::from_scene_bytes(path, &bytes)?, &nodes);
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.file = Some(file);
         saved.saved_cinematic_clips = saved_cinematic_clips(&saved.clips);
@@ -775,7 +796,7 @@ impl SceneMotionDocument {
         let json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
         let mut saved = self.clone();
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
-        let file = MainFile::new(MountedFile::from_bytes(path, bytes)?, &placement_nodes(&json, &ids));
+        let file = MainFile::new(MountedFile::from_scene_bytes(path, bytes)?, &placement_nodes(&json, &ids));
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.has_saved_animation = file.animation_names().next().is_some()
             || saved.clips.iter().any(|clip| !clip.tracks.is_empty());

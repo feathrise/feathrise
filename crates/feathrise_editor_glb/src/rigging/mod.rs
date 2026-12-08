@@ -4,8 +4,8 @@ use crate::files;
 use feathrise_editor_glb_model::{
     GlbTask,
     rigging::{
-        AnimationAsset, BlenderLocator, Inspection, Landmarks, PreparedRig, PublishedRig,
-        RigBackend, RigSource, RiggingOperations,
+        AnimationAsset, BlenderLocator, DraftRigCandidate, Inspection, Landmarks, PreparedRig,
+        PublishedRig, RigBackend, RigSelection, RigSource, RiggingOperations,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,24 @@ struct RigInput {
     root: PathBuf,
     source: files::FrozenAsset,
     backend: RigBackend,
+}
+
+struct DraftRigInput {
+    root: PathBuf,
+    source: Arc<Vec<u8>>,
+    selection: RigSelection,
+}
+
+impl RigSource for DraftRigInput {
+    fn bind(
+        self: Arc<Self>,
+        reference_path: String,
+        landmarks: Landmarks,
+        _locate_blender: BlenderLocator,
+        cancel: Arc<AtomicBool>,
+    ) -> GlbTask<PreparedRig> {
+        Box::pin(async move { bind_draft(self, &reference_path, &landmarks, cancel).await })
+    }
 }
 
 impl RigSource for RigInput {
@@ -96,7 +114,74 @@ pub(super) fn operations() -> RiggingOperations {
         inspect: |root, path, backend, locate_blender, cancel| {
             Box::pin(async move { inspect(&root, &path, backend, locate_blender, cancel).await })
         },
+        inspect_draft: |root, source, selection, backend, _locate_blender, cancel| {
+            Box::pin(async move { inspect_draft(&root, source, selection, backend, cancel).await })
+        },
     }
+}
+
+async fn inspect_draft(
+    asset_root: &Path,
+    source: Arc<Vec<u8>>,
+    selection: RigSelection,
+    backend: RigBackend,
+    cancel: Arc<AtomicBool>,
+) -> Result<Inspection, String> {
+    if backend != RigBackend::Native {
+        return Err("场景选区绑骨暂不支持 Blender 后端，请使用原生后端".into());
+    }
+    let root = files::checked_root(asset_root)?;
+    let detected = native::inspect_bytes(
+        Arc::clone(&source),
+        Some(selection.clone()),
+        Arc::clone(&cancel),
+    ).await?;
+    check_landmarks(&detected.landmarks)?;
+    let animations = files::catalog(&root, &cancel)?;
+    Ok(Inspection {
+        input: Arc::new(DraftRigInput { root, source, selection }),
+        landmarks: detected.landmarks,
+        animations,
+        warnings: detected.warnings,
+    })
+}
+
+async fn bind_draft(
+    input: Arc<DraftRigInput>,
+    reference_path: &str,
+    landmarks: &Landmarks,
+    cancel: Arc<AtomicBool>,
+) -> Result<PreparedRig, String> {
+    check_landmarks(landmarks)?;
+    let stage = files::Stage::new(&input.root)?;
+    let reference_snapshot = stage.path("reference.glb");
+    let reference = files::snapshot(&input.root, reference_path, &reference_snapshot, &cancel)?;
+    let reference_doc = files::glb_json(&reference_snapshot)?;
+    let (_, reference_joints) = files::mixamo_skin(&reference_doc)
+        .ok_or_else(|| "所选 GLB 缺少可用的 Mixamo 人形参考骨架".to_owned())?;
+    let expected_joints = reference_joints.len();
+    let (bytes, bound) = native::bind_draft(
+        Arc::clone(&input.source),
+        input.selection.clone(),
+        reference_doc,
+        reference_joints,
+        landmarks,
+        Arc::clone(&cancel),
+    ).await?;
+    if bound.joints != expected_joints || !(1..=500_000).contains(&bound.vertices) {
+        return Err("蒙皮回执的关节或顶点数量不匹配".into());
+    }
+    let Bound { warnings, joints, vertices } = bound;
+    Ok(PreparedRig::new_draft(joints, vertices, move |cancel| {
+        // 参考动作在计算期间可能变化，采用候选前仍由后台工作槽核对原始快照。
+        files::check_frozen(&input.root, &reference, cancel)?;
+        Ok(DraftRigCandidate::new(
+            Arc::clone(&input.source),
+            input.selection.clone(),
+            Arc::new(bytes),
+            warnings,
+        ))
+    }))
 }
 
 fn catalog(root: &Path, cancel: &AtomicBool) -> Result<Vec<AnimationAsset>, String> {

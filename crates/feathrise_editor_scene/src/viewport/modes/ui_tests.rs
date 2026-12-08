@@ -41,6 +41,76 @@ fn app_with_toolbar(global: bool) -> App {
 }
 
 #[test]
+fn scene_and_glb_share_the_toolbar_but_only_the_active_host_accepts_clicks() {
+    use crate::authoring::mesh_edit::{MeshEditAction, MeshEditState};
+    use crate::ui::asset_preview::{AssetPreviewState, AssetPreviewWorkspace, types::{
+        AssetPreviewContent, AssetPreviewModelSession, AssetPreviewPhase, ExpandedAssetPreview,
+    }};
+    use crate::ui::sidebars::EditorRightSidebarTab;
+    use crate::ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState};
+    use super::super::mesh_edit_ui::{self, MeshEditButton};
+
+    let mut app = app();
+    app.init_resource::<MeshEditState>()
+        .init_resource::<VegetationPresetEditorState>()
+        .add_systems(Update, (mesh_edit_ui::input, mesh_edit_ui::style).chain().after(style));
+    let scene = {
+        let world = app.world_mut();
+        world.query_filtered::<Entity, With<SceneEditorViewport>>().single(world).unwrap()
+    };
+    // 场景画布晚到的身份组件不能重复创建竖栏；资产宿主使用同一装配函数。
+    app.world_mut().entity_mut(scene).insert(ViewportCanvas(ViewportHost::Scene));
+    let asset = app.world_mut().spawn((ViewportCanvas(ViewportHost::Asset), Node::default())).id();
+    app.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
+        id: 1, path: "models/hero.glb".into(), return_tab: PresetWorkspaceTab::Scene,
+        view: default(), image: default(), snapping: default(), framed: true, target: default(),
+        restore_cursor: 0, audio_position: 0.0,
+    }), ..default() });
+    app.insert_resource(AssetPreviewState {
+        selected_path: Some("models/hero.glb".into()), render_visible: true,
+        content: AssetPreviewContent::Model { handle: Handle::default(), root: asset, phase: AssetPreviewPhase::Ready },
+        model: Some(AssetPreviewModelSession::new(1, Handle::default())), ..default()
+    });
+    app.update();
+
+    let roots = |app: &mut App| {
+        let world = app.world_mut();
+        world.query_filtered::<(Entity, &ViewportHost), With<super::super::MeshEditToolbarRoot>>()
+            .iter(world).map(|(entity, host)| (*host, entity)).collect::<Vec<_>>()
+    };
+    let roots = roots(&mut app);
+    assert_eq!(roots.len(), 2);
+    let scene_root = roots.iter().find(|(host, _)| *host == ViewportHost::Scene).unwrap().1;
+    let asset_root = roots.iter().find(|(host, _)| *host == ViewportHost::Asset).unwrap().1;
+    let toggle = |app: &App, root: Entity| app.world().get::<Children>(root).unwrap().iter()
+        .find(|entity| app.world().get::<MeshEditButton>(*entity).is_some()).unwrap();
+    let scene_toggle = toggle(&app, scene_root);
+    let asset_toggle = toggle(&app, asset_root);
+    assert_eq!(app.world().get::<Node>(scene_root).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
+
+    app.world_mut().resource_mut::<VegetationPresetEditorState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    app.update();
+    assert_eq!(app.world().get::<Node>(scene_root).unwrap().display, Display::None);
+    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::Flex);
+    app.world_mut().entity_mut(scene_toggle).insert(EditorButtonClick::triggered());
+    app.world_mut().entity_mut(asset_toggle).insert(EditorButtonClick::triggered());
+    app.update();
+    assert!(matches!(app.world().resource::<MeshEditState>().request, Some(MeshEditAction::Toggle)));
+
+    app.world_mut().resource_mut::<MeshEditState>().request = None;
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Weights;
+    app.world_mut().entity_mut(asset_toggle).insert(EditorButtonClick::triggered());
+    app.update();
+    assert!(app.world().resource::<MeshEditState>().request.is_none());
+    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
+    app.world_mut().resource_mut::<AssetPreviewState>().selected_path = Some("models/other.glb".into());
+    app.update();
+    assert_eq!(app.world().get::<Node>(asset_root).unwrap().display, Display::None);
+}
+
+#[test]
 fn validation_select_after_brush_uses_original_button_before_numeric_and_f12() {
     let mut app = app();
     app.init_resource::<crate::standalone::StandaloneEditorMode>();

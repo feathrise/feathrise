@@ -1,0 +1,333 @@
+//! 主场景网格、摆放、动画和文件夹共用实际保存批次的回归。
+
+use std::borrow::Cow;
+
+use bevy::gltf::gltf::binary::Glb;
+use feathrise_scene_content::{
+    ScenePlacementRecord, authoring_io::{bytes_hash, file_hash}, read_scene_placements,
+    write_scene_placements_glb,
+};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::authoring::scene_motion::{
+    SceneMotionDocument, SceneMotionKey, SceneMotionPlayback, SceneMotionTrack,
+};
+
+#[test]
+fn main_scene_external_resources_guard_ordinary_placement_and_animation_save() {
+    use crate::authoring::source_glbs::SourceGlbEdits;
+    use feathrise_editor_animation_model::data::GlbExternalSnapshot;
+
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placements.placements = vec![serde_json::from_value(json!({
+        "id": "a", "asset_target": {"kind": "cuboid", "size_mm": [1000, 1000, 1000],
+            "color_srgb": [100, 120, 140], "roughness_milli": 500, "collision": true},
+        "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+    })).unwrap()];
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let image = path.parent().unwrap().join("surface.png");
+    std::fs::write(&image, b"original image").unwrap();
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut glb = Glb::from_slice(&bytes).unwrap();
+    let mut json: Value = serde_json::from_slice(&glb.json).unwrap();
+    json["images"] = json!([{ "uri": "surface.png" }]);
+    glb.json = Cow::Owned(serde_json::to_vec(&json).unwrap());
+    let bytes = glb.to_vec().unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let hash = bytes_hash(&bytes);
+    let external = bevy::tasks::block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(bytes.clone()))).unwrap();
+    draft.source_glb_edits = SourceGlbEdits::for_scene(relative.clone(), hash.clone(), external.clone());
+    draft.placement_glb_hash = Some(hash.clone());
+    draft.placements = read_scene_placements(&bytes, &relative).unwrap();
+    draft.motion = SceneMotionDocument::from_glb_frozen(&path, bytes.clone(), &draft.placements, external).unwrap();
+    draft.motion.create("动作").unwrap();
+    draft.placements.placements[0].translation = [2.0, 0.0, 0.0];
+
+    std::fs::write(&image, b"external modification").unwrap();
+    assert!(prepare_placements_write(root, &draft, &mut Vec::new()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::write(&image, b"original image").unwrap();
+    let mut writes = Vec::new();
+    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    std::fs::write(&image, b"changed after preparation").unwrap();
+    assert!(commit_prepared_writes_checked(writes, |_, target| {
+        verify_placement_glb_hash(&hash, &file_hash(target)?)?;
+        draft.source_glb_edits.check_scene_external(&relative)
+    }).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    std::fs::write(&image, b"original image").unwrap();
+    let mut writes = Vec::new();
+    let (_, saved_hash, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    commit_prepared_writes_checked(writes, |_, target| {
+        verify_placement_glb_hash(&hash, &file_hash(target)?)?;
+        draft.source_glb_edits.check_scene_external(&relative)
+    }).unwrap_or_else(|failure| panic!("主场景保存失败：{}", failure.message()));
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(saved_hash.unwrap(), bytes_hash(&saved));
+    let reopened = read_scene_placements(&saved, &relative).unwrap();
+    assert_eq!(reopened.placements[0].translation, [2.0, 0.0, 0.0]);
+    assert_eq!(SceneMotionDocument::from_glb(&path, saved, &reopened).unwrap().clip_name(), Some("动作"));
+}
+
+#[test]
+fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placements.schema_version = SCENE_SCHEMA_VERSION;
+    draft.placements.placements = ["a", "b"].into_iter().map(|id| {
+        serde_json::from_value::<ScenePlacementRecord>(json!({
+            "id": id, "asset_target": {"kind": "cuboid", "size_mm": [1000, 1000, 1000],
+                "color_srgb": [100, 120, 140], "roughness_milli": 500, "collision": true},
+            "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        })).unwrap()
+    }).collect();
+    draft.placement_glb_hash = Some(String::new()); // 选择正式主场景 GLB 路径。
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut source = Glb::from_slice(&bytes).unwrap();
+    let mut json: Value = serde_json::from_slice(&source.json).unwrap();
+    json["nodes"][1]["extras"]["vendor_node"] = json!({"keep": true});
+    json["extras"]["vendor_root"] = json!({"keep": 42});
+    source.json = Cow::Owned(serde_json::to_vec(&json).unwrap());
+    let bytes = source.to_vec().unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    draft.placement_glb_hash = Some(bytes_hash(&bytes));
+    draft.placements = read_scene_placements(&bytes, &relative).unwrap();
+
+    // 真实草稿同时编辑网格、节点变换、动画曲线和文件夹。
+    let target = draft.placements.placements[0].asset_target.clone();
+    let geometry = target.editable_geometry().unwrap();
+    let mut vertices = geometry.vertices().to_vec();
+    for vertex in &mut vertices { vertex[0] += 200; }
+    let geometry = geometry.with_parts(vertices, geometry.faces().to_vec()).unwrap();
+    draft.placements.placements[0].asset_target = target.with_editable_geometry(geometry).unwrap();
+    draft.placements.placements[0].translation = [3.0, 0.0, 0.0];
+    Arc::make_mut(&mut draft.placements.placements[0].editor).group = "建模".into();
+    Arc::make_mut(&mut draft.object_folders).insert("建模".into());
+    draft.motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    draft.motion.create("摆动").unwrap();
+    let track = SceneMotionTrack {
+        placement_id: "a".into(), duration_seconds: 2.0, playback: SceneMotionPlayback::Once,
+        position: vec![SceneMotionKey { time: 0.0, value: [0.0, 0.0, 0.0] },
+            SceneMotionKey { time: 1.0, value: [0.0, 1.0, 0.0] }],
+        rotation: Vec::new(), scale: Vec::new(), material: Default::default(),
+        supports_material: true, collider: None,
+    };
+    draft.motion.replace("a", Some(track.clone()));
+
+    let mut writes = Vec::new();
+    let (_, _, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes); // 候选不会先修改正式文件。
+    let expected = draft.placement_glb_hash.as_deref().unwrap();
+    std::fs::write(&path, b"external replacement").unwrap();
+    assert!(commit_prepared_writes_checked(writes, |_, target|
+        verify_placement_glb_hash(expected, &file_hash(target)?)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"external replacement");
+
+    std::fs::write(&path, &bytes).unwrap();
+    let mut writes = Vec::new();
+    let (changed, hash, motion, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    assert!(changed && hash.is_some() && motion.is_some());
+    commit_prepared_writes_checked(writes, |_, target|
+        verify_placement_glb_hash(expected, &file_hash(target)?))
+        .unwrap_or_else(|error| panic!("联合保存失败：{}", error.message()));
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(hash.unwrap(), bytes_hash(&saved));
+    let reopened = read_scene_placements(&saved, &relative).unwrap();
+    assert_eq!(reopened.placements, draft.placements.placements);
+    assert_eq!(crate::authoring::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
+    let motion = SceneMotionDocument::from_glb(&path, saved.clone(), &reopened).unwrap();
+    assert_eq!(motion.get("a"), Some(&track));
+    let output = Glb::from_slice(&saved).unwrap();
+    let json: Value = serde_json::from_slice(&output.json).unwrap();
+    assert_eq!(json["nodes"][1]["extras"]["vendor_node"], json!({"keep": true}));
+    assert_eq!(json["extras"]["vendor_root"], json!({"keep": 42}));
+    assert_eq!(json["nodes"][2]["mesh"], json!(0)); // 未编辑的共享网格继续使用原 mesh。
+}
+
+#[test]
+fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placements.schema_version = SCENE_SCHEMA_VERSION;
+    draft.placements.placements = ["a", "b", "c"].into_iter().map(|id| {
+        serde_json::from_value::<ScenePlacementRecord>(json!({
+            "id": id, "asset_target": {"kind": "cuboid", "size_mm": [1000, 1000, 1000],
+                "color_srgb": [100, 120, 140], "roughness_milli": 500, "collision": true},
+            "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        })).unwrap()
+    }).collect();
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    motion.create("摆动").unwrap();
+    let track = SceneMotionTrack {
+        placement_id: "a".into(), duration_seconds: 2.0, playback: SceneMotionPlayback::Once,
+        position: vec![SceneMotionKey { time: 0.0, value: [0.0, 0.0, 0.0] },
+            SceneMotionKey { time: 1.0, value: [0.0, 1.0, 0.0] }],
+        rotation: Vec::new(), scale: Vec::new(), material: Default::default(),
+        supports_material: true, collider: None,
+    };
+    motion.replace("a", Some(track.clone()));
+    let (bytes, _) = motion.encode_glb(&path, bytes, &draft.placements, false).unwrap();
+    let mut source = Glb::from_slice(&bytes).unwrap();
+    let mut original: Value = serde_json::from_slice(&source.json).unwrap();
+    original["nodes"][1]["extras"]["vendor_node"] = json!({"keep": true});
+    original["extras"]["vendor_root"] = json!({"keep": 42});
+    source.json = Cow::Owned(serde_json::to_vec(&original).unwrap());
+    let bytes = source.to_vec().unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    draft.placement_glb_hash = Some(bytes_hash(&bytes));
+    draft.placements = read_scene_placements(&bytes, &relative).unwrap();
+    draft.motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    assert!(!draft.motion.dirty);
+
+    // 普通摆放增删、重排与变换同样必须沿用原节点图和原动画，不能重建整个 GLB。
+    let mut a = draft.placements.placements[0].clone();
+    a.translation = [3.0, 0.0, 0.0];
+    let b = draft.placements.placements[1].clone();
+    let added: ScenePlacementRecord = serde_json::from_value(json!({"id":"new",
+        "asset_path":"assets/other.glb", "translation":[5,0,0],"yaw_degrees":0,"scale":[1,1,1]})).unwrap();
+    draft.placements.placements = vec![b, added, a];
+    Arc::make_mut(&mut draft.object_folders).insert("场景对象".into());
+    let mut writes = Vec::new();
+    let (changed, hash, motion, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    assert!(changed && hash.is_some() && motion.is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let expected = draft.placement_glb_hash.as_deref().unwrap();
+    commit_prepared_writes_checked(writes, |_, target|
+        verify_placement_glb_hash(expected, &file_hash(target)?))
+        .unwrap_or_else(|error| panic!("联合保存失败：{}", error.message()));
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(hash.unwrap(), bytes_hash(&saved));
+    let reopened = read_scene_placements(&saved, &relative).unwrap();
+    assert_eq!(reopened.placements, draft.placements.placements);
+    assert_eq!(crate::authoring::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
+    assert_eq!(SceneMotionDocument::from_glb(&path, saved.clone(), &reopened).unwrap().get("a"), Some(&track));
+    let output = Glb::from_slice(&saved).unwrap();
+    let json: Value = serde_json::from_slice(&output.json).unwrap();
+    assert_eq!(json["animations"], original["animations"]);
+    assert_eq!(json["nodes"][1]["extras"]["vendor_node"], json!({"keep": true}));
+    assert_eq!(json["extras"]["vendor_root"], json!({"keep": 42}));
+    assert_eq!(json["nodes"][2], original["nodes"][2]);
+    assert_eq!(json["nodes"][3], original["nodes"][3]); // 删除对象只断开，不改变既有节点索引。
+}
+
+#[test]
+fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity() {
+    use crate::authoring::source_glbs::{
+        SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceNodeAddress,
+        SourcePrimitivePositionEdit, edit, read_mesh, source_path,
+    };
+    use bevy::prelude::{Mat3, Mat4, Vec3};
+    use feathrise_editor_animation_model::data::GlbStructure;
+
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placements.placements = ["native", "author"].into_iter().map(|id| {
+        serde_json::from_value::<ScenePlacementRecord>(json!({
+            "id": id, "asset_target": {"kind": "cuboid", "size_mm": [1000, 1000, 1000],
+                "color_srgb": [100, 120, 140], "roughness_milli": 500, "collision": true},
+            "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        })).unwrap()
+    }).collect();
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path.parent().unwrap().join(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME), b"{}").unwrap();
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut document = GlbStructure::from_bytes(&bytes).unwrap();
+    document.set_node_extra(1, "feathrise_builtin", None).unwrap();
+    document.set_node_extra(1, "feathrise_builtin_mesh", None).unwrap();
+    document.set_node_extra(1, "vendor_node", Some(json!({"keep": true}))).unwrap();
+    let bytes = document.encode().unwrap();
+    let mut glb = Glb::from_slice(&bytes).unwrap();
+    let mut scene_json: Value = serde_json::from_slice(&glb.json).unwrap();
+    scene_json["scenes"] = json!([{"nodes": []}, scene_json["scenes"][0].clone()]);
+    scene_json["scene"] = json!(1); // 活动主场景不要求默认场景恰好为 Scene0。
+    glb.json = Cow::Owned(serde_json::to_vec(&scene_json).unwrap());
+    let bytes = glb.to_vec().unwrap();
+    let document = GlbStructure::from_bytes(&bytes).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let hash = bytes_hash(&bytes);
+    draft.placement_glb_hash = Some(hash.clone());
+    draft.placements = read_scene_placements(&bytes, &relative).unwrap();
+    let external = bevy::tasks::block_on(feathrise_editor_animation_model::data::GlbExternalSnapshot::capture_async(
+        &path, Arc::new(bytes.clone()))).unwrap();
+    draft.source_glb_edits = SourceGlbEdits::for_scene(relative.clone(), hash.clone(), external);
+    assert!(source_path(root, &relative).is_err()); // 其他场景不能借普通源文件入口绕过保护。
+    let mesh = document.node(1).unwrap().mesh.unwrap();
+    let target = SourceGlbTarget { path: relative.clone(), world: Mat4::IDENTITY,
+        node: Some(SourceNodeAddress { scene: 1, index: 1, path: document.node_path_in_scene(1, 1).unwrap().into(),
+            mesh: Some(mesh as u32) }) };
+    let mut wrong_scene = target.clone();
+    wrong_scene.node.as_mut().unwrap().scene = 0;
+    assert!(read_mesh(root, &wrong_scene, &draft.source_glb_edits).is_err());
+    let (first_mesh, primitives, content_hash) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
+    let (positions, indices) = &primitives[0];
+    let mut moved = positions.clone();
+    moved[0] += Vec3::X;
+    let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
+        expected_indices: indices.clone().into(), positions: moved.clone().into(), local_linear: Mat3::IDENTITY,
+        affected: vec![0].into() }].into();
+    let (staged, _) = edit(root, &draft.source_glb_edits, target.clone(), SourceGlbOperation::MeshPositions {
+        expected_hash: content_hash, expected_mesh: first_mesh, edits,
+    }).unwrap().unwrap();
+    let (copied_mesh, staged_primitives, _) = read_mesh(root, &target, &staged).unwrap();
+    assert_ne!(copied_mesh, first_mesh); // 同一旧选择可读取已验证的写时复制结果。
+    assert_eq!(staged_primitives[0].0, moved);
+    draft.source_glb_edits = staged;
+    draft.placements.placements[0].translation = [3.0, 0.0, 0.0];
+    Arc::make_mut(&mut draft.placements.placements[0].editor).group = "建模".into();
+    Arc::make_mut(&mut draft.object_folders).insert("建模".into());
+    draft.motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    draft.motion.create("摆动").unwrap();
+
+    let source_batch = SourceGlbSave::prepare(root, &draft.source_glb_edits).unwrap();
+    assert!(source_batch.writes.is_empty()); // 主场景不能再产生第二个同路径写项。
+    assert_eq!(source_batch.paths, vec![relative.clone()]);
+    let mut writes = Vec::new();
+    let (changed, new_hash, motion, adopted) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    assert!(changed && new_hash.is_some() && motion.is_some());
+    assert_eq!(writes.len(), 1);
+    let adopted = adopted.expect("写时复制的 mesh 身份须交还场景草稿");
+    assert_ne!(adopted.placements[0].asset_target, draft.placements.placements[0].asset_target);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::write(&path, b"external replacement").unwrap();
+    assert!(commit_prepared_writes_checked(writes, |_, target|
+        verify_placement_glb_hash(&hash, &file_hash(target)?)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"external replacement");
+
+    std::fs::write(&path, &bytes).unwrap();
+    let mut writes = Vec::new();
+    let (_, new_hash, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    commit_prepared_writes_checked(writes, |_, target| verify_placement_glb_hash(&hash, &file_hash(target)?))
+        .unwrap_or_else(|error| panic!("主场景联合保存失败：{}", error.message()));
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(new_hash.unwrap(), bytes_hash(&saved));
+    assert_eq!(read_scene_placements(&saved, &relative).unwrap().placements, adopted.placements);
+    assert_eq!(crate::authoring::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
+    let saved_document = GlbStructure::from_bytes(&saved).unwrap();
+    assert_eq!(saved_document.primitive_geometry(1, 0).unwrap().0, moved);
+    let output = Glb::from_slice(&saved).unwrap();
+    let json: Value = serde_json::from_slice(&output.json).unwrap();
+    assert_eq!(json["nodes"][1]["extras"]["vendor_node"], json!({"keep": true}));
+    assert_eq!(json["nodes"][2]["mesh"], json!(0));
+}

@@ -49,7 +49,8 @@ impl GlbStructure {
 
         // 依赖检查、重新编号和编码准备发生在独立候选上。出错时两份草稿保持原状。
         let mut draft = destination.json.clone();
-        let mut binary = destination.binary.to_vec();
+        let mut output = destination.append_output()?;
+        let buffers = self.read_buffers()?;
         let mut ordered: Vec<_> = subtree.into_iter().collect();
         ordered.sort_unstable();
         let first_index = list(&draft, "nodes")?.len();
@@ -60,12 +61,13 @@ impl GlbStructure {
             .collect();
         let mut copier = Copier {
             source: &self.json,
-            binary: &self.binary,
+            buffers: &buffers,
             draft: &mut draft,
-            output: &mut binary,
+            output: &mut output.bytes,
             indices: HashMap::new(),
             extensions: BTreeSet::new(),
-            external_images: None,
+            external: &self.external,
+            external_root: None,
         };
         for node in ordered {
             let mut value = object_at(&self.json, "nodes", node)?.clone();
@@ -86,31 +88,24 @@ impl GlbStructure {
         }
         copier.copy_animations(list(&self.json, "animations")?, &node_indices, index, animation_offset)?;
         copier.publish_extensions()?;
-        if !binary.is_empty() {
-            if list(&draft, "buffers")?.is_empty() {
-                push(&mut draft, "buffers", json!({ "byteLength": binary.len() }));
-            } else {
-                draft["buffers"][0]["byteLength"] = json!(binary.len());
-            }
-        }
         let inserted = node_indices[&index];
         attach(&mut draft, parent, inserted);
+        destination.adopt_output(draft, output)?;
         // 源子树从可见层级脱离，保留原索引和未使用的标准资源，避免重新编号破坏其他引用。
         detach(&mut self.json, source_parent, index);
-        destination.json = draft;
-        destination.binary = binary.into();
         Ok(inserted)
     }
 }
 
 struct Copier<'a> {
     source: &'a Value,
-    binary: &'a Arc<[u8]>,
+    buffers: &'a [Arc<[u8]>],
     draft: &'a mut Value,
     output: &'a mut Vec<u8>,
     indices: HashMap<(&'static str, usize), usize>,
     extensions: BTreeSet<String>,
-    external_images: Option<(&'a std::path::Path, &'a std::path::Path)>,
+    external: &'a [crate::data::external::FrozenExternal],
+    external_root: Option<&'a std::path::Path>,
 }
 
 impl Copier<'_> {
@@ -130,13 +125,20 @@ impl Copier<'_> {
                 if let Some(uri) = value.get("uri").and_then(Value::as_str)
                     && !uri.starts_with("data:")
                 {
-                    let (root, source) = self.external_images.ok_or("跨 GLB 移动需要将所用贴图嵌入原 GLB")?;
-                    let (bytes, mime) = selection::read_image(root,source,uri)?;
+                    let (bytes, path) = crate::data::external::frozen_resource(self.external, uri)
+                        .map_err(|_| "跨 GLB 移动需要将所用贴图嵌入原 GLB，或提供冻结资源")?;
+                    if let Some(root) = self.external_root {
+                        let root = root.canonicalize().map_err(|error| format!("无法校验资产根：{error}"))?;
+                        if !path.starts_with(root) { return Err(format!("贴图超出当前工程资产根：{uri}")); }
+                    }
+                    let mime = value.get("mimeType").map(|mime| mime.as_str().filter(|mime| mime.starts_with("image/"))
+                        .ok_or("图片媒体类型无效")).transpose()?
+                        .or_else(|| crate::data::external::image_mime(uri, bytes)).ok_or("无法识别外部图片类型")?.to_owned();
                     let start = self.output.len().next_multiple_of(4);
                     let length = bytes.len();
                     start.checked_add(length).and_then(|s| u32::try_from(s).ok()).ok_or("图像超过 GLB 缓冲容量")?;
                     self.output.resize(start,0);
-                    self.output.extend_from_slice(&bytes);
+                    self.output.extend_from_slice(bytes);
                     let view = list(self.draft,"bufferViews")?.len();
                     push(self.draft,"bufferViews",json!({"buffer":0,"byteOffset":start,"byteLength":length}));
                     value.as_object_mut().ok_or("图像定义无效")?.remove("uri");
@@ -299,9 +301,7 @@ impl Copier<'_> {
     }
 
     fn copy_buffer_view(&mut self, view: &mut Value) -> Result<(), String> {
-        if index_field(view, "buffer")? != 0 {
-            return Err("跨 GLB 移动只支持内嵌二进制资源".into());
-        }
+        let buffer = index_field(view, "buffer")?;
         let offset = view
             .get("byteOffset")
             .map(index_value)
@@ -311,9 +311,9 @@ impl Copier<'_> {
         let end = offset
             .checked_add(length)
             .ok_or("GLB BufferView 大小溢出")?;
-        let declared = index_field(&self.source["buffers"][0], "byteLength")?;
+        let declared = index_field(object_at(self.source, "buffers", buffer)?, "byteLength")?;
         let bytes = self
-            .binary
+            .buffers.get(buffer).ok_or("GLB 缓冲尚未冻结")?
             .get(offset..end)
             .filter(|_| end <= declared)
             .ok_or("GLB BufferView 超出原缓冲范围")?;
@@ -335,6 +335,7 @@ impl Copier<'_> {
             .map_err(|_| "无法为跨 GLB 资源分配缓冲")?;
         self.output.resize(start, 0);
         self.output.extend_from_slice(bytes);
+        view["buffer"] = json!(0);
         view["byteOffset"] = json!(start);
         Ok(())
     }
@@ -451,7 +452,7 @@ impl Copier<'_> {
             object_at(self.source, "accessors", index_field(sampler, "input")?)?,
             "count",
         )?;
-        let mut values = read_accessor(self.source, std::slice::from_ref(self.binary), output, 3)?;
+        let mut values = read_accessor(self.source, self.buffers, output, 3)?;
         if count.checked_mul(stride) != Some(values.len()) {
             return Err("关键帧时间与平移输出数量不一致".into());
         }

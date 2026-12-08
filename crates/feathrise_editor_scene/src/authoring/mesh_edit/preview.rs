@@ -2,7 +2,7 @@
 
 use super::{
     resources::MeshEditState,
-    types::{EditTarget, HiddenRoot},
+    types::{SceneTarget, HiddenRoot},
 };
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand,
@@ -67,7 +67,7 @@ impl EditWorld<'_, '_> {
         record: &ScenePlacementRecord,
         mesh: Option<Mesh>,
     ) -> Result<(), String> {
-        let target = state.target.as_ref().ok_or("编辑目标失效")?;
+        let target = state.target.as_ref().and_then(|target| target.scene()).ok_or("场景编辑目标失效")?;
         let bounds = session
             .draft
             .as_ref()
@@ -207,16 +207,16 @@ impl EditWorld<'_, '_> {
 
     pub fn restore(&mut self, state: &mut MeshEditState, session: &EditorAuthoringSession) {
         if let Some(preview) = state.embedded_preview.take() {
-            state.embedded_committed = state.target.as_ref().is_some_and(|target| session.revision != target.author_revision)
+            state.embedded_committed = state.target.as_ref().and_then(|target| target.scene()).is_some_and(|target| session.revision != target.author_revision)
                 && session.draft.as_ref().filter(|draft| Some(&draft.scene_id) == state.embedded_scene.as_ref())
-                .and_then(|draft| state.target.as_ref().and_then(|target| draft.placements.placements.get(target.index)))
+                .and_then(|draft| state.target.as_ref().and_then(|target| target.scene()).and_then(|target| draft.placements.placements.get(target.index)))
                 .is_some_and(|record| record.id == preview.placement_id && record.asset_target == preview.target);
             state.embedded_revision = state.embedded_revision.wrapping_add(1);
         }
         if let Some(ghost) = state.ghost {
             self.commands.entity(ghost).try_insert(Visibility::Hidden);
         }
-        let current = state.target.as_ref().filter(|target|
+        let current = state.target.as_ref().and_then(|target| target.scene()).filter(|target|
             session.draft.as_ref().is_some_and(|draft| draft.scene_id == target.scene_id))
             .map(|target| (&target.scene_id, target.index, &target.record.id));
         // 删除可能已撤走记录；保留精确目标给执行时的删除票据转交基线，普通恢复仍逐项重验可见记录。
@@ -239,7 +239,7 @@ impl EditWorld<'_, '_> {
 
     pub(super) fn commit(
         &mut self,
-        target: &EditTarget,
+        target: &SceneTarget,
         after: &ScenePlacementRecord,
         session: &mut EditorAuthoringSession,
         editor: &mut SceneEditorState,

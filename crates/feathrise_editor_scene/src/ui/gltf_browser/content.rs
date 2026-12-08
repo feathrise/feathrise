@@ -76,6 +76,7 @@ pub(crate) struct Index {
     node_rows: Vec<usize>,
     mesh_rows: HashMap<usize, usize>,
     scene_zero: Range<usize>,
+    default_scene: usize,
     scenes: Range<usize>,
     default_folds: Vec<usize>,
     compact_branches: Vec<bool>,
@@ -142,11 +143,32 @@ impl Index {
         }
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
-        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, scenes, default_folds, compact_branches,
+        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
             long_names, scene_metadata_node: None, details: Default::default() })
     }
 
     pub(crate) fn scene_zero(&self) -> Range<usize> { self.scene_zero.clone() }
+    pub(crate) fn default_scene(&self) -> usize { self.default_scene }
+
+    /// 主场景按源文件的默认场景装载；普通 GLB 引用仍显式采用 Scene0。
+    pub(super) fn use_default_scene(&mut self) -> Result<(), String> {
+        if self.scenes.is_empty() { return Ok(()); }
+        let root = self.scenes.clone().find(|&raw| {
+            let row = &self.rows[raw];
+            row.kind == Kind::Scene && row.index == self.default_scene
+        }).ok_or("主场景的默认场景索引无效")?;
+        self.scene_zero = root..self.ends[root];
+        for raw in self.scene_zero.clone() {
+            let row = &self.rows[raw];
+            if matches!(row.kind, Kind::Node | Kind::Joint) { self.node_rows[row.index] = raw; }
+            if matches!(row.kind, Kind::Mesh(_)) && !self.mesh_rows.get(&row.index)
+                .is_some_and(|&current| self.scene_zero.contains(&current))
+            {
+                self.mesh_rows.insert(row.index, raw); // 默认场景中同网格多次出现时仍定位首个实例。
+            }
+        }
+        Ok(())
+    }
     /// 场景树统一显示 Scene0 的根节点和公共资源，省略场景容器与其他场景。
     pub(crate) fn tree_depth(&self, raw: usize) -> Option<usize> {
         let row = self.get(raw)?;
@@ -241,6 +263,24 @@ impl Index {
     }
     pub(crate) fn parent(&self, raw: usize) -> Option<usize> {
         self.parents.get(raw).copied().filter(|&parent| parent != usize::MAX)
+    }
+    /// 与 GLB 事务使用同一回退名称；沿已有父索引倒序核对，不复制任意祖先路径。
+    pub(crate) fn node_path_matches(&self, raw: usize, path: &[String]) -> bool {
+        let mut remaining = path.len();
+        let mut cursor = Some(raw);
+        while let Some(current) = cursor {
+            let Some(row) = self.get(current) else { return false; };
+            if matches!(row.kind, Kind::Node | Kind::Joint) {
+                let Some(next) = remaining.checked_sub(1) else { return false; };
+                remaining = next;
+                let name = self.node_info(row.index).and_then(|info| info.name.as_deref())
+                    .filter(|name| !name.is_empty());
+                if name.map_or_else(|| path[remaining] != format!("GltfNode{}", row.index),
+                    |name| path[remaining] != name) { return false; }
+            }
+            cursor = self.parent(current);
+        }
+        remaining == 0
     }
     pub(crate) fn subtree_end(&self, raw: usize) -> Option<usize> { self.ends.get(raw).copied() }
     pub(crate) fn has_children(&self, raw: usize) -> bool { self.subtree_end(raw).is_some_and(|end| end > raw + 1) }
@@ -907,6 +947,7 @@ impl Build<'_> {
         }
         let mut index = Index::new(self.rows, self.cancel)?;
         index.scene_metadata_node = scene_metadata_node;
+        index.default_scene = self.document.scene.unwrap_or(0);
         // 名称和层级已经在目录里，属性快照只保留单击需要的元数据，不保留源 JSON、模型或图像。
         index.details = properties::Details {
             clips, draft_clips: draft.is_some(),
@@ -1006,6 +1047,19 @@ mod tests {
         assert_eq!(tree.scene_mesh_row(1), Some(5));
         assert_eq!(tree.scene_mesh_row(2), None);
         assert_eq!(tree.mesh_row(0), Some(2)); // 独立图元没有所属节点，定位到首个对应网格。
+    }
+
+    #[test]
+    fn scene_index_default_scene_selects_first_occurrence_of_shared_mesh() {
+        let mut index = decode(br#"{
+            "scene":1,"scenes":[{"nodes":[0]},{"nodes":[1,2]}],
+            "nodes":[{"mesh":0},{"mesh":0},{"mesh":0}],
+            "meshes":[{"primitives":[{}]}]
+        }"#, &AtomicBool::new(false)).unwrap();
+        index.use_default_scene().unwrap();
+        let first = index.scene_mesh_row(1).unwrap();
+        assert_ne!(index.scene_mesh_row(2), Some(first));
+        assert_eq!(index.mesh_row(0), Some(first));
     }
 
     #[test]

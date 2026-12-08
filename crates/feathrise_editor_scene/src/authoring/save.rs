@@ -54,6 +54,7 @@ mod portal_handoff; // 传送图立即发布并在正式新Ready修订前保留�
 mod preflight; // 首次文件写入前完成水网、路径、R8与运行时网格预算的纯预检。
 mod publish; // 保存完成后的小型JSON快照通过唯一Asset句柄立即交还正式热更新链路。
 mod rollback; // 失败事务只为确实受影响的正式水输入建立旧版本缓存恢复门。
+mod scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
 mod start; // 保存请求门与单一IO任务启动独立于完成采用路径。
 mod surface_publish; // 地表定义与权重只按后台真实变化证据定向发布。
 pub(crate) mod transaction; // 场景与全局派生目录共享跨文件stage、原子发布和失败逆序回滚。
@@ -189,10 +190,12 @@ pub(crate) fn poll_draft_save(
             let source_glb_reload_paths = success.source_glb_reload_paths;
             let glb_deletions = success.glb_deletions;
             let placements_changed = success.placements_changed; // 只有本批语义内容不同才允许正式发布。
+            let mut adopted_placements = success.adopted_placements;
             let surface_definition_changed = success.surface_definition_changed; // 只有JSON真正进入事务才发布正式定义。
             let surface_weights_changed = success.surface_weights_changed; // 只有RGBA/KTX2真正进入事务才重载权重纹理。
             let surface_handoff_changes = success.active_terrain_surface_changes.unwrap_or((surface_definition_changed, surface_weights_changed)); // 独立网格按自己写盘的回执建门，不能借空容器的false提前归还文件。
             let placement_glb_hash = success.placement_glb_hash;
+            let placement_glb_saved = placement_glb_hash.is_some();
             let scene_id = success.scene_id; // 保存身份在下方所有显式reload与交接门中保持一致。
             let mut catalog_registration_changed = false; // 清脏前冻结是否需要显式刷新全局目录。
             let mut water_catalog_registration_required = false; // 当前水交接失败时必须恢复首次water_path登记责任。
@@ -219,11 +222,9 @@ pub(crate) fn poll_draft_save(
                         retirement.push(finished);
                     }
                 }
-                if !source_glb_reload_paths.is_empty() {
-                    let saved = std::mem::take(&mut draft.source_glb_edits);
-                    if let Some(retirement) = authoring_retirement.as_deref_mut() {
-                        retirement.push(saved);
-                    }
+                if let Some(adopted) = adopted_placements.take() {
+                    let old = std::mem::replace(&mut draft.placements, adopted);
+                    if let Some(retirement) = authoring_retirement.as_deref_mut() { retirement.push(old); }
                 }
                 let root_water = super::terrain_documents::root_water::source(draft);
                 catalog_registration_changed = (draft.domain.as_ref().is_some_and(|domain| domain.registration_required())
@@ -245,6 +246,13 @@ pub(crate) fn poll_draft_save(
                 manifest_snapshot = Some(draft.manifest.clone()); // 清理环境脏位前冻结本次成功保存的完整正式值。
                 if let Some(hash) = placement_glb_hash {
                     draft.placement_glb_hash = Some(hash); // 只采用本次事务确认落盘的精确版本。
+                }
+                if !source_glb_reload_paths.is_empty() || placement_glb_saved {
+                    // 保存清空历史后，以落盘版本重新授权同一个主场景来源。
+                    let next = draft.placement_glb_hash.as_ref().map_or_else(Default::default, |hash|
+                        draft.source_glb_edits.rebase_scene(&draft.placements_path(), hash));
+                    let saved = std::mem::replace(&mut draft.source_glb_edits, next);
+                    if let Some(retirement) = authoring_retirement.as_deref_mut() { retirement.push(saved); }
                 }
                 placements_asset_path = Some(draft.placements_path());
                 portals_asset_path = Some(format!(
@@ -637,6 +645,7 @@ pub(crate) fn poll_draft_save(
             let scene_id = success.scene_id; // 旧作者修订已经落盘，但不得发布成当前会话正式完成证据。
             if let Some(retirement) = authoring_retirement.as_deref_mut() {
                 retirement.push(success.placements_snapshot);
+                if let Some(adopted) = success.adopted_placements { retirement.push(adopted); }
             }
             session.saving = false; // 旧修订已落盘但当前草稿仍标脏，可继续下一次保存。
             editor.cancel_close_request(format!(

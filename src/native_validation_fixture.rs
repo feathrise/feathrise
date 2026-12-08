@@ -75,6 +75,7 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         write_scene_tree_water(&staging)?;
         match super::scene_tree_validation_mode().as_deref() {
             Some("environment") => write_environment_skies(&staging)?,
+            Some("main-mesh") => write_main_mesh_fixture(&staging)?,
             Some("air-wall") => {
                 // 中性样例可能自带外框。从本轮独占夹具的空列表开始验证两种新建墙形。
                 let path = staging.join(SAMPLE_FOLDER).join(feathrise_scene_content::SCENE_BOUNDARIES_FILE_NAME);
@@ -141,6 +142,47 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         return Err(format!("中性夹具发布失败：{error}；原空骨架恢复结果：{restored:?}；备份位置：{}", backup.display()));
     }
     Ok(())
+}
+
+/// 在本轮独占场景中添加真实原生网格，并让默认场景不等于 Scene0。
+fn write_main_mesh_fixture(assets: &Path) -> Result<(), String> {
+    use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, read_scene_placements, write_scene_placements_glb};
+
+    let path = assets.join(MODEL_SURFACE_SOURCE);
+    let original = read_small(&path)?;
+    let mut placements = read_scene_placements(&original, MODEL_SURFACE_SOURCE)?;
+    let record: ScenePlacementRecord = serde_json::from_value(json!({
+        "id":"scene-tree-main-native-mesh",
+        "asset_target":{"kind":"cuboid","size_mm":[2000,2000,2000],
+            "color_srgb":[140,150,160],"roughness_milli":600,"collision":false},
+        "translation":[8.0,2.0,7.0],"yaw_degrees":0.0,"scale":[1.0,1.0,1.0],
+        "editor":{"name":"主场景原生建模验收"}
+    })).map_err(|error| error.to_string())?;
+    let mut witness = record.clone();
+    witness.id = "scene-tree-main-mesh-witness".into();
+    witness.translation = [13.0, 2.0, 7.0];
+    std::sync::Arc::make_mut(&mut witness.editor).name = "共享网格未编辑对象".into();
+    placements.placements.extend([record, witness]); // 两个对象先共享几何，核验编辑不会污染作者配方。
+    let encoded = write_scene_placements_glb(&placements, MODEL_SURFACE_SOURCE, Some(&original))?;
+    let mut glb = bevy::gltf::gltf::Glb::from_slice(&encoded).map_err(|error| error.to_string())?;
+    let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
+    let nodes = document["nodes"].as_array_mut().ok_or("夹具缺少主场景节点")?;
+    let node = nodes.iter_mut().find(|node| node["extras"]["feathrise_id"] == "scene-tree-main-native-mesh")
+        .ok_or("夹具缺少原生网格节点")?;
+    let extras = node["extras"].as_object_mut().ok_or("夹具节点缺少属性")?;
+    extras.remove("feathrise_builtin");
+    extras.remove("feathrise_builtin_mesh"); // 同一真实网格不再使用场景专有几何配方。
+    let default = document["scenes"][0].clone();
+    document["scenes"] = json!([{"nodes":[]}, default]);
+    document["scene"] = json!(1);
+    glb.json = std::borrow::Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
+    let bytes = glb.to_vec().map_err(|error| error.to_string())?;
+    let loaded = read_scene_placements(&bytes, MODEL_SURFACE_SOURCE)?;
+    if !loaded.placements.iter().any(|record| record.id == "scene-tree-main-native-mesh"
+        && record.asset_path == MODEL_SURFACE_SOURCE
+        && matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { primitive: 0, .. }))
+    { return Err("主场景原生网格夹具身份无效".into()); }
+    fs::write(path, bytes).map_err(|error| error.to_string())
 }
 
 /// 只用于已确认归属的空资产根。场景种子还需要探针模型和派生地表纹理才能完整打开。

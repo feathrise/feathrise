@@ -2,21 +2,19 @@
 
 use super::{
     AssetPreviewState, AssetPreviewWorkspace, DocumentState, gltf_tree::{self, TreeState}, morph_author,
-    types::{AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
+    types::{AssetPreviewContent, AssetPreviewModelTarget, AssetPreviewPhase},
 };
 use crate::{
     SceneEditorSystemSet,
-    components::SceneEditorOrientationAxisRoot,
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         vegetation_preset_editor::VegetationPresetEditorState,
     },
-    viewport::{components::ViewportHost, placement_move::MoveCamera, shading},
+    viewport::{components::ViewportHost, context::ViewportPointer},
 };
-use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
-use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
-use feathrise_editor_ui::UiInteraction;
+use bevy::{ecs::system::SystemParam, prelude::*};
+use feathrise_editor_animation_model::surface::SurfaceIdentity;
 
 /// 真实网格点击的最新结果，同一个网格连续点击也推进序号。
 #[derive(Resource, Default)]
@@ -34,34 +32,17 @@ pub(super) enum MeshTarget {
 }
 
 #[derive(SystemParam)]
-struct ViewportPointer<'w, 's> {
-    canvases: Query<'w, 's, (&'static ComputedNode, &'static RelativeCursorPosition, &'static UiInteraction), With<AssetPreviewCanvas>>,
-    cameras: Query<'w, 's, (&'static Projection, &'static GlobalTransform), With<AssetPreviewCamera>>,
-    axis: Query<'w, 's, (&'static Node, &'static RelativeCursorPosition, &'static ViewportHost), With<SceneEditorOrientationAxisRoot>>,
-    shading: shading::Pointer<'w, 's>,
-    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-}
-
-impl ViewportPointer<'_, '_> {
-    fn ray(&self) -> Option<Ray3d> {
-        if !self.window.single().is_ok_and(|window| window.focused) || self.shading.cursor_over()
-            || self.axis.iter().any(|(node, cursor, host)| *host == ViewportHost::Asset
-                && node.display != Display::None && cursor.cursor_over())
-        {
-            return None;
-        }
-        let (canvas, cursor, interaction) = self.canvases.single().ok()?;
-        if *interaction == UiInteraction::None || !cursor.cursor_over() { return None; }
-        let (projection, transform) = self.cameras.single().ok()?;
-        MoveCamera::from_projection(projection, transform, canvas.size(), canvas.inverse_scale_factor())?
-            .ray(cursor.normalized?)
-    }
+struct SelectionInputGate<'w> {
+    mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
+    movement: Option<Res<'w, crate::viewport::placement_move::PlacementMoveState>>,
 }
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<AssetViewportTreeSelection>().add_systems(Update, input
         .after(super::opening::open)
         .after(morph_author::input)
+        .after(crate::authoring::mesh_edit::MeshEditInput)
+        .after(crate::viewport::placement_move::handle_placement_move)
         .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
         .in_set(SceneEditorSystemSet::Input));
 }
@@ -77,15 +58,18 @@ fn input(
     workspace: Res<VegetationPresetEditorState>,
     tree: Res<TreeState>,
     pointer: ViewportPointer,
-    meshes: Query<(&ChildOf, Option<&EmbeddedPrimitive>), With<Mesh3d>>,
-    nodes: Query<(&EmbeddedNodeIndex, &GlobalTransform)>,
+    identities: SurfaceIdentity,
+    nodes: Query<&GlobalTransform>,
     mut rays: MeshRayCast,
     mut selection: ResMut<AssetViewportTreeSelection>,
     mut morph: ResMut<morph_author::Tool>,
+    gate: SelectionInputGate,
 ) {
     if !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right) || mouse.pressed(MouseButton::Middle)
         || !editor.open || editor.close_requested || editor.new_scene_dialog_open || editor.suppress_world_pick_this_frame
+        || gate.mesh_edit.as_deref().is_some_and(|state| state.active())
+        || gate.movement.as_deref().is_some_and(|movement| movement.owns_mouse())
         || (!morph.active() && (!sidebar.scene_tree.follow_selection || !sidebar.scene_tree_visible()))
         || matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging) || guard.blocked()
         || !preview.render_visible
@@ -95,13 +79,12 @@ fn input(
         return; // 蒙皮、绑骨和其他已占用工具优先，稳定帧无需几何拾取。
     }
     let (Some(ray), Some(model), Some(path)) =
-        (pointer.ray(), preview.model.as_ref(), preview.selected_path.as_deref()) else { return; };
+        (pointer.ray(ViewportHost::Asset), preview.model.as_ref(), preview.selected_path.as_deref()) else { return; };
     let hit_target = |entity| match model.target {
         AssetPreviewModelTarget::Scene0 => {
-            let parent = meshes.get(entity).ok()?.0.parent();
-            let (indexed, _) = nodes.get(parent).ok()?;
-            let node = indexed.0;
-            (model.scene_nodes.get(&node)?.entity == parent).then_some(MeshTarget::SceneNode(node))
+            let identity = identities.resolve(entity)?;
+            (model.scene_nodes.get(&identity.node_index)?.entity == identity.node)
+                .then_some(MeshTarget::SceneNode(identity.node_index))
         }
         AssetPreviewModelTarget::Primitive(target) =>
             (model.primitive_root == Some(entity)).then_some(MeshTarget::Primitive(target.mesh)),
@@ -113,9 +96,9 @@ fn input(
     if morph.active() {
         // 保持同一条射线和遮挡规则。先命中其他图元时不允许穿透选择当前图元。
         morph.pick(hit.and_then(|(entity, hit)| {
-            let (parent, primitive) = meshes.get(*entity).ok()?;
-            let (node, matrix) = nodes.get(parent.parent()).ok()?;
-            Some((node.0, primitive?.index, matrix, hit))
+            let identity = identities.resolve(*entity)?;
+            let matrix = nodes.get(identity.node).ok()?;
+            Some((identity.node_index, identity.index, matrix, hit))
         }));
         return;
     }

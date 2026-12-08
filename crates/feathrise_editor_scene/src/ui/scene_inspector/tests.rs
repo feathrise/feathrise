@@ -92,7 +92,9 @@ fn page_with_placements(placements: Vec<ScenePlacementRecord>) -> (App, Entity) 
         draft: Some(draft),
         ..default()
     });
-    app.add_systems(Startup, (crate::ui::sidebars::scene_page.spawn(), crate::ui::sidebars::scene_tree_page.spawn()));
+    let weights = feathrise_editor_weights::scenes();
+    app.world_mut().spawn_scene(crate::ui::sidebars::scene_page(&weights)).unwrap();
+    app.add_systems(Startup, crate::ui::sidebars::scene_tree_page.spawn());
     app.add_systems(
         Update,
         (

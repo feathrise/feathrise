@@ -61,13 +61,14 @@ pub(super) fn drawn(world: &World, root: Entity, original: bool) -> bool {
         return false;
     };
     draw.parts.iter().any(|part| {
-        let Some(draft) = session.drafts[part.surface].shaded.as_ref() else {
-            return false;
-        };
         let Some(actual) = world.get::<Mesh3d>(part.entity) else {
             return false;
         };
-        let expected = if original { &part.original_mesh } else { draft };
+        let expected = if original {
+            draw.baseline.get(&part.surface).unwrap_or(&part.original_mesh)
+        } else {
+            session.drafts[part.surface].shaded.as_ref().unwrap_or(&part.original_mesh)
+        };
         if &actual.0 != expected {
             return false;
         }
@@ -95,9 +96,33 @@ struct Part {
     current_material: Option<Handle<StandardMaterial>>,
 }
 
+fn restore_part(world: &mut World, part: Part) {
+    let Ok(mut entity) = world.get_entity_mut(part.entity) else { return; };
+    // 其他编辑器可能已在命令排队后换代；只撤回仍由权重预览持有的句柄。
+    if part.current_mesh != part.original_mesh
+        && entity.get::<Mesh3d>().is_some_and(|mesh| mesh.0 == part.current_mesh)
+    {
+        entity.insert(Mesh3d(part.original_mesh));
+    }
+    if part.current_material != part.original_material
+        && entity.get::<MeshMaterial3d<StandardMaterial>>().map(|material| &material.0)
+            == part.current_material.as_ref()
+    {
+        if let Some(material) = part.original_material {
+            entity.insert(MeshMaterial3d(material));
+        } else {
+            entity.remove::<MeshMaterial3d<StandardMaterial>>();
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub(super) struct WeightPreview {
     key: Option<Key>,
+    source_gltf: Option<Handle<Gltf>>,
+    baseline_key: Option<Key>,
+    baseline_revision: u64,
+    baseline: HashMap<usize, Handle<Mesh>>,
     roots: [Option<Entity>; 3],
     ready_revision: u64,
     scanned_ready: u64,
@@ -114,22 +139,7 @@ pub(super) struct WeightPreview {
 impl WeightPreview {
     fn restore(&mut self, commands: &mut Commands) {
         for part in self.parts.drain(..) {
-            if part.current_mesh != part.original_mesh {
-                commands
-                    .entity(part.entity)
-                    .try_insert(Mesh3d(part.original_mesh));
-            }
-            if part.current_material != part.original_material {
-                if let Some(material) = part.original_material {
-                    commands
-                        .entity(part.entity)
-                        .try_insert(MeshMaterial3d(material));
-                } else {
-                    commands
-                        .entity(part.entity)
-                        .try_remove::<MeshMaterial3d<StandardMaterial>>();
-                }
-            }
+            commands.queue(move |world: &mut World| restore_part(world, part));
         }
         self.stack.clear();
         self.pose_parts.clear();
@@ -176,7 +186,7 @@ pub(super) fn ready(
     else {
         return;
     };
-    if target.preview.scene_root() == Some(event.entity)
+    if session.root() == event.entity
         || binding.as_ref().is_some_and(|binding| {
             binding
                 .weight_roots(&session.key.path)
@@ -208,25 +218,38 @@ pub(super) fn update(
     let session = state
         .session
         .as_ref()
-        .filter(|session| target.matches(&session.key) && !session.stale);
+        .filter(|session| target.matches(&session.key) && target.projection_ready(session) && !session.stale
+            && !target.source_conflict(animation.as_deref(), session));
     let Some(session) = session else {
         if draw.key.take().is_some() {
             draw.restore(&mut commands);
             draw.sources.clear();
             draw.source_cursor = 0;
+            draw.source_gltf = None;
             draw.roots = [None; 3];
+        }
+        if state.session.is_none() {
+            draw.baseline.clear();
+            draw.baseline_key = None;
         }
         return;
     };
-    let model = target.preview.scene_root();
+    if draw.baseline_key.as_ref() != Some(&session.key) || draw.baseline_revision != state.baseline_revision {
+        draw.baseline.clear();
+        draw.baseline_key = Some(session.key.clone());
+        draw.baseline_revision = state.baseline_revision;
+    }
+    let model = Some(session.root());
     let [first, second] = binding
         .as_ref()
+        .filter(|binding| session.asset_source().is_some_and(|(source, _)| target.pose_projection_ready(source, binding)))
         .map_or([None; 2], |binding| binding.weight_roots(&session.key.path));
     let roots = [model, first, second];
-    let changed_source = draw.key.as_ref() != Some(&session.key);
+    let changed_source = draw.key.as_ref() != Some(&session.key) || draw.source_gltf.as_ref() != Some(&session.gltf);
     if changed_source || draw.roots != roots || draw.scanned_ready != draw.ready_revision {
         draw.restore(&mut commands);
         draw.key = Some(session.key.clone());
+        draw.source_gltf = Some(session.gltf.clone());
         draw.roots = roots;
         draw.scanned_ready = draw.ready_revision;
         draw.stack
@@ -261,6 +284,9 @@ pub(super) fn update(
             let Some(primitive) = mesh.primitives.get(primitive) else {
                 return;
             };
+            if let Geometry::Skin(surface) = geometry {
+                draw.baseline.entry(surface).or_insert_with(|| primitive.mesh.clone());
+            }
             draw.sources.insert(primitive.mesh.id(), geometry);
             draw.source_cursor += 1;
         }
@@ -270,12 +296,13 @@ pub(super) fn update(
     }
     // 同源内嵌动作暂停时，热力网格可沿用实际可见容器的 SkinnedMesh 与当前关节。
     // 顶点拾取和画笔仍从原静置姿势进入。
-    let embedded_heat = animation.as_ref().is_some_and(|animation|
+    let embedded_heat = session.asset_source().is_some() && animation.as_ref().is_some_and(|animation|
         animation.embedded_motion && !animation.playing);
     let heat = sidebar.right == EditorRightSidebarTab::Weights
         && session.heat
         && !session.original
-        && (embedded_heat || animation.as_ref().is_none_or(|animation| !animation.weight_motion_active()));
+        && (embedded_heat || session.asset_source().is_none()
+            || animation.as_ref().is_none_or(|animation| !animation.weight_motion_active()));
     if heat && draw.heat_material.is_none() {
         let Some(materials) = materials.as_deref_mut() else {
             return;
@@ -332,6 +359,8 @@ pub(super) fn update(
     let heat_material = draw.heat_material.clone();
     let skin = session.doc.surface(session.surface).skin.index;
     let heatmap = session.heatmap.as_ref().filter(|map| heat && map.skin == skin);
+    let draw = &mut *draw;
+    let baseline = &draw.baseline;
     for part in &mut draw.parts {
         // 共用蒙皮的图元随可见姿态一起着色，普通工程动作使用各自的草稿权重。
         let heat_mesh = heatmap.filter(|_| Some(part.root) == model || embedded_heat)
@@ -339,7 +368,11 @@ pub(super) fn update(
         let draft = (!session.original)
             .then(|| session.drafts[part.surface].shaded.as_ref())
             .flatten();
-        let mesh = heat_mesh.or(draft).unwrap_or(&part.original_mesh);
+        let mesh = if session.original {
+            baseline.get(&part.surface).unwrap_or(&part.original_mesh)
+        } else {
+            heat_mesh.or(draft).unwrap_or(&part.original_mesh)
+        };
         let material = if heat_mesh.is_some() {
             heat_material.as_ref()
         } else {
@@ -365,4 +398,44 @@ pub(super) fn update(
         }
     }
     draw.applied = Some(revision);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{ecs::world::CommandQueue, mesh::PrimitiveTopology};
+
+    #[test]
+    fn restoring_weights_only_replaces_still_owned_meshes_and_materials() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mesh = || Mesh::new(PrimitiveTopology::TriangleList, default());
+        let original = meshes.add(mesh());
+        let edited = meshes.add(mesh());
+        let newer = meshes.add(mesh());
+        let mut materials = Assets::<StandardMaterial>::default();
+        let original_material = materials.add(StandardMaterial::default());
+        let heat = materials.add(StandardMaterial::default());
+        let newer_material = materials.add(StandardMaterial::default());
+        let owned = world.spawn((Mesh3d(edited.clone()), MeshMaterial3d(heat.clone()))).id();
+        let replaced = world.spawn((Mesh3d(edited.clone()), MeshMaterial3d(heat.clone()))).id();
+        let removed = world.spawn((Mesh3d(edited.clone()), MeshMaterial3d(heat.clone()))).id();
+        let mut draw = WeightPreview::default();
+        for entity in [owned, replaced, removed] {
+            draw.parts.push(Part { entity, root: entity, surface: 0, original_mesh: original.clone(),
+                original_material: Some(original_material.clone()), current_mesh: edited.clone(),
+                current_material: Some(heat.clone()) });
+        }
+        let mut queue = CommandQueue::default();
+        draw.restore(&mut Commands::new(&mut queue, &world));
+        // 验证实际延迟命令：入队后其他系统可以替换或删除实体。
+        world.entity_mut(replaced).insert((Mesh3d(newer.clone()), MeshMaterial3d(newer_material.clone())));
+        world.despawn(removed);
+        queue.apply(&mut world);
+        assert_eq!(world.get::<Mesh3d>(owned).unwrap().0, original);
+        assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(owned).unwrap().0, original_material);
+        assert_eq!(world.get::<Mesh3d>(replaced).unwrap().0, newer);
+        assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(replaced).unwrap().0, newer_material);
+        assert!(world.get_entity(removed).is_err());
+    }
 }

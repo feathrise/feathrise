@@ -1,20 +1,18 @@
 //! 以同一预览相机投影关节点，在按下时冻结视平面，旋转视角后可修正深度。
 
-use bevy::{camera::Projection, prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_ui::UiInteraction;
+use bevy::prelude::*;
 
 use feathrise_editor_glb_model::rigging::Landmarks;
 
 use super::{
-    super::{AssetPreviewNavigation, types::{AssetPreviewCamera, AssetPreviewCanvas}},
+    super::AssetPreviewNavigation,
     context::Context,
     resources::RiggingState,
     types::*,
 };
 use crate::{
-    components::SceneEditorOrientationAxisRoot,
     ui::theme as colors,
-    viewport::{components::ViewportHost, placement_move::MoveCamera, shading},
+    viewport::{components::ViewportHost, context::ViewportPointer, placement_move::MoveCamera},
 };
 
 fn plane_point(camera: MoveCamera, cursor: Vec2, anchor: Vec3, normal: Dir3) -> Option<Vec3> {
@@ -54,13 +52,7 @@ pub(super) fn input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     navigation: Res<AssetPreviewNavigation>,
-    canvas: Query<
-        (&ComputedNode, &RelativeCursorPosition, &UiInteraction),
-        With<AssetPreviewCanvas>,
-    >,
-    camera: Query<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>,
-    axes: Query<(&Node, &RelativeCursorPosition, &ViewportHost), With<SceneEditorOrientationAxisRoot>>,
-    shading: shading::Pointer,
+    pointer: ViewportPointer,
 ) {
     if state.mouse_owned {
         state.mouse_owned = false;
@@ -73,7 +65,7 @@ pub(super) fn input(
             .session
             .as_ref()
             .is_some_and(|session| source.is_some_and(|source| session.matches(source)));
-    let canvas = canvas.single().ok();
+    let canvas = pointer.frame(ViewportHost::Asset);
 
     if state.drag.is_some() {
         let drag = state.drag.take().expect("已核对关节点拖动存在");
@@ -92,12 +84,12 @@ pub(super) fn input(
         else {
             return;
         };
-        if escape || !enabled || canvas.is_none_or(|(node, _, _)| node.size() != drag.camera.size) {
+        if escape || !enabled || canvas.is_none_or(|frame| frame.camera.size != drag.camera.size) {
             edit_markers(&mut draft.points, &drag, drag.before);
             return;
         }
-        if let Some((_, cursor, _)) = canvas
-            && let Some(cursor) = cursor.normalized
+        if let Some(frame) = canvas
+            && let Some(cursor) = frame.cursor
             && let Some(position) = plane_point(drag.camera, cursor, drag.before, drag.normal)
         {
             let mut wanted = drag.before + (position - drag.start);
@@ -125,9 +117,7 @@ pub(super) fn input(
     }
 
     if !enabled
-        || axes.iter().any(|(node, cursor, host)| *host == ViewportHost::Asset
-            && node.display != Display::None && cursor.cursor_over())
-        || shading.cursor_over()
+        || !pointer.accepts(ViewportHost::Asset)
         || context
             .mouse_guard
             .as_ref()
@@ -139,23 +129,14 @@ pub(super) fn input(
     {
         return;
     }
-    let Some((node, cursor, interaction)) = canvas else {
+    let Some(frame) = canvas else {
         return;
     };
-    if !cursor.cursor_over() || *interaction == UiInteraction::None {
+    if !frame.hovered {
         return;
     }
-    let (Some(cursor), Ok((projection, transform))) = (cursor.normalized, camera.single()) else {
-        return;
-    };
-    let Some(camera) = MoveCamera::from_projection(
-        projection,
-        transform,
-        node.size(),
-        node.inverse_scale_factor(),
-    ) else {
-        return;
-    };
+    let Some(cursor) = frame.cursor else { return };
+    let camera = frame.camera;
     let Some(draft) = state
         .session
         .as_ref()
@@ -200,7 +181,7 @@ pub(super) fn input(
     state.mouse_owned = true;
     if mouse.pressed(MouseButton::Left) {
         // 中央和侧栏是同一模型画布，拖动都读取当前画布工具栏的吸附设置。
-        let (_, rotation, _) = transform.to_scale_rotation_translation();
+        let (_, rotation, _) = frame.transform.to_scale_rotation_translation();
         let (horizontal, vertical) = if center.direction.y.abs() > 0.999_999 {
             (Vec3::X, Vec3::Z) // 顶视和水平世界网格使用同一组轴。
         } else {
@@ -229,10 +210,10 @@ pub(super) fn input(
 pub(super) fn present(
     context: Context,
     state: Res<RiggingState>,
-    canvas: Query<&ComputedNode, With<AssetPreviewCanvas>>,
-    camera: Query<(&Projection, &Transform), With<AssetPreviewCamera>>,
-    mut dots: Query<(&RigLandmarkDot, &mut Node, &mut BackgroundColor)>,
+    mut views: ParamSet<(ViewportPointer, Query<(&RigLandmarkDot, &mut Node, &mut BackgroundColor)>)>,
 ) {
+    // 先读取公共视口，再写标记布局；两者都访问 Node，必须依次借用。
+    let camera = views.p0().current_frame(ViewportHost::Asset).map(|frame| frame.camera);
     let view = (|| {
         let source = context.candidate()?;
         let session = state
@@ -240,19 +221,9 @@ pub(super) fn present(
             .as_ref()
             .filter(|session| state.panel_open && session.matches(source))?;
         let draft = session.draft.as_ref()?;
-        let node = canvas.single().ok()?;
-        let (projection, transform) = camera.single().ok()?;
-        // 预览相机是无父节点的根，表现阶段用本帧相机位姿而非上一帧传播值。
-        let transform = GlobalTransform::from(*transform);
-        let camera = MoveCamera::from_projection(
-            projection,
-            &transform,
-            node.size(),
-            node.inverse_scale_factor(),
-        )?;
-        Some((draft, camera))
+        Some((draft, camera?))
     })();
-    for (dot, mut node, mut color) in &mut dots {
+    for (dot, mut node, mut color) in &mut views.p1() {
         // 普通资产 Scene0 根保持单位变换，默认 glTF 装载与后台标记共用原场景 Y-up 坐标。
         let position = view
             .and_then(|(draft, camera)| {
@@ -295,6 +266,14 @@ pub(super) fn present(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::{IntoSystem, System};
+
+    #[test]
+    fn landmark_presentation_initializes_with_shared_viewport_queries() {
+        let mut world = World::new();
+        let mut system = IntoSystem::into_system(present);
+        system.initialize(&mut world); // 锁定真实系统参数；Node 重叠时 Bevy 在此报告 B0001。
+    }
 
     #[test]
     fn rig_marker_pick_and_drag_share_the_visible_camera_plane() {

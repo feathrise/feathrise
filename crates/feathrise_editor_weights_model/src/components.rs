@@ -7,9 +7,9 @@ use bevy::prelude::Component;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
+    OpenScene,
     OpenFromPose,
     Discard,
-    OpenSaved,
     FinishPose,
     Rest,
     Compare,

@@ -206,6 +206,7 @@ fn selected_material_embeds_relative_image_and_preserves_no_external_dependencie
         image
     );
     std::fs::remove_file(root.join("手 部.png")).unwrap();
-    assert!(doc.encode_selection_in(&selected, Some(&root)).is_err());
+    // 另存使用打开时冻结的贴图；磁盘文件消失后也不能悄悄换成另一份资源。
+    assert_eq!(doc.encode_selection_in(&selected, Some(&root)).unwrap(), output);
     std::fs::remove_dir(&root).unwrap();
 }

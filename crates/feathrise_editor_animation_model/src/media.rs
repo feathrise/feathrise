@@ -1,6 +1,6 @@
 //! 资产预览的轻量会话状态与专用实体标记。
 
-use std::{collections::{HashMap, HashSet, VecDeque}, path::Path}; // Scene0队列与GLTF材质/网格身份缓存都按当前文件会话持有。
+use std::{collections::{HashMap, HashSet, VecDeque}, path::Path, sync::Arc}; // Scene0队列与GLTF材质/网格身份缓存都按当前文件会话持有。
 
 use bevy::asset::AssetId; // 热更与缓存比较真实资产身份，不依赖作者名称。
 use bevy::camera::primitives::Aabb; // Scene0已发布的局部边界可直接复用于单primitive取景。
@@ -314,6 +314,60 @@ pub struct AssetPreviewSceneNode {
     pub local_bounds: Option<AssetPreviewModelBounds>,
 }
 
+/// 完整 Scene0 根、GLTF 依赖和作者草稿同代发布，拾取不能只凭文件路径或脏位猜测版本。
+#[derive(Debug)]
+pub struct DisplayedModelDocument {
+    pub document: Arc<super::data::AnimationDocument>,
+    pub root: Entity,
+    pub generation: u64,
+    pub gltf: Handle<Gltf>,
+    pub valid: bool,
+    /// 节点级几何换代不会伪称所有实例句柄均来自新的 GLTF；权重拾取须等待完整认领。
+    pub complete_root: bool,
+}
+
+/// 临时表面复用原节点与姿态，不将手势候选冒认为已提交的文档版本。
+#[derive(Debug)]
+pub struct DisplayedModelGesture {
+    pub document: Arc<super::data::AnimationDocument>,
+    pub node: usize,
+    pub entity: Entity,
+    pub world: Mat4,
+    pub ticket: u64,
+}
+
+/// 只证明建模基础几何可用于拾取；临时静态显示不认领完整蒙皮文档。
+#[derive(Debug)]
+pub struct DisplayedModelingBase {
+    pub document: Arc<super::data::AnimationDocument>,
+    pub node: usize,
+    pub entity: Entity,
+    pub world: Mat4,
+}
+
+/// 基准准备失败也绑定冻结身份，避免新标签显示旧任务的错误。
+#[derive(Debug)]
+pub struct FailedModelingBase {
+    pub document: Arc<super::data::AnimationDocument>,
+    pub node: usize,
+    pub entity: Entity,
+    pub world: Mat4,
+    pub error: String,
+}
+
+#[derive(Debug)]
+pub enum ModelGestureStatus { Pending, Visible, Unchanged, Failed(String) }
+
+#[derive(Debug)]
+pub struct ModelGestureReceipt {
+    pub document: Arc<super::data::AnimationDocument>,
+    pub node: usize,
+    pub entity: Entity,
+    pub world: Mat4,
+    pub ticket: u64,
+    pub status: ModelGestureStatus,
+}
+
 /// GLB/GLTF文件会话把目录、目标和互斥预览实体绑定到同一代身份。
 #[derive(Debug)]
 pub struct AssetPreviewModelSession {
@@ -380,9 +434,15 @@ impl Default for AssetPreviewContent {
 
 /// 一个Scene0联合包围盒的有界主世界扫描。
 #[derive(Debug)]
+pub enum AssetPreviewScanStep {
+    Visit(Entity),
+    Child(Entity, usize),
+}
+
+#[derive(Debug)]
 pub struct AssetPreviewBoundsScan {
     pub root: Entity,              // 换选择或热更时严格核对当前根。
-    pub pending: VecDeque<Entity>, // 每帧只弹固定数量实体。
+    pub pending: VecDeque<AssetPreviewScanStep>, // 深度游标逐项进入子节点，宽层级也有固定预算。
     pub minimum: Vec3,             // 已看到网格世界Aabb最小值。
     pub maximum: Vec3,             // 已看到网格世界Aabb最大值。
     pub mesh_count: usize,         // 状态栏只回显实际网格数。
@@ -393,7 +453,7 @@ impl AssetPreviewBoundsScan {
     pub fn new(root: Entity) -> Self {
         Self {
             root,
-            pending: VecDeque::from([root]),
+            pending: VecDeque::from([AssetPreviewScanStep::Visit(root)]),
             minimum: Vec3::splat(f32::INFINITY),
             maximum: Vec3::splat(f32::NEG_INFINITY),
             mesh_count: 0,
@@ -441,6 +501,12 @@ pub struct AssetPreviewState {
     pub bounds_scan: Option<AssetPreviewBoundsScan>, // 只在Scene0 Ready后存在。
     pub model_bounds: Option<AssetPreviewModelBounds>, // 窗口尺寸变化只重算相机，不重扫Scene0。
     pub model: Option<AssetPreviewModelSession>, // 仅模型选择持有子资产目录和单体预览会话。
+    pub displayed_document: Option<DisplayedModelDocument>, // 仅完整候选原子公开后认领文档版本。
+    pub modeling_surface_active: bool, // 基础姿态切换和准备期间不能认领完整蒙皮画面。
+    pub modeling_surface: Option<DisplayedModelingBase>, // 基础图元与冻结节点、姿态完全一致后才允许建模拾取。
+    pub modeling_surface_failure: Option<FailedModelingBase>,
+    pub displayed_gesture: Option<DisplayedModelGesture>, // 同一节点的临时表面已可见，冻结文档仍是手势基准。
+    pub gesture_receipt: Option<ModelGestureReceipt>, // 待显示、无变化或失败都与明确手势票据绑定。
     pub next_model_generation: u64,              // 文件选择与热更新共用的迟到结果身份。
     pub camera: Option<Entity>,                  // 固定离屏相机，从不接管主相机。
     pub light: Option<Entity>,                   // 固定预览灯光，与相机共享专层。
@@ -448,6 +514,65 @@ pub struct AssetPreviewState {
 }
 
 impl AssetPreviewState {
+    /// 手势只替换原节点的图元表面，输入始终读取同一个节点实体和世界变换。
+    pub fn modeling_base(&self) -> Option<(&AssetPreviewModelSession, Entity)> {
+        Some((self.model.as_ref()?, self.scene_root()?))
+    }
+
+    pub fn modeling_base_document(&self, document: &Arc<super::data::AnimationDocument>) -> Option<&DisplayedModelDocument> {
+        let displayed = self.displayed_document.as_ref()?;
+        let (model, root) = self.modeling_base()?;
+        let ready = matches!(self.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. });
+        (displayed.valid && Arc::ptr_eq(&displayed.document, document)
+            && displayed.root == root && model.generation == displayed.generation
+            && model.catalog.gltf == displayed.gltf && model.target == AssetPreviewModelTarget::Scene0
+            && model.scene_ready && self.render_visible && ready).then_some(displayed)
+    }
+
+    pub fn modeling_base_mesh_ready(&self, document: &Arc<super::data::AnimationDocument>,
+        node: usize, entity: Entity, world: Mat4) -> bool {
+        self.modeling_surface.as_ref().is_some_and(|base| Arc::ptr_eq(&base.document, document)
+            && base.node == node && base.entity == entity && base.world == world
+            && self.modeling_base_document(document).is_some())
+    }
+
+    pub fn modeling_base_mesh_error(&self, document: &Arc<super::data::AnimationDocument>,
+        node: usize, entity: Entity, world: Mat4) -> Option<&str> {
+        let failure = self.modeling_surface_failure.as_ref()?;
+        (Arc::ptr_eq(&failure.document, document) && failure.node == node && failure.entity == entity
+            && failure.world == world && self.modeling_base_document(document).is_some())
+            .then_some(failure.error.as_str())
+    }
+
+    pub fn gesture_status(&self, document: &Arc<super::data::AnimationDocument>, node: usize,
+        entity: Entity, world: Mat4, ticket: u64) -> Option<&ModelGestureStatus> {
+        let receipt = self.gesture_receipt.as_ref()?;
+        (Arc::ptr_eq(&receipt.document, document) && receipt.node == node && receipt.entity == entity
+            && receipt.world == world && receipt.ticket == ticket).then_some(&receipt.status)
+    }
+
+    pub fn displayed_gesture_matches(&self, document: &Arc<super::data::AnimationDocument>, node: usize,
+        entity: Entity, world: Mat4, ticket: u64) -> bool {
+        self.displayed_gesture.as_ref().is_some_and(|gesture| Arc::ptr_eq(&gesture.document, document)
+            && gesture.node == node && gesture.entity == entity && gesture.world == world && gesture.ticket == ticket)
+    }
+
+    /// 根、源文档和 GLTF 依赖必须同时仍是当前完整画面，任何换代立即使旧认领失效。
+    pub fn displayed_model_document(&self, document: &Arc<super::data::AnimationDocument>) -> Option<&DisplayedModelDocument> {
+        let displayed = self.displayed_document.as_ref()?;
+        let model = self.model.as_ref()?;
+        (self.displayed_gesture.is_none() && !self.modeling_surface_active
+            && displayed.valid && displayed.complete_root && Arc::ptr_eq(&displayed.document, document)
+            && self.scene_root() == Some(displayed.root)
+            && model.generation == displayed.generation
+            && model.catalog.gltf == displayed.gltf
+            && model.target == AssetPreviewModelTarget::Scene0
+            && model.scene_ready
+            && self.render_visible
+            && matches!(self.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }))
+            .then_some(displayed)
+    }
+
     pub fn is_embedded(&self) -> bool {
         self.embedded_model.is_some() || self.embedded_primitive.is_some() || self.embedded_root.is_some()
     }

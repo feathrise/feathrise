@@ -19,7 +19,8 @@ use crate::{
 };
 use bevy::{
     math::Affine3A,
-    mesh::{morph::MorphWeights, skinning::SkinnedMesh},
+    gltf::{Gltf, GltfNode},
+    mesh::morph::MorphWeights,
     picking::mesh_picking::ray_cast::RayMeshHit,
     prelude::*,
     text::{FontSourceTemplate, LineBreak},
@@ -28,7 +29,6 @@ use bevy::{
 };
 use feathrise_editor_animation_model::{
     host::AnimationHost, media::AssetPreviewPrimitiveId,
-    types::EmbeddedPrimitive,
 };
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericInputScrubConfig,
@@ -60,19 +60,19 @@ struct Edit {
 
 struct BasePose {
     node: Entity,
+    primitive: Option<usize>,
     weights: Option<Vec<f32>>,
-    skin: Option<(Entity, SkinnedMesh)>,
 }
 
 #[derive(Resource, Default)]
-pub(super) struct Tool {
+pub(crate) struct Tool {
     source: Option<Source>,
     edit: Option<Edit>,
     base: Option<BasePose>,
 }
 
 impl Tool {
-    pub(super) fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.edit.is_some()
     }
 
@@ -182,32 +182,33 @@ pub(super) fn install(app: &mut App) {
             Update,
             (mount_offsets, present).in_set(SceneEditorSystemSet::Presentation),
         )
-        .add_systems(Update, sync_base_mesh.after(input).in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, sync_base_mesh.after(input).after(crate::authoring::mesh_edit::MeshEditInput).in_set(SceneEditorSystemSet::Input))
         .add_systems(PostUpdate, draw.after(TransformSystems::Propagate));
 }
 
 fn sync_base_mesh(
-    mut commands: Commands,
     preview: Res<AssetPreviewState>,
     mut tool: ResMut<Tool>,
+    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    surface: Option<Res<super::surface_projection::SurfaceProjection>>,
     mut weights: Query<&mut MorphWeights>,
-    children: Query<&Children>,
-    skins: Query<(&EmbeddedPrimitive, &SkinnedMesh)>,
 ) {
-    let wanted = tool.edit.as_ref().zip(tool.source.as_ref()).and_then(|(_, source)| {
+    let wanted = mesh_edit.as_deref().and_then(|state| state.native_node())
+        .or_else(|| surface.as_deref().and_then(|surface| surface.held_modeling_node()))
+        .map(|node| (node, None)).or_else(||
+        tool.edit.as_ref().zip(tool.source.as_ref()).and_then(|(_, source)| {
         let node = preview.model.as_ref()?.scene_nodes.get(&source.node)?.entity;
-        Some((node, source.primitive.primitive))
-    });
-    if wanted.map(|(node, _)| node) == tool.base.as_ref().map(|base| base.node) { return; }
+        Some((node, Some(source.primitive.primitive)))
+    }));
+    if wanted == tool.base.as_ref().map(|base| (base.node, base.primitive)) { return; }
 
     // 射线读取图元的 POSITION。编辑时让同一个可见图元暂用基础坐标，退出时恢复其场景状态。
     if let Some(base) = tool.base.take() {
         if let Some(original) = base.weights && let Ok(mut current) = weights.get_mut(base.node)
-            && current.weights().len() == original.len()
+            && current.weights().len() == original.len() && current.weights().iter().all(|&weight| weight == 0.0)
         {
             current.weights_mut().copy_from_slice(&original);
         }
-        if let Some((entity, skin)) = base.skin { commands.entity(entity).try_insert(skin); }
     }
     let Some((node, primitive)) = wanted else { return; };
     let initial_weights = weights.get_mut(node).ok().and_then(|mut weights| {
@@ -216,14 +217,8 @@ fn sync_base_mesh(
         weights.weights_mut().fill(0.0);
         Some(original)
     });
-    let skin = children.get(node).ok().and_then(|children| {
-        children.iter().find_map(|entity| {
-            let (indexed, skin) = skins.get(entity).ok()?;
-            (indexed.index == primitive).then(|| (entity, skin.clone()))
-        })
-    });
-    if let Some((entity, _)) = skin.as_ref() { commands.entity(*entity).remove::<SkinnedMesh>(); }
-    tool.base = Some(BasePose { node, weights: initial_weights, skin });
+    // 蒙皮组件保持原样；共用网格工作台用临时静态副本显示基础几何，不能拆掉 GPU 绑定。
+    tool.base = Some(BasePose { node, primitive, weights: initial_weights });
 }
 
 fn mount_offsets(
@@ -266,6 +261,11 @@ pub(super) fn input(
     session: Option<Res<EditorAuthoringSession>>,
     mut editor: ResMut<SceneEditorState>,
     mut host: ResMut<AnimationHost>,
+    mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    surface: Option<Res<super::surface_projection::SurfaceProjection>>,
+    preview: Res<AssetPreviewState>,
+    gltfs: Option<Res<Assets<Gltf>>>,
+    nodes: Option<Res<Assets<GltfNode>>>,
     mut tool: ResMut<Tool>,
     mut actions: Query<(&Action, &mut EditorButtonClick), Without<InteractionDisabled>>,
     fields: Query<(Entity, &Axis)>,
@@ -305,7 +305,16 @@ pub(super) fn input(
             continue;
         }
         match *action {
-            Action::Start if tool.source.is_some() => {
+            Action::Start if tool.source.is_some() && mesh_edit.as_deref().is_none_or(|state| state.native_node().is_none()) => {
+                let unskinned = tool.source.as_ref().and_then(|source| preview.model.as_ref()
+                    .and_then(|model| gltfs.as_deref()?.get(&model.catalog.gltf))
+                    .and_then(|gltf| gltf.nodes.get(source.node))
+                    .and_then(|handle| nodes.as_deref()?.get(handle)))
+                    .is_some_and(|node| node.skin.is_none());
+                if !unskinned {
+                    editor.status = "形态键编辑需要基础网格预览就绪；蒙皮节点请先使用共用建模工作台".into();
+                    continue;
+                }
                 animation.stop_rig_preview();
                 tool.edit = Some(Edit::default());
                 for (entity, _) in &fields {
@@ -363,7 +372,8 @@ pub(super) fn input(
         }
     }
     // 使用同一份工具选区生命周期，取消、换选、换源与关闭标签都会交还预览。
-    let owns_viewport = tool.active();
+    let owns_viewport = tool.active() || mesh_edit.as_deref().is_some_and(|state| state.native_node().is_some())
+        || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some());
     if host.geometry_owns_viewport != owns_viewport {
         host.geometry_owns_viewport = owns_viewport;
         animation.playing = false;

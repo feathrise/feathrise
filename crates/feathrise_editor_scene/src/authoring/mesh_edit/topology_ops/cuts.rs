@@ -1,105 +1,47 @@
-//! 四边面环切与贯穿平面切割：共享交点，增加真实子面，始终保留切面两侧的原闭壳表面。
+//! 环切的场景适配与贯穿平面切割；结果保持来源的开口或闭壳约定。
 
 use super::super::{selection::MeshSelection, types::MeshElementKind};
-use super::mesh::{EPSILON, MeshWork, chosen, edge, triangulate};
-use bevy::prelude::Vec3;
+use super::mesh::{EPSILON, MeshWork, edge, triangulate};
+use super::subdivide::append_quantized;
+use bevy::math::DVec3;
+use bevy::prelude::{Mat4, Vec3};
 use feathrise_scene_content::ScenePlacementRecord;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
+#[cfg(test)]
 pub(in super::super) fn loop_cut_record(
     before: &ScenePlacementRecord,
     kind: MeshElementKind,
     selected: &MeshSelection,
     factor: f32,
 ) -> Result<ScenePlacementRecord, String> {
-    if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
-        return Err("环切位置必须在0～1之间".into());
-    }
-    if factor == 0.0 || factor == 1.0 {
-        return Ok(before.clone());
-    }
-    if kind != MeshElementKind::Edge {
-        return Err("环切需要在边模式选择一条种子边".into());
-    }
-    let mut work = MeshWork::from_record(before)?;
-    let selected = chosen(selected, work.edges.len())?;
-    if selected.len() != 1 {
-        return Err("环切每次需要一条种子边；切线沿相对四边面连续传播".into());
-    }
-    let seed = work.edges[selected[0]];
-    let mut cuts = BTreeMap::from([(edge(seed[0], seed[1]), f64::from(factor))]);
-    let mut queue = VecDeque::from([edge(seed[0], seed[1])]);
-    while let Some(key) = queue.pop_front() {
-        let mut incidents = 0;
-        for face in &work.faces {
-            let Some(position) =
-                (0..face.len()).find(|&i| edge(face[i], face[(i + 1) % face.len()]) == key)
-            else {
-                continue;
-            };
-            incidents += 1;
-            if face.len() != 4 {
-                return Err("环切路径遇到非四边面，请改用切割或先整理拓扑".into());
-            }
-            let local = if face[position] == key[0] {
-                cuts[&key]
-            } else {
-                1.0 - cuts[&key]
-            };
-            let opposite = (position + 2) % 4;
-            let other = edge(face[opposite], face[(opposite + 1) % 4]);
-            let other_factor = if face[opposite] == other[0] {
-                1.0 - local
-            } else {
-                local
-            };
-            if let Some(old) = cuts.get(&other) {
-                if (old - other_factor).abs() > 1e-6 {
-                    return Err("环带扭转导致切割位置不一致，请使用中点环切".into());
-                }
-            } else {
-                cuts.insert(other, other_factor);
-                queue.push_back(other);
-            }
-        }
-        if incidents != 2 {
-            return Err("环切需要闭合的双面共享边".into());
-        }
-    }
-    let mut cut_vertices = BTreeMap::new();
-    for (&[a, b], &amount) in &cuts {
-        let vertex = work.push_point(work.points[a].lerp(work.points[b], amount))?;
-        cut_vertices.insert(edge(a, b), vertex);
-    }
-    let old_faces = work.faces.clone();
-    let mut result = Vec::with_capacity(old_faces.len() * 2);
-    for face in old_faces {
-        let hits = (0..face.len())
-            .filter_map(|i| {
-                cut_vertices
-                    .get(&edge(face[i], face[(i + 1) % face.len()]))
-                    .map(|&v| (i, v))
-            })
-            .collect::<Vec<_>>();
-        if hits.is_empty() {
-            result.push(face);
-            continue;
-        }
-        if hits.len() != 2 || (hits[0].0 + 2) % 4 != hits[1].0 {
-            return Err("环切路径在同一面交叉，不能产生合法子面".into());
-        }
-        let [(first, a), (second, b)] = [hits[0], hits[1]];
-        result.push(vec![a, face[(first + 1) % 4], face[second], b]);
-        result.push(vec![b, face[(second + 1) % 4], face[first], a]);
-    }
-    work.faces = result;
-    work.finish(before)
+    loop_cut_record_in(before, kind, selected, factor, None)
 }
 
+pub(in super::super) fn loop_cut_record_in(
+    before: &ScenePlacementRecord, kind: MeshElementKind, selected: &MeshSelection,
+    factor: f32, world: Option<Mat4>,
+) -> Result<ScenePlacementRecord, String> {
+    // 线性插值与实例仿射变换可交换；本地计算避免世界坐标再量化改变原切点。
+    let work = MeshWork::from_local_record_in(before, world)?;
+    match super::loop_cut::loop_cut_work(work, kind, selected, factor)? {
+        Some((work, _, _)) => work.finish_local(before),
+        None => Ok(before.clone()),
+    }
+}
+
+#[cfg(test)]
 pub(in super::super) fn knife_record(
     before: &ScenePlacementRecord,
     plane_origin_world: Vec3,
     plane_normal_world: Vec3,
+) -> Result<ScenePlacementRecord, String> {
+    knife_record_in(before, plane_origin_world, plane_normal_world, None)
+}
+
+pub(in super::super) fn knife_record_in(
+    before: &ScenePlacementRecord, plane_origin_world: Vec3, plane_normal_world: Vec3,
+    world: Option<Mat4>,
 ) -> Result<ScenePlacementRecord, String> {
     if !plane_origin_world.is_finite() || !plane_normal_world.is_finite() {
         return Err("切割平面必须使用有限坐标".into());
@@ -109,73 +51,91 @@ pub(in super::super) fn knife_record(
         .as_dvec3()
         .try_normalize()
         .ok_or("请拖出有效切割方向")?;
-    let mut work = MeshWork::from_record(before)?;
+    let work = MeshWork::from_record_in(before, world)?;
+    match knife_work(work, origin, normal)? {
+        Some((work, _)) => work.finish_in(before, world),
+        None => Ok(before.clone()),
+    }
+}
+
+/// 场景和 GLB 共用切面算法；逐面保留原面身份，供原生角点恢复各自属性。
+pub(super) fn knife_work(
+    mut work: MeshWork, origin: DVec3, normal: DVec3,
+) -> Result<Option<(MeshWork, Vec<usize>)>, String> {
     let distances = work
         .points
         .iter()
         .map(|point| normal.dot(*point - origin))
         .collect::<Vec<_>>();
-    if !distances.iter().any(|distance| *distance > EPSILON)
-        || !distances.iter().any(|distance| *distance < -EPSILON)
-    {
-        return Ok(before.clone());
+    if distances.iter().any(|distance| !distance.is_finite()) {
+        return Err("切割平面产生了无效距离".into());
     }
-    let old_faces = work.faces.clone();
+    // 原生浮点模型可能远小于场景的米制精度；误差随当前距离尺度而非绝对尺寸变化。
+    let tolerance = if work.quantized { EPSILON } else {
+        distances.iter().map(|distance| distance.abs()).fold(0.0_f64, f64::max) * f64::EPSILON * 16.0
+    };
+    if !distances.iter().any(|distance| *distance > tolerance)
+        || !distances.iter().any(|distance| *distance < -tolerance)
+    {
+        return Ok(None);
+    }
+    let old_faces = std::mem::take(&mut work.faces);
     let mut intersections = BTreeMap::new();
     let mut result = Vec::new();
+    let mut parent_faces = Vec::new();
     let mut changed = false;
-    for face in old_faces {
-        if !face.iter().any(|&v| distances[v] > EPSILON)
-            || !face.iter().any(|&v| distances[v] < -EPSILON)
+    for (parent, face) in old_faces.into_iter().enumerate() {
+        let start = result.len();
+        if !face.iter().any(|&v| distances[v] > tolerance)
+            || !face.iter().any(|&v| distances[v] < -tolerance)
         {
             result.push(face);
-            continue;
-        }
-        changed = true;
-        // 切割凹面或非平面四边面时先沿正式表面拆三角；不会跨面补一条错误直线或删除半边。
-        for triangle in triangulate(&face, &work.points)? {
-            if triangle
-                .iter()
-                .all(|&vertex| distances[vertex].abs() <= EPSILON)
-            {
-                result.push(triangle.to_vec());
-                continue; // 切平面上的原三角只保留一次，不能在正负两侧各复制一份共面壳。
-            }
-            let mut sides = [Vec::new(), Vec::new()];
-            for side in 0..2 {
-                let sign = if side == 0 { 1.0 } else { -1.0 };
-                for i in 0..3 {
-                    let a = triangle[i];
-                    let b = triangle[(i + 1) % 3];
-                    let da = distances[a] * sign;
-                    let db = distances[b] * sign;
-                    if da >= -EPSILON {
-                        sides[side].push(a);
-                    }
-                    if (da > EPSILON && db < -EPSILON) || (da < -EPSILON && db > EPSILON) {
-                        let key = edge(a, b);
-                        let vertex = if let Some(&vertex) = intersections.get(&key) {
-                            vertex
-                        } else {
-                            let ratio = distances[a] / (distances[a] - distances[b]);
-                            let vertex =
-                                work.push_point(work.points[a].lerp(work.points[b], ratio))?;
-                            intersections.insert(key, vertex);
-                            vertex
-                        };
-                        sides[side].push(vertex);
-                    }
+        } else {
+            changed = true;
+            // 切割凹面或非平面四边面时先沿正式表面拆三角；不会跨面补一条错误直线或删除半边。
+            for triangle in triangulate(&face, &work.points)? {
+                if triangle.iter().all(|&vertex| distances[vertex].abs() <= tolerance) {
+                    result.push(triangle.to_vec());
+                    continue; // 切平面上的原三角只保留一次。
                 }
-                sides[side].dedup();
-                if sides[side].len() >= 3 {
-                    result.push(std::mem::take(&mut sides[side]));
+                let mut sides = [Vec::new(), Vec::new()];
+                for side in 0..2 {
+                    let sign = if side == 0 { 1.0 } else { -1.0 };
+                    for i in 0..3 {
+                        let a = triangle[i];
+                        let b = triangle[(i + 1) % 3];
+                        let da = distances[a] * sign;
+                        let db = distances[b] * sign;
+                        if da >= -tolerance {
+                            sides[side].push(a);
+                        }
+                        if (da > tolerance && db < -tolerance) || (da < -tolerance && db > tolerance) {
+                            let key = edge(a, b);
+                            let vertex = if let Some(&vertex) = intersections.get(&key) {
+                                vertex
+                            } else {
+                                let ratio = distances[a] / (distances[a] - distances[b]);
+                                let vertex = work.push_point(work.points[a].lerp(work.points[b], ratio))?;
+                                intersections.insert(key, vertex);
+                                vertex
+                            };
+                            sides[side].push(vertex);
+                        }
+                    }
+                    sides[side].dedup();
+                    if sides[side].len() >= 3 {
+                        let child = std::mem::take(&mut sides[side]);
+                        if work.quantized { result.push(child); }
+                        else { append_quantized(&mut result, child, &work)?; }
+                    }
                 }
             }
         }
+        parent_faces.extend(std::iter::repeat_n(parent, result.len() - start));
     }
     if !changed {
-        return Ok(before.clone());
+        return Ok(None);
     }
     work.faces = result;
-    work.finish(before)
+    Ok(Some((work, parent_faces)))
 }

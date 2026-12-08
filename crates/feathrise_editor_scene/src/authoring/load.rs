@@ -353,21 +353,35 @@ pub(crate) fn start_draft_load(
         let result: Result<EditorSceneDraft, String> = async {
             if let Some(relative) = placement_glb_path {
                 let path = safe_asset_path(&root, &relative)?;
-                let bytes = std::fs::read(&path).map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?;
+                let canonical = path.canonicalize().map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?;
+                let bytes = Arc::new(std::fs::read(&path).map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?);
+                let external = feathrise_editor_animation_model::data::GlbExternalSnapshot::capture_async(&path, bytes.clone()).await?;
+                let motion_external = external.clone();
+                let verify_path = path.clone();
+                let verify_bytes = bytes.clone();
                 let (placements, digest, motion, folders) = AsyncComputeTaskPool::get().spawn(async move {
                     let placements = feathrise_scene_content::read_scene_placements(&bytes, &relative)?;
                     let digest = feathrise_scene_content::authoring_io::bytes_hash(&bytes);
                     let folders = super::placement_folders::read_glb(&bytes)?;
-                    let motion = super::scene_motion::SceneMotionDocument::from_glb(&path, bytes, &placements)?;
+                    // 解析需要独占字节；原版暂留给 I/O 复核，不在 I/O worker 重算整份摘要。
+                    let motion = super::scene_motion::SceneMotionDocument::from_glb_frozen(&path, bytes.as_ref().clone(), &placements, motion_external)?;
                     Ok::<_, String>((placements, digest, motion, folders))
                 }).await?;
+                // 解析期间如果任一来源换代，不能把混合版本作为打开时的场景基线。
+                let same_path = || verify_path.canonicalize().ok().as_ref() == Some(&canonical);
+                if !same_path() || !feathrise_editor_animation_model::data::file_matches_bytes(&verify_path, &verify_bytes)
+                    .map_err(|error| format!("校验场景 GLB {} 失败：{error}", verify_path.display()))? || !same_path() {
+                    return Err("场景 GLB 在打开期间已变化，请重新打开".into());
+                }
+                external.check_disk()?;
                 if placements.scene_id != draft.scene_id {
                     return Err("摆放 GLB 属于另一场景".into());
                 }
                 draft.placements = placements;
                 draft.object_folders = Arc::new(folders);
                 draft.motion = motion;
-                draft.placement_glb_hash = Some(digest); // 快照与保存冲突基线必须来自同一份文件。
+                draft.placement_glb_hash = Some(digest.clone()); // 快照与保存冲突基线必须来自同一份文件。
+                draft.source_glb_edits = super::source_glbs::SourceGlbEdits::for_scene(draft.placements_path(), digest, external);
             } else {
                 let path = safe_asset_path(&root, &draft.placements_path())?;
                 match std::fs::read(&path) {

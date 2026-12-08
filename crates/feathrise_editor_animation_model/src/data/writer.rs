@@ -4,16 +4,75 @@ use super::{
     reader::{BIN_CHUNK, JSON_CHUNK, array},
     types::*,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, path::Path, sync::Arc};
+
+/// 首 buffer 有 URI 时，新增数据写入独立 data URI；旧缓冲及所有旧索引保持不变。
+pub(super) struct AppendBuffer {
+    pub bytes: Vec<u8>,
+    original: Arc<[u8]>,
+    first_view: usize,
+    separate: bool,
+}
+
+impl AppendBuffer {
+    pub fn new(json: &Value, original: Arc<[u8]>) -> Result<Self, String> {
+        let buffers = match json.get("buffers") {
+            Some(value) => value.as_array().ok_or("GLB buffers 不是数组")?.as_slice(),
+            None => &[],
+        };
+        let first_view = match json.get("bufferViews") {
+            Some(value) => value.as_array().ok_or("GLB bufferViews 不是数组")?.len(),
+            None => 0,
+        };
+        let separate = buffers.first().is_some_and(|buffer| buffer.get("uri").is_some());
+        let bytes = if separate { Vec::new() } else { original.to_vec() };
+        Ok(Self { bytes, original, first_view, separate })
+    }
+
+    pub fn finish(self, json: &mut Value) -> Result<(Arc<[u8]>, Option<Arc<[u8]>>), String> {
+        if self.separate {
+            let index = json["buffers"].as_array().ok_or("GLB buffers 不是数组")?.len();
+            if self.bytes.is_empty() {
+                let count = json.get("bufferViews").map(|views| views.as_array().map(Vec::len).ok_or("GLB bufferViews 不是数组"))
+                    .transpose()?.unwrap_or(0);
+                if count != self.first_view { return Err("新增缓冲视图缺少数据".into()); }
+                return Ok((self.original, None));
+            }
+            let views = json.get_mut("bufferViews").and_then(Value::as_array_mut)
+                .ok_or("GLB bufferViews 不是数组")?;
+            let added = views.get_mut(self.first_view..).ok_or("新增缓冲视图丢失")?;
+            for view in added {
+                if view["buffer"].as_u64() != Some(0) { return Err("新增缓冲视图指向意外的来源".into()); }
+                view["buffer"] = json!(index);
+            }
+            let data: Arc<[u8]> = self.bytes.into();
+            json["buffers"].as_array_mut().expect("已校验缓冲列表").push(json!({
+                "byteLength": data.len(),
+                "uri": format!("data:application/octet-stream;base64,{}", STANDARD.encode(data.as_ref())),
+            }));
+            Ok((self.original, Some(data)))
+        } else {
+            if !self.bytes.is_empty() {
+                if json.get("buffers").is_none() || json["buffers"].as_array().is_some_and(Vec::is_empty) {
+                    json["buffers"] = json!([{"byteLength": self.bytes.len()}]);
+                } else {
+                    json["buffers"][0]["byteLength"] = json!(self.bytes.len());
+                }
+            }
+            Ok((self.bytes.into(), None))
+        }
+    }
+}
 
 impl AnimationDocument {
     /// 场景保存事务已经持有源文件字节。沿用模型动画的解析器，避免从磁盘重新打开并取得另一份修订。
     pub fn from_glb_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
         let document = Self::from_bytes(path, bytes)?;
         if document.read_only {
-            return Err("动画需要内嵌缓冲的 GLB".into());
+            return Err("动画需要来源完整且可写入的 GLB".into());
         }
         Ok(document)
     }
@@ -74,21 +133,16 @@ impl AnimationDocument {
             return Err("仅支持保存独立 GLB 文件".into());
         }
         let mut json = self.source.json.clone();
-        let mut binary = self.source.chunks.iter().find(|chunk| chunk.kind == BIN_CHUNK)
-            .map_or_else(Vec::new, |chunk| chunk.bytes.to_vec());
+        let binary = self.source.chunks.iter().find(|chunk| chunk.kind == BIN_CHUNK)
+            .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
+        let mut output = AppendBuffer::new(&json, binary)?;
         let mut entries = Vec::new();
         for (clip, extras) in clips {
-            let mut encoded = encode_new_clip(self, &mut json, &mut binary, clip)?;
+            let mut encoded = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
             encoded["extras"] = extras;
             entries.push(encoded);
         }
-        if !binary.is_empty() {
-            if self.source.buffers.is_empty() {
-                json["buffers"] = json!([{"byteLength": binary.len()}]);
-            } else {
-                json["buffers"][0]["byteLength"] = json!(binary.len());
-            }
-        }
+        let (binary, _) = output.finish(&mut json)?;
         finish(&mut json, &binary, entries)?;
         encode_chunks(&self.source.chunks, &json, &binary)
     }
@@ -107,17 +161,34 @@ impl AnimationDocument {
         }
         let bytes =
             std::fs::read(&canonical).map_err(|error| format!("无法校验动画文件：{error}"))?;
-        Ok(bytes.as_slice() == self.disk_bytes().as_ref())
+        if bytes.as_slice() != self.disk_bytes().as_ref() {
+            return Ok(false);
+        }
+        super::external::unchanged(&self.source.path, &self.source.external)
     }
 
     /// 保存后只换磁盘身份；LINEAR/STEP 暂未使用的三次切线继续留在作者草稿中供撤销恢复。
     pub fn save_rebased(&self, path: &Path) -> Result<Self, String> {
+        self.save_rebased_with_publication(path).0
+    }
+
+    /// 写后核验也可能失败；单独返回发布事实，供宿主从实际磁盘刷新而不误报保存成功。
+    pub fn save_rebased_with_publication(&self, path: &Path) -> (Result<Self, String>, bool) {
+        let mut published = false;
+        let result = self.save_rebased_inner(path, &mut published);
+        (result, published)
+    }
+
+    fn save_rebased_inner(&self, path: &Path, published: &mut bool) -> Result<Self, String> {
         // 回读核验复用实际写入的编码字节，避免再编码一遍完整 GLB。
-        let expected = self.write_current(path)?;
+        let expected = self.write_current(path, published)?;
         let saved = Self::load(path)?;
         // 保存与重读之间也可能发生外部导出，不能把另一份文件当成本次草稿的版本基线。
         if saved.source.bytes.as_ref() != expected.as_slice() {
             return Err("动画保存后文件再次被外部修改，原草稿已保留，请重新载入后处理冲突".into());
+        }
+        if !super::external::same(&self.source.external, &saved.source.external) {
+            return Err("外部资源在保存期间发生变化，草稿仍保留，请重新载入后处理冲突".into());
         }
         self.rebase(saved)
     }
@@ -151,12 +222,12 @@ impl AnimationDocument {
 
     /// 保存只作用于已加载的原文件；成功后会话重新读取以建立下一次保存的精确字节基线。
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        self.write_current(path).map(drop)
+        self.write_current(path, &mut false).map(drop)
     }
 
-    fn write_current(&self, path: &Path) -> Result<Vec<u8>, String> {
+    fn write_current(&self, path: &Path, published: &mut bool) -> Result<Vec<u8>, String> {
         if self.read_only {
-            return Err("外置 GLTF/buffer 仅可查看，请先在 Blender 导出独立 GLB".into());
+            return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
         }
         let canonical = path
             .canonicalize()
@@ -174,6 +245,9 @@ impl AnimationDocument {
             if current.as_slice() != self.disk_bytes().as_ref() {
                 return Err("动画文件已被外部修改，保存已停止；请先保留草稿再重新载入".into());
             }
+            if !super::external::unchanged(&self.source.path, &self.source.external)? {
+                return Err("GLB 的外部资源已被修改，保存已停止；原草稿已保留".into());
+            }
             if canonical
                 .metadata()
                 .map_err(|error| error.to_string())?
@@ -186,32 +260,45 @@ impl AnimationDocument {
         };
         verify()?;
         if bytes.as_slice() != self.disk_bytes().as_ref() {
-            commit_prepared_writes_checked(
+            match commit_prepared_writes_checked(
                 vec![PreparedWrite::borrowed(canonical.clone(), &bytes)],
                 |_, _| verify(),
-            )
-            .map_err(|error| format!("动画保存失败：{}", error.message()))?;
+            ) {
+                Ok(()) => *published = true,
+                Err(error) => {
+                    // 曾发布后即使已回滚，文件监听器仍可能观察到中间版本。
+                    *published = !error.rollback_targets().is_empty();
+                    return Err(format!("动画保存失败：{}", error.message()));
+                }
+            }
         }
         Ok(bytes)
     }
 
-    pub(super) fn encode(&self) -> Result<Vec<u8>, String> {
+    /// 在后台生成含动画、材质与结构草稿的完整 GLB，供保存和整根预览共同使用。
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
         if self.read_only {
             return Err("仅支持保存独立 GLB 文件".into());
         }
         let mut json = self.source.json.clone();
-        let mut binary = self
+        let binary = self
             .source
             .chunks
             .iter()
             .find(|chunk| chunk.kind == BIN_CHUNK)
-            .map_or_else(Vec::new, |chunk| chunk.bytes.to_vec());
+            .map_or_else(Arc::default, |chunk| chunk.bytes.clone());
+        let mut output = AppendBuffer::new(&json, binary)?;
         let mut source_animations = match json.get_mut("animations") {
             Some(Value::Array(animations)) => std::mem::take(animations),
             Some(_) if !self.clips.is_empty() => return Err("动画列表无效".into()),
             _ => Vec::new(),
         };
-        let mut changed = self.materials.encode(&mut json)? || self.clips.len() != self.source.original_clips.len();
+        let materials_changed = self.materials.encode(&mut json)?;
+        if materials_changed {
+            // 材质槽会改写网格引用；场景作者配方尚未同步更新时，不能让保存使整份配方失效。
+            super::verify_scene_document_mesh_edit_base(self)?;
+        }
+        let mut changed = materials_changed || self.clips.len() != self.source.original_clips.len();
         let mut animations = Vec::with_capacity(self.clips.len());
         let mut clip_indices = HashSet::new();
         for (position, clip) in self.clips_in_file_order().into_iter().enumerate() {
@@ -222,7 +309,7 @@ impl AnimationDocument {
             let disk_index = self.disk_clip_index(index);
             changed |= disk_index != Some(position);
             let Some((original, source_animation)) = self.original_clip(index) else {
-                animations.push(encode_new_clip(self, &mut json, &mut binary, clip)?);
+                animations.push(encode_new_clip(self, &mut json, &mut output.bytes, clip)?);
                 changed = true;
                 continue;
             };
@@ -276,7 +363,7 @@ impl AnimationDocument {
                 if previous == Some(channel) {
                     continue;
                 }
-                let (input, output) = append_channel_accessors(self, &mut json, &mut binary, channel)?;
+                let (input, output) = append_channel_accessors(self, &mut json, &mut output.bytes, channel)?;
                 // 新轨道可复用刚撤销后的尾部索引；只有同一目标才带上原扩展字段。
                 let old_channel = previous.filter(|previous| previous.node == channel.node && previous.path == channel.path)
                     .and_then(|_| raw_channels.get(channel.source_index));
@@ -325,14 +412,15 @@ impl AnimationDocument {
         } else {
             json["animations"] = Value::Array(animations);
         }
-        if !binary.is_empty() {
-            if self.source.buffers.is_empty() {
-                json["buffers"] = json!([{"byteLength": binary.len()}]);
-            } else {
-                json["buffers"][0]["byteLength"] = json!(binary.len());
+        let (binary, _) = output.finish(&mut json)?;
+        let encoded = encode_chunks(&self.source.chunks, &json, &binary)?;
+        if !materials_changed {
+            // 动画只追加关键帧数据时复用场景的严格校验，保留原本有效的作者网格配方。
+            if let Some(rebound) = feathrise_scene_content::rebind_scene_animation_geometry_hash(&self.source.bytes, &encoded)? {
+                return Ok(rebound);
             }
         }
-        encode_chunks(&self.source.chunks, &json, &binary)
+        Ok(encoded)
     }
 }
 

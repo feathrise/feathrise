@@ -4,7 +4,7 @@ use super::{
     influences::{checked, opposite_name},
     spatial::{Occlusion, Points},
 };
-use crate::files::{FrozenAsset, active};
+use crate::files::active;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
@@ -19,13 +19,6 @@ use std::{
     ops::Range,
     sync::{Arc, atomic::AtomicBool},
 };
-
-const MAX_VERTICES: usize = 500_000;
-const MAX_TRIANGLES: usize = 1_000_000;
-const MAX_NODES: usize = 8_192;
-const MAX_SURFACES: usize = 128;
-pub(super) const MAX_FILE: usize = 256 * 1024 * 1024;
-const MAX_JSON: usize = 16 * 1024 * 1024;
 
 pub(super) struct Surface {
     pub info: SurfaceInfo,
@@ -72,8 +65,7 @@ pub(super) struct RigidSurface {
 }
 
 pub(super) struct Document {
-    pub identity: FrozenAsset,
-    pub source: Vec<u8>,
+    pub source: Arc<Vec<u8>>,
     pub json: Value,
     pub binary: Range<usize>,
     pub surfaces: Vec<Surface>,
@@ -86,16 +78,15 @@ pub(super) fn chunks(bytes: &[u8]) -> Result<(Range<usize>, Range<usize>), Strin
     let word = |offset: usize| -> Option<usize> {
         Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
     };
-    if bytes.len() > MAX_FILE
-        || bytes.get(..4) != Some(b"glTF")
+    if bytes.get(..4) != Some(b"glTF")
         || word(4) != Some(2)
         || word(8) != Some(bytes.len())
         || bytes.get(16..20) != Some(b"JSON")
     {
-        return Err("请选择 256 MiB 内的 GLB 2.0 模型".into());
+        return Err("请选择有效的 GLB 2.0 模型".into());
     }
     let json_len = word(12)
-        .filter(|&len| len <= MAX_JSON && len % 4 == 0)
+        .filter(|&len| len % 4 == 0)
         .ok_or("GLB JSON 块长度无效")?;
     let next = 20 + json_len;
     if bytes.get(next + 4..next + 8) != Some(b"BIN\0") {
@@ -117,9 +108,6 @@ struct SceneNode {
 fn scene_nodes(doc: &gltf::Document) -> Result<Vec<Option<SceneNode>>, String> {
     let scene = doc.scenes().next().ok_or("GLB 缺少 Scene0")?;
     let mut nodes = vec![None; doc.nodes().len()];
-    if nodes.len() > MAX_NODES {
-        return Err("GLB 节点数超过权重编辑预算".into());
-    }
     let mut stack: Vec<_> = scene
         .nodes()
         .map(|node| (node, Mat4::IDENTITY, None))
@@ -142,7 +130,7 @@ fn make_skin(
 ) -> Result<(Arc<Skin>, Vec<Mat4>), String> {
     let nodes: Vec<_> = source.joints().collect();
     if nodes.is_empty() || nodes.len() > MAX_JOINTS {
-        return Err("单套蒙皮需要 1–256 个关节".into());
+        return Err("当前 Bevy 蒙皮渲染器要求单套蒙皮包含 1–256 个关节".into());
     }
     let bindings = source
         .reader(|buffer| (buffer.index() == 0).then_some(bin))
@@ -245,8 +233,7 @@ fn make_skin(
 }
 
 pub(super) fn decode(
-    identity: FrozenAsset,
-    source: Vec<u8>,
+    source: Arc<Vec<u8>>,
     cancel: &AtomicBool,
 ) -> Result<Arc<Document>, String> {
     active(cancel)?;
@@ -269,7 +256,6 @@ pub(super) fn decode(
     let mut rigid_meshes = HashSet::new();
     let mut skins = BTreeMap::new();
     let mut triangles = Vec::new();
-    let mut vertices = 0;
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = -minimum;
     let mut shared = HashSet::new();
@@ -309,9 +295,9 @@ pub(super) fn decode(
             let position_count = primitive
                 .get(&gltf::Semantic::Positions)
                 .map_or(0, |accessor| accessor.count());
-            vertices += position_count;
-            if position_count == 0 || vertices > MAX_VERTICES || surfaces.len() >= MAX_SURFACES {
-                return Err("Scene0 顶点或蒙皮图元超出权重编辑预算".into());
+            // 空间索引以 u32 存储顶点身份；这是索引表示能力，不是人为模型规模门槛。
+            if position_count == 0 || u32::try_from(position_count).is_err() {
+                return Err("图元顶点数为空或超出可索引范围".into());
             }
             let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(bin));
             let positions: Vec<_> = reader
@@ -328,11 +314,11 @@ pub(super) fn decode(
             let index_count = primitive
                 .indices()
                 .map_or(position_count, |indices| indices.count());
-            if index_count % 3 != 0
-                || index_count == 0
-                || triangles.len() + index_count / 3 > MAX_TRIANGLES
+            if index_count % 3 != 0 || index_count == 0
+                || triangles.len().checked_add(index_count / 3)
+                    .is_none_or(|count| u32::try_from(count).is_err())
             {
-                return Err("Scene0 三角形超出预算或索引不完整".into());
+                return Err("Scene0 三角形索引不完整或超出可索引范围".into());
             }
             let indices: Vec<u32> = reader.read_indices().map_or_else(
                 || (0..position_count as u32).collect(),
@@ -351,9 +337,11 @@ pub(super) fn decode(
                         kind,
                         gltf::Semantic::Joints(1..) | gltf::Semantic::Weights(1..)
                     )
-                }) || primitive.morph_targets().len() > 0
-                {
-                    return Err("此模型含超过四组顶点影响或形态键，当前只可预览".into());
+                }) {
+                    return Err("此模型包含多组骨骼影响，当前不能编辑权重；源文件保持不变".into());
+                }
+                if primitive.morph_targets().len() > 0 {
+                    return Err("此模型包含形态键，当前不能编辑权重；源文件保持不变".into());
                 }
                 let joints = reader.read_joints(0).ok_or("缺少 JOINTS_0")?.into_u16();
                 let weights = reader.read_weights(0).ok_or("缺少 WEIGHTS_0")?.into_f32();
@@ -390,6 +378,7 @@ pub(super) fn decode(
                     &indices,
                     &mut minimum,
                     &mut maximum,
+                    cancel,
                 )?;
                 let spatial = Points::new(points, &indices);
                 let mut base = Mesh::new(
@@ -447,6 +436,7 @@ pub(super) fn decode(
                     &indices,
                     &mut minimum,
                     &mut maximum,
+                    cancel,
                 )?;
                 if rigid_meshes.insert((mesh.index(), primitive.index())) {
                     rigid.push(RigidSurface {
@@ -465,7 +455,6 @@ pub(super) fn decode(
     active(cancel)?;
     let occlusion = Occlusion::new(triangles);
     Ok(Arc::new(Document {
-        identity,
         source,
         json,
         binary,
@@ -482,20 +471,23 @@ fn add_triangles(
     indices: &[u32],
     minimum: &mut Vec3,
     maximum: &mut Vec3,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
-    for &point in points {
+    for (index, &point) in points.iter().enumerate() {
+        if index % 4096 == 0 { active(cancel)?; }
         if !point.is_finite() {
             return Err("蒙皮静置位置无效".into());
         }
         *minimum = minimum.min(point);
         *maximum = maximum.max(point);
     }
-    triangles.extend(indices.chunks_exact(3).map(|face| {
-        [
+    for (index, face) in indices.chunks_exact(3).enumerate() {
+        if index % 4096 == 0 { active(cancel)?; }
+        triangles.push([
             points[face[0] as usize],
             points[face[1] as usize],
             points[face[2] as usize],
-        ]
-    }));
+        ]);
+    }
     Ok(())
 }

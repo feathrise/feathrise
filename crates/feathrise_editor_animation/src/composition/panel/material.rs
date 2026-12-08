@@ -36,6 +36,7 @@ pub(super) fn action(
     doc: &AnimationDocument,
     panel: &mut State,
     state: &mut AnimationEditorState,
+    project: Option<&feathrise_editor_animation_model::host::AnimationProjectIdentity>,
 ) {
     match action {
         Button::Slots => {
@@ -65,7 +66,7 @@ pub(super) fn action(
                     state.status = "请先插入或还原当前临时姿势".into();
                 } else if matches!(op, PendingAction::Save) {
                     if let Some(path) = &panel.path
-                        && let Err(error) = crate::drive::launch_save(state, path)
+                        && let Err(error) = crate::drive::launch_save(state, path, project)
                     {
                         state.status = error;
                     }

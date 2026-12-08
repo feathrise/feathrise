@@ -184,6 +184,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
     )
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
     .init_gizmo_group::<SceneEditorBrushGizmos>()
+    .init_gizmo_group::<crate::ui::asset_preview::gltf_tree::MeshSelectionGizmos>()
     .insert_resource(ClearColor(Color::srgb(0.075, 0.09, 0.11)))
     .insert_resource(SceneEditorState {
         open: true,
@@ -311,14 +312,14 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
         },
         Transform::from_xyz(4.0, 8.0, 5.0).looking_at(Vec3::Y, Vec3::Y),
     ));
-    app.world_mut().resource_mut::<MeshEditState>().target = Some(EditTarget {
+    app.world_mut().resource_mut::<MeshEditState>().target = Some(EditTarget::Scene(SceneTarget {
         scene_id: map,
         index: 0,
         author_revision: 0,
         structure_revision: 0,
         record,
         boundary: None,
-    });
+    }));
     // 离屏夹具没有独立编辑器的资源绑定；控件展开后使用同一份 SDK 内嵌中文字体。
     app.update();
     let world = app.world_mut();
@@ -414,7 +415,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
                 state.selected = super::selection::MeshSelection::single(element);
                 state.tool = tool;
                 state.handle_hover = Some(handle);
-                super::geometry::world_mesh(&state.target.as_ref().unwrap().record).unwrap()
+                super::geometry::world_mesh(&state.target.as_ref().unwrap().scene().unwrap().record).unwrap()
             };
             let state = app.world().resource::<MeshEditState>();
             super::geometry::selection_center(&vertices, &mesh.selected_vertices(kind, &state.selected)).unwrap()

@@ -3,24 +3,10 @@
 use bevy::prelude::*;
 use std::{collections::{BTreeMap, HashMap, HashSet}, path::PathBuf, sync::Arc};
 
-/// 加载 GLB 时记录真实 nodes 索引。场景树和动画都用它绑定同一份源节点。
-#[derive(Component, Reflect)]
-#[reflect(Component)]
-pub struct EmbeddedNodeIndex(pub usize);
-
-/// 保留加载器的图元索引和磁盘材质，草稿预览只替换命中的渲染实例。
-#[derive(Component, Reflect)]
-#[reflect(Component)]
-pub struct EmbeddedPrimitive {
-    pub index: usize,
-    pub material: Option<usize>,
-    pub inverted: bool,
-}
-
-/// 源文件中的原片段顺序，只供编辑器读 WorldAsset，不在每个渲染实例重复存放。
-#[derive(Component)]
-#[component(clone_behavior = Ignore)]
-pub struct EmbeddedSceneAnimations(pub Arc<[String]>);
+// 保留原调用路径，同时与场景运行时认领同一种来源身份和加载器。
+pub use feathrise_scene_content::gltf_source::{
+    EmbeddedNodeIndex, EmbeddedPrimitive, EmbeddedSceneAnimations, install_gltf_source_identity,
+};
 
 /// 时间闭区间描述选区，框选十万个键也只保存最多八条可见轨道的范围。
 #[derive(Clone, Default, Debug, PartialEq)]

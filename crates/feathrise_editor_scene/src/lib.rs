@@ -77,8 +77,9 @@ use ui::placement_transform::{
 use ui::placement_water::{
     PlacementInstanceIndex, PlacementWaterNumericInputState, PlacementWaterRuntimeSelectionCache,
     PlacementWaterSelectionCache, apply_placement_water_numeric_scrub,
-    handle_placement_water_actions, handle_placement_water_numeric_input,
-    observe_placement_water_status_inserted, observe_placement_water_status_removed,
+    handle_placement_water_actions, handle_placement_water_numeric_input, install_placement_instance_lifecycle,
+    observe_placement_asset_inserted, observe_placement_water_status_inserted, observe_placement_water_status_removed,
+    observe_placement_world_inserted, observe_placement_world_ready, observe_placement_world_removed,
     refresh_placement_water_runtime_selection_cache, refresh_placement_water_selection_cache,
     register_placement_instance_root, setup_placement_water_numeric_inputs,
     sync_placement_water_button_styles, sync_placement_water_numeric_inputs,
@@ -151,6 +152,8 @@ impl Plugin for SceneEditorPlugin {
         ui::text_input::install(app); // 先安装官方输入的公共消息保护与静态字段绑定。
         ui::scene_objects::install(app); // 场景对象管理独立推进，关闭与显隐恢复不被自己的作者输入门阻止。
         ui::scene_motion::install(app); // 当前场景的轨迹预览与统一作者历史。
+        app.init_resource::<PlacementInstanceIndex>(); // 观察器安装前先建立全局来源索引。
+        install_placement_instance_lifecycle(app);
         ui::scene_source_glb::install(app);
         ui::environment::preview::install(app);
         app.init_resource::<ui::environment::SharedEnvironment>()
@@ -165,6 +168,7 @@ impl Plugin for SceneEditorPlugin {
         viewport::spatial_brush::install(app);
         authoring::volume_sculpt::install(app); // 新原型复用既有F12阶段，默认不进入发布构建。
         authoring::basic_shapes::install(app); // 统一网格创建意图和立方体预览遵守原输入、地面查询及释放点击阶段。
+        authoring::install_direct_mesh_previews(app); // 直接网格预览和正式实例共用有界加载器。
         authoring::mesh_edit::install(app); // 点边面编辑独占局部几何输入，退出后恢复完整对象工作流。
         authoring::blender_mesh::install(app);
         init_placement_save_runtime_contracts(app); // 必须早于安装start/poll save系统，独立插件首帧也不能缺SystemParam。
@@ -234,7 +238,6 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<ApplyTransformState>()
             .init_resource::<PlacementWaterSelectionCache>() // 属性文字、按钮和NumericInput共享变化帧派生绑定。
             .init_resource::<PlacementWaterNumericInputState>() // 两个字段共享唯一字符绑定和左拖作者事务。
-            .init_resource::<PlacementInstanceIndex>() // 连续作者写入按稳定ID定位少量并存placement根。
             .init_resource::<PlacementWaterRuntimeSelectionCache>() // Pending/Ready/Failed只定向聚合当前选择。
             .init_resource::<DraftLoadTask>()
             .init_resource::<DraftSaveTask>()
@@ -286,6 +289,10 @@ impl Plugin for SceneEditorPlugin {
             .add_observer(register_placement_water_evidence_root) // 活动、候选和作者预览根新增时O(1)登记。
             .add_observer(unregister_placement_water_evidence_root) // marker删除或实体despawn立即撤销旧Ready聚合。
             .add_observer(register_placement_instance_root) // 正式、候选和预览根Add时建立作者写入索引。
+            .add_observer(observe_placement_asset_inserted) // 根组件原位换源时撤销旧文件的实例清单。
+            .add_observer(observe_placement_world_inserted) // 同实体加载其他 World 时撤销旧图元来源。
+            .add_observer(observe_placement_world_removed)
+            .add_observer(observe_placement_world_ready) // 同根热重载完成也不能沿用旧层级证明。
             .add_observer(authoring::placement_preview_ownership::reconcile_builtin_visual)
             .add_observer(observe_apply_transform_visual)
             .add_observer(unregister_placement_instance_root) // Remove或despawn立即撤销旧实体信用。

@@ -5,7 +5,6 @@ use super::{
     super::{
         AssetPreviewNavigation,
         animation::{AnimationEditorState, AnimationPreviewRuntime, WeightBinding},
-        types::{AssetPreviewCamera, AssetPreviewCanvas},
     },
     panel::BoneToolRail,
     posed::{Bookmark, Capture, Gesture},
@@ -14,17 +13,14 @@ use super::{
     systems::{Gate, Target, queue},
 };
 use crate::{
-    components::SceneEditorOrientationAxisRoot,
-    viewport::{components::ViewportHost, placement_move::MoveCamera, shading},
+    viewport::{components::{ViewportCanvas, ViewportHost}, context::ViewportPointer},
     resources::SceneEditorState,
     ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
 };
 use bevy::{
     prelude::*,
     ui::{FocusPolicy, RelativeCursorPosition},
-    window::PrimaryWindow,
 };
-use feathrise_editor_ui::UiInteraction;
 use std::collections::VecDeque;
 
 pub(super) fn input(
@@ -39,38 +35,34 @@ pub(super) fn input(
     navigation: Res<AssetPreviewNavigation>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    canvas: Query<
-        (&ComputedNode, &RelativeCursorPosition, &UiInteraction),
-        With<AssetPreviewCanvas>,
-    >,
-    cameras: Query<(&Projection, &GlobalTransform), With<AssetPreviewCamera>>,
-    overlays: (
-        Query<(&Node, &RelativeCursorPosition, &ViewportHost), With<SceneEditorOrientationAxisRoot>>,
-        Query<(&Node, &RelativeCursorPosition), With<BoneToolRail>>,
-        shading::Pointer,
-    ),
+    pointer: ViewportPointer,
+    overlays: Query<(&Node, &RelativeCursorPosition), With<BoneToolRail>>,
     bones: Res<BoneTargets>,
 ) {
     state.mouse = false;
-    let canvas = canvas.single().ok();
-    let moving = animation
+    let host = state.session.as_ref().map_or(ViewportHost::Asset, |session| session.host());
+    let canvas = pointer.frame(host);
+    let moving = host == ViewportHost::Asset && animation
         .as_ref()
         .is_some_and(|animation| animation.weight_motion_active());
     let enabled = gate.open(&editor)
         && sidebar.right == EditorRightSidebarTab::Weights
         && state.session.as_ref().is_some_and(|session| {
             target.matches(&session.key)
+                && target.projection_ready(session)
                 && gate.source_available(&session.key)
+                && !target.source_conflict(animation.as_deref(), session)
+                && (!moving || binding.as_deref().is_some_and(|binding|
+                    session.asset_source().is_some_and(|(source, _)| target.pose_projection_ready(source, binding))))
                 && !session.stale
                 && match session.tool {
-                    Tool::Bone => session.show_skeleton && target.preview.render_visible,
+                    Tool::Bone => session.show_skeleton && target.visible(session),
                     Tool::Set => false,
                     tool if moving => tool == Tool::Box,
                     _ => !session.original,
                 }
         })
-        && windows.single().is_ok_and(|window| window.focused);
+        && pointer.focused();
     if let Some(stroke) = state.stroke.as_mut() {
         if stroke.released || stroke.cancelled {
             return;
@@ -89,17 +81,17 @@ pub(super) fn input(
                     .as_ref()
                     .is_none_or(|animation| !animation.matches_weight_frame(gesture.bookmark.frame))
             })
-            || canvas.is_none_or(|(node, _, _)| node.size() != stroke.view.size)
+            || canvas.is_none_or(|frame| frame.camera.size != stroke.view.size)
             || mouse.pressed(MouseButton::Right)
             || mouse.pressed(MouseButton::Middle)
         {
             stroke.cancelled = true;
             stroke.dabs.clear();
-        } else if let Some((_, cursor, _)) = canvas
-            && let Some(position) = cursor.normalized.filter(|position| position.is_finite())
+        } else if let Some(frame) = canvas
+            && let Some(position) = frame.cursor
         {
             let normalized = position.clamp(Vec2::splat(-0.5), Vec2::splat(0.5));
-            if !stroke.brush.tool.paint() || cursor.cursor_over() {
+            if !stroke.brush.tool.paint() || frame.cursor_over {
                 stroke.advance(normalized, release);
             }
         }
@@ -147,41 +139,26 @@ pub(super) fn input(
         || !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right)
         || mouse.pressed(MouseButton::Middle)
-        || overlays
-            .0
-            .iter()
-            .any(|(node, cursor, host)| *host == ViewportHost::Asset
-                && node.display != Display::None && cursor.cursor_over())
-        || overlays.1.iter().any(|(node, cursor)| node.display != Display::None && cursor.cursor_over())
-        || overlays.2.cursor_over()
+        || !pointer.accepts(host)
+        || overlays.iter().any(|(node, cursor)| node.display != Display::None && cursor.cursor_over())
     {
         return;
     }
-    let Some((node, cursor, interaction)) = canvas else {
+    let Some(frame) = canvas else {
         return;
     };
-    if !cursor.cursor_over() || *interaction == UiInteraction::None {
+    if !frame.hovered {
         return;
     }
-    let (Some(position), Ok((projection, transform))) = (cursor.normalized, cameras.single())
-    else {
-        return;
-    };
-    let Some(view) = MoveCamera::from_projection(
-        projection,
-        transform,
-        node.size(),
-        node.inverse_scale_factor(),
-    ) else {
-        return;
-    };
+    let Some(position) = frame.cursor else { return };
+    let view = frame.camera;
     let Some(session) = state.session.as_ref() else {
         return;
     };
     if session.tool == Tool::Bone {
         // 骨骼点击只更新当前关节，播放仍使用已发布的动作姿态。
         let surface = session.surface;
-        let picked = bones.pick(session, &target.preview, view, position);
+        let picked = bones.pick(session, view, position);
         state.mouse = true;
         if let Some(joint) = picked {
             state.select_joint(surface, joint);
@@ -221,11 +198,12 @@ pub(super) fn input(
     let extend = keys
         .as_ref()
         .is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+    let Some(projection) = view.projection().in_model_space(session.world_from_model()) else { return; };
     state.stroke = Some(Stroke {
         surface: session.surface,
         before: session.drafts[session.surface].weights.clone(),
         brush,
-        view: view.projection(),
+        view: projection,
         start: position,
         latest: position,
         last_queued: position,
@@ -239,15 +217,15 @@ pub(super) fn input(
 }
 
 #[derive(Component)]
-pub(super) struct CursorOverlay;
+pub(super) struct CursorOverlay(ViewportHost);
 
 pub(super) fn setup_overlay(
     mut commands: Commands,
-    canvases: Query<Entity, Added<AssetPreviewCanvas>>,
+    canvases: Query<(Entity, &ViewportCanvas), Added<ViewportCanvas>>,
 ) {
-    for canvas in &canvases {
+    for (canvas, host) in &canvases {
         commands.spawn((
-            CursorOverlay,
+            CursorOverlay(host.0),
             Node {
                 display: Display::None,
                 position_type: PositionType::Absolute,
@@ -267,22 +245,22 @@ pub(super) fn present_overlay(
     target: Target,
     sidebar: Res<SceneEditorSidebarState>,
     animation: Option<Res<AnimationEditorState>>,
-    canvas: Query<(&ComputedNode, &RelativeCursorPosition), With<AssetPreviewCanvas>>,
-    mut overlays: Query<&mut Node, With<CursorOverlay>>,
+    canvas: Query<(&ViewportCanvas, &ComputedNode, &RelativeCursorPosition)>,
+    mut overlays: Query<(&CursorOverlay, &mut Node)>,
 ) {
     let box_or_brush = (|| {
         let session = state.session.as_ref()?;
-        let moving = animation
+        let moving = session.host() == ViewportHost::Asset && animation
             .as_ref()
             .is_some_and(|animation| animation.weight_motion_active());
-        if !target.matches(&session.key)
+        if !target.matches(&session.key) || !target.visible(session) || !target.projection_ready(session)
             || sidebar.right != EditorRightSidebarTab::Weights
             || session.stale
             || session.original && !moving
         {
             return None;
         }
-        let (node, cursor) = canvas.single().ok()?;
+        let (_, node, cursor) = canvas.iter().find(|(host, _, _)| host.0 == session.host())?;
         let size = node.size() * node.inverse_scale_factor();
         if let Some(stroke) = &state.stroke
             && stroke.brush.tool == Tool::Box
@@ -291,17 +269,17 @@ pub(super) fn present_overlay(
         {
             let min = (stroke.start.min(stroke.latest) + 0.5) * size;
             let max = (stroke.start.max(stroke.latest) + 0.5) * size;
-            return Some((min, (max - min).max(Vec2::ONE), 0.0));
+            return Some((session.host(), min, (max - min).max(Vec2::ONE), 0.0));
         }
         if !moving && session.tool.paint() && cursor.cursor_over() {
             let position = (cursor.normalized? + 0.5) * size;
             let radius = session.radius;
-            return Some((position - radius, Vec2::splat(radius * 2.0), radius));
+            return Some((session.host(), position - radius, Vec2::splat(radius * 2.0), radius));
         }
         None
     })();
-    for mut node in &mut overlays {
-        if let Some((min, size, radius)) = box_or_brush {
+    for (host, mut node) in &mut overlays {
+        if let Some((_, min, size, radius)) = box_or_brush.filter(|(active, ..)| *active == host.0) {
             node.display = Display::Flex;
             node.left = px(min.x);
             node.top = px(min.y);

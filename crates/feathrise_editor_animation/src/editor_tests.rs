@@ -401,7 +401,10 @@ fn scene_source_edit_creates_and_saves_the_first_clip() {
         let root = fixture.0.clone();
         let source = root.join("animation-regression-alpha.glb");
         let bytes = include_bytes!("../../../tests/fixtures/scene/probe.glb");
+        let texture = include_bytes!("../../../tests/fixtures/scene/albedo.png");
         std::fs::write(&source, bytes).unwrap();
+        // 原 GLB 引用同目录纹理，复制完整资产才能取得可写的冻结来源。
+        std::fs::write(root.join("albedo.png"), texture).unwrap();
 
         let (mut app, _, _) = app_context();
         let world = app.world_mut();
@@ -445,7 +448,8 @@ fn scene_source_edit_creates_and_saves_the_first_clip() {
 
         {
             let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
-            assert!(state.editable() && state.current().unwrap().dirty());
+            assert!(state.editable(), "场景源动画应进入编辑，节点选择={select_node}：{}", state.status);
+            assert!(state.current().is_some_and(Session::dirty), "新动画应保留为草稿");
             assert_eq!(state.current().unwrap().document.clips.len(), 1);
             if select_node {
                 assert_eq!(state.current().unwrap().selected_node, Some(0));
@@ -465,6 +469,7 @@ fn scene_source_edit_creates_and_saves_the_first_clip() {
         let saved = AnimationDocument::load(&source).unwrap();
         assert_eq!(saved.clips.len(), 1);
         assert!(saved.clips[0].channels.iter().any(|channel| channel.keys.iter().any(|key| key.time == 0.5)));
+        assert_eq!(std::fs::read(root.join("albedo.png")).unwrap().as_slice(), texture);
 
         app.world_mut().resource_mut::<AnimationEditorState>().queue_directory_animation(
             root, source, 7, DirectoryAnimationAction::Edit { clip: None, node: None },
@@ -1183,7 +1188,7 @@ fn failed_save_preserves_the_exact_draft_history_and_savepoint() {
         generation: None,
         saving: true,
         task: IoTaskPool::get()
-            .spawn(async { TaskResult::Save(Err("磁盘动画文件已被外部修改".into())) }),
+            .spawn(async { TaskResult::Save { result: Err("磁盘动画文件已被外部修改".into()), published: false, origin: None } }),
     });
     run_until_idle(&mut app);
     let state = app.world().resource::<AnimationEditorState>();
@@ -1412,6 +1417,175 @@ fn assert_new_source_generation_survives_older_result(completed: TaskResult) {
 #[test]
 fn newer_hot_reload_survives_a_late_unchanged_result() {
     assert_new_source_generation_survives_older_result(TaskResult::Unchanged);
+}
+
+#[test]
+fn structure_edit_rechecks_frozen_document_before_queue_and_adoption() {
+    use feathrise_editor_animation_model::media::ExpandedAssetPreview;
+    use feathrise_editor_core::PresetWorkspaceTab;
+
+    let (mut app, path, _) = app_context();
+    let old = app.world().resource::<AnimationEditorState>().current().unwrap().document.clone();
+    let current = Arc::new((*old).clone());
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.current_mut().unwrap().document = current.clone();
+        assert!(state.queue_structure_edit_from(&path, &old, |_| Ok(())).is_err());
+        assert!(!state.busy());
+        state.model_generation = Some((path.clone(), 1));
+    }
+    app.world_mut().resource_mut::<AnimationHost>().tab = PresetWorkspaceTab::AssetPreview;
+    app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
+        id: 1, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
+        view: default(), image: default(), snapping: default(), framed: false, target: default(),
+        audio_position: 0.0, restore_cursor: 0,
+    });
+    app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(1, Handle::default()));
+
+    // 模拟事务启动后当前草稿被其他合法操作替换，再送达已经完成的旧结果。
+    let after = Arc::new((*old).clone());
+    let result = TaskResult::Edit {
+        document: Ok(((*after).clone(), None)),
+        action: PendingAction::Edit(Edit::Structure { before: old, after }),
+        key: None, target: (0, 0), selection: None,
+    };
+    let task = IoTaskPool::get().spawn(async move { result });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !task.is_finished() { assert!(Instant::now() < deadline); std::thread::yield_now(); }
+    app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
+        path: path.clone(), generation: Some(1), saving: false, task,
+    });
+    app.add_systems(Update, drive::drive);
+    app.update();
+    let state = app.world().resource::<AnimationEditorState>();
+    let session = state.sessions.get(&path).unwrap();
+    assert!(Arc::ptr_eq(&session.document, &current));
+    assert_eq!(session.cursor, 0);
+    assert!(state.status.contains("草稿已变化"));
+}
+
+#[test]
+fn model_structure_result_requires_the_same_weight_canvas_and_document() {
+    use feathrise_editor_animation_model::media::ExpandedAssetPreview;
+    use feathrise_editor_core::PresetWorkspaceTab;
+
+    for change in ["none", "root", "tab", "generation", "document"] {
+        let (mut app, path, _) = app_context();
+        let root = Entity::from_raw_u32(1).unwrap();
+        let owner = ModelEditOwner { tab: 7, root, generation: 1 };
+        {
+            let mut host = app.world_mut().resource_mut::<AnimationHost>();
+            host.tab = PresetWorkspaceTab::AssetPreview;
+            host.weights_own_viewport = true;
+        }
+        app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
+            id: owner.tab, path: "animation-regression-alpha.glb".into(), return_tab: PresetWorkspaceTab::Scene,
+            view: default(), image: default(), snapping: default(), framed: false, target: default(),
+            audio_position: 0.0, restore_cursor: 0,
+        });
+        {
+            let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+            preview.content = AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready };
+            preview.model = Some(AssetPreviewModelSession::new(owner.generation, default()));
+        }
+        let before = {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            state.model_generation = Some((path.clone(), owner.generation));
+            let before = state.sessions[&path].document.clone();
+            state.queue_model_structure_edit_from(&path, &before, owner,
+                |structure| structure.rename_node(0, "蒙皮历史测试")).unwrap();
+            before
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.world().resource::<AnimationEditorState>().work.as_ref().unwrap().task.is_finished() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        match change {
+            "root" => app.world_mut().resource_mut::<AssetPreviewState>().content = AssetPreviewContent::Model {
+                handle: default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready },
+            "tab" => app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded.as_mut().unwrap().id += 1,
+            "generation" => app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().generation += 1,
+            "document" => app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&path).unwrap().document = Arc::new((*before).clone()),
+            _ => {}
+        }
+        app.add_systems(Update, drive::drive);
+        app.update();
+        let state = app.world().resource::<AnimationEditorState>();
+        let session = &state.sessions[&path];
+        if change == "none" {
+            assert_eq!(session.cursor, 1);
+            assert_eq!(session.document.nodes[0].name, "蒙皮历史测试");
+        } else {
+            assert_eq!(session.cursor, 0, "{change}");
+            assert_ne!(session.document.nodes[0].name, "蒙皮历史测试", "{change}");
+        }
+    }
+}
+
+#[test]
+fn model_edit_uses_the_same_undo_redo_and_save_history() {
+    use feathrise_editor_animation_model::media::ExpandedAssetPreview;
+    use feathrise_editor_core::PresetWorkspaceTab;
+    use super::data::tests::{TemporaryDirectory, write_directory_clip_fixture};
+
+    let folder = TemporaryDirectory::new();
+    let root = folder.0.canonicalize().unwrap();
+    let path = root.join("skin.glb");
+    write_directory_clip_fixture(&path, "动作");
+    let original = AnimationDocument::load(&path).unwrap();
+    let original_name = original.nodes[0].name.clone();
+    let (mut app, _, _) = app_context();
+    app.add_systems(Update, drive::drive);
+    let owner = ModelEditOwner { tab: 9, root: Entity::from_raw_u32(1).unwrap(), generation: 1 };
+    {
+        let mut host = app.world_mut().resource_mut::<AnimationHost>();
+        host.tab = PresetWorkspaceTab::AssetPreview;
+        host.asset_root = root;
+        host.selected_asset = Some("skin.glb".into());
+        host.weights_own_viewport = true;
+    }
+    app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(ExpandedAssetPreview {
+        id: owner.tab, path: "skin.glb".into(), return_tab: PresetWorkspaceTab::Scene,
+        view: default(), image: default(), snapping: default(), framed: false, target: default(),
+        audio_position: 0.0, restore_cursor: 0,
+    });
+    {
+        let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+        preview.selected_path = Some("skin.glb".into());
+        preview.content = AssetPreviewContent::Model { handle: default(), root: owner.root, phase: AssetPreviewPhase::Ready };
+        preview.model = Some(AssetPreviewModelSession::new(owner.generation, default()));
+    }
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        state.active = Some(path.clone());
+        state.model_generation = Some((path.clone(), owner.generation));
+        state.sessions.insert(path.clone(), Session::new(original));
+        let source = state.sessions[&path].document.clone();
+        state.queue_model_structure_edit_from(&path, &source, owner,
+            |structure| structure.rename_node(0, "调权后的模型")).unwrap();
+    }
+    run_until_idle(&mut app);
+    for (action, expected, cursor) in [
+        (ModelDocumentAction::Undo, original_name.as_str(), 0),
+        (ModelDocumentAction::Redo, "调权后的模型", 1),
+        (ModelDocumentAction::Save, "调权后的模型", 1),
+    ] {
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let source = state.sessions[&path].document.clone();
+            state.queue_model_document_action(&path, &source, owner, action).unwrap();
+        }
+        run_until_idle(&mut app);
+        let state = app.world().resource::<AnimationEditorState>();
+        let model = &state.sessions[&path];
+        assert_eq!(model.cursor, cursor);
+        assert_eq!(model.document.nodes[0].name, expected);
+    }
+    let state = app.world().resource::<AnimationEditorState>();
+    assert!(state.project_save_receipt.as_ref().is_some_and(|(saved, result)| saved == &path && result.is_ok()));
+    assert!(!state.sessions[&path].dirty());
+    assert_eq!(AnimationDocument::load(&path).unwrap().nodes[0].name, "调权后的模型");
 }
 
 #[test]

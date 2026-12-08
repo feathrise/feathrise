@@ -13,7 +13,9 @@ use super::super::{
     MAX_SELECTED_PRIMITIVES, PendingPlacementCandidatePath, PlacementHierarchyFrame,
     PlacementMeshLookup, PlacementMeshResolution, SelectedPlacementMeshIdentity,
     SelectedPlacementViewportState, selected_placement_mesh_info,
+    primitive_source_node,
 }; // 解析游标、稳定身份和选择快照由功能域根统一定义。
+use crate::ui::asset_preview::surface_projection::{NodeSurfaceCandidate, NodeSurfaceGroup};
 use crate::authoring::EditorAuthoringSession; // 当前草稿和未保存精确摆放预览根。
 use crate::resources::SceneEditorState; // 关闭F12时撤销解析与定位请求。
 use crate::types::EditorTool; // 只在选择模式应用候选悬停。
@@ -82,6 +84,8 @@ fn advance_lookup(
     world_roots: &Query<(), With<WorldAssetRoot>>,
     primitives: &Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
     nodes: &Query<(&Name, &ChildOf)>,
+    groups: &Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+    surface_candidates: &Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
 ) -> Result<bool, String> {
     let mut budget = LOOKUP_OPERATIONS_PER_FRAME; // 完整场景规模只影响完成帧数，不影响单帧上限。
     while budget > 0 {
@@ -101,12 +105,10 @@ fn advance_lookup(
                     }
                     lookup.matched_object_node = Some(pending.object_node); // 同对象的多材质primitive共同高亮。
                     if lookup.matches.len() >= MAX_SELECTED_PRIMITIVES {
-                        return Err(format!(
-                            "网格{}的primitive数超过上限{}",
-                            lookup.identity.mesh_name, MAX_SELECTED_PRIMITIVES
-                        )); // 全量成功前失败，不发布前64项。
+                        lookup.presentation_overflow = true; // 继续扫描以核对节点唯一性，不能发布不完整高亮。
+                    } else {
+                        lookup.matches.push(pending.entity); // 只写私有游标，DFS完成后原子发布。
                     }
-                    lookup.matches.push(pending.entity); // 只写私有游标，DFS完成后原子发布。
                 }
                 continue; // 同名但路径不同的候选按稳定身份忽略。
             }
@@ -155,6 +157,12 @@ fn advance_lookup(
         if world_roots.contains(entity) {
             continue; // 嵌套World拥有独立身份边界，不能穿透或冒充当前placement内容。
         }
+        if let Ok((candidate, parent)) = surface_candidates.get(entity) {
+            if parent.is_none_or(|parent| parent.parent() != candidate.node) {
+                return Err("候选表面组的源节点或父级已变化".into());
+            }
+            continue; // 双缓冲临时组不是源实例，整组跳过而非重复认领其图元。
+        }
         if !lookup.visited.insert(entity) {
             continue; // 同一实体只访问一次，合法后代数由实际层级决定。
         }
@@ -175,7 +183,8 @@ fn advance_lookup(
         if mesh_name.is_none_or(|name| name.0 != lookup.identity.mesh_name) {
             continue; // Mesh名快筛失败时不构造父链路径。
         }
-        let object_node = parent.parent();
+        let object_node = primitive_source_node(parent.parent(), groups)
+            .ok_or("原始图元表面组的源节点或父级已变化")?;
         lookup.pending_path = Some(PendingPlacementCandidatePath {
             entity,               // 完整路径匹配后才进入私有命中桶。
             object_node,          // 同一对象的多材质primitive允许共同采用。
@@ -185,6 +194,23 @@ fn advance_lookup(
         });
     }
     Ok(false) // 本帧预算耗尽，保留轻量游标供下一帧继续。
+}
+
+/// 完整扫描后分别发布精确节点身份和受预算约束的旧版视觉覆盖。
+fn adopt_lookup(state: &mut SelectedPlacementViewportState, lookup: PlacementMeshLookup) {
+    state.exact_object_node = lookup.matched_object_node;
+    state.exact_node_witness = lookup.matched_object_node.and_then(|_| lookup.matches.first().copied());
+    state.lookup = None;
+    state.frame = None;
+    if lookup.presentation_overflow {
+        state.source_entities.clear(); // 不把截断的图元列表冒充完整视觉覆盖。
+        state.resolution = PlacementMeshResolution::Failed(format!(
+            "网格{}的primitive数超过上限{}", lookup.identity.mesh_name, MAX_SELECTED_PRIMITIVES
+        ));
+    } else {
+        state.source_entities = lookup.matches;
+        state.resolution = PlacementMeshResolution::Ready;
+    }
 }
 
 /// 选择或World票据换代后按固定预算解析全部精确primitive，稳定帧只做有限缓存核验。
@@ -203,6 +229,8 @@ pub(crate) fn resolve_selected_placement_mesh(
     world_roots: Query<(), With<WorldAssetRoot>>,
     primitives: Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
     nodes: Query<(&Name, &ChildOf)>,
+    groups: Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+    surface_candidates: Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
 ) {
     state.previewing =
         editor.open && editor.tool == EditorTool::Inspect && candidates.hover.is_some() && !state.explicit_focus_pending(); // 只有显式取景优先于临时悬停。
@@ -293,6 +321,8 @@ pub(crate) fn resolve_selected_placement_mesh(
             return;
         }
         state.source_entities.clear(); // 当前票据内异常失效也必须撤销旧覆盖信用。
+        state.exact_object_node = None;
+        state.exact_node_witness = None;
         state.frame = None;
         state.resolution = PlacementMeshResolution::Resolving;
         state.lookup = Some(PlacementMeshLookup::new(
@@ -340,6 +370,8 @@ pub(crate) fn resolve_selected_placement_mesh(
         &world_roots,
         &primitives,
         &nodes,
+        &groups,
+        &surface_candidates,
     ) {
         Ok(false) => {
             state.lookup = Some(lookup); // 预算耗尽，下一帧从精确游标继续。
@@ -352,10 +384,7 @@ pub(crate) fn resolve_selected_placement_mesh(
             state.resolution = PlacementMeshResolution::Missing;
         }
         Ok(true) => {
-            state.source_entities = lookup.matches; // 全量DFS成功后一次性原子发布全部primitive。
-            state.lookup = None;
-            state.frame = None; // 下一表现系统从当前GlobalTransform和Aabb重算联合范围。
-            state.resolution = PlacementMeshResolution::Ready;
+            adopt_lookup(&mut state, lookup); // 唯一节点和完整视觉覆盖均只在扫描完成后发布。
         }
         Err(detail) => {
             state.lookup = None; // 错误游标及其半成品命中全部丢弃。
@@ -392,11 +421,14 @@ mod tests {
                 ChildOf(target_object),
             ))
             .id();
+        let surface_group = world.spawn((NodeSurfaceGroup { node: target_object }, ChildOf(target_object))).id();
+        let temporary = world.spawn((NodeSurfaceCandidate { node: target_object }, ChildOf(target_object))).id();
+        world.spawn((Mesh3d::default(), GltfMeshName("leaf_mesh".to_owned()), ChildOf(temporary)));
         let second = world
             .spawn((
                 Mesh3d::default(),
                 GltfMeshName("leaf_mesh".to_owned()),
-                ChildOf(target_object),
+                ChildOf(surface_group),
             ))
             .id(); // 多材质对象导出的第二个primitive也必须命中。
         let other_group = world.spawn((Name::new("rock"), ChildOf(scene))).id();
@@ -426,8 +458,10 @@ mod tests {
             Query<(), With<WorldAssetRoot>>,
             Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
             Query<(&Name, &ChildOf)>,
+            Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+            Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
         )> = SystemState::new(&mut world);
-        let (children, world_roots, primitives, nodes) = query_state
+        let (children, world_roots, primitives, nodes, groups, surface_candidates) = query_state
             .get(&world)
             .expect("四组只读测试查询应能同时借用World");
         let complete = advance_lookup(
@@ -436,6 +470,8 @@ mod tests {
             &world_roots,
             &primitives,
             &nodes,
+            &groups,
+            &surface_candidates,
         )
         .expect("合法小型层级应完成解析");
 
@@ -480,8 +516,10 @@ mod tests {
             Query<(), With<WorldAssetRoot>>,
             Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>,
             Query<(&Name, &ChildOf)>,
+            Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+            Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
         )> = SystemState::new(&mut world); // 与生产查询一致。
-        let (children, roots, primitives, nodes) = query_state.get(&world).unwrap(); // 只读World。
+        let (children, roots, primitives, nodes, groups, surface_candidates) = query_state.get(&world).unwrap(); // 只读World。
         assert!(
             !advance_lookup(
                 &mut lookup,
@@ -489,6 +527,8 @@ mod tests {
                 &roots,
                 &primitives,
                 &nodes,
+                &groups,
+                &surface_candidates,
             )
             .unwrap()
         ); // 第一帧不得超预算完成。
@@ -500,6 +540,8 @@ mod tests {
                 &roots,
                 &primitives,
                 &nodes,
+                &groups,
+                &surface_candidates,
             )
             .unwrap()
             {
@@ -509,5 +551,112 @@ mod tests {
         }
         assert!(completed); // 小型固定测试在有限帧内完成。
         assert_eq!(lookup.matches, vec![trunk, leaves, primitive]); // 整实例的全部部件共同参与边框计算。
+    }
+
+    #[test]
+    fn precise_node_lookup_accepts_more_than_sixty_four_primitives() {
+        // 多材质导入对象仍是一个作者节点；分帧解析不能把图元数量当作建模门槛。
+        let mut world = World::new();
+        let root = world.spawn(WorldAssetRoot(Handle::<WorldAsset>::default())).id();
+        let scene = world.spawn((Name::new("Scene"), ChildOf(root))).id();
+        let object = world.spawn((Name::new("Object"), ChildOf(scene))).id();
+        let expected: Vec<_> = (0..129).map(|_| world.spawn((
+            Mesh3d::default(), GltfMeshName("mesh".into()), ChildOf(object),
+        )).id()).collect();
+        let identity = SelectedPlacementMeshIdentity {
+            scene_id: SceneId::parse("MAP-many-primitives").unwrap(),
+            placement_id: "model".into(), node_path: vec!["Object".into()],
+            mesh_name: "mesh".into(), whole_instance: false,
+        };
+        let mut lookup = PlacementMeshLookup::new(identity.clone(), root, None, false);
+        let selection = crate::ui::gltf_browser::EditorGltfMeshSelection {
+            placement_id: identity.placement_id.clone(), node_path: identity.node_path.clone(),
+            mesh_name: identity.mesh_name.clone(), mesh_index: Some(0), node_index: Some(1),
+            valid: true, orphaned_water_binding: false, empty_source_folder: false,
+        };
+        let mut state = SelectedPlacementViewportState {
+            resolved_identity: Some(identity.clone()), root_entity: Some(root),
+            resolution: PlacementMeshResolution::Resolving, ..default()
+        };
+        let mut queries: SystemState<(
+            Query<&Children>, Query<(), With<WorldAssetRoot>>,
+            Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>, Query<(&Name, &ChildOf)>,
+            Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+            Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
+        )> = SystemState::new(&mut world);
+        let (children, roots, primitives, nodes, groups, surface_candidates) = queries.get(&world).unwrap();
+        let mut complete = false;
+        assert!(state.exact_node(&identity.scene_id, &selection).is_none()); // 私有游标不得提前泄露节点票据。
+        for _ in 0..16 {
+            if advance_lookup(&mut lookup, &children, &roots, &primitives, &nodes, &groups, &surface_candidates).unwrap() {
+                complete = true;
+                break;
+            }
+        }
+        assert!(complete);
+        assert_eq!(lookup.matches, expected[..MAX_SELECTED_PRIMITIVES]);
+        assert!(lookup.presentation_overflow);
+        assert_eq!(lookup.matched_object_node, Some(object));
+        adopt_lookup(&mut state, lookup);
+        assert!(matches!(state.resolution, PlacementMeshResolution::Failed(_)));
+        assert!(state.source_entities.is_empty()); // 不完整的高亮列表不得对外发布。
+        assert_eq!(state.exact_node(&identity.scene_id, &selection), Some(object));
+        assert_eq!(state.exact_primitive(&identity.scene_id, &selection), Some(expected[0]));
+        assert_eq!(state.exact_root(&identity.scene_id, &selection), Some(root));
+        let mut other_selection = selection.clone();
+        other_selection.node_path.push("different".into());
+        assert!(state.exact_node(&identity.scene_id, &other_selection).is_none());
+        state.reset_resolution(Some(identity.clone()), PlacementMeshResolution::WaitingForWorld);
+        assert!(state.exact_node(&identity.scene_id, &selection).is_none()); // World换代立即撤销旧票据。
+    }
+
+    #[test]
+    fn excessive_primitives_still_scan_for_ambiguous_node_paths() {
+        let mut world = World::new();
+        let root = world.spawn(WorldAssetRoot(Handle::<WorldAsset>::default())).id();
+        let scene = world.spawn((Name::new("Scene"), ChildOf(root))).id();
+        let object = world.spawn((Name::new("Object"), ChildOf(scene))).id();
+        for _ in 0..129 {
+            world.spawn((Mesh3d::default(), GltfMeshName("mesh".into()), ChildOf(object)));
+        }
+        let duplicate = world.spawn((Name::new("Object"), ChildOf(scene))).id();
+        world.spawn((Mesh3d::default(), GltfMeshName("mesh".into()), ChildOf(duplicate)));
+        let identity = SelectedPlacementMeshIdentity {
+            scene_id: SceneId::parse("MAP-ambiguous-primitives").unwrap(),
+            placement_id: "model".into(), node_path: vec!["Object".into()],
+            mesh_name: "mesh".into(), whole_instance: false,
+        };
+        let mut lookup = PlacementMeshLookup::new(identity, root, None, false);
+        let mut queries: SystemState<(
+            Query<&Children>, Query<(), With<WorldAssetRoot>>,
+            Query<(Option<&GltfMeshName>, &ChildOf), With<Mesh3d>>, Query<(&Name, &ChildOf)>,
+            Query<(&NodeSurfaceGroup, Option<&ChildOf>)>,
+            Query<(&NodeSurfaceCandidate, Option<&ChildOf>)>,
+        )> = SystemState::new(&mut world);
+        let (children, roots, primitives, nodes, groups, surface_candidates) = queries.get(&world).unwrap();
+        let mut failure = None;
+        for _ in 0..16 {
+            match advance_lookup(&mut lookup, &children, &roots, &primitives, &nodes, &groups, &surface_candidates) {
+                Ok(false) => {},
+                Ok(true) => panic!("同路径不同节点不能发布精确票据"),
+                Err(error) => { failure = Some(error); break; },
+            }
+        }
+        assert!(lookup.presentation_overflow);
+        assert!(failure.is_some_and(|error| error.contains("多个对象")));
+    }
+
+    #[test]
+    fn surface_group_must_remain_a_child_of_its_marked_node() {
+        let mut world = World::new();
+        let node = world.spawn_empty().id();
+        let wrong = world.spawn_empty().id();
+        let good = world.spawn((NodeSurfaceGroup { node }, ChildOf(node))).id();
+        let broken = world.spawn((NodeSurfaceGroup { node }, ChildOf(wrong))).id();
+        let mut queries: SystemState<Query<(&NodeSurfaceGroup, Option<&ChildOf>)>> = SystemState::new(&mut world);
+        let groups = queries.get(&world).unwrap();
+        assert_eq!(primitive_source_node(node, &groups), Some(node));
+        assert_eq!(primitive_source_node(good, &groups), Some(node));
+        assert!(primitive_source_node(broken, &groups).is_none());
     }
 }

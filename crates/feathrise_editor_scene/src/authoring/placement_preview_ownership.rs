@@ -1,6 +1,7 @@
 //! 独立作者预览对同ID正式根的定向遮蔽与归还；正式候选不得拥有保存后的新编辑。
 
 pub(crate) mod components;
+pub(crate) mod retained;
 
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
@@ -25,6 +26,10 @@ fn current_preview(world: &World, map: &SceneId, id: &str) -> Option<Entity> {
     let owner = *session.placement_previews.get(id)?;
     world.get::<EditorPlacedAsset>(owner)?;
     world.get::<Visibility>(owner)?; // 没有可见性契约的陈旧地址不能遮住仍可用的正式模型。
+    if world.get::<super::edit::DirectMeshPreviewPending>(owner).is_some()
+        && !retained::has_owned_visual(world, owner) {
+        return None; // 直接网格尚未完整就绪或加载失败，旧正式根继续可见。
+    }
     let instance = world.get::<ScenePlacementInstance>(owner)?;
     if matches!(instance.asset_target(), feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { ref geometry, .. }
         if geometry.triangles().len() > 124)

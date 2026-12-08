@@ -119,9 +119,9 @@ pub(super) fn show_primitive(
     navigation: &mut AssetPreviewNavigation, // 每个新单体自动居中取景。
     scene_roots: &mut Query<&mut Visibility, With<AssetPreviewModelRoot>>, // 单体模式立即隐藏完整Scene0。
 ) -> Result<(), String> {
-    let source = state
-        .selected_path
-        .clone() // 请求冻结当前文件，后续浏览会整体销毁本会话。
+    // 子图元和材质必须来自当前完整根的真实 GLTF 句柄；草稿版本可能使用临时来源。
+    let source = state.model.as_ref().and_then(|model| model.catalog.gltf.path())
+        .map(ToString::to_string).or_else(|| state.selected_path.clone())
         .ok_or_else(|| "当前没有选中的GLB/GLTF文件".to_owned())?;
     let (choice, generation, old_root) = {
         let model = state

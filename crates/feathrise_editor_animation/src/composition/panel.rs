@@ -349,8 +349,10 @@ fn input(
                 state.status = error.into();
             }
         }
-        Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save =>
-            material::action(action, &doc, &mut panel, &mut state),
+        Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save => {
+            let context = contexts.p0();
+            material::action(action, &doc, &mut panel, &mut state, context.host.project_identity.as_ref());
+        }
         Button::Copy if state.current().is_some_and(|session| session.pose.is_some())
             || state.sessions.get(&path).is_some_and(|session| session.pose.is_some()) => {
                 state.status = "请先插入或还原临时姿势".into();

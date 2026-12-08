@@ -3,6 +3,7 @@
 use super::super::files::{active, mixamo_skin};
 use super::{Geometry, Joint, VertexSkin};
 use bevy::prelude::{Mat3, Mat4, Quat, Vec3};
+use feathrise_editor_glb_model::rigging::RigSelection;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -38,6 +39,8 @@ pub(super) struct GlbModel {
     document: Value,
     binary: Range<usize>,
     parts: Vec<MeshPart>,
+    target_scenes: Vec<usize>,
+    selected: bool,
 }
 
 pub(super) struct GlbOutput {
@@ -56,6 +59,19 @@ impl GlbOutput {
             .open(path)
             .map_err(|error| format!("创建蒙皮 GLB 暂存失败：{error}"))?;
         let mut output = BufWriter::new(file);
+        self.write_to(&mut output, cancel)
+    }
+
+    pub(super) fn into_bytes(self, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+        let mut output = Vec::with_capacity(
+            28 + self.document.len() + self.binary.len() + self.additions.len()
+                + self.source.len() - self.binary.end,
+        );
+        self.write_to(&mut output, cancel)?;
+        Ok(output)
+    }
+
+    fn write_to(&self, output: &mut impl Write, cancel: &AtomicBool) -> Result<(), String> {
         let binary_len = self.binary.len() + self.additions.len();
         let trailing = &self.source[self.binary.end..];
         let file_len = 28 + self.document.len() + binary_len + trailing.len();
@@ -277,11 +293,18 @@ impl NodeGraph {
         })
     }
 
-    fn scene_zero(&self, scenes: &[Value], cancel: &AtomicBool) -> Result<Vec<bool>, String> {
-        if scenes.is_empty() {
-            return Err("模型需要一个 Scene0 场景".into());
+    fn scene_nodes(
+        &self,
+        scenes: &[Value],
+        selected_scene: usize,
+        selected_roots: Option<&HashSet<usize>>,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<bool>, Vec<usize>), String> {
+        if selected_scene >= scenes.len() {
+            return Err("模型中不存在所选场景".into());
         }
         let mut reachable = vec![false; self.parents.len()];
+        let mut target_scenes = Vec::new();
         for (scene, document) in scenes.iter().enumerate() {
             active(cancel)?;
             if !document.is_object() {
@@ -294,15 +317,19 @@ impl NodeGraph {
                     return Err("GLB 场景包含重复或非法的根节点".into());
                 }
             }
-            if scene == 0 {
-                let mut stack: Vec<_> = roots.into_iter().collect();
+            if selected_roots.is_none_or(|selected| !selected.is_disjoint(&roots)) {
+                target_scenes.push(scene);
+            }
+            if scene == selected_scene {
+                let mut stack: Vec<_> = roots.iter().copied().collect();
                 while let Some(node) = stack.pop() {
+                    active(cancel)?;
                     reachable[node] = true;
                     stack.extend(self.children[node].iter().copied());
                 }
             }
         }
-        Ok(reachable)
+        Ok((reachable, target_scenes))
     }
 }
 
@@ -488,11 +515,20 @@ fn primitive_geometry(
 }
 
 pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, String> {
+    decode_selection(bytes, None, cancel)
+}
+
+pub(super) fn decode_selection(
+    bytes: Vec<u8>,
+    selection: Option<&RigSelection>,
+    cancel: &AtomicBool,
+) -> Result<GlbModel, String> {
     active(cancel)?;
     let (document, binary) = container(&bytes, cancel)?;
     if document.pointer("/asset/version").and_then(Value::as_str) != Some("2.0")
-        || !list(&document, "animations")?.is_empty()
-        || !list(&document, "skins")?.is_empty()
+        || (selection.is_none()
+            && (!list(&document, "animations")?.is_empty()
+                || !list(&document, "skins")?.is_empty()))
     {
         return Err("请选择无骨架、无动画的 glTF 2.0 模型".into());
     }
@@ -508,7 +544,7 @@ pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, St
         })
     };
     for field in ["extensionsUsed", "extensionsRequired"] {
-        if list(&document, field)?.iter().any(unsupported) {
+        if selection.is_none() && list(&document, field)?.iter().any(unsupported) {
             return Err("原生绑骨暂不接受压缩几何或 GPU 实例网格，请先导出普通 GLB".into());
         }
     }
@@ -530,7 +566,56 @@ pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, St
     let nodes = list(&document, "nodes")?;
     let meshes = list(&document, "meshes")?;
     let graph = NodeGraph::parse(nodes, cancel)?;
-    let reachable = graph.scene_zero(list(&document, "scenes")?, cancel)?;
+    let selected = if let Some(selection) = selection {
+        let selected: HashSet<_> = selection.nodes.iter().copied().collect();
+        if selected.is_empty() || selected.len() != selection.nodes.len() || selected.len() > MAX_MESH_NODES {
+            return Err("绑骨选区为空、重复或超过网格节点数量限制".into());
+        }
+        if selected.iter().any(|&node| nodes.get(node).is_none_or(|node| node.get("mesh").is_none())) {
+            return Err("绑骨选区包含无效或非网格节点".into());
+        }
+        Some(selected)
+    } else {
+        None
+    };
+    if let Some(selected) = &selected {
+        let mut ancestors = HashSet::new();
+        for &node in selected {
+            let mut current = Some(node);
+            while let Some(node) = current {
+                ancestors.insert(node);
+                current = graph.parents[node];
+            }
+        }
+        // 骨架作为场景根节点生成；已有动画若驱动目标或其父级，静止逆绑定不足以保持动画行为。
+        for animation in list(&document, "animations")? {
+            for channel in list(animation, "channels")? {
+                let target = &channel["target"];
+                if target["extensions"].get("KHR_animation_pointer").is_some()
+                    || target.get("node").map(index).transpose()?.is_some_and(|node| ancestors.contains(&node))
+                {
+                    return Err("所选网格或其父级已有动画，暂不能安全地原位绑骨".into());
+                }
+            }
+        }
+    }
+    // 同一节点可能出现在多个场景；仅向包含选区的场景挂接新增骨架根。
+    let roots = selected.as_ref().map(|selected| {
+        selected.iter().map(|&node| {
+            let mut root = node;
+            while let Some(parent) = graph.parents[root] { root = parent; }
+            root
+        }).collect::<HashSet<_>>()
+    });
+    let (reachable, target_scenes) = graph.scene_nodes(
+        list(&document, "scenes")?,
+        selection.map_or(0, |selection| selection.scene),
+        roots.as_ref(),
+        cancel,
+    )?;
+    if selected.as_ref().is_some_and(|selected| selected.iter().any(|&node| !reachable[node])) {
+        return Err("绑骨选区包含所选场景不可达的节点".into());
+    }
     let mut geometry = Geometry {
         vertices: Vec::new(),
         triangles: Vec::new(),
@@ -541,6 +626,9 @@ pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, St
     let mut primitive_count = 0;
     for (node_index, node) in nodes.iter().enumerate() {
         active(cancel)?;
+        if selected.as_ref().is_some_and(|selected| !selected.contains(&node_index)) {
+            continue;
+        }
         if node.get("skin").is_some() || node.get("weights").is_some() {
             return Err("原模型必须没有蒙皮或形态键".into());
         }
@@ -594,7 +682,7 @@ pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, St
             primitives: ranges,
         });
     }
-    if parts.is_empty() || seen.contains(&false) {
+    if parts.is_empty() || (selection.is_none() && seen.contains(&false)) {
         return Err("模型必须包含 Scene0 网格，所有网格定义均须由该场景引用".into());
     }
     Ok(GlbModel {
@@ -603,6 +691,8 @@ pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, St
         document,
         binary,
         parts,
+        target_scenes,
+        selected: selection.is_some(),
     })
 }
 
@@ -730,14 +820,17 @@ fn encode_skin(
 fn joint_nodes(
     document: &mut Value,
     joints: &[Joint],
+    target_scenes: &[usize],
+    selected: bool,
 ) -> Result<(usize, Vec<usize>, Vec<Mat4>), String> {
     if joints.is_empty() || joints.len() > MAX_JOINTS {
         return Err("骨架必须包含 1 至 128 个关节".into());
     }
-    let mut names: HashSet<&str> = list(document, "nodes")?
-        .iter()
-        .filter_map(|node| node["name"].as_str())
-        .collect();
+    let mut names: HashSet<&str> = if selected {
+        HashSet::new()
+    } else {
+        list(document, "nodes")?.iter().filter_map(|node| node["name"].as_str()).collect()
+    };
     let mut rotations = Vec::with_capacity(joints.len());
     for (index, joint) in joints.iter().enumerate() {
         if joint.name.is_empty()
@@ -804,7 +897,8 @@ fn joint_nodes(
         "nodes",
         json!({"name":"FeathriseRig", "children":roots}),
     );
-    for scene in document["scenes"].as_array_mut().unwrap() {
+    for &index in target_scenes {
+        let scene = &mut document["scenes"][index];
         if scene.get("nodes").is_none() {
             scene["nodes"] = json!([]);
         }
@@ -826,12 +920,14 @@ pub(super) fn encode(
         mut document,
         binary,
         parts,
+        target_scenes,
+        selected,
     } = model;
     if weights.len() != geometry.vertices.len() {
         return Err("蒙皮回执的顶点数量与原网格不一致".into());
     }
     drop(geometry);
-    let (skeleton, joint_indices, inverse) = joint_nodes(&mut document, joints)?;
+    let (skeleton, joint_indices, inverse) = joint_nodes(&mut document, joints, &target_scenes, selected)?;
     let mut additions =
         Vec::with_capacity(weights.len() * SKIN_STRIDE + parts.len() * joints.len() * 64);
     encode_skin(weights, joints.len(), &mut additions, cancel)?;
@@ -905,8 +1001,8 @@ pub(super) fn encode(
             primitive["attributes"]["JOINTS_0"] = json!(joint_accessor);
             primitive["attributes"]["WEIGHTS_0"] = json!(weight_accessor);
         }
-        // 重复引用同一网格的节点可能需要不同权重。保留第一个原索引，后续只复制 JSON，复用原顶点和材质引用。
-        let mesh = if std::mem::replace(&mut shared[part.mesh], true) {
+        // 场景选区可能与未选节点共享网格，必须复制网格元数据而不改动原定义。
+        let mesh = if selected || std::mem::replace(&mut shared[part.mesh], true) {
             push(&mut document, "meshes", mesh)
         } else {
             document["meshes"][part.mesh] = mesh;
@@ -929,6 +1025,53 @@ pub(super) fn encode(
         document,
         additions,
     })
+}
+
+/// 选区候选可能包含既有未蒙皮网格和动画，不能套用整文件绑骨验收规则。
+pub(super) fn verify_selection(
+    bytes: &[u8],
+    selection: &RigSelection,
+    expected: &HashSet<String>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    active(cancel)?;
+    let (document, _) = container(bytes, cancel)?;
+    gltf::Gltf::from_slice(bytes).map_err(|error| format!("绑骨候选 GLB 无法重读：{error}"))?;
+    let nodes = list(&document, "nodes")?;
+    let meshes = list(&document, "meshes")?;
+    let skins = list(&document, "skins")?;
+    let accessors = list(&document, "accessors")?;
+    for &node in &selection.nodes {
+        active(cancel)?;
+        let node = nodes.get(node).ok_or("绑骨候选节点越界")?;
+        let mesh = meshes.get(index(&node["mesh"])?).ok_or("绑骨候选网格越界")?;
+        let skin = skins.get(index(&node["skin"])?).ok_or("绑骨候选蒙皮越界")?;
+        let joints = list(skin, "joints")?;
+        let names: HashSet<_> = joints.iter().map(|joint| {
+            nodes.get(index(joint)?).and_then(|node| node["name"].as_str())
+                .map(str::to_owned).ok_or_else(|| "绑骨候选关节名称无效".to_owned())
+        }).collect::<Result<_, _>>()?;
+        if &names != expected || names.len() != joints.len() {
+            return Err("绑骨候选关节与参考骨架不一致".into());
+        }
+        let primitives = list(mesh, "primitives")?;
+        if primitives.is_empty() {
+            return Err("绑骨候选网格没有 primitive".into());
+        }
+        for primitive in primitives {
+            let attributes = &primitive["attributes"];
+            let position = accessors.get(index(&attributes["POSITION"])?).ok_or("绑骨候选顶点越界")?;
+            let joints = accessors.get(index(&attributes["JOINTS_0"])?).ok_or("绑骨候选关节属性越界")?;
+            let weights = accessors.get(index(&attributes["WEIGHTS_0"])?).ok_or("绑骨候选权重属性越界")?;
+            if joints["componentType"] != 5123 || joints["type"] != "VEC4"
+                || weights["componentType"] != 5126 || weights["type"] != "VEC4"
+                || joints["count"] != position["count"] || weights["count"] != position["count"]
+            {
+                return Err("绑骨候选顶点关节或权重属性不匹配".into());
+            }
+        }
+    }
+    active(cancel)
 }
 
 #[cfg(test)]

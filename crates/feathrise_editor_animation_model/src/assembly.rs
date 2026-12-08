@@ -1,6 +1,6 @@
 //! 根应用并列安装场景和动画，两边只通过原调度阶段、场景工厂和显式操作交接。
 
-use crate::{request::PreviewRigAnimation, resources::AnimationEditorState};
+use crate::{host::AnimationProjectIdentity, request::PreviewRigAnimation, resources::AnimationEditorState};
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ pub struct AnimationCreateClipMenu;
 #[derive(Resource, Clone, Copy)]
 pub struct AnimationOperations {
     pub select: fn(&mut AnimationEditorState, PreviewRigAnimation, PathBuf),
-    pub save: fn(&mut AnimationEditorState, &Path) -> Result<(), String>,
+    pub save: fn(&mut AnimationEditorState, &Path, Option<&AnimationProjectIdentity>) -> Result<(), String>,
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]

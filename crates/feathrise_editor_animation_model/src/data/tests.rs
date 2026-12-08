@@ -4,6 +4,8 @@
 mod clip_timing;
 #[cfg(test)]
 mod morph;
+#[cfg(test)]
+mod publication;
 
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK},
@@ -719,6 +721,357 @@ fn external_gltf_reads_all_channels_and_explicitly_refuses_writeback() {
             .expect_err("拒绝写回外置 GLTF")
             .contains("仅可查看")
     );
+    // 来源重解析沿用同一快照，即使外部 BIN 已经变更。
+    std::fs::write(directory.0.join("animation.bin"), b"changed").unwrap();
+    let reparsed = doc.from_frozen_bytes(doc.source.bytes.to_vec()).unwrap();
+    assert!(Arc::ptr_eq(&doc.source.buffers[0], &reparsed.source.buffers[0]));
+}
+
+#[test]
+fn external_image_snapshot_survives_structure_edit_and_guards_save() {
+    let directory = TemporaryDirectory::new();
+    let textures = directory.0.join("textures");
+    std::fs::create_dir(&textures).unwrap();
+    let image = textures.join("图 one.png");
+    std::fs::write(&image, b"original texture").unwrap();
+    let path = directory.0.join("model.glb");
+    let (mut json, binary) = fixture_parts();
+    // 两处相同 URI 共享快照；保留 URI 转义而不是把图片写入源文件。
+    json["images"] = json!([{ "uri": "textures/图%20one.png" }, { "uri": "textures/图%20one.png" }]);
+    let original = glb(&json, &binary);
+    std::fs::write(&path, &original).unwrap();
+    let snapshot = super::GlbExternalSnapshot::capture(&path, &original).unwrap();
+    let mut single_json = json.clone();
+    single_json["images"] = json!([{ "uri": "textures/图%20one.png" }]);
+    let single = super::GlbExternalSnapshot::capture(&path, &glb(&single_json, &binary)).unwrap();
+    assert_eq!(snapshot.version_digest(), single.version_digest());
+    assert!(snapshot.check_disk().is_ok());
+    let doc = AnimationDocument::load(&path).unwrap();
+    assert!(!doc.read_only);
+    assert_eq!(doc.source.external.len(), 1);
+    assert!(doc.disk_unchanged(&path).unwrap());
+
+    std::fs::write(&image, b"changed texture").unwrap();
+    let frozen = snapshot.open_document(original.clone()).unwrap();
+    assert!(super::external::same(&doc.source.external, &frozen.source.external));
+    assert!(snapshot.check_disk().is_err());
+    let draft = doc.edit_structure(|structure| {
+        structure.set_node_extra(0, "edit", Some(json!(true)))
+    }).unwrap();
+    assert!(super::external::same(&doc.source.external, &draft.source.external));
+    assert!(!draft.disk_unchanged(&path).unwrap());
+    assert!(draft.save(&path).unwrap_err().contains("外部资源"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(std::fs::read(&image).unwrap(), b"changed texture");
+
+    // 原图片版本恢复后可正常保存，输出仍引用原外链。
+    std::fs::write(&image, b"original texture").unwrap();
+    let saved = draft.save_rebased(&path).unwrap();
+    assert!(saved.disk_unchanged(&path).unwrap());
+    assert_eq!(saved.source.json["images"], json["images"]);
+    assert_eq!(std::fs::read(&image).unwrap(), b"original texture");
+}
+
+#[test]
+fn external_snapshot_ticket_covers_path_and_content_and_reuses_frozen_bytes() {
+    let first = TemporaryDirectory::new();
+    let second = TemporaryDirectory::new();
+    let (mut json, binary) = fixture_parts();
+    json["buffers"][0]["uri"] = json!("animation.bin");
+    std::fs::write(first.0.join("animation.bin"), &binary).unwrap();
+    std::fs::write(second.0.join("animation.bin"), &binary).unwrap();
+    let first_path = first.0.join("model.glb");
+    let second_path = second.0.join("model.glb");
+    let bytes = glb(&json, &[]);
+    let frozen = super::GlbExternalSnapshot::capture(&first_path, &bytes).unwrap();
+    let same = super::GlbExternalSnapshot::capture(&first_path, &bytes).unwrap();
+    let relocated = super::GlbExternalSnapshot::capture(&second_path, &bytes).unwrap();
+    assert_eq!(frozen.version_digest(), same.version_digest());
+    assert_ne!(frozen.version_digest(), relocated.version_digest());
+    assert!(frozen.check_disk().is_ok());
+    let before = frozen.open_document(bytes.clone()).unwrap();
+    std::fs::write(first.0.join("animation.bin"), vec![1; binary.len()]).unwrap();
+    let after = frozen.open_document(bytes.clone()).unwrap();
+    assert!(Arc::ptr_eq(&before.source.buffers[0], &after.source.buffers[0]));
+    assert_eq!(before.clips[0].channels.len(), after.clips[0].channels.len());
+    assert!(frozen.check_disk().is_err());
+    let changed = super::GlbExternalSnapshot::capture(&first_path, &bytes).unwrap();
+    assert_ne!(frozen.version_digest(), changed.version_digest());
+
+    let (json, binary) = fixture_parts();
+    let bytes = glb(&json, &binary);
+    let empty1 = super::GlbExternalSnapshot::capture(&first_path, &bytes).unwrap();
+    let empty2 = super::GlbExternalSnapshot::capture(&second_path, &bytes).unwrap();
+    assert_eq!(empty1.version_digest(), empty2.version_digest());
+}
+
+#[test]
+fn external_preview_embeds_the_frozen_buffer_and_images_after_draft_changes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("model.glb");
+    let buffer_path = directory.0.join("animation.bin");
+    let image_path = directory.0.join("贴图.png");
+    let (mut json, animation) = fixture_parts();
+    let image = b"original image bytes";
+    json["buffers"] = json!([
+        {"byteLength": 4}, {"byteLength": animation.len(), "uri": "animation.bin"}
+    ]);
+    for view in json["bufferViews"].as_array_mut().unwrap() { view["buffer"] = json!(1); }
+    json["images"] = json!([{"uri": "贴图.png"}, {"uri": "贴图.png", "mimeType": "image/png"}]);
+    let original = glb(&json, &[1, 2, 3, 4]);
+    std::fs::write(&path, &original).unwrap();
+    std::fs::write(&buffer_path, &animation).unwrap();
+    std::fs::write(&image_path, image).unwrap();
+    let snapshot = super::GlbExternalSnapshot::capture(&path, &original).unwrap();
+    let document = AnimationDocument::load(&path).unwrap();
+
+    std::fs::write(&buffer_path, vec![0; animation.len()]).unwrap();
+    std::fs::write(&image_path, b"changed image").unwrap();
+    let draft = document.edit_structure(|structure| structure.set_node_extra(0, "draft", Some(json!(true)))).unwrap();
+    let encoded = draft.encode().unwrap();
+    let preview = draft.encode_self_contained_preview().unwrap();
+    assert_eq!(preview, snapshot.preview_bytes(&encoded).unwrap());
+    let parsed = AnimationDocument::from_bytes(Path::new("candidate.glb"), preview).unwrap();
+    assert_eq!(parsed.source.buffers[0].as_ref(), &[1, 2, 3, 4]);
+    assert_eq!(parsed.source.buffers[1].as_ref(), animation);
+    assert_eq!(parsed.node_extra(0, "draft"), Some(&json!(true)));
+    let uri = format!("data:image/png;base64,{}", STANDARD.encode(image));
+    assert_eq!(parsed.source.json["images"][0]["uri"], uri);
+    assert_eq!(parsed.source.json["images"][1]["uri"], uri);
+    assert_eq!(parsed.source.json["extras"], json["extras"]);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(snapshot.check_disk().is_err());
+
+    let (plain_json, binary) = fixture_parts();
+    let plain = glb(&plain_json, &binary);
+    let empty = super::GlbExternalSnapshot::capture(&path, &plain).unwrap();
+    assert!(empty.preview_bytes(&encoded).unwrap_err().contains("尚未冻结"));
+}
+
+#[test]
+fn preview_normalizes_percent_encoded_binary_without_changing_author_uris() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("percent-encoded.glb");
+    let buffer = [0xff, 0x00, 0x2c, 0x3b];
+    let image = b"\x89PNG\r\n\x1a\n\xff";
+    let json = json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": buffer.len(), "uri": "data:application/octet-stream,%FF%00%2C%3B"}],
+        "images": [{"uri": "data:image/png,%89PNG%0D%0A%1A%0A%FF"}]
+    });
+    let original = glb(&json, &[]);
+    std::fs::write(&path, &original).unwrap();
+    let document = AnimationDocument::load(&path).unwrap();
+    let snapshot = super::GlbExternalSnapshot::capture(&path, &original).unwrap();
+    assert!(snapshot.is_empty());
+
+    let preview = document.encode_self_contained_preview().unwrap();
+    assert_eq!(preview, snapshot.preview_bytes(&document.encode().unwrap()).unwrap());
+    let displayed = AnimationDocument::from_bytes(Path::new("candidate.glb"), preview).unwrap();
+    assert_eq!(displayed.source.buffers[0].as_ref(), buffer);
+    assert_eq!(displayed.source.json["buffers"][0]["uri"],
+        format!("data:application/octet-stream;base64,{}", STANDARD.encode(buffer)));
+    assert_eq!(displayed.source.json["images"][0]["uri"],
+        format!("data:image/png;base64,{}", STANDARD.encode(image)));
+    assert_eq!(document.source.json["buffers"], json["buffers"]);
+    assert_eq!(document.source.json["images"], json["images"]);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn external_and_data_uri_buffers_support_animation_geometry_and_saved_reopen() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use bevy::math::Vec3;
+    use super::{GlbStructure, PrimitivePositionEdit, PrimitiveTopologyEdit, VertexSource};
+
+    for mode in ["first_external", "first_data", "second_external"] {
+        let directory = TemporaryDirectory::new();
+        let path = directory.0.join("model.glb");
+        let external = directory.0.join("data.bin");
+        let (mut json, mut data) = fixture_parts();
+        let offset = data.len();
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        data.extend(positions.iter().flat_map(|point| point.to_array()).flat_map(f32::to_le_bytes));
+        json["nodes"][0]["mesh"] = json!(0);
+        json["scenes"] = json!([{"nodes": [0]}]);
+        json["scene"] = json!(0);
+        json["meshes"] = json!([{"primitives": [{"attributes": {"POSITION": 3}}]}]);
+        let buffer_index = usize::from(mode == "second_external");
+        for view in json["bufferViews"].as_array_mut().unwrap() { view["buffer"] = json!(buffer_index); }
+        json["bufferViews"].as_array_mut().unwrap().push(json!({
+            "buffer": buffer_index, "byteOffset": offset, "byteLength": 36
+        }));
+        json["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3"
+        }));
+        let uri = if mode == "first_data" {
+            format!("data:application/octet-stream;base64,{}", STANDARD.encode(&data))
+        } else {
+            std::fs::write(&external, &data).unwrap();
+            "data.bin".to_owned()
+        };
+        let source_buffer = json!({"byteLength": data.len(), "uri": uri, "extras": {"keep": true}});
+        let bin = if buffer_index == 0 {
+            json["buffers"] = json!([source_buffer]);
+            &[][..]
+        } else {
+            json["buffers"] = json!([{"byteLength": 4}, source_buffer]);
+            &[9, 8, 7, 6][..]
+        };
+        let original = glb(&json, bin);
+        std::fs::write(&path, &original).unwrap();
+        let mut document = AnimationDocument::load(&path).unwrap();
+        assert!(!document.read_only, "{mode}");
+        document.clips[0].channels[0].keys[1].value[0] = 42.0;
+        let before = document.encode().unwrap();
+        let (old, indices) = document.inspect_structure(|structure| structure.primitive_geometry(0, 0)).unwrap();
+        assert_eq!(old, positions);
+        let moved = old.iter().map(|point| *point + Vec3::Z).collect::<Vec<_>>();
+        let document = document.edit_mesh_structure_if_changed(0, |structure| structure.replace_mesh_positions(0, 0, &[
+            PrimitivePositionEdit { primitive: 0, expected_positions: &old, expected_indices: &indices, positions: &moved }
+        ])).unwrap().unwrap();
+        let after = document.encode().unwrap();
+        GlbStructure::verify_mesh_geometry_transition(&before, &after, 0).unwrap();
+        let vertices = [VertexSource::Original(0), VertexSource::Original(1), VertexSource::Original(2),
+            VertexSource::Interpolated(vec![(0, 0.5), (1, 0.5)])];
+        let mut subdivided = moved.clone();
+        subdivided.push((moved[0] + moved[1]) * 0.5);
+        let new_indices = [0, 3, 2, 3, 1, 2];
+        let document = document.edit_mesh_structure_if_changed(0, |structure| structure.replace_mesh_topology(0, 0, &[
+            PrimitiveTopologyEdit { primitive: 0, expected_positions: &moved, expected_indices: &indices,
+                vertices: &vertices, positions: &subdivided, indices: &new_indices }
+        ])).unwrap().unwrap();
+        GlbStructure::verify_mesh_geometry_transition(&after, &document.encode().unwrap(), 0).unwrap();
+        assert_eq!(document.source.json["buffers"][buffer_index], json["buffers"][buffer_index]);
+        assert_eq!(document.source.buffers[buffer_index].as_ref(), data);
+        assert_eq!(document.source.json["extras"], json["extras"]);
+        let saved = document.save_rebased(&path).unwrap();
+        assert_eq!(saved.clips[0].channels[0].keys[1].value[0], 42.0);
+        assert_eq!(saved.inspect_structure(|structure| structure.primitive_geometry(0, 0)).unwrap(),
+            (subdivided, new_indices.to_vec()));
+        assert_eq!(saved.source.json["buffers"][buffer_index], json["buffers"][buffer_index]);
+        if mode != "first_data" { assert_eq!(std::fs::read(&external).unwrap(), data); }
+    }
+}
+
+#[test]
+fn transfer_uses_frozen_external_geometry_and_image() {
+    use super::{GlbExternalSnapshot, GlbParent, GlbStructure};
+
+    let directory = TemporaryDirectory::new();
+    let source_path = directory.0.join("source.glb");
+    let geometry_path = directory.0.join("geometry.bin");
+    let image_path = directory.0.join("texture.png");
+    let geometry: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter().flat_map(f32::to_le_bytes).collect();
+    let image = b"\x89PNG\r\n\x1a\noriginal texture";
+    std::fs::write(&geometry_path, &geometry).unwrap();
+    std::fs::write(&image_path, image).unwrap();
+    let source_bytes = glb(&json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}], "images": [{"uri": "texture.png"}],
+        "buffers": [{"uri": "geometry.bin", "byteLength": geometry.len()}],
+        "bufferViews": [{"buffer": 0, "byteLength": geometry.len()}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}]
+    }), &[]);
+    let snapshot = GlbExternalSnapshot::capture(&source_path, &source_bytes).unwrap();
+    let mut source = snapshot.open_structure(&source_bytes).unwrap();
+    let expected = source.primitive_geometry(0, 0).unwrap();
+    let mut target = GlbStructure::from_bytes(&glb(&json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": []}],
+        "buffers": [{"byteLength": 4, "uri": "data:application/octet-stream;base64,CQgHBg=="}]
+    }), &[])).unwrap();
+    std::fs::write(&geometry_path, vec![0; geometry.len()]).unwrap();
+    std::fs::write(&image_path, b"changed texture").unwrap();
+    let node = source.transfer_node_to(0, &mut target, GlbParent::Scene(0)).unwrap();
+    assert_eq!(target.primitive_geometry(node, 0).unwrap(), expected);
+    assert!(snapshot.check_disk().is_err());
+    let output = AnimationDocument::from_bytes(Path::new("target.glb"), target.encode().unwrap()).unwrap();
+    let image = &output.source.json["images"][0];
+    assert_eq!(image["mimeType"], "image/png");
+    let view = &output.source.json["bufferViews"][image["bufferView"].as_u64().unwrap() as usize];
+    let buffer = &output.source.buffers[view["buffer"].as_u64().unwrap() as usize];
+    let offset = view["byteOffset"].as_u64().unwrap() as usize;
+    let length = view["byteLength"].as_u64().unwrap() as usize;
+    assert_eq!(&buffer[offset..offset + length], b"\x89PNG\r\n\x1a\noriginal texture");
+}
+
+#[test]
+fn missing_external_image_does_not_admit_an_unverified_edit() {
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("model.glb");
+    let (mut json, binary) = fixture_parts();
+    json["images"] = json!([{ "uri": "missing.png" }]);
+    std::fs::write(&path, glb(&json, &binary)).unwrap();
+    let doc = AnimationDocument::load(&path).unwrap();
+    assert!(doc.read_only);
+    assert!(doc.warnings.iter().any(|warning| warning.contains("图片来源未冻结")));
+    assert!(doc.save(&path).is_err());
+    assert!(super::GlbExternalSnapshot::capture(&path, &glb(&json, &binary)).is_err());
+}
+
+#[test]
+fn data_uri_buffers_read_and_preserve_animation_bytes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let (source, binary) = fixture_parts();
+    let expected = fixture();
+    let encoded = STANDARD.encode(&binary)
+        .replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+    for mime in ["application/octet-stream", "application/gltf-buffer"] {
+        // MIME 中的转义和 base64 的 + / = 均按 URI 规则处理，不通过磁盘读取。
+        let header = mime.replace('/', "%2F");
+        let uri = format!("data:{header}%3Bbase64,{encoded}");
+        for with_bin in [false, true] {
+            let mut json = source.clone();
+            let bin = if with_bin {
+                json["buffers"] = json!([
+                    {"byteLength": 4}, {"byteLength": binary.len(), "uri": uri}
+                ]);
+                for view in json["bufferViews"].as_array_mut().unwrap() { view["buffer"] = json!(1); }
+                &[7, 8, 9, 10][..]
+            } else {
+                json["buffers"][0]["uri"] = json!(uri);
+                &[][..]
+            };
+            let bytes = glb(&json, bin);
+            let document = AnimationDocument::from_bytes(Path::new("data-uri.glb"), bytes.clone())
+                .expect("读取 data URI 动画");
+            assert_eq!(document.clips[0].channels, expected.clips[0].channels);
+            assert_eq!(document.source.buffers[usize::from(with_bin)].as_ref(), binary);
+            assert_eq!(document.source.bytes.as_ref(), bytes);
+            assert!(!document.read_only);
+            assert_eq!(document.encode().unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn data_uri_decodes_escaped_binary_and_rejects_invalid_input() {
+    let path = Path::new("data-uri.glb");
+    let mut source = json!({"asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}]});
+    source["buffers"][0]["uri"] = json!("data:application/octet-stream,%00%7F%80%FF");
+    let document = AnimationDocument::from_bytes(path, glb(&source, &[])).unwrap();
+    assert_eq!(document.source.buffers[0].as_ref(), [0x00, 0x7f, 0x80, 0xff]);
+    assert!(!document.read_only);
+    assert_eq!(document.encode().unwrap(), document.source.bytes.as_ref());
+
+    for uri in [
+        "data:application/octet-stream;base64",
+        "data:application/octet-stream;base64,AA%2",
+        "data:application/octet-stream;base64,AA**",
+        "data:image/png;base64,AAAAAA==",
+        "data:application/gltf-buffer;base64,AA==",
+    ] {
+        source["buffers"][0]["uri"] = json!(uri);
+        assert!(AnimationDocument::from_bytes(path, glb(&source, &[])).is_err(), "{uri}");
+    }
 }
 
 #[test]

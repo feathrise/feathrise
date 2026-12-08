@@ -1,40 +1,73 @@
 //! 外部 GLB 源节点使用场景原手柄。预览只持有当前实体，松手提交源局部姿势。
 
 use super::{
-    input::MoveInputContext,
+    input::{MoveInputContext, pick_placement_handle},
     math::{MoveCamera, handle_point, handle_translation_mode},
     resources::PlacementMoveState,
-    types::MoveHandle,
+    types::{MoveAxis, MoveHandle},
 };
 use crate::{
     SelectedPlacementViewportState,
     authoring::EditorAuthoringSession,
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{
+        asset_preview::{AnimationEditorState, AssetPreviewState, DocumentState,
+            gltf_tree::{FocusTarget, TreeItemBinding, TreeView}, morph_author, structure_edits},
         gltf_browser::EditorGltfBrowserState,
+        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
         scene_source_glb::{SourceGlbRequest, SourceNodeInspector},
     },
     viewport::modes::ViewportMode,
 };
-use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_animation_model::types::EmbeddedNodeIndex;
+use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
+use crate::viewport::placement_selection::primitive_source_node;
+use bevy::{ecs::system::SystemParam, prelude::*};
+use feathrise_editor_animation_model::{data::{AnimationDocument, GlbStructure}, gizmo::{rotation_delta, snapped_rotation_delta}, types::EmbeddedNodeIndex};
 use feathrise_editor_core::EditorSnapSettings;
+use std::sync::Arc;
 
 pub(super) struct SourceNodeDisplay {
-    placement_id: String,
-    node_index: usize,
-    revision: u64,
+    source: NodeSource,
+    identity: NodeIdentity,
     pub(super) origin: Vec3,
+    pub(super) basis: Mat3,
 }
 
 impl SourceNodeDisplay {
     pub(super) fn current(&self, browser: &EditorGltfBrowserState, revision: u64) -> bool {
-        self.revision == revision
-            && browser.selection.as_ref().is_some_and(|selection| {
-                selection.placement_id == self.placement_id
-                    && selection.node_index == Some(self.node_index)
-            })
+        let NodeSource::Scene { target, .. } = &self.source else { return false; };
+        target.revision == revision && browser.selection.as_ref().is_some_and(|selection| {
+            matches!(&target.key, SceneObjectKey::Placement { id, .. } if &selection.placement_id == id)
+                && selection.node_index == Some(self.identity.index)
+        })
+    }
+
+    pub(super) fn current_asset(&self, tree: &TreeView, animation: &AnimationEditorState,
+        preview: &AssetPreviewState, editor: &SceneEditorState) -> bool {
+        let NodeSource::Asset { binding, document, root } = &self.source else { return false; };
+        tree.menu_active(editor) && tree.file_binding_matches(binding)
+            && tree.state().and_then(|state| state.focus_target(&binding.asset_root, &binding.path, binding.generation, binding.tab))
+                == Some(FocusTarget::Node(self.identity.index))
+            && animation.document_snapshot().is_some_and(|current| Arc::ptr_eq(&current, document))
+            && preview.modeling_base_document(document).is_some_and(|displayed| displayed.root == *root)
+    }
+}
+
+#[derive(Clone)]
+enum NodeSource {
+    Scene { target: SceneObjectTarget, hash: String },
+    Asset { binding: TreeItemBinding, document: Arc<AnimationDocument>, root: Entity },
+}
+
+impl NodeSource {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scene { target, hash }, Self::Scene { target: next, hash: next_hash }) => target == next && hash == next_hash,
+            (Self::Asset { binding, document, root }, Self::Asset { binding: next, document: next_document, root: next_root }) =>
+                binding == next && Arc::ptr_eq(document, next_document) && root == next_root,
+            _ => false,
+        }
     }
 }
 
@@ -46,27 +79,149 @@ struct NodeIdentity {
     world_from_parent: Mat4,
 }
 
+/// 对象手柄和网格元素编辑共同冻结已选实例及其源节点，避免各自猜测父链。
+pub(crate) struct SourceNodeSnapshot<'a> {
+    pub(crate) target: &'a SceneObjectTarget,
+    pub(crate) source_pose: Transform,
+    pub(crate) source_hash: &'a str,
+    pub(crate) root: Entity,
+    pub(crate) entity: Entity,
+    pub(crate) parent: Entity,
+    pub(crate) node_index: usize,
+    pub(crate) world_from_parent: Mat4,
+    pub(crate) visual_pose: Transform,
+    pub(crate) world_from_node: Mat4,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct SourceNodeLookup<'w, 's> {
+    inspector: Option<Res<'w, SourceNodeInspector>>,
+    selected: Option<Res<'w, SelectedPlacementViewportState>>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    groups: Query<'w, 's, (&'static NodeSurfaceGroup, Option<&'static ChildOf>)>,
+    globals: Query<'w, 's, &'static GlobalTransform>,
+    nodes: Query<'w, 's, (&'static EmbeddedNodeIndex, &'static Transform)>,
+}
+
+impl SourceNodeLookup<'_, '_> {
+    pub(crate) fn current(
+        &self, browser: &EditorGltfBrowserState, editor: &SceneEditorState,
+        session: &EditorAuthoringSession, viewport: &SceneEditorViewportState,
+    ) -> Option<SourceNodeSnapshot<'_>> {
+        current_node(self.inspector.as_deref()?, self.selected.as_deref()?, &self.parents, &self.groups, &self.globals,
+            &self.nodes, browser, editor, session, viewport)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn current_node<'a>(
+    inspector: &'a SourceNodeInspector, selected: &SelectedPlacementViewportState,
+    parents: &Query<&ChildOf>, groups: &Query<(&NodeSurfaceGroup, Option<&ChildOf>)>, globals: &Query<&GlobalTransform>,
+    nodes: &Query<(&EmbeddedNodeIndex, &Transform)>, browser: &EditorGltfBrowserState,
+    editor: &SceneEditorState, session: &EditorAuthoringSession, viewport: &SceneEditorViewportState,
+) -> Option<SourceNodeSnapshot<'a>> {
+    let (target, source_pose, source_hash) = inspector.selected_pose(browser, editor, session)?;
+    if viewport.framed_scene_id.as_ref() != Some(&target.scene_id) { return None; }
+    let SceneObjectKey::Placement { index, mesh: Some(mesh), .. } = &target.key else { return None; };
+    let draft = session.draft.as_ref()?;
+    let path = &draft.placements.placements.get(*index)?.asset_path;
+    let node_index = mesh.node_index?;
+    if draft.source_glb_edits.version(path).is_some_and(|version| version.geometry_waits_for_save(node_index)) {
+        return None; // 保存采用前，不能用归零后的姿态编辑旧几何。
+    }
+    let primitive = selected.exact_primitive(&target.scene_id, mesh)?;
+    let root = selected.exact_root(&target.scene_id, mesh)?;
+    let entity = selected.exact_node(&target.scene_id, mesh)?;
+    if primitive_source_node(parents.get(primitive).ok()?.parent(), groups)? != entity { return None; }
+    let parent = parents.get(entity).ok()?.parent();
+    let world_from_parent = globals.get(parent).ok()?.to_matrix();
+    let (marker, visual_pose) = nodes.get(entity).ok()?;
+    if node_index != marker.0 || !world_from_parent.inverse().is_finite() { return None; }
+    Some(SourceNodeSnapshot { target, source_pose, source_hash, root, entity, parent, node_index,
+        world_from_parent, visual_pose: *visual_pose, world_from_node: world_from_parent * visual_pose.to_matrix() })
+}
+
 pub(super) struct SourceNodeDrag {
-    source: SceneObjectTarget,
-    source_hash: String,
+    source: NodeSource,
     identity: NodeIdentity,
     camera: MoveCamera,
     mode: ViewportMode,
     pub(super) handle: MoveHandle,
     ui_size: Vec2,
     world_origin: Vec3,
+    basis: Mat3,
     start_cursor: Vec2,
     start_point: Vec3,
     snapping: EditorSnapSettings,
     source_before: Transform,
     visual_before: Transform,
     applied: Transform,
+    source_after: Transform,
+    valid: bool,
 }
 
 impl SourceNodeDrag {
+    fn scale_basis(&self, pose: Transform) -> Mat3 {
+        node_scale_basis(self.identity.world_from_parent, pose)
+    }
+
+    fn poses(&self, cursor: Vec2, control: bool) -> Result<(Transform, Transform), String> {
+        let moved = ((cursor - self.start_cursor) * self.camera.size * self.camera.inverse_scale).length_squared() > 4.0;
+        if !moved { return Ok((self.visual_before, self.source_before)); }
+        let mut visual = self.visual_before;
+        let mut source = self.source_before;
+        match self.handle {
+            handle if handle.mode() == ViewportMode::Move => {
+                let delta = self.local_delta(self.position(cursor, control).ok_or("无法计算当前位置")?);
+                visual.translation += delta;
+                source.translation += delta;
+            }
+            MoveHandle::AnimationRotation(constraint) => {
+                let (axis, angle) = rotation_delta(*self.camera, self.start_cursor, cursor, self.world_origin, constraint)?;
+                let step = if self.snapping.active(control) { self.snapping.rotation_degrees.to_radians() } else { 0.0 };
+                let angle = snapped_rotation_delta(angle, 0.0, step);
+                if angle == 0.0 { return Ok((visual, source)); }
+                let parent = self.identity.world_from_parent;
+                let rotate = |pose: Transform| {
+                    let origin = parent.transform_point3(pose.translation);
+                    let delta = Mat4::from_translation(origin) * Mat4::from_quat(Quat::from_axis_angle(axis, angle))
+                        * Mat4::from_translation(-origin);
+                    let mut result = GlbStructure::decompose_node_matrix(parent.inverse() * delta * parent * pose.to_matrix())?;
+                    result.translation = pose.translation;
+                    Ok::<_, String>(result)
+                };
+                // 非均匀父级可能让世界旋转产生剪切；严格分解失败时不覆盖源数据。
+                visual = rotate(visual)?;
+                source = rotate(source)?;
+            }
+            handle if handle.mode() == ViewportMode::Scale => {
+                let step = if self.snapping.active(control) { self.snapping.scale_factor } else { 0.0 };
+                let factor = super::scale::scale_drag_factor(self.camera, self.world_origin, self.basis,
+                    self.start_cursor, cursor, handle, step, (f32::MIN_POSITIVE, f32::MAX))
+                    .ok_or("无法计算缩放倍率")?;
+                for axis in MoveAxis::ALL {
+                    if handle.scales_axis(axis) {
+                        visual.scale[axis.index()] *= factor;
+                        source.scale[axis.index()] *= factor;
+                    }
+                }
+            }
+            _ => return Err("当前手柄不支持节点变换".into()),
+        }
+        if !visual.to_matrix().is_finite() || !source.to_matrix().is_finite() {
+            return Err("节点变换超出有限浮点范围".into());
+        }
+        Ok((visual, source))
+    }
+
     pub(super) fn entity(&self) -> Entity {
         self.identity.entity
     }
+}
+
+fn node_scale_basis(parent: Mat4, pose: Transform) -> Mat3 {
+    let axis = |direction| parent.transform_vector3(pose.rotation * direction).normalize_or_zero();
+    Mat3::from_cols(axis(Vec3::X), axis(Vec3::Y), axis(Vec3::Z))
 }
 
 #[derive(SystemParam)]
@@ -74,61 +229,87 @@ pub(crate) struct SourceNodeWorld<'w, 's> {
     inspector: Option<Res<'w, SourceNodeInspector>>,
     selected: Option<Res<'w, SelectedPlacementViewportState>>,
     parents: Query<'w, 's, &'static ChildOf>,
+    groups: Query<'w, 's, (&'static NodeSurfaceGroup, Option<&'static ChildOf>)>,
     globals: Query<'w, 's, &'static GlobalTransform>,
     nodes: Query<'w, 's, (&'static EmbeddedNodeIndex, &'static mut Transform)>,
     requests: Option<ResMut<'w, Messages<SourceGlbRequest>>>,
+    tree: ParamSet<'w, 's, (TreeView<'w>, Option<ResMut<'w, AnimationEditorState>>)>,
+    preview: Option<Res<'w, AssetPreviewState>>,
+    documents: Option<Res<'w, DocumentState>>,
+    morph: Option<Res<'w, morph_author::Tool>>,
+    sidebar: Option<Res<'w, SceneEditorSidebarState>>,
+    projection: Option<Res<'w, crate::ui::asset_preview::draft_projection::DraftProjection>>,
+}
+
+struct NodeSnapshot {
+    source: NodeSource,
+    identity: NodeIdentity,
+    source_pose: Transform,
+    visual_pose: Transform,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NodeView {
+    pub(super) camera: MoveCamera,
+    pub(super) size: Vec2,
+    pub(super) cursor: Option<Vec2>,
+    pub(super) hovered: bool,
+    pub(super) accepts: bool,
 }
 
 impl SourceNodeWorld<'_, '_> {
-    fn current_node(
+    fn scene_node(
         &self,
         browser: &EditorGltfBrowserState,
         editor: &SceneEditorState,
         session: &EditorAuthoringSession,
         viewport: &SceneEditorViewportState,
-    ) -> Option<(&SceneObjectTarget, NodeIdentity, Transform, Transform, &str)> {
-        let (source, pose, source_hash) = self
-            .inspector
-            .as_ref()?
-            .selected_pose(browser, editor, session)?;
-        if viewport.framed_scene_id.as_ref() != Some(&source.scene_id) {
-            return None;
-        }
-        let SceneObjectKey::Placement {
-            index, mesh: Some(mesh), ..
-        } = &source.key
-        else {
-            return None;
+    ) -> Option<NodeSnapshot> {
+        let snapshot = current_node(self.inspector.as_deref()?, self.selected.as_deref()?, &self.parents, &self.groups,
+            &self.globals, &self.nodes.as_readonly(), browser, editor, session, viewport)?;
+        Some(NodeSnapshot {
+            source: NodeSource::Scene { target: snapshot.target.clone(), hash: snapshot.source_hash.to_owned() },
+            identity: NodeIdentity { entity: snapshot.entity, parent: snapshot.parent,
+                index: snapshot.node_index, world_from_parent: snapshot.world_from_parent },
+            source_pose: snapshot.source_pose, visual_pose: snapshot.visual_pose,
+        })
+    }
+
+    /// 文件仅适配节点、版本和可见实体；手柄及拖动仍走同一节点状态机。
+    fn asset_node(&mut self, editor: &SceneEditorState) -> Option<NodeSnapshot> {
+        if self.morph.as_deref().is_some_and(|tool| tool.active())
+            || self.sidebar.as_ref().is_some_and(|sidebar| matches!(sidebar.right, EditorRightSidebarTab::Weights | EditorRightSidebarTab::Rigging))
+        { return None; }
+        let (binding, index) = {
+            let tree = self.tree.p0();
+            if !tree.menu_active(editor) { return None; }
+            let binding = tree.freeze_file()?;
+            let FocusTarget::Node(index) = tree.state()?.focus_target(
+                &binding.asset_root, &binding.path, binding.generation, binding.tab)? else { return None; };
+            (binding, index)
         };
-        let draft = session.draft.as_ref()?;
-        let path = &draft.placements.placements.get(*index)?.asset_path;
-        let node_index = mesh.node_index?;
-        if draft.source_glb_edits.version(path).is_some_and(|version| version.geometry_waits_for_save(node_index)) {
-            return None; // 保存采用前，手柄不能用归零后的姿态拖动旧几何。
-        }
-        let primitive = self
-            .selected
-            .as_ref()?
-            .exact_primitive(&source.scene_id, mesh)?;
-        let entity = self.parents.get(primitive).ok()?.parent();
+        let preview = self.preview.as_deref()?;
+        let (model, root) = preview.modeling_base()?;
+        let entity = model.scene_nodes.get(&index)?.entity;
+        let animation = self.tree.p1();
+        let animation = animation.as_deref()?;
+        if animation.busy() || animation.editing_animation() || animation.owns_mouse()
+            || animation.source() != Some(binding.asset_root.join(&binding.path).as_path())
+        { return None; }
+        let document = animation.document_snapshot()?;
+        preview.modeling_base_document(&document)?;
+        let source = document.nodes.get(index)?;
+        let source_pose = Transform { translation: Vec3::from_array(source.translation),
+            rotation: Quat::from_array(source.rotation), scale: Vec3::from_array(source.scale) };
         let parent = self.parents.get(entity).ok()?.parent();
         let world_from_parent = self.globals.get(parent).ok()?.to_matrix();
-        let (marker, transform) = self.nodes.get(entity).ok()?;
-        if mesh.node_index != Some(marker.0) || !world_from_parent.inverse().is_finite() {
-            return None;
-        }
-        Some((
-            source,
-            NodeIdentity {
-                entity,
-                parent,
-                index: marker.0,
-                world_from_parent,
-            },
-            pose,
-            *transform,
-            source_hash,
-        ))
+        let (marker, visual_pose) = self.nodes.get(entity).ok()?;
+        if marker.0 != index || !world_from_parent.inverse().is_finite() { return None; }
+        Some(NodeSnapshot {
+            source: NodeSource::Asset { binding, document, root },
+            identity: NodeIdentity { entity, parent, index, world_from_parent },
+            source_pose, visual_pose: *visual_pose,
+        })
     }
 
     fn restore(&mut self, drag: &SourceNodeDrag) {
@@ -144,162 +325,159 @@ impl SourceNodeWorld<'_, '_> {
         }
     }
 
+    fn pending(&mut self, state: &mut PlacementMoveState, asset_host: bool, editor: &SceneEditorState) -> bool {
+        let Some(drag) = state.source_pending.take() else { return false; };
+        let NodeSource::Asset { binding, document, root } = &drag.source else { return false; };
+        let owner = asset_host && self.tree.p0().owns_mesh_node(editor, binding, drag.identity.index)
+            && self.preview.as_ref().is_some_and(|preview| preview.modeling_base().is_some_and(|(_, current)| current == *root));
+        let status = {
+            let animation = self.tree.p1();
+            animation.as_deref().filter(|animation|
+                animation.source() == Some(binding.asset_root.join(&binding.path).as_path()))
+                .map(|animation| (animation.document_snapshot(), animation.busy()))
+        };
+        let Some((current, busy)) = status else { self.restore(&drag); return false; };
+        if !owner || current.is_none() { self.restore(&drag); return false; }
+        let current = current.unwrap();
+        if Arc::ptr_eq(&current, document) {
+            if !busy { self.restore(&drag); return false; } // 失败或无变化只恢复仍被本笔持有的姿态。
+        } else if self.preview.as_ref().is_some_and(|preview| preview.modeling_base_document(&current).is_some()) {
+            return false; // 完整新根已显示，由它接管本笔预览。
+        } else if self.projection.as_ref().is_some_and(|projection| projection.failed_document(
+            &current, &binding.path, binding.tab, *root, binding.generation)) {
+            self.restore(&drag);
+            return false;
+        }
+        state.source_pending = Some(drag);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
-        &mut self,
-        state: &mut PlacementMoveState,
-        editor: &mut SceneEditorState,
-        session: &EditorAuthoringSession,
-        context: &MoveInputContext,
-        mouse: &ButtonInput<MouseButton>,
-        keyboard: &mut ButtonInput<KeyCode>,
-        available: bool,
-        blocked: bool,
-        viewport: Option<&SceneEditorViewportState>,
-        camera: Option<MoveCamera>,
-        node: Option<(&RelativeCursorPosition, &ComputedNode)>,
+        &mut self, state: &mut PlacementMoveState, editor: &mut SceneEditorState,
+        session: &EditorAuthoringSession, context: &MoveInputContext,
+        mouse: &ButtonInput<MouseButton>, keyboard: &mut ButtonInput<KeyCode>,
+        available: bool, blocked: bool, asset_host: bool,
+        viewport: Option<&SceneEditorViewportState>, view: Option<NodeView>,
     ) {
-        let mode = context.mode.mode;
-        let ready = available
-            && context.local_gizmos()
-            && mode.accepts_transform(ViewportMode::Move)
-            && !session.source_glb_busy;
-        let view = viewport.zip(camera).zip(node);
-        if state.source_drag.is_none() && state.owns_mouse {
-            keyboard.clear();
+        if self.pending(state, asset_host, editor) {
+            state.source_display = None;
+            return;
         }
+        let mode = context.mode.mode;
+        let ready = available && context.local_gizmos() && mode.transforms_placement()
+            && (asset_host || !session.source_glb_busy);
+        let current = if ready {
+            if asset_host { self.asset_node(editor) }
+            else { viewport.and_then(|viewport| self.scene_node(&context.browser, editor, session, viewport)) }
+        } else { None };
         if let Some(mut drag) = state.source_drag.take() {
+            // 清理快捷键前先冻结 Ctrl 电平；否则临时吸附在被捕获的手势里永远失效。
+            let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
             let escaped = keyboard.just_pressed(KeyCode::Escape)
                 || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]);
             keyboard.clear();
-            let update = (!escaped && ready && mode == drag.mode)
-                .then_some(view)
-                .flatten()
-                .and_then(|((viewport, camera), (cursor, node))| {
-                    if camera != drag.camera || node.size() != drag.ui_size {
-                        return None;
-                    }
-                    let (source, identity, _, pose, source_hash) =
-                        self.current_node(&context.browser, editor, session, viewport)?;
-                    (source == &drag.source && source_hash == drag.source_hash.as_str()
-                        && identity == drag.identity && pose == drag.applied)
-                        .then_some(cursor.normalized)
-                        .flatten()
-                })
-                .and_then(|cursor| {
-                    let world = drag.position(
-                        cursor,
-                        keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
-                    )?;
-                    let delta = drag.local_delta(world);
-                    ((drag.visual_before.translation + delta).is_finite()
-                        && (drag.source_before.translation + delta).is_finite())
-                    .then_some((world, delta))
-                });
-            let Some((world, delta)) = update else {
+            let current = current.filter(|current| current.source.same(&drag.source)
+                && current.identity == drag.identity && current.visual_pose == drag.applied);
+            let cursor = view.filter(|view| view.camera == drag.camera && view.size == drag.ui_size)
+                .and_then(|view| view.cursor);
+            if escaped || mode != drag.mode || current.is_none() || cursor.is_none() {
                 self.restore(&drag);
                 state.source_display = None;
-                editor.status = "已取消源 GLB 节点移动".into();
+                editor.status = "已取消源 GLB 节点变换".into();
                 return;
-            };
-            if mouse.pressed(MouseButton::Left) {
-                drag.applied.translation = drag.visual_before.translation + delta;
-                if let Ok((_, mut pose)) = self.nodes.get_mut(drag.identity.entity) {
-                    *pose = drag.applied;
+            }
+            match drag.poses(cursor.unwrap(), control) {
+                Ok((visual, source)) => {
+                    drag.valid = true;
+                    drag.applied = visual;
+                    drag.source_after = source;
+                    if let Ok((_, mut pose)) = self.nodes.get_mut(drag.identity.entity) { *pose = visual; }
                 }
-                state.hover = Some(drag.handle);
-                if let Some(display) = state.source_display.as_mut() {
-                    display.origin = world;
-                }
-                state.source_drag = Some(drag);
-            } else {
-                self.restore(&drag);
-                if let Some(display) = state.source_display.as_mut() {
-                    display.origin = drag.world_origin;
-                }
-                if mouse.just_released(MouseButton::Left)
-                    && delta != Vec3::ZERO
-                    && let Some(requests) = self.requests.as_mut()
-                {
-                    let mut pose = drag.source_before;
-                    pose.translation += delta;
-                    requests.write(SourceGlbRequest::NodeEdit {
-                        target: drag.source,
-                        expected_hash: drag.source_hash,
-                        pose: Some(pose),
-                        properties: None,
-                    });
-                    editor.status = "正在准备源 GLB 节点的局部姿势".into();
+                Err(error) => {
+                    drag.valid = false;
+                    editor.status = format!("暂不能变换：{error}；松手将取消");
                 }
             }
+            state.hover = Some(drag.handle);
+            if let Some(display) = state.source_display.as_mut() {
+                display.origin = drag.identity.world_from_parent.transform_point3(drag.applied.translation);
+                display.basis = drag.scale_basis(drag.applied);
+            }
+            if mouse.pressed(MouseButton::Left) {
+                state.source_drag = Some(drag);
+                return;
+            }
+            if !mouse.just_released(MouseButton::Left) || !drag.valid || drag.source_after == drag.source_before {
+                self.restore(&drag);
+                state.source_display = None;
+                editor.status = "节点姿态未变化或操作已取消".into();
+                return;
+            }
+            match &drag.source {
+                NodeSource::Scene { target, hash } => {
+                    self.restore(&drag);
+                    if let Some(requests) = self.requests.as_mut() {
+                        requests.write(SourceGlbRequest::NodeEdit { target: target.clone(), expected_hash: hash.clone(),
+                            pose: Some(drag.source_after), properties: None });
+                        editor.status = "正在准备源 GLB 节点的局部姿势".into();
+                    }
+                }
+                NodeSource::Asset { binding, document, .. } => {
+                    let index = drag.identity.index;
+                    let before = drag.source_before;
+                    let after = drag.source_after;
+                    let result = self.documents.as_deref().ok_or_else(|| "工程文档尚未就绪".to_owned())
+                        .and_then(|documents| {
+                            let mut animation = self.tree.p1();
+                            let animation = animation.as_deref_mut().ok_or_else(|| "GLB 文档尚未就绪".to_owned())?;
+                            structure_edits::queue_from_if_changed(animation, binding, session, documents, document, None, move |structure| {
+                                // matrix 节点可能含剪切；后台从真正的源数据复核后才能写入 TRS。
+                                let source = structure.node_transform(index)?;
+                                let same = source.to_matrix().to_cols_array().into_iter()
+                                    .zip(before.to_matrix().to_cols_array())
+                                    .all(|(a, b)| (a - b).abs() <= 1.0e-5 * a.abs().max(1.0));
+                                if !same { return Err("GLB 节点的源姿态已变化".into()); }
+                                if after == before { return Ok(false); }
+                                structure.set_node_transform(index, after)?;
+                                Ok(true)
+                            })
+                        });
+                    match result {
+                        Ok(()) => {
+                            // 预览保持到同一文档的新完整模型接管，避免松手后闪回旧姿态。
+                            state.source_pending = Some(drag);
+                            editor.status = "正在提交 GLB 节点变换".into();
+                        }
+                        Err(error) => { self.restore(&drag); editor.status = format!("变换未应用：{error}"); }
+                    }
+                }
+            }
+            state.source_display = None;
             return;
         }
-        let Some(((viewport, camera), (cursor, node))) = view.filter(|_| ready) else {
+        let Some((current, view)) = current.zip(view) else {
             state.source_display = None;
             return;
         };
-        let Some((source, identity, source_before, visual_before, source_hash)) =
-            self.current_node(&context.browser, editor, session, viewport)
-        else {
-            state.source_display = None;
-            return;
-        };
-        let world_origin = identity
-            .world_from_parent
-            .transform_point3(visual_before.translation);
-        if let Some(display) = state
-            .source_display
-            .as_mut()
-            .filter(|display| display.current(&context.browser, session.revision))
-        {
-            display.origin = world_origin;
-        } else if let SceneObjectKey::Placement { id, .. } = &source.key {
-            state.source_display = Some(SourceNodeDisplay {
-                origin: world_origin,
-                revision: session.revision,
-                placement_id: id.clone(),
-                node_index: identity.index,
-            });
-        }
-        if blocked || state.owns_mouse || context.pointer_over_ui() || !cursor.cursor_over() {
-            return;
-        }
-        let Some(start_cursor) = cursor.normalized else {
-            return;
-        };
-        let Some(handle) = camera.pick_mesh_move(world_origin, start_cursor, false) else {
-            return;
-        };
+        let origin = current.identity.world_from_parent.transform_point3(current.visual_pose.translation);
+        let basis = node_scale_basis(current.identity.world_from_parent, current.visual_pose);
+        state.source_display = Some(SourceNodeDisplay { source: current.source.clone(), identity: current.identity, origin, basis });
+        if blocked || state.owns_mouse || context.pointer_over_ui() || !view.hovered || !view.accepts { return; }
+        let Some(cursor) = view.cursor else { return; };
+        let Some(handle) = pick_placement_handle(mode, view.camera, origin, basis, cursor, false, false, true) else { return; };
         state.hover = Some(handle);
-        if !mouse.just_pressed(MouseButton::Left)
-            || mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
-        {
-            return;
-        }
-        let Some(start_point) = camera
-            .ray(start_cursor)
-            .and_then(|ray| handle_point(ray, world_origin, handle))
-        else {
-            return;
-        };
-        // 快照同时绑定源文件选择、活动实体代次、父矩阵和相机。其他鼠标入口沿用同一静默门。
+        if !mouse.just_pressed(MouseButton::Left) || mouse.any_pressed([MouseButton::Right, MouseButton::Middle]) { return; }
+        let Some(start_point) = view.camera.ray(cursor).and_then(|ray| handle_point(ray, origin, handle)) else { return; };
+        // 标签、文档、实体、完整父矩阵和相机共同定义手势所有权。
         state.capture_mouse();
         state.source_drag = Some(SourceNodeDrag {
-            source: source.clone(),
-            source_hash: source_hash.to_owned(),
-            identity,
-            camera,
-            mode,
-            handle,
-            ui_size: node.size(),
-            world_origin,
-            start_cursor,
-            start_point,
-            snapping: context.snap_settings(),
-            source_before,
-            visual_before,
-            applied: visual_before,
+            source: current.source, identity: current.identity, camera: view.camera, mode, handle,
+            ui_size: view.size, world_origin: origin, basis, start_cursor: cursor, start_point,
+            snapping: context.snap_settings(), source_before: current.source_pose, visual_before: current.visual_pose,
+            applied: current.visual_pose, source_after: current.source_pose, valid: true,
         });
+        keyboard.clear();
     }
 }
 
@@ -355,8 +533,7 @@ mod tests {
         let start = camera.project(origin + Vec3::X * 0.75).unwrap();
         let handle = MoveHandle::Axis(MoveAxis::X);
         SourceNodeDrag {
-            source_hash: "fixture".into(),
-            source: SceneObjectTarget {
+            source: NodeSource::Scene { hash: "fixture".into(), target: SceneObjectTarget {
                 key: SceneObjectKey::Placement {
                     index: 0,
                     id: "test".into(),
@@ -376,7 +553,7 @@ mod tests {
                 hidden: false,
                 locked: false,
                 copyable: true,
-            },
+            } },
             identity: NodeIdentity {
                 entity,
                 parent,
@@ -387,6 +564,7 @@ mod tests {
             mode: ViewportMode::Move,
             ui_size: Vec2::new(1000.0, 650.0),
             world_origin: origin,
+            basis: node_scale_basis(world_from_parent, local),
             start_cursor: start,
             handle,
             start_point: handle_point(camera.ray(start).unwrap(), origin, handle).unwrap(),
@@ -397,6 +575,8 @@ mod tests {
             source_before: local,
             visual_before: local,
             applied: local,
+            source_after: local,
+            valid: true,
         }
     }
 

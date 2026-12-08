@@ -89,11 +89,15 @@ fn losing_a_file_row_revokes_transforms_and_keeps_only_existing_water_bindings()
 }
 
 #[test]
-fn opening_the_current_main_glb_reuses_its_loaded_directory() {
+fn scene_index_reuses_latest_main_directory_after_inflight_replacement() {
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
     let root = std::path::Path::new("assets");
     let path = "maps/test/scene.glb";
-    let file = CachedGltfAsset::test_file(root.join(path).to_str().unwrap(),
-        serde_json::json!({"nodes":[{"name":"角色"}],"scenes":[{"nodes":[0]}]})).file.unwrap();
+    let source = CachedGltfAsset::test_file(root.join(path).to_str().unwrap(), serde_json::json!({
+        "nodes":[{"name":"角色","mesh":0}], "meshes":[{"name":"身体","primitives":[{}]}],
+        "scenes":[{"nodes":[0]}]
+    })).file.unwrap();
+    let file = super::super::mounted::MountedFile::scene(source.path.clone(), source.index.clone());
     let mut state = EditorGltfBrowserState::default();
     state.main_glb_path = Some(path.into());
     state.main_file = Some(super::super::main_file::MainFile::new(file.clone(), &Default::default()));
@@ -102,9 +106,70 @@ fn opening_the_current_main_glb_reuses_its_loaded_directory() {
     state.assets.insert(path.into(), cached);
     state.loading_asset_count = 1;
     enqueue_loading_path(&mut state, path);
-    assert!(process_loading_budget(&mut state, None, root));
-    assert!(std::sync::Arc::ptr_eq(&file.index, state.file_index(path).unwrap().unwrap()));
+    assert!(!process_loading_budget(&mut state, None, root));
+    assert!(state.file_job.is_some()); // 不在交互帧为外部实例同步构建逐网格绑定。
+    let replacement = CachedGltfAsset::test_file(root.join(path).to_str().unwrap(), serde_json::json!({
+        "nodes":[{"name":"新角色","mesh":0}], "meshes":[{"name":"身体","primitives":[{}]}],
+        "scenes":[{"nodes":[0]}]
+    })).file.unwrap();
+    let replacement = super::super::mounted::MountedFile::scene(replacement.path.clone(), replacement.index.clone());
+    state.main_file = Some(super::super::main_file::MainFile::new(replacement.clone(), &Default::default()));
+    finish_loading(&mut state, path, root);
+    assert!(std::sync::Arc::ptr_eq(&replacement.index, state.file_index(path).unwrap().unwrap()));
     assert!(state.file_job.is_none());
+    let adopted = state.assets[path].file.as_ref().unwrap();
+    assert!(adopted.find_mesh(&["新角色".into()], "身体").is_some());
+    assert!(adopted.find_mesh(&["角色".into()], "身体").is_none());
+}
+
+fn finish_loading(state: &mut EditorGltfBrowserState, path: &str, root: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state.assets[path].phase == CachedGltfAssetPhase::Loading {
+        assert!(std::time::Instant::now() < deadline, "后台目录构建超时");
+        process_loading_budget(state, None, root);
+        std::thread::yield_now();
+    }
+    assert_eq!(state.assets[path].phase, CachedGltfAssetPhase::Ready, "{:?}", state.assets[path].error);
+}
+
+#[test]
+fn scene_index_external_reference_loads_scene_zero_when_main_default_scene_is_different() {
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+    bevy::tasks::IoTaskPool::get_or_init(Default::default);
+    let root = std::env::temp_dir().join(format!("feathrise-scene-index-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&root).unwrap();
+    let path = "scene.glb";
+    let mut json = serde_json::to_vec(&serde_json::json!({
+        "asset":{"version":"2.0"}, "scene":1, "scenes":[{"nodes":[0]},{"nodes":[1]}],
+        "nodes":[{"name":"外部节点","mesh":0},{"name":"主场景节点","mesh":1}],
+        "meshes":[{"name":"外部网格","primitives":[{}]},{"name":"主网格","primitives":[{}]}]
+    })).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut bytes = b"glTF".to_vec();
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&(20_u32 + json.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(b"JSON");
+    bytes.extend_from_slice(&json);
+    std::fs::write(root.join(path), &bytes).unwrap();
+    let main = super::super::mounted::MountedFile::from_scene_bytes(&root.join(path), &bytes).unwrap();
+    let mut state = EditorGltfBrowserState::default();
+    state.main_glb_path = Some(path.into());
+    state.main_file = Some(super::super::main_file::MainFile::new(main.clone(), &Default::default()));
+    let mut cached = cached_asset(Handle::default(), 1);
+    cached.file = None;
+    state.assets.insert(path.into(), cached);
+    state.loading_asset_count = 1;
+    enqueue_loading_path(&mut state, path);
+    assert!(!process_loading_budget(&mut state, None, &root));
+    finish_loading(&mut state, path, &root);
+    let file = state.assets[path].file.as_ref().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&main.index, &file.index));
+    assert!(file.find_mesh(&["外部节点".into()], "外部网格").is_some());
+    assert!(file.find_mesh(&["主场景节点".into()], "主网格").is_none());
+    std::fs::remove_file(root.join(path)).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
 
 #[test]
