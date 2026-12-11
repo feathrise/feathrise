@@ -1,11 +1,13 @@
 //! 红色删除绑定摆放及源字节。只在场景保存成功后永久删除实际 GLB。
 
 use super::{source_path, verify_source_hash};
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use crate::authoring::{EditorSceneDraft, files::{
     asset_path_collision_key, read_scene_catalog, read_scene_manifest_for_reference_check, safe_asset_path,
 }};
 use feathrise_scene_content::{SceneId, ScenePlacementRecord, read_scene_placements};
 use feathrise_scene_content::authoring_io::file_hash;
+use feathrise_editor_project_browser_model::file_operations::{FileSources, platform_path};
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::Arc};
 
 #[derive(Clone)]
@@ -44,8 +46,14 @@ pub(crate) type GlbDeletions = Arc<BTreeMap<String, GlbDeletion>>;
 
 #[derive(Default)]
 pub(crate) struct GlbDeletionReceipt {
-    pub(crate) removed: Vec<String>,
+    pub(crate) removed: BTreeSet<PathBuf>,
     pub(crate) failures: Vec<String>,
+}
+
+impl GlbDeletionReceipt {
+    pub(crate) fn removed_source(&self, path: &Path) -> bool {
+        self.removed.contains(&platform_path(path))
+    }
 }
 
 /// 只在正常保存的已有后台事务中读取项目目录及摆放。失败发生在开始写入前。
@@ -108,14 +116,69 @@ pub(crate) fn finish(root: &Path, deletions: Vec<&GlbDeletion>) -> GlbDeletionRe
     let mut receipt = GlbDeletionReceipt::default();
     for deletion in deletions {
         let result = deletion.verify_path(root).and_then(|path| {
-            std::fs::remove_file(&path).map_err(|error| format!("永久删除源 GLB 失败：{error}"))
+            std::fs::remove_file(&path).map_err(|error| format!("永久删除源 GLB 失败：{error}"))?;
+            Ok(platform_path(&path))
         });
         match result {
-            Ok(()) => receipt.removed.push(deletion.relative.clone()),
+            Ok(path) => { receipt.removed.insert(path); }
             Err(error) => receipt.failures.push(format!("「{}」{error}", deletion.relative)),
         }
     }
     receipt
+}
+
+type GlbDeletionSources = (PathBuf, GlbDeletions, FileSources);
+
+/// 删除源文件的预检先在后台索引冻结路径，主线程只分帧核对当前动画草稿。
+#[derive(Default)]
+pub(crate) struct GlbAuthorPreflight {
+    ready: Option<GlbDeletionSources>,
+    task: Option<Task<GlbDeletionSources>>,
+    check: feathrise_editor_animation_model::resources::AnimationDraftScan,
+}
+
+impl GlbAuthorPreflight {
+    fn adopt_index(&mut self) {
+        if let Some(index) = self.task.as_mut().and_then(check_ready) {
+            self.task = None;
+            self.ready = Some(index);
+        }
+    }
+
+    pub(crate) fn reset(&mut self, retirement: Option<&mut crate::authoring::AuthoringRetirement>) {
+        self.adopt_index();
+        self.retire_index(retirement);
+    }
+
+    fn retire_index(&mut self, retirement: Option<&mut crate::authoring::AuthoringRetirement>) {
+        if let Some(index) = self.ready.take() && let Some(retirement) = retirement {
+            retirement.push(index);
+        }
+        self.check = Default::default();
+    }
+
+    pub(crate) fn sources(&self) -> Option<&FileSources> {
+        self.ready.as_ref().map(|(_, _, sources)| sources)
+    }
+
+    pub(crate) fn advance(&mut self, root: &Path, pending: &GlbDeletions,
+        authors: &crate::ui::file_manager::ExternalFileAuthors,
+        retirement: Option<&mut crate::authoring::AuthoringRetirement>,
+    ) -> Result<bool, String> {
+        self.adopt_index();
+        if let Some((_, _, sources)) = self.ready.as_ref().filter(|(dir, scope, _)| dir == root && Arc::ptr_eq(scope, pending)) {
+            return authors.advance_blocker(&mut self.check, sources);
+        }
+        self.retire_index(retirement);
+        if self.task.is_none() {
+            let (root, pending) = (root.to_owned(), pending.clone());
+            self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+                let sources = pending.values().map(|deletion| root.join(deletion.relative())).collect::<Vec<_>>().into();
+                (root, pending, sources)
+            }));
+        }
+        Ok(false)
+    }
 }
 
 /// 停放标签的未保存引用还没写盘，按帧扫描借用记录，避免在保存输入帧拷贝或遍历全部场景。

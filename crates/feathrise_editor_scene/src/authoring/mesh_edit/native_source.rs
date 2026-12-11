@@ -1,21 +1,44 @@
 //! 原生网格的数据适配：后台冻结完整草稿，确认时经现有 GLB 文件事务原子提交。
 
 use super::{
-    geometry::{WorldMesh, native_world_mesh},
+    geometry::{WorldMesh, native_world_mesh_morphed},
     operation_preview::{ElementTransform, NativePositionTransform, native_positions},
     selection::MeshSelection,
     topology_ops::NativePrimitiveTopology,
 };
 use crate::{
-    authoring::{EditorAuthoringSession, source_glbs::{self, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
+    authoring::{EditorAuthoringSession, source_glbs::{self, PreparedSceneMeshEdit, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit, SourcePrimitiveTopologyEdit}},
     ui::{asset_preview::{AnimationEditorState, DocumentState, gltf_tree::TreeItemBinding, structure_edits},
         scene_context_menu::SceneObjectTarget},
 };
 use bevy::prelude::*;
 use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, verify_scene_document_mesh_node_edit_base, verify_scene_mesh_node_edit};
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 type Primitive = (Vec<Vec3>, Vec<u32>);
+
+/// 主场景建模和调权使用同一来源身份；只冻结作者数据，不声称画面或姿态已经就绪。
+pub(crate) fn main_scene_source(session: &EditorAuthoringSession, index: usize)
+    -> Option<(SceneObjectTarget, SourceGlbTarget, String)>
+{
+    let draft = session.draft.as_ref()?;
+    let record = draft.placements.placements.get(index)?;
+    if record.asset_path != draft.placements_path() { return None; }
+    let object = SceneObjectTarget {
+        scene_id: draft.scene_id.clone(), revision: session.revision,
+        key: crate::ui::scene_context_menu::SceneObjectKey::Placement { index, id: record.id.clone(), mesh: None },
+        name: record.editor.name.clone(), hidden: record.editor.hidden, locked: record.editor.locked, copyable: false,
+    };
+    let source = crate::ui::scene_source_glb::resolve_source_target(&object, draft, false).ok()?;
+    let hash = direct_scene_content_hash(&draft.source_glb_edits, &source.path)?;
+    Some((object, source, hash))
+}
+
+/// 来源摘要沿用打开时冻结的外链票据；当前草稿优先。
+pub(super) fn direct_scene_content_hash(edits: &SourceGlbEdits, path: &str) -> Option<String> {
+    edits.version(path).map(|version| version.content_hash.clone())
+        .or_else(|| edits.scene_content_hash(path))
+}
 
 /// 只在用户请求进入时冻结实例和源版本，供后台画面准备认领，不代表已开启编辑。
 #[derive(Clone)]
@@ -48,19 +71,23 @@ enum NativeSurfaceEdit {
 
 impl NativeSurfaceCandidate {
     /// 在后台复用最终提交的同一批量事务，空变化不生成临时文件。
-    pub fn encode(&self) -> Result<Option<Vec<u8>>, String> {
+    pub fn encode(&self, cancel: &AtomicBool) -> Result<Option<Vec<u8>>, String> {
+        if cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
         let candidate = match &self.edit {
             NativeSurfaceEdit::Positions(source, positions, transforms) =>
-                self.document.edit_mesh_structure_if_changed(self.node, |structure| apply_positions(
-                    structure, self.node, source.mesh, &source.primitives, positions, transforms))?,
+                self.document.edit_mesh_structure_if_changed(self.node, |structure| apply_positions_cancellable(
+                    structure, self.node, source.mesh, &source.primitives, positions, transforms, cancel))?,
             NativeSurfaceEdit::Topology(source, topology) =>
                 self.document.edit_mesh_structure_if_changed(self.node, |structure| apply_topology(
                     structure, self.node, source.mesh, &source.primitives, topology))?,
             NativeSurfaceEdit::Author { before, after } => self.document.edit_author_mesh_if_changed(
                 self.node, &before.id, &before.asset_target, &after.asset_target)?,
         };
+        if cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
         // 手势画面只使用临时自包含副本，确认仍由原文档事务保留外链 URI。
-        candidate.map(|document| document.encode_self_contained_preview()).transpose()
+        let encoded = candidate.map(|document| document.encode_self_contained_preview()).transpose()?;
+        if cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
+        Ok(encoded)
     }
 }
 
@@ -102,10 +129,10 @@ enum SceneSurfaceEdit {
     Topology(Arc<[SourcePrimitiveTopologyEdit]>),
 }
 
-/// 显示副本可以内嵌外链，因此另带正式草稿的完整内容摘要用于核对事务回执。
+/// 显示副本可以内嵌外链；正式草稿保留原始 URI 并随候选共同交接。
 pub(crate) struct EncodedSceneSurface {
     pub bytes: Arc<Vec<u8>>,
-    pub content_hash: String,
+    pub edit: PreparedSceneMeshEdit,
 }
 
 impl SceneNativeSurfaceCandidate {
@@ -115,8 +142,20 @@ impl SceneNativeSurfaceCandidate {
             hash: self.hash.clone(), root: self.root, node: self.node, entity: self.entity, world: self.world }
     }
 
-    /// 只在后台生成候选字节；正式提交仍走同一场景源事务和历史。
+    /// 在后台生成唯一候选；确认时复核并采用这份相同的草稿和历史。
+    #[cfg(test)]
     pub(crate) async fn encode(&self, root: &Path) -> Result<Option<EncodedSceneSurface>, String> {
+        self.encode_inner(root, None).await
+    }
+
+    /// 共用候选退休时向源事务和预览编码传播真实取消令牌。
+    pub(crate) async fn encode_cancellable(&self, root: &Path, cancel: Arc<AtomicBool>)
+        -> Result<Option<EncodedSceneSurface>, String> {
+        self.encode_inner(root, Some(cancel)).await
+    }
+
+    async fn encode_inner(&self, root: &Path, cancel: Option<Arc<AtomicBool>>) -> Result<Option<EncodedSceneSurface>, String> {
+        check_candidate_cancel(cancel.as_deref())?;
         let operation = match &self.edit {
             SceneSurfaceEdit::Positions(edits) => SourceGlbOperation::MeshPositions {
                 expected_hash: self.hash.clone(), expected_mesh: self.mesh, edits: edits.clone(),
@@ -125,14 +164,28 @@ impl SceneNativeSurfaceCandidate {
                 expected_hash: self.hash.clone(), expected_mesh: self.mesh, edits: edits.clone(),
             },
         };
-        let Some((candidate, _)) = source_glbs::edit_async(root, &self.edits, self.source.clone(), operation).await? else {
+        let result = match cancel.as_ref() {
+            Some(cancel) => source_glbs::edit_async_cancellable(root, &self.edits, self.source.clone(), operation, cancel.clone()).await?,
+            None => source_glbs::edit_async(root, &self.edits, self.source.clone(), operation).await?,
+        };
+        check_candidate_cancel(cancel.as_deref())?;
+        let Some((candidate, bytes)) = result else {
             return Ok(None);
         };
         let version = candidate.version(&self.source.path).cloned().ok_or("场景 GLB 候选未产生对应来源版本")?;
+        let edit = PreparedSceneMeshEdit { before: self.edits.clone(), after: candidate, source: self.source.clone(), bytes };
         bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-            Ok(Some(EncodedSceneSurface { bytes: version.preview_bytes()?, content_hash: version.content_hash.clone() }))
+            check_candidate_cancel(cancel.as_deref())?;
+            let bytes = version.preview_bytes()?;
+            check_candidate_cancel(cancel.as_deref())?;
+            Ok(Some(EncodedSceneSurface { bytes, edit }))
         }).await
     }
+}
+
+fn check_candidate_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) { Err("网格候选已取消".into()) }
+    else { Ok(()) }
 }
 
 pub(super) fn scene_surface_candidate(target: &super::types::NativeTarget, movement: &super::types::ElementMove) -> Option<SceneNativeSurfaceCandidate> {
@@ -169,8 +222,8 @@ impl NativeOrigin {
     pub fn same_version(&self, other: &Self) -> bool {
         self.same_target(other) && match (self, other) {
             (Self::Asset { document: a, .. }, Self::Asset { document: b, .. }) => Arc::ptr_eq(a, b),
-            (Self::Scene { edits: a, hash: ah, .. }, Self::Scene { edits: b, hash: bh, .. }) =>
-                ah == bh && a.verify_current(b).is_ok(),
+            (Self::Scene { source: sa, edits: a, hash: ah, .. }, Self::Scene { source: sb, edits: b, hash: bh, .. }) =>
+                sa.same_address(sb) && ah == bh && a.verify_current(b).is_ok(),
             _ => false,
         }
     }
@@ -184,32 +237,63 @@ pub(super) struct NativeSource {
     pub world: Mat4,
     pub origin: NativeOrigin,
     pub primitives: Arc<Vec<Primitive>>,
+    /// 每个原始角的静置显示位移；全零时不分配，与来源文档同票据退休。
+    pub morph_offsets: Option<Arc<Vec<Option<Vec<Vec3>>>>>,
 }
 
 impl NativeSource {
     /// 只在网格后台任务执行，避免完整草稿编码、解码和空间索引进入帧关键路径。
-    pub async fn load(origin: NativeOrigin, node: usize, world: Mat4) -> Result<(Self, Arc<WorldMesh>), String> {
-        let (mesh, primitives) = match &origin {
+    pub async fn load(origin: NativeOrigin, node: usize, world: Mat4, cancel: Arc<AtomicBool>)
+        -> Result<(Self, Arc<WorldMesh>), String> {
+        let (mesh, primitives, offsets) = match &origin {
             NativeOrigin::Asset { document, .. } => {
                 verify_scene_document_mesh_node_edit_base(document, node)?;
                 document.inspect_structure(|structure| {
                 verify_scene_mesh_node_edit(structure, node)?;
-                let mesh = structure.node(node)?.mesh.ok_or("所选节点没有网格")?;
-                let count = structure.primitive_count(node)?;
-                let primitives = (0..count).map(|primitive| structure.primitive_geometry(node, primitive))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok((mesh, primitives))
+                source_glbs::read_native_mesh_geometry(structure, node, &cancel)
                 })?
             },
             NativeOrigin::Scene { source, edits, hash, .. } => {
-                let (mesh, primitives, actual_hash) = source_glbs::read_mesh_async(
-                    &feathrise_editor_core::workspace_asset_root(), source, edits).await?;
+                let (mesh, primitives, offsets, actual_hash) = source_glbs::read_mesh_async(
+                    &feathrise_editor_core::workspace_asset_root(), source, edits, cancel.clone()).await?;
                 if actual_hash != *hash { return Err("源 GLB 在读取网格时发生变化".into()); }
-                (mesh, primitives)
+                (mesh, primitives, offsets)
             }
         };
-        let world_mesh = Arc::new(native_world_mesh(&primitives, world)?);
-        Ok((Self { node, mesh, world, origin, primitives: Arc::new(primitives) }, world_mesh))
+        if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
+        let morph_offsets = offsets.iter().any(Option::is_some).then(|| Arc::new(offsets));
+        let world_mesh = Arc::new(native_world_mesh_morphed(&primitives,
+            morph_offsets.as_deref().map(Vec::as_slice), world)?);
+        Ok((Self { node, mesh, world, origin, primitives: Arc::new(primitives), morph_offsets }, world_mesh))
+    }
+
+    /// 手势预览沿用当前源角映射，线性变换同时作用于静置形态位移。
+    pub fn preview_mesh(&self, positions: Option<&[Vec<Vec3>]>, transforms: Option<&[NativePositionTransform]>)
+        -> Result<WorldMesh, String> {
+        let Some(positions) = positions else {
+            return native_world_mesh_morphed(&self.primitives, self.morph_offsets.as_deref().map(Vec::as_slice), self.world);
+        };
+        let transforms = transforms.ok_or("原生候选缺少形态变换")?;
+        if positions.len() != self.primitives.len() || transforms.len() != self.primitives.len() {
+            return Err("原生候选图元数量已变化".into());
+        }
+        let primitives = self.primitives.iter().zip(positions).map(|((_, indices), positions)|
+            (positions.clone(), indices.clone())).collect::<Vec<_>>();
+        let revised = if let Some(offsets) = &self.morph_offsets
+            && transforms.iter().any(|transform| transform.local_linear != Mat3::IDENTITY && !transform.affected.is_empty()) {
+            let mut next = offsets.as_ref().clone();
+            for (offsets, transform) in next.iter_mut().zip(transforms) {
+                if let Some(offsets) = offsets {
+                    for &index in &transform.affected {
+                        let offset = offsets.get_mut(index as usize).ok_or("形态顶点索引已变化")?;
+                        *offset = transform.local_linear * *offset;
+                    }
+                }
+            }
+            Some(next)
+        } else { None };
+        let offsets = revised.as_deref().or_else(|| self.morph_offsets.as_deref().map(Vec::as_slice));
+        native_world_mesh_morphed(&primitives, offsets, self.world)
     }
 
     /// 场景事务的原图元与新位置在候选任务中冻结，确认时只传递 Arc。
@@ -251,13 +335,17 @@ impl NativeSource {
         animation: &mut AnimationEditorState,
         session: &EditorAuthoringSession,
         documents: &DocumentState,
+        target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
+        project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
     ) -> Result<bool, String> {
         let NativeOrigin::Asset { binding, document } = &self.origin else { return Err("来源不是独立 GLB".into()); };
-        if animation.document_snapshot().is_none_or(|current| !Arc::ptr_eq(&current, document)) {
+        let source = binding.asset_root.join(&binding.path);
+        if animation.sessions.get(&source).is_none_or(|session|
+            session.source_changed || !Arc::ptr_eq(&session.document, document)) {
             return Err("GLB 草稿已变化，请重新进入网格编辑".into());
         }
         let (node, mesh, primitives) = (self.node, self.mesh, Arc::clone(&self.primitives));
-        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, Some(node), move |structure| {
+        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, Some((node, target, project.clone())), move |structure| {
             apply_positions(structure, node, mesh, &primitives, &positions, &transforms)
         })?;
         Ok(true)
@@ -269,10 +357,12 @@ impl NativeSource {
         animation: &mut AnimationEditorState,
         session: &EditorAuthoringSession,
         documents: &DocumentState,
+        target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
+        project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
     ) -> Result<bool, String> {
         let NativeOrigin::Asset { binding, document } = &self.origin else { return Err("来源不是独立 GLB".into()); };
         let (node, mesh, primitives) = (self.node, self.mesh, Arc::clone(&self.primitives));
-        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, Some(node), move |structure| {
+        structure_edits::queue_from_if_changed(animation, binding, session, documents, document, Some((node, target, project.clone())), move |structure| {
             apply_topology(structure, node, mesh, &primitives, &output)
         })?;
         Ok(true)
@@ -281,7 +371,13 @@ impl NativeSource {
 
 fn apply_positions(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
     positions: &[Vec<Vec3>], transforms: &[NativePositionTransform]) -> Result<bool, String> {
+    apply_positions_cancellable(structure, node, mesh, primitives, positions, transforms, &AtomicBool::new(false))
+}
+
+fn apply_positions_cancellable(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
+    positions: &[Vec<Vec3>], transforms: &[NativePositionTransform], cancel: &AtomicBool) -> Result<bool, String> {
     verify_scene_mesh_node_edit(structure, node)?;
+    source_glbs::verify_native_mesh_partition(structure, node, cancel)?;
     validate_positions(primitives, positions, transforms)?;
     let edits: Vec<_> = primitives.iter().zip(positions).enumerate()
         .map(|(primitive, ((expected_positions, expected_indices), positions))| PrimitivePositionEdit {
@@ -290,12 +386,13 @@ fn apply_positions(structure: &mut GlbStructure, node: usize, mesh: usize, primi
     let transforms = transforms.iter().enumerate().map(|(primitive, transform)| PrimitivePositionTransform {
         primitive, local_linear: transform.local_linear, affected: &transform.affected,
     }).collect::<Vec<_>>();
-    structure.replace_mesh_positions_transformed(node, mesh, &edits, &transforms)
+    structure.replace_mesh_positions_transformed_cancellable(node, mesh, &edits, &transforms, cancel)
 }
 
 fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: usize, primitives: &[Primitive],
     output: &[NativePrimitiveTopology]) -> Result<bool, String> {
     verify_scene_mesh_node_edit(structure, node)?;
+    source_glbs::verify_native_mesh_partition(structure, node, &AtomicBool::new(false))?;
     validate_topology(primitives, output)?;
     let edits = primitives.iter().zip(output).enumerate().map(|(primitive, ((before, indices), result))|
         PrimitiveTopologyEdit { primitive, expected_positions: before, expected_indices: indices,
@@ -328,6 +425,10 @@ fn validate_topology(primitives: &[Primitive], output: &[NativePrimitiveTopology
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "partitioned_modeling_tests.rs"]
+mod partitioned_modeling_tests;
 
 #[cfg(test)]
 mod tests {
@@ -395,7 +496,15 @@ mod tests {
                 positions: moved.clone().into(), local_linear: Mat3::IDENTITY, affected: vec![0].into(),
             }].into()),
         };
-        let encoded = bevy::tasks::block_on(candidate.encode(&fixture.0)).unwrap().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let error = match bevy::tasks::block_on(candidate.encode_cancellable(&fixture.0, cancelled)) {
+            Err(error) => error,
+            Ok(_) => panic!("已取消候选不能生成场景草稿"),
+        };
+        assert!(error.contains("取消"));
+        assert_eq!(std::fs::read(fixture.0.join("model.glb")).unwrap(), original);
+        let encoded = bevy::tasks::block_on(candidate.encode_cancellable(&fixture.0,
+            Arc::new(AtomicBool::new(false)))).unwrap().unwrap();
         let prepared = candidate_asset::prepare(encoded.bytes.as_ref().clone(), 0, false).unwrap();
         let glb = GlbStructure::from_bytes(&prepared.bytes).unwrap();
         assert_eq!(glb.primitive_geometry(0, 0).unwrap().0, moved);
@@ -404,12 +513,10 @@ mod tests {
             bevy::gltf::gltf::image::Source::Uri { uri: "data:image/png;base64,iVBORw0KGgpvcmlnaW5hbCB0ZXh0dXJl", .. })));
         assert_eq!(std::fs::read(fixture.0.join("model.glb")).unwrap(), original);
         assert_eq!(std::fs::read(fixture.0.join("texture.png")).unwrap(), image);
-        let SceneSurfaceEdit::Positions(edits) = &candidate.edit else { panic!("需要位置候选"); };
         let (committed, _) = source_glbs::edit(&fixture.0, &candidate.edits, candidate.source.clone(),
-            SourceGlbOperation::MeshPositions { expected_hash: candidate.hash.clone(),
-                expected_mesh: candidate.mesh, edits: edits.clone() }).unwrap().unwrap();
-        assert_eq!(encoded.content_hash, committed.version("model.glb").unwrap().content_hash,
-            "可见候选必须与正式事务发布的来源版本一致");
+            SourceGlbOperation::PreparedMesh(encoded.edit.clone())).unwrap().unwrap();
+        assert!(committed.verify_current(&encoded.edit.after).is_ok(),
+            "正式事务必须采用显示候选已经生成的同一作者版本");
 
         // 同一场景草稿先冻结外链后，磁盘改写不能混入下一次手势候选。
         let (_, _, external) = source_glbs::freeze_source(&fixture.0, &candidate.edits, "model.glb").unwrap();

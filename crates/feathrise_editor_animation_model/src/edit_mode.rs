@@ -2,6 +2,7 @@
 
 use crate::resources::{AnimationEditorState, WeightFrame};
 use feathrise_editor_core::PresetWorkspaceTab;
+use std::path::Path;
 
 #[derive(Default)]
 pub struct AnimationEditMode {
@@ -77,12 +78,10 @@ impl AnimationEditorState {
 
     /// 收起时间轴时保留已确认的动画草稿；临时姿势仍须先插入或还原。
     pub fn close_animation_timeline(&mut self) -> bool {
-        if self.current().is_some_and(|session| session.pose.is_some()) {
-            self.status = "请先插入或还原临时姿势".into();
+        if let Some(source) = self.author_path().map(Path::to_owned)
+            && !self.close_timeline_session(&source)
+        {
             return false;
-        }
-        if let Some(session) = self.current_mut() {
-            session.timeline_open = false;
         }
         if let Some(session) = self.active.as_ref().and_then(|path| self.sessions.get_mut(path)) {
             session.timeline_open = false;
@@ -91,6 +90,30 @@ impl AnimationEditorState {
         self.playing = false;
         self.return_to_animation_preview();
         self.changed();
+        true
+    }
+
+    /// 从场景打开指定源文件时只收起该文件，不能关闭当前其他标签的动画。
+    pub fn close_animation_timeline_for_source(&mut self, source: &Path) -> bool {
+        let current = self.author_path() == Some(source);
+        if !self.close_timeline_session(source) { return false; }
+        if current {
+            self.stop_rig_preview();
+            self.playing = false;
+            self.return_to_animation_preview();
+            self.changed();
+        }
+        true
+    }
+
+    fn close_timeline_session(&mut self, source: &Path) -> bool {
+        if let Some(session) = self.sessions.get_mut(source) {
+            if session.pose.is_some() {
+                self.status = "请先插入或还原临时姿势".into();
+                return false;
+            }
+            session.timeline_open = false;
+        }
         true
     }
 

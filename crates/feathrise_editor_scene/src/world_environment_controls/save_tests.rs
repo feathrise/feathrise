@@ -198,6 +198,59 @@ fn wait_for_save_receipt(app: &mut App) {
 }
 
 #[test]
+fn scene_glb_delete_holds_animation_writes_until_physical_receipt() {
+    use crate::{
+        authoring::source_glbs::deletion::GlbDeletion,
+        ui::{asset_preview::{AnimationEditorState, DocumentState, animation::project_close}, file_manager::FileWriteReservations},
+    };
+    use feathrise_editor_animation_model::{assembly::AnimationOperations, data::tests::test_document, resources::Session};
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset};
+
+    isolated(concat!(module_path!(), "::scene_glb_delete_holds_animation_writes_until_physical_receipt"), |root| {
+        let (mut app, _, _) = editor(root, true);
+        let source = root.join("disposable.glb");
+        std::fs::write(&source, b"frozen source for the permanent GLB deletion transaction").unwrap();
+        let deletion = GlbDeletion::capture(root, "removed-placement".into(), "disposable.glb".into()).unwrap();
+        {
+            let mut author = app.world_mut().resource_mut::<EditorAuthoringSession>();
+            std::sync::Arc::make_mut(&mut author.draft.as_mut().unwrap().glb_deletions)
+                .insert(deletion.placement_id.clone(), deletion);
+        }
+        std::fs::write(root.join(SCENE_CATALOG_ASSET_PATH), serde_json::to_vec(&SceneCatalogAsset {
+            schema_version: SCENE_SCHEMA_VERSION, scenes: Vec::new(),
+        }).unwrap()).unwrap();
+
+        let mut animation = AnimationEditorState { active: Some(source.clone()), playing: true, ..default() };
+        animation.sessions.insert(source.clone(), Session::new(test_document()));
+        app.insert_resource(animation).init_resource::<DocumentState>().init_resource::<FileWriteReservations>()
+            .insert_resource(AnimationOperations {
+                select: |_, _, _| panic!("未请求选择动作"),
+                save: |_, _, _| panic!("场景文件占用期间不能启动原动画保存"),
+            });
+        app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
+        app.world_mut().resource_mut::<SaveAfterControls>().0 = true;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.world().resource::<EditorAuthoringSession>().saving {
+            app.update(); // 生产入口先构建路径索引，再安装写票据并提交真实后台删除。
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.world().resource::<FileWriteReservations>().blocks(&source));
+        assert!(project_close::request(app.world_mut(), &source).unwrap_err().contains("占用"));
+
+        wait_for_save_receipt(&mut app); // 延后生产回执采用，确保实际写盘与归还作者权分开核对。
+        assert!(!source.exists(), "必须由真实场景保存事务永久删除源文件");
+        assert!(!app.world().resource::<FileWriteReservations>().blocks(&source));
+        assert!(!app.world().resource::<DocumentState>().file_writes.blocks(&source));
+        let animation = app.world().resource::<AnimationEditorState>();
+        assert_eq!(animation.failed.as_deref(), Some(source.as_path()));
+        assert!(animation.sessions[&source].source_changed);
+        assert!(!animation.playing);
+    });
+}
+
+#[test]
 fn environment_sky_scrub_saves_only_the_released_value_in_scene_and_library() {
     isolated(concat!(module_path!(), "::environment_sky_scrub_saves_only_the_released_value_in_scene_and_library"), |root| {
         for local in [false, true] {

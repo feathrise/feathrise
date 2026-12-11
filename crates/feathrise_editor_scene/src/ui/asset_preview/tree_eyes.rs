@@ -25,6 +25,8 @@ struct Batch {
 
 #[derive(Resource, Default)]
 pub(crate) struct AssetTreeEyes {
+    /// 眼睛意图和候选显隐换代必须让在途可见性拾取失效。
+    revision: u64,
     owner: Option<Owner>,
     root_hidden: bool,
     show: BTreeSet<usize>,
@@ -35,6 +37,12 @@ pub(crate) struct AssetTreeEyes {
 }
 
 impl AssetTreeEyes {
+    /// 分批显隐尚未落地时，不能把半成品当作某个完整画面。
+    pub(crate) fn visibility_stamp(&self) -> Option<u64> {
+        (self.batch.is_none() && self.scan.is_empty() && (self.mixed() || self.masked.is_empty()))
+            .then_some(self.revision)
+    }
+
     pub(crate) fn root_state(&self, view: &TreeView, preview: &AssetPreviewState) -> Option<(bool, bool)> {
         let (owner, _) = current(view, preview)?;
         if self.owner != Some(owner) { return Some((true, false)); }
@@ -86,6 +94,7 @@ impl AssetTreeEyes {
         };
         let Some((raw, id)) = view.eye_node(raw) else { return false; };
         let Some(node) = model.scene_nodes.get(&id) else { return false; };
+        self.revision = self.revision.wrapping_add(1);
         let full = solo || !self.scan.is_empty() || !self.mixed() && (self.root_hidden || !self.masked.is_empty());
         let visible = solo || !self.visible(view, raw, false);
         if solo { self.replace(true); }
@@ -102,12 +111,14 @@ impl AssetTreeEyes {
         let Some((owner, model)) = current(view, preview) else { return; };
         self.adopt(owner);
         if self.batch.is_none() && has_selected_node(view, model, rows) {
+            self.revision = self.revision.wrapping_add(1);
             self.batch = Some(Batch { rows: Arc::clone(rows), cursor: 0, visible });
             self.scan.clear();
         }
     }
 
     fn replace(&mut self, hidden: bool) {
+        self.revision = self.revision.wrapping_add(1);
         self.root_hidden = hidden;
         self.show.clear();
         self.hide.clear();
@@ -223,12 +234,14 @@ fn sync(
     let Some(owner) = eyes.owner else { changes.clear(); return; };
     let Some(model) = preview.model.as_ref().filter(|model| model.generation == owner.model_generation
         && preview.scene_root() == Some(owner.root) && preview.external_preview.is_none()) else {
-        *eyes = AssetTreeEyes::default();
+        let revision = eyes.revision.wrapping_add(1);
+        *eyes = AssetTreeEyes { revision, ..default() };
         gate.sync(false, None, &mut commands, &mut gates);
         return;
     };
 
     for entity in removed_candidates.read() {
+        eyes.revision = eyes.revision.wrapping_add(1);
         if let Some(original) = eyes.masked.remove(&entity)
             && let Ok(mut visibility) = drawables.get_mut(entity) { visibility.set_if_neq(original); }
     }
@@ -244,6 +257,7 @@ fn sync(
 
     for change in changes.read() {
         if !active { continue; }
+        eyes.revision = eyes.revision.wrapping_add(1);
         let (entity, candidate) = match *change {
             SurfaceChange::Primitive(entity) => (entity, false),
             SurfaceChange::Candidate(entity) => (entity, true),
@@ -375,6 +389,21 @@ mod tests {
         surface::{CandidateSource, NodeSurfaceCandidate, NodeSurfaceGroup},
         types::{EmbeddedNodeIndex, EmbeddedPrimitive},
     };
+
+    #[test]
+    fn visibility_stamp_waits_for_the_whole_batch_and_changes_on_new_intent() {
+        let mut eyes = AssetTreeEyes::default();
+        let original = eyes.visibility_stamp().unwrap();
+        eyes.replace(true);
+        let hidden = eyes.visibility_stamp().unwrap();
+        assert_ne!(hidden, original);
+        eyes.scan.push(Visit::new(Entity::PLACEHOLDER, false, None));
+        assert!(eyes.visibility_stamp().is_none());
+        eyes.scan.clear();
+        assert_eq!(eyes.visibility_stamp(), Some(hidden));
+        eyes.replace(false);
+        assert_ne!(eyes.visibility_stamp(), Some(hidden));
+    }
 
     fn scan(world: &mut World, eyes: &mut AssetTreeEyes, model: &AssetPreviewModelSession, root: Entity) {
         eyes.scan = vec![Visit::new(root, true, None)];

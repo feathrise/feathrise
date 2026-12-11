@@ -213,3 +213,50 @@ fn fitted_joints_keep_identity_and_align_reference_axes() {
         matches!(fit(&model, &reference, &markers, &cancel), Err(error) if error.contains("取消"))
     );
 }
+
+#[test]
+fn detects_and_fits_a_human_model_with_33_mesh_parts() {
+    let cancel = AtomicBool::new(false);
+    let mut model = person(false);
+    let (expected, _) = estimate(&model, &cancel).unwrap();
+    let count = model.vertices.len();
+    // 原始顶点顺序与坐标相同，部件划分超过旧限制后仍能估计并拟合完整人形。
+    model.parts = (0..33)
+        .map(|part| (part * count / 33)..((part + 1) * count / 33))
+        .collect();
+    let (markers, _) = estimate(&model, &cancel).unwrap();
+    assert_eq!(markers, expected);
+    let reference = reference(&markers);
+    let fitted = fit(&model, &reference, &markers, &cancel).unwrap();
+    assert_eq!(fitted.len(), reference.len());
+}
+
+#[test]
+fn detects_and_fits_a_human_model_with_more_than_500000_vertices() {
+    let cancel = AtomicBool::new(false);
+    let mut model = person(false);
+    let (markers, _) = estimate(&model, &cancel).unwrap();
+    let reference = reference(&markers);
+    model.vertices = model.vertices.repeat(500_000 / model.vertices.len() + 1);
+    model.parts[0].end = model.vertices.len();
+    let (markers, _) = estimate(&model, &cancel).unwrap();
+    assert_eq!(markers.len(), 17);
+    assert!(markers["left_wrist"][0] > 0.45);
+    let fitted = fit(&model, &reference, &markers, &cancel).unwrap();
+    assert_eq!(fitted.len(), reference.len());
+}
+
+#[test]
+fn large_sample_selection_matches_sorted_ranks() {
+    let cancel = AtomicBool::new(false);
+    let mut samples: Vec<_> = (0..(CHUNK_SIZE * 3))
+        .map(|index| ((index * 271 % 1297) as f32 - 650.0) * 0.001)
+        .collect();
+    let mut sorted = samples.clone();
+    sorted.sort_unstable_by(f32::total_cmp);
+    for rank in [0, CHUNK_SIZE, sorted.len() / 2, sorted.len() - 1] {
+        assert_eq!(ranked_sample(&mut samples, rank, &cancel).unwrap(), sorted[rank]);
+    }
+    cancel.store(true, Ordering::Release);
+    assert!(matches!(ranked_sample(&mut samples, 0, &cancel), Err(error) if error.contains("取消")));
+}

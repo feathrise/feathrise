@@ -1,20 +1,45 @@
 //! 场景来源适配：按预算捕获实例中的真实节点与图元，不建立另一套显示组。
 
-use std::collections::{BTreeMap, HashMap, HashSet, LinkedList};
+use std::collections::{BTreeMap, BTreeSet, LinkedList};
+use std::ops::{Deref, DerefMut};
 use bevy::{camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::{change_detection::{DetectChanges, Tick}, component::ComponentId},
     mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh}, prelude::*};
+use bevy::ecs::entity_disabling::Disabled;
 use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use feathrise_scene::ScenePlacementPrimitiveVisual;
 use feathrise_scene_content::SceneMeshMaterials;
+use crate::ui::asset_preview::surface_projection::NodeSurfaces;
 
-/// 【功能设计】扫描期间登记当前路径，命中节点后保留其祖先；换父级立即撤销整批认领。
-/// 只监听当前在途实例，不在每帧遍历场景，也不依赖世界矩阵碰巧变化。
+/// 场景前台、同源后台和权重预览各持有自己的来源票据；写权不能替其他槽豁免。
 #[derive(Resource, Default)]
-pub(super) struct HierarchyWatch {
-    ancestors: HashMap<Entity, usize>,
-    primitives: HashSet<Entity>,
-    primitive_parents: HashSet<Entity>,
+pub(crate) struct HierarchyWatch {
+    foreground: WatchState,
+    background: WatchState,
+    background_active: bool,
+    weight: Option<(WeightHierarchyTicket, WatchState)>,
+    next_weight_ticket: u64,
+    model_history: Option<(ModelHierarchyTicket, WatchState)>,
+    next_model_history_ticket: u64,
+}
+
+/// 权重预览严格串行；旧根恢复完成并释放后，新一代才可认领这个槽。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WeightHierarchyTicket(u64);
+
+/// 独立 GLB 历史同样需要父链证明，但不能抢占权重预览的恢复槽。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModelHierarchyTicket(u64);
+
+/// 扫描期间登记当前路径，命中节点后保留其祖先；换父级立即撤销该槽认领。
+#[derive(Default)]
+pub(crate) struct WatchState {
+    // 固定大小的树节点分裂随路径推进，逐帧登记不会因哈希表扩容而重排整批实例。
+    ancestors: BTreeMap<Entity, usize>,
+    primitives: BTreeSet<Entity>,
+    primitive_parents: BTreeSet<Entity>,
+    // 仅权重槽记录自身被换父/停用的已登记实体；不相干分支仍可逐路径恢复。
+    changed: BTreeSet<Entity>,
     invalidated: bool,
     invalidations: u64,
     owned_write: Option<OwnedPrimitiveWrite>,
@@ -28,6 +53,103 @@ struct OwnedPrimitiveWrite {
 }
 
 impl HierarchyWatch {
+    pub fn activate_background(&mut self, active: bool) { self.background_active = active; }
+
+    pub(super) fn begin_weight(&mut self) -> Option<WeightHierarchyTicket> {
+        if self.weight.is_some() { return None; }
+        self.next_weight_ticket = self.next_weight_ticket.wrapping_add(1).max(1);
+        let ticket = WeightHierarchyTicket(self.next_weight_ticket);
+        self.weight = Some((ticket, WatchState::default()));
+        Some(ticket)
+    }
+
+    pub(super) fn begin_model_history(&mut self) -> Option<ModelHierarchyTicket> {
+        if self.model_history.is_some() { return None; }
+        self.next_model_history_ticket = self.next_model_history_ticket.wrapping_add(1).max(1);
+        let ticket = ModelHierarchyTicket(self.next_model_history_ticket);
+        self.model_history = Some((ticket, WatchState::default()));
+        Some(ticket)
+    }
+
+    /// 先登记再读取父级；重复访问说明父链形成环，不能认领该实例。
+    pub(crate) fn watch_model_ancestor(&mut self, ticket: ModelHierarchyTicket, entity: Entity) -> bool {
+        let Some((_, state)) = self.model_history.as_mut().filter(|(current, state)|
+            *current == ticket && !state.invalidated && !state.ancestors.contains_key(&entity)) else { return false; };
+        state.watch(entity);
+        true
+    }
+
+    pub(crate) fn model_history_current(&self, ticket: ModelHierarchyTicket) -> bool {
+        self.model_history.as_ref().is_some_and(|(current, state)| *current == ticket && !state.invalidated)
+    }
+
+    pub(super) fn take_model_history(&mut self, ticket: ModelHierarchyTicket) -> Option<WatchState> {
+        (self.model_history.as_ref()?.0 == ticket).then(|| self.model_history.take().unwrap().1)
+    }
+
+    fn weight_mut(&mut self, ticket: WeightHierarchyTicket) -> Option<&mut WatchState> {
+        self.weight.as_mut().filter(|(current, state)| *current == ticket && !state.invalidated)
+            .map(|(_, state)| state)
+    }
+
+    /// 在读取父链前逐个登记；无效或已换代的票据不能继续认领节点。
+    pub(crate) fn watch_weight_ancestor(&mut self, ticket: WeightHierarchyTicket, entity: Entity) -> bool {
+        let Some(state) = self.weight_mut(ticket) else { return false; };
+        state.watch(entity);
+        true
+    }
+
+    /// 多个目标共用祖先时按引用次数归还，其他目标仍受保护。
+    pub(crate) fn unwatch_weight_ancestor(&mut self, ticket: WeightHierarchyTicket, entity: Entity) -> bool {
+        let Some(state) = self.weight_mut(ticket) else { return false; };
+        state.unwatch(entity);
+        true
+    }
+
+    /// 图元换父和驻留停放影响来源；权重自身写 Mesh/材质不改变父链证明。
+    pub(crate) fn watch_weight_primitive(&mut self, ticket: WeightHierarchyTicket, entity: Entity) -> bool {
+        let Some(state) = self.weight_mut(ticket) else { return false; };
+        state.watch_primitive(entity);
+        state.primitive_parents.insert(entity);
+        true
+    }
+
+    /// O(1) 核对同一代订阅；只证明登记过的层级，没有替代姿态或资产版本。
+    pub(crate) fn weight_current(&self, ticket: WeightHierarchyTicket) -> bool {
+        self.weight.as_ref().is_some_and(|(current, state)| *current == ticket && !state.invalidated)
+    }
+
+    /// 失效后仍可读取 revision，分帧验证路径与延迟执行之间的任何新事件都会改变它。
+    pub(crate) fn weight_revision(&self, ticket: WeightHierarchyTicket) -> Option<u64> {
+        self.weight.as_ref().filter(|(current, _)| *current == ticket).map(|(_, state)| state.invalidations)
+    }
+
+    /// 仅证明本实体曾被登记且自身未换父/停用；调用方还须逐项核对实际父链直至旧根。
+    pub(crate) fn weight_node_unchanged(&self, ticket: WeightHierarchyTicket, entity: Entity) -> bool {
+        self.weight.as_ref().is_some_and(|(current, state)| *current == ticket
+            && (state.ancestors.contains_key(&entity) || state.primitives.contains(&entity))
+            && !state.changed.contains(&entity))
+    }
+
+    pub(super) fn take_weight(&mut self, ticket: WeightHierarchyTicket) -> Option<WatchState> {
+        (self.weight.as_ref()?.0 == ticket).then(|| self.weight.take().unwrap().1)
+    }
+}
+
+impl Deref for HierarchyWatch {
+    type Target = WatchState;
+    fn deref(&self) -> &WatchState {
+        if self.background_active { &self.background } else { &self.foreground }
+    }
+}
+
+impl DerefMut for HierarchyWatch {
+    fn deref_mut(&mut self) -> &mut WatchState {
+        if self.background_active { &mut self.background } else { &mut self.foreground }
+    }
+}
+
+impl WatchState {
     fn watch(&mut self, entity: Entity) { *self.ancestors.entry(entity).or_default() += 1; }
 
     fn unwatch(&mut self, entity: Entity) {
@@ -60,23 +182,71 @@ impl HierarchyWatch {
         }
     }
 
+    fn parent_event(&mut self, entity: Entity, components: &[ComponentId], inserted: bool) {
+        if self.ancestors.contains_key(&entity) { self.invalidate(); }
+        else if self.primitive_parents.contains(&entity) { self.primitive_event(entity, components, inserted); }
+    }
+
+    fn disabled_event(&mut self, entity: Entity) {
+        if self.ancestors.contains_key(&entity) || self.primitives.contains(&entity) { self.invalidate(); }
+    }
+
+    fn record_weight_change(&mut self, entity: Entity) -> bool {
+        if !self.ancestors.contains_key(&entity) && !self.primitives.contains(&entity) { return false; }
+        self.changed.insert(entity);
+        true
+    }
+
     pub fn invalidated(&self) -> bool { self.invalidated }
 
     /// 大批索引由调用方交后台析构；不能在输入帧同步清空。
     pub fn retire(&mut self) -> Self { std::mem::take(self) }
 }
 
-pub(super) fn observe_parent_insert(event: On<Insert<ChildOf>>, mut watch: ResMut<HierarchyWatch>) {
-    if watch.ancestors.contains_key(&event.entity) { watch.invalidate(); }
-    else if watch.primitive_parents.contains(&event.entity) {
-        watch.primitive_event(event.entity, event.trigger().components, true);
+pub(super) fn observe_parent_insert(event: On<Insert<ChildOf>>,
+    parents: Query<&ChildOf, bevy::ecs::query::Allow<Disabled>>, mut watch: ResMut<HierarchyWatch>) {
+    let watch = &mut *watch;
+    for slot in [&mut watch.foreground, &mut watch.background] {
+        slot.parent_event(event.entity, event.trigger().components, true);
+    }
+    if let Some((_, slot)) = &mut watch.model_history {
+        slot.parent_event(event.entity, event.trigger().components, true);
+    }
+    if let Some((_, slot)) = &mut watch.weight {
+        // 权重槽不持有场景写权，同一换父仍会使它失效。
+        slot.record_weight_change(event.entity);
+        slot.parent_event(event.entity, event.trigger().components, true);
+        if parents.get(event.entity).ok().is_some_and(|parent| slot.ancestors.contains_key(&parent.parent())) {
+            slot.invalidate(); // 尚未访问的新子节点也会改变已扫描父节点的完整性。
+        }
+    }
+}
+
+/// 替换 ChildOf 只保证触发 Discard 和 Insert；旧父必须在值被覆盖前读取。
+pub(super) fn observe_weight_parent_discard(event: On<Discard<ChildOf>>,
+    parents: Query<&ChildOf, bevy::ecs::query::Allow<Disabled>>, mut watch: ResMut<HierarchyWatch>) {
+    if let Some((_, slot)) = &mut watch.model_history && slot.ancestors.contains_key(&event.entity) {
+        slot.invalidate();
+    }
+    if let Some((_, slot)) = &mut watch.weight {
+        if slot.record_weight_change(event.entity) { slot.invalidate(); }
+        if parents.get(event.entity).ok().is_some_and(|parent| slot.ancestors.contains_key(&parent.parent())) {
+            slot.invalidate();
+        }
     }
 }
 
 pub(super) fn observe_parent_remove(event: On<Remove<ChildOf>>, mut watch: ResMut<HierarchyWatch>) {
-    if watch.ancestors.contains_key(&event.entity) { watch.invalidate(); }
-    else if watch.primitive_parents.contains(&event.entity) {
-        watch.primitive_event(event.entity, event.trigger().components, false);
+    let watch = &mut *watch;
+    for slot in [&mut watch.foreground, &mut watch.background] {
+        slot.parent_event(event.entity, event.trigger().components, false);
+    }
+    if let Some((_, slot)) = &mut watch.model_history {
+        slot.parent_event(event.entity, event.trigger().components, false);
+    }
+    if let Some((_, slot)) = &mut watch.weight {
+        slot.record_weight_change(event.entity);
+        slot.parent_event(event.entity, event.trigger().components, false);
     }
 }
 
@@ -88,11 +258,33 @@ type PrimitiveDisplay = (Mesh3d, MeshMaterial3d<StandardMaterial>, Transform, Vi
 
 /// 已核对的早期实例仍在等待其他实例时，其显示组件被替换必须撤销整批证明。
 fn observe_primitive_insert(event: On<Insert<PrimitiveDisplay>>, mut watch: ResMut<HierarchyWatch>) {
-    watch.primitive_event(event.entity, event.trigger().components, true);
+    watch.foreground.primitive_event(event.entity, event.trigger().components, true);
+    watch.background.primitive_event(event.entity, event.trigger().components, true);
 }
 
 fn observe_primitive_remove(event: On<Remove<PrimitiveDisplay>>, mut watch: ResMut<HierarchyWatch>) {
-    watch.primitive_event(event.entity, event.trigger().components, false);
+    watch.foreground.primitive_event(event.entity, event.trigger().components, false);
+    watch.background.primitive_event(event.entity, event.trigger().components, false);
+}
+
+/// 驻留系统先原位隐藏实体、再插入 Disabled；失效边沿必须覆盖已捕获的祖先与全部图元。
+fn invalidate_disabled(watch: &mut HierarchyWatch, entity: Entity) {
+    for slot in [&mut watch.foreground, &mut watch.background] {
+        slot.disabled_event(entity);
+    }
+    if let Some((_, slot)) = &mut watch.model_history { slot.disabled_event(entity); }
+    if let Some((_, slot)) = &mut watch.weight {
+        slot.record_weight_change(entity);
+        slot.disabled_event(entity);
+    }
+}
+
+fn observe_disabled_insert(event: On<Insert<Disabled>>, mut watch: ResMut<HierarchyWatch>) {
+    invalidate_disabled(&mut watch, event.entity);
+}
+
+fn observe_disabled_remove(event: On<Remove<Disabled>>, mut watch: ResMut<HierarchyWatch>) {
+    invalidate_disabled(&mut watch, event.entity);
 }
 
 /// 独占 World 期间界定本次换代写权；调用者仍须在写前后完整复核单图元与资产。
@@ -135,8 +327,9 @@ fn with_owned_write<T>(world: &mut World, allowed: OwnedPrimitiveWrite, restorin
 }
 
 /// 只在场景交接期间安装观察器，普通加载和运行时不承担逐组件监听。
-pub(super) fn install_primitive_watch(world: &mut World) -> [Entity; 2] {
-    [world.add_observer(observe_primitive_insert).id(), world.add_observer(observe_primitive_remove).id()]
+pub(super) fn install_primitive_watch(world: &mut World) -> [Entity; 4] {
+    [world.add_observer(observe_primitive_insert).id(), world.add_observer(observe_primitive_remove).id(),
+        world.add_observer(observe_disabled_insert).id(), world.add_observer(observe_disabled_remove).id()]
 }
 
 #[derive(Clone, Copy)]
@@ -198,7 +391,7 @@ impl CapturedNode {
     }
 
     pub fn matches_pose(&self, world: &World, target: usize) -> bool {
-        (match self.kind {
+        world.get::<Disabled>(self.entity).is_none() && (match self.kind {
             NodeKind::Embedded => world.get::<EmbeddedNodeIndex>(self.entity).is_some_and(|node| node.0 == target),
             NodeKind::Direct { node, .. } | NodeKind::DirectMesh { node } => self.entity == self.root && node == target,
         })
@@ -212,16 +405,38 @@ impl CapturedNode {
 }
 
 impl CapturedPrimitive {
+    /// 几何由公共换代事务写回后，同一真实图元继续提供来源凭据；材质和姿态仍沿用原捕获。
+    pub fn accept_written_mesh(&mut self, world: &World, mesh: &Handle<Mesh>, bounds: Aabb) -> Result<(), String> {
+        let entity = world.get_entity(self.entity).map_err(|_| "场景图元在写回后已失效")?;
+        let current = entity.get_ref::<Mesh3d>().ok_or("场景图元在写回后缺少网格")?;
+        if current.0 != *mesh || entity.get::<Aabb>() != Some(&bounds) {
+            return Err("场景图元在写回后已被其他操作修改".into());
+        }
+        self.mesh = mesh.clone();
+        self.mesh_tick = current.last_changed();
+        self.bounds = Some(bounds);
+        Ok(())
+    }
+
     pub fn matches(&self, world: &World, node: Entity) -> bool {
-        self.matches_parent(world, node, true)
+        self.matches_parent(world, node, true, None)
     }
 
-    pub fn matches_wrapped(&self, world: &World, group: Entity) -> bool {
-        self.matches_parent(world, group, false)
+    pub fn matches_wrapped(&self, world: &World, surfaces: &NodeSurfaces) -> bool {
+        surfaces.primitive_group(world, self.entity)
+            .is_some_and(|parent| self.matches_parent(world, parent, false, Some(surfaces)))
     }
 
-    fn matches_parent(&self, world: &World, parent: Entity, original: bool) -> bool {
+    fn matches_parent(&self, world: &World, parent: Entity, original: bool, surfaces: Option<&NodeSurfaces>) -> bool {
         let Ok(entity) = world.get_entity(self.entity) else { return false; };
+        if entity.contains::<Disabled>() { return false; }
+        // 原本 Visible 的图元由公共表面组持有临时写权，比较时还原来源状态及代次。
+        let visibility = if let Some(surfaces) = surfaces {
+            let Some(visibility) = surfaces.source_visibility(world, self.entity) else { return false; };
+            visibility
+        } else {
+            (entity.get::<Visibility>().copied(), entity.get_ref::<Visibility>().map(|value| value.last_changed()))
+        };
         entity.get_ref::<ChildOf>().is_some_and(|value| value.parent() == parent && (!original || value.last_changed() == self.parent_tick))
             && match self.marker {
                 PrimitiveMarker::Embedded(tick) => entity.get_ref::<EmbeddedPrimitive>().is_some_and(|marker|
@@ -240,11 +455,11 @@ impl CapturedPrimitive {
                 material.0 == self.material && material.last_changed() == self.material_tick)
             // 同一 tick 内的观察器也能原位修改组件，必须连同实际值一起核对。
             && entity.get::<Transform>() == self.transform.as_ref()
-            && entity.get::<Visibility>() == self.visibility.as_ref()
+            && visibility.0 == self.visibility
             && entity.get::<RenderLayers>() == self.layers.as_ref()
             && entity.get::<Aabb>() == self.bounds.as_ref()
             && entity.get_ref::<Transform>().map(|value| value.last_changed()) == self.transform_tick
-            && entity.get_ref::<Visibility>().map(|value| value.last_changed()) == self.visibility_tick
+            && visibility.1 == self.visibility_tick
             && entity.get_ref::<RenderLayers>().map(|value| value.last_changed()) == self.layers_tick
             && entity.get_ref::<NoFrustumCulling>().map(|value| value.last_changed()) == self.no_culling_tick
             && entity.get_ref::<DynamicSkinnedMeshBounds>().map(|value| value.last_changed()) == self.dynamic_bounds_tick
@@ -323,6 +538,12 @@ impl InstanceNodeScan {
             if !frame.visited { world.resource_mut::<HierarchyWatch>().watch(frame.entity); }
             let entity = world.get_entity(frame.entity).map_err(|_| "实例层级在扫描时已失效")?;
             if !frame.visited {
+                if entity.contains::<Disabled>() {
+                    let disabled = frame.entity;
+                    self.stack.pop_back();
+                    world.resource_mut::<HierarchyWatch>().unwatch(disabled);
+                    continue; // 只跳过已停用的子树；其他同源兄弟不应使当前实例失败。
+                }
                 frame.visited = true;
                 frame.children_tick = entity.get_ref::<Children>().map(|children| children.last_changed());
                 let is_node = match self.kind {
@@ -408,6 +629,10 @@ impl InstanceNodeScan {
 }
 
 #[cfg(test)]
+#[path = "instance_scan_weight_tests.rs"]
+mod weight_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -417,6 +642,78 @@ mod tests {
         world.add_observer(observe_parent_insert);
         world.add_observer(observe_parent_remove);
         world
+    }
+
+    #[test]
+    fn foreground_and_background_watches_are_independent() {
+        let mut world = watched_world();
+        let root_a = world.spawn_empty().id();
+        let root_b = world.spawn_empty().id();
+        let other = world.spawn_empty().id();
+        {
+            let mut watch = world.resource_mut::<HierarchyWatch>();
+            watch.watch(root_a);
+            watch.activate_background(true);
+            watch.watch(root_b);
+            watch.activate_background(false);
+        }
+        world.entity_mut(root_b).insert(ChildOf(other));
+        let mut watch = world.resource_mut::<HierarchyWatch>();
+        assert!(!watch.invalidated(), "后台实例换父不能取消前台编辑");
+        watch.activate_background(true);
+        assert!(watch.invalidated(), "后台实例的变更必须撤销自己的扫描凭据");
+        let retired = watch.retire();
+        assert!(retired.invalidated);
+        watch.activate_background(false);
+        assert!(!watch.invalidated());
+    }
+
+    #[test]
+    fn residency_parking_invalidates_only_its_captured_surface() {
+        let mut world = watched_world();
+        world.add_observer(observe_disabled_insert);
+        world.add_observer(observe_disabled_remove);
+        let mut primitives = Vec::new();
+        let mut roots = Vec::new();
+        for _ in 0..2 {
+            let root = world.spawn_empty().id();
+            let node = world.spawn((EmbeddedNodeIndex(5), GlobalTransform::IDENTITY, ChildOf(root))).id();
+            let primitive = world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
+                Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(),
+                Visibility::Inherited, ChildOf(node))).id();
+            roots.push(root);
+            primitives.push(primitive);
+        }
+        for (background, root) in [(false, roots[0]), (true, roots[1])] {
+            world.resource_mut::<HierarchyWatch>().activate_background(background);
+            let mut scan = InstanceNodeScan::new(root, 5, 1);
+            while scan.advance(&mut world, 16).unwrap().is_none() {}
+        }
+        world.resource_mut::<HierarchyWatch>().activate_background(false);
+        // 与驻留系统一致：先原位隐藏，再插入 Disabled；只撤销对应实例的证明。
+        *world.get_mut::<Visibility>(primitives[0]).unwrap() = Visibility::Hidden;
+        world.entity_mut(primitives[0]).insert(Disabled);
+        let mut watch = world.resource_mut::<HierarchyWatch>();
+        assert!(watch.invalidated());
+        watch.activate_background(true);
+        assert!(!watch.invalidated());
+        drop(watch);
+        world.entity_mut(primitives[1]).insert(Disabled);
+        assert!(world.resource::<HierarchyWatch>().invalidated());
+    }
+
+    #[test]
+    fn already_disabled_unrelated_subtree_does_not_block_the_selected_instance() {
+        let mut world = watched_world();
+        let root = world.spawn_empty().id();
+        world.spawn((Disabled, ChildOf(root)));
+        let node = world.spawn((EmbeddedNodeIndex(7), GlobalTransform::IDENTITY, ChildOf(root))).id();
+        world.spawn((EmbeddedPrimitive { index: 0, material: None, inverted: false },
+            Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(node)));
+        let mut scan = InstanceNodeScan::new(root, 7, 1);
+        let captured = loop { if let Some(result) = scan.advance(&mut world, 4).unwrap() { break result; } };
+        assert_eq!(captured.entity, node);
+        assert!(!world.resource::<HierarchyWatch>().invalidated());
     }
 
     #[test]
@@ -491,7 +788,7 @@ mod tests {
             with_owned_primitive_reparent(world, child, false, wrap)).unwrap() {}
         assert!(!world.resource::<HierarchyWatch>().invalidated(), "公共表面移动图元不应撤销节点祖先身份");
         assert_eq!(surfaces.originals.get(&0), Some(&primitive));
-        assert!(visual.matches_wrapped(&world, surfaces.group));
+        assert!(visual.matches_wrapped(&world, &surfaces));
         assert!(!visual.matches(&world, node));
         while !surfaces.unwrap_step_with(&mut world, |world, child, parent|
             with_owned_primitive_reparent(world, child, true, |world| {
@@ -561,6 +858,27 @@ mod tests {
         world.entity_mut(primitive).get_mut::<Transform>().unwrap().translation = Vec3::X;
         assert!(!world.resource::<HierarchyWatch>().invalidated());
         assert!(!visual.matches(&world, node));
+    }
+
+    #[test]
+    fn wrapped_visible_primitive_keeps_capture_until_ownership_changes() {
+        let mut world = watched_world();
+        let node = world.spawn(GlobalTransform::IDENTITY).id();
+        let primitive = world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
+            MeshMaterial3d::<StandardMaterial>::default(), Transform::IDENTITY,
+            Visibility::Visible, ChildOf(node))).id();
+        let mut scan = InstanceNodeScan::new_direct(node, 0, 0, 1);
+        let captured = loop { if let Some(result) = scan.advance(&mut world, 16).unwrap() { break result; } };
+        let visual = captured.primitives.get(&0).unwrap();
+        let mut surfaces = NodeSurfaces::begin_direct(&mut world, node, primitive, 0).unwrap();
+        while !surfaces.wrap_step_with(&mut world, |world, child, wrap|
+            with_owned_primitive_reparent(world, child, false, wrap)).unwrap() {}
+        assert_eq!(surfaces.display_visibility(), Visibility::Visible);
+        assert!(visual.matches_wrapped(&world, &surfaces));
+
+        world.increment_change_tick();
+        *world.get_mut::<Visibility>(primitive).unwrap() = Visibility::Hidden;
+        assert!(!visual.matches_wrapped(&world, &surfaces));
     }
 
     #[test]

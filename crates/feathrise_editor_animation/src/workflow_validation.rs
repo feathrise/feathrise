@@ -51,16 +51,35 @@ pub fn timeline_ruler(world: &mut World) -> Option<(Entity, f32)> {
         })
 }
 
+/// 读取已载入的文档，供时间轴关闭时验证初始只读状态。
+pub fn animation_document_probe(
+    world: &World,
+    source: &Path,
+    identity: Option<KeyIdentity>,
+) -> Result<Option<AnimationProbe>, String> {
+    animation_probe_inner(world, source, identity, false)
+}
+
 pub fn animation_probe(
     world: &World,
     source: &Path,
     identity: Option<KeyIdentity>,
 ) -> Result<Option<AnimationProbe>, String> {
+    animation_probe_inner(world, source, identity, true)
+}
+
+fn animation_probe_inner(
+    world: &World,
+    source: &Path,
+    identity: Option<KeyIdentity>,
+    require_visible: bool,
+) -> Result<Option<AnimationProbe>, String> {
     let state = world.resource::<AnimationEditorState>();
     if state.failed.as_deref() == Some(source) && state.work.is_none() {
         return Err(format!("原动画加载失败：{}", state.status));
     }
-    if state.source() != Some(source) || !state.visible() || state.busy() {
+    // 文档读取与面板可见性是不同条件；控件验收仍要求时间轴已显示。
+    if state.source() != Some(source) || require_visible && !state.visible() || state.busy() {
         return Ok(None);
     }
     let Some(session) = state.current() else {
@@ -454,4 +473,35 @@ pub fn diagnostic_value(world: &mut World) -> Value {
         "focus":focus.map(|entity|format!("{entity:?}")),"focus_is_text":focus.is_some_and(|entity|world.get::<bevy::text::EditableText>(entity).is_some()),
         "preview_selected":preview.selected_path,"preview_status":preview.status,"input_ready":input_ready(world),"primary_windows":windows
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::Session;
+    use std::path::PathBuf;
+
+    #[test]
+    fn loaded_document_can_be_inspected_with_timeline_closed() {
+        let path = PathBuf::from("fixture.glb");
+        let mut state = AnimationEditorState { active: Some(path.clone()), visible: false, ..default() };
+        let mut session = Session::new(crate::data::tests::test_document());
+        session.timeline_open = false;
+        state.sessions.insert(path.clone(), session);
+        let mut world = World::new();
+        world.insert_resource(state);
+
+        assert!(animation_probe(&world, &path, None).unwrap().is_none());
+        let document = animation_document_probe(&world, &path, None).unwrap()
+            .expect("关闭时间轴不应阻止读取已载入的动画文档");
+        assert_eq!(document.key.value.len(), 3);
+        assert!(!document.dirty);
+        assert!(animation_document_probe(&world, Path::new("other.glb"), None).unwrap().is_none());
+
+        let mut state = world.resource_mut::<AnimationEditorState>();
+        state.visible = true;
+        state.sessions.get_mut(&path).unwrap().timeline_open = true;
+        drop(state);
+        assert_eq!(animation_probe(&world, &path, None).unwrap().unwrap().key, document.key);
+    }
 }

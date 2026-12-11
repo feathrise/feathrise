@@ -5,7 +5,7 @@ use super::{
     preview::world_matrices,
     types::SkeletonMapping,
 };
-use feathrise_editor_animation_model::{media::AssetPreviewModelBounds, retarget::{JointCorrection, RigRetarget}};
+use feathrise_editor_animation_model::{media::AssetPreviewModelBounds, retarget::{JointCorrection, RetargetTarget, RigRetarget}};
 use bevy::prelude::*;
 use std::{collections::HashMap, sync::Arc};
 
@@ -128,9 +128,7 @@ pub(super) fn mapping(
     source: &AnimationDocument,
     target: &AnimationDocument,
 ) -> Result<SkeletonMapping, String> {
-    if source.nodes.len().max(target.nodes.len()) > 8192 {
-        return Err("人形预览的单个 GLB 超过 8192 个节点".into());
-    }
+    // 重定向由后台任务构建，节点数量决定工作量，不作为作者模型的容量上限。
     let (target_joints, target_bounds) = target.scene_skin();
     let source_names = named_bones(&source.nodes, |_| true)?;
     let target_names = named_bones(&target.nodes, |index| target_joints[index])?;
@@ -138,6 +136,7 @@ pub(super) fn mapping(
     let t = RestFrame::new(&target.nodes);
     let facing = facing(&s, &t, &source_names, &target_names)?;
     let mut offsets = vec![None; source.nodes.len()];
+    let mut source_to_target = vec![None; source.nodes.len()];
     let mut names = HashMap::new();
     let mut primary = vec![None; source.nodes.len()];
     for (&name, &index) in &source_names {
@@ -161,6 +160,7 @@ pub(super) fn mapping(
         let Some(&target_index) = target_names.get(name) else {
             continue;
         };
+        source_to_target[index] = Some(target_index);
         let source_parent = source.nodes[index].parent;
         let target_parent = target.nodes[target_index].parent;
         let source_parent_name =
@@ -248,6 +248,8 @@ pub(super) fn mapping(
     let rig = RigRetarget {
         corrections,
         clips,
+        target: Some(RetargetTarget { nodes: target.nodes.clone(), rest: t.local,
+            source_to_target }),
         bounds: AssetPreviewModelBounds {
             minimum: minimum - margin,
             maximum: maximum + margin,
@@ -279,6 +281,7 @@ mod tests {
         let rig = RigRetarget {
             corrections: vec![None, Some(correction)],
             clips: vec![true, false],
+            target: None,
             bounds: AssetPreviewModelBounds {
                 minimum: Vec3::ZERO,
                 maximum: Vec3::ONE,
@@ -348,6 +351,38 @@ mod tests {
     }
 
     #[test]
+    fn retargeted_world_uses_target_node_order_and_rest_ancestors() {
+        use super::super::{data::Keyframe, preview::{apply_retarget, world_matrices}};
+        use feathrise_editor_animation_model::preview::Pose;
+        let mut source = test_rig(0.01, std::f32::consts::PI, 0.0);
+        let mut target = test_rig(1.0, 0.0, -0.45);
+        // 同一骨架的两个文件可按不同顺序存储节点；父关系也随目标索引重排。
+        target.nodes.swap(4, 5);
+        for node in &mut target.nodes {
+            node.parent = node.parent.map(|parent| match parent { 4 => 5, 5 => 4, other => other });
+        }
+        let mut clip = source.new_imported_clip("抬臂");
+        clip.push_transform_channel(4, &source.nodes[4].name, "rotation", vec![Keyframe {
+            time: 0.0, value: Quat::from_rotation_z(-0.8).to_array().into(), in_tangent: vec![], out_tangent: vec![],
+        }]).unwrap();
+        source.clips.push(clip);
+        let rig = mapping(&source, &target).unwrap().retarget.unwrap();
+        assert_eq!(rig.target.as_ref().unwrap().source_to_target[4], Some(5));
+        let mut local = RestFrame::new(&source.nodes).local;
+        local[4].rotation = Quat::from_rotation_z(-0.8);
+        let source = Arc::new(source);
+        let mut pose = Pose { document: Arc::downgrade(&source), clip: 0, draft: None, time: 0.0,
+            world: world_matrices(&source.nodes, &local), local, morph_weights: default(), model_local: None,
+            model_world: None, skeleton: Arc::from([]), bounds: rig.bounds };
+        apply_retarget(&mut pose, &rig);
+        let target_world = pose.model_world.as_ref().unwrap();
+        let parent = target.nodes[5].parent.unwrap();
+        let corrected = pose.model_local.as_ref().unwrap().iter().find(|(source, _)| *source == 4).unwrap().1;
+        assert!(target_world[5].abs_diff_eq(target_world[parent] * corrected.to_matrix(), 1e-5));
+        assert!(!target_world[5].abs_diff_eq(pose.world[5], 1e-3));
+    }
+
+    #[test]
     fn exported_cubic_rotation_matches_preview_between_keys_and_preserves_target_pose() {
         use super::super::{composition, data::{ContentKind, ContentSpan, Keyframe}, resources::Edit};
         let mut source = test_rig(0.01, std::f32::consts::PI, 0.0);
@@ -372,6 +407,33 @@ mod tests {
                 assert_eq!(expected.translation.to_array(),target.nodes[i].translation);
             }
         }
+    }
+
+    #[test]
+    fn mapping_accepts_large_skeleton_with_a_high_index_joint() {
+        use super::super::data::Keyframe;
+
+        let mut source = test_rig(1.0, 0.0, 0.0);
+        let mut target = test_rig(1.0, 0.0, 0.0);
+        let head = source.nodes[3].clone();
+        source.nodes[3].name = "FormerHead".into();
+        let auxiliary = Node { name: "Auxiliary".into(), parent: None, translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] };
+        source.nodes.resize(8194, auxiliary.clone());
+        target.nodes.resize(8194, auxiliary);
+        let high_joint = source.nodes.len();
+        source.nodes.push(head);
+        let mut clip = source.new_imported_clip("高编号骨骼动作");
+        clip.push_transform_channel(high_joint, &source.nodes[high_joint].name, "rotation", [0.0, 1.0]
+            .into_iter().map(|time| Keyframe { time, value: Quat::IDENTITY.to_array().into(),
+                in_tangent: vec![], out_tangent: vec![] }).collect()).unwrap();
+        source.clips.push(clip);
+
+        let mapped = mapping(&source, &target).unwrap();
+        assert_eq!(mapped.names["mixamorig:Head"], high_joint);
+        let rig = mapped.retarget.unwrap();
+        assert!(rig.corrections[high_joint].is_some());
+        assert!(rig.supports(0));
     }
 
     #[test]

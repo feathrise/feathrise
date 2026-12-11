@@ -293,12 +293,41 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     let (copied_mesh, staged_primitives, _) = read_mesh(root, &target, &staged).unwrap();
     assert_ne!(copied_mesh, first_mesh); // 同一旧选择可读取已验证的写时复制结果。
     assert_eq!(staged_primitives[0].0, moved);
+    let (staged_bytes, _, staged_external) = bevy::tasks::block_on(
+        crate::authoring::source_glbs::freeze_source_async(root, &staged, &relative)).unwrap();
+    let staged_document = staged_external.open_structure(&staged_bytes).unwrap();
+    assert_eq!(target.resolved_mesh(&staged_document, &staged).unwrap(), (1, copied_mesh),
+        "权重读取与建模共用同一节点的写时复制映射");
+    let version = staged.scene_version(&relative).unwrap();
+    let mut copied_target = target.clone();
+    copied_target.node.as_mut().unwrap().mesh = Some(copied_mesh as u32);
+    assert!(version.confirms_saved_mesh(&target, &copied_target));
+    let mut wrong_target = copied_target.clone();
+    wrong_target.node.as_mut().unwrap().scene = 0;
+    assert!(!version.confirms_saved_mesh(&target, &wrong_target), "不能跨场景认领复制后的网格");
+    wrong_target = copied_target.clone();
+    wrong_target.node.as_mut().unwrap().mesh = Some(first_mesh as u32);
+    assert!(!version.confirms_saved_mesh(&target, &wrong_target), "不能认领未进入该草稿的网格");
+    wrong_target = copied_target.clone();
+    wrong_target.world = Mat4::from_translation(Vec3::X);
+    assert!(!version.confirms_saved_mesh(&target, &wrong_target), "不能跨摆放姿态认领网格");
+    assert!(wrong_scene.resolved_mesh(&staged_document, &staged).is_err(),
+        "相同节点编号不得跨场景认领网格");
     draft.source_glb_edits = staged;
     draft.placements.placements[0].translation = [3.0, 0.0, 0.0];
     Arc::make_mut(&mut draft.placements.placements[0].editor).group = "建模".into();
     Arc::make_mut(&mut draft.object_folders).insert("建模".into());
     draft.motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
     draft.motion.create("摆动").unwrap();
+
+    let session = crate::authoring::EditorAuthoringSession { draft: Some(draft.clone()), revision: 9, ..Default::default() };
+    let (selected, selected_source, selected_hash) = crate::authoring::mesh_edit::main_scene_source(&session, 0)
+        .expect("主场景建模和调权应得到相同的源节点");
+    assert!(matches!(selected.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { index: 0, mesh: None, .. }));
+    assert_eq!(selected_source.node.as_ref().map(|node| (node.scene, node.index, node.mesh)),
+        Some((1, 1, Some(first_mesh as u32))));
+    assert_eq!(selected_hash, session.draft.as_ref().unwrap().source_glb_edits.version(&relative).unwrap().content_hash);
+    assert!(crate::authoring::mesh_edit::main_scene_source(&session, usize::MAX).is_none());
 
     let source_batch = SourceGlbSave::prepare(root, &draft.source_glb_edits).unwrap();
     assert!(source_batch.writes.is_empty()); // 主场景不能再产生第二个同路径写项。

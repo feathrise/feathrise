@@ -17,9 +17,11 @@ mod jobs;
 mod types;
 mod topology_ops; // 受检局部拓扑操作，不改变完整实例姿态或原有历史合同。
 mod operation_preview; // 不同建模操作共享冻结记录及预览参数计算。
+#[cfg(feature = "validation")]
+pub(crate) mod validation_pick; // 验收目标按帧预算发现，实际选择仍走公共拾取与窗口输入。
 
 pub(crate) use resources::MeshEditState;
-pub(crate) use native_source::SceneNativeEntry;
+pub(crate) use native_source::{SceneNativeEntry, main_scene_source};
 pub(in crate::authoring) use preview::EditWorld;
 pub(crate) use input::SharedExternalOwners; // 视口共享外部所有者，不将自身预览拖动计入。
 pub(crate) use topology_ops::SubdivisionCorner;
@@ -47,3 +49,5 @@ pub(crate) fn install(app: &mut App) {
 mod gpu_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod rest_morph_tests;

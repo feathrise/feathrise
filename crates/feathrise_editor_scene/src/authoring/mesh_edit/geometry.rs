@@ -203,6 +203,7 @@ pub(super) fn constraint_point(camera: MoveCamera, cursor: Vec2, origin: Vec3, c
 }
 
 /// 世界位移经根的逆旋转/逆缩放后写局部坐标，选边/面只移动其关联顶点。
+#[cfg(test)]
 pub(super) fn translated_record(
     before: &ScenePlacementRecord,
     selected: &MeshSelection,

@@ -155,16 +155,13 @@ pub(super) fn input(
     mut state: ResMut<WeightEditor>,
     animation: Option<Res<AnimationEditorState>>,
 ) {
-    if state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
-        && animation.as_ref().is_some_and(|animation| animation.weight_motion_active()) {
-        commits.clear();
-        return;
-    }
+    let moving = state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
+        && animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
     for commit in commits.read() {
         let Ok(field) = fields.get(commit.entity) else {
             continue;
         };
-        if commit.outcome != NumericInputCommitOutcome::Accepted
+        if moving && *field == Field::Amount || commit.outcome != NumericInputCommitOutcome::Accepted
             || !gate.open(&editor)
             || state.busy()
         {
@@ -215,9 +212,10 @@ pub(super) fn sync(
     let moving = state.session.as_ref().is_some_and(|session| session.asset_source().is_some())
         && animation.as_ref().is_some_and(|animation| animation.weight_motion_active());
     let context = state.session.as_ref().filter(|session| {
-        editor.open && !moving && matches_context(&target, &sidebar, session)
+        editor.open && matches_context(&target, &sidebar, session)
     });
-    let shows = |field: Field| context.is_some_and(|session| field.applies(session));
+    let shows = |field: Field| (!moving || field != Field::Amount)
+        && context.is_some_and(|session| field.applies(session));
     let display = if shows(Field::Radius) || shows(Field::Amount) {
         Display::Flex
     } else {

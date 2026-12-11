@@ -108,6 +108,13 @@ struct Bound {
     vertices: usize,
 }
 
+#[derive(Deserialize)]
+struct BlenderBound {
+    #[serde(flatten)]
+    bound: Bound,
+    staged_weights: bool,
+}
+
 pub(super) fn operations() -> RiggingOperations {
     RiggingOperations {
         catalog,
@@ -168,7 +175,7 @@ async fn bind_draft(
         landmarks,
         Arc::clone(&cancel),
     ).await?;
-    if bound.joints != expected_joints || !(1..=500_000).contains(&bound.vertices) {
+    if bound.joints != expected_joints || bound.vertices == 0 {
         return Err("蒙皮回执的关节或顶点数量不匹配".into());
     }
     let Bound { warnings, joints, vertices } = bound;
@@ -242,7 +249,8 @@ async fn bind(
     let stage = files::Stage::new(&input.root)?;
     let model_path = stage.path("model.glb");
     let reference_snapshot = stage.path("reference.glb");
-    let output_glb = stage.path("rigged.glb");
+    let ordinary_glb = stage.path("rigged.glb");
+    let mut output_name = "rigged.glb";
     // 关节点校正期间源资产可能被 Blender 重导出。只对当时查看的精确原件套用关节点。
     let source = files::snapshot(&input.root, &input.source.relative, &model_path, &cancel)?;
     if source != input.source {
@@ -255,13 +263,13 @@ async fn bind(
     // 检测时冻结后端，关节点始终交还产生它们的同一套拟合流程。
     let bound = match input.backend {
         RigBackend::Native => {
-            native::bind(&model_path, reference_doc, landmarks, &output_glb, cancel).await?
+            native::bind(&model_path, reference_doc, landmarks, &ordinary_glb, Arc::clone(&cancel)).await?
         }
         RigBackend::Blender => {
             let export_plugin = blender::export_plugin(&stage)?;
             let report = stage.path("report.json");
             let output_blend = stage.path("rigged.blend");
-            blender::execute(
+            let export: BlenderBound = blender::execute(
                 &stage,
                 &Request::Bind {
                     input: &model_path,
@@ -275,13 +283,21 @@ async fn bind(
                 true,
                 locate_blender,
                 &cancel,
-            )?
+            )?;
+            if export.staged_weights {
+                output_name = "verified-rigged.glb";
+                native::finish_blender_skin(&ordinary_glb, &stage.path(output_name), Arc::clone(&cancel)).await?;
+            }
+            export.bound
         }
     };
-    if bound.joints != reference_joints.len() || !(1..=500_000).contains(&bound.vertices) {
+    // 核对后台回执，再独立验证暂存 GLB 的实际骨架和蒙皮结构。
+    if bound.joints != reference_joints.len() || bound.vertices == 0 {
         return Err("蒙皮回执的关节或顶点数量不匹配".into());
     }
-    files::check_output_model(&output_glb, &reference_joints)?;
+    files::active(&cancel)?;
+    files::check_output_model(&stage.path(output_name), &reference_joints, &cancel)?;
+    files::active(&cancel)?;
     let Bound {
         warnings,
         joints,
@@ -293,7 +309,7 @@ async fn bind(
         // 采用完整候选后再次核对两个输入的精确字节，再无覆盖地落盘。
         files::check_frozen(root, source, cancel)?;
         files::check_frozen(root, &reference, cancel)?;
-        let path = files::publish(&stage.path("rigged.glb"), root, source, cancel)?;
+        let path = files::publish(&stage.path(output_name), root, source, cancel)?;
         Ok(PublishedRig { path, warnings })
     }))
 }

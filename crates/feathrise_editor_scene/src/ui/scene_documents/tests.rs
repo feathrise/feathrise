@@ -140,6 +140,28 @@ fn document_app() -> App {
     app
 }
 
+#[test]
+fn cancelled_open_retires_only_the_unadopted_session() {
+    let current = SceneId::parse("MAP-current-session").unwrap();
+    let cancelled = SceneId::parse("MAP-cancelled-session").unwrap();
+    let mut app = document_app();
+    app.init_resource::<crate::ui::vegetation_preset_editor::VegetationPresetEditorState>();
+    let (live, weak) = {
+        let mut documents = app.world_mut().resource_mut::<SceneDocuments>();
+        documents.upsert(current.clone(), "当前".into(), false);
+        let live = documents.session_identity(&current).unwrap().clone();
+        let opening = documents.begin_open_session(&cancelled);
+        (live, Arc::downgrade(&opening))
+    };
+    app.insert_resource(EditorAuthoringSession { draft: Some(draft(&current)), ..default() })
+        .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(current.clone()), ..default() });
+    app.world_mut().run_system_once(sync_scene_documents).unwrap(); // 真正的标签同步回收已取消请求。
+    let documents = app.world().resource::<SceneDocuments>();
+    assert!(documents.session_identity(&cancelled).is_none());
+    assert!(weak.upgrade().is_none());
+    assert!(Arc::ptr_eq(&live, documents.session_identity(&current).unwrap()));
+}
+
 fn pause_to_target(
     mut state: SceneDocumentTransition,
     mut session: ResMut<EditorAuthoringSession>,
@@ -570,6 +592,7 @@ fn untouched_compatibility_migration_survives_tab_restore_and_close_protects_glo
     app.insert_resource(Target(a.clone()));
     app.world_mut().run_system_once(pause_to_target).unwrap();
     await_document(&mut app, &a);
+    let old_session = app.world().resource::<SceneDocuments>().session_identity(&a).unwrap().clone();
     let session = app.world().resource::<EditorAuthoringSession>();
     assert!(session.revision > 7);
     assert_eq!(session.loaded_migration_revision, Some(session.revision));
@@ -602,6 +625,7 @@ fn untouched_compatibility_migration_survives_tab_restore_and_close_protects_glo
         .run_system_once(finish_scene_document_close)
         .unwrap();
     assert!(!app.world().resource::<SceneDocuments>().contains(&a));
+    assert!(app.world().resource::<SceneDocuments>().session_identity(&a).is_none());
     assert!(
         app.world()
             .resource::<SceneEditorState>()
@@ -614,6 +638,11 @@ fn untouched_compatibility_migration_survives_tab_restore_and_close_protects_glo
             .pending_scene_transition,
         Some(b)
     );
+    let new_session = app.world_mut().resource_mut::<SceneDocuments>().begin_open_session(&a);
+    assert!(!Arc::ptr_eq(&old_session, &new_session), "关闭后的同图新文档必须使用独立身份");
+    let mut documents = app.world_mut().resource_mut::<SceneDocuments>();
+    documents.upsert(a.clone(), "重新打开".into(), false);
+    assert!(Arc::ptr_eq(&new_session, documents.session_identity(&a).unwrap()), "文档采用须保留准备阶段身份");
 }
 
 #[test]

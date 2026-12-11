@@ -1,9 +1,9 @@
 //! 已发布姿态、当前展示容器和双缓冲身份；蒙皮问题帧在原资源上同步冻结。
 
-use bevy::{prelude::*, tasks::Task};
+use bevy::{prelude::*, tasks::Task, world_serialization::WorldAsset};
 use std::{path::{Path, PathBuf}, sync::{Arc, Weak}};
 use super::{data::{AnimationDocument, PreviewJoint}, gizmo::GizmoCamera, media::{AssetPreviewState, AssetPreviewModelBounds},
-    resources::{AnimationEditorState, BindingState, Session, WeightFrame}, types::PoseDraft};
+    resources::{AnimationEditorState, BindingState, Session, WeightFrame}, types::{BindingIdentity, PoseDraft}};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SourceIdentity {
@@ -24,11 +24,35 @@ pub struct Pose {
     /// 只保存已匹配的目标关节变换，以源节点索引定位容器中的实体。
     pub model_local: Option<Vec<(usize, Transform)>>,
     pub world: Vec<Mat4>,
+    /// 外部动作按目标 GLB 节点编号合成的世界矩阵；源 Pose.world 仍属于动作文件。
+    pub model_world: Option<Vec<Mat4>>,
     pub skeleton: Arc<[PreviewJoint]>,
     pub bounds: AssetPreviewModelBounds,
 }
 
+/// 已确认权重笔画的动作身份随原文档事务传递，不持有旧姿态的大数组。
+pub struct WeightPoseTicket {
+    pub frame: WeightFrame,
+    pub root: Entity,
+    pub pose: Weak<Pose>,
+    pub model: String,
+    pub binding: BindingIdentity,
+    pub scene: Handle<WorldAsset>,
+}
+
+impl WeightPoseTicket {
+    pub fn current(&self, editor: &AnimationEditorState, runtime: &PreviewRuntime, binding: &BindingState) -> bool {
+        binding.identity.as_ref() == Some(&self.binding) && binding.handle.as_ref() == Some(&self.scene)
+            && runtime.weight_pose_matches(editor, binding, &self.model, self.frame, self.root, &self.pose)
+    }
+}
+
 impl Pose {
+    /// 内嵌动作与外部重定向均按模型节点编号提供目标世界姿态。
+    pub fn model_matrices(&self, embedded: bool) -> Option<&[Mat4]> {
+        if embedded { Some(&self.world) } else { self.model_world.as_deref() }
+    }
+
     pub fn matches_session(&self, session: &Session) -> bool {
         self.clip == session.clip
             && std::ptr::eq(self.document.as_ptr(), Arc::as_ptr(&session.document))
@@ -82,6 +106,14 @@ pub struct RetiredData {
     pub skeletons: Vec<SkeletonFrame>,
 }
 
+/// 宿主附加骨架只约束同一候选姿态、绑定代与隐藏容器，不持有旧姿态的强引用。
+pub struct PoseDependency {
+    pub pose: Weak<Pose>,
+    pub binding_revision: u64,
+    pub root: Entity,
+    pub ready: bool,
+}
+
 impl RetiredData {
     pub fn occupied(&self) -> bool {
         !self.poses.is_empty() || !self.skeletons.is_empty()
@@ -97,6 +129,7 @@ pub struct PreviewRuntime {
     pub published_pose: Option<Arc<Pose>>,
     pub applied: Option<(u64, usize, u32)>,
     pub candidate_skeleton: Option<SkeletonFrame>,
+    pub dependent_skeleton: Option<PoseDependency>,
     pub published_skeleton_view: Option<SkeletonView>,
     pub front: usize,
     pub applying: bool,
@@ -110,6 +143,22 @@ pub struct PreviewRuntime {
 }
 
 impl PreviewRuntime {
+    /// 采集、后台编码与历史发布共同核对同一已显示帧，不能只比较时间数值。
+    pub fn weight_pose_matches(&self, editor: &AnimationEditorState, binding: &BindingState,
+        path: &str, frame: WeightFrame, root: Entity, pose: &Weak<Pose>) -> bool {
+        editor.matches_weight_frame(frame)
+            && self.displayed_weight_frame(editor, binding, path) == Some((frame, root))
+            && self.published_pose.as_ref().is_some_and(|current| std::ptr::eq(Arc::as_ptr(current), pose.as_ptr()))
+    }
+
+    pub fn dependent_skeleton_ready(&self, binding: &BindingState) -> bool {
+        let Some(dependency) = &self.dependent_skeleton else { return true };
+        let matches = self.pose.as_ref().is_some_and(|pose| std::ptr::eq(Arc::as_ptr(pose), dependency.pose.as_ptr()))
+            && binding.revision == dependency.binding_revision
+            && binding.banks[1 - self.front].root == Some(dependency.root);
+        !matches || dependency.ready
+    }
+
     pub fn discard_candidate_skeleton(&mut self) {
         // 换源或隐藏时，剩余未登记的线带随原单槽任务释放。
         self.retired.skeletons.extend(self.candidate_skeleton.take());

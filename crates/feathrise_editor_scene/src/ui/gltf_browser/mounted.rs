@@ -39,6 +39,11 @@ impl CachedGltfMesh {
 }
 
 impl MountedFile {
+    /// 草稿目录已在后台索引全部源节点；保存交接只读取该节点的冻结网格编号。
+    pub(crate) fn source_node_mesh(&self, node: usize) -> Option<usize> {
+        self.index.node_info(node)?.mesh
+    }
+
     /// 已在后台的场景打开、源 GLB 草稿编辑直接使用同一份字节，不能再去磁盘取旧文件。
     pub(crate) fn from_bytes(path: &Path, bytes: &[u8]) -> Result<Arc<Self>, String> {
         let glb = bevy::gltf::gltf::binary::Glb::from_slice(bytes).map_err(|error| error.to_string())?;

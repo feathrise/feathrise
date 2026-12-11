@@ -167,20 +167,22 @@ fn write_main_mesh_fixture(assets: &Path) -> Result<(), String> {
     let mut glb = bevy::gltf::gltf::Glb::from_slice(&encoded).map_err(|error| error.to_string())?;
     let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
     let nodes = document["nodes"].as_array_mut().ok_or("夹具缺少主场景节点")?;
-    let node = nodes.iter_mut().find(|node| node["extras"]["feathrise_id"] == "scene-tree-main-native-mesh")
-        .ok_or("夹具缺少原生网格节点")?;
-    let extras = node["extras"].as_object_mut().ok_or("夹具节点缺少属性")?;
-    extras.remove("feathrise_builtin");
-    extras.remove("feathrise_builtin_mesh"); // 同一真实网格不再使用场景专有几何配方。
+    for id in ["scene-tree-main-native-mesh", "scene-tree-main-mesh-witness"] {
+        let node = nodes.iter_mut().find(|node| node["extras"]["feathrise_id"] == id)
+            .ok_or("夹具缺少原生网格节点")?;
+        let extras = node["extras"].as_object_mut().ok_or("夹具节点缺少属性")?;
+        extras.remove("feathrise_builtin");
+        extras.remove("feathrise_builtin_mesh"); // 两个对象都须从同一 GLB 网格加载，才能比较切换时的可见画面。
+    }
     let default = document["scenes"][0].clone();
     document["scenes"] = json!([{"nodes":[]}, default]);
     document["scene"] = json!(1);
     glb.json = std::borrow::Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
     let bytes = glb.to_vec().map_err(|error| error.to_string())?;
     let loaded = read_scene_placements(&bytes, MODEL_SURFACE_SOURCE)?;
-    if !loaded.placements.iter().any(|record| record.id == "scene-tree-main-native-mesh"
-        && record.asset_path == MODEL_SURFACE_SOURCE
-        && matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { primitive: 0, .. }))
+    if ["scene-tree-main-native-mesh", "scene-tree-main-mesh-witness"].into_iter().any(|id|
+        !loaded.placements.iter().any(|record| record.id == id && record.asset_path == MODEL_SURFACE_SOURCE
+            && matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { primitive: 0, .. })))
     { return Err("主场景原生网格夹具身份无效".into()); }
     fs::write(path, bytes).map_err(|error| error.to_string())
 }
@@ -649,9 +651,30 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
 
     let mut sources = Vec::new();
     for name in ["probe.glb", "albedo.png"] {
-        let relative = format!("tests/fixtures/scene/{name}");
+        let dense_source = (name == "probe.glb" && super::scene_tree_validation_mode().as_deref() == Some("mesh-dense"))
+            .then(|| std::env::var_os(super::SCENE_MESH_DENSE_SOURCE)).flatten();
+        let dense_path = dense_source.map(PathBuf::from).map(|path| path.canonicalize()
+            .map_err(|error| format!("无法读取大网格验收源文件：{error}"))).transpose()?;
+        if name == "probe.glb" && super::scene_tree_validation_mode().as_deref() == Some("mesh-dense")
+            && dense_path.is_none() {
+            return Err("大网格验收需要显式指定只读 GLB 来源".into());
+        }
+        let relative = dense_path.as_ref().map_or_else(|| format!("tests/fixtures/scene/{name}"),
+            |path| path.to_string_lossy().into_owned());
+        let embedded = dense_path.is_none();
         let bytes = scene_fixture(name)?;
-        let bytes = if source_coordinates && name == "probe.glb" {
+        let bytes = if let Some(path) = dense_path {
+            // 只读取用户指定的来源；write_new 仅写本轮独占暂存目录。
+            let bytes = fs::read(path).map_err(|error| error.to_string())?;
+            let gltf = bevy::gltf::gltf::Gltf::from_slice(&bytes).map_err(|error| error.to_string())?;
+            let node = gltf.nodes().next().and_then(|node| node.mesh()).ok_or("大网格来源的节点 0 缺少网格")?;
+            if node.primitives().count() != 1 || gltf.blob.is_none()
+                || gltf.buffers().any(|buffer| matches!(buffer.source(), bevy::gltf::gltf::buffer::Source::Uri(_)))
+                || gltf.images().any(|image| matches!(image.source(), bevy::gltf::gltf::image::Source::Uri { .. })) {
+                return Err("大网格验收要求节点 0 为单图元，且资源完整内嵌在 GLB 中".into());
+            }
+            Cow::Owned(bytes)
+        } else if source_coordinates && name == "probe.glb" {
             // 保留原几何与贴图；新增父节点后，源 GLB 坐标与网格的直接局部坐标不同。
             let mut glb = bevy::gltf::gltf::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
             let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
@@ -686,13 +709,20 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
             document["buffers"][0]["byteLength"] = json!(binary.len());
             glb.bin = Some(Cow::Owned(binary));
             glb.json = Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
-            Cow::Owned(glb.to_vec().map_err(|error| error.to_string())?)
+            let encoded = glb.to_vec().map_err(|error| error.to_string())?;
+            // 场景建模专项使用真实双材质图元；来源摘要记录最终字节。
+            let encoded = if super::scene_tree_validation_mode().as_deref() == Some("mesh") {
+                super::scene_mesh::with_two_primitives(&encoded)?
+            } else {
+                encoded
+            };
+            Cow::Owned(encoded)
         } else {
             Cow::Borrowed(bytes)
         };
         write_new(&assets.join("scene").join(name), &bytes)?;
         let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-        sources.push(json!({"source":relative,"embedded":true,"destination":format!("scene/{name}"),"bytes":bytes.len(),"sha256":sha256}));
+        sources.push(json!({"source":relative,"embedded":embedded,"destination":format!("scene/{name}"),"bytes":bytes.len(),"sha256":sha256}));
     }
     Ok(sources)
 }

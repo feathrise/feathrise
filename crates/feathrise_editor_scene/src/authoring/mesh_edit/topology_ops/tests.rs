@@ -371,7 +371,7 @@ fn loop_cut_scene_and_glb_share_real_triangle_topology_under_instance_transforms
             let scene = loop_cut_record_in(&before, MeshElementKind::Edge,
                 &MeshSelection::from(scene_edge), factor, Some(world)).unwrap();
             let native = loop_cut_native(&primitives, &mesh, world, MeshElementKind::Edge,
-                &MeshSelection::single(native_edge), factor).unwrap().unwrap();
+                &MeshSelection::single(native_edge), factor, None).unwrap().unwrap();
             let output = &native.primitives[0];
             let half_mm = |point: Vec3| point.to_array().map(|value| (value * 2000.0).round() as i32);
             let scene_geometry = geometry(&scene);

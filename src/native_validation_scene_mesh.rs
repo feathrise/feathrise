@@ -4,6 +4,41 @@ use super::{BuildControl, digest, read_author_screenshot, reopen_tree};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+/// 为场景建模验收生成共享边的双材质节点，覆盖跨图元的选区和保存交接。
+pub(super) fn with_two_primitives(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::borrow::Cow;
+
+    let mut glb = bevy::gltf::gltf::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
+    let mut document: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
+    let binary = glb.bin.as_mut().ok_or("多图元夹具缺少 BIN")?.to_mut();
+    let offset = binary.len().next_multiple_of(4);
+    binary.resize(offset, 0);
+    for value in [2.0_f32, -1.0, 0.0, 6.0, -1.0, 0.0, 6.0, 3.0, 0.0, 2.0, 3.0, 0.0] {
+        binary.extend_from_slice(&value.to_le_bytes());
+    }
+    document["buffers"][0]["byteLength"] = json!(binary.len());
+    let views = document["bufferViews"].as_array_mut().ok_or("多图元夹具缺少缓冲视图")?;
+    let view = views.len();
+    views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":48,"target":34962}));
+    let accessors = document["accessors"].as_array_mut().ok_or("多图元夹具缺少访问器")?;
+    let accessor = accessors.len();
+    accessors.push(json!({"bufferView":view,"componentType":5126,"count":4,"type":"VEC3",
+        "min":[2.0,-1.0,0.0],"max":[6.0,3.0,0.0]}));
+    let materials = document["materials"].as_array_mut().ok_or("多图元夹具缺少材质")?;
+    let mut material = materials.first().cloned().ok_or("多图元夹具缺少原材质")?;
+    material["name"] = json!("MultiPrimitiveSecondMaterial");
+    material["pbrMetallicRoughness"]["baseColorFactor"] = json!([0.2, 0.6, 1.0, 1.0]);
+    let material_index = materials.len();
+    materials.push(material);
+    let primitives = document["meshes"][0]["primitives"].as_array_mut().ok_or("多图元夹具缺少网格")?;
+    let mut second = primitives.first().cloned().ok_or("多图元夹具缺少原图元")?;
+    second["attributes"]["POSITION"] = json!(accessor);
+    second["material"] = json!(material_index);
+    primitives.push(second);
+    glb.json = Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
+    glb.to_vec().map_err(|error| error.to_string())
+}
+
 pub(super) fn verify(
     root: &Path,
     work: &Path,
@@ -29,6 +64,11 @@ pub(super) fn verify(
         || mesh["selection_counts"] != json!([1, 1, 1])
         || mesh["cancel_restored"] != true
         || mesh["undo_redo_restored"] != true
+        || mesh["exit_preserved"] != true
+        || mesh["exit_undo_redo_restored"] != true
+        || mesh["instance_switch_preserved"] != true
+        || mesh["instance_sync_in_edit"] != true
+        || mesh["reentry_preserved"] != true
         || mesh["source_untouched_before_save"] != true
         || mesh["rendered_instances"] != expected_instances
         || proof["original_save_sequence"]
@@ -39,6 +79,16 @@ pub(super) fn verify(
         return Err(format!(
             "场景源 GLB 的点边面、实时画面或历史证据不完整：{mesh}"
         ));
+    }
+    if super::scene_mesh_reload_requested(mode, std::env::var(super::SCENE_MESH_RELOAD_VALIDATION).ok().as_deref()) {
+        let reload = &mesh["source_reload"];
+        if reload["instance_nodes_replaced"] != true || reload["draft_and_history_preserved"] != true
+            || reload["source_untouched"] != true || reload["changed_frames"] != 0 {
+            return Err(format!("同源实例热重载没有持续保留完整草稿：{reload}"));
+        }
+        let screenshot = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-reload.png"))?;
+        steps.push(json!({"stage":"scene_source_glb_hot_reload","passed":true,
+            "screenshot":screenshot,"proof":reload}));
     }
 
     // 逐种复核真实选区对应的源顶点和连续历史，不能仅凭模式切换或整件移动判通过。
@@ -64,6 +114,15 @@ pub(super) fn verify(
         previous = stage_after;
     }
     if previous != after { return Err("最终保存候选不匹配点、边、面的连续编辑结果".into()); }
+    if mode == "mesh" {
+        let touched = |operation: &Value| -> Vec<usize> {
+            operation["affected_source_vertices"].as_array().into_iter().flatten()
+                .filter_map(|value| value.as_u64().and_then(|index| usize::try_from(index).ok())).collect()
+        };
+        if !touched(&operations[0]).iter().all(|index| (4..8).contains(index))
+            || !operations[1..].iter().flat_map(touched).any(|index| index < 4)
+        { return Err("双图元夹具没有分别编辑两个材质图元".into()); }
+    }
 
     // 由父进程独立读取真正写入的标准 GLB，并核对未编辑的原生属性。
     let path = root.join("assets").join(relative);
@@ -97,50 +156,32 @@ pub(super) fn verify(
     );
     let old_node = old.nodes().nth(node_index).ok_or("夹具缺少源网格节点")?;
     let new_node = new.nodes().nth(node_index).ok_or("保存后缺少源网格节点")?;
-    let old_primitive = old_node
-        .mesh()
-        .and_then(|mesh| mesh.primitives().next())
-        .ok_or("夹具缺少源图元")?;
-    let new_primitive = new_node
-        .mesh()
-        .and_then(|mesh| mesh.primitives().next())
-        .ok_or("保存后缺少源图元")?;
-    let old_reader = old_primitive.reader(|_| Some(old_bin));
-    let new_reader = new_primitive.reader(|_| Some(new_bin));
-    let old_positions: Vec<_> = old_reader
-        .read_positions()
-        .ok_or("夹具缺少 POSITION")?
-        .collect();
-    let new_positions: Vec<_> = new_reader
-        .read_positions()
-        .ok_or("保存缺少 POSITION")?
-        .collect();
-    let normals = old_reader
-        .read_normals()
-        .map(|items| items.collect::<Vec<_>>())
-        == new_reader
-            .read_normals()
-            .map(|items| items.collect::<Vec<_>>());
-    let tangents = old_reader
-        .read_tangents()
-        .map(|items| items.collect::<Vec<_>>())
-        == new_reader
-            .read_tangents()
-            .map(|items| items.collect::<Vec<_>>());
-    let uv = old_reader
-        .read_tex_coords(0)
-        .map(|items| items.into_f32().collect::<Vec<_>>())
-        == new_reader
-            .read_tex_coords(0)
-            .map(|items| items.into_f32().collect::<Vec<_>>());
+    let old_primitives: Vec<_> = old_node.mesh().ok_or("夹具缺少源网格")?.primitives().collect();
+    let new_primitives: Vec<_> = new_node.mesh().ok_or("保存后缺少源网格")?.primitives().collect();
+    let count = if mode == "mesh" { 2 } else { 1 };
+    if old_primitives.len() != count || new_primitives.len() != count
+        || (count == 2 && old_primitives[0].material().index() == old_primitives[1].material().index())
+    { return Err("场景建模图元数量或多材质夹具不符".into()); }
+    let mut old_positions = Vec::new();
+    let mut new_positions = Vec::new();
+    for (old_primitive, new_primitive) in old_primitives.iter().zip(&new_primitives) {
+        let old_reader = old_primitive.reader(|_| Some(old_bin));
+        let new_reader = new_primitive.reader(|_| Some(new_bin));
+        old_positions.extend(old_reader.read_positions().ok_or("夹具缺少 POSITION")?);
+        new_positions.extend(new_reader.read_positions().ok_or("保存缺少 POSITION")?);
+        if old_primitive.material().index() != new_primitive.material().index()
+            || old_reader.read_normals().map(|items| items.collect::<Vec<_>>())
+                != new_reader.read_normals().map(|items| items.collect::<Vec<_>>())
+            || old_reader.read_tangents().map(|items| items.collect::<Vec<_>>())
+                != new_reader.read_tangents().map(|items| items.collect::<Vec<_>>())
+            || old_reader.read_tex_coords(0).map(|items| items.into_f32().collect::<Vec<_>>())
+                != new_reader.read_tex_coords(0).map(|items| items.into_f32().collect::<Vec<_>>())
+        { return Err("场景建模没有保留每个图元的材质、法线或纹理坐标".into()); }
+    }
     if old_positions != before
         || new_positions != after
         || !new_bin.starts_with(old_bin)
         || old_node.transform().matrix() != new_node.transform().matrix()
-        || old_primitive.material().index() != new_primitive.material().index()
-        || !normals
-        || !tangents
-        || !uv
         || old_json["skins"] != new_json["skins"]
         || old_json["animations"] != new_json["animations"]
         || old_json["images"] != new_json["images"]
@@ -150,9 +191,10 @@ pub(super) fn verify(
     }
     let elements = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-elements.png"))?;
     let drag = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-drag.png"))?;
+    let exit = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-exit.png"))?;
     steps.push(json!({"stage":"scene_source_glb_mesh_saved","passed":true,
         "source_before_sha256":digest(original),"source_after_sha256":digest(&saved),
-        "elements":elements,"drag":drag,"proof":mesh}));
+        "elements":elements,"drag":drag,"exit":exit,"proof":mesh}));
 
     let reopened = reopen_tree(root, target, &work.join("editor-2"), control, Some(mode))?;
     let document = &reopened["current_author_document"];
@@ -174,4 +216,224 @@ pub(super) fn verify(
         "screenshot":screenshot,"rendered_instances":restored["rendered_instances"]}),
     );
     Ok(())
+}
+
+/// 从已冻结的本轮 GLB 读取目标规模，不把顶点或索引数当成产品限制。
+pub(super) fn dense_metrics(bytes: &[u8]) -> Result<(usize, usize), String> {
+    use bevy::gltf::gltf::{Semantic, mesh::Mode};
+    let gltf = bevy::gltf::gltf::Gltf::from_slice(bytes).map_err(|error| error.to_string())?;
+    let mesh = gltf.nodes().next().and_then(|node| node.mesh()).ok_or("大网格缺少节点 0 的网格")?;
+    let mut primitives = mesh.primitives();
+    let primitive = primitives.next().ok_or("大网格节点缺少图元")?;
+    if primitives.next().is_some() || primitive.mode() != Mode::Triangles {
+        return Err("大网格验收目标需要单个带索引的三角图元".into());
+    }
+    let vertices = primitive.get(&Semantic::Positions).ok_or("大网格缺少 POSITION")?.count();
+    let indices = primitive.indices().ok_or("大网格缺少真实索引")?.count();
+    if vertices == 0 || indices == 0 { return Err("大网格顶点或索引为空".into()); }
+    Ok((vertices, indices))
+}
+
+/// 未编辑节点引用的访问器和视图仍须指向原始字节；稀疏覆盖也属于同一份几何。
+fn verify_dense_accessor(old: &Value, new: &Value, reference: &Value) -> Result<(), String> {
+    let index = reference.as_u64().and_then(|index| usize::try_from(index).ok())
+        .ok_or("未编辑图元的访问器索引无效")?;
+    let accessor = old["accessors"].get(index).ok_or("未编辑图元缺少原访问器")?;
+    if new["accessors"].get(index) != Some(accessor) {
+        return Err("大网格保存改变了其他节点使用的访问器".into());
+    }
+    for reference in [accessor.get("bufferView"), accessor.pointer("/sparse/indices/bufferView"),
+        accessor.pointer("/sparse/values/bufferView")].into_iter().flatten() {
+        let view = reference.as_u64().and_then(|index| usize::try_from(index).ok())
+            .ok_or("未编辑图元的缓冲视图索引无效")?;
+        let original = old["bufferViews"].get(view).ok_or("未编辑图元缺少原缓冲视图")?;
+        if new["bufferViews"].get(view) != Some(original) {
+            return Err("大网格保存改变了其他节点使用的缓冲视图".into());
+        }
+    }
+    Ok(())
+}
+
+/// 窗口内观察真实可见图元的常数个取样；完整文件对照在父进程独立执行。
+pub(super) fn verify_dense(root: &Path, work: &Path, target: &Path, control: &BuildControl,
+    steps: &mut Vec<Value>, observed: &Value, original: &[u8]) -> Result<(), String> {
+    let proof = &observed["author_save"];
+    let mesh = &proof["scene_tree"]["startup"]["native_mesh"];
+    let dense = &mesh["dense"];
+    let (vertices, indices) = dense_metrics(original)?;
+    if mesh["path"] != "scene/probe.glb" || mesh["selection_counts"] != json!([1, 1, 1])
+        || mesh["cancel_restored"] != true || mesh["undo_redo_restored"] != true
+        || mesh["exit_preserved"] != true || mesh["exit_undo_redo_restored"] != true
+        || mesh["instance_switch_preserved"] != true || mesh["instance_sync_in_edit"] != true
+        || mesh["reentry_preserved"] != true || mesh["source_untouched_before_save"] != true
+        || mesh["rendered_instances"] != 3 || dense["vertices"] != vertices
+        || proof["original_save_sequence"].as_u64().and_then(|value| value.checked_add(1))
+            != proof["successful_save_sequence"].as_u64() {
+        return Err(format!("大网格的真实选择、画面或历史回执不完整：{mesh}"));
+    }
+    let operations = mesh["operations"].as_array().filter(|items| items.len() == 3)
+        .ok_or("大网格缺少点、边、面的完整源对照")?;
+    let mut expected_hash = digest(original);
+    for (operation, kind) in operations.iter().zip(["vertex", "edge", "face"]) {
+        let changed = operation["changed"].as_u64().ok_or("大网格缺少实际变化数量")?;
+        if operation["kind"] != kind || operation["element"].as_u64().is_none()
+            || operation["vertices"] != vertices || changed == 0 || changed >= vertices as u64
+            || operation["affected_count"] != changed || operation["before_sha256"] != expected_hash
+            || operation["undo_restored"] != true || operation["redo_restored"] != true
+            || (kind != "face" && operation["outside_overlay_sample"] != true) {
+            return Err(format!("大网格 {kind} 操作未通过完整源对照：{operation}"));
+        }
+        expected_hash = operation["after_sha256"].as_str().ok_or("大网格缺少结果摘要")?.to_owned();
+    }
+    let timings = dense["input_frames"].as_array().ok_or("大网格缺少实际输入帧时")?;
+    for kind in ["vertex", "edge", "face"] {
+        for input in ["pick", "move_key", "drag"] {
+            let label = format!("{kind}_{input}");
+            if !timings.iter().any(|item| item["input"] == label && item["milliseconds"].as_f64()
+                .is_some_and(|value| value.is_finite() && value > 0.0)) {
+                return Err(format!("大网格缺少真实输入帧时：{label}"));
+            }
+        }
+    }
+    let saved_path = root.join("assets/scene/probe.glb");
+    let saved = fs::read(&saved_path).map_err(|error| error.to_string())?;
+    if digest(&saved) != expected_hash { return Err("落盘 GLB 与最后确认的完整草稿不同".into()); }
+    let old = bevy::gltf::gltf::Gltf::from_slice(original).map_err(|error| error.to_string())?;
+    let new = bevy::gltf::gltf::Gltf::from_slice(&saved).map_err(|error| error.to_string())?;
+    let (old_bin, new_bin) = (old.blob.as_deref().ok_or("原始大网格缺少 BIN")?,
+        new.blob.as_deref().ok_or("保存的大网格缺少 BIN")?);
+    let old_glb = bevy::gltf::gltf::Glb::from_slice(original).map_err(|error| error.to_string())?;
+    let new_glb = bevy::gltf::gltf::Glb::from_slice(&saved).map_err(|error| error.to_string())?;
+    let old_json: Value = serde_json::from_slice(&old_glb.json).map_err(|error| error.to_string())?;
+    let new_json: Value = serde_json::from_slice(&new_glb.json).map_err(|error| error.to_string())?;
+    let old_node = old.nodes().next().ok_or("原始大网格缺少节点")?;
+    let new_node = new.nodes().next().ok_or("保存的大网格缺少节点")?;
+    let old_primitive = old_node.mesh().and_then(|mesh| mesh.primitives().next()).ok_or("原始大网格缺少图元")?;
+    let new_primitive = new_node.mesh().and_then(|mesh| mesh.primitives().next()).ok_or("保存的大网格缺少图元")?;
+    let old_reader = old_primitive.reader(|_| Some(old_bin));
+    let new_reader = new_primitive.reader(|_| Some(new_bin));
+    let same_indices = match (old_reader.read_indices(), new_reader.read_indices()) {
+        (Some(a), Some(b)) => a.into_u32().eq(b.into_u32()), _ => false,
+    };
+    let same_normals = match (old_reader.read_normals(), new_reader.read_normals()) {
+        (Some(a), Some(b)) => a.eq(b), (None, None) => true, _ => false,
+    };
+    if dense_metrics(&saved)? != (vertices, indices) || !same_indices || !same_normals
+        || !new_bin.starts_with(old_bin) || old_node.transform().matrix() != new_node.transform().matrix()
+        || old_primitive.material().index() != new_primitive.material().index()
+        || old_json["materials"] != new_json["materials"]
+        || old_json["skins"] != new_json["skins"] || old_json["animations"] != new_json["animations"]
+        || old_json["images"] != new_json["images"] {
+        return Err("大网格保存改变了索引、法线、原二进制或节点/动画结构".into());
+    }
+    let old_nodes = old_json["nodes"].as_array().ok_or("原始大网格缺少节点表")?;
+    let new_nodes = new_json["nodes"].as_array().ok_or("保存的大网格缺少节点表")?;
+    if old_nodes.len() != new_nodes.len() { return Err("大网格保存改变了节点数量".into()); }
+    for (old_node, new_node) in old_nodes.iter().zip(new_nodes).skip(1) {
+        if old_node != new_node { return Err("大网格保存改变了其他节点".into()); }
+        if let Some(index) = old_node["mesh"].as_u64().and_then(|index| usize::try_from(index).ok())
+            && old_json["meshes"][index] != new_json["meshes"][index] {
+            return Err("大网格保存改变了其他节点的网格".into());
+        }
+        if let Some(index) = old_node["mesh"].as_u64().and_then(|index| usize::try_from(index).ok()) {
+            let primitives = old_json["meshes"][index]["primitives"].as_array()
+                .ok_or("未编辑节点缺少原图元")?;
+            for primitive in primitives {
+                if primitive["extensions"].as_object().is_some_and(|extensions| !extensions.is_empty()) {
+                    return Err("大网格验收尚未核验其他节点的图元扩展".into());
+                }
+                for reference in primitive["attributes"].as_object().ok_or("未编辑图元缺少属性")?.values() {
+                    verify_dense_accessor(&old_json, &new_json, reference)?;
+                }
+                if let Some(reference) = primitive.get("indices") {
+                    verify_dense_accessor(&old_json, &new_json, reference)?;
+                }
+                if let Some(targets) = primitive.get("targets").and_then(Value::as_array) {
+                    for target in targets {
+                        for reference in target.as_object().ok_or("未编辑图元的形态目标无效")?.values() {
+                            verify_dense_accessor(&old_json, &new_json, reference)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let source = std::path::PathBuf::from(std::env::var_os(super::SCENE_MESH_DENSE_SOURCE)
+        .ok_or("大网格验收缺少原始来源路径")?);
+    let provenance: Value = serde_json::from_slice(&fs::read(root.join(".native-fixture-provenance.json"))
+        .map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let copied = provenance["copied_files"].as_array().and_then(|items| items.iter().find(|item|
+        item["destination"] == "scene/probe.glb" && item["embedded"] == false))
+        .ok_or("大网格缺少自有夹具的来源记录")?;
+    let canonical = source.canonicalize().map_err(|error| error.to_string())?;
+    if copied["source"] != canonical.to_string_lossy().as_ref() || copied["sha256"] != digest(original)
+        || fs::read(&source).map_err(|error| error.to_string())?.as_slice() != original {
+        return Err("大网格验收期间原始用户文件发生变化".into());
+    }
+    let samples: Vec<usize> = serde_json::from_value(dense["sample_affected"].clone()).map_err(|error| error.to_string())?;
+    if samples.len() != 3 || samples.iter().any(|&index| index >= vertices) {
+        return Err("大网格重开采样身份不完整".into());
+    }
+    let elements = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-elements.png"))?;
+    let drag = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-drag.png"))?;
+    let exit = read_author_screenshot(&work.join("editor-1/scene-glb-mesh-exit.png"))?;
+    steps.push(json!({"stage":"dense_scene_mesh_saved","passed":true,"source_sha256":digest(original),
+        "saved_sha256":expected_hash,"vertices":vertices,"indices":indices,"input_frames":timings,
+        "elements":elements,"drag":drag,"exit":exit,"operations":operations}));
+    let reopened = super::reopen_dense_tree(root, target, &work.join("editor-2"), control, &samples)?;
+    let document = &reopened["current_author_document"];
+    let restored = &document["reopened_source_node"];
+    if reopened["author_save_requested"] != false || document["scene_id"] != "M1-SAMPLE"
+        || restored["path"] != "scene/probe.glb" || restored["positions"] != mesh["after"]
+        || restored["rendered_instances"] != 3 || fs::read(saved_path).map_err(|error| error.to_string())? != saved
+        || source.canonicalize().ok().as_ref() != Some(&canonical)
+        || fs::read(&source).map_err(|error| error.to_string())?.as_slice() != original {
+        return Err(format!("独立窗口未重新显示保存的大网格：{restored}"));
+    }
+    let screenshot = read_author_screenshot(&work.join("editor-2/native-editor.png"))?;
+    steps.push(json!({"stage":"dense_scene_mesh_reopened","passed":true,"screenshot":screenshot}));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_metrics_read_the_source_vertex_and_index_accessors() {
+        let bytes = super::super::fixture::scene_fixture("probe.glb").unwrap();
+        assert_eq!(dense_metrics(bytes).unwrap(), (4, 6));
+    }
+
+    #[test]
+    fn dense_unchanged_accessor_checks_sparse_views_without_rejecting_unrelated_data() {
+        let old = json!({"accessors":[{"bufferView":0,"sparse":{"indices":{"bufferView":1},"values":{"bufferView":2}}}],
+            "bufferViews":[{"byteOffset":0},{"byteOffset":4},{"byteOffset":8},{"byteOffset":12}]});
+        let mut new = old.clone();
+        new["bufferViews"][3]["byteOffset"] = json!(99);
+        assert!(verify_dense_accessor(&old, &new, &json!(0)).is_ok());
+        new["bufferViews"][2]["byteOffset"] = json!(100);
+        assert!(verify_dense_accessor(&old, &new, &json!(0)).is_err());
+        assert!(verify_dense_accessor(&old, &new, &json!(99)).is_err());
+    }
+
+    #[test]
+    fn multi_material_fixture_preserves_attributes_and_shared_edge() {
+        let original = super::super::fixture::scene_fixture("probe.glb").unwrap();
+        let bytes = with_two_primitives(original).unwrap();
+        let gltf = bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
+        let binary = gltf.blob.as_deref().unwrap();
+        let primitives: Vec<_> = gltf.meshes().next().unwrap().primitives().collect();
+        assert_eq!(primitives.len(), 2);
+        assert_ne!(primitives[0].material().index(), primitives[1].material().index());
+        let first = primitives[0].reader(|_| Some(binary));
+        let second = primitives[1].reader(|_| Some(binary));
+        let first_positions: Vec<_> = first.read_positions().unwrap().collect();
+        let second_positions: Vec<_> = second.read_positions().unwrap().collect();
+        assert_eq!((first_positions[1], first_positions[2]), (second_positions[0], second_positions[3]));
+        assert_eq!(first.read_indices().unwrap().into_u32().collect::<Vec<_>>(),
+            second.read_indices().unwrap().into_u32().collect::<Vec<_>>());
+        assert_eq!(first.read_tex_coords(0).unwrap().into_f32().collect::<Vec<_>>(),
+            second.read_tex_coords(0).unwrap().into_f32().collect::<Vec<_>>());
+    }
 }

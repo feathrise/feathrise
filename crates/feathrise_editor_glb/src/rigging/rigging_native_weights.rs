@@ -1,19 +1,20 @@
 //! 人形蒙皮权重。使用同部件焊接后的表面距离传播骨段影响，输出按原顶点顺序排列。
 
-use super::{Geometry, Joint, VertexSkin};
+use super::{
+    Geometry, Joint, VertexSkin, filled, joint_children, push_reserved, reserved,
+    validate_joint_parents, vertex_end,
+};
 use bevy::math::{IVec3, Vec3};
 use std::{
-    cmp::Ordering as Rank,
+    cmp::{Ordering as Rank, Reverse},
     collections::{BinaryHeap, HashMap},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const MAX_VERTICES: usize = 500_000;
-const MAX_TRIANGLES: usize = 1_000_000;
-const MAX_JOINTS: usize = 128;
 const INFLUENCES: usize = 4;
 const NO_VERTEX: u32 = u32::MAX;
-const NO_JOINT: u16 = u16::MAX;
+const NO_JOINT: usize = usize::MAX;
+const EDGE_SORT_BATCH: usize = 4096;
 
 pub(super) fn solve(
     geometry: &Geometry,
@@ -25,26 +26,27 @@ pub(super) fn solve(
     let epsilon = height * 0.00001;
     let welded = weld(geometry, minimum, epsilon, cancel)?;
     let graph = Graph::new(&welded, &geometry.triangles, cancel)?;
-    let bones = Bones::new(joints, height);
+    let bones = Bones::new(joints, height, cancel)?;
     let labels = surface_labels(&welded.points, &graph, &bones, cancel)?;
     drop(graph);
 
-    let mut fallback = vec![false; welded.points.len()];
-    let mut unique_skins = Vec::with_capacity(welded.points.len());
+    let mut fallback = reserved(welded.points.len(), "无法分配蒙皮表面覆盖缓冲")?;
+    let mut unique_skins = reserved(welded.points.len(), "无法分配蒙皮权重计算缓冲")?;
     for (index, (&point, labels)) in welded.points.iter().zip(labels).enumerate() {
         checkpoint(index, cancel)?;
-        let skin = if labels[0].joint == NO_JOINT {
+        let unseeded = labels[0].joint == NO_JOINT;
+        fallback.push(unseeded);
+        let skin = if unseeded {
             // 孤岛或过远的附件没有表面种子。回退有明确覆盖统计，仍保持左右约束。
-            fallback[index] = true;
-            bones.fallback(point)
+            bones.fallback(point, cancel)
         } else {
             bones.skin(point, &labels)
-        };
+        }?;
         unique_skins.push(skin);
     }
 
     let mut unseeded = 0;
-    let mut result = Vec::with_capacity(geometry.vertices.len());
+    let mut result = reserved(geometry.vertices.len(), "无法分配原顶点的蒙皮权重")?;
     for (index, welded) in welded.remap.into_iter().enumerate() {
         checkpoint(index, cancel)?;
         let welded = welded as usize;
@@ -81,12 +83,10 @@ fn validate(
     joints: &[Joint],
     cancel: &AtomicBool,
 ) -> Result<(Vec3, f32), String> {
-    if !(1..=MAX_VERTICES).contains(&geometry.vertices.len())
-        || geometry.triangles.len() > MAX_TRIANGLES
-        || !(1..=MAX_JOINTS).contains(&joints.len())
-    {
-        return Err("原生蒙皮最多支持 50 万顶点、100 万三角形和 128 个关节".into());
+    if geometry.vertices.is_empty() || joints.is_empty() {
+        return Err("原生蒙皮需要顶点和非空骨架".into());
     }
+    vertex_end(0, geometry.vertices.len())?;
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for (index, &point) in geometry.vertices.iter().enumerate() {
@@ -102,7 +102,8 @@ fn validate(
     if !size.is_finite() || !(1e-6..=1e8).contains(&height) || size.max_element() > height * 100.0 {
         return Err("模型范围无法用于人形权重计算，请检查站立姿态和单位".into());
     }
-    for joint in joints {
+    for (index, joint) in joints.iter().enumerate() {
+        checkpoint(index, cancel)?;
         let relative = joint.position - minimum;
         if !relative.is_finite()
             || relative.abs().max_element() > height * 100.0
@@ -110,18 +111,8 @@ fn validate(
         {
             return Err("骨架包含无效的绑定姿态".into());
         }
-        // 关节列表可以是任意顺序，父链必须有界并最终结束。
-        let mut parent = joint.parent;
-        for _ in 0..joints.len() {
-            let Some(index) = parent else {
-                break;
-            };
-            parent = joints.get(index).ok_or("骨架父级越界")?.parent;
-        }
-        if parent.is_some() {
-            return Err("骨架父级形成循环".into());
-        }
     }
+    validate_joint_parents(joints, cancel)?;
     Ok((minimum, height))
 }
 
@@ -138,17 +129,18 @@ fn weld(
     cancel: &AtomicBool,
 ) -> Result<Welded, String> {
     let len = geometry.vertices.len();
-    let mut points: Vec<Vec3> = Vec::with_capacity(len);
-    let mut remap = Vec::with_capacity(len);
-    let mut parts = Vec::with_capacity(len);
-    let mut next = Vec::with_capacity(len);
+    let mut points: Vec<Vec3> = reserved(len, "无法分配网格焊接顶点")?;
+    let mut remap = reserved(len, "无法分配网格焊接索引")?;
+    let mut parts = reserved(len, "无法分配焊接顶点部件索引")?;
+    let mut next = reserved(len, "无法分配网格焊接邻接索引")?;
     for (part_index, part) in geometry.parts.iter().enumerate() {
         if part.start != remap.len() || part.start >= part.end || part.end > len {
             return Err("网格部件的顶点范围无效".into());
         }
         // UV 与材质切缝产生的位置副本应得到相同结果。部件之间保持隔离，
         // 避免贴身衣物、重叠配饰或相邻但独立的网格形成虚假的表面捷径。
-        let mut bins = HashMap::<IVec3, u32>::with_capacity(part.len().min(32768));
+        let mut bins = HashMap::<IVec3, u32>::new();
+        bins.try_reserve(part.len().min(32768)).map_err(|_| "无法分配网格焊接空间索引")?;
         for index in part.clone() {
             checkpoint(index, cancel)?;
             let point = geometry.vertices[index];
@@ -178,6 +170,8 @@ fn weld(
                 }
             }
             if matched == NO_VERTEX {
+                bins.try_reserve(1).map_err(|_| "无法扩容网格焊接空间索引")?;
+                // 原顶点数量已经过 u32 哨兵边界检查，焊接后的下标只会更小。
                 matched = points.len() as u32;
                 points.push(point);
                 parts.push(part_index);
@@ -207,10 +201,48 @@ struct Graph {
     edges: Vec<Edge>,
 }
 
+fn sorted_edge_keys(mut keys: Vec<u64>, mut active: impl FnMut() -> Result<(), String>) -> Result<Vec<u64>, String> {
+    active()?;
+    // 按固定工作批量排序，再流式归并去重。大网格在每轮排序和归并中都可取消。
+    for run in keys.chunks_mut(EDGE_SORT_BATCH) {
+        active()?;
+        run.sort_unstable();
+    }
+    if keys.len() <= EDGE_SORT_BATCH {
+        keys.dedup();
+        return Ok(keys);
+    }
+    let mut runs = BinaryHeap::new();
+    runs.try_reserve_exact(keys.len().div_ceil(EDGE_SORT_BATCH))
+        .map_err(|_| "无法分配网格边归并队列")?;
+    for index in (0..keys.len()).step_by(EDGE_SORT_BATCH) {
+        active()?;
+        runs.push(Reverse((keys[index], index)));
+    }
+    let mut ordered = Vec::new();
+    while let Some(Reverse((key, index))) = runs.pop() {
+        active()?;
+        if ordered.last() != Some(&key) {
+            ordered.try_reserve(1).map_err(|_| "无法分配去重后的网格边")?;
+            ordered.push(key);
+        }
+        let end = (index + (EDGE_SORT_BATCH - index % EDGE_SORT_BATCH)).min(keys.len());
+        let mut next = index + 1;
+        while next < end && keys[next] == key {
+            next += 1;
+        }
+        if next < end {
+            runs.push(Reverse((keys[next], next)));
+        }
+    }
+    Ok(ordered)
+}
+
 impl Graph {
     fn new(welded: &Welded, triangles: &[[u32; 3]], cancel: &AtomicBool) -> Result<Self, String> {
-        // 用紧凑边表和 CSR 邻接。最多 300 万候选边和 600 万定向边。
-        let mut keys = Vec::with_capacity(triangles.len() * 3);
+        // 每个三角形贡献至多三条候选边，去重后每条边在 CSR 中占两个方向。
+        let candidates = triangles.len().checked_mul(3).ok_or("蒙皮候选边数量溢出")?;
+        let mut keys = reserved(candidates, "无法分配蒙皮候选边")?;
         for (index, &[a, b, c]) in triangles.iter().enumerate() {
             checkpoint(index, cancel)?;
             let map = |vertex: u32| welded.remap.get(vertex as usize).copied();
@@ -230,10 +262,10 @@ impl Graph {
                 keys.push((low << 32) | high);
             }
         }
-        keys.sort_unstable();
-        check_cancel(cancel)?;
-        keys.dedup();
-        let mut offsets = vec![0; welded.points.len() + 1];
+        let keys = sorted_edge_keys(keys, || check_cancel(cancel))?;
+        let offset_count = welded.points.len().checked_add(1).ok_or("蒙皮邻接偏移数量溢出")?;
+        let edge_count = keys.len().checked_mul(2).ok_or("蒙皮邻接边数量溢出")?;
+        let mut offsets = filled(offset_count, 0_usize, "无法分配蒙皮邻接偏移", cancel)?;
         for (index, &key) in keys.iter().enumerate() {
             checkpoint(index, cancel)?;
             let (a, b) = edge_indices(key);
@@ -241,25 +273,32 @@ impl Graph {
             offsets[b + 1] += 1;
         }
         for index in 1..offsets.len() {
+            checkpoint(index, cancel)?;
+            // 累加结果至多等于已校验的定向边数量。
             offsets[index] += offsets[index - 1];
         }
-        let mut cursor = offsets[..welded.points.len()].to_vec();
-        let mut edges = vec![Edge::default(); keys.len() * 2];
+        let mut edges = filled(edge_count, Edge::default(), "无法分配蒙皮邻接边", cancel)?;
+        // 邻接偏移暂作填充游标，随后移回每行开头，避免大网格再分配一张等长索引表。
         for (index, key) in keys.into_iter().enumerate() {
             checkpoint(index, cancel)?;
             let (a, b) = edge_indices(key);
             let length = welded.points[a].distance(welded.points[b]);
-            edges[cursor[a]] = Edge {
+            edges[offsets[a]] = Edge {
                 to: b as u32,
                 length,
             };
-            edges[cursor[b]] = Edge {
+            edges[offsets[b]] = Edge {
                 to: a as u32,
                 length,
             };
-            cursor[a] += 1;
-            cursor[b] += 1;
+            offsets[a] += 1;
+            offsets[b] += 1;
         }
+        for index in (1..offsets.len()).rev() {
+            checkpoint(index, cancel)?;
+            offsets[index] = offsets[index - 1];
+        }
+        offsets[0] = 0;
         Ok(Self { offsets, edges })
     }
 
@@ -292,26 +331,41 @@ struct Midplane {
 }
 
 impl Midplane {
-    fn new(joints: &[Joint], height: f32) -> Option<Self> {
-        let position = |name| {
-            joints
-                .iter()
-                .find(|joint| bone_name(&joint.name) == name)
-                .map(|joint| joint.position)
+    fn new(joints: &[Joint], height: f32, cancel: &AtomicBool) -> Result<Option<Self>, String> {
+        let mut positions = [None; 5];
+        for (index, joint) in joints.iter().enumerate() {
+            checkpoint(index, cancel)?;
+            let slot = match bone_name(&joint.name) {
+                "LeftUpLeg" => 0,
+                "RightUpLeg" => 1,
+                "LeftArm" => 2,
+                "RightArm" => 3,
+                "Hips" => 4,
+                _ => continue,
+            };
+            positions[slot].get_or_insert(joint.position);
+            if positions.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        let [left_leg, right_leg, left_arm, right_arm, center] = positions;
+        let hips = left_leg.zip(right_leg);
+        let Some((left, right)) = left_arm.zip(right_arm).or(hips) else {
+            return Ok(None);
         };
-        let hips = position("LeftUpLeg").zip(position("RightUpLeg"));
-        let (left, right) = position("LeftArm").zip(position("RightArm")).or(hips)?;
         // glTF 为 Y-up。肩高的微小偏差不能令左右分界在脚边倾斜。
         let lateral = left - right;
-        let left_axis = Vec3::new(lateral.x, 0.0, lateral.z).try_normalize()?;
+        let Some(left_axis) = Vec3::new(lateral.x, 0.0, lateral.z).try_normalize() else {
+            return Ok(None);
+        };
         let half_width = hips.map_or(lateral.dot(left_axis), |(a, b)| {
             (a - b).dot(left_axis).abs()
         }) * 0.18;
-        Some(Self {
-            center: position("Hips").unwrap_or((left + right) * 0.5),
+        Ok(Some(Self {
+            center: center.unwrap_or((left + right) * 0.5),
             left: left_axis,
             tolerance: half_width.clamp(height * 0.0075, height * 0.025),
-        })
+        }))
     }
 
     fn across(&self, point: Vec3) -> f32 {
@@ -335,7 +389,7 @@ fn bone_name(name: &str) -> &str {
 }
 
 struct Segment {
-    joint: u16,
+    joint: usize,
     start: Vec3,
     axis: Vec3,
     length: f32,
@@ -357,17 +411,25 @@ impl Segment {
 
 struct Bones {
     segments: Vec<Segment>,
-    by_joint: [Option<usize>; MAX_JOINTS],
+    by_joint: Vec<Option<usize>>,
     midplane: Option<Midplane>,
     widest_blend: f32,
-    rigid: u16,
+    rigid: usize,
 }
 
 impl Bones {
-    fn new(joints: &[Joint], height: f32) -> Self {
+    fn new(joints: &[Joint], height: f32, cancel: &AtomicBool) -> Result<Self, String> {
         let mut segments = Vec::new();
-        let mut by_joint = [None; MAX_JOINTS];
+        let mut by_joint = filled(joints.len(), None, "无法分配骨段关节索引", cancel)?;
+        // 预先整理子节点，避免每根骨骼都重新扫描整套骨架。
+        let children = joint_children(joints, cancel)?;
+        let mut rigid = None;
+        let mut widest_blend = height * 0.025;
         for (index, joint) in joints.iter().enumerate() {
+            checkpoint(index, cancel)?;
+            if joint.parent.is_none() {
+                rigid.get_or_insert(index);
+            }
             let name = bone_name(&joint.name);
             let preferred = match name {
                 "Hips" => Some("Spine"),
@@ -376,34 +438,32 @@ impl Bones {
                 "RightHand" => Some("RightHandMiddle1"),
                 _ => None,
             };
-            let children = joints.iter().filter(|child| child.parent == Some(index));
-            let end = preferred
-                .and_then(|name| {
-                    children
-                        .clone()
-                        .find(|child| bone_name(&child.name) == name)
-                })
-                .or_else(|| {
-                    children.max_by(|a, b| {
-                        a.position
-                            .distance_squared(joint.position)
-                            .total_cmp(&b.position.distance_squared(joint.position))
-                    })
-                })
-                .map(|child| child.position)
-                .or_else(|| {
-                    // 最末端的标记骨只定义长度；头、掌、脚趾根缺少标记时才由父骨外推。
-                    matches!(
-                        name,
-                        "Head" | "LeftHand" | "RightHand" | "LeftToeBase" | "RightToeBase"
-                    )
-                    .then(|| {
-                        joint.parent.map(|parent| {
-                            joint.position + (joint.position - joints[parent].position) * 0.55
-                        })
-                    })
-                    .flatten()
-                });
+            let mut end = None;
+            let mut farthest = f32::NEG_INFINITY;
+            // 保留首个首选子关节，同距离的普通子关节沿用最后一个。
+            for (offset, &child) in children[index].iter().enumerate() {
+                checkpoint(offset, cancel)?;
+                let child = &joints[child];
+                if preferred.is_some_and(|name| bone_name(&child.name) == name) {
+                    end = Some(child.position);
+                    break;
+                }
+                let distance = child.position.distance_squared(joint.position);
+                if distance.total_cmp(&farthest) != Rank::Less {
+                    farthest = distance;
+                    end = Some(child.position);
+                }
+            }
+            // 最末端的标记骨只定义长度；头、掌、脚趾根缺少标记时才由父骨外推。
+            if end.is_none()
+                && matches!(
+                    name,
+                    "Head" | "LeftHand" | "RightHand" | "LeftToeBase" | "RightToeBase"
+                )
+                && let Some(parent) = joint.parent
+            {
+                end = Some(joint.position + (joint.position - joints[parent].position) * 0.55);
+            }
             let Some(end) = end else {
                 continue;
             };
@@ -443,32 +503,29 @@ impl Bones {
                 Side::Center
             };
             by_joint[index] = Some(segments.len());
-            segments.push(Segment {
-                joint: index as u16,
-                start: joint.position,
-                axis: axis / length,
-                length,
-                support,
-                blend,
-                side,
-                finger,
-            });
+            widest_blend = widest_blend.max(blend);
+            push_reserved(
+                &mut segments,
+                Segment {
+                    joint: index,
+                    start: joint.position,
+                    axis: axis / length,
+                    length,
+                    support,
+                    blend,
+                    side,
+                    finger,
+                },
+                "无法分配蒙皮骨段",
+            )?;
         }
-        let rigid = joints
-            .iter()
-            .position(|joint| joint.parent.is_none())
-            .unwrap_or(0) as u16;
-        let widest_blend = segments
-            .iter()
-            .map(|segment| segment.blend)
-            .fold(height * 0.025, f32::max);
-        Self {
+        Ok(Self {
             segments,
             by_joint,
-            midplane: Midplane::new(joints, height),
+            midplane: Midplane::new(joints, height, cancel)?,
             widest_blend,
-            rigid,
-        }
+            rigid: rigid.unwrap_or(0),
+        })
     }
 
     fn side(&self, point: Vec3) -> Side {
@@ -477,13 +534,17 @@ impl Bones {
             .map_or(Side::Center, |plane| plane.side(point))
     }
 
-    fn segment(&self, joint: u16) -> &Segment {
-        &self.segments[self.by_joint[joint as usize].expect("权重标签必有骨段")]
+    fn segment(&self, joint: usize) -> &Segment {
+        &self.segments[self.by_joint[joint].expect("权重标签必有骨段")]
     }
 
-    fn seed(&self, point: Vec3, side: Side) -> Option<u16> {
+    fn seed(&self, point: Vec3, side: Side, cancel: &AtomicBool) -> Result<Option<usize>, String> {
         let mut nearest = None;
-        for segment in self.segments.iter().filter(|bone| bone.side.matches(side)) {
+        for (index, segment) in self.segments.iter().enumerate() {
+            checkpoint(index, cancel)?;
+            if !segment.side.matches(side) {
+                continue;
+            }
             let (distance, t) = segment.sample(point);
             if segment.finger && distance > segment.support * segment.support {
                 continue;
@@ -492,16 +553,22 @@ impl Bones {
                 nearest = Some((segment, distance, t));
             }
         }
-        let (segment, distance, t) = nearest?;
+        let Some((segment, distance, t)) = nearest else {
+            return Ok(None);
+        };
         // 只锚定骨段中部，关节两侧留空给沿表面的混合过渡。
-        ((0.18..=0.82).contains(&t) && distance <= segment.support * segment.support)
-            .then_some(segment.joint)
+        Ok(((0.18..=0.82).contains(&t) && distance <= segment.support * segment.support)
+            .then_some(segment.joint))
     }
 
-    fn fallback(&self, point: Vec3) -> VertexSkin {
+    fn fallback(&self, point: Vec3, cancel: &AtomicBool) -> Result<VertexSkin, String> {
         let side = self.side(point);
         let mut labels = [Label::EMPTY; INFLUENCES];
-        for segment in self.segments.iter().filter(|bone| bone.side.matches(side)) {
+        for (index, segment) in self.segments.iter().enumerate() {
+            checkpoint(index, cancel)?;
+            if !segment.side.matches(side) {
+                continue;
+            }
             let (distance, _) = segment.sample(point);
             if !segment.finger || distance <= segment.support * segment.support {
                 insert_label(
@@ -516,13 +583,13 @@ impl Bones {
         self.skin(point, &labels)
     }
 
-    fn skin(&self, point: Vec3, labels: &[Label; INFLUENCES]) -> VertexSkin {
+    fn skin(&self, point: Vec3, labels: &[Label; INFLUENCES]) -> Result<VertexSkin, String> {
         let nearest = labels[0];
         if nearest.joint == NO_JOINT {
-            return VertexSkin {
+            return Ok(VertexSkin {
                 joints: [self.rigid, 0, 0, 0],
                 weights: [1.0, 0.0, 0.0, 0.0],
-            };
+            });
         }
         let base_width = self.segment(nearest.joint).blend;
         let across = self
@@ -557,13 +624,13 @@ impl Bones {
                 skin.weights[index] = weight / total;
             }
         }
-        skin
+        Ok(skin)
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Label {
-    joint: u16,
+    joint: usize,
     distance: f32,
 }
 
@@ -619,44 +686,53 @@ impl PartialOrd for Frontier {
     }
 }
 
+fn push_frontier(pending: &mut BinaryHeap<Frontier>, entry: Frontier) -> Result<(), String> {
+    pending.try_reserve(1).map_err(|_| "无法扩容蒙皮传播队列")?;
+    pending.push(entry);
+    Ok(())
+}
+
 fn surface_labels(
     points: &[Vec3],
     graph: &Graph,
     bones: &Bones,
     cancel: &AtomicBool,
 ) -> Result<Vec<[Label; INFLUENCES]>, String> {
-    let sides: Vec<_> = points.iter().map(|point| bones.side(*point)).collect();
-    let mut labels = vec![[Label::EMPTY; INFLUENCES]; points.len()];
-    // 每点至多四个当前标签，队列到两倍上限时清掉已被更近标签替换的旧记录。
-    let limit = points.len() * INFLUENCES * 2;
-    let mut pending = BinaryHeap::with_capacity(limit);
-    for (index, (&point, &side)) in points.iter().zip(&sides).enumerate() {
+    let mut sides = reserved(points.len(), "无法分配蒙皮顶点侧向标记")?;
+    let mut labels = reserved(points.len(), "无法分配蒙皮传播标签")?;
+    // 每点至多四个当前标签。队列按实际入队增长，达到存活标签数的两倍时清除过期项。
+    let limit = points.len().checked_mul(INFLUENCES * 2).ok_or("蒙皮传播队列容量溢出")?;
+    let mut pending = BinaryHeap::new();
+    for (index, &point) in points.iter().enumerate() {
         checkpoint(index, cancel)?;
+        let side = bones.side(point);
+        sides.push(side);
+        labels.push([Label::EMPTY; INFLUENCES]);
         if !graph.neighbors(index).is_empty()
-            && let Some(joint) = bones.seed(point, side)
+            && let Some(joint) = bones.seed(point, side, cancel)?
         {
             let label = Label {
                 joint,
                 distance: 0.0,
             };
             labels[index][0] = label;
-            pending.push(Frontier {
+            push_frontier(&mut pending, Frontier {
                 vertex: index as u32,
                 label,
-            });
+            })?;
         }
     }
-    let mut steps = 0;
+    let mut steps = 0_usize;
     while let Some(Frontier { vertex, label }) = pending.pop() {
         checkpoint(steps, cancel)?;
-        steps += 1;
+        steps = steps.wrapping_add(1);
         if !labels[vertex as usize].contains(&label) {
             continue;
         }
         let side = bones.segment(label.joint).side;
         for edge in graph.neighbors(vertex as usize) {
             checkpoint(steps, cancel)?;
-            steps += 1;
+            steps = steps.wrapping_add(1);
             let to = edge.to as usize;
             let distance = label.distance + edge.length;
             if !side.matches(sides[to]) || distance > labels[to][0].distance + bones.widest_blend {
@@ -668,13 +744,17 @@ fn surface_labels(
             };
             if insert_label(&mut labels[to], next) {
                 if pending.len() == limit {
-                    pending.retain(|entry| labels[entry.vertex as usize].contains(&entry.label));
-                    check_cancel(cancel)?;
+                    for (index, entry) in std::mem::take(&mut pending).into_iter().enumerate() {
+                        checkpoint(index, cancel)?;
+                        if labels[entry.vertex as usize].contains(&entry.label) {
+                            push_frontier(&mut pending, entry)?;
+                        }
+                    }
                 }
-                pending.push(Frontier {
+                push_frontier(&mut pending, Frontier {
                     vertex: edge.to,
                     label: next,
-                });
+                })?;
             }
         }
     }

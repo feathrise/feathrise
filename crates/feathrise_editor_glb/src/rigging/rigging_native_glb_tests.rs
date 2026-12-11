@@ -4,6 +4,9 @@ use crate::files::Stage;
 use super::*;
 use std::fs;
 
+#[path = "rigging_native_partition_tests.rs"]
+mod wide_partition;
+
 const TRAILING: [u8; 12] = [4, 0, 0, 0, b'T', b'E', b'S', b'T', 17, 23, 31, 47];
 
 fn fixture() -> (Value, Vec<u8>) {
@@ -69,6 +72,77 @@ fn file(document: &Value, binary: &[u8]) -> Vec<u8> {
     file.extend(binary);
     file.extend(TRAILING);
     file
+}
+
+#[test]
+fn native_rigging_preserves_large_metadata_and_all_reference_joints() {
+    let cancel = AtomicBool::new(false);
+    let (mut source, binary) = fixture();
+    source["extras"]["large"] = json!("x".repeat(16 * 1024 * 1024));
+    let model = decode(file(&source, &binary), &cancel).unwrap();
+    let joints: Vec<_> = (0..300).map(|index| Joint {
+        name: format!("joint-{index}"), parent: None,
+        position: Vec3::ZERO, rotation: Quat::IDENTITY,
+    }).collect();
+    let weights = vec![VertexSkin { joints: [299, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] };
+        model.geometry.vertices.len()];
+    let bytes = encode(model, &joints, &weights, &cancel).unwrap().into_bytes(&cancel).unwrap();
+    let (reopened, payload) = container(&bytes, &cancel).unwrap();
+    assert_eq!(reopened["extras"], source["extras"]);
+    assert_eq!(reopened["skins"][0]["joints"].as_array().unwrap().len(), 300);
+    assert_eq!(reopened["skins"][1]["joints"].as_array().unwrap().len(), 300);
+    assert_eq!(&bytes[payload.start..payload.start + binary.len()], &binary);
+    assert_eq!(gltf::Gltf::from_slice(&bytes).unwrap().skins().next().unwrap().joints().len(), 300);
+
+    let stage = Stage::new(&std::env::temp_dir().join("assets")).unwrap();
+    let path = stage.path("large.glb");
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(super::super::read_snapshot(&path, &cancel).unwrap(), bytes);
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert!(super::super::read_snapshot(&path, &cancel).is_err());
+}
+
+#[test]
+fn native_rigging_remaps_high_author_joint_and_reopens_all_mesh_skins() {
+    let cancel = AtomicBool::new(false);
+    let (source, binary) = fixture();
+    let model = decode(file(&source, &binary), &cancel).unwrap();
+    let joints: Vec<_> = (0..=70_000).map(|index| Joint { name: format!("joint-{index}"), parent: None,
+        position: Vec3::new(index as f32 * 0.001, 0.0, 0.0), rotation: Quat::IDENTITY }).collect();
+    let mut weights = vec![VertexSkin { joints: [70_000, 0, 0, 0], weights: [0.25, 0.75, 0.0, 0.0] };
+        model.geometry.vertices.len()];
+    weights[8..].fill(VertexSkin { joints: [0, 70_000, 0, 0], weights: [0.6, 0.4, 0.0, 0.0] });
+    assert!(output_palette(&weights, joints.len(), &AtomicBool::new(true)).is_err());
+    let bytes = encode(model, &joints, &weights, &cancel).unwrap().into_bytes(&cancel).unwrap();
+    let (saved, _) = container(&bytes, &cancel).unwrap();
+    assert_eq!(saved["nodes"][0], source["nodes"][0]);
+    assert_eq!(saved["nodes"][1]["scale"], source["nodes"][1]["scale"]);
+    assert_eq!(saved["extras"], source["extras"]);
+    let reopened = gltf::Gltf::from_slice(&bytes).unwrap();
+    let payload = reopened.blob.as_deref().unwrap();
+    let graph = NodeGraph::parse(list(&saved, "nodes").unwrap(), &cancel).unwrap();
+    for (instance, node) in [1, 2].into_iter().enumerate() {
+        let skin = reopened.skins().nth(instance).unwrap();
+        assert_eq!(skin.joints().len(), joints.len());
+        assert_eq!(skin.joints().next().unwrap().name(), Some("joint-0"));
+        let high = skin.joints().nth(1).unwrap();
+        assert_eq!(high.name(), Some("joint-70000"));
+        let inverse = skin.reader(|_| Some(payload)).read_inverse_bind_matrices().unwrap().nth(1).unwrap();
+        assert!((graph.world[high.index()] * Mat4::from_cols_array_2d(&inverse)).abs_diff_eq(graph.world[node], 1e-4));
+        for primitive in reopened.meshes().nth(instance).unwrap().primitives() {
+            let reader = primitive.reader(|_| Some(payload));
+            let indices = reader.read_joints(0).unwrap().into_u16().next().unwrap();
+            let values = reader.read_weights(0).unwrap().into_f32().next().unwrap();
+            let expected = weights[instance * 8];
+            for slot in 0..4 {
+                assert_eq!(values[slot], expected.weights[slot]);
+                if values[slot] > 0.0 {
+                    assert_eq!(skin.joints().nth(indices[slot] as usize).unwrap().name(),
+                        Some(if expected.joints[slot] == 70_000 { "joint-70000" } else { "joint-0" }));
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -146,7 +220,7 @@ fn glb_preserves_original_payload_and_rest_for_each_mesh_instance() {
             );
             assert_eq!(
                 reader.read_joints(0).unwrap().into_u16().next(),
-                Some(weights[instance * 8].joints)
+                Some(weights[instance * 8].joints.map(|joint| u16::try_from(joint).unwrap()))
             );
             assert_eq!(
                 reader.read_weights(0).unwrap().into_f32().next(),
@@ -163,6 +237,182 @@ fn glb_preserves_original_payload_and_rest_for_each_mesh_instance() {
             assert!(rest.abs_diff_eq(graph.world[node], 1e-5));
         }
     }
+}
+
+#[test]
+fn native_rigging_binds_33_mesh_nodes_and_1025_primitives() {
+    const NODES: usize = 33;
+    const PRIMITIVES: usize = 1025;
+    let cancel = AtomicBool::new(false);
+    let (mut source, binary) = fixture();
+    let primitive = source["meshes"][0]["primitives"][0].clone();
+    source["meshes"][0]["primitives"] = json!([primitive.clone()]);
+    // 大多数节点共享网格与几何，最后一个实例补齐图元总数，并与同组选区共享祖先。
+    source["meshes"].as_array_mut().unwrap().push(json!({
+        "primitives": vec![primitive; PRIMITIVES - (NODES - 1)]
+    }));
+    source["nodes"][1]["children"] = json!((3..=NODES).collect::<Vec<_>>());
+    source["nodes"].as_array_mut().unwrap().extend(
+        (3..=NODES).map(|node| json!({"mesh": usize::from(node == NODES)})),
+    );
+    let selection = RigSelection {
+        scene: 0,
+        nodes: (1..=NODES).collect(),
+    };
+    let joints = [Joint {
+        name: "mixamorig:Hips".into(),
+        parent: None,
+        position: Vec3::Y,
+        rotation: Quat::IDENTITY,
+    }];
+
+    for selection in [None, Some(&selection)] {
+        let model = decode_selection(file(&source, &binary), selection, &cancel).unwrap();
+        assert_eq!(model.geometry.parts.len(), NODES);
+        assert_eq!(model.geometry.triangles.len(), PRIMITIVES * 2);
+        assert_eq!(model.geometry.vertices.len(), PRIMITIVES * 4);
+        let (weights, _) = super::super::weights::solve(&model.geometry, &joints, &cancel).unwrap();
+        let encoded = encode(model, &joints, &weights, &cancel).unwrap();
+        let bytes = encoded.into_bytes(&cancel).unwrap();
+        let (saved, payload) = container(&bytes, &cancel).unwrap();
+        assert_eq!(&bytes[payload.start..payload.start + binary.len()], &binary);
+        if let Some(selection) = selection {
+            let names = HashSet::from([joints[0].name.clone()]);
+            verify_selection(&bytes, selection, &names, &cancel).unwrap();
+            let original = list(&source, "meshes").unwrap();
+            assert_eq!(&list(&saved, "meshes").unwrap()[..original.len()], original);
+            assert!(verify_selection(&bytes, selection, &names, &AtomicBool::new(true)).is_err());
+        }
+        let reopened = gltf::Gltf::from_slice(&bytes).unwrap();
+        let mut nodes = 0;
+        let mut primitives = 0;
+        for node in reopened.nodes() {
+            let Some(mesh) = node.mesh() else { continue };
+            assert_eq!(node.skin().unwrap().joints().count(), 1);
+            nodes += 1;
+            for primitive in mesh.primitives() {
+                let reader = primitive.reader(|_| reopened.blob.as_deref());
+                assert!(reader.read_joints(0).unwrap().into_u16().eq([[0; 4]; 4]));
+                assert!(reader.read_weights(0).unwrap().into_f32().eq([[1.0, 0.0, 0.0, 0.0]; 4]));
+                primitives += 1;
+            }
+        }
+        assert_eq!(nodes, NODES);
+        assert_eq!(primitives, PRIMITIVES);
+    }
+}
+
+fn dense_mesh(vertex_count: usize, indexed_triangles: Option<usize>) -> (Value, Vec<u8>) {
+    let mut binary = Vec::new();
+    let mut maximum = Vec3::ZERO;
+    for vertex in 0..vertex_count {
+        let triangle = vertex / 3;
+        let x = (triangle % 512) as f32 * 0.002;
+        let z = (triangle / 512) as f32 * 0.002;
+        let point = match vertex % 3 {
+            0 => Vec3::new(x, 0.0, z),
+            1 => Vec3::new(x, 1.0, z),
+            _ => Vec3::new(x + 0.0004, 0.5, z),
+        };
+        maximum = maximum.max(point);
+        for value in point.to_array() {
+            binary.extend(value.to_le_bytes());
+        }
+    }
+    let positions = binary.len();
+    let mut views = vec![json!({"buffer":0,"byteLength":positions,"target":34962})];
+    let mut accessors = vec![json!({
+        "bufferView":0,"componentType":5126,"type":"VEC3","count":vertex_count,
+        "min":[0.0,0.0,0.0],"max":maximum.to_array()
+    })];
+    let mut primitive = json!({"attributes":{"POSITION":0}});
+    if let Some(triangles) = indexed_triangles {
+        // 重复使用同一组三角形索引，分别验证面数和顶点数，以及邻接边的跨批去重。
+        for _ in 0..triangles {
+            binary.extend([0, 1, 2]);
+        }
+        views.push(json!({"buffer":0,"byteOffset":positions,"byteLength":triangles * 3,"target":34963}));
+        accessors.push(json!({"bufferView":1,"componentType":5121,"type":"SCALAR","count":triangles * 3}));
+        primitive["indices"] = json!(1);
+        binary.resize(binary.len().next_multiple_of(4), 0);
+    }
+    let source = json!({
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[primitive]}],"buffers":[{"byteLength":binary.len()}],
+        "bufferViews":views,"accessors":accessors
+    });
+    (source, binary)
+}
+
+fn assert_dense_mesh_round_trips(vertices: usize, indexed_triangles: Option<usize>, draft: bool) {
+    let cancel = AtomicBool::new(false);
+    let (source, binary) = dense_mesh(vertices, indexed_triangles);
+    let selection = draft.then(|| RigSelection { scene: 0, nodes: vec![0] });
+    let input = Arc::new(file(&source, &binary));
+    let model = decode_selection(Arc::clone(&input), selection.as_ref(), &cancel).unwrap();
+    assert!(Arc::ptr_eq(&model.source, &input));
+    assert_eq!(model.geometry.vertices.len(), vertices);
+    assert_eq!(model.geometry.triangles.len(), indexed_triangles.unwrap_or(vertices / 3));
+    let joints = [
+        Joint { name: "mixamorig:Hips".into(), parent: None, position: Vec3::ZERO, rotation: Quat::IDENTITY },
+        Joint { name: "mixamorig:Spine".into(), parent: Some(0), position: Vec3::Y, rotation: Quat::IDENTITY },
+    ];
+    let (weights, _) = super::super::weights::solve(&model.geometry, &joints, &cancel).unwrap();
+    let encoded = encode(model, &joints, &weights, &cancel).unwrap();
+    let names = joints.iter().map(|joint| joint.name.clone()).collect();
+    let bytes = if let Some(selection) = &selection {
+        let bytes = encoded.into_bytes(&cancel).unwrap();
+        verify_selection(&bytes, selection, &names, &cancel).unwrap();
+        bytes
+    } else {
+        let stage = Stage::new(&std::env::temp_dir().join("assets")).unwrap();
+        let path = stage.path("dense-rigged.glb");
+        encoded.write(&path, &cancel).unwrap();
+        crate::files::check_output_model(&path, &names, &cancel).unwrap();
+        fs::read(path).unwrap()
+    };
+    let reopened = gltf::Gltf::from_slice(&bytes).unwrap();
+    let primitive = reopened.meshes().last().unwrap().primitives().next().unwrap();
+    let data = reopened.blob.as_deref().unwrap();
+    assert_eq!(&data[..binary.len()], &binary);
+    let reader = primitive.reader(|_| Some(data));
+    assert_eq!(reader.read_positions().unwrap().count(), vertices);
+    assert!(reader.read_joints(0).unwrap().into_u16().eq(std::iter::repeat_n([0; 4], vertices)));
+    assert!(reader.read_weights(0).unwrap().into_f32().eq(std::iter::repeat_n([1.0, 0.0, 0.0, 0.0], vertices)));
+    if let Some(triangles) = indexed_triangles {
+        assert_eq!(reader.read_indices().unwrap().into_u32().count(), triangles * 3);
+    }
+}
+
+#[test]
+fn native_rigging_writes_scene_draft_with_more_than_500000_vertices() {
+    assert_dense_mesh_round_trips(500_001, None, true);
+}
+
+#[test]
+fn native_rigging_writes_file_with_more_than_1000000_triangles() {
+    assert_dense_mesh_round_trips(3, Some(1_000_001), false);
+}
+
+#[test]
+fn native_rigging_checks_index_and_payload_arithmetic_before_allocating() {
+    let last = u32::MAX as usize;
+    assert_eq!(vertex_end(last - 1, 1).unwrap(), last);
+    assert!(vertex_end(last, 1).is_err());
+    assert!(vertex_end(usize::MAX, 1).is_err());
+    assert!(super::super::reserved::<u64>(usize::MAX, "容量溢出").is_err());
+
+    let cancel = AtomicBool::new(false);
+    let (mut source, binary) = fixture();
+    source["accessors"][0]["count"] = json!(usize::MAX);
+    assert!(matches!(decode(file(&source, &binary), &cancel), Err(error) if error.contains("溢出")));
+    source["accessors"][0]["count"] = json!(4);
+    let mut geometry = Geometry { vertices: Vec::new(), triangles: Vec::new(), parts: Vec::new() };
+    let result = primitive_geometry(
+        &source, &binary, &source["meshes"][0]["primitives"][0], Mat4::IDENTITY, &mut geometry, 3, &cancel,
+    );
+    assert!(matches!(result, Err(error) if error.contains("GLB 可表示的文件长度")));
+    assert!(geometry.vertices.is_empty() && geometry.triangles.is_empty());
 }
 
 #[test]
@@ -346,4 +596,25 @@ fn reference_keeps_skin_order_and_rejects_nonuniform_axes() {
     assert!(joints[0].rotation.dot(rotation).abs() > 0.9999);
     metadata["nodes"][0]["scale"] = json!([0.01, 0.02, 0.01]);
     assert!(reference(&metadata, &cancel).is_err());
+}
+
+#[test]
+fn large_skeleton_and_node_graph_are_kept_in_full() {
+    let cancel = AtomicBool::new(false);
+    let mut joints: Vec<_> = (0..300).map(|index| Joint {
+        name: format!("joint{index}"), parent: (index > 0).then(|| index - 1),
+        position: Vec3::new(0.0, index as f32 / 300.0, 0.0), rotation: Quat::IDENTITY,
+    }).collect();
+    let mut document = json!({"nodes":[{"name":"mesh"}],"scenes":[{"nodes":[0]}]});
+    let (_, indices, inverse) = joint_nodes(&mut document, &joints, &[0], false, &cancel).unwrap();
+    assert_eq!(indices.len(), 300);
+    assert_eq!(indices[299], 300);
+    assert_eq!(inverse.len(), 300);
+    let nodes = list(&document, "nodes").unwrap();
+    assert_eq!(NodeGraph::parse(nodes, &cancel).unwrap().parents[300], Some(299));
+
+    joints[0].parent = Some(299);
+    assert!(joint_nodes(&mut document, &joints, &[0], true, &cancel).is_err());
+    let many: Vec<_> = (0..8200).map(|_| json!({})).collect();
+    assert_eq!(NodeGraph::parse(&many, &cancel).unwrap().parents.len(), 8200);
 }

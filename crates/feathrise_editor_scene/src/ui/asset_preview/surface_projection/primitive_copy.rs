@@ -4,14 +4,29 @@ use bevy::{
     camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::change_detection::{DetectChanges, Tick},
     mesh::{morph::MeshMorphWeights, skinning::{SkinnedMesh, SkinnedMeshInverseBindposes}},
-    prelude::*,
+    prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready},
 };
 use feathrise_editor_animation_model::surface::{CandidateSource, SurfaceChange};
+use std::{collections::LinkedList, sync::atomic::{AtomicBool, Ordering}};
+
+enum JointCopy {
+    Gathering { copied: usize, chunks: LinkedList<Vec<Entity>> },
+    Joining(Task<Result<Vec<Entity>, String>>),
+    Ready(Vec<Entity>),
+}
+
+/// 大数组只在工作线程汇总；系统内存不足时返回错误，不人为限制关节总数。
+fn join_joints(length: usize, chunks: LinkedList<Vec<Entity>>) -> Result<Vec<Entity>, String> {
+    let mut joints = Vec::new();
+    joints.try_reserve_exact(length).map_err(|error| format!("无法为蒙皮关节准备内存：{error}"))?;
+    for chunk in chunks { joints.extend(chunk); }
+    Ok(joints)
+}
 
 struct SkinCopy {
     tick: Tick,
     inverse_bindposes: Handle<SkinnedMeshInverseBindposes>,
-    joints: Vec<Entity>,
+    joints: JointCopy,
     length: usize,
 }
 
@@ -38,7 +53,8 @@ impl PrimitiveCopy {
         let skin = if keep_skin {
             entity.get_ref::<SkinnedMesh>().map(|skin| SkinCopy {
                 tick: skin.last_changed(), inverse_bindposes: skin.inverse_bindposes.clone(),
-                joints: Vec::with_capacity(skin.joints.len()), length: skin.joints.len(),
+                joints: JointCopy::Gathering { copied: 0, chunks: LinkedList::new() },
+                length: skin.joints.len(),
             })
         } else { None };
         let morph_ref = entity.get_ref::<MeshMorphWeights>();
@@ -49,6 +65,8 @@ impl PrimitiveCopy {
             Some(MeshMorphWeights::Value { .. }) => return Err("图元使用独立形态状态，无法安全同步临时表面".into()),
             None => None,
         };
+        // 后续原位写入即使发生在同一调度轮次，也必须产生不同的变更 tick。
+        if skin.is_some() { world.as_unsafe_world_cell_readonly().increment_change_tick(); }
         Ok(Self { source, mesh, bounds, skin, morph, morph_tick, keep_skin })
     }
 
@@ -57,10 +75,27 @@ impl PrimitiveCopy {
         let entity = world.get_entity(self.source).map_err(|_| "原图元实体已失效")?;
         if self.keep_skin {
             match (self.skin.as_mut(), entity.get_ref::<SkinnedMesh>()) {
-                (Some(copy), Some(source)) if copy.tick == source.last_changed() && copy.length == source.joints.len() => {
-                    let end = (copy.joints.len() + *budget).min(copy.length);
-                    *budget -= end - copy.joints.len();
-                    copy.joints.extend_from_slice(&source.joints[copy.joints.len()..end]);
+                (Some(copy), Some(source)) if copy.tick == source.last_changed()
+                    && copy.length == source.joints.len() && copy.inverse_bindposes == source.inverse_bindposes => {
+                    if let JointCopy::Gathering { copied, chunks } = &mut copy.joints {
+                        let end = copied.saturating_add(*budget).min(copy.length);
+                        if end > *copied {
+                            chunks.push_back(source.joints[*copied..end].to_vec());
+                            *budget -= end - *copied;
+                            *copied = end;
+                        }
+                        if *copied == copy.length {
+                            let chunks = std::mem::take(chunks);
+                            let length = copy.length;
+                            // 总长度的分配与拼接交后台；交互帧只复制当帧预算内的关节。
+                            copy.joints = JointCopy::Joining(AsyncComputeTaskPool::get_or_init(TaskPool::new)
+                                .spawn(async move { join_joints(length, chunks) }));
+                        }
+                    }
+                    if let JointCopy::Joining(task) = &mut copy.joints
+                        && let Some(joints) = check_ready(task) {
+                        copy.joints = JointCopy::Ready(joints?);
+                    }
                 }
                 (None, None) => {}
                 _ => return Err("原图元的蒙皮绑定在准备期间发生变化".into()),
@@ -69,7 +104,7 @@ impl PrimitiveCopy {
         if entity.get_ref::<MeshMorphWeights>().as_ref().map(DetectChanges::last_changed) != self.morph_tick {
             return Err("原图元的形态绑定在准备期间发生变化".into());
         }
-        Ok(self.skin.as_ref().is_none_or(|skin| skin.joints.len() == skin.length))
+        Ok(self.skin.as_ref().is_none_or(|skin| matches!(&skin.joints, JointCopy::Ready(_))))
     }
 
     /// 只复制渲染所需的绑定；动画继续驱动原节点、骨骼和共享的形态权重。
@@ -84,11 +119,15 @@ impl PrimitiveCopy {
         let dynamic_bounds = source.contains::<DynamicSkinnedMeshBounds>();
         let no_shadow = source.contains::<bevy::light::NotShadowCaster>();
         let no_receive = source.contains::<bevy::light::NotShadowReceiver>();
+        let skin = self.skin.take().map(|skin| match skin.joints {
+            JointCopy::Ready(joints) => Ok((skin.inverse_bindposes, joints)),
+            _ => Err("蒙皮关节尚未完整准备".to_owned()),
+        }).transpose()?;
         let mut entity = world.spawn((Mesh3d(self.mesh), MeshMaterial3d(material), self.bounds, transform, visibility,
             CandidatePrimitive { group: parent }, CandidateSource { group: parent, original: self.source }, ChildOf(parent)));
         if let Some(layers) = layers { entity.insert(layers); }
-        if let Some(skin) = self.skin {
-            entity.insert(SkinnedMesh { inverse_bindposes: skin.inverse_bindposes, joints: skin.joints });
+        if let Some((inverse_bindposes, joints)) = skin {
+            entity.insert(SkinnedMesh { inverse_bindposes, joints });
             // 骨骼可继续动画，静止几何范围无法约束任意姿态。
             entity.insert(NoFrustumCulling);
         }
@@ -107,16 +146,24 @@ impl PrimitiveCopy {
         }
         Ok(entity)
     }
+
 }
 
 /// 与编码同在线程池运行，避免可见性系统首次看到候选时在主线程遍历所有顶点。
-pub(super) fn bounds_from_bytes(bytes: &[u8], node: usize) -> Result<Vec<Aabb>, String> {
+pub(super) fn bounds_from_bytes(bytes: &[u8], node: usize, cancel: Option<&AtomicBool>) -> Result<Vec<Aabb>, String> {
     let glb = feathrise_editor_animation_model::data::GlbStructure::from_bytes(bytes)?;
     (0..glb.primitive_count(node)?).map(|primitive| {
-        let (positions, _) = glb.primitive_geometry(node, primitive)?;
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) { return Err("网格候选已取消".into()); }
+        let (positions, _) = match cancel {
+            Some(cancel) => glb.primitive_geometry_cancellable(node, primitive, cancel)?,
+            None => glb.primitive_geometry(node, primitive)?,
+        };
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for position in positions {
+        for (index, position) in positions.into_iter().enumerate() {
+            if index % 4096 == 0 && cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+                return Err("网格候选已取消".into());
+            }
             if !position.is_finite() { return Err("候选顶点位置无效".into()); }
             min = min.min(position);
             max = max.max(position);
@@ -131,6 +178,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn impossible_joint_allocation_returns_a_recoverable_error() {
+        let error = join_joints(usize::MAX, LinkedList::new()).unwrap_err();
+        assert!(error.contains("无法为蒙皮关节准备内存"));
+    }
+
+    #[test]
     fn copies_skin_and_morph_in_bounded_slices_and_keeps_joint_identity() {
         let mut world = World::new();
         let parent = world.spawn_empty().id();
@@ -141,8 +194,8 @@ mod tests {
         let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
         let mut copy = PrimitiveCopy::new(&world, original, Handle::default(), bounds, true).unwrap();
         assert!(!copy.advance(&world, &mut 64).unwrap());
-        assert_eq!(copy.skin.as_ref().unwrap().joints.len(), 64);
-        while !copy.advance(&world, &mut 64).unwrap() {}
+        assert!(matches!(&copy.skin.as_ref().unwrap().joints, JointCopy::Gathering { copied: 64, .. }));
+        while !copy.advance(&world, &mut 64).unwrap() { std::thread::yield_now(); }
         let candidate = copy.spawn(&mut world, parent).unwrap();
         assert_eq!(world.get::<SkinnedMesh>(candidate).unwrap().joints, joints);
         assert_eq!(world.get::<ChildOf>(candidate).unwrap().parent(), parent);
@@ -150,6 +203,28 @@ mod tests {
         assert_eq!((source.group, source.original), (parent, original));
         assert!(world.get::<NoFrustumCulling>(candidate).is_some());
         assert!(matches!(world.get::<MeshMorphWeights>(candidate), Some(MeshMorphWeights::Reference(node)) if *node == parent));
+    }
+
+    #[test]
+    fn prepares_large_joint_arrays_with_bounded_main_thread_slices() {
+        let mut world = World::new();
+        let joint = world.spawn_empty().id();
+        let original = world.spawn((MeshMaterial3d::<StandardMaterial>::default(), Transform::IDENTITY,
+            Visibility::Inherited, SkinnedMesh { inverse_bindposes: Handle::default(),
+                joints: vec![joint; 16_385] })).id();
+        let parent = world.spawn_empty().id();
+        let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
+        let mut copy = PrimitiveCopy::new(&world, original, Handle::default(), bounds, true).unwrap();
+        let mut passes = 0;
+        while !copy.advance(&world, &mut 127).unwrap() {
+            passes += 1;
+            std::thread::yield_now();
+        }
+        assert!(passes >= 16_385 / 127, "每帧只能按预算捕获关节，不能整表分配或复制");
+        let candidate = copy.spawn(&mut world, parent).unwrap();
+        let joints = &world.get::<SkinnedMesh>(candidate).unwrap().joints;
+        assert_eq!(joints.len(), 16_385);
+        assert!(joints.iter().all(|entity| *entity == joint));
     }
 
     #[test]

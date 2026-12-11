@@ -22,8 +22,11 @@ use crate::{
 };
 use crate::ui::asset_preview::surface_projection::NodeSurfaceGroup;
 use crate::viewport::placement_selection::primitive_source_node;
-use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_animation_model::{data::{AnimationDocument, GlbStructure}, gizmo::{rotation_delta, snapped_rotation_delta}, types::EmbeddedNodeIndex};
+use bevy::{asset::AssetEvent, ecs::{change_detection::DetectChanges, message::Messages, system::SystemParam},
+    prelude::*, world_serialization::WorldAsset};
+use feathrise_editor_animation_model::{data::{AnimationDocument, GlbStructure}, gizmo::{rotation_delta, snapped_rotation_delta},
+    media::AssetPreviewContent, types::EmbeddedNodeIndex};
+use feathrise_scene_core::mesh_asset_versions::WorldAssetVersions;
 use feathrise_editor_core::EditorSnapSettings;
 use std::sync::Arc;
 
@@ -239,6 +242,9 @@ pub(crate) struct SourceNodeWorld<'w, 's> {
     morph: Option<Res<'w, morph_author::Tool>>,
     sidebar: Option<Res<'w, SceneEditorSidebarState>>,
     projection: Option<Res<'w, crate::ui::asset_preview::draft_projection::DraftProjection>>,
+    world_assets: Option<Res<'w, Assets<WorldAsset>>>,
+    world_versions: Option<Res<'w, WorldAssetVersions>>,
+    world_events: Option<Res<'w, Messages<AssetEvent<WorldAsset>>>>,
 }
 
 struct NodeSnapshot {
@@ -343,8 +349,13 @@ impl SourceNodeWorld<'_, '_> {
             if !busy { self.restore(&drag); return false; } // 失败或无变化只恢复仍被本笔持有的姿态。
         } else if self.preview.as_ref().is_some_and(|preview| preview.modeling_base_document(&current).is_some()) {
             return false; // 完整新根已显示，由它接管本笔预览。
-        } else if self.projection.as_ref().is_some_and(|projection| projection.failed_document(
-            &current, &binding.path, binding.tab, *root, binding.generation)) {
+        } else if self.preview.as_deref().zip(self.projection.as_deref())
+            .zip(self.world_assets.as_ref().zip(self.world_versions.as_deref()).zip(self.world_events.as_deref()))
+            .is_some_and(|((preview, projection), ((assets, versions), events))| {
+                matches!(&preview.content, AssetPreviewContent::Model { handle, .. }
+                    if projection.failed_document(&current, &binding.path, binding.tab, *root,
+                        binding.generation, handle, versions, events, assets.last_changed()))
+            }) {
             self.restore(&drag);
             return false;
         }

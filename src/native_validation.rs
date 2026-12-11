@@ -40,12 +40,15 @@ pub(crate) const CLOSE_SCENE_MANIFEST_PATH: &str = "scenes/M1-SAMPLE/scene.scene
 pub(crate) const SCENE_BEFORE_CLOSE_FILENAME: &str = "map-before-close.json";
 const SCENE_TREE_STARTUP: &str = "FEATHRISE_SCENE_TREE_STARTUP_VALIDATION";
 const SCENE_TREE_REOPEN: &str = "FEATHRISE_SCENE_TREE_REOPEN_VALIDATION";
+pub(crate) const SCENE_MESH_DENSE_SOURCE: &str = "FEATHRISE_SCENE_MESH_DENSE_SOURCE";
+#[cfg(windows)]
+const SCENE_MESH_RELOAD_VALIDATION: &str = "FEATHRISE_SCENE_MESH_RELOAD_VALIDATION";
 const SCENE_TREE_RECT_LIGHT: &str = "rect-light";
 pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "main-mesh") || is_scene_tree_glb_mode(mode))
+        .filter(|mode| matches!(mode.as_str(), "1" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense") || is_scene_tree_glb_mode(mode))
 }
 
 fn is_scene_tree_glb_mode(mode: &str) -> bool {
@@ -57,7 +60,7 @@ fn uses_scene_tree_fixture() -> bool {
 }
 
 pub(crate) fn expects_saved_scene_reopened() -> bool {
-    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "main-mesh"))
+    scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || matches!(mode.as_str(), "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh" | "mesh-single" | "main-mesh" | "mesh-dense"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -741,13 +744,16 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     if mode == "follow" {
         return run_scene_tree_follow(&root, work, target, control, steps);
     }
-    let original_mesh = if mode == "mesh" || mode == "main-mesh" {
+    let original_mesh = if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense") {
         let relative = if mode == "main-mesh" { fixture::MODEL_SURFACE_SOURCE } else { "scene/probe.glb" };
         Some(fs::read(root.join("assets").join(relative)).map_err(|error| error.to_string())?)
     } else { None };
     let output = work.join("editor-1");
     let (project, observed) = save_scene_tree(&root, target, &output, control, mode)?;
     if let Some(original) = original_mesh {
+        if mode == "mesh-dense" {
+            return scene_mesh::verify_dense(&root, work, target, control, steps, &observed, &original);
+        }
         return scene_mesh::verify(&root, work, target, control, steps, &observed, &original, mode);
     }
     let proof = &observed["author_save"];
@@ -1289,6 +1295,23 @@ fn run_scene_tree_glb(
         return Err(format!("首窗未将新 GLB 放到目标树行：{chosen}"));
     }
 
+    if std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1") {
+        let entry = &startup["source_glb_entry"];
+        if ["dirty_blocked", "opened_without_timeline", "closed_and_reopened"]
+            .into_iter().any(|key| entry[key] != true)
+            || entry["saved_sequence_before"].as_u64().zip(entry["saved_sequence_after"].as_u64())
+                .is_none_or(|(before, after)| after <= before)
+            || entry["open_screenshot"] != "scene-tree-source-glb-open.png"
+            || entry["reopen_screenshot"] != "scene-tree-source-glb-reopen.png"
+        {
+            return Err(format!("场景树源 GLB 入口缺少保存门、打开或重开回执：{entry}"));
+        }
+        let open = read_author_screenshot(&output.join("scene-tree-source-glb-open.png"))?;
+        let reopen = read_author_screenshot(&output.join("scene-tree-source-glb-reopen.png"))?;
+        steps.push(json!({"stage":"open_source_glb_from_saved_scene","passed":true,
+            "receipt":entry,"open_screenshot":open,"reopen_screenshot":reopen}));
+    }
+
     // 编辑器已退出，宿主独立读取正式 scene.glb 和源 GLB，不能用窗口草稿冒充落盘。
     let saved_bytes = fs::read(&scene_path).map_err(|error| error.to_string())?;
     let saved = feathrise_scene_content::read_scene_placements(&saved_bytes, fixture::MODEL_SURFACE_SOURCE)?;
@@ -1333,12 +1356,35 @@ fn run_scene_tree_glb(
     Ok(())
 }
 
+/// 只将明确开启的单图元热重载专项交给独占窗口，其他场景树验收不继承该开关。
+#[cfg(windows)]
+fn scene_mesh_reload_requested(mode: &str, requested: Option<&str>) -> bool {
+    mode == "mesh-single" && requested == Some("1")
+}
+
+#[cfg(windows)]
+fn configure_scene_mesh_reload(command: &mut Command, mode: &str, requested: Option<&str>) {
+    command.env_remove(SCENE_MESH_RELOAD_VALIDATION);
+    if scene_mesh_reload_requested(mode, requested) { command.env(SCENE_MESH_RELOAD_VALIDATION, "1"); }
+}
+
 #[cfg(windows)]
 fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildControl, mode: &str) -> Result<(project::Project, Value), String> {
     let mut command = author_window_command(root, target, output, true)?;
     command.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1")
         .env("FEATHRISE_SCENE_TREE_VALIDATION", "1")
         .env(SCENE_TREE_STARTUP, mode);
+    if mode == "mesh-dense" { configure_dense_mesh(&mut command, root, None)?; }
+    let reload = std::env::var(SCENE_MESH_RELOAD_VALIDATION).ok();
+    configure_scene_mesh_reload(&mut command, mode, reload.as_deref());
+    if matches!(mode, "mesh" | "mesh-single" | "main-mesh" | "mesh-dense")
+        && let Ok(seconds) = std::env::var("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS") {
+        command.env("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS", seconds);
+    }
+    // 首次打开入口会清除外层验收开关；只将本次显式选择的源文件专项传给独占作者窗口。
+    if std::env::var("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION").as_deref() == Ok("1") {
+        command.env("FEATHRISE_SCENE_TREE_OPEN_GLB_VALIDATION", "1");
+    }
     let (project, observed) = run_author_window(&command, control, root, output)?;
     let proof = &observed["author_save"];
     if observed["author_save_requested"] != true
@@ -1359,6 +1405,29 @@ fn reopen_tree(root: &Path, target: &Path, output: &Path, control: &BuildControl
     let mut command = author_window_command(root, target, output, true)?;
     command.env(SCENE_TREE_REOPEN, "1");
     if let Some(mode) = mode { command.env(SCENE_TREE_STARTUP, mode); }
+    run_author_window(&command, control, root, output).map(|(_, observed)| observed)
+}
+
+/// 密集网格只向窗口转发当前自有副本的尺寸和常数个取样位置，不传原始用户路径。
+#[cfg(windows)]
+fn configure_dense_mesh(command: &mut Command, root: &Path, samples: Option<&[usize]>) -> Result<(), String> {
+    command.env_remove(SCENE_MESH_DENSE_SOURCE);
+    let bytes = fs::read(root.join("assets/scene/probe.glb")).map_err(|error| error.to_string())?;
+    let (vertices, _) = scene_mesh::dense_metrics(&bytes)?;
+    command.env("FEATHRISE_SCENE_MESH_DENSE_COUNT", vertices.to_string());
+    command.env_remove("FEATHRISE_SCENE_MESH_DENSE_SAMPLES");
+    if let Some(samples) = samples {
+        command.env("FEATHRISE_SCENE_MESH_DENSE_SAMPLES", samples.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reopen_dense_tree(root: &Path, target: &Path, output: &Path, control: &BuildControl,
+    samples: &[usize]) -> Result<Value, String> {
+    let mut command = author_window_command(root, target, output, true)?;
+    command.env(SCENE_TREE_REOPEN, "1").env(SCENE_TREE_STARTUP, "mesh-dense");
+    configure_dense_mesh(&mut command, root, Some(samples))?;
     run_author_window(&command, control, root, output).map(|(_, observed)| observed)
 }
 
@@ -1911,6 +1980,26 @@ mod tests {
                 "catalog_hash_before":"old","catalog_hash_after":"new","original_text_field_used":true,
                 "original_save_button_used":true,"write_confirmed":true,"tab_closed":true}]
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scene_reload_flag_only_reaches_an_explicit_single_mesh_validation() {
+        for (mode, requested, expected) in [
+            ("mesh-single", Some("1"), Some("1")),
+            ("mesh-single", Some("0"), None),
+            ("mesh-single", None, None),
+            ("mesh", Some("1"), None),
+            ("main-mesh", Some("1"), None),
+            ("follow", Some("1"), None),
+        ] {
+            let mut command = Command::new("unused-validation-child");
+            configure_scene_mesh_reload(&mut command, mode, requested);
+            let value = command.get_envs().find(|(name, _)| *name == SCENE_MESH_RELOAD_VALIDATION)
+                .expect("开关必须显式设置或清除").1.and_then(|value| value.to_str());
+            assert_eq!(value, expected, "{mode} / {requested:?}");
+            assert_eq!(scene_mesh_reload_requested(mode, requested), expected.is_some());
+        }
     }
 
     #[test]

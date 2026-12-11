@@ -92,6 +92,7 @@ impl TreeItemBinding {
         self.asset_root.as_path() == asset_root
             && central_glb(media, tab) == Some(self.path.as_str())
             && media.expanded.as_ref().is_some_and(|entry| entry.id == self.tab)
+            && preview.selected_tab == Some(self.tab)
             && preview.selected_path.as_deref() == Some(self.path.as_str())
             && preview.external_preview.is_none()
             && preview.model.as_ref().is_some_and(|model| model.generation == self.generation)
@@ -391,13 +392,15 @@ pub(crate) fn owns_properties(
     central_glb(media, tab).is_some_and(|path| selected_asset == Some(path))
 }
 
-fn weight_pick(row: &data::Row) -> Option<super::weights::TreePick> {
+fn weight_pick(tree: &data::Tree, raw: usize) -> Option<super::weights::TreePick> {
     use super::weights::TreePick;
+    if !tree.is_scene_zero_row(raw) { return None; }
+    let row = tree.get(raw)?;
     match row.kind {
         data::Kind::Joint => Some(TreePick::Joint(row.index)),
-        data::Kind::Mesh(_) => Some(TreePick::Mesh(row.index)),
-        data::Kind::Primitive { mesh } => Some(TreePick::Mesh(mesh)),
-        data::Kind::Skin(_) => Some(TreePick::Skin(row.index)),
+        data::Kind::Mesh(_) => Some(TreePick::Mesh { node: tree.owner_node(raw)?, mesh: row.index, primitive: None }),
+        data::Kind::Primitive { mesh } => Some(TreePick::Mesh { node: tree.owner_node(raw)?, mesh, primitive: Some(row.index) }),
+        data::Kind::Skin(_) => Some(TreePick::Skin { node: tree.owner_node(raw)?, skin: row.index }),
         _ => None,
     }
 }
@@ -442,7 +445,7 @@ pub(super) fn weight_row_input(
     let Some(Ok(rows)) = state.result() else { return };
     for (slot, click) in &clicks {
         if click.is_clicked() && let Some((revision, index, _, _)) = slot.bound
-            && revision == state.revision && let Some(pick) = rows.get(index).and_then(weight_pick)
+            && revision == state.revision && let Some(pick) = weight_pick(rows, index)
         {
             picks.write(pick);
             break;
@@ -890,7 +893,7 @@ impl TreeView<'_> {
         let row = tree.get(raw)?;
         let weights_active = self.sidebar.as_ref().is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights);
         let selected = if weights_active {
-            weight_pick(row).is_some_and(|pick| self.weights.as_ref()
+            weight_pick(tree, raw).is_some_and(|pick| self.weights.as_ref()
                 .and_then(|weights| weights.selected_tree(state.last_central_glb))
                 .is_some_and(|selection| selection.contains(&pick)))
         } else if let Some(selection) = self.selection.as_ref().filter(|s| s.path.as_ref() == Some(&source.absolute)) {
@@ -1235,6 +1238,28 @@ mod focus_tests {
     use super::*;
 
     #[test]
+    fn weight_tree_picks_the_owning_scene_node_and_exact_primitive() {
+        use super::super::weights::TreePick;
+        let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
+        let tree = test_tree(vec![
+            row(data::Kind::Scene, 0, 0),
+            row(data::Kind::Node, 3, 1), row(data::Kind::Mesh(2), 0, 2),
+            row(data::Kind::Primitive { mesh: 0 }, 0, 3), row(data::Kind::Primitive { mesh: 0 }, 1, 3),
+            row(data::Kind::Skin(2), 0, 2),
+            row(data::Kind::Node, 5, 1), row(data::Kind::Mesh(2), 0, 2),
+            row(data::Kind::Primitive { mesh: 0 }, 0, 3), row(data::Kind::Skin(2), 1, 2),
+            row(data::Kind::Scene, 1, 0), row(data::Kind::Node, 5, 1), row(data::Kind::Mesh(2), 0, 2),
+        ]);
+        assert_eq!(weight_pick(&tree, 2), Some(TreePick::Mesh { node: 3, mesh: 0, primitive: None }));
+        assert_eq!(weight_pick(&tree, 4), Some(TreePick::Mesh { node: 3, mesh: 0, primitive: Some(1) }));
+        assert_eq!(weight_pick(&tree, 5), Some(TreePick::Skin { node: 3, skin: 0 }));
+        assert_eq!(weight_pick(&tree, 7), Some(TreePick::Mesh { node: 5, mesh: 0, primitive: None }));
+        assert_eq!(weight_pick(&tree, 8), Some(TreePick::Mesh { node: 5, mesh: 0, primitive: Some(0) }));
+        assert_eq!(weight_pick(&tree, 9), Some(TreePick::Skin { node: 5, skin: 1 }));
+        assert_eq!(weight_pick(&tree, 12), None, "未挂载的其他场景不能认领当前画布节点");
+    }
+
+    #[test]
     fn focus_target_rejects_stale_generation_and_maps_mesh_rows_to_their_node() {
         let source = Source::new(Path::new("project"), "model.glb", 3, None);
         let row = |kind, index, depth| data::Row { kind, index, name: String::new(), depth };
@@ -1416,7 +1441,7 @@ mod selection_tests {
             view: default(), image: default(), snapping: default(), framed: true, target: default(),
             audio_position: 0.0, restore_cursor: 0,
         }), ..default() };
-        let preview = AssetPreviewState { selected_path: Some(path.into()),
+        let preview = AssetPreviewState { selected_path: Some(path.into()), selected_tab: Some(4),
             model: Some(AssetPreviewModelSession::new(7, Handle::default())), ..default() };
         let mut animation = AnimationEditorState::default();
         animation.active = Some(root.join(path));
@@ -1509,8 +1534,8 @@ mod selection_tests {
         assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().selected_node, Some(0));
 
         app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Weights;
-        for (raw, pick) in [(2, super::super::weights::TreePick::Mesh(0)),
-            (3, super::super::weights::TreePick::Skin(0)), (4, super::super::weights::TreePick::Joint(1))] {
+        for (raw, pick) in [(2, super::super::weights::TreePick::Mesh { node: 0, mesh: 0, primitive: None }),
+            (3, super::super::weights::TreePick::Skin { node: 0, skin: 0 }), (4, super::super::weights::TreePick::Joint(1))] {
             click(&mut app, 5, raw);
             assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Weights);
             assert_eq!(app.world().resource::<Picks>().0.last(), Some(&pick));
@@ -1590,7 +1615,7 @@ mod selection_tests {
         assert_eq!(weight_joint(&mut app), None, "尚无角色绑定时保留选骨请求，不能把源节点 0 当作角色节点");
         let joint = app.world_mut().spawn(EmbeddedNodeIndex(1)).id();
         let mut binding = super::super::animation::WeightBinding {
-            identity: Some(BindingIdentity { source: motion, revision, request, model: path.into(), retarget: true, embedded_generation: None }),
+            identity: Some(BindingIdentity { source: motion, revision, request, model: path.into(), retarget: true, target: None, embedded_generation: None }),
             active: true, mapping: Some(SkeletonMapping { names: [("不同骨骼".into(), 0)].into_iter().collect(),
                 embedded_nodes: default(), retarget: None }), ..default()
         };

@@ -116,7 +116,6 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         Action::Edit => ("编辑权重", "Edit weights"),
         Action::Mode(Tool::Bone) => ("选骨骼", "Pick bone"),
         Action::Mode(Tool::Point) => ("选点", "Vertex"),
-        Action::Mode(Tool::Box) => ("框选", "Box"),
         Action::Mode(Tool::Set) => ("设定权重", "Set weight"),
         Action::Mode(Tool::Add) => ("增重", "Add"),
         Action::Mode(Tool::Subtract) => ("减重", "Subtract"),
@@ -181,17 +180,16 @@ pub(super) fn present(
         .filter(|session| target.matches(&session.key));
     let rail = sidebar.right == EditorRightSidebarTab::Weights
         && gate.open(&editor)
+        && state.pose_handoff.is_none()
         && session.is_some_and(|session| target.visible(session) && !session.stale && target.projection_ready(session)
             && !target.source_conflict(animation.as_deref(), session));
     let working = state.busy();
-    let motion = session.is_some_and(|session| session.asset_source().is_some()) && animation
-        .as_ref()
-        .is_some_and(|animation| animation.weight_motion_active());
+    let motion = session.is_some_and(|session| session.asset_motion_active(animation.as_deref()));
     let returning = session.is_some_and(|session| session.asset_source().is_some())
         && animation.as_ref().is_some_and(|animation| animation.weight_rest_active());
     let editable = rail && session.is_some_and(|session| !session.original) && !motion;
     let editing = rail && session.is_some_and(|session| session.tool != Tool::Bone);
-    let finish = state.pose_return.as_ref().is_some_and(|entry|
+    let finish = state.pose_handoff.is_none() && state.pose_return.as_ref().is_some_and(|entry|
         animation.as_deref().is_some_and(|animation| animation.can_return_to_pose(entry.bookmark.frame)));
     for (mut node, group, is_edit, host) in &mut roots {
         let visible = match group.map(|entry| entry.0) {
@@ -211,13 +209,14 @@ pub(super) fn present(
         let enabled = !working
             && match *action {
                 Action::Open => entry && gate.can_press(&editor),
-                Action::OpenScene => scene_entry && gate.can_press(&editor),
+                Action::OpenScene => scene_entry && state.awaiting_scene.is_none() && gate.can_press(&editor),
                 Action::OpenFromPose => frame_ready && gate.can_press(&editor),
                 Action::FinishPose => finish && gate.can_press(&editor),
                 Action::Discard => session.is_some(),
                 Action::Rest => session.is_some() && (motion || returning),
                 Action::Mode(Tool::Bone) | Action::Edit => rail,
-                Action::Mode(tool) => session.is_some() && (!motion || tool == Tool::Box),
+                Action::Mode(tool) => session.is_some_and(|session| !motion || tool == Tool::Point
+                    || tool.paint() && !session.original),
                 Action::Apply | Action::Assign | Action::Remove => {
                     editable
                         && session.is_some_and(|session| {
@@ -272,8 +271,8 @@ pub(super) fn present(
             Label::Button(Action::Rest) if motion && state.problem.is_some() => {
                 tr(locale, "继续修权", "Edit selection").into()
             }
-            Label::Button(Action::Mode(Tool::Box)) if motion => {
-                tr(locale, "框选问题帧", "Box on pose").into()
+            Label::Button(Action::Mode(Tool::Point)) if motion => {
+                tr(locale, "点选问题帧", "Pick on pose").into()
             }
             Label::Button(action) => caption(action, session, locale).to_owned(),
             Label::EntryNotice if pose_entry && state.notice.is_empty() && session.is_some_and(Session::dirty) => tr(
@@ -284,15 +283,25 @@ pub(super) fn present(
             Label::EntryNotice if (entry && session.is_none()) || scene_entry || pose_entry => state.notice.clone(),
             Label::EntryNotice => String::new(),
             Label::Notice if !state.notice.is_empty() => state.notice.clone(),
-            Label::Notice if motion && state.pose_return.is_some() && session.is_some_and(|s| s.tool == Tool::Box) => tr(
+            Label::Notice if session.and_then(|s| s.doc.source_fallback_reason()).is_some() => tr(
                 locale,
-                "在当前姿势框选顶点，松开后进入静置修权。",
-                "Drag around vertices on this pose. Release to edit their weights in the rest pose.",
+                "原作者关联已失效，当前按标准 GLB 中的实际节点编辑。",
+                "The authoring links are stale. Editing the actual nodes in the standard GLB.",
+            ).into(),
+            Label::Notice if motion && state.pose_return.is_some() && session.is_some_and(|s| s.tool == Tool::Point) => tr(
+                locale,
+                "点击当前姿势的顶点后进入静置；返回问题帧时可按住 Shift 增选。",
+                "Click a vertex to edit in the rest pose. Return to this pose and Shift-click to add vertices.",
+            ).into(),
+            Label::Notice if motion && session.is_some_and(|session| session.tool.paint()) => tr(
+                locale,
+                "画笔会暂停并编辑当前显示的动作帧。",
+                "The brush pauses and edits the currently displayed animation frame.",
             ).into(),
             Label::Notice if motion && editing => tr(
                 locale,
-                "选择「框选问题帧」后在画布框选，进入静置修权。",
-                "Choose Box on pose, then drag on the model to edit the selection.",
+                "选择「点选问题帧」后点击顶点，进入静置修权。",
+                "Choose Pick on pose, then click a vertex to edit its weights.",
             )
             .into(),
             Label::Notice => String::new(),

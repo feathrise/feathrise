@@ -1,0 +1,217 @@
+use super::*;
+use bevy::{asset::{AssetApp, AssetEventSystems}, world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldSerializationPlugin}};
+use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, SourceGlbOperation, SourceGlbTarget,
+    SourceNodeAddress, SourcePrimitivePositionEdit}},
+    ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},
+    viewport::placement_move::interaction_tests as fixture};
+use feathrise_editor_animation_model::data::GlbStructure;
+use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+use serde_json::json;
+
+#[test]
+fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier() {
+    use bevy::asset::AssetEvent;
+    let (mut app, _, _) = fixture::app();
+    app.init_asset::<Mesh>().init_resource::<MeshAssetVersions>()
+        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
+        .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
+    let (source, unrelated) = {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        (meshes.add(Cuboid::default()), meshes.add(Cuboid::default()))
+    };
+    app.world_mut().resource_mut::<MeshAssetVersions>().watch(source.id());
+    app.update();
+    let source = {
+        let versions = app.world().resource::<MeshAssetVersions>();
+        SourceMesh { mesh: source.clone(), version: versions.pair(source.id(), source.id()).unwrap(), baseline_hash: "baseline".into() }
+    };
+    assert!(matches!(source_proof_current(app.world(), Some(&source)), Ok(true)));
+    assert!(!source_baseline_changed(Some(&source), "baseline"));
+    // 文件或外链先于 AssetEvent 换代时，原 Mesh 票据暂时仍相等，也必须重新比较。
+    assert!(source_baseline_changed(Some(&source), "saved-or-external-update"));
+    for _ in 0..257 { app.world_mut().write_message(AssetEvent::Modified { id: unrelated.id() }); }
+    app.update();
+    assert!(matches!(source_proof_current(app.world(), Some(&source)), Ok(false)));
+    app.update();
+    assert!(source_proof_current(app.world(), Some(&source)).is_err());
+    app.world_mut().resource_mut::<MeshAssetVersions>().unwatch(source.mesh.id());
+}
+
+#[test]
+fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
+    let (mut app, _, _) = fixture::app();
+    app.init_asset::<Mesh>().init_resource::<MeshAssetVersions>()
+        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
+        .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
+    let (source, baseline) = {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        (meshes.add(Cuboid::default()), meshes.add(Cuboid::default()))
+    };
+    {
+        let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+        versions.watch(source.id()); versions.watch(baseline.id());
+    }
+    app.update();
+    let mut previous = {
+        let versions = app.world().resource::<MeshAssetVersions>();
+        SourceMesh { mesh: source.clone(), version: versions.pair(source.id(), source.id()).unwrap(),
+            baseline_hash: "old-disk-and-external".into() }
+    };
+    let new_positions = vec![[2.0, 0.0, 0.0]; 24];
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&baseline).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, new_positions.clone());
+    app.update();
+    assert!(matches!(source_proof_current(app.world(), Some(&previous)), Ok(true)));
+    assert!(source_baseline_changed(Some(&previous), "new-disk-and-external"));
+    let comparison = |app: &App| {
+        let versions = app.world().resource::<MeshAssetVersions>().pair(source.id(), baseline.id()).unwrap();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        SourceComparison { mesh: baseline.clone(), expected: versions,
+            proof: MeshEquivalence::begin(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), versions, 16).unwrap() }
+    };
+    let mut different = comparison(&app);
+    loop {
+        match advance_source_comparison(app.world(), &source, &mut different, 64) {
+            Ok(None) => {},
+            Err(_) => break,
+            Ok(Some(_)) => panic!("内存旧来源与新磁盘基线不同时不能换代"),
+        }
+    }
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&source).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, new_positions.clone());
+    app.update();
+    assert!(source_proof_current(app.world(), Some(&previous)).is_err());
+    let mut interrupted = comparison(&app);
+    assert!(advance_source_comparison(app.world(), &source, &mut interrupted, 4).unwrap().is_none());
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&source).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[3.0, 0.0, 0.0]; 24]);
+    app.update();
+    assert!(advance_source_comparison(app.world(), &source, &mut interrupted, 64).is_err());
+    app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&source).unwrap()
+        .insert_attribute(Mesh::ATTRIBUTE_POSITION, new_positions);
+    app.update();
+    let mut complete = comparison(&app);
+    let current = loop {
+        if let Some(version) = advance_source_comparison(app.world(), &source, &mut complete, 64).unwrap() { break version; }
+    };
+    previous.version = current;
+    previous.baseline_hash = "new-disk-and-external".into();
+    assert!(matches!(source_proof_current(app.world(), Some(&previous)), Ok(true)));
+    assert!(!source_baseline_changed(Some(&previous), "new-disk-and-external"));
+    let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
+    versions.unwatch(source.id()); versions.unwatch(baseline.id());
+}
+
+/// 两个真实 World 实例同时换树时，草稿的重新发现意图必须存活，但旧节点及监听不能泄漏。
+#[test]
+fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
+    let placements = ["author", "native"].into_iter().map(|id| json!({
+        "id":id, "asset_target":{"kind":"cuboid", "size_mm":[1000,1000,1000],
+            "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+        "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+    })).collect::<Vec<_>>();
+    let scene: ScenePlacementsAsset = serde_json::from_value(json!({
+        "schema_version":SCENE_SCHEMA_VERSION, "scene_id":"SCENE-source-reload", "placements":placements
+    })).unwrap();
+    let bytes = write_scene_placements_glb(&scene, "source.glb", None).unwrap();
+    let mut document = GlbStructure::from_bytes(&bytes).unwrap();
+    document.set_node_extra(2, "feathrise_builtin", None).unwrap();
+    document.set_node_extra(2, "feathrise_builtin_mesh", None).unwrap();
+    let original = document.encode().unwrap();
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let relative = format!("feathrise-scene-reload-{}-{nonce}.glb", std::process::id());
+    let path = root.join(&relative);
+    struct TempFile(std::path::PathBuf);
+    impl Drop for TempFile { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    let _temp = TempFile(path.clone());
+    std::fs::write(&path, &original).unwrap();
+    let mesh_index = document.node(2).unwrap().mesh.unwrap();
+    let target = SourceGlbTarget { path: relative.clone(), world: Mat4::IDENTITY,
+        node: Some(SourceNodeAddress { scene: 0, index: 2, path: document.node_path_in_scene(0, 2).unwrap().into(),
+            mesh: Some(mesh_index as u32) }) };
+    let before = source_glbs::SourceGlbEdits::default();
+    let (mesh, primitives, hash) = source_glbs::read_mesh(&root, &target, &before).unwrap();
+    let (positions, indices) = &primitives[0];
+    let mut moved = positions.clone();
+    moved[0] += Vec3::Z;
+    let changes = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
+        expected_indices: indices.clone().into(), positions: moved.into(), local_linear: Mat3::IDENTITY,
+        affected: vec![0].into() }].into();
+    let (draft, _) = source_glbs::edit(&root, &before, target.clone(), SourceGlbOperation::MeshPositions {
+        expected_hash: hash, expected_mesh: mesh, edits: changes,
+    }).unwrap().unwrap();
+    // 确认后画面先到而输入仍是旧版，应等待当前作者版本，而不是撤销已确认画面。
+    assert!(!presented_history_rebuild(Some(&draft), &before, &draft));
+    assert!(!presented_history_rebuild(Some(&draft), &draft, &draft));
+    // 用户紧接着撤销到旧 entry 时，entry 没变但画面仍是新版本，必须重新投影。
+    assert!(presented_history_rebuild(Some(&draft), &before, &before));
+    let unrelated = source_glbs::SourceGlbEdits::default();
+    assert!(!presented_history_rebuild(Some(&draft), &before, &unrelated));
+
+    let (mut app, _, _) = fixture::app();
+    app.add_plugins(WorldSerializationPlugin).init_asset::<Mesh>()
+        .init_resource::<MeshAssetVersions>().init_resource::<DisplayedIndex>().init_resource::<AuthoringRetirement>()
+        .add_observer(remember_displayed).add_observer(forget_displayed)
+        .add_systems(Update, crate::authoring::poll_authoring_retirement)
+        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
+        .add_systems(PostUpdate, mesh_asset_versions::collect.after(AssetEventSystems));
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().source_glb_edits = draft.clone();
+    app.finish();
+    app.cleanup();
+    let source = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    let mut inner = World::new();
+    inner.spawn_empty();
+    let scene_asset = app.world_mut().resource_mut::<Assets<WorldAsset>>().add(WorldAsset::new(inner));
+    let roots = [app.world_mut().spawn(WorldAssetRoot(scene_asset.clone())).id(),
+        app.world_mut().spawn(WorldAssetRoot(scene_asset.clone())).id()];
+    app.world_mut().resource_mut::<MeshAssetVersions>().watch(source.id());
+    app.update();
+    let nodes = roots.map(|root| app.world().get::<Children>(root).unwrap()[0]);
+    let instances = roots.map(|root| **app.world().get::<WorldInstance>(root).unwrap());
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let scene_id = session.draft.as_ref().unwrap().scene_id.clone();
+    let revision = session.revision;
+    for (index, (&root, &node)) in roots.iter().zip(nodes.iter()).enumerate() {
+        let primitive = app.world_mut().spawn((Mesh3d(source.clone()), ChildOf(node))).id();
+        let entry = SceneNativeEntry { object: SceneObjectTarget { scene_id: scene_id.clone(), revision,
+            key: SceneObjectKey::Placement { index, id: format!("same-source-{index}"), mesh: None },
+            name: "网格".into(), hidden: false, locked: false, copyable: true },
+            source: target.clone(), edits: draft.clone(), hash: draft.version(&relative).unwrap().content_hash.clone(),
+            root, node: 2, entity: node, world: Mat4::IDENTITY };
+        if index != 0 { app.world_mut().resource_mut::<MeshAssetVersions>().watch(source.id()); }
+        let version = app.world().resource::<MeshAssetVersions>().pair(source.id(), source.id()).unwrap();
+        app.world_mut().entity_mut(node).insert(SceneDisplayedMesh { entry, primitive, mesh: source.clone(),
+            source_mesh: SourceMesh { mesh: source.clone(), version, baseline_hash: "baseline".into() },
+            source: DisplayedSource::Draft(draft.version(&relative).unwrap().clone()),
+            baseline_hash: "baseline".into(), saved: 0, primitives: 1 });
+    }
+    assert_eq!(app.world().resource::<DisplayedIndex>().groups[&(relative.clone(), 2)].owners.len(), 2);
+    // Added 事件会被 Bevy 短暂防抖；先让它收口，再实际改内容触发新的 Modified。
+    for _ in 0..6 { app.update(); }
+    app.world_mut().resource_mut::<Assets<WorldAsset>>().get_mut(&scene_asset).unwrap().world.spawn_empty();
+    // Bevy 自己撤销全部旧子树并在原实例 ID 下重新生成。
+    for _ in 0..10 { app.update(); }
+    assert!(nodes.iter().all(|node| app.world().get_entity(*node).is_err()));
+    assert_eq!(roots.map(|root| **app.world().get::<WorldInstance>(root).unwrap()), instances);
+    assert!(roots.iter().all(|root| app.world().get::<Children>(*root).is_some_and(|children| !children.is_empty())));
+    refresh_recovery_groups(app.world_mut());
+    let group = &app.world().resource::<DisplayedIndex>().groups[&(relative.clone(), 2)];
+    assert!(group.owners.is_empty() && broadcast_source_current(app.world(), group));
+    assert!(app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap()
+        .source_glb_edits.verify_current(&draft).is_ok());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(app.world().resource::<MeshAssetVersions>().pair(source.id(), source.id()).is_none());
+    // 会话真正关闭后分预算释放空组；不依赖后续再次移除节点。
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft = None;
+    refresh_recovery_groups(app.world_mut());
+    assert!(app.world().resource::<DisplayedIndex>().groups.is_empty());
+    let source_id = source.id();
+    drop(source);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while app.world().resource::<Assets<Mesh>>().contains(source_id) && std::time::Instant::now() < deadline {
+        app.update(); // 正式后台析构与 Bevy 资产回收都必须真正运行。
+        std::thread::yield_now();
+    }
+    assert!(!app.world().resource::<Assets<Mesh>>().contains(source_id), "退休后的最后一份来源强句柄必须释放");
+}

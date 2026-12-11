@@ -6,6 +6,11 @@ use std::sync::Arc;
 pub(super) struct MeshSelection(Arc<Vec<u64>>);
 
 impl MeshSelection {
+    /// 等待票据只需判断共享选区是否换代，不在交互帧逐位比较大选区。
+    pub(super) fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(super) fn single(index: usize) -> Self {
         let mut selection = Self::default();
         selection.insert(index);

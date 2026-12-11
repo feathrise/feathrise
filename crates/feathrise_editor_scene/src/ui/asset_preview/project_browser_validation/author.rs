@@ -810,6 +810,17 @@ pub(super) fn advance(
         }
         Stage::MeshClose => {
             let tab = run.author.tab.ok_or("缺少建模后标签身份")?;
+            let mesh = world.resource::<MeshEditState>();
+            let sample = json!({
+                "phase":"before_release", "click_pressed":run.click.map(|(_, pressed)| pressed),
+                "mesh_moving":mesh.moving(), "mesh_releasing":mesh.releasing_mouse(),
+                "motion":mesh.validation_motion_status(),
+                "mouse_guard_blocked":world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked(),
+                "status":world.resource::<crate::resources::SceneEditorState>().status,
+            });
+            let samples = run.steps.entry("standalone_glb_mesh_close_diagnostic").or_insert_with(|| json!([]));
+            if let Some(samples) = samples.as_array_mut().filter(|samples| samples.len() < 16)
+                && samples.last() != Some(&sample) { samples.push(sample); }
             if !click(world, run, window, |action: &super::AssetPreviewWorkspaceAction| {
                 *action == super::AssetPreviewWorkspaceAction::CloseTab(tab)
             }) { return Ok(None); }
@@ -824,6 +835,7 @@ pub(super) fn advance(
                 let mesh = world.resource::<MeshEditState>();
                 let editor = world.resource::<crate::resources::SceneEditorState>();
                 let sample = json!({
+                    "phase":"after_release",
                     "tab": run.author.tab,
                     "expanded": world.resource::<super::AssetPreviewWorkspace>().expanded.as_ref().map(|entry| entry.id),
                     "button": button.map(|entity| format!("{entity:?}")),
@@ -835,10 +847,12 @@ pub(super) fn advance(
                     "text_guard_blocked": world.get_resource::<crate::resources::EditorTextInputGuard>()
                         .is_some_and(|guard| guard.block_shortcuts),
                     "mesh_moving": mesh.moving(), "mesh_releasing": mesh.releasing_mouse(),
+                    "motion": mesh.validation_motion_status(),
                     "status": editor.status,
                 });
                 let samples = run.steps.entry("standalone_glb_mesh_close_diagnostic").or_insert_with(|| json!([]));
-                if let Some(samples) = samples.as_array_mut().filter(|samples| samples.len() < 8) { samples.push(sample); }
+                if let Some(samples) = samples.as_array_mut().filter(|samples| samples.len() < 16)
+                    && samples.last() != Some(&sample) { samples.push(sample); }
                 if run.stage_started.elapsed() > Duration::from_secs(1)
                     && !run.screenshots.contains_key("standalone-glb-mesh-close-wait.png")
                 { capture(world, run, "standalone-glb-mesh-close-wait.png")?; }

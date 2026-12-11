@@ -5,7 +5,7 @@ use feathrise_editor_glb_model::weights::VertexWeights;
 const WIDTH: usize = 4;
 
 pub(super) fn checked(
-    joints: [u16; WIDTH],
+    joints: [usize; WIDTH],
     weights: [f32; WIDTH],
     count: usize,
 ) -> Option<VertexWeights> {
@@ -14,7 +14,7 @@ pub(super) fn checked(
         let weight = weights[index];
         if !weight.is_finite()
             || weight < 0.0
-            || joints[index] as usize >= count
+            || joints[index] >= count
             || weight > 0.0
                 && (0..index).any(|old| weights[old] > 0.0 && joints[old] == joints[index])
         {
@@ -33,12 +33,12 @@ pub(super) fn checked(
 
 pub(super) fn edit(
     vertex: VertexWeights,
-    joint: u16,
+    joint: usize,
     requested: f32,
     locked: &[bool],
 ) -> VertexWeights {
     if !requested.is_finite()
-        || locked.get(joint as usize) != Some(&false)
+        || locked.get(joint) != Some(&false)
         || (requested - vertex.weight(joint)).abs() < 1e-6
     {
         return vertex;
@@ -55,7 +55,7 @@ pub(super) fn edit(
         if weight <= 0.0 || index == joint {
             continue;
         }
-        if locked.get(index as usize) == Some(&true) {
+        if locked.get(index) == Some(&true) {
             out.joints[keep] = index;
             out.weights[keep] = weight;
             keep += 1;
@@ -83,6 +83,7 @@ pub(super) fn edit(
         weight = available;
     }
     if weight > 0.0 {
+        // 作者身份保留完整索引；绘制和写出时再各自映射到局部关节槽。
         out.joints[keep] = joint;
         out.weights[keep] = weight;
         keep += 1;
@@ -154,5 +155,18 @@ mod tests {
             Some("mixamorig:rightforearm")
         );
         assert_eq!(opposite_name("thumb.R").as_deref(), Some("thumb.l"));
+    }
+
+    #[test]
+    fn author_influences_keep_indices_beyond_u16() {
+        let vertex = checked([0; 4], [1.0, 0.0, 0.0, 0.0], 65537).unwrap();
+        let locks = vec![false; 65537];
+        assert_eq!(edit(vertex, 65536, 0.0, &locks), vertex);
+        assert_eq!(edit(vertex, 65536, 0.5, &locks).weight(65536), 0.5);
+        let result = edit(vertex, 65535, 0.5, &locks);
+        assert_eq!(result.weight(65535), 0.5);
+        let mut locked = locks;
+        locked[65536] = true;
+        assert_eq!(edit(vertex, 65536, 0.5, &locked), vertex);
     }
 }

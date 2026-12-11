@@ -71,9 +71,9 @@ pub use crate::ui::asset_preview::documents::source_location_validation::{
 };
 pub use project_close::{
     ProjectAuthorAdapter, ProjectAuthorAdapters, ProjectAuthorDocument, ProjectAuthorSnapshot,
-    ProjectCloseSaveAdapters, ProjectCloseSnapshot, ProjectSavePlugin, ProjectSaveProgress, cancel_project_save,
+    ProjectCloseSaveAdapters, ProjectCloseSnapshot, ProjectSavePlugin, ProjectSaveProgress, ProjectUnsavedDocuments, cancel_project_save,
     cancel_project_close_exports, embedded_play_blocker, prepare_project_close_exports, project_close_snapshot,
-    project_save_progress, request_save_all,
+    project_save_progress, request_save_all, take_scene_source_close_failure,
 };
 pub use resources::{EmbeddedAuthorInput, StandaloneEditorMode};
 pub(crate) use resources::StandalonePlayRequest;

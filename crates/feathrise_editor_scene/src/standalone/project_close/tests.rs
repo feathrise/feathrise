@@ -6,6 +6,69 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[test]
+fn save_all_waits_for_inventory_and_includes_a_new_draft_before_its_cursor() {
+    use feathrise_editor_animation_model::{data::tests::test_document, resources::{AnimationEditorState, Session}};
+    let mut animation = AnimationEditorState::default();
+    let first = PathBuf::from("C:/fixture/assets/00-before.glb");
+    animation.sessions.insert(first.clone(), Session::new(test_document()));
+    for index in 0..33 {
+        let mut session = Session::new(test_document());
+        session.saved_cursor = None;
+        animation.sessions.insert(PathBuf::from(format!("C:/fixture/assets/{:02}.glb", index + 1)), session);
+    }
+    let mut app = App::new();
+    app.insert_resource(animation).add_plugins(ProjectSavePlugin);
+    app.update(); // 盘点已越过第一条路径，尚未列出所有草稿。
+    assert!(project_close_snapshot(app.world()).pending.is_some());
+    request_save_all(app.world_mut()).unwrap();
+    assert!(app.world().resource::<ProjectSaveState>().awaiting_animation_inventory);
+    cancel_project_save(app.world_mut());
+    assert_eq!(project_save_progress(app.world()), ProjectSaveProgress::Idle);
+    request_save_all(app.world_mut()).unwrap();
+    app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&first).unwrap().saved_cursor = None;
+    app.update();
+    assert_eq!(project_close_snapshot(app.world()).unsaved.len(), 34);
+    assert!(project_close_snapshot(app.world()).pending.is_some());
+    app.update();
+    app.update();
+    let snapshot = project_close_snapshot(app.world());
+    assert!(snapshot.pending.is_none());
+    assert_eq!(snapshot.unsaved.iter().count(), 34);
+    let queued = app.world().resource::<ProjectSaveState>().animation.as_ref().unwrap();
+    assert_eq!(queued.drafts.entries.first().map(|(path, _)| path), Some(&first));
+    assert_eq!(queued.drafts.entries.len(), 34);
+    cancel_project_save(app.world_mut());
+    assert!(app.world().resource::<AnimationEditorState>().sessions[&first].dirty());
+
+    {
+        let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = animation.sessions.get_mut(&first).unwrap();
+        session.saved_cursor = Some(session.cursor); // 撤销回干净后，以相同游标提交另一份文档。
+        session.document = std::sync::Arc::new(test_document());
+        session.saved_cursor = None;
+        animation.playing = true;
+    }
+    assert!(project_close_snapshot(app.world()).pending.is_some(), "旧关闭盘点不适用于新一笔草稿");
+    for frame in 0..3 {
+        app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&first).unwrap().position = frame as f32;
+        app.update();
+    }
+    let after = project_close_snapshot(app.world());
+    assert!(after.pending.is_none(), "仅播放推进不应饿死盘点");
+    assert!(!after.unsaved.same_animation(&snapshot.unsaved));
+}
+
+#[test]
+fn project_close_waits_for_the_confirmed_scene_source_transaction() {
+    let mut world = World::new();
+    world.init_resource::<EditorAuthoringSession>();
+    world.resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
+    assert!(project_close_snapshot(&world).pending.is_some());
+    world.resource_mut::<EditorAuthoringSession>().source_glb_busy = false;
+    assert!(project_close_snapshot(&world).pending.is_none());
+}
+
 /// 使用原原子写盘事务；只注入正式目录采用失败，不能靠直接填写调度器失败状态证明恢复。
 #[derive(Resource)]
 struct TextFileAuthor {

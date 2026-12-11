@@ -1,17 +1,18 @@
 //! 用与蒙皮权重相同的轮廓显示已发布的动作姿态，并复用轮廓完成选骨。
 
 use super::preview::{Pose, SkeletonFrame, SkeletonView};
-use bevy::{camera::visibility::RenderLayers, ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
+#[cfg(any(test, feature = "validation"))]
+use bevy::camera::visibility::RenderLayers;
 use feathrise_editor_animation_model::{
     gizmo::GizmoCamera,
     host::AnimationHost,
     media::{
         AssetPreviewCamera, AssetPreviewCanvas, AssetPreviewModelTarget, AssetPreviewState,
-        SceneEditorOwnedEntity,
     },
     skeleton::{
-        BONE_COLOR, DEPTH_BIAS, JOINT_COLOR, JointGlyph, LINE_WIDTH, PICK_PADDING_PX,
-        SELECTED_COLOR, SELECTED_LINE_WIDTH, fit_connected_joints, triangle_distance_squared,
+        BONE_COLOR, JOINT_COLOR, JointGlyph, PICK_PADDING_PX, SELECTED_COLOR, SkeletonBuffers,
+        fit_connected_joints, has_lines, triangle_distance_squared,
     },
 };
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ANIMATION_SKELETON_LAYERS;
@@ -20,26 +21,12 @@ use std::collections::VecDeque;
 // 沿用权重骨架一帧的关节量级；每关节至多两条闭合轮廓，上传约 77 KiB/批。
 const JOINTS_PER_BATCH: usize = 256;
 
-#[derive(Component)]
+#[derive(Component, Default)]
 struct AnimationSkeleton;
-
-struct LineBatch {
-    entity: Entity,
-    handle: Handle<GizmoAsset>,
-}
-
-#[derive(Default)]
-struct SkeletonBank {
-    batches: Vec<[Option<LineBatch>; 2]>,
-    retiring: bool,
-}
 
 #[derive(Default)]
 struct Display {
-    banks: [SkeletonBank; 2],
-    front: usize,
-    written: usize,
-    camera: Option<Entity>,
+    buffers: SkeletonBuffers,
     view: Option<SkeletonView>,
 }
 
@@ -91,36 +78,21 @@ impl SkeletonPresentation<'_, '_> {
 
     pub(super) fn needs_view(&self, view: SkeletonView) -> bool {
         self.display.view != Some(view)
-            || self.cameras.single().ok().map(|(entity, _, _)| entity) != self.display.camera
+            || self.cameras.single().ok().map(|(entity, _, _)| entity) != self.display.buffers.camera()
     }
 
     /// 清理不再显示的槽位，退出或频繁换源也只回收一批。
     pub(super) fn maintain(&mut self, commands: &mut Commands) {
-        if let Some(bank) = self
-            .display
-            .banks
-            .iter_mut()
-            .find(|bank| bank.retiring && !bank.batches.is_empty())
-        {
-            despawn_batch(commands, bank.batches.pop().unwrap());
-        }
+        self.display.buffers.maintain(commands);
     }
 
     pub(super) fn discard_candidate(&mut self) {
-        self.display.written = 0;
-        let back = 1 - self.display.front;
-        self.display.banks[back].retiring = true;
+        self.display.buffers.discard_candidate();
     }
 
     pub(super) fn clear(&mut self, commands: &mut Commands) {
         self.display.view = None;
-        if let Some(camera) = self.display.camera.take() {
-            set_camera_layer(commands, camera, None);
-        }
-        self.display.written = 0;
-        for bank in &mut self.display.banks {
-            bank.retiring = true;
-        }
+        self.display.buffers.clear(commands, SCENE_EDITOR_ANIMATION_SKELETON_LAYERS);
     }
 
     /// 每个 Update 只登记一批待上传的轮廓。相机仍使用旧层，直到隐藏层完整就绪。
@@ -128,56 +100,9 @@ impl SkeletonPresentation<'_, '_> {
         let Some(assets) = &mut self.assets else {
             return false;
         };
-        let display = &mut *self.display;
-        let back = 1 - display.front;
-        let bank = &mut display.banks[back];
-        bank.retiring = false;
-        if let Some(batch) = frame.batches.pop_front() {
-            let index = display.written;
-            if index == bank.batches.len() {
-                bank.batches.push([None, None]);
-            }
-            let layer = SCENE_EDITOR_ANIMATION_SKELETON_LAYERS[back];
-            for ((slot, lines), width) in bank.batches[index]
-                .iter_mut()
-                .zip(batch)
-                .zip([LINE_WIDTH, SELECTED_LINE_WIDTH])
-            {
-                if has_lines(&lines) {
-                    if let Some(batch) = slot.as_ref()
-                        && commands.get_entity(batch.entity).is_ok()
-                        && let Some(mut asset) = assets.get_mut(&batch.handle)
-                    {
-                        *asset = lines;
-                        continue;
-                    }
-                    if let Some(batch) = slot.take() {
-                        commands.entity(batch.entity).try_despawn();
-                    }
-                    let handle = assets.add(lines);
-                    let entity = commands
-                        .spawn((
-                            AnimationSkeleton,
-                            SceneEditorOwnedEntity,
-                            Gizmo {
-                                handle: handle.clone(),
-                                depth_bias: DEPTH_BIAS,
-                                line_config: GizmoLineConfig { width, ..default() },
-                            },
-                            RenderLayers::layer(layer),
-                        ))
-                        .id();
-                    *slot = Some(LineBatch { entity, handle });
-                } else if let Some(batch) = slot.take() {
-                    commands.entity(batch.entity).try_despawn();
-                }
-            }
-            display.written += 1;
-        } else if bank.batches.len() > display.written {
-            // 骨架缩短时先清掉旧尾块，再准许新层整体显示。
-            despawn_batch(commands, bank.batches.pop().unwrap());
-        }
-        frame.batches.is_empty() && bank.batches.len() == display.written
+        self.display.buffers.stage::<AnimationSkeleton>(
+            commands, assets, &mut frame.batches, SCENE_EDITOR_ANIMATION_SKELETON_LAYERS,
+        )
     }
 
     /// 只在最后一批准备完成后调用。保留另一层的槽位供下一帧复用。
@@ -186,47 +111,9 @@ impl SkeletonPresentation<'_, '_> {
             self.clear(commands);
             return;
         };
-        if let Some(previous) = self.display.camera.replace(camera)
-            && previous != camera
-        {
-            set_camera_layer(commands, previous, None);
-        }
-        self.display.front = 1 - self.display.front;
-        self.display.written = 0;
         self.display.view = Some(view);
-        set_camera_layer(
-            commands,
-            camera,
-            Some(SCENE_EDITOR_ANIMATION_SKELETON_LAYERS[self.display.front]),
-        );
+        self.display.buffers.publish(commands, camera, SCENE_EDITOR_ANIMATION_SKELETON_LAYERS);
     }
-}
-
-fn despawn_batch(commands: &mut Commands, batch: [Option<LineBatch>; 2]) {
-    for lines in batch.into_iter().flatten() {
-        commands.entity(lines.entity).try_despawn();
-    }
-}
-
-fn has_lines(asset: &GizmoAsset) -> bool {
-    !asset.buffer().buffer().strip_positions.is_empty()
-}
-
-fn set_camera_layer(commands: &mut Commands, camera: Entity, active: Option<usize>) {
-    commands.queue(move |world: &mut World| {
-        let Ok(mut camera) = world.get_entity_mut(camera) else {
-            return;
-        };
-        let original = camera.get::<RenderLayers>().cloned().unwrap_or_default();
-        let [front, back] = SCENE_EDITOR_ANIMATION_SKELETON_LAYERS;
-        let mut layers = original.clone().without(front).without(back);
-        if let Some(active) = active {
-            layers = layers.with(active);
-        }
-        if layers != original {
-            camera.insert(layers);
-        }
-    });
 }
 
 fn glyphs(pose: &Pose, view: SkeletonView) -> Vec<Option<JointGlyph>> {

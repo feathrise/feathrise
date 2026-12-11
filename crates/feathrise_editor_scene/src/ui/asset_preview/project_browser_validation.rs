@@ -3,6 +3,7 @@
 mod evidence;
 mod author;
 mod skin;
+mod skin_pick;
 
 use super::{
     AnimationEditorState, AssetPreviewState, AssetPreviewWorkspace,

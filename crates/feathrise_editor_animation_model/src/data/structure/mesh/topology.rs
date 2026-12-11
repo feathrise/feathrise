@@ -5,11 +5,11 @@ mod extrusion;
 mod bevel;
 mod foreign;
 
-use super::super::{GlbStructure, index_field, index_value, list, object_at, push};
-use super::{accessor::AttributeData, append_indices, position::same_positions};
+use super::super::{GlbStructure, index_field, index_value, list, object_at, publish_node_mesh, push};
+use super::{accessor::{AttributeData, check_cancel}, append_indices, position::same_positions};
 use bevy::prelude::Vec3;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::atomic::AtomicBool};
 
 #[cfg(test)]
 mod tests;
@@ -132,12 +132,7 @@ impl GlbStructure {
         if changed.is_empty() {
             return Ok(false);
         }
-        let shared = list(&self.json, "nodes")?
-            .iter()
-            .filter(|node| node["mesh"].as_u64() == Some(mesh_index as u64))
-            .take(2)
-            .count()
-            == 2;
+        let shared = self.mesh_is_shared(mesh_index)?;
         let mut mesh = original_mesh.clone();
         let mut draft = self.json.clone();
         let mut output = self.append_output()?;
@@ -252,12 +247,12 @@ impl GlbStructure {
                         for (name, accessor) in foreign.target_accessors(primitives, target_index)? {
                             names.entry(name).or_insert(accessor);
                         }
-                        if names.contains_key("POSITION") {
-                            // 原顶点缺失方向目标时补零；新面则按变形后的几何重算方向。
-                            for name in ["NORMAL", "TANGENT"] {
-                                if let Some(accessor) = original.get(name) {
-                                    names.entry(name.into()).or_insert(index_value(accessor)?);
-                                }
+                    }
+                    if names.contains_key("POSITION") && (foreign.is_some() || extrusion.affects_morph("NORMAL")) {
+                        // 【需求设计】原顶点缺失方向目标时补零；倒角或挤出新面按目标几何重建方向。
+                        for name in ["NORMAL", "TANGENT"] {
+                            if let Some(accessor) = original.get(name) {
+                                names.entry(name.into()).or_insert(index_value(accessor)?);
                             }
                         }
                     }
@@ -332,13 +327,7 @@ impl GlbStructure {
             mesh["primitives"][edit.primitive]["indices"] = json!(index);
             mesh["primitives"][edit.primitive]["mode"] = json!(4);
         }
-        if shared {
-            let replacement = list(&draft, "meshes")?.len();
-            push(&mut draft, "meshes", mesh);
-            draft["nodes"][node]["mesh"] = json!(replacement);
-        } else {
-            draft["meshes"][mesh_index] = mesh;
-        }
+        publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
         self.adopt_output(draft, output)?;
         Ok(true)
     }
@@ -574,7 +563,7 @@ impl GlbStructure {
         )
     }
 
-    fn append_attribute(
+    pub(super) fn append_attribute(
         &self,
         draft: &mut Value,
         binary: &mut Vec<u8>,
@@ -586,6 +575,26 @@ impl GlbStructure {
         count: usize,
         bounds: bool,
     ) -> Result<usize, String> {
+        self.append_attribute_inner(draft, binary, source, bytes, component_type, normalized,
+            dimensions, count, bounds, None)
+    }
+
+    /// 分片后台事务复用同一写入流程，并在大型复制和包围盒计算中响应取消。
+    pub(super) fn append_attribute_cancellable(
+        &self, draft: &mut Value, binary: &mut Vec<u8>, source: usize, bytes: &[u8],
+        component_type: usize, normalized: bool, dimensions: usize, count: usize,
+        bounds: bool, cancel: &AtomicBool,
+    ) -> Result<usize, String> {
+        self.append_attribute_inner(draft, binary, source, bytes, component_type, normalized,
+            dimensions, count, bounds, Some(cancel))
+    }
+
+    fn append_attribute_inner(
+        &self, draft: &mut Value, binary: &mut Vec<u8>, source: usize, bytes: &[u8],
+        component_type: usize, normalized: bool, dimensions: usize, count: usize,
+        bounds: bool, cancel: Option<&AtomicBool>,
+    ) -> Result<usize, String> {
+        check_cancel(cancel)?;
         let original = object_at(&self.json, "accessors", source)?;
         if original
             .get("extensions")
@@ -603,20 +612,48 @@ impl GlbStructure {
         };
         let padding = (4 - binary.len() % 4) % 4;
         let start = binary.len().checked_add(padding).ok_or("属性偏移溢出")?;
+        let data = AttributeData {
+            component_type, normalized: false, dimensions, count, bytes: Vec::new(),
+        };
+        let width = data.component_size() * dimensions;
+        if width.checked_mul(count) != Some(bytes.len()) {
+            return Err("顶点属性数据长度无效".into());
+        }
+        // 【功能设计】保留量化原分量时，也必须给小于四字节对齐的顶点行补齐步长。
+        let stride = width.next_multiple_of(4);
+        let size = stride.checked_mul(count).ok_or("属性长度溢出")?;
         start
-            .checked_add(bytes.len())
+            .checked_add(size)
             .and_then(|length| u32::try_from(length).ok())
             .ok_or("GLB 缓冲超过 4 GiB")?;
         binary
-            .try_reserve(padding + bytes.len())
+            .try_reserve(padding + size)
             .map_err(|_| "无法分配 GLB 属性缓冲")?;
         binary.resize(start, 0);
-        binary.extend_from_slice(bytes);
+        if stride == width {
+            for block in bytes.chunks(1024 * 1024) {
+                check_cancel(cancel)?;
+                binary.extend_from_slice(block);
+            }
+        } else {
+            while binary.len() < start + size {
+                check_cancel(cancel)?;
+                binary.resize(binary.len().saturating_add(1024 * 1024).min(start + size), 0);
+            }
+            for (slot, (destination, element)) in binary[start..].chunks_exact_mut(stride).zip(bytes.chunks_exact(width)).enumerate() {
+                if slot % 4096 == 0 { check_cancel(cancel)?; }
+                destination[..width].copy_from_slice(element);
+            }
+        }
         let view = list(draft, "bufferViews")?.len();
+        let mut view_definition = json!({"buffer":0,"byteOffset":start,"byteLength":size,"target":34962});
+        if stride != width {
+            view_definition["byteStride"] = json!(stride);
+        }
         push(
             draft,
             "bufferViews",
-            json!({"buffer":0,"byteOffset":start,"byteLength":bytes.len(),"target":34962}),
+            view_definition,
         );
         let mut accessor =
             json!({"bufferView":view,"componentType":component_type,"count":count,"type":layout});
@@ -629,17 +666,10 @@ impl GlbStructure {
             }
         }
         if bounds {
-            let data = AttributeData {
-                component_type,
-                normalized,
-                dimensions,
-                count,
-                bytes: Vec::new(),
-            };
-            let width = data.component_size() * dimensions;
             let mut min = vec![f64::INFINITY; dimensions];
             let mut max = vec![f64::NEG_INFINITY; dimensions];
-            for element in bytes.chunks_exact(width) {
+            for (slot, element) in bytes.chunks_exact(width).enumerate() {
+                if slot % 4096 == 0 { check_cancel(cancel)?; }
                 for component in 0..dimensions {
                     let value = data.component(element, component)?;
                     min[component] = min[component].min(value);
@@ -650,6 +680,7 @@ impl GlbStructure {
             accessor["max"] = json!(max);
         }
         let index = list(draft, "accessors")?.len();
+        check_cancel(cancel)?;
         push(draft, "accessors", accessor);
         Ok(index)
     }

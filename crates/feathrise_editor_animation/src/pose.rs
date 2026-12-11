@@ -620,12 +620,13 @@ mod tests {
         let mut binding = BindingState {
             active: true,
             identity: Some(BindingIdentity {
-                source, revision, request, model: "rig.glb".into(), retarget: true, embedded_generation: None,
+                source, revision, request, model: "rig.glb".into(), retarget: true, target: None, embedded_generation: None,
             }),
             mapping: Some(SkeletonMapping {
                 names: default(), embedded_nodes: default(),
                 retarget: Some(Arc::new(RigRetarget {
                     corrections, clips: vec![true],
+                    target: None,
                     bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
                 })),
             }),

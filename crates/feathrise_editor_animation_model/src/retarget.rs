@@ -1,7 +1,7 @@
 //! 已核对的动作重定向结果与运行时采样输入。
 
 use bevy::prelude::*;
-use crate::media::AssetPreviewModelBounds;
+use crate::{data::Node, media::AssetPreviewModelBounds};
 
 #[derive(Clone, Copy)]
 pub struct JointCorrection {
@@ -14,6 +14,14 @@ pub struct RigRetarget {
     pub corrections: Vec<Option<JointCorrection>>,
     pub clips: Vec<bool>,
     pub bounds: AssetPreviewModelBounds,
+    /// 目标文件的静置层级与索引对应由绑定任务冻结；源、目标节点顺序可以不同。
+    pub target: Option<RetargetTarget>,
+}
+
+pub struct RetargetTarget {
+    pub nodes: Vec<Node>,
+    pub rest: Vec<Transform>,
+    pub source_to_target: Vec<Option<usize>>,
 }
 
 impl RigRetarget {

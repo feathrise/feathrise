@@ -1,7 +1,7 @@
 //! 自有沈照雪夹具的真窗口验收，走原按钮和鼠标手势，核对落盘、动作与多图元热力图。
 
 use feathrise_editor_animation::animation_overlay_submitted;
-use feathrise_editor_glb_model::weights::{Tool, VertexWeights};
+use feathrise_editor_glb_model::weights::{SurfaceInfo, Tool, VertexWeights};
 use super::super::{
     AssetPreviewNavigation, AssetPreviewState, AssetPreviewWorkspace, DocumentState, OpenAssetPreview,
     animation::{AnimationEditorState, rig_animation_probe},
@@ -37,7 +37,7 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     ui::{InteractionDisabled, UiGlobalTransform},
-    window::{CursorMoved, PrimaryWindow, WindowEvent},
+    window::{PrimaryWindow, WindowEvent},
 };
 use feathrise_editor_ui::{EditorButtonClick, NumericInputDisabled, NumericInputValue};
 use serde_json::{Value, json};
@@ -49,9 +49,88 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod tree;
+pub(super) mod tree;
+mod large_skeleton;
+mod pose_target;
+mod shared_fixture;
+mod shared_window;
+#[cfg(test)]
+mod transaction_tests;
+pub(crate) use pose_target::PoseTarget;
+
+/// 写出可重排局部槽或复制共享网格；按实际节点和非零关节身份核对保存结果。
+pub(super) fn saved_weights_match(document: &gltf::Gltf, surface: &SurfaceInfo, expected: &[VertexWeights]) -> Result<bool, String> {
+    let node = document.nodes().nth(surface.node).ok_or("保存模型缺少来源节点")?;
+    let saved_nodes: Vec<_> = node.skin().ok_or("保存节点缺少蒙皮")?.joints().map(|joint| joint.index()).collect();
+    let primitive = node.mesh().and_then(|mesh| mesh.primitives().nth(surface.primitive)).ok_or("保存节点缺少目标图元")?;
+    let reader = primitive.reader(|_| document.blob.as_deref());
+    let joints = reader.read_joints(0).ok_or("保存模型缺少 JOINTS_0")?.into_u16();
+    let weights = reader.read_weights(0).ok_or("保存模型缺少 WEIGHTS_0")?.into_f32();
+    if joints.len() != expected.len() || weights.len() != expected.len() { return Ok(false); }
+    Ok(joints.zip(weights).zip(expected).all(|((joints, weights), expected)| {
+        weights == expected.weights && (0..4).all(|slot| {
+            if weights[slot] == 0. { return true; }
+            saved_nodes.get(usize::from(joints[slot])).zip(surface.skin.joints.get(expected.joints[slot]))
+                .is_some_and(|(&saved, original)| saved == original.node)
+        })
+    }))
+}
 
 impl WeightEditor {
+    /// 只记录本轮真实模型、书签和显示姿态，定位换代时哪一项身份失效。
+    pub(crate) fn pose_repair_diagnostic(&self, world: &World, time: f32) -> Value {
+        use super::super::animation::{AnimationPreviewRuntime, WeightBinding};
+        let animation = world.resource::<AnimationEditorState>();
+        let runtime = world.resource::<AnimationPreviewRuntime>();
+        let binding = world.resource::<WeightBinding>();
+        let preview = world.resource::<AssetPreviewState>();
+        let target_matches = self.session.as_ref().is_some_and(|session| {
+            world.get_resource::<AssetPreviewWorkspace>().zip(world.get_resource::<VegetationPresetEditorState>())
+                .zip(world.get_resource::<DocumentState>()).is_some_and(|((media, workspace), documents)|
+                    super::systems::matches_key(&session.key, media, workspace, documents))
+        });
+        let session = self.session.as_ref().map(|session| {
+            let asset = session.asset_source().map(|(source, owner)| {
+                let model = animation.sessions.get(&session.key.root.join(&session.key.path));
+                let shown = preview.displayed_model_document(source);
+                let model_shown = model.and_then(|model| preview.displayed_model_document(&model.document));
+                json!({"document":format!("{:p}", Arc::as_ptr(source)), "owner":format!("{owner:?}"),
+                    "model_document":model.map(|model| format!("{:p}", Arc::as_ptr(&model.document))),
+                    "same_document":model.is_some_and(|model| Arc::ptr_eq(source, &model.document)),
+                    "source_conflict":super::systems::source_conflict(Some(animation), session),
+                    "shown_source":shown.map(|shown| format!("{:?}/{}", shown.root, shown.generation)),
+                    "shown_model":model_shown.map(|shown| format!("{:?}/{}", shown.root, shown.generation))})
+            });
+            json!({"key":format!("{:?}", session.key), "stale":session.stale, "asset":asset})
+        });
+        let pose = runtime.published_pose.as_ref().map(|pose| json!({
+            "identity":format!("{:p}", Arc::as_ptr(pose)), "document":format!("{:p}", pose.document.as_ptr()),
+            "clip":pose.clip, "time":pose.time,
+            "matches_current":animation.current().is_some_and(|session| pose.matches_session(session))}));
+        let entry = self.pose_return.as_ref().map(|entry| json!({
+            "frame":format!("{:?}", entry.bookmark.frame), "current_frame":format!("{:?}", animation.weight_frame(entry.bookmark.frame.time)),
+            "matches_frame":animation.matches_weight_frame(entry.bookmark.frame),
+            "can_return":animation.can_return_to_pose(entry.bookmark.frame),
+            "source_node":entry.source_node, "model_node":entry.model_node}));
+        json!({"return":entry, "problem":self.problem.map(|problem| format!("{:?}", problem.frame)),
+            "weight_rest":format!("{:?}", animation.weight_rest), "rest_active":animation.weight_rest_active(),
+            "current_frame":format!("{:?}", animation.weight_frame(time)), "source":animation.source(),
+            "source_revision":animation.source_revision(), "binding_request":animation.model_binding_revision,
+            "binding_revision":binding.revision, "binding_ready":binding.ready(), "binding_active":binding.active,
+            "binding_identity":binding.identity.as_ref().map(|id| json!({"source":id.source, "revision":id.revision,
+                "request":id.request, "model":id.model, "embedded_generation":id.embedded_generation})),
+            "published_binding":runtime.binding_revision, "published_root":format!("{:?}", runtime.in_place_hidden_scene),
+            "frame_root":self.session.as_ref().and_then(|session| runtime.weight_frame_root(binding, &session.key.path))
+                .map(|root| format!("{root:?}")),
+            "published_pose":pose, "published_time":runtime.published_weight_time(animation),
+            "can_edit_selected":animation.can_edit_selected(), "playing":animation.playing,
+            "visible":animation.visible, "embedded_motion":animation.embedded_motion,
+            "cursor":animation.current().map(|current| current.cursor),
+            "source_changed":animation.current().map(|current| current.source_changed),
+            "target_matches":target_matches, "session":session, "commit":self.commit.is_some(), "work":self.work.is_some(),
+            "notice":self.notice})
+    }
+
     /// 只在当前已显示的动作容器核对其 Mesh3d 实际使用的草稿网格。
     pub(crate) fn pose_repair_drawn(&self, world: &World) -> bool {
         use super::super::animation::{AnimationPreviewRuntime, WeightBinding};
@@ -72,6 +151,12 @@ impl WeightEditor {
                 && draft.weights[vertex].weight(session.joint) == 1.0
         }).count();
         Some((surface.skin.joints[usize::from(session.joint)].node, draft.selection.len(), assigned))
+    }
+
+    /// 验收只读业务系统实际提交的单点选择，不通过验收状态制造选区。
+    pub(crate) fn pose_repair_selected_vertex(&self) -> Option<u32> {
+        let session = self.session.as_ref().filter(|session| !session.stale && !self.busy())?;
+        match session.drafts[session.surface].selection.as_ref() { [vertex] => Some(*vertex), _ => None }
     }
 }
 
@@ -112,10 +197,9 @@ enum Phase {
     LockImage,
     UnlockBone,
     LockCleared,
-    BoxTool,
+    PointTool,
     Aim,
     Press,
-    Extend,
     Release,
     Set,
     ApplyValue,
@@ -184,6 +268,12 @@ pub(in crate::ui::asset_preview) fn install(
     root: PathBuf,
     assets: PathBuf,
 ) -> Result<(), String> {
+    if std::env::var_os("FEATHRISE_RIG_VALIDATION_SHARED_MESH").is_some() {
+        return shared_window::install(app, root, assets);
+    }
+    if std::env::var_os("FEATHRISE_RIG_VALIDATION_LARGE_SKELETON").is_some() {
+        return large_skeleton::install(app, root, assets);
+    }
     if std::env::var_os("FEATHRISE_RIG_VALIDATION_GLTF_TREE").is_some() {
         return tree::install(app, root, assets);
     }
@@ -434,14 +524,13 @@ fn header_feedback(world: &mut World, save: bool, undo: bool, redo: bool) -> boo
     })
 }
 
-fn joint_index(world: &World, name: &str) -> Option<u16> {
+fn joint_index(world: &World, name: &str) -> Option<usize> {
     let session = world.resource::<WeightEditor>().session.as_ref()?;
     session.doc.surface(session.surface)
         .skin
         .joints
         .iter()
         .position(|joint| joint.name.rsplit(':').next() == Some(name))
-        .map(|index| index as u16)
 }
 
 fn rig(world: &mut World, run: &mut Run, action: RigAction) -> bool {
@@ -485,18 +574,8 @@ pub(super) fn move_physical_cursor(
     window: Entity,
     physical: DVec2,
 ) -> Option<()> {
-    let logical = {
-        let mut window = world.get_mut::<Window>(window)?;
-        window.set_physical_cursor_position(Some(physical));
-        physical.as_vec2() / window.scale_factor()
-    };
-    let event = CursorMoved {
-        window,
-        position: logical,
-        delta: None,
-    };
-    world.write_message(WindowEvent::CursorMoved(event.clone()));
-    world.write_message(event);
+    world.get::<Window>(window)?;
+    super::super::rigging_validation::move_cursor(world, window, physical);
     Some(())
 }
 
@@ -978,7 +1057,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 if !button(world, run, Action::Edit) {
                     return Ok(None);
                 }
-                Phase::BoxTool
+                Phase::PointTool
             }
         }
         Phase::MultiSurfaceImage if run.root.join(MULTI_SURFACE_IMAGE).is_file() => {
@@ -1031,35 +1110,34 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             run.bone_picks = 1;
             Phase::BoneAim
         }
-        Phase::BoxTool
-            if world.resource::<WeightEditor>().session.as_ref()
-                .is_some_and(|session| session.show_skeleton)
-                && super::skeleton::submitted(world)
-                && button(world, run, Action::Mode(Tool::Box)) =>
-        {
-            Phase::Aim
+        Phase::PointTool => {
+            if world.resource::<AnimationEditorState>().weight_motion_active() {
+                button(world, run, Action::Rest);
+                return Ok(None);
+            }
+            if world.resource::<WeightEditor>().session.as_ref().is_some_and(|session| session.show_skeleton)
+                && super::skeleton::submitted(world) && button(world, run, Action::Mode(Tool::Point)) {
+                Phase::Aim
+            } else { phase }
         }
         Phase::Aim => {
             let Some(cursor) = visible_point(world) else {
                 return Ok(None);
             };
             run.cursor = cursor;
-            move_cursor(world, window, cursor - Vec2::splat(0.035));
+            move_cursor(world, window, cursor);
             Phase::Press
         }
         Phase::Press => {
-            move_cursor(world, window, run.cursor - Vec2::splat(0.035));
+            move_cursor(world, window, run.cursor);
             press(world, window, ButtonState::Pressed);
-            Phase::Extend
-        }
-        Phase::Extend => {
-            move_cursor(world, window, run.cursor + Vec2::splat(0.035));
-            if world.resource::<WeightEditor>().stroke.is_none() {
-                return Err("框选未捕获真实视口手势".into());
-            }
             Phase::Release
         }
         Phase::Release => {
+            if world.resource::<WeightEditor>().stroke.is_none() {
+                return Err("点选未捕获真实视口手势".into());
+            }
+            move_cursor(world, window, run.cursor);
             press(world, window, ButtonState::Released);
             Phase::Set
         }
@@ -1104,7 +1182,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 .enumerate()
                 .any(|(index, (a, b))| a != b && selected.binary_search(&(index as u32)).is_err())
             {
-                return Err("数值调权越过框选范围".into());
+                return Err("数值调权改变了未选中的顶点".into());
             }
             if !header_feedback(world, true, true, false)
                 || !header(world, run, EditorAction::Undo)
@@ -1423,25 +1501,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 .as_ref()
                 .ok_or("缺少已保存草稿")?;
             for (surface, draft) in session.doc.surfaces().zip(&session.drafts) {
-                let primitive = output_doc
-                    .meshes()
-                    .nth(surface.mesh)
-                    .and_then(|mesh| mesh.primitives().nth(surface.primitive))
-                    .ok_or("保存模型缺少目标图元")?;
-                let reader = primitive.reader(|_| output_doc.blob.as_deref());
-                let joints = reader.read_joints(0).ok_or("保存模型缺少 JOINTS_0")?.into_u16();
-                let weights = reader
-                    .read_weights(0)
-                    .ok_or("保存模型缺少 WEIGHTS_0")?
-                    .into_f32();
-                if joints.len() != draft.weights.len()
-                    || weights.len() != draft.weights.len()
-                    || joints.zip(weights).zip(draft.weights.iter()).any(
-                        |((joints, weights), expected)| {
-                            joints != expected.joints || weights != expected.weights
-                        },
-                    )
-                {
+                if !saved_weights_match(&output_doc, surface, &draft.weights)? {
                     return Err("保存模型权重与已保存的草稿不一致".into());
                 }
             }

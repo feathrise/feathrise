@@ -8,4 +8,5 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
+feathrise_editor_animation_model = { workspace = true } # 调权入口共享完整 GLB 结构与冻结外链。
 feathrise_editor_weights_model = { workspace = true }

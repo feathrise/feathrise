@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io::{Read, Seek},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
 };
 
 pub(super) mod presentation;
@@ -74,6 +74,8 @@ pub(crate) struct Index {
     ends: Vec<usize>,
     parents: Vec<usize>,
     node_rows: Vec<usize>,
+    // 同一目录的多个主场景视图共用地址令牌；仅后台建视图时访问，不在交互帧加锁。
+    node_identities: Mutex<HashMap<usize, Arc<()>>>,
     mesh_rows: HashMap<usize, usize>,
     scene_zero: Range<usize>,
     default_scene: usize,
@@ -143,7 +145,7 @@ impl Index {
         }
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
-        Ok(Self { rows, ends, parents, node_rows, mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
+        Ok(Self { rows, ends, parents, node_rows, node_identities: Mutex::new(HashMap::new()), mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
             long_names, scene_metadata_node: None, details: Default::default() })
     }
 
@@ -293,6 +295,13 @@ impl Index {
     }
     pub(crate) fn node_row(&self, node: usize) -> Option<usize> {
         self.node_rows.get(node).copied().filter(|&raw| raw != usize::MAX)
+    }
+
+    /// 先精确证明的旧令牌可由新目录继承；同一目录的所有视图始终得到同一个令牌。
+    pub(super) fn node_identity(&self, raw: usize, previous: Option<Arc<()>>) -> Option<Arc<()>> {
+        self.get(raw).filter(|row| matches!(row.kind, Kind::Node | Kind::Joint))?;
+        let mut identities = self.node_identities.lock().unwrap_or_else(|error| error.into_inner());
+        Some(identities.entry(raw).or_insert_with(|| previous.unwrap_or_else(|| Arc::new(()))).clone())
     }
     /// 磁盘与动画会话的片段数可能不同。按稳定资源号和原名复核，不能把旧行号交给新对象。
     pub(crate) fn reloaded_row(&self, previous: &Self, raw: Option<usize>, item: Option<ContentItem>) -> Option<usize> {

@@ -85,7 +85,7 @@ impl RootIdentity {
     }
 }
 
-/// 逐帧捕获同一场景和来源的活动实例；发布仍须由调用方核对活动门及完整画面票据。
+/// 只逐帧捕获所选实例；保存前其他同源实例继续使用磁盘画面。
 pub(super) struct InstanceBatch {
     scene: SceneId,
     path: String,
@@ -93,16 +93,18 @@ pub(super) struct InstanceBatch {
     primitive_count: usize,
     selected_root: Entity,
     selected_node: Entity,
-    selected_seen: bool,
     main: Option<MainContext>,
     root_revision: u64,
-    source_revision: u64,
-    cursor: usize,
     current: Option<CurrentRoot>,
-    captured: LinkedList<CapturedInstance>,
 }
 
 impl InstanceBatch {
+    /// 仅用于实窗超时诊断，不推进实例扫描或修改来源票据。
+    #[cfg(feature = "validation")]
+    pub fn validation_status(&self) -> String {
+        format!("目标图元 {}，扫描器已启动 {}", self.primitive_count, self.current.is_some())
+    }
+
     pub fn new(world: &World, index: &PlacementInstanceIndex, entry: &SceneNativeEntry,
         primitive_count: usize) -> Result<Self, String> {
         let path = entry.source.path.clone();
@@ -123,57 +125,44 @@ impl InstanceBatch {
         let (node, selected_root, selected_node) = (entry.node, entry.root, entry.entity);
         let root_revision = index.root_revision(selected_root).ok_or("所选场景实例未登记")?;
         let scene = entry.object.scene_id.clone();
-        let source_revision = index.source_revision(&scene, &path).ok_or("同源场景实例尚未登记")?;
-        Ok(Self { scene, path, node, primitive_count, selected_root, selected_node, selected_seen: false, main,
-            root_revision, source_revision, cursor: 0,
-            current: None, captured: LinkedList::new() })
+        Ok(Self { scene, path, node, primitive_count, selected_root, selected_node, main,
+            root_revision, current: None })
     }
 
     /// 一帧最多遍历给定数量的节点；等待 WorldInstance 就绪不伪造空实例证明。
     pub fn advance(&mut self, world: &mut World, budget: usize) -> Result<Option<LinkedList<CapturedInstance>>, String> {
-        let next_root = {
+        {
             let index = world.get_resource::<PlacementInstanceIndex>().ok_or("场景实例索引不可用")?;
             if index.root_revision(self.selected_root) != Some(self.root_revision) {
                 return Err("所选场景实例已换代".into());
             }
-            if index.source_revision(&self.scene, &self.path) != Some(self.source_revision) {
-                return Err("同源场景实例清单已变化".into());
-            }
-            index.source_root(&self.scene, &self.path, self.cursor)
-        };
+        }
         if let Some(current) = &mut self.current {
             if !current.identity.matches(world, &self.path) {
                 return Err("场景实例来源或加载代次已改变".into());
             }
             if let Some(captured) = current.scanner.advance(world, budget)? {
-                if captured.root == self.selected_root {
-                    if captured.entity != self.selected_node { return Err("所选实例的源节点已变化".into()); }
-                    self.selected_seen = true;
+                if captured.root != self.selected_root || captured.entity != self.selected_node {
+                    return Err("所选实例的源节点已变化".into());
                 }
                 let current = self.current.take().expect("当前根仍被扫描器持有");
-                self.captured.push_back(CapturedInstance { root: current.identity, node: captured });
-                self.cursor += 1;
+                return Ok(Some(LinkedList::from([CapturedInstance { root: current.identity, node: captured }])));
             }
             return Ok(None);
         }
-        let Some(root) = next_root else {
-            if !self.selected_seen { return Err("所选场景实例不在同源根清单中".into()); }
-            return Ok(Some(std::mem::take(&mut self.captured)));
-        };
+        let root = self.selected_root;
         let placement = world.get::<ScenePlacementInstance>(root).ok_or("场景实例身份已失效")?;
-        if placement.asset_path() != self.path { return Err("场景实例来源已变化".into()); }
+        if placement.scene_id() != &self.scene || placement.asset_path() != self.path {
+            return Err("场景实例来源已变化".into());
+        }
         if !placement.is_active() {
-            if root == self.selected_root { return Err("所选场景实例不再活动".into()); }
-            self.cursor += 1; // 待采用或退休的同源根不属于当前活动清单。
-            return Ok(None);
+            return Err("所选场景实例不再活动".into());
         }
         let target = placement.asset_target();
         let (kind, scanner) = match &target {
             ScenePlacementAssetTarget::Scene { .. } => {
                 if self.main.as_ref().is_some_and(|main| main.source.scene != 0) {
-                    if root == self.selected_root { return Err("同源 Scene0 与主场景默认场景不同".into()); }
-                    self.cursor += 1;
-                    return Ok(None); // 同路径的 Scene0 不包含所选主场景的非零场景节点。
+                    return Err("所选 Scene0 与主场景默认场景不同".into());
                 }
                 let Some(asset) = world.get::<WorldAssetRoot>(root) else { return Ok(None); };
                 let Some(instance) = world.get::<WorldInstance>(root) else { return Ok(None); };
@@ -189,9 +178,7 @@ impl InstanceBatch {
                 };
                 let source = main.file.scene_node(placement.id()).ok_or("主场景摆放缺少唯一源节点")?;
                 if source.scene != main.source.scene || source.index != self.node {
-                    if root == self.selected_root { return Err("所选主场景源节点已变化".into()); }
-                    self.cursor += 1;
-                    return Ok(None); // 主场景同一路径的其他源节点不参与本次编辑。
+                    return Err("所选主场景源节点已变化".into());
                 }
                 if placement.scene_id() != &main.scene { return Err("同源直接图元属于其他场景".into()); }
                 if source.path != main.source.path || source.mesh != main.source.mesh || source.mesh != Some(*mesh) {
@@ -223,6 +210,39 @@ mod tests {
     use super::*;
     use crate::authoring::source_glbs::{self, SourceGlbOperation, SourceGlbTarget, SourcePrimitivePositionEdit};
     use crate::ui::gltf_browser::mounted::MountedFile;
+
+    #[test]
+    fn selected_instance_scan_ignores_other_same_source_roots() {
+        use crate::ui::placement_water::{register_placement_instance_root, unregister_placement_instance_root};
+        use feathrise_scene_content::{ScenePlacementHeightMode, ScenePlacementRecord};
+
+        let scene = SceneId::parse("MAP-selected-source").unwrap();
+        let record = |id: &str, asset_target| ScenePlacementRecord {
+            collision_layer: Default::default(), mesh_lod: None, terrain_binding: None,
+            editor: Default::default(), terrain_patch: None, id: id.to_owned(),
+            asset_path: "gltf/shared.glb".to_owned(), asset_target, building_preset_id: None,
+            courtyard: None, translation: [0.0; 3], height_mode: ScenePlacementHeightMode::FixedHeight,
+            terrain_offset: 0.0, yaw_degrees: 0.0, scale: [1.0; 3], water_surfaces: Vec::new(),
+        };
+        let mut app = App::new();
+        app.init_resource::<PlacementInstanceIndex>()
+            .add_observer(register_placement_instance_root)
+            .add_observer(unregister_placement_instance_root);
+        // 其他同源根故意不能认领；选中根等待自己的 World 加载，不应触碰其他实例。
+        let other = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("other",
+            ScenePlacementAssetTarget::Primitive { mesh: 0, primitive: 0, material: None, collision: false }))).id();
+        let selected = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("selected",
+            ScenePlacementAssetTarget::default()))).id();
+        let index = app.world().resource::<PlacementInstanceIndex>();
+        let mut scan = InstanceBatch { scene: scene.clone(), path: "gltf/shared.glb".into(), node: 0,
+            primitive_count: 1, selected_root: selected, selected_node: selected, main: None,
+            root_revision: index.root_revision(selected).unwrap(), current: None };
+        assert!(scan.advance(app.world_mut(), 1).unwrap().is_none());
+        app.world_mut().despawn(other);
+        assert!(scan.advance(app.world_mut(), 1).unwrap().is_none());
+        app.world_mut().despawn(selected);
+        assert!(scan.advance(app.world_mut(), 1).is_err(), "选中根失效必须撤销证明");
+    }
 
     fn triangle() -> Vec<u8> {
         let bin: Vec<_> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]

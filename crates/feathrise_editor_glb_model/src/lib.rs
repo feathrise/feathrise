@@ -3,6 +3,7 @@
 use std::{future::Future, pin::Pin};
 
 pub mod rigging;
+pub mod joint_palette;
 pub mod weights;
 
 /// 在原有后台工作槽中等待的结果，具体 Future 不参与场景库的编译。

@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub(crate) struct PlacementBatchState {
     pub(super) clipboard: Option<Arc<ClipboardData>>,
     pub(super) capture: Option<Capture>,
+    pub(super) file_check: feathrise_editor_animation_model::resources::AnimationDraftScan,
     pub(super) paste: Option<PasteSession>,
     pub(super) job: Option<BatchJob>,
     pub(super) waiting: Option<Box<PasteWork>>,

@@ -9,8 +9,10 @@ use super::{
     subdivide::{Subdivided, SubdivisionOptions, subdivide_work},
 };
 use crate::authoring::mesh_edit::{
-    geometry::{WorldMesh, native_world_mesh}, selection::MeshSelection, types::MeshElementKind,
+    geometry::{WorldMesh, native_world_mesh_morphed}, selection::MeshSelection, types::MeshElementKind,
 };
+#[cfg(test)]
+use crate::authoring::mesh_edit::geometry::native_world_mesh;
 use bevy::{math::{DMat4, DVec3}, prelude::*};
 use feathrise_editor_animation_model::data::{BevelCorner, PrimitiveVertexSource, VertexSource};
 use std::{collections::{HashMap, HashSet}, sync::Arc};
@@ -32,18 +34,19 @@ pub(in super::super) struct NativeSubdivision {
 pub(in super::super) fn subdivide_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     kind: MeshElementKind, selected: &MeshSelection, options: SubdivisionOptions,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<NativeSubdivision, String> {
-    let work = source_work(primitives, mesh)?;
+    let work = source_work(primitives, mesh, morph_offsets)?;
     let Subdivided { work, parent_faces, mut selected_vertices, original_vertices } =
         subdivide_work(work, kind, selected, options)?;
     for vertex in original_vertices..work.points.len() { selected_vertices.insert(vertex); }
-    finish_native(primitives, mesh, world, work, parent_faces, selected_vertices, kind)
+    finish_native(primitives, mesh, world, work, parent_faces, selected_vertices, kind, morph_offsets)
 }
 
 /// 切割平面先由世界空间转到来源局部空间；几何及每个原面角继续复用细分的写回适配。
 pub(in super::super) fn knife_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    origin_world: Vec3, normal_world: Vec3,
+    origin_world: Vec3, normal_world: Vec3, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<Option<NativeSubdivision>, String> {
     if !world.is_finite() || !origin_world.is_finite() || !normal_world.is_finite() {
         return Err("切割平面或节点变换无效".into());
@@ -53,11 +56,11 @@ pub(in super::super) fn knife_native(
     let origin = inverse.transform_point3(origin_world).as_dvec3();
     let normal = (Mat3::from_mat4(world).transpose() * normal_world).try_normalize()
         .ok_or("切割平面或节点变换无效")?.as_dvec3();
-    let Some((work, parent_faces)) = knife_work(source_work(primitives, mesh)?, origin, normal)? else {
+    let Some((work, parent_faces)) = knife_work(source_work(primitives, mesh, morph_offsets)?, origin, normal)? else {
         return Ok(None);
     };
     let mut result = finish_native(primitives, mesh, world, work, parent_faces,
-        MeshSelection::default(), MeshElementKind::Face)?;
+        MeshSelection::default(), MeshElementKind::Face, morph_offsets)?;
     result.selected = result.mesh.all(MeshElementKind::Face);
     Ok(Some(result))
 }
@@ -65,31 +68,31 @@ pub(in super::super) fn knife_native(
 /// 原生环切复用公共拓扑传播，结果按原三角映射图元属性和选区。
 pub(in super::super) fn loop_cut_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    kind: MeshElementKind, selected: &MeshSelection, factor: f32,
+    kind: MeshElementKind, selected: &MeshSelection, factor: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<Option<NativeSubdivision>, String> {
-    let Some((work, parents, selected)) = loop_cut_work(source_work(primitives, mesh)?, kind, selected, factor)? else {
+    let Some((work, parents, selected)) = loop_cut_work(source_work(primitives, mesh, morph_offsets)?, kind, selected, factor)? else {
         return Ok(None);
     };
-    finish_native(primitives, mesh, world, work, parents, selected, kind).map(Some)
+    finish_native(primitives, mesh, world, work, parents, selected, kind, morph_offsets).map(Some)
 }
 
 /// 内插宽度与场景一样按世界米制计算，结果转回原生局部浮点和逐角属性来源。
 pub(in super::super) fn inset_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
-    kind: MeshElementKind, selected: &MeshSelection, width: f32,
+    kind: MeshElementKind, selected: &MeshSelection, width: f32, morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<Option<NativeSubdivision>, String> {
     if !world.is_finite() { return Err("网格节点变换无效".into()); }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let inverse = transform.inverse();
     if !inverse.is_finite() { return Err("网格节点变换不可逆".into()); }
-    let mut work = source_work(primitives, mesh)?;
+    let mut work = source_work(primitives, mesh, morph_offsets)?;
     for point in &mut work.points { *point = transform.transform_point3(*point); }
     let Some((mut work, parent_faces)) = inset_work(work, kind, selected, f64::from(width))? else {
         return Ok(None);
     };
     for point in &mut work.points { *point = inverse.transform_point3(*point); }
     let mut result = finish_native(primitives, mesh, world, work, parent_faces,
-        MeshSelection::default(), MeshElementKind::Face)?;
+        MeshSelection::default(), MeshElementKind::Face, morph_offsets)?;
     result.selected = selected.clone();
     Ok(Some(result))
 }
@@ -98,13 +101,14 @@ pub(in super::super) fn inset_native(
 pub(in super::super) fn bevel_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     kind: MeshElementKind, selected: &MeshSelection, width: f32,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<Option<NativeSubdivision>, String> {
     let width = positive_amount(width, "倒角宽度")?;
     if width == 0.0 { return Ok(None); }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let inverse = transform.inverse();
     if !transform.is_finite() || !inverse.is_finite() { return Err("网格节点世界变换无效或不可逆".into()); }
-    let mut work = source_work(primitives, mesh)?;
+    let mut work = source_work(primitives, mesh, morph_offsets)?;
     let original_count = work.faces.len();
     // 平移不影响倒角的世界宽度；使用线性部分避免远离原点时丢失小模型精度。
     for point in &mut work.points { *point = transform.transform_vector3(*point); }
@@ -118,7 +122,9 @@ pub(in super::super) fn bevel_native(
     let mut parents = Vec::new();
     for (parent, face) in work.faces.iter().enumerate() {
         let original = sources.get(parent).ok_or("原面身份已变化")?;
-        let triangle = original.corners.map(|corner| primitives[original.primitive].0[corner].as_dvec3());
+        let morph = morph_offsets.and_then(|offsets| offsets[original.primitive].as_deref());
+        let triangle = original.corners.map(|corner|
+            (primitives[original.primitive].0[corner] + morph.map_or(Vec3::ZERO, |values| values[corner])).as_dvec3());
         for &vertex in face.iter().filter(|vertex| cap_vertices.contains(vertex)) {
             let weights = barycentric(work.points[vertex], triangle)?;
             let mut weights = original.corners.into_iter().zip(weights)
@@ -137,13 +143,21 @@ pub(in super::super) fn bevel_native(
         }
     }
     work.faces = triangles;
-    let (mut output, _) = topology_from_work(primitives, mesh, &work, &parents)?;
+    let (mut output, _, mut output_offsets) = topology_from_work(primitives, mesh, &work, &parents, morph_offsets)?;
     for cap in caps {
         let cap_triangles = triangulate_native(&cap, &work.points)?;
         let first = *cap_triangles.first().ok_or("倒角新面为空")?;
-        let frame = first.map(|vertex| work.points[vertex].as_vec3());
         let material = cap.iter().find_map(|vertex| boundary.get(vertex).and_then(|sources| sources.first()))
             .ok_or("倒角新面缺少材质来源")?.primitive;
+        // 【需求设计】倒角在静置画面计算，方向和 UV 的基础参考系仍来自原 POSITION。
+        let frame = first.map(|vertex| boundary_source(&boundary, vertex, material).and_then(|source|
+            boundary_coordinates(source, work.points[vertex], primitives, morph_offsets).map(|(base, _)| base)));
+        let [a, b, c] = frame;
+        let frame = [a?, b?, c?];
+        if morph_offsets.is_some() && (frame[1].as_dvec3() - frame[0].as_dvec3())
+            .cross(frame[2].as_dvec3() - frame[0].as_dvec3()).try_normalize().is_none() {
+            return Err("倒角的基础参考面退化，无法安全写回形态".into());
+        }
         let part = output.get_mut(material).ok_or("倒角材质图元已变化")?;
         for triangle in cap_triangles {
             let start = u32::try_from(part.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
@@ -151,9 +165,17 @@ pub(in super::super) fn bevel_native(
                 start.checked_add(2).ok_or("顶点索引超出 GLB 范围")?];
             for (corner, vertex) in triangle.into_iter().enumerate() {
                 let origins = boundary.get(&vertex).ok_or("倒角边界缺少原三角来源")?;
-                let source = origins.iter().find(|source| source.primitive == material).unwrap_or(&origins[0]);
+                let source = boundary_source(&boundary, vertex, material)?;
                 let alternatives = origins.iter().filter(|other| *other != source).cloned().collect();
-                part.positions.push(work.points[vertex].as_vec3());
+                let (position, offset) = boundary_coordinates(source, work.points[vertex], primitives, morph_offsets)?;
+                if let Some(offsets) = output_offsets.as_mut() {
+                    let values = offsets.get_mut(material).ok_or("倒角形态图元已变化")?;
+                    if values.is_none() && offset != Vec3::ZERO {
+                        *values = Some(vec![Vec3::ZERO; part.positions.len()]);
+                    }
+                    if let Some(values) = values { values.push(offset); }
+                }
+                part.positions.push(position);
                 part.vertices.push(VertexSource::Beveled(Box::new(BevelCorner {
                     source: source.clone(), alternatives, triangle: indices, corner: corner as u8, frame,
                 })));
@@ -162,9 +184,32 @@ pub(in super::super) fn bevel_native(
         }
     }
     let candidate = output.iter().map(|part| (part.positions.clone(), part.indices.clone())).collect::<Vec<_>>();
-    let mesh = Arc::new(native_world_mesh(&candidate, world)?);
+    let mesh = Arc::new(native_world_mesh_morphed(&candidate, output_offsets.as_deref(), world)?);
     let selected = mesh.all(MeshElementKind::Face);
     Ok(Some(NativeSubdivision { primitives: Arc::new(output), mesh, selected }))
+}
+
+fn boundary_source(boundary: &HashMap<usize, Vec<PrimitiveVertexSource>>, vertex: usize, material: usize)
+    -> Result<&PrimitiveVertexSource, String> {
+    let origins = boundary.get(&vertex).ok_or("倒角边界缺少原三角来源")?;
+    origins.iter().find(|source| source.primitive == material)
+        .or_else(|| origins.first()).ok_or_else(|| "倒角边界缺少原三角来源".into())
+}
+
+/// 同一组来源权重分别插值基础位置与默认形态，不把静置画面写进 POSITION。
+fn boundary_coordinates(source: &PrimitiveVertexSource, displayed: DVec3,
+    primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<(Vec3, Vec3), String> {
+    let Some(morph) = morph_offsets.and_then(|offsets| offsets.get(source.primitive)).and_then(Option::as_deref)
+        else { return Ok((displayed.as_vec3(), Vec3::ZERO)); };
+    let points = &primitives.get(source.primitive).ok_or("倒角来源图元已变化")?.0;
+    let (mut base, mut offset) = (DVec3::ZERO, DVec3::ZERO);
+    for &(vertex, weight) in &source.weights {
+        base += points.get(vertex).ok_or("倒角来源顶点已变化")?.as_dvec3() * weight;
+        offset += morph.get(vertex).ok_or("倒角形态顶点已变化")?.as_dvec3() * weight;
+    }
+    let (base, offset) = (base.as_vec3(), offset.as_vec3());
+    if !base.is_finite() || !offset.is_finite() { return Err("倒角形态坐标无效".into()); }
+    Ok((base, offset))
 }
 
 /// 复用公共耳切前先按面尺度归一化，让微小模型与普通模型得到同样的三角划分。
@@ -177,19 +222,29 @@ fn triangulate_native(face: &[usize], points: &[DVec3]) -> Result<Vec<[usize; 3]
     Ok(triangulate(&indices, &local)?.into_iter().map(|triangle| triangle.map(|index| face[index])).collect())
 }
 
-fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh) -> Result<MeshWork, String> {
+fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<MeshWork, String> {
     let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
     mesh.source_faces().ok_or("原生网格缺少面来源")?;
+    if morph_offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
+        return Err("静置形态图元数量已变化".into());
+    }
     let mut points = vec![None; mesh.vertices.len()];
     let mut offset = 0;
-    for (positions, _) in primitives {
+    for (primitive, (positions, _)) in primitives.iter().enumerate() {
+        let morph = morph_offsets.and_then(|offsets| offsets[primitive].as_deref());
+        if morph.is_some_and(|values| values.len() != positions.len()) {
+            return Err("静置形态顶点数量已变化".into());
+        }
         for (index, position) in positions.iter().enumerate() {
             let vertex = *source_vertices.get(offset + index).ok_or("原顶点身份已变化")?;
             let slot = points.get_mut(vertex).ok_or("工作顶点身份已变化")?;
-            if slot.is_some_and(|previous| previous != position.as_dvec3()) {
-                return Err("接缝两侧的原坐标不一致".into());
+            // 【需求设计】拓扑计算采用与画面/拾取相同的静置坐标，写回仍由原角来源恢复基础 POSITION。
+            let displayed = *position + morph.map_or(Vec3::ZERO, |values| values[index]);
+            if !displayed.is_finite() || slot.is_some_and(|previous| previous != displayed.as_dvec3()) {
+                return Err("接缝两侧的静置坐标不一致".into());
             }
-            *slot = Some(position.as_dvec3());
+            *slot = Some(displayed.as_dvec3());
         }
         offset += positions.len();
     }
@@ -203,10 +258,11 @@ fn source_work(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh) -> Result
 fn finish_native(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4,
     work: MeshWork, parent_faces: Vec<usize>, selected_vertices: MeshSelection, kind: MeshElementKind,
+    morph_offsets: Option<&[Option<Vec<Vec3>>]>,
 ) -> Result<NativeSubdivision, String> {
-    let (output, work_vertex) = topology_from_work(primitives, mesh, &work, &parent_faces)?;
+    let (output, work_vertex, output_offsets) = topology_from_work(primitives, mesh, &work, &parent_faces, morph_offsets)?;
     let candidate = output.iter().map(|primitive| (primitive.positions.clone(), primitive.indices.clone())).collect::<Vec<_>>();
-    let mesh = Arc::new(native_world_mesh(&candidate, world)?);
+    let mesh = Arc::new(native_world_mesh_morphed(&candidate, output_offsets.as_deref(), world)?);
     let mut selected_output = MeshSelection::default();
     let mut offset = 0;
     let mapping = mesh.source_vertices().ok_or("细分结果缺少顶点来源")?;
@@ -223,8 +279,8 @@ fn finish_native(
 /// 按原三角恢复图元顶点和属性来源；倒角在同一结果上追加新面，避免重复构建空间索引。
 fn topology_from_work(
     primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh,
-    work: &MeshWork, parent_faces: &[usize],
-) -> Result<(Vec<NativePrimitiveTopology>, Vec<Vec<usize>>), String> {
+    work: &MeshWork, parent_faces: &[usize], morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+) -> Result<(Vec<NativePrimitiveTopology>, Vec<Vec<usize>>, Option<Vec<Option<Vec<Vec3>>>>), String> {
     let source_vertices = mesh.source_vertices().ok_or("当前不是原生网格")?;
     let source_faces = mesh.source_faces().ok_or("原生网格缺少面来源")?;
     let original_faces = mesh.faces().iter().map(|face| face.indices().iter().map(|&i| i as usize).collect())
@@ -236,6 +292,7 @@ fn topology_from_work(
         vertices: (0..positions.len()).map(VertexSource::Original).collect(),
         positions: positions.clone(), indices: Vec::new(),
     }).collect::<Vec<_>>();
+    let mut output_offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     let mut work_vertex = Vec::with_capacity(primitives.len());
     let mut base = 0;
     for (positions, _) in primitives {
@@ -265,7 +322,10 @@ fn topology_from_work(
             }
         }
         let geometry = original_faces.get(parent).ok_or("原面拓扑已变化")?;
-        let triangle = original.corners.map(|corner| primitives[original.primitive].0[corner].as_dvec3());
+        let morph = morph_offsets.and_then(|offsets| offsets[original.primitive].as_deref());
+        let triangle = original.corners.map(|corner| {
+            (primitives[original.primitive].0[corner] + morph.map_or(Vec3::ZERO, |values| values[corner])).as_dvec3()
+        });
         for &vertex in face {
             let index = if let Some(corner) = geometry.iter().position(|&source| source == vertex) {
                 u32::try_from(original.corners[corner]).map_err(|_| "原顶点索引超出 GLB 范围")?
@@ -282,7 +342,16 @@ fn topology_from_work(
                 else {
                     let primitive = &mut output[original.primitive];
                     let index = u32::try_from(primitive.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
-                    primitive.positions.push(work.points[vertex].as_vec3());
+                    let position = if morph.is_some() {
+                        sources.iter().fold(DVec3::ZERO, |sum, &(index, weight)|
+                            sum + primitives[original.primitive].0[index].as_dvec3() * weight).as_vec3()
+                    } else { work.points[vertex].as_vec3() };
+                    primitive.positions.push(position);
+                    if let Some(values) = output_offsets.as_mut().and_then(|offsets| offsets[original.primitive].as_mut()) {
+                        let source = morph.expect("输出静置位移必须有同版来源");
+                        values.push(sources.iter().fold(DVec3::ZERO, |sum, &(index, weight)|
+                            sum + source[index].as_dvec3() * weight).as_vec3());
+                    }
                     primitive.vertices.push(if sources.len() == 1 { VertexSource::Original(sources[0].0) }
                         else { VertexSource::Interpolated(sources) });
                     work_vertex[original.primitive].push(vertex);
@@ -296,7 +365,7 @@ fn topology_from_work(
     for (primitive, (_, indices)) in primitives.iter().enumerate() {
         output[primitive].indices.extend_from_slice(&indices[cursors[primitive]..]);
     }
-    Ok((output, work_vertex))
+    Ok((output, work_vertex, output_offsets))
 }
 
 /// 使用原三角的尺度归一化，避免微小模型被世界坐标阈值误判为退化。
@@ -324,6 +393,18 @@ fn barycentric(point: DVec3, triangle: [DVec3; 3]) -> Result<[f64; 3], String> {
 }
 
 #[cfg(test)]
+#[path = "native_morph_tests.rs"]
+pub(super) mod morph_tests;
+
+#[cfg(test)]
+#[path = "native_morph_linear_tests.rs"]
+mod morph_linear_tests;
+
+#[cfg(test)]
+#[path = "native_morph_bevel_tests.rs"]
+mod morph_bevel_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -332,7 +413,7 @@ mod tests {
         skinned_glb(1.0, 6)
     }
 
-    fn skinned_glb(scale: f32, primitive_count: usize) -> Vec<u8> {
+    pub(super) fn skinned_glb(scale: f32, primitive_count: usize) -> Vec<u8> {
         let mut binary = Vec::new();
         let points = (0..8).map(|index| Vec3::new(
             if index & 1 == 0 { -1.0 } else { 1.0 },
@@ -412,7 +493,7 @@ mod tests {
             target.contains(&mesh.vertices[a]) && target.contains(&mesh.vertices[b])
         }).unwrap();
         let original_faces = mesh.source_faces().unwrap();
-        let work = source_work(&primitives, &mesh).unwrap();
+        let work = source_work(&primitives, &mesh, None).unwrap();
         let result = super::super::bevel::bevel_work(work, MeshElementKind::Edge,
             &MeshSelection::single(edge), 0.25, false).unwrap();
         let mut affected = std::collections::BTreeSet::new();
@@ -449,7 +530,7 @@ mod tests {
             let endpoints = [0, 1].map(|corner| vertices[source.corners.iter().position(|&value| value == corner).unwrap()] as usize);
             let edge = mesh.edges().iter().position(|pair| pair.contains(&endpoints[0]) && pair.contains(&endpoints[1])).unwrap();
             let result = bevel_native(&primitives, &mesh, world, MeshElementKind::Edge,
-                &MeshSelection::single(edge), width).unwrap().unwrap();
+                &MeshSelection::single(edge), width, None).unwrap().unwrap();
             let edits = primitives.iter().zip(result.primitives.iter()).enumerate()
                 .map(|(primitive, ((before, indices), after))| PrimitiveTopologyEdit {
                     primitive, expected_positions: before, expected_indices: indices,
@@ -492,7 +573,7 @@ mod tests {
         ];
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
         let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default()).unwrap();
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
         for primitive in result.primitives.iter() {
             assert_eq!(&primitive.vertices[..3], &[VertexSource::Original(0), VertexSource::Original(1), VertexSource::Original(2)]);
             let midpoint = primitive.positions.iter().position(|point| *point == Vec3::X * scale * 0.5).unwrap();
@@ -527,7 +608,7 @@ mod tests {
         let mesh = native_world_mesh(&primitives, world).unwrap();
         let origin = world.transform_point3(Vec3::X * scale * 0.5);
         let normal = Mat3::from_mat4(world).inverse().transpose() * Vec3::X;
-        let result = knife_native(&primitives, &mesh, world, origin, normal).unwrap().unwrap();
+        let result = knife_native(&primitives, &mesh, world, origin, normal, None).unwrap().unwrap();
         for primitive in result.primitives.iter() {
             assert_eq!(primitive.indices.len(), 9);
             let midpoint = primitive.positions.iter().position(|point|
@@ -539,7 +620,7 @@ mod tests {
             assert!(sources.iter().all(|(_, weight)| (*weight - 0.5).abs() < 1e-6));
         }
         assert_eq!(result.selected.len(), result.mesh.count(MeshElementKind::Face));
-        assert!(knife_native(&primitives, &mesh, world, world.transform_point3(Vec3::X * scale * 2.0), normal)
+        assert!(knife_native(&primitives, &mesh, world, world.transform_point3(Vec3::X * scale * 2.0), normal, None)
             .unwrap().is_none());
     }
 
@@ -555,7 +636,7 @@ mod tests {
             pair.contains(&Vec3::ZERO) && pair.contains(&Vec3::X)
         }).unwrap();
         let result = loop_cut_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5).unwrap().unwrap();
+            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5, None).unwrap().unwrap();
         for primitive in result.primitives.iter() {
             assert_eq!(primitive.indices.len(), 9);
             let midpoint = primitive.positions.iter().position(|point| *point == Vec3::X * 0.5).unwrap();
@@ -583,7 +664,7 @@ mod tests {
         let seed = mesh.edges().iter().position(|edge|
             edge.contains(&endpoints[0]) && edge.contains(&endpoints[1])).unwrap();
         let result = loop_cut_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5).unwrap().unwrap();
+            MeshElementKind::Edge, &MeshSelection::single(seed), 0.5, None).unwrap().unwrap();
         let output = &result.primitives[0];
         let edits = [PrimitiveTopologyEdit { primitive: 0, expected_positions: &primitives[0].0,
             expected_indices: &primitives[0].1, vertices: &output.vertices,
@@ -626,7 +707,7 @@ mod tests {
         let mesh = native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
         assert_eq!(mesh.count(MeshElementKind::Face), 1);
         let result = subdivide_native(&primitives, &mesh, Mat4::IDENTITY,
-            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default()).unwrap();
+            MeshElementKind::Face, &MeshSelection::single(0), SubdivisionOptions::default(), None).unwrap();
         let output = &result.primitives[0];
         assert_eq!(&output.indices[..3], &[0, 0, 1]);
         assert_eq!(&output.indices[output.indices.len() - 3..], &[1, 3, 2]);
@@ -647,7 +728,7 @@ mod tests {
         let mesh = native_world_mesh(&primitives, world).unwrap();
         let width = 0.000_001;
         let result = inset_native(&primitives, &mesh, world, MeshElementKind::Face,
-            &MeshSelection::single(0), width).unwrap().unwrap();
+            &MeshSelection::single(0), width, None).unwrap().unwrap();
         assert_eq!(result.primitives[0].indices.len(), 21);
         assert_eq!(result.primitives[1].indices, [0, 1, 2]);
         let corner = result.primitives[0].positions[3];
@@ -658,6 +739,6 @@ mod tests {
             if sources.len() == 3 && (sources.iter().map(|(_, weight)| weight).sum::<f64>() - 1.0).abs() < 1e-12));
         assert_eq!(result.selected, MeshSelection::single(0));
         assert!(inset_native(&primitives, &mesh, world, MeshElementKind::Face,
-            &MeshSelection::single(0), 0.0).unwrap().is_none());
+            &MeshSelection::single(0), 0.0, None).unwrap().is_none());
     }
 }

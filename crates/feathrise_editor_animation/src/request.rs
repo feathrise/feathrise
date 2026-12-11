@@ -55,7 +55,7 @@ pub(super) fn launch(state: &mut AnimationEditorState) {
     let root = request.request.asset_root.clone();
     let ticket = request.ticket;
     let existing = state.sessions.get(&source)
-        .map(|session| (session.document.clone(), session.dirty()));
+        .map(|session| (session.document.clone(), session.dirty() || session.mesh_visual_needs_proof()));
     state.work = Some(Work {
         path: source.clone(),
         generation: Some(request.request.host_generation),
@@ -97,6 +97,13 @@ pub(super) fn adopt(state: &mut AnimationEditorState, ticket: u64, result: Resul
             return;
         }
     };
+    if loaded.is_some() && state.sessions.get(&source)
+        .is_some_and(|session| session.dirty() || session.mesh_visual_needs_proof())
+    {
+        // 磁盘读取期间作者草稿仍可能完成交接。当前会话的状态优先于任务启动时的快照。
+        reject(state, loaded, "工程动作文件已在外部更新，原动画草稿与历史已保留");
+        return;
+    }
     let selected = loaded.as_ref().or_else(|| state.sessions.get(&source)).and_then(|session| {
         session.clip_from_source(source_clip).map(|clip| (clip, session.clip, session.pose.is_some()))
     });
@@ -109,20 +116,12 @@ pub(super) fn adopt(state: &mut AnimationEditorState, ticket: u64, result: Resul
         return;
     }
     if let Some(session) = loaded {
-        let retired = match state.make_room_for_session(&source) {
-            Ok(retired) => retired,
-            Err(error) => {
-                reject(state, Some(session), error);
-                return;
-            }
-        };
-        state.retired = state.sessions.insert(source.clone(), session).or(retired).map(Retired::Session);
+        state.retired = state.sessions.insert(source.clone(), session).map(Retired::Session);
     }
     let session = state.sessions.get_mut(&source).expect("采用前已核对动画会话");
     if !has_pose {
         session.select_clip(clip);
     }
-    session.last_used = state.revision;
     session.source_changed = false;
     // 分享作者会话，包括历史与未提交姿势。模型绑定只存在于该标签的请求中。
     state.rig_preview.as_mut().unwrap().ready = true;
@@ -157,7 +156,8 @@ pub(super) fn advance_directory_pick(
         state.cancel_directory_pick();
         return;
     }
-    if !state.visible || context.host.geometry_owns_viewport || state.busy() || state.active.as_ref() != Some(&pick.source) {
+    if !state.visible || context.host.geometry_owns_viewport || state.busy() || state.active.as_ref() != Some(&pick.source)
+        || context.host.reserves_file(&pick.source) {
         return;
     }
     if state.failed.as_ref() == Some(&pick.source) {
@@ -394,7 +394,7 @@ mod tests {
             let binding = BindingState {
                 identity: Some(BindingIdentity { source, revision: editor.source_revision(),
                     request: editor.model_binding_revision, model: model.into(), retarget: external,
-                    embedded_generation: (!external).then_some(1) }),
+                    target: None, embedded_generation: (!external).then_some(1) }),
                 mapping: Some(SkeletonMapping { names: default(), retarget: None, embedded_nodes: default() }),
                 banks: std::array::from_fn(|_| ModelBank { root: Some(Entity::PLACEHOLDER), scanned: true, ..default() }),
                 active: true, ..default()
@@ -588,6 +588,99 @@ mod tests {
                 assert!(state.playing && state.can_edit_selected() && !state.editable());
                 assert_eq!(state.active_clip(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn rig_disk_read_rechecks_the_original_draft_before_replacing_it() {
+        use super::super::data::tests::{TemporaryDirectory, write_directory_clip_fixture};
+        use std::sync::Arc;
+
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let directory = TemporaryDirectory::new();
+        let source = directory.0.join("walk.glb");
+        write_directory_clip_fixture(&source, "原片段");
+        let mut state = AnimationEditorState::default();
+        let session = Session::new(AnimationDocument::load(&source).unwrap());
+        let draft = session.identity.clone();
+        state.sessions.insert(source.clone(), session);
+        write_directory_clip_fixture(&source, "磁盘替换");
+        let mut choose = request("walk.glb", 1);
+        choose.asset_root = directory.0.clone();
+        select(&mut state, choose, source.clone());
+        launch(&mut state);
+        let task = state.work.take().expect("使用原单槽读取").task;
+        let TaskResult::RigLoad { ticket, result } = bevy::tasks::block_on(task) else {
+            panic!("收到错误的动作读取回执");
+        };
+        assert!(matches!(result, Ok(Some(_))));
+        state.sessions.get_mut(&source).unwrap().saved_cursor = None;
+        adopt(&mut state, ticket, result);
+        assert!(Arc::ptr_eq(&draft, &state.sessions[&source].identity));
+        assert!(state.sessions[&source].dirty());
+        assert!(matches!(state.retired, Some(Retired::Session(_))));
+    }
+
+    #[test]
+    fn rig_load_exceeds_cache_target_and_retires_only_closed_clean_conflict() {
+        use super::super::data::tests::{TemporaryDirectory, write_directory_clip_fixture};
+        use feathrise_editor_animation_model::resources::Edit;
+        use std::sync::Arc;
+
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let directory = TemporaryDirectory::new();
+        let root = directory.0.clone();
+        let source = root.join("walk.glb");
+        write_directory_clip_fixture(&source, "真实动作");
+        let model = root.join("hero.glb");
+        let mut state = AnimationEditorState { active: Some(model.clone()), ..default() };
+        let mut model_session = Session::new(test_document());
+        model_session.saved_cursor = None;
+        state.sessions.insert(model.clone(), model_session);
+        let mut media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
+            id: 1, path: "hero.glb".into(), return_tab: PresetWorkspaceTab::Scene,
+            view: default(), image: default(), snapping: default(), framed: false,
+            target: default(), audio_position: 0.0, restore_cursor: 0,
+        }), central_active: true, ..default() };
+        for index in 0..31 {
+            let name = format!("conflict-{index:02}.glb");
+            let mut session = Session::new(test_document());
+            session.mesh_visual_conflict = true;
+            let document = session.document.clone();
+            session.history.push(Edit::MeshGeometry { before: document.clone(), after: document, node: 0 });
+            state.sessions.insert(root.join(&name), session);
+            media.parked.push(ExpandedAssetPreview { id: index + 2, path: name,
+                return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
+                framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 });
+        }
+        let closed = root.join("conflict-00.glb");
+        let original = state.sessions[&closed].identity.clone();
+        let mut choose = request("walk.glb", 1);
+        choose.asset_root = root.clone();
+        select(&mut state, choose, source.clone());
+        launch(&mut state);
+        let task = state.work.take().expect("使用原单槽加载动作").task;
+        let TaskResult::RigLoad { ticket, result } = bevy::tasks::block_on(task) else {
+            panic!("收到错误的动作读取回执");
+        };
+        adopt(&mut state, ticket, result);
+        assert_eq!(state.sessions.len(), 33, "缓存目标不能阻塞第 33 个作者来源");
+        assert!(state.current().is_some() && state.sessions.contains_key(&source));
+
+        // 标签切换或播放继续占用原文档；干净的冲突 redo 在真实关闭前保持。
+        for _ in 0..5 { assert!(state.take_closed_cached_session(&media, &root).is_none()); }
+        let closed_tab = media.parked.remove(0);
+        media.parked.push(closed_tab); // 本次回收检查前已重开，不能退休新打开的标签。
+        for _ in 0..5 { assert!(state.take_closed_cached_session(&media, &root).is_none()); }
+        assert!(Arc::ptr_eq(&state.sessions[&closed].identity, &original));
+        media.close_unmodified_tabs(|path| path != "conflict-00.glb");
+        let retired = (0..6).find_map(|_| state.take_closed_cached_session(&media, &root)).unwrap();
+        assert!(Arc::ptr_eq(&retired.identity, &original));
+        assert!(!state.sessions.contains_key(&closed));
+        assert!(state.sessions[&model].dirty(), "原模型脏草稿必须保留");
+        for index in 1..31 {
+            let session = &state.sessions[&root.join(format!("conflict-{index:02}.glb"))];
+            assert!(session.conflicted_mesh_history(&PendingAction::Redo), "仍打开标签的 redo 必须保留");
         }
     }
 }

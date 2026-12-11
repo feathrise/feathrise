@@ -1,9 +1,9 @@
 //! 顶栏保存和历史命令按模型文档分派，与动画、网格共用文件历史。
 
-use feathrise_editor_animation_model::{data::AnimationDocument, resources::{ModelDocumentAction, ModelEditOwner}};
+use feathrise_editor_animation_model::{data::AnimationDocument, resources::{Edit, ModelDocumentAction, ModelEditOwner, StructureOrigin}};
 use super::{
     super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, animation::AnimationEditorState},
-    resources::{Key, Session, WeightEditor},
+    resources::{Commit, Key, Session, WeightEditor},
     systems::{Gate, Target, matches_key, source_conflict},
 };
 use crate::{
@@ -61,6 +61,17 @@ fn is_weight_command(action: EditorAction) -> bool {
         action,
         EditorAction::Save | EditorAction::Undo | EditorAction::Redo
     )
+}
+
+/// 只认同一共享历史中的权重条目，普通结构修改不能继承问题帧。
+pub(super) fn weight_history(history: &[Edit], cursor: usize, action: ModelDocumentAction)
+    -> Option<(bool, Weak<AnimationDocument>, Weak<AnimationDocument>)>
+{
+    let undo = match action { ModelDocumentAction::Undo => true, ModelDocumentAction::Redo => false,
+        ModelDocumentAction::Save => return None };
+    let index = if undo { cursor.checked_sub(1)? } else { cursor };
+    let Edit::Structure { before, after, origin: StructureOrigin::Weights } = history.get(index)? else { return None };
+    Some((undo, Arc::downgrade(before), Arc::downgrade(after)))
 }
 
 #[derive(Message)]
@@ -203,8 +214,18 @@ pub(super) fn receive(
     };
     let Some(animation) = animation.as_deref_mut() else { return; };
     let Some((source, owner)) = session.asset_source() else { return; };
-    if let Err(error) = animation.queue_model_document_action(&session.key.root.join(&session.key.path),
-        source, owner, action)
-    { state.notice = error; }
+    let source = source.clone();
+    let key = session.key.clone();
+    let path = key.root.join(&key.path);
+    let history = animation.sessions.get(&path).and_then(|model|
+        weight_history(&model.history, model.cursor, action)
+            .map(|(undo, before, after)| (model.cursor, undo, before, after)));
+    match animation.queue_model_document_action(&path, &source, owner, action) {
+        Ok(()) => if let Some((cursor, undo, before, after)) = history {
+            // 必须等待原文档系统确认同一条历史，不能把点击当成撤销成功。
+            state.commit = Some(Commit::History { key, source, cursor, undo, before, after });
+        },
+        Err(error) => state.notice = error,
+    }
     state.bump();
 }

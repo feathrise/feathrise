@@ -12,12 +12,13 @@ pub(crate) mod types;
 pub use resources::{ProjectAuthorAdapters, ProjectCloseSaveAdapters};
 pub use types::{
     ProjectAuthorAdapter, ProjectAuthorDocument, ProjectAuthorSnapshot, ProjectCloseSnapshot,
-    ProjectSaveProgress,
+    ProjectSaveProgress, ProjectUnsavedDocuments,
 };
 
 use crate::ui;
 use bevy::prelude::*;
-use resources::{ActiveSave, ProjectSaveState, SaveStage};
+use resources::{ActiveSave, AnimationSaveQueue, ProjectSaveState, SaveStage};
+use ui::asset_preview::animation::project_close::{AnimationCloseInventory, gather_inventory};
 use types::{SaveItem, SaveTarget};
 
 pub(super) fn install(app: &mut App) {
@@ -33,12 +34,24 @@ impl Plugin for ProjectSavePlugin {
     fn build(&self, app: &mut App) {
         // Last发生在原输入采集、作者Tasks和Presentation之后：一个请求至少经过一整帧原任务驱动。
         app.init_resource::<ProjectSaveState>()
-            .add_systems(Last, advance_project_save);
+            .init_resource::<AnimationCloseInventory>()
+            .add_systems(Last, (gather_inventory, advance_project_save).chain());
     }
 }
 
+const ANIMATION_INVENTORY_PENDING: &str = "正在核对全部动画草稿";
+
 pub fn project_close_snapshot(world: &World) -> ProjectCloseSnapshot {
-    snapshot::collect(world).0
+    let (mut snapshot, _) = snapshot::collect(world);
+    if snapshot.animation_inventory_pending {
+        snapshot.pending(ANIMATION_INVENTORY_PENDING);
+    }
+    snapshot
+}
+
+/// 宿主在展示失败并撤销本次关闭授权后消费回执；下次显式关闭无需重复阻挡。
+pub fn take_scene_source_close_failure(world: &mut World) -> Option<String> {
+    ui::scene_source_glb::take_confirmed_failure(world)
 }
 
 /// 在发起关闭及确认动作时触发实际的 Blender 导出检查，取消后恢复普通回填。
@@ -60,6 +73,9 @@ pub fn embedded_play_blocker(world: &World) -> Option<String> {
     let (snapshot, items) = snapshot::collect(world);
     if let Some(reason) = snapshot.blocked.or(snapshot.pending) {
         return Some(format!("工程预览暂不可用：{reason}"));
+    }
+    if snapshot.animation_inventory_pending {
+        return Some(format!("工程预览暂不可用：{ANIMATION_INVENTORY_PENDING}"));
     }
     let draft = world
         .get_resource::<crate::authoring::EditorAuthoringSession>()
@@ -103,9 +119,24 @@ pub fn request_save_all(world: &mut World) -> Result<(), String> {
     ) {
         return Err("保存全部仍在执行，请等待或取消后续排队".into());
     }
+    let previous = world.get_resource::<ProjectSaveState>();
+    let next = prepare_queue(world, previous)?.unwrap_or_else(|| ProjectSaveState {
+        progress: ProjectSaveProgress::Running { current: ANIMATION_INVENTORY_PENDING.into() },
+        awaiting_animation_inventory: true,
+        failed_active: previous.and_then(|state| state.failed_active.clone()),
+        ..default()
+    });
+    world.insert_resource(next);
+    Ok(())
+}
+
+fn prepare_queue(world: &World, previous: Option<&ProjectSaveState>) -> Result<Option<ProjectSaveState>, String> {
     let (snapshot, queue) = snapshot::collect(world);
     if let Some(reason) = snapshot.blocked.or(snapshot.pending) {
         return Err(reason);
+    }
+    if snapshot.animation_inventory_pending {
+        return Ok(None);
     }
     for item in &queue {
         match item.target {
@@ -119,31 +150,37 @@ pub fn request_save_all(world: &mut World) -> Result<(), String> {
         }
     }
     // 已写盘但正式采用失败时dirty可能已清；重试仍必须重验原回执，不能用空队列冒充成功。
-    let retry = world
-        .get_resource::<ProjectSaveState>()
-        .and_then(|state| state.failed_active.clone())
-        .filter(|failed| !queue.iter().any(|item| item.target == failed.item.target))
+    let animation = snapshot.unsaved.animation().map(|entries| AnimationSaveQueue {
+        before: snapshot.animation_queue_at,
+        index: 0,
+        drafts: entries.clone(),
+    });
+    let retry = previous.and_then(|state| state.failed_active.clone())
+        .filter(|failed| !queue.iter().any(|item| item.target == failed.item.target)
+            && !(matches!(&failed.item.target, SaveTarget::Animation(path)
+                if animation.as_ref().is_some_and(|queue| queue.drafts.entries.binary_search_by(|(entry, _)| entry.cmp(path)).is_ok()))))
         .map(|mut failed| {
             // 失败后可能已有手工保存/外部换代；复验旧回执不再拥有推进其他标签hash的信用。
             failed.catalog_before = None;
             failed
         });
-    world.insert_resource(ProjectSaveState {
+    Ok(Some(ProjectSaveState {
         progress: ProjectSaveProgress::Running {
             current: "准备保存全部原作者文档".into(),
         },
         queue: queue.into(),
+        animation,
         active: retry,
-        failed_active: None,
-        cancel_after_active: false,
-    });
-    Ok(())
+        ..default()
+    }))
 }
 
 /// 取消不撤回已提交文件，也不drop原任务；只停止后续队列，当前实际工作仍由原所有者收口。
 pub fn cancel_project_save(world: &mut World) {
     if let Some(mut state) = world.get_resource_mut::<ProjectSaveState>() {
         state.queue.clear();
+        state.animation = None;
+        state.awaiting_animation_inventory = false;
         state.cancel_after_active = true;
         // 取消只停止后续队列；写盘后采用失败的真实回执必须保留，供再次关闭与显式重试复验。
         if state.active.is_none() && !matches!(state.progress, ProjectSaveProgress::Failed { .. }) {
@@ -163,6 +200,17 @@ fn advance_project_save(world: &mut World) {
 }
 
 fn advance(world: &mut World, state: &mut ProjectSaveState) {
+    if state.awaiting_animation_inventory {
+        match prepare_queue(world, Some(state)) {
+            Ok(Some(next)) => *state = next,
+            Ok(None) => (),
+            Err(detail) => {
+                state.awaiting_animation_inventory = false;
+                state.progress = ProjectSaveProgress::Failed { detail };
+            }
+        }
+        return;
+    }
     if let Some(mut active) = state.active.take() {
         let result = match active.stage {
             SaveStage::SelectingScene => match &active.item.target {
@@ -187,6 +235,7 @@ fn advance(world: &mut World, state: &mut ProjectSaveState) {
             }
             Err(error) => {
                 state.queue.clear();
+                state.animation = None;
                 state.progress = ProjectSaveProgress::Failed {
                     detail: format!("{}：{error}", active.item.label),
                 };
@@ -212,7 +261,7 @@ fn advance(world: &mut World, state: &mut ProjectSaveState) {
         state.progress = ProjectSaveProgress::Idle;
         return;
     }
-    if let Some(item) = state.queue.pop_front() {
+    if let Some(item) = state.next_item() {
         state.progress = ProjectSaveProgress::Running {
             current: item.label.clone(),
         };
@@ -227,6 +276,7 @@ fn advance(world: &mut World, state: &mut ProjectSaveState) {
             }
             Err(error) => {
                 state.queue.clear();
+                state.animation = None;
                 state.progress = ProjectSaveProgress::Failed {
                     detail: format!("{}：{error}", item.label),
                 };
@@ -243,8 +293,9 @@ fn advance(world: &mut World, state: &mut ProjectSaveState) {
     } else if !snapshot.unsaved.is_empty() {
         state.progress = ProjectSaveProgress::Failed {
             detail: format!(
-                "仍有未保存内容，工程和历史保留：{}",
-                snapshot.unsaved.join("；")
+                "仍有 {} 个未保存的作者文档，工程和历史保留：{}",
+                snapshot.unsaved.len(),
+                snapshot.unsaved.iter().take(16).map(String::as_str).collect::<Vec<_>>().join("；")
             ),
         };
     } else {

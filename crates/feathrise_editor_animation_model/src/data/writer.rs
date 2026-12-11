@@ -7,7 +7,22 @@ use super::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+
+#[cfg(test)]
+thread_local! { static SOURCE_COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { static CANCEL_AFTER_COPY: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) }; }
+
+#[cfg(test)]
+pub(super) fn take_source_copy_bytes() -> usize {
+    SOURCE_COPY_BYTES.with(|bytes| bytes.replace(0))
+}
+
+#[cfg(test)]
+pub(super) fn cancel_after_source_copy(cancel: Arc<AtomicBool>) {
+    CANCEL_AFTER_COPY.with(|slot| *slot.borrow_mut() = Some(cancel));
+}
 
 /// 首 buffer 有 URI 时，新增数据写入独立 data URI；旧缓冲及所有旧索引保持不变。
 pub(super) struct AppendBuffer {
@@ -19,6 +34,16 @@ pub(super) struct AppendBuffer {
 
 impl AppendBuffer {
     pub fn new(json: &Value, original: Arc<[u8]>) -> Result<Self, String> {
+        Self::new_inner(json, original, None)
+    }
+
+    /// 大文件的候选事务按块复制，取消后不继续占用后台单飞席位。
+    pub fn new_cancellable(json: &Value, original: Arc<[u8]>, cancel: &AtomicBool) -> Result<Self, String> {
+        Self::new_inner(json, original, Some(cancel))
+    }
+
+    fn new_inner(json: &Value, original: Arc<[u8]>, cancel: Option<&AtomicBool>) -> Result<Self, String> {
+        check_cancel(cancel)?;
         let buffers = match json.get("buffers") {
             Some(value) => value.as_array().ok_or("GLB buffers 不是数组")?.as_slice(),
             None => &[],
@@ -28,7 +53,21 @@ impl AppendBuffer {
             None => 0,
         };
         let separate = buffers.first().is_some_and(|buffer| buffer.get("uri").is_some());
-        let bytes = if separate { Vec::new() } else { original.to_vec() };
+        let mut bytes = Vec::new();
+        if !separate {
+            bytes.try_reserve_exact(original.len()).map_err(|_| "无法分配 GLB 事务缓冲")?;
+            for block in original.chunks(1024 * 1024) {
+                check_cancel(cancel)?;
+                bytes.extend_from_slice(block);
+                #[cfg(test)]
+                SOURCE_COPY_BYTES.with(|bytes| bytes.set(bytes.get().saturating_add(block.len())));
+                #[cfg(test)]
+                CANCEL_AFTER_COPY.with(|slot| {
+                    if let Some(cancel) = slot.borrow_mut().take() { cancel.store(true, Ordering::Release); }
+                });
+            }
+            check_cancel(cancel)?;
+        }
         Ok(Self { bytes, original, first_view, separate })
     }
 
@@ -65,6 +104,12 @@ impl AppendBuffer {
             Ok((self.bytes.into(), None))
         }
     }
+}
+
+fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+        Err("GLB 事务已取消".into())
+    } else { Ok(()) }
 }
 
 impl AnimationDocument {
@@ -492,6 +537,22 @@ pub(super) fn append_accessor(
     dimensions: usize,
     time: bool,
 ) -> Result<usize, String> {
+    append_accessor_inner(json, binary, values, dimensions, time, None)
+}
+
+/// 与普通访问器共用编码，允许后台网格事务在大数组复制时及时取消。
+pub(super) fn append_accessor_cancellable(
+    json: &mut Value, binary: &mut Vec<u8>, values: &[f32], dimensions: usize,
+    time: bool, cancel: &AtomicBool,
+) -> Result<usize, String> {
+    append_accessor_inner(json, binary, values, dimensions, time, Some(cancel))
+}
+
+fn append_accessor_inner(
+    json: &mut Value, binary: &mut Vec<u8>, values: &[f32], dimensions: usize,
+    time: bool, cancel: Option<&AtomicBool>,
+) -> Result<usize, String> {
+    check_cancel(cancel)?;
     let padding = (4 - binary.len() % 4) % 4;
     let length = values.len().checked_mul(4).ok_or("动画 accessor 大小溢出")?;
     let remaining = padding.checked_add(length).ok_or("动画缓冲偏移溢出")?;
@@ -500,8 +561,9 @@ pub(super) fn append_accessor(
     binary.try_reserve(remaining).map_err(|_| "无法为动画 accessor 分配缓冲")?;
     let start = binary.len() + padding;
     binary.resize(start, 0);
-    for value in values {
-        binary.extend_from_slice(&value.to_le_bytes());
+    for block in values.chunks(4096) {
+        check_cancel(cancel)?;
+        for value in block { binary.extend_from_slice(&value.to_le_bytes()); }
     }
     if json.get("bufferViews").is_none() {
         json["bufferViews"] = json!([]);

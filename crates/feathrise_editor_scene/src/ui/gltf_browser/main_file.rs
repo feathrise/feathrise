@@ -27,6 +27,15 @@ pub(crate) struct MainSceneNode {
 
 impl MainFile {
     pub(crate) fn new(file: Arc<MountedFile>, nodes: &BTreeMap<usize, String>) -> Arc<Self> {
+        Self::new_with_previous(file, nodes, None)
+    }
+
+    /// 后台重建时只为逐级核对过原名与父节点的地址续用身份；文件内容版本仍由调用方单独校验。
+    pub(crate) fn new_with_previous(file: Arc<MountedFile>, nodes: &BTreeMap<usize, String>,
+        previous: Option<&Self>) -> Arc<Self> {
+        let previous = previous.filter(|previous| previous.file.path == file.path
+            && previous.file.index.default_scene() == file.index.default_scene());
+        let same_paths = previous.map(|previous| matching_node_paths(&file.index, &previous.file.index));
         let native_start = (0..file.index.len()).find(|&raw| file.index.get(raw).unwrap().kind != Kind::Animation)
             .unwrap_or(file.index.len());
         let mut by_raw = HashMap::new();
@@ -57,9 +66,17 @@ impl MainFile {
             let mesh = match info.mesh { Some(mesh) => match u32::try_from(mesh) {
                 Ok(mesh) => Some(mesh), Err(_) => continue,
             }, None => None };
+            let old_identity = previous.and_then(|previous| previous.scene_node(id))
+                .filter(|old| old.scene == file.index.default_scene() && old.index == row.index
+                    && same_paths.as_ref().is_some_and(|same| same[raw]))
+                .and_then(|old| match &old.path {
+                    SourceNodePath::Indexed { identity, .. } => Some(identity.clone()),
+                    _ => None,
+                });
+            let Some(identity) = file.index.node_identity(raw, old_identity) else { continue; };
             scene_nodes.insert(id.clone(), MainSceneNode {
                 scene: file.index.default_scene(), index: row.index,
-                path: SourceNodePath::Indexed { index: file.index.clone(), raw }, mesh,
+                path: SourceNodePath::Indexed { index: file.index.clone(), raw, identity }, mesh,
             });
         }
         let draft_geometry = MountedFile::new(file.path.clone(), Arc::new(Index::builtin(true)));
@@ -113,6 +130,28 @@ impl MainFile {
             }),
         }
     }
+}
+
+/// 新目录按深度优先排列，父路径已经精确核对后才能确认子路径，避免重复遍历深层祖先。
+fn matching_node_paths(next: &Index, previous: &Index) -> Vec<bool> {
+    let mut same = vec![false; next.len()];
+    for raw in next.scene_zero() {
+        let Some(row) = next.get(raw).filter(|row| matches!(row.kind, Kind::Node | Kind::Joint)) else { continue; };
+        let Some(old_raw) = previous.node_row(row.index) else { continue; };
+        let Some(old) = previous.get(old_raw) else { continue; };
+        if !matches!(old.kind, Kind::Node | Kind::Joint) || old.name != row.name { continue; }
+        same[raw] = match (next.parent(raw), previous.parent(old_raw)) {
+            (Some(parent), Some(old_parent)) => match (next.get(parent), previous.get(old_parent)) {
+                (Some(a), Some(b)) if matches!(a.kind, Kind::Node | Kind::Joint)
+                    && matches!(b.kind, Kind::Node | Kind::Joint) => a.index == b.index && same[parent],
+                (Some(a), Some(b)) if a.kind == Kind::Scene && b.kind == Kind::Scene => a.index == b.index,
+                _ => false,
+            },
+            (None, None) => true,
+            _ => false,
+        };
+    }
+    same
 }
 
 #[derive(Clone, Copy, Default)]
@@ -208,6 +247,68 @@ mod tests {
         path.pop();
         assert!(!last.path.matches_path(&path));
         let reopened = MainFile::new(build(), &placements);
-        assert_ne!(last.path, reopened.scene_node(&format!("id-{}", DEPTH - 1)).unwrap().path);
+        let rebuilt = reopened.scene_node(&format!("id-{}", DEPTH - 1)).unwrap();
+        assert_ne!(last.path, rebuilt.path);
+        let source = |node: &MainSceneNode| crate::authoring::source_glbs::SourceGlbTarget {
+            path: "scene.glb".into(), world: bevy::math::Mat4::IDENTITY,
+            node: Some(crate::authoring::source_glbs::SourceNodeAddress {
+                scene: node.scene, index: node.index, mesh: node.mesh, path: node.path.clone(),
+            }),
+        };
+        let original = source(last);
+        let mut current = source(rebuilt);
+        assert!(!original.same_address(&current), "目录重建必须撤销旧画面票据");
+        assert!(original.same_confirmed_address(&current), "源文件再次核对时不能丢弃已确认草稿");
+        current.node.as_mut().unwrap().index -= 1;
+        assert!(!original.same_confirmed_address(&current), "换到其他节点不能沿用已确认草稿");
+        let rebound = MainFile::new_with_previous(build(), &placements, Some(&main));
+        assert_eq!(last.path, rebound.scene_node(&format!("id-{}", DEPTH - 1)).unwrap().path);
+        let SourceNodePath::Indexed { index, .. } = &rebound.scene_node("id-0").unwrap().path else { unreachable!() };
+        assert!(!Arc::ptr_eq(index, &file.index), "重建后路径必须引用新目录，不能长期保留旧目录");
+    }
+
+    #[test]
+    fn rebind_reuses_only_exact_unchanged_ancestor_paths() {
+        let build = |json: serde_json::Value, file: &str| {
+            let bytes = serde_json::to_vec(&json).unwrap();
+            let index = super::super::content::decode(&bytes, &AtomicBool::new(false)).unwrap();
+            MountedFile::scene(PathBuf::from(file), Arc::new(index))
+        };
+        let source = serde_json::json!({"scenes":[{"nodes":[0, 3]}],
+            "nodes":[{"name":"父级", "children":[1]}, {"name":"中间", "children":[2]},
+                {"name":"网格", "mesh":0}, {"name":"其他"}],
+            "meshes":[{"primitives":[{}]}]});
+        let placements = [(2, "target".into())].into();
+        let shared = build(source.clone(), "scene.glb");
+        let original = MainFile::new(shared.clone(), &placements);
+        let path = &original.scene_node("target").unwrap().path;
+        let second_view = MainFile::new(shared, &placements);
+        assert_eq!(path, &second_view.scene_node("target").unwrap().path, "同一目录中的地址必须相等");
+
+        let mut shifted = source.clone();
+        shifted["animations"] = serde_json::json!([{"name":"新增动画"}]);
+        let next = MainFile::new_with_previous(build(shifted, "scene.glb"), &placements, Some(&original));
+        assert_eq!(path, &next.scene_node("target").unwrap().path, "新增资源行不能改变节点路径");
+
+        let already_mounted = build(source.clone(), "scene.glb");
+        let independent = MainFile::new(already_mounted.clone(), &placements);
+        let rebound = MainFile::new_with_previous(already_mounted, &placements, Some(&original));
+        assert_eq!(independent.scene_node("target").unwrap().path, rebound.scene_node("target").unwrap().path,
+            "已挂载目录不能让两个视图使用不同令牌");
+        assert_ne!(path, &rebound.scene_node("target").unwrap().path, "令牌已发布时保守保留新目录身份");
+
+        let mut renamed = source.clone();
+        renamed["nodes"][0]["name"] = serde_json::json!("新父级");
+        let renamed = MainFile::new_with_previous(build(renamed, "scene.glb"), &placements, Some(&original));
+        assert_ne!(path, &renamed.scene_node("target").unwrap().path, "祖先原名变化必须撤销令牌");
+
+        let mut moved = source.clone();
+        moved["nodes"][0]["children"] = serde_json::json!([]);
+        moved["nodes"][3]["children"] = serde_json::json!([1]);
+        let moved = MainFile::new_with_previous(build(moved, "scene.glb"), &placements, Some(&original));
+        assert_ne!(path, &moved.scene_node("target").unwrap().path, "换父必须撤销令牌");
+
+        let other_file = MainFile::new_with_previous(build(source, "other.glb"), &placements, Some(&original));
+        assert_ne!(path, &other_file.scene_node("target").unwrap().path, "不同文件不能继承令牌");
     }
 }

@@ -38,6 +38,8 @@ pub(crate) struct BatchEnvironment<'w, 's> {
     pub(super) registry: Option<Res<'w, BuildingPresetRegistry>>,
     pub(super) clipmap: Option<Res<'w, feathrise_scene::DynamicClipmapGroundSurface>>,
     pub(super) terrain_queries: feathrise_scene::TerrainObjectQueries<'w, 's>,
+    pub(super) external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
+    pub(super) file_writes: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     pub(super) close_buttons: Query<
         'w,
         's,
@@ -283,18 +285,36 @@ pub(crate) fn handle_placement_batch(
                 .filter(|record| record.id == member.id && record.editor.selectable());
             if let Some(record) = record {
                 if is_automatic_volume(record) {
-                    error = Some("自动三维雕刻层请使用专用作者入口，整批操作未应用");
+                    error = Some("自动三维雕刻层请使用专用作者入口，整批操作未应用".to_owned());
                     break; // 旧选集也只能整批拒绝，不能把普通删除提交到专用体积历史之外。
                 }
                 capture.records.push((member.index, record.clone()));
             } else {
-                error = Some("选中的完整对象已变化");
+                error = Some("选中的完整对象已变化".to_owned());
                 break;
             }
         }
+        let mut waiting_for_file = false;
+        if error.is_none() && capture.action == PlacementBatchAction::DeleteGlbFile
+            && let Some((_, record)) = capture.records.first()
+        {
+            let path = crate::authoring::workspace_asset_root().join(&record.asset_path);
+            if env.file_writes.as_ref().is_some_and(|writes| writes.blocks(&path)) {
+                error = Some("源 GLB 正在被文件操作使用，请等待操作完成".into());
+            } else {
+                let sources = vec![path].into();
+                match env.external_file_authors.advance_blocker(&mut state.file_check, &sources) {
+                    Ok(ready) => waiting_for_file = !ready,
+                    Err(reason) => error = Some(reason),
+                }
+            }
+        }
         if let Some(error) = error {
-            editor.status = error.into();
+            editor.status = error;
             retire(&mut state, capture.identity.clone(), capture);
+        } else if waiting_for_file {
+            state.capture = Some(capture);
+            editor.status = "正在核对源 GLB 作者草稿，Esc 可取消".into();
         } else if capture.records.len() == capture.members.len() {
             // 只在真正交给worker前共享原表，捕获跨帧期间不占用写门；其他写者持源时保持本槽等待。
             if capture.action.removes_placement() && session.placement_deletions.write_shared() {

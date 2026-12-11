@@ -74,6 +74,39 @@ fn press(app: &mut App, action: AssetPreviewWorkspaceAction) {
 }
 
 #[test]
+fn background_mesh_entry_does_not_swallow_close_or_tab_switch() {
+    use crate::{authoring::mesh_edit::MeshEditState,
+        ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard};
+    use feathrise_editor_ui::ActiveNumericInputScrub;
+
+    for close in [true, false] {
+        let (mut app, _, _, _) = fixture();
+        app.init_resource::<ActiveNumericInputScrub>().init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<MeshEditState>()
+            .add_systems(Update, update_scene_editor_numeric_scrub_mouse_guard.before(actions));
+        press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+        let first = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("textures/second.png".into());
+        press(&mut app, AssetPreviewWorkspaceAction::OpenSelected);
+        let second = app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().id;
+        assert_ne!(first, second);
+        {
+            let mut mesh = app.world_mut().resource_mut::<MeshEditState>();
+            mesh.activate_for_test();
+            mesh.start_entry_job_for_test();
+            assert!(mesh.moving(), "须经过真实后台任务席位，不能只测试空闲状态");
+        }
+        let action = if close { AssetPreviewWorkspaceAction::CloseTab(second) }
+            else { AssetPreviewWorkspaceAction::ActivateTab(first) };
+        press(&mut app, action);
+        let media = app.world().resource::<AssetPreviewWorkspace>();
+        assert_eq!(media.expanded.as_ref().unwrap().id, first,
+            "网格后台准备不能吞掉真实关闭或切换动作");
+        assert_eq!(media.tabs().count(), if close { 1 } else { 2 });
+    }
+}
+
+#[test]
 fn scene_and_asset_share_workspace_while_asset_chrome_stays_in_sidebar() {
     use crate::viewport::components::{ViewportCanvas, ViewportHost, ViewportWorkspace};
     use crate::ui::viewport_toolbar::ViewportToolbarShell;

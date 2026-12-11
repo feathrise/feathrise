@@ -25,7 +25,8 @@ pub use types::{
 pub use reader::preview_joint_topology;
 pub use scene_recipe_guard::{verify_scene_document_mesh_edit_base, verify_scene_document_mesh_node_edit_base,
     verify_scene_mesh_edit, verify_scene_mesh_node_edit};
-pub use structure::{BevelCorner, ExtrusionSide, GlbNodeInfo, GlbParent, GlbStructure, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
+pub use structure::{BevelCorner, ExtrusionSide, GlbNodeInfo, GlbParent, GlbStructure, GlbSkinRemap, GlbWeightUpdate, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
+pub use structure::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
 
 #[cfg(any(test, feature = "runtime_test_support"))]
 pub mod tests;

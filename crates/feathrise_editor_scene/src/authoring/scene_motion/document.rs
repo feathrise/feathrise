@@ -783,7 +783,7 @@ impl SceneMotionDocument {
                 Ok(())
             },
         )?;
-        let file = MainFile::new(MountedFile::from_scene_bytes(path, &bytes)?, &nodes);
+        let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, &bytes)?, &nodes, self.file.as_deref());
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.file = Some(file);
         saved.saved_cinematic_clips = saved_cinematic_clips(&saved.clips);
@@ -796,7 +796,8 @@ impl SceneMotionDocument {
         let json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
         let mut saved = self.clone();
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
-        let file = MainFile::new(MountedFile::from_scene_bytes(path, bytes)?, &placement_nodes(&json, &ids));
+        let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, bytes)?,
+            &placement_nodes(&json, &ids), self.file.as_deref());
         saved.directory = ClipDirectory::from_file(&file, &saved.original, &saved.clips);
         saved.has_saved_animation = file.animation_names().next().is_some()
             || saved.clips.iter().any(|clip| !clip.tracks.is_empty());

@@ -25,7 +25,9 @@ pub(crate) fn start_global_environment_save(
     sparse_terrain: Option<Res<crate::authoring::SparseTerrainAuthoringState>>,
     environment: super::EnvironmentSaveInputs,
     scene_motion: Option<Res<crate::ui::scene_motion::Workbench>>,
+    weights: Option<Res<crate::ui::asset_preview::weights::WeightEditor>>,
 ) {
+    if crate::ui::asset_preview::weights::scene_save_blocked(&mut editor, &session, weights.as_deref()) { return; }
     // 首次插键尚在后台时场景可能仍是干净的，保留保存意图直到联合草稿可冻结。
     if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if editor.save_requested && environment.dragging() {

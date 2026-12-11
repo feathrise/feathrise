@@ -78,7 +78,8 @@ pub(super) fn native_positions(
             let vertex = source[offset + index];
             let after = if selected.contains(vertex) {
                 affected.push(u32::try_from(index).map_err(|_| "原顶点索引超出 GLB 范围")?);
-                let position = mesh.vertices.get(vertex).ok_or("原生顶点映射已经失效")?.as_dvec3();
+                // 手柄中心来自静置显示点，但写入的 POSITION 必须变换基础点；形态方向由同一事务另行变换。
+                let position = world.transform_point3(point).as_dvec3();
                 let delta = match &transform {
                     PreparedTransform::Move(delta) => *delta,
                     PreparedTransform::Rotate { origin, rotation } => *rotation * (position - *origin) - (position - *origin),
@@ -205,22 +206,24 @@ pub(super) fn pointer_preview(
 ) -> Result<(MeshDraft, Option<(std::sync::Arc<WorldMesh>, MeshSelection)>), String> {
     if let Some(operation) = movement.topology {
         if let MeshDraft::Native { source, .. } = &movement.before {
+            let morph_offsets = source.morph_offsets.as_deref().map(Vec::as_slice);
             let result = match operation {
                 TopologyOperation::Extrude { face, normal } => topology_ops::extrude_native(
-                    &source.primitives, mesh, source.world, face, extrusion_distance(movement, cursor, control, normal)?)?,
+                    &source.primitives, mesh, source.world, face, extrusion_distance(movement, cursor, control, normal)?,
+                    morph_offsets)?,
                 TopologyOperation::Knife => {
                     let (origin, normal) = knife_plane(movement, cursor)?;
-                    topology_ops::knife_native(&source.primitives, mesh, source.world, origin, normal)?
+                    topology_ops::knife_native(&source.primitives, mesh, source.world, origin, normal, morph_offsets)?
                 }
                 TopologyOperation::Inset => topology_ops::inset_native(&source.primitives, mesh, source.world,
-                    kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?)?,
+                    kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
                 TopologyOperation::Bevel => topology_ops::bevel_native(&source.primitives, mesh, source.world,
-                    kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?)?,
+                    kind, &movement.selected_elements, topology_width(movement, mesh, cursor, control)?, morph_offsets)?,
                 TopologyOperation::LoopCut => {
                     let start = movement.start_cursor.unwrap_or(cursor);
                     let pixels = (cursor - start) * movement.camera.size * movement.camera.inverse_scale;
                     topology_ops::loop_cut_native(&source.primitives, mesh, source.world, kind,
-                        &movement.selected_elements, (0.5 + pixels.x / 200.0).clamp(0.05, 0.95))?
+                        &movement.selected_elements, (0.5 + pixels.x / 200.0).clamp(0.05, 0.95), morph_offsets)?
                 }
                 _ => return Err("当前 GLB 拓扑操作尚未接入".into()),
             };

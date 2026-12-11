@@ -238,6 +238,7 @@ fn prepare_pose_draft(
         morph_weights,
         model_local: None,
         world: matrices,
+        model_world: None,
         skeleton,
         bounds: AssetPreviewModelBounds {
             minimum: minimum - padding,
@@ -364,6 +365,21 @@ fn publish_pose(runtime: &mut PreviewRuntime, bank: usize) {
     runtime.complete = true;
     runtime.applying = false;
     runtime.published_bounds.get_or_insert(pose.bounds);
+}
+
+/// 在同一个后台姿态任务中合成目标完整层级，保留没有动画轨道的目标基准节点。
+pub(super) fn apply_retarget(pose: &mut Pose, rig: &feathrise_editor_animation_model::retarget::RigRetarget) {
+    let sampled = rig.sample(&pose.local);
+    if let Some(target) = &rig.target {
+        let mut local = target.rest.clone();
+        for &(source, transform) in &sampled {
+            if let Some(Some(index)) = target.source_to_target.get(source)
+                && let Some(node) = local.get_mut(*index) { *node = transform; }
+        }
+        // 源轨道与目标骨架各用自己的节点序号；普通父节点仍参与目标世界姿态。
+        pose.model_world = Some(world_matrices(&target.nodes, &local));
+    }
+    pose.model_local = Some(sampled);
 }
 
 /// 模型候选仍按原预算写入隐藏容器，整副姿态完成才更新公开容器索引。
@@ -540,7 +556,7 @@ pub(super) fn drive(
                     let pose = published.or_else(|| snapshot.map(|document| {
                         let mut pose = prepare_pose_draft(document, clip, position, draft);
                         if let Some(rig) = retarget {
-                            pose.model_local = Some(rig.sample(&pose.local));
+                            apply_retarget(&mut pose, &rig);
                         }
                         Arc::new(pose)
                     }))?;
@@ -589,6 +605,9 @@ pub(super) fn drive(
     }
     let skeleton_ready = runtime.candidate_skeleton.as_mut()
         .is_none_or(|frame| skeleton.stage(&mut commands, frame));
+    // 附加权重骨架沿用模型候选的发布门；不是同一姿态或绑定代的旧回执不能阻挡新模型。
+    let skeleton_ready = skeleton_ready && binding.as_deref().is_none_or(|binding|
+        runtime.dependent_skeleton_ready(binding));
     let publishes_pose = runtime.applying;
     if publishes_pose {
         let model = binding.as_mut().filter(|b| b.ready() && (b.mapping.as_ref()

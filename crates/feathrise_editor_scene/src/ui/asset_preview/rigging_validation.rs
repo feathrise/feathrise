@@ -1682,7 +1682,8 @@ pub(crate) fn drag_window_in_one_batch(world: &mut World, window: Entity, start:
 
 pub(super) fn move_cursor(world: &mut World, window: Entity, physical: DVec2) {
     let mut target = world.get_mut::<Window>(window).unwrap();
-    target.set_physical_cursor_position(Some(physical));
+    // 内置验收只回放 Bevy 输入；同步 Window 供真实 UI 命中读取，但不请求移动系统鼠标。
+    target.bypass_change_detection().set_physical_cursor_position(Some(physical));
     let position = physical.as_vec2() / target.scale_factor();
     window_event(
         world,

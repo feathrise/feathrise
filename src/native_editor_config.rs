@@ -66,6 +66,33 @@ fn render_settings() -> WgpuSettings {
     if let Some(disabled) = settings.disabled_features.as_mut() {
         disabled.remove(wireframe);
     }
+    #[cfg(feature = "validation")]
+    if let Ok(mode) = std::env::var("FEATHRISE_RIG_VALIDATION_FORCE_UNIFORM")
+        && matches!(mode.as_str(), "1" | "16")
+        && std::env::var_os("FEATHRISE_RIG_VALIDATION_LARGE_SKELETON").is_some()
+    {
+        use bevy::render::settings::{WgpuLimits, WgpuSettingsPriority};
+
+        // 两种模式都申请实际无 storage/compute 的设备，原生 Bevy 据此启动 CPU 预处理。
+        // 1 保留适配器支持的片元纹理数。16 另外模拟 16 槽，用于单独检查材质与视图组合。
+        settings.priority = WgpuSettingsPriority::Functionality;
+        settings.constrained_limits = Some(WgpuLimits {
+            max_storage_buffers_per_shader_stage: 0,
+            max_storage_textures_per_shader_stage: 0,
+            max_compute_workgroup_storage_size: 0,
+            max_compute_invocations_per_workgroup: 0,
+            max_compute_workgroup_size_x: 0,
+            max_compute_workgroup_size_y: 0,
+            max_compute_workgroup_size_z: 0,
+            max_compute_workgroups_per_dimension: 0,
+            max_sampled_textures_per_shader_stage: if mode == "16" {
+                16
+            } else {
+                WgpuLimits::unlimited().max_sampled_textures_per_shader_stage
+            },
+            ..WgpuLimits::default()
+        });
+    }
     settings
 }
 

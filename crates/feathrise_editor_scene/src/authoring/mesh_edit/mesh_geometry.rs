@@ -98,8 +98,31 @@ pub(super) fn world_mesh_in(record: &ScenePlacementRecord, world_override: Optio
 /// 原生图元只适配数据和空间变换；拾取、选区及工具始终走场景的同一套工作台。
 /// 调用者需在后台冻结图元，且按 source_vertices 映射将编辑顶点路由回原图元。
 pub(super) fn native_world_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)], world: Mat4) -> Result<WorldMesh, String> {
+    build_native_world_mesh(primitives, None, world, |base, _| point_key(base))
+}
+
+/// 静置形态只改变显示与拾取坐标；源角仍按基础 POSITION 路由回原图元。
+pub(super) fn native_world_mesh_morphed(primitives: &[(Vec<Vec3>, Vec<u32>)],
+    offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4) -> Result<WorldMesh, String> {
+    let Some(offsets) = offsets else { return native_world_mesh(primitives, world); };
+    build_native_world_mesh(primitives, Some(offsets), world,
+        |base, displayed| (point_key(base), point_key(displayed)))
+}
+
+fn point_key(point: Vec3) -> [u32; 3] {
+    point.to_array().map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+fn build_native_world_mesh<K: Copy + Eq + Ord + std::hash::Hash>(
+    primitives: &[(Vec<Vec3>, Vec<u32>)], offsets: Option<&[Option<Vec<Vec3>>]>, world: Mat4,
+    key: impl Fn(Vec3, Vec3) -> K,
+) -> Result<WorldMesh, String> {
     if !world.is_finite() { return Err("网格节点的世界变换无效".into()); }
+    if offsets.is_some_and(|offsets| offsets.len() != primitives.len()) {
+        return Err("静置形态的图元数量不一致".into());
+    }
     let mut source_points = Vec::new();
+    let mut displayed_points = offsets.map(|_| Vec::new());
     let mut source_triangles = Vec::new();
     for (primitive, (positions, indices)) in primitives.iter().enumerate() {
         let base = source_points.len();
@@ -109,6 +132,17 @@ pub(super) fn native_world_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)], world: Mat
         }
         if positions.iter().any(|point| !point.is_finite()) { return Err("原生网格包含无效坐标".into()); }
         source_points.extend_from_slice(positions);
+        if let Some(displayed) = displayed_points.as_mut() {
+            let offsets = offsets.and_then(|offsets| offsets[primitive].as_deref());
+            if offsets.is_some_and(|offsets| offsets.len() != positions.len()) {
+                return Err("静置形态的顶点数量不一致".into());
+            }
+            for (index, &point) in positions.iter().enumerate() {
+                let point = point + offsets.map_or(Vec3::ZERO, |offsets| offsets[index]);
+                if !point.is_finite() { return Err("静置形态包含无效坐标".into()); }
+                displayed.push(point);
+            }
+        }
         for triangle in indices.chunks_exact(3) {
             if triangle.iter().any(|&index| index as usize >= positions.len()) {
                 return Err("原生网格三角索引超出图元顶点范围".into());
@@ -116,21 +150,21 @@ pub(super) fn native_world_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)], world: Mat
             let triangle = [base + triangle[0] as usize, base + triangle[1] as usize, base + triangle[2] as usize];
             // 零面积索引是合法的渲染输入，但没有可编辑的面或边。
             if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[2] == triangle[0] { continue; }
-            let [a, b, c] = triangle.map(|index| source_points[index].as_dvec3());
+            let [a, b, c] = triangle.map(|index| displayed_points.as_ref()
+                .map_or(source_points[index], |points| points[index]).as_dvec3());
             if (b - a).cross(c - a) == DVec3::ZERO { continue; }
             source_triangles.push((triangle, NativeFaceSource { primitive,
                 corners: [triangle[0] - base, triangle[1] - base, triangle[2] - base] }));
         }
     }
-    // GLB 的未索引三角和 UV/法线接缝经常拆开同一几何边。只有恰好两条反向完整边
-    // 相匹配时才合并其端点；孤立重合点、多重边和重叠整面都不能推断为同一连接。
-    let key = |point: Vec3| point.to_array().map(|v| if v == 0.0 { 0 } else { v.to_bits() });
-    type PositionKey = [u32; 3];
+    // 两侧基础位置和静置画面都相同时才能焊接；形态把接缝拉开后必须保留独立点。
     type CornerEdge = (usize, usize, usize, bool);
-    let mut coincident = HashMap::<[PositionKey; 2], Vec<CornerEdge>>::new();
+    let mut coincident = HashMap::<[K; 2], Vec<CornerEdge>>::new();
     for (face, (triangle, _)) in source_triangles.iter().enumerate() {
         for [a, b] in [[triangle[0], triangle[1]], [triangle[1], triangle[2]], [triangle[2], triangle[0]]] {
-            let (ka, kb) = (key(source_points[a]), key(source_points[b]));
+            let key_at = |index| key(source_points[index], displayed_points.as_ref()
+                .map_or(source_points[index], |points| points[index]));
+            let (ka, kb) = (key_at(a), key_at(b));
             if ka == kb { continue; }
             let forward = ka < kb;
             coincident.entry(if forward { [ka, kb] } else { [kb, ka] }).or_default()
@@ -166,11 +200,12 @@ pub(super) fn native_world_mesh(primitives: &[(Vec<Vec3>, Vec<u32>)], world: Mat
     let mut vertices = Vec::new();
     let mut root_to_vertex = HashMap::<usize, usize>::new();
     let mut source_vertices = Vec::with_capacity(source_points.len());
-    for (index, &point) in source_points.iter().enumerate() {
-        let representative = root(&mut parents, index);
+    for (source_index, &point) in source_points.iter().enumerate() {
+        let representative = root(&mut parents, source_index);
         let vertex = *root_to_vertex.entry(representative).or_insert_with(|| {
             let index = vertices.len();
-            vertices.push(world.transform_point3(point));
+            let displayed = displayed_points.as_ref().map_or(point, |points| points[source_index]);
+            vertices.push(world.transform_point3(displayed));
             index
         });
         source_vertices.push(vertex);

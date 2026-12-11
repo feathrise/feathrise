@@ -12,7 +12,7 @@ use feathrise_scene_content::authoring_transaction::PreparedWrite;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 
 pub(crate) mod deletion;
@@ -71,6 +71,25 @@ pub(crate) struct SourceGlbVersion {
 }
 
 impl SourceGlbVersion {
+    /// 撤销到磁盘基线时沿用该草稿冻结的原文件和外链版本，而不是会话打开时的版本。
+    pub(crate) fn original_content_hash(&self) -> String {
+        source_content_hash(&self.original_hash, &self.external)
+    }
+
+    /// 只在后台打开已提交草稿；磁盘和外链身份由实际保存回执及最终重读另行核对。
+    pub(crate) fn open_staged_structure(&self) -> Result<GlbStructure, String> {
+        self.external.open_structure(&self.bytes)
+    }
+
+    /// 保存可认领同一节点的写时复制网格，不能按路径或网格编号猜测其他实例。
+    pub(crate) fn confirms_saved_mesh(&self, before: &SourceGlbTarget, after: &SourceGlbTarget) -> bool {
+        let (Some(old), Some(new)) = (&before.node, &after.node) else { return false };
+        let (Some(old_mesh), Some(new_mesh)) = (old.mesh, new.mesh) else { return false };
+        before.same_confirmed_location(after)
+            && self.original_scene_meshes.get(&old.index) == Some(&(old_mesh as usize))
+            && self.file.source_node_mesh(old.index).and_then(|mesh| u32::try_from(mesh).ok()) == Some(new_mesh)
+    }
+
     /// 显示候选使用此版本已经冻结的外链；原草稿及其相对 URI 保持不变。
     pub(crate) fn preview_bytes(&self) -> Result<Arc<Vec<u8>>, String> {
         if !self.preview_requires_rewrite { return Ok(self.bytes.clone()); }
@@ -101,6 +120,25 @@ struct SceneSource {
 
 #[derive(Clone, Default)]
 pub struct SourceGlbEdits(pub(crate) Arc<BTreeMap<String, SourceGlbVersion>>, Option<Arc<SceneSource>>);
+
+/// 【功能设计】手势显示和作者历史共用同一份不可变结果；确认前仍须重新核对磁盘及外链。
+#[derive(Clone)]
+pub(crate) struct PreparedSceneMeshEdit {
+    pub before: SourceGlbEdits,
+    pub after: SourceGlbEdits,
+    pub source: SourceGlbTarget,
+    pub bytes: usize,
+}
+
+impl PreparedSceneMeshEdit {
+    /// 只在后台复核候选冻结的原文件和外链；不重新编码，也不以摘要冒充版本身份。
+    pub(crate) async fn revalidate(self, root: &Path) -> Result<Option<(SourceGlbEdits, usize)>, String> {
+        let expected = self.after.version(&self.source.path).ok_or("场景网格候选缺少来源版本")?.bytes.clone();
+        let (actual, _, _) = freeze_source_async(root, &self.after, &self.source.path).await?;
+        if !Arc::ptr_eq(&actual, &expected) { return Err("场景网格候选的来源版本已变化".into()); }
+        Ok(Some((self.after, self.bytes)))
+    }
+}
 
 impl SourceGlbEdits {
     /// 主场景只认领打开时冻结的文件版本，其他场景的受管 GLB 仍不能作为普通来源写入。
@@ -233,7 +271,7 @@ fn source_path_impl(root: &Path, relative: &str, allow_scene: bool) -> Result<Pa
 #[derive(Clone)]
 pub(crate) enum SourceNodePath {
     Segments(Arc<[String]>),
-    Indexed { index: Arc<crate::ui::gltf_browser::content::Index>, raw: usize },
+    Indexed { index: Arc<crate::ui::gltf_browser::content::Index>, raw: usize, identity: Arc<()> },
 }
 
 impl From<Vec<String>> for SourceNodePath {
@@ -244,8 +282,7 @@ impl PartialEq for SourceNodePath {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Segments(a), Self::Segments(b)) => a == b,
-            (Self::Indexed { index: a, raw: x }, Self::Indexed { index: b, raw: y }) =>
-                Arc::ptr_eq(a, b) && x == y,
+            (Self::Indexed { identity: a, .. }, Self::Indexed { identity: b, .. }) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -266,7 +303,7 @@ impl SourceNodePath {
     pub(crate) fn matches_path(&self, path: &[String]) -> bool {
         match self {
             Self::Segments(source) => source.as_ref() == path,
-            Self::Indexed { index, raw } => index.node_path_matches(*raw, path),
+            Self::Indexed { index, raw, .. } => index.node_path_matches(*raw, path),
         }
     }
 }
@@ -301,6 +338,36 @@ pub(crate) struct SourceGlbTarget {
 }
 
 impl SourceGlbTarget {
+    /// 来源票据既包含文件，也包含节点地址和所属实例坐标，不能只按同名文件匹配。
+    pub(crate) fn same_address(&self, other: &Self) -> bool {
+        self.path == other.path && self.world == other.world && match (&self.node, &other.node) {
+            (Some(a), Some(b)) => a.scene == b.scene && a.index == b.index && a.path == b.path && a.mesh == b.mesh,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// 已确认候选冻结了完整源文件并会再次核对磁盘；主场景目录单独重建不应丢失草稿。
+    /// 仅目录令牌可换代，源文件、场景、节点、网格和实例姿态仍必须保持一致。
+    pub(crate) fn same_confirmed_address(&self, other: &Self) -> bool {
+        self.same_confirmed_location(other) && match (&self.node, &other.node) {
+            (Some(a), Some(b)) => a.mesh == b.mesh,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// 节点身份与网格编号分开核验，供主场景保存回执认领已证明的写时复制。
+    fn same_confirmed_location(&self, other: &Self) -> bool {
+        self.path == other.path && self.world == other.world && match (&self.node, &other.node) {
+            (Some(a), Some(b)) => a.scene == b.scene && a.index == b.index
+                && (a.path == b.path || matches!((&a.path, &b.path),
+                    (SourceNodePath::Indexed { .. }, SourceNodePath::Indexed { .. }))),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     fn for_version(&self, document: &GlbStructure, edits: &SourceGlbEdits) -> Result<Self, String> {
         let mut target = self.clone();
         if let (Some(address), Some(version)) = (target.node.as_mut(), edits.scene_version(&self.path))
@@ -329,6 +396,14 @@ impl SourceGlbTarget {
             .ok_or("请选中 GLB 内的节点")?
             .resolve(document)
     }
+
+    /// 统一来源路径、场景节点和写时复制后的网格身份；调用方仍须验证实际显示实例。
+    pub(crate) fn resolved_mesh(&self, document: &GlbStructure, edits: &SourceGlbEdits) -> Result<(usize, usize), String> {
+        let target = self.for_version(document, edits)?;
+        let node = target.node(document)?;
+        let mesh = document.node(node)?.mesh.ok_or("源节点没有网格")?;
+        Ok((node, mesh))
+    }
 }
 
 pub(crate) async fn read_node_async(
@@ -347,16 +422,6 @@ pub(crate) async fn read_node_async(
         Ok((document.node_transform(node)?, document.node_parent_matrix(scene, node)?,
             SourceMeshProperties::read(&document, node)?, document.mesh_geometry(node), content_hash))
     }).await
-}
-
-/// 只在后台读取；未保存的场景草稿优先，且源文件外部修改不能被草稿覆盖。
-pub(crate) async fn freeze_bytes_async(
-    root: &Path,
-    draft: &SourceGlbEdits,
-    relative: &str,
-) -> Result<(Arc<Vec<u8>>, String), String> {
-    let (bytes, hash, _) = freeze_source_async(root, draft, relative).await?;
-    Ok((bytes, hash))
 }
 
 /// 所有场景入口共享同一冻结流程；手势票据同时覆盖主文件和相对外链。
@@ -471,27 +536,68 @@ fn verify_mesh_source_for_node(
     Ok(())
 }
 
+/// 文件和场景来源共用同一套冻结几何，静置形态逐目标合并，避免完整保留全部形态副本。
+pub(crate) fn read_native_mesh_geometry(document: &GlbStructure, node: usize, cancel: &AtomicBool)
+    -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, Vec<Option<Vec<Vec3>>>), String>
+{
+    verify_native_mesh_partition(document, node, cancel)?;
+    let mesh = document.node(node)?.mesh.ok_or("所选节点没有网格")?;
+    let weights = document.default_morph_weights(node, mesh)?;
+    let mut primitives = Vec::new();
+    let mut offsets = Vec::new();
+    for primitive in 0..document.primitive_count(node)? {
+        if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
+        primitives.push(document.primitive_geometry(node, primitive)?);
+        offsets.push(document.primitive_morph_offsets(mesh, primitive, &weights, cancel)?);
+    }
+    Ok((mesh, primitives, offsets))
+}
+
+/// 【需求设计】完整作者网格重投影接入前，不能把已验证分片中的任一绘制节点当成独立网格改写。
+/// 过期关联继续按标准 GLB 读取；不限制关节总数，也不阻止同文件的无关节点。
+pub(crate) fn verify_native_mesh_partition(document: &GlbStructure, node: usize, cancel: &AtomicBool)
+    -> Result<(), String> {
+    let view = document.authoring_view(cancel)?;
+    if view.drawing(node).is_some() {
+        return Err("此节点属于蒙皮作者分片，完整网格编辑尚未就绪；原草稿已保留".into());
+    }
+    Ok(())
+}
+
+/// 提交和候选都核验当前与磁盘基线；候选退休时使用同一令牌中止完整来源扫描。
+fn verify_native_mesh_partition_baseline(document: &GlbStructure, baseline: Option<&GlbStructure>, node: usize,
+    cancel: Option<&AtomicBool>)
+    -> Result<(), String> {
+    let uncancelled = AtomicBool::new(false);
+    let cancel = cancel.unwrap_or(&uncancelled);
+    verify_native_mesh_partition(document, node, cancel)?;
+    if let Some(baseline) = baseline { verify_native_mesh_partition(baseline, node, cancel)?; }
+    Ok(())
+}
+
+fn check_edit_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) { Err("场景网格候选已取消".into()) }
+    else { Ok(()) }
+}
+
 /// 在后台冻结源节点的全部图元；优先读取场景草稿，并核对源文件和节点身份。
 pub(crate) async fn read_mesh_async(
     root: &Path,
     target: &SourceGlbTarget,
     draft: &SourceGlbEdits,
-) -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, String), String> {
+    cancel: Arc<AtomicBool>,
+) -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, Vec<Option<Vec<Vec3>>>, String), String> {
     let (bytes, content_hash, external) = freeze_source_async(root, draft, &target.path).await?;
     let baseline = load_mesh_baseline(root, &target.path, draft).await?;
     let target_snapshot = target.clone();
     let draft_snapshot = draft.clone();
-    let (mesh, primitives) = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
+    let (mesh, primitives, offsets) = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
         let document = external.open_structure(&bytes)?;
         let node = target_snapshot.for_version(&document, &draft_snapshot)?.node(&document)?;
         verify_mesh_source_for_node(&document, baseline.as_ref(), Some(node))?;
-        let mesh = document.node(node)?.mesh.ok_or("所选节点没有网格")?;
-        let primitives = (0..document.primitive_count(node)?)
-            .map(|primitive| document.primitive_geometry(node, primitive))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok::<_, String>((mesh, primitives))
+        read_native_mesh_geometry(&document, node, &cancel)
     }).await?;
-    Ok((mesh, primitives, content_hash))
+    Ok((mesh, primitives, offsets, content_hash))
 }
 
 /// 按原图元身份冻结位置和拓扑，供场景、独立 GLB 使用同一原生网格事务。
@@ -533,6 +639,8 @@ pub(crate) enum SourceGlbOperation {
         expected_mesh: usize,
         edits: Arc<[SourcePrimitiveTopologyEdit]>,
     },
+    /// 已显示的同一几何候选只重新核对基线，不重复编码另一份作者版本。
+    PreparedMesh(PreparedSceneMeshEdit),
     ReplaceBytes { expected_hash: String, bytes: Arc<Vec<u8>> },
     NodeEdit {
         expected_hash: String,
@@ -563,7 +671,31 @@ pub(crate) async fn edit_async(
     source: SourceGlbTarget,
     operation: SourceGlbOperation,
 ) -> Result<Option<(SourceGlbEdits, usize)>, String> {
+    edit_async_inner(root, before, source, operation, None).await
+}
+
+/// 手势候选在过期或退休时取消后台工作；确认后的普通场景事务仍沿用原持久语义。
+pub(crate) async fn edit_async_cancellable(
+    root: &Path, before: &SourceGlbEdits, source: SourceGlbTarget,
+    operation: SourceGlbOperation, cancel: Arc<AtomicBool>,
+) -> Result<Option<(SourceGlbEdits, usize)>, String> {
+    edit_async_inner(root, before, source, operation, Some(cancel)).await
+}
+
+async fn edit_async_inner(
+    root: &Path, before: &SourceGlbEdits, source: SourceGlbTarget,
+    operation: SourceGlbOperation, cancel: Option<Arc<AtomicBool>>,
+) -> Result<Option<(SourceGlbEdits, usize)>, String> {
+    check_edit_cancel(cancel.as_deref())?;
+    if let SourceGlbOperation::PreparedMesh(prepared) = &operation {
+        before.verify_current(&prepared.before)?;
+        if !source.same_confirmed_address(&prepared.source) { return Err("场景网格候选的来源节点已变化".into()); }
+        let result = prepared.clone().revalidate(root).await?;
+        check_edit_cancel(cancel.as_deref())?;
+        return Ok(result);
+    }
     let loaded = load_for_edit(root, before, &source.path).await?;
+    check_edit_cancel(cancel.as_deref())?;
     let destination = match &operation {
         SourceGlbOperation::Move(target) if target.path != source.path => Some(target.path.clone()),
         _ => None,
@@ -576,22 +708,28 @@ pub(crate) async fn edit_async(
     let (target, target_baseline) = if let Some(path) = &destination {
         (Some(load_for_edit(root, before, path).await?), load_mesh_baseline(root, path, before).await?)
     } else { (None, None) };
+    check_edit_cancel(cancel.as_deref())?;
     let mut checks = vec![(source.path.clone(), loaded.5.clone(), loaded.4.clone())];
     if let (Some(path), Some(target)) = (destination, &target) {
         checks.push((path, target.5.clone(), target.4.clone()));
     }
     let compute_root = root.to_owned();
     let compute_before = before.clone();
+    let compute_cancel = cancel.clone();
     // 已冻结全部来源后，文档编辑、编码和目录解析都只在计算池执行。
     let result = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
-        edit_frozen(&compute_root, &compute_before, source, operation, loaded, target, baseline, target_baseline)
+        edit_frozen(&compute_root, &compute_before, source, operation, loaded, target, baseline, target_baseline,
+            compute_cancel.as_deref())
     }).await?;
+    check_edit_cancel(cancel.as_deref())?;
     if result.is_some() {
         let root = root.to_owned();
         let before = before.clone();
+        let check_cancel = cancel.clone();
         // 计算期间磁盘可能换代；发布草稿前再次核对主文件和全部外链。
         IoTaskPool::get_or_init(TaskPool::new).spawn(async move {
             for (relative, original, external) in checks {
+                check_edit_cancel(check_cancel.as_deref())?;
                 let path = source_path_for_edits(&root, &relative, &before)?;
                 verify_frozen_source(&path, &original)?;
                 external.check_disk()?;
@@ -599,6 +737,7 @@ pub(crate) async fn edit_async(
             Ok::<_, String>(())
         }).await?;
     }
+    check_edit_cancel(cancel.as_deref())?;
     Ok(result)
 }
 
@@ -606,7 +745,9 @@ fn edit_frozen(
     root: &Path, before: &SourceGlbEdits, source: SourceGlbTarget, operation: SourceGlbOperation,
     loaded: LoadedSource, target: Option<LoadedSource>,
     baseline: Option<GlbStructure>, target_baseline: Option<GlbStructure>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Option<(SourceGlbEdits, usize)>, String> {
+    check_edit_cancel(cancel)?;
     let (mut document, source_hash, content_hash, source_bytes, source_external, source_original) = loaded;
     let original_address = source.node.clone();
     let source = source.for_version(&document, before)?;
@@ -626,7 +767,9 @@ fn edit_frozen(
                      original_node_poses: Arc<BTreeMap<usize, Option<Transform>>>,
                      mesh_node: Option<usize>|
      -> Result<(), String> {
+        check_edit_cancel(cancel)?;
         let bytes = document.encode()?;
+        check_edit_cancel(cancel)?;
         let bytes = if let Some(node) = mesh_node {
             feathrise_scene_content::rebind_scene_native_geometry_hash(&base, &bytes, node)?.unwrap_or(bytes)
         } else { bytes };
@@ -637,6 +780,7 @@ fn edit_frozen(
             feathrise_scene_content::verify_scene_author_geometry_preserved(&base, &bytes)?;
             changed_bytes = changed_bytes.saturating_add(bytes.capacity());
             let file = crate::ui::gltf_browser::mounted::MountedFile::from_bytes(&root.join(&path), &bytes)?;
+            check_edit_cancel(cancel)?;
             // 该清单随完整草稿进入历史，切换选择、撤销或新增同源实例都能重放。
             let projection = before.version(&path).map_or_else(SourceGlbGeometryProjection::default,
                 |version| version.geometry_projection.clone()).after_edit(mesh_node);
@@ -666,6 +810,7 @@ fn edit_frozen(
         Ok(())
     };
     match operation {
+        SourceGlbOperation::PreparedMesh(_) => return Err("场景网格候选必须异步复核后提交".into()),
         SourceGlbOperation::Rename { name, expected_hash } => {
             if expected_hash.is_some_and(|hash| hash != content_hash) {
                 return Err("源 GLB 已改变，请使用更新后的属性修改名称".into());
@@ -715,6 +860,7 @@ fn edit_frozen(
             }
             let node = source.node(&document)?;
             verify_mesh_source_for_node(&document, baseline.as_ref(), Some(node))?;
+            verify_native_mesh_partition_baseline(&document, baseline.as_ref(), node, cancel)?;
             let positions: Vec<_> = edits.iter().map(|edit| PrimitivePositionEdit {
                 primitive: edit.primitive,
                 expected_positions: &edit.expected_positions,
@@ -726,7 +872,11 @@ fn edit_frozen(
                 local_linear: edit.local_linear,
                 affected: &edit.affected,
             }).collect();
-            if !document.replace_mesh_positions_transformed(node, expected_mesh, &positions, &transforms)? {
+            let changed = match cancel {
+                Some(cancel) => document.replace_mesh_positions_transformed_cancellable(node, expected_mesh, &positions, &transforms, cancel)?,
+                None => document.replace_mesh_positions_transformed(node, expected_mesh, &positions, &transforms)?,
+            };
+            if !changed {
                 return Ok(None);
             }
             geometry_node = Some(node);
@@ -738,6 +888,7 @@ fn edit_frozen(
             }
             let node = source.node(&document)?;
             verify_mesh_source_for_node(&document, baseline.as_ref(), Some(node))?;
+            verify_native_mesh_partition_baseline(&document, baseline.as_ref(), node, cancel)?;
             let edits: Vec<_> = edits.iter().map(|edit| PrimitiveTopologyEdit {
                 primitive: edit.primitive,
                 expected_positions: &edit.expected_positions,
@@ -749,6 +900,7 @@ fn edit_frozen(
             if !document.replace_mesh_topology(node, expected_mesh, &edits)? {
                 return Ok(None);
             }
+            check_edit_cancel(cancel)?;
             geometry_node = Some(node);
         }
         SourceGlbOperation::ReplaceBytes { expected_hash, bytes } => {
@@ -861,7 +1013,8 @@ pub(crate) fn freeze_source(root: &Path, draft: &SourceGlbEdits, relative: &str)
 pub(crate) fn freeze_bytes(root: &Path, draft: &SourceGlbEdits, relative: &str)
     -> Result<(Arc<Vec<u8>>, String), String>
 {
-    bevy::tasks::block_on(freeze_bytes_async(root, draft, relative))
+    let (bytes, hash, _) = bevy::tasks::block_on(freeze_source_async(root, draft, relative))?;
+    Ok((bytes, hash))
 }
 
 #[cfg(test)]
@@ -875,7 +1028,8 @@ pub(crate) fn read_node(root: &Path, target: &SourceGlbTarget, draft: &SourceGlb
 pub(crate) fn read_mesh(root: &Path, target: &SourceGlbTarget, draft: &SourceGlbEdits)
     -> Result<(usize, Vec<(Vec<Vec3>, Vec<u32>)>, String), String>
 {
-    bevy::tasks::block_on(read_mesh_async(root, target, draft))
+    bevy::tasks::block_on(read_mesh_async(root, target, draft, Arc::new(AtomicBool::new(false))))
+        .map(|(mesh, primitives, _, hash)| (mesh, primitives, hash))
 }
 
 #[cfg(test)]
@@ -1011,7 +1165,7 @@ mod mesh_source_tests {
         let edits = vec![SourcePrimitivePositionEdit { primitive: 0, expected_positions: positions.clone().into(),
             expected_indices: indices.clone().into(), positions: moved.clone().into(), local_linear: Mat3::IDENTITY,
             affected: vec![0].into() }].into();
-        let (next, _) = edit(&root, &draft, target, SourceGlbOperation::MeshPositions {
+        let (next, changed_bytes) = edit(&root, &draft, target.clone(), SourceGlbOperation::MeshPositions {
             expected_hash: hash, expected_mesh: mesh, edits,
         }).unwrap().unwrap();
         assert_eq!(next.version(&relative).unwrap().geometry_projection,
@@ -1025,6 +1179,48 @@ mod mesh_source_tests {
         assert!(after.placements[0].asset_target.is_builtin_mesh());
         assert_eq!(GlbStructure::from_bytes(updated).unwrap().primitive_geometry(2, 0).unwrap().0, moved);
         assert_eq!(std::fs::read(&path).unwrap(), original, "确认草稿不能提前写盘");
+
+        // 确认采用显示候选的同一 Arc；旧草稿、节点或外部文件发生变化时必须拒绝。
+        let prepared = PreparedSceneMeshEdit { before: draft.clone(), after: next.clone(),
+            source: target.clone(), bytes: changed_bytes };
+        let (adopted, adopted_bytes) = edit(&root, &draft, target.clone(),
+            SourceGlbOperation::PreparedMesh(prepared.clone())).unwrap().unwrap();
+        assert!(adopted.verify_current(&next).is_ok());
+        assert_eq!(adopted_bytes, changed_bytes);
+
+        // 真实目录重建会生成不同令牌；磁盘与节点仍相同时，已确认结果必须进入原草稿。
+        let glb = bevy::gltf::gltf::binary::Glb::from_slice(&original).unwrap();
+        let index = || Arc::new(crate::ui::gltf_browser::content::decode(
+            &glb.json, &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let indexed_path = |index: Arc<crate::ui::gltf_browser::content::Index>| {
+            let raw = index.node_row(2).unwrap();
+            SourceNodePath::Indexed { index, raw, identity: Arc::new(()) }
+        };
+        let mut old_directory = target.clone();
+        let mut new_directory = target.clone();
+        old_directory.node.as_mut().unwrap().path = indexed_path(index());
+        new_directory.node.as_mut().unwrap().path = indexed_path(index());
+        let original_path = document.node_path_in_scene(0, 2).unwrap();
+        assert!(old_directory.node.as_ref().unwrap().path.matches_path(&original_path));
+        assert!(new_directory.node.as_ref().unwrap().path.matches_path(&original_path));
+        assert!(!old_directory.same_address(&new_directory));
+        let mut confirmed = prepared.clone();
+        confirmed.source = old_directory;
+        let (rebound, _) = edit(&root, &draft, new_directory.clone(),
+            SourceGlbOperation::PreparedMesh(confirmed.clone())).unwrap().unwrap();
+        assert!(rebound.verify_current(&next).is_ok(), "必须沿用用户已经看到的同一未保存作者版本");
+        assert_eq!(std::fs::read(&path).unwrap(), original, "目录重建不能提前保存磁盘文件");
+        new_directory.node.as_mut().unwrap().index = 1;
+        assert!(edit(&root, &draft, new_directory, SourceGlbOperation::PreparedMesh(confirmed)).is_err());
+
+        let stale = SourceGlbEdits(Arc::new(BTreeMap::new()), None);
+        assert!(edit(&root, &stale, target.clone(), SourceGlbOperation::PreparedMesh(prepared.clone())).is_err());
+        let mut other = target.clone();
+        other.world = Mat4::from_translation(Vec3::X);
+        assert!(edit(&root, &draft, other, SourceGlbOperation::PreparedMesh(prepared.clone())).is_err());
+        std::fs::write(&path, b"external change").unwrap();
+        assert!(edit(&root, &draft, target, SourceGlbOperation::PreparedMesh(prepared)).is_err());
+        std::fs::write(&path, &original).unwrap();
 
         let target = SourceGlbTarget { path: relative, world: Mat4::IDENTITY,
             node: Some(SourceNodeAddress { scene: 0, index: 1, path: document.node_path_in_scene(0, 1).unwrap().into(),

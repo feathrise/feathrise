@@ -56,7 +56,7 @@ pub(in super::super) fn exit_blocker(world: &World) -> Option<String> {
         (!snapshot.unsaved.is_empty()).then(|| {
             format!(
                 "存在未保存的作者文档，请先保存或使用原标签关闭确认丢弃：{}",
-                snapshot.unsaved.join("；")
+                snapshot.unsaved.iter().map(String::as_str).collect::<Vec<_>>().join("；")
             )
         })
     })

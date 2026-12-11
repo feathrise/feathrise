@@ -10,30 +10,38 @@ use crate::{
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_project_browser_model::file_operations::{FileOperationReceipt, FileSources, path_key};
+use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, FileOperationReceipt, FileSources, path_key};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
     SCENE_PORTALS_FILE_NAME, SCENE_SURFACE_FILE_NAME, SCENE_VEGETATION_FILE_NAME,
     SceneContentHandles, SceneContentRegistry, SceneId, SceneTerrainKind, sparse_height_manifest_asset_path,
 };
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::Arc};
+use feathrise_editor_animation_model::resources::AnimationDraftScan;
 
 #[derive(Clone)]
 struct Reservation {
     context: u64,
     id: u64,
-    sources: FileSources,
+    sources: Vec<FileSources>,
     readers: Vec<super::reference_sessions::Reader>,
+    receipt: Option<Arc<FileOperationReceipt>>,
+    animation_after: Option<PathBuf>,
+    animation_generation: u64,
 }
 
 #[derive(Clone, Default, Resource)]
-pub(crate) struct FileWriteReservations(Vec<Reservation>);
+pub(crate) struct FileWriteReservations {
+    jobs: Vec<Reservation>,
+    scene_deletions: Option<FileSources>,
+}
 
 impl FileWriteReservations {
-    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub(crate) fn is_empty(&self) -> bool { self.jobs.is_empty() && self.scene_deletions.is_none() }
 
     pub(crate) fn blocks(&self, path: &Path) -> bool {
-        self.0.iter().any(|job| job.sources.overlaps(path))
+        self.jobs.iter().flat_map(|job| &job.sources).chain(&self.scene_deletions)
+            .any(|source| source.overlaps(path))
     }
 
     pub(crate) fn blocks_scene_load(&self, root: &Path, handles: &SceneContentHandles) -> bool {
@@ -41,11 +49,18 @@ impl FileWriteReservations {
     }
 
     pub(crate) fn blocks_scene_save(&self, root: &Path, draft: &EditorSceneDraft) -> bool {
-        self.0.iter().any(|job| scene_write_matches(root, draft, true, &job.sources))
+        self.jobs.iter().flat_map(|job| &job.sources).any(|source| scene_write_matches(root, draft, true, source))
     }
 
-    pub(crate) fn add(&mut self, context: u64, id: u64, sources: FileSources) {
-        self.0.push(Reservation { context, id, sources, readers: Vec::new() });
+    pub(crate) fn reserve_scene_deletions(&mut self, sources: Option<FileSources>) -> Option<FileSources> {
+        std::mem::replace(&mut self.scene_deletions, sources)
+    }
+
+    pub(crate) fn add(&mut self, context: u64, id: u64, sources: impl IntoIterator<Item = FileSources>, animation_generation: u64) {
+        let sources: Vec<_> = sources.into_iter().collect();
+        if !sources.is_empty() {
+            self.jobs.push(Reservation { context, id, sources, readers: Vec::new(), receipt: None, animation_after: None, animation_generation });
+        }
     }
 }
 
@@ -56,23 +71,49 @@ pub(crate) struct ExternalFileAuthors<'w> {
     weights: Option<Res<'w, WeightEditor>>,
 }
 
+pub(super) const ANIMATION_FILE_BLOCKER: &str =
+    "选中文件包含未保存动画或动画任务的源文件，请先保存或等待任务完成";
+
 impl ExternalFileAuthors<'_> {
+    pub(crate) fn reserve_glb_deletions(&mut self, sources: Option<FileSources>) {
+        if let Some(documents) = self.documents.as_mut() { documents.file_writes.reserve_scene_deletions(sources); }
+    }
+
+    pub(crate) fn animation_generation(&self) -> u64 {
+        self.animation.as_ref().map_or(0, |state| state.sessions.insertion_generation())
+    }
+
+    pub(crate) fn animation_drafts(&self, scan: &mut AnimationDraftScan, overlaps: impl FnMut(&Path) -> bool) -> Option<bool> {
+        self.animation.as_ref().map_or(Some(false), |state| scan.matches(&state.sessions, overlaps))
+    }
+
+    /// 与分帧草稿检查分开。启动真实文件操作前必须在同一输入回合复查在途任务。
     pub(crate) fn blocker(&self, sources: &FileSources) -> Option<String> {
         if self.documents.as_ref().is_some_and(|state| state.protects_file_changes(sources)) {
             return Some("选中文件包含未保存文档或正在写入的文档，请先保存或等待任务完成".into());
         }
         if self.animation.as_ref().is_some_and(|state| {
-            state.sessions.iter().any(|(path, session)| session.dirty() && sources.overlaps(path))
-                || state.work.as_ref().is_some_and(|work| sources.overlaps(&work.path))
+            state.work.as_ref().is_some_and(|work| sources.overlaps(&work.path))
+                || state.pending_model.as_ref().is_some_and(|request| sources.overlaps(&request.source))
+                || state.mesh_geometry_transition.as_ref().is_some_and(|request| sources.overlaps(&request.source))
                 || (state.pending.is_some() || state.drag.is_some() || state.timeline_held || state.pose_mouse_owned)
-                    && state.active.as_ref().is_some_and(|path| sources.overlaps(path))
+                    && state.source().is_some_and(|path| sources.overlaps(path))
         }) {
-            return Some("选中文件包含未保存动画或动画任务的源文件，请先保存或等待任务完成".into());
+            return Some(ANIMATION_FILE_BLOCKER.into());
         }
         if self.weights.as_ref().is_some_and(|state| state.protects_file_changes(sources)) {
             return Some("选中文件包含未保存蒙皮权重或调权任务的文件，请先保存或等待任务完成".into());
         }
         None
+    }
+
+    pub(crate) fn advance_blocker(&self, scan: &mut AnimationDraftScan, sources: &FileSources) -> Result<bool, String> {
+        if let Some(reason) = self.blocker(sources) { return Err(reason); }
+        match self.animation_drafts(scan, |path| sources.overlaps(path)) {
+            Some(true) => Err(ANIMATION_FILE_BLOCKER.into()),
+            Some(false) => Ok(true),
+            None => Ok(false),
+        }
     }
 }
 
@@ -123,7 +164,7 @@ impl ProtectedAuthors<'_> {
     }
 
     pub(super) fn hold_reference_sessions(&mut self, files: &FileSources, reservations: &mut FileWriteReservations) {
-        let Some(job) = reservations.0.last_mut() else { return; };
+        let Some(job) = reservations.jobs.last_mut() else { return; };
         let root = self.external.documents.as_ref().map(|state| state.asset_root().to_owned())
             .unwrap_or_else(feathrise_editor_core::workspace_asset_root);
         let registry = self.registry.as_deref();
@@ -228,23 +269,43 @@ pub(super) fn settle(
     mut refresh: Option<ResMut<super::reference_sessions::Pending>>,
     server: Option<Res<AssetServer>>,
 ) {
-    if reservations.0.is_empty() { return; }
+    if reservations.jobs.is_empty() { return; }
     let Some(snapshot) = state.snapshot.as_ref() else { return; };
-    let mut released = false;
-    // 回执按执行顺序采用，连续改名 A→B→C 时标签也按同一顺序跟随。
+    // 文件服务的历史可能淘汰旧回执，匹配上的回执先随原占用票据保持。
     for receipt in &snapshot.completed {
-        if !reservations.0.iter().any(|job| (job.context, job.id) == (receipt.context, receipt.id)) { continue; }
-        if receipt.context == state.context && let Some(refresh) = refresh.as_deref_mut() {
-            for job in reservations.0.iter_mut().filter(|job| (job.context, job.id) == (receipt.context, receipt.id)) {
-                if !job.readers.is_empty() { refresh.published(std::mem::take(&mut job.readers), &receipt.repaired_paths, server.as_deref()); }
-            }
+        for job in reservations.jobs.iter_mut().filter(|job| (job.context, job.id) == (receipt.context, receipt.id)) {
+            if job.receipt.is_none() { job.receipt = Some(receipt.clone()); }
         }
-        reservations.0.retain(|job| (job.context, job.id) != (receipt.context, receipt.id));
+    }
+    let mut released = false;
+    let mut animation_batch_used = false;
+    // 保留 A→B→C 的回执顺序。每次最多核对一批 GLB 路径，期间不归还这个文件的写入权。
+    while let Some(index) = reservations.jobs.iter().position(|job| job.receipt.is_some()) {
+        let job = &mut reservations.jobs[index];
+        let receipt = job.receipt.as_ref().expect("已找见完成回执").clone();
+        if receipt.context == state.context
+            && matches!(receipt.kind, FileOperationKind::Delete | FileOperationKind::Move | FileOperationKind::Rename)
+            && !receipt.completed.is_empty()
+            && let Some(animation) = animation.as_deref_mut()
+        {
+            if animation_batch_used
+                || !retire_animation_sources(animation, &receipt, job.animation_generation, &mut job.animation_after, retirement.as_deref_mut())
+            {
+                break;
+            }
+            animation_batch_used = true;
+        }
+        let job = reservations.jobs.remove(index);
+        if receipt.context == state.context && !job.readers.is_empty()
+            && let Some(refresh) = refresh.as_deref_mut()
+        {
+            refresh.published(job.readers, &receipt.repaired_paths, server.as_deref());
+        }
         if receipt.context == state.context {
             let selection = editor.as_deref().and_then(|editor| editor.selected_asset.clone());
-            if let Some(documents) = documents.as_mut() { documents.apply_file_receipt(receipt, editor.as_deref_mut()); }
+            if let Some(documents) = documents.as_mut() { documents.apply_file_receipt(&receipt, editor.as_deref_mut()); }
             if let Some(root) = state.asset_root.as_deref().or_else(|| documents.as_deref().map(DocumentState::asset_root)) {
-                let follow = |path: &str| changed_asset_selection(root, path, receipt);
+                let follow = |path: &str| changed_asset_selection(root, path, &receipt);
                 // 正文优先交接自己的 project:// 或资产身份，普通属性只跟随此刻仍选中的文件。
                 if let Some(editor) = editor.as_deref_mut().filter(|editor| editor.selected_asset == selection)
                     && let Some(destination) = selection.as_deref().and_then(follow)
@@ -254,10 +315,7 @@ pub(super) fn settle(
                 let audio_root = documents.as_deref().map_or(root, DocumentState::asset_root);
                 media.follow_files(audio_root, follow, documents.as_deref().is_some_and(DocumentState::expanded));
             }
-            if let Some(animation) = animation.as_deref_mut() {
-                retire_animation_sources(animation, receipt, retirement.as_deref_mut());
-            }
-            if let Some(weights) = weights.as_mut() { weights.apply_file_receipt(receipt); }
+            if let Some(weights) = weights.as_mut() { weights.apply_file_receipt(&receipt); }
         }
         released = true;
     }
@@ -284,35 +342,44 @@ fn changed_asset_selection(root: &Path, selected: &str, receipt: &FileOperationR
 fn retire_animation_sources(
     animation: &mut AnimationEditorState,
     receipt: &FileOperationReceipt,
+    generation: u64,
+    after: &mut Option<PathBuf>,
     retirement: Option<&mut crate::authoring::AuthoringRetirement>,
-) {
+) -> bool {
+    use std::ops::Bound::{Excluded, Unbounded};
     let removed = |path: &Path| receipt.change_for(path).is_some_and(|(change, _)| !change.source_retained);
-    let retired: Vec<_> = animation.sessions.extract_if(|path, session| !session.dirty() && removed(path)).collect();
-    if retired.is_empty() { return; }
-    if animation.active.as_deref().is_some_and(removed) {
-        // 旧模型预览可能还在显示。立即撤销旧源的编辑资格，由新路径重新进入原动画加载流程。
-        animation.failed.clone_from(&animation.active);
-        animation.playing = false;
-        animation.status = "源 GLB 文件已移动或删除，请在新位置打开模型".into();
-        animation.changed();
+    let mut keys = animation.sessions.range::<Path, _>((after.as_deref().map_or(Unbounded, Excluded), Unbounded));
+    // 文件回执以物理地址区分 Windows 大小写敏感目录中的两个源，不能用 UI 冲突键代替。
+    let mut paths = Vec::new();
+    let mut cursor = None;
+    for (path, session) in keys.by_ref().take(16) {
+        cursor = Some(path);
+        if !session.dirty() && removed(path) { paths.push(path.clone()); }
     }
-    if let Some(retirement) = retirement {
-        retirement.push(retired);
-    } else if let Some(pool) = bevy::tasks::AsyncComputeTaskPool::try_get() {
-        pool.spawn(async move { drop(retired); }).detach();
+    let done = keys.next().is_none();
+    *after = cursor.cloned();
+    let retired: Vec<_> = paths.into_iter().filter_map(|path| animation.sessions.retire_file_source(&path, generation)).collect();
+    if done { animation.file_sources_removed(generation, removed); }
+    if !retired.is_empty() {
+        if let Some(retirement) = retirement {
+            retirement.push(retired);
+        } else if let Some(pool) = bevy::tasks::AsyncComputeTaskPool::try_get() {
+            pool.spawn(async move { drop(retired); }).detach();
+        }
     }
+    done
 }
 
 #[cfg(test)]
 fn test_receipt_state(
-    root: &Path, context: u64, completed: Vec<std::sync::Arc<FileOperationReceipt>>,
+    root: &Path, context: u64, completed: Vec<std::sync::Arc<FileOperationReceipt>>, generation: u64,
 ) -> (FileManagerState, FileWriteReservations) {
     use feathrise_editor_project_browser_model::file_operations::FileOperationSnapshot;
 
     let mut reservations = FileWriteReservations::default();
     for receipt in &completed {
         let sources = receipt.completed.iter().filter_map(|change| change.source.clone()).collect::<Vec<_>>();
-        reservations.add(receipt.context, receipt.id, FileSources::from(sources));
+        reservations.add(receipt.context, receipt.id, [FileSources::from(sources)], generation);
     }
     (FileManagerState {
         asset_root: Some(root.to_owned()), context,
@@ -324,7 +391,8 @@ fn test_receipt_state(
 pub(crate) fn apply_receipt_for_tests(world: &mut World, root: &Path, receipt: std::sync::Arc<FileOperationReceipt>) {
     use bevy::ecs::system::RunSystemOnce;
 
-    let (state, reservations) = test_receipt_state(root, receipt.context, vec![receipt]);
+    let generation = world.get_resource::<AnimationEditorState>().map_or(0, |state| state.sessions.insertion_generation());
+    let (state, reservations) = test_receipt_state(root, receipt.context, vec![receipt], generation);
     world.insert_resource(state);
     world.insert_resource(reservations);
     world.run_system_once(settle).unwrap();
@@ -372,7 +440,7 @@ mod tests {
     fn settle_assets(
         selected: &str, media: AssetPreviewWorkspace, completed: Vec<Arc<FileOperationReceipt>>,
     ) -> App {
-        let (state, reservations) = test_receipt_state(Path::new(ROOT), 1, completed);
+        let (state, reservations) = test_receipt_state(Path::new(ROOT), 1, completed, 0);
         let mut workspace = VegetationPresetEditorState::default();
         workspace.active_tab = PresetWorkspaceTab::AssetPreview;
         let mut app = App::new();
@@ -385,6 +453,50 @@ mod tests {
         app.update();
         assert!(app.world().resource::<FileWriteReservations>().is_empty());
         app
+    }
+
+    #[test]
+    fn delayed_move_receipt_keeps_a_reopened_session_and_marks_the_old_reader() {
+        use feathrise_editor_animation_model::{
+            data::tests::test_document,
+            resources::{Session, TaskResult, Work},
+        };
+        let root = Path::new(ROOT);
+        let stale = root.join("Source/old.glb");
+        let reopened = root.join("Source/reopened.glb");
+        let receipt = asset_receipt(1, 1, "Source", Some("Target/Source"), false);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let mut animation = AnimationEditorState { active: Some(reopened.clone()), ..default() };
+        for index in 0..32 {
+            animation.sessions.insert(root.join(format!("Earlier/{index:02}.glb")), Session::new(test_document()));
+        }
+        animation.sessions.insert(stale.clone(), Session::new(test_document()));
+        animation.sessions.insert(reopened.clone(), Session::new(test_document()));
+        animation.work = Some(Work {
+            path: stale.clone(), generation: None, saving: false,
+            task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async {
+                TaskResult::Load(Ok(Session::new(test_document())))
+            }),
+        });
+        let (files, reservations) = test_receipt_state(root, 1, vec![receipt], animation.sessions.insertion_generation());
+        // 文件整理已经提交，但真实回执尚未被编辑器消费；此刻重开的地址属于新一代文件。
+        let replacement = Session::new(test_document());
+        let identity = replacement.identity.clone();
+        animation.sessions.insert(reopened.clone(), replacement);
+        app.insert_resource(files).insert_resource(reservations).insert_resource(animation)
+            .add_systems(Update, settle);
+        app.update();
+        assert!(!app.world().resource::<FileWriteReservations>().is_empty());
+        app.update();
+        app.update();
+
+        let animation = app.world().resource::<AnimationEditorState>();
+        assert!(Arc::ptr_eq(&animation.sessions[&reopened].identity, &identity));
+        assert!(!animation.sessions.contains_key(&stale));
+        assert!(animation.moved_during_read);
+        assert!(animation.failed.is_none(), "旧回执不能改变后来打开的同名会话");
+        assert!(app.world().resource::<FileWriteReservations>().is_empty());
     }
 
     #[test]

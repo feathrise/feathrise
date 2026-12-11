@@ -4,7 +4,10 @@ use std::{
     collections::HashMap,
     fs::Metadata,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -70,40 +73,21 @@ pub(super) struct GlbMetadata {
 }
 
 impl GlbMetadata {
-    fn read(path: &Path) -> Self {
-        let Ok(json) = feathrise_editor_assets::glb_metadata::read_directory(path) else {
+    fn read(path: &Path, cancelled: Option<&AtomicBool>) -> Self {
+        let Ok(summary) = feathrise_editor_assets::glb_metadata::read_summary(path, cancelled) else {
             return Self::default();
         };
-        let array = |key: &str| {
-            json.get(key)
-                .and_then(serde_json::Value::as_array)
-                .map_or(&[][..], Vec::as_slice)
-        };
         let mut types = ResourceTypes::default();
-        if !array("meshes").is_empty() {
+        if summary.has_mesh {
             types.insert(AssetTypeFilter::Model);
         }
-        let nodes = array("nodes");
-        if array("skins").iter().any(|skin| {
-            skin.get("joints")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|joints| {
-                    joints.iter().any(|joint| {
-                        joint
-                            .as_u64()
-                            .is_some_and(|index| index < nodes.len() as u64)
-                    })
-                })
-        }) {
+        if summary.has_skeleton {
             types.insert(AssetTypeFilter::Skeleton);
         }
-        let animations = array("animations");
-        if !animations.is_empty() {
+        if !summary.clips.is_empty() {
             types.insert(AssetTypeFilter::Animation);
         }
-        let names = animations
-            .iter()
-            .map(|clip| clip["name"].as_str().unwrap_or_default());
+        let names = summary.clips.iter().map(String::as_str);
         let mut name_counts = HashMap::new();
         for name in names.clone() {
             *name_counts.entry(name).or_insert(0) += 1;
@@ -113,7 +97,8 @@ impl GlbMetadata {
             .enumerate()
             .map(|(index, name)| AnimationClipInfo {
                 index,
-                unique_name: (!name.trim().is_empty() && name_counts[name] == 1).then(|| name.to_owned()),
+                unique_name: (!name.trim().is_empty() && name_counts[name] == 1)
+                    .then(|| name.to_owned()),
                 label: if name.trim().is_empty() {
                     format!("#{}", index + 1)
                 } else if name_counts[name] > 1 {
@@ -152,9 +137,9 @@ pub(super) struct GlbMetadataCache {
 }
 
 impl GlbMetadataCache {
-    pub(super) fn read(&mut self, path: &Path, metadata: &Metadata) -> GlbMetadata {
+    pub(super) fn read(&mut self, path: &Path, metadata: &Metadata, cancelled: Option<&AtomicBool>) -> GlbMetadata {
         let Some(revision) = FileRevision::of(metadata) else {
-            return GlbMetadata::read(path);
+            return GlbMetadata::read(path, cancelled);
         };
         if let Some((old, cached, _)) = self.entries.get(path)
             && *old == revision
@@ -162,7 +147,9 @@ impl GlbMetadataCache {
             return cached.clone();
         }
         self.invalidate(path, false);
-        let parsed = GlbMetadata::read(path);
+        let parsed = GlbMetadata::read(path, cancelled);
+        // 取消可能中断 JSON 解析；这不是文件的真实分类，不能写入缓存。
+        if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Relaxed)) { return parsed; }
         let bytes = parsed
             .clips
             .iter()
@@ -196,5 +183,63 @@ impl GlbMetadataCache {
         } else if let Some((_, _, bytes)) = self.entries.remove(path) {
             self.label_bytes -= bytes;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        io::Write,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn glb_filters_and_clip_labels_keep_original_identities() {
+        let mut json = serde_json::to_vec(&serde_json::json!({
+            "asset": {"version": "2.0"},
+            "meshes": [{}], "nodes": [{}, {}], "skins": [{"joints": [1]}],
+            "animations": [{"name": "idle"}, {"name": "行走"}, {"name": "idle"}, {}]
+        }))
+        .unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "feathrise-browser-{}-{nonce}.glb",
+            std::process::id()
+        ));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"glTF").unwrap();
+        file.write_all(&2_u32.to_le_bytes()).unwrap();
+        file.write_all(&u32::try_from(20 + json.len()).unwrap().to_le_bytes()).unwrap();
+        file.write_all(&u32::try_from(json.len()).unwrap().to_le_bytes()).unwrap();
+        file.write_all(b"JSON").unwrap();
+        file.write_all(&json).unwrap();
+        drop(file);
+
+        let mut cache = GlbMetadataCache::default();
+        let file_metadata = fs::metadata(&path).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let _ = cache.read(&path, &file_metadata, Some(&cancelled));
+        cancelled.store(false, Ordering::Relaxed);
+        let metadata = cache.read(&path, &file_metadata, Some(&cancelled));
+        fs::remove_file(&path).unwrap();
+        assert!(metadata.types.matches(AssetTypeFilter::Model));
+        assert!(metadata.types.matches(AssetTypeFilter::Skeleton));
+        assert!(metadata.types.matches(AssetTypeFilter::Animation));
+        assert_eq!(
+            metadata.clips.iter().map(|clip| clip.label.as_str()).collect::<Vec<_>>(),
+            ["#1 · idle", "行走", "#3 · idle", "#4"]
+        );
+        assert_eq!(
+            metadata.clips.iter().map(|clip| clip.unique_name.as_deref()).collect::<Vec<_>>(),
+            [None, Some("行走"), None, None]
+        );
+        assert_eq!(metadata.clips.iter().map(|clip| clip.index).collect::<Vec<_>>(), [0, 1, 2, 3]);
     }
 }

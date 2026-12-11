@@ -2,7 +2,8 @@
 
 use bevy::{camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::change_detection::{DetectChanges, Tick}, mesh::{morph::MeshMorphWeights, skinning::{SkinnedMesh, SkinnedMeshInverseBindposes}}, prelude::*};
-use super::NodeSurfaceGroup;
+use super::{NodeSurfaceGroup, VisibilityPair, paired_group_owned, paired_visibility_matches, set_paired_visibility};
+use std::collections::BTreeMap;
 
 /// 临时图元复制的显示组件必须与原图元属于同一版本。
 #[derive(Clone, PartialEq)]
@@ -67,6 +68,7 @@ fn morph_snapshot(world: &World, entity: Entity) -> Option<(Tick, MorphBinding)>
 
 struct Item {
     entity: Entity,
+    group: Entity,
     old_mesh: Handle<Mesh>,
     old_mesh_tick: Tick,
     old_bounds: Option<Aabb>,
@@ -83,15 +85,19 @@ struct Item {
 /// 调用方先完整准备可见候选，再隐藏此原始组；切换或回滚只触碰它拥有的原图元。
 pub(crate) struct GeometrySwap {
     group: Entity,
+    forced_group: Option<Entity>,
     owner: Option<Entity>,
-    items: Vec<Item>,
+    items: BTreeMap<usize, Item>,
+    expected: usize,
     applied: usize,
     conflicted: bool,
 }
 
 impl GeometrySwap {
     pub(crate) fn new(group: Entity, primitive_count: usize) -> Self {
-        Self { group, owner: None, items: Vec::with_capacity(primitive_count), applied: 0, conflicted: false }
+        // 不按总图元数一次分配；record 由已有帧预算逐项建立，并核对完整数量后才允许写回。
+        Self { group, forced_group: None, owner: None, items: BTreeMap::new(), expected: primitive_count,
+            applied: 0, conflicted: false }
     }
 
     /// 原组的身份在换代和回调期间都必须保持，不能把被外部重挂的组当作写入目标。
@@ -99,18 +105,24 @@ impl GeometrySwap {
         Self { owner: Some(node), ..Self::new(group, primitive_count) }
     }
 
+    /// 同一节点内强制可见图元另有表面组；换代时两组都必须保持隐藏。
+    pub(crate) fn for_node_pair(group: Entity, forced_group: Option<Entity>, node: Entity, primitive_count: usize) -> Self {
+        Self { forced_group, ..Self::for_node(group, node, primitive_count) }
+    }
+
     pub(crate) fn is_single(&self) -> bool { self.items.len() == 1 }
 
     pub(crate) fn record(&mut self, world: &World, entity: Entity,
         new_mesh: Handle<Mesh>, new_bounds: Aabb) -> Result<(), String> {
-        if self.applied != 0 || !owns_group(world, self.group, self.owner)
-            || world.get::<ChildOf>(entity).map(ChildOf::parent) != Some(self.group) {
+        let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+        if self.applied != 0 || self.items.len() == self.expected || !owns_group(world, self.group, self.forced_group, self.owner)
+            || !parent.is_some_and(|parent| parent == self.group || Some(parent) == self.forced_group) {
             return Err("原图元身份在准备期间发生变化".into());
         }
         let original = world.entity(entity);
         let mesh = original.get_ref::<Mesh3d>().ok_or("原图元缺少网格")?;
         let bounds = original.get_ref::<Aabb>();
-        self.items.push(Item { entity, old_mesh: mesh.0.clone(), old_mesh_tick: mesh.last_changed(),
+        self.items.insert(self.items.len(), Item { entity, group: parent.expect("已核对原图元父级"), old_mesh: mesh.0.clone(), old_mesh_tick: mesh.last_changed(),
             old_bounds: bounds.as_deref().copied(),
             dynamic_bounds_tick: original.get_ref::<DynamicSkinnedMeshBounds>().map(|value| value.last_changed()),
             skin: skin_snapshot(world, entity),
@@ -127,7 +139,7 @@ impl GeometrySwap {
         if self.items.len() != 1 || self.applied != 0 {
             return Err("单图元尚未准备完成或已经换代".into());
         }
-        if !original_unchanged(world, self.group, &self.items[0]) {
+        if !original_unchanged(world, self.group, &self.items[&0]) {
             self.conflicted = true;
             return Err("原图元在候选显示前发生变化".into());
         }
@@ -135,16 +147,18 @@ impl GeometrySwap {
     }
 
     fn hidden(&self, world: &World) -> Result<(), String> {
-        (owns_group(world, self.group, self.owner) && world.get::<Visibility>(self.group) == Some(&Visibility::Hidden))
+        (owns_group(world, self.group, self.forced_group, self.owner)
+            && paired_visibility_matches(world, self.group, Visibility::Hidden))
             .then_some(()).ok_or_else(|| "原图元组尚未隐藏，不能分帧换代".into())
     }
 
     /// 单次最多处理 budget 个图元，未完成时原组必须继续隐藏。
     pub(crate) fn apply(&mut self, world: &mut World, budget: usize) -> Result<bool, String> {
         self.hidden(world)?;
+        if self.items.len() != self.expected { return Err("原图元尚未全部准备完成".into()); }
         let end = self.applied.saturating_add(budget).min(self.items.len());
         while self.applied < end {
-            let item = &mut self.items[self.applied];
+            let item = self.items.get_mut(&self.applied).expect("原图元按连续索引登记");
             if !original_unchanged(world, self.group, item) {
                 self.conflicted = true; // 连尚未写入的原图元发生外部改动也必须撤销旧画面凭据。
                 return Err("原图元在表面换代期间发生变化".into());
@@ -160,7 +174,7 @@ impl GeometrySwap {
                 }
             }
             self.applied += 1;
-            if !restore_hidden(world, self.group, self.owner) || !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
+            if !restore_hidden(world, self.group, self.forced_group, self.owner) || !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
                 self.conflicted = true;
                 return Err("原图元在网格写入回调期间发生变化".into());
             }
@@ -172,7 +186,7 @@ impl GeometrySwap {
                 if let Ok(mut original) = world.get_entity_mut(item.entity) {
                     original.insert(NoFrustumCulling);
                 }
-                if !restore_hidden(world, self.group, self.owner) || !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
+                if !restore_hidden(world, self.group, self.forced_group, self.owner) || !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
                     self.conflicted = true;
                     return Err("原图元在裁剪设置回调期间发生变化".into());
                 }
@@ -189,7 +203,7 @@ impl GeometrySwap {
         if self.items.len() != 1 || self.applied != 1 {
             return Err("单图元换代尚未完成或包含多个图元".into());
         }
-        let item = &self.items[0];
+        let item = &self.items[&0];
         if !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
             self.conflicted = true;
             return Err("原图元在显示交接前发生变化".into());
@@ -202,7 +216,7 @@ impl GeometrySwap {
         self.hidden(world)?;
         let end = self.applied.saturating_sub(budget);
         while self.applied > end {
-            let item = &self.items[self.applied - 1];
+            let item = &self.items[&(self.applied - 1)];
             if !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
                 // 任一显示绑定被接管时保留完整组合，不用旧网格覆盖新所有者。
                 self.conflicted = true;
@@ -211,7 +225,7 @@ impl GeometrySwap {
             }
             if item.dynamic_bounds_tick.is_none() && item.old_bounds.is_none() {
                 if let Ok(mut entity) = world.get_entity_mut(item.entity) { entity.remove::<Aabb>(); }
-                if !restore_hidden(world, self.group, self.owner) || !applied_unchanged(world, self.group, item, None) {
+                if !restore_hidden(world, self.group, self.forced_group, self.owner) || !applied_unchanged(world, self.group, item, None) {
                     self.conflicted = true;
                     self.applied -= 1;
                     continue;
@@ -226,7 +240,7 @@ impl GeometrySwap {
                     entity.insert(Mesh3d(item.old_mesh.clone()));
                 }
             }
-            if !restore_hidden(world, self.group, self.owner)
+            if !restore_hidden(world, self.group, self.forced_group, self.owner)
                 || !same_state(world, self.group, item, &item.old_mesh, Some(restored_tick), item.old_bounds, &item.display) {
                 self.conflicted = true;
                 self.applied -= 1;
@@ -237,7 +251,7 @@ impl GeometrySwap {
                 if let Ok(mut entity) = world.get_entity_mut(item.entity) { entity.remove::<NoFrustumCulling>(); }
                 let mut display = item.display.clone();
                 display.no_culling = None;
-                if !restore_hidden(world, self.group, self.owner)
+                if !restore_hidden(world, self.group, self.forced_group, self.owner)
                     || !same_state(world, self.group, item, &item.old_mesh, Some(restored_tick), item.old_bounds, &display) {
                     self.conflicted = true;
                 }
@@ -251,18 +265,19 @@ impl GeometrySwap {
     pub(crate) fn conflicted(&self) -> bool { self.conflicted }
 }
 
-fn owns_group(world: &World, group: Entity, owner: Option<Entity>) -> bool {
-    owner.is_none_or(|node| world.get::<NodeSurfaceGroup>(group).is_some_and(|marker| marker.node == node)
+fn owns_group(world: &World, group: Entity, forced_group: Option<Entity>, owner: Option<Entity>) -> bool {
+    world.get::<VisibilityPair>(group).map(|pair| pair.forced) == forced_group
+        && paired_group_owned(world, group)
+        && owner.is_none_or(|node| world.get::<NodeSurfaceGroup>(group).is_some_and(|marker| marker.node == node)
         && world.get::<ChildOf>(group).map(ChildOf::parent) == Some(node)
         && world.get::<Transform>(group) == Some(&Transform::IDENTITY))
 }
 
-fn restore_hidden(world: &mut World, group: Entity, owner: Option<Entity>) -> bool {
-    if !owns_group(world, group, owner) { return false; }
-    let Some(mut visibility) = world.get_mut::<Visibility>(group) else { return false; };
-    if *visibility == Visibility::Hidden { return true; }
-    // 原组归投影事务所有；回调意外显示它时先重新隐藏，再撤销本次身份凭据。
-    *visibility = Visibility::Hidden;
+fn restore_hidden(world: &mut World, group: Entity, forced_group: Option<Entity>, owner: Option<Entity>) -> bool {
+    if !owns_group(world, group, forced_group, owner) { return false; }
+    if paired_visibility_matches(world, group, Visibility::Hidden) { return true; }
+    // 原组归投影事务所有；回调意外显示时先同时隐藏，再撤销本次身份凭据。
+    set_paired_visibility(world, group, Visibility::Hidden);
     false
 }
 
@@ -276,7 +291,8 @@ fn applied_unchanged(world: &World, group: Entity, item: &Item, bounds: Option<A
 
 fn same_state(world: &World, group: Entity, item: &Item, expected_mesh: &Handle<Mesh>,
     mesh_tick: Option<Tick>, bounds: Option<Aabb>, display: &DisplaySnapshot) -> bool {
-    world.get::<ChildOf>(item.entity).map(ChildOf::parent) == Some(group)
+    (group == item.group || world.get::<VisibilityPair>(group).is_some_and(|pair| pair.forced == item.group))
+        && world.get::<ChildOf>(item.entity).map(ChildOf::parent) == Some(item.group)
         && world.get_entity(item.entity).ok().is_some_and(|original|
             original.get_ref::<Mesh3d>().is_some_and(|mesh|
                 mesh.0 == *expected_mesh && Some(mesh.last_changed()) == mesh_tick)
@@ -293,6 +309,33 @@ fn same_state(world: &World, group: Entity, item: &Item, expected_mesh: &Handle<
 mod tests {
     use super::*;
     use bevy::asset::Assets;
+
+    #[test]
+    fn paired_original_groups_must_both_remain_hidden_during_swap() {
+        let mut world = World::new();
+        let meshes = Assets::<Mesh>::default();
+        let node = world.spawn_empty().id();
+        let group = world.spawn((NodeSurfaceGroup { node }, Transform::IDENTITY,
+            Visibility::Hidden, ChildOf(node))).id();
+        let forced = world.spawn((NodeSurfaceGroup { node }, Transform::IDENTITY,
+            Visibility::Hidden, ChildOf(node))).id();
+        world.entity_mut(group).insert(VisibilityPair { forced });
+        let first = world.spawn((Mesh3d(meshes.reserve_handle()), ChildOf(group))).id();
+        let second = world.spawn((Mesh3d(meshes.reserve_handle()), ChildOf(forced))).id();
+        let new = meshes.reserve_handle();
+        let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
+        let mut swap = GeometrySwap::for_node_pair(group, Some(forced), node, 2);
+        swap.record(&world, first, new.clone(), bounds).unwrap();
+        swap.record(&world, second, new.clone(), bounds).unwrap();
+
+        assert!(!swap.apply(&mut world, 1).unwrap());
+        *world.get_mut::<Visibility>(forced).unwrap() = Visibility::Visible;
+        assert!(swap.apply(&mut world, 1).is_err());
+        assert_ne!(world.get::<Mesh3d>(second).unwrap().0, new);
+        *world.get_mut::<Visibility>(forced).unwrap() = Visibility::Hidden;
+        assert!(swap.apply(&mut world, 1).unwrap());
+        assert_eq!(world.get::<Mesh3d>(second).unwrap().0, new);
+    }
 
     #[test]
     fn updates_only_hidden_originals_and_reverses_a_partial_change() {

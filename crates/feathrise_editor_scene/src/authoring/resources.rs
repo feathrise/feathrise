@@ -788,6 +788,8 @@ pub struct PlacementSaveHandoffSnapshot {
 pub struct DraftSaveTask {
     pub ticket: u64,
     pub task: Option<Task<DraftSaveTaskResult>>,
+    /// 真实删除回执不可失效保存启动以后重新打开的动画会话。
+    pub(crate) glb_deletion_generation: u64,
     /// 保存IO启动前冻结的正式水域完整身份；成功或失败回滚都只能使用这份不可变快照建门。
     pub water_handoff_snapshot: Option<WaterSaveHandoffSnapshot>,
     /// 保存IO启动前冻结的正式摆放修订；内容无变化时完成路径会直接丢弃它。

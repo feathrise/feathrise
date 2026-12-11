@@ -369,7 +369,7 @@ impl CheckedFolder<'_> {
                     continue;
                 }
                 if filter != AssetTypeFilter::All {
-                    let (types, metadata) = self.file_types(&entry, with_glb, cache);
+                    let (types, metadata) = self.file_types(&entry, with_glb, cache)?;
                     if !types.matches(filter) {
                         if reveal_path.as_ref() == Some(&entry.path) {
                             return Err("当前类型筛选隐藏了定位目标，请选择「全部」后重试".into());
@@ -416,18 +416,20 @@ impl CheckedFolder<'_> {
         entry: &ScanEntry,
         with_glb: bool,
         cache: &mut ScanCache,
-    ) -> (ResourceTypes, Option<GlbMetadata>) {
+    ) -> Result<(ResourceTypes, Option<GlbMetadata>), String> {
+        check_cancelled(self.cancelled)?;
         let mut types = ResourceTypes::from_path(
             &entry.path,
             self.asset_root
                 .is_some_and(|root| entry.path.starts_with(root)),
         );
         let metadata = (with_glb && types.matches(AssetTypeFilter::Glb))
-            .then(|| cache.glbs.read(&entry.path, &entry.metadata));
+            .then(|| cache.glbs.read(&entry.path, &entry.metadata, self.cancelled));
+        check_cancelled(self.cancelled)?;
         if let Some(metadata) = &metadata {
             types.merge(metadata.types);
         }
-        (types, metadata)
+        Ok((types, metadata))
     }
 }
 
@@ -490,7 +492,7 @@ impl SubtreeWalk {
                     self.next = entry.path;
                     return Ok(None);
                 }
-                folder.types.merge(source.file_types(&entry, with_glb, cache).0);
+                folder.types.merge(source.file_types(&entry, with_glb, cache)?.0);
             } else {
                 let folder = self.stack.pop().unwrap();
                 self.retained -= folder.retained;

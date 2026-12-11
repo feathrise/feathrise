@@ -166,13 +166,15 @@ pub(super) fn present(
     mut panels: Query<&mut Node, (With<ClosePanel>, Without<CloseOverlay>)>,
     mut statuses: Query<&mut Text, (With<CloseStatus>, Without<CloseDocuments>)>,
     mut documents: Query<&mut Text, (With<CloseDocuments>, Without<CloseStatus>)>,
+    mut rendered_documents: Local<feathrise_editor_scene::standalone::ProjectUnsavedDocuments>,
+    mounted_documents: Query<(), Added<CloseDocuments>>,
     mut labels: Query<(&mut Text, Option<&CloseActionLabel>, &ChildOf),
         (Or<(With<CloseTitle>, With<CloseActionLabel>)>, Without<CloseStatus>, Without<CloseDocuments>)>,
     mut scrolls: Query<&mut Node, (With<CloseScroll>, Without<CloseOverlay>, Without<ClosePanel>)>,
     mut buttons: Query<(Entity, &CloseAction, &mut Node, Has<InteractionDisabled>, &mut feathrise_editor_ui::EditorButtonClick),
         (Without<CloseOverlay>, Without<ClosePanel>, Without<CloseScroll>)>,
 ) {
-    if !state.is_changed() {
+    if !state.is_changed() && mounted_documents.is_empty() {
         return;
     }
     for mut node in &mut overlays {
@@ -210,16 +212,12 @@ pub(super) fn present(
             text.0 = status.as_ref().to_owned();
         }
     }
-    let rows = state
-        .documents
-        .iter()
-        .map(|name| format!("• {name}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    for mut text in &mut documents {
-        if text.0 != rows {
-            text.0.clone_from(&rows);
+    if !state.documents.same_presentation(&rendered_documents) || !mounted_documents.is_empty() {
+        let rows = state.documents.outline();
+        for mut text in &mut documents {
+            if text.0 != rows { text.0.clone_from(&rows); }
         }
+        *rendered_documents = state.documents.clone();
     }
     // 干净工程只提供直接关闭和取消，保存/放弃仅在真实修改或未解决失败时出现。
     for mut node in &mut scrolls {

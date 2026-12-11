@@ -111,7 +111,8 @@ pub(crate) fn apply_undo_redo(
         Option<Res<crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,
         Option<ResMut<crate::ui::scene_objects::SceneObjectState>>,
         Option<ResMut<crate::ui::gltf_browser::EditorGltfBrowserState>>,
-        Option<Res<crate::ui::scene_motion::Workbench>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
+        Option<Res<crate::ui::scene_motion::Workbench>>,
+        Option<Res<crate::ui::asset_preview::weights::WeightEditor>>), // 外部作者整笔和图层样本事务完成前保持原历史顺序。
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     preview_assets: Res<EditorPreviewAssets>,
@@ -127,7 +128,25 @@ pub(crate) fn apply_undo_redo(
     placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
     handoff: Res<WaterFileHandoff>, // 保存候选在途时只拒绝网格水PlacementChanged。
 ) {
-    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion) = domain_state;
+    let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, weights) = domain_state;
+    if (editor.undo_requested || editor.redo_requested) && let Some(scene) = session.draft.as_ref().map(|draft| &draft.scene_id)
+        && let Some(weights) = weights.as_deref()
+    {
+        use crate::ui::asset_preview::weights::SceneWeightGate;
+        match weights.scene_gate(scene) {
+            SceneWeightGate::Ready => {}
+            SceneWeightGate::Pending => {
+                editor.status = "等待场景权重笔画完整进入历史后继续撤销/重做".into();
+                return; // 保留用户请求，先提交实际最新的权重笔画。
+            }
+            SceneWeightGate::Failed => {
+                editor.undo_requested = false;
+                editor.redo_requested = false;
+                editor.status = "场景权重提交失败，草稿仍保留；请处理冲突后重试撤销/重做".into();
+                return; // 确定失败不能继续回退旧历史，也不能留下永久等待的请求。
+            }
+        }
+    }
     // 拖键松手后的异步事务先入历史，紧跟的撤销才能正确作用在本次手势。
     if scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if scene_objects.as_ref().is_some_and(|state| state.managing()) { return; } // 读取完整元数据前保留原历史意图。

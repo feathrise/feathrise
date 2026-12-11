@@ -3,13 +3,14 @@
 pub(crate) use feathrise_editor_assets::glb_metadata::ordinary;
 use feathrise_editor_assets::{
     files::safe_asset_path,
-    glb_metadata::{MAX_MODEL_BYTES as MAX_GLB, open_glb, read_json},
+    glb_metadata::{json_reader, open_glb},
 };
+use feathrise_editor_animation_model::data::GlbStructure;
 use feathrise_editor_glb_model::rigging::AnimationAsset;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -17,7 +18,8 @@ use std::{
 };
 
 const MAX_CATALOG_ENTRIES: usize = 100_000;
-const MAX_JOINTS: usize = 128;
+// GLB v2 文件头以 u32 表示完整文件长度；这是格式边界而非关节数量或工作内存预算。
+const MAX_GLB: u64 = u32::MAX as u64;
 const BODY_JOINTS: [&str; 22] = [
     "Hips",
     "Spine",
@@ -180,7 +182,7 @@ fn hash_and_copy(
             return Ok(digest.finalize().into());
         }
         if source.limit() == 0 {
-            return Err("GLB 在读取时超过 256 MiB".into());
+            return Err("GLB 在读取时超出格式可表示的文件长度".into());
         }
         digest.update(&buffer[..count]);
         target
@@ -190,7 +192,43 @@ fn hash_and_copy(
 }
 
 pub(crate) fn glb_json(path: &Path) -> Result<Value, String> {
-    read_json(path, MAX_GLB)
+    // 参考骨架可能使 JSON 超过旧预算；直接在后台解析首块，避免同时保留一份完整 JSON 字节。
+    serde_json::from_reader(json_reader(path)?)
+        .map_err(|error| format!("解析 GLB 目录失败：{error}"))
+}
+
+pub(crate) fn read_snapshot(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    // 输入是本任务独占的冻结副本；分块读取让大文件可取消。
+    active(cancel)?;
+    let mut file = fs::File::open(path).map_err(|error| format!("读取原生绑骨快照失败：{error}"))?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    if length > MAX_GLB { return Err("GLB 超出格式可表示的文件长度".into()); }
+    let length = usize::try_from(length).map_err(|_| "GLB 超出当前平台可寻址范围")?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(|error| format!("无法分配绑骨快照缓冲：{error}"))?;
+    let mut block = [0; 64 * 1024];
+    while bytes.len() < length {
+        active(cancel)?;
+        let count = (length - bytes.len()).min(block.len());
+        file.read_exact(&mut block[..count]).map_err(|error| format!("读取绑骨快照失败：{error}"))?;
+        bytes.extend_from_slice(&block[..count]);
+    }
+    if file.metadata().map_err(|error| error.to_string())?.len() != length as u64 {
+        return Err("绑骨快照在读取期间发生变化".into());
+    }
+    active(cancel)?;
+    Ok(bytes)
+}
+
+pub(crate) fn verified_skin_sources(
+    document: &Value, open: impl FnOnce() -> Result<GlbStructure, String>, cancel: &AtomicBool,
+) -> Result<BTreeMap<usize, (usize, usize)>, String> {
+    if document.pointer("/extensions/FEATHRISE_skin_partitions").is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let structure = open()?;
+    let verified = structure.author_skin_parts(cancel)?;
+    Ok(verified.nodes.into_iter().map(|(node, source)| (node, (source.mesh, source.skin))).collect())
 }
 
 fn list<'a>(doc: &'a Value, field: &str) -> &'a [Value] {
@@ -220,7 +258,7 @@ pub(crate) fn check_input_model(path: &Path) -> Result<(), String> {
 
 fn joint_set(doc: &Value, skin: &Value) -> Option<HashSet<String>> {
     let joints = list(skin, "joints");
-    if joints.is_empty() || joints.len() > MAX_JOINTS {
+    if joints.is_empty() {
         return None;
     }
     let nodes = list(doc, "nodes");
@@ -248,13 +286,14 @@ pub(crate) fn mixamo_skin(doc: &Value) -> Option<(&Value, HashSet<String>)> {
     (embedded(doc) && rigs.all(|(_, other)| other == names)).then_some((skin, names))
 }
 
-pub(crate) fn check_output_model(path: &Path, expected: &HashSet<String>) -> Result<(), String> {
+pub(crate) fn check_output_model(path: &Path, expected: &HashSet<String>, cancel: &AtomicBool) -> Result<(), String> {
     let doc = glb_json(path)?;
     let meshes = list(&doc, "meshes");
     let skins = list(&doc, "skins");
     let mut used_meshes = HashSet::new();
     let mut exported_joints = HashSet::new();
     for node in list(&doc, "nodes") {
+        active(cancel)?;
         let Some(mesh) = node["mesh"]
             .as_u64()
             .and_then(|value| usize::try_from(value).ok())
@@ -285,6 +324,17 @@ pub(crate) fn check_output_model(path: &Path, expected: &HashSet<String>) -> Res
         }
         used_meshes.insert(mesh);
         exported_joints.extend(joints);
+    }
+    if !used_meshes.is_empty() && used_meshes.len() != meshes.len() {
+        // 合法的分片 GLB 另存完整作者网格和宽骨架。只把通过共享重开校验的来源计入回执。
+        let authored = verified_skin_sources(&doc, || GlbStructure::from_bytes(&read_snapshot(path, cancel)?), cancel)?;
+        for (mesh, skin) in authored.into_values() {
+            active(cancel)?;
+            let skin = skins.get(skin).ok_or("输出 GLB 的作者蒙皮索引无效")?;
+            let joints = joint_set(&doc, skin).ok_or("输出 GLB 的作者关节无效")?;
+            used_meshes.insert(mesh);
+            exported_joints.extend(joints);
+        }
     }
     if used_meshes.is_empty()
         || used_meshes.len() != meshes.len()

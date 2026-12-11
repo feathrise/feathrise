@@ -1,9 +1,14 @@
 //! 静置姿势下的网格空间索引。选择、可见性与镜像命中均在后台复用同一份索引。
 
+use crate::files::active;
 use bevy::prelude::*;
 use feathrise_editor_core::view_projection::ViewProjection;
 use feathrise_editor_glb_model::weights::MirrorPlane;
-use std::{cell::Cell, ops::Range};
+use std::{cell::Cell, ops::Range, sync::atomic::AtomicBool};
+
+// 后台构建和遍历共用取消票据，旧结果不会占住单飞任务直到整张网格处理完。
+const CANCEL_BATCH: usize = 4096;
+const VISIT_BATCH: usize = 256;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -84,25 +89,39 @@ struct Bvh {
 }
 
 impl Bvh {
-    fn new(count: usize, bounds: impl Fn(u32) -> Bounds) -> Self {
+    fn new(count: usize, bounds: impl Fn(u32) -> Bounds, cancel: &AtomicBool) -> Result<Self, String> {
+        active(cancel)?;
+        if count.checked_sub(1).is_some_and(|last| u32::try_from(last).is_err()) {
+            return Err("空间索引无法表示此顶点或三角形下标".into());
+        }
+        let mut order = Vec::new();
+        order.try_reserve_exact(count).map_err(|_| "无法分配空间索引")?;
+        for index in 0..count {
+            if index % CANCEL_BATCH == 0 { active(cancel)?; }
+            order.push(index as u32);
+        }
         let mut tree = Self {
-            order: (0..count as u32).collect(),
+            order,
             branches: Vec::new(),
         };
         if count > 0 {
-            tree.split(0..count, &bounds);
+            tree.split(0..count, &bounds, cancel)?;
         }
-        tree
+        active(cancel)?;
+        Ok(tree)
     }
 
-    fn split(&mut self, entries: Range<usize>, bounds: &impl Fn(u32) -> Bounds) -> usize {
+    fn split(&mut self, entries: Range<usize>, bounds: &impl Fn(u32) -> Bounds, cancel: &AtomicBool) -> Result<usize, String> {
         let node = self.branches.len();
-        let merged = self.order[entries.clone()]
-            .iter()
-            .copied()
-            .map(bounds)
-            .reduce(Bounds::extend)
-            .expect("分支至少含一个元素");
+        let mut merged = None;
+        for chunk in self.order[entries.clone()].chunks(CANCEL_BATCH) {
+            active(cancel)?;
+            for &entry in chunk {
+                let current = bounds(entry);
+                merged = Some(merged.map_or(current, |old: Bounds| old.extend(current)));
+            }
+        }
+        let merged = merged.expect("分支至少含一个元素");
         self.branches.push(Branch {
             bounds: merged,
             children: None,
@@ -118,34 +137,58 @@ impl Bvh {
                 2
             };
             let middle = entries.len() / 2;
+            // 标准库单次划分内部不能检查取消；前后检查并通过专项实测其最长等待。
+            active(cancel)?;
             self.order[entries.clone()].select_nth_unstable_by(middle, |&a, &b| {
                 bounds(a).center()[axis]
                     .total_cmp(&bounds(b).center()[axis])
                     .then(a.cmp(&b))
             });
+            active(cancel)?;
             let split = entries.start + middle;
-            let left = self.split(entries.start..split, bounds);
-            let right = self.split(split..entries.end, bounds);
+            let left = self.split(entries.start..split, bounds, cancel)?;
+            let right = self.split(split..entries.end, bounds, cancel)?;
             self.branches[node].children = Some([left, right]);
         }
-        node
+        Ok(node)
     }
 
-    fn visit(&self, index: usize, visible: &impl Fn(Bounds) -> bool, hit: &mut impl FnMut(u32)) {
+    fn visit(
+        &self,
+        visible: &impl Fn(Bounds) -> bool,
+        hit: &mut impl FnMut(u32) -> Result<(), String>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        active(cancel)?;
+        self.visit_node(0, visible, hit, cancel, &mut 0)?;
+        active(cancel)
+    }
+
+    fn visit_node(
+        &self,
+        index: usize,
+        visible: &impl Fn(Bounds) -> bool,
+        hit: &mut impl FnMut(u32) -> Result<(), String>,
+        cancel: &AtomicBool,
+        visited: &mut usize,
+    ) -> Result<(), String> {
+        *visited += 1;
+        if *visited % VISIT_BATCH == 0 { active(cancel)?; }
         let Some(branch) = self.branches.get(index) else {
-            return;
+            return Ok(());
         };
         if !visible(branch.bounds) {
-            return;
+            return Ok(());
         }
         if let Some([left, right]) = branch.children {
-            self.visit(left, visible, hit);
-            self.visit(right, visible, hit);
+            self.visit_node(left, visible, hit, cancel, visited)?;
+            self.visit_node(right, visible, hit, cancel, visited)?;
         } else {
             for &entry in &self.order[branch.entries.clone()] {
-                hit(entry);
+                hit(entry)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -157,34 +200,52 @@ pub(super) struct Points {
 
 impl Points {
     /// 动作姿态只做拾取，邻接关系仍由静置图元复用。
-    pub fn for_selection(positions: Vec<Vec3>) -> Self {
-        let tree = Bvh::new(positions.len(), |i| Bounds::point(positions[i as usize]));
-        Self {
+    pub fn for_selection(positions: Vec<Vec3>, cancel: &AtomicBool) -> Result<Self, String> {
+        let tree = Bvh::new(positions.len(), |i| Bounds::point(positions[i as usize]), cancel)?;
+        Ok(Self {
             positions,
             neighbors: Vec::new(),
             tree,
-        }
+        })
     }
 
-    pub fn new(positions: Vec<Vec3>, indices: &[u32]) -> Self {
-        let tree = Bvh::new(positions.len(), |i| Bounds::point(positions[i as usize]));
-        let mut neighbors = vec![Vec::new(); positions.len()];
-        for face in indices.chunks_exact(3) {
+    pub fn new(positions: Vec<Vec3>, indices: &[u32], cancel: &AtomicBool) -> Result<Self, String> {
+        let tree = Bvh::new(positions.len(), |i| Bounds::point(positions[i as usize]), cancel)?;
+        let mut neighbors = Vec::new();
+        neighbors.try_reserve_exact(positions.len()).map_err(|_| "无法分配顶点邻接表")?;
+        for chunk in positions.chunks(CANCEL_BATCH) {
+            active(cancel)?;
+            neighbors.resize_with(neighbors.len() + chunk.len(), Vec::new);
+        }
+        for (face_index, face) in indices.chunks_exact(3).enumerate() {
+            if face_index % CANCEL_BATCH == 0 { active(cancel)?; }
             for corner in 0..3 {
                 let entries = &mut neighbors[face[corner] as usize];
                 entries.extend([face[(corner + 1) % 3], face[(corner + 2) % 3]]);
             }
         }
         for (index, adjacent) in neighbors.iter_mut().enumerate() {
+            if index % CANCEL_BATCH == 0 { active(cancel)?; }
+            // 单个高连接度顶点的排序同样由专项测量，排序前后检查取消。
             adjacent.sort_unstable();
-            adjacent.dedup();
-            adjacent.retain(|&other| other as usize != index);
+            active(cancel)?;
+            let mut used = 0;
+            for read in 0..adjacent.len() {
+                if read % CANCEL_BATCH == 0 { active(cancel)?; }
+                let other = adjacent[read];
+                if other as usize != index && (used == 0 || adjacent[used - 1] != other) {
+                    adjacent[used] = other;
+                    used += 1;
+                }
+            }
+            adjacent.truncate(used);
         }
-        Self {
+        active(cancel)?;
+        Ok(Self {
             positions,
             neighbors,
             tree,
-        }
+        })
     }
 
     pub fn neighbors(&self, index: u32) -> &[u32] {
@@ -196,10 +257,10 @@ impl Points {
         view: ViewProjection,
         min: Vec2,
         max: Vec2,
-        mut hit: impl FnMut(u32, Vec2, Vec3),
-    ) {
+        cancel: &AtomicBool,
+        mut hit: impl FnMut(u32, Vec2, Vec3) -> Result<(), String>,
+    ) -> Result<(), String> {
         self.tree.visit(
-            0,
             &|bounds| bounds.projected(view, min, max),
             &mut |index| {
                 let position = self.positions[index as usize];
@@ -207,17 +268,18 @@ impl Points {
                     && point.cmpge(min).all()
                     && point.cmple(max).all()
                 {
-                    hit(index, point, position);
+                    hit(index, point, position)?;
                 }
+                Ok(())
             },
-        );
+            cancel,
+        )
     }
 
-    fn nearest(&self, wanted: Vec3, limit: f32) -> Option<u32> {
+    fn nearest(&self, wanted: Vec3, limit: f32, cancel: &AtomicBool) -> Result<Option<u32>, String> {
         let distance = Cell::new(limit * limit);
         let mut selected = None;
         self.tree.visit(
-            0,
             &|bounds| {
                 wanted.distance_squared(wanted.clamp(bounds.min, bounds.max)) <= distance.get()
             },
@@ -229,9 +291,11 @@ impl Points {
                     distance.set(length);
                     selected = Some(index);
                 }
+                Ok(())
             },
-        );
-        selected
+            cancel,
+        )?;
+        Ok(selected)
     }
 
     pub fn reflected(
@@ -239,30 +303,31 @@ impl Points {
         index: u32,
         plane: MirrorPlane,
         tolerance: f32,
+        cancel: &AtomicBool,
         mut hit: impl FnMut(u32),
-    ) {
+    ) -> Result<(), String> {
+        active(cancel)?;
         let point = self.positions[index as usize];
         let seam = tolerance * 0.001;
         if (point - plane.center).dot(plane.axis).abs() <= seam {
-            return;
+            return Ok(());
         }
         let Some(other) = self
-            .nearest(plane.reflect(point), tolerance)
+            .nearest(plane.reflect(point), tolerance, cancel)?
             .filter(|&other| other != index)
         else {
-            return;
+            return Ok(());
         };
         let anchor = self.positions[other as usize];
         let seam_distance = seam * seam;
-        let Some(back) = self.nearest(plane.reflect(anchor), tolerance) else {
-            return;
+        let Some(back) = self.nearest(plane.reflect(anchor), tolerance, cancel)? else {
+            return Ok(());
         };
         if point.distance_squared(self.positions[back as usize]) > seam_distance {
-            return;
+            return Ok(());
         }
         // 只采用相互最近的另一侧点组。位置重合的 UV 接缝顶点一起采用，避免蒙皮撕缝。
         self.tree.visit(
-            0,
             &|bounds| {
                 anchor.distance_squared(anchor.clamp(bounds.min, bounds.max)) <= seam_distance
             },
@@ -272,8 +337,10 @@ impl Points {
                 {
                     hit(other);
                 }
+                Ok(())
             },
-        );
+            cancel,
+        )
     }
 }
 
@@ -283,25 +350,30 @@ pub(super) struct Occlusion {
 }
 
 impl Occlusion {
-    pub fn new(triangles: Vec<[Vec3; 3]>) -> Self {
+    pub fn new(triangles: Vec<[Vec3; 3]>, cancel: &AtomicBool) -> Result<Self, String> {
         let tree = Bvh::new(triangles.len(), |index| {
             let [a, b, c] = triangles[index as usize];
             Bounds {
                 min: a.min(b).min(c),
                 max: a.max(b).max(c),
             }
-        });
-        Self { triangles, tree }
+        }, cancel)?;
+        Ok(Self { triangles, tree })
     }
 
     pub fn visible(&self, ray: Ray3d, point: Vec3, tolerance: f32) -> bool {
+        self.visible_cancellable(ray, point, tolerance, &AtomicBool::new(false))
+            .expect("未取消的遮挡查询不会失败")
+    }
+
+    pub fn visible_cancellable(&self, ray: Ray3d, point: Vec3, tolerance: f32, cancel: &AtomicBool) -> Result<bool, String> {
+        active(cancel)?;
         let limit = (point - ray.origin).dot(*ray.direction) - tolerance;
         if limit <= 0.0 {
-            return true;
+            return Ok(true);
         }
         let occluded = Cell::new(false);
         self.tree.visit(
-            0,
             &|bounds| !occluded.get() && bounds.ray(ray, limit),
             &mut |index| {
                 if hit_triangle(ray, self.triangles[index as usize])
@@ -309,9 +381,11 @@ impl Occlusion {
                 {
                     occluded.set(true);
                 }
+                Ok(())
             },
-        );
-        !occluded.get()
+            cancel,
+        )?;
+        Ok(!occluded.get())
     }
 }
 
@@ -335,19 +409,23 @@ fn hit_triangle(ray: Ray3d, [a, b, c]: [Vec3; 3]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn nearest_triangle_blocks_hidden_vertices_but_not_its_own_vertices() {
+        let cancel = AtomicBool::new(false);
         let index = Occlusion::new(vec![[
             Vec3::new(-1.0, -1.0, 1.0),
             Vec3::new(1.0, -1.0, 1.0),
             Vec3::new(0.0, 1.0, 1.0),
-        ]]);
+        ]], &cancel).unwrap();
         let ray = Ray3d::new(Vec3::ZERO, Dir3::Z);
         assert!(index.visible(ray, Vec3::Z, 0.001));
         assert!(!index.visible(ray, Vec3::Z * 2.0, 0.001));
         let clear_ray = Ray3d::new(Vec3::X * 3.0, Dir3::Z);
         assert!(index.visible(clear_ray, Vec3::X * 3.0 + Vec3::Z * 2.0, 0.001));
+        cancel.store(true, Ordering::Release);
+        assert!(index.visible_cancellable(ray, Vec3::Z * 2.0, 0.001, &cancel).is_err());
     }
 
     #[test]
@@ -358,16 +436,106 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(-1.0, 0.005, 0.0),
         ];
-        let points = Points::new(positions, &[]);
+        let cancel = AtomicBool::new(false);
+        let points = Points::new(positions, &[], &cancel).unwrap();
         let plane = MirrorPlane {
             center: Vec3::ZERO,
             axis: Vec3::X,
         };
         let mut mirrored = Vec::new();
-        points.reflected(0, plane, 0.01, |index| mirrored.push(index));
+        points.reflected(0, plane, 0.01, &cancel, |index| mirrored.push(index)).unwrap();
         assert_eq!(mirrored, [1, 2]);
         mirrored.clear();
-        points.reflected(3, plane, 0.01, |index| mirrored.push(index));
+        points.reflected(3, plane, 0.01, &cancel, |index| mirrored.push(index)).unwrap();
         assert!(mirrored.is_empty());
+    }
+
+    #[test]
+    fn spatial_index_construction_and_query_honor_inflight_cancellation() {
+        let cancel = AtomicBool::new(false);
+        let calls = Cell::new(0);
+        let size = CANCEL_BATCH * 4;
+        let result = Bvh::new(size, |index| {
+            let next = calls.get() + 1;
+            calls.set(next);
+            if next == 30 { cancel.store(true, Ordering::Release); }
+            Bounds::point(Vec3::new(index as f32, 0.0, 0.0))
+        }, &cancel);
+        assert!(result.is_err());
+        assert_eq!(calls.get(), CANCEL_BATCH, "构建期间取消应在下一批检查点生效");
+
+        cancel.store(false, Ordering::Release);
+        let tree = Bvh::new(size, |index| Bounds::point(Vec3::new(index as f32, 0.0, 0.0)), &cancel).unwrap();
+        let mut hits = Vec::new();
+        tree.visit(&|_| true, &mut |index| { hits.push(index); Ok(()) }, &cancel).unwrap();
+        hits.sort_unstable();
+        assert_eq!(hits, (0..size as u32).collect::<Vec<_>>(), "未取消时必须保留全部原始顶点");
+
+        hits.clear();
+        let result = tree.visit(&|_| true, &mut |index| {
+            hits.push(index);
+            if hits.len() == 30 { cancel.store(true, Ordering::Release); }
+            Ok(())
+        }, &cancel);
+        assert!(result.is_err());
+        assert!(hits.len() < size, "查询期间取消不能继续遍历整张网格");
+    }
+
+    #[test]
+    fn spatial_neighbors_preserve_sorted_unique_original_indices() {
+        let cancel = AtomicBool::new(false);
+        let points = Points::new(vec![Vec3::ZERO; 5], &[0, 2, 1, 0, 1, 3, 0, 0, 2, 4, 3, 1], &cancel).unwrap();
+        assert_eq!(points.neighbors(0), &[1, 2, 3]);
+        assert_eq!(points.neighbors(1), &[0, 2, 3, 4]);
+        assert_eq!(points.neighbors(4), &[1, 3]);
+        cancel.store(true, Ordering::Release);
+        assert!(Points::new(vec![Vec3::ZERO], &[], &cancel).is_err());
+        assert!(Occlusion::new(Vec::new(), &cancel).is_err());
+    }
+
+    // 单独运行以测量当前硬件：可指定本轮隔离夹具 GLB，默认采用同规模合成数据。
+    #[test]
+    #[ignore = "需要单独测量约 39.6 万顶点的取消延迟"]
+    fn spatial_large_selection_cancel_latency() {
+        use std::time::Instant;
+
+        let positions: Vec<Vec3> = if let Some(path) = std::env::var_os("FEATHRISE_WEIGHT_SPATIAL_GLTF") {
+            let bytes = std::fs::read(path).expect("读取隔离夹具 GLB");
+            let gltf = gltf::Gltf::from_slice(&bytes).expect("解析夹具 GLB");
+            let primitive = gltf.meshes().flat_map(|mesh| mesh.primitives())
+                .max_by_key(|primitive| primitive.get(&gltf::Semantic::Positions).map_or(0, |a| a.count()))
+                .expect("夹具包含图元");
+            primitive.reader(|_| gltf.blob.as_deref()).read_positions().expect("读取顶点")
+                .map(Vec3::from_array).collect()
+        } else {
+            (0..396_294).map(|index| Vec3::new((index % 631) as f32, (index / 631) as f32, 0.0)).collect()
+        };
+        assert_eq!(positions.len(), 396_294, "该专项应使用预期规模的隔离夹具");
+        let cancel = AtomicBool::new(false);
+        let calls = Cell::new(0);
+        let start = Cell::new(None);
+        let result = Bvh::new(positions.len(), |index| {
+            let next = calls.get() + 1;
+            calls.set(next);
+            // 根节点包围盒扫描完成后，下一次取值发生在标准库划分内部。
+            if next == positions.len() + 1 {
+                start.set(Some(Instant::now()));
+                cancel.store(true, Ordering::Release);
+            }
+            Bounds::point(positions[index as usize])
+        }, &cancel);
+        let selection_delay = start.get().expect("应在根节点划分期间发出取消").elapsed();
+        assert!(result.is_err());
+
+        // 人工构造高连接度顶点，测量一次完整邻接排序，作为取消等待的保守上界。
+        let mut adjacency = Vec::with_capacity((positions.len() - 2) * 2);
+        for index in 0..positions.len() - 2 {
+            let vertex = |value| ((value * 48_271) % (positions.len() - 1) + 1) as u32;
+            adjacency.extend([vertex(index), vertex(index + 1)]);
+        }
+        let begin = Instant::now();
+        adjacency.sort_unstable();
+        let adjacency_upper_bound = begin.elapsed();
+        println!("空间索引取消测量：顶点={}，根划分取消后={selection_delay:?}，高连接度单次邻接排序={adjacency_upper_bound:?}", positions.len());
     }
 }

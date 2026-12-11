@@ -2,6 +2,15 @@
 
 use super::super::{GlbStructure, index_field, index_value, object_at};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+        Err("网格读取已取消".into())
+    } else {
+        Ok(())
+    }
+}
 
 pub(super) struct AttributeData {
     pub component_type: usize,
@@ -81,6 +90,21 @@ impl AttributeData {
 impl GlbStructure {
     /// 保留原始整型字节，只有使用者需要插值时才按 glTF 归一化规则转为浮点。
     pub(super) fn read_vertex_accessor(&self, index: usize) -> Result<AttributeData, String> {
+        self.read_accessor(index, false, None)
+    }
+
+    /// 作者分片在后台核验时保留取消语义，不能让已经过期的读盘结果继续采用。
+    pub(super) fn read_vertex_accessor_cancellable(&self, index: usize, cancel: &AtomicBool) -> Result<AttributeData, String> {
+        self.read_accessor(index, false, Some(cancel))
+    }
+
+    /// 逆绑定矩阵与顶点属性共用交错、稀疏和外链检查，不维护第二套访问器解析。
+    pub(super) fn read_matrix_accessor_cancellable(&self, index: usize, cancel: &AtomicBool) -> Result<AttributeData, String> {
+        self.read_accessor(index, true, Some(cancel))
+    }
+
+    fn read_accessor(&self, index: usize, matrix: bool, cancel: Option<&AtomicBool>) -> Result<AttributeData, String> {
+        check_cancel(cancel)?;
         let accessor = object_at(&self.json, "accessors", index)?;
         let component_type = index_field(accessor, "componentType")?;
         let component_size = match component_type {
@@ -97,7 +121,11 @@ impl GlbStructure {
         if normalized && matches!(component_type, 5125 | 5126) {
             return Err("顶点属性的归一化类型无效".into());
         }
+        if matrix && (accessor["type"].as_str() != Some("MAT4") || component_type != 5126 || normalized) {
+            return Err("逆绑定矩阵必须是未归一化的 MAT4 浮点访问器".into());
+        }
         let dimensions = match accessor["type"].as_str() {
+            Some("MAT4") if matrix => 16,
             Some("SCALAR") => 1,
             Some("VEC2") => 2,
             Some("VEC3") => 3,
@@ -118,6 +146,7 @@ impl GlbStructure {
                 width,
                 component_size,
                 true,
+                cancel,
             )?
         } else {
             if accessor.get("byteOffset").is_some() {
@@ -127,7 +156,15 @@ impl GlbStructure {
             bytes
                 .try_reserve_exact(length)
                 .map_err(|_| "无法为顶点属性分配缓冲")?;
-            bytes.resize(length, 0);
+            if cancel.is_some() {
+                // 没有基础缓冲的稀疏访问器需要先补零；分块填充使取消可及时生效。
+                while bytes.len() < length {
+                    check_cancel(cancel)?;
+                    bytes.resize(bytes.len().saturating_add(1024 * 1024).min(length), 0);
+                }
+            } else {
+                bytes.resize(length, 0);
+            }
             bytes
         };
         if let Some(sparse) = accessor.get("sparse") {
@@ -149,6 +186,7 @@ impl GlbStructure {
                 index_size,
                 index_size,
                 false,
+                cancel,
             )?;
             let values = sparse.get("values").ok_or("稀疏顶点缺少值")?;
             let sparse_values = self.accessor_view(
@@ -158,9 +196,11 @@ impl GlbStructure {
                 width,
                 component_size,
                 false,
+                cancel,
             )?;
             let mut previous = None;
             for (slot, index_bytes) in sparse_indices.chunks_exact(index_size).enumerate() {
+                if slot % 4096 == 0 { check_cancel(cancel)?; }
                 let mut raw = [0_u8; 4];
                 raw[..index_size].copy_from_slice(index_bytes);
                 let vertex = u32::from_le_bytes(raw) as usize;
@@ -172,6 +212,7 @@ impl GlbStructure {
                 previous = Some(vertex);
             }
         }
+        check_cancel(cancel)?;
         Ok(AttributeData {
             component_type,
             normalized,
@@ -189,6 +230,7 @@ impl GlbStructure {
         width: usize,
         alignment: usize,
         strided: bool,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Vec<u8>, String> {
         let view = object_at(&self.json, "bufferViews", index)?;
         let buffer_index = index_field(view, "buffer")?;
@@ -228,13 +270,17 @@ impl GlbStructure {
         if end > view_len || view_end > declared || view_end > buffer.len() {
             return Err("顶点属性超出缓冲边界".into());
         }
+        // meshopt 的原生解码是单次 FFI，无法中途取消；前后都检查以拒收过期结果。
+        check_cancel(cancel)?;
         super::meshopt::verify_fallback(self, view, &buffer[base..view_end])?;
+        check_cancel(cancel)?;
         let length = count.checked_mul(width).ok_or("顶点属性数量溢出")?;
         let mut output = Vec::new();
         output
             .try_reserve_exact(length)
             .map_err(|_| "无法为顶点属性分配缓冲")?;
         for element in 0..count {
+            if element % 4096 == 0 { check_cancel(cancel)?; }
             let start = base + offset + element * stride;
             output.extend_from_slice(&buffer[start..start + width]);
         }

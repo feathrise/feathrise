@@ -102,6 +102,13 @@ pub(crate) struct SaveEnvironmentPublish<'w> {
     scene_preview: Option<ResMut<'w, feathrise_scene_content::SceneAuthorPreview>>, // 文件成功后由正式资产接回临时场景输入。
 }
 
+#[derive(SystemParam)]
+pub(crate) struct GlbDeletionPublish<'w> {
+    documents: Option<ResMut<'w, crate::ui::asset_preview::DocumentState>>,
+    writes: Option<ResMut<'w, crate::ui::file_manager::FileWriteReservations>>,
+    animation: Option<ResMut<'w, crate::ui::asset_preview::AnimationEditorState>>,
+}
+
 /// 只在票据和作者修订仍匹配时清理脏状态；失败保留完整草稿与预览。
 pub(crate) fn poll_draft_save(
     mut save: ResMut<DraftSaveTask>,
@@ -126,6 +133,7 @@ pub(crate) fn poll_draft_save(
     real_time: Res<Time<Real>>,                // 文件交接截止使用F12暂停期间仍推进的真实时间。
     mut authoring_retirement: Option<ResMut<super::AuthoringRetirement>>, // 完整作者历史由唯一后台回收，不在保存完成帧析构整图。
     mut object_documents: Option<ResMut<super::terrain_documents::TerrainDocumentTask>>,
+    mut glb: GlbDeletionPublish,
 ) {
     let asset_server = &environment_publish.asset_server;
     if water_handoff.placement_preview_cleanup_pending() {
@@ -141,6 +149,18 @@ pub(crate) fn poll_draft_save(
     let mut placement_handoff_snapshot = save.placement_handoff_snapshot.take(); // 正式门或分帧清理只会取得一次精确预览批次。
     let global_environment_snapshot = save.global_environment_snapshot.take(); // 联合成功、失败或过期结果都只消费一次冻结快照。
     save.task = None;
+    // 磁盘变化即使属于旧场景修订也已生效。先通知实际来源，再归还编辑权。
+    if let Ok(success) = &result
+        && !success.glb_deletions.removed.is_empty()
+        && let Some(animation) = glb.animation.as_deref_mut()
+    {
+        animation.file_sources_removed(save.glb_deletion_generation, |path| success.glb_deletions.removed_source(path));
+    }
+    let root_sources = glb.writes.as_deref_mut().and_then(|writes| writes.reserve_scene_deletions(None));
+    let copied_sources = glb.documents.as_deref_mut().and_then(|documents| documents.file_writes.reserve_scene_deletions(None));
+    if (root_sources.is_some() || copied_sources.is_some()) && let Some(retirement) = authoring_retirement.as_deref_mut() {
+        retirement.push((root_sources, copied_sources));
+    }
     if ticket != save.ticket {
         if let Some(retirement) = authoring_retirement.as_deref_mut() {
             retirement.push((result, placement_handoff_snapshot));
@@ -640,12 +660,14 @@ pub(crate) fn poll_draft_save(
             } else {
                 crate::types::EditorStatusKind::Warning
             }); // 场景保存成功和源文件删除部分失败必须分别能够从同一回执看出。
+            if let Some(retirement) = authoring_retirement.as_deref_mut() { retirement.push(glb_deletions); }
         }
         Ok(success) => {
             let scene_id = success.scene_id; // 旧作者修订已经落盘，但不得发布成当前会话正式完成证据。
             if let Some(retirement) = authoring_retirement.as_deref_mut() {
                 retirement.push(success.placements_snapshot);
                 if let Some(adopted) = success.adopted_placements { retirement.push(adopted); }
+                retirement.push(success.glb_deletions);
             }
             session.saving = false; // 旧修订已落盘但当前草稿仍标脏，可继续下一次保存。
             editor.cancel_close_request(format!(

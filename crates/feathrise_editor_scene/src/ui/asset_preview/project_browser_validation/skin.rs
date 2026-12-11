@@ -1,21 +1,28 @@
 //! 带骨架、形态键和动画的 GLB 通过公共点边面工作台建模，并核对真实渲染与落盘。
 
-use super::{Run, asset_row, capture, click, click_entity, evidence::sha256, key, move_cursor};
+use super::{Run, asset_row, capture, click, click_animation, click_entity, evidence::sha256, key, move_cursor, skin_pick, visible};
 use super::super::{gltf_tree, types::AssetPreviewCanvas};
 use crate::{
-    authoring::mesh_edit::MeshEditState,
+    authoring::mesh_edit::{MeshEditState, MeshElementKind},
     standalone::validation_fixture::key_state,
     ui::{sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
         vegetation_preset_editor::VegetationPresetEditorState},
 };
 use bevy::{
+    camera::visibility::ViewVisibility,
     gltf::gltf,
     input::{ButtonState, keyboard::Key},
     math::DVec2,
-    mesh::skinning::SkinnedMesh,
+    mesh::{morph::MorphWeights, skinning::SkinnedMesh},
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
     ui::{RelativeCursorPosition, UiGlobalTransform},
+};
+use feathrise_editor_animation_model::{
+    data::{ContentItem, ContentKind},
+    preview::PreviewRuntime,
+    request::{GlbTreeRow, OpenTreeClip},
+    resources::BindingState,
 };
 use feathrise_editor_core::view_projection::ViewProjection;
 use serde_json::{Value, json};
@@ -23,12 +30,14 @@ use std::fs;
 
 pub(super) const PATH: &str = "roles/nested/z-skin.glb";
 const NODE: usize = 49;
+const JOINT: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
-    Assets, Open(bool), Ready, Select, Enter, Base, Selected, Move, Preview, Restore,
+    Assets, Open(bool), Ready, Clip, OpenClip, Select, StartPlay, Enter, Base, FindPoint, PickPoint, Selected, Move, Preview, Restore,
     Restart, MoveAgain, Confirm, Committed, ReleaseUndo, Undone, ReleaseRedo, Redone,
-    CheckDisk, ReleaseSave, Saved, Exit,
+    CheckDisk, DraftExit, DraftPlay, DraftPlaying, DraftReenter, DraftBase, DraftDisk,
+    ReleaseSave, Saved, Exit,
     ExitReady, Close, Closed, Reopen(bool), Reopened, Complete,
 }
 
@@ -39,13 +48,23 @@ pub(super) struct Witness {
     tab: Option<u64>,
     before: Vec<[f32; 3]>,
     after: Vec<[f32; 3]>,
+    rest: Option<(Transform, Mat4)>,
+    rest_morph: Option<f32>,
+    pick_probe: skin_pick::Probe,
+    pick: Option<skin_pick::Pick>,
+    pointer: Option<(DVec2, u8)>,
+    pick_press_serial: u64,
+    initial_play: Option<(f32, Quat, f32)>,
+    draft_play: Option<(f32, Quat, f32)>,
     readback: Option<Task<Result<Value, String>>>,
 }
 
 impl Witness {
     pub(super) fn new(original: Vec<u8>) -> Self {
         Self { original, cursor: DVec2::ZERO, history: 0, tab: None,
-            before: Vec::new(), after: Vec::new(), readback: None }
+            before: Vec::new(), after: Vec::new(), rest: None,
+            rest_morph: None, pick_probe: default(), pick: None, pointer: None, pick_press_serial: 0,
+            initial_play: None, draft_play: None, readback: None }
     }
 }
 
@@ -74,21 +93,58 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
                 && !click(world, run, window, |button: &SceneEditorSidebarTabButton| {
                     button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)
                 }) { return Ok(None); }
+            if run.skin.rest.is_none() {
+                let Some(rest) = original_joint(world, false) else { return Ok(None); };
+                let animation = world.resource::<super::AnimationEditorState>();
+                let Some(session) = animation.sessions.get(&run.assets.join(PATH)).filter(|_| !animation.busy()) else { return Ok(None); };
+                let node = session.document.nodes.get(JOINT).ok_or("动画夹具缺少目标关节")?;
+                let file_rest = Transform { translation: Vec3::from_array(node.translation),
+                    rotation: Quat::from_array(node.rotation), scale: Vec3::from_array(node.scale) };
+                if !same_transform(rest.0, file_rest) { return Ok(None); }
+                // 独占夹具的默认形态不是零，才能区分还原默认值与错误清零。
+                let Some(&[file_morph]) = session.document.morph_weights(NODE) else {
+                    return Err("动画夹具需要一个默认形态权重".into());
+                };
+                if (file_morph - 0.5).abs() > 1e-5 { return Err("动画夹具的默认形态权重不符".into()); }
+                if model_node(world).and_then(|node| node_morph(world, node))
+                    .is_none_or(|weight| (weight - file_morph).abs() > 1e-5) { return Ok(None); }
+                run.skin.rest = Some(rest);
+                run.skin.rest_morph = Some(file_morph);
+            }
+            Stage::Clip
+        }
+        Stage::Clip => {
+            let path = run.assets.join(PATH);
+            let row = visible(world, |row: &GlbTreeRow| row.path == path
+                && row.item == (ContentItem { kind: ContentKind::Animation, id: 0 }));
+            if row.is_none() { collapse_skeleton(world, run, window); return Ok(None); }
+            if !click_entity(world, run, window, row) { return Ok(None); }
+            Stage::OpenClip
+        }
+        Stage::OpenClip => {
+            let selected = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+            if selected.path.as_deref() != Some(run.assets.join(PATH).as_path())
+                || selected.item != Some(ContentItem { kind: ContentKind::Animation, id: 0 }) { return Ok(None); }
+            let button = visible(world, |_: &OpenTreeClip| true);
+            if !click_entity(world, run, window, button) { return Ok(None); }
             Stage::Select
         }
         Stage::Select => {
             if let Some(row) = gltf_tree::validation_node_row(world, NODE) {
                 if !click_entity(world, run, window, Some(row)) { return Ok(None); }
-                Stage::Enter
+                Stage::StartPlay
             } else {
-                let binding = gltf_tree::validation_node_row(world, 0)
-                    .and_then(|entity| world.get::<gltf_tree::Slot>(entity)?.bound)
-                    .map(|(revision, raw, ..)| (revision, raw));
-                let Some(binding) = binding else { return Ok(None); };
-                // 大骨架分支收起后，通过实际树行选择网格节点。
-                click(world, run, window, |branch: &gltf_tree::Branch| branch.bound == Some(binding));
+                collapse_skeleton(world, run, window);
                 return Ok(None);
             }
+        }
+        Stage::StartPlay => {
+            let animation = world.resource::<super::AnimationEditorState>();
+            if animation.source() != Some(run.assets.join(PATH).as_path()) { return Ok(None); }
+            if !animation.playing && !click_animation(world, run, window, super::AnimationCommand::TogglePlayback) {
+                return Ok(None);
+            }
+            Stage::Enter
         }
         Stage::Enter => {
             let selection = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
@@ -102,27 +158,91 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             }
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&run.assets.join(PATH)).filter(|_| !animation.busy()) else { return Ok(None); };
-            run.skin.history = session.cursor;
+            let history = session.cursor;
+            let Some((time, rotation, morph, _)) = playing_surface(world, run, None) else { return Ok(None); };
+            let (first_time, first_rotation, first_morph) = *run.skin.initial_play.get_or_insert((time, rotation, morph));
+            if first_time == time || first_rotation.abs_diff_eq(rotation, 1e-5)
+                || (first_morph - morph).abs() < 1e-5 { return Ok(None); }
+            if !capture(world, run, "standalone-glb-skin-playing.png")? { return Ok(None); }
+            run.skin.history = history;
             run.skin.cursor = cursor;
+            run.steps.insert("standalone_glb_playing_before_modeling".into(), json!({
+                "source":PATH,"joint":JOINT,"times":[first_time,time],
+                "rotations":[first_rotation.to_array(),rotation.to_array()],
+                "default_morph":run.skin.rest_morph,"morph_weights":[first_morph,morph],
+                "visible_skinned":true,"screenshot":"standalone-glb-skin-playing.png",
+            }));
             key(world, window, KeyCode::Tab, Key::Tab, None);
             Stage::Base
         }
         Stage::Base => {
             // 编辑目标可能已认领，但异步网格尚未采用；真实快捷键此时还不能处理。
             if !world.resource::<MeshEditState>().input_ready() { return Ok(None); }
+            let animation = world.resource::<super::AnimationEditorState>();
+            if animation.playing { return Err("进入建模后动画仍在播放".into()); }
+            let Some(rest) = original_joint(world, true) else { return Ok(None); };
+            let expected = run.skin.rest.ok_or("缺少播放前关节静置状态")?;
+            if !same_transform(rest.0, expected.0) || !rest.1.abs_diff_eq(expected.1, 1e-4) { return Ok(None); }
+            let Some(morph) = model_node(world).and_then(|node| node_morph(world, node)) else { return Ok(None); };
+            if (morph - run.skin.rest_morph.ok_or("缺少原始形态权重")?).abs() > 1e-5 { return Ok(None); }
             let Some(surface) = surface(world) else { return Ok(None); };
             if !surface.original_skin_hidden || !surface.visible_unskinned { return Ok(None); }
+            if !capture(world, run, "standalone-glb-skin-modeling-rest.png")? { return Ok(None); }
             run.skin.before = surface.positions;
-            key(world, window, KeyCode::KeyA, Key::Character("a".into()), None);
+            run.steps.get_mut("standalone_glb_playing_before_modeling").ok_or("缺少播放前回执")?["restored"] = json!({
+                "animation_stopped":true,"local_transform":true,"propagated_world_transform":true,"morph_weight":morph,
+                "visible_modeling_surface":true,"screenshot":"standalone-glb-skin-modeling-rest.png",
+            });
+            Stage::FindPoint
+        }
+        Stage::FindPoint => {
+            if !world.resource::<MeshEditState>().input_ready() { return Ok(None); }
+            let node = model_node(world).ok_or("拾取验收缺少同版 Scene0 节点")?;
+            let weight = run.skin.rest_morph.ok_or("拾取验收缺少文件默认形态")?;
+            let Some(pick) = run.skin.pick_probe.advance(world, &run.skin.original, NODE, node, weight)? else { return Ok(None); };
+            run.skin.cursor = pick.cursor;
+            run.skin.pick = Some(pick);
+            Stage::PickPoint
+        }
+        Stage::PickPoint => {
+            if run.skin.pointer.is_some_and(|(_, frame)| frame == 1) {
+                run.skin.pick_press_serial = world.resource::<MeshEditState>().validation_pick_press().0;
+            }
+            let point = run.skin.pick.as_ref().ok_or("缺少静置形态拾取目标")?.cursor;
+            if !crate::ui::file_manager_validation::pointer_click(world, &mut run.skin.pointer,
+                window, point, MouseButton::Left) { return Ok(None); }
             Stage::Selected
         }
         Stage::Selected => {
-            if world.resource::<MeshEditState>().selected_count() == 0 { return Ok(None); }
+            let pick = run.skin.pick.as_ref().ok_or("缺少静置形态拾取目标")?;
+            let state = world.resource::<MeshEditState>();
+            if !state.selected_only(MeshElementKind::Vertex, pick.index) {
+                let (sequence, handled, context) = state.validation_pick_press();
+                if sequence != run.skin.pick_press_serial && handled == sequence
+                    || run.stage_started.elapsed() > std::time::Duration::from_secs(5) {
+                    return Err(format!("静置形态顶点未被真实窗口选中：目标 {}、当前数量 {}、输入 {sequence}/{handled}；{context}",
+                        pick.index, state.selected_count()));
+                }
+                return Ok(None);
+            }
             key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
             Stage::Move
         }
         Stage::Move | Stage::MoveAgain => {
             if !world.resource::<MeshEditState>().moving() { return Ok(None); }
+            if stage == Stage::Move {
+                let pick = run.skin.pick.as_ref().ok_or("缺少静置形态拾取目标")?;
+                let Some(error) = skin_pick::handle_error(world, pick.world) else { return Ok(None); };
+                if error > 1e-4 { return Err(format!("静置形态移动手柄偏离所选顶点 {error}")); }
+                if !capture(world, run, "standalone-glb-skin-morph-pick.png")? { return Ok(None); }
+                let pick = run.skin.pick.as_ref().expect("已核对静置形态拾取目标");
+                run.steps.get_mut("standalone_glb_playing_before_modeling").ok_or("缺少播放前回执")?["restored"]["morph_pick"] = json!({
+                    "source_vertex":pick.source_vertex,"selected_vertex":pick.index,"world":pick.world.to_array(),
+                    "cursor":pick.cursor.to_array(),"displaced_logical_pixels":pick.displaced_pixels,
+                    "projection_error_pixels":pick.projection_error_pixels,"handle_error":error,
+                    "real_mouse_selected":true,"screenshot":"standalone-glb-skin-morph-pick.png",
+                });
+            }
             move_cursor(world, window, run.skin.cursor + DVec2::new(35.0, 15.0));
             if stage == Stage::Move { Stage::Preview } else { Stage::Confirm }
         }
@@ -224,6 +344,93 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(None); };
             result?;
             run.skin.readback = None;
+            key(world, window, KeyCode::Tab, Key::Tab, None);
+            Stage::DraftExit
+        }
+        Stage::DraftExit => {
+            if world.resource::<MeshEditState>().active() { return Ok(None); }
+            let editor = world.resource::<super::AnimationEditorState>();
+            let Some(session) = editor.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if editor.playing { return Err("退出建模后用户尚未播放，动画已自行恢复，需检查来源".into()); }
+            if editor.busy() || !session.dirty() || session.cursor != run.skin.history + 1 {
+                return Ok(None);
+            }
+            let Some(surface) = bound_surface(world, run).map(|(_, _, _, surface)| surface)
+                .or_else(|| surface(world)) else { return Ok(None); };
+            if !surface.visible_skinned || !surface.in_view || surface.positions != run.skin.after { return Ok(None); }
+            if !capture(world, run, "standalone-glb-skin-unsaved-rest.png")? { return Ok(None); }
+            Stage::DraftPlay
+        }
+        Stage::DraftPlay => {
+            if run.click.is_none() && world.resource::<super::AnimationEditorState>().playing {
+                return Err("点击播放前动画已自行恢复，需检查来源".into());
+            }
+            if !click_animation(world, run, window, super::AnimationCommand::TogglePlayback) { return Ok(None); }
+            Stage::DraftPlaying
+        }
+        Stage::DraftPlaying => {
+            let editor = world.resource::<super::AnimationEditorState>();
+            let Some(session) = editor.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if editor.busy() || !session.dirty() || session.cursor != run.skin.history + 1 { return Ok(None); }
+            let Some((time, rotation, morph, positions)) = playing_surface(world, run, Some(&run.skin.after)) else { return Ok(None); };
+            let (first_time, first_rotation, first_morph) = *run.skin.draft_play.get_or_insert((time, rotation, morph));
+            if first_time == time || first_rotation.abs_diff_eq(rotation, 1e-5)
+                || (first_morph - morph).abs() < 1e-5 { return Ok(None); }
+            if !capture(world, run, "standalone-glb-skin-unsaved-playing.png")? { return Ok(None); }
+            run.steps.insert("standalone_glb_unsaved_draft_playback".into(), json!({
+                "source":PATH,"dirty":true,"history_cursor":run.skin.history + 1,
+                "joint":JOINT,"times":[first_time,time],"rotations":[first_rotation.to_array(),rotation.to_array()],
+                "default_morph":run.skin.rest_morph,"morph_weights":[first_morph,morph],
+                "visible_skinned":true,"draft_positions":positions,
+                "screenshot":"standalone-glb-skin-unsaved-playing.png",
+            }));
+            Stage::DraftReenter
+        }
+        Stage::DraftReenter => {
+            let selection = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+            if !selection.item.is_some_and(|item| item.kind == ContentKind::Node && item.id == NODE) { return Ok(None); }
+            if playing_surface(world, run, Some(&run.skin.after)).is_none() { return Ok(None); }
+            if !world.query_filtered::<&RelativeCursorPosition, With<AssetPreviewCanvas>>()
+                .single(world).is_ok_and(|position| position.cursor_over()) {
+                move_cursor(world, window, run.skin.cursor);
+                return Ok(None);
+            }
+            key(world, window, KeyCode::Tab, Key::Tab, None);
+            Stage::DraftBase
+        }
+        Stage::DraftBase => {
+            if !world.resource::<MeshEditState>().input_ready() { return Ok(None); }
+            let editor = world.resource::<super::AnimationEditorState>();
+            let Some(session) = editor.sessions.get(&run.assets.join(PATH)) else { return Ok(None); };
+            if editor.playing || editor.busy() || !session.dirty() || session.cursor != run.skin.history + 1 { return Ok(None); }
+            let Some(rest) = original_joint(world, true) else { return Ok(None); };
+            let expected = run.skin.rest.ok_or("缺少原始关节静置状态")?;
+            if !same_transform(rest.0, expected.0) || !rest.1.abs_diff_eq(expected.1, 1e-4) { return Ok(None); }
+            let Some(morph) = model_node(world).and_then(|node| node_morph(world, node)) else { return Ok(None); };
+            if (morph - run.skin.rest_morph.ok_or("缺少原始形态权重")?).abs() > 1e-5 { return Ok(None); }
+            let Some(surface) = surface(world) else { return Ok(None); };
+            if !surface.original_skin_hidden || !surface.visible_unskinned || surface.positions != run.skin.after { return Ok(None); }
+            if !capture(world, run, "standalone-glb-skin-unsaved-reentered.png")? { return Ok(None); }
+            run.steps.get_mut("standalone_glb_unsaved_draft_playback").ok_or("缺少未保存草稿播放回执")?["reentered"] = json!({
+                "animation_stopped":true,"restored_local_and_world":true,"morph_weight":morph,"draft_positions":true,
+                "screenshot":"standalone-glb-skin-unsaved-reentered.png",
+            });
+            Stage::DraftDisk
+        }
+        Stage::DraftDisk => {
+            if run.skin.readback.is_none() {
+                let path = run.assets.join(PATH);
+                let baseline = sha256(&run.skin.original);
+                run.skin.readback = Some(IoTaskPool::get().spawn(async move {
+                    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+                    if sha256(&bytes) != baseline { return Err("未保存草稿播放期间源文件被改写".into()); }
+                    Ok(Value::Null)
+                }));
+            }
+            let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(None); };
+            result?;
+            run.skin.readback = None;
+            run.steps.get_mut("standalone_glb_unsaved_draft_playback").ok_or("缺少未保存草稿播放回执")?["source_unchanged"] = json!(true);
             key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
             key_state(world, window, KeyCode::KeyS, Key::Character("s".into()), ButtonState::Pressed);
             Stage::ReleaseSave
@@ -293,11 +500,14 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
                 return Ok((run.stage_started.elapsed() > std::time::Duration::from_millis(650))
                     .then_some(Stage::Reopen(false)));
             }
+            let Some(morph) = model_node(world).and_then(|node| node_morph(world, node)) else { return Ok(None); };
+            if (morph - run.skin.rest_morph.ok_or("缺少原始形态权重")?).abs() > 1e-5 { return Ok(None); }
             if surface(world).is_none_or(|surface| !surface.visible_skinned || surface.positions != run.skin.after) {
                 return Ok(None);
             }
             if !capture(world, run, "standalone-glb-skin-reopened.png")? { return Ok(None); }
             run.steps.get_mut("standalone_glb_skin_mesh_saved").unwrap()["reopened_skin_and_geometry"] = json!(true);
+            run.steps.get_mut("standalone_glb_skin_mesh_saved").unwrap()["reopened_morph_weight"] = json!(morph);
             Stage::Complete
         }
         Stage::Complete => return Ok(None),
@@ -310,6 +520,83 @@ fn active_file(world: &World) -> Option<u64> {
     let active = world.resource::<VegetationPresetEditorState>();
     let tab = workspace.expanded.as_ref()?;
     (workspace.active(active.active_tab) && tab.path == PATH).then_some(tab.id)
+}
+
+fn collapse_skeleton(world: &mut World, run: &mut Run, window: Entity) {
+    let binding = gltf_tree::validation_node_row(world, 0)
+        .and_then(|entity| world.get::<gltf_tree::Slot>(entity)?.bound)
+        .map(|(revision, raw, ..)| (revision, raw));
+    if let Some(binding) = binding {
+        // 通过真实展开按钮暴露动作与网格行，不能直接修改树选区。
+        click(world, run, window, |branch: &gltf_tree::Branch| branch.bound == Some(binding));
+    }
+}
+
+fn same_transform(left: Transform, right: Transform) -> bool {
+    left.translation.abs_diff_eq(right.translation, 1e-5)
+        && left.rotation.abs_diff_eq(right.rotation, 1e-5)
+        && left.scale.abs_diff_eq(right.scale, 1e-5)
+}
+
+fn original_joint(world: &World, require_visible: bool) -> Option<(Transform, Mat4)> {
+    let preview = world.resource::<super::AssetPreviewState>();
+    let entity = preview.model.as_ref()?.scene_nodes.get(&JOINT)?.entity;
+    if require_visible && !world.get::<InheritedVisibility>(entity)?.get() { return None; }
+    let local = *world.get::<Transform>(entity)?;
+    let global = world.get::<GlobalTransform>(entity)?.to_matrix();
+    let parent = world.get::<ChildOf>(entity)?.parent();
+    let parent = world.get::<GlobalTransform>(parent)?.to_matrix();
+    (parent * local.to_matrix()).abs_diff_eq(global, 1e-4).then_some((local, global))
+}
+
+fn node_morph(world: &World, node: Entity) -> Option<f32> {
+    let [weight] = world.get::<MorphWeights>(node)?.weights() else { return None; };
+    Some(*weight)
+}
+
+/// 只接受当前已发布且实际可见的内嵌蒙皮 bank，后台姿态或隐藏原树不能作为画面回执。
+fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> {
+    let editor = world.resource::<super::AnimationEditorState>();
+    let session = editor.current()?;
+    if editor.source()? != run.assets.join(PATH).as_path() { return None; }
+    let preview = world.resource::<super::AssetPreviewState>();
+    let model = preview.model.as_ref()?;
+    let shown = preview.displayed_model_document(&session.document)?;
+    let runtime = world.resource::<PreviewRuntime>();
+    let pose = runtime.published_pose.as_ref().filter(|pose| pose.matches_session(session))?;
+    let binding = world.resource::<BindingState>();
+    let identity = binding.identity.as_ref()?;
+    let super::AssetPreviewContent::Model { handle, .. } = &preview.content else { return None; };
+    if !binding.embedded()
+        || identity.source != run.assets.join(PATH) || identity.model != PATH
+        || identity.revision != editor.source_revision() || identity.request != editor.model_binding_revision
+        || identity.embedded_generation != Some(model.generation) || shown.generation != model.generation
+        || !identity.target.as_ref()?.matches(&session.document, shown.root, shown.generation)
+        || identity.target.as_ref()?.scene.id() != shown.scene.id()
+        || handle.id() != shown.scene.id() || binding.handle.as_ref()?.id() != shown.scene.id()
+        || runtime.in_place_hidden_scene != Some(shown.root) { return None; }
+    let root = runtime.weight_frame_root(binding, PATH)?;
+    if !world.get::<InheritedVisibility>(root)?.get() { return None; }
+    let joint = binding.node(runtime.front, JOINT)?;
+    let transform = *world.get::<Transform>(joint)?;
+    if !world.get::<InheritedVisibility>(joint)?.get()
+        || !same_transform(transform, *pose.local.get(JOINT)?) { return None; }
+    let node = binding.model_node(runtime.front, NODE)?;
+    let morph = node_morph(world, node)?;
+    let [expected_morph] = pose.morph_weights.get(&NODE)?.as_slice() else { return None; };
+    if (morph - expected_morph).abs() > 1e-5 { return None; }
+    let surface = surface_at(world, node)?;
+    if !surface.visible_skinned || !surface.in_view { return None; }
+    Some((pose.time, transform.rotation, morph, surface))
+}
+
+fn playing_surface(world: &World, run: &Run, expected: Option<&[[f32; 3]]>) -> Option<(f32, Quat, f32, Vec<[f32; 3]>)> {
+    if !world.resource::<super::AnimationEditorState>().playing { return None; }
+    let (time, rotation, morph, surface) = bound_surface(world, run)?;
+    if rotation.dot(run.skin.rest?.0.rotation).abs() > 0.99999
+        || (morph - run.skin.rest_morph?).abs() < 0.01
+        || expected.is_some_and(|expected| surface.positions.as_slice() != expected) { return None; }
+    Some((time, rotation, morph, surface.positions))
 }
 
 fn model_node(world: &World) -> Option<Entity> {
@@ -338,10 +625,15 @@ struct Surface {
     original_skin_hidden: bool,
     visible_unskinned: bool,
     visible_skinned: bool,
+    in_view: bool,
 }
 
 fn surface(world: &World) -> Option<Surface> {
-    let mut pending = vec![model_node(world)?];
+    surface_at(world, model_node(world)?)
+}
+
+fn surface_at(world: &World, node: Entity) -> Option<Surface> {
+    let mut pending = vec![node];
     let meshes = world.resource::<Assets<Mesh>>();
     let mut original_skin_hidden = false;
     let mut current = None;
@@ -355,10 +647,11 @@ fn surface(world: &World) -> Option<Surface> {
         let bevy::mesh::VertexAttributeValues::Float32x3(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)? else { return None; };
         let unskinned = !skinned && mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none()
             && mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none();
-        current = Some((positions.clone(), unskinned, skinned));
+        let in_view = world.get::<ViewVisibility>(entity).is_some_and(|visible| visible.get());
+        current = Some((positions.clone(), unskinned, skinned, in_view));
     }
-    let (positions, visible_unskinned, visible_skinned) = current?;
-    Some(Surface { positions, original_skin_hidden, visible_unskinned, visible_skinned })
+    let (positions, visible_unskinned, visible_skinned, in_view) = current?;
+    Some(Surface { positions, original_skin_hidden, visible_unskinned, visible_skinned, in_view })
 }
 
 fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]]) -> Result<Value, String> {
@@ -368,8 +661,12 @@ fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]]) -> Result<V
     let new_bin = new.blob.as_deref().ok_or("蒙皮保存缺少 BIN")?;
     let old_node = old.nodes().nth(NODE).ok_or("蒙皮夹具缺少节点")?;
     let new_node = new.nodes().nth(NODE).ok_or("蒙皮保存缺少节点")?;
-    let old_primitive = old_node.mesh().and_then(|mesh| mesh.primitives().next()).ok_or("夹具缺少蒙皮图元")?;
-    let new_primitive = new_node.mesh().and_then(|mesh| mesh.primitives().next()).ok_or("保存后缺少蒙皮图元")?;
+    let old_mesh = old_node.mesh().ok_or("夹具缺少蒙皮网格")?;
+    let new_mesh = new_node.mesh().ok_or("保存后缺少蒙皮网格")?;
+    let old_default = old_node.weights().or_else(|| old_mesh.weights()).ok_or("夹具缺少默认形态权重")?;
+    let new_default = new_node.weights().or_else(|| new_mesh.weights()).ok_or("保存后缺少默认形态权重")?;
+    let old_primitive = old_mesh.primitives().next().ok_or("夹具缺少蒙皮图元")?;
+    let new_primitive = new_mesh.primitives().next().ok_or("保存后缺少蒙皮图元")?;
     let before = old_primitive.reader(|_| Some(old_bin));
     let after = new_primitive.reader(|_| Some(new_bin));
     let old_positions: Vec<_> = before.read_positions().ok_or("夹具缺少顶点")?.collect();
@@ -385,11 +682,13 @@ fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]]) -> Result<V
     let new_json: Value = serde_json::from_slice(&gltf::binary::Glb::from_slice(saved).map_err(|error| error.to_string())?.json)
         .map_err(|error| error.to_string())?;
     if positions != expected || positions == old_positions || !same_joints || !same_weights || !same_morph
+        || old_default != [0.5] || new_default != old_default
         || old_node.skin().map(|skin| skin.index()) != new_node.skin().map(|skin| skin.index())
         || old_json["skins"] != new_json["skins"] || old_json["animations"] != new_json["animations"]
         || !new_bin.starts_with(old_bin) {
         return Err("蒙皮建模保存未保留关节、权重、逆绑定、形态键或动画".into());
     }
     Ok(json!({"source_after_sha256":sha256(saved),"positions":positions,
-        "preserved":["JOINTS_0","WEIGHTS_0","inverse_bind","morph","animation"]}))
+        "default_morph":new_default,
+        "preserved":["JOINTS_0","WEIGHTS_0","inverse_bind","morph","morph_default","animation"]}))
 }

@@ -56,6 +56,7 @@ pub(crate) use placement_water::{
 #[derive(SystemParam)]
 pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     scene_motion: Option<Res<'w, crate::ui::scene_motion::Workbench>>, // 等待已释放的关键帧拖动整笔采用后再冻结保存快照。
+    weights: Option<Res<'w, crate::ui::asset_preview::weights::WeightEditor>>,
     placement_previews: placement_snapshot::PlacementPreviewRoots<'w, 's>,
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
     vegetation_layers: Option<Res<'w, crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,
@@ -70,8 +71,9 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     deletion_capture: Local<'s, deletion_snapshot::DeletionSaveCapture>,
     placement_capture: Local<'s, placement_snapshot::PlacementSaveCapture>,
     authoring_retirement: Option<ResMut<'w, crate::authoring::AuthoringRetirement>>, // 独立保存工具缺省时由捕获槽承担有界后台退役。
-    file_writes: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
+    file_writes: Option<ResMut<'w, crate::ui::file_manager::FileWriteReservations>>,
     external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
+    glb_author_preflight: Local<'s, crate::authoring::source_glbs::deletion::GlbAuthorPreflight>,
     parked_documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
     parked_glb_references: Local<'s, crate::authoring::source_glbs::deletion::ParkedGlbReferences>,
     boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 两个墙面高度字段共享收口门。
@@ -122,6 +124,7 @@ pub(crate) fn start_draft_save(
 ) {
     readiness.deletion_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
     readiness.placement_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
+    if crate::ui::asset_preview::weights::scene_save_blocked(&mut editor, &session, readiness.weights.as_deref()) { return; }
     if readiness.scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if session.preset_delete_pending() || session.model_vegetation_busy || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
     if readiness.vegetation_layers.as_ref().is_some_and(|state| state.busy()) { return; } // 作者层结构与模型样本共同采用后再响应保存意图。
@@ -149,6 +152,7 @@ pub(crate) fn start_draft_save(
     }
     if !editor.save_requested {
         *readiness.parked_glb_references = default();
+        readiness.glb_author_preflight.reset(readiness.authoring_retirement.as_deref_mut());
         *readiness.boundary_capture = default(); // 已取消的请求不保留待保存墙点。
         *readiness.water_capture = default();
         return;
@@ -173,12 +177,18 @@ pub(crate) fn start_draft_save(
     }
     if let Some(draft) = session.draft.as_ref().filter(|draft| !draft.glb_deletions.is_empty()) {
         let root = crate::authoring::workspace_asset_root();
-        let sources = feathrise_editor_project_browser_model::file_operations::FileSources::from(
-            draft.glb_deletions.values().map(|deletion| root.join(deletion.relative())).collect::<Vec<_>>());
-        if let Some(reason) = readiness.external_file_authors.blocker(&sources) {
-            editor.save_requested = false;
-            editor.cancel_close_with_error(reason);
-            return;
+        match readiness.glb_author_preflight.advance(&root, &draft.glb_deletions,
+            &readiness.external_file_authors, readiness.authoring_retirement.as_deref_mut()) {
+            Ok(true) => {}
+            Ok(false) => {
+                editor.status = "正在核对待删除源 GLB 的动画草稿…".into();
+                return;
+            }
+            Err(reason) => {
+                editor.save_requested = false;
+                editor.cancel_close_with_error(reason);
+                return;
+            }
         }
         if let Some(documents) = readiness.parked_documents.as_ref() {
             match readiness.parked_glb_references.advance(&draft.glb_deletions, documents) {
@@ -564,6 +574,12 @@ pub(crate) fn start_draft_save(
     let revision = session.revision;
     save.ticket = save.ticket.wrapping_add(1);
     let ticket = save.ticket;
+    if !draft.glb_deletions.is_empty() {
+        save.glb_deletion_generation = readiness.external_file_authors.animation_generation();
+        let sources = readiness.glb_author_preflight.sources().expect("保存前已核对待删除源路径");
+        if let Some(writes) = readiness.file_writes.as_deref_mut() { writes.reserve_scene_deletions(Some(sources.clone())); }
+        readiness.external_file_authors.reserve_glb_deletions(Some(sources.clone()));
+    }
     session.saving = true;
     session.loaded_migration_revision = None; // 文件事务开始后必须保留成功/失败及正式交接责任，不能按未编辑加载草稿离开。
     let volume_files = readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files());

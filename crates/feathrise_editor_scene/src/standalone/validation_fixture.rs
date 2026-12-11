@@ -535,7 +535,19 @@ fn drive(world: &mut World) {
         let budget = if super::author_workflow_validation::enabled() { 600 } else { 180 };
         if fixture.started_at.elapsed() > Duration::from_secs(budget) {
             let phase = fixture.phase;
-            fail(&mut fixture, format!("原编辑保存验收超时（{phase:?}）：{}", super::author_status(world).unwrap_or("未知状态")));
+            #[cfg(feature = "validation")]
+            let detail = if matches!(phase, Phase::SceneTree(scene_tree::Step::NativeMesh(_))) {
+                let mesh = world.get_resource::<crate::authoring::mesh_edit::MeshEditState>();
+                let mesh = mesh.map_or_else(|| "无网格状态".into(), |mesh| format!(
+                    "编辑 {}，输入就绪 {}，手势 {}，等待确认 {}；{}", mesh.active(), mesh.input_ready(), mesh.moving(),
+                    mesh.pending_scene_commit().is_some(), mesh.validation_motion_status()));
+                let projection = world.get_resource::<crate::ui::scene_source_glb::SceneProjection>()
+                    .map_or_else(|| "无场景投影".into(), |projection| projection.validation_status(world));
+                format!("；网格状态：{mesh}；场景投影：{projection}")
+            } else { String::new() };
+            #[cfg(not(feature = "validation"))]
+            let detail = String::new();
+            fail(&mut fixture, format!("原编辑保存验收超时（{phase:?}）：{}{detail}", super::author_status(world).unwrap_or("未知状态")));
             return;
         }
         let map = fixture.scene_id.clone().expect("活跃夹具必须冻结场景");

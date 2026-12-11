@@ -1,6 +1,7 @@
 //! 按建模手势提供的真实局部线性变换处理方向和形态偏移，不能从平面三角形猜测变换。
 
 use bevy::prelude::{Mat3, Vec3, Vec4};
+use std::sync::atomic::AtomicBool;
 
 pub(super) struct MorphFrames {
     pub position: Option<(usize, Vec<Vec3>)>,
@@ -15,7 +16,9 @@ pub(super) fn transform_frames(
     normals: &mut Option<Vec<Vec3>>,
     tangents: &mut Option<Vec<Vec4>>,
     targets: &mut [MorphFrames],
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
+    super::accessor::check_cancel(cancel)?;
     if matrix == Mat3::IDENTITY || affected.is_empty() {
         return Ok(());
     }
@@ -24,13 +27,15 @@ pub(super) fn transform_frames(
         return Err("网格线性变换不可逆，无法安全更新方向".into());
     }
     let normal_matrix = inverse.transpose();
-    for &vertex in affected {
+    for (index, &vertex) in affected.iter().enumerate() {
+        if index % 1024 == 0 { super::accessor::check_cancel(cancel)?; }
         let vertex = vertex as usize;
         let normal = normals.as_ref().map(|values| values[vertex]);
         let tangent = tangents.as_ref().map(|values| values[vertex]);
         let transformed_normal = normal.map(|value| direction(normal_matrix, value)).transpose()?;
         let transformed_tangent = tangent.map(|value| direction(matrix, value.truncate())).transpose()?;
-        for target in targets.iter_mut() {
+        for (target_index, target) in targets.iter_mut().enumerate() {
+            if target_index % 1024 == 0 { super::accessor::check_cancel(cancel)?; }
             if let Some((_, values)) = &mut target.position {
                 values[vertex] = checked_vector(matrix * values[vertex])?;
             }

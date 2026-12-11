@@ -20,6 +20,20 @@ pub fn install_controls(app: &mut App) {
     crate::install_controls(app);
 }
 
+/// 场景回归直接运行同一动画文档任务，不以模拟回执代替真实历史。
+pub fn install_document_drive(app: &mut App) {
+    app.add_systems(Update, crate::drive::drive.in_set(feathrise_editor_animation_model::assembly::AnimationSystems::Drive));
+}
+
+/// 夹具触发真实 WorldInstanceReady，沿生产绑定观察器验证换代行为。
+pub fn install_binding_ready(app: &mut App) {
+    app.add_observer(crate::binding::ready);
+}
+
+pub fn spawn_bound_model(world: &mut World, bank: usize) -> Entity {
+    world.spawn((crate::components::BoundModel(bank), Visibility::Inherited)).id()
+}
+
 pub fn timeline_input_type() -> TypeId {
     crate::timeline::apply.system_type_id()
 }

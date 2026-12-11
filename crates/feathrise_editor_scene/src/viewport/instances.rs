@@ -169,7 +169,13 @@ pub(crate) fn setup_editor_viewport(
             if host.0 == ViewportHost::Scene
                 && let Ok(mut current) = layers.get_mut(camera)
             {
-                let next = super::systems::editor_viewport_render_layers(application.as_deref());
+                let mut next = super::systems::editor_viewport_render_layers(application.as_deref());
+                // 分批骨架仅在完整候选发布时切换；常规视口同步不能抹掉它的前台层。
+                for layer in feathrise_editor_core::constants::render_layers::SCENE_EDITOR_WEIGHT_SKELETON_LAYERS {
+                    if current.intersects(&RenderLayers::layer(layer)) {
+                        next = next.with(layer);
+                    }
+                }
                 if *current != next {
                     *current = next;
                 }

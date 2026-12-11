@@ -41,6 +41,8 @@ pub struct AnimationHost {
     pub closing: bool,
     pub switching_scene: bool,
     pub modal_open: bool,
+    /// 本帧作者、活动预览和原任务槽受文件整理保留的实际来源。
+    pub file_reserved_sources: Vec<PathBuf>,
     /// 宿主顶栏已安装文档命令，时间轴的文件快捷键应交给同一个写入门。
     pub shared_document_commands: bool,
     pub sidebar_assets_visible: bool,
@@ -54,6 +56,10 @@ pub struct AnimationHost {
 }
 
 impl AnimationHost {
+    pub fn reserves_file(&self, path: &Path) -> bool {
+        self.file_reserved_sources.iter().any(|source| source == path)
+    }
+
     pub fn asset_root(&self) -> &Path {
         &self.asset_root
     }

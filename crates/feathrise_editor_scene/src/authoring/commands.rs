@@ -93,6 +93,8 @@ pub enum EditorCommand {
         before: super::source_glbs::SourceGlbEdits,
         after: super::source_glbs::SourceGlbEdits,
         bytes: usize,
+        /// 仅权重编码事务携带源文件、场景号和节点号，供同一历史的会话重建核验。
+        weight_origin: Option<(String, usize, usize)>,
     },
     /// 显式建筑整平把placement与真实GLB顶点差分绑定为一条不可拆分事务。
     BuildingTerrainChanged(Box<BuildingTerrainChange>), // Box避免扩大每条普通历史命令的栈尺寸。

@@ -3,16 +3,19 @@
 mod accessor;
 mod frames;
 mod meshopt;
+mod morph_geometry; // 建模与权重工具共用冻结的形态位置与默认权重。
 mod position;
 mod preview;
 mod projection;
+mod skin_partition;
 mod topology;
 pub use position::{PrimitivePositionEdit, PrimitivePositionTransform};
+pub use skin_partition::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
 pub use topology::{BevelCorner, ExtrusionSide, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 
 use super::{
     GlbStructure, check_static_ancestors, check_unbound, checked_trs, index_field, index_value,
-    invert, list, object_at, preserved_local, push, write_trs,
+    invert, list, object_at, preserved_local, publish_node_mesh, push, write_trs,
 };
 use crate::data::{
     reader::{float_array, read_accessor},
@@ -20,7 +23,7 @@ use crate::data::{
 };
 use bevy::prelude::{Mat4, Transform, Vec3, Vec4};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicBool};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshGeometry {
@@ -30,24 +33,59 @@ pub struct MeshGeometry {
 }
 
 impl GlbStructure {
+    /// 作者分片元数据也可能是原网格的唯一额外持有者，节点计数不能忽略它。
+    fn mesh_is_shared(&self, mesh: usize) -> Result<bool, String> {
+        if list(&self.json, "nodes")?.iter()
+            .filter(|node| node["mesh"].as_u64() == Some(mesh as u64)).take(2).count() == 2 {
+            return Ok(true);
+        }
+        // 未知或损坏的关联不能证明没有引用；写时复制保留其原始资源与标准 GLB 回退。
+        Ok(self.partitioned_skin_sources().map_or(true, |sources|
+            sources.iter().any(|(_, source, _)| *source == mesh)))
+    }
+
     /// 独立 GLB 的形态键选择使用原图元的局部坐标和三角拓扑。
     pub fn primitive_geometry(&self, node: usize, primitive: usize) -> Result<(Vec<Vec3>, Vec<u32>), String> {
         let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
+        self.primitive_geometry_for_mesh(mesh, primitive)
+    }
+
+    /// 候选边界和建模读取使用同一解码器，过期时可中断大顶点及索引扫描。
+    pub fn primitive_geometry_cancellable(&self, node: usize, primitive: usize, cancel: &AtomicBool)
+        -> Result<(Vec<Vec3>, Vec<u32>), String> {
+        let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
+        self.primitive_geometry_for_mesh_inner(mesh, primitive, Some(cancel))
+    }
+
+    /// 作者视图已经核验节点与原网格的关系，继续复用同一访问器和拓扑解码。
+    fn primitive_geometry_for_mesh(&self, mesh: usize, primitive: usize) -> Result<(Vec<Vec3>, Vec<u32>), String> {
+        self.primitive_geometry_for_mesh_inner(mesh, primitive, None)
+    }
+
+    fn primitive_geometry_for_mesh_inner(&self, mesh: usize, primitive: usize,
+        cancel: Option<&AtomicBool>) -> Result<(Vec<Vec3>, Vec<u32>), String> {
+        accessor::check_cancel(cancel)?;
         let primitive = object_at(object_at(&self.json, "meshes", mesh)?, "primitives", primitive)?;
         if primitive.pointer("/extensions/KHR_draco_mesh_compression").is_some() {
             return Err("当前图元的 Draco 压缩几何无法用于形态键选择".into());
         }
         let position = index_field(&primitive["attributes"], "POSITION")?;
-        let source = self.read_vertex_accessor(position)?;
+        let source = match cancel {
+            Some(cancel) => self.read_vertex_accessor_cancellable(position, cancel)?,
+            None => self.read_vertex_accessor(position)?,
+        };
         if source.dimensions != 3 || !matches!(source.component_type, 5120 | 5121 | 5122 | 5123 | 5126) {
             return Err("GLB 顶点位置类型无效".into());
         }
-        let positions = (0..source.count).map(|index| {
+        let mut positions = Vec::new();
+        positions.try_reserve_exact(source.count).map_err(|_| "无法分配 GLB 顶点位置")?;
+        for index in 0..source.count {
+            if index % 4096 == 0 { accessor::check_cancel(cancel)?; }
             let vertex = source.element(index)?;
-            Ok(Vec3::new(source.component(vertex, 0)? as f32, source.component(vertex, 1)? as f32, source.component(vertex, 2)? as f32))
-        }).collect::<Result<Vec<_>, String>>()?;
+            positions.push(Vec3::new(source.component(vertex, 0)? as f32, source.component(vertex, 1)? as f32, source.component(vertex, 2)? as f32));
+        }
         let mode = primitive.get("mode").map(index_value).transpose()?.unwrap_or(4);
-        let indices = self.triangle_indices(primitive, positions.len(), mode as u64)?;
+        let indices = self.triangle_indices_inner(primitive, positions.len(), mode as u64, cancel)?;
         Ok((positions, indices))
     }
 
@@ -215,19 +253,8 @@ impl GlbStructure {
                 primitive["mode"] = json!(4);
             }
         }
-        let shared = list(&self.json, "nodes")?
-            .iter()
-            .filter(|node| node["mesh"].as_u64() == Some(mesh_index as u64))
-            .take(2)
-            .count()
-            == 2;
-        if shared {
-            let new_index = list(&draft, "meshes")?.len();
-            push(&mut draft, "meshes", mesh);
-            draft["nodes"][index]["mesh"] = json!(new_index);
-        } else {
-            draft["meshes"][mesh_index] = mesh;
-        }
+        let shared = self.mesh_is_shared(mesh_index)?;
+        publish_node_mesh(&mut draft, index, mesh_index, mesh, shared)?;
         write_trs(&mut draft["nodes"][index], remaining);
         for (child, pose) in children {
             if let Some(pose) = pose {
@@ -259,40 +286,61 @@ impl GlbStructure {
         vertices: usize,
         mode: u64,
     ) -> Result<Vec<u32>, String> {
+        self.triangle_indices_inner(primitive, vertices, mode, None)
+    }
+
+    fn triangle_indices_inner(&self, primitive: &Value, vertices: usize, mode: u64,
+        cancel: Option<&AtomicBool>) -> Result<Vec<u32>, String> {
+        accessor::check_cancel(cancel)?;
         let indices = if let Some(index) = primitive.get("indices") {
-            let accessor = self.read_vertex_accessor(index_value(index)?)?;
-            if accessor.dimensions != 1 || accessor.normalized || !matches!(accessor.component_type, 5121 | 5123 | 5125) {
+            let index = index_value(index)?;
+            let source = match cancel {
+                Some(cancel) => self.read_vertex_accessor_cancellable(index, cancel)?,
+                None => self.read_vertex_accessor(index)?,
+            };
+            if source.dimensions != 1 || source.normalized || !matches!(source.component_type, 5121 | 5123 | 5125) {
                 return Err("GLB 三角索引类型无效".into());
             }
-            (0..accessor.count).map(|index| {
-                let value = accessor.component(accessor.element(index)?, 0)?;
-                Ok(value as u32)
-            }).collect::<Result<Vec<_>, String>>()?
+            let mut indices = Vec::new();
+            indices.try_reserve_exact(source.count).map_err(|_| "无法分配 GLB 三角索引")?;
+            for index in 0..source.count {
+                if index % 4096 == 0 { accessor::check_cancel(cancel)?; }
+                indices.push(source.component(source.element(index)?, 0)? as u32);
+            }
+            indices
         } else {
-            (0..u32::try_from(vertices).map_err(|_| "GLB 顶点索引越界")?).collect()
+            let end = u32::try_from(vertices).map_err(|_| "GLB 顶点索引越界")?;
+            let mut indices = Vec::new();
+            indices.try_reserve_exact(vertices).map_err(|_| "无法分配 GLB 三角索引")?;
+            for index in 0..end {
+                if index % 4096 == 0 { accessor::check_cancel(cancel)?; }
+                indices.push(index);
+            }
+            indices
         };
-        if indices.iter().any(|&index| index as usize >= vertices) || indices.len() < 3 {
+        if indices.len() < 3 {
             return Err("GLB 三角索引越界或不完整".into());
         }
-        Ok(match mode {
-            4 if indices.len() % 3 == 0 => indices,
-            5 => indices
-                .windows(3)
-                .enumerate()
-                .flat_map(|(step, i)| {
-                    if step % 2 == 0 {
-                        [i[0], i[1], i[2]]
-                    } else {
-                        [i[1], i[0], i[2]]
-                    }
-                })
-                .collect(),
-            6 => indices[1..]
-                .windows(2)
-                .flat_map(|i| [indices[0], i[0], i[1]])
-                .collect(),
-            _ => return Err("GLB 三角索引数量不完整".into()),
-        })
+        for block in indices.chunks(4096) {
+            accessor::check_cancel(cancel)?;
+            if block.iter().any(|&index| index as usize >= vertices) {
+                return Err("GLB 三角索引越界或不完整".into());
+            }
+        }
+        if mode == 4 && indices.len() % 3 == 0 { return Ok(indices); }
+        if !matches!(mode, 5 | 6) { return Err("GLB 三角索引数量不完整".into()); }
+        let count = indices.len().checked_sub(2).and_then(|count| count.checked_mul(3))
+            .ok_or("GLB 三角索引数量溢出")?;
+        let mut triangles = Vec::new();
+        triangles.try_reserve_exact(count).map_err(|_| "无法分配 GLB 三角索引")?;
+        for (step, corner) in indices.windows(3).enumerate() {
+            if step % 4096 == 0 { accessor::check_cancel(cancel)?; }
+            let triangle = if mode == 6 { [indices[0], corner[1], corner[2]] }
+                else if step % 2 == 0 { [corner[0], corner[1], corner[2]] }
+                else { [corner[1], corner[0], corner[2]] };
+            triangles.extend_from_slice(&triangle);
+        }
+        Ok(triangles)
     }
 }
 

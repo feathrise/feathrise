@@ -66,7 +66,7 @@ pub(crate) struct NativeProjectCloseState {
     pub(super) stage: CloseStage,
     pub(super) choice: Option<CloseAction>,
     pub(super) intent: Option<CloseAction>,
-    pub(super) documents: Vec<String>,
+    pub(super) documents: feathrise_editor_scene::standalone::ProjectUnsavedDocuments,
     pub(super) status: String,
     pub(super) failed: Option<String>,
     pub(super) host_blocked: Option<String>,

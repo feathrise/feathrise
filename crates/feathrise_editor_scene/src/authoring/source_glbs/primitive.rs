@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(std::fs::read(&source.0).unwrap(), external);
         std::fs::write(&source.0, original).unwrap();
 
-        let history = Edit::Structure { before, after: after.clone() };
+        let history = Edit::Structure { before, after: after.clone(), origin: feathrise_editor_animation_model::resources::StructureOrigin::General };
         let mut saved = after.save_rebased(&source.0).unwrap();
         assert!(!saved.has_structure_draft());
         let read = || GlbStructure::from_bytes(&std::fs::read(&source.0).unwrap()).unwrap();

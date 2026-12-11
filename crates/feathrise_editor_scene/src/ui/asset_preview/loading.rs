@@ -88,6 +88,7 @@ pub(super) fn sync_asset_preview_selection(
     let next_controller_host = controller.and_then(|request| request.host);
     let controller_changed = *controller_host != next_controller_host;
     let central = media.as_ref().is_some_and(|media| media.active(workspace.active_tab));
+    let wanted_tab = central.then(|| media.as_ref().and_then(|media| media.expanded.as_ref()).map(|tab| tab.id)).flatten();
     let browsing = focus.as_mut().is_some_and(|focus| {
         focus.sync_workspace(editor.open, workspace.active_tab); // 关闭或切标签即结束旧浏览覆盖，后台完成不修改此意图。
         focus.browsing(workspace.active_tab) // 主动选文件时沿用普通资产加载、导航和右栏可见规则。
@@ -141,7 +142,7 @@ pub(super) fn sync_asset_preview_selection(
     if state.sidebar_model_tools_hidden != hide_sidebar_tools {
         state.sidebar_model_tools_hidden = hide_sidebar_tools;
     }
-    if controller_changed || state.selected_path != wanted_path
+    if controller_changed || state.selected_path != wanted_path || state.selected_tab != wanted_tab
         || state.embedded_model != embedded_model || state.embedded_primitive != embedded_primitive
         || state.embedded_root != embedded_root
         || state.external_preview != wanted_identity
@@ -181,6 +182,7 @@ pub(super) fn sync_asset_preview_selection(
         state.displayed_document = None; // 新文件不得继承旧完整根的草稿身份。
         state.model = None; // 图片、数据和新GLB都不能继承旧候选、页码或材质引用。
         state.selected_path = wanted_path.clone();
+        state.selected_tab = wanted_tab;
         state.embedded_primitive = embedded_primitive;
         state.embedded_model = embedded_model;
         state.embedded_root = embedded_root;

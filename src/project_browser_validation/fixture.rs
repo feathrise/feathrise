@@ -152,17 +152,20 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         "baseColorFactor":[0.82,0.31,0.08,1.0],"metallicFactor":0.0,"roughnessFactor":0.8
     }}]);
     if skinned && reverse_first_triangle {
-        // 同一份原始蒙皮网格带形态键和动画，建模后须同时保留这些原生数据。
+        // 独占蒙皮夹具用非零默认形态，并让同一动作改变它，验收才能区分恢复默认与清零。
         let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { 0.1 } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
         glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);
-        glb.document["meshes"][0]["weights"] = json!([0.0]);
+        glb.document["meshes"][0]["weights"] = json!([0.5]);
         let time = glb.floats([0.0, 1.0], 2, "SCALAR");
         glb.accessors[time]["min"] = json!([0.0]);
         glb.accessors[time]["max"] = json!([1.0]);
         let rotation = glb.floats([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.2, 0.9797959], 2, "VEC4");
+        let morph_weights = glb.floats([0.5, 0.9], 2, "SCALAR");
         glb.document["animations"] = json!([{"name":"夹具动作",
-            "samplers":[{"input":time,"output":rotation,"interpolation":"LINEAR"}],
-            "channels":[{"sampler":0,"target":{"node":3,"path":"rotation"}}]}]);
+            "samplers":[{"input":time,"output":rotation,"interpolation":"LINEAR"},
+                {"input":time,"output":morph_weights,"interpolation":"LINEAR"}],
+            "channels":[{"sampler":0,"target":{"node":3,"path":"rotation"}},
+                {"sampler":1,"target":{"node":MODEL_JOINTS,"path":"weights"}}]}]);
     }
     glb.finish()
 }

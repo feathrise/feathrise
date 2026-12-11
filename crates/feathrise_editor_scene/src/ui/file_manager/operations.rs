@@ -6,11 +6,37 @@ use bevy::{prelude::*, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_project_browser_model::file_operations::*;
 use feathrise_editor_surface_model::{SurfacePresetEditorState, types::OpenSurfaceTexturePicker};
 use feathrise_scene_content::{SceneCatalogAsset, SceneContentRegistry};
+use feathrise_editor_animation_model::resources::AnimationDraftScan;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
 // 独立作者与游戏内 F12 来源没有宿主工程代次；绑定更换时分配独立高位票据，退役票据不能复用。
 static LOCAL_CONTEXT: AtomicU64 = AtomicU64::new(1 << 63);
+
+pub(super) struct FilePreflight {
+    operation: FileOperation,
+    references: Option<ReferenceUpdate>,
+    sources: Option<FileSources>,
+    scan: AnimationDraftScan,
+}
+
+impl FilePreflight {
+    fn new(operation: FileOperation, references: Option<ReferenceUpdate>) -> Self {
+        let sources = match &operation {
+            FileOperation::Move { sources, .. } | FileOperation::Delete { sources } => Some(sources.clone()),
+            FileOperation::Rename { source, stamp, .. } => Some(FileSources::single(source.clone(), *stamp)),
+            _ => None,
+        };
+        Self { operation, references, sources, scan: AnimationDraftScan::default() }
+    }
+
+    fn review(&self) -> Option<&Arc<ReferencePreview>> {
+        match &self.references {
+            Some(ReferenceUpdate::Confirm(review) | ReferenceUpdate::FilesOnly(review)) => Some(review),
+            _ => None,
+        }
+    }
+}
 
 pub(super) fn control(
     mut state: ResMut<FileManagerState>,
@@ -57,6 +83,7 @@ pub(super) fn control(
             state.drag = None;
             state.prompt = None;
             state.reference_reviews.clear();
+            state.preflight = None;
             state.menu = None;
             state.notice.clear(); // 文件回执只属于打开它的工程会话。
         }
@@ -81,8 +108,16 @@ pub(super) fn control(
         }
     }
     publish_clipboard(&mut state, service.as_deref());
-    paste(&mut state, service.as_deref(), &authors, &mut reservations);
+    paste(&mut state, service.as_deref());
     for request in requests.read() {
+        if state.preflight.is_some() {
+            if request.action == FileAction::Cancel {
+                state.preflight = None;
+                state.notice = "已取消尚未提交的文件整理".into();
+                state.release_guard = true;
+            }
+            continue;
+        }
         if state.prompt.as_ref().is_some_and(|p| p.action == FileAction::ReviewReferences) {
             let Some(review) = state.reference_reviews.front().cloned() else { state.prompt = None; continue; };
             match request.action {
@@ -91,17 +126,8 @@ pub(super) fn control(
                 FileAction::Confirm | FileAction::MoveWithoutRepair => {
                     let update = request.action == FileAction::Confirm;
                     if update && review.unrepresentable || !update && matches!(review.operation, FileOperation::Relink { .. }) { continue; }
-                    if update && let Some(reason) = authors.reference_blocker(&review.documents_selection) {
-                        state.prompt.as_mut().unwrap().value.clone_from(&reason);
-                        state.notice = reason;
-                        continue;
-                    }
                     let choice = if update { ReferenceUpdate::Confirm(review.clone()) } else { ReferenceUpdate::FilesOnly(review.clone()) };
-                    if !enqueue(&mut state, service.as_deref(), &authors, &mut reservations, review.operation.clone(), Some(choice)) { continue; }
-                    if update { authors.hold_reference_sessions(&review.documents_selection, &mut reservations); }
-                    state.reference_reviews.pop_front();
-                    state.prompt = None;
-                    state.release_guard = true;
+                    stage(&mut state, review.operation.clone(), Some(choice));
                 }
                 FileAction::Cancel => {
                     state.reference_reviews.pop_front();
@@ -128,7 +154,7 @@ pub(super) fn control(
                 let Some(missing) = state.asset_root.as_ref().and_then(|root| request.path.as_ref()?.strip_prefix(root).ok()?.to_str()) else { continue; };
                 let Some((target, stamp)) = sources.iter_with_stamp().next() else { continue; };
                 let operation = FileOperation::Relink { missing: missing.replace('\\', "/"), target: target.to_owned(), stamp };
-                submit(&mut state, service.as_deref(), &authors, &mut reservations, operation);
+                submit(&mut state, operation);
             }
             FileAction::NewWindow => {
                 if !directory.as_os_str().is_empty() { state.open(directory); }
@@ -143,7 +169,7 @@ pub(super) fn control(
             FileAction::Paste => {
                 if state.clipboard.is_empty() { state.notice = "文件剪贴板为空".into(); continue; }
                 state.pending_paste = Some((directory, state.conflict));
-                paste(&mut state, service.as_deref(), &authors, &mut reservations);
+                paste(&mut state, service.as_deref());
                 if let Some((destination, _)) = &state.pending_paste {
                     state.notice = format!("正在同步文件剪贴板，完成后会粘贴到「{}」", destination.display());
                 }
@@ -151,7 +177,7 @@ pub(super) fn control(
             FileAction::CopyHere | FileAction::MoveHere => {
                 let operation = if request.action == FileAction::MoveHere { FileOperation::Move { sources, destination: directory, conflict: state.conflict } }
                     else { FileOperation::Copy { sources, destination: directory, conflict: state.conflict } };
-                submit(&mut state, service.as_deref(), &authors, &mut reservations, operation);
+                submit(&mut state, operation);
             }
             FileAction::Delete | FileAction::Rename | FileAction::NewFolder | FileAction::NewText | FileAction::NewMarkdown | FileAction::NewGlb | FileAction::NewCinematic | FileAction::NewUiLayout | FileAction::NewController => {
                 let directory = match request.action {
@@ -236,7 +262,7 @@ pub(super) fn control(
                 };
                 focus.clear();
                 state.release_guard = true;
-                submit(&mut state, service.as_deref(), &authors, &mut reservations, operation);
+                submit(&mut state, operation);
             }
             FileAction::Cancel => { state.prompt = None; focus.clear(); state.release_guard = true; }
             FileAction::ConflictPolicy => {
@@ -245,7 +271,8 @@ pub(super) fn control(
             _ => {}
         }
     }
-    if state.prompt.is_none() && !state.reference_reviews.is_empty() {
+    advance_preflight(&mut state, service.as_deref(), &mut authors, &mut reservations);
+    if state.prompt.is_none() && state.preflight.is_none() && !state.reference_reviews.is_empty() {
         state.reference_page = 0;
         state.prompt = Some(NamePrompt { action: FileAction::ReviewReferences, directory: default(), sources: default(), value: default(), initialized: false });
         state.menu = None;
@@ -285,10 +312,8 @@ fn adopt_clipboard(state: &mut FileManagerState, clipboard: &FileClipboard) -> b
 fn paste(
     state: &mut FileManagerState,
     service: Option<&FileOperationService>,
-    authors: &ProtectedAuthors,
-    reservations: &mut FileWriteReservations,
 ) {
-    if state.pending_paste.is_none() { return; }
+    if state.pending_paste.is_none() || state.preflight.is_some() { return; }
     let Some(service) = service else {
         state.pending_paste = None;
         state.notice = "文件操作服务尚未就绪".into();
@@ -303,7 +328,7 @@ fn paste(
     let sources = state.clipboard.clone();
     let operation = if state.cut { FileOperation::Move { sources, destination, conflict } }
         else { FileOperation::Copy { sources, destination, conflict } };
-    submit(state, Some(service), authors, reservations, operation);
+    submit(state, operation);
 }
 
 pub(super) fn cancel(
@@ -356,44 +381,71 @@ pub(super) fn creation_extension_matches(action: FileAction, value: &str) -> boo
         end > 0 && value.get(end..).is_some_and(|suffix| suffix.starts_with('.') && suffix[1..].eq_ignore_ascii_case(extension))))
 }
 
-fn submit(
-    state: &mut FileManagerState,
-    service: Option<&FileOperationService>,
-    authors: &ProtectedAuthors,
-    reservations: &mut FileWriteReservations,
-    operation: FileOperation,
-) {
+fn submit(state: &mut FileManagerState, operation: FileOperation) {
     let references = match &operation {
         FileOperation::Rename { .. } | FileOperation::Move { .. } | FileOperation::Relink { .. } => state.asset_root.clone().map(ReferenceUpdate::Inspect),
         _ => None,
     };
-    enqueue(state, service, authors, reservations, operation, references);
+    stage(state, operation, references);
 }
 
-fn enqueue(
-    state: &mut FileManagerState, service: Option<&FileOperationService>, authors: &ProtectedAuthors,
-    reservations: &mut FileWriteReservations, operation: FileOperation, references: Option<ReferenceUpdate>,
-) -> bool {
-    let Some(service) = service else { state.notice = "文件操作服务尚未就绪".into(); return false; };
-    let sources = match &operation {
-        FileOperation::Move { sources, .. } | FileOperation::Delete { sources } => Some(sources.clone()),
-        FileOperation::Rename { source, .. } => Some(vec![source.clone()].into()),
-        _ => None,
-    };
-    // 确认与入队之间再查受影响草稿。在同一输入回合占用源身份，避免排队期间出现新的写入。
-    if let Some(reason) = sources.as_ref().and_then(|sources| authors.blocker(sources)) {
-        state.notice = reason;
-        return false;
+fn stage(state: &mut FileManagerState, operation: FileOperation, references: Option<ReferenceUpdate>) {
+    state.preflight = Some(FilePreflight::new(operation, references));
+}
+
+fn advance_preflight(
+    state: &mut FileManagerState, service: Option<&FileOperationService>, authors: &mut ProtectedAuthors,
+    reservations: &mut FileWriteReservations,
+) {
+    let Some(mut job) = state.preflight.take() else { return; };
+    let Some(service) = service else { state.notice = "文件操作服务尚未就绪".into(); return; };
+    if job.review().is_some_and(|review|
+        state.reference_reviews.front().is_none_or(|current| !Arc::ptr_eq(review, current))) {
+        return; // 确认层的意图只适用于最初那份引用检查。
     }
-    let documents = match &references { Some(ReferenceUpdate::Confirm(plan)) => Some(plan.documents_selection.clone()), _ => None };
-    match service.enqueue(FileOperationRequest { context: state.context, allowed_roots: state.allowed_roots.clone(), operation, references }) {
+    let reference = match &job.references { Some(ReferenceUpdate::Confirm(review)) => Some(&review.documents_selection), _ => None };
+    let affected = |path: &Path| job.sources.as_ref().is_some_and(|files| files.overlaps(path))
+        || reference.is_some_and(|files| files.overlaps(path));
+    // 整次扫描只冻结选区。草稿成员变化会从头核对，播放推进和切换当前标签本身不废弃完整证明。
+    let animation = (job.sources.is_some() || reference.is_some())
+        .then(|| authors.external.animation_drafts(&mut job.scan, affected)).flatten();
+    if animation == Some(true) {
+        state.notice = super::file_identity::ANIMATION_FILE_BLOCKER.into();
+        if let Some(prompt) = state.prompt.as_mut() { prompt.value.clone_from(&state.notice); }
+        return;
+    }
+    if animation.is_none() && (job.sources.is_some() || reference.is_some()) {
+        state.notice = "正在核对选中文件的动画草稿，Esc 可取消".into();
+        state.preflight = Some(job);
+        return;
+    }
+
+    // 完整草稿证明、其他作者的实时门与实际保留票据必须在同一个系统调用里完成。
+    let reason = reference.and_then(|sources| authors.reference_blocker(sources))
+        .or_else(|| job.sources.as_ref().and_then(|sources| authors.blocker(sources)));
+    if let Some(reason) = reason {
+        state.notice = reason;
+        if let Some(prompt) = state.prompt.as_mut() { prompt.value.clone_from(&state.notice); }
+        return;
+    }
+    let documents = reference.cloned();
+    let review = job.review().is_some();
+    match service.enqueue(FileOperationRequest {
+        context: state.context, allowed_roots: state.allowed_roots.clone(), operation: job.operation, references: job.references,
+    }) {
         Ok(id) => {
-            if let Some(sources) = sources { reservations.add(state.context, id, sources); }
-            if let Some(documents) = documents { reservations.add(state.context, id, documents); }
+            reservations.add(state.context, id, job.sources.into_iter().chain(documents.clone()), authors.external.animation_generation());
+            if let Some(documents) = documents {
+                authors.hold_reference_sessions(&documents, reservations);
+            }
+            if review {
+                state.reference_reviews.pop_front();
+                state.prompt = None;
+                state.release_guard = true;
+            }
             state.notice = format!("文件任务 #{id} 已排队；可继续浏览或关闭文件窗口");
-            true
         }
-        Err(error) => { state.notice = error; false }
+        Err(error) => { state.notice = error; }
     }
 }
 

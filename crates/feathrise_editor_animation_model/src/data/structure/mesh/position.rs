@@ -1,12 +1,13 @@
 //! 共用建模器的 GLB 顶点坐标事务；原图元属性、节点绑定与其他二进制数据保持不变。
 
-use super::super::{GlbStructure, index_field, list, object_at, push};
-use crate::data::writer::append_accessor;
+use super::super::{GlbStructure, index_field, list, object_at, publish_node_mesh};
+use crate::data::writer::{AppendBuffer, append_accessor, append_accessor_cancellable};
 use bevy::prelude::{Mat3, Vec3, Vec4};
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    sync::atomic::AtomicBool,
 };
 
 #[cfg(test)]
@@ -27,10 +28,20 @@ pub struct PrimitivePositionTransform<'a> {
     pub affected: &'a [u32],
 }
 
+/// 一个后台事务的共享追加缓冲；无实际变化时不会复制源 BIN。
+pub(super) struct PositionOutput {
+    pub(super) draft: serde_json::Value,
+    pub(super) output: AppendBuffer,
+}
+
 impl GlbStructure {
     /// 所选节点的原始图元数；建模器逐图元保留顶点身份，不按坐标焊接 UV 接缝。
     pub fn primitive_count(&self, node: usize) -> Result<usize, String> {
         let mesh = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
+        self.primitive_count_for_mesh(mesh)
+    }
+
+    pub(super) fn primitive_count_for_mesh(&self, mesh: usize) -> Result<usize, String> {
         Ok(list(object_at(&self.json, "meshes", mesh)?, "primitives")?.len())
     }
 
@@ -41,7 +52,7 @@ impl GlbStructure {
         expected_mesh: usize,
         edits: &[PrimitivePositionEdit<'_>],
     ) -> Result<bool, String> {
-        self.replace_mesh_positions_impl(node, expected_mesh, edits, None)
+        self.replace_mesh_positions_impl(node, expected_mesh, edits, None, None)
     }
 
     /// 显式传入手势线性部分，精确映射法线、切线及每个形态目标。
@@ -52,7 +63,15 @@ impl GlbStructure {
         edits: &[PrimitivePositionEdit<'_>],
         transforms: &[PrimitivePositionTransform<'_>],
     ) -> Result<bool, String> {
-        self.replace_mesh_positions_impl(node, expected_mesh, edits, Some(transforms))
+        self.replace_mesh_positions_impl(node, expected_mesh, edits, Some(transforms), None)
+    }
+
+    /// 保留同一位置事务的语义，并让后台准备阶段响应调用方的取消令牌。
+    pub fn replace_mesh_positions_transformed_cancellable(
+        &mut self, node: usize, expected_mesh: usize, edits: &[PrimitivePositionEdit<'_>],
+        transforms: &[PrimitivePositionTransform<'_>], cancel: &AtomicBool,
+    ) -> Result<bool, String> {
+        self.replace_mesh_positions_impl(node, expected_mesh, edits, Some(transforms), Some(cancel))
     }
 
     fn replace_mesh_positions_impl(
@@ -61,11 +80,32 @@ impl GlbStructure {
         expected_mesh: usize,
         edits: &[PrimitivePositionEdit<'_>],
         transforms: Option<&[PrimitivePositionTransform<'_>]>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<bool, String> {
+        super::accessor::check_cancel(cancel)?;
         let mesh_index = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
         if mesh_index != expected_mesh {
             return Err("所选节点的网格已改变，请重新开始编辑".into());
         }
+        let mut output = None;
+        let Some(mesh) = self.stage_mesh_positions(mesh_index, edits, transforms, &mut output, cancel)? else {
+            return Ok(false);
+        };
+        let mut output = output.expect("实际网格变更已经准备追加缓冲");
+        let shared = self.mesh_is_shared(mesh_index)?;
+        super::accessor::check_cancel(cancel)?;
+        publish_node_mesh(&mut output.draft, node, mesh_index, mesh, shared)?;
+        self.adopt_output(output.draft, output.output)?;
+        Ok(true)
+    }
+
+    /// 作者网格和物理绘制片共用这一编码器与同一追加缓冲，不能逐片复制完整 GLB。
+    pub(super) fn stage_mesh_positions(
+        &self, mesh_index: usize, edits: &[PrimitivePositionEdit<'_>],
+        transforms: Option<&[PrimitivePositionTransform<'_>]>, output: &mut Option<PositionOutput>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<serde_json::Value>, String> {
+        super::accessor::check_cancel(cancel)?;
         let original_mesh = object_at(&self.json, "meshes", mesh_index)?;
         let primitives = list(original_mesh, "primitives")?;
         let mut transform_by_primitive = HashMap::new();
@@ -74,6 +114,7 @@ impl GlbStructure {
                 return Err("每个图元必须提供对应的手势变换".into());
             }
             for transform in transforms {
+                super::accessor::check_cancel(cancel)?;
                 let determinant = transform.local_linear.determinant();
                 if !transform.local_linear.is_finite() || !determinant.is_finite()
                     || determinant == 0.0 || !transform.local_linear.inverse().is_finite()
@@ -88,37 +129,45 @@ impl GlbStructure {
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
         for edit in edits {
+            super::accessor::check_cancel(cancel)?;
             if !seen.insert(edit.primitive) {
                 return Err("同一图元不能在一笔网格变换中重复提交".into());
             }
             let primitive = primitives.get(edit.primitive).ok_or("所选图元已改变")?;
-            let (positions, indices) = self.primitive_geometry(node, edit.primitive)?;
-            if !same_positions(&positions, edit.expected_positions)
-                || indices != edit.expected_indices
+            let (positions, indices) = self.primitive_geometry_for_mesh_inner(mesh_index, edit.primitive, cancel)?;
+            if !same_positions_checked(&positions, edit.expected_positions, cancel)?
+                || !same_indices_checked(&indices, edit.expected_indices, cancel)?
             {
                 return Err("所选图元的顶点或拓扑已改变，请重新开始编辑".into());
             }
-            if edit.positions.len() != positions.len()
-                || edit.positions.iter().any(|point| !point.is_finite())
-            {
+            if edit.positions.len() != positions.len() {
                 return Err("网格变换后的顶点数量或坐标无效".into());
             }
-            let positions_changed = !same_positions(&positions, edit.positions);
+            for block in edit.positions.chunks(4096) {
+                super::accessor::check_cancel(cancel)?;
+                if block.iter().any(|point| !point.is_finite()) {
+                    return Err("网格变换后的顶点数量或坐标无效".into());
+                }
+            }
+            let positions_changed = !same_positions_checked(&positions, edit.positions, cancel)?;
             let transform = transform_by_primitive.get(&edit.primitive).copied();
             if transforms.is_some() && transform.is_none() {
                 return Err("图元缺少手势线性变换".into());
             }
             if let Some(transform) = transform {
                 let mut affected = HashSet::new();
-                for &vertex in transform.affected {
+                affected.try_reserve(transform.affected.len()).map_err(|_| "无法分配手势顶点索引")?;
+                for (index, &vertex) in transform.affected.iter().enumerate() {
+                    if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
                     if vertex as usize >= positions.len() || !affected.insert(vertex as usize) {
                         return Err("图元手势顶点索引越界或重复".into());
                     }
                 }
-                if positions.iter().zip(edit.positions).enumerate().any(|(index, (old, next))| {
-                    !affected.contains(&index) && old.to_array().map(f32::to_bits) != next.to_array().map(f32::to_bits)
-                }) {
-                    return Err("未受手势影响的顶点位置发生改变".into());
+                for (index, (old, next)) in positions.iter().zip(edit.positions).enumerate() {
+                    if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
+                    if !affected.contains(&index) && old.to_array().map(f32::to_bits) != next.to_array().map(f32::to_bits) {
+                        return Err("未受手势影响的顶点位置发生改变".into());
+                    }
                 }
             } else if positions_changed && !super::frames::same_translation(&positions, edit.positions)
                 && (primitive["attributes"].get("NORMAL").is_some()
@@ -149,31 +198,34 @@ impl GlbStructure {
             }
         }
         if changed.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
-        let shared = list(&self.json, "nodes")?
-            .iter()
-            .filter(|node| node["mesh"].as_u64() == Some(mesh_index as u64))
-            .take(2)
-            .count()
-            == 2;
         let mut mesh = original_mesh.clone();
-        let mut draft = self.json.clone();
-        let mut output = self.append_output()?;
-        let mut binary = &mut output.bytes;
+        if output.is_none() {
+            let buffer = match cancel {
+                Some(cancel) => AppendBuffer::new_cancellable(&self.json, self.binary.clone(), cancel)?,
+                None => self.append_output()?,
+            };
+            *output = Some(PositionOutput { draft: self.json.clone(), output: buffer });
+        }
+        let staged = output.as_mut().expect("已初始化追加缓冲");
+        let mut draft = &mut staged.draft;
+        let mut binary = &mut staged.output.bytes;
         let mut replacements: HashMap<(usize, u64), Vec<(&[Vec3], usize)>> = HashMap::new();
         let mut output_changed = false;
         for (primitive, source, before, positions, transform, positions_changed) in changed {
+            super::accessor::check_cancel(cancel)?;
             if positions_changed {
             output_changed = true;
-            let key = (source, position_hash(positions));
-            let replacement = if let Some((_, index)) =
-                replacements.get(&key).and_then(|candidates| {
-                    candidates
-                        .iter()
-                        .find(|(previous, _)| same_positions(previous, positions))
-                }) {
-                *index
+            let key = (source, position_hash(positions, cancel)?);
+            let mut existing = None;
+            if let Some(candidates) = replacements.get(&key) {
+                for (previous, index) in candidates {
+                    if same_positions_checked(previous, positions, cancel)? { existing = Some(*index); break; }
+                }
+            }
+            let replacement = if let Some(index) = existing {
+                index
             } else {
                 let mut values = Vec::new();
                 values
@@ -181,12 +233,16 @@ impl GlbStructure {
                     .map_err(|_| "无法为网格顶点分配缓冲")?;
                 let (mut min, mut max) =
                     (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-                for &point in positions {
+                for (index, &point) in positions.iter().enumerate() {
+                    if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
                     values.extend_from_slice(&point.to_array());
                     min = min.min(point);
                     max = max.max(point);
                 }
-                let index = append_accessor(&mut draft, &mut binary, &values, 3, false)?;
+                let index = match cancel {
+                    Some(cancel) => append_accessor_cancellable(&mut draft, &mut binary, &values, 3, false, cancel)?,
+                    None => append_accessor(&mut draft, &mut binary, &values, 3, false)?,
+                };
                 // 量化或稀疏源写为 FLOAT 时，格式字段必须使用新访问器，不能沿用旧布局。
                 let accessor = object_at(&self.json, "accessors", source)?;
                 let replacement = &mut draft["accessors"][index];
@@ -210,67 +266,60 @@ impl GlbStructure {
             };
             let attributes = &primitives[primitive]["attributes"];
             let mut normals = self
-                .read_frames(attributes, "NORMAL", before.len(), 3)?
-                .map(|values| {
-                    values
-                        .chunks_exact(3)
-                        .map(Vec3::from_slice)
-                        .collect::<Vec<_>>()
-                });
+                .read_frames(attributes, "NORMAL", before.len(), 3, cancel)?
+                .map(|values| vec3_values(&values, cancel)).transpose()?;
             let mut tangents = self
-                .read_frames(attributes, "TANGENT", before.len(), 4)?
-                .map(|values| {
-                    values
-                        .chunks_exact(4)
-                        .map(Vec4::from_slice)
-                        .collect::<Vec<_>>()
-                });
-            let original_normals = normals.clone();
-            let original_tangents = tangents.clone();
-            let mut targets = self.read_morph_frames(&primitives[primitive], before.len())?;
-            let original_targets = targets.iter().map(|target| (target.position.clone(), target.normal.clone(), target.tangent.clone())).collect::<Vec<_>>();
-            super::frames::transform_frames(transform.local_linear, transform.affected, &mut normals, &mut tangents, &mut targets)?;
+                .read_frames(attributes, "TANGENT", before.len(), 4, cancel)?
+                .map(|values| vec4_values(&values, cancel)).transpose()?;
+            let original_normals = normals.as_deref().map(|values| copy_values(values, cancel)).transpose()?;
+            let original_tangents = tangents.as_deref().map(|values| copy_values(values, cancel)).transpose()?;
+            let mut targets = self.read_morph_frames(&primitives[primitive], before.len(), cancel)?;
+            let mut original_targets = Vec::new();
+            original_targets.try_reserve_exact(targets.len()).map_err(|_| "无法分配形态目标来源")?;
+            for target in &targets {
+                super::accessor::check_cancel(cancel)?;
+                original_targets.push((copy_frame(&target.position, cancel)?, copy_frame(&target.normal, cancel)?,
+                    copy_frame(&target.tangent, cancel)?));
+            }
+            super::frames::transform_frames(transform.local_linear, transform.affected, &mut normals, &mut tangents, &mut targets, cancel)?;
             for (target_index, (target, (old_position, old_normal, old_tangent))) in targets.into_iter().zip(original_targets).enumerate() {
+                    super::accessor::check_cancel(cancel)?;
                     if let (Some((_, old)), Some((source, next))) = (old_position, target.position) {
-                        if !same_positions(&old, &next) {
+                        if !same_positions_checked(&old, &next, cancel)? {
                             output_changed = true;
-                            let values = next.iter().flat_map(|value| value.to_array()).collect::<Vec<_>>();
+                            let values = flatten_vec3(&next, cancel)?;
                             let bounds = object_at(&self.json, "accessors", source)?.get("min").is_some();
-                            let index = self.append_float_attribute(&mut draft, &mut binary, source, &values, 3, bounds)?;
+                            let index = self.append_edited_position_delta(&mut draft, &mut binary, source, &values, bounds, cancel)?;
                             mesh["primitives"][primitive]["targets"][target_index]["POSITION"] = json!(index);
                         }
                     }
                     if let (Some((_, old)), Some((source, next))) = (old_normal, target.normal) {
-                        if !same_positions(&old, &next) {
+                        if !same_positions_checked(&old, &next, cancel)? {
                             output_changed = true;
-                            let values = next
-                                .iter()
-                                .flat_map(|value| value.to_array())
-                                .collect::<Vec<_>>();
+                            let values = flatten_vec3(&next, cancel)?;
                             let index = self.append_frame_accessor(
                                 &mut draft,
                                 &mut binary,
                                 source,
                                 &values,
                                 3,
+                                cancel,
                             )?;
                             mesh["primitives"][primitive]["targets"][target_index]["NORMAL"] =
                                 json!(index);
                         }
                     }
                     if let (Some((_, old)), Some((source, next))) = (old_tangent, target.tangent) {
-                        if !same_positions(&old, &next) {
+                        if !same_positions_checked(&old, &next, cancel)? {
                             output_changed = true;
-                            let values = next
-                                .iter()
-                                .flat_map(|value| value.to_array())
-                                .collect::<Vec<_>>();
+                            let values = flatten_vec3(&next, cancel)?;
                             let index = self.append_frame_accessor(
                                 &mut draft,
                                 &mut binary,
                                 source,
                                 &values,
                                 3,
+                                cancel,
                             )?;
                             mesh["primitives"][primitive]["targets"][target_index]["TANGENT"] =
                                 json!(index);
@@ -278,48 +327,31 @@ impl GlbStructure {
                     }
             }
             if let (Some(old), Some(next)) = (original_normals, normals) {
-                if !same_positions(&old, &next) {
+                if !same_positions_checked(&old, &next, cancel)? {
                     output_changed = true;
                     let source = index_field(attributes, "NORMAL")?;
-                    let values = next
-                        .iter()
-                        .flat_map(|value| value.to_array())
-                        .collect::<Vec<_>>();
+                    let values = flatten_vec3(&next, cancel)?;
                     let index =
-                        self.append_frame_accessor(&mut draft, &mut binary, source, &values, 3)?;
+                        self.append_frame_accessor(&mut draft, &mut binary, source, &values, 3, cancel)?;
                     mesh["primitives"][primitive]["attributes"]["NORMAL"] = json!(index);
                 }
             }
             if let (Some(old), Some(next)) = (original_tangents, tangents) {
-                if old
-                    .iter()
-                    .zip(&next)
-                    .any(|(a, b)| a.to_array().map(f32::to_bits) != b.to_array().map(f32::to_bits))
-                {
+                if !same_vec4_checked(&old, &next, cancel)? {
                     output_changed = true;
                     let source = index_field(attributes, "TANGENT")?;
-                    let values = next
-                        .iter()
-                        .flat_map(|value| value.to_array())
-                        .collect::<Vec<_>>();
+                    let values = flatten_vec4(&next, cancel)?;
                     let index =
-                        self.append_frame_accessor(&mut draft, &mut binary, source, &values, 4)?;
+                        self.append_frame_accessor(&mut draft, &mut binary, source, &values, 4, cancel)?;
                     mesh["primitives"][primitive]["attributes"]["TANGENT"] = json!(index);
                 }
             }
         }
         if !output_changed {
-            return Ok(false);
+            return Ok(None);
         }
-        if shared {
-            let replacement = list(&draft, "meshes")?.len();
-            push(&mut draft, "meshes", mesh);
-            draft["nodes"][node]["mesh"] = json!(replacement);
-        } else {
-            draft["meshes"][mesh_index] = mesh;
-        }
-        self.adopt_output(draft, output)?;
-        Ok(true)
+        super::accessor::check_cancel(cancel)?;
+        Ok(Some(mesh))
     }
 
     fn read_frames(
@@ -328,11 +360,16 @@ impl GlbStructure {
         name: &str,
         count: usize,
         dimensions: usize,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Option<Vec<f32>>, String> {
         let Some(index) = attributes.get(name) else {
             return Ok(None);
         };
-        let source = self.read_vertex_accessor(super::super::index_value(index)?)?;
+        let index = super::super::index_value(index)?;
+        let source = match cancel {
+            Some(cancel) => self.read_vertex_accessor_cancellable(index, cancel)?,
+            None => self.read_vertex_accessor(index)?,
+        };
         if source.count != count || source.dimensions != dimensions {
             return Err(format!("{name} 属性数量或维度无效"));
         }
@@ -341,6 +378,7 @@ impl GlbStructure {
             .try_reserve_exact(count.checked_mul(dimensions).ok_or("属性数量过大")?)
             .map_err(|_| "无法为网格属性分配缓冲")?;
         for index in 0..count {
+            if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
             let element = source.element(index)?;
             for component in 0..dimensions {
                 values.push(source.component(element, component)? as f32);
@@ -353,33 +391,29 @@ impl GlbStructure {
         &self,
         primitive: &serde_json::Value,
         count: usize,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Vec<super::frames::MorphFrames>, String> {
         let mut result = Vec::new();
         for target in list(primitive, "targets")? {
-            let position = self.read_frames(target, "POSITION", count, 3)?.map(|values| {
-                Ok::<_, String>((index_field(target, "POSITION")?, values.chunks_exact(3).map(Vec3::from_slice).collect::<Vec<_>>()))
+            super::accessor::check_cancel(cancel)?;
+            let position = self.read_frames(target, "POSITION", count, 3, cancel)?.map(|values| {
+                Ok::<_, String>((index_field(target, "POSITION")?, vec3_values(&values, cancel)?))
             }).transpose()?;
             let normal = self
-                .read_frames(target, "NORMAL", count, 3)?
+                .read_frames(target, "NORMAL", count, 3, cancel)?
                 .map(|values| {
                     Ok::<_, String>((
                         index_field(target, "NORMAL")?,
-                        values
-                            .chunks_exact(3)
-                            .map(Vec3::from_slice)
-                            .collect::<Vec<_>>(),
+                        vec3_values(&values, cancel)?,
                     ))
                 })
                 .transpose()?;
             let tangent = self
-                .read_frames(target, "TANGENT", count, 3)?
+                .read_frames(target, "TANGENT", count, 3, cancel)?
                 .map(|values| {
                     Ok::<_, String>((
                         index_field(target, "TANGENT")?,
-                        values
-                            .chunks_exact(3)
-                            .map(Vec3::from_slice)
-                            .collect::<Vec<_>>(),
+                        vec3_values(&values, cancel)?,
                     ))
                 })
                 .transpose()?;
@@ -395,6 +429,7 @@ impl GlbStructure {
         source: usize,
         values: &[f32],
         dimensions: usize,
+        cancel: Option<&AtomicBool>,
     ) -> Result<usize, String> {
         let info = object_at(&self.json, "accessors", source)?;
         if info
@@ -404,13 +439,32 @@ impl GlbStructure {
         {
             return Err("网格方向访问器包含未知扩展，无法安全替换数据".into());
         }
-        let index = append_accessor(draft, binary, values, dimensions, false)?;
+        let index = match cancel {
+            Some(cancel) => append_accessor_cancellable(draft, binary, values, dimensions, false, cancel)?,
+            None => append_accessor(draft, binary, values, dimensions, false)?,
+        };
         for key in ["name", "extras"] {
             if let Some(value) = info.get(key) {
                 draft["accessors"][index][key] = value.clone();
             }
         }
         Ok(index)
+    }
+
+    fn append_edited_position_delta(&self, draft: &mut serde_json::Value, binary: &mut Vec<u8>,
+        source: usize, values: &[f32], bounds: bool, cancel: Option<&AtomicBool>) -> Result<usize, String> {
+        let Some(cancel) = cancel else {
+            return self.append_float_attribute(draft, binary, source, values, 3, bounds);
+        };
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(values.len().checked_mul(4).ok_or("属性数量溢出")?)
+            .map_err(|_| "无法为形态目标分配缓冲")?;
+        for block in values.chunks(4096) {
+            super::accessor::check_cancel(Some(cancel))?;
+            for value in block { bytes.extend_from_slice(&value.to_le_bytes()); }
+        }
+        self.append_attribute_cancellable(draft, binary, source, &bytes, 5126, false, 3,
+            values.len() / 3, bounds, cancel)
     }
 }
 
@@ -422,10 +476,94 @@ pub(super) fn same_positions(left: &[Vec3], right: &[Vec3]) -> bool {
             .all(|(a, b)| a.to_array().map(f32::to_bits) == b.to_array().map(f32::to_bits))
 }
 
-fn position_hash(points: &[Vec3]) -> u64 {
+fn position_hash(points: &[Vec3], cancel: Option<&AtomicBool>) -> Result<u64, String> {
     let mut hash = DefaultHasher::new();
-    for point in points {
+    for (index, point) in points.iter().enumerate() {
+        if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
         point.to_array().map(f32::to_bits).hash(&mut hash);
     }
-    hash.finish()
+    Ok(hash.finish())
+}
+
+fn same_positions_checked(left: &[Vec3], right: &[Vec3], cancel: Option<&AtomicBool>) -> Result<bool, String> {
+    if left.len() != right.len() { return Ok(false); }
+    for (left, right) in left.chunks(4096).zip(right.chunks(4096)) {
+        super::accessor::check_cancel(cancel)?;
+        if !same_positions(left, right) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+fn same_indices_checked(left: &[u32], right: &[u32], cancel: Option<&AtomicBool>) -> Result<bool, String> {
+    if left.len() != right.len() { return Ok(false); }
+    for (left, right) in left.chunks(4096).zip(right.chunks(4096)) {
+        super::accessor::check_cancel(cancel)?;
+        if left != right { return Ok(false); }
+    }
+    Ok(true)
+}
+
+fn same_vec4_checked(left: &[Vec4], right: &[Vec4], cancel: Option<&AtomicBool>) -> Result<bool, String> {
+    if left.len() != right.len() { return Ok(false); }
+    for (left, right) in left.chunks(4096).zip(right.chunks(4096)) {
+        super::accessor::check_cancel(cancel)?;
+        if left.iter().zip(right).any(|(a, b)| a.to_array().map(f32::to_bits) != b.to_array().map(f32::to_bits)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn copy_values<T: Copy>(source: &[T], cancel: Option<&AtomicBool>) -> Result<Vec<T>, String> {
+    let mut output = Vec::new();
+    output.try_reserve_exact(source.len()).map_err(|_| "无法复制网格方向来源")?;
+    for block in source.chunks(4096) {
+        super::accessor::check_cancel(cancel)?;
+        output.extend_from_slice(block);
+    }
+    Ok(output)
+}
+
+fn copy_frame(source: &Option<(usize, Vec<Vec3>)>, cancel: Option<&AtomicBool>) -> Result<Option<(usize, Vec<Vec3>)>, String> {
+    source.as_ref().map(|(index, values)| Ok((*index, copy_values(values, cancel)?))).transpose()
+}
+
+fn vec3_values(source: &[f32], cancel: Option<&AtomicBool>) -> Result<Vec<Vec3>, String> {
+    let mut output = Vec::new();
+    output.try_reserve_exact(source.len() / 3).map_err(|_| "无法分配网格方向")?;
+    for (index, value) in source.chunks_exact(3).enumerate() {
+        if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
+        output.push(Vec3::from_slice(value));
+    }
+    Ok(output)
+}
+
+fn vec4_values(source: &[f32], cancel: Option<&AtomicBool>) -> Result<Vec<Vec4>, String> {
+    let mut output = Vec::new();
+    output.try_reserve_exact(source.len() / 4).map_err(|_| "无法分配网格切线")?;
+    for (index, value) in source.chunks_exact(4).enumerate() {
+        if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
+        output.push(Vec4::from_slice(value));
+    }
+    Ok(output)
+}
+
+fn flatten_vec3(source: &[Vec3], cancel: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
+    flatten_values(source, cancel, |value| value.to_array())
+}
+
+fn flatten_vec4(source: &[Vec4], cancel: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
+    flatten_values(source, cancel, |value| value.to_array())
+}
+
+fn flatten_values<T: Copy, const N: usize>(source: &[T], cancel: Option<&AtomicBool>,
+    array: impl Fn(T) -> [f32; N]) -> Result<Vec<f32>, String> {
+    let mut output = Vec::new();
+    output.try_reserve_exact(source.len().checked_mul(N).ok_or("网格方向数量溢出")?)
+        .map_err(|_| "无法分配网格方向")?;
+    for (index, &value) in source.iter().enumerate() {
+        if index % 4096 == 0 { super::accessor::check_cancel(cancel)?; }
+        output.extend_from_slice(&array(value));
+    }
+    Ok(output)
 }

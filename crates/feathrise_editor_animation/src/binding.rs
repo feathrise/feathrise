@@ -22,6 +22,7 @@ use bevy::{
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 #[cfg(test)]
 use std::path::PathBuf;
 
@@ -49,12 +50,21 @@ fn embedded_mapping(source: &AnimationDocument) -> Result<SkeletonMapping, Strin
     Ok(SkeletonMapping { names: HashMap::new(), retarget: None, embedded_nodes })
 }
 
-pub(super) fn embedded_target<'p>(
+/// 目标由实际完整画布提供，不得只按路径重读磁盘来绑定未保存草稿。
+fn displayed_binding_target(preview: &AssetPreviewState, model: &str,
+    document: &Arc<AnimationDocument>) -> Option<BindingTarget> {
+    if preview.selected_path.as_deref() != Some(model) { return None; }
+    let shown = preview.displayed_model_document(document)?;
+    Some(BindingTarget { root: shown.root, generation: shown.generation, scene: shown.scene.clone(),
+        document: Arc::downgrade(&shown.document) })
+}
+
+/// 完整根仍在准备时也保留播放意图，使播放头等待真实画面。
+pub(super) fn embedded_candidate<'p>(
     editor: &AnimationEditorState, preview: &'p AssetPreviewState, asset_root: &Path,
 ) -> Option<(&'p str, u64)> {
     let session = editor.current()?;
-    // 旧文件草稿仍可编辑。对实际网格写姿态前，文档与 Scene0 必须属于同一代。
-    if session.document.clips.is_empty() || editor.preview_model_path().is_some() || session.source_changed || !preview.render_visible
+    if session.document.clips.is_empty() || editor.preview_model_path().is_some()
         || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
     {
         return None;
@@ -65,6 +75,16 @@ pub(super) fn embedded_target<'p>(
     let relative_source = editor.source()?.strip_prefix(asset_root).ok()?;
     let path = preview.selected_path.as_deref().filter(|path| relative_source == Path::new(path))?;
     Some((path, model.generation))
+}
+
+pub(super) fn embedded_target<'p>(
+    editor: &AnimationEditorState, preview: &'p AssetPreviewState, asset_root: &Path,
+) -> Option<(&'p str, u64)> {
+    let target = embedded_candidate(editor, preview, asset_root)?;
+    let session = editor.current().filter(|session| !session.source_changed)?;
+    // 部分网格交接不能把旧 Scene0 当作新文档的动画容器。
+    preview.displayed_model_document(&session.document)?;
+    Some(target)
 }
 
 fn compatible(
@@ -147,7 +167,7 @@ fn compatible(
     Ok(SkeletonMapping { names, retarget: None, embedded_nodes: Default::default() })
 }
 
-fn ready(
+pub(crate) fn ready(
     event: On<WorldInstanceReady>,
     roots: Query<&BoundModel>,
     mut binding: ResMut<BindingState>,
@@ -163,8 +183,9 @@ fn ready(
     }
     commands.entity(event.entity).try_insert(Visibility::Hidden);
     if bank.ready {
-        bank.stack.clear();
-        bank.stack.push((event.entity, 0));
+        let obsolete = std::mem::take(&mut bank.stack);
+        bank.stack.push_back((event.entity, 0));
+        if !obsolete.is_empty() { binding.retired.stacks.push(obsolete); }
         // 同一实例可因初次资产晚到或热更再次 Ready。两种情况都先撤下旧映射。
         binding.failed = true;
         binding.revision = binding.revision.wrapping_add(1);
@@ -193,7 +214,7 @@ fn ready(
         return;
     }
     bank.ready = true;
-    bank.stack.push((event.entity, 0));
+    bank.stack.push_back((event.entity, 0));
 }
 
 fn drive(
@@ -221,12 +242,19 @@ fn drive(
                 let (model, generation) = embedded_target(&editor, &preview, documents.asset_root())?;
                 (model, Some(generation))
             };
+            let target = if editor.in_place_rig_preview() || embedded_generation.is_some() {
+                let active = editor.active.as_deref().filter(|active|
+                    *active == documents.asset_root().join(model).as_path())?;
+                let session = editor.sessions.get(active).filter(|session| !session.source_changed)?;
+                Some(displayed_binding_target(&preview, model, &session.document)?)
+            } else { None };
             Some(BindingIdentity {
                 source: source.to_owned(),
                 revision: editor.source_revision,
                 request: editor.model_binding_revision,
                 model: model.to_owned(),
                 retarget: embedded_generation.is_none() && editor.retargeting(),
+                target,
                 embedded_generation,
             })
         })
@@ -246,11 +274,11 @@ fn drive(
         for bank in &mut binding.banks {
             // 切源可能发生在隔离扫描途中；先按预算补齐未访问子树，再逆序回收，禁止根递归析构大模型。
             for _ in 0..64 {
-                let Some((entity, index)) = bank.stack.last_mut() else {
+                let Some((entity, index)) = bank.stack.back_mut() else {
                     break;
                 };
                 if *index == 0 && Some(*entity) != bank.root {
-                    bank.entities.push(*entity);
+                    bank.entities.push_back(*entity);
                 }
                 if let Some(child) = children
                     .get(*entity)
@@ -259,9 +287,9 @@ fn drive(
                     .copied()
                 {
                     *index += 1;
-                    bank.stack.push((child, 0));
+                    bank.stack.push_back((child, 0));
                 } else {
-                    bank.stack.pop();
+                    bank.stack.pop_back();
                 }
             }
             if !bank.stack.is_empty() {
@@ -269,7 +297,7 @@ fn drive(
             }
             // 反向回收先子后父，单次最多64节点，避免递归删除整模型占用一帧。
             for _ in 0..32 {
-                if let Some(entity) = bank.entities.pop() {
+                if let Some(entity) = bank.entities.pop_back() {
                     commands.entity(entity).try_despawn();
                 } else {
                     break;
@@ -294,7 +322,7 @@ fn drive(
             binding.retired.mappings.push(mapping);
         }
         for bank in banks {
-            if !bank.nodes.is_empty() {
+            if !bank.nodes.is_empty() || !bank.model_nodes.is_empty() {
                 binding.retired.banks.push(bank);
             }
         }
@@ -326,14 +354,16 @@ fn drive(
     }
     let load = desired.is_some() && binding.mapping.is_none() && !binding.failed;
     if binding.task.is_none()
-        && (load || !binding.retired.banks.is_empty() || !binding.retired.mappings.is_empty())
+        && (load || !binding.retired.banks.is_empty() || !binding.retired.mappings.is_empty()
+            || !binding.retired.stacks.is_empty())
     {
         let source = load.then(|| editor.document_snapshot()).flatten();
         let path = desired
             .as_ref()
             .map(|id| documents.asset_root().join(&id.model));
         let retarget = desired.as_ref().filter(|id| id.retarget)
-            .map(|id| (documents.asset_root().to_owned(), id.source.clone()));
+            .map(|id| (documents.asset_root().to_owned(), id.source.clone(),
+                id.target.as_ref().map(|target| target.document.upgrade())));
         let embedded = desired.as_ref().is_some_and(|id| id.embedded_generation.is_some());
         let retired = std::mem::take(&mut binding.retired);
         binding.task = Some((
@@ -343,7 +373,7 @@ fn drive(
                 if let (Some(source), Some(path)) = (source, path) {
                     let mapping = if embedded {
                         embedded_mapping(&source)?
-                    } else if let Some((root, source_path)) = retarget {
+                    } else if let Some((root, source_path, target)) = retarget {
                         // 原动画列表来自当前工程；再次复验磁盘实际目标，拒绝替换成工程外的链接。
                         let root = root.canonicalize().map_err(|error| format!("无法打开工程资产根：{error}"))?;
                         let path = path.canonicalize().map_err(|error| format!("无法打开预览角色：{error}"))?;
@@ -353,7 +383,12 @@ fn drive(
                         {
                             return Err("动作或模型已离开当前工程资产目录，或文件目标发生变化".into());
                         }
-                        let target = AnimationDocument::load(&path)?;
+                        // 原位动作使用画布完整根冻结的目标文档；普通独立绑定才读取目标磁盘。
+                        let target = match target {
+                            Some(Some(target)) if target.source_path() == path => target,
+                            Some(_) => return Ok(None),
+                            None => Arc::new(AnimationDocument::load(&path)?),
+                        };
                         super::retarget::mapping(&source, &target)?
                     } else {
                         let target = AnimationDocument::load(&path)?;
@@ -377,7 +412,7 @@ fn drive(
     }
     let embedded = identity.embedded_generation.is_some();
     if binding.handle.is_none() {
-        let handle: Handle<WorldAsset> = if embedded {
+        let handle: Handle<WorldAsset> = if embedded || identity.target.is_some() {
             let AssetPreviewContent::Model { handle, .. } = &preview.content else { return };
             handle.clone()
         } else {
@@ -418,7 +453,7 @@ fn drive(
             continue;
         }
         for _ in 0..128 {
-            let Some((entity, child_index)) = bank.stack.last_mut() else {
+            let Some((entity, child_index)) = bank.stack.back_mut() else {
                 bank.scanned = true;
                 if bank.nodes.len() != expected_nodes || bank.mesh_count == 0 {
                     binding.failed = true;
@@ -438,6 +473,13 @@ fn drive(
                 if meshes.contains(*entity) && (!identity.retarget || skinned_meshes.contains(*entity)) {
                     bank.mesh_count += 1;
                 }
+                if !embedded && let Ok(index) = indices.get(*entity)
+                    && bank.model_nodes.insert(index.0, *entity).is_some()
+                {
+                    // 目标节点重复时不能把同一个 GLB 节点认领成任意一个实例。
+                    binding.failed = true;
+                    editor.model_status = "实例中出现重复的目标节点，绑定已取消".into();
+                }
                 let source = if embedded {
                     indices.get(*entity).ok().map(|index| index.0).filter(|index| mapping.embedded_nodes.contains(index))
                 } else {
@@ -450,7 +492,7 @@ fn drive(
                     }
                 }
                 if Some(*entity) != bank.root {
-                    bank.entities.push(*entity);
+                    bank.entities.push_back(*entity);
                 }
             }
             if let Some(child) = children
@@ -460,9 +502,9 @@ fn drive(
                 .copied()
             {
                 *child_index += 1;
-                bank.stack.push((child, 0));
+                bank.stack.push_back((child, 0));
             } else {
-                bank.stack.pop();
+                bank.stack.pop_back();
             }
         }
     }
@@ -489,8 +531,41 @@ mod tests {
     use bevy::world_serialization::WorldInstanceSpawner;
 
     #[test]
+    fn in_place_binding_tracks_exact_displayed_document_and_root() {
+        use feathrise_editor_animation_model::media::{AssetPreviewModelSession, DisplayedModelDocument};
+
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let other_root = world.spawn_empty().id();
+        let source = Arc::new(super::super::data::tests::test_document());
+        let newer = Arc::new((*source).clone());
+        let gltf = Handle::default();
+        let mut model = AssetPreviewModelSession::new(1, gltf.clone());
+        model.scene_ready = true;
+        let mut preview = AssetPreviewState {
+            selected_path: Some("rig.glb".into()), render_visible: true, model: Some(model),
+            content: AssetPreviewContent::Model { handle: Handle::default(), root, phase: AssetPreviewPhase::Ready },
+            displayed_document: Some(DisplayedModelDocument { document: source.clone(), root, generation: 1,
+                gltf, scene: default(), valid: true, complete_root: true }), ..default()
+        };
+        let old = displayed_binding_target(&preview, "rig.glb", &source).expect("完整原模型可绑定");
+        assert!(old.matches(&source, root, 1));
+        assert!(!old.matches(&newer, root, 1));
+        assert!(displayed_binding_target(&preview, "other.glb", &source).is_none());
+        preview.displayed_document.as_mut().unwrap().valid = false;
+        assert!(displayed_binding_target(&preview, "rig.glb", &source).is_none());
+        preview.displayed_document.as_mut().unwrap().valid = true;
+        preview.displayed_document.as_mut().unwrap().document = newer.clone();
+        assert!(displayed_binding_target(&preview, "rig.glb", &source).is_none());
+        let next = displayed_binding_target(&preview, "rig.glb", &newer).unwrap();
+        assert!(next != old && next.matches(&newer, root, 1));
+        preview.displayed_document.as_mut().unwrap().root = other_root;
+        assert!(displayed_binding_target(&preview, "rig.glb", &newer).is_none());
+    }
+
+    #[test]
     fn visible_model_binding_begins_when_its_first_clip_is_authored() {
-        use feathrise_editor_animation_model::media::AssetPreviewModelSession;
+        use feathrise_editor_animation_model::media::{AssetPreviewModelSession, DisplayedModelDocument};
         use super::super::resources::Session;
 
         let asset_root = Path::new("assets");
@@ -504,7 +579,8 @@ mod tests {
         editor.sessions.insert(source.clone(), Session::new(document));
         let mut model = AssetPreviewModelSession::new(1, Handle::default());
         model.scene_mesh_count = 1;
-        let preview = AssetPreviewState {
+        model.scene_ready = true;
+        let mut preview = AssetPreviewState {
             selected_path: Some("shape.glb".into()),
             render_visible: true,
             model: Some(model),
@@ -520,7 +596,26 @@ mod tests {
         let document = std::sync::Arc::make_mut(&mut editor.sessions.get_mut(&source).unwrap().document);
         document.clips.push(document.create_clip().unwrap());
         assert!(embedded_mapping(document).is_ok());
+        let document = editor.sessions[&source].document.clone();
+        preview.displayed_document = Some(DisplayedModelDocument {
+            document: document.clone(), root: Entity::PLACEHOLDER, generation: 1,
+            gltf: default(), scene: default(), valid: true, complete_root: false,
+        });
+        assert_eq!(embedded_candidate(&editor, &preview, asset_root), Some(("shape.glb", 1)));
+        assert_eq!(embedded_target(&editor, &preview, asset_root), None, "局部草稿不能绑定旧场景");
+        preview.displayed_document.as_mut().unwrap().complete_root = true;
         assert_eq!(embedded_target(&editor, &preview, asset_root), Some(("shape.glb", 1)));
+        let other_scene = Assets::<WorldAsset>::default().reserve_handle();
+        preview.content = AssetPreviewContent::Model {
+            handle: other_scene, root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Ready,
+        };
+        assert_eq!(embedded_target(&editor, &preview, asset_root), None, "同根换 Scene0 也必须重新绑定");
+        preview.displayed_document.as_mut().unwrap().scene = match &preview.content {
+            AssetPreviewContent::Model { handle, .. } => handle.clone(), _ => unreachable!(),
+        };
+        assert_eq!(embedded_target(&editor, &preview, asset_root), Some(("shape.glb", 1)));
+        editor.sessions.get_mut(&source).unwrap().source_changed = true;
+        assert_eq!(embedded_target(&editor, &preview, asset_root), None, "磁盘换代不能认领旧画面");
     }
 
     #[test]
@@ -545,6 +640,7 @@ mod tests {
                 request: editor.model_binding_revision,
                 model,
                 retarget,
+                target: None,
                 embedded_generation,
             };
             let mut app = App::new();

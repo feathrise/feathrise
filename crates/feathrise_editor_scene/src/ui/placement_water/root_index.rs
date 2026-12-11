@@ -12,19 +12,8 @@ struct RootIdentity {
     scene: SceneId,
     placement: String,
     slot: usize,
-}
-
-#[derive(Debug)]
-struct SourceLocation {
-    scene: SceneId,
-    path: String,
-    slot: usize,
-}
-
-#[derive(Debug, Default)]
-struct SourceMembers {
-    roots: Vec<Entity>,
-    revision: u64,
+    source: String,
+    source_slot: usize,
 }
 
 /// 全局实例根按稳定placement ID登记；每个ID只会并存少量批次代次。
@@ -35,10 +24,10 @@ struct SourceMembers {
 #[derive(Resource, Debug, Default)]
 pub(crate) struct PlacementInstanceIndex {
     roots_by_scene: HashMap<SceneId, HashMap<String, Vec<Entity>>>, // 同图同ID通常不超过活动、候选和少量退役根；跨场景身份独立回收。
+    roots_by_source: HashMap<String, Vec<Entity>>, // 同一 GLB 的实时引用直接命中，源编辑不遍历整个场景。
+    source_revisions: HashMap<String, u64>,
+    next_source_revision: u64,
     identity_by_root: HashMap<Entity, RootIdentity>, // 反向槽位让同ID根退出时无需遍历集合。
-    roots_by_source: HashMap<SceneId, HashMap<String, SourceMembers>>,
-    source_by_root: HashMap<Entity, SourceLocation>, // 同源根可能很多，交换删除后直接修正被移动根的槽位。
-    next_source_revision: u64, // 来源组清空再重建也必须取得新票据。
     outer_activity_revision: u64, // 子场景活动批次和实例组件换代可影响任意同源根。
     membership_revision: u64, // 成员、作者快照或World来源变化时撤销已有实例清单。
     next_root_revision: u64,
@@ -63,58 +52,23 @@ impl PlacementInstanceIndex {
     }
 
     fn record_root_change(&mut self, root: Entity) {
-        if !self.identity_by_root.contains_key(&root) { return; }
+        let Some(source) = self.identity_by_root.get(&root).map(|identity| identity.source.clone()) else { return; };
         self.next_root_revision = self.next_root_revision.wrapping_add(1).max(1);
         self.root_revisions.insert(root, self.next_root_revision);
-        if let Some(source) = self.source_by_root.get(&root)
-            && let Some(members) = self.roots_by_source.get_mut(&source.scene).and_then(|paths| paths.get_mut(&source.path))
-        {
-            self.next_source_revision = self.next_source_revision.wrapping_add(1).max(1);
-            members.revision = self.next_source_revision;
-        }
+        self.record_source_change(&source);
     }
 
-    /// 同源清单的票据仅覆盖组件生命周期；共享活动门仍须由调用方核对。
-    pub(crate) fn source_revision(&self, scene_id: &SceneId, path: &str) -> Option<u64> {
-        self.roots_by_source.get(scene_id)?.get(path).map(|members| members.revision)
+    fn record_source_change(&mut self, source: &str) {
+        self.next_source_revision = self.next_source_revision.checked_add(1).expect("场景来源成员凭据已耗尽");
+        self.source_revisions.insert(source.to_owned(), self.next_source_revision);
     }
 
-    /// 按游标逐项读取，无需一次复制或遍历全部同源实例；每帧继续前须复核来源票据。
-    pub(crate) fn source_root(&self, scene_id: &SceneId, path: &str, cursor: usize) -> Option<Entity> {
-        self.roots_by_source.get(scene_id)?.get(path)?.roots.get(cursor).copied()
+    pub(crate) fn roots_for_source(&self, source: &str) -> &[Entity] {
+        self.roots_by_source.get(source).map_or(&[], Vec::as_slice)
     }
 
-    fn register_source(&mut self, root: Entity, scene: &SceneId, path: &str) {
-        if self.source_by_root.get(&root).is_some_and(|source| &source.scene == scene && source.path == path) { return; }
-        self.remove_source(root);
-        self.next_source_revision = self.next_source_revision.wrapping_add(1).max(1);
-        let members = self.roots_by_source.entry(scene.clone()).or_default().entry(path.to_owned()).or_default();
-        let slot = members.roots.len();
-        members.roots.push(root);
-        members.revision = self.next_source_revision;
-        self.source_by_root.insert(root, SourceLocation { scene: scene.clone(), path: path.to_owned(), slot });
-    }
-
-    fn remove_source(&mut self, root: Entity) {
-        let Some(source) = self.source_by_root.remove(&root) else { return; };
-        let mut moved = None;
-        let mut empty_scene = false;
-        if let Some(paths) = self.roots_by_source.get_mut(&source.scene) {
-            let empty = if let Some(members) = paths.get_mut(&source.path) {
-                debug_assert_eq!(members.roots.get(source.slot), Some(&root));
-                members.roots.swap_remove(source.slot);
-                moved = members.roots.get(source.slot).copied();
-                self.next_source_revision = self.next_source_revision.wrapping_add(1).max(1);
-                members.revision = self.next_source_revision;
-                members.roots.is_empty()
-            } else { false };
-            if empty { paths.remove(&source.path); }
-            empty_scene = paths.is_empty();
-        }
-        if let Some(moved) = moved && let Some(location) = self.source_by_root.get_mut(&moved) {
-            location.slot = source.slot;
-        }
-        if empty_scene { self.roots_by_source.remove(&source.scene); }
+    pub(crate) fn source_revision(&self, source: &str) -> Option<u64> {
+        self.source_revisions.get(source).copied()
     }
 
     pub(crate) fn roots_for(&self, scene_id: &SceneId, placement_id: &str) -> &[Entity] {
@@ -142,16 +96,53 @@ impl PlacementInstanceIndex {
             .insert(placement_id.to_owned(), self.next_status_revision); // 同ID跨场景拥有独立回执票据，切换场景不会被另一场景唤醒。
     }
 
-    fn register_identity_root(&mut self, root: Entity, scene: &SceneId, placement: &str) {
+    fn register_identity_root(&mut self, root: Entity, scene: &SceneId, placement: &str, source: &str) {
         let roots = self.roots_by_scene.entry(scene.clone()).or_default()
             .entry(placement.to_owned()).or_default();
         let slot = roots.len();
         roots.push(root);
-        self.identity_by_root.insert(root, RootIdentity { scene: scene.clone(), placement: placement.to_owned(), slot });
+        let source_roots = self.roots_by_source.entry(source.to_owned()).or_default();
+        let source_slot = source_roots.len();
+        source_roots.push(root);
+        self.identity_by_root.insert(root, RootIdentity { scene: scene.clone(), placement: placement.to_owned(), slot,
+            source: source.to_owned(), source_slot });
+    }
+
+    fn remove_source_root(&mut self, root: Entity, source: &str, slot: usize) {
+        let mut moved = None;
+        let empty = self.roots_by_source.get_mut(source).is_some_and(|roots| {
+            debug_assert_eq!(roots.get(slot), Some(&root));
+            roots.swap_remove(slot);
+            moved = roots.get(slot).copied();
+            roots.is_empty()
+        });
+        if let Some(moved) = moved && let Some(identity) = self.identity_by_root.get_mut(&moved) {
+            identity.source_slot = slot;
+        }
+        if empty {
+            self.roots_by_source.remove(source);
+            self.source_revisions.remove(source);
+        } else {
+            self.record_source_change(source);
+        }
+    }
+
+    fn change_root_source(&mut self, root: Entity, source: &str) {
+        let Some(identity) = self.identity_by_root.get(&root) else { return; };
+        if identity.source == source { return; }
+        let (old, slot) = (identity.source.clone(), identity.source_slot);
+        self.remove_source_root(root, &old, slot);
+        let roots = self.roots_by_source.entry(source.to_owned()).or_default();
+        let slot = roots.len();
+        roots.push(root);
+        let identity = self.identity_by_root.get_mut(&root).expect("换源根身份仍在");
+        identity.source = source.to_owned();
+        identity.source_slot = slot;
     }
 
     /// 同一实体被替换为另一条摆放身份时，也要撤销旧索引；不能只观察 Remove。
     fn remove_identity_root(&mut self, root: Entity, identity: RootIdentity) {
+        self.remove_source_root(root, &identity.source, identity.source_slot);
         let mut moved = None;
         let (last_root, empty_scene) = self.roots_by_scene.get_mut(&identity.scene).map(|placements| {
             let last = placements.get_mut(&identity.placement).is_some_and(|roots| {
@@ -233,7 +224,7 @@ fn observe_placement_owner_removed(remove: On<Remove<SceneInstanceOwner>>, mut i
 fn record_placement_owner_change(index: &mut PlacementInstanceIndex, root: Entity) {
     if index.identity_by_root.contains_key(&root) {
         index.membership_revision = index.membership_revision.wrapping_add(1);
-        index.record_root_change(root); // 仅根自身归属变化影响它的同源组，普通子节点不触发全图扫描。
+        index.record_root_change(root); // 仅根自身归属变化撤销自己的凭据，普通子节点不触发全图扫描。
     }
 }
 
@@ -252,8 +243,7 @@ pub(crate) fn register_placement_instance_root(
     }
     let scene_id = instance.scene_id();
     let placement_id = instance.id();
-    index.register_identity_root(add.entity, scene_id, placement_id);
-    index.register_source(add.entity, scene_id, instance.asset_path());
+    index.register_identity_root(add.entity, scene_id, placement_id, instance.asset_path());
     index.record_root_change(add.entity);
     index.membership_revision = index.membership_revision.wrapping_add(1); // 新活动候选可能改变当前选择汇总。
     index.record_status_change(scene_id, placement_id); // 即使状态组件稍后Add，根成员变化也先撤销旧显示信用。
@@ -269,7 +259,6 @@ pub(crate) fn unregister_placement_instance_root(
     let Some(identity) = index.identity_by_root.remove(&remove.entity) else {
         return; // 未完成Add登记的异常实体没有可撤销信用。
     };
-    index.remove_source(remove.entity);
     index.remove_identity_root(remove.entity, identity);
     index.membership_revision = index.membership_revision.wrapping_add(1); // 当前选择即使失去最后一根也会刷新为Pending。
 }
@@ -289,10 +278,11 @@ pub(crate) fn observe_placement_asset_inserted(
         if let Some(old) = index.identity_by_root.remove(&insert.entity) {
             index.remove_identity_root(insert.entity, old);
         }
-        index.register_identity_root(insert.entity, scene_id, placement_id);
+        index.register_identity_root(insert.entity, scene_id, placement_id, instance.asset_path());
         index.record_status_change(scene_id, placement_id);
+    } else {
+        index.change_root_source(insert.entity, instance.asset_path());
     }
-    index.register_source(insert.entity, scene_id, instance.asset_path()); // 换源同时撤销旧组和新组票据。
     // 即使路径相同，正式根可能原位换了作者快照；只比较路径会让旧身份继续有效。
     index.membership_revision = index.membership_revision.wrapping_add(1);
     index.record_root_change(insert.entity);
@@ -442,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn placement_owner_lifecycle_invalidates_only_its_source_and_recreated_root() {
+    fn placement_owner_lifecycle_invalidates_only_its_root_and_recreated_root() {
         let scene = SceneId::parse("MAP-owner-source").unwrap();
         let mut app = App::new();
         app.init_resource::<PlacementInstanceIndex>()
@@ -458,41 +448,33 @@ mod tests {
         let owner_b = app.world_mut().spawn_empty().id();
         let snapshot = |app: &App| {
             let index = app.world().resource::<PlacementInstanceIndex>();
-            (index.root_revision(root).unwrap(), index.root_revision(sibling).unwrap(),
-                index.source_revision(&scene, "gltf/water.glb").unwrap(),
-                index.source_revision(&scene, "gltf/other.glb").unwrap())
+            (index.root_revision(root).unwrap(), index.root_revision(sibling).unwrap())
         };
         let initial = snapshot(&app);
         app.world_mut().entity_mut(owner_a).insert(SceneInstanceOwner(owner_b));
-        assert_eq!(initial, snapshot(&app)); // 非placement实体的归属不影响来源清单。
+        assert_eq!(initial, snapshot(&app)); // 非 placement 实体的归属不影响实例凭据。
 
         app.world_mut().entity_mut(root).insert(SceneInstanceOwner(owner_a));
         let inserted = snapshot(&app);
         assert_ne!(inserted.0, initial.0);
-        assert_ne!(inserted.2, initial.2);
-        assert_eq!((inserted.1, inserted.3), (initial.1, initial.3));
+        assert_eq!(inserted.1, initial.1);
         app.world_mut().entity_mut(root).insert(SceneInstanceOwner(owner_b));
         let replaced = snapshot(&app);
         assert_ne!(replaced.0, inserted.0);
-        assert_ne!(replaced.2, inserted.2);
         app.world_mut().entity_mut(root).remove::<SceneInstanceOwner>();
         let removed = snapshot(&app);
         assert_ne!(removed.0, replaced.0);
-        assert_ne!(removed.2, replaced.2);
         app.world_mut().entity_mut(root).insert(SceneInstanceOwner(owner_a));
         let rebuilt = snapshot(&app);
         assert_ne!(rebuilt.0, removed.0);
-        assert_ne!(rebuilt.2, removed.2);
-        assert_eq!((rebuilt.1, rebuilt.3), (initial.1, initial.3));
+        assert_eq!(rebuilt.1, initial.1);
 
         app.world_mut().despawn(root);
         let replacement = app.world_mut().spawn((ScenePlacementInstance::new(&scene, &record("a")), SceneInstanceOwner(owner_a))).id();
         let index = app.world().resource::<PlacementInstanceIndex>();
         assert_eq!(index.root_revision(root), None);
         assert_ne!(index.root_revision(replacement), Some(rebuilt.0));
-        assert_ne!(index.source_revision(&scene, "gltf/water.glb"), Some(rebuilt.2));
         assert_eq!(index.root_revision(sibling), Some(initial.1));
-        assert_eq!(index.source_revision(&scene, "gltf/other.glb"), Some(initial.3));
     }
 
     #[test]
@@ -630,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn source_index_moves_and_deletes_members_without_invalidating_other_groups() {
+    fn identity_index_keeps_replaced_and_removed_root_slots_consistent() {
         let scene = SceneId::parse("MAP-source-members").unwrap();
         let other_scene = SceneId::parse("MAP-source-members-other").unwrap();
         let mut app = App::new();
@@ -646,50 +628,37 @@ mod tests {
         other_record.asset_path = "gltf/other.glb".into();
         let other = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &other_record)).id();
         let remote = app.world_mut().spawn(ScenePlacementInstance::new(&other_scene, &record("remote"))).id();
-        let index = app.world().resource::<PlacementInstanceIndex>();
-        let initial = index.source_revision(&scene, "gltf/water.glb").unwrap();
-        let other_initial = index.source_revision(&scene, "gltf/other.glb").unwrap();
-        let remote_initial = index.source_revision(&other_scene, "gltf/water.glb").unwrap();
-        assert_eq!((0..4).map(|cursor| index.source_root(&scene, "gltf/water.glb", cursor)).collect::<Vec<_>>(),
-            vec![Some(a), Some(b), Some(c), None]); // 可暂停的游标逐项覆盖同源根。
+        assert_eq!(app.world().resource::<PlacementInstanceIndex>().roots_for(&scene, "water"), &[a, b, c]);
+        let source_revision = app.world().resource::<PlacementInstanceIndex>().source_revision("gltf/water.glb").unwrap();
+        assert_eq!(app.world().resource::<PlacementInstanceIndex>().roots_for_source("gltf/water.glb"), &[a, b, c, remote]);
 
-        app.world_mut().entity_mut(remote).insert(WorldAssetRoot(Handle::default()));
-        let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_eq!(index.source_revision(&scene, "gltf/water.glb"), Some(initial));
-        assert_eq!(index.source_revision(&scene, "gltf/other.glb"), Some(other_initial));
-        assert_ne!(index.source_revision(&other_scene, "gltf/water.glb"), Some(remote_initial));
-        let remote_revision = index.source_revision(&other_scene, "gltf/water.glb").unwrap();
-
-        // 同实体换源会撤销两组票据，中间根退出后需修复被交换根的槽位。
+        // 同实体换源保留原身份槽位；中间根退出后需修复被交换根的槽位。
         other_record.id = "water".into();
         app.world_mut().entity_mut(b).insert(ScenePlacementInstance::new(&scene, &other_record));
         let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_ne!(index.source_revision(&scene, "gltf/water.glb"), Some(initial));
-        assert_ne!(index.source_revision(&scene, "gltf/other.glb"), Some(other_initial));
-        assert_eq!(index.source_revision(&other_scene, "gltf/water.glb"), Some(remote_revision));
-        assert_eq!(index.source_root(&scene, "gltf/water.glb", 0), Some(a));
-        assert_eq!(index.source_root(&scene, "gltf/water.glb", 1), Some(c));
-        assert_eq!(index.source_root(&scene, "gltf/other.glb", 0), Some(other));
-        assert_eq!(index.source_root(&scene, "gltf/other.glb", 1), Some(b));
+        assert_eq!(index.roots_for(&scene, "water"), &[a, b, c]);
+        assert_eq!(index.roots_for(&scene, "other"), &[other]);
+        assert_eq!(index.roots_for(&other_scene, "remote"), &[remote]);
+        assert_ne!(index.source_revision("gltf/water.glb"), Some(source_revision));
+        assert_eq!(index.roots_for_source("gltf/other.glb"), &[other, b]);
+        assert!(!index.roots_for_source("gltf/water.glb").contains(&b));
 
         app.world_mut().despawn(a);
         app.world_mut().despawn(c); // 连续删除交换后的根，也覆盖按 placement ID 的反向槽位。
         let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_eq!(index.source_revision(&scene, "gltf/water.glb"), None);
         assert_eq!(index.roots_for(&scene, "water"), &[b]);
-        let old_source_revision = index.source_revision(&scene, "gltf/other.glb").unwrap();
+        assert_eq!(index.roots_for_source("gltf/water.glb"), &[remote]);
 
         app.world_mut().entity_mut(b).insert(ScenePlacementInstance::new(&other_scene, &record("replacement")));
         let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_ne!(index.source_revision(&scene, "gltf/other.glb"), Some(old_source_revision));
-        assert_ne!(index.source_revision(&other_scene, "gltf/water.glb"), Some(remote_revision));
-        assert_eq!(index.source_root(&scene, "gltf/other.glb", 0), Some(other));
+        assert_eq!(index.roots_for(&scene, "other"), &[other]);
+        assert_eq!(index.roots_for(&other_scene, "remote"), &[remote]);
         assert!(index.roots_for(&scene, "water").is_empty());
         assert_eq!(index.roots_for(&other_scene, "replacement"), &[b]);
     }
 
     #[test]
-    fn source_revision_tracks_world_lifecycle_and_never_reuses_deleted_group() {
+    fn root_revision_tracks_world_lifecycle_and_never_reuses_deleted_root() {
         let scene = SceneId::parse("MAP-source-world").unwrap();
         let mut app = App::new();
         app.init_resource::<PlacementInstanceIndex>()
@@ -700,33 +669,33 @@ mod tests {
             .add_observer(observe_placement_world_ready)
             .add_observer(unregister_placement_instance_root);
         let root = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
-        let mut revision = app.world().resource::<PlacementInstanceIndex>().source_revision(&scene, "gltf/water.glb").unwrap();
+        let mut revision = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
 
-        // 同路径新作者快照、World 插入、换代、完成和移除都撤销同源清单。
+        // 同路径新作者快照、World 插入、换代、完成和移除都撤销该根的凭据。
         app.world_mut().entity_mut(root).insert(ScenePlacementInstance::new(&scene, &record("water")));
-        let next = app.world().resource::<PlacementInstanceIndex>().source_revision(&scene, "gltf/water.glb").unwrap();
+        let next = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
         assert_ne!(next, revision);
         revision = next;
         for _ in 0..2 {
             app.world_mut().entity_mut(root).insert(WorldAssetRoot(Handle::default()));
-            let next = app.world().resource::<PlacementInstanceIndex>().source_revision(&scene, "gltf/water.glb").unwrap();
+            let next = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
             assert_ne!(next, revision);
             revision = next;
         }
         let instance_id = WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default());
         app.world_mut().trigger(WorldInstanceReady { entity: root, instance_id });
-        let next = app.world().resource::<PlacementInstanceIndex>().source_revision(&scene, "gltf/water.glb").unwrap();
+        let next = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
         assert_ne!(next, revision);
         revision = next;
         app.world_mut().entity_mut(root).remove::<WorldAssetRoot>();
-        let last = app.world().resource::<PlacementInstanceIndex>().source_revision(&scene, "gltf/water.glb").unwrap();
+        let last = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
         assert_ne!(last, revision);
 
         app.world_mut().despawn(root);
-        assert_eq!(app.world().resource::<PlacementInstanceIndex>().source_revision(&scene, "gltf/water.glb"), None);
+        assert_eq!(app.world().resource::<PlacementInstanceIndex>().root_revision(root), None);
         let replacement = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("water"))).id();
         let index = app.world().resource::<PlacementInstanceIndex>();
-        assert_ne!(index.source_revision(&scene, "gltf/water.glb"), Some(last));
-        assert_eq!(index.source_root(&scene, "gltf/water.glb", 0), Some(replacement));
+        assert_ne!(index.root_revision(replacement), Some(last));
+        assert_eq!(index.roots_for(&scene, "water"), &[replacement]);
     }
 }

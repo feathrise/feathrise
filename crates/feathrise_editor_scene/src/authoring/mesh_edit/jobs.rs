@@ -4,7 +4,7 @@ use super::{geometry::{WorldMesh, world_mesh, world_mesh_in}, native_source::Nat
 use crate::viewport::placement_move::MoveCamera;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, TaskPool, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementRecord;
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 /// 原有 64 点路径经过定向测量，沿用该同步小预算；作者网格的容量由几何数据契约决定。
 pub(super) const IMMEDIATE_VERTICES: usize = 64;
@@ -41,7 +41,7 @@ pub(super) enum Prepared {
     },
 }
 
-type Work = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<Prepared, String>> + Send>> + Send + Sync>;
+type Work = Box<dyn FnOnce(Arc<AtomicBool>) -> Pin<Box<dyn Future<Output = Result<Prepared, String>> + Send>> + Send + Sync>;
 type Output = (u64, JobKind, Result<Prepared, String>);
 
 #[derive(Default)]
@@ -50,11 +50,23 @@ pub(super) struct MeshEditJobs {
     waiting: Option<JobKind>,
     next: Option<(u64, JobKind, Work)>,
     running: Option<Task<Output>>,
+    running_cancel: Option<Arc<AtomicBool>>,
     retiring: Option<Task<()>>,
 }
 
 impl MeshEditJobs {
     pub(super) fn ticket(&self) -> u64 { self.ticket }
+
+    /// 只读验收诊断，区分尚未派发、在途以及旧结果退休期间的等待。
+    #[cfg(feature = "validation")]
+    pub(super) fn validation_status(&self) -> String {
+        let waiting = self.waiting.map(|kind| match kind {
+            JobKind::Enter => "进入", JobKind::Subdivide => "细分",
+            JobKind::Motion => "手势", JobKind::BoxSelection => "框选",
+        });
+        format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,
+            self.next.is_some(), self.running.is_some(), self.retiring.is_some())
+    }
 
     pub(super) fn waiting(&self) -> Option<JobKind> {
         self.waiting
@@ -62,6 +74,7 @@ impl MeshEditJobs {
 
     pub(super) fn cancel(&mut self) {
         self.ticket = self.ticket.wrapping_add(1);
+        if let Some(cancel) = &self.running_cancel { cancel.store(true, Ordering::Release); }
         self.waiting = None;
         self.next = None;
     }
@@ -80,9 +93,19 @@ impl MeshEditJobs {
         kind: JobKind,
         work: impl FnOnce() -> F + Send + Sync + 'static,
     ) where F: Future<Output = Result<Prepared, String>> + Send + 'static {
+        self.submit_async_cancellable(kind, move |_| work());
+    }
+
+    /// 旧任务仍占用单飞席位直至结清；支持取消的来源读取可提前停止大形态解码。
+    pub(super) fn submit_async_cancellable<F>(
+        &mut self,
+        kind: JobKind,
+        work: impl FnOnce(Arc<AtomicBool>) -> F + Send + Sync + 'static,
+    ) where F: Future<Output = Result<Prepared, String>> + Send + 'static {
         self.ticket = self.ticket.wrapping_add(1);
+        if let Some(cancel) = &self.running_cancel { cancel.store(true, Ordering::Release); }
         self.waiting = Some(kind);
-        self.next = Some((self.ticket, kind, Box::new(move || Box::pin(work()))));
+        self.next = Some((self.ticket, kind, Box::new(move |cancel| Box::pin(work(cancel)))));
         self.start();
     }
 
@@ -94,6 +117,7 @@ impl MeshEditJobs {
         }
         let (ticket, kind, result) = check_ready(self.running.as_mut()?)?;
         self.running = None;
+        self.running_cancel = None;
         if ticket != self.ticket {
             // 迟到的大型空间索引与 Mesh 也在后台释放，归还内存后再启动下一笔。
             self.retiring = Some(AsyncComputeTaskPool::get().spawn(async move { drop(result) }));
@@ -107,8 +131,10 @@ impl MeshEditJobs {
         if self.running.is_none() && self.retiring.is_none()
             && let Some((ticket, kind, work)) = self.next.take()
         {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.running_cancel = Some(cancel.clone());
             self.running = Some(AsyncComputeTaskPool::get_or_init(TaskPool::new)
-                .spawn(async move { (ticket, kind, work().await) }));
+                .spawn(async move { (ticket, kind, work(cancel).await) }));
         }
     }
 }
@@ -119,4 +145,36 @@ pub(super) fn prepare_world_mesh(record: &ScenePlacementRecord) -> Result<Arc<Wo
 
 pub(super) fn prepare_world_mesh_in(record: &ScenePlacementRecord, world: Option<Mat4>) -> Result<Arc<WorldMesh>, String> {
     world_mesh_in(record, world).map(Arc::new).ok_or_else(|| "数量、拓扑或实例变换无效".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn replacing_entry_cancels_old_reader_before_starting_latest_request() {
+        let started = Arc::new(AtomicBool::new(false));
+        let observed = Arc::new(AtomicBool::new(false));
+        let mut jobs = MeshEditJobs::default();
+        let (task_started, task_observed) = (started.clone(), observed.clone());
+        jobs.submit_async_cancellable(JobKind::Enter, move |cancel| async move {
+            task_started.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !cancel.load(Ordering::Acquire) && Instant::now() < deadline { std::thread::yield_now(); }
+            task_observed.store(cancel.load(Ordering::Acquire), Ordering::Release);
+            Err("旧来源".into())
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started.load(Ordering::Acquire) && Instant::now() < deadline { std::thread::yield_now(); }
+        assert!(started.load(Ordering::Acquire));
+        jobs.submit(JobKind::Motion, || Err("最新请求".into()));
+        let result = loop {
+            if let Some(result) = jobs.poll() { break result; }
+            assert!(Instant::now() < deadline, "最新请求等待旧任务和退休超时");
+            std::thread::yield_now();
+        };
+        assert!(observed.load(Ordering::Acquire));
+        assert!(matches!(result, (JobKind::Motion, Err(message)) if message == "最新请求"));
+    }
 }

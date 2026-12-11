@@ -7,7 +7,7 @@ use super::{
 };
 use bevy::{prelude::*, tasks::Task, world_serialization::WorldAsset};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -34,9 +34,65 @@ pub struct MeshGeometryTransition {
     pub before: Arc<AnimationDocument>,
     pub after: Arc<AnimationDocument>,
     pub node: usize,
+    pub entity: Option<Entity>,
+    pub tab: Option<u64>,
     pub root: Option<Entity>,
     pub generation: Option<u64>,
 }
+
+/// 文件通知只说明原画面需要重验，不等同于已经发现真实 Mesh 冲突。
+/// 文档、工程、标签和历史游标始终对应完成后台编辑时的那次确认。
+pub struct MeshGeometryRevalidation {
+    pub before: Arc<AnimationDocument>,
+    pub after: Arc<AnimationDocument>,
+    pub project: super::host::AnimationProjectIdentity,
+    pub target: MeshGeometryTarget,
+    pub scene: Option<Handle<WorldAsset>>,
+    pub source_was_clean: bool,
+    pub node: usize,
+    pub cursor: usize,
+    pub prior_cursor: usize,
+    pub result_cursor: usize,
+}
+
+/// 唯一后台几何任务只认领启动时的作者版本和实际来源。
+pub struct MeshGeometryWork {
+    pub source: PathBuf,
+    pub before: Arc<AnimationDocument>,
+    pub node: usize,
+    pub target: MeshGeometryWorkTarget,
+}
+
+/// 来源冲突时允许修改作者历史，但不能凭它认领任何画面实体。
+pub enum MeshGeometryWorkTarget {
+    Surface {
+        displayed_before: Arc<AnimationDocument>,
+        target: MeshGeometryTarget,
+        session: Arc<()>,
+        project: super::host::AnimationProjectIdentity,
+        cursor: usize,
+    },
+    ConflictedHistory {
+        session: Arc<()>,
+        project: super::host::AnimationProjectIdentity,
+        tab: u64,
+        cursor: usize,
+        forward: bool,
+        target: Arc<AnimationDocument>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct MeshGeometryTarget {
+    pub tab: u64,
+    pub entity: Entity,
+    pub root: Entity,
+    pub generation: u64,
+}
+
+/// 结构历史属于同一文档；来源用于只对权重事务延续问题帧身份。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureOrigin { General, Weights }
 
 /// 历史只保存被编辑的关键帧，避免每次修改都保留整个动作文件。
 #[derive(Clone)]
@@ -47,7 +103,7 @@ pub enum Edit {
     ImportClips { position: usize, clips: Arc<[Clip]> },
     MaterialSlot(super::data::MaterialChange),
     /// 结构操作与同文件内的动画和材质共用历史；大文件版本只在后台生成。
-    Structure { before: Arc<AnimationDocument>, after: Arc<AnimationDocument> },
+    Structure { before: Arc<AnimationDocument>, after: Arc<AnimationDocument>, origin: StructureOrigin },
     /// 共用网格事务只改变指定节点的图元，撤销/重做仍沿用完整文档历史。
     MeshGeometry { before: Arc<AnimationDocument>, after: Arc<AnimationDocument>, node: usize },
     RenameClip {
@@ -110,7 +166,7 @@ impl Edit {
     ) -> Result<Option<usize>, String> {
         match self {
             Self::MaterialSlot(edit) => doc.apply_material(edit, forward).map(|_| None),
-            Self::Structure { before, after } | Self::MeshGeometry { before, after, .. } => {
+            Self::Structure { before, after, .. } | Self::MeshGeometry { before, after, .. } => {
                 let snapshot = if forward { after } else { before };
                 let mut next = (**snapshot).clone();
                 next.follow_structure_disk(doc);
@@ -275,6 +331,16 @@ impl Edit {
 
 pub struct Session {
     pub document: Arc<AnimationDocument>,
+    /// 同路径关闭重开是新会话，迟到的作者历史不能认领新会话。
+    pub identity: Arc<()>,
+    // 文件回执分帧退休时只消费旧会话，不能认领同路径后来建立的身份。
+    inserted: u64,
+    /// 真实显示网格已被外部改写；草稿历史可继续，画面须另行取得完整来源证明。
+    pub mesh_visual_conflict: bool,
+    /// 文件或实例换代期间完成的确认编辑；重新比较真实来源前不得发布画面。
+    pub mesh_visual_revalidation: Option<MeshGeometryRevalidation>,
+    /// 仅单图元完成重验时保留原根；未证明完整根前不能自动用草稿整根覆盖它。
+    pub mesh_local_recovery: bool,
     /// 时间轴是文件工作区的可收起面板，不影响同一源文件的草稿和其他编辑能力。
     pub timeline_open: bool,
     pub metadata: Metadata,
@@ -289,7 +355,6 @@ pub struct Session {
     pub source_changed: bool,
     /// 模型代变化先复验磁盘字节，只有确认不同才让脏会话持续显示冲突。
     pub external_change_confirmed: bool,
-    pub last_used: u64,
     pub window_start: f32,
     pub window_span: f32,
     /// 当前视口实际可显示的通道行数，供翻页与按钮状态共用。
@@ -321,6 +386,20 @@ impl Session {
     pub fn structure_action(&self, action: &PendingAction) -> bool {
         matches!(self.action_edit(action), Some(Edit::Structure { .. } | Edit::MeshGeometry { .. }))
             || matches!(action, PendingAction::Save) && self.document.has_structure_draft() && self.dirty()
+    }
+
+    pub fn mesh_geometry_node(&self, action: &PendingAction) -> Option<usize> {
+        match self.action_edit(action)? { Edit::MeshGeometry { node, .. } => Some(*node), _ => None }
+    }
+
+    /// 冲突期间仅允许对已有网格历史做撤销或重做，不授权新的几何写入。
+    pub fn conflicted_mesh_history(&self, action: &PendingAction) -> bool {
+        self.mesh_visual_needs_proof() && matches!(action, PendingAction::Undo | PendingAction::Redo)
+            && self.mesh_geometry_node(action).is_some()
+    }
+
+    pub fn mesh_visual_needs_proof(&self) -> bool {
+        self.mesh_visual_conflict || self.mesh_visual_revalidation.is_some()
     }
 
     pub fn tree_len(&self) -> usize {
@@ -437,6 +516,11 @@ impl Session {
         let channel = selected_node.and_then(|node| metadata.channels_by_node.first()?.get(&node)?.first().copied());
         Self {
             document: Arc::new(document),
+            identity: Arc::new(()),
+            inserted: 0,
+            mesh_visual_conflict: false,
+            mesh_visual_revalidation: None,
+            mesh_local_recovery: false,
             timeline_open: false,
             metadata,
             clip: 0,
@@ -449,7 +533,6 @@ impl Session {
             saved_cursor: Some(0),
             source_changed: false,
             external_change_confirmed: false,
-            last_used: 0,
             window_start: 0.0,
             window_span,
             page_size: CHANNEL_SLOTS,
@@ -541,7 +624,8 @@ pub struct PendingModelAction {
 }
 
 pub enum TaskResult {
-    ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, result: Box<TaskResult> },
+    ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
+        pose: Option<super::preview::WeightPoseTicket>, result: Box<TaskResult> },
     /// 另存副本保留当前文档的保存游标、历史和磁盘基线。
     Exported(Result<SelectionOutput, String>),
     Copied(Result<Arc<super::types::Clipboard>, String>),
@@ -568,6 +652,37 @@ pub enum TaskResult {
         origin: Option<super::host::GlbSaveOrigin>,
     },
 }
+
+/// 保存回执和分帧盘点都只认可同一份会话、文档及历史游标。
+#[derive(Clone, Debug)]
+pub struct AnimationDocumentVersion {
+    identity: std::sync::Weak<()>,
+    pub document: std::sync::Weak<AnimationDocument>,
+    pub cursor: usize,
+}
+
+impl AnimationDocumentVersion {
+    pub fn capture(session: &Session) -> Self {
+        Self {
+            identity: Arc::downgrade(&session.identity),
+            document: Arc::downgrade(&session.document),
+            cursor: session.cursor,
+        }
+    }
+
+    pub fn matches(&self, session: &Session) -> bool {
+        std::ptr::eq(self.identity.as_ptr(), Arc::as_ptr(&session.identity))
+            && std::ptr::eq(self.document.as_ptr(), Arc::as_ptr(&session.document))
+            && self.cursor == session.cursor
+    }
+}
+
+impl PartialEq for AnimationDocumentVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity.ptr_eq(&other.identity) && self.document.ptr_eq(&other.document) && self.cursor == other.cursor
+    }
+}
+impl Eq for AnimationDocumentVersion {}
 
 /// 与工程关闭回执分开认领，连续两次保存同一文件各有独立发布身份。
 pub struct GlbPublication {
@@ -630,10 +745,183 @@ pub struct WeightFrame {
     pub time: f32,
 }
 
+/// 有序键支持分帧检查，所有可写借用经过同一入口。
+#[derive(Default)]
+pub struct AnimationSessions {
+    entries: BTreeMap<PathBuf, Session>,
+    // &mut 借用独占整张表。换键前结算上一键，读索引时叠加最后一键的即时状态。
+    borrowed: Option<PathBuf>,
+    drafts: BTreeMap<PathBuf, IndexedDraft>,
+    revision: u64,
+    inserted: u64,
+    cache_after: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnimationDraftRevision {
+    settled: u64,
+    pending: Option<(PathBuf, Option<IndexedDraft>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IndexedDraft {
+    version: AnimationDocumentVersion,
+    pose: bool,
+}
+
+impl IndexedDraft {
+    fn capture(session: &Session) -> Self {
+        Self { version: AnimationDocumentVersion::capture(session), pose: session.pose.is_some() }
+    }
+}
+
+/// 会话表被替换时也不能让新的来源继承旧文件回执或关闭盘点的代次。
+fn next_animation_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static VERSION: AtomicU64 = AtomicU64::new(1);
+    VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+impl std::ops::Deref for AnimationSessions {
+    type Target = BTreeMap<PathBuf, Session>;
+
+    fn deref(&self) -> &Self::Target { &self.entries }
+}
+
+impl AnimationSessions {
+    fn changed_draft(&self, path: &Path) -> Option<Option<&Session>> {
+        let current = self.entries.get(path).filter(|session| session.dirty());
+        match (self.drafts.get(path), current) {
+            (None, None) => None,
+            (Some(draft), Some(session)) if draft.version.matches(session) && draft.pose == session.pose.is_some() => None,
+            _ => Some(current),
+        }
+    }
+
+    fn reclassify(&mut self, path: &Path) {
+        match self.changed_draft(path) {
+            Some(Some(session)) => {
+                let draft = IndexedDraft::capture(session);
+                self.drafts.insert(path.to_owned(), draft);
+            }
+            Some(None) => { self.drafts.remove(path); }
+            None => return,
+        }
+        self.revision = next_animation_revision();
+    }
+
+    fn settle(&mut self) {
+        if let Some(path) = self.borrowed.take() { self.reclassify(&path); }
+    }
+
+    pub fn get_mut(&mut self, path: &Path) -> Option<&mut Session> {
+        if self.borrowed.as_deref() != Some(path) {
+            self.settle();
+            self.borrowed = Some(path.to_owned());
+        }
+        self.entries.get_mut(path)
+    }
+
+    pub fn insert(&mut self, path: PathBuf, mut session: Session) -> Option<Session> {
+        self.settle();
+        self.inserted = next_animation_revision();
+        session.inserted = self.inserted;
+        let previous = self.entries.insert(path.clone(), session);
+        self.reclassify(&path);
+        previous
+    }
+
+    pub fn remove(&mut self, path: &Path) -> Option<Session> {
+        self.settle();
+        let previous = self.entries.remove(path);
+        self.reclassify(path);
+        previous
+    }
+
+    pub fn insertion_generation(&self) -> u64 { self.inserted }
+
+    pub fn file_source_reopened(&self, path: &Path, generation: u64) -> bool {
+        self.entries.get(path).is_some_and(|session| session.inserted > generation)
+    }
+
+    pub fn retire_file_source(&mut self, path: &Path, generation: u64) -> Option<Session> {
+        if self.entries.get(path).is_some_and(|session| !session.dirty() && session.inserted <= generation) {
+            self.remove(path)
+        } else {
+            None
+        }
+    }
+
+    fn pending_draft(&self) -> Option<(&Path, Option<&Session>)> {
+        let path = self.borrowed.as_deref()?;
+        self.changed_draft(path).map(|session| (path, session))
+    }
+
+    /// 编辑同一脏来源也会撤销关闭盘点的信用。播放、选择与滚动不更改文档版本。
+    pub fn draft_revision(&self) -> AnimationDraftRevision {
+        AnimationDraftRevision {
+            settled: self.revision,
+            pending: self.pending_draft().map(|(path, session)| (path.to_owned(), session.map(IndexedDraft::capture))),
+        }
+    }
+
+    pub fn draft_count(&self) -> usize {
+        let indexed = self.drafts.len();
+        match self.pending_draft() {
+            Some((_, None)) => indexed - 1,
+            Some((path, Some(_))) if !self.drafts.contains_key(path) => indexed + 1,
+            _ => indexed,
+        }
+    }
+
+    pub fn next_draft(&self, after: Option<&Path>) -> Option<(&Path, bool)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let pending = self.pending_draft();
+        let indexed = self.drafts.range::<Path, _>((after.map_or(Unbounded, Excluded), Unbounded))
+            .find(|(path, _)| pending.is_none_or(|(edited, _)| path.as_path() != edited))
+            .map(|(path, draft)| (path.as_path(), draft.pose));
+        let pending = pending.and_then(|(path, session)|
+            (after.is_none_or(|after| after < path)).then_some((path, session?.pose.is_some())));
+        match (indexed, pending) {
+            (Some(indexed), Some(pending)) => Some(if indexed.0 < pending.0 { indexed } else { pending }),
+            (indexed, pending) => indexed.or(pending),
+        }
+    }
+}
+
+
+/// 关闭或文件预检从下一个路径继续。已扫描前段新增草稿时重新核对整次意图。
+#[derive(Default)]
+pub struct AnimationDraftScan {
+    revision: Option<AnimationDraftRevision>,
+    after: Option<PathBuf>,
+}
+
+impl AnimationDraftScan {
+    /// Some(true) 为命中，Some(false) 为当前草稿集合完整无命中，None 继续下一帧。
+    pub fn matches(&mut self, sessions: &AnimationSessions, mut matches: impl FnMut(&Path) -> bool) -> Option<bool> {
+        let revision = sessions.draft_revision();
+        if self.revision.as_ref() != Some(&revision) {
+            self.revision = Some(revision);
+            self.after = None;
+        }
+        for _ in 0..16 {
+            let Some((path, _)) = sessions.next_draft(self.after.as_deref()) else { return Some(false); };
+            if matches(path) { return Some(true); }
+            self.after = Some(path.to_owned());
+        }
+        None
+    }
+}
+
+
 #[derive(Resource)]
 pub struct AnimationEditorState {
     /// 原保存结果按源路径冻结，工程收尾不能借当前可见状态栏推断隐藏源的成功。
     pub project_save_receipt: Option<(PathBuf, Result<(), String>)>,
+    /// 单槽保存只冻结轻量来源；成功后才发布已核验的精确前后文档身份。
+    pub pending_saved_document: Option<AnimationDocumentVersion>,
+    pub saved_document_transition: Option<(std::sync::Weak<AnimationDocument>, std::sync::Weak<AnimationDocument>)>,
     /// 单个后台写入槽发布的磁盘变更，由宿主恰好消费一次。
     pub glb_publication: Option<GlbPublication>,
     pub glb_publication_sequence: u64,
@@ -641,14 +929,18 @@ pub struct AnimationEditorState {
     pub structure_feedback: Option<String>,
     /// 等待表面投影认领的几何历史；前后身份不能由同路径文件替代。
     pub mesh_geometry_transition: Option<MeshGeometryTransition>,
+    /// 与 work 单槽同生共死，确认、撤销和重做分别冻结自己的实例身份。
+    pub mesh_geometry_work: Option<MeshGeometryWork>,
     /// 仅限当前内容修订的另存覆盖确认，含作者实际看到的目标磁盘摘要。
     pub export_overwrite: Option<(std::sync::Weak<AnimationDocument>, PathBuf, String)>,
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
     pub composition_ticket: Option<Arc<()>>,
     pub selection_written: bool,
     pub active: Option<PathBuf>,
-    pub sessions: HashMap<PathBuf, Session>,
+    pub sessions: AnimationSessions,
     pub work: Option<Work>,
+    /// 移动回执先于动画读取回执时，仍占用原任务槽，读取结果完成后才后台退休。
+    pub moved_during_read: bool,
     pub retired: Option<Retired>,
     pub pending: Option<PendingAction>,
     pub pending_model: Option<PendingModelAction>,
@@ -691,16 +983,20 @@ impl Default for AnimationEditorState {
     fn default() -> Self {
         Self {
             project_save_receipt: None,
+            pending_saved_document: None,
+            saved_document_transition: None,
             glb_publication: None,
             glb_publication_sequence: 0,
             structure_feedback: None,
             mesh_geometry_transition: None,
+            mesh_geometry_work: None,
             export_overwrite: None,
             composition_ticket: None,
             selection_written: false,
             active: None,
-            sessions: HashMap::new(),
+            sessions: AnimationSessions::default(),
             work: None,
+            moved_during_read: false,
             retired: None,
             pending: None,
             pending_model: None,
@@ -749,7 +1045,7 @@ impl AnimationEditorState {
         if self.busy() || self.drag.is_some() || self.timeline_held || self.pose_mouse_owned {
             return Some("动画保存、编辑或手势尚未完成");
         }
-        self.sessions.values().any(|session| session.dirty())
+        self.sessions.next_draft(None).is_some()
             .then_some("存在未保存的动画草稿或姿态，请先使用原动画保存或取消操作收口")
     }
 
@@ -814,17 +1110,58 @@ impl AnimationEditorState {
         self.current()?.model_path.as_deref()
     }
 
-    /// 直接打开和角色动作共用同一缓存上限；取出的旧会话仍由后台释放。
-    pub fn make_room_for_session(&mut self, path: &Path) -> Result<Option<Session>, &'static str> {
-        if self.sessions.len() < 32 || self.sessions.contains_key(path) {
-            return Ok(None);
+    /// 实际文件回执只失效已确认删除的源，以及事务启动前存在的会话。
+    pub fn file_sources_removed(&mut self, generation: u64, removed: impl Fn(&Path) -> bool) {
+        if self.work.as_ref().is_some_and(|work| removed(&work.path)) {
+            self.moved_during_read = true;
         }
-        let oldest = self.sessions.iter()
-            .filter(|(_, session)| !session.dirty())
-            .min_by_key(|(_, session)| session.last_used)
-            .map(|(path, _)| path.clone())
-            .ok_or("已有32份未保存动画草稿，请先保存其中一份再打开其他动画")?;
-        Ok(self.sessions.remove(&oldest))
+        let removed_session = |path: &Path| removed(path) && !self.sessions.file_source_reopened(path, generation);
+        let stop_rig = self.rig_preview.as_ref().is_some_and(|request| removed_session(&request.source));
+        let active = self.active.clone().filter(|path| removed_session(path));
+        if stop_rig { self.stop_rig_preview(); }
+        if let Some(active) = active {
+            if let Some(session) = self.sessions.get_mut(&active) {
+                session.source_changed = true;
+                session.external_change_confirmed = true;
+            }
+            self.failed = Some(active);
+            self.playing = false;
+            self.status = "源 GLB 文件已移动或删除，请重新打开模型".into();
+            self.changed();
+        }
+    }
+
+    /// 缓存目标只回收确实关闭的干净来源。仍打开的历史与已确认草稿可以超过目标。
+    pub fn take_closed_cached_session(&mut self, media: &super::media::AssetPreviewWorkspace,
+        asset_root: &Path) -> Option<Session> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        const CACHE_TARGET: usize = 32;
+        if self.sessions.len() <= CACHE_TARGET { return None; }
+        let after = self.sessions.cache_after.as_deref().map_or(Unbounded, Excluded);
+        let mut batch = self.sessions.range::<Path, _>((after, Unbounded)).take(8);
+        let mut next = None;
+        let mut retire = false;
+        for (path, session) in &mut batch {
+            next = Some(path);
+            if session.dirty() { continue; }
+            let open = path.strip_prefix(asset_root).ok().is_some_and(|relative|
+                media.tabs().any(|tab| Path::new(&tab.path) == relative));
+            if !open && self.source() != Some(path.as_path())
+                && self.active.as_ref() != Some(path)
+                && self.directory_pick.as_ref().is_none_or(|request| request.source != *path)
+            {
+                retire = true;
+                break;
+            }
+        }
+        // 只记路径，不持有草稿正文。路径移除或重开后由下一次实时视图重新判断。
+        let next = next.cloned();
+        self.sessions.cache_after.clone_from(&next);
+        if retire {
+            self.sessions.remove(next.as_deref()?)
+        } else {
+            None
+        }
     }
 
     pub fn reset_rig_playback(&mut self) {
@@ -868,6 +1205,17 @@ impl AnimationEditorState {
 
     pub fn matches_weight_frame(&self, frame: WeightFrame) -> bool {
         !self.playing && self.weight_frame(self.position()) == Some(frame)
+    }
+
+    /// 仅用于已确认的权重事务交接：来源和片段不变时，允许静置意图跟随新绑定请求。
+    /// 调用方仍须核验事务、磁盘来源和新容器；这个方法不证明新姿态已经显示。
+    pub fn rebind_weight_frame(&self, frame: WeightFrame) -> Option<WeightFrame> {
+        let session = self.current()?;
+        if self.playing || self.source_revision != frame.source_revision
+            || session.source_changed || session.document.clips.get(session.clip)?.source_index != frame.clip
+            || session.pose.is_some() && session.position != frame.time
+        { return None; }
+        Some(WeightFrame { binding_request: self.model_binding_revision, ..frame })
     }
 
     pub fn weight_rest_active(&self) -> bool {
@@ -925,6 +1273,20 @@ impl AnimationEditorState {
             .get(&root.join(path))
             .is_some_and(Session::dirty)
     }
+    /// 已确认几何任务仍在入历史时保护标签；不提前更改保存游标或伪造 dirty。
+    pub fn has_pending_geometry(&self, root: &Path, path: &str) -> bool {
+        let source = root.join(path);
+        self.mesh_geometry_work.as_ref().is_some_and(|work| work.source == source)
+            || self.mesh_geometry_transition.as_ref().is_some_and(|transition| transition.source == source)
+            || self.pending.as_ref().is_some_and(|action| self.source() == Some(source.as_path())
+                && self.sessions.get(&source).is_some_and(|session| session.mesh_geometry_node(action).is_some()))
+            || self.pending_model.as_ref().is_some_and(|request| request.source == source
+                && self.sessions.get(&source).is_some_and(|session| match request.action {
+                    ModelDocumentAction::Undo => session.mesh_geometry_node(&PendingAction::Undo).is_some(),
+                    ModelDocumentAction::Redo => session.mesh_geometry_node(&PendingAction::Redo).is_some(),
+                    ModelDocumentAction::Save => false,
+                }))
+    }
     pub fn busy(&self) -> bool {
         self.work.is_some() || self.retired.is_some() || self.pending.is_some() || self.pending_model.is_some()
     }
@@ -958,18 +1320,30 @@ impl AnimationEditorState {
 
     /// 明确记录并验证单节点几何事务，供完整模型保持原实体时换代表面。
     pub fn queue_mesh_geometry_edit(
-        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, target: MeshGeometryTarget,
+        project: &super::host::AnimationProjectIdentity,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
     ) -> Result<(), String> {
         if self.mesh_geometry_transition.is_some() {
             return Err("正在更新上一次网格操作的画面，请稍候".into());
         }
-        self.queue_structure_edit_checked(source, Some(expected), None, Some(node), edit)
+        if self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != target.generation) {
+            return Err("模型实例尚未与网格目标同步，请稍候".into());
+        }
+        if !source.starts_with(&project.asset_root) { return Err("网格目标不属于当前工程".into()); }
+        let session = self.sessions.get(source).ok_or("GLB 文档尚未加载")?;
+        let (session_identity, cursor) = (session.identity.clone(), session.cursor);
+        self.queue_structure_edit_checked(source, Some(expected), None, Some(node), edit)?;
+        self.mesh_geometry_work = Some(MeshGeometryWork { source: source.to_owned(), before: expected.clone(),
+            node, target: MeshGeometryWorkTarget::Surface { displayed_before: expected.clone(), target,
+                session: session_identity, project: project.clone(), cursor } });
+        Ok(())
     }
 
     /// 作者网格使用同一文件历史和节点投影，几何与半毫米配方必须同时更新。
     pub fn queue_author_mesh_edit(
-        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, id: String,
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize, target: MeshGeometryTarget, id: String,
+        project: &super::host::AnimationProjectIdentity,
         before: feathrise_scene_content::ScenePlacementAssetTarget,
         after: feathrise_scene_content::ScenePlacementAssetTarget,
         validate_source: impl FnOnce() -> Result<(), String> + Send + 'static,
@@ -977,10 +1351,20 @@ impl AnimationEditorState {
         if self.mesh_geometry_transition.is_some() {
             return Err("正在更新上一次网格操作的画面，请稍候".into());
         }
-        self.queue_document_edit_checked(source, Some(expected), None, Some(node), move |document| {
+        if self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != target.generation) {
+            return Err("模型实例尚未与网格目标同步，请稍候".into());
+        }
+        if !source.starts_with(&project.asset_root) { return Err("网格目标不属于当前工程".into()); }
+        let session = self.sessions.get(source).ok_or("GLB 文档尚未加载")?;
+        let (session_identity, cursor) = (session.identity.clone(), session.cursor);
+        self.queue_document_edit_checked(source, Some(expected), None, Some(node), StructureOrigin::General, None, move |document| {
             validate_source()?;
             document.edit_author_mesh_if_changed(node, &id, &before, &after)
-        })
+        })?;
+        self.mesh_geometry_work = Some(MeshGeometryWork { source: source.to_owned(), before: expected.clone(),
+            node, target: MeshGeometryWorkTarget::Surface { displayed_before: expected.clone(), target,
+                session: session_identity, project: project.clone(), cursor } });
+        Ok(())
     }
 
     /// 权重使用可见模型的源文档，而不是同屏可能不同文件的动作源。
@@ -994,6 +1378,16 @@ impl AnimationEditorState {
         self.queue_structure_edit_checked(source, Some(expected), Some(owner), None, move |structure| { edit(structure)?; Ok(true) })
     }
 
+    /// 权重和其他结构编辑共用原单槽与历史，来源标记只用于安全识别自己的撤销重做。
+    pub fn queue_model_weight_edit_from(
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
+        pose: Option<super::preview::WeightPoseTicket>,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_document_edit_checked(source, Some(expected), Some(owner), None, StructureOrigin::Weights, pose,
+            move |before| before.edit_structure_if_changed(|structure| { edit(structure)?; Ok(true) }))
+    }
+
     pub fn queue_model_document_action(
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
         action: ModelDocumentAction,
@@ -1002,7 +1396,12 @@ impl AnimationEditorState {
             || self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != owner.generation)
         { return Err("模型文档尚未就绪，请等待当前操作完成".into()); }
         let session = self.sessions.get(source).ok_or("模型文档尚未加载")?;
-        if !Arc::ptr_eq(&session.document, expected) || session.source_changed
+        let conflict_history = match action {
+            ModelDocumentAction::Undo => session.conflicted_mesh_history(&PendingAction::Undo),
+            ModelDocumentAction::Redo => session.conflicted_mesh_history(&PendingAction::Redo),
+            ModelDocumentAction::Save => false,
+        };
+        if !Arc::ptr_eq(&session.document, expected) || session.source_changed && !conflict_history
             || session.document.read_only || session.pose.is_some()
         { return Err("模型文档已变化或存在临时姿势，请先处理后重试".into()); }
         let allowed = match action {
@@ -1023,7 +1422,7 @@ impl AnimationEditorState {
         geometry_node: Option<usize>,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_document_edit_checked(source, expected, owner, geometry_node, move |before| {
+        self.queue_document_edit_checked(source, expected, owner, geometry_node, StructureOrigin::General, None, move |before| {
             if let Some(node) = geometry_node { before.edit_mesh_structure_if_changed(node, edit) }
             else { before.edit_structure_if_changed(edit) }
         })
@@ -1035,11 +1434,16 @@ impl AnimationEditorState {
         expected: Option<&Arc<AnimationDocument>>,
         owner: Option<ModelEditOwner>,
         geometry_node: Option<usize>,
+        origin: StructureOrigin,
+        pose: Option<super::preview::WeightPoseTicket>,
         edit: impl FnOnce(&AnimationDocument) -> Result<Option<AnimationDocument>, String> + Send + 'static,
     ) -> Result<(), String> {
         let current_source = if let Some(owner) = owner {
             self.active.as_deref() == Some(source)
                 && self.model_generation.as_ref().is_some_and(|(path, generation)| path == source && *generation == owner.generation)
+        } else if geometry_node.is_some() {
+            // 网格属于当前模型；外部动作预览可能同时把 author_path 指向另一文件。
+            self.active.as_deref() == Some(source)
         } else {
             self.author_path() == Some(source)
         };
@@ -1050,7 +1454,7 @@ impl AnimationEditorState {
         if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &session.document)) {
             return Err("GLB 草稿已变化，请重新读取当前模型".into());
         }
-        if session.document.read_only || session.source_changed || session.pose.is_some() {
+        if session.document.read_only || session.source_changed || session.mesh_visual_revalidation.is_some() || session.pose.is_some() {
             return Err("请先处理当前只读状态、外部文件更新或临时姿势".into());
         }
         let before = session.document.clone();
@@ -1069,14 +1473,14 @@ impl AnimationEditorState {
                             if let Err(error) = verified {
                                 let result = TaskResult::StructureRejected(error);
                                 return if let Some(owner) = owner {
-                                    TaskResult::ModelEdit { owner, expected, result: Box::new(result) }
+                                    TaskResult::ModelEdit { owner, expected, origin, pose, result: Box::new(result) }
                                 } else { result };
                             }
                         }
                         let after = Arc::new(document);
                         let history = if let Some(node) = geometry_node {
                             Edit::MeshGeometry { before, after: after.clone(), node }
-                        } else { Edit::Structure { before, after: after.clone() } };
+                        } else { Edit::Structure { before, after: after.clone(), origin } };
                         TaskResult::Edit {
                             document: Ok(((*after).clone(), Some(Metadata::new(&after)))),
                             action: PendingAction::Edit(history),
@@ -1087,7 +1491,7 @@ impl AnimationEditorState {
                     Err(error) => TaskResult::StructureRejected(error),
                 };
                 if let Some(owner) = owner {
-                    TaskResult::ModelEdit { owner, expected, result: Box::new(result) }
+                    TaskResult::ModelEdit { owner, expected, origin, pose, result: Box::new(result) }
                 } else {
                     result
                 }
@@ -1158,7 +1562,11 @@ impl AnimationEditorState {
         };
         view.visible &= !session.document.clips.is_empty() || self.editing_animation();
         view.editable = self.editable();
-        if session.source_changed {
+        if session.mesh_visual_conflict {
+            view.status = "原网格已被外部修改；作者历史保留，画面等待重新核验".to_owned();
+        } else if session.mesh_visual_revalidation.is_some() {
+            view.status = "正在重新核对文件与原网格；已确认的草稿和历史已保留".to_owned();
+        } else if session.source_changed {
             view.status = "源文件已更新；当前草稿保留，保存或撤销修改后可重新载入".to_owned();
         }
         if let Some(warning) = session.document.warnings.first() {
@@ -1265,6 +1673,10 @@ impl BindingState {
     pub fn node(&self, bank: usize, node: usize) -> Option<Entity> {
         self.banks[bank].nodes.get(&node).copied()
     }
+    pub fn model_node(&self, bank: usize, node: usize) -> Option<Entity> {
+        if self.embedded() { self.node(bank, node) }
+        else { self.banks[bank].model_nodes.get(&node).copied() }
+    }
     pub fn publish(&mut self, commands: &mut Commands, bank: usize) {
         if !self.ready() {
             return;
@@ -1279,5 +1691,35 @@ impl BindingState {
             }
         }
         self.active = true;
+    }
+}
+
+#[cfg(test)]
+mod session_cache_tests {
+    use super::*;
+    use crate::data::tests::test_document;
+
+    #[test]
+    fn dirty_revision_rechecks_the_same_cursor_and_ignores_playback() {
+        let path = PathBuf::from("assets/author.glb");
+        let mut sessions = AnimationSessions::default();
+        let mut session = Session::new(test_document());
+        session.cursor = 1;
+        sessions.insert(path.clone(), session);
+        let confirmed = sessions.draft_revision();
+        {
+            let session = sessions.get_mut(&path).unwrap();
+            session.cursor = 0; // 撤销到保存游标后立即确认另一笔，期间没有系统读取过这份草稿。
+            assert!(!session.dirty());
+            session.document = Arc::new(test_document());
+            session.cursor = 1;
+        }
+        let updated = sessions.draft_revision();
+        assert_ne!(confirmed, updated);
+        assert_eq!(sessions.draft_count(), 1);
+        for frame in 1..4 {
+            sessions.get_mut(&path).unwrap().position = frame as f32;
+            assert_eq!(sessions.draft_revision(), updated);
+        }
     }
 }

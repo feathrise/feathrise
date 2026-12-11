@@ -37,6 +37,7 @@ pub(crate) struct ViewportPointer<'w, 's> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ViewportPointerFrame {
+    pub(crate) camera_entity: Entity,
     pub(crate) camera: MoveCamera,
     pub(crate) transform: GlobalTransform,
     pub(crate) cursor: Option<Vec2>,
@@ -66,6 +67,7 @@ impl ViewportPointer<'_, '_> {
         if owner.0 != host { return None; }
         let transform = if current { GlobalTransform::from(*local) } else { *global };
         Some(ViewportPointerFrame {
+            camera_entity: camera,
             camera: MoveCamera::from_projection(projection, &transform, node.size(), node.inverse_scale_factor())?,
             transform,
             cursor: cursor.normalized.filter(|position| position.is_finite()),

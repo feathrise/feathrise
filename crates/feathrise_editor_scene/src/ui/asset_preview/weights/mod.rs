@@ -6,10 +6,15 @@ mod input;
 pub(crate) mod panel;
 mod posed;
 mod preview;
+#[cfg(test)]
+mod render_pose_probe;
+#[cfg(test)]
+mod render_morph_probe;
 #[cfg(feature = "validation")]
 mod problem_validation;
 pub(crate) mod project_close;
 mod resources;
+mod restore;
 mod scene_source;
 mod skeleton;
 mod systems;
@@ -20,11 +25,33 @@ pub(crate) use fields::parameter_toolbar;
 pub(in crate::ui) use commands::{RequestWeightCommand, WeightCommandStatus, WeightCommands};
 pub(crate) use resources::TreePick;
 pub(crate) use resources::WeightEditor;
+pub(crate) use resources::SceneWeightGate;
 #[cfg(feature = "validation")]
 pub(super) use validation::install as install_validation;
+#[cfg(feature = "validation")]
+pub(crate) use validation::PoseTarget;
 
 use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
+
+/// 联合保存与仅全局保存共用同一门，避免后者抢先消费尚未入场景历史的权重笔画。
+pub(crate) fn scene_save_blocked(editor: &mut crate::resources::SceneEditorState,
+    session: &crate::authoring::EditorAuthoringSession, weights: Option<&WeightEditor>) -> bool {
+    if !editor.save_requested { return false; }
+    let Some(scene) = session.draft.as_ref().map(|draft| &draft.scene_id) else { return false; };
+    match weights.map(|weights| weights.scene_gate(scene)).unwrap_or(SceneWeightGate::Ready) {
+        SceneWeightGate::Ready => false,
+        SceneWeightGate::Pending => {
+            editor.status = "等待场景权重笔画完整进入历史后继续保存".into();
+            true // 保留请求，权重成功入栈后自动走原保存流程。
+        }
+        SceneWeightGate::Failed => {
+            editor.save_requested = false;
+            editor.cancel_close_with_error("场景权重提交失败，未保存草稿仍保留；请处理冲突后重试保存");
+            true // 已确定失败时明确结束请求，不能一直等待或保存旧版本。
+        }
+    }
+}
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<WeightEditor>()
@@ -55,8 +82,13 @@ pub(super) fn install(app: &mut App) {
                 .run_if(resource_exists::<Messages<feathrise_editor_ui::NumericInputCommitted>>)
                 .in_set(SceneEditorSystemSet::Input))
         .add_systems(Update,
-            (systems::poll.after(super::loading::poll_asset_preview_loading), fields::setup, input::setup_overlay)
+            (fields::setup, input::setup_overlay)
                 .in_set(SceneEditorSystemSet::Tasks))
+        // 权重回执必须等本帧姿态与显隐传播结束后再复核，随后同帧刷新预览。
+        .add_systems(PostUpdate, systems::poll
+            .after(bevy::transform::TransformSystems::Propagate)
+            .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+            .before(preview::update))
         .add_systems(Update,
             systems::sync_sidebar.before(crate::ui::sidebars::sync_editor_sidebar_presentation)
                 .in_set(SceneEditorSystemSet::Presentation))

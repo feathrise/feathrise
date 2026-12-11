@@ -19,8 +19,7 @@ fn settle(app: &mut App) {
     }
 }
 
-#[test]
-fn consecutive_glb_saves_publish_distinct_sequences() {
+fn real_save_fixture() -> (TemporaryDirectory, App, std::path::PathBuf, AnimationProjectIdentity) {
     let folder = TemporaryDirectory::new();
     let root = folder.0.canonicalize().unwrap();
     let path = root.join("model.glb");
@@ -41,19 +40,61 @@ fn consecutive_glb_saves_publish_distinct_sequences() {
         state.active = Some(path.clone());
         state.sessions.insert(path.clone(), Session::new(document));
     }
+    (folder, app, path, project)
+}
+
+#[test]
+fn consecutive_glb_saves_publish_distinct_sequences() {
+    let (_folder, mut app, path, project) = real_save_fixture();
     for (index, name) in ["第一次", "第二次"].into_iter().enumerate() {
-        {
+        let before = {
             let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
             Arc::make_mut(&mut state.sessions.get_mut(&path).unwrap().document).clips[0].name = name.into();
+            let before = state.sessions[&path].document.clone();
             drive::launch_save(&mut state, &path, Some(&project)).unwrap();
-        }
+            before
+        };
         settle(&mut app);
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let published = state.glb_publication.take().expect("每次真实写入都应发布");
         assert_eq!(published.sequence, index as u64 + 1);
         assert_eq!(published.origin, project.origin(&path).unwrap());
         assert!(state.project_save_receipt.as_ref().unwrap().1.is_ok());
+        let (old, new) = state.saved_document_transition.as_ref().expect("真实保存应公开精确文档交接");
+        assert!(std::ptr::eq(old.as_ptr(), Arc::as_ptr(&before)));
+        assert!(std::ptr::eq(new.as_ptr(), Arc::as_ptr(&state.sessions[&path].document)));
         assert_eq!(AnimationDocument::load(&path).unwrap().clips[0].name, name);
+    }
+}
+
+#[test]
+fn completed_disk_save_cannot_clear_a_new_edit_or_reopened_session() {
+    for reopen in [false, true] {
+        let (_folder, mut app, path, project) = real_save_fixture();
+        let newer = {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let session = state.sessions.get_mut(&path).unwrap();
+            Arc::make_mut(&mut session.document).clips[0].name = "已提交磁盘".into();
+            session.saved_cursor = None;
+            drive::launch_save(&mut state, &path, Some(&project)).unwrap();
+            if reopen {
+                let mut replacement = Session::new((*state.sessions[&path].document).clone());
+                replacement.document = state.sessions[&path].document.clone(); // 相同文档指针也属于不同会话。
+                replacement.saved_cursor = None;
+                state.sessions.insert(path.clone(), replacement);
+            } else {
+                let session = state.sessions.get_mut(&path).unwrap();
+                Arc::make_mut(&mut session.document).clips[0].name = "新确认草稿".into();
+            }
+            state.sessions[&path].document.clone()
+        };
+        settle(&mut app);
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(state.glb_publication.is_some());
+        assert!(Arc::ptr_eq(&state.sessions[&path].document, &newer));
+        assert!(state.sessions[&path].dirty());
+        assert!(state.project_save_receipt.as_ref().unwrap().1.is_err());
+        assert_eq!(AnimationDocument::load(&path).unwrap().clips[0].name, "已提交磁盘");
     }
 }
 

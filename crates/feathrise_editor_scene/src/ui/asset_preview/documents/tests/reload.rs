@@ -94,7 +94,7 @@ fn queued_file_rename_rejects_native_input_and_clean_tab_saves_at_receipt_destin
         let mut documents = app.world_mut().resource_mut::<DocumentState>();
         let mut workspace = VegetationPresetEditorState::default();
         documents.expand("说明.md".into(), &mut workspace).unwrap();
-        documents.file_writes.add(context, id, FileSources::from(vec![original.clone()]));
+        documents.file_writes.add(context, id, [FileSources::from(vec![original.clone()])], 0);
     }
     let tab = app.world().resource::<DocumentState>().active_tab_id();
     replace(&mut app, source, "排队后尝试编辑的内容不能进入草稿\n");

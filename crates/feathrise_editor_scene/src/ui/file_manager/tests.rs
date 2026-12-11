@@ -841,6 +841,81 @@ fn foreground_popup_blocks_file_rows_and_drop_but_window_gesture_finishes() {
 }
 
 #[test]
+fn confirmed_directory_delete_rechecks_a_draft_added_behind_the_cursor() {
+    use super::{messages::{FileManagerCommand, OpenAnimationPicker, OpenFileWindow}, resources::FixedFileSelection, types::FileAction};
+    use feathrise_editor_animation_model::{data::tests::test_document, resources::{AnimationEditorState, Session}};
+    use feathrise_editor_project_browser_model::file_operations::{FileOperationBackend, FileOperationRequest, FileOperationService, FileOperationSnapshot, FileSources};
+
+    #[derive(Default)]
+    struct RecordedRequests(Mutex<Vec<FileOperationRequest>>);
+    impl FileOperationBackend for RecordedRequests {
+        fn enqueue(&self, request: FileOperationRequest) -> Result<u64, String> {
+            self.0.lock().unwrap().push(request);
+            Ok(1)
+        }
+        fn snapshot(&self) -> Option<FileOperationSnapshot> { None }
+        fn cancel(&self, _: u64) -> bool { false }
+        fn cancel_context(&self, _: u64) {}
+        fn is_busy(&self) -> bool { false }
+    }
+
+    let root = PathBuf::from("C:/fixture/assets");
+    let selection = root.join("Early");
+    let path = selection.join("edited.glb");
+    let rows = Arc::new(FileDirectory::new(&root, vec![
+        FileEntry { path: selection, name: "Early".into(), directory: true, bytes: 0 },
+    ]));
+    let mut sources = FileSources::default();
+    sources.select(&rows, 0..1, false);
+    let mut animation = AnimationEditorState::default();
+    animation.sessions.insert(path.clone(), Session::new(test_document()));
+    for index in 0..33 {
+        let mut session = Session::new(test_document());
+        session.saved_cursor = None;
+        animation.sessions.insert(root.join(format!("Later/{index:02}.glb")), session);
+    }
+    let records = Arc::new(RecordedRequests::default());
+    let mut app = App::new();
+    app.init_resource::<FileManagerState>().init_resource::<super::FileWriteReservations>()
+        .init_resource::<FixedFileSelection>().init_resource::<bevy::input_focus::InputFocus>()
+        .insert_resource(animation).insert_resource(FileOperationService(records.clone()))
+        .add_message::<FileManagerCommand>().add_message::<OpenFileWindow>().add_message::<OpenAnimationPicker>()
+        .add_message::<feathrise_editor_surface_model::types::OpenSurfaceTexturePicker>()
+        .add_systems(Update, super::operations::control);
+    let send = |app: &mut App, action, sources| {
+        app.world_mut().resource_mut::<Messages<FileManagerCommand>>().write(FileManagerCommand {
+            action, path: Some(root.clone()), sources,
+        });
+        app.update();
+    };
+    send(&mut app, FileAction::Delete, sources.clone());
+    send(&mut app, FileAction::Confirm, default());
+    assert!(app.world().resource::<FileManagerState>().preflight.is_some());
+    app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&path).unwrap().saved_cursor = None;
+    app.update();
+    let state = app.world().resource::<FileManagerState>();
+    assert!(state.preflight.is_none());
+    assert!(state.notice.contains("未保存动画"));
+    assert!(records.0.lock().unwrap().is_empty());
+    assert!(app.world().resource::<super::FileWriteReservations>().is_empty());
+
+    // 同一选区清脏后，原命令最终只提交一次。取消盘点可直接开始新确认。
+    app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&path).unwrap().saved_cursor = Some(0);
+    send(&mut app, FileAction::Delete, sources.clone());
+    send(&mut app, FileAction::Confirm, default());
+    send(&mut app, FileAction::Cancel, default());
+    assert!(records.0.lock().unwrap().is_empty());
+    send(&mut app, FileAction::Delete, sources);
+    send(&mut app, FileAction::Confirm, default());
+    app.update();
+    app.update();
+    let recorded = records.0.lock().unwrap();
+    let [request] = recorded.as_slice() else { panic!("原删除事务应恰好收到一次请求") };
+    assert!(matches!(&request.operation, feathrise_editor_project_browser_model::file_operations::FileOperation::Delete { sources }
+        if sources.overlaps(&path)));
+}
+
+#[test]
 fn new_file_wrong_extension_keeps_name_prompt_for_correction() {
     use super::{messages::{FileManagerCommand, OpenFileWindow}, resources::FixedFileSelection, types::{FileAction, NamePrompt}};
     let mut app = App::new();

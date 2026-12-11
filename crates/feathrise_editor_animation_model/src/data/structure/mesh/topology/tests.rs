@@ -4,6 +4,9 @@ use super::*;
 use crate::data::structure::mesh::position::tests::fixture;
 use std::sync::Arc;
 
+#[path = "extrusion_position_only_tests.rs"]
+mod extrusion_position_only_tests;
+
 fn interpolated_edit(
     old: &[Vec3],
     old_indices: &[u32],

@@ -186,13 +186,29 @@ pub(super) fn install(app: &mut App) {
         .add_systems(PostUpdate, draw.after(TransformSystems::Propagate));
 }
 
+#[cfg(test)]
+pub(crate) fn install_base_mesh_sync_for_test(app: &mut App) {
+    app.add_systems(Update, sync_base_mesh.after(crate::authoring::mesh_edit::MeshEditInput));
+}
+
 fn sync_base_mesh(
     preview: Res<AssetPreviewState>,
     mut tool: ResMut<Tool>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     surface: Option<Res<super::surface_projection::SurfaceProjection>>,
+    mut host: ResMut<AnimationHost>,
+    mut animation: ResMut<AnimationEditorState>,
     mut weights: Query<&mut MorphWeights>,
 ) {
+    // 【需求设计】场景网格和 GLB 共用动画视口占用门；建模输入之后同帧通知动画还原并停播。
+    // 实际姿态由原有动画与场景归还流程处理，不能仅凭此标志认定所有画面均已还原。
+    let owns_viewport = tool.active() || mesh_edit.as_deref().is_some_and(|state|
+        state.active() || state.pending_scene_entry().is_some())
+        || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some());
+    if host.geometry_owns_viewport != owns_viewport {
+        host.geometry_owns_viewport = owns_viewport;
+        animation.playing = false;
+    }
     let wanted = mesh_edit.as_deref().and_then(|state| state.native_node())
         .or_else(|| surface.as_deref().and_then(|surface| surface.held_modeling_node()))
         .map(|node| (node, None)).or_else(||
@@ -202,7 +218,7 @@ fn sync_base_mesh(
     }));
     if wanted == tool.base.as_ref().map(|base| (base.node, base.primitive)) { return; }
 
-    // 射线读取图元的 POSITION。编辑时让同一个可见图元暂用基础坐标，退出时恢复其场景状态。
+    // 仅形态键作者工具需要临时归零；普通建模的拾取与画布都使用文件默认形态。
     if let Some(base) = tool.base.take() {
         if let Some(original) = base.weights && let Ok(mut current) = weights.get_mut(base.node)
             && current.weights().len() == original.len() && current.weights().iter().all(|&weight| weight == 0.0)
@@ -211,7 +227,7 @@ fn sync_base_mesh(
         }
     }
     let Some((node, primitive)) = wanted else { return; };
-    let initial_weights = weights.get_mut(node).ok().and_then(|mut weights| {
+    let initial_weights = primitive.and_then(|_| weights.get_mut(node).ok()).and_then(|mut weights| {
         if weights.weights().iter().all(|&weight| weight == 0.0) { return None; }
         let original = weights.weights().to_vec();
         weights.weights_mut().fill(0.0);
@@ -260,9 +276,7 @@ pub(super) fn input(
     documents: Res<DocumentState>,
     session: Option<Res<EditorAuthoringSession>>,
     mut editor: ResMut<SceneEditorState>,
-    mut host: ResMut<AnimationHost>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    surface: Option<Res<super::surface_projection::SurfaceProjection>>,
     preview: Res<AssetPreviewState>,
     gltfs: Option<Res<Assets<Gltf>>>,
     nodes: Option<Res<Assets<GltfNode>>>,
@@ -370,13 +384,6 @@ pub(super) fn input(
             }
             _ => {}
         }
-    }
-    // 使用同一份工具选区生命周期，取消、换选、换源与关闭标签都会交还预览。
-    let owns_viewport = tool.active() || mesh_edit.as_deref().is_some_and(|state| state.native_node().is_some())
-        || surface.as_deref().is_some_and(|surface| surface.held_modeling_node().is_some());
-    if host.geometry_owns_viewport != owns_viewport {
-        host.geometry_owns_viewport = owns_viewport;
-        animation.playing = false;
     }
 }
 
@@ -489,6 +496,7 @@ fn draw(tool: Res<Tool>, mut gizmos: Gizmos<MeshSelectionGizmos>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_editor_animation_model::media::{AssetPreviewModelSession, AssetPreviewSceneNode};
 
     #[test]
     fn morph_elements_share_the_hit_triangle_corner_order() {
@@ -496,5 +504,43 @@ mod tests {
         assert_eq!(corners(MeshElementKind::Vertex, near_second), 0b010);
         assert_eq!(corners(MeshElementKind::Edge, near_second), 0b011);
         assert_eq!(corners(MeshElementKind::Face, near_second), 0b111);
+    }
+
+    #[test]
+    fn morph_author_temporarily_zeroes_and_restores_only_its_owned_weights() {
+        let mut app = App::new();
+        app.init_resource::<AssetPreviewState>().init_resource::<Tool>()
+            .init_resource::<AnimationHost>().init_resource::<AnimationEditorState>()
+            .add_systems(Update, sync_base_mesh);
+        let node = app.world_mut().spawn(MorphWeights::new(vec![0.5], None).unwrap()).id();
+        let mut model = AssetPreviewModelSession::new(1, Handle::default());
+        model.scene_nodes.insert(0, AssetPreviewSceneNode { entity: node, local_bounds: None });
+        app.world_mut().resource_mut::<AssetPreviewState>().model = Some(model);
+        {
+            let mut tool = app.world_mut().resource_mut::<Tool>();
+            tool.source = Some(Source { file: TreeItemBinding { asset_root: default(), path: "model.glb".into(),
+                tab: 1, revision: 1, generation: 1 }, node: 0,
+                primitive: AssetPreviewPrimitiveId { mesh: 0, primitive: 0 } });
+            tool.edit = Some(Edit::default());
+        }
+        app.world_mut().resource_mut::<AnimationEditorState>().playing = true;
+        app.update();
+        assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.0]);
+        assert!(app.world().resource::<AnimationHost>().geometry_owns_viewport);
+        assert!(!app.world().resource::<AnimationEditorState>().playing);
+
+        app.world_mut().resource_mut::<Tool>().edit = None;
+        app.update();
+        assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.5]);
+        assert!(!app.world().resource::<AnimationHost>().geometry_owns_viewport);
+        assert!(!app.world().resource::<AnimationEditorState>().playing);
+
+        app.world_mut().resource_mut::<Tool>().edit = Some(Edit::default());
+        app.update();
+        app.world_mut().get_mut::<MorphWeights>(node).unwrap().weights_mut()[0] = 0.75;
+        app.world_mut().resource_mut::<Tool>().edit = None;
+        app.update();
+        assert_eq!(app.world().get::<MorphWeights>(node).unwrap().weights(), &[0.75],
+            "外部接管后的权重不能被旧工具恢复覆盖");
     }
 }

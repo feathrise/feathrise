@@ -37,6 +37,7 @@ fn already_on_target(
 pub(crate) struct SceneTransitionAuthoring<'w> {
     pub(crate) session: ResMut<'w, EditorAuthoringSession>,
     pub(crate) global: ResMut<'w, GlobalEnvironmentAuthoringState>,
+    weights: Option<Res<'w, super::asset_preview::weights::WeightEditor>>,
 }
 
 /// 放弃选择不是通用脏位豁免；目标、源场景和两份作者修订必须仍与明确授权完全相同。
@@ -83,6 +84,7 @@ pub(crate) fn drive_pending_scene_transition(
     puddles: Option<Res<crate::authoring::PuddleAuthoringState>>, // 切换场景等待同场景整笔后台完成。
     mut documents: super::scene_documents::SceneDocumentTransition,
     mut coordinates: Option<ResMut<super::subscenes::SceneReferenceCoordinates>>,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
 ) {
     if authoring.session.preset_delete_pending() { return; } // 保留切换场景请求；全局预设文件事务不能跨作者来源提交。
     let preparing = documents
@@ -95,6 +97,30 @@ pub(crate) fn drive_pending_scene_transition(
     let Some(scene_id) = editor.pending_scene_transition.clone() else {
         return; // 稳定帧没有请求时不读取目录或遍历资产。
     };
+    if documents.documents.as_deref().is_some_and(|documents| documents.session_identity(&scene_id).is_none()) {
+        let _ = documents.documents.as_mut().unwrap().begin_open_session(&scene_id); // 先建立文档会话，再等待清单和三维根。
+    }
+    if let Some(scene) = authoring.session.draft.as_ref().map(|draft| &draft.scene_id)
+        && let Some(weights) = authoring.weights.as_deref()
+    {
+        use super::asset_preview::weights::SceneWeightGate;
+        match weights.scene_gate(scene) {
+            SceneWeightGate::Ready => {}
+            SceneWeightGate::Pending => {
+                editor.status = "正在完成已确认的场景权重；完成后继续检查切换".into();
+                return;
+            }
+            SceneWeightGate::Failed => {
+                editor.cancel_pending_scene_transition();
+                editor.status = "场景权重提交失败，草稿仍保留；请处理后重试切换".into();
+                return;
+            }
+        }
+    }
+    if authoring.session.source_glb_busy || mesh.as_ref().is_some_and(|mesh| mesh.pending_scene_commit().is_some()) {
+        editor.status = "正在完成已确认的源 GLB 修改；完成后继续检查场景切换".into();
+        return; // 先接收原草稿事务，再由原未保存检查决定是否切换。
+    }
     let target = if let Some(target) = documents
         .documents
         .as_ref()
@@ -383,6 +409,32 @@ mod tests {
         );
         assert!(app.world().resource::<ActiveDynamicScene>().scene_id.is_none());
         assert!(!app.world().contains_resource::<PendingSceneTransition>());
+    }
+
+    #[test]
+    fn reopened_scene_has_new_document_identity_before_any_runtime_root() {
+        use std::sync::Arc;
+
+        let (mut app, map) = ready_transition_app();
+        app.init_resource::<crate::ui::scene_documents::SceneDocuments>();
+        let old = {
+            let mut documents = app.world_mut().resource_mut::<crate::ui::scene_documents::SceneDocuments>();
+            documents.upsert(map.clone(), "旧会话".into(), false);
+            let old = documents.session_identity(&map).unwrap().clone();
+            documents.tabs.clear();
+            let _ = documents.end_session(&map);
+            old
+        };
+        {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.open = true;
+            editor.queue_scene_transition(map.clone(), "重新打开场景");
+        }
+        app.update(); // 正式切换系统先生成会话，后台历史和运行时根仍未就绪。
+        let documents = app.world().resource::<crate::ui::scene_documents::SceneDocuments>();
+        assert!(!documents.contains(&map));
+        assert!(!Arc::ptr_eq(&old, documents.session_identity(&map).expect("待打开文档应已有身份")));
+        assert!(app.world().get_resource::<feathrise_scene::ResidentScenes>().is_none());
     }
 
     use bevy::asset::AssetPlugin; // 提供真实Assets存储与AssetServer基础资源。

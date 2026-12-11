@@ -91,7 +91,9 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     std::fs::write(&source, b"frozen GLB source").unwrap();
     let prepared = preflight(root, &draft).unwrap();
     let receipt = finish(root, prepared);
-    assert_eq!(receipt.removed, ["model.glb"]);
+    assert_eq!(receipt.removed.len(), 1);
+    assert!(receipt.removed_source(&source));
+    assert!(!receipt.removed_source(&blender));
     assert!(receipt.failures.is_empty());
     assert!(!source.exists());
     assert_eq!(std::fs::read(&blender).unwrap(), b"Blender authoring source");

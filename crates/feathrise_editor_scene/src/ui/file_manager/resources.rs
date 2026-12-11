@@ -54,6 +54,7 @@ pub(crate) struct FileManagerState {
     pub(super) clipboard_through: u64,
     pub(super) publish_clipboard: bool,
     pub(super) pending_paste: Option<(PathBuf, ConflictPolicy)>,
+    pub(super) preflight: Option<super::operations::FilePreflight>,
     pub(super) cut: bool,
     pub(super) gesture: Option<WindowGesture>,
     pub(super) drag: Option<FileDrag>,
@@ -72,7 +73,7 @@ impl Default for FileManagerState {
     fn default() -> Self {
         Self { windows: vec![], focused: None, notice: String::new(), bounds: Rect::from_corners(Vec2::new(8., 88.), Vec2::new(1200., 740.)), movement_bounds: Rect::from_corners(Vec2::new(8., 88.), Vec2::new(1200., 740.)), next_id: 1,
             context: 0, source_context: None, project: None, asset_root: None, reference_reviews: default(), reference_page: 0, allowed_roots: vec![], clipboard: default(), cut: false, clipboard_generation: 0, clipboard_through: 0,
-            publish_clipboard: false, pending_paste: None, gesture: None,
+            publish_clipboard: false, pending_paste: None, preflight: None, gesture: None,
             drag: None, prompt: None, menu: None, hovered: false, release_guard: false, conflict: ConflictPolicy::KeepBoth,
             snapshot: None, operation_revision: 0, last_receipt: 0, suspended: false }
     }
@@ -85,7 +86,8 @@ impl FileManagerState {
 
     pub(crate) fn work_pending(world: &World) -> bool {
         // 粘贴已经受理，正在等待前次文件移动的回执。工程需保留到它提交并真正结束。
-        world.get_resource::<Self>().is_some_and(|state| state.pending_paste.is_some())
+        world.get_resource::<Self>().is_some_and(|state| state.pending_paste.is_some() || state.preflight.is_some())
+            || world.get_resource::<super::FileWriteReservations>().is_some_and(|writes| !writes.is_empty())
             || world.get_resource::<FileOperationService>().is_some_and(FileOperationService::is_busy)
     }
 

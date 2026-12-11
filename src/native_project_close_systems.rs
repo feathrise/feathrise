@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use feathrise_editor_scene::standalone::{
     ProjectSaveProgress, SavedPlayFeedback, cancel_project_close_exports, cancel_project_save,
     prepare_project_close_exports, project_close_snapshot, project_save_progress, request_save_all,
+    take_scene_source_close_failure,
 };
 
 /// 返回true只是作者部分已经允许关闭；宿主仍须确认自己拥有的游戏和构建全部收口。
@@ -90,10 +91,18 @@ pub(crate) fn authorize_exit(world: &mut World, requested: bool) -> bool {
         }
     }
     let snapshot = project_close_snapshot(world);
+    let source_failure = take_scene_source_close_failure(world);
     let save_progress = project_save_progress(world);
     let mut state = world.resource_mut::<NativeProjectCloseState>();
+    let new_animation_drafts = !snapshot.unsaved.same_animation(&state.documents);
     state.documents = snapshot.unsaved;
-    if let Some(choice @ (CloseAction::Save | CloseAction::Discard)) = choice {
+    if new_animation_drafts && state.intent == Some(CloseAction::Discard) {
+        state.intent = None;
+        state.focus_cancel = true;
+    }
+    if let Some(choice @ (CloseAction::Save | CloseAction::Discard)) = choice
+        && (choice != CloseAction::Discard || !new_animation_drafts)
+    {
         state.intent = Some(choice);
         state.failed = None;
     }
@@ -110,6 +119,12 @@ pub(crate) fn authorize_exit(world: &mut World, requested: bool) -> bool {
         state.focus_cancel = true;
     }
     if let Some(reason) = snapshot.blocked {
+        if source_failure.is_some() {
+            // 已确认源事务在等待关闭时失败，旧关闭授权不能在提示消失后自动继续。
+            state.intent = None;
+            state.failed = Some(reason.clone());
+            state.focus_cancel = true;
+        }
         state.stage = CloseStage::Blocked;
         state.status = format!("{reason}。请取消本次操作，回到原控件完成或取消当前操作。");
         return false;

@@ -38,6 +38,7 @@ pub(super) fn positive_amount(amount: f32, name: &str) -> Result<f64, String> {
 }
 
 impl MeshWork {
+    #[cfg(test)]
     pub fn from_record(before: &ScenePlacementRecord) -> Result<Self, String> {
         Self::from_record_in(before, None)
     }

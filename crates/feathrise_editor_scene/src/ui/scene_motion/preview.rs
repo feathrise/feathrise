@@ -157,6 +157,11 @@ pub(super) fn apply(
     mut workbench: ResMut<Workbench>, time: Res<Time<Real>>, index: Res<PlacementInstanceIndex>,
     mut roots: Roots, mut materials: SceneMotionMaterialOverrides,
 ) {
+    if context.mesh_edit.active() || context.mesh_edit.pending_scene_entry().is_some() {
+        // 建模使用动画前的场景姿态；已保存的片段和未插帧草稿保留在原工作台。
+        workbench.playing = false;
+        workbench.sampled = None;
+    }
     let scene = context.scene(&editor, &session).filter(|scene| workbench.scene.as_ref() == Some(*scene));
     let Some((scene, motion)) = scene.and_then(|scene| Some((scene, &session.draft.as_ref()?.motion)))
         .filter(|(_, motion)| workbench.clip_id.as_deref() == motion.active_clip_id())
@@ -176,7 +181,9 @@ pub(super) fn apply(
     };
     let selected = context.record(&editor, &session).map(|(_, record)| record);
     let motion_ready = workbench.clip_id.is_some(); // 空片段也可先摆姿势，首键才生成通道。
-    if !context.moving.owns_mouse() { workbench.target(selected.map(|record| Target::new(scene, record))); }
+    if !context.moving.owns_mouse() {
+        workbench.target_for_selection(scene, selected.map(|record| Target::new(scene, record)), context.browser.selection.as_ref());
+    }
 
     if motion_ready && workbench.playing {
         // 离屏编辑器暂停玩法时钟，作者播放沿用角色时间线的真实帧钟。
@@ -260,6 +267,112 @@ mod tests {
         app.world_mut().run_system_once(apply).unwrap();
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
         (app, root, scene, clip)
+    }
+
+    #[test]
+    fn selecting_a_mesh_child_preserves_the_same_placements_unkeyed_pose() {
+        use crate::ui::gltf_browser::EditorGltfMeshSelection;
+
+        let (mut app, root, scene, _) = fixture();
+        app.world_mut().resource_mut::<EditorGltfBrowserState>().selection = Some(EditorGltfMeshSelection {
+            placement_id: "move-test".into(), node_path: vec!["Body".into()], mesh_name: "Body".into(),
+            mesh_index: Some(0), node_index: Some(1), valid: true,
+            orphaned_water_binding: false, empty_source_folder: false,
+        });
+        app.world_mut().run_system_once(apply).unwrap();
+        let workbench = app.world().resource::<Workbench>();
+        assert!(workbench.owns(&scene, "move-test") && workbench.sampled.is_none());
+        assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+
+        app.world_mut().resource_mut::<EditorGltfBrowserState>().selection = None;
+        app.world_mut().run_system_once(apply).unwrap();
+        let workbench = app.world().resource::<Workbench>();
+        assert!(workbench.can_pose(&scene, "move-test"));
+        assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
+    }
+
+    #[test]
+    fn pending_modeling_restores_scene_pose_before_the_mesh_is_ready() {
+        use crate::{authoring::{mesh_edit::SceneNativeEntry, source_glbs::SourceGlbTarget},
+            ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget}};
+
+        let (mut app, root, scene, _) = fixture();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let entry = SceneNativeEntry {
+            object: SceneObjectTarget { scene_id: scene, revision: session.revision,
+                key: SceneObjectKey::Placement { index: 0, id: "move-test".into(), mesh: None },
+                name: "模型".into(), hidden: false, locked: false, copyable: true },
+            source: SourceGlbTarget { path: "model.glb".into(), node: None, world: Mat4::IDENTITY },
+            edits: session.draft.as_ref().unwrap().source_glb_edits.clone(), hash: "source".into(),
+            root, node: 0, entity: root, world: Mat4::IDENTITY,
+        };
+        app.world_mut().resource_mut::<Workbench>().playing = true;
+        app.world_mut().resource_mut::<crate::authoring::mesh_edit::MeshEditState>()
+            .wait_for_scene_entry_for_test(entry);
+        app.world_mut().run_system_once(apply).unwrap();
+
+        let workbench = app.world().resource::<Workbench>();
+        assert!(!workbench.playing && workbench.previews.is_empty());
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+        assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
+    }
+
+    #[test]
+    fn active_modeling_stops_scene_playback_restores_roots_and_keeps_animation_draft() {
+        let (mut app, root, scene, clip) = fixture();
+        app.world_mut().resource_mut::<Workbench>().playing = true;
+        app.world_mut().resource_mut::<crate::authoring::mesh_edit::MeshEditState>().activate_for_test();
+        app.world_mut().run_system_once(apply).unwrap();
+
+        let workbench = app.world().resource::<Workbench>();
+        assert!(!workbench.playing && workbench.sampled.is_none());
+        assert_eq!((workbench.seconds, workbench.elapsed), (1.0, 1.0));
+        assert_eq!(workbench.scene.as_ref(), Some(&scene));
+        assert_eq!(workbench.clip_id.as_deref(), Some(clip.as_str()));
+        assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
+        assert!(workbench.keys.get("move-test").is_some_and(|keys| keys.contains(0, 0.5)));
+        assert!(!workbench.can_pose(&scene, "move-test"));
+        assert!(workbench.previews.is_empty() && workbench.pose.is_none());
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+
+        // 退出建模后可继续编辑原草稿，但播放不会自动重新开始。
+        *app.world_mut().resource_mut::<crate::authoring::mesh_edit::MeshEditState>() = default();
+        app.world_mut().run_system_once(apply).unwrap();
+        let workbench = app.world().resource::<Workbench>();
+        assert!(!workbench.playing && workbench.can_pose(&scene, "move-test"));
+        assert_eq!(workbench.draft.position, Some([7.0, 8.0, 9.0]));
+        assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
+    }
+
+    #[test]
+    fn active_modeling_blocks_real_scene_timeline_play_input() {
+        use bevy::clipboard::Clipboard;
+        use feathrise_editor_ui::{NumericInputCommitted, animation_timeline::panel::{Action, Command, Host, PanelInput}};
+        use crate::{authoring::AuthoringRetirement, resources::SceneEditorNumericScrubMouseGuard,
+            ui::scene_context_menu::SceneContextMenuState, viewport::SelectedPlacementViewportState};
+
+        for modeling in [false, true] {
+            let (mut app, _root, scene, clip) = fixture();
+            app.add_message::<NumericInputCommitted>().add_message::<super::super::OpenSceneAnimation>()
+                .add_message::<PanelInput>().init_resource::<AuthoringRetirement>()
+                .init_resource::<SceneContextMenuState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
+                .init_resource::<SelectedPlacementViewportState>().init_resource::<super::super::tree::SceneTimeline>()
+                .init_resource::<Clipboard>();
+            let session = app.world().resource::<EditorAuthoringSession>();
+            let source = session.draft.as_ref().unwrap().motion.source.clone();
+            let revision = session.revision;
+            let identity = app.world_mut().resource_mut::<super::super::tree::SceneTimeline>()
+                .bind(Some((source, scene, clip, revision))).unwrap();
+            if modeling {
+                app.world_mut().resource_mut::<crate::authoring::mesh_edit::MeshEditState>().activate_for_test();
+            }
+            app.world_mut().write_message(PanelInput { host: Host::Scene, identity, command: Command::Action(Action::Play) });
+            app.world_mut().run_system_once(super::super::input::input).unwrap();
+            assert_eq!(app.world().resource::<Workbench>().playing, !modeling);
+            if modeling { assert_eq!(app.world().resource::<Workbench>().draft.position, Some([7.0, 8.0, 9.0])); }
+        }
     }
 
     #[test]

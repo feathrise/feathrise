@@ -3,12 +3,14 @@
 use serde_json::Value;
 use std::{
     fs::{self, File, Metadata},
-    io::Read,
+    io::{BufReader, Read},
     path::Path,
 };
 
+mod summary;
+pub use summary::{GlbSummary, read_summary};
+
 pub const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_JSON: usize = 16 * 1024 * 1024;
 
 pub fn ordinary(path: &Path) -> Result<Metadata, String> {
     let metadata = fs::symlink_metadata(path)
@@ -45,12 +47,13 @@ pub fn read_directory(path: &Path) -> Result<Value, String> {
 }
 
 pub fn read_json(path: &Path, max_bytes: u64) -> Result<Value, String> {
-    let (json, ..) = json_prefix(path, max_bytes, Some(MAX_JSON))?;
-    serde_json::from_slice(&json).map_err(|error| format!("解析 GLB 目录失败：{error}"))
+    let (file, size, _) = json_chunk(path, max_bytes, None)?;
+    // 大骨架的目录不能因 JSON 大小被截断；流式解析也无需同时保留一份原始 JSON。
+    serde_json::from_reader(BufReader::new(file.take(size as u64)))
+        .map_err(|error| format!("解析 GLB 目录失败：{error}"))
 }
 
-/// 修改 Feathrise 摆放元数据时只持有 JSON；后续二进制、动画及未知块可从同一文件句柄原样流式复制。
-pub fn json_prefix(path: &Path, max_bytes: u64, json_budget: Option<usize>) -> Result<(Vec<u8>, File, u64), String> {
+fn json_chunk(path: &Path, max_bytes: u64, json_budget: Option<usize>) -> Result<(File, usize, u64), String> {
     let mut file = open_glb(path, max_bytes)?;
     let length = file.metadata().map_err(|error| error.to_string())?.len();
     let mut header = [0; 20];
@@ -69,9 +72,22 @@ pub fn json_prefix(path: &Path, max_bytes: u64, json_budget: Option<usize>) -> R
     {
         return Err(format!("无效或超出元数据预算的 GLB：{}", path.display()));
     }
+    Ok((file, size, length - 20 - size as u64))
+}
+
+/// 浏览器摘要顺序读取 JSON，不把骨架规模转成额外的元数据大小上限。
+/// 读取器限制在 JSON 块之内，二进制块不会被反序列化器预读。
+pub fn json_reader(path: &Path) -> Result<impl Read, String> {
+    let (file, size, _) = json_chunk(path, u64::from(u32::MAX), None)?;
+    Ok(BufReader::new(file.take(size as u64)))
+}
+
+/// 修改 Feathrise 摆放元数据时只持有 JSON；后续二进制、动画及未知块可从同一文件句柄原样流式复制。
+pub fn json_prefix(path: &Path, max_bytes: u64, json_budget: Option<usize>) -> Result<(Vec<u8>, File, u64), String> {
+    let (mut file, size, tail) = json_chunk(path, max_bytes, json_budget)?;
     // 动作目录只读第一个 JSON chunk，网格、权重和纹理二进制不进入 Rust 内存。
     let mut bytes = vec![0; size];
     file.read_exact(&mut bytes)
         .map_err(|error| error.to_string())?;
-    Ok((bytes, file, length - 20 - size as u64))
+    Ok((bytes, file, tail))
 }

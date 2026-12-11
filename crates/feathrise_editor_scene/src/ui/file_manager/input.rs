@@ -132,6 +132,10 @@ pub(super) fn control(
         if !ime_blocked && keys.just_pressed(KeyCode::Enter) && !composing { requests.write(FileManagerCommand { action: FileAction::Confirm, path: None, sources: default() }); }
         return;
     }
+    if state.preflight.is_some() && !ime_blocked && keys.just_pressed(KeyCode::Escape) {
+        requests.write(FileManagerCommand { action: FileAction::Cancel, path: None, sources: default() });
+        return;
+    }
     let mut opened_menu = false;
     for target in contexts.read() {
         if foreground.is_some() || target.directory.as_os_str().is_empty() { continue; }

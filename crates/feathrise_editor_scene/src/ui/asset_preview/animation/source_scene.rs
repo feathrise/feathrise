@@ -113,7 +113,12 @@ pub(super) fn open(
         editor.status = "正在打开共享源 GLB 动画".into();
     } else {
         animation.cancel_directory_pick(); // 普通建模选择取代尚未完成的旧动画打开意图。
-        editor.status = "已打开源 GLB 编辑".into();
+        editor.status = if animation.close_animation_timeline_for_source(&source) {
+            "已打开源 GLB 编辑".into()
+        } else {
+            // 未提交姿势仍需保留时间轴供用户处理，不能为了建模入口丢弃草稿。
+            "已打开源 GLB，请先插入或还原临时姿势，再关闭时间轴".into()
+        };
     }
     editor.selected_asset = Some(path.into_owned());
     sidebar.reveal_asset_properties();
@@ -240,6 +245,70 @@ mod tests {
         let animation = app.world().resource::<AnimationEditorState>();
         assert!(animation.directory_pick.is_none());
         assert!(!animation.visible);
+    }
+
+    #[test]
+    fn source_model_open_closes_only_the_target_timeline_and_preserves_its_draft() {
+        use feathrise_editor_animation_model::{data::tests::test_document, resources::Session};
+        use std::sync::Arc;
+
+        for target_is_current in [false, true] {
+            let (mut app, _) = scene_app(SceneMenuAction::EditSourceGlb);
+            let root = app.world().resource::<DocumentState>().asset_root().to_owned();
+            let source = root.join("gltf/test.glb");
+            let other = root.join("gltf/other.glb");
+            let document = {
+                let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+                let mut target = Session::new(test_document());
+                target.timeline_open = true;
+                target.saved_cursor = None;
+                let document = target.document.clone();
+                let mut unrelated = Session::new(test_document());
+                unrelated.timeline_open = true;
+                animation.sessions.insert(source.clone(), target);
+                animation.sessions.insert(other.clone(), unrelated);
+                animation.active = Some(if target_is_current { source.clone() } else { other.clone() });
+                animation.visible = true;
+                assert!(animation.select_current_clip() && animation.enter_animation_edit());
+                document
+            };
+
+            app.update();
+            let animation = app.world().resource::<AnimationEditorState>();
+            let target = &animation.sessions[&source];
+            assert!(!target.timeline_open && target.dirty());
+            assert!(Arc::ptr_eq(&document, &target.document));
+            assert!(animation.sessions[&other].timeline_open);
+            assert_eq!(animation.editing_animation(), !target_is_current);
+            assert_eq!(app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().map(|tab| tab.path.as_str()),
+                Some("gltf/test.glb"));
+        }
+    }
+
+    #[test]
+    fn source_model_open_keeps_the_timeline_for_an_uncommitted_pose() {
+        use feathrise_editor_animation_model::{data::tests::test_document, resources::Session, types::PoseProperty};
+
+        let (mut app, _) = scene_app(SceneMenuAction::EditSourceGlb);
+        let root = app.world().resource::<DocumentState>().asset_root().to_owned();
+        let source = root.join("gltf/test.glb");
+        let pose = {
+            let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+            let mut target = Session::new(test_document());
+            target.timeline_open = true;
+            assert!(target.set_pose(0, Transform::from_xyz(2.0, 0.0, 0.0), PoseProperty::Translation));
+            let pose = target.pose.clone();
+            animation.sessions.insert(source.clone(), target);
+            pose
+        };
+
+        app.update();
+        let animation = app.world().resource::<AnimationEditorState>();
+        let target = &animation.sessions[&source];
+        assert!(target.timeline_open && target.pose == pose);
+        assert!(app.world().resource::<SceneEditorState>().status.contains("临时姿势"));
+        assert_eq!(app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().map(|tab| tab.path.as_str()),
+            Some("gltf/test.glb"));
     }
 
     #[test]

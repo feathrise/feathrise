@@ -65,7 +65,7 @@ fn edit_controls() -> impl Scene {
         Children [
             @row() Children [@button(Action::Mesh(-1))--@button(Action::Mesh(1))]--
             @row() Children [@button(Action::Lock)]--
-            @row() Children [@button(Action::Mode(Tool::Point))--@button(Action::Mode(Tool::Box))--@button(Action::Clear)]--
+            @row() Children [@button(Action::Mode(Tool::Point))--@button(Action::Clear)]--
             @row() Children [@button(Action::Mode(Tool::Add))--@button(Action::Mode(Tool::Subtract))--@button(Action::Mode(Tool::Smooth))]--
             @row() Children [@button(Action::Visible)--@button(Action::Mirror)--@button(Action::Mask)]--
             @row() Children [@button(Action::Apply)--@button(Action::Remove)--@button(Action::Assign)]--

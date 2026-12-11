@@ -46,7 +46,8 @@ pub(crate) fn queue_from_if_changed(
     session: &EditorAuthoringSession,
     documents: &DocumentState,
     expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
-    geometry_node: Option<usize>,
+    geometry_node: Option<(usize, feathrise_editor_animation_model::resources::MeshGeometryTarget,
+        feathrise_editor_animation_model::host::AnimationProjectIdentity)>,
     edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
 ) -> Result<(), String> {
     queue_checked(animation, binding, session, documents, Some(expected), geometry_node, edit)
@@ -60,13 +61,15 @@ pub(crate) fn queue_author_mesh(
     documents: &DocumentState,
     expected: &Arc<feathrise_editor_animation_model::data::AnimationDocument>,
     node: usize,
+    target: feathrise_editor_animation_model::resources::MeshGeometryTarget,
+    project: &feathrise_editor_animation_model::host::AnimationProjectIdentity,
     before: &feathrise_scene_content::ScenePlacementRecord,
     after: &feathrise_scene_content::ScenePlacementRecord,
 ) -> Result<(), String> {
     let source = checked_source(binding, session, documents)?;
     let root = binding.asset_root.clone();
     let path = binding.path.clone();
-    animation.queue_author_mesh_edit(&source, expected, node, before.id.clone(),
+    animation.queue_author_mesh_edit(&source, expected, node, target, before.id.clone(), project,
         before.asset_target.clone(), after.asset_target.clone(), move || {
             source_glbs::source_path(&root, &path).map(drop)
         })
@@ -90,7 +93,8 @@ fn queue_checked(
     session: &EditorAuthoringSession,
     documents: &DocumentState,
     expected: Option<&Arc<feathrise_editor_animation_model::data::AnimationDocument>>,
-    geometry_node: Option<usize>,
+    geometry_node: Option<(usize, feathrise_editor_animation_model::resources::MeshGeometryTarget,
+        feathrise_editor_animation_model::host::AnimationProjectIdentity)>,
     edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
 ) -> Result<(), String> {
     let source = checked_source(binding, session, documents)?;
@@ -101,7 +105,10 @@ fn queue_checked(
         edit(document)
     };
     match expected {
-        Some(expected) if geometry_node.is_some() => animation.queue_mesh_geometry_edit(&source, expected, geometry_node.unwrap(), edit),
+        Some(expected) if geometry_node.is_some() => {
+            let (node, target, project) = geometry_node.unwrap();
+            animation.queue_mesh_geometry_edit(&source, expected, node, target, &project, edit)
+        },
         Some(expected) => animation.queue_structure_edit_if_changed(&source, expected, edit),
         None => animation.queue_structure_edit(&source, move |document| edit(document).map(drop)),
     }

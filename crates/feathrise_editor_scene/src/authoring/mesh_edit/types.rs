@@ -123,6 +123,35 @@ impl MeshDraft {
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MoveConstraint;
 
+/// 资源短暂未收口时冻结启动手势所需的选区和网格；不发布任何临时几何。
+#[derive(Clone)]
+pub(super) struct WaitingSourceStart {
+    pub kind: MeshElementKind,
+    pub tool: ViewportMode,
+    pub mesh: Arc<WorldMesh>,
+    pub confirmation: Option<WaitingSourceConfirmation>,
+}
+
+/// 资源事件收口前只冻结选择意图；完整来源复验后才公布结果。
+pub(super) struct WaitingSourcePick {
+    pub entry: super::native_source::SceneNativeEntry,
+    pub mesh: Arc<WorldMesh>,
+    pub original: MeshSelection,
+    pub proposed: MeshSelection,
+    pub kind: MeshElementKind,
+    pub tool: ViewportMode,
+    pub camera: MoveCamera,
+    pub viewport_size: Vec2,
+    #[cfg(feature = "validation")]
+    pub serial: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WaitingSourceConfirmation {
+    pub cursor: Option<Vec2>,
+    pub control: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct ElementMove {
     pub before: MeshDraft,
@@ -149,6 +178,8 @@ pub(super) struct ElementMove {
     pub surface_ticket: u64,
     pub last_input: Option<(Vec2, bool, MoveConstraint)>,
     pub confirm_pending: bool,
+    /// 仅等待来源事件的初始按键使用；已有手势的常规等待仍沿用原确认流程。
+    pub waiting_source: Option<WaitingSourceStart>,
 }
 
 impl ElementMove {

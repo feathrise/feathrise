@@ -180,10 +180,49 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         || skin["escape_restored"] != true || skin["undo_redo_restored"] != true
         || skin["skin_binding_restored"] != true
         || skin["reopened_skin_and_geometry"] != true
-        || skin_disk["preserved"] != json!(["JOINTS_0","WEIGHTS_0","inverse_bind","morph","animation"])
+        || skin["reopened_morph_weight"].as_f64().is_none_or(|weight| (weight - 0.5).abs() > 1e-5)
+        || skin_disk["preserved"] != json!(["JOINTS_0","WEIGHTS_0","inverse_bind","morph","morph_default","animation"])
+        || skin_disk["default_morph"] != json!([0.5])
         || skin_disk["source_after_sha256"] == original[fixture::SKIN_AUTHOR]
     {
         return Err("蒙皮 GLB 的实时建模、取消、保存或重开证据不完整".into());
+    }
+    let playing = &steps["standalone_glb_playing_before_modeling"];
+    let restored = &playing["restored"];
+    let morph_pick = &restored["morph_pick"];
+    let draft = &steps["standalone_glb_unsaved_draft_playback"];
+    let reentered = &draft["reentered"];
+    let moved = |proof: &Value| proof["times"].as_array().is_some_and(|values| {
+        values.len() == 2 && values.iter().all(|value| value.as_f64().is_some()) && values[0] != values[1]
+    }) && proof["rotations"].as_array().is_some_and(|values| values.len() == 2 && values[0] != values[1]);
+    let morph_animated = |proof: &Value| {
+        let Some(default) = proof["default_morph"].as_f64().filter(|value| (*value - 0.5).abs() < 1e-6) else { return false; };
+        proof["morph_weights"].as_array().is_some_and(|weights| weights.len() == 2
+            && weights.iter().all(|weight| weight.as_f64().is_some_and(|weight| (weight - default).abs() >= 0.01))
+            && weights[0] != weights[1])
+    };
+    let morph_restored = |proof: &Value, restored: &Value| {
+        proof["default_morph"].as_f64().zip(restored["morph_weight"].as_f64())
+            .is_some_and(|(default, actual)| (default - actual).abs() < 1e-5)
+    };
+    if playing["source"] != fixture::SKIN_AUTHOR || playing["joint"] != 3
+        || playing["visible_skinned"] != true || !moved(playing) || !morph_animated(playing)
+        || restored["animation_stopped"] != true || restored["local_transform"] != true
+        || restored["propagated_world_transform"] != true || !morph_restored(playing, restored)
+        || restored["visible_modeling_surface"] != true
+        || morph_pick["real_mouse_selected"] != true
+        || morph_pick["source_vertex"].as_u64().is_none_or(|index| index >= 3)
+        || morph_pick["displaced_logical_pixels"].as_f64().is_none_or(|pixels| pixels <= 12.0)
+        || morph_pick["projection_error_pixels"].as_f64().is_none_or(|pixels| pixels > 1.5)
+        || morph_pick["handle_error"].as_f64().is_none_or(|error| error > 1e-4)
+        || draft["source"] != fixture::SKIN_AUTHOR || draft["joint"] != 3 || draft["dirty"] != true
+        || draft["visible_skinned"] != true || !moved(draft) || !morph_animated(draft) || draft["source_unchanged"] != true
+        || draft["draft_positions"] != skin_disk["positions"]
+        || reentered["animation_stopped"] != true || reentered["restored_local_and_world"] != true
+        || !morph_restored(draft, reentered)
+        || reentered["draft_positions"] != true
+    {
+        return Err("播放中进入建模的原始姿态或未保存草稿继续播放证据不完整".into());
     }
     let skin_hash = skin_disk["source_after_sha256"].as_str().ok_or("已保存蒙皮网格缺少文件摘要")?;
     let mut final_assets = fixture::fingerprints(&assets)?;
@@ -211,6 +250,9 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
         "standalone-glb-mesh-subdivision.png", "standalone-glb-mesh-reopened.png",
         "standalone-glb-skin-drag.png", "standalone-glb-skin-restored.png", "standalone-glb-skin-reopened.png",
+        "standalone-glb-skin-playing.png", "standalone-glb-skin-modeling-rest.png", "standalone-glb-skin-morph-pick.png",
+        "standalone-glb-skin-unsaved-rest.png", "standalone-glb-skin-unsaved-playing.png",
+        "standalone-glb-skin-unsaved-reentered.png",
         #[cfg(windows)]
         "title-fps.png",
     ] {

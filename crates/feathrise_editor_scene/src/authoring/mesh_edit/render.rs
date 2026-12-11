@@ -48,6 +48,7 @@ pub(super) fn draw_elements(
     nodes: Query<(&ComputedNode, Option<&RelativeCursorPosition>), With<SceneEditorViewport>>,
     pointer: ViewportPointer,
     preview: Option<Res<crate::ui::asset_preview::AssetPreviewState>>,
+    scene_projection: Option<Res<crate::ui::scene_source_glb::SceneProjection>>,
     mut gizmos: Gizmos<SceneEditorBrushGizmos>,
     mut asset_gizmos: Gizmos<crate::ui::asset_preview::gltf_tree::MeshSelectionGizmos>,
     mut tools: ResMut<AuthorToolFrame>,
@@ -87,6 +88,14 @@ pub(super) fn draw_elements(
             candidate.node, candidate.entity, candidate.world, candidate.ticket)).is_some_and(|status|
                 matches!(status, feathrise_editor_animation_model::media::ModelGestureStatus::Unchanged));
         if !shown && !unchanged { return; }
+    }
+    if let Some(candidate) = state.native_scene_surface_candidate() {
+        // 场景内使用同一手势回执，避免点线面领先于仍在准备的实际表面。
+        let displayed = scene_projection.as_deref().and_then(|projection|
+            projection.gesture_status(&candidate.entry(), candidate.ticket)).is_some_and(|status|
+                matches!(status, feathrise_editor_animation_model::media::ModelGestureStatus::Visible
+                    | feathrise_editor_animation_model::media::ModelGestureStatus::Unchanged));
+        if !displayed { return; }
     }
     let (camera, cursor, depth_bias) = if asset {
         let Some(frame) = pointer.current_frame(ViewportHost::Asset) else { return; };

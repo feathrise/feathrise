@@ -49,6 +49,9 @@ pub(crate) struct AuthoringCloseGate<'w, 's> {
     surface_task: Option<Res<'w, crate::authoring::SurfaceLayerEditTask>>, // 合并地表关闭条件，避免系统参数超过Bevy上限。
     surface_stroke: Option<Res<'w, crate::authoring::SurfaceBrushStroke>>, // 保留尚未完成的地表笔划关闭门。
     vegetation_cross: Option<Res<'w, crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
+    mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 确认消息尚未进入后台时也保留关闭请求。
+    animation: Option<Res<'w, feathrise_editor_animation_model::resources::AnimationEditorState>>,
+    weights: Option<Res<'w, super::asset_preview::weights::WeightEditor>>, // 编码尚未入场景历史的修权也先完整收口。
     content_bindings:Option<Res<'w,crate::authoring::content_bindings::ContentTerrainFollowState>>,
 }
 
@@ -153,6 +156,29 @@ pub(crate) fn finish_scene_editor_close(
 ) {
     if !editor.open || !editor.close_requested {
         return; // 没有关闭请求时稳定帧不读取草稿细节。
+    }
+    if let Some(scene) = session.draft.as_ref().map(|draft| &draft.scene_id)
+        && let Some(weights) = close_gate.weights.as_deref()
+    {
+        use super::asset_preview::weights::SceneWeightGate;
+        match weights.scene_gate(scene) {
+            SceneWeightGate::Ready => {}
+            SceneWeightGate::Pending => {
+                editor.status = "正在完成已确认的场景权重；完成后继续关闭".into();
+                return;
+            }
+            SceneWeightGate::Failed => {
+                editor.save_requested = false;
+                editor.cancel_close_with_error("场景权重提交失败，草稿仍保留；请处理后重试关闭");
+                return;
+            }
+        }
+    }
+    if session.source_glb_busy || close_gate.mesh.as_ref().is_some_and(|mesh| mesh.pending_scene_commit().is_some())
+        || close_gate.animation.as_ref().is_some_and(|animation|
+            animation.mesh_geometry_work.is_some() && animation.work.is_some()) {
+        editor.status = "正在完成已确认的源 GLB 修改；完成后继续关闭".into();
+        return; // 先让原事务进入场景草稿，再按既有关闭流程处理未保存内容。
     }
     if session.model_vegetation_busy {
         editor.status = "正在收口模型植被笔划；完成后自动关闭编辑器".into();
@@ -436,6 +462,42 @@ mod tests {
         app.update(); // 活动笔划阻止关闭。
         assert!(app.world().resource::<SceneEditorState>().open); // 暂停门仍然有效。
         app.world_mut().resource_mut::<TerrainBrushStroke>().active = false; // 模拟作者系统已经收口笔划。
+        app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().open, "确认后的源事务尚未入栈，不能提前关闭");
+        assert!(app.world().resource::<SceneEditorState>().status.contains("源 GLB"));
+        app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = false;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
+        let document = std::sync::Arc::new(feathrise_editor_animation_model::data::AnimationDocument::load(&path).unwrap());
+        let node = app.world_mut().spawn_empty().id();
+        let mut animation = feathrise_editor_animation_model::resources::AnimationEditorState::default();
+        animation.mesh_geometry_work = Some(feathrise_editor_animation_model::resources::MeshGeometryWork {
+            source: path.clone(), before: document.clone(), node: 0,
+            target: feathrise_editor_animation_model::resources::MeshGeometryWorkTarget::Surface {
+                displayed_before: document,
+                target: feathrise_editor_animation_model::resources::MeshGeometryTarget { tab: 1, entity: node, root: node, generation: 1 },
+                session: std::sync::Arc::new(()),
+                project: feathrise_editor_animation_model::host::AnimationProjectIdentity {
+                    asset_root: path.parent().unwrap().to_owned(), context: Some(1) },
+                cursor: 0,
+            },
+        });
+        animation.work = Some(feathrise_editor_animation_model::resources::Work { path, generation: Some(1), saving: false,
+            task: bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new)
+                .spawn(async { feathrise_editor_animation_model::resources::TaskResult::Released }) });
+        app.insert_resource(animation);
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().open, "已确认的独立 GLB 几何任务必须先入历史");
+        app.world_mut().resource_mut::<SceneEditorState>().toggle_close_request();
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().open, "取消关闭不能清除在途几何任务");
+        assert!(app.world().resource::<feathrise_editor_animation_model::resources::AnimationEditorState>().mesh_geometry_work.is_some());
+        app.world_mut().resource_mut::<SceneEditorState>().request_close();
+        let mut animation = app.world_mut().resource_mut::<feathrise_editor_animation_model::resources::AnimationEditorState>();
+        animation.work = None;
+        animation.mesh_geometry_work = None;
+        drop(animation);
         app.update(); // 空草稿不需要等待碰撞，允许完成关闭。
         let editor = app.world().resource::<SceneEditorState>(); // 读取最终关闭状态。
         assert!(!editor.open); // 第二帧已经真正退出F12。

@@ -64,7 +64,7 @@ fn arms() -> Vec<Joint> {
     ]
 }
 
-fn influence(skin: &VertexSkin, joint: u16) -> f32 {
+fn influence(skin: &VertexSkin, joint: usize) -> f32 {
     skin.joints
         .iter()
         .zip(skin.weights)
@@ -85,7 +85,7 @@ fn assert_normalized(skins: &[VertexSkin], joint_count: usize) {
         assert!(
             skin.joints
                 .iter()
-                .all(|joint| (*joint as usize) < joint_count)
+                .all(|joint| *joint < joint_count)
         );
     }
 }
@@ -176,4 +176,87 @@ fn invalid_topology_and_cancel_fail_before_publishing_skin() {
             .unwrap()
             .contains("取消")
     );
+}
+
+#[test]
+fn edge_runs_merge_in_order_and_cancel_during_sort() {
+    let keys: Vec<_> = (0..(EDGE_SORT_BATCH * 3) as u64)
+        .rev()
+        .map(|value| value % (EDGE_SORT_BATCH as u64 + 1))
+        .collect();
+    let cancel = AtomicBool::new(false);
+    let sorted = sorted_edge_keys(keys.clone(), || check_cancel(&cancel)).unwrap();
+    assert!(sorted.into_iter().eq(0..=EDGE_SORT_BATCH as u64));
+
+    let mut checkpoints = 0;
+    let cancelled = sorted_edge_keys(keys, || {
+        checkpoints += 1;
+        if checkpoints == 3 {
+            cancel.store(true, Ordering::Release);
+        }
+        check_cancel(&cancel)
+    });
+    assert!(matches!(cancelled, Err(error) if error.contains("取消")));
+}
+
+#[test]
+fn reversed_long_joint_chain_keeps_root_influence_and_rejects_invalid_tail() {
+    const JOINTS: usize = 8193;
+    let mut mesh = geometry();
+    body_height(&mut mesh);
+    // 子关节排在父关节前。第一次访问即遍历整条长链，并跨过多个取消检查批次。
+    let mut joints: Vec<_> = (0..JOINTS)
+        .map(|index| {
+            joint(
+                &format!("joint-{index}"),
+                (index + 1 < JOINTS).then_some(index + 1),
+                0.0,
+                0.0,
+            )
+        })
+        .collect();
+    let cancel = AtomicBool::new(false);
+    let (skins, _) = solve(&mesh, &joints, &cancel).unwrap();
+    assert_eq!(skins.len(), mesh.vertices.len());
+    assert!(skins.iter().all(|skin| skin.joints[0] == JOINTS - 1 && skin.weights[0] == 1.0));
+
+    joints[JOINTS - 1].parent = Some(0);
+    assert!(matches!(solve(&mesh, &joints, &cancel), Err(error) if error.contains("循环")));
+    joints[JOINTS - 1].parent = Some(JOINTS);
+    assert!(matches!(solve(&mesh, &joints, &cancel), Err(error) if error.contains("越界")));
+    joints[JOINTS - 1].parent = None;
+    cancel.store(true, Ordering::Release);
+    assert!(matches!(validate_joint_parents(&joints, &cancel), Err(error) if error.contains("取消")));
+}
+
+#[test]
+fn large_skeleton_preserves_joint_indices_and_only_checks_written_influences() {
+    let mut mesh = geometry();
+    body_height(&mut mesh);
+    let mut joints: Vec<_> = (0..299)
+        .map(|index| joint(&format!("unused{index}"), None, 20.0, 1.0))
+        .collect();
+    joints.push(joint("active", None, 0.0, 0.8));
+    joints.push(joint("end", Some(299), 0.0, 1.2));
+    let (skins, _) = solve(&mesh, &joints, &AtomicBool::new(false)).unwrap();
+    assert_normalized(&skins, joints.len());
+    assert!(skins.iter().any(|skin| influence(skin, 299) > 0.0));
+    // 无权重的高索引关节不写入文件，也不能阻止可表示的其他关节蒙皮。
+    let make_segment = |joint| Segment { joint, start: Vec3::ZERO, axis: Vec3::Y,
+        length: 1.0, support: 1.0, blend: 1.0, side: Side::Center, finger: false };
+    let mut by_joint = vec![None; u16::MAX as usize + 2];
+    by_joint[0] = Some(0);
+    by_joint[u16::MAX as usize + 1] = Some(1);
+    let bones = Bones { segments: vec![make_segment(0), make_segment(u16::MAX as usize + 1)],
+        by_joint, midplane: None, widest_blend: 1.0, rigid: u16::MAX as usize };
+    let labels = [Label { joint: 0, distance: 0.0 },
+        Label { joint: u16::MAX as usize + 1, distance: 2.0 }, Label::EMPTY, Label::EMPTY];
+    let skin = bones.skin(Vec3::ZERO, &labels).unwrap();
+    assert_eq!(skin.joints[0], 0);
+    assert_eq!(skin.weights[1], 0.0);
+    assert_eq!(bones.skin(Vec3::ZERO, &[Label::EMPTY; INFLUENCES]).unwrap().joints[0], u16::MAX as usize);
+    let high = [Label { joint: u16::MAX as usize + 1, distance: 0.0 }, Label::EMPTY, Label::EMPTY, Label::EMPTY];
+    let assigned = bones.skin(Vec3::ZERO, &high).unwrap();
+    assert_eq!(assigned.joints[0], u16::MAX as usize + 1);
+    assert_eq!(assigned.weights[0], 1.0);
 }

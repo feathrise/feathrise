@@ -1,7 +1,7 @@
 //! 连续动作表、选区与姿势手势的轻量契约；显示槽不再决定可编辑的数据范围。
 
 use bevy::prelude::*;
-use std::{collections::{BTreeMap, HashMap, HashSet}, path::PathBuf, sync::Arc};
+use std::{collections::{BTreeMap, HashMap, HashSet, LinkedList}, path::PathBuf, sync::Arc};
 
 // 保留原调用路径，同时与场景运行时认领同一种来源身份和加载器。
 pub use feathrise_scene_content::gltf_source::{
@@ -203,6 +203,31 @@ pub struct AnimationView {
     pub model_status: String,
 }
 
+/// 原位动作必须绑定实际显示的完整模型文档；路径相同的旧目标不能复用。
+#[derive(Clone)]
+pub struct BindingTarget {
+    pub root: Entity,
+    pub generation: u64,
+    pub scene: Handle<bevy::world_serialization::WorldAsset>,
+    pub document: std::sync::Weak<super::data::AnimationDocument>,
+}
+
+impl PartialEq for BindingTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root && self.generation == other.generation && self.scene == other.scene
+            && std::sync::Weak::ptr_eq(&self.document, &other.document)
+    }
+}
+
+impl Eq for BindingTarget {}
+
+impl BindingTarget {
+    pub fn matches(&self, document: &Arc<super::data::AnimationDocument>, root: Entity, generation: u64) -> bool {
+        self.root == root && self.generation == generation
+            && std::ptr::eq(self.document.as_ptr(), Arc::as_ptr(document))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct BindingIdentity {
     pub source: PathBuf,
@@ -210,6 +235,8 @@ pub struct BindingIdentity {
     pub request: u64,
     pub model: String,
     pub retarget: bool,
+    /// 原位外部动作和内嵌动作均认领实际画面的文档、根与 Scene0 句柄。
+    pub target: Option<BindingTarget>,
     /// 同一文件的动作直接写入本代 Scene0，热更新后不得复用旧节点索引。
     pub embedded_generation: Option<u64>,
 }
@@ -225,9 +252,12 @@ pub struct ModelBank {
     pub root: Option<Entity>,
     pub ready: bool,
     pub scanned: bool,
-    pub stack: Vec<(Entity, usize)>,
-    pub entities: Vec<Entity>,
-    pub nodes: HashMap<usize, Entity>,
+    /// 深层或宽层模型逐项登记与回收，不在某一帧重分配完整实体数组。
+    pub stack: LinkedList<(Entity, usize)>,
+    pub entities: LinkedList<Entity>,
+    pub nodes: BTreeMap<usize, Entity>,
+    /// 目标 GLB 原节点编号；外部动作的 nodes 则以动作源编号索引。
+    pub model_nodes: BTreeMap<usize, Entity>,
     pub mesh_count: usize,
 }
 
@@ -235,6 +265,7 @@ pub struct ModelBank {
 pub struct RetiredModels {
     pub banks: Vec<ModelBank>,
     pub mappings: Vec<SkeletonMapping>,
+    pub stacks: Vec<LinkedList<(Entity, usize)>>,
 }
 
 #[derive(Clone)]

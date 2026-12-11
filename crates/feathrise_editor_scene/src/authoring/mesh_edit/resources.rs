@@ -1,6 +1,6 @@
 //! 编辑模式唯一状态，UI 和快捷键均发布同一种请求。
 
-use super::{jobs::MeshEditJobs, mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::SubdivisionOptions, types::*};
+use super::{jobs::{JobKind, MeshEditJobs}, mesh_geometry::WorldMesh, selection::MeshSelection, topology_ops::SubdivisionOptions, types::*};
 use crate::viewport::{modes::ViewportMode, placement_move::{MoveHandle, TransformHandles}};
 use bevy::prelude::*;
 use std::sync::Arc;
@@ -8,6 +8,8 @@ use std::sync::Arc;
 /// 只认领当前文件编辑目标；表面基准由画布后台准备并以同一身份回执。
 pub(crate) struct NativeModelBase {
     pub document: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
+    pub source: std::path::PathBuf,
+    pub tab: u64,
     pub node: usize,
     pub entity: Entity,
     pub world: Mat4,
@@ -20,7 +22,7 @@ pub(crate) struct MeshEditState {
     pub(crate) embedded_scene: Option<feathrise_scene_content::SceneId>,
     pub(crate) embedded_committed: bool,
     pub(crate) request: Option<MeshEditAction>,
-    pub(super) scene_entry: Option<super::native_source::SceneNativeEntry>,
+    pub(super) scene_entry: Option<(super::native_source::SceneNativeEntry, ViewportMode)>,
     pub(crate) kind: MeshElementKind,
     pub(crate) tool: ViewportMode,
     pub(super) target: Option<EditTarget>,
@@ -31,18 +33,49 @@ pub(crate) struct MeshEditState {
     pub(super) hover: Option<usize>,
     pub(super) handle_hover: Option<MoveHandle>,
     pub(super) movement: Option<ElementMove>,
+    pub(super) waiting_pick: Option<WaitingSourcePick>,
     pub(super) box_selection: Option<BoxSelection>,
     pub(super) release_capture: bool,
     pub(super) ghost: Option<Entity>,
     pub(super) ghost_mesh: Option<Handle<Mesh>>,
     pub(super) ghost_material: Option<Handle<StandardMaterial>>,
     pub(super) hidden_roots: Vec<HiddenRoot>,
+    // 验收只记录真实输入的接收和手势启动，不改变建模输入或来源票据。
+    #[cfg(feature = "validation")]
+    pub(super) validation_move_key_serial: u64,
+    #[cfg(feature = "validation")]
+    pub(super) validation_move_key_started: u64,
+    #[cfg(feature = "validation")]
+    pub(super) validation_move_key_context: String,
+    #[cfg(feature = "validation")]
+    pub(super) validation_pick_press_serial: u64,
+    #[cfg(feature = "validation")]
+    pub(super) validation_pick_press_handled: u64,
+    #[cfg(feature = "validation")]
+    pub(super) validation_pick_press_context: String,
 }
 
 impl MeshEditState {
+    /// 候选调度测试使用同一真实目标状态，而不伪造已显示凭据。
+    #[cfg(test)]
+    pub(crate) fn set_model_target_for_test(&mut self,
+        document: Arc<feathrise_editor_animation_model::data::AnimationDocument>,
+        root: Entity, node: usize, entity: Entity, world: Mat4) {
+        let path = document.source_path();
+        let binding = crate::ui::asset_preview::gltf_tree::TreeItemBinding {
+            asset_root: path.parent().unwrap().to_path_buf(), path: path.file_name().unwrap().to_string_lossy().into_owned(),
+            tab: 1, revision: 1, generation: 1,
+        };
+        self.target = Some(EditTarget::Native(NativeTarget {
+            origin: super::native_source::NativeOrigin::Asset { binding, document },
+            root, node, entity, world, source: None, author: None,
+            pending_commit: None, pending_selection: None,
+        }));
+    }
+
     /// 待进入意图不会隐式启动编辑；投影只为这次明确请求准备同源基础画面。
     pub(crate) fn pending_scene_entry(&self) -> Option<&super::native_source::SceneNativeEntry> {
-        self.scene_entry.as_ref()
+        self.scene_entry.as_ref().map(|(entry, _)| entry)
     }
 
     pub(crate) fn native_scene_base(&self) -> Option<super::native_source::SceneNativeEntry> {
@@ -51,6 +84,13 @@ impl MeshEditState {
         Some(super::native_source::SceneNativeEntry { object: object.clone(), source: source.clone(),
             edits: edits.clone(), hash: hash.clone(), root: target.root, node: target.node,
             entity: target.entity, world: target.world })
+    }
+
+    /// 场景确认仍在等待回执时保留手势画面；文件任务的占位标记不能当作场景票据。
+    pub(crate) fn pending_scene_commit(&self) -> Option<u64> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        if !matches!(&target.origin, super::native_source::NativeOrigin::Scene { .. }) { return None; }
+        target.pending_commit.filter(|id| *id != 0)
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -66,8 +106,9 @@ impl MeshEditState {
 
     pub(crate) fn native_model_base(&self) -> Option<NativeModelBase> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        let super::native_source::NativeOrigin::Asset { document, .. } = &target.origin else { return None; };
-        Some(NativeModelBase { document: document.clone(), node: target.node, entity: target.entity, world: target.world })
+        let super::native_source::NativeOrigin::Asset { binding, document } = &target.origin else { return None; };
+        Some(NativeModelBase { document: document.clone(), source: binding.asset_root.join(&binding.path), tab: binding.tab,
+            node: target.node, entity: target.entity, world: target.world })
     }
 
     /// 临时表面只属于当前手势，不是已提交的 GLB 草稿。
@@ -81,6 +122,35 @@ impl MeshEditState {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         super::native_source::scene_surface_candidate(target, self.movement.as_ref()?)
     }
+
+    /// 按键接收、实际启动和当帧来源状态只供真实窗口验收区分等待与取消。
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_move_key(&self) -> (u64, u64, &str) {
+        (self.validation_move_key_serial, self.validation_move_key_started, &self.validation_move_key_context)
+    }
+
+    /// 保留真实左键按下帧的来源门和拾取结果，供窗口验收定位丢失的点击。
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_pick_press(&self) -> (u64, u64, &str) {
+        (self.validation_pick_press_serial, self.validation_pick_press_handled, &self.validation_pick_press_context)
+    }
+
+    /// 手势诊断只读取已保存的输入和任务状态，不启动工作或修改验收结果。
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_motion_status(&self) -> String {
+        let candidate = self.native_scene_surface_candidate().map(|candidate| candidate.ticket);
+        let motion = self.movement.as_ref().map(|movement| {
+            let (scene_edits, topology_edits) = match &movement.preview {
+                MeshDraft::Native { scene_edits, scene_topology_edits, .. } =>
+                    (scene_edits.as_ref().map(|edits| edits.len()), scene_topology_edits.as_ref().map(|edits| edits.len())),
+                MeshDraft::Scene(_) => (None, None),
+            };
+            format!("起点 {:?}，末输入 {:?}，有效 {}，手势票据 {}，场景点改动 {:?}，拓扑改动 {:?}",
+                movement.start_cursor, movement.last_input.map(|(point, control, _)| (point, control)),
+                movement.valid, movement.surface_ticket, scene_edits, topology_edits)
+        });
+        format!("手势 {:?}，候选请求 {:?}，后台 [{}]", motion, candidate, self.jobs.validation_status())
+    }
     #[cfg(feature = "validation")]
     pub(crate) fn editing_wall(&self) -> bool {
         self.target.as_ref().and_then(EditTarget::scene).is_some_and(|target| target.boundary.is_some())
@@ -89,27 +159,6 @@ impl MeshEditState {
     #[cfg(feature = "validation")]
     pub(crate) fn selected_only(&self, kind: MeshElementKind, index: usize) -> bool {
         self.kind == kind && self.selected.len() == 1 && self.selected.contains(index)
-    }
-
-    /// 验收只读取公共拾取器的可见命中与源顶点映射，选择仍须经过真实窗口输入。
-    #[cfg(feature = "validation")]
-    pub(crate) fn validation_pick_target(
-        &self, camera: crate::viewport::placement_move::MoveCamera,
-    ) -> Option<(usize, Vec2, Vec<usize>)> {
-        let mesh = self.world_mesh.as_ref()?;
-        let source = mesh.source_vertices()?;
-        (0..mesh.count(self.kind)).find_map(|index| {
-            let point = mesh.visible_representative(self.kind, index, camera)?;
-            let screen = camera.project(point)?;
-            if screen.abs().max_element() >= 0.48 || mesh.pick(self.kind, camera, screen) != Some(index) {
-                return None;
-            }
-            let vertices = mesh.selected_vertices(self.kind, &MeshSelection::single(index));
-            let affected: Vec<_> = source.iter().enumerate()
-                .filter_map(|(source, &vertex)| vertices.contains(vertex).then_some(source)).collect();
-            // 夹具需要可观察的局部变化，不能用整件移动冒充点、边、面编辑。
-            (!affected.is_empty() && affected.len() < source.len()).then_some((index, screen, affected))
-        })
     }
 
     pub(crate) fn supports_tool(&self, mode: ViewportMode) -> bool {
@@ -139,6 +188,13 @@ impl MeshEditState {
     pub(crate) fn owns_mouse(&self) -> bool {
         self.active() || self.release_capture
     }
+
+    /// 【需求设计】后台重建基础网格不占鼠标；真实手势、其任务和最后的释放边沿仍独占公共门。
+    pub(crate) fn guards_other_mouse(&self) -> bool {
+        self.owns_mouse() && (self.release_capture || self.movement.is_some() || self.boxing()
+            || self.jobs.waiting().is_some_and(|kind| kind != JobKind::Enter))
+    }
+
     pub(crate) fn moving(&self) -> bool {
         self.movement.is_some() || self.boxing() || self.jobs.waiting().is_some()
     }
@@ -190,6 +246,17 @@ impl MeshEditState {
     }
 
     #[cfg(test)]
+    pub(crate) fn wait_for_scene_entry_for_test(&mut self, entry: super::native_source::SceneNativeEntry) {
+        self.scene_entry = Some((entry, ViewportMode::Select));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_entry_job_for_test(&mut self) {
+        // 实际任务已登记并等待主线程收取，不伪造鼠标手势或释放边沿。
+        self.jobs.submit(super::jobs::JobKind::Enter, || Err("测试任务结束".into()));
+    }
+
+    #[cfg(test)]
     pub(crate) fn activate_for_test(&mut self) {
         let record = serde_json::from_value(serde_json::json!({
             "id":"mesh-edit-ui-test","asset_path":"",
@@ -206,5 +273,20 @@ impl MeshEditState {
             boundary: None,
         }));
         self.selected = self.kind.all();
+    }
+}
+
+#[cfg(test)]
+mod mouse_guard_tests {
+    use super::*;
+
+    #[test]
+    fn non_entry_jobs_keep_the_existing_mouse_guard() {
+        for kind in [JobKind::Motion, JobKind::Subdivide, JobKind::BoxSelection] {
+            let mut state = MeshEditState::default();
+            state.activate_for_test();
+            state.jobs.submit(kind, || Err("测试任务结束".into()));
+            assert!(state.guards_other_mouse(), "交互任务完成前不能放行其他鼠标入口");
+        }
     }
 }

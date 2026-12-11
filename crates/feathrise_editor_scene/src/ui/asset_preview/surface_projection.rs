@@ -2,19 +2,33 @@
 
 mod primitive_copy;
 mod geometry_swap;
+#[cfg(test)]
+mod mesh_snapshot;
+#[cfg(test)]
+mod palette_render;
+#[cfg(test)]
+mod palette_phase;
+#[cfg(test)]
+pub(crate) mod palette_texture_probe;
+#[cfg(test)]
+mod render_lease_probe;
+#[cfg(test)]
+mod native_vertex_attribute_slots_probe;
+#[cfg(test)]
+mod test_glb;
 pub(crate) mod candidate_lifecycle;
 pub(crate) mod instance_transition;
 pub(crate) mod candidate_asset;
 pub(crate) mod mesh_equivalence;
-pub(crate) mod mesh_asset_versions;
+pub(crate) use feathrise_scene_core::mesh_asset_versions;
 mod history;
 
-use std::{collections::{BTreeMap, LinkedList}, sync::Arc};
+use std::{collections::{BTreeMap, LinkedList}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry,
     camera::{primitives::Aabb, visibility::VisibilitySystems},
-    ecs::change_detection::DetectChanges,
+    ecs::change_detection::{DetectChanges, Tick},
     mesh::{morph::{MeshMorphWeights, MorphWeights}, skinning::SkinnedMesh},
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
@@ -46,7 +60,9 @@ struct Identity {
     entity: Entity,
     world: Mat4,
     ticket: u64,
+    tab: u64,
     root: Entity,
+    generation: u64,
 }
 
 impl Identity {
@@ -56,6 +72,7 @@ impl Identity {
     fn same_target(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document, &other.document) && self.node == other.node
             && self.entity == other.entity && self.world == other.world && self.root == other.root
+            && self.generation == other.generation && self.tab == other.tab
     }
 }
 
@@ -70,17 +87,137 @@ pub(crate) struct NodeSurfaces {
     cursor: usize,
     restore: LinkedList<(usize, Entity, Entity)>, // 原位置、被交换的兄弟和本次实际收集的图元。
     restore_invalid: bool,
+    single_visibility: Option<SingleVisibility>,
+    forced_group: Option<ForcedOriginalGroup>,
+    forced_visibility: BTreeMap<Entity, SingleVisibility>,
     pub(crate) originals: BTreeMap<usize, Entity>,
     pub(crate) requires_unskinned: bool,
+}
+
+/// 单图元原本无条件可见时，由表面组暂代该语义；退出时只恢复仍由本次认领的值。
+struct SingleVisibility {
+    source: Entity,
+    original_tick: Tick,
+    owned_tick: Tick,
+}
+
+/// 强制可见图元必须与继承祖先的图元分组，两个组在同一帧切换。
+#[derive(Component, Clone, Copy)]
+struct VisibilityPair { forced: Entity }
+
+struct ForcedOriginalGroup { entity: Entity, index: usize, search: usize }
+
+pub(crate) fn paired_group_owned(world: &World, group: Entity) -> bool {
+    let Some(pair) = world.get::<VisibilityPair>(group) else { return true; };
+    if pair.forced == group { return false; }
+    let Some(parent) = world.get::<ChildOf>(group).map(ChildOf::parent) else { return false; };
+    let original = world.get::<NodeSurfaceGroup>(group);
+    let candidate = world.get::<NodeSurfaceCandidate>(group);
+    let same_kind = match (original, candidate) {
+        (Some(owner), None) => world.get::<NodeSurfaceGroup>(pair.forced)
+            .is_some_and(|forced| forced.node == owner.node) && world.get::<NodeSurfaceCandidate>(pair.forced).is_none(),
+        (None, Some(owner)) => world.get::<NodeSurfaceCandidate>(pair.forced)
+            .is_some_and(|forced| forced.node == owner.node) && world.get::<NodeSurfaceGroup>(pair.forced).is_none(),
+        _ => false,
+    };
+    same_kind && world.get::<ChildOf>(pair.forced).map(ChildOf::parent) == Some(parent)
+        && world.get::<Transform>(pair.forced) == Some(&Transform::IDENTITY)
+}
+
+pub(crate) fn paired_visibility_matches(world: &World, group: Entity, expected: Visibility) -> bool {
+    paired_group_owned(world, group) && world.get::<Visibility>(group) == Some(&expected)
+        && world.get::<VisibilityPair>(group).is_none_or(|pair| world.get::<Visibility>(pair.forced)
+            == Some(&if expected == Visibility::Hidden { Visibility::Hidden } else { Visibility::Visible }))
+}
+
+pub(crate) fn set_paired_visibility(world: &mut World, group: Entity, visibility: Visibility) -> bool {
+    if !paired_group_owned(world, group) || world.get::<Visibility>(group).is_none() { return false; }
+    let forced = world.get::<VisibilityPair>(group).map(|pair| pair.forced);
+    if forced.is_some_and(|entity| world.get::<Visibility>(entity).is_none()) { return false; }
+    *world.get_mut::<Visibility>(group).unwrap() = visibility;
+    if let Some(forced) = forced {
+        *world.get_mut::<Visibility>(forced).unwrap() = if visibility == Visibility::Hidden {
+            Visibility::Hidden
+        } else { Visibility::Visible };
+    }
+    true
+}
+
+/// 手势候选与历史换代共享图元分组，不能各自实现可见性语义。
+fn candidate_parent_for_source(world: &mut World, node: Entity, group: Entity,
+    forced_group: &mut Option<Entity>, base: &NodeSurfaces, source: Entity) -> Result<Entity, String> {
+    let parent = base.primitive_group(world, source).ok_or("候选来源图元已被其他操作接管")?;
+    if parent == base.group { return Ok(group); }
+    if forced_group.is_none() {
+        let forced = world.spawn((Name::new("网格编辑强制可见候选表面"),
+            NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
+        *forced_group = Some(forced);
+        world.entity_mut(group).insert(VisibilityPair { forced });
+    }
+    if world.get::<VisibilityPair>(group).map(|pair| pair.forced) != *forced_group
+        || !paired_visibility_matches(world, group, Visibility::Hidden)
+    { return Err("候选表面组已被其他操作接管".into()); }
+    Ok(forced_group.unwrap())
 }
 
 impl NodeSurfaces {
     /// 外部改动兄弟顺序时不能继续沿用原层级凭据。
     pub(crate) fn restore_valid(&self) -> bool { !self.restore_invalid }
 
+    pub(crate) fn display_visibility(&self) -> Visibility {
+        if self.single_visibility.is_some() { Visibility::Visible } else { Visibility::Inherited }
+    }
+
+    /// 将受控的单图元改写还原为来源快照；外部接管后不能继续使用旧凭据。
+    pub(crate) fn source_visibility(&self, world: &World, entity: Entity) -> Option<(Option<Visibility>, Option<Tick>)> {
+        let source = world.get_entity(entity).ok()?;
+        let visibility = source.get_ref::<Visibility>();
+        if let Some(owned) = self.single_visibility.as_ref().filter(|owned| owned.source == entity)
+            .or_else(|| self.forced_visibility.get(&entity)) {
+            let current = visibility?;
+            return (*current == Visibility::Inherited && current.last_changed() == owned.owned_tick)
+                .then_some((Some(Visibility::Visible), Some(owned.original_tick)));
+        }
+        Some((visibility.as_deref().copied(), visibility.as_ref().map(DetectChanges::last_changed)))
+    }
+
+    fn claim_single_visibility(&mut self, world: &mut World) -> Result<(), String> {
+        if self.forced_group.is_some() { return Ok(()); }
+        if let Some(owned) = &self.single_visibility {
+            return self.source_visibility(world, owned.source).map(|_| ())
+                .ok_or_else(|| "原图元的显示状态已被其他操作接管".into());
+        }
+        if self.originals.len() != 1 { return Ok(()); }
+        let source = *self.originals.values().next().expect("已核对单图元");
+        let Ok(entity) = world.get_entity(source) else { return Err("原图元已失效".into()); };
+        let Some(visibility) = entity.get_ref::<Visibility>() else { return Ok(()); };
+        if *visibility != Visibility::Visible { return Ok(()); }
+        if !self.owns_group(world) || world.get::<Visibility>(self.group) != Some(&Visibility::Inherited)
+            || world.get::<ChildOf>(source).map(ChildOf::parent) != Some(self.group)
+        { return Err("原表面组的显示权已变化".into()); }
+        let original_tick = visibility.last_changed();
+        *world.get_mut::<Visibility>(source).unwrap() = Visibility::Inherited;
+        let owned_tick = world.entity(source).get_ref::<Visibility>().unwrap().last_changed();
+        *world.get_mut::<Visibility>(self.group).unwrap() = Visibility::Visible;
+        self.single_visibility = Some(SingleVisibility { source, original_tick, owned_tick });
+        Ok(())
+    }
+
     fn owns_group(&self, world: &World) -> bool {
         world.get::<NodeSurfaceGroup>(self.group).is_some_and(|marker| marker.node == self.node)
             && world.get::<ChildOf>(self.group).map(ChildOf::parent) == Some(self.node)
+            && world.get::<VisibilityPair>(self.group).map(|pair| pair.forced)
+                == self.forced_group.as_ref().map(|group| group.entity)
+            && paired_group_owned(world, self.group)
+    }
+
+    /// 图元仍须属于自己认领的原组，不能仅凭记录中的实体地址判断归属。
+    pub(crate) fn primitive_group(&self, world: &World, primitive: Entity) -> Option<Entity> {
+        if !self.owns_group(world) { return None; }
+        let group = if self.forced_visibility.contains_key(&primitive) {
+            self.forced_group.as_ref()?.entity
+        } else { self.group };
+        (world.get::<ChildOf>(primitive).map(ChildOf::parent) == Some(group)).then_some(group)
     }
 
     pub(crate) fn begin(world: &mut World, node: Entity) -> Option<Self> {
@@ -100,7 +237,9 @@ impl NodeSurfaces {
         let group = world.spawn((Name::new("网格编辑原始表面"), NodeSurfaceGroup { node }, Transform::IDENTITY,
             Visibility::Inherited, ChildOf(node))).id();
         Some(Self { node, direct, group, group_index: cursor, group_search: 0, cursor,
-            restore: LinkedList::new(), restore_invalid: false, originals: BTreeMap::new(), requires_unskinned: false })
+            restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
+            forced_group: None, forced_visibility: BTreeMap::new(),
+            originals: BTreeMap::new(), requires_unskinned: false })
     }
 
     /// 直接摆放只代表源网格中的一个图元，其他来源仍须完整覆盖节点全部图元。
@@ -137,11 +276,21 @@ impl NodeSurfaces {
         mut guarded: impl FnMut(&mut World, Entity, &mut dyn FnMut(&mut World) -> Result<(), String>) -> Result<(), String>) -> Result<bool, String> {
         if !self.owns_group(world) { return Err("原表面组已被其他操作接管".into()); }
         let children = world.get::<Children>(self.group);
-        if children.map_or(0, |children| children.len()) != self.restore.len()
-            || children.and_then(|children| children.last()).copied() != self.restore.back().map(|entry| entry.2)
+        let forced_children = self.forced_group.as_ref().and_then(|group| world.get::<Children>(group.entity));
+        let expected = self.restore.back().map(|entry| entry.2);
+        let expected_parent = expected.map(|child| if self.forced_visibility.contains_key(&child) {
+            self.forced_group.as_ref().expect("强制可见图元必须有对应组").entity
+        } else { self.group });
+        if children.map_or(0, |children| children.len()) + forced_children.map_or(0, |children| children.len()) != self.restore.len()
+            || expected.is_some_and(|child| expected_parent.and_then(|parent| world.get::<Children>(parent))
+                .and_then(|children| children.last()).copied() != Some(child))
         { return Err("原表面组中的图元已变化".into()); }
         for _ in 0..BUDGET {
-            if self.cursor == 0 { return self.wrapped(); }
+            if self.cursor == 0 {
+                let wrapped = self.wrapped()?;
+                if wrapped { self.claim_single_visibility(world)?; }
+                return Ok(wrapped);
+            }
             self.cursor -= 1;
             let child = world.get::<Children>(self.node).and_then(|children| children.get(self.cursor))
                 .copied().ok_or("原节点层级在准备表面时变化")?;
@@ -163,11 +312,30 @@ impl NodeSurfaces {
                 .is_some_and(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some()
                     || mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_some());
             let requires_unskinned = world.get::<SkinnedMesh>(child).is_some() || has_skin_attributes;
+            let forced_tick = if self.direct.is_none() {
+                world.entity(child).get_ref::<Visibility>()
+                    .and_then(|visibility| (*visibility == Visibility::Visible).then_some(visibility.last_changed()))
+            } else { None };
             let mut started = false;
             let result = {
                 let mut wrap = |world: &mut World| {
                     if started { return Err("单图元包装不能重复执行".into()); }
                     started = true;
+                    let parent = if let Some(original_tick) = forced_tick {
+                        if world.entity(child).get_ref::<Visibility>().is_none_or(|visibility|
+                            *visibility != Visibility::Visible || visibility.last_changed() != original_tick)
+                        { return Err("原图元的显示状态已变化".into()); }
+                        if self.forced_group.is_none() {
+                            let index = world.get::<Children>(self.node).map_or(0, |children| children.len());
+                            let forced = world.spawn((Name::new("网格编辑强制可见原表面"),
+                                NodeSurfaceGroup { node: self.node }, Transform::IDENTITY, Visibility::Visible,
+                                ChildOf(self.node))).id();
+                            self.forced_group = Some(ForcedOriginalGroup { entity: forced, index, search: 0 });
+                            world.entity_mut(self.group).insert(VisibilityPair { forced });
+                            if !self.owns_group(world) { return Err("强制可见原表面已被接管".into()); }
+                        }
+                        self.forced_group.as_ref().unwrap().entity
+                    } else { self.group };
                     self.originals.insert(index, child);
                     self.requires_unskinned |= requires_unskinned;
                     // Children 是 Vec：交换到末尾后重挂，避免逐图元线性移除。
@@ -175,9 +343,21 @@ impl NodeSurfaces {
                     let last = children.len() - 1;
                     let displaced = children[last];
                     if displaced == self.group { self.group_index = self.cursor; }
+                    if let Some(forced) = self.forced_group.as_mut().filter(|forced| forced.entity == displaced) {
+                        forced.index = self.cursor;
+                    }
                     children.swap(self.cursor, last);
                     self.restore.push_back((self.cursor, displaced, child));
-                    world.entity_mut(child).insert(ChildOf(self.group));
+                    world.entity_mut(child).insert(ChildOf(parent));
+                    if let Some(original_tick) = forced_tick {
+                        if world.get::<ChildOf>(child).map(ChildOf::parent) != Some(parent)
+                            || world.entity(child).get_ref::<Visibility>().is_none_or(|visibility|
+                                *visibility != Visibility::Visible || visibility.last_changed() != original_tick)
+                        { return Err("原图元在包装期间被其他操作接管".into()); }
+                        *world.get_mut::<Visibility>(child).unwrap() = Visibility::Inherited;
+                        let owned_tick = world.entity(child).get_ref::<Visibility>().unwrap().last_changed();
+                        self.forced_visibility.insert(child, SingleVisibility { source: child, original_tick, owned_tick });
+                    }
                     notify_primitive(world, child);
                     Ok(())
                 };
@@ -190,7 +370,9 @@ impl NodeSurfaces {
             }
             if !started { return Err("单图元写权未执行包装".into()); }
         }
-        self.wrapped()
+        let wrapped = self.wrapped()?;
+        if wrapped { self.claim_single_visibility(world)?; }
+        Ok(wrapped)
     }
 
     /// 退出时只移动原始实体并保持可见；候选已先整体隐藏。
@@ -206,15 +388,37 @@ impl NodeSurfaces {
         mut reparent: impl FnMut(&mut World, Entity, Entity) -> Result<(), String>) -> bool {
         if self.restore_invalid { return true; }
         if world.get_entity(self.node).is_err() || world.get_entity(self.group).is_err() {
-            self.restore_invalid |= !self.restore.is_empty();
+            self.restore_invalid |= !self.restore.is_empty() || self.forced_group.is_some();
             return true;
         }
         if !self.owns_group(world) { self.restore_invalid = true; return true; }
         for _ in 0..BUDGET {
-            let child = world.get::<Children>(self.group).and_then(|children| children.last()).copied();
-            let Some(child) = child else {
-                // 少了已收集图元说明外部已接管；保留当前组与其层级并结束回收。
-                if !self.restore.is_empty() { self.restore_invalid = true; return true; }
+            let Some((index, displaced, child)) = self.restore.back().copied() else {
+                if world.get::<Children>(self.group).is_some_and(|children| !children.is_empty())
+                    || self.forced_group.as_ref().is_some_and(|forced| world.get::<Children>(forced.entity)
+                        .is_some_and(|children| !children.is_empty()))
+                { self.restore_invalid = true; return true; }
+                if let Some(forced) = self.forced_group.as_mut() {
+                    let Some(mut children) = world.get_mut::<Children>(self.node) else { self.restore_invalid = true; return true; };
+                    if children.get(forced.index) != Some(&forced.entity) {
+                        let end = (forced.search + BUDGET).min(children.len());
+                        let Some(offset) = children[forced.search.min(end)..end].iter().position(|child| *child == forced.entity) else {
+                            if end == children.len() { self.restore_invalid = true; return true; }
+                            forced.search = end;
+                            return false;
+                        };
+                        forced.index = forced.search + offset;
+                    }
+                    let last = children.len() - 1;
+                    if children[last] == self.group { self.group_index = forced.index; }
+                    children.swap(forced.index, last);
+                    let entity = forced.entity;
+                    drop(children);
+                    world.entity_mut(self.group).remove::<VisibilityPair>();
+                    world.despawn(entity);
+                    self.forced_group = None;
+                    continue;
+                }
                 let Some(mut children) = world.get_mut::<Children>(self.node) else { self.restore_invalid = true; return true; };
                 if children.get(self.group_index) != Some(&self.group) {
                     // 外部更改过兄弟列表时，分帧重新定位自己的组，不扫描整棵节点。
@@ -233,13 +437,25 @@ impl NodeSurfaces {
                 return true;
             };
             // 只能恢复本次按倒序收集的图元；外来子实体连同组一起保留。
-            let Some((index, displaced, expected)) = self.restore.back().copied() else {
-                self.restore_invalid = true; return true;
-            };
-            if child != expected || world.get::<ChildOf>(child).map(ChildOf::parent) != Some(self.group) {
+            let Some(parent) = self.primitive_group(world, child) else { self.restore_invalid = true; return true; };
+            if world.get::<Children>(parent).and_then(|children| children.last()).copied() != Some(child) {
                 self.restore_invalid = true; return true;
             }
+            if self.single_visibility.as_ref().is_some_and(|owned| owned.source == child) {
+                if self.source_visibility(world, child).is_none()
+                    || world.get::<Visibility>(self.group) != Some(&Visibility::Visible)
+                { self.restore_invalid = true; return true; }
+                *world.get_mut::<Visibility>(child).unwrap() = Visibility::Visible;
+                self.single_visibility = None;
+            }
+            if self.forced_visibility.contains_key(&child) {
+                if self.source_visibility(world, child).is_none()
+                    || world.get::<Visibility>(parent) != Some(&Visibility::Visible)
+                { self.restore_invalid = true; return true; }
+                *world.get_mut::<Visibility>(child).unwrap() = Visibility::Visible;
+            }
             if reparent(world, child, self.node).is_err() { self.restore_invalid = true; return true; }
+            self.forced_visibility.remove(&child);
             notify_primitive(world, child);
             self.restore.pop_back();
             let Some(mut children) = world.get_mut::<Children>(self.node) else { self.restore_invalid = true; return true; };
@@ -250,6 +466,9 @@ impl NodeSurfaces {
             }
             let last = children.len() - 1;
             if displaced == self.group { self.group_index = last; }
+            if let Some(forced) = self.forced_group.as_mut().filter(|forced| forced.entity == displaced) {
+                forced.index = last;
+            }
             children.swap(index, last);
         }
         false
@@ -259,41 +478,67 @@ impl NodeSurfaces {
 /// 【功能设计】文件和场景来源可共用候选图元准备；来源身份与回执由各自适配器提供。
 pub(crate) struct CandidateSurface {
     pub(crate) group: Entity,
+    forced_group: Option<Entity>,
     node: Entity,
     cursor: usize,
-    bounds: Vec<Aabb>,
+    bounds: Arc<Vec<Aabb>>,
     primitive: Option<PrimitiveCopy>,
     prepared: bool,
     single: Option<SinglePrimitiveEvidence>,
+    display_visibility: Visibility,
 }
 
 impl CandidateSurface {
     pub(crate) fn new(world: &mut World, entity: Entity, bounds: Vec<Aabb>) -> Self {
-        let group = world.spawn((Name::new("网格编辑候选表面"), NodeSurfaceCandidate { node: entity },
-            Transform::IDENTITY, Visibility::Hidden, ChildOf(entity))).id();
-        Self { group, node: entity, cursor: 0, bounds, primitive: None, prepared: false, single: None }
+        Self::with_shared_bounds(world, entity, Arc::new(bounds))
     }
 
-    fn from_visible(group: Entity, node: Entity) -> Self {
-        Self { group, node, cursor: 0, bounds: Vec::new(), primitive: None, prepared: true, single: None }
+    /// 相同草稿可交给多个实例，图元边界只创建一次并共享。
+    pub(crate) fn with_shared_bounds(world: &mut World, entity: Entity, bounds: Arc<Vec<Aabb>>) -> Self {
+        let group = world.spawn((Name::new("网格编辑候选表面"), NodeSurfaceCandidate { node: entity },
+            Transform::IDENTITY, Visibility::Hidden, ChildOf(entity))).id();
+        Self { group, forced_group: None, node: entity, cursor: 0, bounds, primitive: None, prepared: false, single: None,
+            display_visibility: Visibility::Inherited }
+    }
+
+    fn from_visible_pair(group: Entity, forced_group: Option<Entity>, node: Entity, display_visibility: Visibility) -> Self {
+        Self { group, forced_group, node, cursor: 0, bounds: Arc::new(Vec::new()), primitive: None, prepared: true, single: None,
+            display_visibility }
     }
 
     pub(crate) fn ready(&self) -> bool { self.prepared }
 
-    fn owns_hidden_group(&self, world: &World) -> bool {
+    fn owns_group(&self, world: &World) -> bool {
         world.get::<NodeSurfaceCandidate>(self.group).is_some_and(|marker| marker.node == self.node)
             && world.get::<ChildOf>(self.group).map(ChildOf::parent) == Some(self.node)
             && world.get::<Transform>(self.group) == Some(&Transform::IDENTITY)
-            && world.get::<Visibility>(self.group) == Some(&Visibility::Hidden)
+            && world.get::<VisibilityPair>(self.group).map(|pair| pair.forced) == self.forced_group
+            && paired_group_owned(world, self.group)
+    }
+
+    fn owns_hidden_group(&self, world: &World) -> bool {
+        self.owns_group(world) && paired_visibility_matches(world, self.group, Visibility::Hidden)
+    }
+
+    fn group_for_source(&mut self, world: &mut World, base: &NodeSurfaces, source: Entity) -> Result<Entity, String> {
+        candidate_parent_for_source(world, self.node, self.group, &mut self.forced_group, base, source)
     }
 
     /// 图元及骨骼绑定按预算准备，直接图元也使用来源真实索引而非假定从零开始。
     pub(crate) fn prepare(&mut self, world: &mut World, base: &NodeSurfaces,
-        asset: &MeshCandidateAsset, node: usize, entity: Entity, budget: usize) -> Result<(), String> {
+        asset: &MeshCandidateAsset, node: usize, entity: Entity, expected_morph: Option<&[f32]>,
+        budget: usize) -> Result<(), String> {
         if self.node != entity || !self.owns_hidden_group(world) || !base.owns_group(world) {
             return Err("候选或原表面组已被其他操作接管".into());
         }
-        if world.get::<Children>(self.group).map_or(0, |children| children.len()) != self.cursor {
+        if self.cursor == 0 && self.primitive.is_none() {
+            self.display_visibility = base.display_visibility();
+        } else if self.display_visibility != base.display_visibility() {
+            return Err("候选来源的显示权已变化".into());
+        }
+        let count = world.get::<Children>(self.group).map_or(0, |children| children.len())
+            + self.forced_group.and_then(|group| world.get::<Children>(group)).map_or(0, |children| children.len());
+        if count != self.cursor {
             return Err("候选表面组包含外部实体或已有图元被移走".into());
         }
         if self.prepared { return Ok(()); }
@@ -304,8 +549,13 @@ impl CandidateSurface {
         let mut remaining = budget;
         while remaining > 0 {
             if self.cursor == base.originals.len() { self.prepared = true; return Ok(()); }
-            if world.get::<MorphWeights>(entity).is_some_and(|weights| weights.weights().iter().any(|weight| *weight != 0.0)) {
-                return Err("形态姿态尚未归零，请重新进入编辑".into());
+            let weights = world.get::<MorphWeights>(entity);
+            let matches = match expected_morph {
+                Some(expected) => default_morph_matches(Some(expected), weights),
+                None => weights.is_none_or(|weights| weights.weights().iter().all(|weight| *weight == 0.0)),
+            };
+            if !matches {
+                return Err("形态姿态与文件静置权重不一致，请重新进入编辑".into());
             }
             if self.primitive.is_none() {
                 let index = base.primitive_index(self.cursor).ok_or("原图元索引不连续")?;
@@ -314,48 +564,50 @@ impl CandidateSurface {
                 if let Some(MeshMorphWeights::Reference(parent)) = world.get::<MeshMorphWeights>(source)
                     && *parent != entity { return Err("图元的形态绑定不是当前节点，请先恢复基础形态".into()); }
                 let bounds = *self.bounds.get(index).ok_or("候选图元缺少范围")?;
-                if world.get::<ChildOf>(source).map(ChildOf::parent) != Some(base.group) {
+                if base.primitive_group(world, source).is_none() {
                     return Err("候选来源图元已被其他操作接管".into());
                 }
                 let copy = PrimitiveCopy::new(world, source, mesh.clone(), bounds, false)?;
                 if count == 1 && base.originals.len() == 1 {
-                    // 先等待资产事件收口，再登记具体候选网格；其后的改写会撤销发布证据。
-                    let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(()); };
-                    if meshes.get(&mesh).is_none()
-                        || !world.resource::<mesh_asset_versions::MeshAssetVersions>().caught_up(meshes.last_changed())
-                    { return Ok(()); }
-                    world.resource_mut::<mesh_asset_versions::MeshAssetVersions>().watch(mesh.id());
-                    let versions = world.resource::<mesh_asset_versions::MeshAssetVersions>()
-                        .pair(mesh.id(), mesh.id()).expect("刚登记且事件已收口的候选网格必须有版本");
-                    self.single = Some(SinglePrimitiveEvidence { source, child: None, index, mesh, bounds, versions });
+                    // 同一独占访问登记原网格和候选；句柄别名也各持有一次监听。
+                    let Some(evidence) = SinglePrimitiveEvidence::watch(world, source, None, index, mesh, bounds)?
+                        else { return Ok(()); };
+                    self.single = Some(evidence);
                 }
                 self.primitive = Some(copy);
                 remaining -= 1;
             }
             if let Some(single) = &self.single {
+                let Some((_, current)) = asset.primitive(world, node, single.index)? else { return Ok(()); };
+                if current.id() != single.mesh.id() { return Err("等待中的候选网格已变化".into()); }
+                if world.get::<Mesh3d>(single.source).is_none_or(|mesh| mesh.0.id() != single.source_mesh.id()) {
+                    return Err("等待中的原图元网格句柄已变化".into());
+                }
                 let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(()); };
                 let versions = world.resource::<mesh_asset_versions::MeshAssetVersions>();
                 if !versions.caught_up(meshes.last_changed()) { return Ok(()); }
-                if versions.pair(single.mesh.id(), single.mesh.id()) != Some(single.versions) {
-                    return Err("候选网格在准备期间发生变化".into());
+                let current = versions.pair(single.source_mesh.id(), single.mesh.id()).ok_or("原图元或候选网格监听已失效")?;
+                if current != single.versions {
+                    return Err("原图元或候选网格在准备期间发生变化".into());
                 }
             }
             if !self.primitive.as_mut().expect("已准备图元").advance(world, &mut remaining)? { return Ok(()); }
             let source = base.primitive_index(self.cursor).and_then(|index| base.originals.get(&index)).copied()
                 .ok_or("候选来源图元已失效")?;
             if !self.owns_hidden_group(world) || !base.owns_group(world)
-                || world.get::<ChildOf>(source).map(ChildOf::parent) != Some(base.group)
+                || base.primitive_group(world, source).is_none()
             {
                 return Err("候选或原表面组在准备期间被接管".into());
             }
-            let child = self.primitive.take().expect("已准备图元").spawn(world, self.group)?;
+            let parent = self.group_for_source(world, base, source)?;
+            let child = self.primitive.take().expect("已准备图元").spawn(world, parent)?;
             if let Some(single) = self.single.as_mut() { single.child = Some(child); }
             // 创建回调也可能重挂组或图元；失败时交给有界退休流程保留外部对象。
             if !self.owns_hidden_group(world) || !base.owns_group(world)
-                || world.get::<ChildOf>(source).map(ChildOf::parent) != Some(base.group)
-                || world.get::<ChildOf>(child).map(ChildOf::parent) != Some(self.group)
-                || world.get::<primitive_copy::CandidatePrimitive>(child).is_none_or(|marker| marker.group != self.group)
-                || world.get::<CandidateSource>(child).is_none_or(|marker| marker.group != self.group || marker.original != source)
+                || base.primitive_group(world, source).is_none()
+                || world.get::<ChildOf>(child).map(ChildOf::parent) != Some(parent)
+                || world.get::<primitive_copy::CandidatePrimitive>(child).is_none_or(|marker| marker.group != parent)
+                || world.get::<CandidateSource>(child).is_none_or(|marker| marker.group != parent || marker.original != source)
             { return Err("候选图元在创建期间被其他操作接管".into()); }
             self.cursor += 1;
         }
@@ -418,17 +670,20 @@ impl SurfaceProjection {
 }
 
 pub(super) fn install(app: &mut App) {
+    mesh_asset_versions::install(app); // 场景直接图元与独立预览消费同一份事件收口凭据。
+    mesh_asset_versions::install_gltf_assets(app); // 同一帧的源文件通知也须在画面采用前收口。
     app.add_message::<SurfaceChange>()
         .init_resource::<SurfaceProjection>()
-        .init_resource::<mesh_asset_versions::MeshAssetVersions>()
+        .add_systems(Update, candidate_lifecycle::release_retained_assets)
         .add_systems(Update, prepare
             .after(crate::authoring::mesh_edit::MeshEditInput)
             .after(feathrise_editor_animation_model::assembly::AnimationSystems::Drive)
             .in_set(crate::SceneEditorSystemSet::Tasks))
-        .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(bevy::asset::AssetEventSystems))
-        .add_systems(PostUpdate, mesh_asset_versions::collect.after(bevy::asset::AssetEventSystems))
         .add_systems(PostUpdate, adopt
             .after(TransformSystems::Propagate)
+            .after(mesh_asset_versions::collect)
+            .after(mesh_asset_versions::world_collect)
+            .after(mesh_asset_versions::gltf_collect)
             .before(VisibilitySystems::VisibilityPropagate));
 }
 
@@ -441,14 +696,19 @@ fn notify_primitive(world: &mut World, entity: Entity) {
 fn identify(world: &World, document: &Arc<AnimationDocument>, node: usize,
     entity: Entity, transform: Mat4, ticket: u64) -> Option<Identity> {
     let preview = world.get_resource::<AssetPreviewState>()?;
-    let current = world.get_resource::<AnimationEditorState>()?.document_snapshot()?;
-    if !Arc::ptr_eq(&current, document) { return None; }
+    let base = world.get_resource::<MeshEditState>()?.native_model_base()?;
+    if preview.selected_tab != Some(base.tab) { return None; }
+    let editor = world.get_resource::<AnimationEditorState>()?;
+    if editor.active.as_deref() != Some(base.source.as_path()) { return None; }
+    let session = editor.sessions.get(&base.source)?;
+    if session.source_changed || !Arc::ptr_eq(&session.document, document) { return None; }
     let displayed = preview.modeling_base_document(document)?;
     let (model, root) = preview.modeling_base()?;
     if displayed.root != root || model.scene_nodes.get(&node)?.entity != entity {
         return None;
     }
-    Some(Identity { document: document.clone(), node, entity, world: transform, ticket, root })
+    Some(Identity { document: document.clone(), node, entity, world: transform, ticket, root, tab: base.tab,
+        generation: displayed.generation })
 }
 
 fn set_status(world: &mut World, identity: &Identity, status: ModelGestureStatus) {
@@ -469,24 +729,26 @@ fn restore_group_visibility(world: &mut World, surface: &SurfaceProjection, show
     let node = surface.base.as_ref().map(|base| base.node);
     let baseline = surface.baseline.as_ref().and_then(Visible::group);
     let visible = surface.slot.visible().and_then(Visible::group);
-    let owned_candidate = |world: &World, group| node.is_some_and(|node|
-        world.get::<NodeSurfaceCandidate>(group).is_some_and(|marker| marker.node == node)
-            && world.get::<ChildOf>(group).map(ChildOf::parent) == Some(node));
-    let baseline_owned = baseline.is_some_and(|group| owned_candidate(world, group));
-    let visible_owned = visible.is_some_and(|group| owned_candidate(world, group));
+    let owned_candidate = |world: &World, candidate: &Visible| candidate.owns_surface(world)
+        && candidate.group().is_some_and(|group| node.is_some_and(|node|
+            world.get::<NodeSurfaceCandidate>(group).is_some_and(|marker| marker.node == node))
+                && world.get::<Visibility>(group).is_some_and(|visibility|
+                    paired_visibility_matches(world, group, *visibility)));
+    let baseline_owned = surface.baseline.as_ref().is_some_and(|candidate| owned_candidate(world, candidate));
+    let visible_owned = surface.slot.visible().is_some_and(|candidate| owned_candidate(world, candidate));
     let mut conflict = baseline.is_some() && !baseline_owned || visible.is_some() && !visible_owned;
     if let Some(base) = &surface.base {
         if base.owns_group(world) {
-            if let Some(mut visibility) = world.get_mut::<Visibility>(base.group) {
-                *visibility = if show_baseline && baseline_owned { Visibility::Hidden } else { Visibility::Inherited };
-            }
+            let visibility = if show_baseline && baseline_owned { Visibility::Hidden } else { base.display_visibility() };
+            conflict |= !set_paired_visibility(world, base.group, visibility);
         } else { conflict = true; }
     }
-    if baseline_owned && let Some(mut visibility) = world.get_mut::<Visibility>(baseline.unwrap()) {
-        *visibility = if show_baseline { Visibility::Inherited } else { Visibility::Hidden };
+    if baseline_owned {
+        let visibility = if show_baseline { surface.base.as_ref().unwrap().display_visibility() } else { Visibility::Hidden };
+        conflict |= !set_paired_visibility(world, baseline.unwrap(), visibility);
     }
-    if visible_owned && let Some(mut visibility) = world.get_mut::<Visibility>(visible.unwrap()) {
-        *visibility = Visibility::Hidden;
+    if visible_owned {
+        conflict |= !set_paired_visibility(world, visible.unwrap(), Visibility::Hidden);
     }
     conflict
 }
@@ -511,6 +773,7 @@ fn show_original(world: &mut World, surface: &mut SurfaceProjection) {
 }
 
 fn retire_loading(_world: &mut World, surface: &mut SurfaceProjection) -> bool {
+    surface.slot.cancel_loading();
     if surface.retired.is_some() { return false; }
     surface.slot.retire_loading()
 }
@@ -534,6 +797,39 @@ fn retire_owned_visible(_world: &mut World, surface: &mut SurfaceProjection, vis
     surface.slot.retire_owned(visible)
 }
 
+/// 可见资产未收口时保留原画面；确认真实变更后才归还原图元并逐步退休旧候选。
+fn displayed_assets_ready(world: &mut World, surface: &mut SurfaceProjection) -> bool {
+    let mut ready = true;
+    let mut error = None;
+    for candidate in [surface.baseline.as_ref(), surface.slot.visible()].into_iter().flatten() {
+        match candidate.watched_assets_ready(world) {
+            Ok(value) => ready &= value,
+            Err(value) => { error = Some(value); break; }
+        }
+    }
+    let Some(error) = error else { return ready; };
+    let source = surface.identity.as_ref().and_then(|identity| {
+        let preview = world.get_resource::<AssetPreviewState>()?;
+        if preview.selected_tab != Some(identity.tab) || preview.scene_root() != Some(identity.root)
+            || preview.model.as_ref().is_none_or(|model| model.generation != identity.generation) { return None; }
+        let host = world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>()?;
+        Some(host.asset_root().join(preview.selected_path.as_ref()?))
+    });
+    if let Some(source) = source && let Some(mut editor) = world.get_resource_mut::<AnimationEditorState>()
+        && editor.active.as_ref() == Some(&source) && let Some(session) = editor.sessions.get_mut(&source) {
+        session.mesh_visual_conflict = true;
+    }
+    surface.slot.cancel_loading();
+    show_original(world, surface);
+    base_failure(world, surface, error);
+    if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>()
+        && let Some(displayed) = preview.displayed_document.as_mut() { displayed.valid = false; }
+    if surface.slot.loading().is_some() { retire_loading(world, surface); }
+    else if surface.slot.visible().is_some() { retire_visible(world, surface); }
+    else if surface.baseline.is_some() { retire_baseline(world, surface); }
+    false
+}
+
 fn base_failure(world: &mut World, surface: &mut SurfaceProjection, error: String) {
     surface.baseline_failed = true;
     if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
@@ -546,8 +842,49 @@ fn base_failure(world: &mut World, surface: &mut SurfaceProjection, error: Strin
     }
 }
 
+/// 请求仍存在时允许画布证明暂缺；实体、文档、节点或根明确换代仍立即失效。
+fn pending_source_matches(world: &World, document: &Arc<AnimationDocument>, node: usize,
+    entity: Entity, transform: Mat4, previous: Option<&Identity>) -> bool {
+    let Some(base) = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_model_base) else { return false; };
+    if world.get_entity(entity).is_err() || previous.is_some_and(|identity|
+        !Arc::ptr_eq(&identity.document, document) || identity.node != node
+            || identity.entity != entity || identity.world != transform || identity.tab != base.tab) { return false; }
+    let changed_document = world.get_resource::<AnimationEditorState>().and_then(|editor| editor.sessions.get(&base.source))
+        .is_some_and(|session| session.source_changed || !Arc::ptr_eq(document, &session.document));
+    let changed_source = world.get_resource::<AnimationEditorState>().and_then(|editor| editor.active.as_deref())
+        .is_some_and(|source| source != base.source.as_path());
+    let changed_tab = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()
+        .and_then(|workspace| workspace.expanded.as_ref()).is_some_and(|tab| tab.id != base.tab)
+        || world.get_resource::<AssetPreviewState>().and_then(|preview| preview.selected_tab)
+            .is_some_and(|tab| tab != base.tab);
+    let changed_root = world.get_resource::<AssetPreviewState>().and_then(AssetPreviewState::scene_root)
+        .is_some_and(|root| previous.is_some_and(|identity| root != identity.root));
+    let changed_generation = world.get_resource::<AssetPreviewState>().and_then(|preview| preview.model.as_ref())
+        .is_some_and(|model| previous.is_some_and(|identity| model.generation != identity.generation));
+    let changed_node = world.get_resource::<AssetPreviewState>().and_then(|preview| preview.model.as_ref())
+        .and_then(|model| model.scene_nodes.get(&node)).is_some_and(|current| current.entity != entity);
+    !changed_document && !changed_source && !changed_tab && !changed_root && !changed_generation && !changed_node
+}
+
+/// 退休槽阻塞时也要检查最新请求，避免过期编码一直占用后台唯一席位。
+fn cancel_stale_loading(world: &World, surface: &SurfaceProjection) {
+    let Some(loading) = surface.slot.loading() else { return; };
+    let Some((identity, baseline)) = loading.identity().as_ref() else { surface.slot.cancel_loading(); return; };
+    let mesh = world.get_resource::<MeshEditState>();
+    let current = if *baseline {
+        mesh.and_then(MeshEditState::native_model_base).is_some_and(|base|
+            pending_source_matches(world, &base.document, base.node, base.entity, base.world, Some(identity)))
+    } else {
+        mesh.and_then(MeshEditState::native_surface_candidate).is_some_and(|candidate|
+            candidate.ticket == identity.ticket && pending_source_matches(world, &candidate.document,
+                candidate.node, candidate.entity, candidate.world, Some(identity)))
+    };
+    if !current { surface.slot.cancel_loading(); }
+}
+
 pub(super) fn prepare(world: &mut World) {
     world.resource_scope(|world, mut surface: Mut<SurfaceProjection>| {
+        cancel_stale_loading(world, &surface);
         if surface.retire_task.as_mut().is_some_and(|task| check_ready(task).is_some()) { surface.retire_task = None; }
         if surface.retire_task.is_none() && let Some(retired) = surface.retired.take() {
             surface.retire_task = Some(IoTaskPool::get().spawn(async move {
@@ -565,8 +902,16 @@ pub(super) fn prepare(world: &mut World) {
         }
         if history::prepare(world, &mut surface) { return; }
 
-        if surface.history_asset.as_ref().is_some_and(|asset| world.get_resource::<AssetPreviewState>()
-            .and_then(|preview| preview.model.as_ref()).is_none_or(|model| model.catalog.gltf != asset.gltf))
+        let same_request = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_model_base)
+            .is_some_and(|base| pending_source_matches(world, &base.document, base.node, base.entity,
+                base.world, surface.identity.as_ref()));
+        if surface.history_asset.as_ref().is_some_and(|asset| match world.get_resource::<AssetPreviewState>() {
+            Some(preview) => match preview.model.as_ref() {
+                Some(model) => model.catalog.gltf != asset.gltf,
+                None => !same_request && !matches!(&preview.content, feathrise_editor_animation_model::media::AssetPreviewContent::Model { .. }),
+            },
+            None => !same_request,
+        })
         {
             if surface.retired.is_some() { return; }
             let asset = surface.history_asset.take().unwrap();
@@ -581,11 +926,22 @@ pub(super) fn prepare(world: &mut World) {
             &base.document, base.node, base.entity, base.world, 0));
         let wanted = candidate.as_ref().and_then(|candidate| identify(world,
             &candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket));
+        if request.as_ref().is_some_and(|base|
+            pending_source_matches(world, &base.document, base.node, base.entity, base.world, surface.identity.as_ref())) {
+            if !displayed_assets_ready(world, &mut surface) { return; }
+            if base_wanted.is_none() {
+                // 保持原可见组和候选，但不公布就绪、失败或新的手势回执。
+                return;
+            }
+        }
         if let Some(candidate) = candidate.as_ref().filter(|_| wanted.is_none()) {
             let root = world.get_resource::<AssetPreviewState>().and_then(AssetPreviewState::scene_root)
                 .unwrap_or(Entity::PLACEHOLDER);
+            let generation = world.get_resource::<AssetPreviewState>().and_then(|preview| preview.model.as_ref())
+                .map_or(0, |model| model.generation);
+            let tab = request.as_ref().map_or(0, |base| base.tab);
             let identity = Identity { document: candidate.document.clone(), node: candidate.node,
-                entity: candidate.entity, world: candidate.world, ticket: candidate.ticket, root };
+                entity: candidate.entity, world: candidate.world, ticket: candidate.ticket, root, generation, tab };
             set_status(world, &identity, ModelGestureStatus::Failed("模型来源或文档版本已变化，请重新进入编辑".into()));
         }
         let same_target = base_wanted.as_ref().zip(surface.identity.as_ref())
@@ -652,7 +1008,8 @@ pub(super) fn prepare(world: &mut World) {
             let result = {
                 let surface = &mut *surface;
                 let base = surface.base.as_ref().expect("文件候选已有原表面");
-                surface.slot.loading_mut().unwrap().advance(world, base, identity.node, identity.entity, BUDGET)
+                surface.slot.loading_mut().unwrap().advance(world, base, identity.node, identity.entity,
+                    identity.document.morph_weights(identity.node), BUDGET)
             };
             match result {
                 Ok(CandidateProgress::Pending | CandidateProgress::Ready) => {}
@@ -677,10 +1034,14 @@ pub(super) fn prepare(world: &mut World) {
         if surface.base.as_ref().is_some_and(|base| base.requires_unskinned) && surface.baseline.is_none() {
             let document = base_identity.document.clone();
             let node = base_identity.node;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let task_cancel = cancel.clone();
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                candidate_asset::prepare(document.encode_self_contained_preview()?, node, true).map(|prepared| Some((prepared, ())))
+                if task_cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
+                let bytes = document.encode_self_contained_preview()?;
+                candidate_asset::prepare_cancellable(bytes, node, true, &task_cancel).map(|prepared| Some((prepared, ())))
             });
-            surface.slot.loading = Some(PreviewCandidate::new(Some((base_identity, true)), task));
+            surface.slot.loading = Some(PreviewCandidate::new_cancellable(Some((base_identity, true)), task, cancel));
             return;
         }
         let ready = world.get_resource::<AssetPreviewState>().is_some_and(|preview|
@@ -693,11 +1054,24 @@ pub(super) fn prepare(world: &mut World) {
         let Some(candidate) = candidate else { return; };
         let node = identity.node;
         let unskinned = surface.base.as_ref().is_some_and(|base| base.requires_unskinned);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = cancel.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
-            candidate.encode()?.map(|bytes| candidate_asset::prepare(bytes, node, unskinned).map(|prepared| (prepared, ()))).transpose()
+            let bytes = candidate.encode(&task_cancel)?;
+            if task_cancel.load(Ordering::Acquire) { return Err("网格候选已取消".into()); }
+            bytes.map(|bytes| candidate_asset::prepare_cancellable(bytes, node, unskinned, &task_cancel)
+                .map(|prepared| (prepared, ()))).transpose()
         });
-        surface.slot.loading = Some(PreviewCandidate::new(Some((identity, false)), task));
+        surface.slot.loading = Some(PreviewCandidate::new_cancellable(Some((identity, false)), task, cancel));
     });
+}
+
+fn default_morph_matches(expected: Option<&[f32]>, actual: Option<&MorphWeights>) -> bool {
+    match (expected, actual) {
+        (None, None) => true,
+        (Some(expected), Some(actual)) => expected == actual.weights(),
+        _ => false,
+    }
 }
 
 /// Transform 已传播后再核对冻结姿态；同一帧只翻转两个父级的显隐。
@@ -706,6 +1080,8 @@ pub(super) fn adopt(world: &mut World) {
         history::adopt(world, &mut surface);
         if surface.history.is_some() { return; }
         let Some(request) = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_model_base) else { return; };
+        if pending_source_matches(world, &request.document, request.node, request.entity, request.world, surface.identity.as_ref())
+            && !displayed_assets_ready(world, &mut surface) { return; }
         let Some(base_identity) = identify(world, &request.document, request.node, request.entity, request.world, 0) else { return; };
         if surface.identity.as_ref().is_none_or(|identity| !identity.same_target(&base_identity))
             || surface.base.as_ref().is_none_or(|base| base.cursor != 0) || surface.baseline_failed
@@ -714,10 +1090,10 @@ pub(super) fn adopt(world: &mut World) {
             base_failure(world, &mut surface, "模型姿态已变化，请重新进入网格编辑".into());
             return;
         }
-        if world.get::<MorphWeights>(base_identity.entity)
-            .is_some_and(|weights| weights.weights().iter().any(|weight| *weight != 0.0))
-        {
-            base_failure(world, &mut surface, "形态姿态尚未归零，请重新进入网格编辑".into());
+        if !default_morph_matches(base_identity.document.morph_weights(base_identity.node),
+            world.get::<MorphWeights>(base_identity.entity)) {
+            // 静置值可由节点或网格指定，不能将动画停止误当作所有形态都归零。
+            base_failure(world, &mut surface, "形态姿态与文件静置权重不一致，请重新进入网格编辑".into());
             return;
         }
         let already_ready = world.get_resource::<AssetPreviewState>().is_some_and(|preview|
@@ -777,10 +1153,219 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[test]
+    fn modeling_base_accepts_nonzero_file_default_and_rejects_other_pose() {
+        let default = MorphWeights::new(vec![0.5], None).unwrap();
+        let animated = MorphWeights::new(vec![0.9], None).unwrap();
+        assert!(default_morph_matches(Some(&[0.5]), Some(&default)));
+        assert!(!default_morph_matches(Some(&[0.5]), Some(&animated)));
+        assert!(!default_morph_matches(Some(&[0.5]), None));
+        assert!(!default_morph_matches(None, Some(&default)));
+        assert!(default_morph_matches(None, None));
+    }
+
     fn document() -> Arc<AnimationDocument> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
         Arc::new(AnimationDocument::load(&path).unwrap())
+    }
+
+    #[test]
+    fn stale_candidate_is_cancelled_before_a_busy_retirement_can_finish() {
+        let world = World::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = cancel.clone();
+        let (started, running) = std::sync::mpsc::sync_channel(1);
+        let (finished, observed) = std::sync::mpsc::sync_channel(1);
+        let task = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async move {
+            started.send(()).unwrap();
+            while !task_cancel.load(Ordering::Acquire) { std::thread::yield_now(); }
+            finished.send(()).unwrap();
+            Err::<Option<(candidate_asset::PreparedMeshAsset, ())>, _>("候选已取消".to_owned())
+        });
+        running.recv_timeout(std::time::Duration::from_secs(5)).expect("真实候选未开始");
+        let identity = Identity { document: document(), node: 0, entity: Entity::PLACEHOLDER,
+            world: Mat4::IDENTITY, ticket: 1, root: Entity::PLACEHOLDER, generation: 1, tab: 1 };
+        let mut surface = SurfaceProjection { retired: Some(Retired::default()), ..default() };
+        surface.slot.loading = Some(PreviewCandidate::new_cancellable(Some((identity, false)), task, cancel.clone()));
+        cancel_stale_loading(&world, &surface);
+        observed.recv_timeout(std::time::Duration::from_secs(5)).expect("过期候选未收到取消");
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(surface.retired.is_some(), "不应等待退休槽清空后才取消旧工作");
+    }
+
+    #[test]
+    fn same_request_survives_temporarily_missing_display_proof_but_source_change_cancels() {
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let entity = world.spawn_empty().id();
+        let document = document();
+        let mut mesh = MeshEditState::default();
+        mesh.set_model_target_for_test(document.clone(), root, 0, entity, Mat4::IDENTITY);
+        world.insert_resource(mesh);
+        world.insert_resource(AssetPreviewState::default()); // 同一请求仍在，完整 Scene0 画面暂未认领。
+        world.insert_resource(AnimationEditorState::default()); // 文档票据也暂未发布。
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = cancel.clone();
+        let (started, running) = std::sync::mpsc::sync_channel(1);
+        let (finished, observed) = std::sync::mpsc::sync_channel(1);
+        let task = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async move {
+            started.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !task_cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            finished.send(()).unwrap();
+            Err::<Option<(candidate_asset::PreparedMeshAsset, ())>, _>("候选已结束".to_owned())
+        });
+        running.recv_timeout(std::time::Duration::from_secs(5)).expect("真实候选未开始");
+        let identity = Identity { document: document.clone(), node: 0, entity, world: Mat4::IDENTITY, ticket: 0, root, generation: 1, tab: 1 };
+        let mut surface = SurfaceProjection { retired: Some(Retired::default()), ..default() };
+        surface.slot.loading = Some(PreviewCandidate::new_cancellable(Some((identity, true)), task, cancel.clone()));
+        assert!(identify(&world, &document, 0, entity, Mat4::IDENTITY, 0).is_none(), "夹具必须真实缺少画面凭据");
+        cancel_stale_loading(&world, &surface);
+        assert!(!cancel.load(Ordering::Acquire), "同一请求等待画面时不能中断后台候选");
+        let model_path = document.source_path().to_path_buf();
+        let mut session = feathrise_editor_animation_model::resources::Session::new((*document).clone());
+        session.document = document.clone();
+        {
+            let mut editor = world.resource_mut::<AnimationEditorState>();
+            editor.active = Some(model_path.clone());
+            editor.sessions.insert(model_path.clone(), session);
+            editor.rig_preview = Some(feathrise_editor_animation_model::request::RigPreviewRequest {
+                ticket: 1, source: PathBuf::from("external-action.glb"), ready: false, failed: false,
+                request: feathrise_editor_animation_model::request::PreviewRigAnimation {
+                    model_path: "model.glb".into(), animation_path: "external-action.glb".into(), clip_index: 0,
+                    host_path: "model.glb".into(), host_generation: 1, host_tab: 1,
+                    asset_root: PathBuf::new(), recheck_source: false },
+            });
+        }
+        for ready in [false, true] {
+            world.resource_mut::<AnimationEditorState>().rig_preview.as_mut().unwrap().ready = ready;
+            cancel_stale_loading(&world, &surface);
+            assert!(!cancel.load(Ordering::Acquire), "外部动作的加载及就绪不能取消同一模型候选");
+        }
+        world.resource_mut::<AnimationEditorState>().rig_preview = None;
+        world.resource_mut::<AnimationEditorState>().active = Some(PathBuf::from("other.glb"));
+        assert!(!pending_source_matches(&world, &document, 0, entity, Mat4::IDENTITY,
+            surface.slot.loading().unwrap().identity().as_ref().map(|value| &value.0)),
+            "切到另一来源时，即使新文档还没加载也必须识别换源");
+        world.resource_mut::<AnimationEditorState>().active = None;
+        let other = Arc::new((*document).clone());
+        world.resource_mut::<MeshEditState>().set_model_target_for_test(other, root, 0, entity, Mat4::IDENTITY);
+        cancel_stale_loading(&world, &surface);
+        assert!(cancel.load(Ordering::Acquire), "同路径不同文档身份必须取消旧候选");
+        observed.recv_timeout(std::time::Duration::from_secs(5)).expect("过期候选未结束");
+    }
+
+    #[test]
+    fn prepare_keeps_visible_surface_and_worker_while_proof_is_temporarily_missing() {
+        use feathrise_editor_animation_model::{media::{AssetPreviewContent, AssetPreviewModelSession,
+            AssetPreviewPhase, AssetPreviewSceneNode}, resources::Session};
+        let mut world = World::new();
+        let root = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+        let node = world.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(root))).id();
+        let original = world.spawn((NodeSurfaceGroup { node }, Transform::IDENTITY,
+            Visibility::Hidden, ChildOf(node))).id();
+        let shown = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY,
+            Visibility::Inherited, ChildOf(node))).id();
+        let document = document();
+        let identity = Identity { document: document.clone(), node: 0, entity: node,
+            world: Mat4::IDENTITY, ticket: 0, root, generation: 1, tab: 1 };
+        let mut mesh = MeshEditState::default();
+        mesh.set_model_target_for_test(document.clone(), root, 0, node, Mat4::IDENTITY);
+        world.insert_resource(mesh);
+        world.insert_resource(AssetPreviewState::default());
+        world.insert_resource(AnimationEditorState::default());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = cancel.clone();
+        let (started, running) = std::sync::mpsc::sync_channel(1);
+        let (finished, observed) = std::sync::mpsc::sync_channel(1);
+        let task = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async move {
+            started.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !task_cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            finished.send(()).unwrap();
+            Err::<Option<(candidate_asset::PreparedMeshAsset, ())>, _>("候选已结束".to_owned())
+        });
+        running.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let mut surface = SurfaceProjection { identity: Some(identity.clone()),
+            base: Some(NodeSurfaces { node, direct: None, group: original, group_index: 0, group_search: 0,
+                cursor: 0, restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
+                forced_group: None, forced_visibility: BTreeMap::new(), originals: BTreeMap::new(),
+                requires_unskinned: true }),
+            baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), shown, node, ())), ..default() };
+        surface.slot.loading = Some(PreviewCandidate::new_cancellable(Some((identity, true)), task, cancel.clone()));
+        world.insert_resource(surface);
+        for _ in 0..3 {
+            prepare(&mut world);
+            assert!(!cancel.load(Ordering::Acquire));
+            assert_eq!(world.get::<Visibility>(shown), Some(&Visibility::Inherited));
+            assert_eq!(world.get::<Visibility>(original), Some(&Visibility::Hidden));
+            assert!(world.resource::<SurfaceProjection>().slot.loading().is_some());
+            assert!(world.resource::<AssetPreviewState>().gesture_receipt.is_none());
+        }
+
+        // 恢复同一 Scene0 和文档证明后，由真实 prepare 继续等待原任务。
+        let path = document.source_path().to_path_buf();
+        let mut session = Session::new((*document).clone());
+        session.document = document.clone();
+        let mut editor = AnimationEditorState { active: Some(path.clone()), ..default() };
+        editor.sessions.insert(path, session);
+        world.insert_resource(editor);
+        let mut model = AssetPreviewModelSession::new(1, default());
+        model.scene_ready = true;
+        model.scene_nodes.insert(0, AssetPreviewSceneNode { entity: node, local_bounds: None });
+        world.insert_resource(AssetPreviewState { render_visible: true, selected_tab: Some(1),
+            content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready },
+            displayed_document: Some(DisplayedModelDocument { document: document.clone(), root, generation: 1,
+                gltf: default(), scene: default(), valid: true, complete_root: true }), model: Some(model), ..default() });
+        assert!(identify(&world, &document, 0, node, Mat4::IDENTITY, 0).is_some());
+        prepare(&mut world);
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_eq!(world.get::<Visibility>(shown), Some(&Visibility::Inherited));
+        assert!(world.resource::<SurfaceProjection>().slot.loading().is_some());
+
+        // 同一根实体也可能进入新实例代；旧任务必须取消且不能发布。
+        world.resource_mut::<AssetPreviewState>().model.as_mut().unwrap().generation = 2;
+        prepare(&mut world);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(world.resource::<SurfaceProjection>().slot.loading().is_none());
+        observed.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn confirmed_history_asset_survives_missing_model_and_retires_after_source_switch() {
+        use feathrise_editor_animation_model::media::AssetPreviewModelSession;
+        let (mut app, asset, _mesh) = test_glb::loaded();
+        let path = asset.gltf.path().unwrap().path().to_path_buf();
+        let root = app.world_mut().spawn_empty().id();
+        let node = app.world_mut().spawn_empty().id();
+        let document = document();
+        let identity = Identity { document: document.clone(), node: 0, entity: node,
+            world: Mat4::IDENTITY, ticket: 0, root, generation: 1, tab: 1 };
+        let mut mesh = MeshEditState::default();
+        mesh.set_model_target_for_test(document, root, 0, node, Mat4::IDENTITY);
+        app.insert_resource(mesh).insert_resource(AssetPreviewState::default())
+            .insert_resource(AnimationEditorState::default())
+            .insert_resource(SurfaceProjection { identity: Some(identity), history_asset: Some(asset), ..default() });
+
+        prepare(app.world_mut());
+        assert!(app.world().resource::<SurfaceProjection>().history_asset.is_some());
+        let registry = app.world().resource::<EmbeddedAssetRegistry>();
+        let bytes = registry.remove_asset(&path).expect("缺少 model 时确认草稿的冻结来源仍须存活");
+        registry.insert_asset(path.clone(), &path, bytes.value().to_vec());
+
+        // 真正出现不同来源后，旧资产才交给原有后台退休流程。
+        app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(2, default()));
+        prepare(app.world_mut());
+        let projection = app.world().resource::<SurfaceProjection>();
+        assert!(projection.history_asset.is_none());
+        assert!(projection.retired.is_some());
+        assert!(app.world().resource::<EmbeddedAssetRegistry>().remove_asset(&path).is_none());
     }
 
     #[test]
@@ -1023,7 +1608,7 @@ mod tests {
                 3 => { world.entity_mut(candidate.group).insert(Transform::from_xyz(1.0, 0.0, 0.0)); }
                 _ => { world.entity_mut(base.group).insert(ChildOf(other)); }
             }
-            assert!(candidate.prepare(&mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, 1).is_err());
+            assert!(candidate.prepare(&mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, None, 1).is_err());
             assert!(world.get::<Children>(candidate.group).is_none_or(|children| children.is_empty()));
             assert_eq!(world.get::<ChildOf>(source).unwrap().parent(), base.group);
         }
@@ -1038,7 +1623,7 @@ mod tests {
         assert!(base.wrap_step(&mut world).unwrap());
         let mut candidate = CandidateSurface::new(&mut world, node, vec![Aabb::from_min_max(Vec3::ZERO, Vec3::ONE)]);
         let foreign = world.spawn(ChildOf(candidate.group)).id();
-        assert!(candidate.prepare(&mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, 1).is_err());
+        assert!(candidate.prepare(&mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, None, 1).is_err());
         assert_eq!(world.get::<ChildOf>(foreign).unwrap().parent(), candidate.group);
     }
 
@@ -1065,7 +1650,7 @@ mod tests {
         let document = document();
         let node = Entity::from_raw_u32(1).unwrap();
         let root = Entity::from_raw_u32(2).unwrap();
-        let first = Identity { document: document.clone(), node: 0, entity: node, world: Mat4::IDENTITY, ticket: 10, root };
+        let first = Identity { document: document.clone(), node: 0, entity: node, world: Mat4::IDENTITY, ticket: 10, root, generation: 1, tab: 1 };
         let next = Identity { ticket: 11, ..first.clone() };
         assert!(first.same_target(&next));
         assert!(!first.matches(&next));
@@ -1076,11 +1661,12 @@ mod tests {
         world.insert_resource(AssetPreviewState::default());
         let node = world.spawn_empty().id();
         let original = world.spawn((NodeSurfaceGroup { node }, Visibility::Hidden, ChildOf(node))).id();
-        let base = world.spawn((NodeSurfaceCandidate { node }, Visibility::Hidden, ChildOf(node))).id();
-        let candidate = world.spawn((NodeSurfaceCandidate { node }, Visibility::Inherited, ChildOf(node))).id();
+        let base = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
+        let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
         let mut projection = SurfaceProjection {
             base: Some(NodeSurfaces { node, direct: None, group: original, group_index: 0, group_search: 0,
-                cursor: 0, restore: LinkedList::new(), restore_invalid: false,
+                cursor: 0, restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
+                forced_group: None, forced_visibility: BTreeMap::new(),
                 originals: BTreeMap::new(), requires_unskinned: true }),
             baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), base, node, ())),
             slot: PreviewSlot { visible: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), candidate, node, ())), ..default() },
@@ -1105,11 +1691,12 @@ mod tests {
                 let node = world.spawn_empty().id();
                 let other = world.spawn_empty().id();
                 let original = world.spawn((NodeSurfaceGroup { node }, Visibility::Hidden, ChildOf(node))).id();
-                let base = world.spawn((NodeSurfaceCandidate { node }, Visibility::Hidden, ChildOf(node))).id();
-                let candidate = world.spawn((NodeSurfaceCandidate { node }, Visibility::Inherited, ChildOf(node))).id();
+                let base = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
+                let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
                 let mut projection = SurfaceProjection {
                     base: Some(NodeSurfaces { node, direct: None, group: original, group_index: 0, group_search: 0,
-                        cursor: 0, restore: LinkedList::new(), restore_invalid: false,
+                        cursor: 0, restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
+                        forced_group: None, forced_visibility: BTreeMap::new(),
                         originals: BTreeMap::new(), requires_unskinned: true }),
                     baseline: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), base, node, ())),
                     slot: PreviewSlot { visible: Some(Visible::from_visible(None, MeshCandidateAsset::test_asset(), candidate, node, ())), ..default() },

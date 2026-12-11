@@ -27,8 +27,6 @@ pub(crate) fn input(
     selection: Res<PlacementSelectionSet>,
     visuals: Res<CourtyardAuthoringState>,
     guard: Res<SceneEditorNumericScrubMouseGuard>,
-    external_authors: crate::ui::file_manager::ExternalFileAuthors,
-    file_writes: Option<Res<crate::ui::file_manager::FileWriteReservations>>,
     env: BatchEnvironment,
 ) {
     let Some(request) = menu.as_ref().and_then(|menu| menu.ready.as_ref()) else {
@@ -69,15 +67,16 @@ pub(crate) fn input(
                 return;
             }
             let absolute = crate::authoring::workspace_asset_root().join(path);
-            if file_writes.as_ref().is_some_and(|writes| writes.blocks(&absolute)) {
+            if env.file_writes.as_ref().is_some_and(|writes| writes.blocks(&absolute)) {
                 editor.status = "源 GLB 正在被文件操作使用，请等待操作完成".into();
                 return;
             }
             let sources = vec![absolute].into();
-            if let Some(reason) = external_authors.blocker(&sources) {
+            if let Some(reason) = env.external_file_authors.blocker(&sources) {
                 editor.status = reason;
                 return;
             }
+            state.file_check = default();
         }
     }
     let Some(bounds) = draft.manifest.world_bounds() else {

@@ -1,0 +1,206 @@
+//! 同一场景会话的分帧编码：中途换代必须保留新草稿并回收旧快照。
+
+use super::*;
+use super::super::{resources::{PreparedSession, Reason, Session, Source, WeightEditor, WorkPhase}, systems};
+use bevy::{gltf::Gltf, prelude::*};
+use feathrise_editor_glb_model::weights::{EditRequest, Operation, Prepared, SurfaceInfo, VertexWeights, WeightDocument};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+
+struct ManySurfaces { info: SurfaceInfo, encodes: Arc<AtomicUsize> }
+impl WeightDocument for ManySurfaces {
+    fn surface_count(&self) -> usize { 513 }
+    fn surface(&self, _: usize) -> &SurfaceInfo { &self.info }
+    fn rigid_count(&self) -> usize { 0 }
+    fn rigid_primitive(&self, _: usize) -> (usize, usize) { unreachable!() }
+    fn rest_positions(&self, _: usize) -> &[Vec3] { &[] }
+    fn rest_visible(&self, _: Ray3d, _: Vec3, _: f32) -> bool { false }
+    fn prepare(&self, _: EditRequest, _: &AtomicBool) -> Result<Prepared, String> { unreachable!() }
+    fn encode_bytes(&self, _: &[Arc<[VertexWeights]>], _: &AtomicBool) -> Result<Arc<Vec<u8>>, String> {
+        self.encodes.fetch_add(1, Ordering::SeqCst);
+        Err("本测试不应运行编码".into())
+    }
+}
+
+struct PeerSurfaces { info: SurfaceInfo, calls: Arc<AtomicUsize>, peers: Arc<AtomicUsize> }
+impl WeightDocument for PeerSurfaces {
+    fn surface_count(&self) -> usize { 513 }
+    fn surface(&self, _: usize) -> &SurfaceInfo { &self.info }
+    fn rigid_count(&self) -> usize { 0 }
+    fn rigid_primitive(&self, _: usize) -> (usize, usize) { unreachable!() }
+    fn rest_positions(&self, _: usize) -> &[Vec3] { &[] }
+    fn rest_visible(&self, _: Ray3d, _: Vec3, _: f32) -> bool { false }
+    fn prepare(&self, request: EditRequest, _: &AtomicBool) -> Result<Prepared, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.peers.store(request.heat_peers.len(), Ordering::SeqCst);
+        let mesh = || Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::MAIN_WORLD);
+        Ok(Prepared { surface: request.surface, joint: request.joint, weights: request.before,
+            selection: request.selection, picked_vertex: None, shaded: None, heat: mesh(),
+            peer_heat: request.heat_peers.into_iter().map(|(index, _)| (index, mesh())).collect(), changed: 0 })
+    }
+    fn encode_bytes(&self, _: &[Arc<[VertexWeights]>], _: &AtomicBool) -> Result<Arc<Vec<u8>>, String> { unreachable!() }
+}
+
+fn peer_fixture() -> (super::transaction_tests::OwnedRoot, App, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (root, mut app, _) = super::transaction_tests::fixture(false);
+    super::transaction_tests::until_receipt(&mut app);
+    app.world_mut().resource_mut::<crate::resources::SceneEditorState>().close_requested = false;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let peers = Arc::new(AtomicUsize::new(0));
+    {
+        let mut weights = app.world_mut().resource_mut::<WeightEditor>();
+        let old = weights.session.take().unwrap();
+        let source = old.doc.surface(0);
+        let info = SurfaceInfo { node: source.node, mesh: source.mesh, primitive: source.primitive,
+            name: source.name.clone(), skin: source.skin.clone(), original: old.drafts[0].weights.clone() };
+        let document: Arc<dyn WeightDocument> = Arc::new(PeerSurfaces { info, calls: calls.clone(), peers: peers.clone() });
+        let prepared = PreparedSession::new(document, &AtomicBool::new(false)).unwrap();
+        weights.session = Some(Session::with_prepared(old.key, Handle::<Gltf>::default(), prepared, old.source));
+        weights.scene_handoff = None;
+        weights.refresh_selection = false;
+        weights.refresh = false;
+        weights.commit_failed = false;
+        systems::queue(&mut weights, Operation::Refresh, Reason::Edit);
+    }
+    (root, app, calls, peers)
+}
+
+#[test]
+#[ignore = "独占进程运行：复用临时工程和真实场景权重单槽"]
+fn scene_heat_peers_are_frozen_and_registered_with_frame_budgets() {
+    let (_root, mut app, calls, peers) = peer_fixture();
+    let shared = app.world().resource::<WeightEditor>().session.as_ref().unwrap().drafts[1].weights.clone();
+    let before = Arc::strong_count(&shared);
+    app.update();
+    assert!(matches!(app.world().resource::<WeightEditor>().work.as_ref().map(|work| &work.phase),
+        Some(WorkPhase::SnapshotPeers(Some(_)))));
+    assert_eq!(Arc::strong_count(&shared), before + 255, "第一帧只冻结前 256 项并跳过当前图元");
+    app.update();
+    assert_eq!(Arc::strong_count(&shared), before + 511, "第二帧只追加 256 项");
+    let mut previous = app.world().resource::<Assets<Mesh>>().len();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app.world().resource::<WeightEditor>().work.is_some() {
+        app.update();
+        let current = app.world().resource::<Assets<Mesh>>().len();
+        assert!(current <= previous + 1, "每帧最多登记一个关联热图或当前热图");
+        previous = current;
+        assert!(std::time::Instant::now() < deadline, "分帧热图未完成");
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(peers.load(Ordering::SeqCst), 512);
+    let weights = app.world().resource::<WeightEditor>();
+    let map = weights.session.as_ref().unwrap().heatmap.as_ref().expect("完整热图应一次采用");
+    assert_eq!(map.meshes.len(), 513);
+    assert!(!weights.dirty() && !weights.commit_failed);
+}
+
+#[test]
+#[ignore = "独占进程运行：复用临时工程和真实场景权重单槽"]
+fn scene_heat_peers_discard_partial_snapshot_after_weight_revision_changes() {
+    let (_root, mut app, calls, _) = peer_fixture();
+    app.update(); // 首批权重引用已冻结，后台计算尚未开始。
+    let newer = {
+        let mut weights = app.world_mut().resource_mut::<WeightEditor>();
+        let session = weights.session.as_mut().unwrap();
+        let newer: Arc<[VertexWeights]> = session.drafts[0].weights.to_vec().into();
+        let _ = session.set_weights(0, newer.clone());
+        newer
+    };
+    app.update();
+    let weights = app.world().resource::<WeightEditor>();
+    assert!(weights.commit_failed && weights.dirty() && weights.work.is_none());
+    assert!(Arc::ptr_eq(&weights.session.as_ref().unwrap().drafts[0].weights, &newer));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "过期快照不得启动后台计算");
+}
+
+#[test]
+#[ignore = "独占进程运行：复用临时工程和真实场景权重单槽"]
+fn scene_heat_registration_retires_old_results_after_weight_changes() {
+    let (_root, mut app, calls, _) = peer_fixture();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !matches!(app.world().resource::<WeightEditor>().work.as_ref().map(|work| &work.phase),
+        Some(WorkPhase::RegisterHeat { .. }))
+    {
+        app.update();
+        assert!(std::time::Instant::now() < deadline, "关联热图未进入逐帧登记");
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (old, newer) = {
+        let mut weights = app.world_mut().resource_mut::<WeightEditor>();
+        let session = weights.session.as_mut().unwrap();
+        let old = session.drafts[0].weights.clone();
+        let newer: Arc<[VertexWeights]> = old.to_vec().into();
+        let _ = session.set_weights(0, newer.clone());
+        (old, newer)
+    };
+    let references = Arc::strong_count(&old);
+    let registered = app.world().resource::<Assets<Mesh>>().len();
+    app.update(); // 身份不再匹配，剩余 Mesh 和已登记句柄交给既有后台回收槽。
+    let weights = app.world().resource::<WeightEditor>();
+    assert!(weights.commit_failed && weights.work.is_none() && weights.dirty());
+    assert!(Arc::ptr_eq(&weights.session.as_ref().unwrap().drafts[0].weights, &newer));
+    assert!(weights.session.as_ref().unwrap().heatmap.is_none());
+    assert_eq!(Arc::strong_count(&old), references, "整份过期结果应留在后台回收槽");
+    assert_eq!(app.world().resource::<Assets<Mesh>>().len(), registered, "换代后不能继续登记旧热图");
+}
+
+#[test]
+#[ignore = "独占进程运行：复用临时工程和真实场景事务"]
+fn scene_encoding_discards_partial_snapshot_after_weight_revision_changes() {
+    let (root, mut app, original) = super::transaction_tests::fixture(false);
+    super::transaction_tests::until_receipt(&mut app); // 建立真实的前一笔场景历史。
+    let encodes = Arc::new(AtomicUsize::new(0));
+    let (revision, edits) = {
+        let authoring = app.world().resource::<EditorAuthoringSession>();
+        (authoring.revision, authoring.draft.as_ref().unwrap().source_glb_edits.clone())
+    };
+    {
+        let mut weights = app.world_mut().resource_mut::<WeightEditor>();
+        let old = weights.session.take().unwrap();
+        let Source::Scene { frozen, root, world } = old.source else { panic!("必须是场景权重来源") };
+        let mut origin = frozen.origin.clone();
+        origin.object.revision = revision;
+        origin.edits = edits;
+        origin.expected_hash = None;
+        let frozen = Arc::new(FrozenSceneSource { origin, hash: frozen.hash.clone() });
+        let source = old.doc.surface(0);
+        let info = SurfaceInfo { node: source.node, mesh: source.mesh, primitive: source.primitive,
+            name: source.name.clone(), skin: source.skin.clone(), original: old.drafts[0].weights.clone() };
+        let document: Arc<dyn WeightDocument> = Arc::new(ManySurfaces { info, encodes: encodes.clone() });
+        let prepared = PreparedSession::new(document, &AtomicBool::new(false)).unwrap();
+        let mut session = Session::with_prepared(old.key, Handle::<Gltf>::default(), prepared,
+            Source::Scene { frozen, root, world });
+        let changed: Arc<[VertexWeights]> = session.drafts[0].weights.to_vec().into();
+        let _ = session.set_weights(0, changed);
+        weights.session = Some(session);
+        weights.commit_failed = false;
+        weights.refresh = false;
+        weights.refresh_selection = false;
+    }
+
+    app.update(); // 接受保存意图，建立共同工作槽但不一次克隆全部图元。
+    assert!(matches!(app.world().resource::<WeightEditor>().work.as_ref().map(|work| &work.phase),
+        Some(WorkPhase::SnapshotCommit(Some(_)))));
+    let shared = app.world().resource::<WeightEditor>().session.as_ref().unwrap().drafts[1].weights.clone();
+    let before = Arc::strong_count(&shared);
+    app.update(); // 正式系统只冻结前 256 项，其中一项是修改后的独立 Arc。
+    assert_eq!(Arc::strong_count(&shared), before + 255);
+    let newer = {
+        let mut weights = app.world_mut().resource_mut::<WeightEditor>();
+        let session = weights.session.as_mut().unwrap();
+        let newer: Arc<[VertexWeights]> = session.drafts[0].weights.to_vec().into();
+        let _ = session.set_weights(0, newer.clone());
+        newer
+    };
+    app.update(); // 修订改变即撤销旧批次；不能启动后台编码或清理新草稿。
+    let weights = app.world().resource::<WeightEditor>();
+    assert!(weights.commit_failed && weights.dirty() && weights.work.is_none());
+    assert!(Arc::ptr_eq(&weights.session.as_ref().unwrap().drafts[0].weights, &newer));
+    assert_eq!(encodes.load(Ordering::SeqCst), 0);
+    assert_eq!(Arc::strong_count(&shared), before + 255, "取消快照应交后台回收槽，而非本帧析构");
+    let authoring = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(authoring.revision, revision);
+    assert_eq!(authoring.undo.len(), 1);
+    assert_eq!(std::fs::read(root.0.join("fixture.glb")).unwrap(), original);
+}

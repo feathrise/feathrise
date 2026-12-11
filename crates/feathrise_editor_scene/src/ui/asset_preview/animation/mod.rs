@@ -56,6 +56,7 @@ struct HostInputs<'w, 's> {
     workbench: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     shared_commands: Option<Res<'w, Messages<super::documents::RequestDocumentCommand>>>,
     preview: Option<Res<'w, AssetPreviewState>>,
+    animation: Option<Res<'w, AnimationEditorState>>,
     layout: Option<Res<'w, SceneEditorLayoutState>>,
     settings: Option<Res<'w, SceneEditorSettingsState>>,
     browser: Option<Res<'w, SceneBrowserState>>,
@@ -83,6 +84,24 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
         host.selected_asset
             .clone_from(&source.editor.selected_asset);
     }
+    host.file_reserved_sources.clear();
+    if !source.documents.file_writes.is_empty() {
+        if let Some(path) = source.preview.as_ref().and_then(|preview| preview.selected_path.as_ref())
+            .map(|path| root.join(path)).filter(|path| source.documents.file_writes.blocks(path)) {
+            host.file_reserved_sources.push(path);
+        }
+        if let Some(animation) = &source.animation {
+            for path in animation.source().into_iter()
+                .chain(animation.active.as_deref())
+                .chain(animation.work.as_ref().map(|work| work.path.as_path()))
+                .chain(animation.directory_pick.as_ref().map(|pick| pick.source.as_path()))
+            {
+                if source.documents.file_writes.blocks(path) && !host.reserves_file(path) {
+                    host.file_reserved_sources.push(path.to_owned());
+                }
+            }
+        }
+    }
     host.tab = source.workspace.active_tab;
     host.shared_document_commands = source.shared_commands.is_some();
     host.open = source.editor.open;
@@ -97,9 +116,7 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
             .as_ref()
             .is_some_and(|s| s.confirmation.is_some())
         || source.external.as_ref().is_some_and(|s| s.modal_open())
-        || (!source.documents.file_writes.is_empty()
-            && source.preview.as_ref().and_then(|preview| preview.selected_path.as_ref())
-                .is_some_and(|path| source.documents.file_writes.blocks(&root.join(path))));
+        || !host.file_reserved_sources.is_empty();
     host.sidebar_assets_visible = source.sidebar.right == EditorRightSidebarTab::Assets
         && source
             .layout
@@ -185,6 +202,7 @@ pub(super) fn install(app: &mut App) {
             Update,
             publish_host
                 .after(super::subassets::invalidate_model_hot_reload)
+                .after(crate::authoring::poll_draft_save)
                 .before(AnimationSystems::Drive)
                 .in_set(SceneEditorSystemSet::Tasks),
         )

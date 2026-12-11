@@ -15,7 +15,7 @@ use super::{
     panel::Action,
     preview::{self, WeightPreview},
     resources::WeightEditor,
-    validation::{focus, move_cursor, move_physical_cursor, press},
+    validation::{PoseTarget, focus, move_cursor, move_physical_cursor, press},
 };
 use crate::{
     SceneEditorSystemSet,
@@ -67,11 +67,11 @@ enum Step {
     ConfirmMotion,
     Seek,
     Tools,
+    Clear,
     Prepare,
-    BoxTool,
+    PointTool,
     Aim,
     Down,
-    Move,
     Up,
     CheckRest,
     Side,
@@ -104,14 +104,15 @@ struct Run {
     view: Option<AssetPreviewView>,
     camera: Option<MoveCamera>,
     pose_root: Option<Entity>,
-    joint: u16,
-    start: Vec2,
-    end: Vec2,
-    benchmark_box: Option<[Vec2; 2]>,
+    joint: usize,
+    point: Vec2,
+    rest_point: Vec2,
+    point_distance: f32,
+    target_vertex: Option<u32>,
+    target: Option<PoseTarget>,
     selected: Arc<[u32]>,
     before: Option<Arc<[VertexWeights]>>,
     changed: usize,
-    outside_rest_box: usize,
     report: Option<Value>,
 }
 
@@ -126,24 +127,6 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
     {
         return Err("问题帧验收需要新的独占夹具".into());
     }
-    let box_path = root.join("problem-box.json");
-    let benchmark_box = if box_path.is_file() {
-        let bytes = fs::read(box_path).map_err(|error| error.to_string())?;
-        let [min, max]: [[f32; 2]; 2] =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        let [min, max] = [Vec2::from_array(min), Vec2::from_array(max)];
-        if !min.is_finite()
-            || !max.is_finite()
-            || min.abs().max_element() >= 0.5
-            || max.abs().max_element() >= 0.5
-            || !(max - min).cmpgt(Vec2::splat(0.01)).all()
-        {
-            return Err("对照选区必须在当前画布内".into());
-        }
-        Some([min, max])
-    } else {
-        None
-    };
     app.insert_resource(Run {
         source_hash: hash(MODEL)?,
         motion_hash: hash(WALK)?,
@@ -160,13 +143,14 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
         camera: None,
         pose_root: None,
         joint: 0,
-        start: Vec2::ZERO,
-        end: Vec2::ZERO,
-        benchmark_box,
+        point: Vec2::ZERO,
+        rest_point: Vec2::ZERO,
+        point_distance: 0.,
+        target_vertex: None,
+        target: None,
         selected: Arc::from([]),
         before: None,
         changed: 0,
-        outside_rest_box: 0,
         report: None,
     })
     .add_systems(Update, focus.before(SceneEditorSystemSet::Input))
@@ -329,16 +313,6 @@ fn prepare_pose(world: &mut World, run: &mut Run) -> Result<bool, String> {
         .ok_or("行走预览缺少实际蒙皮")?;
     let source = session.doc.surface(session.surface);
     let joint = session.joint as usize;
-    let world_joint = world
-        .get::<GlobalTransform>(skin.joints[joint])
-        .ok_or("缺少当前骨骼")?
-        .translation();
-    let center =
-        view.project(world_joint).ok_or("当前骨骼不在可见画布内")? + Vec2::new(0.0, -0.025);
-    [run.start, run.end] = run.benchmark_box.unwrap_or([
-        center - Vec2::new(0.035, 0.045),
-        center + Vec2::new(0.035, 0.045),
-    ]);
     let transforms = source
         .skin
         .joints
@@ -355,7 +329,8 @@ fn prepare_pose(world: &mut World, run: &mut Run) -> Result<bool, String> {
     let pose_file = json!({
         "model": MODEL, "action": WALK, "clip": pose.clip_name, "time": pose.time,
         "camera_cols":camera.to_cols_array(), "camera_area":area.to_array(), "canvas":view.size.to_array(),
-        "box_min":run.start.to_array(), "box_max":run.end.to_array(),
+        "point":run.point.to_array(), "rest_point":run.rest_point.to_array(),
+        "point_rest_distance_pixels":run.point_distance,"target_vertex":run.target_vertex,
         "joint": source.skin.joints[joint].name, "joints":transforms,
     });
     fs::write(
@@ -490,52 +465,69 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             Step::Tools
         }
         Step::Tools if click_sidebar(world, run, window, EditorRightSidebarTab::Tools) => {
-            Step::Prepare
+            Step::Clear
+        }
+        Step::Clear => {
+            let state = world.resource::<WeightEditor>();
+            let Some(session) = state.session.as_ref().filter(|_| !state.busy()) else { return Ok(None) };
+            // 对照流程不能继承旧选区，否则未命中的新手势也可能看起来成功。
+            if session.drafts[session.surface].selection.is_empty() && run.click.is_none() { Step::Prepare }
+            else { click(world, run, window, Action::Clear); step }
         }
         Step::Prepare => {
-            if !run.ready_for_input() || !prepare_pose(world, run)? {
+            if !run.ready_for_input() { return Ok(None); }
+            if run.target.is_none() {
+                run.target = PoseTarget::start(world, 65, true, 12., None)?;
                 return Ok(None);
             }
+            if run.target_vertex.is_none() {
+                let Some(point) = run.target.as_mut().expect("已准备点选目标").poll(world)? else { return Ok(None) };
+                run.point = point.cursor;
+                run.rest_point = point.rest;
+                run.point_distance = point.distance_pixels;
+                run.target_vertex = Some(point.vertex);
+            }
+            if !run.target.as_ref().expect("已准备点选目标").current(world) {
+                return Err("问题帧目标在点击前已换代".into());
+            }
+            if !prepare_pose(world, run)? { return Ok(None); }
             run.timed = Some(Instant::now());
-            Step::BoxTool
+            Step::PointTool
         }
-        Step::BoxTool if click(world, run, window, Action::Mode(Tool::Box)) => Step::Aim,
+        Step::PointTool if click(world, run, window, Action::Mode(Tool::Point)) => Step::Aim,
         Step::Aim if run.ready_for_input() => {
-            move_cursor(world, window, run.start);
+            move_cursor(world, window, run.point);
             Step::Down
         }
         Step::Down => {
-            move_cursor(world, window, run.start);
-            press(world, window, ButtonState::Pressed);
-            Step::Move
-        }
-        Step::Move => {
-            if world
-                .resource::<WeightEditor>()
-                .stroke
-                .as_ref()
-                .is_none_or(|stroke| stroke.problem.is_none())
-            {
-                return Err("问题帧框选未从实际动作容器捕获".into());
+            if run.target.as_ref().is_none_or(|target| !target.current(world)) {
+                return Err("问题帧点击时的来源或姿态已换代".into());
             }
-            move_cursor(world, window, run.end);
+            move_cursor(world, window, run.point);
+            press(world, window, ButtonState::Pressed);
             Step::Up
         }
         Step::Up => {
+            if run.target.as_ref().is_none_or(|target| !target.current(world) || !target.gesture_matches(world)) {
+                return Err("问题帧手势没有捕获计算点击位置时的真实姿态".into());
+            }
             let stroke = world
                 .resource::<WeightEditor>()
                 .stroke
                 .as_ref()
-                .ok_or("框选松键前丢失了手势")?;
+                .ok_or("点选松键前丢失了手势")?;
+            if stroke.problem.as_ref().is_none_or(|gesture| Some(gesture.root) != run.pose_root) {
+                return Err("问题帧点选未从实际动作容器捕获".into());
+            }
             let pixels = stroke.view.size * stroke.view.inverse_scale;
-            let reached = ((stroke.latest - run.end) * pixels).length() < 2.0;
-            // 真窗口可能在重放间隙刷新光标，等画布消费了末端位置再发送松键。
-            move_cursor(world, window, run.end);
+            let reached = ((stroke.latest - run.point) * pixels).length() < 2.0;
+            move_cursor(world, window, run.point);
             if !reached {
                 return Ok(None);
             }
             press(world, window, ButtonState::Released);
-            run.released("drag");
+            run.target = None;
+            run.released("click");
             Step::CheckRest
         }
         Step::CheckRest => {
@@ -562,22 +554,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             run.selected = session.drafts[session.surface].selection.clone();
-            if run.selected.is_empty() {
-                return Err("问题帧没有选中顶点".into());
-            }
-            let points = session.doc.rest_positions(session.surface);
-            let camera = run.camera.unwrap();
-            run.outside_rest_box = run
-                .selected
-                .iter()
-                .filter(|&&index| {
-                    camera.project(points[index as usize]).is_none_or(|point| {
-                        !point.cmpge(run.start).all() || !point.cmple(run.end).all()
-                    })
-                })
-                .count();
-            if run.outside_rest_box == 0 {
-                return Err("验收框选未区分动作姿态与静置位置".into());
+            if run.selected.as_ref() != [run.target_vertex.ok_or("缺少目标顶点")?]
+                || run.point_distance <= 10. {
+                return Err("问题帧点选未命中预期顶点或无法区分静置位置".into());
             }
             Step::Side
         }
@@ -672,21 +651,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let output =
                 gltf::Gltf::open(run.assets.join(&path)).map_err(|error| error.to_string())?;
             let surface = session.doc.surface(session.surface);
-            let primitive = output
-                .meshes()
-                .nth(surface.mesh)
-                .and_then(|mesh| mesh.primitives().nth(surface.primitive))
-                .ok_or("输出 GLB 缺少图元")?;
-            let reader = primitive.reader(|_| output.blob.as_deref());
-            let weights = reader
-                .read_weights(0)
-                .ok_or("输出 GLB 缺少权重")?
-                .into_f32();
-            if weights.len() != session.drafts[session.surface].weights.len()
-                || weights
-                    .zip(session.drafts[session.surface].weights.iter())
-                    .any(|(saved, draft)| saved != draft.weights)
-            {
+            if !super::validation::saved_weights_match(&output, surface, &session.drafts[session.surface].weights)? {
                 return Err("输出 GLB 权重与草稿不一致".into());
             }
             for (name, digest) in [(WALK, &run.motion_hash)] {
@@ -708,7 +673,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 "drags":run.input.iter().filter(|event| event["kind"] == "drag").count(), "keys":0,
                 "source":MODEL, "action":WALK, "pose_seconds":run.seek, "joint":run.joint,
                 "selected": run.selected.as_ref(), "changed":run.changed, "output":path,
-                "selected_outside_rest_box":run.outside_rest_box,
+                "point_rest_distance_pixels":run.point_distance,
                 "input":"window_event_replay", "events":run.input,
             }));
             Step::Finish

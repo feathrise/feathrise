@@ -74,8 +74,8 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
         .any(|button| mouse.just_released(button)); // 最后一枚键的release帧仍丢弃UI与世界输入。
     guard.advance(
         active.owns_mouse() // 同帧按下并Esc时事务已清空，取消后的原按压仍必须先取得释放门。
-            // 网格编辑空闲时允许观察相机；移动与退出释放帧才占公共门，活动手势自行收口，新会话等待本门归还。
-            || selection_owners.7.as_ref().is_some_and(|state| state.owns_mouse() && (state.moving() || state.releasing_mouse()))
+            // 纯后台网格准备不持有鼠标；手势、相关任务和退出释放帧仍共用此门。
+            || selection_owners.7.as_ref().is_some_and(|state| state.guards_other_mouse())
             || subscene_move.as_ref().is_some_and(|state| state.owns_mouse())
             || placement_move.as_ref().is_some_and(|state| state.owns_mouse()) // 手柄优先于相机、世界拾取和笔刷；release 后同样等待静默帧。
             || selection_owners.0.as_ref().is_some_and(|state| state.owns_mouse()) // 拖框与释放和弦也归入同一输入门。

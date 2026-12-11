@@ -9,7 +9,7 @@ use feathrise_scene_content::{
     SceneAuthorPreviewHandles, SceneBoundariesAsset, SceneId, ScenePlacementsAsset, ScenePortalsAsset,
     SparseHeightLiveOverride,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) struct SceneDocumentSnapshot {
     pub(crate) session: EditorAuthoringSession,
@@ -78,9 +78,42 @@ pub(crate) struct SceneDocuments {
     pub(crate) closing: Option<SceneId>,
     pub(crate) close_ready: bool,
     pub(crate) active_metadata: Option<(SceneId, String, bool)>, // 鼠标游标逐帧变化不触发标签线性查找。
+    // 文档会话独立于驻留根；旧关闭回执不能认领同 SceneId 新打开的文档。
+    sessions: BTreeMap<SceneId, Arc<()>>,
+    opening: Option<(SceneId, Arc<()>)>, // 根或新标签尚未建立时也已有明确会话身份。
 }
 
 impl SceneDocuments {
+    /// 冷打开请求首次进入准备时分配身份；切回仍打开的标签继续使用原身份。
+    pub(crate) fn begin_open_session(&mut self, scene: &SceneId) -> Arc<()> {
+        if let Some(identity) = self.sessions.get(scene) { return identity.clone(); }
+        if let Some((opening, identity)) = &self.opening && opening == scene { return identity.clone(); }
+        let identity = Arc::new(());
+        self.opening = Some((scene.clone(), identity.clone()));
+        identity
+    }
+
+    pub(crate) fn session_identity(&self, scene: &SceneId) -> Option<&Arc<()>> {
+        self.sessions.get(scene).or_else(|| self.opening.as_ref()
+            .and_then(|(opening, identity)| (opening == scene).then_some(identity)))
+    }
+
+    /// 只有明确关闭标签才撤销已打开文档；其他标签切换保留身份与草稿。
+    pub(crate) fn end_session(&mut self, scene: &SceneId) -> Option<Arc<()>> {
+        if self.opening.as_ref().is_some_and(|(opening, _)| opening == scene) { self.opening = None; }
+        self.sessions.remove(scene)
+    }
+
+    /// 请求取消后释放尚未采用的身份；已打开标签不受影响。
+    pub(crate) fn open_session_is_stale(&self, pending: Option<&SceneId>, selected: Option<&SceneId>) -> bool {
+        self.opening.as_ref().is_some_and(|(scene, _)| Some(scene) != pending && Some(scene) != selected
+            && self.preparing_target.as_ref().is_none_or(|target| &target.scene_id != scene))
+    }
+
+    pub(crate) fn prune_open_session(&mut self) {
+        self.opening = None;
+    }
+
     /// 原生窗口低频退出检查使用原标签/停放快照脏位，不遍历场景实体或历史正文。
     pub(crate) fn exit_blocker(&self, active: Option<&SceneId>, unedited_active_migration: bool) -> Option<&'static str> {
         if self.history_task.is_some() || self.pending_history.is_some() || self.preparing_target.is_some()
@@ -99,6 +132,12 @@ impl SceneDocuments {
     }
 
     pub(crate) fn upsert(&mut self, map: SceneId, name: String, dirty: bool) -> bool {
+        if !self.sessions.contains_key(&map) {
+            let identity = if self.opening.as_ref().is_some_and(|(opening, _)| opening == &map) {
+                self.opening.take().unwrap().1
+            } else { Arc::new(()) };
+            self.sessions.insert(map.clone(), identity);
+        }
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.scene_id == map) {
             if tab.name == name && tab.dirty == dirty {
                 return false;

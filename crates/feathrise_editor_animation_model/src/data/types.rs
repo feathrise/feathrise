@@ -101,7 +101,7 @@ pub(super) struct Source {
     pub animation_nodes: Vec<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Chunk {
     pub kind: u32,
     pub bytes: Arc<[u8]>,

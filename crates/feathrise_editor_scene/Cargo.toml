@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation"]
+validation = ["feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
 runtime_test_support = []
 
@@ -36,7 +36,7 @@ feathrise_grounding = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_terrain = { workspace = true } # 编辑器直接编辑GLB顶点并复用运行时高度派生与白模编码。
 feathrise_portal = { workspace = true }
-feathrise_scene = { workspace = true, features = ["test_panel"] } # 编辑器临时地形着色预览由场景材质同步资源提供。
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] } # 直接使用作者视口查询和临时地形着色，独立编译不依赖宿主隐式启用特性。
 feathrise_settings = { workspace = true } # 编辑器的二十一个专业数值框分别持久化右拖灵敏度。
 feathrise_editor_core = { workspace = true } # 原共享状态和 ECS 类型的唯一契约。
 feathrise_editor_ui = { workspace = true }
@@ -66,3 +66,7 @@ feathrise_editor_glb = { workspace = true } # 测试安装实际 GLB 后台操�
 feathrise_scene = { workspace = true, features = ["runtime_test_support"] } # 真实属性/手柄回归复用场景身份表，不在编辑器伪造TerrainObjectQueries结果。
 feathrise_editor_core = { workspace = true, features = ["runtime_test_support"] } # 独立进程的真实创建回归只写隔离作者目录。
 feathrise_editor_surface = { workspace = true } # 真实宿主夹具通过同一插件装配，生产依赖图不反向依赖实现。
+
+[lints.rust]
+# 本地实验仅在显式 cfg 下编译，其他未知条件仍继续报警。
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(feathrise_model_rest_probe)", "cfg(feathrise_world_instance_mapping)"] }

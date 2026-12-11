@@ -749,6 +749,46 @@ fn close_unmodified_menu_item_closes_read_only_and_unloaded_file_tabs() {
 }
 
 #[test]
+fn close_unmodified_preserves_confirmed_geometry_while_work_is_in_flight() {
+    use feathrise_editor_animation_model::{data::AnimationDocument,
+        resources::{AnimationEditorState, MeshGeometryTarget, Session}};
+    use std::{sync::Arc, time::Duration};
+    let mut test = fixture();
+    let root = test.app.world().resource::<DocumentState>().asset_root().to_owned();
+    let source = root.join("第一.glb");
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
+    let session = Session::new(AnimationDocument::load(&fixture_path).unwrap());
+    let document = session.document.clone();
+    let node = test.app.world_mut().spawn_empty().id();
+    let mut animation = AnimationEditorState { active: Some(source.clone()),
+        model_generation: Some((source.clone(), 1)), ..default() };
+    animation.sessions.insert(source.clone(), session);
+    let (started, wait_started) = std::sync::mpsc::sync_channel(1);
+    let (resume, wait_resume) = std::sync::mpsc::sync_channel(1);
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    let project = feathrise_editor_animation_model::host::AnimationProjectIdentity { asset_root: root, context: Some(1) };
+    animation.queue_mesh_geometry_edit(&source, &document, 0,
+        MeshGeometryTarget { tab: 1, entity: node, root: node, generation: 1 }, &project, move |_| {
+            started.send(()).unwrap();
+            let _ = wait_resume.recv_timeout(Duration::from_secs(5));
+            Ok(false)
+        }).unwrap();
+    wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!animation.sessions[&source].dirty(), "不能借关闭保护提前修改保存游标");
+    test.app.insert_resource(animation);
+    test.app.world_mut().write_message(super::messages::CloseUnmodifiedAssetTabs);
+    test.app.update();
+    let media = test.app.world().resource::<AssetPreviewWorkspace>();
+    assert!(media.expanded.as_ref().is_some_and(|tab| tab.path == "第一.glb")
+        || media.parked.iter().any(|tab| tab.path == "第一.glb"));
+    let animation = test.app.world().resource::<AnimationEditorState>();
+    assert!(Arc::ptr_eq(&animation.sessions[&source].document, &document));
+    assert!(!animation.sessions[&source].dirty());
+    resume.send(()).unwrap();
+}
+
+#[test]
 fn external_background_file_tab_menu_freezes_the_clicked_file_and_preserves_active_tab() {
     use crate::ui::external_files::{ExternalFileTab, OpenExternalFile};
     for (_, action) in crate::ui::external_files::EXTERNAL_MENU_ITEMS {

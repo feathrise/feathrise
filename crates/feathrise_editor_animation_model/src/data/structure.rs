@@ -14,8 +14,11 @@ mod tests;
 mod mesh;
 mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
+mod weights;
 mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
+pub use mesh::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
+pub use weights::{GlbSkinRemap, GlbWeightUpdate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlbParent {
@@ -42,6 +45,7 @@ pub struct GlbNodeInfo {
 }
 
 /// 按源文件保留二进制和未知数据块，几何写入为受影响的访问器追加数据。
+#[derive(Clone)]
 pub struct GlbStructure {
     json: Value,
     chunks: Vec<Chunk>,
@@ -175,7 +179,8 @@ impl GlbStructure {
         self.buffers.get(index).and_then(Option::as_deref).ok_or_else(|| "GLB 外链缓冲尚未冻结".into())
     }
 
-    fn read_buffers(&self) -> Result<Vec<Arc<[u8]>>, String> {
+    /// 后台读取共享冻结版本，避免权重等调用方重新访问已变化的外链。
+    pub fn read_buffers(&self) -> Result<Vec<Arc<[u8]>>, String> {
         (0..list(&self.json, "buffers")?.len()).map(|index| {
             let definition = object_at(&self.json, "buffers", index)?;
             if index == 0 && definition.get("uri").is_none() { return Ok(self.binary.clone()); }
@@ -700,6 +705,29 @@ fn child_indices(json: &Value, parent: GlbParent) -> Result<Vec<usize>, String> 
     indices(object_at(json, key, index)?, children)
 }
 
+/// 网格与蒙皮均按节点独立发布，其他节点继续引用原资源。
+#[derive(Clone, Copy)]
+enum NodeResource { Mesh, Skin }
+
+fn publish_node_resource(json: &mut Value, node: usize, original: usize, value: Value,
+    shared: bool, kind: NodeResource) -> Result<(), String> {
+    let (field, collection) = match kind { NodeResource::Mesh => ("mesh", "meshes"), NodeResource::Skin => ("skin", "skins") };
+    if index_field(object_at(json, "nodes", node)?, field)? != original {
+        return Err("模型节点的源网格或蒙皮已变化".into());
+    }
+    if shared {
+        let replacement = list(json, collection)?.len();
+        push(json, collection, value);
+        json["nodes"][node][field] = json!(replacement);
+    } else {
+        json[collection][original] = value;
+    }
+    Ok(())
+}
+
+fn publish_node_mesh(json: &mut Value, node: usize, original: usize, mesh: Value, shared: bool) -> Result<(), String> {
+    publish_node_resource(json, node, original, mesh, shared, NodeResource::Mesh)
+}
 fn push(value: &mut Value, key: &str, item: Value) {
     value
         .as_object_mut()

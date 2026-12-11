@@ -25,7 +25,8 @@ pub(super) fn collect(world: &World) -> (ProjectCloseSnapshot, Vec<SaveItem>) {
 
     // 文件/动画先写原源文件，外部作者按应用登记顺序交接，最后保存场景引用。
     ui::asset_preview::documents::project_close::collect(world, &mut snapshot, &mut items);
-    ui::asset_preview::animation::project_close::collect(world, &mut snapshot, &mut items);
+    snapshot.animation_queue_at = items.len();
+    ui::asset_preview::animation::project_close::collect(world, &mut snapshot);
     ui::asset_preview::weights::project_close::collect(world, &mut snapshot, &mut items);
     if any::<ui::asset_preview::rigging::RiggingState>(world, |state| state.exit_pending()) {
         snapshot.blocked("自动绑骨任务仍在收尾，请等待完成或取消");
@@ -99,6 +100,9 @@ fn collect_scenes(world: &World, snapshot: &mut ProjectCloseSnapshot, items: &mu
 }
 
 fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
+    if let Some(reason) = ui::scene_source_glb::confirmed_failure(world) {
+        snapshot.blocked(format!("已确认的源 GLB 修改失败：{reason}"));
+    }
     if ui::file_manager::FileManagerState::work_pending(world) {
         snapshot.pending("文件整理任务仍在处理中，正在保留工程并等待文件回执");
     }
@@ -106,7 +110,8 @@ fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
         state.save_requested
             || state.scene_transition_in_progress
             || state.pending_scene_transition.is_some()
-    }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving)
+    }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving || state.source_glb_busy)
+        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.pending_scene_commit().is_some())
         || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
         || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
         || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)

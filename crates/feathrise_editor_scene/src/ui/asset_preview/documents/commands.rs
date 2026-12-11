@@ -378,7 +378,7 @@ mod tests {
             }
             // 工程动作的源与画布文件可以不同，时间轴交回的命令仍受源文件写锁约束。
             app.world_mut().resource_mut::<DocumentState>().file_writes.add(1, 1,
-                feathrise_editor_project_browser_model::file_operations::FileSources::from(vec![source.clone()]));
+                [feathrise_editor_project_browser_model::file_operations::FileSources::from(vec![source.clone()])], 0);
             app.update();
             assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
             app.world_mut().resource_mut::<DocumentState>().file_writes = default();

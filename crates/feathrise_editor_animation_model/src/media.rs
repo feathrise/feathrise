@@ -321,6 +321,8 @@ pub struct DisplayedModelDocument {
     pub root: Entity,
     pub generation: u64,
     pub gltf: Handle<Gltf>,
+    /// 根实例化时采用的 Scene0 句柄；同根换句柄也必须撤销旧认领。
+    pub scene: Handle<WorldAsset>,
     pub valid: bool,
     /// 节点级几何换代不会伪称所有实例句柄均来自新的 GLTF；权重拾取须等待完整认领。
     pub complete_root: bool,
@@ -494,6 +496,8 @@ pub struct AssetPreviewState {
     pub render_visible: bool, // 角色画布滚出裁剪视口后同时暂停动画与额外渲染。
     pub sidebar_model_tools_hidden: bool, // 主场景根只查看文件信息，文件列表的小预览只浏览模型。
     pub selected_path: Option<String>, // 与SceneEditorState做O(1)身份比较。
+    /// 实际装载此模型的中央标签；同路径关闭重开不能沿用旧实例。
+    pub selected_tab: Option<u64>,
     pub content: AssetPreviewContent, // 当前唯一强句柄与加载阶段。
     pub texture_preview: Option<Handle<CompatiblePreviewTexture>>, // 唯一图片解码与安全label发布，元数据和画面属于同一代。
     pub display_image: Option<Handle<Image>>, // 只保存经过过滤采样契约验证的输出，等待/失败立即释放UI绑定。
@@ -522,7 +526,8 @@ impl AssetPreviewState {
     pub fn modeling_base_document(&self, document: &Arc<super::data::AnimationDocument>) -> Option<&DisplayedModelDocument> {
         let displayed = self.displayed_document.as_ref()?;
         let (model, root) = self.modeling_base()?;
-        let ready = matches!(self.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. });
+        let ready = matches!(&self.content, AssetPreviewContent::Model { handle, phase: AssetPreviewPhase::Ready, .. }
+            if handle == &displayed.scene);
         (displayed.valid && Arc::ptr_eq(&displayed.document, document)
             && displayed.root == root && model.generation == displayed.generation
             && model.catalog.gltf == displayed.gltf && model.target == AssetPreviewModelTarget::Scene0
@@ -569,7 +574,8 @@ impl AssetPreviewState {
             && model.target == AssetPreviewModelTarget::Scene0
             && model.scene_ready
             && self.render_visible
-            && matches!(self.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }))
+            && matches!(&self.content, AssetPreviewContent::Model { handle, phase: AssetPreviewPhase::Ready, .. }
+                if handle == &displayed.scene))
             .then_some(displayed)
     }
 

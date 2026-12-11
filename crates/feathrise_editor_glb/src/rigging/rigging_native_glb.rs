@@ -1,9 +1,13 @@
 //! 原生绑骨的 GLB 边界。只在后台解码求解需要的三角形，发布时保留原始顶点和贴图载荷。
 
-use super::super::files::{active, mixamo_skin};
-use super::{Geometry, Joint, VertexSkin};
+use super::super::files::{active, mixamo_skin, verified_skin_sources};
+use super::{
+    Geometry, Joint, VertexSkin, append_indices, copy_joint_name, filled, joint_children,
+    push_reserved, reserved, validate_joint_parents, vertex_end,
+};
 use bevy::prelude::{Mat3, Mat4, Quat, Vec3};
-use feathrise_editor_glb_model::rigging::RigSelection;
+use feathrise_editor_animation_model::data::GlbStructure;
+use feathrise_editor_glb_model::{joint_palette::{AuthorOrder, author_order}, rigging::RigSelection};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -11,20 +15,19 @@ use std::{
     io::{BufWriter, Write},
     ops::Range,
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
 };
 
-const MAX_GLB: usize = 256 * 1024 * 1024;
-const MAX_JSON: usize = 16 * 1024 * 1024;
-const MAX_NODES: usize = 8192;
-const MAX_VERTICES: usize = 500_000;
-const MAX_TRIANGLES: usize = 1_000_000;
-const MAX_MESH_NODES: usize = 32;
-const MAX_PRIMITIVES: usize = 1024;
-const MAX_JOINTS: usize = 128;
+const GLB_HEADER_BYTES: usize = 28; // 文件头、JSON 块头和 BIN 块头。
 const SKIN_STRIDE: usize = 24; // 四个 u16 关节后接四个 f32 权重，保持四字节对齐。
 const JSON: u32 = u32::from_le_bytes(*b"JSON");
 const BIN: u32 = u32::from_le_bytes(*b"BIN\0");
+
+#[path = "rigging_native_partition.rs"]
+mod partition;
+#[path = "rigging_blender_partition.rs"]
+mod blender_partition;
+pub(super) use blender_partition::finish_blender_skin;
 
 struct MeshPart {
     node: usize,
@@ -33,9 +36,16 @@ struct MeshPart {
     primitives: Vec<Range<usize>>,
 }
 
+impl MeshPart {
+    fn weight_range(&self) -> Range<usize> {
+        self.primitives[0].start..self.primitives.last().expect("网格图元已验证").end
+    }
+}
+
 pub(super) struct GlbModel {
     pub geometry: Geometry,
-    source: Vec<u8>,
+    // 检测、拟合与编码共享同一份不可变来源，候选写出时复用原 BIN 字节。
+    source: Arc<Vec<u8>>,
     document: Value,
     binary: Range<usize>,
     parts: Vec<MeshPart>,
@@ -44,13 +54,42 @@ pub(super) struct GlbModel {
 }
 
 pub(super) struct GlbOutput {
-    source: Vec<u8>,
+    source: Arc<Vec<u8>>,
     binary: Range<usize>,
     document: Vec<u8>,
     additions: Vec<u8>,
+    partitioned_binary: Option<Arc<[u8]>>,
 }
 
 impl GlbOutput {
+    fn assemble(
+        source: Arc<Vec<u8>>,
+        binary: Range<usize>,
+        document: Value,
+        additions: Vec<u8>,
+        partitioned_binary: Option<Arc<[u8]>>,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
+        active(cancel)?;
+        let mut document = serde_json::to_vec(&document)
+            .map_err(|error| format!("编码蒙皮 GLB 元数据失败：{error}"))?;
+        let padded = document.len().checked_add(3).map(|size| size & !3)
+            .ok_or("GLB 元数据长度超出可表示范围")?;
+        let output_binary = partitioned_binary.as_ref().map_or(binary.len() + additions.len(), |data| data.len());
+        let file_len = GLB_HEADER_BYTES.checked_add(padded).and_then(|size| size.checked_add(output_binary))
+            .and_then(|size| size.checked_add(source.len() - binary.end)).ok_or("蒙皮 GLB 长度超出可表示范围")?;
+        u32::try_from(file_len).map_err(|_| "蒙皮 GLB 超出格式可表示的文件长度")?;
+        document.try_reserve_exact(padded - document.len()).map_err(|error| format!("无法分配 GLB 元数据：{error}"))?;
+        document.resize(padded, b' ');
+        Ok(Self {
+            source,
+            binary,
+            document,
+            additions,
+            partitioned_binary,
+        })
+    }
+
     pub(super) fn write(&self, path: &Path, cancel: &AtomicBool) -> Result<(), String> {
         active(cancel)?;
         let file = OpenOptions::new()
@@ -63,18 +102,30 @@ impl GlbOutput {
     }
 
     pub(super) fn into_bytes(self, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
-        let mut output = Vec::with_capacity(
-            28 + self.document.len() + self.binary.len() + self.additions.len()
-                + self.source.len() - self.binary.end,
-        );
+        let (binary, additions) = self.binary_segments();
+        let length = GLB_HEADER_BYTES.checked_add(self.document.len())
+            .and_then(|size| size.checked_add(binary.len()))
+            .and_then(|size| size.checked_add(additions.len()))
+            .and_then(|size| size.checked_add(self.source.len().checked_sub(self.binary.end)?))
+            .ok_or("蒙皮 GLB 长度超出可表示范围")?;
+        let mut output = Vec::new();
+        output.try_reserve_exact(length).map_err(|error| format!("无法分配蒙皮 GLB 输出：{error}"))?;
         self.write_to(&mut output, cancel)?;
         Ok(output)
     }
 
+    fn binary_segments(&self) -> (&[u8], &[u8]) {
+        match &self.partitioned_binary {
+            Some(binary) => (binary, &[]),
+            None => (&self.source[self.binary.clone()], &self.additions),
+        }
+    }
+
     fn write_to(&self, output: &mut impl Write, cancel: &AtomicBool) -> Result<(), String> {
-        let binary_len = self.binary.len() + self.additions.len();
+        let (binary, additions) = self.binary_segments();
+        let binary_len = binary.len() + additions.len();
         let trailing = &self.source[self.binary.end..];
-        let file_len = 28 + self.document.len() + binary_len + trailing.len();
+        let file_len = GLB_HEADER_BYTES + self.document.len() + binary_len + trailing.len();
         let header = |size: usize, kind: u32| {
             let mut header = [0; 8];
             header[..4].copy_from_slice(&(size as u32).to_le_bytes());
@@ -91,8 +142,8 @@ impl GlbOutput {
             &json_header,
             &self.document,
             &binary_header,
-            &self.source[self.binary.clone()],
-            &self.additions,
+            binary,
+            additions,
             trailing,
         ] {
             for chunk in segment.chunks(64 * 1024) {
@@ -147,16 +198,16 @@ fn chunk(bytes: &[u8], offset: usize) -> Result<(u32, Range<usize>), String> {
 }
 
 fn container(bytes: &[u8], cancel: &AtomicBool) -> Result<(Value, Range<usize>), String> {
-    if !(28..=MAX_GLB).contains(&bytes.len())
+    if bytes.len() < GLB_HEADER_BYTES
         || !bytes.starts_with(b"glTF")
         || le_u32(bytes, 4)? != 2
         || le_u32(bytes, 8)? as usize != bytes.len()
     {
-        return Err("模型必须是 256 MiB 内的完整 glTF 2.0 GLB".into());
+        return Err("模型必须是完整 glTF 2.0 GLB".into());
     }
     let (kind, metadata) = chunk(bytes, 12)?;
-    if kind != JSON || metadata.is_empty() || metadata.len() > MAX_JSON {
-        return Err("GLB 首块必须是 16 MiB 内的 JSON".into());
+    if kind != JSON || metadata.is_empty() {
+        return Err("GLB 首块必须是非空 JSON".into());
     }
     let (kind, binary) = chunk(bytes, metadata.end)?;
     if kind != BIN {
@@ -246,18 +297,20 @@ struct NodeGraph {
 
 impl NodeGraph {
     fn parse(nodes: &[Value], cancel: &AtomicBool) -> Result<Self, String> {
-        if nodes.is_empty() || nodes.len() > MAX_NODES {
-            return Err("GLB 必须包含 1 至 8192 个节点".into());
+        if nodes.is_empty() {
+            return Err("GLB 必须包含节点".into());
         }
-        let mut parents = vec![None; nodes.len()];
-        let mut children = Vec::with_capacity(nodes.len());
+        let mut parents = filled(nodes.len(), None, "无法分配 GLB 节点父级表", cancel)?;
+        let mut children = reserved(nodes.len(), "无法分配 GLB 节点子级表")?;
         for (parent, node) in nodes.iter().enumerate() {
             active(cancel)?;
             if !node.is_object() {
                 return Err("GLB 节点元数据不是对象".into());
             }
-            let mut edges = Vec::new();
-            for child in list(node, "children")? {
+            let child_nodes = list(node, "children")?;
+            let mut edges = reserved(child_nodes.len(), "无法分配 GLB 子节点索引")?;
+            for child in child_nodes {
+                active(cancel)?;
                 let child = index(child)?;
                 let slot = parents.get_mut(child).ok_or("GLB 子节点索引越界")?;
                 if slot.replace(parent).is_some() {
@@ -267,10 +320,14 @@ impl NodeGraph {
             }
             children.push(edges);
         }
-        let mut stack: Vec<_> = (0..nodes.len())
-            .filter(|&node| parents[node].is_none())
-            .collect();
-        let mut world = vec![Mat4::IDENTITY; nodes.len()];
+        let mut stack = Vec::new();
+        for (node, parent) in parents.iter().enumerate() {
+            active(cancel)?;
+            if parent.is_none() {
+                push_reserved(&mut stack, node, "无法分配 GLB 根节点索引")?;
+            }
+        }
+        let mut world = filled(nodes.len(), Mat4::IDENTITY, "无法分配 GLB 节点变换表", cancel)?;
         let mut visited = 0;
         while let Some(node) = stack.pop() {
             active(cancel)?;
@@ -281,7 +338,7 @@ impl NodeGraph {
             }
             world[node] = matrix;
             visited += 1;
-            stack.extend(children[node].iter().copied());
+            append_indices(&mut stack, &children[node], cancel)?;
         }
         if visited != nodes.len() {
             return Err("GLB 节点层级包含循环".into());
@@ -303,7 +360,7 @@ impl NodeGraph {
         if selected_scene >= scenes.len() {
             return Err("模型中不存在所选场景".into());
         }
-        let mut reachable = vec![false; self.parents.len()];
+        let mut reachable = filled(self.parents.len(), false, "无法分配 GLB 场景可达节点表", cancel)?;
         let mut target_scenes = Vec::new();
         for (scene, document) in scenes.iter().enumerate() {
             active(cancel)?;
@@ -311,21 +368,28 @@ impl NodeGraph {
                 return Err("GLB 场景元数据不是对象".into());
             }
             let mut roots = HashSet::new();
-            for node in list(document, "nodes")? {
+            let scene_roots = list(document, "nodes")?;
+            roots.try_reserve(scene_roots.len()).map_err(|_| "无法分配 GLB 场景根节点索引")?;
+            for node in scene_roots {
+                active(cancel)?;
                 let node = index(node)?;
                 if self.parents.get(node) != Some(&None) || !roots.insert(node) {
                     return Err("GLB 场景包含重复或非法的根节点".into());
                 }
             }
             if selected_roots.is_none_or(|selected| !selected.is_disjoint(&roots)) {
-                target_scenes.push(scene);
+                push_reserved(&mut target_scenes, scene, "无法分配 GLB 骨架目标场景")?;
             }
             if scene == selected_scene {
-                let mut stack: Vec<_> = roots.iter().copied().collect();
+                let mut stack = reserved(roots.len(), "无法分配 GLB 场景遍历索引")?;
+                for root in roots {
+                    active(cancel)?;
+                    stack.push(root);
+                }
                 while let Some(node) = stack.pop() {
                     active(cancel)?;
                     reachable[node] = true;
-                    stack.extend(self.children[node].iter().copied());
+                    append_indices(&mut stack, &self.children[node], cancel)?;
                 }
             }
         }
@@ -344,6 +408,15 @@ impl Elements<'_> {
     fn at(&self, index: usize) -> &[u8] {
         let offset = index * self.stride;
         &self.bytes[offset..offset + self.width]
+    }
+
+    fn index_at(&self, index: usize) -> u32 {
+        match self.at(index) {
+            [a] => u32::from(*a),
+            [a, b] => u32::from(u16::from_le_bytes([*a, *b])),
+            [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+            _ => unreachable!("三角索引访问器宽度已经验证"),
+        }
     }
 }
 
@@ -400,14 +473,31 @@ fn elements<'a>(
     })
 }
 
+fn primitive_indices<'a>(doc: &Value, binary: &'a [u8], primitive: &Value) -> Result<Option<Elements<'a>>, String> {
+    let Some(value) = primitive.get("indices") else { return Ok(None); };
+    let accessor = list(doc, "accessors")?.get(index(value)?).ok_or("GLB 网格索引访问器越界")?;
+    let size = match index(&accessor["componentType"])? {
+        5121 => 1,
+        5123 => 2,
+        5125 => 4,
+        _ => return Err("GLB 三角索引必须是 u8、u16 或 u32".into()),
+    };
+    if accessor["type"] != "SCALAR" {
+        return Err("GLB 三角索引必须是 SCALAR".into());
+    }
+    Ok(Some(elements(doc, binary, accessor, size, size)?))
+}
+
 fn primitive_geometry(
     doc: &Value,
     binary: &[u8],
     primitive: &Value,
     world: Mat4,
     geometry: &mut Geometry,
+    encodable_vertices: usize,
     cancel: &AtomicBool,
 ) -> Result<Range<usize>, String> {
+    active(cancel)?;
     if !primitive.is_object()
         || !list(primitive, "targets")?.is_empty()
         || primitive["extensions"]
@@ -437,24 +527,11 @@ fn primitive_geometry(
     }
     let positions = elements(doc, binary, position, 4, 12)?;
     let start = geometry.vertices.len();
-    if positions.count > MAX_VERTICES - start {
-        return Err("场景网格总顶点数超过 50 万".into());
+    let end = vertex_end(start, positions.count)?;
+    if end > encodable_vertices {
+        return Err("原始载荷与新增顶点权重已超出 GLB 可表示的文件长度".into());
     }
-    let indices = if let Some(value) = primitive.get("indices") {
-        let index_accessor = accessor(value)?;
-        let size = match index(&index_accessor["componentType"])? {
-            5121 => 1,
-            5123 => 2,
-            5125 => 4,
-            _ => return Err("GLB 三角索引必须是 u8、u16 或 u32".into()),
-        };
-        if index_accessor["type"] != "SCALAR" {
-            return Err("GLB 三角索引必须是 SCALAR".into());
-        }
-        Some(elements(doc, binary, index_accessor, size, size)?)
-    } else {
-        None
-    };
+    let indices = primitive_indices(doc, binary, primitive)?;
     let count = indices
         .as_ref()
         .map_or(positions.count, |indices| indices.count);
@@ -464,9 +541,10 @@ fn primitive_geometry(
         5 | 6 if count >= 3 => count - 2,
         _ => return Err("绑骨网格必须使用有效的三角形、三角带或三角扇".into()),
     };
-    if triangles > MAX_TRIANGLES - geometry.triangles.len() {
-        return Err("场景网格总三角形数超过 100 万".into());
-    }
+    geometry.vertices.try_reserve(positions.count)
+        .map_err(|_| "无法分配原生绑骨顶点缓冲")?;
+    geometry.triangles.try_reserve(triangles)
+        .map_err(|_| "无法分配原生绑骨三角形缓冲")?;
     let mirrored = world.determinant() < 0.0;
     for vertex in 0..positions.count {
         if vertex % 4096 == 0 {
@@ -483,16 +561,11 @@ fn primitive_geometry(
         geometry.vertices.push(point);
     }
     let vertex = |offset: usize| -> Result<u32, String> {
-        let value = match indices.as_ref().map(|indices| indices.at(offset)) {
-            Some([a]) => u32::from(*a),
-            Some([a, b]) => u32::from(u16::from_le_bytes([*a, *b])),
-            Some([a, b, c, d]) => u32::from_le_bytes([*a, *b, *c, *d]),
-            Some(_) => unreachable!("三角索引访问器宽度已经验证"),
-            None => offset as u32,
-        };
+        let value = indices.as_ref().map_or(offset as u32, |indices| indices.index_at(offset));
         if value as usize >= positions.count {
             return Err("GLB 三角索引超出对应顶点范围".into());
         }
+        // vertex_end 已校验整段范围，局部索引也已校验，此处相加不会占用哨兵或截断。
         Ok(start as u32 + value)
     };
     for triangle in 0..triangles {
@@ -511,19 +584,21 @@ fn primitive_geometry(
         }
         geometry.triangles.push(indices);
     }
-    Ok(start..geometry.vertices.len())
+    Ok(start..end)
 }
 
+#[cfg(test)]
 pub(super) fn decode(bytes: Vec<u8>, cancel: &AtomicBool) -> Result<GlbModel, String> {
     decode_selection(bytes, None, cancel)
 }
 
 pub(super) fn decode_selection(
-    bytes: Vec<u8>,
+    bytes: impl Into<Arc<Vec<u8>>>,
     selection: Option<&RigSelection>,
     cancel: &AtomicBool,
 ) -> Result<GlbModel, String> {
     active(cancel)?;
+    let bytes = bytes.into();
     let (document, binary) = container(&bytes, cancel)?;
     if document.pointer("/asset/version").and_then(Value::as_str) != Some("2.0")
         || (selection.is_none()
@@ -566,30 +641,43 @@ pub(super) fn decode_selection(
     let nodes = list(&document, "nodes")?;
     let meshes = list(&document, "meshes")?;
     let graph = NodeGraph::parse(nodes, cancel)?;
-    let selected = if let Some(selection) = selection {
-        let selected: HashSet<_> = selection.nodes.iter().copied().collect();
-        if selected.is_empty() || selected.len() != selection.nodes.len() || selected.len() > MAX_MESH_NODES {
-            return Err("绑骨选区为空、重复或超过网格节点数量限制".into());
+    let (selected, roots) = if let Some(selection) = selection {
+        if selection.nodes.is_empty() {
+            return Err("绑骨选区为空".into());
         }
-        if selected.iter().any(|&node| nodes.get(node).is_none_or(|node| node.get("mesh").is_none())) {
-            return Err("绑骨选区包含无效或非网格节点".into());
-        }
-        Some(selected)
-    } else {
-        None
-    };
-    if let Some(selected) = &selected {
+        let mut selected = HashSet::new();
+        selected.try_reserve(selection.nodes.len()).map_err(|_| "无法分配绑骨选区索引")?;
         let mut ancestors = HashSet::new();
-        for &node in selected {
+        let mut roots = HashSet::new();
+        for &node in &selection.nodes {
+            active(cancel)?;
+            if !selected.insert(node) {
+                return Err("绑骨选区包含重复节点".into());
+            }
+            if nodes.get(node).is_none_or(|node| node.get("mesh").is_none()) {
+                return Err("绑骨选区包含无效或非网格节点".into());
+            }
+            // 同一条祖先链只访问一次，同时记录在哪些场景根下需要挂接骨架。
             let mut current = Some(node);
             while let Some(node) = current {
+                active(cancel)?;
+                if ancestors.contains(&node) {
+                    break;
+                }
+                ancestors.try_reserve(1).map_err(|_| "无法分配绑骨选区的祖先索引")?;
                 ancestors.insert(node);
                 current = graph.parents[node];
+                if current.is_none() {
+                    roots.try_reserve(1).map_err(|_| "无法分配绑骨选区的根节点索引")?;
+                    roots.insert(node);
+                }
             }
         }
         // 骨架作为场景根节点生成；已有动画若驱动目标或其父级，静止逆绑定不足以保持动画行为。
         for animation in list(&document, "animations")? {
+            active(cancel)?;
             for channel in list(animation, "channels")? {
+                active(cancel)?;
                 let target = &channel["target"];
                 if target["extensions"].get("KHR_animation_pointer").is_some()
                     || target.get("node").map(index).transpose()?.is_some_and(|node| ancestors.contains(&node))
@@ -598,15 +686,10 @@ pub(super) fn decode_selection(
                 }
             }
         }
-    }
-    // 同一节点可能出现在多个场景；仅向包含选区的场景挂接新增骨架根。
-    let roots = selected.as_ref().map(|selected| {
-        selected.iter().map(|&node| {
-            let mut root = node;
-            while let Some(parent) = graph.parents[root] { root = parent; }
-            root
-        }).collect::<HashSet<_>>()
-    });
+        (Some(selected), Some(roots))
+    } else {
+        (None, None)
+    };
     let (reachable, target_scenes) = graph.scene_nodes(
         list(&document, "scenes")?,
         selection.map_or(0, |selection| selection.scene),
@@ -622,8 +705,11 @@ pub(super) fn decode_selection(
         parts: Vec::new(),
     };
     let mut parts = Vec::new();
-    let mut seen = vec![false; meshes.len()];
-    let mut primitive_count = 0;
+    let mut seen = filled(meshes.len(), false, "无法分配绑骨网格引用索引", cancel)?;
+    // 二进制块及尾部块需要原样保留，扣除它们与块头后，每个展开顶点至少占用一条权重记录。
+    let base_len = GLB_HEADER_BYTES + (bytes.len() - binary.start);
+    let encodable_vertices = (u32::MAX as usize - base_len) / SKIN_STRIDE;
+    // 在同一个可取消后台任务内按原顺序处理所有网格实例，逐图元验证索引及载荷范围。
     for (node_index, node) in nodes.iter().enumerate() {
         active(cancel)?;
         if selected.as_ref().is_some_and(|selected| !selected.contains(&node_index)) {
@@ -638,9 +724,6 @@ pub(super) fn decode_selection(
         if !reachable[node_index] || node["extensions"].get("EXT_mesh_gpu_instancing").is_some() {
             return Err("仅支持 Scene0 可达的普通网格节点".into());
         }
-        if parts.len() >= MAX_MESH_NODES {
-            return Err("Scene0 网格节点超过 32 个".into());
-        }
         let mesh = index(mesh)?;
         let mesh_document = meshes
             .get(mesh)
@@ -650,10 +733,6 @@ pub(super) fn decode_selection(
         if primitives.is_empty() || mesh_document.get("weights").is_some() {
             return Err("GLB 网格缺少 primitive 或包含形态键".into());
         }
-        primitive_count += primitives.len();
-        if primitive_count > MAX_PRIMITIVES {
-            return Err("Scene0 网格 primitive 总数超过 1024 个".into());
-        }
         let world = graph.world[node_index];
         let determinant = world.determinant();
         if !determinant.is_finite() || determinant == 0.0 {
@@ -661,26 +740,30 @@ pub(super) fn decode_selection(
         }
         seen[mesh] = true;
         let start = geometry.vertices.len();
-        let ranges = primitives
-            .iter()
-            .map(|primitive| {
-                primitive_geometry(
-                    &document,
-                    &bytes[binary.start..binary.start + length],
-                    primitive,
-                    world,
-                    &mut geometry,
-                    cancel,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        geometry.parts.push(start..geometry.vertices.len());
-        parts.push(MeshPart {
-            node: node_index,
-            mesh,
-            world,
-            primitives: ranges,
-        });
+        let mut ranges = reserved(primitives.len(), "无法分配绑骨图元的顶点范围")?;
+        for primitive in primitives {
+            ranges.push(primitive_geometry(
+                &document,
+                &bytes[binary.start..binary.start + length],
+                primitive,
+                world,
+                &mut geometry,
+                encodable_vertices,
+                cancel,
+            )?);
+        }
+        let range = start..geometry.vertices.len();
+        push_reserved(&mut geometry.parts, range, "无法分配绑骨网格的顶点范围")?;
+        push_reserved(
+            &mut parts,
+            MeshPart {
+                node: node_index,
+                mesh,
+                world,
+                primitives: ranges,
+            },
+            "无法分配绑骨网格实例",
+        )?;
     }
     if parts.is_empty() || (selection.is_none() && seen.contains(&false)) {
         return Err("模型必须包含 Scene0 网格，所有网格定义均须由该场景引用".into());
@@ -733,60 +816,82 @@ pub(super) fn reference(metadata: &Value, cancel: &AtomicBool) -> Result<Vec<Joi
     let (skin, _) = mixamo_skin(metadata).ok_or("所选 GLB 缺少可用的 Mixamo 人形参考骨架")?;
     let nodes = list(metadata, "nodes")?;
     let graph = NodeGraph::parse(nodes, cancel)?;
-    let joint_nodes = list(skin, "joints")?
-        .iter()
-        .map(index)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut joint_by_node = vec![None; nodes.len()];
-    for (joint, &node) in joint_nodes.iter().enumerate() {
-        joint_by_node[node] = Some(joint);
+    let skin_joints = list(skin, "joints")?;
+    let mut joint_nodes = reserved(skin_joints.len(), "无法分配参考骨架节点索引")?;
+    let mut joint_by_node = filled(nodes.len(), None, "无法分配参考骨架关节索引", cancel)?;
+    for (joint, node) in skin_joints.iter().enumerate() {
+        active(cancel)?;
+        let node = index(node)?;
+        let slot = joint_by_node.get_mut(node).ok_or("参考骨架节点索引越界")?;
+        *slot = Some(joint);
+        joint_nodes.push(node);
     }
-    joint_nodes
-        .into_iter()
-        .map(|node| {
-            active(cancel)?;
-            let parent = graph.parents[node];
-            let joint_parent = parent.and_then(|parent| joint_by_node[parent]);
-            if joint_parent.is_none() {
-                let mut ancestor = parent;
-                while let Some(parent) = ancestor {
-                    if joint_by_node[parent].is_some()
-                        || nodes[parent]["name"]
-                            .as_str()
-                            .is_some_and(|name| name.starts_with("mixamorig:"))
-                    {
-                        return Err("参考骨架的关节之间包含未纳入蒙皮的中间节点".into());
-                    }
-                    ancestor = graph.parents[parent];
+    let mut result = reserved(joint_nodes.len(), "无法分配参考骨架关节")?;
+    for node in joint_nodes {
+        active(cancel)?;
+        let parent = graph.parents[node];
+        let joint_parent = parent.and_then(|parent| joint_by_node[parent]);
+        if joint_parent.is_none() {
+            let mut ancestor = parent;
+            while let Some(parent) = ancestor {
+                active(cancel)?;
+                if joint_by_node[parent].is_some()
+                    || nodes[parent]["name"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with("mixamorig:"))
+                {
+                    return Err("参考骨架的关节之间包含未纳入蒙皮的中间节点".into());
                 }
+                ancestor = graph.parents[parent];
             }
-            let world = graph.world[node];
-            Ok(Joint {
-                name: nodes[node]["name"].as_str().unwrap().to_owned(),
-                parent: joint_parent,
-                position: world.w_axis.truncate(),
-                rotation: rigid_basis(world)?,
-            })
-        })
-        .collect()
+        }
+        let world = graph.world[node];
+        let name = nodes[node]["name"].as_str().ok_or("参考骨架关节名称无效")?;
+        result.push(Joint {
+            name: copy_joint_name(name)?,
+            parent: joint_parent,
+            position: world.w_axis.truncate(),
+            rotation: rigid_basis(world)?,
+        });
+    }
+    Ok(result)
 }
 
-fn push(document: &mut Value, array: &str, value: Value) -> usize {
+fn push(document: &mut Value, array: &str, value: Value) -> Result<usize, String> {
     let values = document
         .as_object_mut()
-        .expect("GLB 已验证为对象")
+        .ok_or("GLB 元数据不是对象")?
         .entry(array)
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .expect("GLB 数组已通过输入验证");
+        .ok_or_else(|| format!("GLB 的 {array} 必须是数组"))?;
     let index = values.len();
-    values.push(value);
-    index
+    push_reserved(values, value, "无法扩容 GLB 元数据数组")?;
+    Ok(index)
 }
 
-fn encode_skin(
+fn joint_indices_value(
+    indices: impl ExactSizeIterator<Item = usize>,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
+    let mut values = reserved(indices.len(), "无法分配 GLB 骨架的关节引用")?;
+    for index in indices {
+        active(cancel)?;
+        values.push(Value::from(index));
+    }
+    Ok(Value::Array(values))
+}
+
+/// 新 skin 可重排关节列表；先放实际影响关节，再保留其他关节及相同顺序的逆绑定。
+fn output_palette(weights: &[VertexSkin], joints: usize, cancel: &AtomicBool) -> Result<AuthorOrder, String> {
+    author_order(joints, weights.len(), 4, cancel, |vertex, slot| {
+        weights.get(vertex).map(|row| (row.joints[slot], row.weights[slot]))
+    })
+}
+fn encode_skin<const NORMALIZE: bool>(
     weights: &[VertexSkin],
     joints: usize,
+    slots: Option<&[usize]>,
     output: &mut Vec<u8>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -796,7 +901,7 @@ fn encode_skin(
         }
         let mut sum = 0.0;
         for (slot, (&joint, &weight)) in skin.joints.iter().zip(&skin.weights).enumerate() {
-            if usize::from(joint) >= joints
+            if joint >= joints
                 || !weight.is_finite()
                 || weight < 0.0
                 || (weight > 0.0
@@ -805,16 +910,90 @@ fn encode_skin(
                 return Err("顶点蒙皮包含越界关节、重复影响或无效权重".into());
             }
             sum += weight;
-            output.extend(joint.to_le_bytes());
+            let slot = slots.map_or(joint, |slots| slots[joint]);
+            let slot = match u16::try_from(slot) {
+                Ok(slot) => slot,
+                Err(_) if weight == 0.0 => 0, // 着色器仍会读取零权重槽，指向有效关节。
+                Err(_) => return Err("顶点影响超出单个 skin 的 JOINTS_0 可编码范围".into()),
+            };
+            output.extend(slot.to_le_bytes());
         }
         if !sum.is_finite() || (sum - 1.0_f32).abs() > 0.002 {
             return Err("有顶点缺少有效的归一化权重".into());
         }
+        // 原生求权仍按总和归一化。Blender 已按官方 f32 路径归一化，直接保留导出精度。
+        let divisor = if NORMALIZE { sum } else { 1.0 };
         for weight in skin.weights {
-            output.extend((weight / sum).to_le_bytes());
+            output.extend((weight / divisor).to_le_bytes());
         }
     }
     Ok(())
+}
+
+fn palette_slots(palette: &AuthorOrder) -> Option<&[usize]> {
+    match palette {
+        AuthorOrder::Reordered { slot, .. } => Some(slot),
+        _ => None,
+    }
+}
+
+fn append_vertex_skin<const NORMALIZE: bool>(
+    document: &mut Value, weights: &[VertexSkin], joints: usize, palette: &AuthorOrder,
+    additions: &mut Vec<u8>, base_len: usize, cancel: &AtomicBool,
+) -> Result<usize, String> {
+    let start = additions.len();
+    encode_skin::<NORMALIZE>(weights, joints, palette_slots(palette), additions, cancel)?;
+    push(document, "bufferViews", json!({
+        "buffer":0, "byteOffset":base_len + start, "byteLength":additions.len() - start,
+        "byteStride":SKIN_STRIDE, "target":34962
+    }))
+}
+
+fn append_skin_attributes(
+    document: &mut Value,
+    part: &MeshPart,
+    view: usize,
+    first_vertex: usize,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
+    let mut mesh = document["meshes"][part.mesh].clone();
+    let primitives = mesh["primitives"].as_array_mut().ok_or("网格没有图元列表")?;
+    if primitives.len() != part.primitives.len() {
+        return Err("顶点蒙皮图元与原网格不匹配".into());
+    }
+    for (primitive, range) in primitives.iter_mut().zip(&part.primitives) {
+        active(cancel)?;
+        let offset = (range.start - first_vertex) * SKIN_STRIDE;
+        let (joint_accessor, weight_accessor) = (
+            push(
+                document, "accessors", json!({
+                    "bufferView":view, "byteOffset":offset, "componentType":5123,
+                    "count":range.len(), "type":"VEC4"
+                }),
+            )?,
+            push(
+                document, "accessors", json!({
+                    "bufferView":view, "byteOffset":offset + 8, "componentType":5126,
+                    "count":range.len(), "type":"VEC4"
+                }),
+            )?,
+        );
+        primitive["attributes"]["JOINTS_0"] = json!(joint_accessor);
+        primitive["attributes"]["WEIGHTS_0"] = json!(weight_accessor);
+    }
+    Ok(mesh)
+}
+
+fn append_bind_accessor(
+    document: &mut Value, byte_offset: usize, joint_count: usize,
+) -> Result<usize, String> {
+    let byte_length = joint_count.checked_mul(64).ok_or("逆绑定载荷长度溢出")?;
+    let view = push(document, "bufferViews", json!({
+        "buffer":0, "byteOffset":byte_offset, "byteLength":byte_length
+    }))?;
+    push(document, "accessors", json!({
+        "bufferView":view, "componentType":5126, "count":joint_count, "type":"MAT4"
+    }))
 }
 
 fn joint_nodes(
@@ -822,54 +1001,49 @@ fn joint_nodes(
     joints: &[Joint],
     target_scenes: &[usize],
     selected: bool,
+    cancel: &AtomicBool,
 ) -> Result<(usize, Vec<usize>, Vec<Mat4>), String> {
-    if joints.is_empty() || joints.len() > MAX_JOINTS {
-        return Err("骨架必须包含 1 至 128 个关节".into());
+    if joints.is_empty() {
+        return Err("骨架必须包含关节".into());
     }
-    let mut names: HashSet<&str> = if selected {
-        HashSet::new()
-    } else {
-        list(document, "nodes")?.iter().filter_map(|node| node["name"].as_str()).collect()
-    };
-    let mut rotations = Vec::with_capacity(joints.len());
-    for (index, joint) in joints.iter().enumerate() {
+    let mut names: HashSet<&str> = HashSet::new();
+    if !selected {
+        for node in list(document, "nodes")? {
+            active(cancel)?;
+            if let Some(name) = node["name"].as_str() {
+                names.try_reserve(1).map_err(|_| "无法分配 GLB 节点名称索引")?;
+                names.insert(name);
+            }
+        }
+    }
+    names.try_reserve(joints.len()).map_err(|_| "无法分配 GLB 骨架关节名称索引")?;
+    let mut rotations = reserved(joints.len(), "无法分配 GLB 骨架旋转")?;
+    for joint in joints {
+        active(cancel)?;
         if joint.name.is_empty()
             || !names.insert(joint.name.as_str())
             || !joint.position.is_finite()
         {
             return Err("骨架有无效位置、空名或与现有节点重复的名称".into());
         }
-        let mut ancestor = joint.parent;
-        for _ in 0..joints.len() {
-            let Some(parent) = ancestor else {
-                break;
-            };
-            if parent == index {
-                return Err("骨架关节层级包含循环".into());
-            }
-            ancestor = joints.get(parent).ok_or("骨架父关节索引越界")?.parent;
-        }
-        if ancestor.is_some() {
-            return Err("骨架关节层级包含循环".into());
-        }
         rotations.push(normalized_rotation(joint.rotation)?);
     }
     drop(names);
+    validate_joint_parents(joints, cancel)?;
     let start = list(document, "nodes")?.len();
-    if start + joints.len() + 1 > MAX_NODES {
-        return Err("加入人形骨架后将超过动作预览的 8192 节点限制".into());
-    }
-    let mut children = vec![Vec::new(); joints.len()];
+    start.checked_add(joints.len()).and_then(|end| end.checked_add(1))
+        .ok_or("加入骨架后的节点索引超出可表示范围")?;
+    let children = joint_children(joints, cancel)?;
+    let mut indices = reserved(joints.len(), "无法分配 GLB 关节节点编号")?;
     let mut roots = Vec::new();
+    let mut inverse = reserved(joints.len(), "无法分配 GLB 逆绑定矩阵")?;
     for (index, joint) in joints.iter().enumerate() {
-        if let Some(parent) = joint.parent {
-            children[parent].push(start + index);
-        } else {
-            roots.push(start + index);
+        active(cancel)?;
+        let node_index = start + index;
+        indices.push(node_index);
+        if joint.parent.is_none() {
+            push_reserved(&mut roots, Value::from(node_index), "无法分配 GLB 骨架根关节")?;
         }
-    }
-    let mut inverse = Vec::with_capacity(joints.len());
-    for (index, joint) in joints.iter().enumerate() {
         let rotation = rotations[index];
         let conjugate = rotation.conjugate();
         inverse.push(Mat4::from_rotation_translation(
@@ -886,25 +1060,30 @@ fn joint_nodes(
         if !translation.is_finite() {
             return Err("骨架局部位置超出可表示范围".into());
         }
-        let mut node = json!({"name": joint.name, "translation": translation.to_array(), "rotation": rotation.to_array()});
+        let mut node = json!({"translation": translation.to_array(), "rotation": rotation.to_array()});
+        node["name"] = Value::String(copy_joint_name(&joint.name)?);
         if !children[index].is_empty() {
-            node["children"] = json!(children[index]);
+            node["children"] =
+                joint_indices_value(children[index].iter().map(|&child| start + child), cancel)?;
         }
-        push(document, "nodes", node);
+        push(document, "nodes", node)?;
     }
-    let skeleton = push(
-        document,
-        "nodes",
-        json!({"name":"FeathriseRig", "children":roots}),
-    );
+    let mut node = json!({"name":"FeathriseRig"});
+    node["children"] = Value::Array(roots);
+    let skeleton = push(document, "nodes", node)?;
     for &index in target_scenes {
+        active(cancel)?;
         let scene = &mut document["scenes"][index];
         if scene.get("nodes").is_none() {
             scene["nodes"] = json!([]);
         }
-        scene["nodes"].as_array_mut().unwrap().push(json!(skeleton));
+        push_reserved(
+            scene["nodes"].as_array_mut().unwrap(),
+            Value::from(skeleton),
+            "无法扩容 GLB 场景根节点",
+        )?;
     }
-    Ok((skeleton, (start..start + joints.len()).collect(), inverse))
+    Ok((skeleton, indices, inverse))
 }
 
 pub(super) fn encode(
@@ -927,104 +1106,99 @@ pub(super) fn encode(
         return Err("蒙皮回执的顶点数量与原网格不一致".into());
     }
     drop(geometry);
-    let (skeleton, joint_indices, inverse) = joint_nodes(&mut document, joints, &target_scenes, selected)?;
-    let mut additions =
-        Vec::with_capacity(weights.len() * SKIN_STRIDE + parts.len() * joints.len() * 64);
-    encode_skin(weights, joints.len(), &mut additions, cancel)?;
-    let skin_view = push(
-        &mut document,
-        "bufferViews",
-        json!({
-            "buffer":0, "byteOffset":binary.len(), "byteLength":additions.len(),
-            "byteStride":SKIN_STRIDE, "target":34962
-        }),
-    );
-    let mut shared = vec![false; list(&document, "meshes")?.len()];
-    for part in parts {
+    // 先核对真实 GLB 长度字段并预留新增载荷，关节总数不再受任意元数据预算限制。
+    let additions_len = joints.len().checked_mul(64)
+        .and_then(|per_skin| per_skin.checked_mul(parts.len()))
+        .and_then(|binds| weights.len().checked_mul(SKIN_STRIDE).and_then(|skin| skin.checked_add(binds)))
+        .ok_or("蒙皮载荷长度超出可表示范围")?;
+    let minimum_len = GLB_HEADER_BYTES.checked_add(binary.len()).and_then(|size| size.checked_add(additions_len))
+        .and_then(|size| size.checked_add(source.len().checked_sub(binary.end)?))
+        .ok_or("蒙皮 GLB 长度超出可表示范围")?;
+    u32::try_from(minimum_len).map_err(|_| "蒙皮 GLB 超出格式可表示的文件长度")?;
+    let palette = output_palette(weights, joints.len(), cancel)?;
+    let mut local_palettes = Vec::new();
+    let mut shared = filled(list(&document, "meshes")?.len(), false, "无法分配 GLB 共享网格索引", cancel)?;
+    if matches!(&palette, AuthorOrder::Split) {
+        // 文件的多个节点可以共用完整参考骨架而有不同活动槽。仅对单节点仍写不下的输入分片。
+        local_palettes = reserved(parts.len(), "无法分配节点关节顺序")?;
+        for part in &parts {
+            let order = output_palette(&weights[part.weight_range()], joints.len(), cancel)?;
+            if matches!(&order, AuthorOrder::Split) {
+                // 同一原网格可被普通和分片实例共享，普通实例写入时必须复制网格。
+                shared[part.mesh] = true;
+            }
+            local_palettes.push(order);
+        }
+    }
+    let (skeleton, joint_indices, inverse) = joint_nodes(&mut document, joints, &target_scenes, selected, cancel)?;
+    let mut additions = reserved(additions_len, "无法分配蒙皮载荷")?;
+    let global_view = if local_palettes.is_empty() {
+        Some(append_vertex_skin::<true>(&mut document, weights, joints.len(), &palette, &mut additions, binary.len(), cancel)?)
+    } else {
+        None
+    };
+    let mut partitions = Vec::new();
+    for (part_index, part) in parts.into_iter().enumerate() {
         active(cancel)?;
+        let order = local_palettes.get(part_index).unwrap_or(&palette);
+        let is_split = matches!(order, AuthorOrder::Split);
+        let mut part_inverse = if is_split { reserved(inverse.len(), "无法分配分片作者逆绑定")? } else { Vec::new() };
+        let joint_source = |index| match order {
+            AuthorOrder::Reordered { order, .. } => order[index],
+            _ => index,
+        };
         let bind_offset = binary.len() + additions.len();
-        for joint_inverse in &inverse {
+        for index in 0..inverse.len() {
+            if index % 4096 == 0 { active(cancel)?; }
             // glTF/Bevy 使用世界关节矩阵乘逆绑定。按网格实例乘回原世界矩阵，
             // 静止时顶点仍在原位置，平移、旋转和非等比网格变换均保留。
-            let matrix = *joint_inverse * part.world;
+            let matrix = inverse[joint_source(index)] * part.world;
             if !matrix.is_finite() || matrix.w_axis.w != 1.0 {
                 return Err("网格逆绑定矩阵超出可表示范围".into());
             }
             for value in matrix.to_cols_array() {
                 additions.extend(value.to_le_bytes());
             }
+            if is_split { part_inverse.push(matrix); }
         }
-        let bind_view = push(
-            &mut document,
-            "bufferViews",
-            json!({
-                "buffer":0, "byteOffset":bind_offset, "byteLength":joints.len() * 64
-            }),
-        );
-        let bind = push(
-            &mut document,
-            "accessors",
-            json!({
-                "bufferView":bind_view, "componentType":5126, "count":joints.len(), "type":"MAT4"
-            }),
-        );
-        let skin = push(
-            &mut document,
-            "skins",
-            json!({
-                "inverseBindMatrices":bind, "skeleton":skeleton, "joints":joint_indices
-            }),
-        );
-        let mut mesh = document["meshes"][part.mesh].clone();
-        for (primitive, range) in mesh["primitives"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .zip(part.primitives)
-        {
-            let joint_accessor = push(
-                &mut document,
-                "accessors",
-                json!({
-                    "bufferView":skin_view, "byteOffset":range.start * SKIN_STRIDE,
-                    "componentType":5123, "count":range.len(), "type":"VEC4"
-                }),
-            );
-            let weight_accessor = push(
-                &mut document,
-                "accessors",
-                json!({
-                    "bufferView":skin_view, "byteOffset":range.start * SKIN_STRIDE + 8,
-                    "componentType":5126, "count":range.len(), "type":"VEC4"
-                }),
-            );
-            primitive["attributes"]["JOINTS_0"] = json!(joint_accessor);
-            primitive["attributes"]["WEIGHTS_0"] = json!(weight_accessor);
+        let bind = append_bind_accessor(&mut document, bind_offset, joints.len())?;
+        let mut skin = json!({"inverseBindMatrices":bind, "skeleton":skeleton});
+        skin["joints"] = joint_indices_value((0..joint_indices.len()).map(|i| joint_indices[joint_source(i)]), cancel)?;
+        let skin = push(&mut document, "skins", skin)?;
+        document["nodes"][part.node]["skin"] = json!(skin);
+        if is_split {
+            let source_binary = &source[binary.clone()];
+            let prepared = partition::NewPartition::prepare(&document, source_binary, &part, skin, part_inverse, weights, cancel)?;
+            push_reserved(&mut partitions, prepared, "无法扩容绑骨分片请求")?;
+            continue;
         }
+        let (skin_view, first_vertex) = if let Some(view) = global_view {
+            (view, 0)
+        } else {
+            let range = part.weight_range();
+            let first = range.start;
+            let view = append_vertex_skin::<true>(&mut document, &weights[range], joints.len(), order, &mut additions, binary.len(), cancel)?;
+            (view, first)
+        };
+        let mesh = append_skin_attributes(&mut document, &part, skin_view, first_vertex, cancel)?;
         // 场景选区可能与未选节点共享网格，必须复制网格元数据而不改动原定义。
         let mesh = if selected || std::mem::replace(&mut shared[part.mesh], true) {
-            push(&mut document, "meshes", mesh)
+            push(&mut document, "meshes", mesh)?
         } else {
             document["meshes"][part.mesh] = mesh;
             part.mesh
         };
         document["nodes"][part.node]["mesh"] = json!(mesh);
-        document["nodes"][part.node]["skin"] = json!(skin);
     }
     document["buffers"][0]["byteLength"] = json!(binary.len() + additions.len());
-    let mut document = serde_json::to_vec(&document)
-        .map_err(|error| format!("编码蒙皮 GLB 元数据失败：{error}"))?;
-    document.resize(document.len().next_multiple_of(4), b' ');
-    let file_len = 28 + document.len() + binary.len() + additions.len() + source.len() - binary.end;
-    if document.len() > MAX_JSON || file_len > MAX_GLB {
-        return Err("加上蒙皮数据后超出 GLB 文件或元数据预算".into());
-    }
-    Ok(GlbOutput {
-        source,
-        binary,
-        document,
-        additions,
-    })
+    let (document, partitioned_binary) = if partitions.is_empty() {
+        (document, None)
+    } else {
+        let (document, payload) = partition::write(document, &source[binary.clone()], &additions, &partitions, cancel)?;
+        additions = Vec::new();
+        (document, Some(payload))
+    };
+    GlbOutput::assemble(source, binary, document, additions, partitioned_binary, cancel)
 }
 
 /// 选区候选可能包含既有未蒙皮网格和动画，不能套用整文件绑骨验收规则。
@@ -1036,29 +1210,53 @@ pub(super) fn verify_selection(
 ) -> Result<(), String> {
     active(cancel)?;
     let (document, _) = container(bytes, cancel)?;
-    gltf::Gltf::from_slice(bytes).map_err(|error| format!("绑骨候选 GLB 无法重读：{error}"))?;
+    let (_, metadata) = chunk(bytes, 12)?;
+    // 容器长度已验证，用独立解析器核对结构时直接读取 JSON，避免为回执复制完整 BIN。
+    gltf::Gltf::from_slice(&bytes[metadata])
+        .map_err(|error| format!("绑骨候选 GLB 无法重读：{error}"))?;
     let nodes = list(&document, "nodes")?;
     let meshes = list(&document, "meshes")?;
     let skins = list(&document, "skins")?;
     let accessors = list(&document, "accessors")?;
-    for &node in &selection.nodes {
+    let mut author_sources = None;
+    for &node_index in &selection.nodes {
         active(cancel)?;
-        let node = nodes.get(node).ok_or("绑骨候选节点越界")?;
+        let node = nodes.get(node_index).ok_or("绑骨候选节点越界")?;
         let mesh = meshes.get(index(&node["mesh"])?).ok_or("绑骨候选网格越界")?;
         let skin = skins.get(index(&node["skin"])?).ok_or("绑骨候选蒙皮越界")?;
-        let joints = list(skin, "joints")?;
-        let names: HashSet<_> = joints.iter().map(|joint| {
-            nodes.get(index(joint)?).and_then(|node| node["name"].as_str())
-                .map(str::to_owned).ok_or_else(|| "绑骨候选关节名称无效".to_owned())
-        }).collect::<Result<_, _>>()?;
-        if &names != expected || names.len() != joints.len() {
+        // 首片仅使用局部关节；完整参考骨架从该节点校验过的作者蒙皮取得。
+        let physical = list(skin, "joints")?;
+        let joints = if physical.len() == expected.len() {
+            physical
+        } else {
+            if author_sources.is_none() {
+                author_sources = Some(verified_skin_sources(&document, || GlbStructure::from_bytes(bytes), cancel)?);
+            }
+            let &(_, source_skin) = author_sources.as_ref().and_then(|sources| sources.get(&node_index))
+                .ok_or("绑骨候选关节与参考骨架不一致")?;
+            list(skins.get(source_skin).ok_or("绑骨候选作者蒙皮越界")?, "joints")?
+        };
+        if joints.len() != expected.len() {
             return Err("绑骨候选关节与参考骨架不一致".into());
+        }
+        let mut names = HashSet::new();
+        names.try_reserve(joints.len()).map_err(|_| "无法分配绑骨候选关节名称索引")?;
+        for joint in joints {
+            active(cancel)?;
+            let name = nodes
+                .get(index(joint)?)
+                .and_then(|node| node["name"].as_str())
+                .ok_or("绑骨候选关节名称无效")?;
+            if !expected.contains(name) || !names.insert(name) {
+                return Err("绑骨候选关节与参考骨架不一致".into());
+            }
         }
         let primitives = list(mesh, "primitives")?;
         if primitives.is_empty() {
             return Err("绑骨候选网格没有 primitive".into());
         }
         for primitive in primitives {
+            active(cancel)?;
             let attributes = &primitive["attributes"];
             let position = accessors.get(index(&attributes["POSITION"])?).ok_or("绑骨候选顶点越界")?;
             let joints = accessors.get(index(&attributes["JOINTS_0"])?).ok_or("绑骨候选关节属性越界")?;

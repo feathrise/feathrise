@@ -35,6 +35,8 @@ use std::{fs, path::{Path, PathBuf}};
 mod air_wall;
 #[path = "scene_tree_validation/native_mesh.rs"]
 mod native_mesh;
+#[path = "scene_tree_validation/native_mesh_dense.rs"]
+mod native_mesh_dense;
 #[path = "scene_tree_validation/creation.rs"]
 mod creation;
 #[path = "scene_tree_validation/chosen_glb.rs"]
@@ -186,7 +188,16 @@ fn follow_only() -> bool {
 }
 
 pub(super) fn native_mesh_only() -> bool {
-    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "main-mesh"))
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "mesh-single" | "main-mesh" | "mesh-dense"))
+}
+
+fn dense_mesh_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-dense")
+}
+
+fn matches_native_mesh(mesh: &crate::ui::gltf_browser::EditorGltfMeshSelection) -> bool {
+    if dense_mesh_only() { mesh.node_index == Some(0) && mesh.mesh_index.is_some() }
+    else { mesh.mesh_name == MESH }
 }
 
 fn main_mesh_only() -> bool {
@@ -461,7 +472,7 @@ pub(super) fn advance(
             }
             let browser = world.resource::<EditorGltfBrowserState>();
             if selected == Some(MODEL) && let Some(mesh) = &browser.selection
-                && mesh.valid && mesh.placement_id == MODEL && mesh.mesh_name == MESH
+                && mesh.valid && mesh.placement_id == MODEL && matches_native_mesh(mesh)
             {
                 *step = if native_mesh_only() {
                     Step::NativeMesh(native_mesh::begin())
@@ -1146,7 +1157,7 @@ fn camera_pose(world: &World) -> [u32; 4] {
 
 fn scene_row(world: &mut World, placement: &str, child: bool) -> Option<Entity> {
     tree_object_row(world, |target, slot, browser| matches_placement_row(target, slot, browser, placement, child), |entry| {
-        if child { entry.selection.as_ref().is_some_and(|mesh| mesh.placement_id == placement && mesh.mesh_name == MESH) }
+        if child { entry.selection.as_ref().is_some_and(|mesh| mesh.placement_id == placement && matches_native_mesh(mesh)) }
         else { matches!(&entry.kind, EditorGltfBrowserEntryKind::Placement { placement_id, .. } if placement_id == placement) }
     })
 }
@@ -1155,7 +1166,7 @@ fn matches_placement_row(target: &SceneObjectTarget, slot: &SceneEditorGltfBrows
     browser: &EditorGltfBrowserState, placement: &str, child: bool,
 ) -> bool {
     matches!(&target.key, SceneObjectKey::Placement { id, mesh, .. }
-        if id == placement && mesh.is_some() == child && mesh.as_ref().is_none_or(|mesh| mesh.mesh_name == MESH)
+        if id == placement && mesh.is_some() == child && mesh.as_ref().is_none_or(matches_native_mesh)
             && (!child || slot.mounted_row(browser, placement).and_then(|(index, raw)| index.get(raw))
                 .is_some_and(|row| row.kind == Kind::Node)))
 }

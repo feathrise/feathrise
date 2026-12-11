@@ -31,3 +31,7 @@ pub(crate) fn poll(mut retire: ResMut<AuthoringRetirement>) {
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "retirement_tests.rs"]
+mod tests;

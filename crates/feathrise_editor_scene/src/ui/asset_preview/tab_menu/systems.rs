@@ -309,7 +309,8 @@ pub(super) fn close_all_tabs(
         media.close_unmodified_tabs(|path| {
             animation
                 .as_ref()
-                .is_some_and(|state| state.has_unsaved_draft(documents.asset_root(), path))
+                .is_some_and(|state| state.has_unsaved_draft(documents.asset_root(), path)
+                    || state.has_pending_geometry(documents.asset_root(), path))
         })
     };
     if !all && previous_document_count == documents.tab_count() && !had_media {

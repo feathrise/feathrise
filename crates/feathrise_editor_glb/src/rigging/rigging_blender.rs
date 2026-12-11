@@ -6,17 +6,18 @@ use feathrise_editor_glb_model::rigging::BlenderLocator;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 
 const WORKER: &str = include_str!("自动绑骨.py");
-const TIMEOUT: Duration = Duration::from_secs(180);
+const WIDE_SKIN: &str = include_str!("blender_wide_skin.py");
 const MAX_REPORT: u64 = 64 * 1024;
 const LOG_TAIL: u64 = 4096;
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 pub(super) fn export_plugin(stage: &Stage) -> Result<PathBuf, String> {
     let override_directory = std::env::var_os("FEATHRISE_RIG_BLENDER_TOOLS_DIR")
@@ -41,6 +42,10 @@ pub(super) fn execute<T: DeserializeOwned>(
     let stdout = stage.path("stdout.log");
     let stderr = stage.path("stderr.log");
     fs::write(&script, WORKER).map_err(|error| format!("暂存绑骨脚本失败：{error}"))?;
+    if exporting {
+        fs::write(stage.path("blender_wide_skin.py"), WIDE_SKIN)
+            .map_err(|error| format!("暂存全宽关节交接脚本失败：{error}"))?;
+    }
     let request_bytes = serde_json::to_vec(request).map_err(|error| error.to_string())?;
     fs::write(&request_path, request_bytes)
         .map_err(|error| format!("暂存绑骨请求失败：{error}"))?;
@@ -75,26 +80,7 @@ pub(super) fn execute<T: DeserializeOwned>(
     let mut child = command
         .spawn()
         .map_err(|error| format!("启动 Blender 绑骨失败：{error}"))?;
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => {
-                return Err(terminate(
-                    &mut child,
-                    &format!("读取 Blender 状态失败：{error}"),
-                ));
-            }
-        }
-        if cancel.load(Ordering::Acquire) {
-            return Err(terminate(&mut child, "已取消人形绑骨任务"));
-        }
-        if started.elapsed() >= TIMEOUT {
-            return Err(terminate(&mut child, "Blender 绑骨超过 180 秒"));
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    };
+    let status = wait_for_worker(&mut child, cancel)?;
     files::active(cancel)?;
     if !status.success() {
         return Err(format!(
@@ -124,6 +110,27 @@ pub(super) fn execute<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|error| format!("解析 Blender 回执失败：{error}"))
 }
 
+fn wait_for_worker(child: &mut Child, cancel: &AtomicBool) -> Result<ExitStatus, String> {
+    // Blender 的导入、骨热求权与导出在单槽子进程运行，取消后先回收进程再归还槽位。
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(error) => {
+                return Err(terminate(
+                    child,
+                    &format!("读取 Blender 状态失败：{error}"),
+                    Child::kill,
+                ));
+            }
+        }
+        if let Err(reason) = files::active(cancel) {
+            return Err(terminate(child, &reason, Child::kill));
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 fn create_log(path: &Path) -> Result<File, String> {
     OpenOptions::new()
         .write(true)
@@ -144,15 +151,27 @@ fn log_tail(path: &Path) -> String {
     read().unwrap_or_default()
 }
 
-fn terminate(child: &mut Child, reason: &str) -> String {
-    // 只终止和回收本任务拥有的子进程，并且一直占用当前工作槽。
-    if let Err(error) = child.kill()
-        && !matches!(child.try_wait(), Ok(Some(_)))
-    {
-        return format!("{reason}，终止 Blender 失败：{error}");
+fn terminate(
+    child: &mut Child,
+    reason: &str,
+    mut kill: impl FnMut(&mut Child) -> io::Result<()>,
+) -> String {
+    // 系统调用失败时保留 Child 和当前工作槽，仅在确认本任务的进程已退出后返回。
+    let mut failure = None;
+    loop {
+        match kill(child).and_then(|()| child.wait()) {
+            Ok(_) => break,
+            Err(_) if matches!(child.try_wait(), Ok(Some(_))) => break,
+            Err(error) => failure = Some(error),
+        }
+        std::thread::sleep(POLL_INTERVAL);
     }
-    if let Err(error) = child.wait() {
-        return format!("{reason}，回收 Blender 失败：{error}");
+    match failure {
+        Some(error) => format!("{reason}，Blender 已回收，重试前的错误：{error}"),
+        None => reason.to_owned(),
     }
-    reason.to_owned()
 }
+
+#[cfg(test)]
+#[path = "rigging_blender_tests.rs"]
+mod tests;

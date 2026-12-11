@@ -99,7 +99,7 @@ fn embedded_morph_preview_applies_weights_to_the_candidate_bank_only() {
     world.insert_resource(BindingState {
         identity: Some(BindingIdentity {
             source: PathBuf::from("fixture.glb"), revision: 1, request: 1,
-            model: "fixture.glb".into(), retarget: false, embedded_generation: Some(1),
+            model: "fixture.glb".into(), retarget: false, target: None, embedded_generation: Some(1),
         }),
         mapping: Some(SkeletonMapping { names: Default::default(), retarget: None, embedded_nodes: [0].into() }),
         banks: [front, back].map(|entity| ModelBank { nodes: [(0, entity)].into(), ..default() }),
@@ -156,7 +156,7 @@ fn geometry_tool_restores_native_scene_and_keeps_the_bound_pose() {
             .insert_resource(BindingState {
                 identity: Some(BindingIdentity {
                     source, revision: 1, request: 1, model: "fixture.glb".into(),
-                    retarget: false, embedded_generation: embedded.then_some(1),
+                    retarget: false, target: None, embedded_generation: embedded.then_some(1),
                 }),
                 active: true,
                 mapping: Some(SkeletonMapping { names: Default::default(), retarget: None, embedded_nodes: [0].into() }),
@@ -298,7 +298,7 @@ fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
                 after: Quat::IDENTITY,
             });
         }
-        let rig = RigRetarget { corrections, clips: vec![true], bounds: pose.bounds };
+        let rig = RigRetarget { corrections, clips: vec![true], bounds: pose.bounds, target: None };
         pose.model_local = Some(rig.sample(&pose.local));
         app.insert_resource(PreviewRuntime { pose: Some(Arc::new(pose)), applying: true, ..default() })
             .insert_resource(BindingState {
@@ -344,6 +344,59 @@ fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
             assert_eq!(app.world().get::<Transform>(entity).unwrap().translation, Vec3::X);
         }
     }
+}
+
+#[test]
+fn large_playback_waits_for_matching_dependent_skeleton_then_advances() {
+    use crate::types::{ModelBank, SkeletonMapping};
+    fn tick(mut runtime: ResMut<PreviewRuntime>, binding: Res<BindingState>,
+        mut transforms: Query<(&mut Transform, Option<&mut MorphWeights>)>) {
+        let ready = runtime.dependent_skeleton_ready(&binding);
+        if runtime.applying { apply_model_candidate(&mut runtime, &binding, &mut transforms, ready); }
+    }
+    let mut app = App::new();
+    let banks: [ModelBank; 2] = std::array::from_fn(|_| {
+        let root = app.world_mut().spawn_empty().id();
+        let nodes = (0..300).map(|index| (index, app.world_mut().spawn(Transform::IDENTITY).id())).collect();
+        ModelBank { root: Some(root), nodes, scanned: true, ..default() }
+    });
+    let roots = [banks[0].root.unwrap(), banks[1].root.unwrap()];
+    let mut document = super::super::data::tests::test_document();
+    document.nodes.resize_with(300, || node(None));
+    let document = Arc::new(document);
+    let old = Arc::new(prepare_pose(document.clone(), 0, 0.0));
+    let first = Arc::new(prepare_pose(document.clone(), 0, 0.25));
+    app.insert_resource(BindingState { banks, mapping: Some(SkeletonMapping {
+        names: default(), retarget: None, embedded_nodes: default() }), ..default() })
+        .insert_resource(PreviewRuntime { published_pose: Some(old.clone()), pose: Some(first.clone()), applying: true,
+            dependent_skeleton: Some(PoseDependency { pose: Arc::downgrade(&first), binding_revision: 0,
+                root: roots[1], ready: false }), ..default() })
+        .add_systems(Update, tick);
+    for _ in 0..7 { app.update(); }
+    let runtime = app.world().resource::<PreviewRuntime>();
+    assert_eq!(runtime.cursor, 300);
+    assert_eq!(runtime.front, 0);
+    assert!(Arc::ptr_eq(runtime.published_pose.as_ref().unwrap(), &old));
+    app.world_mut().resource_mut::<PreviewRuntime>().dependent_skeleton.as_mut().unwrap().ready = true;
+    app.update();
+    assert_eq!(app.world().resource::<PreviewRuntime>().front, 1);
+    assert!(Arc::ptr_eq(app.world().resource::<PreviewRuntime>().published_pose.as_ref().unwrap(), &first));
+    let second = Arc::new(prepare_pose(document, 0, 0.5));
+    {
+        let mut runtime = app.world_mut().resource_mut::<PreviewRuntime>();
+        runtime.pose = Some(second.clone());
+        runtime.cursor = 0;
+        runtime.applying = true;
+        runtime.dependent_skeleton = Some(PoseDependency { pose: Arc::downgrade(&second), binding_revision: 0,
+            root: roots[0], ready: false });
+    }
+    for _ in 0..7 { app.update(); }
+    assert!(Arc::ptr_eq(app.world().resource::<PreviewRuntime>().published_pose.as_ref().unwrap(), &first));
+    app.world_mut().resource_mut::<PreviewRuntime>().dependent_skeleton.as_mut().unwrap().ready = true;
+    app.update();
+    let runtime = app.world().resource::<PreviewRuntime>();
+    assert_eq!(runtime.front, 0);
+    assert!(Arc::ptr_eq(runtime.published_pose.as_ref().unwrap(), &second));
 }
 
 #[test]
@@ -410,7 +463,7 @@ fn gpu_preview(mode: GpuPreview) {
         render::render_resource::{TextureFormat, TextureUsages},
         window::{ExitCondition, WindowPlugin},
         winit::WinitPlugin,
-        world_serialization::WorldAsset,
+        world_serialization::{WorldAsset, WorldInstance, WorldInstanceSpawner},
     };
 
     let bound = mode == GpuPreview::Bound;
@@ -539,8 +592,7 @@ fn gpu_preview(mode: GpuPreview) {
             RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
         ));
     }
-    let mut model = AssetPreviewModelSession::new(1, gltf.clone());
-    model.scene_mesh_count = usize::from(embedded);
+    let model = AssetPreviewModelSession::new(1, gltf.clone());
     app.insert_resource(editor)
         .insert_resource(AssetPreviewState {
             render_visible: true,
@@ -548,13 +600,65 @@ fn gpu_preview(mode: GpuPreview) {
             camera: Some(camera),
             _render_target: Some(target.clone()),
             content: AssetPreviewContent::Model {
-                handle: scene,
+                handle: scene.clone(),
                 root: scene_root,
-                phase: if embedded { AssetPreviewPhase::Ready } else { AssetPreviewPhase::Loading },
+                phase: AssetPreviewPhase::Loading,
             },
             model: Some(model),
             ..default()
         });
+    if embedded {
+        // 同源画面票据只能在真实 Scene0 实例和网格资产就绪后建立，不能让加载中的夹具伪装成完整画面。
+        assert_eq!(gltf.path().unwrap().without_label(), scene.path().unwrap().without_label());
+        let start = std::time::Instant::now();
+        let mesh_count = loop {
+            app.update();
+            let count = (|| {
+                let world = app.world();
+                let server = world.resource::<AssetServer>();
+                if !server.is_loaded_with_dependencies(gltf.id()) || !server.is_loaded_with_dependencies(scene.id())
+                    || world.get::<WorldAssetRoot>(scene_root).is_none_or(|root| root.0 != scene)
+                    || !world.get::<WorldInstance>(scene_root).is_some_and(|instance|
+                        world.resource::<WorldInstanceSpawner>().instance_is_ready(**instance)) { return None; }
+                let mut descendants = vec![scene_root];
+                let mut cursor = 0;
+                while cursor < descendants.len() {
+                    if let Some(children) = world.get::<Children>(descendants[cursor]) {
+                        descendants.extend(children.iter());
+                    }
+                    cursor += 1;
+                }
+                let meshes = world.resource::<Assets<Mesh>>();
+                let inverse_binds = world.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+                let mut mesh_count = 0;
+                let mut has_skin = false;
+                for entity in descendants.iter().copied() {
+                    let Some(mesh) = world.get::<Mesh3d>(entity) else { continue; };
+                    if !meshes.contains(mesh.0.id()) { return None; }
+                    mesh_count += 1;
+                    if let Some(skin) = world.get::<bevy::mesh::skinning::SkinnedMesh>(entity) {
+                        if !inverse_binds.contains(skin.inverse_bindposes.id())
+                            || skin.joints.iter().any(|joint| !descendants.contains(joint)) { return None; }
+                        has_skin = true;
+                    }
+                }
+                (mesh_count > 0 && has_skin).then_some(mesh_count)
+            })();
+            if let Some(count) = count { break count; }
+            assert!(start.elapsed().as_secs() < 40, "内嵌测试的真实 Scene0 或蒙皮网格未就绪");
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        };
+        let source_document = app.world().resource::<AnimationEditorState>().current().unwrap().document.clone();
+        let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+        let model = preview.model.as_mut().unwrap();
+        model.scene_ready = true;
+        model.scene_mesh_count = mesh_count;
+        if let AssetPreviewContent::Model { phase, .. } = &mut preview.content { *phase = AssetPreviewPhase::Ready; }
+        preview.displayed_document = Some(feathrise_editor_animation_model::media::DisplayedModelDocument {
+            document: source_document, root: scene_root, generation: 1,
+            gltf: gltf.clone(), scene: scene.clone(), valid: true, complete_root: true,
+        });
+    }
     wait_gpu_pose(&mut app, 0.0, &gltf);
     if mode == GpuPreview::Tools {
         verify_selection_and_edge_on_ring(&mut app, camera, target, &gltf, &document, &workspace);

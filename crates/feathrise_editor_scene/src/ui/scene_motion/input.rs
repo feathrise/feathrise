@@ -226,7 +226,7 @@ pub(super) fn input(
     let motion = &session.draft.as_ref().expect("已核对当前场景").motion;
     let Some(clip_id) = motion.active_clip_id().filter(|id| workbench.clip_id.as_deref() == Some(*id)) else { return; };
     let target = selected.map(|record| Target::new(scene, record));
-    workbench.target(target.clone());
+    workbench.target_for_selection(scene, target.clone(), context.browser.selection.as_ref());
     if let Some((id, channel, additive)) = view.pending_channel.as_ref()
         && target.as_ref().is_some_and(|target| target.placement_id == *id)
     {

@@ -1,4 +1,4 @@
-//! 画布捕获、按逻辑像素采样笔画和透明笔刷/框选提示。
+//! 画布捕获、单点拾取和按逻辑像素采样的笔刷提示。
 
 use feathrise_editor_glb_model::weights::{Operation, Selection, Tool};
 use super::{
@@ -21,7 +21,7 @@ use bevy::{
     prelude::*,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::atomic::Ordering};
 
 pub(super) fn input(
     mut state: ResMut<WeightEditor>,
@@ -37,15 +37,14 @@ pub(super) fn input(
     mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
     pointer: ViewportPointer,
     overlays: Query<(&Node, &RelativeCursorPosition), With<BoneToolRail>>,
-    bones: Res<BoneTargets>,
+    mut bones: ResMut<BoneTargets>,
 ) {
     state.mouse = false;
     let host = state.session.as_ref().map_or(ViewportHost::Asset, |session| session.host());
     let canvas = pointer.frame(host);
-    let moving = host == ViewportHost::Asset && animation
-        .as_ref()
-        .is_some_and(|animation| animation.weight_motion_active());
+    let moving = state.session.as_ref().is_some_and(|session| session.asset_motion_active(animation.as_deref()));
     let enabled = gate.open(&editor)
+        && state.pose_handoff.is_none()
         && sidebar.right == EditorRightSidebarTab::Weights
         && state.session.as_ref().is_some_and(|session| {
             target.matches(&session.key)
@@ -58,15 +57,38 @@ pub(super) fn input(
                 && match session.tool {
                     Tool::Bone => session.show_skeleton && target.visible(session),
                     Tool::Set => false,
-                    tool if moving => tool == Tool::Box,
+                    tool if moving => tool == Tool::Point || tool.paint() && !session.original,
                     _ => !session.original,
                 }
         })
         && pointer.focused();
-    if let Some(stroke) = state.stroke.as_mut() {
-        if stroke.released || stroke.cancelled {
-            return;
+    if state.stroke.as_ref().is_some_and(|stroke| stroke.released || stroke.cancelled) {
+        if state.stroke.as_ref().is_some_and(|stroke| stroke.released && !stroke.cancelled)
+            && gate.open(&editor) && pointer.focused()
+            && keys.as_ref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))
+        {
+            if let Some(keys) = keys.as_deref_mut() { keys.clear_just_pressed(KeyCode::Escape); }
+            let stroke = state.stroke.as_mut().expect("已确认笔画仍在处理");
+            stroke.cancelled = true;
+            stroke.cancelled_by_user = true;
+            stroke.dabs.clear();
+            if let Some(work) = state.work.as_ref() { work.cancel.store(true, Ordering::Release); }
+            state.notice = "正在取消本笔，原有权重草稿会保留".into();
+            state.bump();
         }
+        return;
+    }
+    if state.confirmed_pose_stroke.is_some() && gate.open(&editor) && pointer.focused()
+        && keys.as_ref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))
+    {
+        if let Some(keys) = keys.as_deref_mut() { keys.clear_just_pressed(KeyCode::Escape); }
+        // 已完成的笔画仍留在局部草稿；用户可返回权重页继续提交或显式放弃。
+        state.confirmed_pose_stroke = None;
+        state.notice = "已停止等待模型历史，权重草稿仍保留".into();
+        state.bump();
+        return;
+    }
+    if let Some(stroke) = state.stroke.as_mut() {
         let escape = keys
             .as_ref()
             .is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
@@ -76,16 +98,17 @@ pub(super) fn input(
         let release = mouse.just_released(MouseButton::Left) || !mouse.pressed(MouseButton::Left);
         if escape
             || !enabled
-            || stroke.problem.is_some_and(|gesture| {
-                animation
-                    .as_ref()
-                    .is_none_or(|animation| !animation.matches_weight_frame(gesture.bookmark.frame))
+            || stroke.problem.as_ref().is_some_and(|gesture| {
+                animation.as_deref().zip(motion.as_deref()).zip(binding.as_deref())
+                    .is_none_or(|((animation, motion), binding)|
+                        !gesture.current(animation, motion, binding, target.path().unwrap_or_default()))
             })
             || canvas.is_none_or(|frame| frame.camera.size != stroke.view.size)
             || mouse.pressed(MouseButton::Right)
             || mouse.pressed(MouseButton::Middle)
         {
             stroke.cancelled = true;
+            stroke.cancelled_by_user = escape;
             stroke.dabs.clear();
         } else if let Some(frame) = canvas
             && let Some(position) = frame.cursor
@@ -97,30 +120,21 @@ pub(super) fn input(
         }
         stroke.released = release;
         let select = !stroke.brush.tool.paint() && (stroke.released || stroke.cancelled);
+        if escape && let Some(work) = state.work.as_ref() { work.cancel.store(true, Ordering::Release); }
         state.mouse = true; // 包括松键帧，笔画从视口拖到别处也不触发场景作者工具。
         if select {
             let stroke = state.stroke.take().expect("当前选区手势");
             if !stroke.cancelled {
-                let short =
-                    ((stroke.start - stroke.latest) * stroke.view.size * stroke.view.inverse_scale)
-                        .length()
-                        < 3.0;
-                let point = stroke.brush.tool == Tool::Point || short;
                 let selection = Selection {
                     view: stroke.view,
-                    start: if point { stroke.latest } else { stroke.start },
-                    end: stroke.latest,
-                    point,
+                    cursor: stroke.latest,
                     extend: stroke.extend,
                     visible: stroke.brush.visible_only,
                 };
                 if let Some(gesture) = stroke.problem {
-                    if !short {
-                        state.capture = Some(Capture::new(gesture, selection));
-                        state.notice = "正在计算问题帧选区…".into();
-                    } else {
-                        state.notice = "在画布上拖出一个问题帧选区".into();
-                    }
+                    // 点选使用已显示动作帧的同一姿态及原始顶点身份。
+                    state.capture = Some(Capture::new(gesture, selection));
+                    state.notice = "正在计算问题帧点选…".into();
                     state.bump();
                 } else {
                     queue(
@@ -136,6 +150,7 @@ pub(super) fn input(
     if !enabled
         || !gate.can_press(&editor)
         || state.busy()
+        || bones.picking()
         || !mouse.just_pressed(MouseButton::Left)
         || mouse.pressed(MouseButton::Right)
         || mouse.pressed(MouseButton::Middle)
@@ -157,12 +172,9 @@ pub(super) fn input(
     };
     if session.tool == Tool::Bone {
         // 骨骼点击只更新当前关节，播放仍使用已发布的动作姿态。
-        let surface = session.surface;
-        let picked = bones.pick(session, view, position);
+        let pose = moving.then(|| motion.as_deref().and_then(|motion| motion.published_pose.as_ref())).flatten();
+        bones.request_pick(session, view, pose, position);
         state.mouse = true;
-        if let Some(joint) = picked {
-            state.select_joint(surface, joint);
-        }
         return;
     }
     let problem = if moving {
@@ -175,17 +187,18 @@ pub(super) fn input(
         };
         let Some((frame, root)) = motion.freeze_weight_frame(animation, binding, &session.key.path)
         else {
-            state.notice = "请等待工程动作的当前姿态显示后再框选".into();
+            state.notice = "请等待工程动作的当前姿态显示后再操作".into();
             state.bump();
             return;
         };
-        Some(Gesture {
-            bookmark: Bookmark {
+        Some(Gesture::new(
+            Bookmark {
                 frame,
                 view: navigation.view,
             },
             root,
-        })
+            std::sync::Arc::downgrade(motion.published_pose.as_ref().expect("冻结动作帧必须有已发布姿态")),
+        ))
     } else {
         None
     };
@@ -201,16 +214,17 @@ pub(super) fn input(
     let Some(projection) = view.projection().in_model_space(session.world_from_model()) else { return; };
     state.stroke = Some(Stroke {
         surface: session.surface,
+        document: std::sync::Arc::downgrade(&session.doc),
         before: session.drafts[session.surface].weights.clone(),
         brush,
         view: projection,
-        start: position,
         latest: position,
         last_queued: position,
         dabs,
         extend,
         released: false,
         cancelled: false,
+        cancelled_by_user: false,
         problem,
     });
     state.mouse = true;
@@ -248,7 +262,7 @@ pub(super) fn present_overlay(
     canvas: Query<(&ViewportCanvas, &ComputedNode, &RelativeCursorPosition)>,
     mut overlays: Query<(&CursorOverlay, &mut Node)>,
 ) {
-    let box_or_brush = (|| {
+    let brush = (|| {
         let session = state.session.as_ref()?;
         let moving = session.host() == ViewportHost::Asset && animation
             .as_ref()
@@ -262,16 +276,8 @@ pub(super) fn present_overlay(
         }
         let (_, node, cursor) = canvas.iter().find(|(host, _, _)| host.0 == session.host())?;
         let size = node.size() * node.inverse_scale_factor();
-        if let Some(stroke) = &state.stroke
-            && stroke.brush.tool == Tool::Box
-            && !stroke.released
-            && !stroke.cancelled
-        {
-            let min = (stroke.start.min(stroke.latest) + 0.5) * size;
-            let max = (stroke.start.max(stroke.latest) + 0.5) * size;
-            return Some((session.host(), min, (max - min).max(Vec2::ONE), 0.0));
-        }
-        if !moving && session.tool.paint() && cursor.cursor_over() {
+
+        if session.tool.paint() && !session.original && cursor.cursor_over() {
             let position = (cursor.normalized? + 0.5) * size;
             let radius = session.radius;
             return Some((session.host(), position - radius, Vec2::splat(radius * 2.0), radius));
@@ -279,7 +285,7 @@ pub(super) fn present_overlay(
         None
     })();
     for (host, mut node) in &mut overlays {
-        if let Some((_, min, size, radius)) = box_or_brush.filter(|(active, ..)| *active == host.0) {
+        if let Some((_, min, size, radius)) = brush.filter(|(active, ..)| *active == host.0) {
             node.display = Display::Flex;
             node.left = px(min.x);
             node.top = px(min.y);

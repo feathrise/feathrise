@@ -6,6 +6,7 @@ mod clip_timing;
 mod morph;
 #[cfg(test)]
 mod publication;
+pub mod skin_partition_fixture;
 
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK},

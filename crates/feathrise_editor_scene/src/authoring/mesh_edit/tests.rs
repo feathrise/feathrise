@@ -23,7 +23,7 @@ fn record() -> ScenePlacementRecord {
     record
 }
 
-fn app() -> (App, Entity, Entity) {
+pub(super) fn app() -> (App, Entity, Entity) {
     let (mut app, root, node) = fixture::app();
     let record = record();
     {
@@ -56,7 +56,7 @@ fn app() -> (App, Entity, Entity) {
     (app, root, node)
 }
 
-fn current(app: &App) -> &ScenePlacementRecord {
+pub(super) fn current(app: &App) -> &ScenePlacementRecord {
     &app.world()
         .resource::<EditorAuthoringSession>()
         .draft
@@ -86,10 +86,75 @@ fn enter_empty(app: &mut App, node: Entity) {
     fixture::step(app, node, Vec2::ZERO); // Tab 的静默帧归还旧点击释放。
 }
 
-fn enter(app: &mut App, node: Entity) {
+pub(super) fn enter(app: &mut App, node: Entity) {
     enter_empty(app, node);
     request(app, MeshEditAction::SelectAll);
     fixture::step(app, node, Vec2::ZERO);
+}
+
+#[test]
+fn entering_scene_mesh_edit_stops_animation_in_the_same_frame() {
+    use crate::ui::asset_preview::{AssetPreviewState, morph_author::{Tool, install_base_mesh_sync_for_test}};
+    use feathrise_editor_animation_model::{host::AnimationHost, resources::AnimationEditorState};
+
+    let (mut app, _, node) = app();
+    app.init_resource::<AssetPreviewState>()
+        .init_resource::<Tool>()
+        .init_resource::<AnimationHost>()
+        .init_resource::<AnimationEditorState>();
+    install_base_mesh_sync_for_test(&mut app);
+    app.world_mut().resource_mut::<AnimationEditorState>().playing = true;
+
+    press(&mut app, KeyCode::Tab);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().active());
+    assert!(app.world().resource::<AnimationHost>().geometry_owns_viewport);
+    assert!(!app.world().resource::<AnimationEditorState>().playing);
+
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Tab);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    press(&mut app, KeyCode::Tab);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(!app.world().resource::<MeshEditState>().active());
+    assert!(!app.world().resource::<AnimationHost>().geometry_owns_viewport);
+    assert!(!app.world().resource::<AnimationEditorState>().playing);
+}
+
+#[test]
+fn pending_scene_entry_preserves_initial_tool_until_switch_or_escape() {
+    use crate::{authoring::source_glbs::SourceGlbTarget,
+        ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget}};
+    use super::native_source::SceneNativeEntry;
+
+    let (mut app, root, node) = app();
+    let entry = {
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let draft = session.draft.as_ref().unwrap();
+        SceneNativeEntry {
+            object: SceneObjectTarget { scene_id: draft.scene_id.clone(), revision: session.revision,
+                key: SceneObjectKey::Placement { index: 0, id: current(&app).id.clone(), mesh: None },
+                name: "网格".into(), hidden: false, locked: false, copyable: true },
+            source: SourceGlbTarget { path: "model.glb".into(), node: None, world: Mat4::IDENTITY },
+            edits: draft.source_glb_edits.clone(), hash: "frozen".into(),
+            root, node: 0, entity: root, world: Mat4::IDENTITY,
+        }
+    };
+    app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
+    app.world_mut().resource_mut::<MeshEditState>().scene_entry = Some((entry.clone(), ViewportMode::Move));
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_some());
+    assert_eq!(app.world().resource::<ViewportModeState>().mode, ViewportMode::Move);
+
+    app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Rotate;
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_none());
+
+    app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
+    app.world_mut().resource_mut::<MeshEditState>().scene_entry = Some((entry, ViewportMode::Move));
+    press(&mut app, KeyCode::Escape);
+    fixture::step(&mut app, node, Vec2::ZERO);
+    assert!(app.world().resource::<MeshEditState>().pending_scene_entry().is_none());
+    assert_eq!(app.world().resource::<ViewportModeState>().mode, ViewportMode::Move);
 }
 
 #[test]
@@ -630,7 +695,7 @@ fn save_cancels_stale_scene_glb_gesture_without_consuming_the_shortcut() {
         edits: SourceGlbEdits::default(), hash: "frozen".into(),
     };
     let source = Arc::new(NativeSource { node: 0, mesh: 0, world: Mat4::IDENTITY,
-        origin: origin.clone(), primitives: Arc::new(Vec::new()) });
+        origin: origin.clone(), primitives: Arc::new(Vec::new()), morph_offsets: None });
     let preview = MeshDraft::Native { source: source.clone(), positions: None, transforms: None,
         scene_edits: None, topology: None, scene_topology_edits: None };
     {

@@ -110,7 +110,7 @@ pub(super) fn install(app: &mut App, root: PathBuf, assets: PathBuf) -> Result<(
 }
 
 /// GLB 中仅包含测试三角形及真实的 65 级蒙皮关节；文件独占创建在已校验归属的工程内。
-fn fixture() -> Result<Vec<u8>, String> {
+pub(in crate::ui::asset_preview::weights) fn fixture() -> Result<Vec<u8>, String> {
     let mut bin = Vec::new();
     let mut views = Vec::new();
     fn append(bin: &mut Vec<u8>, views: &mut Vec<Value>, data: &[u8]) {
@@ -186,15 +186,15 @@ fn fixture() -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-struct Row {
-    entity: Entity,
+pub(super) struct Row {
+    pub(super) entity: Entity,
     branch: Entity,
-    text: Entity,
+    pub(super) text: Entity,
     icon: Entity,
 }
 
 /// 检查虚拟行确实位于当前裁剪范围；池内未显示的旧行不能当作用户可见证据。
-fn row(world: &mut World, needle: &str) -> Option<Row> {
+pub(super) fn row(world: &mut World, needle: &str) -> Option<Row> {
     let labels = gltf_tree::validation_rows(world)?.1;
     let label = labels.iter().find(|label| label.contains(needle))?;
     let rows = world
@@ -231,7 +231,7 @@ fn row(world: &mut World, needle: &str) -> Option<Row> {
     None
 }
 
-fn visible<T: Component>(world: &mut World, matches: impl Fn(&T) -> bool) -> Option<Entity> {
+pub(super) fn visible<T: Component>(world: &mut World, matches: impl Fn(&T) -> bool) -> Option<Entity> {
     world
         .query::<(
             Entity,
@@ -257,7 +257,7 @@ fn click(world: &mut World, run: &mut TreeRun, window: Entity, entity: Option<En
     input::click_window_entity(world, &mut run.click, window, entity)
 }
 
-fn click_row(world: &mut World, run: &mut TreeRun, window: Entity, row: Row) -> bool {
+pub(super) fn click_row(world: &mut World, click: &mut Option<(Entity, bool)>, window: Entity, row: Row) -> bool {
     let Some(rect) = ui_rect(world, row.text) else {
         return false;
     };
@@ -266,8 +266,8 @@ fn click_row(world: &mut World, run: &mut TreeRun, window: Entity, row: Row) -> 
     };
     let point = Vec2::new((rect.min.x + 12.).min(view.max.x - 8.), rect.center().y);
     input::move_cursor(world, window, point.as_dvec2());
-    match run.click {
-        None => run.click = Some((row.entity, false)),
+    match *click {
+        None => *click = Some((row.entity, false)),
         Some((_, false))
             if world.get::<UiInteraction>(row.entity) == Some(&UiInteraction::Hovered) =>
         {
@@ -279,7 +279,7 @@ fn click_row(world: &mut World, run: &mut TreeRun, window: Entity, row: Row) -> 
                     state: ButtonState::Pressed,
                 },
             );
-            run.click = Some((row.entity, true));
+            *click = Some((row.entity, true));
         }
         Some((_, true))
             if world.get::<UiInteraction>(row.entity) == Some(&UiInteraction::Pressed) =>
@@ -292,7 +292,7 @@ fn click_row(world: &mut World, run: &mut TreeRun, window: Entity, row: Row) -> 
                     state: ButtonState::Released,
                 },
             );
-            run.click = None;
+            *click = None;
             return true;
         }
         _ => {}
@@ -300,7 +300,7 @@ fn click_row(world: &mut World, run: &mut TreeRun, window: Entity, row: Row) -> 
     false
 }
 
-fn tree_view(world: &mut World) -> Option<Entity> {
+pub(super) fn tree_view(world: &mut World) -> Option<Entity> {
     world
         .query_filtered::<Entity, With<SceneEditorGltfBrowserList>>()
         .single(world)
@@ -628,7 +628,7 @@ fn advance(world: &mut World, run: &mut TreeRun) -> Result<Option<Value>, String
             let Some(target) = row(world, "TreeFarJoint") else {
                 return Ok(None);
             };
-            if click_row(world, run, window, target) {
+            if click_row(world, &mut run.click, window, target) {
                 Stage::Selected
             } else {
                 stage

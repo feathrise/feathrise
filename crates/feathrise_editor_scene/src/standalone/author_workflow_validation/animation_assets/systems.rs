@@ -39,6 +39,8 @@ mod curve;
 mod timeline_tree;
 #[cfg(feature = "validation")]
 mod clip_timing;
+#[cfg(feature = "validation")]
+mod read_only_pixels;
 use std::{path::PathBuf, time::{Duration, Instant}};
 
 #[derive(Resource)]
@@ -122,22 +124,16 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                         state.phase = Phase::ReopenClipTiming;
                         return Ok(());
                     }
-                    let Some(probe)=bridge::animation_probe(world,&source,None)?else{return Ok(());};
+                    let Some(probe)=bridge::animation_document_probe(world,&source,None)?else{return Ok(());};
                     if probe.dirty||probe.cursor!=0||probe.key.value.len()!=3{return Err("动画验收必须从本工程干净平移通道开始".into());}
                     let author = world.resource::<AnimationEditorState>();
                     if author.editable() || author.can_edit_selected() {
                         return Err("直接打开 GLB 时已有动画编辑资格".into());
                     }
-                    let runtime = world.resource::<PreviewRuntime>();
-                    if !runtime.document_ready(author, world.resource::<AssetPreviewState>())
-                        || runtime.published_weight_time(author).is_none()
-                    {
-                        return Ok(());
-                    }
                     if author.current().is_some_and(|session| session.timeline_open) {
                         return Err("普通打开 GLB 时不应自动展开动画时间轴".into());
                     }
-                    // 等待布局也确认时间轴已收起，避免只检查会话标记。
+                    // 先确认本标签的时间轴布局已收起，再单独读回窗口，检查当前模型的实际像素。
                     if !bridge::input_ready(world) || bridge::timeline_ruler(world).is_some() { return Ok(()); }
                     state.before = Some(probe);
                     state.phase = Phase::CaptureReadOnly;
@@ -146,12 +142,25 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     if bridge::pose_toolbar_visible(world)? {
                         return Err("只读 GLB 预览显示了动画姿势工具栏".into());
                     }
-                    // 中央视图已真实启用，等它经过一帧渲染后再截图。
+                    #[cfg(not(feature = "validation"))]
                     capture_mode(world, "animation-read-only.png")?;
                     state.phase = Phase::ReadOnlyScreenshot;
                 }
                 Phase::ReadOnlyScreenshot => {
-                    if !bridge::input_ready(world) || !mode_captured(world)? { return Ok(()); }
+                    if !bridge::input_ready(world) { return Ok(()); }
+                    #[cfg(feature = "validation")]
+                    {
+                        let author = world.resource::<AnimationEditorState>();
+                        if author.editable() || author.can_edit_selected() || author.timeline_shown()
+                            || bridge::timeline_ruler(world).is_some() || bridge::pose_toolbar_visible(world)?
+                        {
+                            return Err("普通 GLB 像素验收期间意外进入了动画编辑".into());
+                        }
+                        let Some(proof) = read_only_pixels::advance(world, ANIMATION)? else { return Ok(()); };
+                        trace(&mut state, json!({"kind":"read_only_pixels", "proof":proof}));
+                    }
+                    #[cfg(not(feature = "validation"))]
+                    if !mode_captured(world)? { return Ok(()); }
                     if cfg!(feature="validation") && super::timeline_fixture_enabled() {
                         reveal_asset(world, TIMELINE_ANIMATION)?;
                         state.phase = Phase::TimelineTree;
@@ -784,8 +793,7 @@ fn capture_mode(world: &mut World, filename: &'static str) -> Result<(), String>
     let output = PathBuf::from(std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").ok_or("动画截图缺少自有目录")?);
     let path = output.join(filename);
     // 冻结原画布与编辑面板，等真实窗口回读写完再切换阶段。
-    world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
-        let image = event.image.clone();
+    capture_window(world, move |image, commands| {
         let path = path.clone();
         commands.insert_resource(ModeScreenshot(IoTaskPool::get().spawn(async move {
             image.try_into_dynamic().map_err(|error| error.to_string())?
@@ -793,6 +801,12 @@ fn capture_mode(world: &mut World, filename: &'static str) -> Result<(), String>
         })));
     });
     Ok(())
+}
+
+fn capture_window(world: &mut World, mut complete: impl FnMut(Image, &mut Commands) + Send + Sync + 'static) -> Entity {
+    world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>, mut commands: Commands| {
+        complete(event.image.clone(), &mut commands);
+    }).id()
 }
 
 fn mode_captured(world: &mut World) -> Result<bool, String> {

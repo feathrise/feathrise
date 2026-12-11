@@ -4,7 +4,6 @@
 pub enum Tool {
     #[default]
     Point,
-    Box,
     Bone,
     Set,
     Add,

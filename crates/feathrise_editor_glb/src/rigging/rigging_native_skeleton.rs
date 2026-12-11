@@ -3,7 +3,10 @@
 //! 只读取后台任务已经冻结的几何和参考姿态。保持骨骼身份、层级和参考局部轴约定，
 //! 让输出 GLB 的静止姿态可由现有的跨 GLB 动画预览重新定向。
 
-use super::{Geometry, Joint, Landmarks};
+use super::{
+    Geometry, Joint, Landmarks, append_indices, copy_joint_name, filled, joint_children,
+    push_reserved, reserved,
+};
 use bevy::prelude::{Quat, Vec2, Vec3};
 use std::{
     borrow::Cow,
@@ -131,9 +134,6 @@ fn horizontal(point: Vec3) -> Vec2 {
 fn body<'a>(geometry: &'a Geometry, cancel: &AtomicBool) -> Result<Body<'a>, String> {
     active(cancel)?;
     let vertices = &geometry.vertices;
-    if vertices.len() > 500_000 || geometry.parts.len() > 32 {
-        return Err("模型超过 50 万顶点或 32 个网格对象".into());
-    }
     let bounds = Bounds::from_points(vertices, cancel)?;
     let all = Body {
         points: Cow::Borrowed(vertices),
@@ -152,33 +152,44 @@ fn body<'a>(geometry: &'a Geometry, cancel: &AtomicBool) -> Result<Body<'a>, Str
     }
 
     let mut next = 0;
-    let mut parts = Vec::with_capacity(geometry.parts.len());
+    let mut parts = reserved(geometry.parts.len(), "无法分配绑骨部件轮廓")?;
+    let mut dominant = (&vertices[..0], bounds);
     for range in &geometry.parts {
         if range.start != next || range.is_empty() || range.end > vertices.len() {
             return Err("模型网格部件的顶点范围无效".into());
         }
         let points = &vertices[range.clone()];
-        parts.push((points, Bounds::from_points(points, cancel)?));
+        let part_bounds = Bounds::from_points(points, cancel)?;
+        if points.len() >= dominant.0.len() {
+            dominant = (points, part_bounds);
+        }
+        parts.push((points, part_bounds));
         next = range.end;
     }
     if next != vertices.len() {
         return Err("模型网格部件的顶点范围不完整".into());
     }
-    let &(dominant, dominant_bounds) = parts.iter().max_by_key(|(part, _)| part.len()).unwrap();
+    let (dominant, dominant_bounds) = dominant;
     let dominant_height = dominant_bounds.max.y - dominant_bounds.min.y;
-    if dominant.len() * 2 < vertices.len() || dominant_height < 0.001 {
+    if dominant.len() < vertices.len().div_ceil(2) || dominant_height < 0.001 {
         return Ok(all);
     }
     // 独立长武器可能改变全模型的高度和主轴。只在主体仍能识别为完整人形时排除越界部件，
     // 保留原网格供后续蒙皮，披风等紧邻主体的部分继续参与估计。
     let margin = 0.16 * dominant_height;
-    parts.retain(|(_, bounds)| {
-        dominant_bounds.contains(bounds.min, margin) && dominant_bounds.contains(bounds.max, margin)
-    });
-    if parts.len() == geometry.parts.len() {
+    let mut retained = 0;
+    for (part, bounds) in &mut parts {
+        active(cancel)?;
+        if dominant_bounds.contains(bounds.min, margin) && dominant_bounds.contains(bounds.max, margin) {
+            retained += part.len();
+        } else {
+            *part = &[];
+        }
+    }
+    if retained == vertices.len() {
         return Ok(all);
     }
-    let mut points = Vec::new();
+    let mut points = reserved(retained, "无法分配人形主体轮廓")?;
     for (part, _) in parts {
         for chunk in part.chunks(CHUNK_SIZE) {
             active(cancel)?;
@@ -210,19 +221,62 @@ pub(super) fn estimate(
     }
 }
 
-/// 线性选取分位数，避免为横截面估计而排序全部顶点。
-fn quantile(values: &mut [f32], fraction: f32) -> Option<f32> {
-    if values.is_empty() {
-        return None;
+/// 用浮点全序的字节分桶选择目标排名。大样本每批检查取消，小样本沿用标准库的选择。
+fn ranked_sample(mut values: &mut [f32], mut rank: usize, cancel: &AtomicBool) -> Result<f32, String> {
+    for shift in [24, 16, 8, 0] {
+        active(cancel)?;
+        if values.len() <= CHUNK_SIZE {
+            return Ok(*values.select_nth_unstable_by(rank, f32::total_cmp).1);
+        }
+        let bucket = |value: f32| {
+            let bits = value.to_bits();
+            let ordered = if value.is_sign_negative() { !bits } else { bits ^ (1 << 31) };
+            ((ordered >> shift) & 255) as usize
+        };
+        let mut counts = [0_usize; 256];
+        for chunk in values.chunks(CHUNK_SIZE) {
+            active(cancel)?;
+            for &value in chunk {
+                counts[bucket(value)] += 1;
+            }
+        }
+        let selected = counts.iter().position(|&count| {
+            if rank < count {
+                true
+            } else {
+                rank -= count;
+                false
+            }
+        }).expect("排名位于样本范围内");
+        if counts[selected] == values.len() {
+            continue;
+        }
+        let mut kept = 0;
+        for index in 0..values.len() {
+            if index % CHUNK_SIZE == 0 {
+                active(cancel)?;
+            }
+            if bucket(values[index]) == selected {
+                values.swap(index, kept);
+                kept += 1;
+            }
+        }
+        values = &mut values[..kept];
     }
-    let rank = (values.len() - 1) as f32 * fraction;
-    let (_, pivot, higher) = values.select_nth_unstable_by(rank.floor() as usize, f32::total_cmp);
-    let next = higher
-        .iter()
-        .copied()
-        .min_by(f32::total_cmp)
-        .unwrap_or(*pivot);
-    Some(*pivot + (next - *pivot) * rank.fract())
+    // 四字节相同的样本具有同一全序值。
+    Ok(values[0])
+}
+
+/// 保留相邻排名的插值，避免对横截面的全部顶点排序。
+fn quantile(values: &mut [f32], fraction: f32, cancel: &AtomicBool) -> Result<Option<f32>, String> {
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let rank = (values.len() - 1) as f64 * f64::from(fraction);
+    let lower = rank as usize;
+    let pivot = ranked_sample(values, lower, cancel)?;
+    let next = if rank.fract() == 0.0 { pivot } else { ranked_sample(values, lower + 1, cancel)? };
+    Ok(Some(pivot + (next - pivot) * rank.fract() as f32))
 }
 
 fn samples(
@@ -233,6 +287,7 @@ fn samples(
     let mut values = Vec::new();
     for chunk in points.chunks(CHUNK_SIZE) {
         active(cancel)?;
+        values.try_reserve(chunk.len()).map_err(|_| "无法分配人形截面样本")?;
         values.extend(chunk.iter().copied().filter_map(&mut project));
     }
     Ok(values)
@@ -249,12 +304,14 @@ fn estimate_points(
         return Err("模型轮廓过宽，请使用完整站立的人形模型".into());
     }
     let origin = bounds.min + Vec3::new(extent.x, 0.0, extent.z) * 0.5;
-    let mut profile = Vec::with_capacity(points.len());
+    let mut profile = reserved(points.len(), "无法分配人形采样轮廓")?;
     let (mut sum, mut xx, mut zz, mut xz) = ([0.0_f64; 2], 0.0_f64, 0.0_f64, 0.0_f64);
     let mut upper_x = Vec::new();
     let mut upper_z = Vec::new();
     for chunk in points.chunks(CHUNK_SIZE) {
         active(cancel)?;
+        upper_x.try_reserve(chunk.len()).map_err(|_| "无法分配人形上身横截面样本")?;
+        upper_z.try_reserve(chunk.len()).map_err(|_| "无法分配人形上身横截面样本")?;
         for &point in chunk {
             let point = (point - origin) / height;
             profile.push(point);
@@ -289,13 +346,15 @@ fn estimate_points(
             (p.y < 0.035).then(|| horizontal(p).dot(forward))
         })?,
         0.5,
-    );
+        cancel,
+    )?;
     let heel = quantile(
         &mut samples(&profile, cancel, |p| {
             (p.y > 0.045 && p.y < 0.105).then(|| horizontal(p).dot(forward))
         })?,
         0.5,
-    );
+        cancel,
+    )?;
     let facing = sole.zip(heel).map_or(0.0, |(a, b)| a - b);
     let spread = (xx - zz).hypot(2.0 * xz);
     let mut warnings = Vec::new();
@@ -308,8 +367,8 @@ fn estimate_points(
     }
 
     let median = Vec2::new(
-        quantile(&mut upper_x, 0.5).unwrap(),
-        quantile(&mut upper_z, 0.5).unwrap(),
+        quantile(&mut upper_x, 0.5, cancel)?.unwrap(),
+        quantile(&mut upper_z, 0.5, cancel)?.unwrap(),
     );
     for chunk in profile.chunks_mut(CHUNK_SIZE) {
         active(cancel)?;
@@ -321,8 +380,8 @@ fn estimate_points(
     }
     // 头部横截面提供中线，避免不对称手臂改变左右分界。
     let mut crown = samples(&profile, cancel, |p| (p.y > 0.88).then_some(p.x))?;
-    let center = (quantile(&mut crown, 0.14).unwrap_or(0.0)
-        + quantile(&mut crown, 0.86).unwrap_or(0.0))
+    let center = (quantile(&mut crown, 0.14, cancel)?.unwrap_or(0.0)
+        + quantile(&mut crown, 0.86, cancel)?.unwrap_or(0.0))
         * 0.5;
     for chunk in profile.chunks_mut(CHUNK_SIZE) {
         active(cancel)?;
@@ -339,7 +398,7 @@ fn estimate_points(
         let mut values = samples(&profile, cancel, |p| {
             ((p.y - level).abs() < 0.038 && p.x.abs() < 0.11).then_some(p.z)
         })?;
-        Ok(quantile(&mut values, 0.5).unwrap_or(0.0))
+        Ok(quantile(&mut values, 0.5, cancel)?.unwrap_or(0.0))
     };
     let mut markers = Landmarks::new();
     let hip_depth = depth(0.60)?;
@@ -358,7 +417,7 @@ fn estimate_points(
         if wing.len() < 4 {
             return Err("未检测到两侧肢体，请确认人物双臂张开且网格完整".into());
         }
-        spans[i] = quantile(&mut wing, 0.99).unwrap();
+        spans[i] = quantile(&mut wing, 0.99, cancel)?.unwrap();
     }
     let smaller = spans[0].min(spans[1]);
     if smaller < 0.16 || smaller < 0.52 * spans[0].max(spans[1]) || spans[0] + spans[1] < 0.35 {
@@ -380,24 +439,28 @@ fn estimate_points(
             let y = quantile(
                 &mut samples(&profile, cancel, |p| section(p).then_some(p.y))?,
                 0.5,
-            );
+                cancel,
+            )?;
             let z = quantile(
                 &mut samples(&profile, cancel, |p| section(p).then_some(p.z))?,
                 0.5,
-            );
+                cancel,
+            )?;
             add(name, at, y.unwrap_or(0.73), z.unwrap_or(arm_depth));
         }
         let ankle_section = |p: Vec3| p.x * sign > 0.0 && p.y > 0.035 && p.y < 0.082;
         let ankle_x = quantile(
             &mut samples(&profile, cancel, |p| ankle_section(p).then_some(p.x * sign))?,
             0.5,
-        )
+            cancel,
+        )?
         .unwrap_or(0.053)
         .clamp(0.025, 0.25);
         let ankle_z = quantile(
             &mut samples(&profile, cancel, |p| ankle_section(p).then_some(p.z))?,
             0.5,
-        )
+            cancel,
+        )?
         .unwrap_or(ankle_depth);
         let hip_x = 0.048;
         let leg_axis = (hip_x + ankle_x) * 0.5;
@@ -406,19 +469,22 @@ fn estimate_points(
         let knee_x = quantile(
             &mut samples(&profile, cancel, |p| knee_section(p).then_some(p.x * sign))?,
             0.5,
-        )
+            cancel,
+        )?
         .unwrap_or(leg_axis);
         let knee_z = quantile(
             &mut samples(&profile, cancel, |p| knee_section(p).then_some(p.z))?,
             0.5,
-        )
+            cancel,
+        )?
         .unwrap_or((hip_depth + ankle_z) * 0.5);
         let toe_z = quantile(
             &mut samples(&profile, cancel, |p| {
                 ((p.x * sign - ankle_x).abs() < 0.065 && p.y < 0.055).then_some(p.z)
             })?,
             0.8,
-        )
+            cancel,
+        )?
         .unwrap_or(ankle_z + 0.045)
         .clamp(ankle_z + 0.012, ankle_z + 0.085);
         add("hip", hip_x, 0.56, hip_depth);
@@ -490,15 +556,17 @@ struct Reference<'a> {
 }
 
 impl<'a> Reference<'a> {
-    fn new(joints: &'a [Joint]) -> Result<Self, String> {
-        if joints.is_empty() || joints.len() > 128 {
+    fn new(joints: &'a [Joint], cancel: &AtomicBool) -> Result<Self, String> {
+        if joints.is_empty() {
             return Err("参考骨架关节数量无效".into());
         }
         let mut names = HashMap::new();
         let mut unique = HashSet::new();
-        let mut children = vec![Vec::new(); joints.len()];
+        unique.try_reserve(joints.len()).map_err(|_| "无法分配参考骨架关节名称索引")?;
+        let children = joint_children(joints, cancel)?;
         let mut pending = Vec::new();
         for (i, joint) in joints.iter().enumerate() {
+            active(cancel)?;
             if joint.name.is_empty()
                 || !unique.insert(joint.name.as_str())
                 || !joint.position.is_finite()
@@ -508,21 +576,18 @@ impl<'a> Reference<'a> {
                 return Err("参考骨架包含重名或姿态无效的关节".into());
             }
             if let Some(name) = joint.name.strip_prefix("mixamorig:") {
+                names.try_reserve(1).map_err(|_| "无法分配参考人体关节映射")?;
                 names.insert(name, i);
             }
-            if let Some(parent) = joint.parent {
-                children
-                    .get_mut(parent)
-                    .ok_or("参考骨架父级索引无效")?
-                    .push(i);
-            } else {
-                pending.push(i);
+            if joint.parent.is_none() {
+                push_reserved(&mut pending, i, "无法分配参考骨架根关节索引")?;
             }
         }
-        let mut ordered = Vec::with_capacity(joints.len());
+        let mut ordered = reserved(joints.len(), "无法分配参考骨架遍历顺序")?;
         while let Some(i) = pending.pop() {
+            active(cancel)?;
             ordered.push(i);
-            pending.extend(children[i].iter().copied());
+            append_indices(&mut pending, &children[i], cancel)?;
         }
         if ordered.len() != joints.len() {
             return Err("参考骨架的父级存在循环".into());
@@ -542,7 +607,7 @@ impl<'a> Reference<'a> {
             .ok_or_else(|| format!("参考动作骨架缺少关节 mixamorig:{name}"))
     }
 
-    fn validate_chains(&self) -> Result<(), String> {
+    fn validate_chains(&self, cancel: &AtomicBool) -> Result<(), String> {
         for chain in MAIN_CHAINS {
             for pair in chain.windows(2) {
                 let (Some(&bone), Some(&child)) =
@@ -552,6 +617,7 @@ impl<'a> Reference<'a> {
                 };
                 let mut parent = self.joints[child].parent;
                 while let Some(index) = parent {
+                    active(cancel)?;
                     if index == bone {
                         break;
                     }
@@ -578,10 +644,10 @@ pub(super) fn fit(
     let body = body(geometry, cancel)?;
     let height = body.bounds.height()?;
     validate_markers(markers, body.bounds, height)?;
-    let reference = Reference::new(reference)?;
-    reference.validate_chains()?;
+    let reference = Reference::new(reference, cancel)?;
+    reference.validate_chains(cancel)?;
     let joints = reference.joints;
-    let mut fitted = vec![None; joints.len()];
+    let mut fitted = filled(joints.len(), None, "无法分配骨架拟合位置", cancel)?;
     let hips = reference.required("Hips")?;
     let neck = reference.required("Neck")?;
     let head = reference.required("Head")?;
@@ -604,12 +670,16 @@ pub(super) fn fit(
     }
     if let Some(&end) = reference.names.get("HeadTop_End") {
         let radius = height * 0.11;
-        let crown = samples(&body.points, cancel, |p| {
-            (horizontal(p - head_position).length_squared() < radius * radius).then_some(p.y)
-        })?
-        .into_iter()
-        .max_by(f32::total_cmp)
-        .unwrap_or(body.bounds.max.y);
+        let mut crown = f32::NEG_INFINITY;
+        for chunk in body.points.chunks(CHUNK_SIZE) {
+            active(cancel)?;
+            for &point in chunk {
+                if horizontal(point - head_position).length_squared() < radius * radius {
+                    crown = crown.max(point.y);
+                }
+            }
+        }
+        let crown = if crown.is_finite() { crown } else { body.bounds.max.y };
         fitted[end] = Some(Vec3::new(
             head_position.x,
             (crown - 0.015 * height).max(head_position.y + 0.04 * height),
@@ -663,6 +733,7 @@ pub(super) fn fit(
     }
 
     for &index in &reference.ordered {
+        active(cancel)?;
         if fitted[index].is_none() {
             let anchor = joints[index].parent.unwrap_or(hips);
             let anchor_position = fitted[anchor].ok_or("参考骨架无法沿父级拟合")?;
@@ -672,8 +743,8 @@ pub(super) fn fit(
             );
         }
     }
-    let positions: Vec<_> = fitted.into_iter().map(Option::unwrap).collect();
-    let mut primary = vec![None; joints.len()];
+    let position = |index: usize| fitted[index].expect("参考关节已完成拟合");
+    let mut primary = filled(joints.len(), None, "无法分配骨架主子关节索引", cancel)?;
     for pair in MAIN_CHAINS.into_iter().flat_map(|chain| chain.windows(2)) {
         if let (Some(&bone), Some(&child)) =
             (reference.names.get(pair[0]), reference.names.get(pair[1]))
@@ -683,8 +754,9 @@ pub(super) fn fit(
             primary[bone] = Some(child);
         }
     }
-    let mut basis_delta = vec![facing; joints.len()];
+    let mut basis_delta = filled(joints.len(), facing, "无法分配骨架静止坐标系", cancel)?;
     for &index in &reference.ordered {
+        active(cancel)?;
         let children = &reference.children[index];
         let child = primary[index].or_else(|| (children.len() == 1).then(|| children[0]));
         // 沿参考主子骨方向旋转整个静止坐标系，保留源骨骼本来的轴和滚转角。
@@ -696,28 +768,27 @@ pub(super) fn fit(
             .and_then(|child| {
                 let before =
                     (facing * (joints[child].position - joints[index].position)).try_normalize()?;
-                let after = (positions[child] - positions[index]).try_normalize()?;
+                let after = (position(child) - position(index)).try_normalize()?;
                 Some(Quat::from_rotation_arc(before, after) * facing)
             })
             .unwrap_or(inherited);
     }
-    active(cancel)?;
-    joints
-        .iter()
-        .enumerate()
-        .map(|(i, joint)| {
-            let rotation = (basis_delta[i] * joint.rotation.normalize()).normalize();
-            if !positions[i].is_finite() || !rotation.is_finite() {
-                return Err("参考骨架拟合得到无效的关节姿态".into());
-            }
-            Ok(Joint {
-                name: joint.name.clone(),
-                parent: joint.parent,
-                position: positions[i],
-                rotation,
-            })
-        })
-        .collect()
+    let mut result = reserved(joints.len(), "无法分配拟合后的关节")?;
+    for (i, joint) in joints.iter().enumerate() {
+        active(cancel)?;
+        let rotation = (basis_delta[i] * joint.rotation.normalize()).normalize();
+        let position = position(i);
+        if !position.is_finite() || !rotation.is_finite() {
+            return Err("参考骨架拟合得到无效的关节姿态".into());
+        }
+        result.push(Joint {
+            name: copy_joint_name(&joint.name)?,
+            parent: joint.parent,
+            position,
+            rotation,
+        });
+    }
+    Ok(result)
 }
 
 fn fit_hand(
@@ -732,14 +803,18 @@ fn fit_hand(
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let joints = reference.joints;
-    let mut pending = reference.children[hand].clone();
-    if pending.is_empty() {
+    if reference.children[hand].is_empty() {
         return Ok(());
     }
+    let mut pending = Vec::new();
+    append_indices(&mut pending, &reference.children[hand], cancel)?;
     let mut descendants = Vec::new();
+    let mut hand_length = 0.0_f32;
     while let Some(index) = pending.pop() {
-        descendants.push(index);
-        pending.extend(reference.children[index].iter().copied());
+        active(cancel)?;
+        push_reserved(&mut descendants, index, "无法分配参考手部关节索引")?;
+        append_indices(&mut pending, &reference.children[index], cancel)?;
+        hand_length = hand_length.max(joints[index].position.distance(joints[hand].position));
     }
     let wrist = fitted[hand].unwrap();
     let previous = (facing * (joints[hand].position - joints[forearm].position))
@@ -749,10 +824,6 @@ fn fit_hand(
         .try_normalize()
         .ok_or("标记的前臂长度无效")?;
     let hand_rotation = Quat::from_rotation_arc(previous, direction) * facing;
-    let hand_length = descendants
-        .iter()
-        .map(|&index| joints[index].position.distance(joints[hand].position))
-        .fold(0.0_f32, f32::max);
     let radius = 0.055 * height;
     let mut forward = samples(points, cancel, |point| {
         let offset = point - wrist;
@@ -764,11 +835,12 @@ fn fit_hand(
     })?;
     // 手指保持参考手部的相对形状，手长以腕端附近的网格为准。
     let scale = if hand_length > 1e-6 && forward.len() >= 4 {
-        (quantile(&mut forward, 0.92).unwrap() / hand_length).clamp(0.4 * ratio, 2.0 * ratio)
+        (quantile(&mut forward, 0.92, cancel)?.unwrap() / hand_length).clamp(0.4 * ratio, 2.0 * ratio)
     } else {
         ratio
     };
     for index in descendants {
+        active(cancel)?;
         fitted[index] =
             Some(wrist + hand_rotation * (joints[index].position - joints[hand].position) * scale);
     }

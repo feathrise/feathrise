@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 bevy = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_core = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
 feathrise_editor_glb_model = { workspace = true }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 serde = { workspace = true }

@@ -1,15 +1,49 @@
 //! 非活动动画源也由原GLB保存事务收口，未插键姿态必须回到原编辑器显式处理。
 
 use super::AnimationEditorState;
-use feathrise_editor_animation_model::assembly::AnimationOperations;
-use crate::standalone::project_close::types::{ProjectCloseSnapshot, SaveItem, SaveTarget};
+use feathrise_editor_animation_model::{assembly::AnimationOperations, resources::AnimationDraftRevision};
+use crate::standalone::project_close::types::{AnimationCloseDrafts, ProjectCloseSnapshot};
 use bevy::prelude::*;
-use std::path::Path;
+use std::{path::{Path, PathBuf}, sync::Arc};
+
+#[derive(Resource, Default)]
+pub(crate) struct AnimationCloseInventory {
+    revision: Option<AnimationDraftRevision>,
+    after: Option<PathBuf>,
+    gathering: AnimationCloseDrafts,
+    ready: Option<Arc<AnimationCloseDrafts>>,
+}
+
+pub(crate) fn gather_inventory(
+    animation: Option<Res<AnimationEditorState>>,
+    mut capture: ResMut<AnimationCloseInventory>,
+) {
+    let Some(animation) = animation else { return; };
+    let revision = animation.sessions.draft_revision();
+    if capture.revision.as_ref() != Some(&revision) {
+        *capture = AnimationCloseInventory { revision: Some(revision), ..default() };
+    }
+    if capture.ready.is_some() { return; }
+    for _ in 0..16 {
+        let Some((path, pose)) = animation.sessions.next_draft(capture.after.as_deref()) else {
+            capture.ready = Some(Arc::new(std::mem::take(&mut capture.gathering)));
+            return;
+        };
+        let label = format!("动画：{}", path.display());
+        capture.after = Some(path.to_owned());
+        if pose && capture.gathering.blocked.is_none() {
+            capture.gathering.blocked = Some(format!("动画{}仍有未插键姿态，请先插入姿态或重置姿态", path.display()));
+        }
+        if !capture.gathering.outline.is_empty() { capture.gathering.outline.push('\n'); }
+        capture.gathering.outline.push_str("• ");
+        capture.gathering.outline.push_str(&label);
+        capture.gathering.entries.push((path.to_owned(), label));
+    }
+}
 
 pub(crate) fn collect(
     world: &World,
     snapshot: &mut ProjectCloseSnapshot,
-    items: &mut Vec<SaveItem>,
 ) {
     let Some(state) = world.get_resource::<AnimationEditorState>() else {
         return;
@@ -20,29 +54,26 @@ pub(crate) fn collect(
     if state.drag.is_some() || state.timeline_held || state.pose_mouse_owned {
         snapshot.blocked("请先结束动画时间轴或骨骼拖动");
     }
-    // HashMap迭代顺序不能影响保存次序与失败项显示。
-    let mut sessions = state.sessions.iter().collect::<Vec<_>>();
-    sessions.sort_by(|(a, _), (b, _)| a.cmp(b));
-    for (path, session) in sessions {
-        if session.pose.is_some() {
-            snapshot.blocked(format!(
-                "动画{}仍有未插键姿态，请先插入姿态或重置姿态",
-                path.display()
-            ));
-        }
-        if session.dirty() {
-            snapshot.draft(
-                items,
-                SaveTarget::Animation(path.clone()),
-                format!("动画：{}", path.display()),
-            );
-        }
+    let count = state.sessions.draft_count();
+    if count == 0 { return; }
+    let revision = state.sessions.draft_revision();
+    let ready = world.get_resource::<AnimationCloseInventory>()
+        .filter(|capture| capture.revision.as_ref() == Some(&revision))
+        .and_then(|capture| capture.ready.as_ref());
+    if let Some(inventory) = ready {
+        if let Some(reason) = inventory.blocked.as_ref() { snapshot.blocked(reason.clone()); }
+    } else {
+        snapshot.animation_inventory_pending = true;
     }
+    snapshot.unsaved.include_animation(count, ready.cloned());
 }
 
 pub(crate) fn request(world: &mut World, path: &Path) -> Result<(), String> {
     let save = world.get_resource::<AnimationOperations>().ok_or("动画保存操作尚未初始化")?.save;
     let documents = world.get_resource::<super::DocumentState>().ok_or("工程资产目录尚未初始化")?;
+    if documents.file_writes.blocks(path) {
+        return Err("动画源文件仍由文件整理事务占用，请等待采用真实回执".into());
+    }
     let root = documents.asset_root();
     let project = super::project_context(root, world.get_resource::<crate::workbench::WorkbenchModel>())
         .map(|context| feathrise_editor_animation_model::host::AnimationProjectIdentity {

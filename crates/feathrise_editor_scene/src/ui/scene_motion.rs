@@ -308,6 +308,16 @@ impl Workbench {
         self.draft = PoseDraft::default();
     }
 
+    fn target_for_selection(&mut self, scene: &SceneId, target: Option<Target>,
+        mesh: Option<&crate::ui::gltf_browser::EditorGltfMeshSelection>) {
+        if target.is_none() && mesh.is_some_and(|mesh| self.owns(scene, &mesh.placement_id)) {
+            // 进入同一摆放的 GLB 子节点只是暂离场景姿势；已摆但未插帧的草稿不能丢失。
+            self.sampled = None;
+        } else {
+            self.target(target);
+        }
+    }
+
     fn open(&mut self, scene: &SceneId, clip_id: Option<&str>) {
         if self.scene.as_ref() == Some(scene) && self.clip_id.as_deref() == clip_id { return; }
         // 换片段时清除临时姿势和指针捕获，已插帧的内容仍保留在各自的草稿。
@@ -361,7 +371,8 @@ impl Context<'_> {
     fn scene<'a>(&self, editor: &SceneEditorState, session: &'a EditorAuthoringSession) -> Option<&'a SceneId> {
         if !editor.open || editor.close_requested || editor.scene_transition_in_progress
             || editor.pending_scene_transition.is_some() || self.workspace.active_tab != PresetWorkspaceTab::Scene
-            || self.host_page.as_ref().is_some_and(|page| page.active) || self.mesh_edit.active()
+            || self.host_page.as_ref().is_some_and(|page| page.active)
+            || self.mesh_edit.active() || self.mesh_edit.pending_scene_entry().is_some()
             || self.media.as_ref().is_some_and(|media| media.central_active)
             || self.documents.as_ref().is_some_and(|docs| docs.cinematic_in_scene(editor, self.workspace.active_tab))
             || self.cinematic.as_ref().is_some_and(|preview| preview.scene_overridden)
@@ -389,7 +400,8 @@ impl Context<'_> {
 
     fn can_edit(&self, editor: &SceneEditorState, session: &EditorAuthoringSession) -> bool {
         !session.saving && !editor.new_scene_dialog_open && !editor.scene_switch_confirmation_open()
-            && !self.moving.owns_mouse() && self.host.as_ref().is_none_or(|host| !host.active)
+            && !self.mesh_edit.active() && self.mesh_edit.pending_scene_entry().is_none() && !self.moving.owns_mouse()
+            && self.host.as_ref().is_none_or(|host| !host.active)
     }
 }
 
