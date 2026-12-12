@@ -76,7 +76,7 @@ fn modified_mesh_between_first_watch_and_flush_cannot_adopt_old_history() {
         app.update(); // 冲刷登记后的真实 Modified。
         assert!(transition.prepare(app.world_mut(), &base, &asset, &asset, None, &bounds, false, 128, COMPARISON_BYTES_PER_FRAME).is_err(),
             "{}真实改写后不能用旧作者候选重新授信", if change_candidate { "候选" } else { "来源" });
-        assert!(transition.conflicted());
+        assert_eq!(transition.conflicted(), !change_candidate, "只有实际原网格改写才标记来源冲突");
         assert_eq!(app.world().get::<Visibility>(base.group), Some(&Visibility::Inherited));
         assert!(transition.retire_assets(app.world_mut(), 3));
         let meshes = app.world().resource::<Assets<Mesh>>();

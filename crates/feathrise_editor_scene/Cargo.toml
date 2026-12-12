@@ -68,5 +68,5 @@ feathrise_editor_core = { workspace = true, features = ["runtime_test_support"] 
 feathrise_editor_surface = { workspace = true } # 真实宿主夹具通过同一插件装配，生产依赖图不反向依赖实现。
 
 [lints.rust]
-# 本地实验仅在显式 cfg 下编译，其他未知条件仍继续报警。
+# 实验验收和本地 Bevy 补丁有各自的构建条件，其他未知条件仍继续报警。
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(feathrise_model_rest_probe)", "cfg(feathrise_world_instance_mapping)"] }

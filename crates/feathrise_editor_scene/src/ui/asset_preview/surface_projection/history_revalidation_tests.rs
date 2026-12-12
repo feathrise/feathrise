@@ -12,6 +12,7 @@ use feathrise_editor_animation_model::{
     resources::{MeshGeometryTarget, Session},
 };
 use feathrise_editor_core::PresetWorkspaceTab;
+use feathrise_scene_content::gltf_source::EmbeddedSceneRestPose;
 use std::{collections::VecDeque, time::{Duration, Instant}};
 
 /// 只在状态边沿记录少量现场，避免验收逐帧扫描或淹没真实失败。
@@ -155,7 +156,7 @@ fn write_gltf_after_source_watch(mut assets: ResMut<Assets<Gltf>>, mut write: Re
     if write.written { return; }
     let recovery = history.recovery.as_ref().unwrap();
     let (source, original) = recovery.source_primitive.expect("换代前必须核对实际来源图元");
-    let mesh = worlds.get(&recovery.scene).unwrap().world.get::<Mesh3d>(source).unwrap().0.clone();
+    let mesh = worlds.get(&recovery.source.scene).unwrap().world.get::<Mesh3d>(source).unwrap().0.clone();
     write.original = Some((original, mesh));
     write.candidate = history.instance.group();
     write.forced_candidate = write.candidate.and_then(|group| pairs.get(group).ok()).map(|pair| pair.forced);
@@ -483,6 +484,13 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
             assert_eq!(positions(app.world(), &current), author_positions.iter().map(|point| point.to_array()).collect::<Vec<_>>());
             assert_eq!(std::fs::read(&fixture.path).unwrap(), original_file);
             if let Some((scene, original)) = restore_scene.take() {
+                loop {
+                    app.update();
+                    let surface = app.world().resource::<SurfaceProjection>();
+                    if surface.quiescent() { break; }
+                    assert!(Instant::now() < deadline, "失败候选没有完成回收");
+                    std::thread::yield_now();
+                }
                 // 无关 GLTF 的真实事件不能解锁来源失败；只允许目标 Scene0 新代次重试。
                 let mut other_events = app.world().resource::<Messages<AssetEvent<Gltf>>>().get_cursor();
                 {
@@ -497,8 +505,12 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
                     assert!(Instant::now() < deadline, "未收到无关 GLTF 的真实修改事件");
                     std::thread::yield_now();
                 }
-                assert!(app.world().resource::<SurfaceProjection>().failed_document.is_some(),
-                    "无关 GLTF 更新不能解除目标来源的失败票据");
+                for _ in 0..3 {
+                    app.update();
+                    let surface = app.world().resource::<SurfaceProjection>();
+                    assert!(surface.quiescent() && surface.failed_document.is_some(),
+                        "无关 GLTF 更新不能解除目标来源的失败票据或启动新候选");
+                }
                 let mut events = app.world().resource::<Messages<AssetEvent<WorldAsset>>>().get_cursor();
                 {
                     let mut assets = app.world_mut().resource_mut::<Assets<WorldAsset>>();
@@ -554,6 +566,9 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
         let displayed = preview.modeling_base_document(&session.document).expect("局部网格应有已比较的画面票据");
         assert!(!displayed.complete_root, "局部比较不能冒充完整根证明");
         assert_eq!(preview.scene_root(), Some(root), "重验不得替换真实实例根");
+        if external_world_change == 4 {
+            assert_ne!(displayed.generation, generation, "同根来源恢复应认领换树后的预览代次");
+        }
         let current_primitive = if matches!(external_world_change, 3 | 4) {
             let (current_node, current_primitive, _) = current_surface(&app);
             assert_ne!(current_node, node, "必须通过实际实例映射认领换代后的节点");

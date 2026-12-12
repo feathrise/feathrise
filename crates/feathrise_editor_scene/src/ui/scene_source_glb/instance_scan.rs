@@ -2,14 +2,36 @@
 
 use std::collections::{BTreeMap, BTreeSet, LinkedList};
 use std::ops::{Deref, DerefMut};
-use bevy::{camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
+use bevy::{asset::AssetId, camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::{change_detection::{DetectChanges, Tick}, component::ComponentId},
-    mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh}, prelude::*};
+    mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh}, prelude::*,
+    world_serialization::{InstanceId, WorldAsset, WorldInstanceSpawner}};
 use bevy::ecs::entity_disabling::Disabled;
 use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use feathrise_scene::ScenePlacementPrimitiveVisual;
 use feathrise_scene_content::SceneMeshMaterials;
 use crate::ui::asset_preview::surface_projection::NodeSurfaces;
+
+pub(crate) const HAS_WORLD_INSTANCE_MAPPING: bool = cfg!(feathrise_world_instance_mapping);
+
+/// 只取 SDK 加载源场景时登记的唯一节点。
+pub(crate) fn authored_scene_node(asset: &WorldAsset, node: usize) -> Option<Entity> {
+    #[cfg(feathrise_world_instance_mapping)]
+    {
+        feathrise_scene_content::gltf_source::EmbeddedSceneRestPose::from_asset(asset)?.source_node(node)
+    }
+    #[cfg(not(feathrise_world_instance_mapping))]
+    { let _ = (asset, node); None }
+}
+
+/// 向 Bevy 的原实例目录查询源实体归属。没有映射接口的构建不使用节点标签猜测。
+pub(crate) fn mapped_instance_entity(spawner: &WorldInstanceSpawner, asset: AssetId<WorldAsset>,
+    instance: InstanceId, source: Entity) -> Option<Entity> {
+    #[cfg(feathrise_world_instance_mapping)]
+    { spawner.world_instance_entity(asset, instance, source) }
+    #[cfg(not(feathrise_world_instance_mapping))]
+    { let _ = (spawner, asset, instance, source); None }
+}
 
 /// 场景前台、同源后台和权重预览各持有自己的来源票据；写权不能替其他槽豁免。
 #[derive(Resource, Default)]

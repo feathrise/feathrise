@@ -623,6 +623,13 @@ struct FailedVersion {
     document: Arc<AnimationDocument>,
     root: Option<Entity>,
     generation: Option<u64>,
+    recovery: Option<history::RecoverySource>,
+}
+
+impl FailedVersion {
+    fn matches(&self, document: &Arc<AnimationDocument>, root: Option<Entity>, generation: Option<u64>) -> bool {
+        Arc::ptr_eq(&self.document, document) && self.root == root && self.generation == generation
+    }
 }
 
 #[derive(Default)]
@@ -658,8 +665,7 @@ impl SurfaceProjection {
     }
 
     pub(super) fn blocks_document(&self, document: &Arc<AnimationDocument>, root: Entity, generation: u64) -> bool {
-        self.failed_document.as_ref().is_some_and(|failed| Arc::ptr_eq(&failed.document, document)
-            && failed.root == Some(root) && failed.generation == Some(generation))
+        self.failed_document.as_ref().is_some_and(|failed| failed.matches(document, Some(root), Some(generation)))
     }
 
     /// 历史交接期间延迟还原编辑姿态，避免退出操作让临时静态蒙皮显示错误。

@@ -35,6 +35,7 @@ mod projection;
 pub(crate) mod source_ownership;
 pub(crate) use projection::SceneProjection;
 pub(crate) use instance_scan::{HierarchyWatch, ModelHierarchyTicket, WeightHierarchyTicket};
+pub(crate) use instance_scan::{HAS_WORLD_INSTANCE_MAPPING, authored_scene_node, mapped_instance_entity};
 pub(crate) use projection::{begin_model_hierarchy_watch, end_model_hierarchy_watch,
     begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
 #[cfg(test)]

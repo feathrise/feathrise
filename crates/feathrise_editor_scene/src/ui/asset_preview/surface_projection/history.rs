@@ -6,18 +6,16 @@ use super::instance_transition::InstanceTransition;
 #[cfg(test)]
 use super::instance_transition::rebind_morph;
 use feathrise_editor_animation_model::{
-    media::{AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewModelCatalog, AssetPreviewPhase, DisplayedModelDocument},
+    media::{AssetPreviewContent, AssetPreviewModelBounds, AssetPreviewModelCatalog, AssetPreviewModelTarget,
+        AssetPreviewPhase, DisplayedModelDocument},
     resources::MeshGeometryTransition,
     types::EmbeddedNodeIndex,
 };
-use bevy::{asset::AssetEvent, ecs::{entity_disabling::Disabled, message::Messages},
-    gltf::Gltf, world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
-#[cfg(feathrise_world_instance_mapping)]
-use bevy::{gltf::GltfAssetLabel, mesh::{morph::{MeshMorphWeights, MorphWeights}, skinning::SkinnedMesh}};
-#[cfg(feathrise_world_instance_mapping)]
-use feathrise_scene_content::gltf_source::EmbeddedSceneRestPose;
-use crate::ui::scene_source_glb::{HierarchyWatch, ModelHierarchyTicket,
-    begin_model_hierarchy_watch, end_model_hierarchy_watch};
+use bevy::{asset::AssetEvent, ecs::{change_detection::Ref, entity_disabling::Disabled, message::Messages},
+    gltf::{Gltf, GltfAssetLabel}, mesh::morph::MorphWeights,
+    world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
+use crate::ui::scene_source_glb::{HAS_WORLD_INSTANCE_MAPPING, HierarchyWatch, ModelHierarchyTicket,
+    authored_scene_node, begin_model_hierarchy_watch, end_model_hierarchy_watch, mapped_instance_entity};
 
 pub(super) type Prepared = (Vec<u8>, PreparedMeshAsset, Option<PreparedMeshAsset>);
 
@@ -39,35 +37,59 @@ pub(super) struct History {
     recovery: Option<RecoveryWatch>,
 }
 
-/// 同字节重载后的来源重新认领：实例及 WorldAsset 代次与完整父链分别受保护。
-struct RecoveryWatch {
+/// 失败后继续监听这三个来源句柄，等待其内容换代后再做同一份完整校验。
+pub(super) struct RecoverySource {
     scene: Handle<WorldAsset>,
     version: mesh_asset_versions::MeshVersions,
+    scene_content: u64,
     gltf: Handle<Gltf>,
-    gltf_version: mesh_asset_versions::MeshVersions,
-    #[cfg(feathrise_world_instance_mapping)]
     scene_gltf: Handle<Gltf>,
-    #[cfg(feathrise_world_instance_mapping)]
-    scene_gltf_version: mesh_asset_versions::MeshVersions,
+    gltf_version: mesh_asset_versions::MeshVersions,
     instance: InstanceId,
+}
+
+impl RecoverySource {
+    fn can_retry(&self, world: &World, scene: &Handle<WorldAsset>, gltf: &Handle<Gltf>,
+        scene_gltf: &Handle<Gltf>, instance: InstanceId) -> bool {
+        if self.scene != *scene || self.gltf != *gltf || self.scene_gltf != *scene_gltf
+            || self.instance != instance { return true; }
+        // 积压、无关资源和依赖加载通知都可能改变收口状态，只有目标内容换代才唤醒失败票据。
+        settled_assets::<WorldAsset>(world).and_then(|(_, versions)| versions.content_pair(scene.id(), scene.id()))
+            .is_some_and(|current| current.original != self.scene_content)
+            || settled_assets::<Gltf>(world).and_then(|(_, versions)| versions.content_pair(gltf.id(), scene_gltf.id()))
+                .is_some_and(|current| current.original != self.gltf_version.original
+                    || current.candidate != self.gltf_version.candidate)
+    }
+
+    fn unwatch(self, world: &mut World) {
+        world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().unwatch(self.scene.id());
+        let mut gltf_versions = world.resource_mut::<mesh_asset_versions::GltfAssetVersions>();
+        gltf_versions.unwatch(self.gltf.id());
+        gltf_versions.unwatch(self.scene_gltf.id());
+    }
+}
+
+fn settled_assets<A: Asset>(world: &World) -> Option<(Ref<'_, Assets<A>>, &mesh_asset_versions::AssetVersions<A>)> {
+    let assets = world.get_resource_ref::<Assets<A>>()?;
+    let versions = world.get_resource::<mesh_asset_versions::AssetVersions<A>>()?;
+    let events = world.get_resource::<Messages<AssetEvent<A>>>()?;
+    versions.caught_up_notified(assets.last_changed(), events).then_some((assets, versions))
+}
+
+/// 同字节重载后的来源重新认领：实例及 WorldAsset 代次与完整父链分别受保护。
+struct RecoveryWatch {
+    source: RecoverySource,
     hierarchy: ModelHierarchyTicket,
     next_ancestor: Option<Entity>,
-    #[cfg(feathrise_world_instance_mapping)]
     source_node: Entity,
-    #[cfg(feathrise_world_instance_mapping)]
     mapped_node: Entity,
-    #[cfg(feathrise_world_instance_mapping)]
     source_child: usize,
-    #[cfg(feathrise_world_instance_mapping)]
     source_primitive: Option<(Entity, Entity)>,
-    #[cfg(feathrise_world_instance_mapping)]
     source_complete: bool,
-    #[cfg(feathrise_world_instance_mapping)]
     before_scene: Option<RecoveryBeforeScene>,
 }
 
 /// 冻结作者 before 的 Scene0，逐级比较受影响节点及其来源父链。
-#[cfg(feathrise_world_instance_mapping)]
 struct RecoveryBeforeScene {
     scene: Handle<WorldAsset>,
     version: Option<mesh_asset_versions::MeshVersions>,
@@ -82,39 +104,29 @@ struct RecoveryBeforeScene {
 }
 
 impl RecoveryWatch {
-    fn status(&self, world: &World, root: Entity) -> Readiness {
+    fn source_status(&self, world: &World, root: Entity) -> Readiness {
+        let source = &self.source;
         if !world.get_resource::<HierarchyWatch>().is_some_and(|watch| watch.model_history_current(self.hierarchy))
-            || !world.get::<WorldAssetRoot>(root).is_some_and(|asset| asset.0 == self.scene)
-            || !world.get::<WorldInstance>(root).is_some_and(|instance| **instance == self.instance)
-            || !world.get_resource::<WorldInstanceSpawner>().is_some_and(|spawner| spawner.instance_is_ready(self.instance)) {
+            || !world.get::<WorldAssetRoot>(root).is_some_and(|asset| asset.0 == source.scene)
+            || !world.get::<WorldInstance>(root).is_some_and(|instance| **instance == source.instance)
+            || !world.get_resource::<WorldInstanceSpawner>().is_some_and(|spawner| spawner.instance_is_ready(source.instance)) {
             return Readiness::Changed;
         }
         // 两类资源分别判定，不能让一类尚未收口掩盖另一类已经证实的换代。
         let gltf_status = (|| {
-            let Some(gltfs) = world.get_resource_ref::<Assets<Gltf>>() else { return Readiness::Waiting; };
-            let Some(versions) = world.get_resource::<mesh_asset_versions::GltfAssetVersions>() else { return Readiness::Waiting; };
-            let Some(events) = world.get_resource::<Messages<AssetEvent<Gltf>>>() else { return Readiness::Waiting; };
-            if !versions.caught_up_notified(gltfs.last_changed(), events) { return Readiness::Waiting; }
-            if !gltfs.contains(self.gltf.id())
-                || versions.content_pair(self.gltf.id(), self.gltf.id()) != Some(self.gltf_version) {
-                return Readiness::Changed;
-            }
-            #[cfg(feathrise_world_instance_mapping)]
-            if !gltfs.get(&self.scene_gltf).is_some_and(|gltf| gltf.scenes.first() == Some(&self.scene))
-                || versions.content_pair(self.scene_gltf.id(), self.scene_gltf.id()) != Some(self.scene_gltf_version) {
+            let Some((gltfs, versions)) = settled_assets::<Gltf>(world) else { return Readiness::Waiting; };
+            if !gltfs.contains(source.gltf.id())
+                || !gltfs.get(&source.scene_gltf).is_some_and(|gltf| gltf.scenes.first() == Some(&source.scene))
+                || versions.content_pair(source.gltf.id(), source.scene_gltf.id()) != Some(source.gltf_version) {
                 return Readiness::Changed;
             }
             Readiness::Ready
         })();
         let scene_status = (|| {
-            let Some(assets) = world.get_resource_ref::<Assets<WorldAsset>>() else { return Readiness::Waiting; };
-            let Some(versions) = world.get_resource::<mesh_asset_versions::WorldAssetVersions>() else { return Readiness::Waiting; };
-            let Some(events) = world.get_resource::<Messages<AssetEvent<WorldAsset>>>() else { return Readiness::Waiting; };
-            if !versions.caught_up_notified(assets.last_changed(), events) { return Readiness::Waiting; }
-            if !assets.contains(self.scene.id()) || versions.pair(self.scene.id(), self.scene.id()) != Some(self.version) {
+            let Some((assets, versions)) = settled_assets::<WorldAsset>(world) else { return Readiness::Waiting; };
+            if !assets.contains(source.scene.id()) || versions.pair(source.scene.id(), source.scene.id()) != Some(source.version) {
                 return Readiness::Changed;
             }
-            #[cfg(feathrise_world_instance_mapping)]
             if let Some(before) = &self.before_scene && let Some(version) = before.version
                 && (!assets.contains(before.scene.id()) || versions.pair(before.scene.id(), before.scene.id()) != Some(version)) {
                 return Readiness::Changed;
@@ -123,16 +135,19 @@ impl RecoveryWatch {
         })();
         if gltf_status == Readiness::Changed || scene_status == Readiness::Changed { return Readiness::Changed; }
         if gltf_status == Readiness::Waiting || scene_status == Readiness::Waiting { return Readiness::Waiting; }
-        #[cfg(feathrise_world_instance_mapping)]
-        {
-            let spawner = world.resource::<WorldInstanceSpawner>();
-            if spawner.world_instance_entity(self.scene.id(), self.instance, self.source_node) != Some(self.mapped_node)
-                || self.source_primitive.is_some_and(|(source, actual)|
-                    spawner.world_instance_entity(self.scene.id(), self.instance, source) != Some(actual)) {
-                return Readiness::Changed;
-            }
-            if !self.source_complete { return Readiness::Waiting; }
+        let spawner = world.resource::<WorldInstanceSpawner>();
+        if mapped_instance_entity(spawner, source.scene.id(), source.instance, self.source_node) != Some(self.mapped_node)
+            || self.source_primitive.is_some_and(|(entity, actual)|
+                mapped_instance_entity(spawner, source.scene.id(), source.instance, entity) != Some(actual)) {
+            return Readiness::Changed;
         }
+        Readiness::Ready
+    }
+
+    fn status(&self, world: &World, root: Entity) -> Readiness {
+        let state = self.source_status(world, root);
+        if state != Readiness::Ready { return state; }
+        if !self.source_complete { return Readiness::Waiting; }
         if self.next_ancestor.is_some() { Readiness::Waiting } else { Readiness::Ready }
     }
 
@@ -154,11 +169,10 @@ impl RecoveryWatch {
     }
 
     /// 只沿源节点的真实 Children 按预算取图元，再用实例映射查实际实体。
-    #[cfg(feathrise_world_instance_mapping)]
     fn advance_source(&mut self, world: &World, budget: usize) -> Result<(), String> {
         if self.source_complete { return Ok(()); }
-        let assets = world.get_resource::<Assets<WorldAsset>>().ok_or("源 Scene0 资源已失效")?;
-        let source = &assets.get(&self.scene).ok_or("源 Scene0 已失效")?.world;
+        let assets = world.resource::<Assets<WorldAsset>>();
+        let source = &assets.get(&self.source.scene).expect("来源收口已核对 Scene0").world;
         let children = source.get::<Children>(self.source_node);
         let spawner = world.get_resource::<WorldInstanceSpawner>().ok_or("模型实例目录已失效")?;
         for _ in 0..budget {
@@ -172,7 +186,7 @@ impl RecoveryWatch {
             if primitive.index != 0 || source.get::<Mesh3d>(child).is_none() || self.source_primitive.is_some() {
                 return Err("当前来源尚未取得多图元的完整重验证明".into());
             }
-            let actual = spawner.world_instance_entity(self.scene.id(), self.instance, child)
+            let actual = mapped_instance_entity(spawner, self.source.scene.id(), self.source.instance, child)
                 .ok_or("原图元不属于当前 GLB 实例")?;
             self.source_primitive = Some((child, actual));
         }
@@ -180,7 +194,6 @@ impl RecoveryWatch {
     }
 
     /// 事件收口只能证明之后未变；还须把实际来源与独立加载的作者 before 对照。
-    #[cfg(feathrise_world_instance_mapping)]
     fn advance_before(&mut self, world: &mut World, asset: &MeshCandidateAsset,
         node: usize, root: Entity, budget: usize) -> Result<bool, String> {
         if self.before_scene.is_none() {
@@ -202,9 +215,9 @@ impl RecoveryWatch {
         let Some(version) = versions.pair(before.scene.id(), before.scene.id()) else { return Ok(false); };
         if before.version.is_some_and(|old| old != version) { return Err("作者来源场景在比较期间变化".into()); }
         let Some(reference) = assets.get(&before.scene) else { return Ok(false); };
-        let source = &assets.get(&self.scene).ok_or("源 Scene0 已失效")?.world;
+        let source = &assets.get(&self.source.scene).ok_or("源 Scene0 已失效")?.world;
         if before.version.is_none() {
-            let reference_node = EmbeddedSceneRestPose::from_asset(reference).and_then(|pose| pose.source_node(node))
+            let reference_node = authored_scene_node(reference, node)
                 .ok_or("作者来源缺少唯一的原节点")?;
             before.version = Some(version);
             before.cursor = Some((self.source_node, reference_node));
@@ -301,10 +314,10 @@ impl RecoveryWatch {
             before.morph_offset = 0;
             let actual_parent = source.get::<ChildOf>(actual).map(ChildOf::parent);
             let expected_parent = reference.get::<ChildOf>(expected).map(ChildOf::parent);
-            let mapped = spawner.world_instance_entity(self.scene.id(), self.instance, actual)
+            let mapped = mapped_instance_entity(spawner, self.source.scene.id(), self.source.instance, actual)
                 .ok_or("原节点不属于当前 GLB 实例")?;
             let mapped_parent = match actual_parent {
-                Some(parent) => spawner.world_instance_entity(self.scene.id(), self.instance, parent)
+                Some(parent) => mapped_instance_entity(spawner, self.source.scene.id(), self.source.instance, parent)
                     .ok_or("原节点父级不属于当前 GLB 实例")?,
                 None => root,
             };
@@ -331,8 +344,7 @@ fn same_transition(a: &MeshGeometryTransition, b: &MeshGeometryTransition) -> bo
 enum Readiness { Ready, Waiting, Changed }
 
 /// 文件比较完成后只认领真实 Scene0 和本会话的节点；原画面仍无效，直到 Mesh 比较完成。
-#[cfg(feathrise_world_instance_mapping)]
-fn begin_revalidation(world: &mut World, surface: &SurfaceProjection) -> Option<(MeshGeometryTransition, RecoveryWatch)> {
+fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Option<(MeshGeometryTransition, RecoveryWatch)> {
     if !surface.quiescent() { return None; }
     let (transition, scene, instance, tick, gltf, scene_gltf, gltf_tick, source_node) = {
         let editor = world.get_resource::<AnimationEditorState>()?;
@@ -350,9 +362,15 @@ fn begin_revalidation(world: &mut World, surface: &SurfaceProjection) -> Option<
             || host.asset_root().join(&tab.path) != *source { return None; }
         let preview = world.get_resource::<AssetPreviewState>()?;
         if preview.selected_tab != Some(tab.id) || preview.selected_path.as_deref() != Some(tab.path.as_str())
-            || preview.is_embedded() || preview.external_preview.is_some() || !preview.render_visible { return None; }
+            || preview.is_embedded() || preview.external_preview.is_some() { return None; }
+        if !HAS_WORLD_INSTANCE_MAPPING {
+            world.resource_mut::<AssetPreviewState>().status = "当前版本尚不能核验模型实例来源，已保留未保存草稿".into();
+            return None;
+        }
+        if !preview.render_visible { return None; }
         let (model, root) = preview.modeling_base()?;
-        if !model.scene_ready || model.scene_mesh_count != 1 || preview.bounds_scan.is_some() { return None; }
+        if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || model.scene_mesh_count != 1
+            || preview.bounds_scan.is_some() { return None; }
         let node = model.scene_nodes.get(&pending.node)?.entity;
         if world.get::<EmbeddedNodeIndex>(node).is_none_or(|index| index.0 != pending.node) { return None; }
         let scene = match &preview.content {
@@ -362,43 +380,40 @@ fn begin_revalidation(world: &mut World, surface: &SurfaceProjection) -> Option<
         let server = world.get_resource::<AssetServer>()?;
         let gltf: Handle<Gltf> = server.load(tab.path.clone());
         let scene_gltf = model.catalog.gltf.clone();
-        // 同一 Scene0 热重载会保留根实体，但由 WorldInstanceSpawner 换出内部节点。
-        // 这里只认领原根和来源；新节点仍须经过下方实例映射及 before 内容比较。
-        let same_instance = root == pending.target.root && model.generation == pending.target.generation
-            && pending.scene.as_ref() == Some(&scene);
+        // 同句柄 Scene0 可在原根上换树，预览代次与节点都会更新。认领以原根和已冻结 Scene0 为准，
+        // 再用当前实例映射、父链和作者 before 比较确认新节点，旧代次只约束已开始的事务。
+        let same_scene_root = root == pending.target.root && pending.scene.as_ref() == Some(&scene);
         let reloaded_source = if pending.source_was_clean {
             let source_scene: Handle<WorldAsset> = server.load(GltfAssetLabel::Scene(0).from_asset(tab.path.clone()));
             model.catalog.gltf == gltf && scene == source_scene
         } else { false };
-        if !same_instance && !reloaded_source || !server.is_loaded_with_dependencies(scene.id())
+        if !same_scene_root && !reloaded_source || !server.is_loaded_with_dependencies(scene.id())
             || !server.is_loaded_with_dependencies(gltf.id()) || !server.is_loaded_with_dependencies(scene_gltf.id()) { return None; }
-        if surface.blocks_document(&pending.after, root, model.generation) { return None; }
         if world.get::<WorldAssetRoot>(root).is_none_or(|asset| asset.0 != scene) { return None; }
         let instance = **world.get::<WorldInstance>(root)?;
         if !world.get_resource::<WorldInstanceSpawner>()?.instance_is_ready(instance) { return None; }
-        let assets = world.get_resource_ref::<Assets<WorldAsset>>()?;
-        let versions = world.get_resource::<mesh_asset_versions::WorldAssetVersions>()?;
-        let events = world.get_resource::<Messages<AssetEvent<WorldAsset>>>()?;
-        let tick = assets.last_changed();
-        if !assets.contains(scene.id()) || !versions.caught_up_notified(tick, events) { return None; }
-        let source_node = EmbeddedSceneRestPose::from_asset(assets.get(&scene)?)?.source_node(pending.node)?;
-        let gltfs = world.get_resource_ref::<Assets<Gltf>>()?;
-        let gltf_versions = world.get_resource::<mesh_asset_versions::GltfAssetVersions>()?;
-        let gltf_events = world.get_resource::<Messages<AssetEvent<Gltf>>>()?;
-        let gltf_tick = gltfs.last_changed();
-        if !gltfs.contains(gltf.id()) || !gltfs.get(&scene_gltf).is_some_and(|source| source.scenes.first() == Some(&scene))
-            || !gltf_versions.caught_up_notified(gltf_tick, gltf_events) { return None; }
+        let (assets, _) = settled_assets::<WorldAsset>(world)?;
+        let (gltfs, _) = settled_assets::<Gltf>(world)?;
+        if surface.failed_document.as_ref().filter(|failed| failed.root == Some(root) && Arc::ptr_eq(&failed.document, &pending.after))
+            .and_then(|failed| failed.recovery.as_ref())
+            .is_some_and(|failed| !failed.can_retry(world, &scene, &gltf, &scene_gltf, instance)) { return None; }
+        let source_node = authored_scene_node(assets.get(&scene)?, pending.node)?;
+        if !gltfs.contains(gltf.id()) || !gltfs.get(&scene_gltf).is_some_and(|source| source.scenes.first() == Some(&scene)) {
+            return None;
+        }
         (MeshGeometryTransition { source: source.clone(), before: pending.before.clone(), after: pending.after.clone(),
             node: pending.node, entity: Some(node), tab: Some(tab.id), root: Some(root), generation: Some(model.generation) },
-            scene, instance, tick, gltf, scene_gltf, gltf_tick, source_node)
+            scene, instance, assets.last_changed(), gltf, scene_gltf, gltfs.last_changed(), source_node)
     };
-    if world.resource::<WorldInstanceSpawner>().world_instance_entity(scene.id(), instance, source_node) != transition.entity {
+    if mapped_instance_entity(world.resource::<WorldInstanceSpawner>(), scene.id(), instance, source_node) != transition.entity {
         if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
             preview.status = "原节点不属于当前 GLB 实例，已保留未保存草稿".into();
         }
         return None;
     }
     let version = world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().watch_caught_up(scene.id(), tick)?;
+    let scene_content = world.resource::<mesh_asset_versions::WorldAssetVersions>().content_pair(scene.id(), scene.id())
+        .expect("刚登记的 Scene0 必须有内容代次").original;
     if world.resource_mut::<mesh_asset_versions::GltfAssetVersions>().watch_caught_up(gltf.id(), gltf_tick).is_none() {
         world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().unwatch(scene.id());
         return None;
@@ -409,44 +424,18 @@ fn begin_revalidation(world: &mut World, surface: &SurfaceProjection) -> Option<
         return None;
     }
     let gltf_version = world.resource::<mesh_asset_versions::GltfAssetVersions>()
-        .content_pair(gltf.id(), gltf.id()).expect("刚登记的 GLTF 必须有内容代次");
-    let scene_gltf_version = world.resource::<mesh_asset_versions::GltfAssetVersions>()
-        .content_pair(scene_gltf.id(), scene_gltf.id()).expect("刚登记的 Scene0 来源必须有内容代次");
+        .content_pair(gltf.id(), scene_gltf.id()).expect("刚登记的 GLTF 必须有内容代次");
+    let source = RecoverySource { scene, version, scene_content, gltf, scene_gltf, gltf_version, instance };
     let Some(hierarchy) = begin_model_hierarchy_watch(world) else {
-        world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().unwatch(scene.id());
-        world.resource_mut::<mesh_asset_versions::GltfAssetVersions>().unwatch(gltf.id());
-        world.resource_mut::<mesh_asset_versions::GltfAssetVersions>().unwatch(scene_gltf.id());
+        source.unwatch(world);
         return None;
     };
-    let watch = RecoveryWatch { scene, version, gltf, gltf_version, scene_gltf, scene_gltf_version,
-        instance, hierarchy, next_ancestor: transition.entity,
+    let watch = RecoveryWatch { source, hierarchy, next_ancestor: transition.entity,
         source_node, mapped_node: transition.entity.expect("已核对实例节点"), source_child: 0,
         source_primitive: None, source_complete: false, before_scene: None };
+    clear_failure(world, surface);
     world.resource_mut::<AnimationEditorState>().mesh_geometry_transition = Some(transition.clone());
     Some((transition, watch))
-}
-
-/// 默认依赖尚无实例成员映射时保留草稿并明确说明等待原因，不用节点标记猜测归属。
-#[cfg(not(feathrise_world_instance_mapping))]
-fn begin_revalidation(world: &mut World, _: &SurfaceProjection) -> Option<(MeshGeometryTransition, RecoveryWatch)> {
-    let waiting = (|| {
-        let editor = world.get_resource::<AnimationEditorState>()?;
-        let source = editor.active.as_ref()?;
-        let session = editor.sessions.get(source)?;
-        let pending = session.mesh_visual_revalidation.as_ref()?;
-        let host = world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>()?;
-        let workspace = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>()?;
-        let tab = workspace.expanded.as_ref()?;
-        let preview = world.get_resource::<AssetPreviewState>()?;
-        Some(!session.source_changed && !session.mesh_visual_conflict && host.open
-            && host.project_identity.as_ref() == Some(&pending.project) && workspace.active(host.tab)
-            && tab.id == pending.target.tab && host.asset_root().join(&tab.path) == *source
-            && preview.selected_tab == Some(tab.id) && preview.selected_path.as_deref() == Some(tab.path.as_str()))
-    })().unwrap_or(false);
-    if waiting && let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
-        preview.status = "当前版本尚不能核验模型实例来源，已保留未保存草稿".into();
-    }
-    None
 }
 
 /// 作者票据和明确的实例换代是失效；画布、节点目录和可见证明尚未齐全只是等待。
@@ -498,9 +487,10 @@ fn readiness(world: &World, history: &History) -> Readiness {
             state => return state,
         }
         let Some(model) = preview.model.as_ref() else { return Readiness::Waiting; };
-        if !model.scene_ready || model.scene_mesh_count != 1 || preview.bounds_scan.is_some() || !preview.render_visible
+        if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || model.scene_mesh_count != 1
+            || preview.bounds_scan.is_some() || !preview.render_visible
             || !matches!(&preview.content, AssetPreviewContent::Model { handle, phase: AssetPreviewPhase::Ready, .. }
-                if handle == &recovery.scene) { return Readiness::Waiting; }
+                if handle == &recovery.source.scene) { return Readiness::Waiting; }
         return if model.scene_nodes.get(&transition.node).is_some_and(|node| node.entity == history.node_entity)
             && world.get::<EmbeddedNodeIndex>(history.node_entity).is_some_and(|node| node.0 == transition.node)
         { Readiness::Ready } else { Readiness::Changed };
@@ -528,10 +518,19 @@ fn release_ticket(world: &mut World, history: &History, error: Option<String>) {
     }
 }
 
+fn clear_failure(world: &mut World, surface: &mut SurfaceProjection) {
+    if let Some(source) = surface.failed_document.take().and_then(|failed| failed.recovery) { source.unwatch(world); }
+}
+
+fn record_failure(world: &mut World, surface: &mut SurfaceProjection, transition: &MeshGeometryTransition) {
+    clear_failure(world, surface);
+    surface.failed_document = Some(FailedVersion { document: transition.after.clone(),
+        root: transition.root, generation: transition.generation, recovery: None });
+}
+
 fn fail(world: &mut World, surface: &mut SurfaceProjection, history: &mut History, error: String) {
     release_ticket(world, history, Some(error.clone()));
-    surface.failed_document = Some(FailedVersion { document: history.transition.after.clone(),
-        root: history.transition.root, generation: history.transition.generation });
+    record_failure(world, surface, &history.transition);
     if history.instance.conflicted() {
         // 真实原网格冲突不随作者 Undo 换 Arc 消失，完整草稿根也不能因此覆盖外部内容。
         if let Some(mut editor) = world.get_resource_mut::<AnimationEditorState>()
@@ -554,7 +553,7 @@ fn fail_changed_source(world: &mut World, surface: &mut SurfaceProjection, histo
     fail(world, surface, history, "目标、来源或草稿版本已变化".into());
     if history.recovery.is_some() {
         // 真实新事件或新实例可再次取得来源票据；旧失败不能永久锁住同一根。
-        surface.failed_document = None;
+        clear_failure(world, surface);
     }
 }
 
@@ -595,6 +594,8 @@ fn old_candidates_owned(world: &World, surface: &SurfaceProjection, node: Entity
 
 /// 每帧只推进一个有界阶段；任何资源错误都保留旧画面并释放历史票据。
 pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> bool {
+    if surface.failed_document.as_ref().and_then(|failed| failed.root)
+        .is_some_and(|root| world.get_entity(root).is_err()) { clear_failure(world, surface); }
     if surface.history.is_none() {
         if let Some((transition, recovery)) = begin_revalidation(world, surface) {
             let node_entity = transition.entity.expect("重验已核对原节点");
@@ -620,7 +621,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
             if !active { return true; }
             let mut editor = world.resource_mut::<AnimationEditorState>();
             editor.mesh_geometry_transition = None;
-            surface.failed_document = None;
+            clear_failure(world, surface);
             return false;
         }
         if !source_changed(world, &transition) && (transition.entity.is_none() || transition.tab.is_none() || transition.root.is_none()
@@ -636,8 +637,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         let Some(node_entity) = world.get_resource::<AssetPreviewState>()
             .and_then(|preview| preview.model.as_ref())
             .and_then(|model| model.scene_nodes.get(&transition.node)).map(|node| node.entity) else {
-            surface.failed_document = Some(FailedVersion { document: transition.after.clone(),
-                root: transition.root, generation: transition.generation });
+            record_failure(world, surface, &transition);
             world.resource_mut::<AnimationEditorState>().mesh_geometry_transition = None;
             if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
                 preview.status = "网格画面未更新：原节点已失效".into();
@@ -645,8 +645,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
             return false;
         };
         if transition.entity != Some(node_entity) {
-            surface.failed_document = Some(FailedVersion { document: transition.after.clone(),
-                root: transition.root, generation: transition.generation });
+            record_failure(world, surface, &transition);
             world.resource_mut::<AnimationEditorState>().mesh_geometry_transition = None;
             if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
                 preview.status = "网格画面未更新：原节点实体已换代".into();
@@ -664,13 +663,14 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
     }
     let mut history = surface.history.take().expect("几何历史已初始化");
     if !history.published && !history.failed && let Some(recovery) = history.recovery.as_mut()
-        && let Err(error) = recovery.advance_ancestors(world, history.transition.root.expect("重验已核对模型根"), BUDGET) {
-        fail(world, surface, &mut history, error);
-    }
-    #[cfg(feathrise_world_instance_mapping)]
-    if !history.published && !history.failed && let Some(recovery) = history.recovery.as_mut()
-        && let Err(error) = recovery.advance_source(world, BUDGET) {
-        fail(world, surface, &mut history, error);
+        && (recovery.next_ancestor.is_some() || !recovery.source_complete) {
+        let root = history.transition.root.expect("重验已核对模型根");
+        // 资产暂时不可取时暂停父链和图元扫描，等真实资源事件收口再决定继续或换代。
+        if recovery.source_status(world, root) == Readiness::Ready
+            && let Err(error) = recovery.advance_ancestors(world, root, BUDGET)
+                .and_then(|()| recovery.advance_source(world, BUDGET)) {
+            fail(world, surface, &mut history, error);
+        }
     }
     if !history.published && !history.failed {
         match readiness(world, &history) {
@@ -739,16 +739,11 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         return true;
     }
     let wrapped = if let Some(recovery) = history.recovery.as_ref() {
-        #[cfg(feathrise_world_instance_mapping)]
-        {
-            let expected = recovery.source_primitive.expect("已完成源图元扫描").1;
-            surface.base.as_mut().unwrap().wrap_step_with(world, |world, child, wrap| {
-                if child != expected { return Err("原图元不属于当前 GLB 实例".into()); }
-                wrap(world)
-            })
-        }
-        #[cfg(not(feathrise_world_instance_mapping))]
-        { let _ = recovery; Err("当前版本尚不能核验模型实例来源".into()) }
+        let expected = recovery.source_primitive.expect("已完成源图元扫描").1;
+        surface.base.as_mut().unwrap().wrap_step_with(world, |world, child, wrap| {
+            if child != expected { return Err("原图元不属于当前 GLB 实例".into()); }
+            wrap(world)
+        })
     } else { surface.base.as_mut().unwrap().wrap_step(world) };
     match wrapped {
         Ok(false) => { surface.history = Some(history); return true; }
@@ -797,7 +792,6 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         }
     }
     if history.failed || history.full.is_none() { surface.history = Some(history); return true; }
-    #[cfg(feathrise_world_instance_mapping)]
     if let Some(recovery) = history.recovery.as_mut() {
         let result = recovery.advance_before(world, history.before_asset.as_ref().expect("已加载作者来源"),
             history.transition.node, history.transition.root.expect("已核对模型根"), BUDGET);
@@ -853,7 +847,6 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
         surface.history = Some(history);
         return;
     }
-    #[cfg(feathrise_world_instance_mapping)]
     if history.recovery.as_ref().is_some_and(|recovery|
         recovery.before_scene.as_ref().is_none_or(|before| !before.complete)) {
         surface.history = Some(history);
@@ -1012,7 +1005,7 @@ pub(super) fn adopt(world: &mut World, surface: &mut SurfaceProjection) {
     }
     surface.retired = Some(Retired { catalog: Some(old_catalog), displayed: old_displayed, ..default() });
     history.published = true;
-    surface.failed_document = None;
+    clear_failure(world, surface);
     if let Some(previous) = surface.history_asset.replace(asset) { history.full = Some(previous); }
     release_ticket(world, &history, None);
     surface.history = Some(history);
@@ -1028,14 +1021,15 @@ fn cleanup(world: &mut World, surface: &mut SurfaceProjection, history: &mut His
         return false;
     }
     if let Some(recovery) = history.recovery.take() {
-        world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().unwatch(recovery.scene.id());
-        world.resource_mut::<mesh_asset_versions::GltfAssetVersions>().unwatch(recovery.gltf.id());
-        #[cfg(feathrise_world_instance_mapping)]
-        {
-            world.resource_mut::<mesh_asset_versions::GltfAssetVersions>().unwatch(recovery.scene_gltf.id());
-            if let Some(before) = recovery.before_scene {
-                world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().unwatch(before.scene.id());
-            }
+        if let Some(before) = recovery.before_scene {
+            world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().unwatch(before.scene.id());
+        }
+        if let Some(failed) = surface.failed_document.as_mut().filter(|failed| failed.matches(
+            &history.transition.after, history.transition.root, history.transition.generation)) {
+            // 移交监听引用，回收候选后仍能看到真实同句柄的后续写入。
+            failed.recovery = Some(recovery.source);
+        } else {
+            recovery.source.unwatch(world);
         }
         end_model_hierarchy_watch(world, recovery.hierarchy);
     }
@@ -1113,7 +1107,7 @@ mod tests {
                 return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene, view: default(), image: default(), snapping: default(),
                 framed: false, target: default(), audio_position: 0.0, restore_cursor: 0 }), ..default() });
 
-        assert!(begin_revalidation(&mut world, &SurfaceProjection::default()).is_none());
+        assert!(begin_revalidation(&mut world, &mut SurfaceProjection::default()).is_none());
         let editor = world.resource::<AnimationEditorState>();
         let session = &editor.sessions[&path];
         assert!(Arc::ptr_eq(&session.document, &document));
@@ -1121,7 +1115,7 @@ mod tests {
         assert!(world.resource::<AssetPreviewState>().status.contains("尚不能核验模型实例来源"));
         world.resource_mut::<AssetPreviewState>().selected_tab = Some(2);
         world.resource_mut::<AssetPreviewState>().status = "其他标签".into();
-        assert!(begin_revalidation(&mut world, &SurfaceProjection::default()).is_none());
+        assert!(begin_revalidation(&mut world, &mut SurfaceProjection::default()).is_none());
         assert_eq!(world.resource::<AssetPreviewState>().status, "其他标签");
     }
 
