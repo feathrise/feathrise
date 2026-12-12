@@ -55,7 +55,7 @@ enum Stage {
     DragWindow, ResizeWindow, CaptureDesktop, Maximize, VerifyMaximize, RestoreSize,
     Minimize, VerifyMinimize, RestoreTask, VerifyRestore, CaptureRestored, CloseWindow, VerifyClose,
     SingleMinimize, SingleRestore, SingleRestored, OpenCrowded, SwitchCrowded, CaptureCrowded,
-    ListWheel(usize), SetWheelSpeed(bool), ReadWheelSpeed, SelectCancelSources, CloseCrowded,
+    ListWheel(usize), WheelDrag, WheelDragSave, SetWheelSpeed(bool), ReadWheelSpeed, SelectCancelSources, CloseCrowded,
     OpenFileDetails, StartCancelCopy, CancelCopy, ReadFileReceipt, ReadNextFileReceiptPage, CloseFileDetails, Assets,
     OpenReferenceScene(bool), VerifyReferenceScene(bool), SaveWheelForReopen, ReopenWheel, Complete,
 }
@@ -692,12 +692,26 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(id) = active_cancel_window(world, run, window)? else { return Ok(None); };
             let Some(proof) = wheel::measure_list(world, run, window, id, rows)? else { return Ok(None); };
             let (step, next) = if rows == 3 {
-                ("floating_list_wheel_100", Stage::SetWheelSpeed(true))
+                ("floating_list_wheel_100", Stage::WheelDrag)
             } else {
                 ("floating_list_wheel_200", Stage::ReadWheelSpeed)
             };
             run.steps.insert(step.into(), proof);
             next
+        }
+        Stage::WheelDrag => {
+            let Some(proof) = wheel::drag_speed(world, run, window)? else { return Ok(None); };
+            run.steps.insert("wheel_scroll_drag".into(), proof);
+            Stage::WheelDragSave
+        }
+        Stage::WheelDragSave => {
+            let expected = run.steps["wheel_scroll_drag"]["after"].as_f64().ok_or("缺少拖动后的倍率")?;
+            let file = run.work.join("isolated-preferences.author.json");
+            let Some(_) = evidence::saved_wheel_speed(&mut run.disk_read, &file, expected)? else { return Ok(None); };
+            let name = "wheel-scroll-dragged.png";
+            let Some(proof) = evidence::capture(world, &mut run.capture, &run.work.join(name))? else { return Ok(None); };
+            run.screenshots.insert(name.into(), proof);
+            Stage::SetWheelSpeed(true)
         }
         Stage::SetWheelSpeed(double) => {
             let (text, expected) = if double { ("2", 2.0) } else { ("1", 1.0) };
@@ -705,7 +719,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if double { Stage::ListWheel(6) } else { Stage::SelectCancelSources }
         }
         Stage::ReadWheelSpeed => {
-            let file = run.project.join(".feathrise/launch.json");
+            let file = run.work.join("isolated-preferences.author.json");
             let Some(proof) = evidence::saved_wheel_speed(&mut run.disk_read, &file, 2.0)? else { return Ok(None); };
             run.steps.insert("wheel_scroll_preference".into(), proof);
             // 后续缩略图用例保持一档一卡片行，通过同一输入框恢复默认倍率。

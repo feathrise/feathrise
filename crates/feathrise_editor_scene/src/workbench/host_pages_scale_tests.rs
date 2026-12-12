@@ -114,6 +114,23 @@ fn assert_scale(app: &mut App, expected: f32, label: &str) {
 }
 
 #[test]
+fn home_wheel_input_uses_personal_settings_without_a_project() {
+    use crate::ui::editor_settings::WheelScrollField;
+    use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource, NumericInputDisabled, NumericInputValue, NumericValue};
+    let (mut app, _) = app(false);
+    let field = app.world_mut().spawn((WheelScrollField, NumericInputValue(NumericValue::F32(1.0)), NumericInputDisabled)).id();
+    click(&mut app, EditorSettingsAction::Open);
+    assert!(app.world().get::<NumericInputDisabled>(field).is_none());
+    app.world_mut().write_message(NumericInputCommitted {
+        entity: field, value: NumericValue::F32(2.75), source: NumericInputCommitSource::Scrub,
+        outcome: NumericInputCommitOutcome::Accepted, changed: true, edited: true,
+    });
+    app.update();
+    assert_eq!(app.world().resource::<EditorSettings>().wheel_scroll_multiplier, 2.75);
+    assert!(app.world().get_resource::<feathrise_editor_core::ProjectInputSettings>().is_none());
+}
+
+#[test]
 fn host_settings_percentage_buttons_apply_to_actual_ui_scale_without_scene_plugin() {
     let (mut app, _) = app(false);
     assert!(!app.is_plugin_added::<crate::SceneEditorPlugin>());

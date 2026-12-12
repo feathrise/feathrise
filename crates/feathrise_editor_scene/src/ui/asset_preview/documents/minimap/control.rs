@@ -19,7 +19,7 @@ use crate::{
     ui::systems::EDITOR_SCROLL_LINE_HEIGHT,
     ui::vegetation_preset_editor::{PresetWorkspaceTab, VegetationPresetEditorState},
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 #[derive(SystemParam)]
 pub(in super::super) struct InputContext<'w, 's> {
@@ -28,7 +28,7 @@ pub(in super::super) struct InputContext<'w, 's> {
     guard: Res<'w, SceneEditorNumericScrubMouseGuard>,
     numeric: Option<Res<'w, feathrise_editor_ui::ActiveNumericInputScrub>>,
     settings: Option<Res<'w, SceneEditorSettingsState>>,
-    preferences: Option<Res<'w, ProjectInputSettings>>,
+    preferences: Option<Res<'w, EditorSettings>>,
     browser: Option<Res<'w, SceneBrowserState>>,
     deletion: Option<Res<'w, SceneDeletionTask>>,
     external: Option<Res<'w, crate::TerrainExternalChangeState>>,

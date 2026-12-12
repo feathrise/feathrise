@@ -1,4 +1,4 @@
-//! 编辑器设置模态：个人界面偏好、默认布局恢复及当前工程的滚轮步幅。
+//! 编辑器设置模态：个人界面偏好、默认布局恢复及全局滚轮步幅。
 
 use feathrise_editor_ui::UiInteraction;
 pub(super) mod components;
@@ -25,7 +25,6 @@ use feathrise_editor_core::sanitize_editor_ui_scale_auto_offset;
 use feathrise_editor_core::EditorColorTheme;
 use feathrise_editor_core::EditorLayoutPreferences;
 use feathrise_editor_core::EditorSettings;
-use feathrise_editor_core::ProjectInputSettings;
 use feathrise_editor_core::editor_scroll_delta;
 use feathrise_editor_core::effective_editor_ui_scale;
 use feathrise_editor_core::sanitize_editor_auto_ui_scale;
@@ -109,7 +108,7 @@ pub(crate) fn handle_settings_input(
     guard: Res<SceneEditorNumericScrubMouseGuard>,
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
     mut state: ResMut<SceneEditorSettingsState>,
-    (mut settings, project_input): (ResMut<EditorSettings>, Option<Res<ProjectInputSettings>>),
+    mut settings: ResMut<EditorSettings>,
     mut layout: ResMut<SceneEditorLayoutState>,
     windows: Query<&Window>,
     buttons: Query<(&SceneEditorSettingsButton, &EditorButtonClick), Changed<EditorButtonClick>>,
@@ -188,7 +187,7 @@ pub(crate) fn handle_settings_input(
                 let value = snap
                     .map(|field| field.value(settings.editor_snapping.sanitized()))
                     .or_else(|| lod.map(|field| field.value(settings.render.mesh_lod.sanitized())))
-                    .or_else(|| wheel.then(|| wheel_scroll::current_value(project_input.as_deref())));
+                    .or_else(|| wheel.then(|| wheel_scroll::current_value(&settings)));
                 if let Some(value) = value {
                     values.write(feathrise_editor_ui::NumericInputSetValue {
                         entity,
@@ -627,7 +626,7 @@ pub(crate) fn sync_settings_panel(
 /// 只滚动设置正文；像素消息按实际UI/DPI换算，重开归顶但修改偏好不抢走位置。
 pub(crate) fn scroll_settings_body(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     editor: Res<SceneEditorState>,
     state: Res<SceneEditorSettingsState>,
     mut was_open: Local<bool>,

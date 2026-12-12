@@ -1,6 +1,6 @@
 //! 场景资料模态仅编辑名称和备注；几何参数与LOD统一由所选网格属性负责。
 
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_editor_ui::{EditorTextScrollArea, UiInteraction};
 use crate::components::{
     NewSceneConfirmText, NewSceneDialog, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle, NewSceneNotesText,
@@ -51,7 +51,7 @@ pub(super) fn new_scene_dialog() -> impl Scene {
 /// 多行备注和独立错误反馈优先接管轮输入，正文保留底部操作的位置。
 pub(crate) fn scroll_new_scene_dialog_body(
     editor: Res<SceneEditorState>,
-    input: Option<Res<ProjectInputSettings>>,
+    input: Option<Res<EditorSettings>>,
     mut was_open: Local<bool>,
     mut wheels: MessageReader<MouseWheel>,
     feedback: Query<&RelativeCursorPosition, With<components::DialogFeedbackScroll>>,

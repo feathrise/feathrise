@@ -422,20 +422,23 @@ pub struct FileActivationSettings {
 }
 
 /// 只由当前工程的作者窗口加载和保存，切换工程时随作者窗口换代。
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct ProjectInputSettings {
     pub file_activation: FileActivationSettings,
-    /// 仅调整鼠标轮档，保留设备给出的像素滚动量。
-    pub wheel_scroll_multiplier: f32,
 }
 
-impl Default for ProjectInputSettings {
-    fn default() -> Self {
-        Self {
-            file_activation: FileActivationSettings::default(),
-            wheel_scroll_multiplier: DEFAULT_WHEEL_SCROLL_MULTIPLIER,
+impl<'de> Deserialize<'de> for ProjectInputSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct StoredInput {
+            file_activation: FileActivationSettings,
+            // 旧工程可能有各自的倍率；接受旧字段但不让工程覆盖全局偏好。
+            #[serde(rename = "wheel_scroll_multiplier")]
+            _legacy_wheel_scroll_multiplier: Option<f32>,
         }
+        let stored = StoredInput::deserialize(deserializer)?;
+        Ok(Self { file_activation: stored.file_activation })
     }
 }
 
@@ -453,7 +456,7 @@ pub fn sanitize_wheel_scroll_multiplier(value: f32) -> f32 {
 
 /// 保留各面板在倍率 1 下的档距和设备的像素增量，返回内容移动方向的位移。
 pub fn editor_scroll_delta(
-    settings: Option<&ProjectInputSettings>,
+    settings: Option<&EditorSettings>,
     unit: MouseScrollUnit,
     amount: f32,
     line_step: f32,
@@ -492,6 +495,8 @@ pub struct EditorSettings {
     pub limit_build_fps: bool,
     /// 标题栏显示当前编辑器窗口的实测帧率，独立于游戏 HUD 及日常帧率上限。
     pub show_editor_fps: bool,
+    /// 编辑器全局滚轮轮档倍率；设备给出的像素滚动量不受影响。
+    pub wheel_scroll_multiplier: f32,
     pub scene: feathrise_settings::SceneDisplaySettings,
     pub environment: feathrise_settings::EnvironmentPreviewSettings,
     pub scene_editor_scrub_sensitivities: SceneEditorScrubSensitivities,
@@ -519,6 +524,7 @@ impl Default for EditorSettings {
             render: Default::default(),
             limit_build_fps: DEFAULT_LIMIT_BUILD_FPS,
             show_editor_fps: false,
+            wheel_scroll_multiplier: DEFAULT_WHEEL_SCROLL_MULTIPLIER,
             scene: Default::default(),
             environment: Default::default(),
             scene_editor_scrub_sensitivities: Default::default(),

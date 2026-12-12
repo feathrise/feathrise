@@ -5,7 +5,7 @@ use super::{ViewportMode, ViewportModeState};
 use crate::user_preferences::{publish_checked, read_optional};
 use crate::{native_play::{ProjectBuildBackend, ProjectBuildFeatures}, project::{Project, ProjectContext}};
 use crate::project_export::types::ExportOptions;
-use feathrise_editor_core::{ProjectBuildProfile, ProjectInputSettings, ProjectLaunchSettings, sanitize_wheel_scroll_multiplier};
+use feathrise_editor_core::{ProjectBuildProfile, ProjectInputSettings, ProjectLaunchSettings};
 use feathrise_editor_scene::{SceneEditorSidebarState, SceneTreeSettings};
 use async_channel::{Receiver, TryRecvError};
 use bevy::{prelude::*, tasks::IoTaskPool};
@@ -30,17 +30,12 @@ struct Stored {
     export: ExportOptions,
     #[serde(default, skip_serializing_if = "scene_tree_default")]
     scene_tree: SceneTreeSettings,
-    // 缺少输入设置的旧工程使用默认点击方式和 100% 滚轮步幅。
+    // 缺少输入设置的旧工程使用默认点击方式。
     #[serde(default)]
     input: ProjectInputSettings,
 }
 
 fn scene_tree_default(value: &SceneTreeSettings) -> bool { *value == SceneTreeSettings::default() }
-
-fn normalized_input(mut input: ProjectInputSettings) -> ProjectInputSettings {
-    input.wheel_scroll_multiplier = sanitize_wheel_scroll_multiplier(input.wheel_scroll_multiplier);
-    input
-}
 
 #[derive(Clone, Default, PartialEq)]
 struct Selection {
@@ -77,7 +72,7 @@ impl Store {
             features: ProjectBuildFeatures::new(stored.default_features.unwrap_or(true), stored.features),
             export: stored.export,
             scene_tree: stored.scene_tree,
-            input: normalized_input(stored.input),
+            input: stored.input,
         };
         Ok(Some((selection, bytes)))
     }
@@ -139,9 +134,7 @@ struct State {
 }
 
 impl State {
-    fn capture(&mut self, mut selection: Selection) {
-        // 比较规范化后的步幅，异常浮点值不会被误判为每帧都产生变化。
-        selection.input = normalized_input(selection.input);
+    fn capture(&mut self, selection: Selection) {
         if self.current != selection {
             self.current = selection;
             self.revision = self.revision.wrapping_add(1).max(1);
@@ -406,36 +399,34 @@ mod tests {
     }
 
     #[test]
-    fn project_input_autosaves_and_restores_per_project() {
+    fn project_input_preserves_click_settings_and_ignores_legacy_wheel() {
         let first = ProjectFixture::new();
         let other = ProjectFixture::new();
         let path = first.project.context.ensure_launch_settings_file().unwrap();
-        fs::write(&path, br#"{"format":1,"profile":"release"}"#).unwrap();
+        fs::write(&path, br#"{"format":1,"profile":"release","input":{"wheel_scroll_multiplier":3.0}}"#).unwrap();
 
         let mut app = App::new();
         app.add_plugins(TaskPoolPlugin::default());
         let completion = install(&mut app, &first.project);
         assert_eq!(*app.world().resource::<ProjectInputSettings>(), ProjectInputSettings::default());
 
-        // 仅改变滚轮步幅也应启动正常的后台保存。
-        let mut expected = ProjectInputSettings { wheel_scroll_multiplier: 2.0, ..default() };
-        app.insert_resource(expected);
-        app.update();
-        assert!(completion.0.borrow().job.is_some());
         completion.finish().unwrap();
 
         let mut reopened = App::new();
         let completion = install(&mut reopened, &first.project);
-        assert_eq!(*reopened.world().resource::<ProjectInputSettings>(), expected);
+        assert_eq!(*reopened.world().resource::<ProjectInputSettings>(), ProjectInputSettings::default());
         assert_eq!(reopened.world().resource::<ProjectLaunchSettings>().profile, ProjectBuildProfile::Release);
 
         // 最后一帧前的点击方式变更由关工程时的原异步收口捕获。
+        let mut expected = ProjectInputSettings::default();
         expected.file_activation.single_click_directories = true;
         reopened.insert_resource(expected);
         assert!(!ready_to_exit(reopened.world_mut(), false).unwrap());
         completion.finish().unwrap();
         assert!(ready_to_exit(reopened.world_mut(), false).unwrap());
         assert_eq!(Store::for_project(&first.project).unwrap().selection.input, expected);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved["input"].get("wheel_scroll_multiplier").is_none());
 
         let mut other_app = App::new();
         let completion = install(&mut other_app, &other.project);

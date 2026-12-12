@@ -141,7 +141,7 @@ fn feedback_scroll_is_independent_bounded_and_does_not_replay_hidden_wheels() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_message::<MouseWheel>()
-        .insert_resource(ProjectInputSettings { wheel_scroll_multiplier: 2.0, ..default() })
+        .insert_resource(EditorSettings { wheel_scroll_multiplier: 2.0, ..default() })
         .insert_resource(SceneEditorState {
             open: true,
             new_scene_dialog_open: true,

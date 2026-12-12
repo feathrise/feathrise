@@ -22,7 +22,7 @@ use bevy::{
     text::EditableText,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 #[derive(SystemParam)]
 pub(in super::super) struct SearchGate<'w> {
@@ -468,7 +468,7 @@ pub(super) fn input(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     editor: Res<SceneEditorState>,
     sidebar: Res<SceneEditorSidebarState>,
     layout: Option<Res<SceneEditorLayoutState>>,

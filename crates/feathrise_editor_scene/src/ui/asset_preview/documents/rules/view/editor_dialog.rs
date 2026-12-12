@@ -9,7 +9,7 @@ use bevy::{
     prelude::*,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_editor_ui::UiInteraction;
 
 #[derive(Component)]
@@ -219,7 +219,7 @@ pub(super) fn sync(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     forms: Query<(&ComputedNode, &ChildOf), With<FormHost>>,
     mut bodies: Query<
         (

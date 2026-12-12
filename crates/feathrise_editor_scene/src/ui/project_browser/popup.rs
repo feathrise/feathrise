@@ -10,7 +10,7 @@ use crate::{
     ui::{asset_preview::PickProjectAnimationClip, rows::AssetViewport, systems::EDITOR_SCROLL_LINE_HEIGHT},
 };
 use bevy::{input::mouse::MouseWheel, prelude::*, ui::RelativeCursorPosition};
-use feathrise_editor_core::{FileActivationSettings, ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, FileActivationSettings, ProjectInputSettings, editor_scroll_delta};
 use feathrise_editor_ui::{EditorButtonClick, localization::EditorLocale};
 use std::path::PathBuf;
 
@@ -129,7 +129,7 @@ pub(super) fn control(
     keys: Res<ButtonInput<KeyCode>>,
     mut wheels: MessageReader<MouseWheel>,
     viewport: AssetViewport,
-    mut project_input: Option<ResMut<ProjectInputSettings>>,
+    (settings, mut project_input): (Option<Res<EditorSettings>>, Option<ResMut<ProjectInputSettings>>),
     triggers: Query<(Entity, &EditorButtonClick, Has<FileActivationTrigger>),
         (Or<(With<ProjectTypeFilterButton>, With<FileActivationTrigger>)>, Changed<EditorButtonClick>)>,
     expanders: Query<(Entity, &ProjectAnimationExpand, &EditorButtonClick), Changed<EditorButtonClick>>,
@@ -140,7 +140,7 @@ pub(super) fn control(
     mut scrolls: Query<&mut ScrollPosition, (With<scene::ChoiceViewport>, Without<SceneEditorLeftPanelScroll>)>,
 ) {
     let delta = wheels.read()
-        .map(|event| editor_scroll_delta(project_input.as_deref(), event.unit, event.y, EDITOR_SCROLL_LINE_HEIGHT))
+        .map(|event| editor_scroll_delta(settings.as_deref(), event.unit, event.y, EDITOR_SCROLL_LINE_HEIGHT))
         .sum::<f32>();
     let was_open = popup.open.is_some();
     if popup.captured != was_open { popup.captured = was_open; }

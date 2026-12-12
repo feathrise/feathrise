@@ -98,6 +98,7 @@ fn author_preferences_round_trip_without_any_game_fields() {
     settings.asset_browser_view_mode = AssetBrowserViewMode::Thumbnails;
     settings.render.mesh_lod.max_error_pixels = 2.5;
     settings.show_editor_fps = true;
+    settings.wheel_scroll_multiplier = 2.75;
     settings.environment.world_time_paused = true;
     for (i, field) in SceneEditorScrubField::ALL.into_iter().enumerate() {
         settings
@@ -116,7 +117,6 @@ fn author_preferences_round_trip_without_any_game_fields() {
         "player_skill_cooldown",
         "auto_pickup",
         "minimap",
-        "wheel_scroll_multiplier",
         "file_activation",
     ] {
         assert!(
@@ -135,6 +135,7 @@ fn missing_and_bad_author_values_recover_independently() {
     assert_eq!(data.into_runtime(), EditorSettings::default());
     let data: EditorSettingsData = serde_json::from_str(r#"{"ui_scale":0.1,"ui_scale_auto":true,"ui_scale_auto_offset":8.0,"color_theme":"future","selection_color":"future","asset_browser_view_mode":"future","wheel_scroll_multiplier":2,"file_activation":{"single_click_files":true},"layout":{"content_width":900,"inspector_width":-2},"snapping":{"translation_meters":0,"rotation_degrees":30}}"#).unwrap();
     let restored = data.into_runtime();
+    assert_eq!(restored.wheel_scroll_multiplier, 2.0);
     assert_eq!(restored.editor_ui_scale, MIN_EDITOR_UI_SCALE);
     assert_eq!(restored.editor_color_theme, EditorColorTheme::NeutralGray);
     assert_eq!(restored.editor_selection_color, EditorSelectionColor::Orange);

@@ -58,15 +58,16 @@ pub(super) fn new_files(pending: &mut Option<DiskTask>, directory: &Path) -> Res
 pub(super) fn saved_wheel_speed(pending: &mut Option<DiskTask>, file: &Path, expected: f64) -> Result<Option<Value>, String> {
     let file = file.to_owned();
     disk_sample(pending, move || {
-        // 工程配置由原保存系统异步写入，等待读盘采用本轮提交的新值。
+        // 个人偏好由原保存系统异步写入，等待读盘采用本轮提交的新值。
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("回读滚轮设置：{error}")),
         };
         let data: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        let multiplier = &data["input"]["wheel_scroll_multiplier"];
-        Ok((multiplier.as_f64() == Some(expected)).then(|| json!({"multiplier":multiplier})))
+        let multiplier = &data["editor"]["wheel_scroll_multiplier"];
+        Ok(multiplier.as_f64().is_some_and(|value| value as f32 == expected as f32)
+            .then(|| json!({"multiplier":multiplier})))
     })
 }
 

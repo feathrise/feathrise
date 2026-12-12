@@ -20,7 +20,7 @@ use bevy::{
     text::EditableText,
     ui::RelativeCursorPosition,
 };
-use feathrise_editor_core::{ProjectInputSettings, editor_scroll_delta};
+use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 
 pub(in super::super) fn request(
     state: &mut DocumentBatchSaveState,
@@ -246,7 +246,7 @@ pub(super) fn input(
 
 pub(super) fn scroll(
     mut wheels: MessageReader<MouseWheel>,
-    settings: Option<Res<ProjectInputSettings>>,
+    settings: Option<Res<EditorSettings>>,
     editor: Res<SceneEditorState>,
     gate: SearchGate,
     mut state: ResMut<DocumentBatchSaveState>,
