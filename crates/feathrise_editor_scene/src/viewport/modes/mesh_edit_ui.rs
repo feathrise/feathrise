@@ -21,7 +21,10 @@ pub(super) struct MeshEditButton(MeshEditAction);
 pub(super) struct MeshEditToggleCaption;
 
 #[derive(Component)]
-pub(super) struct MeshSelectionCaption;
+pub(super) enum MeshEditInfo {
+    Selection,
+    Source,
+}
 
 #[derive(Component)]
 pub(super) struct MeshEditOnly;
@@ -82,11 +85,20 @@ pub(super) fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host
             TextColor(colors::TEXT_PRIMARY), TextLayout::no_wrap(), FocusPolicy::Pass, Pickable::IGNORE,
         ));
         row.spawn((
-            MeshSelectionCaption, Text::new("已选 0 点"),
+            MeshEditInfo::Selection, Text::new("已选 0 点"),
             TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
             TextColor(colors::TEXT_MUTED), TextLayout::no_wrap(), Pickable::IGNORE,
             Node { display: Display::None, height: px(26), align_self: AlignSelf::Center, flex_shrink: 0.0, margin: UiRect::horizontal(px(3)), ..default() },
         )); // 多选反馈只读取固定元素位集，不遍历场景或重建按钮。
+        if host == ViewportHost::Scene {
+            // 提示跟随编辑目标而非树上选中项，长文件名在原工具栏内折行。
+            row.spawn((
+                MeshEditInfo::Source, Text::default(),
+                TextFont { font: font.clone().into(), font_size: 12.0.into(), ..default() },
+                TextColor(colors::TEXT_ACCENT), TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter),
+                Node { display: Display::None, width: percent(100), min_width: px(0), ..default() }, Pickable::IGNORE,
+            ));
+        }
         row.spawn((
             MeshAdvancedMenuRoot,
             Node { display: Display::None, width: percent(100), flex_wrap: FlexWrap::Wrap,
@@ -257,6 +269,14 @@ pub(super) fn input(
     }
 }
 
+fn source_caption(path: &str, locale: feathrise_editor_ui::localization::EditorLocale) -> String {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    crate::ui::gltf_browser::content::localized(locale,
+        "正在编辑源文件 {file} · 修改会影响所有引用",
+        "Editing source {file} · Changes affect all references",
+    ).replace("{file}", file)
+}
+
 pub(super) fn style(
     state: Option<Res<MeshEditState>>,
     menu: Option<Res<MeshAdvancedMenuState>>,
@@ -264,14 +284,14 @@ pub(super) fn style(
     host: super::ui::WorkbenchHost,
     viewports: Query<(Option<&ViewportCanvas>, Has<crate::components::SceneEditorViewport>, &ComputedNode),
         Or<(With<ViewportCanvas>, With<crate::components::SceneEditorViewport>)>>,
-    mut roots: Query<(&mut Node, Option<&ViewportHost>), (With<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshSelectionCaption>)>,
-    mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, Has<MeshEditOnly>, Has<MeshMoveOnly>), (Without<MeshEditToolbarRoot>, Without<MeshSelectionCaption>)>,
+    mut roots: Query<(&mut Node, Option<&ViewportHost>), (With<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshEditInfo>)>,
+    mut buttons: Query<(&MeshEditButton, &UiInteraction, &mut Node, &mut BackgroundColor, Has<MeshEditOnly>, Has<MeshMoveOnly>), (Without<MeshEditToolbarRoot>, Without<MeshEditInfo>)>,
     mut captions: Query<(&mut Text, Has<MeshSubdivisionValue>),
-        (Or<(With<MeshEditToggleCaption>, With<MeshSubdivisionValue>)>, Without<MeshSelectionCaption>)>,
-    mut selection: Query<(&mut Text, &mut Node), (With<MeshSelectionCaption>, Without<MeshEditButton>, Without<MeshEditToolbarRoot>)>,
+        (Or<(With<MeshEditToggleCaption>, With<MeshSubdivisionValue>)>, Without<MeshEditInfo>)>,
+    mut info: Query<(&MeshEditInfo, &mut Text, &mut Node), (Without<MeshEditButton>, Without<MeshEditToolbarRoot>)>,
     mut advanced: Query<(&mut Node, Has<MeshAdvancedToggle>, Has<MeshSubdivisionControls>, Option<&UiInteraction>, Option<&mut BackgroundColor>),
         (Or<(With<MeshAdvancedMenuRoot>, With<MeshAdvancedToggle>, With<MeshSubdivisionControls>)>,
-            Without<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshSelectionCaption>)>,
+            Without<MeshEditToolbarRoot>, Without<MeshEditButton>, Without<MeshEditInfo>)>,
 ) {
     let locale = locale.as_deref().copied().unwrap_or_default();
     let active = state.as_ref().is_some_and(|state| state.active());
@@ -323,15 +343,16 @@ pub(super) fn style(
             if caption.as_str() != text { **caption = text.into(); }
         }
     }
-    for (mut text, mut node) in &mut selection {
-        let display = if active { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-        if let Some(state) = state.as_ref() {
-            let caption = locale.format("mesh.edit.selection", &[
+    for (item, mut text, mut node) in &mut info {
+        let caption = state.as_deref().filter(|_| active).and_then(|state| match item {
+            MeshEditInfo::Selection => Some(locale.format("mesh.edit.selection", &[
                 ("count", state.selected_count().to_string()), ("kind", locale.editor_label(state.kind.label()).into()),
-            ]);
-            if text.as_str() != caption { **text = caption; }
-        }
+            ])),
+            MeshEditInfo::Source => state.native_scene_path().map(|path| source_caption(path, locale)),
+        });
+        let display = if caption.is_some() { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+        if let Some(caption) = caption && text.as_str() != caption { **text = caption; }
     }
     for (button, interaction, mut node, mut background, editing_only, moving_only) in &mut buttons {
         let hidden = editing_only && (!active || if moving_only { !busy } else { busy })
@@ -358,6 +379,15 @@ pub(super) fn style(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_source_caption_keeps_the_filename_and_explains_the_scope() {
+        use feathrise_editor_ui::localization::EditorLocale;
+        assert_eq!(source_caption("assets/树林/树 {01}.glb", EditorLocale::Chinese),
+            "正在编辑源文件 树 {01}.glb · 修改会影响所有引用");
+        assert_eq!(source_caption(r"assets\trees\oak.glb", EditorLocale::English),
+            "Editing source oak.glb · Changes affect all references");
+    }
 
     #[test]
     fn advanced_capabilities_and_escape_keep_the_selected_elements() {

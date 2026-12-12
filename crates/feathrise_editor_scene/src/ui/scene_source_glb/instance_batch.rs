@@ -85,7 +85,7 @@ impl RootIdentity {
     }
 }
 
-/// 只逐帧捕获所选实例；保存前其他同源实例继续使用磁盘画面。
+/// 每个任务只逐帧捕获一个实例，所选实例和其他同源摆放复用这个过程。
 pub(super) struct InstanceBatch {
     scene: SceneId,
     path: String,

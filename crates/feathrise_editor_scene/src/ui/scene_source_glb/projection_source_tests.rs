@@ -196,6 +196,31 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
             baseline_hash: "baseline".into(), saved: 0, primitives: 1 });
     }
     assert_eq!(app.world().resource::<DisplayedIndex>().groups[&(relative.clone(), 2)].owners.len(), 2);
+    // 修改另一份文件时，A 的发现游标和正在准备的实例仍能沿用已冻结的 A。
+    let key = (relative.clone(), 2);
+    let mut pending = app.world().resource::<DisplayedIndex>().groups[&key].entry.clone();
+    let mut with_other = draft.clone();
+    Arc::make_mut(&mut with_other.0).insert("other.glb".into(), draft.version(&relative).unwrap().clone());
+    assert!(with_other.verify_current(&draft).is_err());
+    let set_edits = |world: &mut World, edits| {
+        world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().source_glb_edits = edits;
+    };
+    set_edits(app.world_mut(), with_other.clone());
+    assert!(broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
+    assert!(refresh_display_entry(app.world_mut(), &mut pending));
+    assert!(pending.edits.verify_current(&with_other).is_ok());
+    // 即便路径、摘要和字节内容相同，也不能把另一代来源当成悬挂任务持有的版本。
+    let mut replacement = with_other.clone();
+    let version = Arc::make_mut(&mut replacement.0).get_mut(&relative).unwrap();
+    version.bytes = Arc::new((*version.bytes).clone());
+    for stale in [replacement, before.clone()] {
+        set_edits(app.world_mut(), stale);
+        assert!(!broadcast_source_current(app.world(), &app.world().resource::<DisplayedIndex>().groups[&key]));
+        assert!(!refresh_display_entry(app.world_mut(), &mut pending));
+    }
+    set_edits(app.world_mut(), draft.clone());
+    assert!(refresh_display_entry(app.world_mut(), &mut pending));
+    drop((pending, with_other));
     // Added 事件会被 Bevy 短暂防抖；先让它收口，再实际改内容触发新的 Modified。
     for _ in 0..6 { app.update(); }
     app.world_mut().resource_mut::<Assets<WorldAsset>>().get_mut(&scene_asset).unwrap().world.spawn_empty();

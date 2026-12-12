@@ -5,6 +5,9 @@ use bevy::{mesh::{Indices, MeshAccessError, MeshVertexBufferLayouts, morph::Morp
 
 pub(crate) use feathrise_scene_core::mesh_asset_versions::MeshVersions;
 
+pub(crate) const DYNAMIC_MESH_GUIDANCE: &str =
+    "场景内暂不支持编辑蒙皮或形态网格。请在模型工作台打开源 GLB。";
+
 /// 比较期间只要任一 Mesh 资产可能变化，整份证明就必须重新开始。
 pub(crate) struct MeshEquivalence {
     versions: MeshVersions,
@@ -25,11 +28,11 @@ impl MeshEquivalence {
             if mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
                 || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
                 || mesh.skinned_mesh_bounds().is_some() {
-                return Err("蒙皮实例尚未完成骨架与当前姿态同版校验".into());
+                return Err(DYNAMIC_MESH_GUIDANCE.into());
             }
             match mesh.try_morph_targets() {
                 Err(MeshAccessError::NotFound) => {},
-                Ok(_) => return Err("形态实例尚未完成当前形态同版校验".into()),
+                Ok(_) => return Err(DYNAMIC_MESH_GUIDANCE.into()),
                 Err(_) => return Err("网格形态数据无法读取".into()),
             }
         }

@@ -478,7 +478,7 @@ fn advance(
                     session.push_bounded_history_retiring(command, &mut retired);
                     retirement.push(retired);
                     session.mark_changed(&mut editor);
-                    editor.status = "源 GLB 已修改，保存场景后更新所有引用实例".into();
+                    editor.status = "源 GLB 草稿已修改，保存场景将写回源文件".into();
                     if let Some(guard) = pending.receipt {
                         receipts.write(SourceGlbReceipt { id: guard.id, result: Ok(true) });
                     }

@@ -603,7 +603,7 @@ impl InstanceNodeScan {
                             || inverted)
                     { return Err("主场景图元材质或方向与来源不一致".into()); }
                     if entity.contains::<SkinnedMesh>() || entity.contains::<MeshMorphWeights>() {
-                        return Err("实例的骨架或形态尚未完成同版认领".into());
+                        return Err(crate::ui::asset_preview::surface_projection::mesh_equivalence::DYNAMIC_MESH_GUIDANCE.into());
                     }
                     let mesh = entity.get_ref::<Mesh3d>().ok_or("实例图元缺少网格")?;
                     let material = entity.get_ref::<MeshMaterial3d<StandardMaterial>>().ok_or("实例图元缺少材质")?;

@@ -78,6 +78,13 @@ impl MeshEditState {
         self.scene_entry.as_ref().map(|(entry, _)| entry)
     }
 
+    /// 工具栏只读已进入编辑的场景来源，避免为文件名复制草稿和实例票据。
+    pub(crate) fn native_scene_path(&self) -> Option<&str> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        let super::native_source::NativeOrigin::Scene { source, .. } = &target.origin else { return None; };
+        Some(&source.path)
+    }
+
     pub(crate) fn native_scene_base(&self) -> Option<super::native_source::SceneNativeEntry> {
         let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
         let super::native_source::NativeOrigin::Scene { object, source, edits, hash } = &target.origin else { return None; };

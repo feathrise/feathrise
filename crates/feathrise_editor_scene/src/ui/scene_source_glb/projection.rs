@@ -32,7 +32,6 @@ const BYTES_PER_FRAME: usize = 256 * 1024;
 pub(crate) struct SceneProjection {
     job: Option<Job>,
     retiring: Option<Job>,
-    background: Option<SceneNativeEntry>,
     background_job: Option<Job>,
     background_retiring: Option<Job>,
 }
@@ -140,8 +139,8 @@ impl SceneProjection {
                 primitive.map(|primitive| primitive.entity),
                 wrapped.zip(primitive).is_some_and(|(wrapped, primitive)| primitive.matches_wrapped(world, &wrapped.surfaces)))
         });
-        format!("前台 [{}]，前台目标一致 {}，前台回收 [{}]，后台目标 {}，后台 [{}]，后台回收 [{}]；候选门 {:?}；网格版本 [{}]，消息总数 {:?}",
-            job(self.job.as_ref()), current, job(self.retiring.as_ref()), self.background.is_some(),
+        format!("前台 [{}]，前台目标一致 {}，前台回收 [{}]，后台 [{}]，后台回收 [{}]；候选门 {:?}；网格版本 [{}]，消息总数 {:?}",
+            job(self.job.as_ref()), current, job(self.retiring.as_ref()),
             job(self.background_job.as_ref()), job(self.background_retiring.as_ref()), candidate, versions, events)
     }
 
@@ -236,7 +235,6 @@ struct FrozenSource {
     baseline_external: GlbExternalSnapshot,
     baseline_hash: String,
     draft_bytes: Arc<Vec<u8>>,
-    draft_external: GlbExternalSnapshot,
     desired_hash: String,
     displayed: DisplayedSource,
     needs_projection: bool,
@@ -423,7 +421,7 @@ fn desired(world: &World) -> Option<SceneNativeEntry> {
     state.pending_scene_entry().cloned().or_else(|| state.native_scene_base())
 }
 
-/// 仅真实手势抢占后台；停留在编辑模式不会让其他实例永久等待。
+/// 拖动和确认期间暂停同源刷新，空闲时继续已有进度。
 fn foreground_busy(world: &World) -> bool {
     world.get_resource::<MeshEditState>().is_some_and(|state|
         state.moving() || state.pending_scene_commit().is_some())
@@ -431,6 +429,25 @@ fn foreground_busy(world: &World) -> bool {
 
 fn same_instance(a: &SceneNativeEntry, b: &SceneNativeEntry) -> bool {
     a.root == b.root && a.entity == b.entity
+}
+
+/// 只有显示任务可以跨过其他文件的修改。没有草稿时仍须核对整版，防止保存换掉磁盘基线。
+fn same_display_source(entry: &SceneNativeEntry, edits: &source_glbs::SourceGlbEdits) -> bool {
+    entry.edits.verify_current(edits).is_ok() || (entry.edits.version(&entry.source.path).is_some()
+        && !entry.edits.differs_at(edits, &entry.source.path))
+}
+
+/// 保留同一份冻结来源的准备进度，写回前仍使用作者当前的完整快照。
+fn refresh_display_entry(world: &mut World, entry: &mut SceneNativeEntry) -> bool {
+    let Some(draft) = world.get_resource::<crate::authoring::EditorAuthoringSession>()
+        .and_then(|session| session.draft.as_ref()) else { return false; };
+    if draft.scene_id != entry.object.scene_id { return false; }
+    let edits = &draft.source_glb_edits;
+    if entry.edits.verify_current(edits).is_ok() { return true; }
+    if !same_display_source(entry, edits) { return false; }
+    let old = std::mem::replace(&mut entry.edits, edits.clone());
+    world.resource_mut::<AuthoringRetirement>().push(old);
+    true
 }
 
 /// 已确认画面可能先于输入目标换代；只有作者会话确实回到旧目标时才按历史重新投影。
@@ -501,11 +518,10 @@ fn freeze(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>) -> Task<
         let root = feathrise_editor_core::workspace_asset_root();
         let (baseline_bytes, baseline_hash, baseline_external) =
             source_glbs::freeze_baseline_async(&root, &edits, &path).await?;
-        // 无草稿时两者是同一完整版本，复用已冻结字节及外链，避免重复读盘。
-        let (draft_bytes, hash, draft_external) = if edits.version(&path).is_some() {
-            source_glbs::freeze_source_async(&root, &edits, &path).await?
-        } else {
-            (baseline_bytes.clone(), baseline_hash.clone(), baseline_external.clone())
+        // 基线已核对这一份不可变草稿的原文件与外链，同一实例不再重复读盘。
+        let (draft_bytes, hash) = match edits.version(&path) {
+            Some(version) => (version.bytes.clone(), version.content_hash.clone()),
+            None => (baseline_bytes.clone(), baseline_hash.clone()),
         };
         // 保存后普通外部 GLB 的新基线需后台重新读取；空票据只用于该后台重投影。
         if !expected.is_empty() && hash != expected { return Err("场景源 GLB 在准备画面时已变化".into()); }
@@ -516,7 +532,7 @@ fn freeze(entry: &SceneNativeEntry, displayed: Option<DisplayedSource>) -> Task<
         let different_baseline = matches!(&displayed, DisplayedSource::Baseline { hash, .. } if hash != &baseline_hash);
         let needs_projection = displayed.hash() != hash
             && (different_baseline || displayed.changed_node(node)? || desired_changed);
-        Ok(FrozenSource { baseline_bytes, baseline_external, baseline_hash, draft_bytes, draft_external, desired_hash: hash,
+        Ok(FrozenSource { baseline_bytes, baseline_external, baseline_hash, draft_bytes, desired_hash: hash,
             displayed, needs_projection })
     })
 }
@@ -582,7 +598,8 @@ fn remember_displayed(event: On<Insert<SceneDisplayedMesh>>, mut index: ResMut<D
         revision: None, cursor: 0, complete: false,
     });
     group.owners.insert(event.entity);
-    if group.hash != hash || group.entry.edits.verify_current(&marker.entry.edits).is_err() {
+    if group.hash != hash || group.entry.object.scene_id != marker.entry.object.scene_id
+        || !same_display_source(&group.entry, &marker.entry.edits) {
         group.entry = marker.entry.clone();
         group.hash = hash.to_owned();
         group.primitives = marker.primitives;
@@ -731,11 +748,11 @@ fn mark_displayed(world: &mut World, job: &Job, primitive: Entity, mesh: Handle<
 
 /// 撤销、重做及保存后的草稿版本只重查已编辑节点；一次最多取有限条，空闲时不扫场景。
 fn next_background(world: &mut World) -> Option<SceneNativeEntry> {
+    let session = world.get_resource::<crate::authoring::EditorAuthoringSession>()?;
+    if session.saving || session.source_glb_busy { return None; }
     if world.get_resource::<DisplayedIndex>().is_some_and(|index| index.discovery.is_some()) {
         return next_broadcast(world);
     }
-    let session = world.get_resource::<crate::authoring::EditorAuthoringSession>()?;
-    if session.saving || session.source_glb_busy { return None; }
     let draft = session.draft.as_ref()?;
     let scene = draft.scene_id.clone();
     let edits = draft.source_glb_edits.clone();
@@ -831,18 +848,6 @@ fn retire_discovery(world: &mut World, scan: BroadcastScan) {
     world.resource_mut::<AuthoringRetirement>().push((scan, watch));
 }
 
-fn cancel_discovery(world: &mut World) {
-    let scan = {
-        let mut index = world.resource_mut::<DisplayedIndex>();
-        let scan = index.discovery.take();
-        if let Some(scan) = &scan && let Some(group) = index.groups.get_mut(&scan.key) {
-            group.cursor = group.cursor.saturating_sub(1); // 前台请求优先，稍后重新发现被打断的实例。
-        }
-        scan
-    };
-    if let Some(scan) = scan { retire_discovery(world, scan); }
-}
-
 fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
     use bevy::world_serialization::{WorldInstance, WorldInstanceSpawner};
     world.resource_mut::<HierarchyWatch>().activate_background(true);
@@ -853,10 +858,6 @@ fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
                 world.get_resource::<PlacementInstanceIndex>().is_some_and(|roots|
                     roots.source_revision(&scan.key.0) == group.revision
                         && roots.root_revision(scan.root) == Some(scan.root_revision))
-                    && world.get_resource::<crate::authoring::EditorAuthoringSession>()
-                        .and_then(|session| session.draft.as_ref()).is_some_and(|draft|
-                            draft.scene_id == group.entry.object.scene_id
-                                && draft.source_glb_edits.verify_current(&group.entry.edits).is_ok())
             });
             if !current { retire_discovery(world, scan); return None; }
             match scan.scanner.advance(world, NODES_PER_FRAME) {
@@ -881,10 +882,6 @@ fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
         index.group_cursor = Some(key.clone());
         let group = index.groups.get_mut(&key)?;
         if !broadcast_source_current(world, group) { return None; }
-        let session = world.get_resource::<crate::authoring::EditorAuthoringSession>()?;
-        let draft = session.draft.as_ref()?;
-        if session.source_glb_busy || session.saving || draft.scene_id != group.entry.object.scene_id
-            || draft.source_glb_edits.verify_current(&group.entry.edits).is_err() { return None; }
         let roots = world.get_resource::<PlacementInstanceIndex>()?;
         let revision = roots.source_revision(&key.0);
         if group.revision != revision {
@@ -901,7 +898,7 @@ fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
             group.cursor += 1;
             if root == group.entry.root && displayed_marker(world, &group.entry).is_some() { continue; }
             let Some(placement) = world.get::<feathrise_scene::ScenePlacementInstance>(root) else { continue; };
-            if !placement.is_active() || placement.scene_id() != &draft.scene_id
+            if !placement.is_active() || placement.scene_id() != &group.entry.object.scene_id
                 || placement.asset_path() != key.0 || !placement.asset_target().is_scene0() { continue; }
             let Some(instance) = world.get::<WorldInstance>(root) else { continue; };
             if world.get_resource::<WorldInstanceSpawner>().is_none_or(|spawner| !spawner.instance_is_ready(**instance)) { continue; }
@@ -919,15 +916,16 @@ fn next_broadcast(world: &mut World) -> Option<SceneNativeEntry> {
 
 /// 同源广播必须从一个仍持有真实来源票据的标记出发；关闭的实例不占用该来源。
 fn broadcast_source_current(world: &World, group: &BroadcastGroup) -> bool {
+    let Some(draft) = world.get_resource::<crate::authoring::EditorAuthoringSession>()
+        .and_then(|session| session.draft.as_ref()) else { return false; };
+    if draft.scene_id != group.entry.object.scene_id
+        || !same_display_source(&group.entry, &draft.source_glb_edits) { return false; }
     if let Some(marker) = group.owners.iter().filter_map(|entity| world.get::<SceneDisplayedMesh>(*entity)).next()
         && displayed_marker(world, &marker.entry).is_some() {
         return matches!(source_proof_current(world, Some(&marker.source_mesh)), Ok(true));
     }
     // 所有旧节点被热重载移除时，仅启动重新发现；正式任务仍须冻结磁盘并重新比较新实例。
-    world.get_resource::<crate::authoring::EditorAuthoringSession>().and_then(|session| session.draft.as_ref())
-        .is_some_and(|draft| draft.scene_id == group.entry.object.scene_id
-            && draft.source_glb_edits.verify_current(&group.entry.edits).is_ok()
-            && draft.source_glb_edits.version(&group.entry.source.path).is_some())
+    draft.source_glb_edits.version(&group.entry.source.path).is_some()
 }
 
 fn broadcast_entry(world: &World, group: &BroadcastGroup, root: Entity, node: Entity, pose: Mat4) -> Option<SceneNativeEntry> {
@@ -1446,15 +1444,16 @@ fn wrap_step(world: &mut World) {
     let busy = foreground_busy(world);
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         if let Some(job) = projection.retiring.as_mut() { wrap_retiring(world, job); }
-        else if let Some(job) = projection.job.as_mut() { wrap_active(world, job, wanted.as_ref()); }
+        else if let Some(job) = projection.job.as_mut() {
+            let current = wanted.as_ref().is_some_and(|entry| same_entry(&job.entry, entry));
+            wrap_active(world, job, current);
+        }
         world.resource_mut::<HierarchyWatch>().activate_background(true);
         if let Some(job) = projection.background_retiring.as_mut() { wrap_retiring(world, job); }
-        else if !busy {
-            let background = projection.background.clone();
-            if let Some(job) = projection.background_job.as_mut()
-                && wanted.as_ref().is_none_or(|entry| !same_instance(entry, &job.entry)) {
-                wrap_active(world, job, background.as_ref());
-            }
+        else if !busy && let Some(job) = projection.background_job.as_mut()
+            && wanted.as_ref().is_none_or(|entry| !same_instance(entry, &job.entry)) {
+            let current = refresh_display_entry(world, &mut job.entry);
+            wrap_active(world, job, current);
         }
         world.resource_mut::<HierarchyWatch>().activate_background(false);
     });
@@ -1465,7 +1464,7 @@ fn wrap_retiring(world: &mut World, job: &mut Job) {
         && !job.candidates.retiring() { restore_one(world, job); }
 }
 
-fn wrap_active(world: &mut World, job: &mut Job, wanted: Option<&SceneNativeEntry>) {
+fn wrap_active(world: &mut World, job: &mut Job, current: bool) {
     if matches!(job.phase, Phase::Failed(_)) {
         if job.candidates.loading().is_none() && job.candidates.visible().is_none()
             && !job.candidates.retiring() {
@@ -1476,8 +1475,7 @@ fn wrap_active(world: &mut World, job: &mut Job, wanted: Option<&SceneNativeEntr
     }
     if matches!(job.phase, Phase::Freeze(_) | Phase::Prepare(_) | Phase::CheckSource
         | Phase::PrepareSource(_) | Phase::CompareSource) { return; }
-    if world.resource::<HierarchyWatch>().invalidated()
-        || wanted.is_none_or(|entry| !same_entry(&job.entry, entry)) || !roots_current(world, job) { return; }
+    if !current || world.resource::<HierarchyWatch>().invalidated() || !roots_current(world, job) { return; }
     let result = match asset_proof_current(world, job) {
         Ok(true) => wrap_one(world, job).and_then(|()| prepare_draft(world, job)),
         Ok(false) => return,
@@ -1566,7 +1564,7 @@ fn wrap_one(world: &mut World, job: &mut Job) -> Result<(), String> {
     Ok(())
 }
 
-/// 被手势抢占的实例重新排队，保证稍后仍会同步到已确认的草稿。
+/// 实例被前台选中、来源换代或根失效后，按最新草稿重新发现。
 fn retry_background(world: &mut World, entry: &SceneNativeEntry) {
     let mut index = world.resource_mut::<DisplayedIndex>();
     index.scan = true;
@@ -1650,7 +1648,7 @@ fn refresh_recovery_groups(world: &mut World) {
                 if let Some(group) = index.groups.remove(&key) { world.resource_mut::<AuthoringRetirement>().push(group); }
                 continue;
             };
-            if group.entry.edits.verify_current(edits).is_err() || group.hash != version.content_hash {
+            if !same_display_source(&group.entry, edits) || group.hash != version.content_hash {
                 let old = std::mem::replace(&mut group.entry.edits, edits.clone());
                 world.resource_mut::<AuthoringRetirement>().push(old);
                 group.hash = version.content_hash.clone();
@@ -1665,9 +1663,8 @@ fn advance(world: &mut World) {
     refresh_recovery_groups(world);
     let wanted = desired(world);
     let busy = foreground_busy(world);
-    if busy { cancel_discovery(world); }
     let may_scan = !busy && world.get_resource::<SceneProjection>().is_some_and(|projection|
-        projection.background.is_none() && projection.background_job.is_none() && projection.background_retiring.is_none());
+        projection.background_job.is_none() && projection.background_retiring.is_none());
     let next = may_scan.then(|| next_background(world)).flatten();
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         let projection = &mut *projection; // 将各实际槽拆成独立字段借用，避免后台结果占住整份资源。
@@ -1676,36 +1673,24 @@ fn advance(world: &mut World) {
         if let Some(job) = projection.background_retiring.take() {
             projection.background_retiring = retire(world, job);
         }
-        if projection.background.is_none() && projection.background_retiring.is_none() {
-            projection.background = next.filter(|entry|
-                wanted.as_ref().is_none_or(|selected| !same_instance(entry, selected))
-                    && projection.retiring.as_ref().is_none_or(|job| !same_instance(entry, &job.entry)));
+        if let Some(entry) = next
+            && wanted.as_ref().is_none_or(|selected| !same_instance(&entry, selected))
+            && projection.retiring.as_ref().is_none_or(|job| !same_instance(&entry, &job.entry))
+        {
+            projection.background_job = new_job(world, entry);
         }
-        let cancel = projection.background.as_ref().is_some_and(|entry| {
-            busy || wanted.as_ref().is_some_and(|selected| same_instance(entry, selected))
-                || world.get_resource::<crate::authoring::EditorAuthoringSession>()
-                    .and_then(|session| session.draft.as_ref()).is_none_or(|draft|
-                        draft.scene_id != entry.object.scene_id || draft.source_glb_edits.verify_current(&entry.edits).is_err())
-                || projection.background_job.as_ref().is_some_and(|job| !roots_current(world, job))
-        });
-        if cancel {
-            if let Some(entry) = projection.background.take() { retry_background(world, &entry); }
-            projection.background_retiring = projection.background_job.take();
-        }
-        if projection.background_retiring.is_none() {
-            if projection.background_job.is_none() && let Some(entry) = projection.background.clone() {
-                projection.background_job = new_job(world, entry);
-                if projection.background_job.is_none() { projection.background = None; }
-            }
-            if let Some(job) = projection.background_job.as_mut() {
+        // 手势只暂停其他实例；真正换源或换根才撤回旧画面，避免每次拖动都从首个摆放重扫。
+        if let Some(job) = projection.background_job.as_mut() {
+            if wanted.as_ref().is_some_and(|selected| same_instance(&job.entry, selected))
+                || !roots_current(world, job) || !refresh_display_entry(world, &mut job.entry)
+            {
+                retry_background(world, &job.entry);
+                projection.background_retiring = projection.background_job.take();
+            } else if !busy {
                 advance_job(world, job);
-                if let Some(entry) = projection.background.as_mut() && entry.hash.is_empty() && !job.entry.hash.is_empty() {
-                    entry.hash = job.entry.hash.clone(); // 后台冻结后采用真实保存基线。
-                }
-                let complete = matches!(job.phase, Phase::Failed(_)) || job.presented.as_ref().is_some_and(|edits|
-                    edits.verify_current(&job.entry.edits).is_ok() && selected_surface(world, job).is_some());
-                if complete {
-                    projection.background = None;
+                if matches!(job.phase, Phase::Failed(_)) || job.presented.as_ref().is_some_and(|edits|
+                    same_display_source(&job.entry, edits) && selected_surface(world, job).is_some())
+                {
                     projection.background_retiring = projection.background_job.take();
                 }
             }
@@ -1843,7 +1828,7 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
             let frozen = frozen?;
             if job.entry.hash.is_empty() { job.entry.hash = frozen.desired_hash.clone(); }
             let displayed = frozen.displayed.clone();
-            let draft = frozen.needs_projection.then(|| (frozen.draft_bytes.clone(), frozen.draft_external.clone()));
+            let draft = frozen.needs_projection.then(|| (frozen.draft_bytes.clone(), frozen.baseline_external.clone()));
             job.frozen = Some(frozen);
             let node = job.entry.node;
             // 基线和草稿均沿用 IO 阶段冻结的外链；候选解码和边界计算不阻塞帧系统。
@@ -2089,8 +2074,7 @@ mod tests {
         world.resource_scope(|world, mut scheduled: Mut<ScheduledRetry>| {
             scheduled.observed_stale = roots_current(world, &scheduled.job)
                 && asset_proof_current(world, &scheduled.job).is_err();
-            let entry = scheduled.job.entry.clone();
-            wrap_active(world, &mut scheduled.job, Some(&entry));
+            wrap_active(world, &mut scheduled.job, true);
         });
     }
 
